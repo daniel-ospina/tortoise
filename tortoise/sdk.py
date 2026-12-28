@@ -22141,12 +22141,13 @@ class TortoiseSDK:
         """The Postgres advisory-lock keys for one exact-dedup write (#9879).
 
         One key per identity the write can resolve on: its content hash (always),
-        its ASCII-trimmed ``key`` when supplied, and a caller-named ``id``. A
-        key write and a content write of the same claim therefore share the
-        content key instead of racing on different locks. The keys are 64-bit
-        blake2b digests of ``(org, graph, kind, identity)`` sorted ascending, so
-        every writer acquires a shared set in the same total order and two
-        writers cannot deadlock on each other.
+        its ASCII-trimmed ``key`` when supplied (both scoped by ``point_kind``),
+        and a caller-named ``id`` (an ``address:`` key scoped by org+graph
+        only, because public.point's primary key is kind-independent). A key
+        write and a content write of the same claim therefore share the content
+        key instead of racing on different locks. The keys are 64-bit blake2b
+        digests sorted ascending, so every writer acquires a shared set in the
+        same total order and two writers cannot deadlock on each other.
         """
         import hashlib
 
@@ -22154,11 +22155,13 @@ class TortoiseSDK:
         if isinstance(key, str) and key.strip():
             identities.append(f"key:{_key_seek_term(key)}")
         if isinstance(explicit_id, str) and explicit_id:
-            identities.append(f"id:{explicit_id}")
+            identities.append(f"address:{explicit_id}")
         keys: set[int] = set()
         for ident in identities:
-            raw = f"{org_id}\x00{graph_id}\x00{point_kind}\x00{ident}".encode()
-            digest = hashlib.blake2b(raw, digest_size=8).digest()
+            raw = (f"{org_id}\x00{graph_id}\x00{ident}"
+                   if ident.startswith("address:")
+                   else f"{org_id}\x00{graph_id}\x00{point_kind}\x00{ident}")
+            digest = hashlib.blake2b(raw.encode(), digest_size=8).digest()
             keys.add(int.from_bytes(digest, "big", signed=True))
         return sorted(keys)
 
@@ -22355,7 +22358,15 @@ class TortoiseSDK:
                 id_row = cur.fetchone()
                 if id_row:
                     _id_key, row_content, row_kind, row_is_op, row_op_type = id_row
-                    if (bool(row_is_op) or row_op_type is not None
+                    # Match the dedup predicate: a hybrid Point with explicit
+                    # is_operator=false and a non-null op_type still resolves
+                    # as a Point; true/NULL is_operator or a legacy op_type row
+                    # is an operator conflict.
+                    row_is_operator = (
+                        row_is_op not in (None, False)
+                        or (row_op_type is not None and row_is_op is not False)
+                    )
+                    if (row_is_operator
                             or row_kind != point_kind
                             or row_content != content):
                         raise ValueError(
@@ -26298,9 +26309,11 @@ class TortoiseSDK:
         ⛔ The LOCK SET IS THE UNION of every identity the claim can resolve
         on, never one string chosen between them: the content hash (always),
         the caller's `key` when supplied, and a caller-named `id` (an address:
-        two writes to one address must serialize). The stripes are acquired in
-        sorted order, so a key write and a content write of the same claim share
-        a stripe and the two concurrent writers #9879 describes serialize.
+        two writes to one address must serialize across kinds too, because
+        public.point's primary key is (org, graph, node_key), so address
+        identities are kind-independent). The stripes are acquired in sorted
+        order, so a key write and a content write of the same claim share a
+        stripe and the two concurrent writers #9879 describes serialize.
 
         ⛔ It wraps RATHER THAN REINDENTS the body: the body is ~2,000 lines and
         re-indenting it would bury a three-line concurrency fix in an unreviewable
@@ -26335,11 +26348,15 @@ class TortoiseSDK:
         _nested_props = _nested_props if isinstance(_nested_props, dict) else {}
         _raw_key = props.get("key", _nested_props.get("key"))
         _raw_id = props.get("id", _nested_props.get("id"))
+        _kind_probe = dict(_nested_props)
+        _kind_probe.update(props)
+        normalize_kind_aliases(_kind_probe)
+        _effective_kind = _kind_probe.get("pointKind") or kind
         _lock_identities = [str(_content_hash(content))]
         if isinstance(_raw_key, str) and _raw_key.strip():
             _lock_identities.append(str(_key_seek_term(_raw_key)))
         if _raw_id is not None:
-            _lock_identities.append(str(_raw_id))
+            _lock_identities.append(f"address:{_raw_id}")
         _pre_resolved_tags: tuple[dict, list[dict]] | None = None
         _raw_tags = props.get("tags")
         if _raw_tags is None and isinstance(props.get("props"), dict):
@@ -26373,7 +26390,8 @@ class TortoiseSDK:
             except Exception:
                 pass  # Graceful — embedding is optional
         with claim_write_locks(
-                str(getattr(self, "_graph_name", "") or ""), kind,
+                str(getattr(self, "_graph_name", "") or ""),
+                str(_effective_kind),
                 _lock_identities):
             _record_scope_state = {
                 "stack": contextlib.ExitStack(),
@@ -26552,6 +26570,7 @@ class TortoiseSDK:
         if any(_ka in props for _ka in kind_alias_spellings()):
             props = dict(props)
             normalize_kind_aliases(props)
+        _effective_kind = props.get("pointKind") or kind
         # #9964: NOW the effective kind is final — the positional `kind`, then
         # the props passthrough (which WINS over it, #5475/#9287), then the
         # nested MCP `props={…}` flatten. Report the layer disagreement from
@@ -26847,7 +26866,7 @@ class TortoiseSDK:
                 _rec_kind = _repaired_snapshot.get("pointKind") or _repaired_snapshot.get("kind")
                 if (
                     (_rec_content is not None and _rec_content != content)
-                    or (_rec_kind is not None and _rec_kind != kind)
+                    or (_rec_kind is not None and _rec_kind != _effective_kind)
                 ):
                     raise ValueError(
                         f"create_point: id={explicit_id!r} already exists in record "
@@ -26986,7 +27005,7 @@ class TortoiseSDK:
             ):
                 _guard = _rec_state["stack"].enter_context(
                     self._locked_record_dedup(
-                        point_kind=kind, content=content,
+                        point_kind=_effective_kind, content=content,
                         key=_supplied_key if _has_key else None,
                         explicit_id=explicit_id))
                 if _guard is not None and _guard.hit_id:
@@ -27083,7 +27102,7 @@ class TortoiseSDK:
             ):
                 _rec_hit = self._resolve_record_dedup_hit(
                     content,
-                    pointKind=kind,
+                    pointKind=_effective_kind,
                     key=_supplied_key if _has_key else None,
                     key_only=bool(existing_id),
                 )

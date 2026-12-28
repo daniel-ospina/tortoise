@@ -1266,8 +1266,14 @@ def claim_write_locks(graph_key: str = "", point_kind: str = "",
     A distributed lock is not claimed for arbitrary third-party stores.
     """
     keys = list(identities) or [""]
-    stripes = sorted({hash(f"{graph_key}\x00{point_kind}\x00{i}") % _LOCK_STRIPES
-                      for i in keys})
+    stripes = sorted({
+        # ``address:`` identities name a caller-supplied point id, which is a
+        # graph address independent of point_kind (public.point's key), so two
+        # writers on the same id under different kinds share a stripe.
+        hash(f"{graph_key}\x00{'' if i.startswith('address:') else point_kind}\x00{i}")
+        % _LOCK_STRIPES
+        for i in keys
+    })
     for idx in stripes:
         _LOCKS[idx].acquire()
     try:
@@ -1285,7 +1291,8 @@ def claim_write_lock(graph_key: str = "", point_kind: str = "",
     Thin single-identity wrapper over :func:`claim_write_locks`, kept as the
     exported primitive every existing caller and test names. The multi-identity
     door ``sdk._create_point`` uses ``claim_write_locks`` so a key/content or
-    id/content collision shares a stripe.
+    id/content collision shares a stripe; ``address:`` identities are
+    kind-independent because a caller-named id is a graph address.
     """
     with claim_write_locks(graph_key, point_kind, (identity,)):
         yield

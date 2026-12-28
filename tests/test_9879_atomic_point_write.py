@@ -361,7 +361,7 @@ class _FakeCursor:
                 row = None
             self._row = ((row["node_key"], row.get("content"),
                           row.get("point_kind"),
-                          bool(row.get("is_operator")),
+                          row.get("is_operator"),
                           row.get("op_type"))
                          if row else None)
             return
@@ -918,6 +918,8 @@ def test_record_guard_hit_repairs_cache_miss(tmp_path, monkeypatch):
      "is_operator": False, "op_type": None},
     {"content": None, "point_kind": "statement",
      "is_operator": True, "op_type": "IMPL"},
+    {"content": None, "point_kind": "statement",
+     "is_operator": None, "op_type": "IMPL"},
 ])
 def test_explicit_id_occupied_by_different_row_refuses_mint(
         tmp_path, monkeypatch, occupied):
@@ -949,6 +951,63 @@ def test_explicit_id_occupied_by_different_row_refuses_mint(
         graph_rows = sdk._get_proj().g.query(
             "MATCH (n:Point {id:'shared-id'}) RETURN n.id").result_set
         assert graph_rows == [], graph_rows
+    finally:
+        sdk.close()
+
+
+def test_explicit_id_hybrid_point_row_folds_not_conflicts(
+        tmp_path, monkeypatch):
+    """A hybrid Point (is_operator=false + op_type) still folds by address."""
+    store, _conns, org, graph = _install_fake_record(monkeypatch)
+    sdk = _fake_record_armed_sdk(tmp_path, store, org, graph, fake="hybrid")
+    content = "9879 explicit id hybrid point row"
+    store.rows.append({
+        "graph_id": graph, "content": content, "key": None,
+        "node_key": "hybrid-id", "point_kind": "statement",
+        "is_operator": False, "op_type": "IMPL",
+    })
+    try:
+        point = sdk._create_point(
+            "statement", content, id="hybrid-id", dedup=True)
+        assert point.get("id") == "hybrid-id", point
+        assert len(store.rows) == 1, store.rows
+        assert _point_count(sdk, content) == 1
+    finally:
+        sdk.close()
+
+
+def test_explicit_id_props_kind_repeat_is_idempotent(
+        tmp_path, monkeypatch):
+    """A props pointKind is the record row's kind for id/conflict/lock keys."""
+    store, _conns, org, graph = _install_fake_record(monkeypatch)
+    sdk = _fake_record_armed_sdk(tmp_path, store, org, graph, fake="pkind")
+    lock_kinds: list[str] = []
+    real_lock = svc.claim_write_locks
+
+    def _spy_lock(graph_key: str = "", point_kind: str = "", identities=()):
+        lock_kinds.append(point_kind)
+        return real_lock(graph_key, point_kind, identities)
+
+    monkeypatch.setattr(svc, "claim_write_locks", _spy_lock)
+    key_kinds: list[str] = []
+    orig_keys = sdk._record_dedup_lock_keys
+
+    def _spy_keys(org_id, graph_id, point_kind, **kwargs):
+        key_kinds.append(point_kind)
+        return orig_keys(org_id, graph_id, point_kind, **kwargs)
+
+    sdk._record_dedup_lock_keys = _spy_keys
+    content = "9879 explicit id props pointKind repeat"
+    try:
+        first = sdk._create_point(
+            "claim", content, pointKind="statement", id="props-id", dedup=True)
+        second = sdk._create_point(
+            "claim", content, pointKind="statement", id="props-id", dedup=True)
+        assert first.get("id") == second.get("id") == "props-id"
+        assert len(store.rows) == 1, store.rows
+        assert store.rows[0]["point_kind"] == "statement"
+        assert lock_kinds and set(lock_kinds) == {"statement"}, lock_kinds
+        assert key_kinds and set(key_kinds) == {"statement"}, key_kinds
     finally:
         sdk.close()
 
@@ -1060,9 +1119,51 @@ def test_embedded_explicit_id_is_in_the_local_lock_identities(
         explicit = "1a2bdaa0000-abcdef123456"
         sdk._create_point("statement", "9879 local explicit id lock",
                           dedup=True, id=explicit)
-        assert any(explicit in ids for ids in seen), seen
+        assert any(explicit in ident for ids in seen for ident in ids), seen
     finally:
         sdk.close()
+
+
+def test_address_lock_identity_is_kind_independent():
+    """Same explicit id under different kinds shares one local stripe."""
+    import threading
+
+    addr = ""
+    for n in range(10_000):
+        cand = f"shared-addr-{n}"
+        if (hash(f"g\x00statement\x00address:{cand}") % svc._LOCK_STRIPES
+                != hash(f"g\x00decision\x00address:{cand}")
+                % svc._LOCK_STRIPES):
+            addr = cand
+            break
+    assert addr, "could not find an id whose kind-scoped stripes differ"
+    acquired = threading.Event()
+    release = threading.Event()
+
+    def _hold() -> None:
+        with svc.claim_write_locks("g", "statement", (f"address:{addr}",)):
+            acquired.set()
+            assert release.wait(5)
+
+    holder = threading.Thread(target=_hold)
+    holder.start()
+    assert acquired.wait(5)
+    entered = threading.Event()
+
+    def _wait() -> None:
+        with svc.claim_write_locks("g", "decision", (f"address:{addr}",)):
+            entered.set()
+
+    waiter = threading.Thread(target=_wait)
+    waiter.start()
+    try:
+        assert not entered.wait(0.2), (
+            "a different-kind writer on the same explicit id did not block")
+    finally:
+        release.set()
+        holder.join(5)
+        waiter.join(5)
+    assert entered.is_set()
 
 
 def test_claim_write_locks_acquires_stripes_in_sorted_order(monkeypatch):
@@ -1187,13 +1288,22 @@ def test_record_write_is_never_deferred_while_guard_tx_is_active(
 def test_record_dedup_lock_keys_cover_content_key_and_id():
     keys_content = TortoiseSDK._record_dedup_lock_keys(
         "org", "graph", "statement", content_hash="ch")
+    keys_content_dec = TortoiseSDK._record_dedup_lock_keys(
+        "org", "graph", "decision", content_hash="ch")
     keys_key = TortoiseSDK._record_dedup_lock_keys(
         "org", "graph", "statement", content_hash="ch", key="  K  ")
     keys_id = TortoiseSDK._record_dedup_lock_keys(
         "org", "graph", "statement", content_hash="ch", explicit_id="pid-1")
+    keys_id_dec = TortoiseSDK._record_dedup_lock_keys(
+        "org", "graph", "decision", content_hash="ch", explicit_id="pid-1")
     assert len(keys_content) == 1
     assert len(keys_key) == 2 and keys_key == sorted(keys_key)
     assert len(keys_id) == 2 and keys_id == sorted(keys_id)
+    # Content keys are kind-scoped; the address key is kind-independent.
+    assert keys_content != keys_content_dec
+    shared = set(keys_id) & set(keys_id_dec)
+    assert len(shared) == 1, (keys_id, keys_id_dec)
+    assert shared.isdisjoint(keys_content)
     # The same identity yields the same key (trimmed spelling included).
     assert TortoiseSDK._record_dedup_lock_keys(
         "org", "graph", "statement", content_hash="ch", key="K") == keys_key
