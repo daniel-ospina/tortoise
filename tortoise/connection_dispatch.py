@@ -435,13 +435,17 @@ _THOUSANDS_GROUP_RE = re.compile(r"(?<=\d),(?=\d{3}(?!\d))")
 #: Multi-letter dotted abbreviations (``e.g.``, ``i.e.``, ``U.S.``) contribute no
 #: tokens: with one-character tokens retained (#15656), their stray letters would
 #: otherwise enter the raw sequence and read as words between a subject and its
-#: cue. An initialism the sentence splitter left without its final period
-#: (``U.S``) and an initialism possessive (``U.S.'s``) are folded in too, so
-#: neither leaks a stray letter. A single-character value followed by a sentence
-#: period (``Option A.``) is NOT an initialism and stays a token.
-_DOTTED_INITIALISM_RE = re.compile(
-    r"\b(?:[A-Za-z]\.){2,}(?:['\u2019]s)?"
-    r"|\b(?:[A-Za-z]\.)+[A-Za-z](?:['\u2019]s)?\b")
+#: cue. One longest-match, boundary-aware pattern is shared by token
+#: normalisation and sentence splitting: punctuated forms first (``U.S.``,
+#: ``U.S.A.``), then unpunctuated forms with a final letter (``U.S``,
+#: ``U.S.A``), each with an optional possessive. A single-character value
+#: followed by a sentence period (``Option A.``) is NOT an initialism and
+#: stays a token.
+_INITIALISM_PATTERN = (
+    r"\b(?:[A-Za-z]\.){2,}(?:['\u2019]s)?(?![A-Za-z0-9])"
+    r"|\b(?:[A-Za-z]\.)+[A-Za-z](?:['\u2019]s)?\b"
+)
+_DOTTED_INITIALISM_RE = re.compile(_INITIALISM_PATTERN)
 
 
 def _normalise_token_text(text: str) -> str:
@@ -2379,11 +2383,12 @@ def _has_bare_retraction_or_anaphor_sentence(text: object) -> bool:
     norm = _normalize_width_and_fold(text)
     if not norm.strip():
         return False
-    sentences = [
-        (chunk, delim, toks, set())
-        for chunk, delim in _split_sentences(norm)
-        if (toks := _raw_token_seq(chunk))
-    ]
+    sentences = []
+    # Split case-preserved text: sentence-final initialism detection needs case.
+    for chunk_cased, delim in _split_sentences(_normalize_width(text)):
+        toks = _raw_token_seq(chunk_cased)
+        if toks:
+            sentences.append((chunk_cased.casefold(), delim, toks, set()))
     return _has_bare_retraction_or_anaphor_sentences(sentences)
 
 def _has_contest_word(tokens: Sequence[str]) -> bool:
@@ -2415,6 +2420,16 @@ _WIDTH_CHAR_RE = re.compile(r"[\u3000\uff01-\uffee]")
 _SLOW_SENT_KEY_RE = re.compile(r"[\n\u00df\u0149\u017f\u037e\u1e97\u1e9e\ufb01-\ufb06\u3000\uff01-\uffee]")
 
 
+def _normalize_width(text: object) -> str:
+    """Map only ``<wide>``/``<narrow>`` forms and compose NFC, preserving case."""
+    s = str(text or "")
+    if s.isascii():
+        return s
+    if _WIDTH_CHAR_RE.search(s):
+        s = s.translate(_WIDTH_TRANSLATE_TABLE)
+    return unicodedata.normalize("NFC", s)
+
+
 def _normalize_width_and_fold(text: object) -> str:
     """Map only ``<wide>``/``<narrow>`` forms, compose NFC, and casefold.
 
@@ -2422,12 +2437,7 @@ def _normalize_width_and_fold(text: object) -> str:
     half-width kana (``ｶﾞ`` -> ``ガ``) without collapsing symbols such as
     circled letters (``ⒶⒾ``) or superscripts (``²``).
     """
-    s = str(text or "")
-    if s.isascii():
-        return s.casefold()
-    if _WIDTH_CHAR_RE.search(s):
-        s = s.translate(_WIDTH_TRANSLATE_TABLE)
-    return unicodedata.normalize("NFC", s).casefold()
+    return _normalize_width(text).casefold()
 
 
 def _norm_ws_fold(text: object) -> str:
@@ -2517,7 +2527,9 @@ def _prepare_source_turns(
         all_tset: set[str] = set()
         has_retraction = False
         has_bare = False
-        for chunk, delim in _split_sentences(norm_raw_ws):
+        # Split case-preserved text: sentence-final initialism detection needs case.
+        for chunk_cased, delim in _split_sentences(_normalize_width(turn)):
+            chunk = chunk_cased.casefold()
             if fast_sent_keys:
                 ck = " ".join(chunk.split()).strip(" .!?;:\"'")
                 if ck:
@@ -2813,26 +2825,47 @@ _SENT_PROTECT_RE = re.compile(
     r"|\b(?:Inc|Ltd|Co|Corp|vs|Dr|Mr|Mrs|Ms|St|etc)\."
     r"|\b[ei]\.g\."
     r"|\b[ei]\.e\."
-    r"|(?P<initialism>\b(?:[A-Za-z]\.){2,})"
-    r"|\b(?:[A-Za-z]\.)+[A-Za-z]\b",
+    r"|(?P<initialism>" + _INITIALISM_PATTERN + r")",
     re.IGNORECASE,
 )
 _SENT_SPLIT_RE = re.compile(r"([.!?;]+|\n+)")
-#: An initialism's trailing period is a sentence boundary when it is followed by
-#: the end of the text, a line break, or an uppercase sentence opener (an optional
-#: closing quote/bracket may sit between). Otherwise it is inside the sentence.
-_INITIALISM_SENTENCE_FINAL_RE = re.compile(
-    r"[ \t]*(?:$|\n|[\"'\u201d\u2019)\]]*[ \t]*(?:$|\n|[A-Z]))"
-)
+#: An initialism's trailing period ends a sentence at EOF/a line break, or before
+#: an uppercase sentence opener when the text before it reads as a clause (so a
+#: modifier phrase like ``The U.S. Treasury`` stays one sentence). Otherwise the
+#: period is internal to the sentence and stays protected.
+_INITIALISM_HARD_FINAL_RE = re.compile(
+    r"[ \t]*(?:$|\n|[\"'\u201d\u2019)\]]*[ \t]*(?:$|\n))")
+_INITIALISM_OPENER_RE = re.compile(
+    r"[ \t]*[\"'\u201d\u2019)\]]*[ \t]*[\(\[]?[A-Z]")
+_SENT_SEGMENT_RE = re.compile(r"[.!?;]+|\n+")
+
+
+def _prefix_reads_as_clause(prefix: str) -> bool:
+    """Cheap signal that the text since the last boundary is a clause, not a fragment."""
+    seg = _SENT_SEGMENT_RE.split(prefix)[-1]
+    toks = _raw_token_seq(seg)
+    if any(t in _CLAUSE_VERB_HINTS or t in _CONTAINMENT_VERB_CUES for t in toks):
+        return True
+    last = len(toks) - 1
+    for i, tok in enumerate(toks):
+        if len(tok) >= 4 and tok.endswith(("ed", "ing")):
+            return True
+        if (i < last and len(tok) >= 4 and tok.endswith("s")
+                and not tok.endswith(("ss", "'s"))):
+            return True
+    return False
 
 
 def _replace_protected_dot(match: re.Match[str]) -> str:
     text = match.group(0)
-    if match.group("initialism") and _INITIALISM_SENTENCE_FINAL_RE.match(
-            match.string[match.end():]):
-        # Keep the trailing period unprotected so the sentence split happens;
-        # protect only the internal dots of the initialism.
-        return text[:-1].replace(".", "\u2024") + "."
+    if match.group("initialism") and text.endswith("."):
+        rest = match.string[match.end():]
+        if _INITIALISM_HARD_FINAL_RE.match(rest) or (
+                _INITIALISM_OPENER_RE.match(rest)
+                and _prefix_reads_as_clause(match.string[:match.start()])):
+            # Keep the trailing period unprotected so the sentence split happens;
+            # protect only the internal dots of the initialism.
+            return text[:-1].replace(".", "\u2024") + "."
     return text.replace(".", "\u2024")
 
 
@@ -2962,11 +2995,14 @@ def _item_blocks_cooccurrence_containment(
                 (ps.chunk, ps.delim, has_part, has_container, ps.has_cue)
             )
     else:
-        sentences = [
-            (chunk, delim, toks, _token_set_with_possessives(toks))
-            for chunk, delim in _split_sentences(norm_text)
-            if (toks := _raw_token_seq(chunk))
-        ]
+        sentences = []
+        # Split case-preserved text: sentence-final initialism detection needs case.
+        for chunk_cased, delim in _split_sentences(_normalize_width(item_text)):
+            toks = _raw_token_seq(chunk_cased)
+            if toks:
+                sentences.append((
+                    chunk_cased.casefold(), delim, toks,
+                    _token_set_with_possessives(toks)))
         if not sentences:
             return False
         item_tset = frozenset().union(*(tset for _, _, _, tset in sentences))

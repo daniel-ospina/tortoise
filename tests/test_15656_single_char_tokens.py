@@ -8,6 +8,7 @@ restatement. And a thousands-grouped number lost its leading digit (``2,000`` ->
 from __future__ import annotations
 
 from tortoise.connection_dispatch import (
+    _build_source_sentence_index,
     _cased_tokens,
     _content_tokens,
     _mentions_name,
@@ -83,6 +84,15 @@ def test_dotted_abbreviations_do_not_inject_sentence_tokens() -> None:
         "the", "policy", "contains", "quickstart"]
     assert _sentence_tokens("Hosted in the U.S, and more.") == [
         ["Hosted", "in", "the", "and", "more"]]
+    assert _sentence_tokens(
+        "The U.S. Treasury contains Quickstart."
+    ) == [["The", "Treasury", "contains", "Quickstart"]]
+    assert _tokenise("U.S.A cost") == ["cost"]
+    assert _tokenise("U.S.A's") == []
+    assert _sentence_tokens("A.B.C. Next") == [["Next"]]
+    assert _sentence_tokens("U.S.A, and more") == [["and", "more"]]
+    assert "platform teams shipped it" in _build_source_sentence_index(
+        ["The service is hosted in the U.S. Platform teams shipped it."])
 
 
 def test_preposition_before_a_multi_token_container_is_not_a_subject() -> None:
