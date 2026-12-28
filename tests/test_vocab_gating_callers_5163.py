@@ -476,6 +476,26 @@ class TestCaller3HostedCommitDoor:
         r = _post(client, _commit_payload(DEV_POINT))
         assert r.status_code == 200, r.text
 
+    def test_door_reports_an_uninstalled_subject_pack_kind_as_subject_kind(
+            self, client):
+        """The refusal's `property` is the caller's catalog axis, not the
+        approval-set answer: an uninstalled pack SUBJECT subtype
+        (`product-strategy:customer`) must be named `subjectKind`, not
+        re-labelled `objectKind` because its namespace was gated out."""
+        from tests.test_commit_schema import _finalize, _raw_payload
+
+        _seed_install(DEV)
+        payload = _finalize(_raw_payload(
+            points=[],
+            entities=[{"name": "Acme", "kind": "product-strategy:customer",
+                       "passes_frequency_gate": True}],
+            session_id="s2"))
+        r = _post(client, payload)
+        assert r.status_code == 422, r.text
+        body = r.json()["detail"]
+        assert body.get("error_code") == "KIND_NAMESPACE_NOT_INSTALLED", body
+        assert body.get("property") == "subjectKind", body
+
     def test_door_keeps_the_union_when_there_are_no_records(self, client):
         """#2714 indicator 3 at the door: no ``:PackInstall`` records ⇒ union.
 
@@ -902,3 +922,190 @@ class TestCaller4SdkCaptureMaster:
         assert "product-strategy:customer" not in master.get("pack_kinds", {}), \
             "a core-only graph's commit prompt must not carry pack kinds"
         assert master.get("objects"), "the core vocabulary must survive"
+
+
+# ══════════════════════════════════════════════════════════════════════════
+# 5. #5163 residual — the kind→layer lookup (kind_layers) was catalog-union
+# ══════════════════════════════════════════════════════════════════════════
+
+class TestCaller5KindLayerLookupGate:
+    """`kind_layers.section_of` / `entity_route` must honor the graph's
+    installed-pack set (#5163). The class + routing helpers default to the
+    catalog union (None), and the write doors pass the graph's set so a kind
+    from a pack the graph does not install cannot decide a node's label."""
+
+    def test_section_and_route_are_gated_by_installed_namespaces(self):
+        from tortoise.kind_layers import entity_route, section_of
+
+        # Fixture premise: the catalog union really carries these pack kinds
+        # (both a pack object kind and a pack subject kind).
+        assert section_of("marketing:campaign") == "objects"
+        assert entity_route("marketing:campaign") == "object"
+        assert entity_route("product-strategy:customer") == "subject"
+
+        # A dev-only graph's partition excludes both uninstalled packs.
+        assert section_of("marketing:campaign", installed_namespaces={DEV}) is None
+        assert entity_route("marketing:campaign",
+                            installed_namespaces={DEV}) is None
+        assert entity_route("product-strategy:customer",
+                            installed_namespaces={DEV}) is None
+
+        # Installing the owning pack restores the answer; core is never gated.
+        assert entity_route("marketing:campaign",
+                            installed_namespaces={MARKETING}) == "object"
+        assert entity_route("product-strategy:customer",
+                            installed_namespaces={"product-strategy"}) == "subject"
+        assert entity_route("core:team", installed_namespaces=set()) == "subject"
+
+    def test_the_sdk_router_does_not_refile_an_uninstalled_packs_kind(self):
+        from tortoise.kind_layers import declared_layers, routing_layers
+        from tortoise.sdk import _kind_layer_note
+
+        # Ungated (catalog union) the marketing object kind routes a subject
+        # write to the object layer — the pre-fix behavior.
+        assert routing_layers("marketing:campaign") == frozenset({"object"})
+        door, note = _kind_layer_note("subject",
+                                      {"objectKind": "marketing:campaign"})
+        assert door == "object"
+        assert note and note["code"] == "kind_layer_routed"
+
+        # With the graph's gate the uninstalled kind contributes nothing, so
+        # the write keeps the layer the caller asked for and is not re-filed.
+        assert declared_layers(
+            "marketing:campaign", installed_namespaces={DEV}) == frozenset()
+        door, note = _kind_layer_note(
+            "subject", {"objectKind": "marketing:campaign"},
+            installed_namespaces={DEV})
+        assert door == "subject"
+        assert note is None
+        # The installed-namespace gate is per graph: installing marketing
+        # restores the routing decision for THAT graph only.
+        door, note = _kind_layer_note(
+            "subject", {"objectKind": "marketing:campaign"},
+            installed_namespaces={MARKETING})
+        assert door == "object"
+
+    def test_sdk_write_door_refuses_under_the_declared_property(self, tmp_path):
+        """The door's own refusal must name the property the caller wrote.
+
+        Before the gate reached `_kind_layer_note`, the subject write below was
+        re-filed to `objectKind` BEFORE the approval gate refused it — a label
+        decision made from vocabulary this graph never installed. FAIL-ON: the
+        refusal's `objectKind='marketing:campaign'` spelling; REACHABLE: an
+        actual embedded SDK graph narrowed to `dev` via `set_graph_packs`.
+        """
+        from tortoise.pack_state import set_graph_packs
+        from tortoise.sdk import TortoiseSDK
+
+        sdk = TortoiseSDK(db_path=str(tmp_path / "gate5163.db"),
+                          namespace="test_gate_5163")
+        try:
+            set_graph_packs(sdk, packs=[{"namespace": DEV}],
+                            expected_revision=0, updated_by="test")
+            with pytest.raises(Exception) as exc:
+                sdk.create_entity("subject", "Campaign Beta",
+                                  subjectKind=MARKETING_OBJECT)
+            msg = str(exc.value)
+            assert "subjectKind='marketing:campaign'" in msg, msg
+            assert "objectKind='marketing:campaign'" not in msg, msg
+            # Nothing was stored (the refusal is pre-write).
+            rows = sdk._get_proj().g.query(
+                "MATCH (n:Subject) WHERE n.name = 'Campaign Beta' "
+                "RETURN count(n)").result_set
+            assert rows and rows[0][0] == 0
+        finally:
+            sdk.close()
+
+    def test_validate_bundle_does_not_pay_a_graph_scan_per_core_entity(
+            self, tmp_path, monkeypatch):
+        """The bundle validator must not run the O(nodes) pack scan per item
+        for core kinds — the gate is resolved at most once and only when an
+        item actually names a pack kind."""
+        import tortoise.pack_state as ps
+        from tortoise.pack_state import set_graph_packs
+        from tortoise.sdk import TortoiseSDK
+
+        sdk = TortoiseSDK(db_path=str(tmp_path / "bundle_gate.db"),
+                          namespace="test_bundle_gate_5163")
+        try:
+            set_graph_packs(sdk, packs=[{"namespace": DEV}],
+                            expected_revision=0, updated_by="test")
+            calls: list[int] = []
+            real = ps.graph_kind_namespaces
+
+            def _counting(g):
+                calls.append(1)
+                return real(g)
+
+            monkeypatch.setattr(ps, "graph_kind_namespaces", _counting)
+            bundle = {"entities": [
+                {"type": "object", "name": f"Entity {i}",
+                 "objectKind": "core:Project"}
+                for i in range(10)]}
+            sdk._validate_bundle(bundle)
+            assert calls == [], f"core-only bundle paid {len(calls)} graph scans"
+            # The pack-kind half: the gate is resolved ONCE per bundle (not
+            # per item) — a mutant resolving it per item makes this 3.
+            calls.clear()
+            pack_bundle = {"entities": [
+                {"type": "object", "name": f"Code {i}",
+                 "objectKind": "dev:code"}
+                for i in range(3)]}
+            sdk._validate_bundle(pack_bundle)
+            assert len(calls) == 1, (
+                f"pack-kind bundle paid {len(calls)} graph scans, expected 1")
+        finally:
+            sdk.close()
+
+    def test_validate_bundle_stays_fail_open_on_a_raising_kind_probe(
+            self, tmp_path):
+        """The advisory gate probe must not refuse/raise a bundle write (#1934).
+
+        `_landing_entity_label` wraps its relay in try/except so a raising
+        `__str__` on a layer-kind value falls back to the declared label; the
+        gate check must share that fail-open posture.
+        """
+        from tortoise.pack_state import set_graph_packs
+        from tortoise.sdk import TortoiseSDK
+
+        class _BadStr:
+            def __str__(self):
+                raise RuntimeError("boom")
+
+        class _BadStrip(str):
+            def strip(self):
+                raise RuntimeError("strip-boom")
+
+        sdk = TortoiseSDK(db_path=str(tmp_path / "bundle_badstr.db"),
+                          namespace="test_bundle_badstr_5163")
+        try:
+            set_graph_packs(sdk, packs=[{"namespace": DEV}],
+                            expected_revision=0, updated_by="test")
+            violations = sdk._validate_bundle({
+                "entities": [{"type": "object", "name": "E1",
+                              "objectKind": _BadStr()}],
+            })
+            assert isinstance(violations, list)
+            # The ref/connection path reaches `_bundle_endpoint_identities`,
+            # which must stay fail-open on the same raising kind too.
+            # The snake spelling preserves the str subclass through the relay,
+            # so this exercises the `_props_name_pack_kind` guard itself.
+            for _kind_key, _bad_kind in (
+                    ("objectKind", _BadStr()),
+                    ("object_kind", _BadStrip("dev:code"))):
+                violations = sdk._validate_bundle({
+                    "points": [
+                        {"ref": "p1", "content": "claim one"},
+                        {"ref": "p2", "content": "claim two"},
+                    ],
+                    "entities": [{"ref": "e1", "type": "object", "name": "E1",
+                                  _kind_key: _bad_kind,
+                                  "canonical_name": "Acme Corp"}],
+                    "connections": [
+                        {"from": "e1", "to": "p1", "operator": "IMPL"},
+                        {"from": "e1", "to": "p2", "operator": "IMPL"},
+                    ],
+                })
+                assert isinstance(violations, list)
+        finally:
+            sdk.close()
