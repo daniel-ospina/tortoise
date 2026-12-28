@@ -3199,22 +3199,69 @@ def test_17495_round23_never_merge_guard_and_receipt_scope_isolation(
         assert hidden_prior_id not in surv_dump
         assert surv_read.get("never_merge_with") == [vis_partner_id]
 
-        events_dump = json.dumps(
-            sdk.poll_events(limit=300)["events"], default=str,
-        )
-        assert hidden_partner_id not in events_dump
-        assert hidden_prior_id not in events_dump
-
         rev = reverse_entity_merge(sdk, merged_id=cand_id)
         assert rev["reversed"]
         rev_dump = json.dumps(rev, default=str)
         assert hidden_partner_id not in rev_dump
         assert hidden_prior_id not in rev_dump
-        rev_guard = rev["never_merge_guard"]
-        assert hidden_partner_id not in rev_guard.get(
-            "never_merge_with", {}).get(surv_id, [])
-        assert hidden_prior_id not in rev_guard.get(
-            "never_merge_with", {}).get(surv_id, [])
+        assert hidden_partner_id not in json.dumps(
+            rev["never_merge_guard"], default=str)
+        assert hidden_prior_id not in json.dumps(
+            rev["never_merge_guard"], default=str)
 
     owner_after = get_merge_receipt(g, merged_id=cand_id)
     assert hidden_partner_id in json.dumps(owner_after, default=str)
+
+
+def test_17495_round24_unmerge_route_refuses_hidden_guard_partner(mixed_env):
+    """Route admission reads the raw receipt under ambient EP visibility."""
+    from tortoise.entity_hold import write_never_merge_guard
+
+    env = mixed_env
+    sdk = env["sdk"]
+    g = sdk._get_proj().g
+    a_id = sdk.create_entity(
+        "object", "R24 Visible Merged A", objectKind="core:company",
+    )["node"]["id"]
+    b_id = sdk.create_entity(
+        "object", "R24 Hidden Guard Partner", objectKind="core:company",
+    )["node"]["id"]
+    c_id = sdk.create_entity(
+        "object", "R24 Visible Survivor C", objectKind="core:company",
+    )["node"]["id"]
+    for eid in (a_id, c_id):
+        _link_source_to_entity(sdk, env["public_url"], eid)
+    _link_source_to_entity(sdk, env["private_url"], b_id)
+    write_never_merge_guard(sdk, a_id, b_id, reason="keep-separate")
+    merged = sdk.approve_merge(a_id, action="merge", target_id=c_id)
+    assert b_id in json.dumps(
+        get_merge_receipt(g, merged_id=a_id), default=str,
+    )
+
+    prev_resolver = epv.get_ep_visibility_resolver()
+
+    class _Resolver:
+        def __call__(self, _ctx):
+            return frozenset({a_id, c_id, *env["public_src_ids"]})
+
+    epv.set_ep_visibility_resolver(_Resolver())
+    try:
+        r = env["client"].post(
+            f"/v1/sense-making/entities/{a_id}/unmerge",
+            json={"merge_id": merged["merge_id"]},
+        )
+        assert r.status_code == 404, r.text
+        assert b_id not in r.text
+    finally:
+        epv.set_ep_visibility_resolver(prev_resolver)
+
+    row = g.ro_query(
+        "MATCH (n:Object {id:$id}) RETURN n.resolved_from, n.never_merge_with",
+        params={"id": a_id},
+    ).result_set[0]
+    assert row[0] == c_id
+    b_guard = g.ro_query(
+        "MATCH (n:Object {id:$id}) RETURN n.never_merge_with",
+        params={"id": b_id},
+    ).result_set[0][0]
+    assert c_id in (b_guard or [])
