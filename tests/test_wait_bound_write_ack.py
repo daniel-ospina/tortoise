@@ -361,11 +361,10 @@ def test_the_unsafe_rule_speaks_about_the_CALL_never_the_operation():
         " where the registry declares the operation idempotent")
     # the SAFE rule MAY name the operation: it is reachable only when the
     # declaration AND the arguments both hold. It must also name the CONDITION its
-    # promise rests on — the registry's flag is a SEQUENTIAL claim, and the dedup
-    # is a check-then-write with no uniqueness guard, so a retry that overlaps the
-    # abandoned write can mint a second row (measured: 14 of 20 rounds on the
-    # embedded lane, identical content_hash; the absent fourth precondition of
-    # #5064 = #9879).
+    # promise rests on — the registry's flag is a SEQUENTIAL claim, and the rule
+    # prose is the shipped wire contract: even after #9879 made the point write
+    # atomic, an abandoned attempt's outcome is not reported to the caller
+    # (#13173) and `checkpoint`'s pre-read is not itself a uniqueness guard.
     safe_rule = ms._WAIT_BOUND_RETRY_RULE_SAFE
     assert "converges when repeated" in safe_rule
     assert "may still be in flight" in safe_rule, (
