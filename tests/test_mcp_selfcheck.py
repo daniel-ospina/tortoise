@@ -6284,3 +6284,89 @@ def test_corrupt_pe_zip_central_directory_abstains(project, tmp_path):
     })
     verdict = mcp_selfcheck.classify("pi", project_dir=project)
     assert verdict.status == mcp_selfcheck.RESOLVES_UNPROBED, verdict.line()
+
+
+def test_unverified_python_alias_and_compile_time_syntax_error_launchers_abstain(
+        project, tmp_path, monkeypatch):
+    """#17674 R11: non-probed `-m` interpreter alias and compile-time SyntaxError launchers abstain."""
+    import io
+    import venv
+    import zipfile
+
+    empty_venv = tmp_path / "empty-venv"
+    venv.EnvBuilder(with_pip=False, symlinks=True).create(empty_venv)
+    empty_py = empty_venv / "bin" / "python"
+    alias_py = empty_venv / "bin" / "python-3.12"
+    alias_py.symlink_to("python")
+
+    bad_body = (
+        "return\n"
+        "import sys\n"
+        "from tortoise.mcp_bridge import main\n"
+        "if __name__ == '__main__':\n"
+        "    sys.exit(main())\n"
+    )
+    bad_script = tmp_path / "bad-return" / "tortoise-mcp-bridge"
+    bad_script.parent.mkdir()
+    bad_script.write_text(f"#!{sys.executable}\n{bad_body}", encoding="utf-8")
+    bad_script.chmod(0o755)
+
+    bad_zip = io.BytesIO()
+    with zipfile.ZipFile(bad_zip, "w") as zf:
+        zf.writestr("__main__.py", "return\nfrom tortoise.mcp_bridge import main\nmain()\n")
+    bad_pe = tmp_path / "bad-pe-return" / "tortoise-mcp-bridge.exe"
+    bad_pe.parent.mkdir()
+    bad_pe.write_bytes(_synthetic_pe_with_rcdata({
+        "UV_TRAMPOLINE_KIND": b"\x01",
+        "UV_PYTHON_PATH": str(sys.executable).encode(),
+        "UV_SCRIPT_DATA": bad_zip.getvalue(),
+    }))
+    bad_pe.chmod(0o755)
+
+    server = HTTPServer(("127.0.0.1", 0), _Ok)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        monkeypatch.setenv("TORTOISE_MCP_URL",
+                           f"http://127.0.0.1:{server.server_port}/mcp")
+        monkeypatch.setenv("TORTOISE_API_KEY", "tt_x-17674")
+
+        # 1a. Control: standard `python` basename is probed -> python-lacks-tortoise (1).
+        res_std = harness_onboard.onboard(
+            "pi", project_dir=project, python=str(empty_py), hooks=False
+        )
+        assert not res_std.ok
+        assert res_std.verdict is not None
+        assert res_std.verdict.status == mcp_selfcheck.PYTHON_LACKS_TORTOISE, res_std.verdict.line()
+        assert not (project / "AGENTS.md").exists()
+
+        # 1b. Non-matching alias `python-3.12` is not probed -> must abstain (3), never OK.
+        res_alias = harness_onboard.onboard(
+            "pi", project_dir=project, python=str(alias_py), hooks=False
+        )
+        assert not res_alias.ok
+        assert res_alias.verdict is not None
+        assert res_alias.verdict.status == mcp_selfcheck.RESOLVES_UNPROBED, res_alias.verdict.line()
+        assert res_alias.verdict.exit_code == 3
+        assert not (project / "AGENTS.md").exists()
+
+        # 2a. POSIX script with top-level `return` (compile-time SyntaxError) -> abstain (3).
+        res_ret = harness_onboard.onboard(
+            "pi", project_dir=project, python=str(bad_script), hooks=False
+        )
+        assert not res_ret.ok
+        assert res_ret.verdict is not None
+        assert res_ret.verdict.status == mcp_selfcheck.RESOLVES_UNPROBED, res_ret.verdict.line()
+        assert not (project / "AGENTS.md").exists()
+
+        # 2b. uv Windows PE trampoline with top-level `return` in `__main__.py` -> abstain (3).
+        res_pe = harness_onboard.onboard(
+            "pi", project_dir=project, python=str(bad_pe), hooks=False
+        )
+        assert not res_pe.ok
+        assert res_pe.verdict is not None
+        assert res_pe.verdict.status == mcp_selfcheck.RESOLVES_UNPROBED, res_pe.verdict.line()
+        assert not (project / "AGENTS.md").exists()
+    finally:
+        server.shutdown()
+        server.server_close()

@@ -3426,6 +3426,7 @@ def _body_invokes_bridge_main(source: bytes) -> bool:
         return False
     try:
         tree = ast.parse(source)
+        compile(tree, "<launcher>", "exec")
     except (SyntaxError, ValueError, TypeError, RecursionError, MemoryError):
         return False
 
@@ -5906,11 +5907,13 @@ def _unverified_bridge_launcher(harness: str, project_dir: Path | None = None) -
         )
         return launcher is None or not launcher.invokes_bridge_main
     args = entry.get("args")
-    if isinstance(args, list) and "-m" in args and _looks_like_python(cmd):
+    if isinstance(args, list) and "-m" in args:
         m_idx = args.index("-m")
         module = args[m_idx + 1:] if len(args) > m_idx + 1 else []
         module_name = module[0] if module and isinstance(module[0], str) else ""
         if module_name == "tortoise.mcp_bridge":
+            if not _looks_like_python(cmd):
+                return True
             pre_m = [str(a) for a in args[:m_idx]]
             if pre_m and _extract_python_flags(pre_m) is None:
                 return True
