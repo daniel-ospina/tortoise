@@ -103,7 +103,12 @@ def test_hook_source_record_survives_linked_worktree_removal(
     if layout == "main_without_package":
         (main / "tortoise" / "__init__.py").unlink()
 
-    hi._record_hook_src_dir(home)
+    with monkeypatch.context() as config_env:
+        if layout in ("separate", "separate_dotgit"):
+            config_env.setenv("GIT_CONFIG_COUNT", "1")
+            config_env.setenv("GIT_CONFIG_KEY_0", "core.worktree")
+            config_env.setenv("GIT_CONFIG_VALUE_0", str(linked))
+        hi._record_hook_src_dir(home)
     subprocess.run([*git, "worktree", "remove", str(linked)], check=True)
 
     recorded_source = Path(record.read_text(encoding="utf-8").strip())

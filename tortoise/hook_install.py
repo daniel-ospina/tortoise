@@ -424,7 +424,10 @@ def _record_hook_src_dir(home: Path | None = None) -> None:
 def _main_hook_checkout(source: Path) -> Path | None:
     """Find the main checkout of a source with a Git indirection file."""
     env = os.environ.copy()
-    for key in ("GIT_DIR", "GIT_COMMON_DIR", "GIT_WORK_TREE"):
+    for key in (
+        "GIT_DIR", "GIT_COMMON_DIR", "GIT_WORK_TREE", "GIT_CONFIG",
+        "GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS",
+    ):
         env.pop(key, None)
     git = ["git", "-C", str(source)]
     try:
@@ -464,7 +467,8 @@ def _main_hook_checkout(source: Path) -> Path | None:
         configured = subprocess.run(
             ["git", "--git-dir", str(common_dir), "config", "--show-scope",
              "--path", "--get", "core.worktree"],
-            env=env, capture_output=True, timeout=3,
+            env={**env, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"},
+            capture_output=True, timeout=3,
         )
         if configured.returncode not in (0, 1):
             return None
