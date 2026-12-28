@@ -933,6 +933,7 @@ class TestExportSupabase:
         assert event["resource_type"] == "team"
         assert event["detail"]["status"] == "allowed"
         assert event["detail"]["reason"] == "allowed"
+        assert event["detail"]["reauth_at"]
 
 
 # ═══════════════════════════════════════════════════════════════════════════

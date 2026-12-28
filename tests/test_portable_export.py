@@ -1079,6 +1079,7 @@ def test_hosted_export_requires_fresh_step_up_and_ignores_client_flags(
     assert all(e["actor_user_id"] == OWNER_UID for e in refused)
     assert all(e["detail"]["reason"] == "reauth_required" for e in refused)
     assert all(e["detail"]["reauth_at"] == stale for e in refused)
+    assert {e["detail"]["format"] for e in refused} == {"jsonld", "turtle"}
     assert any(e["detail"]["graph_id"] == "g-custom-2" for e in refused)
 
     # Missing server-verified timestamp also fails closed.
@@ -1109,6 +1110,9 @@ def test_hosted_export_step_up_window(hosted_export_client, monkeypatch):
     assert len(allowed) == 2
     assert all(e["detail"]["reauth_at"] == fresh_ts for e in allowed)
     assert all(e["detail"]["reason"] == "allowed" for e in allowed)
+    by_op = {e["operation"]: e["detail"] for e in allowed}
+    assert by_op["team_export"]["graph_id"] is None
+    assert by_op["graph_export"]["graph_id"] == "g-custom-2"
 
     stale_admin, _ = _admin_at(950)
     monkeypatch.setattr(ha_mod, "_identity_admin_user", stale_admin)
@@ -1117,9 +1121,14 @@ def test_hosted_export_step_up_window(hosted_export_client, monkeypatch):
     assert r.json()["code"] == "REAUTH_REQUIRED"
 
 
-def test_hosted_export_forbids_non_owner_with_typed_code(hosted_export_client):
-    """#17584: non-owner gets 403 EXPORT_FORBIDDEN even with a fresh session."""
+def test_hosted_export_forbids_non_owner_with_typed_code(hosted_export_client, monkeypatch):
+    """#17584: non-owner gets 403 EXPORT_FORBIDDEN even with a fresh session,
+    and still EXPORT_FORBIDDEN (not REAUTH_REQUIRED) when the session is stale."""
     tc, _fake, _db_path, audit_events = hosted_export_client
+    monkeypatch.setattr(
+        ha_mod, "_identity_admin_user",
+        lambda uid: {"id": uid, "last_sign_in_at": "2020-01-01T00:00:00+00:00"},
+    )
     app.dependency_overrides[get_current_user] = lambda: {"user_id": MEMBER_UID}
     for url in (
         f"/v1/organizations/{ORG_ID}/export?format=jsonld",
@@ -2763,6 +2772,7 @@ def test_hosted_graph_export_defaults_to_the_tortoise_format(hosted_export_clien
         and e["detail"].get("format") == "tortoise"
         and e["detail"].get("status") == "allowed"
         and e["detail"].get("reason") == "allowed"
+        and e["detail"].get("graph_id") == "g-custom-2"
         for e in audit_events
     )
 
