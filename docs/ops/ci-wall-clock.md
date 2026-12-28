@@ -868,7 +868,7 @@ matrices**: `manifest-integrity`, `surface-guard` and `workflow-lint` carry no `
 and `test-concurrency-falkor`, `packs-compile`, `test-track-b`, `test-d14-hosted-api` and
 `test-record-postgres` need only `changes` — the same trigger the three matrices wait on.
 (`changes` is itself a fourth `needs:`-less job and is excluded from the 8 deliberately: the
-matrices wait on it, so it cannot overlap them.) On a full selection a PR therefore **requests 39
+matrices wait on it, so it cannot overlap them.) On a full selection a PR therefore **requests 40
 jobs** (29 matrix legs + 11 non-matrix — the 12th, `canary-streak`, is `push`-gated), of which at
 most **17 can be in flight at once** (9 capped matrix slots + the 8 eligible non-matrix). **The
 pool does not bound that** — it bounds only the subset that lands on it. `test` and
