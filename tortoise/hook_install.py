@@ -71,14 +71,13 @@ import re
 import shlex
 import shutil
 import stat
+import subprocess
 import sys
 import tempfile
 import unicodedata
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal
-
-from tortoise.project_routing import _read_git_path, checkout_roots
 
 #: The marker token.  A canonical marker is a column-0 comment line of the
 #: form ``# tortoise-hook-version: <int>`` (shell) or
@@ -398,19 +397,16 @@ def _record_hook_src_dir(home: Path | None = None) -> None:
     target = base / HOOK_SRC_DIR_RELPATH
     try:
         source = Path(__file__).resolve().parent.parent
-        roots = checkout_roots(source)
-        if next(roots, None) == source:
-            main = next(roots, None)
-            git_dir = _read_git_path(source / ".git", b"gitdir: ")
-            if main is not None and (main / "tortoise" / "__init__.py").is_file():
-                source = main
-            elif git_dir is not None and (source / git_dir / "commondir").is_file():
+        if (source / ".git").is_file():
+            main = _main_hook_checkout(source)
+            if main is None:
                 logging.getLogger(__name__).warning(
                     "Cannot record a durable hook source from %s. "
                     "Run the hook installer from a stable Tortoise installation "
                     "to refresh %s.", source, target,
                 )
                 return
+            source = main
         text = str(source) + "\n"
         if target.is_file() and target.read_text(encoding="utf-8") == text:
             return
@@ -423,6 +419,29 @@ def _record_hook_src_dir(home: Path | None = None) -> None:
         # `tortoise install` / `hooks upgrade` tracebacked AFTER the hooks
         # were written (#3999, #4314).
         pass
+
+
+def _main_hook_checkout(source: Path) -> Path | None:
+    """Find the main checkout of a source with a Git indirection file."""
+    env = os.environ.copy()
+    for key in ("GIT_DIR", "GIT_COMMON_DIR", "GIT_WORK_TREE"):
+        env.pop(key, None)
+    try:
+        output = subprocess.run(
+            ["git", "-C", str(source), "worktree", "list", "--porcelain", "-z"],
+            env=env, capture_output=True, check=True, timeout=3,
+        ).stdout
+    except (OSError, subprocess.SubprocessError):
+        return None
+    # Git lists the main worktree first. A bare repository has a first record
+    # too, but no main checkout. NUL delimiters preserve paths with whitespace.
+    first = output.split(b"\0\0", 1)[0].split(b"\0")
+    if not first[0].startswith(b"worktree ") or b"bare" in first[1:]:
+        return None
+    main = Path(os.fsdecode(first[0][len(b"worktree "):]))
+    if not main.is_absolute() or not (main / "tortoise" / "__init__.py").is_file():
+        return None
+    return main
 
 
 def _record_hook_src_dir_best_effort(home: Path | None = None) -> None:

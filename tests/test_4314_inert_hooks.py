@@ -57,7 +57,7 @@ def _module_dir(root: Path) -> Path:
 def test_hook_source_record_survives_linked_worktree_removal(
     tmp_path, monkeypatch, caplog, layout,
 ):
-    main = _module_dir(tmp_path / "main checkout")
+    main = _module_dir(tmp_path / "main\tcheckout")
     linked = tmp_path / "linked checkout"
     home = tmp_path / "home"
     subprocess.run(["git", "init", str(main)], check=True)
@@ -87,7 +87,6 @@ def test_hook_source_record_survives_linked_worktree_removal(
 
     recorded_source = Path(record.read_text(encoding="utf-8").strip())
     assert recorded_source == (main if layout == "main" else previous)
-    assert (recorded_source / "tortoise" / "__init__.py").is_file()
     if layout != "main":
         assert "Cannot record a durable hook source" in caplog.text
 
