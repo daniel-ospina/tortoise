@@ -4388,6 +4388,7 @@ surfaces:
   - test_16668_altitude_residency.py
   - test_16668_structural_grounding.py
   - test_16672_probabilistic_supersession.py
+  - test_17493_out_of_order_backfill_reconciliation.py
   - test_16673_entity_criteria_and_decision_ui.py
   - test_16675_create_entity_and_event_search_latency.py
   - test_16684_embed_seam_interactive_priority.py
@@ -14831,6 +14832,8 @@ tier1:
 # ── #9017 (2026-10-18): the slow pool's weights and its leg split are MEASURED
 #
 slow_files:
+# All 24 ingestion orders and journal rebuilds use private FalkorDB graphs.
+- test_17493_out_of_order_backfill_reconciliation.py
 # #10194: this list is a DECLARATION (the file exists, is slow, and needs a
 # `durations` weight + a classification), not the leg membership. The legs run
 # `slow_gating_files()` — this list minus `carve_out` minus the non-gating lane —
@@ -15639,6 +15642,9 @@ durations:
   test_15597_index_placement.py: 0.1  # new in #15597 (this PR), flat DEFAULT_FAST_WEIGHT until a sweep measures it; the row must EXIST because the `core` registration puts the file in `fast_pool()` and `--integrity` stays green over an absent row. `tools/ci_timing.py --refresh-durations` replaces it from the first push-to-main junit sweep. No local seconds figure is quoted on purpose. — ci-timing junit-census+top-15 2026-12-14 (run 49196071237); was 0.2
   test_10297_deleted_session_record_turns.py: 2.2  # new in #10297 (this PR), flat weight until a push-to-main junit sweep measures it — a file a PR ADDS cannot carry a CI reading (#3400/#4348), and this map forbids a LOCAL seconds figure as a shard-layout input (#2818/#3419). The row must EXIST, not merely default ("a default is not a reading"): the `api` + `core` registrations above put the file in `fast_pool()`. What the weight covers is three functional items on a throwaway embedded DB + temp journal — the real `DELETE /v1/sessions/{id}` route with the record seam stubbed (turn-key enumeration, the fold's identity-parent + row delete, the dedup against a legacy graph turn node), the graph-store lane's no-record-read arm, and the record-outage arm — no Postgres, no FalkorDB server, no model. `tools/ci_timing.py --refresh-durations` replaces it from the first push-to-main junit sweep that includes the file. ⛔ No case count is quoted on purpose — it moves with every review round. — ci-timing junit-census+top-15 2026-12-14 (run 49196071237); was 8.0
   test_13103_fault_in.py: 1.5  # new in #13103 (this PR), flat DEFAULT_FAST_WEIGHT until a sweep measures it; the row must EXIST because the `core` registration puts the file in `fast_pool()` and `--integrity` stays green over an absent row. — ci-timing junit-census+top-15 2026-12-14 (run 49196071237); was 2.0
+  test_17493_out_of_order_backfill_reconciliation.py: 2.0  # new in #17493, DEFAULT_FAST_WEIGHT until a push-to-main junit sweep
+  test_journal_fold.py: 11.4  # local FalkorDB lane JUnit, #17493; refresh from CI
+  test_16861_session_journal_lifecycle_index.py: 10.8  # local FalkorDB lane JUnit, #17493; refresh from CI
   test_16614_lexical_rls_rpc.py: 2.0  # new in #16614, flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it
   test_14000_postgres_bm25.py: 2.0  # new in #14000, flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it
   test_16656_lifecycle_events_rls_rpc.py: 2.0  # new in #16656, flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it

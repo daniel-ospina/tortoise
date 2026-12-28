@@ -24159,7 +24159,9 @@ class TortoiseSDK:
             and bool(point.get(EVIDENCE_FOLD_KEY)))
         if (type_ in _GRAPH_EVENT_TYPES or (
                 type_ == "PointRevised" and _change_feed_enabled())
-                ) and not _is_fold_record:
+                ) and not _is_fold_record and not (
+                    type_ == "PointSuperseded" and _published_cache_fold_denial() is not None
+                ):
             # #2600: copy FIRST — a caller-reused payload dict must never
             # gain an unexpected key from the actor merge below; then merge
             # the ContextVar actor (set by mcp_auth middleware / hosted
@@ -36712,7 +36714,8 @@ class TortoiseSDK:
     def _supersede_point(self, old_id: str, new_id: str,
                         *, valid_from: str | None = None,
                         valid_to_precision: str | None = None,
-                        _bypass_probabilistic_gate: bool = False) -> dict:
+                        _bypass_probabilistic_gate: bool = False,
+                        _reconciliation=None) -> dict:
         """Atomically replace old Point with new — CORRECTS edge + outdated flag + edge transfer.
 
         §17.1 LANE (#9124): JOURNAL-FIRST, declared — with ONE stated residual
@@ -37765,24 +37768,32 @@ class TortoiseSDK:
         # point verbatim (#2423 indicator 1) — a JSONL wipe+rebuild of a
         # dict-style journal folds status-only (new_id missing) and warns.
         _sup_denial = _published_cache_fold_denial()
-        _sup_committed = self._emit_event(
-            "PointSuperseded",
-            id=old_id, new_id=new_id,
-            valid_from=succ_vf, valid_to=stamp_valid_to,
-            valid_to_precision=end_precision, expired_at=now,
-            # #5048: `now` is ALSO the envelope instant, so the replay's
-            # `updated_at = _journal_instant(ev)` reads the instant the live
-            # SET below writes. Without it the envelope `ts` was a SECOND
-            # clock read and every supersede drifted live vs rebuilt by
-            # microseconds — the same defect #5048 fixes for retraction, and
-            # the rule `invalidate_point` already documents ("ts=now MUST be
-            # passed … a drift from the live SET clock breaks exact-stamp
-            # rebuild parity"). `recorded_ts`, not `ts`: the latter would also
-            # add the key to the :GraphEvent payload (see `_emit_event`).
-            recorded_ts=now,
-            write_sink=(_sup_ws := []) if _sup_denial is not None else None,
-        )
-        if _sup_denial is not None:
+        if _reconciliation is not None:
+            # The same lifecycle, operator and direct-edge preflight above
+            # protects the chronological plan. Commit ALL hops before transfer.
+            if not _reconciliation.commit(self, proj, _direct_rows):
+                self._mark_cache_skipped_write()
+                return {"cache_fold_skipped": True}
+            _reconciliation.transfer_operators(proj)
+        else:
+            _sup_committed = self._emit_event(
+                "PointSuperseded",
+                id=old_id, new_id=new_id,
+                valid_from=succ_vf, valid_to=stamp_valid_to,
+                valid_to_precision=end_precision, expired_at=now,
+                # #5048: `now` is ALSO the envelope instant, so the replay's
+                # `updated_at = _journal_instant(ev)` reads the instant the live
+                # SET below writes. Without it the envelope `ts` was a SECOND
+                # clock read and every supersede drifted live vs rebuilt by
+                # microseconds — the same defect #5048 fixes for retraction, and
+                # the rule `invalidate_point` already documents ("ts=now MUST be
+                # passed … a drift from the live SET clock breaks exact-stamp
+                # rebuild parity"). `recorded_ts`, not `ts`: the latter would also
+                # add the key to the :GraphEvent payload (see `_emit_event`).
+                recorded_ts=now,
+                write_sink=(_sup_ws := []) if _sup_denial is not None else None,
+            )
+        if _reconciliation is None and _sup_denial is not None:
             if _sup_committed is False:
                 from .live_write import raise_write_not_landed
                 raise_write_not_landed(
@@ -37938,7 +37949,7 @@ class TortoiseSDK:
         ).result_set
 
         transferred = 0
-        for row in edges_result.result_set:
+        for row in edges_result.result_set if _reconciliation is None else ():
             op_id, edge_type, idx = row[0], row[1], row[2]
             op_label = row[3] if len(row) > 3 else None
             rid = row[4] if len(row) > 4 else None
@@ -38009,7 +38020,7 @@ class TortoiseSDK:
         # that already carries the mirror must not get a second one. The
         # alreadyDecided carve-out mirrors 2a: an operator deliberately kept
         # attached to the dead prior keeps its INPUT there too.
-        for row in input_rows:
+        for row in input_rows if _reconciliation is None else ():
             op_id, idx = row[0], row[1]
             rid = row[2]
             op_label = row[3] if len(row) > 3 else None
@@ -38118,14 +38129,15 @@ class TortoiseSDK:
                 # Flat descriptor shape (REVIEW-FIX P2: match
                 # DirectEdgeCreated's §4.4 canonical flat shape — A10's
                 # pass-2b reads the same fields from both record types).
-                self._emit_event(
-                    "DirectEdgeRepoint",
-                    id=f"{old_id}->{new_id}:{rtype}",
-                    src=(tid if direction == "in" else new_id),
-                    tgt=(new_id if direction == "in" else tid),
-                    edge_type=rtype,
-                    **{k: v for k, v in _attrs.items()},
-                )
+                if _reconciliation is None:
+                    self._emit_event(
+                        "DirectEdgeRepoint",
+                        id=f"{old_id}->{new_id}:{rtype}",
+                        src=(tid if direction == "in" else new_id),
+                        tgt=(new_id if direction == "in" else tid),
+                        edge_type=rtype,
+                        **{k: v for k, v in _attrs.items()},
+                    )
                 # MERGE-collapse (count()==1 twin guard): the MERGE matches
                 # the bare pattern; if the target edge already exists it
                 # converges instead of duplicating. rtype is validated
@@ -38328,22 +38340,23 @@ class TortoiseSDK:
                     # the replay deletes every (old)-[rel]->(t) edge.
                     if rel in STRUCTURAL_REPOINT_RELS and rel not in emitted_self_deletes:
                         emitted_self_deletes.add(rel)
-                        self._emit_event(
-                            "DirectEdgeRepoint",
-                            id=f"{old_id}->{new_id}:{rel}:self",
-                            src=old_id, tgt=new_id,
-                            # The derivable family's label is a function of the
-                            # rel; the ID-ADDRESSED family's is not, so it rides
-                            # the label the transfer OBSERVED on the target — the
-                            # same value the record files with. (Here the target IS
-                            # the successor, so the observed label is `Point` in
-                            # the ordinary case; reading it beats asserting it.)
-                            target_label=(
-                                STRUCTURAL_REL_LABELS.get(rel)
-                                or (id_addressed_target(row[2], target_props) or (None,))[0]
-                            ),
-                            edge_type=rel, delete_only=True,
-                        )
+                        if _reconciliation is None:
+                            self._emit_event(
+                                "DirectEdgeRepoint",
+                                id=f"{old_id}->{new_id}:{rel}:self",
+                                src=old_id, tgt=new_id,
+                                # The derivable family's label is a function of the
+                                # rel; the ID-ADDRESSED family's is not, so it rides
+                                # the label the transfer OBSERVED on the target — the
+                                # same value the record files with. (Here the target IS
+                                # the successor, so the observed label is `Point` in
+                                # the ordinary case; reading it beats asserting it.)
+                                target_label=(
+                                    STRUCTURAL_REL_LABELS.get(rel)
+                                    or (id_addressed_target(row[2], target_props) or (None,))[0]
+                                ),
+                                edge_type=rel, delete_only=True,
+                            )
                     proj.g.query(
                         f"MATCH (old:Point {{id:$old_id}})-[r:{rel}]->(t) "
                         f"WHERE id(t) = $tid DELETE r",
@@ -38395,14 +38408,15 @@ class TortoiseSDK:
                         # attributes to carry" from "carry an empty map", and an
                         # empty map is not writable by FalkorDB (the projection
                         # degrades it to null with a `#7369` warning).
-                        self._emit_event(
-                            "DirectEdgeRepoint",
-                            id=f"{old_id}->{new_id}:{rel}:{target_key}",
-                            src=old_id, tgt=target_key,
-                            target_label=target_label,
-                            edge_type=rel,
-                            **edge_props,
-                        )
+                        if _reconciliation is None:
+                            self._emit_event(
+                                "DirectEdgeRepoint",
+                                id=f"{old_id}->{new_id}:{rel}:{target_key}",
+                                src=old_id, tgt=target_key,
+                                target_label=target_label,
+                                edge_type=rel,
+                                **edge_props,
+                            )
                 elif rel in ID_ADDRESSED_STRUCTURAL_RELS:
                     # #9836 — the ID-ADDRESSED family (`aboutAction`,
                     # `wasDerivedFrom`): transferred by this leg, but NOT
@@ -38440,14 +38454,15 @@ class TortoiseSDK:
                     id_keyed = id_addressed_target(row[2], target_props)
                     if id_keyed is not None:
                         target_label, target_key = id_keyed
-                        self._emit_event(
-                            "DirectEdgeRepoint",
-                            id=f"{old_id}->{new_id}:{rel}:{target_key}",
-                            src=old_id, tgt=target_key,
-                            target_label=target_label,
-                            edge_type=rel,
-                            **edge_props,
-                        )
+                        if _reconciliation is None:
+                            self._emit_event(
+                                "DirectEdgeRepoint",
+                                id=f"{old_id}->{new_id}:{rel}:{target_key}",
+                                src=old_id, tgt=target_key,
+                                target_label=target_label,
+                                edge_type=rel,
+                                **edge_props,
+                            )
                 # Create new edge: new point → same target (MERGE = idempotent,
                 # no dupes).
                 # ⛔ #9417: the old edge's properties are carried across, because a
@@ -38494,6 +38509,10 @@ class TortoiseSDK:
                     params={"old_id": old_id, "tid": target_graph_id},
                 )
                 transferred += 1
+
+        if _reconciliation is not None:
+            _reconciliation.apply(proj)
+            return {"invalidated": True, "id": old_id, "corrected_by": new_id}
 
         # 1. Mark old superseded + outdated + create CORRECTS edge — AFTER the
         # transfers (CYCLE-26 REVIEW-FIX P1 / plan §5.3 cycle-7 pin: the crash
@@ -55342,8 +55361,7 @@ class TortoiseSDK:
                 or any(ref.startswith("session:") for ref, _ in versions or ())
                 or any(ref.startswith("session:") for ref in folded)
             )
-        if (not has_capture and (outdated is True or corrected)
-                and refs and versions):
+        if not has_capture and (outdated is True or corrected):
             # #17493: a superseded historical document claim keeps its own
             # provenance pointer after the supersession transfers its edge to
             # the successor. Recover the source only when the point's own
@@ -55351,8 +55369,7 @@ class TortoiseSDK:
             # (never a changed version, never a mixup with the successor).
             own_doc = self._verified_own_document(
                 self._get_proj(), refs, versions or (), _vis)
-            if own_doc is not None:
-                return raw_entry(own_doc)
+            return raw_entry(own_doc) if own_doc is not None else None
         if not has_capture:
             if not links:
                 return None
@@ -72616,6 +72633,15 @@ class TortoiseSDK:
                 break
             (content, vf, vt, _created, vfp, vtp, st, od,
              _p_closed, _p_slot) = rows[0]
+            if _vis is not None and vt is not None:
+                # A predecessor's end can identify a hidden correction even
+                # when the backwards walk never visits that successor.
+                successors = proj.g.query(
+                    "MATCH (s:Point)-[:CORRECTS]->(:Point {id:$id}) RETURN s.id",
+                    params={"id": cur},
+                ).result_set
+                if any(not is_id_visible(row[0], _vis) for row in successors):
+                    vt, vtp = None, "unknown"
             entry = {"id": cur, "content": content,
                      "valid_from": vf, "valid_to": vt,
                      # #11826: the STORED state, on the chain entry so

@@ -2213,6 +2213,9 @@ def apply_supersessions(proj, sdk, records, *, session_id, warn=None,
                      f"skipped (fail-open)")
                 _skip(ref, supersedes_by, "ref not found")
                 continue
+            if ref in terminal and sum(row[0] == ref for row in rows) > 1:
+                # #7822: ambiguous terminal references are silent no-ops.
+                continue
             # #17493: evidence-time ordering. When the arriving claim is
             # historically older than the claim it is paired against, insert it
             # into its chronological interval instead of letting arrival order

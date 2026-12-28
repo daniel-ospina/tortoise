@@ -1102,14 +1102,14 @@ def classify_signal_against_official(
         ref_clean = ref.strip()
         # A bare system name is deliberately NOT a target: naming only the
         # system would contradict every entity bound to it.
-        targets = {
+        binding_targets = {
             str(binding.get("external_id") or ""),
             str(entity_id or ""),
             f"{binding.get('system_name')}:{binding.get('external_id')}",
             f"{binding.get('system_key')}:{binding.get('external_id')}",
         }
-        targets.discard("")
-        if ref_clean in targets:
+        binding_targets.discard("")
+        if ref_clean in binding_targets:
             _record("contradicts", "binding_reference", {"contradicts": ref_clean})
 
     official_status = _official_primary_status(official_state)
@@ -1313,17 +1313,17 @@ def classify_signal_against_official(
             if not _match_is_negated(text, m.start)
         ]
         if prose_amounts:
-            targets = _official_money_targets(official_state)
+            money_targets = _official_money_targets(official_state)
             normalization["prose_amounts"] = [m.to_dict() for m in prose_amounts]
             normalization["official_amounts"] = [
-                {"field": key, **money.to_dict()} for key, money in targets
+                {"field": key, **money.to_dict()} for key, money in money_targets
             ]
-            if targets:
+            if money_targets:
                 any_equivalent = False
                 contradicting: list[dict[str, Any]] = []
                 incomparable_reasons: list[str] = []
                 for mention in prose_amounts:
-                    for field_name, official_money in targets:
+                    for field_name, official_money in money_targets:
                         cmp = compare_money(mention, official_money)
                         cmp_dict = cmp.to_dict()
                         cmp_dict["official_field"] = field_name

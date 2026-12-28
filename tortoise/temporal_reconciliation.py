@@ -19,10 +19,12 @@ bitemporal fields are used.
 """
 from __future__ import annotations
 
-import logging
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from itertools import pairwise
 from typing import Any
 
-_logger = logging.getLogger(__name__)
+from .ep_visibility import is_id_visible, resolve_visible_ids
 
 
 def _writable(pid: object) -> bool:
@@ -36,9 +38,9 @@ def _node_props(proj: Any, pid: str) -> dict[str, Any] | None:
         "MATCH (n:Point {id:$id}) RETURN properties(n), ID(n) ORDER BY ID(n)",
         params={"id": pid},
     ).result_set
-    if not rows:
-        return None
-    return dict(rows[0][0] or {})
+    if len(rows) > 1:
+        raise ValueError("ambiguous Point identity in correction history")
+    return dict(rows[0][0] or {}) if rows else None
 
 
 def _orderable_epoch(value: object) -> float | None:
@@ -52,10 +54,7 @@ def _orderable_epoch(value: object) -> float | None:
         return None
     from .search_engine import _created_sort_key
 
-    try:
-        key = _created_sort_key(value)
-    except Exception:
-        return None
+    key = _created_sort_key(value)
     if key[0] != 0:
         return None
     return float(key[1])
@@ -71,6 +70,9 @@ def evidence_instant(
     (``ingestedAt`` / ``createdAt``) is deliberately never consulted: arrival
     time is transaction time, not the instant the fact held in the world.
     """
+    visible = resolve_visible_ids()
+    if visible is not None and not is_id_visible(pid, visible):
+        raise ValueError("claim outside caller visibility")
     if props is None:
         props = _node_props(proj, pid)
     if not props:
@@ -86,96 +88,66 @@ def evidence_instant(
                 "precision": precision,
                 "field": key,
             }
-    candidates: list[tuple[object, object]] = []
-    try:
+    from .projection.entities import _point_source_refs, _valid_transit_pairs
+    from .source_identity import normalize_source_url
+
+    refs = _point_source_refs(props.get("extractedFrom"))
+    transit = props.get("sourceVersionTransit")
+    versions = _valid_transit_pairs(transit)
+    if transit and not versions:
+        raise ValueError("invalid recorded evidence versions")
+    # Transferred edges describe the entire history. Retained references
+    # alone identify this claim's evidence, even after its own edge moved.
+    if refs:
         rows = proj.g.query(
-            "MATCH (p:Point {id:$id})-[:extractedFrom]->(s:Source) "
-            "RETURN coalesce(s.url, ''), s.sourceDate "
-            "ORDER BY coalesce(s.url, '')",
+            "MATCH (s:Source) WHERE s.url IN $keys OR s.id IN $keys "
+            "OPTIONAL MATCH (:Point {id:$id})-[r:extractedFrom]->(s) "
+            "RETURN s.url, s.id, s.sourceDate, s.contentHash, r.sourceVersion",
+            params={"keys": refs, "id": pid},
+        ).result_set
+    else:
+        rows = proj.g.query(
+            "MATCH (:Point {id:$id})-[r:extractedFrom]->(s:Source) "
+            "RETURN s.url, s.id, s.sourceDate, s.contentHash, r.sourceVersion",
             params={"id": pid},
         ).result_set
-    except Exception:
-        rows = []
-    candidates.extend((url, raw) for url, raw in (rows or ()))
-    # #17493: a superseded historical claim's extractedFrom edge may have been
-    # transferred to its successor. Its own retained reference + recorded
-    # read-version still names the source it came from, so recover the
-    # evidence clock from that source (version-verified when a hash was read).
-    refs: list[str] = []
-    raw_refs = props.get("extractedFrom")
-    if isinstance(raw_refs, str) and raw_refs.strip():
-        refs.append(raw_refs.strip())
-    elif isinstance(raw_refs, (list, tuple)):
-        refs.extend(r.strip() for r in raw_refs
-                    if isinstance(r, str) and r.strip())
-    expected_hash: dict[str, str] = {}
-    raw_transit = props.get("sourceVersionTransit")
-    if isinstance(raw_transit, (list, tuple)):
-        for pair in raw_transit:
-            if (isinstance(pair, (list, tuple)) and len(pair) >= 2
-                    and isinstance(pair[0], str) and isinstance(pair[1], str)):
-                expected_hash[pair[0]] = pair[1]
-    if refs:
-        try:
-            own_rows = proj.g.query(
-                "MATCH (s:Source) WHERE s.url IN $keys OR s.id IN $keys "
-                "RETURN DISTINCT coalesce(s.url, ''), s.sourceDate, "
-                "coalesce(s.id, ''), coalesce(s.contentHash, '') "
-                "ORDER BY coalesce(s.url, '')",
-                params={"keys": sorted(set(refs))},
-            ).result_set
-        except Exception:
-            own_rows = []
-        for url, raw, sid, digest in own_rows or ():
-            hashes = [expected_hash[k] for k in (url, sid)
-                      if isinstance(k, str) and k in expected_hash]
-            if hashes and any(h != digest for h in hashes):
-                continue
-            candidates.append((url, raw))
-    best: tuple[float, str, object] | None = None
-    for url, raw in candidates:
-        epoch = _orderable_epoch(raw)
-        if epoch is None:
-            continue
-        cand = (epoch, str(url or ""), raw)
-        if best is None or cand[0] > best[0] or (
-            cand[0] == best[0] and cand[1] < best[1]
+    candidates = []
+    matched: set[str] = set()
+    for url, sid, raw, digest, edge_hash in rows:
+        if visible is not None and not (
+            is_id_visible(url, visible) or is_id_visible(sid, visible)
         ):
-            best = cand
-    if best is None:
+            raise ValueError("evidence outside caller visibility")
+        names = {normalize_source_url(k) for k in (url, sid) if k}
+        hashes = {h for ref, h in versions or () if normalize_source_url(ref) in names}
+        if edge_hash:
+            hashes.add(edge_hash)
+        if hashes and hashes != {digest}:
+            raise ValueError("source version changed since extraction")
+        if versions and not hashes:
+            continue
+        if names & matched:
+            raise ValueError("ambiguous evidence identity")
+        matched.update(names)
+        epoch = _orderable_epoch(raw)
+        if epoch is not None:
+            candidates.append((epoch, str(url or sid), raw))
+    if any(normalize_source_url(ref) not in matched for ref, _ in versions or ()):
+        raise ValueError("recorded evidence version is unavailable")
+    if not candidates:
         return None
-    return {
-        "epoch": best[0],
-        "value": best[2],
-        "precision": None,
-        "field": "sourceDate",
-    }
-
-
-def _chain_order_key(
-    proj: Any, pid: str, props: dict[str, Any] | None = None
-) -> tuple[int, float, str]:
-    """Total, arrival-independent order for a claim.
-
-    A dated claim sorts by its evidence instant, tie-broken by the stable point
-    id. An undated claim names no instant, so it keeps the ontology's open
-    (beginning-of-time) start reading and sorts before dated claims; the id
-    keeps the order deterministic rather than depending on insertion order.
-    """
-    ev = evidence_instant(proj, pid, props)
-    if ev is not None:
-        return (1, float(ev["epoch"]), str(pid))
-    return (0, 0.0, str(pid))
+    epoch, _, raw = max(candidates)
+    return {"epoch": epoch, "value": raw, "precision": None, "field": "sourceDate"}
 
 
 def _lineage_ids(proj: Any, start_ids: list[str]) -> list[str]:
     """All Point ids connected to ``start_ids`` through CORRECTS (either way)."""
-    seen: set[str] = set()
+    visible = resolve_visible_ids()
     frontier = {sid for sid in start_ids if isinstance(sid, str) and sid}
     out: set[str] = set(frontier)
-    for _ in range(256):
-        if not frontier:
-            break
+    while frontier:
+        if visible is not None and any(not is_id_visible(k, visible) for k in frontier):
+            raise ValueError("correction history outside caller visibility")
         rows = proj.g.query(
             "MATCH (n:Point)-[:CORRECTS]-(m:Point) WHERE n.id IN $ids "
             "RETURN DISTINCT m.id ORDER BY m.id",
@@ -184,12 +156,13 @@ def _lineage_ids(proj: Any, start_ids: list[str]) -> list[str]:
         nxt: set[str] = set()
         for row in rows or ():
             mid = row[0] if row else None
-            if isinstance(mid, str) and mid and mid not in out:
+            if not _writable(mid):
+                raise ValueError("unaddressable correction history")
+            if mid not in out:
                 nxt.add(mid)
         if not nxt:
             break
         out |= nxt
-        seen |= frontier
         frontier = nxt
     return sorted(out)
 
@@ -205,88 +178,7 @@ def _intra_corrects_edges(proj: Any, ids: list[str]) -> set[tuple[str, str]]:
     return {(r[0], r[1]) for r in rows or () if r and r[0] and r[1]}
 
 
-def _emit_point_superseded(
-    sdk: Any,
-    older: str,
-    newer: str,
-    *,
-    bound: object,
-    precision: object,
-    expired_at: str,
-    now: str,
-) -> None:
-    sdk._emit_event(
-        "PointSuperseded",
-        id=older,
-        new_id=newer,
-        valid_from=bound,
-        valid_to=bound,
-        valid_to_precision=precision,
-        expired_at=expired_at,
-        recorded_ts=now,
-    )
-
-
-def _terminalize_claim(
-    sdk: Any,
-    proj: Any,
-    older: str,
-    newer: str,
-    *,
-    bound: object,
-    precision: object,
-    existing_props: dict[str, Any],
-    already_terminal: bool,
-    now: str,
-) -> None:
-    """Write the older claim's superseded state (journal-first, replayable)."""
-    expired_at = (
-        str(existing_props.get("expiredAt") or now)
-        if already_terminal else now
-    )
-    _emit_point_superseded(
-        sdk,
-        older,
-        newer,
-        bound=bound,
-        precision=precision,
-        expired_at=expired_at,
-        now=now,
-    )
-    if already_terminal:
-        # Only the interval end / successor edge moved (interval split). The
-        # terminal status, expiry and belief are already recorded.
-        proj.g.query(
-            "MATCH (n:Point {id:$id}) SET n.status = 'superseded', "
-            "n.outdated = true, n.validTo = $vt, n.validToPrecision = $vtp, "
-            "n.expiredAt = $ea, n.updatedAt = $now RETURN n.id",
-            params={
-                "id": older,
-                "vt": bound,
-                "vtp": precision,
-                "ea": expired_at,
-                "now": now,
-            },
-        )
-        return
-    from .live import decay_clause
-
-    proj.g.query(
-        "MATCH (n:Point {id:$id}) SET n.status = 'superseded', "
-        "n.outdated = true, n.updatedAt = $now, n.validTo = $vt, "
-        "n.validToPrecision = $vtp, n.expiredAt = $ea, "
-        f"{decay_clause('n')} RETURN n.id",
-        params={
-            "id": older,
-            "vt": bound,
-            "vtp": precision,
-            "ea": expired_at,
-            "now": now,
-        },
-    )
-
-
-def _point_structural_descriptors(proj: Any, pid: str) -> list[tuple]:
+def _point_structural_descriptors(proj: Any, ids: list[str]) -> list[tuple]:
     """Capture a point's structural edge descriptors before a supersede
     transfers them, mirroring the canonical door's 2b descriptor shape."""
     from .projection.edges import (
@@ -299,94 +191,28 @@ def _point_structural_descriptors(proj: Any, pid: str) -> list[tuple]:
     from .sdk import SUPERSEDE_STRUCTURAL_RELS
 
     out: list[tuple] = []
-    for rel in SUPERSEDE_STRUCTURAL_RELS:
-        rows = proj.g.query(
-            f"MATCH (old:Point {{id:$old_id}})-[r:{rel}]->(target) "
-            "RETURN id(target), target.id, labels(target), "
-            "properties(target), properties(r)",
-            params={"old_id": pid},
-        ).result_set
-        for row in rows or ():
-            target_props = row[3] or {}
-            edge_props = {
-                k: v for k, v in (row[4] or {}).items()
-                if k in DIRECT_EDGE_ATTR_KEYS
-            }
-            if rel in DERIVABLE_STRUCTURAL_RELS:
-                keyed = stub_key(rel, target_props)
-            elif rel in ID_ADDRESSED_STRUCTURAL_RELS:
-                keyed = id_addressed_target(row[2], target_props)
-            else:
-                keyed = None
-            if keyed is not None:
-                out.append((rel, keyed[0], keyed[1], edge_props))
+    rows = proj.g.query(
+        "MATCH (old:Point)-[r]->(target) "
+        "WHERE old.id IN $ids AND type(r) IN $rels "
+        "RETURN type(r), labels(target), properties(target), properties(r)",
+        params={"ids": ids, "rels": list(SUPERSEDE_STRUCTURAL_RELS)},
+    ).result_set
+    for rel, labels, target, attrs in rows:
+        if rel in DERIVABLE_STRUCTURAL_RELS:
+            keyed = stub_key(rel, target)
+        elif rel in ID_ADDRESSED_STRUCTURAL_RELS:
+            keyed = id_addressed_target(labels, target)
+        else:
+            continue
+        if keyed is not None:
+            out.append((rel, *keyed, {
+                k: v for k, v in (attrs or {}).items() if k in DIRECT_EDGE_ATTR_KEYS
+            }))
     return out
 
 
-def _emit_structural_hop_descriptors(
-    sdk: Any, descriptors: list[tuple], order: list[str],
-) -> None:
-    """Journal chronological hops so structural-edge replay reaches the live top.
-
-    A structural repoint descriptor's replay destination is
-    `point_succ[src]` (the immediate successor recorded by the last
-    PointSuperseded for that src). Re-inserting a claim can change an older
-    member's immediate successor, so descriptors must be re-stated hop by hop
-    from the oldest to the newest chain member; each hop deletes at its source
-    and merges at its destination, ending on the live winner.
-    """
-    if not descriptors or len(order) < 2:
-        return
-    for j in range(len(order) - 1):
-        hop_from, hop_to = order[j], order[j + 1]
-        for rel, label, key, attrs in descriptors:
-            sdk._emit_event(
-                "DirectEdgeRepoint",
-                id=f"{hop_from}->{hop_to}:{rel}:{key}:hop{j}:t17493",
-                src=hop_from,
-                tgt=key,
-                target_label=label,
-                edge_type=rel,
-                **attrs,
-            )
-
-
-def _reemit_supersede_chain(
-    sdk: Any, proj: Any, order: list[str], now: str,
-) -> None:
-    """Re-state every terminal chain member's PointSuperseded in chronological
-    (oldest→newest) seq order after an insertion. Operator-edge replay is
-    hop-by-hop in journal seq order and resolves destinations transitively;
-    restating the chain in order guarantees every transferred edge reaches the
-    live winner regardless of when a late claim was inserted.
-    """
-    for j in range(len(order) - 1):
-        node = order[j]
-        props = _node_props(proj, node)
-        if props is None or not _is_terminal(props):
-            continue
-        newer = order[j + 1]
-        ev_newer = evidence_instant(proj, newer)
-        valid_to = props.get("validTo")
-        precision = props.get("validToPrecision")
-        expired_at = str(props.get("expiredAt") or now)
-        recorded_ts = str(props.get("updatedAt") or now)
-        sdk._emit_event(
-            "PointSuperseded",
-            id=node,
-            new_id=newer,
-            valid_from=valid_to if valid_to is not None
-            else (ev_newer["value"] if ev_newer else None),
-            valid_to=valid_to,
-            valid_to_precision=precision,
-            expired_at=expired_at,
-            recorded_ts=recorded_ts,
-        )
-
-
 def _existing_chain_order(
-    proj: Any, ids: list[str], edges: set[tuple[str, str]],
-    props_by_id: dict[str, dict[str, Any]],
+    ids: list[str], edges: set[tuple[str, str]],
 ) -> list[str]:
     """Chronological old→new order of an existing lineage, preserving the
     recorded CORRECTS direction (notably for equal-instant claims)."""
@@ -408,299 +234,8 @@ def _existing_chain_order(
                 ready.append(nxt)
                 ready.sort(key=str)
     if len(out) != len(ids):
-        seen = set(out)
-        out.extend(sorted(
-            (p for p in ids if p not in seen),
-            key=lambda pid: _chain_order_key(proj, pid, props_by_id[pid]),
-        ))
+        raise ValueError("cyclic correction history")
     return out
-
-
-def _insert_claim_into_order(
-    proj: Any, existing: list[str], new_id: str,
-    props_by_id: dict[str, dict[str, Any]],
-) -> list[str]:
-    """Insert a new claim at its evidence-time position without reordering
-    existing equal-instant members (their recorded direction is preserved)."""
-    new_key = _chain_order_key(proj, new_id, props_by_id[new_id])
-    for idx, pid in enumerate(existing):
-        if new_key < _chain_order_key(proj, pid, props_by_id[pid]):
-            return [*existing[:idx], new_id, *existing[idx:]]
-    return [*existing, new_id]
-
-
-def reconcile_point_supersession(
-    proj: Any, sdk: Any, old_id: str, new_id: str,
-) -> dict[str, Any] | None:
-    """Insert a late-arriving historical Point claim in evidence-time order.
-
-    Returns ``None`` when the ordinary supersession path should handle the
-    pair (undated claims, a forward/newer successor, or a missing node). When
-    the arriving claim is strictly older than the predecessor it references,
-    the whole CORRECTS lineage is re-ordered by evidence time, the arriving
-    claim is terminalized into its historical interval (``validTo`` bounded by
-    its next newer neighbour) and today's live winner is left live.
-
-    Returns ``{"handled": True, "applied": bool, ...}``.
-    """
-    if not (_writable(old_id) and _writable(new_id)) or old_id == new_id:
-        return None
-    props_old = _node_props(proj, old_id)
-    props_new = _node_props(proj, new_id)
-    if props_old is None or props_new is None:
-        return None
-    ev_old = evidence_instant(proj, old_id, props_old)
-    ev_new = evidence_instant(proj, new_id, props_new)
-    if ev_old is None or ev_new is None:
-        # Undated claims carry no evidence time to order by — the ordinary
-        # path keeps the caller's explicit direction (#2349 precision-honest).
-        return None
-    if float(ev_new["epoch"]) == float(ev_old["epoch"]):
-        # Equal evidence instants are legal (zero-length window, #4021); keep
-        # the record's explicit direction rather than tie-breaking across it.
-        return None
-
-    existing_lineage = _lineage_ids(proj, [old_id])
-    if new_id in existing_lineage:
-        # Already reconciled (idempotent re-delivery) — nothing new to write.
-        return {"handled": True, "applied": False, "reason": "already-in-lineage"}
-    # A terminal old with an unrelated successor is an existing overlap/replay
-    # shape: let the ordinary fail-open path report/skip it.
-    if _is_terminal(props_old) or _is_terminal(props_new):
-        return None
-
-    # Build the lineage's props once and enforce precision/semantics gates
-    # before any write: every member must carry an orderable evidence instant
-    # (undated claims keep the caller's explicit direction), and an already
-    # terminal member must be a plain SUPERSEDEd one (never re-status an
-    # invalidated/retracted/deprecated/deprecated-by-flag member as superseded).
-    lineage = sorted(set(existing_lineage) | {new_id})
-    props_by_id: dict[str, dict[str, Any]] = {}
-    for pid in lineage:
-        p = (props_old if pid == old_id else props_new if pid == new_id
-             else _node_props(proj, pid))
-        if p is not None:
-            props_by_id[pid] = p
-    lineage = [pid for pid in lineage if pid in props_by_id]
-    if new_id not in lineage or old_id not in lineage:
-        return None
-    for pid in lineage:
-        p = props_by_id[pid]
-        if evidence_instant(proj, pid, p) is None:
-            return None
-        if _is_terminal(p) and str(p.get("status") or "").strip().lower() != "superseded":
-            return None
-
-    _new_epoch = float(ev_new["epoch"])
-    _old_epoch = float(ev_old["epoch"])
-    existing_edges = _intra_corrects_edges(proj, lineage)
-    existing_ids = [pid for pid in lineage if pid != new_id]
-    existing_order = _existing_chain_order(
-        proj, existing_ids, existing_edges, props_by_id)
-    order = _insert_claim_into_order(
-        proj, existing_order, new_id, props_by_id)
-    # Fast forward-append path: the arriving claim is already the newest in
-    # this lineage and `old_id` is its live predecessor. Use the canonical
-    # supersede write (including the #16672 probabilistic gate and edge
-    # transfer); pass the evidence boundary when it came from `when` or
-    # `:Source.sourceDate` (a stored `validFrom` is read directly by the door).
-    # A numeric epoch cannot ride the kwarg (the door str()-es it), so it takes
-    # the canonical custom path below and keeps its numeric bound directly.
-    use_fast = _new_epoch > _old_epoch and order[-1] == new_id and order[-2] == old_id
-    vf_kwarg = None
-    if use_fast and ev_new["field"] != "validFrom":
-        raw_bound = ev_new["value"]
-        if isinstance(raw_bound, str) and raw_bound.strip():
-            vf_kwarg = raw_bound
-        else:
-            use_fast = False
-    if use_fast and not _is_terminal(props_old):
-        sdk._supersede_point(old_id, new_id, valid_from=vf_kwarg)
-        return {
-            "handled": True,
-            "applied": True,
-            "inserted_historical": None,
-            "live": new_id,
-            "chain": order,
-        }
-
-    # Pre-write guards for every live lineage member that will be terminalized
-    # (historical insert terminalizes the arriving claim; the numeric-bound
-    # forward path terminalizes the old live claim). Mirrors the canonical
-    # door: operator/lifecycle guard, #2351 claim-class override guard, and
-    # the #16672 probabilistic gate (a Band 1/2 challenge must not terminalize
-    # a grounded target).
-    from . import claim_class as _claim_class
-    from .probabilistic_supersession import evaluate_and_record_supersession
-
-    pending_live = [
-        pid for pid in order[:-1] if not _is_terminal(props_by_id[pid])
-    ]
-    from .projection import _live_write_scope
-
-    for pid in pending_live:
-        idx = order.index(pid)
-        newer = order[idx + 1]
-        sdk._assert_lifecycle_guard(pid, method="supersession", role="source")
-        _classes = _claim_class.classes_for_ids(proj.g, [newer, pid])
-        if _claim_class.blocks_override(
-            _classes.get(newer), _classes.get(pid)
-        ):
-            raise ValueError(_claim_class.supersede_refusal(
-                old_id=pid, new_id=newer))
-        with _live_write_scope("temporal_reconciliation"):
-            _settle, _prob = evaluate_and_record_supersession(
-                sdk, pid, newer, label="Point")
-        if not _settle:
-            return {
-                "handled": True,
-                "applied": True,
-                "contested": True,
-                "inserted_historical": None,
-                "live": order[-1],
-                "chain": order,
-            }
-
-    from datetime import datetime, timezone
-
-    now = datetime.now(timezone.utc).isoformat()  # noqa: UP017
-    changed: list[str] = []
-    pending_set = set(pending_live)
-    live_top = order[-1]
-    with _live_write_scope("temporal_reconciliation"):
-        # Every live lineage member takes the canonical supersede write against
-        # the live top: that preserves the full edge-transfer semantics
-        # (operators, direct IMPL/NAND, structural about*/extractedFrom) exactly
-        # as chronological ingestion converges them onto the live winner. Its
-        # bound/successor edge is corrected to the immediate chronological
-        # neighbour below when insertion lands it before an intermediate claim.
-        for pid in pending_live:
-            idx = order.index(pid)
-            newer = order[idx + 1]
-            ev_newer = evidence_instant(proj, newer, props_by_id[newer])
-            if ev_newer is None:
-                return None
-            raw_precision = (
-                ev_newer["precision"] if ev_newer["field"] == "validFrom"
-                else None
-            )
-            unknown_end = str(raw_precision or "").strip().lower() == "unknown"
-            precision = "unknown" if unknown_end else raw_precision
-            bound = None if unknown_end else ev_newer["value"]
-            vf_kwarg = None
-            if newer == live_top and ev_newer["field"] != "validFrom" and bound is not None:
-                raw = ev_newer["value"]
-                if isinstance(raw, str) and raw.strip():
-                    vf_kwarg = raw
-            # The #16672 gate was evaluated immediately above for (pid, newer);
-            # bypass here only to avoid a second evaluation while using the door
-            # for its journaled edge transfer + decay.
-            sdk._supersede_point(
-                pid, live_top, valid_from=vf_kwarg,
-                _bypass_probabilistic_gate=True,
-            )
-            exp_row = proj.g.query(
-                "MATCH (n:Point {id:$id}) RETURN n.expiredAt",
-                params={"id": pid},
-            ).result_set
-            expired_at = str(exp_row[0][0]) if exp_row and exp_row[0][0] else now
-            if newer != live_top or (
-                ev_newer["field"] != "validFrom" and vf_kwarg is None
-            ) or unknown_end:
-                _emit_point_superseded(
-                    sdk, pid, newer, bound=bound, precision=precision,
-                    expired_at=expired_at, now=now,
-                )
-                proj.g.query(
-                    "MATCH (n:Point {id:$id}) SET n.validTo = $vt, "
-                    "n.validToPrecision = $vtp, n.updatedAt = $now RETURN n.id",
-                    params={
-                        "id": pid, "vt": bound, "vtp": precision, "now": now,
-                    },
-                )
-            changed.append(pid)
-
-        # Existing terminal members whose immediate successor changed are
-        # narrowed/rewired in place (status/expiry unchanged).
-        for idx, older in enumerate(order):
-            if idx == len(order) - 1 or older in pending_set:
-                continue
-            newer = order[idx + 1]
-            ev_newer = evidence_instant(proj, newer, props_by_id[newer])
-            if ev_newer is None:
-                return None
-            raw_precision = (
-                ev_newer["precision"] if ev_newer["field"] == "validFrom"
-                else None
-            )
-            unknown_end = str(raw_precision or "").strip().lower() == "unknown"
-            precision = "unknown" if unknown_end else raw_precision
-            bound = None if unknown_end else ev_newer["value"]
-            older_props = props_by_id[older]
-            edge_ok = (newer, older) in existing_edges and not any(
-                src != newer and tgt == older for src, tgt in existing_edges
-            )
-            value_ok = (
-                str(older_props.get("validTo")) == str(bound)
-                and older_props.get("validToPrecision") == precision
-            )
-            if edge_ok and value_ok:
-                continue
-            _terminalize_claim(
-                sdk,
-                proj,
-                older,
-                newer,
-                bound=bound,
-                precision=precision,
-                existing_props=older_props,
-                already_terminal=True,
-                now=now,
-            )
-            changed.append(older)
-
-        # Canonicalize the intra-lineage CORRECTS chain: exactly one edge from
-        # each newer claim to its immediate chronological predecessor.
-        if len(lineage) >= 2:
-            proj.g.query(
-                "MATCH (a:Point)-[r:CORRECTS]->(b:Point) "
-                "WHERE a.id IN $ids AND b.id IN $ids DELETE r",
-                params={"ids": sorted(lineage)},
-            )
-            for idx in range(len(order) - 1):
-                older, newer = order[idx], order[idx + 1]
-                proj.g.query(
-                    "MATCH (a:Point {id:$newer}), (b:Point {id:$older}) "
-                    "MERGE (a)-[:CORRECTS]->(b)",
-                    params={"newer": newer, "older": older},
-                )
-        # Restate the chain chronologically, then journal hop descriptors for
-        # every structural edge now converged on the live winner so replay
-        # moves them through the final successor map to the same live top.
-        _reemit_supersede_chain(sdk, proj, order, now)
-        live_targets = _point_structural_descriptors(proj, live_top)
-        _emit_structural_hop_descriptors(sdk, live_targets, order)
-
-    if changed:
-        try:
-            ep = sdk._get_ep()
-            ep.invalidate_messages(changed)
-            ep.invalidate_factor_messages(changed)
-        except Exception:
-            _logger.debug("temporal reconciliation EP invalidation failed", exc_info=True)
-        try:
-            with _live_write_scope("temporal_reconciliation"):
-                sdk._mark_dirty(changed)
-        except Exception:
-            _logger.debug("temporal reconciliation mark_dirty failed", exc_info=True)
-
-    return {
-        "handled": True,
-        "applied": True,
-        "inserted_historical": new_id,
-        "live": order[-1],
-        "chain": order,
-    }
 
 
 def _is_terminal(props: dict[str, Any]) -> bool:
@@ -712,3 +247,264 @@ def _is_terminal(props: dict[str, Any]) -> bool:
         is_closed=props.get("isClosed"),
         stage_slot=props.get("pipelineSlot"),
     )
+
+
+@dataclass
+class _Plan:
+    """One validated chronological history, shared by the journal and cache."""
+
+    order: list[str]
+    hops: list[dict[str, Any]]
+    patches: dict[str, dict[str, Any]]
+    pending: list[str]
+    folded: bool = False
+
+    def _descriptors(self, proj, direct):
+        from .projection.edges import DIRECT_EDGE_ATTR_KEYS
+
+        if self.pending:
+            old, top = self.pending[0], self.order[-1]
+            for direction, rows in direct.items():
+                for rel, edge, target, *_ in rows:
+                    if target in (old, top):
+                        continue
+                    src, tgt = (target, top) if direction == "in" else (top, target)
+                    yield {
+                        "id": f"{old}->{top}:{rel}", "src": src, "tgt": tgt,
+                        "edge_type": rel, **{
+                            k: v for k, v in edge.properties.items()
+                            if k in DIRECT_EDGE_ATTR_KEYS
+                        },
+                    }
+
+        # Rebuild resolves a structural descriptor one successor at a time.
+        # Include both components' transferred links, even on record-only writes.
+        targets = _point_structural_descriptors(proj, self.order)
+        for older, newer in pairwise(self.order):
+            for rel, label, key, attrs in targets:
+                yield {
+                    "id": f"{older}->{newer}:{rel}:{key}:t17493",
+                    "src": older, "tgt": key, "target_label": label,
+                    "edge_type": rel, **attrs,
+                    **({"delete_only": True} if label == "Point" and key == newer else {}),
+                }
+
+    def commit(self, sdk, proj, direct) -> bool:
+        """Gate the whole cache fold on the per-call durable outcomes."""
+        from .allowance_gate import cache_fold_denial
+        from .live_write import _rollback_uncommitted_journal_event
+
+        denied = cache_fold_denial() is not None
+        writes: list[Any] = []
+        descriptors = list(self._descriptors(proj, direct)) if self.hops else []
+
+        def check(result):
+            nonlocal denied
+            if writes and writes[-1] is not None:
+                denied |= writes[-1].cache_fold is not None
+            if result is False or (result is None and denied):
+                raise RuntimeError("temporal reconciliation journal rejected write")
+
+        try:
+            for hop in self.hops:
+                check(sdk._emit_event("PointSuperseded", **hop, write_sink=writes))
+            for desc in descriptors:
+                check(sdk._emit_event("DirectEdgeRepoint", **desc, write_sink=writes))
+            for pid, patch in self.patches.items():
+                check(sdk._journal_entity_mutation(
+                    "Point", pid, "revise", state=patch, _write_sink=writes))
+        except Exception as exc:
+            # Only our own uncommitted journal lines can be withdrawn. Never
+            # erase an event projected to the record or queued for projection.
+            log = sdk._get_event_log()
+            for write in reversed(writes):
+                if write is None or not write.appended or write.applied or write.deferred:
+                    continue
+                if not _rollback_uncommitted_journal_event(log, write.event["event_id"]):
+                    raise RuntimeError("could not roll back incomplete correction journal") from exc
+            raise
+        return not denied
+
+    def transfer_operators(self, proj):
+        proj._repoint_operator_hops(
+            {hop["id"]: (i, hop) for i, hop in enumerate(self.hops)}, {}
+        )
+
+    def apply(self, proj):
+        # Add every missing link BEFORE pruning obsolete ones. A failure at
+        # any point leaves both original components reachable on redelivery.
+        for hop in self.hops:
+            proj.g.query(
+                "MATCH (a:Point {id:$newer}), (b:Point {id:$older}) "
+                "MERGE (a)-[:CORRECTS]->(b)",
+                params={"newer": hop["new_id"], "older": hop["id"]},
+            )
+        for pid, patch in self.patches.items():
+            proj.g.query("MATCH (n:Point {id:$id}) SET n += $state",
+                         params={"id": pid, "state": patch})
+        for hop in self.hops:
+            if hop["id"] in self.pending:
+                proj._decay_point_belief(hop["id"])
+            proj._fold_point_superseded(
+                {**hop, "ts": hop["recorded_ts"]}, edge=False)
+        if self.hops:
+            proj.g.query(
+                "MATCH (a:Point)-[r:CORRECTS]->(b:Point) "
+                "WHERE a.id IN $ids AND b.id IN $ids AND NOT ([a.id,b.id] IN $pairs) "
+                "DELETE r",
+                params={"ids": self.order, "pairs": [[b, a] for a, b in pairwise(self.order)]},
+            )
+        self.folded = True
+
+
+def _transition(proj, older, newer, props, now):
+    """Evaluate an adjacent pair without mutating either endpoint."""
+    from .probabilistic_supersession import (
+        _dedup_sources,
+        _parse_stored_sources,
+        _serialize_sources,
+        evaluate_supersession_band,
+        fetch_node_grounding,
+        fetch_node_sources,
+        make_transition_id,
+    )
+
+    old = props[older]
+    same = old.get("supersessionCandidateId") == newer
+    grounding, locked = fetch_node_grounding(proj, older)
+    prior = _parse_stored_sources(old.get("supersessionSources")) if same else []
+    sources = _dedup_sources([*prior, *fetch_node_sources(proj, newer)])
+    result = evaluate_supersession_band(
+        target_grounding=grounding, target_locked_in=locked,
+        challenge_sources=sources,
+        challenge_verifications=int(old.get("supersessionVerifications") or 0) if same else 0,
+    )
+    shared = {
+        "supersessionBand": result["band"],
+        "supersessionChallengeId": make_transition_id(older, newer),
+        "supersessionUpdatedAt": now,
+    }
+    outgoing = {
+        **shared, "supersessionCandidateId": newer,
+        "supersessionLLR": result["llr"], "supersessionConfidence": result["confidence"],
+        "supersessionRatio": result["ratio"], "supersessionSources": _serialize_sources(sources),
+        "supersessionVerifications": result["verifications"],
+        "supersessionPriorStatus": old.get("supersessionPriorStatus") or "live",
+    }
+    incoming = {"supersessionTargetId": older}
+    if not props[newer].get("supersessionCandidateId"):
+        incoming.update(shared)
+    return outgoing, incoming
+
+
+def reconcile_point_supersession(
+    proj: Any, sdk: Any, old_id: str, new_id: str,
+) -> dict[str, Any] | None:
+    """Merge both histories, retaining explicit direction for undated pairs."""
+    from . import claim_class
+    from .probabilistic_supersession import BAND_SETTLED
+    from .projection import _live_write_scope
+
+    if not (_writable(old_id) and _writable(new_id)) or old_id == new_id:
+        return None
+    ids = _lineage_ids(proj, [old_id, new_id])
+    props = {}
+    for pid in ids:
+        node = _node_props(proj, pid)
+        if node is None:
+            if pid in (old_id, new_id):
+                return None
+            raise ValueError("missing correction history member")
+        if _is_terminal(node) and node.get("status") != "superseded":
+            if pid in (old_id, new_id):
+                return None
+            raise ValueError("unrelated terminal claim in correction history")
+        props[pid] = node
+    times = {pid: evidence_instant(proj, pid, props[pid]) for pid in ids}
+    edges = _intra_corrects_edges(proj, ids)
+    if times[new_id] is None:
+        return None
+    order = _existing_chain_order(ids, edges)
+    # Stable sort preserves recorded direction at equal instants, including
+    # the explicit direction of a previously unrelated pair.
+    if not edges:
+        order = [old_id, new_id]
+    def instant(pid):
+        ev = times[pid]
+        return ev["epoch"] if ev else float("-inf")
+
+    order.sort(key=instant)
+    top = order[-1]
+    if _is_terminal(props[top]):
+        raise ValueError("no live winner in correction history")
+    pending = [pid for pid in order[:-1] if not _is_terminal(props[pid])]
+    if len(pending) > 1:
+        raise ValueError("ambiguous live correction history")
+    classes = claim_class.classes_for_ids(proj.g, order)
+    patches: dict[str, dict[str, Any]] = {}
+    now = datetime.now(UTC).isoformat()
+    hops = []
+    changed = len(edges) != len(order) - 1 or bool(pending)
+    for pid, ev in times.items():
+        if ev and ev["field"] != "validFrom" and props[pid].get("validFromPrecision") != "unknown":
+            patches[pid] = {"validFrom": ev["value"]}
+    for older, newer in pairwise(order):
+        old = props[older]
+        clock = times[newer]
+        precision = clock["precision"] if clock else old.get("validToPrecision")
+        bound = clock["value"] if clock else old.get("validTo")
+        if precision == "unknown":
+            bound = None
+        replaced = (newer, older) not in edges or old.get("supersessionCandidateId") != newer
+        changed |= replaced or old.get("validTo") != bound or old.get("validToPrecision") != precision
+        if replaced or older in pending:
+            if older in pending:
+                sdk._assert_lifecycle_guard(older, method="supersession", role="source")
+                sdk._assert_lifecycle_guard(top, method="supersession", role="target")
+            if claim_class.blocks_override(classes.get(newer), classes.get(older)):
+                raise ValueError(claim_class.supersede_refusal(old_id=older, new_id=newer))
+            if old.get("supersessionLockedIn") and older not in pending:
+                raise ValueError("cannot rewrite a locked transition")
+            outgoing, incoming = _transition(proj, older, newer, props, now)
+            if outgoing["supersessionBand"] != BAND_SETTLED:
+                if older not in pending:
+                    raise ValueError("replacement of historical transition is contested")
+                incoming.update(
+                    temporal_candidate=True, temporal_target_id=older,
+                    reviewDecision=props[newer].get("reviewDecision") or "queued",
+                    reviewConfidence=outgoing["supersessionConfidence"],
+                    reviewDecisionAt=props[newer].get("reviewDecisionAt") or now,
+                    supersessionSources=outgoing["supersessionSources"],
+                )
+                outgoing["reviewVerdictCandidate"] = newer
+                challenge = _Plan(order, [], {older: outgoing, newer: incoming}, [])
+                with _live_write_scope("temporal_reconciliation"):
+                    if challenge.commit(sdk, proj, {}):
+                        challenge.apply(proj)
+                    else:
+                        sdk._mark_cache_skipped_write()
+                return {"handled": True, "applied": True, "contested": True}
+            patches.setdefault(older, {}).update(outgoing)
+            patches.setdefault(newer, {}).update(incoming)
+        hops.append(dict(id=older, new_id=newer, valid_from=bound, valid_to=bound,
+                         valid_to_precision=precision, expired_at=old.get("expiredAt") or now,
+                         recorded_ts=now))
+    if not changed and not patches:
+        return {"handled": True, "applied": False}
+    plan = _Plan(order, hops, patches, pending)
+    with _live_write_scope("temporal_reconciliation"):
+        if pending:
+            sdk._supersede_point(
+                pending[0], top, _bypass_probabilistic_gate=True, _reconciliation=plan,
+            )
+        else:
+            if plan.commit(sdk, proj, {}):
+                plan.transfer_operators(proj)
+                plan.apply(proj)
+            else:
+                sdk._mark_cache_skipped_write()
+        if plan.folded:
+            sdk._get_ep().invalidate_messages(order)
+            sdk._get_ep().invalidate_factor_messages(order)
+            sdk._mark_dirty(order)
+    return {"handled": True, "applied": True, "live": top, "chain": order}

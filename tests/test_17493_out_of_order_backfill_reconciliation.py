@@ -9,10 +9,12 @@ historical backfill.
 """
 from __future__ import annotations
 
+import hashlib
 import itertools
 import os
 import shutil
 import tempfile
+from pathlib import Path
 
 import pytest
 
@@ -26,6 +28,7 @@ from tortoise.canonical_drift import (
 from tortoise.commit_ops import apply_supersessions
 from tortoise.commit_schema import point_content_id
 from tortoise.ep_visibility import ep_visibility_scope
+from tortoise.extractor_v2 import _fts_rows
 from tortoise.sdk import TortoiseSDK
 
 _EVENTS = {
@@ -65,6 +68,15 @@ _EVENTS = {
 _CHRONO = ("jan", "feb", "mar", "jun")
 
 
+@pytest.fixture(autouse=True)
+def source_documents(tmp_path, monkeypatch):
+    for key, event in _EVENTS.items():
+        document = tmp_path / f"{key}.txt"
+        text = f"{event['label']}\n{event['quote']}\nEnd of record."
+        document.write_text(text)
+        monkeypatch.setitem(event, "path", str(document))
+
+
 @pytest.fixture
 def sdk():
     db_path = os.path.join(tempfile.mkdtemp(prefix="tortoise_17493_"), "test.db")
@@ -78,13 +90,16 @@ def sdk():
 
 def _ingest_claim(sdk: TortoiseSDK, key: str, *, dated: bool = True) -> str:
     ev = _EVENTS[key]
+    document = Path(ev["path"]).read_text()
+    start = document.index(ev["quote"])
     sdk.register_source(
         ev["url"],
         ev["kind"],
         tier="T4",
-        contentHash=f"hash-{key}",
+        contentHash=hashlib.sha256(document.encode()).hexdigest(),
+        source_path=ev["path"],
         sourceDate=ev["date"],
-        title=ev["quote"],
+        title=ev["label"],
     )
     kw = {"validFrom": ev["date"]} if dated else {}
     created = sdk._create_point(
@@ -92,28 +107,29 @@ def _ingest_claim(sdk: TortoiseSDK, key: str, *, dated: bool = True) -> str:
         ev["content"],
         id=point_content_id(ev["content"]),
         quote=ev["quote"],
-        span_start=0,
-        span_end=len(ev["quote"]),
+        span_start=start,
+        span_end=start + len(ev["quote"]),
         extractedFrom=[ev["url"]],
         **kw,
     )
     return created["id"]
 
 
+def _live_prior(sdk, candidates):
+    # The extractor's actual S3 point leg excludes terminal statements.
+    rows = _fts_rows(sdk, "point", "Acme renewal price", limit=40)
+    prior, = [row["id"] for row in rows if row["id"] in candidates]
+    return prior
+
+
 def _ingest_sequence(sdk: TortoiseSDK, order: tuple[str, ...], *, dated: bool = True):
     proj = sdk._get_proj()
     ids: dict[str, str] = {}
     warnings: list[str] = []
-    seen: list[str] = []
     for key in order:
+        live = _live_prior(sdk, ids.values()) if ids else None
         pid = _ingest_claim(sdk, key, dated=dated)
         ids[key] = pid
-        # The arriving capture's S3 search sees the current live winner for
-        # this claim, which is the newest evidence-time claim ingested so far.
-        live = (
-            ids[max(seen, key=lambda k: _EVENTS[k]["date"])]
-            if seen else None
-        )
         if live is not None:
             apply_supersessions(
                 proj,
@@ -122,7 +138,6 @@ def _ingest_sequence(sdk: TortoiseSDK, order: tuple[str, ...], *, dated: bool = 
                 session_id="session-17493",
                 warn=warnings.append,
             )
-        seen.append(key)
     return ids, live, warnings
 
 
@@ -152,7 +167,7 @@ def _bind_canonical_entity(sdk: TortoiseSDK, point_ids: list[str]) -> str:
         canonicalSystem="CRM",
         externalId="acme-renewal-1",
         lastSyncedAt="2026-01-01T00:00:00Z",
-        officialState=encode_official_state({"renewal_price": "$1300/mo"}),
+        officialState=encode_official_state({"mrr": "$1300/mo"}),
     )
     entity_id = entity["node"]["id"]
     for pid in point_ids:
@@ -193,13 +208,20 @@ def _assert_converged(sdk: TortoiseSDK, ids: dict[str, str]) -> None:
         ev = _EVENTS[key]
         props = _props(sdk, pid)
         assert props["quote"] == ev["quote"]
-        assert props["span_start"] == 0
-        assert props["span_end"] == len(ev["quote"])
-        assert ev["quote"][props["span_start"]:props["span_end"]] == ev["quote"]
         raw = sdk._raw_entry_for_point(pid)
         assert raw is not None, key
         assert raw["source_id"] == ev["url"], (key, raw)
-        assert raw["content_hash"] == f"hash-{key}", (key, raw)
+        path, = sdk._get_proj().g.query(
+            "MATCH (s:Source {url:$url}) RETURN s.sourcePath",
+            params={"url": raw["source_id"]},
+        ).result_set
+        document = Path(path[0]).read_text()
+        assert hashlib.sha256(document.encode()).hexdigest() == raw["content_hash"]
+        assert document[props["span_start"]:props["span_end"]] == props["quote"]
+        idx = _CHRONO.index(key)
+        assert props["supersessionBand"] == "settled"
+        assert props.get("supersessionCandidateId") == (ids[_CHRONO[idx + 1]] if idx < 3 else None)
+        assert props.get("supersessionTargetId") == (ids[_CHRONO[idx - 1]] if idx else None)
 
 
 @pytest.mark.parametrize(
@@ -209,7 +231,7 @@ def _assert_converged(sdk: TortoiseSDK, ids: dict[str, str]) -> None:
 )
 def test_all_24_ingestion_permutations_converge(sdk, order):
     ids, _live, warnings = _ingest_sequence(sdk, order)
-    assert not [w for w in warnings if "inverted window" in w], warnings
+    assert not warnings
     _assert_converged(sdk, ids)
 
 
@@ -239,13 +261,30 @@ def test_late_feb_backfill_triggers_zero_false_drift(sdk, order):
         assert record["has_drift"] is False, record
         assert record["contradicting_signals"] == []
         assert record["reality_confidence"] == 1.0
+        # Positive control through the same graph read and drift evaluator.
+        contradiction = sdk._create_point(
+            "statement", "Acme renewal price is $1100/mo", dedup=False,
+            id="pt_live_contradiction",
+        )["id"]
+        proj.g.query(
+            "MATCH (p:Point {id:$p}), (e:Object {id:$e}) MERGE (p)-[:aboutObject]->(e)",
+            params={"p": contradiction, "e": entity_id},
+        )
+        control = evaluate_entity_drift(entity_id, node_props, fetch_entity_signals(proj, entity_id))
+        assert control["has_drift"]
+        assert [sig["id"] for sig in control["contradicting_signals"]] == [contradiction]
     finally:
         reset_canonical_systems()
 
 
 def test_source_date_is_the_evidence_clock_when_points_are_undated(sdk):
     ids, _live, warnings = _ingest_sequence(sdk, ("jun", "jan", "mar", "feb"), dated=False)
-    assert not [w for w in warnings if "inverted window" in w], warnings
+    assert not warnings
+    for key, month in zip(_CHRONO, ("01", "02", "03", "06"), strict=True):
+        history = sdk.get_historical_knowledge(ids["jun"], f"2026-{month}-20")
+        assert history["status"] == "found"
+        assert history["valid_point"]["id"] == ids[key]
+        assert history["valid_point"]["valid_from_precision"] == "day"
     assert _props(sdk, ids["jun"]).get("status") == "live"
     for key in ("jan", "feb", "mar"):
         assert _props(sdk, ids[key]).get("status") == "superseded"
@@ -310,7 +349,7 @@ def test_historical_insert_transfers_structural_edges_to_live_winner():
                     params={"p": pid, "e": target},
                 )
                 if seen:
-                    live = ids[max(seen, key=lambda k: _EVENTS[k]["date"])]
+                    live = _live_prior(local, [ids[k] for k in seen])
                     apply_supersessions(
                         proj, local,
                         [{"superseded": live, "supersedes_by": pid}],
@@ -348,7 +387,10 @@ def _replay_snapshot(local: TortoiseSDK, ids: dict[str, str]) -> dict:
                 "RETURN s.url", params={"p": pid},
             ).result_set
         )
-        out[key] = (props.get("status"), props.get("validTo"), ef)
+        out[key] = (ef, {k: props.get(k) for k in (
+            "status", "validFrom", "validTo", "supersessionBand",
+            "supersessionCandidateId", "supersessionTargetId",
+        )})
     out["edges"] = sorted(_corrects_edges(local, list(ids.values())))
     return out
 
@@ -594,3 +636,199 @@ def test_numeric_when_evidence_instant_bounds_valid_to_directly(sdk):
     assert applied == 1
     assert _props(sdk, a)["validTo"] == 1770000000
     assert _props(sdk, b)["status"] == "live"
+
+
+def _fold(sdk, *pairs, refused=False):
+    warnings, skipped = [], []
+    applied = apply_supersessions(
+        sdk._get_proj(), sdk,
+        [{"superseded": old, "supersedes_by": new} for old, new in pairs],
+        session_id="session-regression", warn=warnings.append, skipped=skipped,
+    )
+    if refused:
+        assert applied == 0 and warnings and len(skipped) == len(pairs), (warnings, skipped)
+        return skipped[0]["reason"]
+    assert applied == len(pairs) and not skipped and not warnings, (warnings, skipped)
+
+
+@pytest.fixture
+def journal(tmp_path):
+    directory = tmp_path / "events"
+    directory.mkdir()
+    client = TortoiseSDK(db_path=str(tmp_path / "test.db"),
+                         event_log_path=str(directory / "events.jsonl"))
+    try:
+        yield client, directory
+    finally:
+        client.close()
+
+
+def test_hidden_ancestor_cannot_bound_visible_history(sdk):
+    ids, _, _ = _ingest_sequence(sdk, ("mar", "jun"))
+    jan = ids["jan"] = _ingest_claim(sdk, "jan")
+    before = _replay_snapshot(sdk, ids)
+    visible = frozenset({jan, ids["jun"], _EVENTS["jan"]["url"], _EVENTS["jun"]["url"]})
+    with ep_visibility_scope(visible):
+        reason = _fold(sdk, (ids["jun"], jan), refused=True)
+        assert ids["mar"] not in reason
+        assert _EVENTS["mar"]["date"] not in str(sdk.get_historical_knowledge(jan, "2026-01-20"))
+    assert _replay_snapshot(sdk, ids) == before
+    _fold(sdk, (ids["jun"], jan))
+    assert _props(sdk, jan)["validTo"] == _EVENTS["mar"]["date"]
+    with ep_visibility_scope(visible):
+        assert _EVENTS["mar"]["date"] not in str(sdk.get_historical_knowledge(jan, "2026-01-20"))
+
+
+def test_duplicate_ancestor_never_overwrites_retracted_sibling(sdk):
+    ids, _, _ = _ingest_sequence(sdk, ("jan", "jun"))
+    mar = _ingest_claim(sdk, "mar")
+    graph = sdk._get_proj().g
+    graph.query("CREATE (:Point {id:$id, status:'retracted', outdated:true, "
+                "validFrom:'2026-01-01', content:'unrelated'})", params={"id": ids["jan"]})
+    assert "ambiguous" in _fold(sdk, (ids["jun"], mar), refused=True)
+    assert graph.query("MATCH (p:Point {id:$id, content:'unrelated'}) RETURN p.status, p.validTo",
+                       params={"id": ids["jan"]}).result_set == [["retracted", None]]
+    assert _props(sdk, mar)["status"] == "live"
+
+
+def test_changed_source_version_cannot_reverse_winner(sdk):
+    jun, jan = [_ingest_claim(sdk, k, dated=False) for k in ("jun", "jan")]
+    sdk.register_source(_EVENTS["jan"]["url"], "document", tier="T4",
+                        sourceDate="2026-07-01", contentHash="july", title="July")
+    assert "version" in _fold(sdk, (jun, jan), refused=True)
+    assert _props(sdk, jun)["status"] == "live"
+    assert not _corrects_edges(sdk, [jun, jan])
+
+
+def test_unavailable_evidence_never_uses_arrival_time(sdk, monkeypatch):
+    jun, jan = [_ingest_claim(sdk, k, dated=False) for k in ("jun", "jan")]
+    graph = type(sdk._get_proj().g)
+    query = graph.query
+
+    def unavailable(self, statement, *args, **kwargs):
+        if "s.sourceDate" in statement:
+            raise RuntimeError("evidence clock timeout")
+        return query(self, statement, *args, **kwargs)
+
+    monkeypatch.setattr(graph, "query", unavailable)
+    assert "evidence clock timeout" in _fold(sdk, (jun, jan), refused=True)
+    assert _props(sdk, jun)["status"] == "live"
+    assert _props(sdk, jan)["status"] == "live"
+
+
+def test_undated_ancestor_preserves_dated_order(sdk):
+    old = sdk._create_point("statement", "No date", id="pt_undated", dedup=False)["id"]
+    jun, jan = [_ingest_claim(sdk, k, dated=False) for k in ("jun", "jan")]
+    _fold(sdk, (old, jun))
+    _fold(sdk, (jun, jan))
+    assert _corrects_edges(sdk, [old, jan, jun]) == {(jun, jan), (jan, old)}
+    assert _props(sdk, jun)["status"] == "live"
+    assert _props(sdk, old)["validTo"] == _EVENTS["jan"]["date"]
+
+
+def test_interrupted_rewire_recovers_on_redelivery(sdk, monkeypatch):
+    ids, _, _ = _ingest_sequence(sdk, ("jan", "jun"))
+    mar = ids["mar"] = _ingest_claim(sdk, "mar")
+    graph = type(sdk._get_proj().g)
+    query = graph.query
+
+    def interrupt(self, statement, *args, **kwargs):
+        if "MERGE (a)-[:CORRECTS]->(b)" in statement and kwargs["params"]["older"] == mar:
+            raise RuntimeError("rewire timeout")
+        return query(self, statement, *args, **kwargs)
+
+    with monkeypatch.context() as scope:
+        scope.setattr(graph, "query", interrupt)
+        assert "rewire timeout" in _fold(sdk, (ids["jun"], mar), refused=True)
+    _fold(sdk, (ids["jun"], mar))
+    assert _corrects_edges(sdk, list(ids.values())) == {(ids["jun"], mar), (mar, ids["jan"])}
+    assert _props(sdk, ids["jan"])["validTo"] == _EVENTS["mar"]["date"]
+    assert _props(sdk, mar)["supersessionCandidateId"] == ids["jun"]
+
+
+@pytest.mark.parametrize("reject", ["PointSuperseded", "DirectEdgeRepoint", "EntityMutated"])
+def test_rejected_journal_leaves_history_replayable(journal, monkeypatch, reject):
+    sdk, directory = journal
+    ids, _, _ = _ingest_sequence(sdk, ("jan", "jun"))
+    ids["mar"] = _ingest_claim(sdk, "mar")
+    before = _replay_snapshot(sdk, ids)
+    emit = sdk._emit_event
+
+    def refusing(kind, *args, **kwargs):
+        if kind == reject and (kind != "PointSuperseded" or kwargs["id"] == ids["jan"]):
+            return False
+        return emit(kind, *args, **kwargs)
+
+    with monkeypatch.context() as scope:
+        scope.setattr(sdk, "_emit_event", refusing)
+        assert "journal rejected" in _fold(sdk, (ids["jun"], ids["mar"]), refused=True)
+    assert _replay_snapshot(sdk, ids) == before
+    sdk._get_proj().rebuild_all(str(directory), confirm_destructive=True)
+    assert _replay_snapshot(sdk, ids) == before
+
+
+def test_cache_denial_records_complete_history_without_cache_writes(journal):
+    from tortoise.allowance_gate import CacheFoldDenial, cache_fold_denial_scope
+
+    sdk, directory = journal
+    ids, _, _ = _ingest_sequence(sdk, ("jan", "jun"))
+    ids["mar"] = _ingest_claim(sdk, "mar")
+    before = _replay_snapshot(sdk, ids)
+    denial = CacheFoldDenial("graph_storage_mb", 201., 150., 100., False, "test cap")
+    with cache_fold_denial_scope(denial):
+        _fold(sdk, (ids["jun"], ids["mar"]))
+    assert _replay_snapshot(sdk, ids) == before
+    sdk._get_proj().rebuild_all(str(directory), confirm_destructive=True)
+    assert _corrects_edges(sdk, list(ids.values())) == {
+        (ids["jun"], ids["mar"]), (ids["mar"], ids["jan"]),
+    }
+    assert _props(sdk, ids["jan"])["supersessionCandidateId"] == ids["mar"]
+    assert _props(sdk, ids["mar"])["status"] == "superseded"
+
+
+@pytest.mark.parametrize("late", [False, True])
+def test_nand_and_input_follow_chronological_hops(journal, late):
+    sdk, directory = journal
+    jan, mar, jun = [_ingest_claim(sdk, k) for k in ("jan", "mar", "jun")]
+    op = sdk._create_operator("NAND", jun, [jan], direction="<->")["id"]
+
+    def slots():
+        return sorted(tuple(r) for r in sdk._get_proj().g.query(
+            "MATCH (o:Point {id:$op})-[r]-(p:Point) RETURN type(r),r.idx,p.id",
+            params={"op": op},
+        ).result_set)
+
+    if late:
+        _fold(sdk, (jan, jun))
+        _fold(sdk, (jun, mar))
+    else:
+        _fold(sdk, (jan, mar))
+        _fold(sdk, (mar, jun))
+    expected = [("INPUT", 0, jun), ("INPUT", 1, mar), ("NAND", 0, jun), ("NAND", 1, mar)]
+    assert slots() == expected
+    sdk._get_proj().rebuild_all(str(directory), confirm_destructive=True)
+    assert slots() == expected
+
+
+def test_join_both_histories(sdk):
+    jan, feb, mar, jun = [_ingest_claim(sdk, k) for k in _CHRONO]
+    _fold(sdk, (jan, jun), (feb, mar))
+    _fold(sdk, (jun, mar))
+    _assert_converged(sdk, dict(zip(_CHRONO, (jan, feb, mar, jun), strict=True)))
+
+
+def test_same_payload_shared_predecessor_resolves_current_lineage(sdk):
+    jan, mar, jun = [_ingest_claim(sdk, k) for k in ("jan", "mar", "jun")]
+    _fold(sdk, (jan, jun), (jan, mar))
+    assert _corrects_edges(sdk, [jan, mar, jun]) == {(jun, mar), (mar, jan)}
+    assert [_props(sdk, p)["status"] for p in (jan, mar, jun)] == ["superseded", "superseded", "live"]
+
+
+def test_unverified_document_never_falls_back_to_predecessor(sdk):
+    ids, _, _ = _ingest_sequence(sdk, ("jan", "jun"))
+    sdk._get_proj().g.query(
+        "MATCH (s:Source {url:$url}) SET s.contentHash='changed'",
+        params={"url": _EVENTS["jun"]["url"]},
+    )
+    assert sdk._raw_entry_for_point(ids["jun"]) is None
+    assert sdk._raw_entry_for_point(ids["jan"])["source_id"] == _EVENTS["jan"]["url"]
