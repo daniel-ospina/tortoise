@@ -84,9 +84,22 @@ def test_dotted_abbreviations_do_not_inject_sentence_tokens() -> None:
         "the", "policy", "contains", "quickstart"]
     assert _sentence_tokens("Hosted in the U.S, and more.") == [
         ["Hosted", "in", "the", "and", "more"]]
+    data_tokens = _sentence_tokens(
+        "Data came from the U.S. Platform teams adopted it.")
+    assert data_tokens == [["Data", "came", "from", "the"],
+                           ["Platform", "teams", "adopted", "it"]]
+    assert not _mentions_name(data_tokens[1], _cased_tokens("Platform"))
     assert _sentence_tokens(
-        "The U.S. Treasury contains Quickstart."
-    ) == [["The", "Treasury", "contains", "Quickstart"]]
+        "We ship in the U.S. Platform teams use it.") == [
+            ["We", "ship", "in", "the"], ["Platform", "teams", "use", "it"]]
+    treasury_batch = {
+        "points": [{"content": (
+            "According to the U.S. Treasury, Harbor contains Quickstart."),
+                    "about_entities": []}],
+        "events": [],
+    }
+    assert _states_containment(
+        treasury_batch, {"items": set()}, "Quickstart", "Harbor") == "contains"
     assert _tokenise("U.S.A cost") == ["cost"]
     assert _tokenise("U.S.A's") == []
     assert _sentence_tokens("A.B.C. Next") == [["Next"]]

@@ -793,7 +793,7 @@ def _sentence_tokens(text: object) -> list[list[str]]:
     stop from forming a contiguous run ("We benchmarked Acme. Corp shipped …").
     """
     out: list[list[str]] = []
-    for chunk, _delim in _split_sentences(text):
+    for chunk, _delim in _split_sentences(text, initialism_boundaries=True):
         tokens = _cased_tokens(chunk)
         if tokens:
             out.append(tokens)
@@ -973,7 +973,8 @@ def _build_source_sentence_index(
         full_key = _normalize_sentence_key(collapsed)
         if full_key:
             keys.add(full_key)
-        for chunk, _delim in _split_sentences(collapsed):
+        for chunk, _delim in _split_sentences(
+                collapsed, initialism_boundaries=True):
             chunk_key = _normalize_sentence_key(chunk)
             if chunk_key:
                 keys.add(chunk_key)
@@ -1009,7 +1010,8 @@ def _positive_item_text(
             return collapsed
         sent_keys = [
             key
-            for chunk, _delim in _split_sentences(collapsed)
+            for chunk, _delim in _split_sentences(
+                collapsed, initialism_boundaries=True)
             if (key := _normalize_sentence_key(chunk))
         ]
         if not sent_keys or not all(k in sent_index for k in sent_keys):
@@ -2385,7 +2387,8 @@ def _has_bare_retraction_or_anaphor_sentence(text: object) -> bool:
         return False
     sentences = []
     # Split case-preserved text: sentence-final initialism detection needs case.
-    for chunk_cased, delim in _split_sentences(_normalize_width(text)):
+    for chunk_cased, delim in _split_sentences(
+            _normalize_width(text), initialism_boundaries=True):
         toks = _raw_token_seq(chunk_cased)
         if toks:
             sentences.append((chunk_cased.casefold(), delim, toks, set()))
@@ -2516,7 +2519,8 @@ def _prepare_source_turns(
             full_key = _normalize_sentence_key(collapsed)
             if full_key:
                 turn_sent_keys.add(full_key)
-            for s_chunk, _s_delim in _split_sentences(collapsed):
+            for s_chunk, _s_delim in _split_sentences(
+                    collapsed, initialism_boundaries=True):
                 ck = _normalize_sentence_key(s_chunk)
                 if ck:
                     turn_sent_keys.add(ck)
@@ -2527,8 +2531,9 @@ def _prepare_source_turns(
         all_tset: set[str] = set()
         has_retraction = False
         has_bare = False
-        # Split case-preserved text: sentence-final initialism detection needs case.
-        for chunk_cased, delim in _split_sentences(_normalize_width(turn)):
+        # Split case-preserved text: candidate initialism boundaries need case.
+        for chunk_cased, delim in _split_sentences(
+                _normalize_width(turn), initialism_boundaries=True):
             chunk = chunk_cased.casefold()
             if fast_sent_keys:
                 ck = " ".join(chunk.split()).strip(" .!?;:\"'")
@@ -2829,51 +2834,40 @@ _SENT_PROTECT_RE = re.compile(
     re.IGNORECASE,
 )
 _SENT_SPLIT_RE = re.compile(r"([.!?;]+|\n+)")
-#: An initialism's trailing period ends a sentence at EOF/a line break, or before
-#: an uppercase sentence opener when the text before it reads as a clause (so a
-#: modifier phrase like ``The U.S. Treasury`` stays one sentence). Otherwise the
-#: period is internal to the sentence and stays protected.
-_INITIALISM_HARD_FINAL_RE = re.compile(
-    r"[ \t]*(?:$|\n|[\"'\u201d\u2019)\]]*[ \t]*(?:$|\n))")
+#: An uppercase sentence opener after an initialism's trailing period.
 _INITIALISM_OPENER_RE = re.compile(
     r"[ \t]*[\"'\u201d\u2019)\]]*[ \t]*[\(\[]?[A-Z]")
-_SENT_SEGMENT_RE = re.compile(r"[.!?;]+|\n+")
-
-
-def _prefix_reads_as_clause(prefix: str) -> bool:
-    """Cheap signal that the text since the last boundary is a clause, not a fragment."""
-    seg = _SENT_SEGMENT_RE.split(prefix)[-1]
-    toks = _raw_token_seq(seg)
-    if any(t in _CLAUSE_VERB_HINTS or t in _CONTAINMENT_VERB_CUES for t in toks):
-        return True
-    last = len(toks) - 1
-    for i, tok in enumerate(toks):
-        if len(tok) >= 4 and tok.endswith(("ed", "ing")):
-            return True
-        if (i < last and len(tok) >= 4 and tok.endswith("s")
-                and not tok.endswith(("ss", "'s"))):
-            return True
-    return False
 
 
 def _replace_protected_dot(match: re.Match[str]) -> str:
+    return match.group(0).replace(".", "\u2024")
+
+
+def _replace_protected_dot_with_boundaries(match: re.Match[str]) -> str:
+    """Protect initialism dots except a trailing period before an uppercase opener."""
     text = match.group(0)
-    if match.group("initialism") and text.endswith("."):
-        rest = match.string[match.end():]
-        if _INITIALISM_HARD_FINAL_RE.match(rest) or (
-                _INITIALISM_OPENER_RE.match(rest)
-                and _prefix_reads_as_clause(match.string[:match.start()])):
-            # Keep the trailing period unprotected so the sentence split happens;
-            # protect only the internal dots of the initialism.
-            return text[:-1].replace(".", "\u2024") + "."
+    if (match.group("initialism") and text.endswith(".")
+            and _INITIALISM_OPENER_RE.match(match.string[match.end():])):
+        return text[:-1].replace(".", "\u2024") + "."
     return text.replace(".", "\u2024")
 
 
-def _split_sentences(text: object) -> list[tuple[str, str]]:
-    """Split text into ``(chunk, delimiter)`` pairs preserving decimals/abbreviations."""
+def _split_sentences(
+    text: object, *, initialism_boundaries: bool = False,
+) -> list[tuple[str, str]]:
+    """Split text into ``(chunk, delimiter)`` pairs preserving decimals/abbreviations.
+
+    By default every dot inside a dotted initialism is protected, so a modifier
+    phrase (``The U.S. Treasury``) stays in one sentence. Callers that need
+    sentence-start evidence or source sentence keys pass
+    ``initialism_boundaries=True``, which treats a trailing period before an
+    uppercase opener as a candidate boundary.
+    """
     _text = str(text or "")
     if "." in _text:
-        _text = _SENT_PROTECT_RE.sub(_replace_protected_dot, _text)
+        replace = (_replace_protected_dot_with_boundaries if initialism_boundaries
+                   else _replace_protected_dot)
+        _text = _SENT_PROTECT_RE.sub(replace, _text)
     pieces = _SENT_SPLIT_RE.split(_text)
     return [
         (pieces[i].replace("\u2024", "."),
@@ -2996,8 +2990,9 @@ def _item_blocks_cooccurrence_containment(
             )
     else:
         sentences = []
-        # Split case-preserved text: sentence-final initialism detection needs case.
-        for chunk_cased, delim in _split_sentences(_normalize_width(item_text)):
+        # Split case-preserved text: candidate initialism boundaries need case.
+        for chunk_cased, delim in _split_sentences(
+                _normalize_width(item_text), initialism_boundaries=True):
             toks = _raw_token_seq(chunk_cased)
             if toks:
                 sentences.append((
