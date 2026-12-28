@@ -2866,6 +2866,17 @@ def compute_embedding(content: str, max_tokens: int = EMBED_WORD_BUDGET) -> list
     return compute_embeddings([content], max_tokens)[0]
 
 
+def embedding_is_warm() -> bool:
+    """Whether an embedder is already loaded — never triggers a cold load."""
+    inst = EmbeddingModel._instance
+    return inst is not None and getattr(inst, "_model", None) is not None
+
+
+#: Stable reference for callers that must distinguish a test/injected double
+#: from the real (potentially cold-loading) ``compute_embedding`` seam.
+_ORIGINAL_COMPUTE_EMBEDDING = compute_embedding
+
+
 def _encode(texts: list[str]) -> tuple[np.ndarray, bool]:
     """Encode texts → (vectors, degraded). degraded=True ⇒ TF-IDF fallback.
 
