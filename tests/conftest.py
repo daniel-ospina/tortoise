@@ -3851,14 +3851,19 @@ _V2_RETIRED_TEST_MODULES = {
     "test_bridge_table": "MCP v2 clean break (#17543): Phase-0 #4282 bridge table retired",
     "test_mcp_rename_table": "MCP v2 clean break (#17543): Phase-0 #4282 rename table retired",
     "test_sdk_rename_table": "MCP v2 clean break (#17543): Phase-0 #4282 SDK rename table retired",
+    "test_orient_direct_consolidation": "MCP v2 clean break (#17543): pre-v2 overview/get flat-surface contract retired; v2 coverage in test_mcp_v2_surface.py",
 }
 
 
 @pytest.hookimpl(trylast=True)
 def pytest_collection_modifyitems(session, config, items):
+    from pathlib import Path as _Path
+    tests_dir = _Path(__file__).resolve().parent
     for item in items:
-        from pathlib import Path as _Path
-        fspath = _Path(str(getattr(item, "fspath", ""))).resolve()
-        stem = fspath.stem
-        if stem in _V2_RETIRED_TEST_MODULES and fspath.parent == _Path(__file__).resolve().parent:
+        item_path = getattr(item, "path", None)
+        if item_path is None:
+            item_path = _Path(str(item.fspath))
+        item_path = _Path(str(item_path)).resolve()
+        stem = item_path.stem
+        if stem in _V2_RETIRED_TEST_MODULES and item_path.parent == tests_dir:
             item.add_marker(pytest.mark.skip(reason=_V2_RETIRED_TEST_MODULES[stem]))

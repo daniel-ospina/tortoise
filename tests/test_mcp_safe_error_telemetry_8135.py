@@ -178,22 +178,20 @@ async def test_the_real_recall_tool_is_classified_through_its_wider_payload(
     restatement of the #8482 envelope repair (which cannot reach a ``-> dict``
     tool at all — there is no wrap envelope to repair).
     """
-    class _RaisingRecallSDK:
-        def _recall_state(self, *a, **kw):
+    class _RaisingSearchSDK:
+        def search_knowledge(self, *a, **kw):
             raise _quota_error()
 
-    monkeypatch.setattr(ms, "_get_org_sdk", _RaisingRecallSDK)
+    monkeypatch.setattr(ms, "_get_org_sdk", _RaisingSearchSDK)
 
-    result = await ms.mcp.call_tool("tortoise_recall", {"query": "q"})
+    result = await ms.mcp.call_tool("tortoise_search", {"query": "q"})
 
-    # The wire is unchanged: the caller still sees the mode-spread failure.
     assert result.structured_content == {
-        "mode": "state", "error": "points quota exceeded",
-        "code": ms.ERR_QUOTA}
+        "error": "points quota exceeded", "code": ms.ERR_QUOTA}
     row = events[-1]
     assert row["status"] == "exec_error", (
-        "tortoise_recall reshapes the _SafeError into {mode, **results}; a "
-        f"whole-dict match misses it and the failure reads ok: {row}")
+        "tortoise_search reshapes the _SafeError; a whole-dict match misses it "
+        f"and the failure reads ok: {row}")
     assert row["error_kind"] == "safe_error", row
     # A failure returned no collection — unknown, never 0 (#3675).
     assert row["result_count"] is None, row
