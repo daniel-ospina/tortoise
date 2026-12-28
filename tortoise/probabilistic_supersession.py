@@ -1207,7 +1207,8 @@ def stamp_settled_supersession(
                 "tid": tid,
                 "llr": float(meta.get("llr") or 0.0),
                 "conf": float(meta.get("confidence") or 0.95),
-                "ratio": float(meta.get("ratio") or 1.0),
+                "ratio": (float(meta["ratio"])
+                          if meta.get("ratio") is not None else 1.0),
                 "sources": str(meta.get("sources_json") or "[]"),
                 "verifs": int(meta.get("verifications") or 0),
                 "now": now,

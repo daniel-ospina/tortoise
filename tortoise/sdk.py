@@ -6856,7 +6856,7 @@ _SERVER_MANAGED_EMBEDDING_MARKERS = frozenset({
 #: every turn as unrecorded and fall back to the graph — the safe direction, but
 #: a silent one), so it is reserved like the rest. ``write_sink`` (#14111) is the same KIND of name — an append-only OUTCOME sink, NOT a write target (one physical line on purpose: this file's line count is itself pinned by the doc corpus's ``sdk.py:`` cites, so a paragraph here moves every one of them and buys nothing one line does not). `live_write.write` settles the destination BEFORE the parameter is read and its only use is `write_sink.append(write)`, so no caller value can redirect a write: the harm is REINTERPRETATION — a caller prop binds the parameter at the splat, so the chokepoint's verdict lands in the CALLER's value instead of the sink the caller named, silently for a list and as an ``AttributeError`` at the append for anything else (after the journal line committed, so the door's ``except`` turns it into a WARNING). Proven by ``test_a_caller_write_sink_prop_is_not_bound_as_the_internal_sink``.
 _RESERVED_EMIT_CALL_PROPS = ("type_", "new_content", "self", "aboutLinks",
-                            "record_sink", "write_sink")
+                            "record_sink", "write_sink", "_defer_graph_events")
 
 
 def _drop_reserved_emit_props(props: dict) -> list[str]:
@@ -24743,7 +24743,9 @@ class TortoiseSDK:
                     recorded_ts: str | None = None,
                     _skos_inferred: list[str] | None = None,
                     record_sink: list | None = None,
-                    write_sink: list | None = None, **extra) -> bool | None:
+                    write_sink: list | None = None,
+                    _defer_graph_events: list | None = None,
+                    **extra) -> bool | None:
         """Unified event emission: JSONL rebuild log (#548) + graph event store (#432).
 
         Both stores are best-effort — failures log and continue (never crash
@@ -24908,94 +24910,106 @@ class TortoiseSDK:
         # feed; JSONL = rebuild source), so declining one leaves the other
         # untouched. `point` — not `payload` — decides: the flag rides the
         # journal snapshot, which is the shape `record_is_evidence_fold` reads.
-        _is_fold_record = (
-            type_ == "PointAdded" and isinstance(point, dict)
-            and bool(point.get(EVIDENCE_FOLD_KEY)))
-        if (type_ in _GRAPH_EVENT_TYPES or (
-                type_ == "PointRevised" and _change_feed_enabled())
-                ) and not _is_fold_record:
-            # #2600: copy FIRST — a caller-reused payload dict must never
-            # gain an unexpected key from the actor merge below; then merge
-            # the ContextVar actor (set by mcp_auth middleware / hosted
-            # _data_sdk) when present (additive — legacy/embedded lanes with
-            # no server-resolved human stay byte-identical).
-            actor = _current_actor_user_id.get()
-            graph_payload = payload
-            if graph_payload is not None:
-                graph_payload = dict(graph_payload)  # copy FIRST (#2600)
-            else:
-                if point is not None:
-                    graph_payload = {"id": point.get("id")}
-                elif id is not None:
-                    graph_payload = {"id": id, **extra}
+        def _append_graph_event() -> None:
+            _is_fold_record = (
+                type_ == "PointAdded" and isinstance(point, dict)
+                and bool(point.get(EVIDENCE_FOLD_KEY)))
+            if (type_ in _GRAPH_EVENT_TYPES or (
+                    type_ == "PointRevised" and _change_feed_enabled())
+                    ) and not _is_fold_record:
+                # #2600: copy FIRST — a caller-reused payload dict must never
+                # gain an unexpected key from the actor merge below; then merge
+                # the ContextVar actor (set by mcp_auth middleware / hosted
+                # _data_sdk) when present (additive — legacy/embedded lanes with
+                # no server-resolved human stay byte-identical).
+                actor = _current_actor_user_id.get()
+                graph_payload = payload
+                if graph_payload is not None:
+                    graph_payload = dict(graph_payload)  # copy FIRST (#2600)
                 else:
-                    graph_payload = {}
-            if actor is not None:
-                graph_payload["actor_user_id"] = actor
-            # #16917: operation correlation (batch_id / operation_id) — only
-            # when a write runs inside an operation context; unset elsewhere,
-            # so every other write's payload stays byte-identical.
-            graph_payload = _stamp_operation_correlation(graph_payload)
-            # #15707 axis 3: the recording audit trail, LAST (beside the
-            # `#2600` actor write above, as the owner ruling specifies) and
-            # ONLY when a context actually resolves. `RecordingContext.resolve`
-            # deliberately returns None for "nothing but an actor", so a
-            # write with no harness/client/model/session identity keeps the
-            # envelope byte-identical to what shipped before this.
-            if _recorded_by is not None:
-                graph_payload["recorded_by"] = _recorded_by
-            # #9208: bound BEFORE the try so the handler below cannot raise
-            # `NameError` on the one path where `_get_proj()` (or the import)
-            # is itself what failed — an exception in an exception handler
-            # would break the write this leg exists to keep best-effort.
-            proj = None
-            try:
-                from .event_store import append_event, ensure_event_schema, next_seq
-                proj = self._get_proj()
-                ensure_event_schema(proj)
-                seq = next_seq(proj)
-                append_event(proj, seq, type_, graph_payload, self._ulid(), mirror_tenant=getattr(self, "_record_tenant", None) or None)  # #13094: the CARRIED tenant — the hosted REST lane carries it by value and enters no ambient scope, so an ambient-only resolution would answer `no_tenant` there (record_tenant_effective still lets the scope/env pair answer where this is None)
-            except Exception as exc:  # noqa: BLE001, RUF100
-                # #9208: this leg stays BEST-EFFORT — `_emit_event` is the
-                # outbox's commit signal for the JSONL journal below, and a
-                # raise here would make a broken change-feed store report a
-                # FAILED mutation (several doors emit after their cache write).
-                # It must not be SILENT, though: §17.1's third door refusing
-                # one of these writes used to reach only a WARNING, so the feed
-                # stopped while `poll_events` kept answering `[]` — a quiet
-                # stream and a dead one, the same reply. The loss is recorded
-                # as the named degraded state the feed's CONSUMER can see.
-                #
-                # The recorder is itself `try`-wrapped: its import is from the
-                # very module named above as a possible failure (`_emit_event`
-                # may have got here because `tortoise.event_store` failed to
-                # exec, and an import that raised is re-executed), and a raise
-                # INSIDE this handler would escape `_emit_event` and defeat the
-                # best-effort contract it is here to preserve.
-                try:
-                    from .event_store import record_degraded
-                    if proj is None:
-                        # No projection ⇒ no graph to key the state to, and a
-                        # reader would hit the same `_get_proj()` failure rather
-                        # than a successful poll, so nothing can be hidden here.
-                        # Logged loudly, not filed under a bucket no reader reads.
-                        _logger.warning(
-                            "event emission failed for %s and the projection "
-                            "could not be resolved, so the change feed's "
-                            "degraded state cannot be attributed: %s: %s",
-                            type_, type(exc).__name__, exc)
+                    if point is not None:
+                        graph_payload = {"id": point.get("id")}
+                    elif id is not None:
+                        graph_payload = {"id": id, **extra}
                     else:
-                        state = record_degraded(proj, "emit", type_, None, exc)
-                        _logger.warning(
-                            "event emission failed for %s — the change feed is "
-                            "DEGRADED (%s lost, %s: %s); poll_events will "
-                            "refuse to answer until this is acknowledged "
-                            "(#9208)",
-                            type_, state["lost"], type(exc).__name__, exc)
-                except Exception:  # noqa: BLE001, RUF100
-                    _logger.exception(
-                        "event emission failed for %s — and recording the "
-                        "degraded state failed too (#9208)", type_)
+                        graph_payload = {}
+                if actor is not None:
+                    graph_payload["actor_user_id"] = actor
+                # #16917: operation correlation (batch_id / operation_id) — only
+                # when a write runs inside an operation context; unset elsewhere,
+                # so every other write's payload stays byte-identical.
+                graph_payload = _stamp_operation_correlation(graph_payload)
+                # #15707 axis 3: the recording audit trail, LAST (beside the
+                # `#2600` actor write above, as the owner ruling specifies) and
+                # ONLY when a context actually resolves. `RecordingContext.resolve`
+                # deliberately returns None for "nothing but an actor", so a
+                # write with no harness/client/model/session identity keeps the
+                # envelope byte-identical to what shipped before this.
+                if _recorded_by is not None:
+                    graph_payload["recorded_by"] = _recorded_by
+                # #9208: bound BEFORE the try so the handler below cannot raise
+                # `NameError` on the one path where `_get_proj()` (or the import)
+                # is itself what failed — an exception in an exception handler
+                # would break the write this leg exists to keep best-effort.
+                proj = None
+                try:
+                    from .event_store import append_event, ensure_event_schema, next_seq
+                    proj = self._get_proj()
+                    ensure_event_schema(proj)
+                    seq = next_seq(proj)
+                    append_event(proj, seq, type_, graph_payload, self._ulid(), mirror_tenant=getattr(self, "_record_tenant", None) or None)  # #13094: the CARRIED tenant — the hosted REST lane carries it by value and enters no ambient scope, so an ambient-only resolution would answer `no_tenant` there (record_tenant_effective still lets the scope/env pair answer where this is None)
+                except Exception as exc:  # noqa: BLE001, RUF100
+                    # #9208: this leg stays BEST-EFFORT — `_emit_event` is the
+                    # outbox's commit signal for the JSONL journal below, and a
+                    # raise here would make a broken change-feed store report a
+                    # FAILED mutation (several doors emit after their cache write).
+                    # It must not be SILENT, though: §17.1's third door refusing
+                    # one of these writes used to reach only a WARNING, so the feed
+                    # stopped while `poll_events` kept answering `[]` — a quiet
+                    # stream and a dead one, the same reply. The loss is recorded
+                    # as the named degraded state the feed's CONSUMER can see.
+                    #
+                    # The recorder is itself `try`-wrapped: its import is from the
+                    # very module named above as a possible failure (`_emit_event`
+                    # may have got here because `tortoise.event_store` failed to
+                    # exec, and an import that raised is re-executed), and a raise
+                    # INSIDE this handler would escape `_emit_event` and defeat the
+                    # best-effort contract it is here to preserve.
+                    try:
+                        from .event_store import record_degraded
+                        if proj is None:
+                            # No projection ⇒ no graph to key the state to, and a
+                            # reader would hit the same `_get_proj()` failure rather
+                            # than a successful poll, so nothing can be hidden here.
+                            # Logged loudly, not filed under a bucket no reader reads.
+                            _logger.warning(
+                                "event emission failed for %s and the projection "
+                                "could not be resolved, so the change feed's "
+                                "degraded state cannot be attributed: %s: %s",
+                                type_, type(exc).__name__, exc)
+                        else:
+                            state = record_degraded(proj, "emit", type_, None, exc)
+                            _logger.warning(
+                                "event emission failed for %s — the change feed is "
+                                "DEGRADED (%s lost, %s: %s); poll_events will "
+                                "refuse to answer until this is acknowledged "
+                                "(#9208)",
+                                type_, state["lost"], type(exc).__name__, exc)
+                    except Exception:  # noqa: BLE001, RUF100
+                        _logger.exception(
+                            "event emission failed for %s — and recording the "
+                            "degraded state failed too (#9208)", type_)
+
+        _graph_event_deferred = type_ == "PointSuperseded"
+
+        def _flush_graph_event() -> None:
+            if _defer_graph_events is not None:
+                _defer_graph_events.append(_append_graph_event)
+            else:
+                _append_graph_event()
+
+        if not _graph_event_deferred:
+            _append_graph_event()
 
         # ── JSONL event log (#548) ─────────────────────────────────
         # `turns` is a payload like `point` is (#10017 step 7): a carrier with no
@@ -25011,6 +25025,8 @@ class TortoiseSDK:
             "EntityUntagged",
         )
         if point is None and id is None and not extra.get("turns") and type_ not in _skos_journal_types:
+            if _graph_event_deferred and not _has_pending_cache_fold_denial():
+                _flush_graph_event()
             return None  # nothing meaningful to log
         log = self._get_event_log()
         if log is None:
@@ -25020,6 +25036,8 @@ class TortoiseSDK:
             # signal, which is why it is counted rather than left silent (the
             # journal-less lane is a supported shape: `tortoise/config.py`).
             self._record_write_without_journal(type_)
+            if _graph_event_deferred and not _has_pending_cache_fold_denial():
+                _flush_graph_event()
             return None
         from .ids import ulid, now_iso  # noqa: I001
         event: dict = {
@@ -25304,12 +25322,17 @@ class TortoiseSDK:
         # through `live_write.write` and is answered as LANDED on purpose: a chokepoint
         # that ever reported nothing must not turn a write into a "not landed" refusal.
         if write is None or write.appended:
+            if _graph_event_deferred:
+                _flush_graph_event()
             return True
         # The record-only arm: no line exists, so the RECORD is the only store
         # that could hold this write and its own verdict is the commit signal.
         # `False` here is the `appended=False, applied=False` pair — in NEITHER
         # store — which is the one outcome a caller must never be told landed.
-        return bool(getattr(write.record, "applied", False))
+        _applied = bool(getattr(write.record, "applied", False))
+        if _applied and _graph_event_deferred:
+            _flush_graph_event()
+        return _applied
 
     def _write_record_projection(self, record: dict,
                                  seq: int | None, *,
@@ -37617,7 +37640,8 @@ class TortoiseSDK:
     def _supersede_point(self, old_id: str, new_id: str,
                         *, valid_from: str | None = None,
                         valid_to_precision: str | None = None,
-                        _bypass_probabilistic_gate: bool = False) -> dict:
+                        _bypass_probabilistic_gate: bool = False,
+                        _reconciliation=None) -> dict:
         """Atomically replace old Point with new — CORRECTS edge + outdated flag + edge transfer.
 
         §17.1 LANE (#9124): JOURNAL-FIRST, declared — with ONE stated residual
@@ -37763,8 +37787,17 @@ class TortoiseSDK:
         # #2498: the SAME shared guard for the successor — a terminal (or
         # operator) target would terminalize the old point with no valid
         # replacement (phantom PointSuperseded).
-        self._assert_lifecycle_guard(new_id, method="supersession",
-                                     role="target")
+        _revive_target = bool(
+            _reconciliation is not None
+            and getattr(_reconciliation, "revive_top", False)
+            and _reconciliation.order
+            and new_id == _reconciliation.order[-1])
+        _target_guard = self._assert_lifecycle_guard(
+            new_id, method="supersession", role="target",
+            refuse_terminal=not _revive_target)
+        if _revive_target and (_target_guard or {}).get("status") != "superseded":
+            raise ValueError(
+                "supersede_point: revival target must be a superseded point")
         # #2351 (epic #2349 E-derived): the ASSERTED-vs-DERIVED override guard.
         # Supersession IS an override — `supersede_point` terminalises the
         # predecessor and transfers its edges and standing to the successor —
@@ -38669,25 +38702,37 @@ class TortoiseSDK:
         # needs new_id + the bi-temporal stamps to re-stamp the superseded
         # point verbatim (#2423 indicator 1) — a JSONL wipe+rebuild of a
         # dict-style journal folds status-only (new_id missing) and warns.
-        _sup_denial = _published_cache_fold_denial()
-        _sup_committed = self._emit_event(
-            "PointSuperseded",
-            id=old_id, new_id=new_id,
-            valid_from=succ_vf, valid_to=stamp_valid_to,
-            valid_to_precision=end_precision, expired_at=now,
-            # #5048: `now` is ALSO the envelope instant, so the replay's
-            # `updated_at = _journal_instant(ev)` reads the instant the live
-            # SET below writes. Without it the envelope `ts` was a SECOND
-            # clock read and every supersede drifted live vs rebuilt by
-            # microseconds — the same defect #5048 fixes for retraction, and
-            # the rule `invalidate_point` already documents ("ts=now MUST be
-            # passed … a drift from the live SET clock breaks exact-stamp
-            # rebuild parity"). `recorded_ts`, not `ts`: the latter would also
-            # add the key to the :GraphEvent payload (see `_emit_event`).
-            recorded_ts=now,
-            write_sink=(_sup_ws := []) if _sup_denial is not None else None,
-        )
-        if _sup_denial is not None:
+        _sup_denial = None
+        if _reconciliation is not None:
+            # The same lifecycle, operator and direct-edge preflight above
+            # protects the chronological plan. Commit ALL hops before transfer.
+            if not _reconciliation.commit(self, proj, _direct_rows):
+                self._mark_cache_skipped_write()
+                return {"cache_fold_skipped": True}
+            _reconciliation.transfer_operators(proj)
+        else:
+            _pending_denial = _has_pending_cache_fold_denial()
+            _sup_ws = []
+            _sup_committed = self._emit_event(
+                "PointSuperseded",
+                id=old_id, new_id=new_id,
+                valid_from=succ_vf, valid_to=stamp_valid_to,
+                valid_to_precision=end_precision, expired_at=now,
+                # #5048: `now` is ALSO the envelope instant, so the replay's
+                # `updated_at = _journal_instant(ev)` reads the instant the live
+                # SET below writes. Without it the envelope `ts` was a SECOND
+                # clock read and every supersede drifted live vs rebuilt by
+                # microseconds — the same defect #5048 fixes for retraction, and
+                # the rule `invalidate_point` already documents ("ts=now MUST be
+                # passed … a drift from the live SET clock breaks exact-stamp
+                # rebuild parity"). `recorded_ts`, not `ts`: the latter would also
+                # add the key to the :GraphEvent payload (see `_emit_event`).
+                recorded_ts=now,
+                write_sink=_sup_ws,
+            )
+            if _pending_denial:
+                _sup_denial = _published_cache_fold_denial()
+        if _reconciliation is None and _sup_denial is not None:
             if _sup_committed is False:
                 from .live_write import raise_write_not_landed
                 raise_write_not_landed(
@@ -38843,7 +38888,7 @@ class TortoiseSDK:
         ).result_set
 
         transferred = 0
-        for row in edges_result.result_set:
+        for row in edges_result.result_set if _reconciliation is None else ():
             op_id, edge_type, idx = row[0], row[1], row[2]
             op_label = row[3] if len(row) > 3 else None
             rid = row[4] if len(row) > 4 else None
@@ -38914,7 +38959,7 @@ class TortoiseSDK:
         # that already carries the mirror must not get a second one. The
         # alreadyDecided carve-out mirrors 2a: an operator deliberately kept
         # attached to the dead prior keeps its INPUT there too.
-        for row in input_rows:
+        for row in input_rows if _reconciliation is None else ():
             op_id, idx = row[0], row[1]
             rid = row[2]
             op_label = row[3] if len(row) > 3 else None
@@ -39023,14 +39068,15 @@ class TortoiseSDK:
                 # Flat descriptor shape (REVIEW-FIX P2: match
                 # DirectEdgeCreated's §4.4 canonical flat shape — A10's
                 # pass-2b reads the same fields from both record types).
-                self._emit_event(
-                    "DirectEdgeRepoint",
-                    id=f"{old_id}->{new_id}:{rtype}",
-                    src=(tid if direction == "in" else new_id),
-                    tgt=(new_id if direction == "in" else tid),
-                    edge_type=rtype,
-                    **{k: v for k, v in _attrs.items()},
-                )
+                if _reconciliation is None:
+                    self._emit_event(
+                        "DirectEdgeRepoint",
+                        id=f"{old_id}->{new_id}:{rtype}",
+                        src=(tid if direction == "in" else new_id),
+                        tgt=(new_id if direction == "in" else tid),
+                        edge_type=rtype,
+                        **{k: v for k, v in _attrs.items()},
+                    )
                 # MERGE-collapse (count()==1 twin guard): the MERGE matches
                 # the bare pattern; if the target edge already exists it
                 # converges instead of duplicating. rtype is validated
@@ -39233,22 +39279,23 @@ class TortoiseSDK:
                     # the replay deletes every (old)-[rel]->(t) edge.
                     if rel in STRUCTURAL_REPOINT_RELS and rel not in emitted_self_deletes:
                         emitted_self_deletes.add(rel)
-                        self._emit_event(
-                            "DirectEdgeRepoint",
-                            id=f"{old_id}->{new_id}:{rel}:self",
-                            src=old_id, tgt=new_id,
-                            # The derivable family's label is a function of the
-                            # rel; the ID-ADDRESSED family's is not, so it rides
-                            # the label the transfer OBSERVED on the target — the
-                            # same value the record files with. (Here the target IS
-                            # the successor, so the observed label is `Point` in
-                            # the ordinary case; reading it beats asserting it.)
-                            target_label=(
-                                STRUCTURAL_REL_LABELS.get(rel)
-                                or (id_addressed_target(row[2], target_props) or (None,))[0]
-                            ),
-                            edge_type=rel, delete_only=True,
-                        )
+                        if _reconciliation is None:
+                            self._emit_event(
+                                "DirectEdgeRepoint",
+                                id=f"{old_id}->{new_id}:{rel}:self",
+                                src=old_id, tgt=new_id,
+                                # The derivable family's label is a function of the
+                                # rel; the ID-ADDRESSED family's is not, so it rides
+                                # the label the transfer OBSERVED on the target — the
+                                # same value the record files with. (Here the target IS
+                                # the successor, so the observed label is `Point` in
+                                # the ordinary case; reading it beats asserting it.)
+                                target_label=(
+                                    STRUCTURAL_REL_LABELS.get(rel)
+                                    or (id_addressed_target(row[2], target_props) or (None,))[0]
+                                ),
+                                edge_type=rel, delete_only=True,
+                            )
                     proj.g.query(
                         f"MATCH (old:Point {{id:$old_id}})-[r:{rel}]->(t) "
                         f"WHERE id(t) = $tid DELETE r",
@@ -39300,14 +39347,15 @@ class TortoiseSDK:
                         # attributes to carry" from "carry an empty map", and an
                         # empty map is not writable by FalkorDB (the projection
                         # degrades it to null with a `#7369` warning).
-                        self._emit_event(
-                            "DirectEdgeRepoint",
-                            id=f"{old_id}->{new_id}:{rel}:{target_key}",
-                            src=old_id, tgt=target_key,
-                            target_label=target_label,
-                            edge_type=rel,
-                            **edge_props,
-                        )
+                        if _reconciliation is None:
+                            self._emit_event(
+                                "DirectEdgeRepoint",
+                                id=f"{old_id}->{new_id}:{rel}:{target_key}",
+                                src=old_id, tgt=target_key,
+                                target_label=target_label,
+                                edge_type=rel,
+                                **edge_props,
+                            )
                 elif rel in ID_ADDRESSED_STRUCTURAL_RELS:
                     # #9836 — the ID-ADDRESSED family (`aboutAction`,
                     # `wasDerivedFrom`): transferred by this leg, but NOT
@@ -39345,14 +39393,15 @@ class TortoiseSDK:
                     id_keyed = id_addressed_target(row[2], target_props)
                     if id_keyed is not None:
                         target_label, target_key = id_keyed
-                        self._emit_event(
-                            "DirectEdgeRepoint",
-                            id=f"{old_id}->{new_id}:{rel}:{target_key}",
-                            src=old_id, tgt=target_key,
-                            target_label=target_label,
-                            edge_type=rel,
-                            **edge_props,
-                        )
+                        if _reconciliation is None:
+                            self._emit_event(
+                                "DirectEdgeRepoint",
+                                id=f"{old_id}->{new_id}:{rel}:{target_key}",
+                                src=old_id, tgt=target_key,
+                                target_label=target_label,
+                                edge_type=rel,
+                                **edge_props,
+                            )
                 # Create new edge: new point → same target (MERGE = idempotent,
                 # no dupes).
                 # ⛔ #9417: the old edge's properties are carried across, because a
@@ -39400,12 +39449,17 @@ class TortoiseSDK:
                 )
                 transferred += 1
 
+        if _reconciliation is not None:
+            _reconciliation.apply(proj)
+            return {"invalidated": True, "id": old_id, "corrected_by": new_id}
+
         # 1. Mark old superseded + outdated + create CORRECTS edge — AFTER the
         # transfers (CYCLE-26 REVIEW-FIX P1 / plan §5.3 cycle-7 pin: the crash
         # window between the status write and the transfers is closed by
         # re-run convergence; this block is the last mutation before dreaming).
         # #432: status='superseded' alongside the legacy outdated=true flag
         # (back-compat for consumers reading the flag; #690 will consolidate).
+        proj._save_supersession_belief(old_id)
         proj.g.query(
             "MATCH (n:Point {id:$id}) SET n.status = 'superseded', "
             "n.outdated = true, n.updatedAt = $now, "
@@ -56648,6 +56702,45 @@ class TortoiseSDK:
                 or any(ref.startswith("session:") for ref, _ in versions or ())
                 or any(ref.startswith("session:") for ref in folded)
             )
+        if not has_capture and (outdated is True or corrected):
+            # #17493: a superseded historical document claim keeps its own
+            # provenance pointer after the supersession transfers its edge to
+            # the successor. Recover the source only when the point's own
+            # recorded read-versions match the source's current content hash
+            # (never a changed version, never a mixup with the successor).
+            own_doc = self._verified_own_document(
+                self._get_proj(), refs, versions or (), _vis)
+            if own_doc is not None:
+                return raw_entry(own_doc)
+            # An invalidated (not transferred) point, or a legacy pre-#5256
+            # point with no version carrier, may still hold its own resident
+            # document edge. Resolve only a link matching its own refs; a
+            # point with recorded versions that failed verification stays None.
+            if links and refs and not versions:
+                from .source_identity import normalize_source_url
+
+                own_refs = {
+                    normalize_source_url(ref) for ref in refs
+                    if isinstance(ref, str) and ref.strip()
+                }
+                for src in links:
+                    if (src["labels"] != ["Source"] or src["capture"]
+                            or not isinstance(src["url"], str)
+                            or not src["url"].strip()):
+                        continue
+                    names = {normalize_source_url(src["url"])}
+                    key = src.get("id")
+                    if isinstance(key, str) and key.startswith("src_"):
+                        names.add(key)
+                    if not (names & own_refs):
+                        continue
+                    digest = src.get("contentHash")
+                    edge_version = src.get("sourceVersion")
+                    if (isinstance(digest, str) and digest.strip()
+                            and edge_version and edge_version != digest):
+                        continue
+                    return raw_entry(src)
+            return None
         if not has_capture:
             if not links:
                 return None
@@ -56698,6 +56791,75 @@ class TortoiseSDK:
                 "message": "The conversation supporting this statement could not be verified.",
             }
         return raw_entry(source)
+
+    @staticmethod
+    def _verified_own_document(proj, refs, versions, visibility=None) -> dict | None:
+        """Resolve the point's OWN document source from its retained refs+versions.
+
+        Used only for a historical (outdated/corrected) point whose live
+        ``extractedFrom`` edge was transferred by a supersession: the point's
+        stored reference and recorded read-version are independent evidence
+        of which source it came from, and the Source's contentHash must still
+        match every recorded version for that reference (#16236's version
+        rule, applied to the document family).
+        """
+        from collections import defaultdict
+
+        from .cache_projection import is_episodic_source_node
+        from .ep_visibility import is_id_visible
+        from .source_identity import normalize_source_url
+
+        if not refs or not versions:
+            return None
+        if not all(isinstance(ref, str) and ref.strip() for ref in refs):
+            return None
+        declared = {normalize_source_url(ref) for ref in refs}
+        recorded: defaultdict[str, list[str]] = defaultdict(list)
+        for ref, digest in versions or ():
+            if isinstance(ref, str) and isinstance(digest, str):
+                recorded[normalize_source_url(ref)].append(digest)
+        canonical_keys = sorted(declared)
+        keys = sorted({ref for ref in refs if isinstance(ref, str)}
+                      | set(canonical_keys))
+        rows = proj.g.ro_query(
+            "MATCH (s:Source) WHERE s.url IN $keys OR s.id IN $keys "
+            "OR s.canonicalUrl IN $canon "
+            "RETURN DISTINCT labels(s), properties(s)",
+            params={"keys": keys, "canon": canonical_keys},
+        ).result_set
+        for labels, raw_props in sorted(
+            rows or (),
+            key=lambda row: str((row[1] or {}).get("url") or ""),
+        ):
+            props = dict(raw_props or {})
+            url = props.get("url")
+            if (list(labels or ()) != ["Source"] or not isinstance(url, str)
+                    or not url.strip() or is_episodic_source_node(props)):
+                continue
+            names = {normalize_source_url(url)}
+            key = props.get("id")
+            if isinstance(key, str) and key:
+                names.add(key)
+            if visibility is not None and not (
+                is_id_visible(key, visibility) or is_id_visible(url, visibility)
+            ):
+                continue
+            if not names & declared:
+                continue
+            digest = props.get("contentHash")
+            if not isinstance(digest, str) or not digest.strip():
+                continue
+            hashes = [h for name in names for h in recorded.get(name, ())]
+            if not hashes or any(h != digest for h in hashes):
+                continue
+            return {
+                "labels": list(labels or ()), "url": url,
+                "sourceKind": props.get("sourceKind"),
+                "contentHash": digest, "rawState": props.get("rawState"),
+                "rawStateAt": props.get("rawStateAt"), "id": key,
+                "capture": False,
+            }
+        return None
 
     @staticmethod
     def _supporting_document(refs, folded, versions, links, *, require_version: bool) -> dict | None:
@@ -74154,6 +74316,15 @@ class TortoiseSDK:
                 break
             (content, vf, vt, _created, vfp, vtp, st, od,
              _p_closed, _p_slot) = rows[0]
+            if _vis is not None and vt is not None:
+                # A predecessor's end can identify a hidden correction even
+                # when the backwards walk never visits that successor.
+                successors = proj.g.query(
+                    "MATCH (s:Point)-[:CORRECTS]->(:Point {id:$id}) RETURN s.id",
+                    params={"id": cur},
+                ).result_set
+                if any(not is_id_visible(row[0], _vis) for row in successors):
+                    vt, vtp = None, "unknown"
             entry = {"id": cur, "content": content,
                      "valid_from": vf, "valid_to": vt,
                      # #11826: the STORED state, on the chain entry so
@@ -93176,6 +93347,10 @@ class TortoiseSDK:
             # separately-unrecorded mutation (`source_identity.py`).
             "canonicalUrl", "urlAliases",
         }
+        # Same gate as the writer: an existing evidence date is preserved on a
+        # same-hash re-registration, so it cannot make that write a change.
+        if stored.get("sourceDate") is not None:
+            _fixed_unchanged = _fixed_unchanged | {"sourceDate"}
         # The fixed-clause keys that DO change on a non-hash-diff write or that
         # carry the hash-diff itself (`coalesce($x, s.x)` / the `contentHash`
         # CASE). They are in `_SOURCE_HANDLED` (so `_persist_extra_props`
