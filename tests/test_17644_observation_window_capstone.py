@@ -155,11 +155,12 @@ def test_capstone_daily_window_coverage_and_accountable_overdue_action(caplog):
         assert row["overdue_owner"] == cs.DEFAULT_OWNER
         assert row["overdue_count"] == 1
         assert row["overdue_flagged_at"] is not None
-    # Missing row is reported but has nothing to durably flag.
+    # Missing row is reported but has nothing to durably flag; it logs again
+    # once per new window (never once for the lifetime of the process).
     assert "g_d" not in durable
     logs2 = [r for r in caplog.records if "OVERDUE" in r.getMessage()]
     assert len(logs2) == 1
-    assert "g_d" not in logs2[0].getMessage()
+    assert "g_d" in logs2[0].getMessage()
     assert cs.DEFAULT_OWNER in logs2[0].getMessage()
 
 
@@ -274,8 +275,8 @@ def test_capstone_identity_change_on_graph_promotion_and_stale_rows(monkeypatch)
     from tortoise import hosted_api as hosted
 
     monkeypatch.setattr(hosted, "_registry_existing_graphs", lambda: {"ns_a"})
-    monkeypatch.setattr(sc, "default_graph_row_for",
-                        lambda _cp, _org: {"id": "g_b", "namespace": "ns_b"})
+    monkeypatch.setattr(sc, "_default_graph_row_with_status",
+                        lambda _cp, _org: ({"id": "g_b", "namespace": "ns_b"}, False))
     assert cs.observe_graph_readonly(a_old, T0 + timedelta(seconds=10), cp) == (
         cs.Observation("identity_changed", "default_graph_changed"))
     changed = cs.run_due_sweep(
@@ -319,12 +320,29 @@ def test_capstone_partial_unavailable_empty_capped_and_no_spend(monkeypatch):
             raise RuntimeError("control plane down")
         return real_query_all(table, **kw)
 
+    class _Rec:
+        def __init__(self):
+            self.records = []
+
+        def error(self, msg, *args):
+            self.records.append(msg % args if args else msg)
+
     monkeypatch.setattr(cp, "query_all", broken_roster)
     down = cs.observation_window_report(cp, now=T0, window_seconds=WINDOW)
     assert down["coverage_known"] is False
     assert down["reconciled"] is False
     assert down["roster_reason"] == "roster_unavailable:RuntimeError"
     assert down["overdue"] == []
+    # Unknown coverage from an unreadable roster is NOT operationally silent:
+    # the overdue action emits one operator alert naming the reason + owner.
+    rec = _Rec()
+    alert1 = cs.run_overdue_action(down, cp=cp, now=T0, log=rec)
+    assert alert1["actioned"] is True and alert1["coverage_alert"] is True
+    assert alert1["coverage_reason"] == "roster_unavailable:RuntimeError"
+    assert any("coverage=unknown" in m and cs.DEFAULT_OWNER in m
+               for m in rec.records)
+    alert_again = cs.run_overdue_action(down, cp=cp, now=T0, log=rec)
+    assert alert_again["actioned"] is False  # throttled once per window
     monkeypatch.setattr(cp, "query_all", real_query_all)
 
     # Partial roster enumeration (complete=False) is never reported reconciled.
@@ -340,7 +358,38 @@ def test_capstone_partial_unavailable_empty_capped_and_no_spend(monkeypatch):
     assert partial["roster_reason"] == "roster_incomplete"
     assert partial["coverage_known"] is False
     assert partial["reconciled"] is False
+    rec_partial = _Rec()
+    alert_partial = cs.run_overdue_action(partial, cp=cp, now=T0, log=rec_partial)
+    assert alert_partial["actioned"] is True
+    assert alert_partial["coverage_reason"] == "roster_incomplete"
+    assert any("roster_incomplete" in m for m in rec_partial.records)
     monkeypatch.setattr(cp, "query_all", real_query_all)
+
+    # A failed durable overdue flag still emits the operator alert (never a
+    # silent no-op when the flag RPC is unavailable).
+    class _FailCp:
+        def rpc_value(self, fn, body):
+            raise RuntimeError("flag rpc unavailable")
+
+    rec_flag = _Rec()
+    overdue_report = {
+        "owner": cs.DEFAULT_OWNER,
+        "window_seconds": WINDOW,
+        "window_end": T0.isoformat(),
+        "coverage_known": True,
+        "overdue": [{
+            "org_id": "org-flagfail", "graph_id": "g_flagfail",
+            "graph_namespace": "ns_flagfail", "scheduled": True,
+            "owner": cs.DEFAULT_OWNER, "next_retry_at": T0.isoformat(),
+            "bucket": "unknown", "reason": "no_observation_in_window",
+        }],
+    }
+    flag_action = cs.run_overdue_action(
+        overdue_report, cp=_FailCp(), now=T0, log=rec_flag)
+    assert flag_action["actioned"] is True
+    assert flag_action["count"] == 1
+    assert any("flag_error:RuntimeError" in m and "g_flagfail" in m
+               for m in rec_flag.records)
 
     # Mixed outcomes in observation: unavailable + empty + capped; one graph's
     # failure/unavailability does not block the rest; zero spend/no writes.

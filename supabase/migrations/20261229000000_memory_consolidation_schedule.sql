@@ -184,6 +184,28 @@ BEGIN
     END IF;
 
     IF v_row.lease_expires_at IS NOT NULL AND v_row.lease_expires_at > v_now THEN
+        IF v_row.claim_token = p_claim_token THEN
+            -- Same worker renewing its live claim (long-running pass): extend
+            -- the lease without consuming an attempt or changing the fence.
+            v_lease_expires := v_now + make_interval(secs => p_ttl_seconds);
+            UPDATE public.memory_consolidation_schedule
+               SET lease_expires_at = v_lease_expires,
+                   window_seconds = p_window_seconds,
+                   updated_at = v_now
+             WHERE org_id = p_org_id AND graph_id = p_graph_id
+             RETURNING * INTO v_row;
+            RETURN jsonb_build_object(
+                'claimed', true,
+                'renewed', true,
+                'reason', 'renewed',
+                'claim_token', v_row.claim_token,
+                'lease_expires_at', v_row.lease_expires_at,
+                'due_at', v_row.due_at,
+                'coalesced_windows', v_row.coalesced_windows,
+                'attempt', v_row.attempts,
+                'graph_namespace', v_row.graph_namespace
+            );
+        END IF;
         RETURN jsonb_build_object(
             'claimed', false,
             'reason', 'lease_held',

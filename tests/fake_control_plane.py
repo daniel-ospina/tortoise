@@ -795,6 +795,23 @@ class FakeControlPlane:
                 }
             lease_exp = row.get("lease_expires_at")
             if lease_exp is not None and _ts(lease_exp) > now_dt:
+                if row.get("claim_token") == claim_token:
+                    # Same worker renewing its live claim (long-running pass).
+                    row["lease_expires_at"] = (
+                        now_dt + timedelta(seconds=ttl)).isoformat()
+                    row["window_seconds"] = window
+                    row["updated_at"] = now_iso
+                    return {
+                        "claimed": True,
+                        "renewed": True,
+                        "reason": "renewed",
+                        "claim_token": claim_token,
+                        "lease_expires_at": row["lease_expires_at"],
+                        "due_at": row["due_at"],
+                        "coalesced_windows": int(row.get("coalesced_windows") or 0),
+                        "attempt": int(row.get("attempts") or 0),
+                        "graph_namespace": row["graph_namespace"],
+                    }
                 return {
                     "claimed": False,
                     "reason": "lease_held",

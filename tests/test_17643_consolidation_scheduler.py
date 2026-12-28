@@ -218,8 +218,8 @@ def test_identity_change_and_production_observer_read_only(monkeypatch):
     # Identity change: the org's default graph moved after the roster was read.
     monkeypatch.setattr(hosted, "_registry_existing_graphs",
                         lambda: {GRAPH_A.graph_namespace})
-    monkeypatch.setattr(sc, "default_graph_row_for",
-                        lambda _cp, _org: {"id": "g_promoted", "namespace": "org_page"})
+    monkeypatch.setattr(sc, "_default_graph_row_with_status",
+                        lambda _cp, _org: ({"id": "g_promoted", "namespace": "org_page"}, False))
     changed = cs.observe_graph_readonly(GRAPH_A, T0, cp)
     assert changed == cs.Observation("identity_changed", "default_graph_changed")
 
@@ -253,20 +253,30 @@ def test_identity_change_and_production_observer_read_only(monkeypatch):
         def close(self):
             self.closed = True
 
+    observed_opens = []
+
     def _run_observer(rows, *, listed):
         graph = _Graph(rows)
         sdk = _Sdk(graph)
         monkeypatch.setattr(hosted, "_registry_existing_graphs", lambda: listed)
-        monkeypatch.setattr(hosted, "_org_sdk", lambda *_a, **_k: sdk)
-        monkeypatch.setattr(sc, "default_graph_row_for",
-                            lambda _cp, _org: {"id": GRAPH_A.graph_id,
-                                               "namespace": GRAPH_A.graph_namespace})
+
+        def _make_sdk(*args, **kwargs):
+            observed_opens.append((args, kwargs))
+            return sdk
+
+        monkeypatch.setattr(hosted, "_make_sdk", _make_sdk)
+        monkeypatch.setattr(sc, "_default_graph_row_with_status",
+                            lambda _cp, _org: ({"id": GRAPH_A.graph_id,
+                                                "namespace": GRAPH_A.graph_namespace}, False))
         monkeypatch.setattr(mc, "run_consolidation_cycle",
                             lambda *a, **k: (_ for _ in ()).throw(
                                 AssertionError("observation must not run the worker")))
         obs = cs.observe_graph_readonly(GRAPH_A, T0, cp)
         assert sdk.closed is True
         assert graph.cypher and all("MATCH" in c for c in graph.cypher)
+        # Opens the EXACT listed namespace (never the default-resolution
+        # heuristic that can redirect a legacy team_{org} default).
+        assert observed_opens[-1] == ((), {"graph_name": GRAPH_A.graph_namespace})
         return obs
 
     # Empty graph + zero spend -> completed_empty.
@@ -295,12 +305,21 @@ def test_identity_change_and_production_observer_read_only(monkeypatch):
         cs.Observation("completed_observed"))
 
     # Graph not listed -> unavailable, and the SDK is never opened.
-    monkeypatch.setattr(hosted, "_org_sdk",
+    monkeypatch.setattr(hosted, "_make_sdk",
                         lambda *_a, **_k: (_ for _ in ()).throw(
                             AssertionError("unlisted graph must not be opened")))
     monkeypatch.setattr(hosted, "_registry_existing_graphs", lambda: set())
     assert cs.observe_graph_readonly(GRAPH_A, T0, cp) == cs.Observation(
         "unavailable", "graph_not_listed")
+
+    # Read-plane unavailable is ``unavailable`` (bounded retry), never
+    # misclassified as identity_changed (which would wait a full window).
+    monkeypatch.setattr(hosted, "_registry_existing_graphs",
+                        lambda: {GRAPH_A.graph_namespace})
+    monkeypatch.setattr(sc, "_default_graph_row_with_status",
+                        lambda _cp, _org: (None, True))
+    assert cs.observe_graph_readonly(GRAPH_A, T0, cp) == cs.Observation(
+        "unavailable", "identity_read_failed")
 
 
 def test_sweep_loop_checks_immediately_then_polls():
@@ -339,3 +358,66 @@ def test_hosted_loop_delegates_to_durable_scheduler_when_supabase_enabled(monkey
     assert len(calls) == 1
     assert calls[0][0] == 12345
     assert callable(calls[0][1])
+
+
+def test_claim_same_token_renews_lease_without_consuming_attempt():
+    cp = _cp()
+    claim = sc.memory_consolidation_window_claim(
+        cp, org_id=ORG, graph_id=GRAPH_A.graph_id,
+        graph_namespace=GRAPH_A.graph_namespace, worker_id="w1",
+        claim_token="tok-r", ttl_seconds=300, window_seconds=86400, now=T0)
+    assert claim["claimed"] is True and claim["attempt"] == 1
+    renewed = sc.memory_consolidation_window_claim(
+        cp, org_id=ORG, graph_id=GRAPH_A.graph_id,
+        graph_namespace=GRAPH_A.graph_namespace, worker_id="w1",
+        claim_token="tok-r", ttl_seconds=300, window_seconds=86400,
+        now=T0 + timedelta(seconds=200))
+    assert renewed["claimed"] is True
+    assert renewed["renewed"] is True
+    assert renewed["lease_expires_at"] == (
+        T0 + timedelta(seconds=500)).isoformat()
+    assert renewed["attempt"] == 1
+    # Still fenced against other workers, and takeover after expiry is attempt 2.
+    held = sc.memory_consolidation_window_claim(
+        cp, org_id=ORG, graph_id=GRAPH_A.graph_id,
+        graph_namespace=GRAPH_A.graph_namespace, worker_id="w2",
+        claim_token="tok-other", ttl_seconds=300, window_seconds=86400,
+        now=T0 + timedelta(seconds=450))
+    assert held["reason"] == "lease_held"
+    takeover = sc.memory_consolidation_window_claim(
+        cp, org_id=ORG, graph_id=GRAPH_A.graph_id,
+        graph_namespace=GRAPH_A.graph_namespace, worker_id="w2",
+        claim_token="tok-other", ttl_seconds=300, window_seconds=86400,
+        now=T0 + timedelta(seconds=501))
+    assert takeover["claimed"] is True and takeover["attempt"] == 2
+
+
+def test_sweep_reads_wall_clock_per_graph_when_no_fixed_now(monkeypatch):
+    cp = _cp()
+    ticks = iter([
+        T0,                                  # sweep start
+        T0 + timedelta(seconds=5),           # graph A claim/observe/complete
+        T0 + timedelta(seconds=10),          # graph B claim/observe/complete
+        T0 + timedelta(seconds=11),          # end-of-pass coverage report
+        T0 + timedelta(seconds=12),
+        T0 + timedelta(seconds=13),
+        T0 + timedelta(seconds=14),
+    ])
+
+    def fake_ref_now(n):
+        if n is None:
+            try:
+                return next(ticks)
+            except StopIteration:
+                return T0 + timedelta(days=1)
+        return n if n.tzinfo else n.replace(tzinfo=UTC)
+
+    monkeypatch.setattr(cs, "_ref_now", fake_ref_now)
+    seen = []
+    summary = cs.run_due_sweep(
+        cp=cp, roster=[GRAPH_A, GRAPH_B], observe=lambda g, n, c: (
+            seen.append((g.graph_id, n)), cs.Observation("completed_empty"))[1],
+        now=None, window_seconds=86400, worker_id="w1", mode="observation", env={})
+    assert [t for _, t in seen] == [
+        T0 + timedelta(seconds=5), T0 + timedelta(seconds=10)]
+    assert summary["outcomes"] == {"completed_empty": 2}

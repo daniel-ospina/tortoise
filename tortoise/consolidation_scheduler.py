@@ -27,6 +27,7 @@ import contextlib
 import logging
 import os
 import socket
+import threading
 import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -93,6 +94,12 @@ def retry_delay_s(attempt: int, window_seconds: int) -> int:
 
 
 def _sweep_window_s(env: dict[str, str] | None = None) -> int:
+    """The daily window in seconds, clamped to the SQL-validated range.
+
+    ``TORTOISE_MEMORY_CONSOLIDATION_INTERVAL_S`` accepts any positive int in
+    ``memory_consolidation.sweep_interval_s``; an out-of-range value (e.g. 30)
+    would otherwise make every claim raise ValueError and disable the sweep.
+    """
     from .memory_consolidation import sweep_interval_s
 
     if env is not None:
@@ -101,10 +108,10 @@ def _sweep_window_s(env: dict[str, str] | None = None) -> int:
             value = int(raw) if raw.strip() else 0
         except ValueError:
             value = 0
-        if value > 0:
-            return value
-        return 86400
-    return int(sweep_interval_s())
+        value = value if value > 0 else 86400
+    else:
+        value = int(sweep_interval_s())
+    return max(60, min(2678400, int(value)))
 
 
 def _ref_now(now: datetime | None) -> datetime:
@@ -139,11 +146,11 @@ def load_eligible_roster(
         "orgs": 0,
         "skipped": [],
     }
+    hosted = None
     if org_iter is None or listed_graphs is None:
         from . import hosted_api as _hosted
 
-        if org_iter is None:
-            org_iter = _hosted._iter_registered_orgs
+        hosted = _hosted
         if listed_graphs is None:
             listed_graphs = _hosted._registry_existing_graphs
 
@@ -154,13 +161,31 @@ def load_eligible_roster(
             "memory consolidation sweep skipped: registry graph probe failed")
         return [], meta
 
-    orgs = org_iter()
+    if org_iter is None:
+        # require_complete=True tells the sweep whether the fleet walk was
+        # truncated/unavailable; the best-effort pass still processes what it
+        # returned (existing scope) while the meta records the incompleteness
+        # instead of reporting a normal run.
+        strict = hosted._iter_registered_orgs(require_complete=True)
+        if strict is None:
+            orgs = hosted._iter_registered_orgs()
+            meta["reason"] = "org_enumeration_incomplete"
+        else:
+            orgs = strict
+    else:
+        orgs = org_iter()
     if orgs is None:
         meta["reason"] = "org_enumeration_unavailable"
         return [], meta
     meta["orgs"] = len(orgs)
 
-    read_default_row = default_graph_row or _sc.default_graph_row_for
+    def _read_default(cp_arg, org_id_arg):
+        row, unreadable = _sc._default_graph_row_with_status(cp_arg, org_id_arg)
+        if unreadable:
+            raise RuntimeError("default_graph_row_unreadable")
+        return row
+
+    read_default_row = default_graph_row or _read_default
     eligible: list[EligibleGraph] = []
     skipped: list[dict] = meta["skipped"]  # type: ignore[assignment]
     for org in orgs:
@@ -209,16 +234,22 @@ def observe_graph_readonly(
         return Observation("unavailable", "graph_not_listed")
 
     try:
-        current = _sc.default_graph_row_for(cp, graph.org_id)
+        current, unreadable = _sc._default_graph_row_with_status(cp, graph.org_id)
     except Exception as exc:  #  - control plane unavailable
         return Observation("unavailable", f"identity_read_{type(exc).__name__}")
+    if unreadable:
+        return Observation("unavailable", "identity_read_failed")
     if (current or {}).get("id") != graph.graph_id or (
             current or {}).get("namespace") != graph.graph_namespace:
         return Observation("identity_changed", "default_graph_changed")
 
     sdk = None
     try:
-        sdk = _hosted._org_sdk(graph.org_id, namespace=graph.graph_namespace)
+        # Open the EXACT listed namespace, never the default-resolution
+        # heuristic: _org_sdk maps a legacy team_{org} default to namespace
+        # org_{org}, which is a DIFFERENT (possibly absent) graph that
+        # _get_proj's schema DDL would auto-create — a read-path write.
+        sdk = _hosted._make_sdk(graph_name=graph.graph_namespace)
         proj = sdk._get_proj()
         spend = _read_monthly_spend_usd(proj, now)
         connectedness = measure_spine_connectedness(sdk)
@@ -251,16 +282,20 @@ def run_worker_applied(
     if not listed or graph.graph_namespace not in listed:
         return Observation("unavailable", "graph_not_listed")
     try:
-        current = _sc.default_graph_row_for(cp, graph.org_id)
+        current, unreadable = _sc._default_graph_row_with_status(cp, graph.org_id)
     except Exception as exc:
         return Observation("unavailable", f"identity_read_{type(exc).__name__}")
+    if unreadable:
+        return Observation("unavailable", "identity_read_failed")
     if (current or {}).get("id") != graph.graph_id or (
             current or {}).get("namespace") != graph.graph_namespace:
         return Observation("identity_changed", "default_graph_changed")
 
     sdk = None
     try:
-        sdk = _hosted._org_sdk(graph.org_id, namespace=graph.graph_namespace)
+        # Exact listed namespace (see observe_graph_readonly): never the
+        # default-resolution heuristic that can redirect a legacy team_ default.
+        sdk = _hosted._make_sdk(graph_name=graph.graph_namespace)
         result = run_consolidation_cycle(sdk, now=now)
     except Exception as exc:  #  - worker failure is per graph
         _logger.warning(
@@ -281,6 +316,48 @@ def run_worker_applied(
         + int(result.get("nands_clarified") or 0)
     )
     return Observation("completed_observed" if work else "completed_empty")
+
+
+def _lease_heartbeat(
+    cp, graph: EligibleGraph, claim_token: str, *, worker_id: str,
+    window_seconds: int, ttl_seconds: int,
+):
+    """Run a claimed graph's work while renewing its lease every ttl/3.
+
+    The fence only rejects a REPLACED worker's completion; a pass longer than
+    the TTL must keep its lease live so another worker cannot take over and
+    run the same graph concurrently (in applied mode that would duplicate
+    graph writes and model spend). Renewal is skipped when the caller passes a
+    deterministic fixed clock (``now`` given) so tests stay deterministic.
+    """
+    stop = threading.Event()
+    interval = max(1.0, float(ttl_seconds) / 3.0)
+
+    def _beat():
+        while not stop.wait(interval):
+            try:
+                renewed = _sc.memory_consolidation_window_claim(
+                    cp,
+                    org_id=graph.org_id,
+                    graph_id=graph.graph_id,
+                    graph_namespace=graph.graph_namespace,
+                    worker_id=worker_id,
+                    claim_token=claim_token,
+                    ttl_seconds=ttl_seconds,
+                    window_seconds=window_seconds,
+                    now=None,
+                )
+                if not renewed.get("claimed"):
+                    _logger.warning(
+                        "memory consolidation lease renewal refused for %s/%s: %s",
+                        graph.org_id, graph.graph_id, renewed.get("reason"))
+                    return
+            except Exception as exc:
+                _logger.warning(
+                    "memory consolidation lease renewal failed for %s/%s: %s",
+                    graph.org_id, graph.graph_id, exc)
+
+    return stop, _beat
 
 
 def run_due_sweep(
@@ -308,6 +385,7 @@ def run_due_sweep(
     active_mode = mode or consolidation_mode(env)
     window = int(window_seconds if window_seconds is not None
                  else _sweep_window_s(env))
+    window = max(60, min(2678400, window))
     worker = _worker_id(worker_id)
 
     if cp is None:
@@ -351,6 +429,10 @@ def run_due_sweep(
     entries: list[dict] = summary["graphs"]  # type: ignore[assignment]
 
     for graph in eligible[:max(0, int(max_claims))]:
+        # A fixed caller clock stays constant; production (now=None) reads the
+        # wall clock PER GRAPH so a long sweep does not hand later graphs a
+        # lease that expired before the claim was even issued.
+        step_now = _ref_now(now)
         claim_token = uuid.uuid4().hex
         try:
             claim = _sc.memory_consolidation_window_claim(
@@ -362,7 +444,7 @@ def run_due_sweep(
                 claim_token=claim_token,
                 ttl_seconds=claim_ttl_seconds,
                 window_seconds=window,
-                now=ref_now,
+                now=step_now,
             )
         except Exception as exc:
             summary["errors"] = int(summary["errors"]) + 1
@@ -390,14 +472,28 @@ def run_due_sweep(
 
         attempt = int(claim.get("attempt") or 1)
         coalesced = int(claim.get("coalesced_windows") or 0)
+        stop_beat = None
+        beat_thread = None
+        if now is None:
+            stop_beat, beat_fn = _lease_heartbeat(
+                cp, graph, claim_token, worker_id=worker,
+                window_seconds=window, ttl_seconds=claim_ttl_seconds)
+            beat_thread = threading.Thread(
+                target=beat_fn, name="consolidation-lease-heartbeat", daemon=True)
+            beat_thread.start()
         try:
             obs = (
-                worker_runner(graph, ref_now, cp)
+                worker_runner(graph, step_now, cp)
                 if active_mode == APPLIED_MODE
-                else observer(graph, ref_now, cp)
+                else observer(graph, step_now, cp)
             )
         except Exception as exc:  #  - per-graph guard
             obs = Observation("failed", type(exc).__name__)
+        finally:
+            if stop_beat is not None:
+                stop_beat.set()
+                if beat_thread is not None:
+                    beat_thread.join(timeout=2.0)
         outcome = str(obs.outcome)
         retry_seconds: int | None = None
         if outcome in ("failed", "unavailable"):
@@ -421,7 +517,7 @@ def run_due_sweep(
                 window_seconds=window,
                 retry_seconds=retry_seconds,
                 applied=applied,
-                now=ref_now,
+                now=step_now,
             )
         except Exception as exc:
             summary["errors"] = int(summary["errors"]) + 1
@@ -457,10 +553,11 @@ def run_due_sweep(
     # #17644 (#16956): one daily observation window verified against an
     # independent roster of eligible graphs; unknown coverage triggers the
     # accountable overdue action (owner + next retry; no customer message).
+    end_now = _ref_now(now)
     coverage = observation_window_report(
-        cp, now=ref_now, window_seconds=window,
+        cp, now=end_now, window_seconds=window,
         owner=accountable_owner(env))
-    action = run_overdue_action(coverage, cp=cp, now=ref_now)
+    action = run_overdue_action(coverage, cp=cp, now=end_now)
     summary["coverage"] = coverage
     summary["overdue_action"] = action
     return summary
@@ -500,7 +597,8 @@ _SCHEDULE_COLUMNS = [
 ]
 #: Missing-row overdue entries have no durable row to flag; throttle their
 #: operator log once per process. Durable rows are throttled by the SQL RPC.
-_UNSCHEDULED_OVERDUE_LOGGED: set[tuple[str, str]] = set()
+_UNSCHEDULED_OVERDUE_LOGGED: set[tuple[str, str, int]] = set()
+_UNKNOWN_COVERAGE_LOGGED: set[tuple[str, int]] = set()
 
 
 def accountable_owner(env: dict[str, str] | None = None) -> str:
@@ -716,6 +814,10 @@ def run_overdue_action(
     """
     overdue = list(report.get("overdue") or [])
     owner = report.get("owner") or DEFAULT_OWNER
+    ref_now = _ref_now(now)
+    window = max(60, min(2678400, int(report.get("window_seconds") or 86400)))
+    window_index = int(ref_now.timestamp() // window)
+    logger = log or _logger
     action: dict[str, object] = {
         "actioned": False,
         "count": 0,
@@ -729,13 +831,8 @@ def run_overdue_action(
             for e in overdue
         ],
         "durable": [],
+        "coverage_alert": False,
     }
-    if not overdue:
-        return action
-
-    ref_now = _ref_now(now)
-    window = int(report.get("window_seconds") or 86400)
-    logger = log or _logger
     to_log: list[dict] = []
     durable: list[dict] = action["durable"]  # type: ignore[assignment]
     for entry in overdue:
@@ -749,15 +846,16 @@ def run_overdue_action(
                     cp, org_id=org_id, graph_id=graph_id,
                     graph_namespace=namespace, owner=owner,
                     window_seconds=window, now=ref_now))
-            except Exception as exc:  #  - alert still reports
+            except Exception as exc:  # operator alert still reports on failure
                 receipt.update({"flagged": False,
                                 "reason": f"flag_error:{type(exc).__name__}"})
+                to_log.append({**entry, "flag": receipt["reason"]})
             durable.append(receipt)
             if receipt.get("flagged"):
                 to_log.append({**entry, "flag": "flagged"})
             continue
-        # Missing schedule row: no durable row exists; log once per process.
-        key = (org_id, graph_id)
+        # Missing schedule row: no durable row exists; log once per window.
+        key = (org_id, graph_id, window_index)
         if key not in _UNSCHEDULED_OVERDUE_LOGGED:
             _UNSCHEDULED_OVERDUE_LOGGED.add(key)
             to_log.append({**entry, "flag": "not_scheduled"})
@@ -773,6 +871,24 @@ def run_overdue_action(
              for e in to_log])
         action["actioned"] = True
         action["count"] = len(to_log)
+
+    # A corrupt/unavailable roster or schedule read is itself unknown coverage:
+    # never a silent no-op. One alert per reason per window.
+    if report.get("coverage_known") is False:
+        reason = str(report.get("roster_reason")
+                     or report.get("schedule_reason")
+                     or "coverage_unknown")
+        key = (reason, window_index)
+        if key not in _UNKNOWN_COVERAGE_LOGGED:
+            _UNKNOWN_COVERAGE_LOGGED.add(key)
+            logger.error(
+                "memory consolidation OVERDUE coverage=unknown reason=%s "
+                "owner=%s window_end=%s roster_complete=%s",
+                reason, owner, report.get("window_end"),
+                report.get("roster_complete"))
+            action["coverage_alert"] = True
+            action["coverage_reason"] = reason
+            action["actioned"] = True
     return action
 
 

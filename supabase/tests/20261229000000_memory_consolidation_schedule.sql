@@ -24,6 +24,7 @@ ON CONFLICT (id) DO NOTHING;
 INSERT INTO public.graphs (id, org_id, name, kind, namespace, status) VALUES
     ('g_sched_a', 'sched-17642', 'default', 'default', 'org_sched_a', 'active'),
     ('g_sched_b', 'sched-17642', 'second', 'custom', 'org_sched_b', 'active'),
+    ('g_sched_c', 'sched-17642', 'third', 'custom', 'org_sched_c', 'active'),
     ('g_sched_deleted', 'sched-17642', 'gone', 'custom', 'org_sched_deleted', 'deleted')
 ON CONFLICT (id) DO NOTHING;
 
@@ -230,7 +231,35 @@ BEGIN
         RAISE EXCEPTION '#17642: applied flag must round-trip on completion: %', r;
     END IF;
 
-    -- ── 11. Grants: service_role only; RLS enabled ──────────────────────
+    -- ── 11. Same-token renewal extends the lease without a new attempt ───
+    r := public.claim_memory_consolidation_window(
+        'sched-17642', 'g_sched_c', 'org_sched_c', 'worker-1', 'tok-r',
+        300, 86400, t0);
+    IF NOT (r ->> 'claimed')::boolean OR (r ->> 'attempt')::int <> 1 THEN
+        RAISE EXCEPTION '#17642: fixture claim on graph C must succeed: %', r;
+    END IF;
+    r := public.claim_memory_consolidation_window(
+        'sched-17642', 'g_sched_c', 'org_sched_c', 'worker-1', 'tok-r',
+        300, 86400, t0 + interval '200 seconds');
+    IF NOT (r ->> 'claimed')::boolean OR NOT (r ->> 'renewed')::boolean
+       OR (r ->> 'lease_expires_at')::timestamptz <> t0 + interval '500 seconds'
+       OR (r ->> 'attempt')::int <> 1 THEN
+        RAISE EXCEPTION '#17642: same-token renewal must extend lease without attempt: %', r;
+    END IF;
+    r := public.claim_memory_consolidation_window(
+        'sched-17642', 'g_sched_c', 'org_sched_c', 'worker-2', 'tok-other',
+        300, 86400, t0 + interval '450 seconds');
+    IF r ->> 'reason' <> 'lease_held' THEN
+        RAISE EXCEPTION '#17642: renewed lease must still hold other workers: %', r;
+    END IF;
+    r := public.claim_memory_consolidation_window(
+        'sched-17642', 'g_sched_c', 'org_sched_c', 'worker-2', 'tok-other',
+        300, 86400, t0 + interval '501 seconds');
+    IF NOT (r ->> 'claimed')::boolean OR (r ->> 'attempt')::int <> 2 THEN
+        RAISE EXCEPTION '#17642: takeover after renewed lease expiry must be attempt 2: %', r;
+    END IF;
+
+    -- ── 12. Grants: service_role only; RLS enabled ──────────────────────
     IF NOT (SELECT relrowsecurity FROM pg_class
              WHERE oid = 'public.memory_consolidation_schedule'::regclass) THEN
         RAISE EXCEPTION '#17642: RLS must be enabled on memory_consolidation_schedule';
