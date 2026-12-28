@@ -251,61 +251,6 @@ def test_why_assemble_parallel_hinted_probes_on_remote(monkeypatch):
     assert any(":Event" in c for c in probed_cyphers)
 
 
-def test_why_snapshot_empty_result_is_negatively_cached(monkeypatch):
-    """A graph without :WhySnapshot precompute must not pay a graph RTT on
-    every injection turn: an empty read is remembered briefly, then retried."""
-    volunteer._clear_why_snapshot_negative_cache()
-    snap_calls: list[list[str]] = []
-    monkeypatch.setattr(
-        why_snapshot,
-        "read_blocks",
-        lambda proj, ids: (snap_calls.append(list(ids)) or {}),
-    )
-    live_block = {
-        "point_id": "pt_1",
-        "support_chain": [],
-        "ep": {
-            "confidence_mean": 0.9,
-            "variance": 0.01,
-            "contested": False,
-            "has_ep": True,
-            "ep_state": "measured",
-        },
-    }
-    monkeypatch.setattr(
-        volunteer, "assemble_why_blocks", lambda proj, ids, **kw: {"pt_1": live_block}
-    )
-    monkeypatch.setattr(volunteer, "_fetch_ontology_links", lambda *a, **kw: {})
-
-    def _fake_search(q, *, entity_type="point", **kw):
-        if entity_type != "point":
-            return []
-        return [{
-            "id": "pt_1",
-            "content": "Postgres vector search architecture decision",
-            "point_kind": "decision",
-            "status": "live",
-            "match_source": "vector",
-            "scores": {"vector": 0.8},
-            "ep": live_block["ep"],
-        }]
-
-    remote_proj = SimpleNamespace(_is_embedded=False, g=SimpleNamespace())
-    window = [{"role": "user", "content": "What is our Postgres vector search architecture decision?"}]
-    first = volunteer.run_volunteer_pipeline(remote_proj, window, _search_fn=_fake_search)
-    assert first["degraded_reason"] is None
-    assert len(snap_calls) == 1
-    second = volunteer.run_volunteer_pipeline(remote_proj, window, _search_fn=_fake_search)
-    assert second["degraded_reason"] is None
-    assert len(snap_calls) == 1, "empty snapshot read must be cached for the TTL"
-
-    # Expiry: after the TTL elapses another attempt is made.
-    monkeypatch.setattr(volunteer, "_WHY_SNAPSHOT_NEGATIVE_TTL_S", -1.0)
-    volunteer.run_volunteer_pipeline(remote_proj, window, _search_fn=_fake_search)
-    assert len(snap_calls) == 2
-    volunteer._clear_why_snapshot_negative_cache()
-
-
 def test_pipeline_deadline_degrades_immediately_when_expired(monkeypatch):
     """An expired request budget returns degraded timeout without starting
     retrieval, releasing the bounded worker instead of running past the route
@@ -333,6 +278,7 @@ def test_pipeline_deadline_clamps_leg_budget_and_skips_optional_ontology(monkeyp
     the why-block read still produces the injection."""
     seen_kwargs: dict[str, list[dict]] = {}
     ont_calls: list[int] = []
+    state = {"search_ran": False}
 
     block = {
         "point_id": "pt_1",
@@ -350,6 +296,7 @@ def test_pipeline_deadline_clamps_leg_budget_and_skips_optional_ontology(monkeyp
         seen_kwargs.setdefault(entity_type, []).append(dict(kw))
         if entity_type != "point":
             return []
+        state["search_ran"] = True
         return [{
             "id": "pt_1",
             "content": "Postgres vector search architecture decision",
@@ -360,7 +307,17 @@ def test_pipeline_deadline_clamps_leg_budget_and_skips_optional_ontology(monkeyp
             "ep": block["ep"],
         }]
 
-    monkeypatch.setattr(volunteer, "_remaining_budget_ms", lambda: 100.0)
+    # 400 ms before retrieval (leg budget 400-150=250), 100 ms after it
+    # (optional ontology hop dropped).
+    monkeypatch.setattr(
+        volunteer, "_remaining_budget_ms",
+        lambda: 100.0 if state["search_ran"] else 400.0,
+    )
+    embed_budgets: list[float | None] = []
+    monkeypatch.setattr(
+        volunteer, "_preencode_shared_query_vec_once",
+        lambda q, cache, *, skip_cold=False, budget_s=None: embed_budgets.append(budget_s),
+    )
     monkeypatch.setattr(why_snapshot, "read_blocks", lambda proj, ids: {})
     monkeypatch.setattr(
         volunteer, "assemble_why_blocks", lambda proj, ids, **kw: {"pt_1": block}
@@ -379,6 +336,25 @@ def test_pipeline_deadline_clamps_leg_budget_and_skips_optional_ontology(monkeyp
     assert out["degraded_reason"] is None
     assert [p["id"] for p in out["pointers"]] == ["pt_1"]
     point_legs = seen_kwargs["point"]
-    assert point_legs and point_legs[0].get("_elevated_timeout_ms") == 150
+    assert point_legs and point_legs[0].get("_elevated_timeout_ms") == 250
+    assert embed_budgets == [0.25]
     assert ont_calls == []
-    volunteer._clear_why_snapshot_negative_cache()
+
+
+def test_remote_leg_budget_preserves_caller_override_without_deadline():
+    """Without an active deadline the remote leg budget uses setdefault, so a
+    caller-supplied override above 1200 ms is kept verbatim."""
+    seen: list[dict] = []
+
+    def _tortoise_fts_query(q, *, entity_type="point", **kw):
+        seen.append(dict(kw))
+        return []
+
+    out = volunteer.run_volunteer_pipeline(
+        SimpleNamespace(_is_embedded=False, g=SimpleNamespace()),
+        [{"role": "user", "content": "What changed in the release plan?"}],
+        _search_fn=_tortoise_fts_query,
+        _search_kwargs={"_elevated_timeout_ms": 2000},
+    )
+    assert out["degraded_reason"] is None
+    assert seen and all(kw.get("_elevated_timeout_ms") == 2000 for kw in seen)

@@ -163,52 +163,6 @@ _PIPELINE_DEADLINE_S: contextvars.ContextVar[float | None] = contextvars.Context
 #: it the why-block assembly is the more valuable last query on the path.
 _ONTOLOGY_MIN_BUDGET_MS = 250.0
 
-#: Negative cache for the :WhySnapshot read-through: graphs without a dream
-#: precompute (no subscriptions) return zero rows on every turn, so remember
-#: the miss for a short TTL instead of paying one graph RTT per injection.
-_WHY_SNAPSHOT_NEGATIVE_TTL_S = 60.0
-_WHY_SNAPSHOT_NEGATIVE_MAX = 256
-_WHY_SNAPSHOT_MISS_CACHE: dict[str, float] = {}
-_WHY_SNAPSHOT_MISS_LOCK = threading.Lock()
-
-
-def _why_snapshot_key(proj: object) -> str:
-    return str(getattr(proj, "graph_name", None) or id(proj))
-
-
-def _why_snapshot_recently_empty(proj: object) -> bool:
-    key = _why_snapshot_key(proj)
-    now = time.monotonic()
-    with _WHY_SNAPSHOT_MISS_LOCK:
-        seen_at = _WHY_SNAPSHOT_MISS_CACHE.get(key)
-        if seen_at is None:
-            return False
-        if now - seen_at >= _WHY_SNAPSHOT_NEGATIVE_TTL_S:
-            _WHY_SNAPSHOT_MISS_CACHE.pop(key, None)
-            return False
-        return True
-
-
-def _note_why_snapshot_empty(proj: object) -> None:
-    key = _why_snapshot_key(proj)
-    now = time.monotonic()
-    with _WHY_SNAPSHOT_MISS_LOCK:
-        if len(_WHY_SNAPSHOT_MISS_CACHE) >= _WHY_SNAPSHOT_NEGATIVE_MAX:
-            for stale in [
-                k for k, v in _WHY_SNAPSHOT_MISS_CACHE.items()
-                if now - v >= _WHY_SNAPSHOT_NEGATIVE_TTL_S
-            ]:
-                _WHY_SNAPSHOT_MISS_CACHE.pop(stale, None)
-            if len(_WHY_SNAPSHOT_MISS_CACHE) >= _WHY_SNAPSHOT_NEGATIVE_MAX:
-                _WHY_SNAPSHOT_MISS_CACHE.pop(next(iter(_WHY_SNAPSHOT_MISS_CACHE)))
-        _WHY_SNAPSHOT_MISS_CACHE[key] = now
-
-
-def _clear_why_snapshot_negative_cache() -> None:
-    with _WHY_SNAPSHOT_MISS_LOCK:
-        _WHY_SNAPSHOT_MISS_CACHE.clear()
-
-
 @contextmanager
 def pipeline_deadline_scope(seconds: float | None):
     """Bound ``run_volunteer_pipeline`` work to ``seconds`` from now.
@@ -230,6 +184,7 @@ def _remaining_budget_ms() -> float | None:
     if deadline is None:
         return None
     return max(0.0, (deadline - time.monotonic()) * 1000.0)
+
 
 #: Shared wire entity-ref regex (exported for hosted_api / selfhost_api parity).
 ENTITY_REF_RE = re.compile(
@@ -1886,6 +1841,7 @@ def _preencode_shared_query_vec_once(
     shared_query_vec_cache: dict,
     *,
     skip_cold: bool = False,
+    budget_s: float | None = None,
 ) -> None:
     """Encode the turn query ONCE with bounded budget + short-TTL LRU reuse."""
     if not q or not q.strip() or q in shared_query_vec_cache:
@@ -1933,6 +1889,7 @@ def _preencode_shared_query_vec_once(
             budget_s = min(
                 _embed_seam.resolve_query_embed_budget_s(),
                 VOLUNTEER_QUERY_EMBED_BUDGET_S,
+                budget_s if budget_s is not None else VOLUNTEER_QUERY_EMBED_BUDGET_S,
             )
             with _embed_seam.query_encode_budget(budget_s):
                 qvec = _embed_seam.encode_query(q)
@@ -1947,6 +1904,7 @@ def _preencode_shared_query_vec_once(
         budget_s = min(
             _embed_seam.resolve_query_embed_budget_s(),
             VOLUNTEER_QUERY_EMBED_BUDGET_S,
+            budget_s if budget_s is not None else VOLUNTEER_QUERY_EMBED_BUDGET_S,
         )
         with _embed_seam.query_encode_budget(budget_s):
             qvec = _embed_seam.encode_query(q)
@@ -2077,10 +2035,20 @@ def run_volunteer_pipeline(
         def _preencode_shared_query_vec() -> None:
             """Encode the turn query ONCE before parallel Point/Object/Event
             hybrid legs run (#17309 + #16532) with tight budget + LRU reuse."""
+            _embed_budget_s: float | None = None
+            _left = _remaining_budget_ms()
+            if _left is not None:
+                if _left < 100.0:
+                    return
+                _embed_budget_s = max(
+                    0.05, min(VOLUNTEER_QUERY_EMBED_BUDGET_S,
+                              (_left - 150.0) / 1000.0),
+                )
             _preencode_shared_query_vec_once(
                 stage["query_text"],
                 shared_query_vec_cache,
                 skip_cold=bool(kwargs.get("_skip_cold_embed_warmup")),
+                budget_s=_embed_budget_s,
             )
 
         def _run_struct_leg(_etype: str, _kinds_arg: tuple[str, ...], _lim: int,
@@ -2143,14 +2111,18 @@ def run_volunteer_pipeline(
         )
         if _remote_parallel:
             leg_kwargs = dict(kwargs)
-            leg_budget = VOLUNTEER_REMOTE_LEG_BUDGET_MS
             _left = _remaining_budget_ms()
-            if _left is not None:
-                leg_budget = max(150, min(leg_budget, int(_left - 250)))
-            leg_kwargs["_elevated_timeout_ms"] = min(
-                int(leg_kwargs.get("_elevated_timeout_ms") or leg_budget),
-                leg_budget,
-            )
+            if _left is None:
+                leg_kwargs.setdefault(
+                    "_elevated_timeout_ms", VOLUNTEER_REMOTE_LEG_BUDGET_MS
+                )
+            else:
+                leg_budget = max(50, min(VOLUNTEER_REMOTE_LEG_BUDGET_MS,
+                                         int(_left - 150)))
+                leg_kwargs["_elevated_timeout_ms"] = min(
+                    int(leg_kwargs.get("_elevated_timeout_ms") or leg_budget),
+                    leg_budget,
+                )
             _preencode_shared_query_vec()
             with ThreadPoolExecutor(max_workers=3) as _pool:
                 def _run_point_leg() -> list[dict]:
@@ -2194,7 +2166,7 @@ def run_volunteer_pipeline(
         if (
             len(live_pool) < max_pointers
             and _stage3_elapsed_ms < VOLUNTEER_SUPERSEDED_ARM_BUDGET_MS
-            and (_left is None or _left > 0.0)
+            and (_left is None or _left > 150.0)
         ):
             arm_trace: list[dict] = []
             arm_kwargs = dict(kwargs)
@@ -2539,12 +2511,7 @@ def run_volunteer_pipeline(
             # `read_blocks` joins :Point non-terminal status at read time and
             # fails open to `{}`.
             snap_blocks: dict[str, dict] = {}
-            if (
-                vis is None
-                and proj is not None
-                and getattr(proj, "g", None) is not None
-                and not _why_snapshot_recently_empty(proj)
-            ):
+            if vis is None and proj is not None and getattr(proj, "g", None) is not None:
                 point_why_ids = [
                     wid for wid in why_ids if why_labels_by_id.get(wid) == "Point"
                 ]
@@ -2555,8 +2522,6 @@ def run_volunteer_pipeline(
                         snap_blocks = _why_snapshot.read_blocks(proj, point_why_ids) or {}
                     except Exception:  # noqa: BLE001, RUF100 — fail open to live assembly
                         snap_blocks = {}
-                    if not snap_blocks:
-                        _note_why_snapshot_empty(proj)
             missing_why_ids = [wid for wid in why_ids if wid not in snap_blocks]
             assembled: dict[str, dict] = dict(snap_blocks)
             if missing_why_ids:

@@ -1065,42 +1065,68 @@ def correlate_session(
     return {"events": len(events), "signals": signals_count, "written": written}
 
 
+def _turn_evidence_sql(point_alias: str, session_expr: str) -> str:
+    """EXISTS predicate for one session's episodic turn rows.
+
+    Mirrors ``record_read._turn_pattern``: the ``<sid>_t<digits>`` suffix must
+    be numeric after the prefix range, so a session whose id prefixes another
+    (``sec`` vs ``sec_t0``) cannot be selected on another session's turns.
+    """
+    return (
+        "EXISTS ("
+        f"    SELECT 1 FROM public.point AS {point_alias} "
+        f"    WHERE {point_alias}.org_id = e.org_id "
+        f"      AND {point_alias}.graph_id = e.graph_id "
+        f"      AND {point_alias}.is_episodic IS TRUE "
+        f"      AND {point_alias}.node_key >= {session_expr} || '_t' "
+        f"      AND {point_alias}.node_key < {session_expr} || '_u' "
+        f"      AND pg_catalog.substring({point_alias}.node_key, "
+        f"            pg_catalog.char_length({session_expr}) + 3) ~ '^[0-9]+$'"
+        ")"
+    )
+
+
 def _captured_evidence_sql() -> str:
-    """SQL predicate requiring a joinable captured transcript for ``e.session_id``.
+    """SQL predicate requiring a JOINABLE captured transcript for ``e.session_id``.
 
     Pending selection is bounded by ``ORDER BY latest DESC LIMIT N``; without
-    this filter, sessions whose capture never landed occupy the top-N window
-    for the whole retention window and starve captured sessions behind them
-    (#17224). Mirrors what ``_session_turn_texts`` can actually join: a
-    narrative row, a direct captured Session row, episodic turn Points, or a
-    per-turn child Session linked through ``props->>'source'`` /
-    ``props->>'parent_session_id'``.
+    this filter, sessions whose capture never landed (or holds no usable text)
+    occupy the top-N window for the whole retention window and starve captured
+    sessions behind them (#17224). Mirrors what ``_session_turn_texts`` can
+    actually join: a non-blank narrative row, episodic turn Points with a valid
+    ``<sid>_t<digits>`` key, or a linked per-turn child Session (via
+    ``props->>'source'`` / ``props->>'parent_session_id'``) that itself has one
+    of those readable transcripts.
     """
     source_arms = " OR ".join(
-        f"s.props->>'source' = '{prefix}' || e.session_id"
+        f"pg_catalog.md5(s.props->>'source') = "
+        f"pg_catalog.md5('{prefix}' || e.session_id)"
         for prefix in _PARENT_SOURCE_PREFIXES
     )
     return (
         "  AND ("
-        "      EXISTS ("
-        "          SELECT 1 FROM public.session_narrative AS n "
+        "      EXISTS (SELECT 1 FROM public.session_narrative AS n "
         "          WHERE n.org_id = e.org_id AND n.graph_id = e.graph_id "
-        "            AND n.session_id = e.session_id"
-        "      )"
-        "      OR EXISTS ("
-        "          SELECT 1 FROM public.session AS s "
+        "            AND n.session_id = e.session_id "
+        "            AND n.narrative IS NOT NULL "
+        "            AND pg_catalog.btrim(n.narrative) <> '')"
+        "      OR " + _turn_evidence_sql("p", "e.session_id") +
+        "      OR EXISTS (SELECT 1 FROM public.session AS s "
         "          WHERE s.org_id = e.org_id AND s.graph_id = e.graph_id "
         "            AND (s.node_key = e.session_id "
-        "                 OR s.props->>'parent_session_id' = e.session_id "
-        f"                 OR {source_arms})"
-        "      )"
-        "      OR EXISTS ("
-        "          SELECT 1 FROM public.point AS p "
-        "          WHERE p.org_id = e.org_id AND p.graph_id = e.graph_id "
-        "            AND p.is_episodic IS TRUE "
-        "            AND p.node_key >= e.session_id || '_t' "
-        "            AND p.node_key < e.session_id || '_u'"
-        "      )"
+        "                 OR pg_catalog.md5(s.props->>'parent_session_id') = "
+        "                    pg_catalog.md5(e.session_id) "
+        "                 OR pg_catalog.md5(s.props->>'source') = "
+        "                    pg_catalog.md5(e.session_id) "
+        f"                 OR {source_arms}) "
+        "            AND ("
+        "              EXISTS (SELECT 1 FROM public.session_narrative AS n2 "
+        "                  WHERE n2.org_id = s.org_id AND n2.graph_id = s.graph_id "
+        "                    AND n2.session_id = s.id "
+        "                    AND n2.narrative IS NOT NULL "
+        "                    AND pg_catalog.btrim(n2.narrative) <> '') "
+        "              OR " + _turn_evidence_sql("p2", "s.id") +
+        "            ))"
         "  ) "
     )
 
