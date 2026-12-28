@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import os
 import re
 import socket
@@ -1359,5 +1360,167 @@ def test_17153_work_invalid_date_and_mobile_viewport(
         expect(page.locator(".sm-field-error[role='alert']")).to_be_visible(timeout=5_000)
         assert patch_bodies == [{"validFrom": "", "layer": "Object"}], patch_bodies
         assert errors == [], f"Unexpected console/page errors: {errors}"
+    finally:
+        context.close()
+
+
+def test_17488_hold_merge_and_reversible_unmerge_live_ui(
+    browser: Browser, e2e_server: dict
+) -> None:
+    """#17488: resolve a held entity match in Clarify, then unmerge a merged
+    entity from its Merge-history receipt in the live Dashboard UI."""
+    from tortoise.entity_hold import persist_entity_holds
+
+    base_url = e2e_server["base_url"]
+    role_state = e2e_server["role_state"]
+    role_state["role"] = "owner"
+    role_state["org_id"] = "team-e2e-sm"
+    role_state["graph_ns"] = "team_e2e_sm"
+    sdk = e2e_server["sdk"]
+
+    cand = sdk.create_entity(
+        "object", "Ledger Service", objectKind="core:plan"
+    )["node"]["id"]
+    hold = persist_entity_holds(
+        sdk,
+        [{
+            "name": "Ledger Services",
+            "kind": "core:plan",
+            "reason": "vetoed",
+            "vetoes": ["identifier_conflict"],
+            "candidates": [{"id": cand, "name": "Ledger Service", "kind": "core:plan"}],
+        }],
+        session_id="e2e-hold",
+        source_turns=["We reviewed Ledger Services today."],
+    )
+    hold_id = hold["items"][0]["id"]
+    cand2 = sdk.create_entity(
+        "object", "Invoice Cores", objectKind="core:plan"
+    )["node"]["id"]
+    hold2 = persist_entity_holds(
+        sdk,
+        [{
+            "name": "Invoice Core",
+            "kind": "core:plan",
+            "reason": "vetoed",
+            "vetoes": ["kind_conflict"],
+            "candidates": [{"id": cand2, "name": "Invoice Cores", "kind": "core:plan"}],
+        }],
+        session_id="e2e-hold-2",
+        source_turns=["Invoice Core was discussed separately."],
+    )
+    hold2_id = hold2["items"][0]["id"]
+
+    before_point = sdk.create_entity(
+        "point", "Ledger claim attached before merge", pointKind="statement"
+    )["node"]["id"]
+    sdk.link_entities("aboutObject", before_point, cand)
+
+    context = browser.new_context(viewport={"width": 1440, "height": 900})
+    page = context.new_page()
+    errors: list[str] = []
+    page.on("pageerror", lambda err: errors.append(str(err)))
+    page.on("console", lambda m: errors.append(m.text) if m.type == "error" else None)
+    try:
+        page.goto(
+            f"{base_url}/#/map/entity/{cand}?drawer=clarify",
+            wait_until="domcontentloaded",
+            timeout=20_000,
+        )
+        drawer = page.get_by_label("Clarify queue")
+        expect(drawer).to_be_visible(timeout=15_000)
+        row = drawer.locator(f'[data-clarify-id="{hold_id}"]')
+        expect(row).to_be_visible(timeout=15_000)
+        expect(row).to_contain_text("Possible entity match")
+        expect(row).to_contain_text("Ledger Services")
+        with page.expect_response(
+            lambda r: f"/entity-holds/{hold_id}/merge" in r.url and r.request.method == "POST"
+        ) as merge_response:
+            row.get_by_role("button", name="Merge", exact=True).click()
+        merged = merge_response.value.json()
+        assert merged["target_id"] == cand
+        a_id, b_id = cand, merged["merged_id"]
+        merge_id = merged["merge_id"]
+        after_point = sdk.create_entity(
+            "point", "Ledger claim after the merge", pointKind="statement"
+        )["node"]["id"]
+        sdk.link_entities("aboutObject", after_point, cand)
+        expect(drawer).to_contain_text(
+            "Merged the entity with the existing one.", timeout=10_000
+        )
+        aliases = sdk._get_proj().g.ro_query(
+            "MATCH (n:Object {id:$id}) RETURN n.aliases", params={"id": cand}
+        ).result_set[0][0]
+        assert "Ledger Services" in aliases
+        row2 = drawer.locator(f'[data-clarify-id="{hold2_id}"]')
+        expect(row2).to_be_visible(timeout=15_000)
+        row2.get_by_role("button", name="Keep Separate", exact=True).click()
+        expect(drawer).to_contain_text(
+            "Kept the entities separate and guarded the pair.", timeout=10_000
+        )
+        g_hold = sdk._get_proj().g
+        new_rows = g_hold.ro_query(
+            "MATCH (n:Object) WHERE n.name = 'Invoice Core' "
+            "RETURN n.id, n.never_merge_with"
+        ).result_set
+        assert len(new_rows) == 1, new_rows
+        assert cand2 in (new_rows[0][1] or [])
+
+        page.goto(
+            f"{base_url}/#/map/entity/{a_id}?drawer=supersession",
+            wait_until="domcontentloaded",
+            timeout=20_000,
+        )
+        hist = page.get_by_label("Sources and History")
+        expect(hist).to_be_visible(timeout=15_000)
+        expect(hist).to_contain_text("Merge history", timeout=10_000)
+        expect(hist).to_contain_text(f'Merged "{b_id}" into "{a_id}"')
+        unmerge_btn = hist.get_by_role("button", name="Unmerge", exact=True)
+        expect(unmerge_btn).to_be_visible(timeout=10_000)
+        unmerge_btn.click()
+        confirm_btn = hist.get_by_role("button", name="Confirm unmerge", exact=True)
+        expect(confirm_btn).to_be_visible()
+        confirm_btn.click()
+        expect(hist).to_contain_text(
+            "Entity unmerged and restored.", timeout=10_000
+        )
+        expect(hist).to_contain_text("Reversed", timeout=10_000)
+        expect(hist.get_by_role("button", name="Unmerge", exact=True)).to_have_count(0, timeout=10_000)
+
+        g = sdk._get_proj().g
+        b_row = g.ro_query(
+            "MATCH (n:Object {id:$id}) RETURN n.status, n.resolved_from, n.never_merge_with",
+            params={"id": b_id},
+        ).result_set[0]
+        assert b_row[0] == "live"
+        assert b_row[1] is None
+        assert a_id in (b_row[2] or [])
+        a_aliases = g.ro_query(
+            "MATCH (n:Object {id:$id}) RETURN n.aliases, n.never_merge_with",
+            params={"id": a_id},
+        ).result_set[0]
+        assert "Ledger Services" not in (a_aliases[0] or [])
+        assert b_id in (a_aliases[1] or [])
+        b_edges = [
+            r[0] for r in g.ro_query(
+                "MATCH (p:Point)-[:aboutObject]->(n:Object {id:$id}) RETURN p.id",
+                params={"id": b_id},
+            ).result_set
+        ]
+        assert b_edges == []
+        a_edges = [
+            r[0] for r in g.ro_query(
+                "MATCH (p:Point)-[:aboutObject]->(n:Object {id:$id}) RETURN p.id",
+                params={"id": a_id},
+            ).result_set
+        ]
+        assert set(a_edges) == {before_point, after_point}
+        assert errors == [], f"Unexpected console/page errors: {errors}"
+        receipt = g.ro_query(
+            "MATCH (n:Object {id:$id}) RETURN n.name, n.merge_receipt",
+            params={"id": b_id},
+        ).result_set[0]
+        assert receipt[0] == "Ledger Services"
+        assert json.loads(receipt[1])["merge_id"] == merge_id
     finally:
         context.close()

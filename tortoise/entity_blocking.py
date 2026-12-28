@@ -120,6 +120,7 @@ half.
 from __future__ import annotations
 
 import hashlib
+import json
 import math
 import re
 
@@ -357,13 +358,17 @@ class BlockIndex:
     ``Subject`` that share a key can never be paired by this index alone.
     """
 
-    __slots__ = ("_blocks", "_keys", "_members", "_oversized")
+    __slots__ = ("_blocks", "_excluded", "_keys", "_members", "_oversized")
 
     def __init__(self) -> None:
         self._blocks: dict[tuple[str, str], list[str]] = {}
         self._members: dict[str, tuple[str, str]] = {}
         #: keys dropped for exceeding :data:`MAX_BLOCK_SIZE` — reported, never silent
         self._oversized: dict[str, int] = {}
+        #: #17488 never-merge pairs (``frozenset({a, b})``) — excluded from both
+        #: the query path and the scan path so a Keep-Separate/Unmerge guard is
+        #: honoured by the BLOCKER, not only by the downstream verdict.
+        self._excluded: set[frozenset[str]] = set()
         self._keys = 0
 
     def add(self, member_id: str, name: object, *, label: str = "",
@@ -409,16 +414,42 @@ class BlockIndex:
         for row in rows or ():
             if not isinstance(row, dict):
                 continue
+            row_id = str(row.get("id") or "")
             label = (row.get("label") or row.get("_label")
                      or (label_of(row) if label_of else "") or "")
             stored = row.get("folded")
-            index.add(str(row.get("id") or ""), row.get("name"),
+            index.add(row_id, row.get("name"),
                       label=str(label),
                       key=str(stored) if stored is not None else None)
+            # #17488: record symmetric never-merge guards declared on the rows.
+            for field in ("never_merge_with", "dedup_rejected_targets"):
+                raw = row.get(field)
+                if isinstance(raw, str):
+                    # The property may be stored as a JSON-encoded list; a bare
+                    # string is a single id.
+                    try:
+                        parsed = json.loads(raw)
+                        raw = parsed if isinstance(parsed, list) else [parsed]
+                    except Exception:
+                        raw = [raw]
+                if isinstance(raw, (list, tuple, set)):
+                    for other in raw:
+                        if other is not None and row_id:
+                            other_s = str(other)
+                            if other_s and other_s != row_id:
+                                index._excluded.add(frozenset({row_id, other_s}))
         return index
 
+    def pair_excluded(self, first_id: str, second_id: str) -> bool:
+        """True when ``first_id``/``second_id`` carry a never-merge guard."""
+        a, b = str(first_id or ""), str(second_id or "")
+        if not a or not b or a == b:
+            return False
+        return frozenset({a, b}) in self._excluded
+
     def candidates(self, name: object, *, label: str | None = None,
-                   exclude: str | None = None) -> list[str]:
+                   exclude: str | None = None,
+                   entity_id: str | None = None) -> list[str]:
         """Ids sharing at least one block with ``name``, in first-seen order.
 
         A block above :data:`MAX_BLOCK_SIZE` is SKIPPED and recorded in
@@ -452,6 +483,8 @@ class BlockIndex:
                     continue
                 for member_id in members:
                     if member_id in seen or (exclude and member_id == exclude):
+                        continue
+                    if entity_id and self.pair_excluded(entity_id, member_id):
                         continue
                     seen.add(member_id)
                     out.append(member_id)

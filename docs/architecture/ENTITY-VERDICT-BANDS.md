@@ -227,9 +227,18 @@ spelling into the survivor's `aliases[]`, and the by-name resolver reads
 spelling's membership is *recorded*, not inferred, and no group-level comparison
 is being skipped. Without the escape, every later re-mention of an already-folded
 variant is refused **on every run for the lifetime of the merge**, and an entity
-hold is **not carried forward** (`extractor_v2.execute_embed`, the `"ENTITY hold(s) are NOT carried forward"` branch of `execute_embed`), so the mention is
-dropped rather than queued. Pinned by
+hold used to disappear because the point-minting hold store excludes entities.
+The regression test is
 `test_a_repeat_mention_of_a_folded_alias_merges_instead_of_being_lost`.
+
+Since #17488, `extract_session_v2` groups held mentions in Clarify by spelling,
+kind and candidate IDs. Each `entity_hold` retains the distinct source sessions,
+quotes, spans and vetoes. The Dashboard and REST API support Merge, Keep Separate
+and Snooze. Merge gives the held mention its own identity and records a reversible
+merge linked to the hold. History can undo that exact decision, restoring the
+mention as a separate entity. Both Keep Separate and Unmerge guard the pair in
+both directions. A survivor keeps a transferred guard until the last contributing
+merge is undone.
 
 ⛔ **The same escape covers the three SPELLING vetoes on phase 1's ALIAS path**
 (`identifier_conflict` / `date_conflict` / `kind_conflict`), for the same reason

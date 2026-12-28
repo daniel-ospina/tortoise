@@ -394,6 +394,21 @@ export function createWorkspaceApi({
         method: 'POST',
         body,
       }),
+    resolveEntityHoldMerge: (itemId, body = {}) =>
+      requestJson(`/sense-making/entity-holds/${encodeURIComponent(itemId)}/merge`, {
+        method: 'POST',
+        body,
+      }),
+    resolveEntityHoldKeepSeparate: (itemId, body = {}) =>
+      requestJson(`/sense-making/entity-holds/${encodeURIComponent(itemId)}/keep-separate`, {
+        method: 'POST',
+        body,
+      }),
+    unmergeEntity: (entityId, body = {}) =>
+      requestJson(`/sense-making/entities/${encodeURIComponent(entityId)}/unmerge`, {
+        method: 'POST',
+        body,
+      }),
     listDecisions: ({
       includeLoggedNotes = false,
       product = null,

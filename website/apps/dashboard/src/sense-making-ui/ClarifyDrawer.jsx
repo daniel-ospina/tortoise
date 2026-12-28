@@ -17,8 +17,16 @@ function resolveItemCanWrite(item, fallbackCanWrite) {
   return Boolean(fallbackCanWrite)
 }
 
+function resolveItemCanPromote(item, fallbackCanWrite) {
+  if (typeof item?.capabilities?.can_promote === 'boolean') {
+    return item.capabilities.can_promote
+  }
+  return resolveItemCanWrite(item, fallbackCanWrite)
+}
+
 function resolveItemCanAccept(item, fallbackCanWrite) {
   if (!resolveItemCanWrite(item, fallbackCanWrite)) return false
+  if (item?.kind === 'entity_hold') return false
   if (item?.kind === 'merge_entities' && item?.capabilities?.can_promote === false) {
     return false
   }
@@ -35,6 +43,8 @@ export function ClarifyDrawer({
   error = '',
   onAcceptItem = null,
   onBatchAccept = null,
+  onResolveHoldMerge = null,
+  onResolveHoldKeepSeparate = null,
   onSnoozeItem = null,
   onMuteItem = null,
   onDismissItem = null,
@@ -113,12 +123,19 @@ export function ClarifyDrawer({
             const kindLabel = clarifyKindLabel(item.kind)
             const confBadge = clarifyConfidenceBadge(item.confidence)
             const itemCanWrite = resolveItemCanWrite(item, canWrite)
+            const itemCanPromote = resolveItemCanPromote(item, canWrite)
             const itemCanAccept = resolveItemCanAccept(item, canWrite)
             const primaryEntityId =
               Array.isArray(item.entity_ids) && typeof item.entity_ids[0] === 'string' && item.entity_ids[0].trim()
                 ? item.entity_ids[0].trim()
                 : null
             const summaryText = sanitizeDisplayText(item.summary, kindLabel)
+            const holdCandidates =
+              item.kind === 'entity_hold' && Array.isArray(item?.payload?.candidates)
+                ? item.payload.candidates.filter((c) => c && typeof c.id === 'string' && c.id)
+                : []
+            const holdHasMergeTarget =
+              holdCandidates.length > 0 || Boolean(item?.payload?.candidate_id)
 
             return (
               <li
@@ -134,6 +151,40 @@ export function ClarifyDrawer({
                 <p className="sm-clarify-summary">{summaryText}</p>
 
                 <div className="sm-pill-group sm-clarify-actions">
+                  {item.kind === 'entity_hold' && itemCanWrite && itemCanPromote && holdHasMergeTarget && typeof onResolveHoldMerge === 'function' && (
+                    holdCandidates.length > 1 ? (
+                      holdCandidates.map((cand) => (
+                        <button
+                          key={cand.id}
+                          type="button"
+                          className="sm-btn primary sm-btn-xs"
+                          disabled={actionBusy}
+                          onClick={() => onResolveHoldMerge(item, cand.id)}
+                        >
+                          {`Merge into ${cand.name || cand.id}`}
+                        </button>
+                      ))
+                    ) : (
+                      <button
+                        type="button"
+                        className="sm-btn primary sm-btn-xs"
+                        disabled={actionBusy}
+                        onClick={() => onResolveHoldMerge(item)}
+                      >
+                        Merge
+                      </button>
+                    )
+                  )}
+                  {item.kind === 'entity_hold' && itemCanWrite && itemCanPromote && typeof onResolveHoldKeepSeparate === 'function' && (
+                    <button
+                      type="button"
+                      className="sm-btn sm-btn-xs"
+                      disabled={actionBusy}
+                      onClick={() => onResolveHoldKeepSeparate(item)}
+                    >
+                      Keep Separate
+                    </button>
+                  )}
                   {itemCanAccept && typeof onAcceptItem === 'function' && (
                     <button
                       type="button"
