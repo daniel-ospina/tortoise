@@ -82,6 +82,14 @@ def test_dotted_abbreviations_do_not_inject_sentence_tokens() -> None:
         "the", "policy", "contains", "quickstart"]
     assert _tokenise("The U.S's policy contains Quickstart.") == [
         "the", "policy", "contains", "quickstart"]
+    assert _tokenise("The U.S.\u2018s policy contains Quickstart.") == [
+        "the", "policy", "contains", "quickstart"]
+    assert _tokenise("The U.S.\u02bcs policy contains Quickstart.") == [
+        "the", "policy", "contains", "quickstart"]
+    assert _tokenise("We shipped to the U.S.A yesterday.") == [
+        "we", "shipped", "to", "the", "yesterday"]
+    assert _sentence_tokens("We shipped to the U.S.A yesterday.") == [
+        ["We", "shipped", "to", "the", "yesterday"]]
     assert _sentence_tokens("Hosted in the U.S, and more.") == [
         ["Hosted", "in", "the", "and", "more"]]
     data_tokens = _sentence_tokens(
@@ -106,6 +114,11 @@ def test_dotted_abbreviations_do_not_inject_sentence_tokens() -> None:
     assert _sentence_tokens("U.S.A, and more") == [["and", "more"]]
     assert "platform teams shipped it" in _build_source_sentence_index(
         ["The service is hosted in the U.S. Platform teams shipped it."])
+    assert _sentence_tokens(
+        "We benchmarked Acme, Inc. Platform teams shipped hot-region compaction."
+    ) == [
+        ["We", "benchmarked", "Acme", "Inc"],
+        ["Platform", "teams", "shipped", "hot-region", "compaction"]]
 
 
 def test_preposition_before_a_multi_token_container_is_not_a_subject() -> None:

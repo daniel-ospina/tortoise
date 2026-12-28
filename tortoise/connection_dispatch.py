@@ -442,8 +442,8 @@ _THOUSANDS_GROUP_RE = re.compile(r"(?<=\d),(?=\d{3}(?!\d))")
 #: followed by a sentence period (``Option A.``) is NOT an initialism and
 #: stays a token.
 _INITIALISM_PATTERN = (
-    r"\b(?:[A-Za-z]\.){2,}(?:['\u2019]s)?(?![A-Za-z0-9])"
-    r"|\b(?:[A-Za-z]\.)+[A-Za-z](?:['\u2019]s)?\b"
+    r"\b(?:[A-Za-z]\.){2,}(?:['\u2019\u2018\u02bc]s)?(?![A-Za-z0-9])"
+    r"|\b(?:[A-Za-z]\.)+[A-Za-z](?:['\u2019\u2018\u02bc]s)?\b"
 )
 _DOTTED_INITIALISM_RE = re.compile(_INITIALISM_PATTERN)
 
@@ -2827,9 +2827,10 @@ def _choice_passage(
 
 _SENT_PROTECT_RE = re.compile(
     r"(?<=\d)\.(?=\d)"
-    r"|\b(?:Inc|Ltd|Co|Corp|vs|Dr|Mr|Mrs|Ms|St|etc)\."
+    r"|\b(?:Dr|Mr|Mrs|Ms|St|vs)\."
     r"|\b[ei]\.g\."
     r"|\b[ei]\.e\."
+    r"|(?P<final>\b(?:Inc|Ltd|Co|Corp|etc)\.)"
     r"|(?P<initialism>" + _INITIALISM_PATTERN + r")",
     re.IGNORECASE,
 )
@@ -2844,9 +2845,10 @@ def _replace_protected_dot(match: re.Match[str]) -> str:
 
 
 def _replace_protected_dot_with_boundaries(match: re.Match[str]) -> str:
-    """Protect initialism dots except a trailing period before an uppercase opener."""
+    """Protect dots except a trailing period before an uppercase opener."""
     text = match.group(0)
-    if (match.group("initialism") and text.endswith(".")
+    if ((match.group("initialism") or match.group("final"))
+            and text.endswith(".")
             and _INITIALISM_OPENER_RE.match(match.string[match.end():])):
         return text[:-1].replace(".", "\u2024") + "."
     return text.replace(".", "\u2024")
