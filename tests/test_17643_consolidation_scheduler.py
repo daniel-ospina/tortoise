@@ -17,9 +17,10 @@ from tortoise import consolidation_scheduler as cs
 from tortoise import supabase_control as sc
 
 ORG = "org-17643"
+ORG_B = "org-17643-b"
 T0 = datetime(2026, 12, 29, tzinfo=UTC)
 GRAPH_A = cs.EligibleGraph(ORG, "g_17643_a", "org_17643_a")
-GRAPH_B = cs.EligibleGraph(ORG, "g_17643_b", "org_17643_b")
+GRAPH_B = cs.EligibleGraph(ORG_B, "g_17643_b", "org_17643_b")
 
 
 def _cp() -> FakeControlPlane:
@@ -27,7 +28,7 @@ def _cp() -> FakeControlPlane:
     cp.seed("graphs", [
         {"id": "g_17643_a", "org_id": ORG, "name": "default", "kind": "default",
          "namespace": "org_17643_a", "status": "active", "deleted_at": None},
-        {"id": "g_17643_b", "org_id": ORG, "name": "second", "kind": "custom",
+        {"id": "g_17643_b", "org_id": ORG_B, "name": "second", "kind": "default",
          "namespace": "org_17643_b", "status": "active", "deleted_at": None},
     ])
     return cp
@@ -147,7 +148,7 @@ def test_failure_is_fair_retried_and_does_not_block_other_graphs():
     cp = _cp()
     graph_c = cs.EligibleGraph(ORG, "g_17643_c", "org_17643_c")
     cp.seed("graphs", [{"id": "g_17643_c", "org_id": ORG, "name": "third",
-                        "kind": "custom", "namespace": "org_17643_c",
+                        "kind": "default", "namespace": "org_17643_c",
                         "status": "active", "deleted_at": None}])
     roster = [GRAPH_A, GRAPH_B, graph_c]
 
@@ -210,13 +211,12 @@ def test_observation_never_runs_worker_and_records_unapplied_outcome():
 
 
 def test_identity_change_and_production_observer_read_only(monkeypatch):
-    from tortoise import hosted_api as hosted
     from tortoise import memory_consolidation as mc
 
     cp = _cp()
 
     # Identity change: the org's default graph moved after the roster was read.
-    monkeypatch.setattr(hosted, "_registry_existing_graphs",
+    monkeypatch.setattr(cs, "_list_graph_names_write_free",
                         lambda: {GRAPH_A.graph_namespace})
     monkeypatch.setattr(sc, "_default_graph_row_with_status",
                         lambda _cp, _org: ({"id": "g_promoted", "namespace": "org_page"}, False))
@@ -255,7 +255,7 @@ def test_identity_change_and_production_observer_read_only(monkeypatch):
     def _run_observer(rows, *, listed):
         graph = _Graph(rows)
         proj = _WriteFreeProj(graph)
-        monkeypatch.setattr(hosted, "_registry_existing_graphs", lambda: listed)
+        monkeypatch.setattr(cs, "_list_graph_names_write_free", lambda: listed)
 
         def _open_proj(graph_namespace):
             observed_opens.append(graph_namespace)
@@ -304,13 +304,13 @@ def test_identity_change_and_production_observer_read_only(monkeypatch):
     monkeypatch.setattr(cs, "_open_write_free_projection",
                         lambda *_a, **_k: (_ for _ in ()).throw(
                             AssertionError("unlisted graph must not be opened")))
-    monkeypatch.setattr(hosted, "_registry_existing_graphs", lambda: set())
+    monkeypatch.setattr(cs, "_list_graph_names_write_free", lambda: set())
     assert cs.observe_graph_readonly(GRAPH_A, T0, cp) == cs.Observation(
         "unavailable", "graph_not_listed")
 
     # Read-plane unavailable is ``unavailable`` (bounded retry), never
     # misclassified as identity_changed (which would wait a full window).
-    monkeypatch.setattr(hosted, "_registry_existing_graphs",
+    monkeypatch.setattr(cs, "_list_graph_names_write_free",
                         lambda: {GRAPH_A.graph_namespace})
     monkeypatch.setattr(sc, "_default_graph_row_with_status",
                         lambda _cp, _org: (None, True))
@@ -356,36 +356,118 @@ def test_hosted_loop_delegates_to_durable_scheduler_when_supabase_enabled(monkey
     assert callable(calls[0][1])
 
 
-def test_claim_same_token_renews_lease_without_consuming_attempt():
+def test_same_token_renewal_is_renew_only_never_acquisition():
     cp = _cp()
     claim = sc.memory_consolidation_window_claim(
         cp, org_id=ORG, graph_id=GRAPH_A.graph_id,
         graph_namespace=GRAPH_A.graph_namespace, worker_id="w1",
         claim_token="tok-r", ttl_seconds=300, window_seconds=86400, now=T0)
     assert claim["claimed"] is True and claim["attempt"] == 1
-    renewed = sc.memory_consolidation_window_claim(
+    # Acquisition never renews: a live lease (even same token) is lease_held.
+    normal = sc.memory_consolidation_window_claim(
         cp, org_id=ORG, graph_id=GRAPH_A.graph_id,
         graph_namespace=GRAPH_A.graph_namespace, worker_id="w1",
         claim_token="tok-r", ttl_seconds=300, window_seconds=86400,
         now=T0 + timedelta(seconds=200))
+    assert normal["claimed"] is False and normal["reason"] == "lease_held"
+    # Renewal-only extends the SAME live token + owner + identity.
+    renewed = sc.memory_consolidation_window_claim(
+        cp, org_id=ORG, graph_id=GRAPH_A.graph_id,
+        graph_namespace=GRAPH_A.graph_namespace, worker_id="w1",
+        claim_token="tok-r", ttl_seconds=300, window_seconds=86400,
+        now=T0 + timedelta(seconds=200), renew_only=True)
     assert renewed["claimed"] is True
     assert renewed["renewed"] is True
     assert renewed["lease_expires_at"] == (
         T0 + timedelta(seconds=500)).isoformat()
     assert renewed["attempt"] == 1
-    # Still fenced against other workers, and takeover after expiry is attempt 2.
-    held = sc.memory_consolidation_window_claim(
+    # Wrong owner/token renewal is stale_claim; another worker still held.
+    wrong_owner = sc.memory_consolidation_window_claim(
         cp, org_id=ORG, graph_id=GRAPH_A.graph_id,
         graph_namespace=GRAPH_A.graph_namespace, worker_id="w2",
-        claim_token="tok-other", ttl_seconds=300, window_seconds=86400,
-        now=T0 + timedelta(seconds=450))
-    assert held["reason"] == "lease_held"
+        claim_token="tok-r", ttl_seconds=300, window_seconds=86400,
+        now=T0 + timedelta(seconds=210), renew_only=True)
+    assert wrong_owner["claimed"] is False
+    assert wrong_owner["reason"] == "stale_claim"
+    # After expiry renewal is refused (no reacquisition), takeover is attempt 2.
+    expired_renewal = sc.memory_consolidation_window_claim(
+        cp, org_id=ORG, graph_id=GRAPH_A.graph_id,
+        graph_namespace=GRAPH_A.graph_namespace, worker_id="w1",
+        claim_token="tok-r", ttl_seconds=300, window_seconds=86400,
+        now=T0 + timedelta(seconds=501), renew_only=True)
+    assert expired_renewal["claimed"] is False
+    assert expired_renewal["reason"] == "lease_expired"
     takeover = sc.memory_consolidation_window_claim(
         cp, org_id=ORG, graph_id=GRAPH_A.graph_id,
         graph_namespace=GRAPH_A.graph_namespace, worker_id="w2",
         claim_token="tok-other", ttl_seconds=300, window_seconds=86400,
         now=T0 + timedelta(seconds=501))
     assert takeover["claimed"] is True and takeover["attempt"] == 2
+    # Completion by expired token / completed claim is refused.
+    expired_complete = sc.memory_consolidation_window_complete(
+        cp, org_id=ORG, graph_id=GRAPH_A.graph_id,
+        graph_namespace=GRAPH_A.graph_namespace, claim_token="tok-other",
+        outcome="completed_empty", now=T0 + timedelta(seconds=802))
+    assert expired_complete["completed"] is False
+    assert expired_complete["reason"] == "lease_expired"
+    live_complete = sc.memory_consolidation_window_complete(
+        cp, org_id=ORG, graph_id=GRAPH_A.graph_id,
+        graph_namespace=GRAPH_A.graph_namespace, claim_token="tok-other",
+        outcome="completed_empty", now=T0 + timedelta(seconds=700))
+    assert live_complete["completed"] is True
+    after_complete_renewal = sc.memory_consolidation_window_claim(
+        cp, org_id=ORG, graph_id=GRAPH_A.graph_id,
+        graph_namespace=GRAPH_A.graph_namespace, worker_id="w2",
+        claim_token="tok-other", ttl_seconds=300, window_seconds=86400,
+        now=T0 + timedelta(seconds=710), renew_only=True)
+    assert after_complete_renewal["claimed"] is False
+    assert after_complete_renewal["reason"] == "stale_claim"
+    after_complete = sc.memory_consolidation_window_complete(
+        cp, org_id=ORG, graph_id=GRAPH_A.graph_id,
+        graph_namespace=GRAPH_A.graph_namespace, claim_token="tok-other",
+        outcome="completed_observed", now=T0 + timedelta(seconds=720))
+    assert after_complete["completed"] is False
+    assert after_complete["reason"] == "stale_claim"
+
+
+def test_delayed_heartbeat_cannot_reacquire_after_expiry_and_failed_retry():
+    """Exact review reproduction: A claim t0 ttl300, B replaces at 300 and
+    fails at 301 retry120 (due 421), A heartbeat at 500 must NOT reacquire
+    tokA, and stale completion at 501 must be refused."""
+    cp = _cp()
+    a = sc.memory_consolidation_window_claim(
+        cp, org_id=ORG, graph_id=GRAPH_A.graph_id,
+        graph_namespace=GRAPH_A.graph_namespace, worker_id="worker-A",
+        claim_token="tokA", ttl_seconds=300, window_seconds=86400, now=T0)
+    assert a["claimed"] is True
+    b_claim = sc.memory_consolidation_window_claim(
+        cp, org_id=ORG, graph_id=GRAPH_A.graph_id,
+        graph_namespace=GRAPH_A.graph_namespace, worker_id="worker-B",
+        claim_token="tokB", ttl_seconds=300, window_seconds=86400,
+        now=T0 + timedelta(seconds=300))
+    assert b_claim["claimed"] is True
+    b_fail = sc.memory_consolidation_window_complete(
+        cp, org_id=ORG, graph_id=GRAPH_A.graph_id,
+        graph_namespace=GRAPH_A.graph_namespace, claim_token="tokB",
+        outcome="failed", retry_seconds=120,
+        now=T0 + timedelta(seconds=301))
+    assert b_fail["completed"] is True
+    delayed_heartbeat = sc.memory_consolidation_window_claim(
+        cp, org_id=ORG, graph_id=GRAPH_A.graph_id,
+        graph_namespace=GRAPH_A.graph_namespace, worker_id="worker-A",
+        claim_token="tokA", ttl_seconds=300, window_seconds=86400,
+        now=T0 + timedelta(seconds=500), renew_only=True)
+    assert delayed_heartbeat["claimed"] is False
+    row = _row(cp, "g_17643_a")
+    assert row["claim_token"] is None
+    assert row["attempts"] == 2
+    stale_complete = sc.memory_consolidation_window_complete(
+        cp, org_id=ORG, graph_id=GRAPH_A.graph_id,
+        graph_namespace=GRAPH_A.graph_namespace, claim_token="tokA",
+        outcome="completed_observed", now=T0 + timedelta(seconds=501))
+    assert stale_complete["completed"] is False
+    assert stale_complete["reason"] == "stale_claim"
+    assert _row(cp, "g_17643_a")["last_outcome"] == "failed"
 
 
 def test_sweep_reads_wall_clock_per_graph_when_no_fixed_now(monkeypatch):
@@ -456,8 +538,6 @@ def test_roster_reports_incomplete_enumeration_and_read_failure(monkeypatch):
     from tortoise import hosted_api as hosted
 
     listed = {GRAPH_A.graph_namespace}
-    row = {"id": GRAPH_A.graph_id, "namespace": GRAPH_A.graph_namespace}
-
     calls = []
 
     def fake_iter(require_complete=False):
@@ -467,8 +547,6 @@ def test_roster_reports_incomplete_enumeration_and_read_failure(monkeypatch):
         return [{"org_id": ORG, "name": ORG, "graph_name": GRAPH_A.graph_namespace}]
 
     monkeypatch.setattr(hosted, "_iter_registered_orgs", fake_iter)
-    monkeypatch.setattr(sc, "_default_graph_row_with_status",
-                        lambda _cp, _org: (row, False))
     roster, meta = cs.load_eligible_roster(
         cp, listed_graphs=lambda: listed)
     assert calls == [True, False]
@@ -476,14 +554,24 @@ def test_roster_reports_incomplete_enumeration_and_read_failure(monkeypatch):
     assert roster == [GRAPH_A]
 
     # A control-plane read failure is reported as such, not as "no default".
-    monkeypatch.setattr(sc, "_default_graph_row_with_status",
-                        lambda _cp, _org: (None, True))
-    roster2, meta2 = cs.load_eligible_roster(
-        cp, org_iter=lambda: [{"org_id": ORG}], listed_graphs=lambda: listed)
-    assert roster2 == []
-    assert meta2["skipped"] == [{
-        "org_id": ORG, "reason": "default_graph_read_failed",
-        "error_class": "RuntimeError"}]
+    def roster():
+        return cs.load_eligible_roster(
+            cp, org_iter=lambda: [{"org_id": ORG}], listed_graphs=lambda: listed)
+
+    query_all = cp.query_all
+    monkeypatch.setattr(cp, "query_all", lambda *a, **kw: (query_all(*a, **kw)[0], False))
+    partial, meta = roster()
+    assert partial == [GRAPH_A]
+    assert meta["reason"] == "default_graph_enumeration_incomplete"
+
+    def unavailable(*args, **kwargs):
+        raise RuntimeError("unavailable")
+
+    monkeypatch.setattr(cp, "query_all", unavailable)
+    missing, meta = roster()
+    assert missing == []
+    assert meta["reason"] == "default_graph_read_failed"
+    assert meta["error_class"] == "RuntimeError"
 
 
 def test_applied_worker_opens_exact_namespace_and_reports_outcome(monkeypatch):
@@ -501,7 +589,7 @@ def test_applied_worker_opens_exact_namespace_and_reports_outcome(monkeypatch):
         opened.append(graph_name)
         return _Sdk()
 
-    monkeypatch.setattr(hosted, "_registry_existing_graphs",
+    monkeypatch.setattr(cs, "_list_graph_names_write_free",
                         lambda: {GRAPH_A.graph_namespace})
     monkeypatch.setattr(sc, "_default_graph_row_with_status",
                         lambda _cp, _org: ({"id": GRAPH_A.graph_id,

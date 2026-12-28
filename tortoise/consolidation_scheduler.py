@@ -7,9 +7,10 @@
 startup check plus a periodic check against durable Postgres schedule state:
 
 * eligibility scope is retained from the old sweep — registered non-deleted
-  orgs whose default graph exists (``_iter_registered_orgs`` +
-  ``_registry_existing_graphs``, default graph resolved through
-  ``default_graph_row_for`` so a promoted default opens the promoted graph);
+  orgs whose default graph exists (``_iter_registered_orgs`` + scheduler-local
+  write-free ``GRAPH.LIST`` through ``_list_graph_names_write_free``, default
+  graph resolved through ``default_graph_row_for`` so a promoted default opens
+  the promoted graph);
 * each eligible ``(org_id, graph_id)`` is claimed through the fenced,
   expiring claim RPCs from migration 20261229000000; missed windows coalesce
   into one claim and interrupted claims are retried after lease expiry;
@@ -74,20 +75,29 @@ class Observation:
     work: int = 0
 
 
-#: Every run_consolidation_cycle top-level counter that records a real graph
-#: mutation (proposals/links, Clarify queue items, NANDs, duplicate folds).
+#: run_consolidation_cycle top-level counters that record a real graph
+#: mutation. The worker's proposals_written / clarify_queued already count
+#: successful NANDs (exactly once), so nands_written / nands_clarified are NOT
+#: summed here — doing so would double-count overlapping counters.
 WORK_MUTATION_COUNTERS: tuple[str, ...] = (
     "proposals_written",
     "clarify_queued",
-    "nands_written",
-    "nands_clarified",
     "duplicates_folded",
 )
 
 
 def worker_work_count(result: object) -> int:
-    """Total ACTUAL graph mutations reported by one worker cycle."""
+    """Total ACTUAL graph mutations reported by one worker cycle.
+
+    A dry-run preview's counters intentionally represent PLANS, not applied
+    writes: ``dry_run=True`` contributes 0. The counters summed are disjoint
+    (proposals_written / clarify_queued / duplicates_folded); nands_* are not
+    added because the worker already counts successful NANDs once in the
+    top-level proposals/clarify counters.
+    """
     if not isinstance(result, dict):
+        return 0
+    if result.get("dry_run") is True:
         return 0
     total = 0
     for name in WORK_MUTATION_COUNTERS:
@@ -167,15 +177,11 @@ def load_eligible_roster(
     *,
     org_iter=None,
     listed_graphs=None,
-    default_graph_row=None,
 ) -> tuple[list[EligibleGraph], dict]:
-    """The existing sweep's eligibility scope as (org, default graph) pairs.
+    """Join registered organizations to listed, active default graphs.
 
-    ``org_iter``/``listed_graphs``/``default_graph_row`` are test seams; the
-    production defaults are the hosted sweep's own enumerators plus the
-    control-plane default-graph read (``default_graph_row_for``), which is the
-    same pointer ``_org_sdk`` opens, so a promoted default is observed as the
-    promoted graph.
+    Read defaults in pages. The claim and observer still verify identity
+    before processing a graph, including when the default has changed.
     """
     meta: dict[str, object] = {
         "reason": None,
@@ -188,7 +194,7 @@ def load_eligible_roster(
 
         hosted = _hosted
         if listed_graphs is None:
-            listed_graphs = _hosted._registry_existing_graphs
+            listed_graphs = _list_graph_names_write_free
 
     listed = listed_graphs()
     if listed is None:
@@ -215,13 +221,19 @@ def load_eligible_roster(
         return [], meta
     meta["orgs"] = len(orgs)
 
-    def _read_default(cp_arg, org_id_arg):
-        row, unreadable = _sc._default_graph_row_with_status(cp_arg, org_id_arg)
-        if unreadable:
-            raise RuntimeError("default_graph_row_unreadable")
-        return row
-
-    read_default_row = default_graph_row or _read_default
+    try:
+        rows, complete = cp.query_all(
+            "graphs", select=["id", "org_id", "namespace"],
+            filters=[("kind", "eq", "default"), ("status", "eq", "active")],
+            cursor="id")
+    except Exception as exc:
+        meta["reason"] = "default_graph_read_failed"
+        meta["error_class"] = type(exc).__name__
+        _logger.warning("memory consolidation default graph lookup failed: %s", exc)
+        return [], meta
+    if not complete:
+        meta["reason"] = "default_graph_enumeration_incomplete"
+    defaults = {row["org_id"]: row for row in rows if row.get("org_id")}
     eligible: list[EligibleGraph] = []
     skipped: list[dict] = meta["skipped"]  # type: ignore[assignment]
     for org in orgs:
@@ -229,12 +241,7 @@ def load_eligible_roster(
         if not org_id:
             skipped.append({"org_id": "", "reason": "missing_org_id"})
             continue
-        try:
-            row = read_default_row(cp, org_id)
-        except Exception as exc:  #  - unavailable row is per-org
-            skipped.append({"org_id": org_id, "reason": "default_graph_read_failed",
-                            "error_class": type(exc).__name__})
-            continue
+        row = defaults.get(org_id)
         graph_id = str((row or {}).get("id") or "")
         namespace = str((row or {}).get("namespace") or "")
         if not graph_id or not namespace:
@@ -285,6 +292,31 @@ def _open_write_free_projection(graph_namespace: str):
         skip_health_check=True, ensure_indexes=False)
 
 
+def _list_graph_names_write_free() -> set[str] | None:
+    """GRAPH.LIST through a write-free projection — never mints a graph.
+
+    #17645 review: the hosted registry probe (``_registry_existing_graphs``)
+    constructs an ordinary SDK/projection on cold boot and can materialize
+    ``registry_tortoise`` even with no tenants. Listing only needs GRAPH.LIST,
+    so it uses the same write-free projection pair (skip_health_check=True,
+    ensure_indexes=False) as observation and closes the handle safely.
+    Returns None on failure (caller reports graph_probe_failed).
+    """
+    proj = None
+    try:
+        # graph_name is immaterial to GRAPH.LIST and the open is write-free.
+        proj = _open_write_free_projection("tortoise")
+        return set(proj.db.list_graphs() or [])
+    except Exception as exc:  #  - probe failure, never a silent empty list
+        _logger.warning(
+            "memory consolidation write-free graph listing failed: %s", exc)
+        return None
+    finally:
+        if proj is not None:
+            with contextlib.suppress(Exception):
+                proj.close()
+
+
 def observe_graph_readonly(
     graph: EligibleGraph, now: datetime, cp,
 ) -> Observation:
@@ -296,15 +328,16 @@ def observe_graph_readonly(
     (``skip_health_check=True, ensure_indexes=False``) and ``ro_query`` only.
     Outcome vocabulary is the closed set in ``MEMORY_CONSOLIDATION_OUTCOMES``.
     """
-    from . import hosted_api as _hosted
     from .memory_consolidation import (
         ConsolidationBudget,
         _read_monthly_spend_usd,
         measure_spine_connectedness,
     )
 
-    listed = _hosted._registry_existing_graphs()
-    if not listed or graph.graph_namespace not in listed:
+    listed = _list_graph_names_write_free()
+    if listed is None:
+        return Observation("unavailable", "graph_probe_failed")
+    if graph.graph_namespace not in listed:
         return Observation("unavailable", "graph_not_listed")
 
     try:
@@ -350,8 +383,10 @@ def run_worker_applied(
     from . import hosted_api as _hosted
     from .memory_consolidation import run_consolidation_cycle
 
-    listed = _hosted._registry_existing_graphs()
-    if not listed or graph.graph_namespace not in listed:
+    listed = _list_graph_names_write_free()
+    if listed is None:
+        return Observation("unavailable", "graph_probe_failed")
+    if graph.graph_namespace not in listed:
         return Observation("unavailable", "graph_not_listed")
     try:
         current, unreadable = _sc._default_graph_row_with_status(cp, graph.org_id)
@@ -381,6 +416,14 @@ def run_worker_applied(
 
     work = worker_work_count(result)
     applied = work > 0
+    # Failed/refused write attempts are reported separately from successful
+    # writes (including reconciliation["nand_write_failures"]). Any failure
+    # makes the pass outcome "failed" so the graph retries, while applied/work
+    # still preserve any partial success exactly.
+    failures = result.get("proposal_write_failures")
+    if not isinstance(failures, bool) and isinstance(failures, (int, float)) and failures > 0:
+        return Observation(
+            "failed", "proposal_write_failed", applied=applied, work=work)
     # Scheduling outcome and applied work are SEPARATE: a capped pass with no
     # actual mutation is outcome="capped", applied=False; a capped pass that
     # did mutate is outcome="capped", applied=True. duplicates_folded counts as
@@ -435,6 +478,7 @@ def _lease_heartbeat(
                     ttl_seconds=ttl_seconds,
                     window_seconds=window_seconds,
                     now=_ref_now(None),
+                    renew_only=True,
                 )
                 if not renewed.get("claimed"):
                     _logger.warning(
@@ -511,17 +555,21 @@ def run_due_sweep(
     entries (default 2 x ``max_claims``) and makes at most ``max_claims``
     actual claims; the durable cursor (``advance_memory_consolidation_sweep_cursor``)
     rotates the next pass to start strictly after the last INSPECTED key, so
-    every eligible graph is reached within ceil(N / inspection_budget) polls
-    even when the roster is larger than the bound or leading rows are not due,
+    a stable roster progresses even when a leading graph is not due,
     leased or failed. ``inspected`` and ``claimed_count`` are reported
     separately; ``deferred`` is the unscanned remainder.
+
+    Independent coverage and the accountable overdue action run FIRST, before
+    the registry roster lookup/enumeration and before any catch-up work can
+    overwrite last_outcome evidence. If time advances across the overdue
+    threshold during enumeration, a fresh-clock check at claim time preserves
+    the overdue action before the claim's blocking work/outcome.
 
     Never raises for one graph: a claim/observe/complete failure is recorded
     as that graph's outcome and the sweep continues to the others. Returns a
     JSON-friendly summary; in observation mode it performs NO graph writes, NO
     model calls and sends NO customer messages.
     """
-    ref_now = _ref_now(now)
     active_mode = mode or consolidation_mode(env)
     window = int(window_seconds if window_seconds is not None
                  else _sweep_window_s(env))
@@ -540,6 +588,17 @@ def run_due_sweep(
                 "errors": 0,
             }
         cp = _sc.get_control_plane()
+
+    owner_name = accountable_owner(env)
+    # #17644/#17645: independent coverage + overdue action BEFORE the registry
+    # roster lookup / any blocking sweep work. Enumeration can take seconds; a
+    # sweep that started just before the overdue threshold must not let a
+    # later success overwrite the missed-window evidence.
+    pre_now = _ref_now(now)
+    pre_coverage = observation_window_report(
+        cp, now=pre_now, window_seconds=window, owner=owner_name)
+    pre_action = run_overdue_action(pre_coverage, cp=cp, now=pre_now)
+    ref_now = pre_now
 
     if roster is None:
         eligible, roster_meta = load_eligible_roster(cp)
@@ -584,24 +643,16 @@ def run_due_sweep(
     outcomes: dict[str, int] = summary["outcomes"]  # type: ignore[assignment]
     entries: list[dict] = summary["graphs"]  # type: ignore[assignment]
 
-    # #17644/#17645: evaluate overdue BEFORE any blocking work and BEFORE a
-    # catch-up pass can overwrite last_outcome/last_completed_at. A 4-day gap
-    # followed by a successful catch-up must still produce the accountable
-    # overdue action. Eligibility is anchored durably here (independent roster,
-    # including never-scheduled graphs) so a fresh graph deferred by budget is
-    # NOT overdue until one full window past due.
-    owner_name = accountable_owner(env)
-    pre_coverage = observation_window_report(
-        cp, now=ref_now, window_seconds=window, owner=owner_name)
-    pre_action = run_overdue_action(pre_coverage, cp=cp, now=ref_now)
-
     cursor_org, cursor_graph = _read_sweep_cursor(cp, summary)
     cursor_expected_org, cursor_expected_graph = cursor_org, cursor_graph
     cursor_info: dict = summary["cursor"]  # type: ignore[assignment]
     cursor_info["checkpoints"] = 0
+    cursor_read_failed = "read_error" in cursor_info
+    cursor_recovered = not cursor_read_failed
     ordered = _rotate_roster(eligible, cursor_org, cursor_graph)
     inspected = 0
     claimed_count = 0
+    mid_actions: list[dict] = []
 
     def _checkpoint(graph: EligibleGraph, step_now: datetime) -> bool:
         """Persist the cursor BEFORE any blocking claim/observe/complete work.
@@ -652,23 +703,131 @@ def run_due_sweep(
                     graph.org_id, graph.graph_id)
         return True
 
-    for graph in ordered[:inspection_budget]:
-        if claimed_count >= claim_budget:
-            break
-        # Roster INSPECTED vs actual CLAIM: a not-due / leased / failed entry
-        # consumes inspection budget only, never the claim budget — so later
-        # eligible defaults behind those rows are reached.
-        inspected += 1
+    # A complete snapshot can rule out work until its recorded deadline.
+    # Never grant work from the snapshot, or skip an unfamiliar identity.
+    pre_entries: dict[tuple[str, str, str], dict] = {}
+    if pre_coverage.get("coverage_known"):
+        for e in pre_coverage.get("entries") or []:
+            pre_entries[(str(e.get("org_id") or ""),
+                         str(e.get("graph_id") or ""),
+                         str(e.get("graph_namespace") or ""))] = e
+    deadlines = {
+        EligibleGraph(e["org_id"], e["graph_id"], e["graph_namespace"]):
+            _parse_iso_dt(e["due_at"])
+        for e in pre_coverage["entries"] if e["scheduled"] and e["due_at"]
+    } if pre_coverage["coverage_known"] else {}
+
+    def _maybe_mid_overdue(graph: EligibleGraph, at_now: datetime) -> None:
+        """Fresh-clock overdue check at claim time.
+
+        If the sweep started before the overdue threshold and enumeration (or
+        a slow pass) crossed it, the pre-sweep action saw "not overdue". This
+        check runs BEFORE the blocking claim/observation/worker work and the
+        later success can overwrite the missed window; the durable flag RPC
+        still enforces due+window and live-lease rules, so a lease held by
+        another worker returns lease_held (no false alert).
+        """
+        if not pre_coverage.get("coverage_known"):
+            return
+        entry = pre_entries.get(
+            (graph.org_id, graph.graph_id, graph.graph_namespace))
+        if entry is None or entry.get("overdue"):
+            return
+        if entry.get("bucket") not in ("unknown", "failed"):
+            return
+        if entry.get("lease_live"):
+            return
+        overdue_after = _parse_iso_dt(entry.get("overdue_after"))
+        if overdue_after is None or at_now < overdue_after:
+            return
+        updated = dict(entry)
+        updated.update({
+            "overdue": True,
+            "owner": owner_name,
+            "next_retry_at": at_now.isoformat(),
+        })
+        report = {
+            "window_start": (at_now - timedelta(seconds=window)).isoformat(),
+            "window_end": at_now.isoformat(),
+            "window_seconds": window,
+            "owner": owner_name,
+            "coverage_known": True,
+            "roster_complete": bool(pre_coverage.get("roster_complete", True)),
+            "overdue": [updated],
+            "entries": [updated],
+        }
+        act = run_overdue_action(report, cp=cp, now=at_now)
+        if act.get("actioned"):
+            mid_actions.append(act)
+            summary["overdue_action_mid"] = act
+
+    loop_state = {"idx": 0}
+
+    def _recover_cursor_from_conflict() -> bool:
+        """Bounded recovery ONLY after a failed cursor read.
+
+        The read failed so the walk started at roster head; the first
+        checkpoint returned the durable position as cursor_moved. Recompute
+        the walk from that returned position (one recovery, no stale
+        advancement). A later conflict is a genuine stale walk and stops.
+        """
+        nonlocal cursor_expected_org, cursor_expected_graph, ordered
+        nonlocal cursor_read_failed, cursor_recovered
+        conflict = cursor_info.get("conflict") or {}
+        cur_o = conflict.get("after_org_id")
+        cur_g = conflict.get("after_graph_id")
+        if not (isinstance(cur_o, str) and isinstance(cur_g, str)):
+            return False
+        cursor_expected_org, cursor_expected_graph = cur_o, cur_g
+        ordered = _rotate_roster(eligible, cur_o, cur_g)
+        cursor_info["recovered_from"] = {
+            "after_org_id": cur_o, "after_graph_id": cur_g}
+        cursor_read_failed = False
+        cursor_recovered = True
+        loop_state["idx"] = 0
+        return True
+
+    while (inspected < inspection_budget and claimed_count < claim_budget
+           and loop_state["idx"] < len(ordered)):
+        graph = ordered[loop_state["idx"]]
+        loop_state["idx"] += 1
+        last_in_budget = (
+            inspected + 1 >= min(len(ordered), inspection_budget))
         # A fixed caller clock stays constant; production (now=None) reads the
         # wall clock PER GRAPH so a long sweep does not hand later graphs a
         # lease that expired before the claim was even issued.
         step_now = _ref_now(now)
+        due_at = deadlines.get(graph)
+        if due_at is not None and step_now < due_at:
+            # Coalesce consecutive idle checkpoints. The next attempted
+            # claim advances the cursor before blocking. If we reach the end
+            # of the inspection budget first, persist the last idle key.
+            if last_in_budget and not _checkpoint(graph, step_now):
+                if (cursor_read_failed and not cursor_recovered
+                        and _recover_cursor_from_conflict()):
+                    continue
+                break
+            inspected += 1
+            claims["not_due"] = claims.get("not_due", 0) + 1
+            entries.append({
+                "org_id": graph.org_id, "graph_id": graph.graph_id,
+                "graph_namespace": graph.graph_namespace,
+                "claimed": False, "reason": "not_due",
+            })
+            continue
         # Checkpoint BEFORE the blocking claim/observation/worker work: an
         # interruption inside this graph cannot pin every future restart here.
         # A cursor_moved conflict means this walk is stale — stop inspecting
         # (never checkpoint stale C after a winner advanced to E).
         if not _checkpoint(graph, step_now):
+            if (cursor_read_failed and not cursor_recovered
+                    and _recover_cursor_from_conflict()):
+                continue
             break
+        inspected += 1
+        # Preserve overdue evidence if the threshold crossed after the
+        # pre-sweep report (enumeration/slow pass), before blocking work.
+        _maybe_mid_overdue(graph, step_now)
         claim_token = uuid.uuid4().hex
         try:
             claim = _sc.memory_consolidation_window_claim(
@@ -797,21 +956,24 @@ def run_due_sweep(
     end_now = _ref_now(now)
 
     # Post-sweep coverage is maintained for the summary; the overdue action is
-    # evaluated pre-sweep (evidence-preserving) and again post-sweep for any
-    # graph that became unknown/overdue during this pass. Both use the same
-    # per-window throttling (durable flag RPC + operator dedupe), so a graph is
-    # never double-alerted in one window.
+    # evaluated pre-sweep (evidence-preserving), at claim time when the
+    # threshold crossed mid-pass, and again post-sweep for any graph that
+    # became unknown/overdue during this pass. All use the same per-window
+    # throttling (durable flag RPC + operator dedupe).
     coverage = observation_window_report(
         cp, now=end_now, window_seconds=window, owner=owner_name)
     post_action = run_overdue_action(coverage, cp=cp, now=end_now)
+    mid_action = mid_actions[-1] if mid_actions else None
     summary["coverage"] = coverage
     summary["overdue_action_pre"] = pre_action
+    summary["overdue_action_mid"] = mid_action
     summary["overdue_action_post"] = post_action
     summary["overdue_action"] = (
-        pre_action if pre_action.get("actioned") else post_action)
+        pre_action if pre_action.get("actioned")
+        else mid_action if mid_action is not None
+        else post_action)
     summary["eligibility_reason"] = coverage.get("eligibility_reason")
     return summary
-
 
 # ── #17644 (#16956): independent roster coverage + accountable overdue action ─
 OWNER_ENV = "TORTOISE_MEMORY_CONSOLIDATION_OWNER"
@@ -883,7 +1045,7 @@ def load_independent_roster(
     """Eligible graphs from the control plane's ACTIVE DEFAULT graph rows.
 
     Independent of the sweep's enumerator (``_iter_registered_orgs`` +
-    ``_registry_existing_graphs``): this reads ``public.organizations``
+    write-free ``_list_graph_names_write_free``): this reads ``public.organizations``
     (non-deleted) and ``public.graphs`` (kind='default', status='active')
     directly through ``query_all``, so coverage is computed against the roster
     rather than inferred from the scheduler's own rows. Raises nothing: an
@@ -1103,10 +1265,17 @@ def observation_window_report(
             row = None
         elif row is not None:
             matched_keys.add(key)
+        # A PARTIAL schedule walk can omit a completed row; never conclude
+        # overdue from the eligibility anchor alone when the absence may be
+        # an unread row. Coverage stays unknown and the coverage-unknown alert
+        # still fires (coverage_known is False).
+        row_missing_partial = (row is None and not rows_complete)
         bucket, reason = _coverage_bucket(
             row, window_start=window_start, now=ref_now)
         if namespace_mismatch:
             reason = "identity_mismatch"
+        elif row_missing_partial:
+            reason = "schedule_incomplete"
         counts[bucket] += 1
         lease_live = False
         due_dt = None
@@ -1128,6 +1297,7 @@ def observation_window_report(
         overdue = bool(
             bucket in ("unknown", "failed")
             and not lease_live
+            and not row_missing_partial
             and overdue_after is not None
             and ref_now >= overdue_after
         )
@@ -1166,6 +1336,8 @@ def observation_window_report(
     base["stale_schedule_rows"] = stale
     base["stale_eligibility_rows"] = stale_anchors
     base["schedule_rows_complete"] = bool(rows_complete)
+    if not rows_complete:
+        base["schedule_reason"] = "schedule_incomplete"
     base["coverage_known"] = bool(
         roster_complete and rows_complete and anchors_complete)
     base["reconciled"] = bool(

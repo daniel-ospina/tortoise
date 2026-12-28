@@ -24,7 +24,7 @@ def _cp() -> FakeControlPlane:
     cp.seed("graphs", [
         {"id": "g_17642_a", "org_id": ORG, "name": "default", "kind": "default",
          "namespace": "org_17642_a", "status": "active", "deleted_at": None},
-        {"id": "g_17642_b", "org_id": ORG, "name": "second", "kind": "custom",
+        {"id": "g_17642_b", "org_id": ORG, "name": "second", "kind": "default",
          "namespace": "org_17642_b", "status": "active", "deleted_at": None},
         {"id": "g_17642_deleted", "org_id": ORG, "name": "gone", "kind": "custom",
          "namespace": "org_17642_gone", "status": "deleted", "deleted_at": T0},

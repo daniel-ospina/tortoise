@@ -338,3 +338,97 @@ def test_interruption_inside_graph_observation_does_not_block_later_graphs():
     assert summary["claimed_count"] == 0
     assert calls == []  # all inspected rows refused before observation
     assert summary["inspected"] == 3
+
+
+def test_idle_poll_batches_roster_and_skips_future_claims(monkeypatch):
+    cp = FakeControlPlane()
+    graphs = [_seed_tenant(cp, f"org-{i:03}", f"g_{i}", f"ns_{i}") for i in range(100)]
+    for g in graphs:
+        _sched_row(cp, g.org_id, g.graph_id, g.graph_namespace)
+    orgs = [{"org_id": g.org_id} for g in graphs]
+    listed = {g.graph_namespace for g in graphs}
+    lookups = []
+    query = cp.query
+
+    def record_lookup(table, **kwargs):
+        if table == "graphs" and any(k == "org_id" for k, _, _ in kwargs.get("filters") or []):
+            lookups.append(kwargs["filters"])
+        return query(table, **kwargs)
+
+    monkeypatch.setattr(cp, "query", record_lookup)
+
+    def poll():
+        cp.rpc_calls.clear()
+        return cs.run_due_sweep(
+            cp=cp, now=T0, env={}, observe=_observed,
+            roster=lambda db: cs.load_eligible_roster(
+                db, org_iter=lambda: orgs, listed_graphs=lambda: listed))
+
+    idle = poll()
+    assert idle["inspected"] == len(graphs)
+    assert idle["claims"] == {"not_due": len(graphs)}
+    assert not lookups
+    calls = [call[0] for call in cp.rpc_calls]
+    assert "claim_memory_consolidation_window" not in calls
+    assert calls.count("advance_memory_consolidation_sweep_cursor") <= 1
+
+    # A single due entry behind an idle prefix must still pass through the
+    # authoritative claim. A missing coverage snapshot cannot suppress work.
+    cp.tables["memory_consolidation_schedule"][-1]["due_at"] = T0.isoformat()
+    mixed = poll()
+    assert mixed["claimed_count"] == 1
+    assert [g["graph_id"] for g in mixed["graphs"] if g["claimed"]] == [graphs[-1].graph_id]
+    assert sum(call[0] == "claim_memory_consolidation_window" for call in cp.rpc_calls) == 1
+    assert mixed["coverage"]["counts"]["completed_observed"] == 1
+
+    query_all = cp.query_all
+
+    def partial(table, **kwargs):
+        rows, complete = query_all(table, **kwargs)
+        return rows, False if table == "memory_consolidation_schedule" else complete
+
+    monkeypatch.setattr(cp, "query_all", partial)
+    incomplete = poll()
+    assert not incomplete["coverage"]["coverage_known"]
+    assert sum(call[0] == "claim_memory_consolidation_window" for call in cp.rpc_calls) == len(graphs)
+
+def test_cursor_read_failure_with_existing_cursor_recovers_from_durable(monkeypatch):
+    """Blocker: a cursor READ error with an initialized durable cursor must not
+    stop before any claim. The first checkpoint returns cursor_moved with the
+    durable position; the pass recomputes its walk from there (bounded, no
+    stale advancement)."""
+    cp = FakeControlPlane()
+    a = _seed_tenant(cp, "org-a", "g_a", "ns_a")
+    b = _seed_tenant(cp, "org-b", "g_b", "ns_b")
+    c = _seed_tenant(cp, "org-c", "g_c", "ns_c")
+    # Existing durable cursor after A (as if a previous pass ended there).
+    adv = sc.memory_consolidation_sweep_cursor_advance(
+        cp, after_org_id="org-a", after_graph_id="g_a",
+        expected_org_id=None, expected_graph_id=None, now=T0)
+    assert adv["advanced"] is True
+    calls = []
+
+    def fail_read(_cp):
+        calls.append("read")
+        raise RuntimeError("cursor table read timeout")
+
+    monkeypatch.setattr(sc, "memory_consolidation_sweep_cursor_read", fail_read)
+    summary = cs.run_due_sweep(
+        cp=cp, roster=[a, b, c], observe=_observed, now=T0,
+        window_seconds=WINDOW, worker_id="w1", mode=cs.OBSERVATION_MODE,
+        max_claims=2, env={})
+    assert summary["cursor"]["read_error"] == "RuntimeError"
+    assert summary["cursor"]["conflict"]["reason"] == "cursor_moved"
+    assert summary["cursor"]["conflict"]["after_graph_id"] == "g_a"
+    assert summary["cursor"]["recovered_from"] == {
+        "after_org_id": "org-a", "after_graph_id": "g_a"}
+    # The pass resumed strictly after the durable cursor: B and C claimed,
+    # A was not re-worked first.
+    assert summary["claimed_count"] == 2
+    rows = {r["graph_id"]: r for r in cp.tables["memory_consolidation_schedule"]}
+    assert set(rows) == {"g_b", "g_c"}
+    assert rows["g_b"]["last_outcome"] == "completed_observed"
+    assert rows["g_c"]["last_outcome"] == "completed_observed"
+    cursor = cp.tables["memory_consolidation_sweep_cursor"][0]
+    assert cursor["after_org_id"] == "org-c"
+    assert cursor["after_graph_id"] == "g_c"

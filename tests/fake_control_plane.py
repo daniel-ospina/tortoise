@@ -823,10 +823,10 @@ class FakeControlPlane:
                 "code_id": prev.get("code_id")}
 
     def _rpc_memory_consolidation_claim(self, p: dict) -> dict:
-        # #17642 (#16956) — mirrors public.claim_memory_consolidation_window
-        # (migration 20261229000000): first claim due immediately, live lease
-        # refused, expired lease reclaimed, coalesced missed windows, graph
-        # listing/namespace revalidation.
+        # #17642/#17645 — mirrors public.claim_memory_consolidation_window
+        # (migration 20261229000000): acquisition creates/claims a due row,
+        # renewal-only (p_renew_only=true) extends ONLY the same live token +
+        # owner + identity with an UNEXPIRED lease without creating a row.
         import math
         with self._patch_lock:
             def _s(name):
@@ -840,6 +840,7 @@ class FakeControlPlane:
             ttl = p.get("p_ttl_seconds", 300)
             window = p.get("p_window_seconds", 86400)
             raw_now = p.get("p_now")
+            renew_only = bool(p.get("p_renew_only", False))
             if not org_id:
                 return {"claimed": False, "reason": "missing_org_id"}
             if not graph_id:
@@ -860,6 +861,7 @@ class FakeControlPlane:
                 (g for g in self.tables.get("graphs", [])
                  if g.get("id") == graph_id
                  and g.get("org_id") == org_id
+                 and g.get("kind") == "default"
                  and g.get("status") == "active"
                  and g.get("deleted_at") is None),
                 None,
@@ -878,6 +880,40 @@ class FakeControlPlane:
                  if r.get("org_id") == org_id and r.get("graph_id") == graph_id),
                 None,
             )
+            if renew_only:
+                # Renewal only: no row creation, no acquisition.
+                if row is None:
+                    return {"claimed": False, "renewed": False,
+                            "reason": "not_claimed"}
+                if row.get("graph_namespace") != graph_namespace:
+                    return {"claimed": False, "renewed": False,
+                            "reason": "identity_mismatch",
+                            "stored_graph_namespace": row.get("graph_namespace")}
+                if (row.get("claim_token") is None
+                        or row.get("claim_token") != claim_token
+                        or row.get("claimed_by") != worker_id):
+                    return {"claimed": False, "renewed": False,
+                            "reason": "stale_claim"}
+                lease_exp = row.get("lease_expires_at")
+                if lease_exp is None or _ts(lease_exp) <= now_dt:
+                    return {"claimed": False, "renewed": False,
+                            "reason": "lease_expired",
+                            "lease_expires_at": lease_exp}
+                row["lease_expires_at"] = (
+                    now_dt + timedelta(seconds=ttl)).isoformat()
+                row["window_seconds"] = window
+                row["updated_at"] = now_iso
+                return {
+                    "claimed": True,
+                    "renewed": True,
+                    "reason": "renewed",
+                    "claim_token": claim_token,
+                    "lease_expires_at": row["lease_expires_at"],
+                    "due_at": row["due_at"],
+                    "coalesced_windows": int(row.get("coalesced_windows") or 0),
+                    "attempt": int(row.get("attempts") or 0),
+                    "graph_namespace": row["graph_namespace"],
+                }
             if row is None:
                 row = {
                     "org_id": org_id,
@@ -897,6 +933,7 @@ class FakeControlPlane:
                     "last_completed_at": None,
                     "last_applied": False,
                     "overdue_flagged_at": None,
+                    "overdue_owner": None,
                     "overdue_count": 0,
                     "updated_at": now_iso,
                 }
@@ -907,25 +944,9 @@ class FakeControlPlane:
                     "reason": "identity_mismatch",
                     "stored_graph_namespace": row.get("graph_namespace"),
                 }
+            # Acquisition never renews — a live lease (any token) is held.
             lease_exp = row.get("lease_expires_at")
             if lease_exp is not None and _ts(lease_exp) > now_dt:
-                if row.get("claim_token") == claim_token:
-                    # Same worker renewing its live claim (long-running pass).
-                    row["lease_expires_at"] = (
-                        now_dt + timedelta(seconds=ttl)).isoformat()
-                    row["window_seconds"] = window
-                    row["updated_at"] = now_iso
-                    return {
-                        "claimed": True,
-                        "renewed": True,
-                        "reason": "renewed",
-                        "claim_token": claim_token,
-                        "lease_expires_at": row["lease_expires_at"],
-                        "due_at": row["due_at"],
-                        "coalesced_windows": int(row.get("coalesced_windows") or 0),
-                        "attempt": int(row.get("attempts") or 0),
-                        "graph_namespace": row["graph_namespace"],
-                    }
                 return {
                     "claimed": False,
                     "reason": "lease_held",
@@ -997,6 +1018,18 @@ class FakeControlPlane:
                 return {"completed": False, "reason": "invalid_retry_seconds"}
             now_dt = _ts(raw_now) if raw_now is not None else _utcnow()
             now_iso = now_dt.isoformat()
+            listed = next(
+                (g for g in self.tables.get("graphs", [])
+                 if g.get("id") == graph_id
+                 and g.get("org_id") == org_id
+                 and g.get("kind") == "default"
+                 and g.get("status") == "active"
+                 and g.get("deleted_at") is None),
+                None,
+            )
+            if listed is None:
+                return {"completed": False, "reason": "graph_unlisted"}
+            listed_namespace = listed.get("namespace")
             rows = self.tables.setdefault("memory_consolidation_schedule", [])
             row = next(
                 (r for r in rows
@@ -1011,12 +1044,17 @@ class FakeControlPlane:
                     "reason": "stale_claim",
                     "outcome_ignored": True,
                 }
-            if row.get("graph_namespace") != graph_namespace:
+            if (row.get("graph_namespace") != graph_namespace
+                    or listed_namespace != graph_namespace):
                 row["claim_token"] = None
                 row["claimed_by"] = None
                 row["lease_expires_at"] = None
                 row["updated_at"] = now_iso
                 return {"completed": False, "reason": "identity_mismatch"}
+            lease_exp = row.get("lease_expires_at")
+            if lease_exp is None or _ts(lease_exp) <= now_dt:
+                return {"completed": False, "reason": "lease_expired",
+                        "outcome_ignored": True}
             retry_seconds = retry if retry is not None else window
             next_due = now_dt + timedelta(seconds=retry_seconds)
             completed = outcome in ("completed_empty", "completed_observed")
@@ -1087,6 +1125,13 @@ class FakeControlPlane:
             if last_outcome_at is not None and _ts(last_outcome_at) > window_start:
                 return {"flagged": False, "reason": "observed_in_window",
                         "last_outcome": row.get("last_outcome")}
+            due_raw = row.get("due_at")
+            if due_raw is not None and _ts(due_raw) > window_start:
+                due_dt = _ts(due_raw)
+                return {"flagged": False, "reason": "not_yet_overdue",
+                        "due_at": due_raw,
+                        "overdue_after": (
+                            due_dt + timedelta(seconds=window)).isoformat()}
             flagged_at = row.get("overdue_flagged_at")
             if flagged_at is not None and _ts(flagged_at) > window_start:
                 return {"flagged": False, "reason": "already_flagged",
@@ -1171,6 +1216,20 @@ class FakeControlPlane:
                 return {"anchored": False, "reason": "missing_graph_namespace"}
             now_dt = _ts(raw_now) if raw_now is not None else _utcnow()
             now_iso = now_dt.isoformat()
+            listed = next(
+                (g for g in self.tables.get("graphs", [])
+                 if g.get("id") == graph_id
+                 and g.get("org_id") == org_id
+                 and g.get("kind") == "default"
+                 and g.get("status") == "active"
+                 and g.get("deleted_at") is None),
+                None,
+            )
+            if listed is None:
+                return {"anchored": False, "reason": "not_eligible"}
+            if listed.get("namespace") != graph_namespace:
+                return {"anchored": False, "reason": "identity_mismatch",
+                        "listed_graph_namespace": listed.get("namespace")}
             rows = self.tables.setdefault("memory_consolidation_eligibility", [])
             row = next(
                 (r for r in rows
@@ -3998,6 +4057,35 @@ class FakeControlPlane:
                 'duplicate key value violates unique constraint '
                 '"uq_graphs_org_default_active"')
 
+    def _graph_eligibility_transition(
+        self, row: dict, *, old_kind: object, old_status: object,
+        old_deleted_at: object, old_namespace: object,
+    ) -> None:
+        """Mirror the 20261229030000 trigger on public.graphs transitions.
+
+        Any change of the active-default eligibility predicate, or a namespace
+        change while active-default, ENDS the old eligibility period and
+        discards its durable schedule + eligibility state transactionally.
+        """
+        old_status_norm = old_status or "active"
+        new_status_norm = row.get("status") or "active"
+        old_eligible = (
+            old_kind == "default" and old_status_norm == "active"
+            and old_deleted_at is None)
+        new_eligible = (
+            row.get("kind") == "default" and new_status_norm == "active"
+            and row.get("deleted_at") is None)
+        if (old_eligible is not new_eligible
+                or (new_eligible and old_namespace != row.get("namespace"))):
+            for table in ("memory_consolidation_schedule",
+                          "memory_consolidation_eligibility"):
+                if table in self.tables:
+                    self.tables[table] = [
+                        r for r in self.tables[table]
+                        if not (r.get("org_id") == row.get("org_id")
+                                and r.get("graph_id") == row.get("id"))
+                    ]
+
     def _rpc_promote_default_graph(self, p: dict) -> dict:
         org_id = p.get("p_org_id")
         graph_id = p.get("p_graph_id")
@@ -4092,10 +4180,30 @@ class FakeControlPlane:
         prev = previous[0] if previous else None
         snapshot = ([dict(r) for r in self.tables.get("graphs", [])],
                     [dict(o) for o in self.tables.get("organizations", [])])
+        schedule_snapshot = (
+            [dict(r) for r in self.tables.get("memory_consolidation_schedule", [])]
+            if "memory_consolidation_schedule" in self.tables else None)
+        eligibility_snapshot = (
+            [dict(r) for r in self.tables.get("memory_consolidation_eligibility", [])]
+            if "memory_consolidation_eligibility" in self.tables else None)
         try:
             for row in previous:
+                old_kind = row.get("kind")
+                old_status = row.get("status")
+                old_deleted = row.get("deleted_at")
+                old_ns = row.get("namespace")
                 row["kind"] = "custom"
+                self._graph_eligibility_transition(
+                    row, old_kind=old_kind, old_status=old_status,
+                    old_deleted_at=old_deleted, old_namespace=old_ns)
+            target_old_kind = target.get("kind")
+            target_old_status = target.get("status")
+            target_old_deleted = target.get("deleted_at")
+            target_old_ns = target.get("namespace")
             target["kind"] = "default"
+            self._graph_eligibility_transition(
+                target, old_kind=target_old_kind, old_status=target_old_status,
+                old_deleted_at=target_old_deleted, old_namespace=target_old_ns)
             if target.get("namespace"):
                 for o in self.tables.get("organizations", []):
                     if o.get("id") == org_id:
@@ -4113,6 +4221,14 @@ class FakeControlPlane:
                     f"{graph_id} after the move)")
         except Exception:
             self.tables["graphs"], self.tables["organizations"] = snapshot
+            for table, snap in (
+                ("memory_consolidation_schedule", schedule_snapshot),
+                ("memory_consolidation_eligibility", eligibility_snapshot),
+            ):
+                if snap is None:
+                    self.tables.pop(table, None)
+                else:
+                    self.tables[table] = snap
             raise
         return {"ok": True, "already_default": False,
                 "graph_id": graph_id, "name": target.get("name"),

@@ -281,7 +281,7 @@ def test_capstone_restart_concurrent_stale_and_coalescing():
 
 
 def test_capstone_identity_change_on_graph_promotion_and_stale_rows(monkeypatch):
-    cp = FakeControlPlane()
+    cp = _seed_promo = FakeControlPlane()
     a_old = _seed_tenant(cp, "org-a", "g_a", "ns_a", extra_graphs=[{
         "id": "g_b", "org_id": "org-a", "name": "promoted", "kind": "custom",
         "namespace": "ns_b", "status": "active", "deleted_at": None,
@@ -295,8 +295,10 @@ def test_capstone_identity_change_on_graph_promotion_and_stale_rows(monkeypatch)
     assert first["coverage"]["roster_size"] == 1
     assert first["coverage"]["counts"]["completed_empty"] == 1
 
-    # Promote g_b to default (what POST /v1/graphs/{id}/promote moves): the old
-    # default row becomes a custom graph and keeps its namespace.
+    # Promote g_b to default (what POST /v1/graphs/{id}/promote moves). The
+    # real migration 20261229030000 trigger discards the old eligibility period
+    # (schedule + anchor rows) inside the promotion transaction; emulate that
+    # transactionally-bound reset here for the fake.
     for g in cp.tables["graphs"]:
         if g["id"] == "g_a":
             g["kind"] = "custom"
@@ -305,29 +307,36 @@ def test_capstone_identity_change_on_graph_promotion_and_stale_rows(monkeypatch)
     for o in cp.tables["organizations"]:
         if o["id"] == "org-a":
             o["graph_name"] = "ns_b"
+    cp.tables["memory_consolidation_schedule"] = [
+        r for r in cp.tables.get("memory_consolidation_schedule", [])
+        if r["graph_id"] not in ("g_a", "g_b")]
+    cp.tables["memory_consolidation_eligibility"] = [
+        r for r in cp.tables.get("memory_consolidation_eligibility", [])
+        if r["graph_id"] not in ("g_a", "g_b")]
 
-    # The old identity's observation now reports identity_changed (production
+    # The old identity's observation reports identity_changed (production
     # probe revalidates the default-graph row before opening).
-    from tortoise import hosted_api as hosted
-
-    monkeypatch.setattr(hosted, "_registry_existing_graphs", lambda: {"ns_a"})
+    monkeypatch.setattr(cs, "_list_graph_names_write_free", lambda: {"ns_a"})
     monkeypatch.setattr(sc, "_default_graph_row_with_status",
                         lambda _cp, _org: ({"id": "g_b", "namespace": "ns_b"}, False))
     assert cs.observe_graph_readonly(a_old, T0 + timedelta(seconds=10), cp) == (
         cs.Observation("identity_changed", "default_graph_changed"))
+
+    # A sweep with the stale old roster entry is refused by current
+    # eligibility (demoted graph is graph_unlisted; no schedule row created).
     changed = cs.run_due_sweep(
         cp=cp, roster=[a_old], observe=lambda g, n, c: cs.Observation(
-            "identity_changed", "default_graph_changed"),
+            "completed_observed"),
         now=T0 + timedelta(seconds=WINDOW), window_seconds=WINDOW,
         worker_id="w2", mode=cs.OBSERVATION_MODE, env={})
-    assert changed["graphs"][0]["outcome"] == "identity_changed"
-    assert changed["graphs"][0]["next_due_at"] == (
-        T0 + timedelta(seconds=WINDOW + WINDOW)).isoformat()
-    assert _row(cp, "g_a")["last_outcome"] == "identity_changed"
+    assert changed["graphs"][0]["claimed"] is False
+    assert changed["graphs"][0]["reason"] == "graph_unlisted"
+    assert "g_a" not in [r["graph_id"] for r in
+                         cp.tables.get("memory_consolidation_schedule", [])]
 
-    # The promoted default is now the eligible graph: new row claimed and
-    # observed; the old row is stale schedule state, not coverage of the new
-    # default and not counted in counts/overdue.
+    # The promoted default is now the eligible graph: fresh anchor + schedule
+    # row in a new eligibility period; the old row no longer exists (trigger),
+    # so there is no stale row counted.
     promoted = cs.run_due_sweep(
         cp=cp, roster=[a_new], observe=lambda g, n, c: cs.Observation("completed_observed"),
         now=T0 + timedelta(seconds=WINDOW + 5), window_seconds=WINDOW,
@@ -338,7 +347,7 @@ def test_capstone_identity_change_on_graph_promotion_and_stale_rows(monkeypatch)
     assert cov["counts"]["completed_observed"] == 1
     assert cov["counts"]["unknown"] == 0
     assert cov["overdue"] == []
-    assert cov["stale_schedule_rows"] == 1  # g_a row no longer on the roster
+    assert cov["stale_schedule_rows"] == 0
     assert _row(cp, "g_b")["last_outcome"] == "completed_observed"
     assert _row(cp, "g_b")["last_completed_at"] is not None
 

@@ -1,33 +1,44 @@
 -- ============================================================================
--- Migration 20261229030000: Durable eligibility anchor for memory-consolidation
--- graphs (#17644, #17645)
+-- Migration 20261229030000: Durable eligibility anchor and eligibility-period
+-- transitions for memory-consolidation graphs (#17644, #17645)
 -- ----------------------------------------------------------------------------
 -- #17644 requires the accountable overdue action to fire only after ONE FULL
 -- DAILY WINDOW PAST DUE, and to work for an eligible graph that has NEVER been
 -- scheduled (no schedule row yet). Without a durable eligibility clock, a
--- missing graph has no due_at to measure against, and a graph's
--- public.graphs.created_at is NOT a safe substitute: a graph can be created
--- long ago and only later become a tenant's DEFAULT graph via promotion —
--- anchoring on created_at would make it instantly "overdue" the moment it is
--- promoted.
+-- missing graph has no due_at to measure against, and public.graphs.created_at
+-- is NOT a safe substitute: a graph can be created long ago, become default,
+-- be demoted, and be RE-PROMOTED later reusing the SAME graph id and
+-- namespace (supabase/migrations/20261102000001_graphs_promote_default.sql
+-- moves kind='default' between rows). A stale anchor or schedule row from an
+-- earlier eligibility period would make the re-promoted graph look instantly
+-- overdue and carry an old lease/completed status.
 --
--- This migration stores the instant the independent coverage roster first
--- observed a given (org_id, graph_id, graph_namespace) as ELIGIBLE:
---   public.memory_consolidation_eligibility
---     (org_id, graph_id) -> graph_namespace, first_seen_at
--- The first sighting inserts the anchor (ON CONFLICT (org_id, graph_id) DO
--- NOTHING, so concurrent first sightings and restarts preserve the original
--- instant). A newly promoted default has a NEW graph_id, so it gets a fresh
--- first_seen_at and is not overdue until a full window later. Old anchors for
--- demoted/removed graphs are ignored by the roster; no retroactive rewrite.
+-- 1. public.memory_consolidation_eligibility (org_id, graph_id) ->
+--    first_seen_at: the instant the independent roster first observed this
+--    eligibility period. anchor_memory_consolidation_eligibility validates
+--    that (org, graph, namespace) is an ACTUAL active nondeleted DEFAULT graph
+--    before inserting (FOR SHARE, serialized against promotion), refuses
+--    wrong org / wrong namespace / deleted / demoted graphs WITHOUT creating
+--    or overwriting a row, and is idempotent on repeats (preserves first
+--    seen).
 --
--- Overdue semantics (used by observation_window_report and enforced durably in
--- flag_memory_consolidation_overdue):
---   due_base = schedule.due_at when a valid schedule row exists,
---              else eligibility.first_seen_at (never scheduled);
---   overdue  <=> now >= due_base + window_seconds
---               and the latest window has no completed/observed/capped outcome
---               and no live lease.
+-- 2. Trigger on public.graphs: any transition of the active-default
+--    eligibility predicate (kind='default' AND status='active' AND
+--    deleted_at IS NULL) — or a namespace change while active-default —
+--    ENDS the old eligibility period and DISCARDS its durable state
+--    (schedule row: lease, completion status, due_at, attempts, overdue
+--    flags; eligibility anchor). The trigger fires inside
+--    promote_default_graph's transaction on every transition, so an
+--    A -> B -> A promotion that happens entirely between two sweep polls
+--    still starts a brand-new eligibility period for A: first sight after
+--    the transition anchors fresh and the first claim inserts a fresh
+--    schedule row due immediately, with no old lease and no old completed
+--    status. Historical migrations are untouched.
+--
+-- 3. Treatment of transient control-plane failures stays in the Python
+--    report/sweep: an unreadable eligibility/roster/schedule walk is reported
+--    as unknown coverage and never triggers a false overdue or a destructive
+--    reset — only an actual graph transition fires the trigger.
 --
 -- Service-role only; the anchor is scheduling state, not a customer surface.
 -- ============================================================================
@@ -68,6 +79,7 @@ DECLARE
     v_row public.memory_consolidation_eligibility%ROWTYPE;
     v_now timestamptz := COALESCE(p_now, now());
     v_inserted INTEGER := 0;
+    v_listed_namespace TEXT;
 BEGIN
     IF p_org_id IS NULL OR btrim(p_org_id) = '' THEN
         RETURN jsonb_build_object('anchored', false, 'reason', 'missing_org_id');
@@ -77,6 +89,35 @@ BEGIN
     END IF;
     IF p_graph_namespace IS NULL OR btrim(p_graph_namespace) = '' THEN
         RETURN jsonb_build_object('anchored', false, 'reason', 'missing_graph_namespace');
+    END IF;
+
+    -- Validate the ACTUAL active nondeleted default (org, graph, namespace)
+    -- before inserting anything. FOR SHARE serializes against promotion /
+    -- status updates, which take the graph row FOR UPDATE and whose trigger
+    -- deletes eligibility state on transitions.
+    SELECT g.namespace
+      INTO v_listed_namespace
+      FROM public.graphs g
+     WHERE g.id = p_graph_id
+       AND g.org_id = p_org_id
+       AND g.kind = 'default'
+       AND g.status = 'active'
+       AND g.deleted_at IS NULL
+       FOR SHARE;
+
+    IF NOT FOUND THEN
+        -- Wrong org, missing graph, deleted, or demoted (not active default):
+        -- never insert an unrelated/incorrect anchor.
+        RETURN jsonb_build_object('anchored', false, 'reason', 'not_eligible');
+    END IF;
+    IF v_listed_namespace IS DISTINCT FROM p_graph_namespace THEN
+        -- Active default exists for this graph, but the stated namespace is
+        -- wrong: refuse WITHOUT inserting or overwriting.
+        RETURN jsonb_build_object(
+            'anchored', false,
+            'reason', 'identity_mismatch',
+            'listed_graph_namespace', v_listed_namespace
+        );
     END IF;
 
     INSERT INTO public.memory_consolidation_eligibility
@@ -109,9 +150,53 @@ BEGIN
 END;
 $$;
 
+-- ----------------------------------------------------------------------------
+-- Eligibility-period transition trigger on public.graphs
+-- ----------------------------------------------------------------------------
+-- Fires inside the transaction that promotes/demotes/deletes/restores a
+-- default graph. Ending the old period DISCARDS its durable schedule state and
+-- eligibility anchor so the next period gets a fresh deadline and can never
+-- inherit an old lease or completed status (A -> B -> A between two polls
+-- still triggers on both transitions).
+CREATE OR REPLACE FUNCTION public.memory_consolidation_graph_eligibility_transition()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, pg_catalog
+AS $$
+DECLARE
+    v_old_eligible BOOLEAN;
+    v_new_eligible BOOLEAN;
+BEGIN
+    v_old_eligible := (OLD.kind = 'default' AND OLD.status = 'active'
+                       AND OLD.deleted_at IS NULL);
+    v_new_eligible := (NEW.kind = 'default' AND NEW.status = 'active'
+                       AND NEW.deleted_at IS NULL);
+    IF v_old_eligible IS DISTINCT FROM v_new_eligible
+       OR (v_new_eligible
+           AND OLD.namespace IS DISTINCT FROM NEW.namespace) THEN
+        DELETE FROM public.memory_consolidation_schedule
+         WHERE org_id = NEW.org_id AND graph_id = NEW.id;
+        DELETE FROM public.memory_consolidation_eligibility
+         WHERE org_id = NEW.org_id AND graph_id = NEW.id;
+    END IF;
+    RETURN NEW;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS trg_memory_consolidation_graph_eligibility_transition
+    ON public.graphs;
+CREATE TRIGGER trg_memory_consolidation_graph_eligibility_transition
+    AFTER UPDATE OF kind, status, deleted_at, namespace ON public.graphs
+    FOR EACH ROW
+    EXECUTE FUNCTION public.memory_consolidation_graph_eligibility_transition();
+
 REVOKE ALL ON FUNCTION public.anchor_memory_consolidation_eligibility(
     TEXT, TEXT, TEXT, timestamptz
 ) FROM public, anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.anchor_memory_consolidation_eligibility(
     TEXT, TEXT, TEXT, timestamptz
 ) TO service_role;
+
+REVOKE ALL ON FUNCTION public.memory_consolidation_graph_eligibility_transition()
+    FROM public, anon, authenticated;

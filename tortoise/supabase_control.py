@@ -4478,8 +4478,17 @@ def memory_consolidation_window_claim(
     ttl_seconds: int = 300,
     window_seconds: int = 86400,
     now: object = None,
+    renew_only: bool = False,
 ) -> dict:
-    """Acquire the expiring per-(org, graph) consolidation window claim."""
+    """Acquire or (``renew_only``) renew an expiring per-graph window claim.
+
+    ``renew_only=True`` mirrors the SQL renewal-only branch: it can ONLY
+    extend an existing claim held by the SAME token + owner for the same
+    identity with an UNEXPIRED lease — it never creates a schedule row and
+    never reacquires work after expiry/completion (delayed heartbeat safety).
+    """
+    if not isinstance(renew_only, bool):
+        raise ValueError("renew_only must be a bool")
     body: dict[str, object] = {
         "p_org_id": _require_schedule_string("org_id", org_id),
         "p_graph_id": _require_schedule_string("graph_id", graph_id),
@@ -4491,6 +4500,7 @@ def memory_consolidation_window_claim(
             "ttl_seconds", ttl_seconds, 1, 3600),
         "p_window_seconds": _require_schedule_int(
             "window_seconds", window_seconds, 60, 2678400),
+        "p_renew_only": renew_only,
     }
     now_arg = _consolidation_schedule_now(now)
     if now_arg is not None:
