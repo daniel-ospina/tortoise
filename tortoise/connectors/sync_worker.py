@@ -1146,7 +1146,10 @@ class ConnectorSyncWorker:
                 column="credential_enc",
             )
         except Exception:
-            raise SyncPermanentError("credential_decrypt_failed") from None
+            # KMS/secret-store transport blips are transient; classify retryable
+            # so max_attempts/backoff bound a bad secret without parking the
+            # connector on the first outage. Raw crypto error text is dropped.
+            raise SyncRetryableError("credential_decrypt_failed") from None
 
     def _sdk_for(self, connector: Mapping[str, Any]) -> Any:
         if self._sdk_factory is not None:

@@ -444,6 +444,36 @@ def test_enqueue_claim_complete_advances_cursor_and_emits_metrics() -> None:
     assert outcome2.cursor_advanced is True
 
 
+def test_credential_decrypt_failure_is_retryable_and_redacted(monkeypatch) -> None:
+    cp = _cp()
+    sdk = _RecordingSDK()
+    _connector(cp, CONN_A)["credential_enc"] = "ciphertext"
+    adapter = _StaticAdapter(items=[], cursor={"page": 1})
+    worker = ConnectorSyncWorker(
+        cp, sdk=sdk, worker_id="w1",
+        adapters={"synthetic_feed": adapter}, clock=lambda: T0,
+        max_attempts=2, backoff_base_seconds=10.0, backoff_jitter=0.0,
+    )
+
+    def _fail(*args, **kwargs):
+        raise RuntimeError("KMS timeout sk_live_secret")
+
+    monkeypatch.setattr("tortoise.crypto.decrypt_token_for", _fail)
+    worker.enqueue(ORG_A, CONN_A, trigger="manual", now=T0)
+    outcome = worker.run_one(T0)
+    assert outcome is not None
+    assert outcome.status == "queued"
+    assert outcome.error == "SyncRetryableError: credential_decrypt_failed"
+    job = _job_rows(cp)[0]
+    assert job["last_error"] == "SyncRetryableError: credential_decrypt_failed"
+    assert _connector(cp, CONN_A)["last_error"] == (
+        "SyncRetryableError: credential_decrypt_failed")
+    assert "sk_live_secret" not in json.dumps(
+        [outcome.as_metrics(), job, _connector(cp, CONN_A)])
+    assert adapter.calls == []
+    assert sdk.batches == []
+
+
 def test_worker_decrypts_credential_for_adapter() -> None:
     cp = _cp()
     from tortoise.crypto import encrypt_token
