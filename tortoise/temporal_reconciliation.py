@@ -553,16 +553,21 @@ def reconcile_point_supersession(
         indeg[newer] += 1
     if old_id in new_comp:
         comp_rank = {pid: 0 for pid in ids}
-    elif old_t is None and new_t is None:
-        # All-undated boundary: let the arriving successor's component follow
-        # the explicit predecessor edge rather than sitting behind the
-        # predecessor component's other undated successors.
-        comp_rank = {pid: (1 if pid in old_comp else 0) for pid in ids}
     else:
         comp_rank = {pid: (0 if pid in old_comp else 1) for pid in ids}
 
+    from .search_engine import _created_sort_key
+    created_key = {
+        pid: _created_sort_key(props[pid].get("createdAt")) for pid in ids
+    }
+
     def priority(pid: str):
-        return (instant(pid), comp_rank.get(pid, 0), base_index[pid])
+        ev = times[pid]
+        if ev is not None:
+            return (ev["epoch"], (0, None), comp_rank.get(pid, 0), base_index[pid])
+        # Undated claims have no evidence clock; order them deterministically
+        # by creation time only among otherwise-unconstrained peers.
+        return (float("-inf"), created_key[pid], comp_rank.get(pid, 0), base_index[pid])
 
     import heapq
     heap = [(priority(pid), pid) for pid in ids if indeg[pid] == 0]
