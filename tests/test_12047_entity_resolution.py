@@ -6022,6 +6022,10 @@ def test_hosted_commit_about_entities_skips_an_idless_legacy_collider(tmp_path):
     `c`. The hosted commit's id-less attach must filter with
     `name_space_row_ok` (as the id-bearing holders and the sdk/near_dup sibling
     sites do) and link only the `C` row.
+
+    The seeded rows carry a specific kind (`capability`) that conflicts with the
+    payload's `Project`; the kind-conflict hold keeps the declared `C` entity out
+    of step 6, so `C` really stays id-less and the `if _idless:` arm is reached.
     """
     from tortoise.commit_schema import (
         GraphState,
@@ -6039,7 +6043,7 @@ def test_hosted_commit_about_entities_skips_an_idless_legacy_collider(tmp_path):
         for nm in ("C++", "C"):
             g.query(
                 "MERGE (o:Object {name:$n}) SET o.canonical_name='c', "
-                "o.objectKind='other', o.status='live', "
+                "o.objectKind='capability', o.status='live', "
                 "o.createdAt='2026-01-01T00:00:00Z'", params={"n": nm})
         pid = "pt_" + content_hash("hosted-about-idless-collider")
         raw = {
@@ -6080,6 +6084,11 @@ def test_hosted_commit_about_entities_skips_an_idless_legacy_collider(tmp_path):
         plan = plan_commit(payload, GraphState(), record=None)
         _execute_commit_writes(sdk, payload, plan)
 
+        c_rows = g.query(
+            "MATCH (o:Object {name:'C'}) RETURN o.id").result_set
+        assert c_rows == [[None]], (
+            f"the declared entity was adopted, so the id-less arm was not "
+            f"reached: {c_rows}")
         rows = g.query(
             "MATCH (p:Point)-[:aboutObject]->(o:Object) "
             "RETURN o.name, o.id").result_set
