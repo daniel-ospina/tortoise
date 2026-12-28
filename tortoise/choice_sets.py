@@ -2809,14 +2809,17 @@ def _read_decision(sdk, proj, sets: dict[str, SetState], decision: str | None,
     else:
         # ⛔ NO exclusion set: the MENU is still the alternatives. Reading only a
         # set would answer `0 alternatives` for a decision that plainly weighed
-        # three, which is the flattening AX rule 2 forbids.
+        # three, which is the flattening AX rule 2 forbids. ⛔ DRAFTS ARE
+        # INCLUDED — the menu routinely holds draft options (the tortoise-decide
+        # workflow creates them draft), and `_priceable` is a PAIR-PRICING
+        # predicate, not a listing filter (#17483).
         menu = [
             m for m in derived["roles"]
             if vis is None or is_id_visible(m, vis)
         ]
         nodes_menu = read_nodes(proj, menu)
         option_members = [m for m in menu
-                          if m in nodes_menu and _priceable(nodes_menu[m])]
+                          if m in nodes_menu and _currency(nodes_menu[m])[0]]
 
     nodes = read_nodes(proj, option_members + selected_members)
     charge = (option_state.charge if option_state
