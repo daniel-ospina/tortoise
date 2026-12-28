@@ -49344,6 +49344,15 @@ def _export_reauth_required_response() -> JSONResponse:
     )
 
 
+def _export_http_refusal_reason(exc: HTTPException, default: str) -> str:
+    detail = exc.detail
+    if isinstance(detail, dict):
+        code = detail.get("error_code") or detail.get("code")
+        if isinstance(code, str) and code.strip():
+            return code.strip().lower()
+    return default
+
+
 async def _audit_export_refusal(
     request: Request,
     user: dict,
@@ -49411,6 +49420,11 @@ async def export_org(
                         "code": "EXPORT_FORBIDDEN",
                         "message": "Requires owner role in team"},
             ) from None
+        await _audit_export_refusal(
+            request, user, org_id=org_id, graph_id=None,
+            operation="team_export", resource_type="team",
+            resource_id=org_id, fmt=format,
+            reason=_export_http_refusal_reason(exc, f"http_{exc.status_code}"))
         raise
     await _bind_user_action_context(user, org_id, request)
     from tortoise.ep_visibility import ActionDeniedError, require_action
@@ -49437,11 +49451,12 @@ async def export_org(
     try:
         await _refuse_project_narrowed_session_route(
             org_id, user.get("user_id"), request, "Organization export")
-    except HTTPException:
+    except HTTPException as exc:
         await _audit_export_refusal(
             request, user, org_id=org_id, graph_id=None,
             operation="team_export", resource_type="team",
-            resource_id=org_id, fmt=format, reason="project_narrowed")
+            resource_id=org_id, fmt=format,
+            reason=_export_http_refusal_reason(exc, "project_narrowed"))
         raise
 
     # #17584 — server-enforced step-up re-authentication before any payload read.
@@ -49670,6 +49685,11 @@ async def export_graph(
                         "code": "EXPORT_FORBIDDEN",
                         "message": "Requires owner role in team"},
             ) from None
+        await _audit_export_refusal(
+            request, user, org_id=org_id, graph_id=graph_id,
+            operation="graph_export", resource_type="graph",
+            resource_id=graph_id, fmt=format,
+            reason=_export_http_refusal_reason(exc, f"http_{exc.status_code}"))
         raise
     await _bind_user_action_context(user, org_id, request)
     from tortoise.ep_visibility import ActionDeniedError, require_action
@@ -49701,8 +49721,16 @@ async def export_graph(
             operation="graph_export", resource_type="graph",
             resource_id=graph_id, fmt=format, reason="graph_not_found")
         raise HTTPException(status_code=404, detail="Unknown graph")
-    _narrowed = await _session_project_narrowing_org(
-        org_id, user.get("user_id"), request)
+    try:
+        _narrowed = await _session_project_narrowing_org(
+            org_id, user.get("user_id"), request)
+    except HTTPException as exc:
+        await _audit_export_refusal(
+            request, user, org_id=org_id, graph_id=graph_id,
+            operation="graph_export", resource_type="graph",
+            resource_id=graph_id, fmt=format,
+            reason=_export_http_refusal_reason(exc, "project_narrowed"))
+        raise
     if _narrowed.get("_project_narrowed"):
         _narrow_policy = _effective_policy_for_org(_narrowed)
         if getattr(_narrow_policy, "read_mode", "none") != "all":

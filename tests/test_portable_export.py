@@ -1152,6 +1152,33 @@ def test_hosted_export_refuses_api_key_and_agent_tokens(hosted_export_client):
         assert r.status_code == 401, r.text
 
 
+def test_hosted_export_audits_project_narrowing_refusal_on_both_routes(hosted_export_client):
+    """#17584: project-org mismatch refusal is audited consistently on org and graph export."""
+    tc, _fake, _db_path, audit_events = hosted_export_client
+    app.dependency_overrides[get_current_user] = lambda: {"user_id": OWNER_UID}
+    headers = {"X-Tortoise-Org": "org-mismatch-other"}
+    r_org = tc.get(f"/v1/organizations/{ORG_ID}/export?format=jsonld", headers=headers)
+    assert r_org.status_code == 403, r_org.text
+    assert r_org.json()["detail"]["error_code"] == "PROJECT_ORG_MISMATCH"
+
+    r_graph = tc.get(
+        f"/v1/graphs/g-custom-2/export?org_id={ORG_ID}&format=turtle",
+        headers=headers,
+    )
+    assert r_graph.status_code == 403, r_graph.text
+    assert r_graph.json()["detail"]["error_code"] == "PROJECT_ORG_MISMATCH"
+
+    org_audits = [e for e in audit_events if e["operation"] == "team_export"]
+    graph_audits = [e for e in audit_events if e["operation"] == "graph_export"]
+    assert len(org_audits) == 1
+    assert org_audits[0]["detail"]["status"] == "refused"
+    assert org_audits[0]["detail"]["reason"] == "project_org_mismatch"
+    assert len(graph_audits) == 1
+    assert graph_audits[0]["detail"]["status"] == "refused"
+    assert graph_audits[0]["detail"]["reason"] == "project_org_mismatch"
+    assert graph_audits[0]["detail"]["graph_id"] == "g-custom-2"
+
+
 def test_build_portable_artifact_wrapper_compat():
     raw = b'{"@context":{},"@graph":[]}\n'
     key = os.urandom(32)
