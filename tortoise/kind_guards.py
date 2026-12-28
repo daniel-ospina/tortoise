@@ -660,11 +660,18 @@ def _usable_fallback(confusion: Confusion, layer_of: Callable[[str], str | None]
     return fb
 
 
-def _layer_of_kind(kind: str) -> str | None:
-    """The ONE layer a kind is declared on — `kind_layers`' authority, or None."""
+def _layer_of_kind(kind: str, *,
+                   installed: frozenset[str] | None = None) -> str | None:
+    """The ONE layer a kind is declared on — `kind_layers`' authority, or None.
+
+    ``installed`` is the graph's installed-pack gate (#5163), so a guard whose
+    target is declared only by an uninstalled catalog pack gets no section here
+    and abstains through the R4 ladder instead of routing by vocabulary the
+    graph never installed.
+    """
     from tortoise.kind_layers import entity_route
 
-    return entity_route(kind)
+    return entity_route(kind, installed_namespaces=installed)
 
 
 def _namespace_available(kind: str, installed: frozenset[str] | None) -> bool:
@@ -791,11 +798,6 @@ def resolve(name: Any, layer: str, declared_kind: Any = None, *,
 
         # ── the guard's premise is provable; now can we ACT on it? ─────────
         rule = confusion.rule
-        # The ONE authority for the target's layer (`kind_layers`). `None` means
-        # nothing can route this target HERE — either a pack this process cannot
-        # see, or a kind nothing declares — which is the "target unavailable"
-        # case, not a separate one: it goes down the same R4 ladder.
-        target_layer = _layer_of_kind(target)
 
         # The override: the caller settles the name. Suppress the redirect AND
         # record that it fired, so a wrong guard is countable. Checked BEFORE
@@ -851,16 +853,28 @@ def resolve(name: Any, layer: str, declared_kind: Any = None, *,
                 SKIP_DECLARING_PACK_NOT_INSTALLED, layer=_layer)
             continue
 
-        if target_layer is None or not _namespace_available(target, _installed):
+        # The ONE authority for the target's layer (`kind_layers`), gated on
+        # the graph's installed set (#5163). `None` means nothing can route
+        # this target HERE — either a pack this graph cannot see, or a kind
+        # nothing declares — which is the "target unavailable" case, not a
+        # separate one: it goes down the same R4 ladder.
+        target_layer = _layer_of_kind(target, installed=_installed)
+
+        _target_available = _namespace_available(target, _installed)
+        if target_layer is None or not _target_available:
             # ── R4: the target is unavailable. ABSTAIN — never reject. ──────
             # Ladder step 1: a slightly less specific home beats none, so use
             # the guard's declared CORE fallback (always available by
-            # construction — R3).
-            reason = (SKIP_NO_USABLE_HOME if target_layer is None
-                      else SKIP_NAMESPACE_NOT_INSTALLED)
+            # construction — R3). The reason distinguishes an uninstalled
+            # namespace (named) from a kind with no catalog section (e.g. a
+            # tenant kind), even though the gated layer is None for both.
+            reason = (SKIP_NAMESPACE_NOT_INSTALLED if not _target_available
+                      else SKIP_NO_USABLE_HOME)
             skipped = {"rule": rule, "target": target, "reason": reason}
-            fb = _usable_fallback(confusion, _layer_of_kind)
-            fb_layer = _layer_of_kind(fb) if fb is not None else None
+            fb = _usable_fallback(
+                confusion,
+                lambda k, _inst=_installed: _layer_of_kind(k, installed=_inst))
+            fb_layer = _layer_of_kind(fb, installed=_installed) if fb is not None else None
             # ⛔ NO `fb_layer != _layer` TERM. It silently withheld ladder
             # step 1 for every guard whose fallback sits on the write's OWN
             # layer — the commonest case, because a guard's reach covers both

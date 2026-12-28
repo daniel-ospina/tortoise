@@ -902,3 +902,96 @@ class TestCaller4SdkCaptureMaster:
         assert "product-strategy:customer" not in master.get("pack_kinds", {}), \
             "a core-only graph's commit prompt must not carry pack kinds"
         assert master.get("objects"), "the core vocabulary must survive"
+
+
+# ══════════════════════════════════════════════════════════════════════════
+# 5. #5163 residual — the kind→layer lookup (kind_layers) was catalog-union
+# ══════════════════════════════════════════════════════════════════════════
+
+class TestCaller5KindLayerLookupGate:
+    """`kind_layers.section_of` / `entity_route` must honor the graph's
+    installed-pack set (#5163). The class + routing helpers default to the
+    catalog union (None), and the write doors pass the graph's set so a kind
+    from a pack the graph does not install cannot decide a node's label."""
+
+    def test_section_and_route_are_gated_by_installed_namespaces(self):
+        from tortoise.kind_layers import entity_route, section_of
+
+        # Fixture premise: the catalog union really carries these pack kinds
+        # (both a pack object kind and a pack subject kind).
+        assert section_of("marketing:campaign") == "objects"
+        assert entity_route("marketing:campaign") == "object"
+        assert entity_route("product-strategy:customer") == "subject"
+
+        # A dev-only graph's partition excludes both uninstalled packs.
+        assert section_of("marketing:campaign", installed_namespaces={DEV}) is None
+        assert entity_route("marketing:campaign",
+                            installed_namespaces={DEV}) is None
+        assert entity_route("product-strategy:customer",
+                            installed_namespaces={DEV}) is None
+
+        # Installing the owning pack restores the answer; core is never gated.
+        assert entity_route("marketing:campaign",
+                            installed_namespaces={MARKETING}) == "object"
+        assert entity_route("product-strategy:customer",
+                            installed_namespaces={"product-strategy"}) == "subject"
+        assert entity_route("core:team", installed_namespaces=set()) == "subject"
+
+    def test_the_sdk_router_does_not_refile_an_uninstalled_packs_kind(self):
+        from tortoise.kind_layers import declared_layers, routing_layers
+        from tortoise.sdk import _kind_layer_note
+
+        # Ungated (catalog union) the marketing object kind routes a subject
+        # write to the object layer — the pre-fix behavior.
+        assert routing_layers("marketing:campaign") == frozenset({"object"})
+        door, note = _kind_layer_note("subject",
+                                      {"objectKind": "marketing:campaign"})
+        assert door == "object"
+        assert note and note["code"] == "kind_layer_routed"
+
+        # With the graph's gate the uninstalled kind contributes nothing, so
+        # the write keeps the layer the caller asked for and is not re-filed.
+        assert declared_layers(
+            "marketing:campaign", installed_namespaces={DEV}) == frozenset()
+        door, note = _kind_layer_note(
+            "subject", {"objectKind": "marketing:campaign"},
+            installed_namespaces={DEV})
+        assert door == "subject"
+        assert note is None
+        # The installed-namespace gate is per graph: installing marketing
+        # restores the routing decision for THAT graph only.
+        door, note = _kind_layer_note(
+            "subject", {"objectKind": "marketing:campaign"},
+            installed_namespaces={MARKETING})
+        assert door == "object"
+
+    def test_sdk_write_door_refuses_under_the_declared_property(self, tmp_path):
+        """The door's own refusal must name the property the caller wrote.
+
+        Before the gate reached `_kind_layer_note`, the subject write below was
+        re-filed to `objectKind` BEFORE the approval gate refused it — a label
+        decision made from vocabulary this graph never installed. FAIL-ON: the
+        refusal's `objectKind='marketing:campaign'` spelling; REACHABLE: an
+        actual embedded SDK graph narrowed to `dev` via `set_graph_packs`.
+        """
+        from tortoise.pack_state import set_graph_packs
+        from tortoise.sdk import TortoiseSDK
+
+        sdk = TortoiseSDK(db_path=str(tmp_path / "gate5163.db"),
+                          namespace="test_gate_5163")
+        try:
+            set_graph_packs(sdk, packs=[{"namespace": DEV}],
+                            expected_revision=0, updated_by="test")
+            with pytest.raises(Exception) as exc:
+                sdk.create_entity("subject", "Campaign Beta",
+                                  subjectKind=MARKETING_OBJECT)
+            msg = str(exc.value)
+            assert "subjectKind='marketing:campaign'" in msg, msg
+            assert "objectKind='marketing:campaign'" not in msg, msg
+            # Nothing was stored (the refusal is pre-write).
+            rows = sdk._get_proj().g.query(
+                "MATCH (n:Subject) WHERE n.name = 'Campaign Beta' "
+                "RETURN count(n)").result_set
+            assert rows and rows[0][0] == 0
+        finally:
+            sdk.close()

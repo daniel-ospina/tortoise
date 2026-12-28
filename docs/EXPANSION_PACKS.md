@@ -147,7 +147,7 @@ tools: []
 
 | Field | Requirement | Notes |
 |---|---|---|
-| `namespace` | Required | Short identifier prefix (for example `acme`, `legal`). Must be camelCase without whitespace or colons. `tortoise pack new` additionally refuses a namespace that reuses a core kind or a reserved starter namespace, and the hosted upload rejects reserved starter namespaces. |
+| `namespace` | Required | Short identifier prefix (for example `acme`, `legal`). Must be camelCase without whitespace or colons. `tortoise pack new` additionally refuses a namespace that reuses a core kind, a reserved starter namespace, or a namespace the shipped catalog already declares (for example `venture`, `finance`, `gtm`, `portfolio`), and the hosted upload rejects those reserved namespaces too. |
 | `name` | Required | Human-readable name displayed in the Dashboard and CLI. |
 | `version` | Required | Semantic version string (for example `"0.1.0"`). |
 | `tier` | Required | `free` or `premium`. |
@@ -412,7 +412,7 @@ Both surfaces run the same shared manifest validator. Two differences apply to h
 | SKOS `concepts`, `behavior.pipeline`, `behavior.values`, `relations`, `chains`, `constraints`, `memory_granularity` | Supported | Supported |
 | `connectors` and `tools` entrypoints | Supported | Not supported (ontology-only) |
 | `ontology.guards` and event-driven `folds` | Supported | Rejected at upload time (compiled from filesystem catalog only) |
-| Reserved starter namespaces (`dev`, `pm`, `marketing`, `product-strategy`, `agent-ops`) | Rejected by `tortoise pack new` (hand-placed manifests are not rejected by the loader) | Rejected at upload time |
+| Reserved starter namespaces (`dev`, `pm`, `marketing`, `product-strategy`, `agent-ops`) and shipped catalog namespaces (`venture`, `finance`, `gtm`, `portfolio`) | Rejected by `tortoise pack new` (hand-placed manifests are not rejected by the loader) | Rejected at upload time |
 
 ## Testing a pack
 

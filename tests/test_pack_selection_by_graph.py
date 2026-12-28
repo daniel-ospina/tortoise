@@ -1654,3 +1654,78 @@ class TestCreateGraphWithPacks:
             assert r.json()["detail"]["error_code"] == "INVALID_PACK_SET", \
                 (bad, r.text)
         assert "shape" not in _graph_names(db_path, "t-cwp-8")
+
+
+# ── #2728 end-to-end acceptance targets ────────────────────────────────────
+
+
+class TestEndToEndAcceptance2728:
+    """The issue's acceptance targets, driven through the real write doors:
+
+    * add a pack → the graph accepts its kinds;
+    * remove/disable a pack → no new mints from it, existing data stays
+      readable (and writable through the recorded data-leg contract);
+    * another graph is unaffected;
+    * audit record per change is pinned by
+      ``TestGraphPacksRest.test_put_is_audited_once_per_change`` above, and
+      export/import selection round-trip by
+      ``tests/test_export_pack_config.py::TestPackSelectionRoundTrip2728``.
+    """
+
+    def test_add_remove_disable_enforces_minting_and_isolates_graphs(
+            self, tmp_path):
+        from tortoise.sdk import UnapprovedKindNamespace
+
+        a = _sdk(tmp_path, "test_e2e_a", db="test_e2e_shared")
+        b = _sdk(tmp_path, "test_e2e_b", db="test_e2e_shared")
+        try:
+            assert ps._resolved_graph_name(a, None) != ps._resolved_graph_name(
+                b, None)
+            set_graph_packs(
+                a,
+                packs=[{"namespace": MARKETING}, {"namespace": DEV},
+                       {"namespace": "gtm"}],
+                expected_revision=0, updated_by="admin")
+            set_graph_packs(b, packs=[{"namespace": "gtm"}],
+                            expected_revision=0, updated_by="admin")
+
+            # 1. ADD PACK → the write door accepts its kind.
+            created = a.create_entity(
+                "object", "Campaign One", objectKind="marketing:campaign")
+            campaign_id = created["node"]["id"]
+            assert campaign_id
+
+            # 2. REMOVE + DISABLE untouched packs → no new mints from either;
+            #    marketing (which HAS data) stays active in the set.
+            resolved = set_graph_packs(
+                a,
+                packs=[{"namespace": MARKETING},
+                       {"namespace": "gtm", "status": "disabled"}],
+                expected_revision=1, updated_by="admin")
+            assert resolved.namespaces == frozenset({MARKETING})
+            assert resolved.revision == 2
+
+            with pytest.raises(UnapprovedKindNamespace):
+                a.create_entity("object", "Code One", objectKind="dev:code")
+            with pytest.raises(UnapprovedKindNamespace):
+                a.create_entity("object", "Deal One", objectKind="gtm:deal")
+
+            # 3. OTHER GRAPH UNAFFECTED — b still has gtm installed.
+            b_created = b.create_entity(
+                "object", "Deal Two", objectKind="gtm:deal")
+            assert b_created["node"]["id"]
+
+            # 4. REMOVE MARKETING (the one with data) → existing data readable,
+            #    and the data leg keeps its kinds writable (recorded #2714
+            #    indicator-2 contract).
+            removed = set_graph_packs(
+                a, packs=[], expected_revision=2, updated_by="admin")
+            assert removed.configured is True
+            assert removed.revision == 3
+            assert MARKETING in removed.namespaces
+            fetched = a.get_entity(campaign_id)
+            assert fetched.get("name") == "Campaign One"
+            assert fetched.get("objectKind") == "marketing:campaign"
+        finally:
+            a.close()
+            b.close()

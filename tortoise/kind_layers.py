@@ -27,16 +27,13 @@ existing graph).
 
 This module answers it ONCE, and every consumer derives from it:
 
-* ``section_of(kind)`` — the kind's section in the kind-index spec, i.e. the
-  classifier's partition. ⚠️ The spec it reads is compiled with **no graph
-  gate** (``installed_namespaces=None`` — the CATALOG union), so it is a
-  SUPERSET of the partition any ONE graph's classifier works with (#5163): a
-  pack present in ``packs/`` but not installed here contributes a section this
-  answer uses, while the classifier would never return that kind at all. Its
-  core sections come from ``core_sections()`` here, so for a kind both sets
-  carry the two cannot drift; for a gated-out kind this answer is the broader
-  one. Threading the graph's installed-namespace set through (``section_of``
-  and the doors that ask it) is what would make the two sets identical.
+* ``section_of(kind, installed_namespaces=...)`` — the kind's section in the
+  kind-index spec, i.e. the classifier's partition. ``None`` (the default) reads
+  the CATALOG union — a superset — for catalog-level callers; the graph's
+  write doors thread the graph's installed namespace set (#5163) so the
+  partition the door routes by is the same set the classifier partitions with.
+  Core sections come from ``core_sections()`` here, so for a kind both sets
+  carry the two cannot drift.
 * ``declared_layers(kind)`` — every layer that DECLARES the kind: its index
   section, the §5 Subject vocabulary, and each layer's write-gate vocabulary
   (``domain_loader.known_kinds(bucket)``). It is a SET, not one value, because
@@ -112,6 +109,7 @@ each of those would otherwise inherit a cycle. Every vocabulary read is lazy.
 from __future__ import annotations
 
 import logging
+from collections.abc import Collection
 from typing import Any
 
 _logger = logging.getLogger(__name__)
@@ -204,7 +202,7 @@ def subject_kind_names() -> frozenset[str]:
     )
 
 
-def declares_subject(kind: Any) -> bool:
+def declares_subject(kind: Any, *, installed_namespaces: Collection[str] | None = None) -> bool:
     """True iff ``kind`` names a DECLARED §5 Subject kind (the D2/T2 contract).
 
     Accepted EXACTLY: either a declared key (``core:team``) or — only when the
@@ -223,6 +221,10 @@ def declares_subject(kind: Any) -> bool:
     ⚠️ NO whitespace normalization, on purpose: ``' core:team '`` is not a
     declared key, and the fail-closed contract of the binder depends on the
     comparison being the caller's RAW string.
+
+    ``installed_namespaces`` (#5163) gates the PACK-declared subject subtypes
+    to one graph's catalog partition (``None`` = the catalog union; core §5
+    subjects are never gated).
     """
     if not isinstance(kind, str):
         return False
@@ -236,7 +238,9 @@ def declares_subject(kind: Any) -> bool:
         try:
             from tortoise.value_extractor import kind_index_sections
 
-            return kind_index_sections().get(kind) == "subjects"
+            return (
+                kind_index_sections(installed_namespaces).get(kind) == "subjects"
+            )
         except Exception:
             return False
     # Bare form: accepted only for a declared ``core:`` key.
@@ -245,13 +249,15 @@ def declares_subject(kind: Any) -> bool:
 
 # ── the classifiers partition, read from the spec ─────────────────────────
 
-def section_of(kind: Any) -> str | None:
-    """The kind's section in the kind-index spec — the CATALOG-UNION partition.
+def section_of(kind: Any,
+               installed_namespaces: Collection[str] | None = None
+               ) -> str | None:
+    """The kind's section in the kind-index spec — gated per graph (#5163).
 
-    ⚠️ NOT this graph's partition: the spec is compiled with no graph gate, so
-    this is a SUPERSET of the set the classifier partitions with (#5163) — see
-    the module docstring. Read it as "the catalog says this section", never as
-    "the classifier would return this kind here".
+    ``installed_namespaces=None`` compiles the CATALOG union (catalog-level
+    callers); a graph's write doors pass the graph's installed set so the
+    section partition is the one its classifier works with — an uninstalled
+    pack's section can never decide a label (#5163).
 
     ``None`` for a kind the spec does not carry (a legacy/registered/pack kind
     with no classification entry) — the caller then answers from the write-gate
@@ -277,7 +283,7 @@ def section_of(kind: Any) -> str | None:
     from tortoise.value_extractor import kind_index_sections
 
     try:
-        return kind_index_sections().get(kind)
+        return kind_index_sections(installed_namespaces).get(kind)
     except Exception as exc:  # noqa: BLE001, RUF100 — an advisory read must never raise
         _logger.warning(
             "kind_layers.section_of: the kind-index spec could not be compiled "
@@ -293,7 +299,24 @@ def section_of(kind: Any) -> str | None:
 
 # ── the answer ────────────────────────────────────────────────────────────
 
-def declared_layers(kind: Any) -> frozenset[str]:
+def _gate_allows_kind(kind: str,
+                      installed_namespaces: Collection[str] | None) -> bool:
+    """Whether a graph's installed-pack gate admits ``kind``'s namespace.
+
+    ``None`` = no gate (the catalog union). Core/bare kinds are never gated;
+    a namespaced kind counts only when its namespace is installed.
+    """
+    if installed_namespaces is None:
+        return True
+    if ":" not in kind:
+        return True
+    ns = kind.split(":", 1)[0]
+    return ns == "core" or ns in installed_namespaces
+
+
+def declared_layers(kind: Any, *,
+                    installed_namespaces: Collection[str] | None = None
+                    ) -> frozenset[str]:
     """Every layer that DECLARES ``kind`` (empty set = nothing declares it).
 
     The union of three declarations, each read from its own home:
@@ -322,11 +345,13 @@ def declared_layers(kind: Any) -> frozenset[str]:
     from tortoise.domain_loader import kind_is_known
 
     layers: set[str] = set()
-    section = section_of(kind)
+    section = section_of(kind, installed_namespaces=installed_namespaces)
     if section in SECTION_LAYERS:
         layers.add(SECTION_LAYERS[section])
-    if declares_subject(kind):
+    if declares_subject(kind, installed_namespaces=installed_namespaces):
         layers.add("subject")
+    if not _gate_allows_kind(kind, installed_namespaces):
+        return frozenset(layers)
     for layer in LAYERS:
         if layer == "subject":
             continue  # no subject bucket: §5's subject vocabulary is SUBJECTS
@@ -335,20 +360,24 @@ def declared_layers(kind: Any) -> frozenset[str]:
     return frozenset(layers)
 
 
-def undeclared_on(kind: Any, layer: str) -> tuple[str, ...]:
+def undeclared_on(kind: Any, layer: str, *,
+                  installed_namespaces: Collection[str] | None = None
+                  ) -> tuple[str, ...]:
     """The OTHER layers declaring ``kind``, when ``layer`` does not.
 
     Empty when the write is consistent (``layer`` is among the declaring layers,
     or nothing declares the kind at all — the vocabulary is deliberately open).
     Sorted for a stable message.
     """
-    layers = declared_layers(kind)
+    layers = declared_layers(kind, installed_namespaces=installed_namespaces)
     if not layers or layer in layers:
         return ()
     return tuple(sorted(layers))
 
 
-def routing_layers(kind: Any) -> frozenset[str]:
+def routing_layers(kind: Any, *,
+                   installed_namespaces: Collection[str] | None = None
+                   ) -> frozenset[str]:
     """The layers that may DECIDE a door's label — and nothing else.
 
     Two declarations, and only two:
@@ -386,15 +415,17 @@ def routing_layers(kind: Any) -> frozenset[str]:
     if not isinstance(kind, str) or not kind.strip() or kind in NIL_KINDS:
         return frozenset()
     layers: set[str] = set()
-    section = section_of(kind)
+    section = section_of(kind, installed_namespaces=installed_namespaces)
     if section in SECTION_LAYERS:
         layers.add(SECTION_LAYERS[section])
-    if declares_subject(kind):
+    if declares_subject(kind, installed_namespaces=installed_namespaces):
         layers.add("subject")
     return frozenset(layers)
 
 
-def entity_route(kind: Any) -> str | None:
+def entity_route(kind: Any, *,
+                 installed_namespaces: Collection[str] | None = None
+                 ) -> str | None:
     """The ONE entity layer ``kind`` is declared on by a ROUTING declaration.
 
     ``None`` when the kind is undeclared there, declared on more than one entity
@@ -409,7 +440,7 @@ def entity_route(kind: Any) -> str | None:
     P1) — the measured instance; ``tool`` is only today's surviving example of
     the same shape.
     """
-    layers = routing_layers(kind)
+    layers = routing_layers(kind, installed_namespaces=installed_namespaces)
     if not layers or layers - set(ENTITY_LAYERS):
         return None
     found = sorted(layers)

@@ -114,6 +114,12 @@ def collect_pack_config(proj) -> dict:
     ``removed``), ``yaml`` is the custom manifest text or null for starter
     packs.
 
+    ``selection`` (#2728) carries the graph's ``:PackSelection`` marker —
+    ``{revision, configured_at, updated_by}`` or null when the graph was never
+    configured — so a restore into a store that does not carry the graph's
+    config nodes (the record-first export) still preserves a deliberate pack
+    set, including an explicit EMPTY one.
+
     ``status`` is what makes restore parity (#1936 indicator 2) expressible:
     ``activated`` alone collapses ``disabled`` and ``removed`` into one
     boolean, so an importer could not tell "the tenant switched this pack
@@ -131,6 +137,7 @@ def collect_pack_config(proj) -> dict:
     unconstrained, so a pre-``status`` importer ignores it.
     """
     records = []
+    selection = None
     try:
         rows = proj.g.query(
             "MATCH (p:PackInstall) RETURN p.namespace, p.version, "
@@ -151,10 +158,28 @@ def collect_pack_config(proj) -> dict:
                 "status": _importable_pack_status(status),
                 "yaml": yaml_text,
             })
+        # #2728: the :PackSelection marker — presence makes an explicit set
+        # (including an EMPTY one) distinguishable from "never configured".
+        # Additive within schema_version 1, like `status` (#1936).
+        srows = proj.g.query(
+            "MATCH (s:PackSelection) "
+            "RETURN s.revision, s.configured_at, s.updated_by LIMIT 1"
+        ).result_set
+        if srows:
+            _rev, _cfg, _by = srows[0]
+            try:
+                _rev_int = int(_rev or 0)
+            except (TypeError, ValueError):
+                _rev_int = 0
+            selection = {
+                "revision": _rev_int,
+                "configured_at": _cfg if isinstance(_cfg, str) else None,
+                "updated_by": _by if isinstance(_by, str) else None,
+            }
     except Exception:
         # failure must not fail the export (the graph dump is the payload).
-        return {"schema_version": 1, "packs": []}
-    return {"schema_version": 1, "packs": records}
+        return {"schema_version": 1, "packs": [], "selection": None}
+    return {"schema_version": 1, "packs": records, "selection": selection}
 
 
 def _json_scalar_default(value: Any) -> Any:

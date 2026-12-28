@@ -8528,9 +8528,10 @@ def _successor_named_by(props: dict) -> bool:
 # ── #9964: the kind decides the layer ──────────────────────────────────────
 #
 # ONE authority answers "which layer does this kind belong to?"
-# (``kind_layers``, derived from the classifier's CATALOG-UNION section partition
-# — a superset of any graph-gated one, see ``kind_layers.section_of`` — plus the
-# §5 vocabularies). Before this, the SDK doors labelled a node from their own
+# (``kind_layers``, derived from the classifier's section partition — the graph's
+# installed-pack gate is threaded through the write doors (#5163), see
+# ``kind_layers.section_of`` — plus the §5 vocabularies). Before this, the SDK
+# doors labelled a node from their own
 # ``type`` ARGUMENT and never looked at the kind, while the classifier's
 # ``entity`` partition and the two write lanes that route by kind
 # (``is_subject_kind``) said something else — MEASURED at ``4c797596d``:
@@ -8669,7 +8670,8 @@ def _door_relayed_props(etype: str, item: dict) -> dict:
     return relayed
 
 
-def _landing_entity_label(etype: str, props: dict) -> str | None:
+def _landing_entity_label(etype: str, props: dict, *,
+                          installed_namespaces=None) -> str | None:
     """The label an ENTITY item's write actually LANDS on — ``"Subject"``/
     ``"Object"`` (``None`` for anything that is neither).
 
@@ -8694,7 +8696,9 @@ def _landing_entity_label(etype: str, props: dict) -> str | None:
     write).
     """
     try:
-        probe = _kind_layer_note(etype, _door_relayed_props(etype, props))[0]
+        probe = _kind_layer_note(
+            etype, _door_relayed_props(etype, props),
+            installed_namespaces=installed_namespaces)[0]
     except Exception:  # noqa: BLE001, RUF100 — probe only, never refuses a write
         probe = etype
     return _ENTITY_LAYER_LABEL.get(probe) or _ENTITY_LAYER_LABEL.get(etype)
@@ -8969,7 +8973,8 @@ def _landed_entity_facts(reply: dict | None, door_layer: str,
     return door_layer, declared_kind
 
 
-def _kind_layer_note(t: str, props: dict) -> tuple[str, dict | None]:
+def _kind_layer_note(t: str, props: dict, *,
+                     installed_namespaces=None) -> tuple[str, dict | None]:
     """Route/annotate an ENTITY write by the kind it names (#9964).
 
     Returns ``(entity_type, note)``. ``note`` is ``None`` when the write is
@@ -8977,11 +8982,10 @@ def _kind_layer_note(t: str, props: dict) -> tuple[str, dict | None]:
     ``{"code", "kind", "layer" (requested), "actual" (declaring layers)}``
     for the caller to materialize as an advisory once the node id exists.
 
-    ⚠️ It reads the CATALOG-UNION partition, not this graph's: the graph gate
-    is not threaded through (see ``kind_layers.section_of``), so a pack that
-    ``packs/`` carries but this graph has not installed can still decide a
-    label. Anything that states this answer IS the classifier's own partition
-    is stating more than the code does.
+    ``installed_namespaces`` (#5163) is the graph's installed-pack gate: a
+    pack the catalog carries but this graph does not install contributes no
+    section and cannot decide a label. ``None`` = catalog union (catalog-level
+    callers and direct helper use).
 
     MUTATES ``props`` on the ONE routable case: every layer spelling the write
     named is removed and the kind is re-declared under the routed layer's
@@ -8997,12 +9001,13 @@ def _kind_layer_note(t: str, props: dict) -> tuple[str, dict | None]:
         return t, None
     if t not in ENTITY_LAYERS:
         # Event door (the document door's kind is a Source genre, not a layer).
-        return t, _first_layer_mismatch(named, t)
+        return t, _first_layer_mismatch(
+            named, t, installed_namespaces=installed_namespaces)
     # 1. Kinds that belong EXCLUSIVELY to one entity layer ROUTE the label — the
     #    kind is the decision, the door's `type` was only a hint. The authority is
-    #    `kind_layers.routing_layers` (the classifier's CATALOG-UNION section —
-    #    no graph gate, so a SUPERSET of this graph's; see
-    #    `kind_layers.section_of` — plus the §5 Subject
+    #    `kind_layers.routing_layers` (the classifier's section partition, gated
+    #    on this graph's installed pack set via `installed_namespaces` (#5163) —
+    #    see `kind_layers.section_of` — plus the §5 Subject
     #    vocabulary), NOT the write-gate vocabularies — see that function for the
     #    P1 that ruled the latter out. Every named
     #    kind must be THE SAME kind, so a write that names two different layers
@@ -9016,7 +9021,8 @@ def _kind_layer_note(t: str, props: dict) -> tuple[str, dict | None]:
     #    fit, and `named` is ordered by ``_KIND_PROP_SPELLINGS``'s dict iteration,
     #    so the survivor was an accident of declaration order. Such a write is
     #    REPORTED instead: nothing is dropped, nothing is rewritten.
-    routes = [entity_route(kind) for _layer, _spelling, kind in named]
+    routes = [entity_route(kind, installed_namespaces=installed_namespaces)
+              for _layer, _spelling, kind in named]
     named_kinds = {kind for _layer, _spelling, kind in named}
     target = (routes[0]
               if routes and all(r == routes[0] for r in routes)
@@ -9080,11 +9086,13 @@ def _kind_layer_note(t: str, props: dict) -> tuple[str, dict | None]:
                            f"asked for")}
     # 2. A kind declared only on other layer(s) cannot be re-routed here: report
     #    it (warn-not-block) and let the write land as asked.
-    return t, _first_layer_mismatch(named, t)
+    return t, _first_layer_mismatch(
+        named, t, installed_namespaces=installed_namespaces)
 
 
 def _first_layer_mismatch(named: list[tuple[str, str, str]],
-                          layer: str) -> dict | None:
+                          layer: str, *,
+                          installed_namespaces=None) -> dict | None:
     """The first named kind that ``layer`` does not declare, as a note.
 
     ``None`` when the layer declares every named kind (including the §5
@@ -9096,7 +9104,8 @@ def _first_layer_mismatch(named: list[tuple[str, str, str]],
     if layer not in LAYERS:
         return None
     for _named_layer, _spelling, kind in named:
-        others = undeclared_on(kind, layer)
+        others = undeclared_on(
+            kind, layer, installed_namespaces=installed_namespaces)
         if others:
             return {"code": "kind_other_layer", "kind": kind,
                     "layer": layer, "actual": others}
@@ -16638,6 +16647,45 @@ def _installed_namespaces_for_gate(sdk) -> frozenset[str] | None:
         return None
     from tortoise.pack_state import graph_installed_namespaces
     return graph_installed_namespaces(sdk)
+
+
+def _advisory_installed_namespaces(sdk) -> frozenset[str] | None:
+    """Installed-pack gate for ADVISORY/probe paths — never raises (#1934).
+
+    A graph that is bound but unreachable must not refuse a write from an
+    advisory read; degrades to the catalog union (no gate), the pre-#5163
+    posture, with a loud warning so the outage is still visible.
+    """
+    try:
+        return _installed_namespaces_for_gate(sdk)
+    except Exception as exc:  # noqa: BLE001, RUF100 — advisory must never raise
+        _logger.warning(
+            "advisory installed-pack gate could not be read (%s: %s) — "
+            "kind<->layer advisories fall back to the catalog union (no gate) "
+            "and no write is refused",
+            type(exc).__name__, exc)
+        return None
+
+
+def _props_name_pack_kind(props: dict) -> bool:
+    """True when ``props`` carries a namespaced (non-core) layer kind.
+
+    The installed-pack gate (#5163) is only relevant to a pack-spelled kind; a
+    core or bare kind is never gated, so the advisory path skips the graph read
+    for the overwhelming majority of writes.
+    """
+    from tortoise.pack_state import _KIND_PROP_SPELLINGS
+
+    for spelling, canonical in _KIND_PROP_SPELLINGS.items():
+        if canonical not in _LAYER_KIND_PROPS or spelling not in props:
+            continue
+        value = props.get(spelling)
+        if not isinstance(value, str) or not value.strip():
+            continue
+        norm = value.strip()
+        if ":" in norm and not norm.startswith("core:"):
+            return True
+    return False
 
 
 def _read_stored_number(value, default):
@@ -26196,9 +26244,14 @@ class TortoiseSDK:
         # write that landed before it existed — and the pack-manifest compile is
         # a real source of such a raise (see `kind_layers.section_of`).
         try:
+            _point_kind = str(props.get("pointKind") or kind)
+            _layer_gate = (
+                _advisory_installed_namespaces(self)
+                if ":" in _point_kind and not _point_kind.strip().startswith("core:")
+                else None)
             _layer_note = _first_layer_mismatch(
-                [("point", "pointKind", str(props.get("pointKind") or kind))],
-                "point")
+                [("point", "pointKind", _point_kind)],
+                "point", installed_namespaces=_layer_gate)
         except Exception as _layer_exc:  # noqa: BLE001, RUF100 — advisory must never raise
             _logger.warning(
                 "create_point: the kind<->layer advisory could not be computed "
@@ -30982,6 +31035,7 @@ class TortoiseSDK:
         from tortoise.extractor_v2 import HOLD_VETOED as _HOLD_VETOED
 
         _payload_entities = payload.get("entities", []) or []
+        _advisory_gate = _advisory_installed_namespaces(self)
         _kind_refs: list[dict | None] = []
         for _ent in _payload_entities:
             if not isinstance(_ent, dict):
@@ -30994,7 +31048,8 @@ class TortoiseSDK:
             _erk = _payload_entity_kind(_ent) or ""
             _kind_refs.append({
                 "name": _en, "kind": _erk,
-                "label": "Subject" if is_subject_kind(_erk) else "Object",
+                "label": "Subject" if is_subject_kind(
+                    _erk, installed_namespaces=_advisory_gate) else "Object",
             })
         _kind_holds_by_index = _kind_conflict_holds(proj.g, _kind_refs)
         entity_kind_holds: list[dict] = []
@@ -31006,7 +31061,8 @@ class TortoiseSDK:
             # discriminator — see `_payload_entity_kind`, which is where the
             # family-fallback sentinel is dropped.
             _ekind = _payload_entity_kind(e)
-            _is_subject = is_subject_kind(_ekind or "")
+            _is_subject = is_subject_kind(
+                _ekind or "", installed_namespaces=_advisory_gate)
             _kind_conflict = _kind_holds_by_index.get(_ent_i)
             if _kind_conflict is not None:
                 _exc = (_kind_conflict.get("existing") or [{}])[0]
@@ -31036,7 +31092,9 @@ class TortoiseSDK:
                     and _endpoint_fold_hits(name, _event_folds)):
                 from tortoise.kind_layers import section_of
 
-                if section_of(_ekind) == "events" or section_of(f"core:{_ekind}") == "events":
+                if (section_of(_ekind, installed_namespaces=_advisory_gate) == "events"
+                        or section_of(f"core:{_ekind}",
+                                      installed_namespaces=_advisory_gate) == "events"):
                     warnings.append(
                         f"entity '{name[:60]}' also emitted in events[] — "
                         "not duplicated as an Object")
@@ -47411,7 +47469,9 @@ class TortoiseSDK:
             if _etype not in _ENTITY_LAYER_LABEL \
                     or not isinstance(_name, str) or not _name:
                 continue
-            _elabel = _landing_entity_label(_etype, dict(item))
+            _elabel = _landing_entity_label(
+                _etype, dict(item),
+                installed_namespaces=_advisory_installed_namespaces(self))
             if _elabel not in ("Subject", "Object"):
                 continue
             _live_n = _name_holders(_elabel, _name)[4]
@@ -49820,7 +49880,9 @@ class TortoiseSDK:
                     or not name
                 ):
                     continue
-                ent_label = _landing_entity_label(etype, props)
+                ent_label = _landing_entity_label(
+                    etype, props,
+                    installed_namespaces=_advisory_installed_namespaces(self))
                 if ent_label not in ("Object", "Subject"):
                     continue
                 relayed = _door_relayed_props(etype, props)
@@ -84128,7 +84190,11 @@ class TortoiseSDK:
         # landed before it existed (see `kind_layers.section_of`, whose spec
         # compile is a real source of such a raise).
         try:
-            t, _layer_note = _kind_layer_note(t, props)
+            _layer_gate = (
+                _advisory_installed_namespaces(self)
+                if _props_name_pack_kind(props) else None)
+            t, _layer_note = _kind_layer_note(
+                t, props, installed_namespaces=_layer_gate)
         except Exception as _layer_exc:  # noqa: BLE001, RUF100 — advisory must never raise
             _logger.warning(
                 "create_entity: the kind<->layer advisory could not be "

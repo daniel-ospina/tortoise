@@ -37498,7 +37498,8 @@ async def commit_session(request: Request, org: dict = Depends(get_current_org_g
         if isinstance(_e, dict)
         and isinstance((_kind := _e.get("kind")), str) and _kind)
     for _kind in _unique_kinds:
-        _prop = "subjectKind" if _is_subject_kind(_kind) else "objectKind"
+        _prop = ("subjectKind" if _is_subject_kind(
+            _kind, installed_namespaces=_gate_ns) else "objectKind")
         _refusal = sdk._unapproved_kind_refusal(_prop, _kind, _gate_ns)
         if _refusal is not None:
             raise HTTPException(
@@ -37584,7 +37585,8 @@ async def commit_session(request: Request, org: dict = Depends(get_current_org_g
             _kind_refs.append({
                 "name": str(_ent.name).strip(),
                 "kind": _rk,
-                "label": "Subject" if _is_subject_kind(_rk) else "Object",
+                "label": "Subject" if _is_subject_kind(
+                    _rk, installed_namespaces=_gate_ns) else "Object",
             })
         _kind_holds = _kind_conflict_holds(proj.g, _kind_refs)
         if _kind_holds:
@@ -50300,6 +50302,21 @@ def _pack_config_shape_error(pc) -> str | None:
             return (f"pack_config packs[{i}] status must be one of "
                     f"{sorted(_PACK_CONFIG_STATUSES)} or absent "
                     f"(got {status!r})")
+    # #2728: optional selection marker block (the graph's :PackSelection).
+    sel = pc.get("selection")
+    if sel is not None:
+        if not isinstance(sel, dict):
+            return "pack_config selection must be an object or null"
+        rev = sel.get("revision")
+        if rev is not None and (
+                not isinstance(rev, int) or isinstance(rev, bool) or rev < 0):
+            return ("pack_config selection revision must be a non-negative "
+                    "integer or null")
+        for _key in ("configured_at", "updated_by"):
+            _val = sel.get(_key)
+            if _val is not None and not isinstance(_val, str):
+                return (f"pack_config selection {_key} must be a string "
+                        "or null")
     return None
 
 
@@ -50731,6 +50748,37 @@ def _apply_import_pack_config(sdk, payload: dict) -> None:
                     params={"ns": ns, "version": str(pack.get("version", "0.1.0")),
                             "status": want_status, "now": now},
                 )
+
+    # #2728: restore the graph's :PackSelection marker. ON CREATE only — a
+    # restored dump already carries the marker (content node), and a concurrent
+    # post-restore configuration must be kept rather than overwritten (#9752).
+    selection = pc.get("selection")
+    if isinstance(selection, dict):
+        from tortoise.pack_state import (
+            PACK_SELECTION_LABEL,
+            _pack_selection_lock,
+            _resolved_graph_name,
+            _target_graph,
+        )
+        sel_g = _target_graph(sdk, None)
+        sel_lock_graph = _resolved_graph_name(sdk, None)
+        sel_rev = selection.get("revision")
+        sel_rev = (int(sel_rev)
+                   if isinstance(sel_rev, int)
+                   and not isinstance(sel_rev, bool) else 0)
+        sel_cfg = selection.get("configured_at")
+        sel_by = selection.get("updated_by")
+        sel_now = datetime.now(UTC).isoformat()
+        with _pack_selection_lock(sel_lock_graph):
+            sel_g.query(
+                f"MERGE (s:{PACK_SELECTION_LABEL}) "
+                "ON CREATE SET s.revision = $rev, s.configured_at = $cfg, "
+                "    s.updated_at = $now, s.updated_by = $by",
+                params={"rev": sel_rev,
+                        "cfg": sel_cfg if isinstance(sel_cfg, str) else None,
+                        "now": sel_now,
+                        "by": sel_by if isinstance(sel_by, str) else None},
+            )
 
 
 # Kind-carrying prop keys on dump nodes — the 6 live writer keys
