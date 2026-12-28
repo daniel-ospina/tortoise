@@ -307,6 +307,8 @@ class _SplittingCursor:
         return False
 
     def fetchone(self):
+        if self._conn.last_sql == rp._TURN_LOCK_WAITER_SQL:
+            return next(self._conn.waiters, None)
         if self._conn.last_sql == rp.TENANT_SCOPE_SQL:
             return (self._conn.guc, False)
         if self._conn.last_sql == rp.CURSOR_PRESENCE_SQL:
@@ -357,6 +359,7 @@ class _SplittingConnection:
         self.fail_point_row_count = fail_point_row_count
         self.executed: list[tuple[str, object]] = []
         self.last_sql: str | None = None
+        self.waiters = iter(())
         self.guc = None
         self.aborted = False
         self.point_attempts: list[int] = []
@@ -416,6 +419,38 @@ def test_late_single_turn_timeout_recovers_in_order_after_splitting():
     rp.replay([carrier], conn, org_id=_ORG, graph_id=_GRAPH,
               position=False, adaptive_turn_batches=True)
     assert conn.point_keys == [turn["id"] for turn in carrier["turns"]]
+
+
+@pytest.mark.parametrize("waiters", [[(1,)], [None, (1,)]])
+def test_singleton_yields_to_writer_even_between_lock_waits(waiters):
+    failure = _QueryCanceled()
+    conn = _SplittingConnection(fail_point_row_count=lambda _: failure)
+    conn.waiters = iter(waiters)
+    with pytest.raises(rp.RecordStatementError) as caught:
+        rp.replay([_carrier(1)], conn, org_id=_ORG, graph_id=_GRAPH,
+                  position=False, adaptive_turn_batches=True)
+    assert caught.value.__cause__ is failure
+    assert conn.point_attempts == [1]
+    assert conn.executed.count((rp._TURN_LOCK_WAITER_SQL, None)) == len(waiters)
+
+
+def test_exhausted_turn_timeout_does_not_park_earlier_locks(monkeypatch):
+    from tortoise import skos_type_seeder as seeder
+
+    monkeypatch.setattr(seeder, "record_type_schemes_seeded", lambda *a, **kw: True)
+    raw = _SplittingConnection(fail_point_row_count=lambda _: _QueryCanceled())
+    closed = []
+    monkeypatch.setattr(raw, "close", lambda: closed.append(True))
+    parked = []
+    monkeypatch.setattr(rw, "_park_connection", lambda key, conn: parked.append(conn))
+    writer = rw.RecordWriter(dsn="postgresql://record/db",
+                             connect=lambda dsn: rw._pooled_connection(raw, dsn))
+    with pytest.raises(rw.RecordWriteError) as caught:
+        writer.write([_carrier(1)], org_id=_ORG, graph_id=_GRAPH,
+                     position=False, statement_timeout_ms=5000)
+    assert rw._retryable_cause(caught.value) == "query_cancelled"
+    assert raw.point_attempts == [1, 1]
+    assert closed and not parked
 
 
 @pytest.mark.parametrize("remaining", [1, 100])

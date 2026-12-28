@@ -151,6 +151,7 @@ import logging
 import math
 import re
 import threading
+import time
 import weakref
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -13417,6 +13418,31 @@ def _statement_error(
     )
 
 
+_TURN_LOCK_WAITER_SQL = """
+SELECT 1 FROM pg_catalog.pg_locks
+WHERE NOT granted AND pg_backend_pid() = ANY(pg_blocking_pids(pid))
+LIMIT 1
+"""
+
+
+def _turn_retry_would_block_writer(cursor: Any) -> bool:
+    """Yield to writers waiting on earlier batches, including between attempts."""
+    # After a 5s timeout a writer may already have spent two 2.5s lock waits.
+    # Sample again beyond its 100ms second backoff before retaining the locks
+    # for another full statement. Only a singleton timeout pays this cost.
+    try:
+        cursor.execute(_TURN_LOCK_WAITER_SQL)
+        if cursor.fetchone() is not None:
+            return True
+        time.sleep(0.15)
+        cursor.execute(_TURN_LOCK_WAITER_SQL)
+        return cursor.fetchone() is not None
+    except Exception:
+        # Preserve the original retryable 57014 if inspection is unavailable.
+        _LOGGER.warning("cannot check turn lock waiters — retrying whole write")
+        return True
+
+
 def _execute_adaptive_turn_statement(
     cursor: Any,
     statement: Statement,
@@ -13464,6 +13490,8 @@ def _execute_adaptive_turn_statement(
                 state.timeouts += 1
                 rows = len(spec.rows)
                 if rows == 1:
+                    if _turn_retry_would_block_writer(cursor):
+                        raise _statement_error(current, exc, index, total) from exc
                     # A transient stall can outlast the last split. Retry in
                     # place without forcing unrelated later batches to singles.
                     state.retried_singleton = True

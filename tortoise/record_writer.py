@@ -3260,14 +3260,23 @@ class RecordWriter:
             # every read borrow; see `_park_connection`). What bounds the parked
             # transaction, and with it the AccessShareLock an INTRANS handle would
             # otherwise hold indefinitely, is
-            # IDLE_IN_TRANSACTION_TIMEOUT_SECONDS on the server side.
+            # IDLE_IN_TRANSACTION_TIMEOUT_SECONDS on the server side. A timed
+            # out turn batch is different: savepoint cleanup can leave earlier
+            # row locks live. Discard that backend before the whole-write retry
+            # so another journal writer need not wait for a pool borrow (#17162).
             # An INJECTED connection is never touched — it is the caller's.
             if opened is not None:
                 # A close failure must not mask the cause — the write failure is
                 # what the caller has to report, and a close that raised would
                 # replace it with a less informative error.
                 with contextlib.suppress(Exception):
-                    opened.close()
+                    if (isinstance(exc, record_projection.RecordStatementError)
+                            and record_projection._is_statement_timeout(exc)
+                            and any(r.get("type") == record_projection.TURNS_RECORD_TYPE
+                                    for r in records)):
+                        discard_connection(opened)
+                    else:
+                        opened.close()
             raise RecordWriteError(
                 f"the record write failed after {len(records)} journal "
                 f"record(s) were materialized from position {first_seq} "

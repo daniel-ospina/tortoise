@@ -1571,6 +1571,91 @@ def _journal(path: Path):
 
 
 @pytestmark_live
+@pytest.mark.parametrize(("competitor", "count"), [
+    ("PointRevised", 5), ("TurnsRecorded", 5), ("PointRevised", 6),
+])
+def test_singleton_timeout_releases_earlier_turn_locks(
+        monkeypatch, record_schema, tmp_path, competitor, count):
+    """#17162 — a second 5s attempt under the same locks starves a live writer."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    from tests.test_13722_turn_record_batching import _carrier
+
+    psycopg2 = pytest.importorskip("psycopg2")
+    carrier = _carrier(count)
+    carrier["ts"] = RECORD["ts"]
+    for turn in carrier["turns"]:
+        turn["embedding"] = [0.1] * 384
+    if count == 6:
+        carrier["turns"][4]["content"] = "x" * 32_001  # force 4, 1, 1
+    first, last = carrier["turns"][0]["id"], carrier["turns"][-1]["id"]
+    seed = dict(carrier, id="seed", turns=carrier["turns"][:4])
+    carrier["turns"][0] = dict(carrier["turns"][0], content="updated")
+    other = (dict(type=competitor, id=first, reviewed=True, ts=RECORD["ts"])
+             if competitor == "PointRevised" else
+             dict(carrier, id="overlap", turns=[seed["turns"][0],
+                  dict(seed["turns"][1], id="other-turn")]))
+
+    # Delay the singleton(s) on the server. Keep production statement,
+    # lock and retry budgets and the real pool, allocator and journal intact.
+    locked = threading.Event()
+    delays = {carrier["turns"][4]["id"]: iter((5.3, 3.9))}
+    if count == 6:
+        # Even a fast retry would strand the waiter behind the next insert.
+        delays = {carrier["turns"][4]["id"]: iter((5.3, 0.2)), last: iter((3.9,))}
+
+    class SlowTail(psycopg2.extensions.cursor):
+        def execute(self, sql, params=None):
+            if sql.startswith("INSERT INTO public.point "):
+                for key, waits in delays.items():
+                    if key in params:
+                        locked.set()
+                        delay = next(waits, 0)
+                        sql = sql.replace("%s", f"(SELECT %s FROM pg_sleep({delay}))", 1)
+            return super().execute(sql, params)
+
+    cursor = rw._PooledConnection.cursor
+
+    def slow_cursor(self, *args, **kwargs):
+        kwargs.setdefault("cursor_factory", SlowTail)
+        return cursor(self, *args, **kwargs)
+
+    with _graph(monkeypatch, record_schema) as live:
+        log = _journal(tmp_path / "events.jsonl")
+        tenant = (live.org, live.graph)
+
+        def write(event):
+            return live_write.write(event, log=log, tenant=tenant)
+
+        session = dict(type="SessionRecorded", id=carrier["sessionId"],
+                       turn_count=count, ts=RECORD["ts"])
+        assert write(session).applied and write(seed).applied
+        monkeypatch.setattr(rw._PooledConnection, "cursor", slow_cursor)
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            recovering = pool.submit(write, carrier)
+            assert locked.wait(10)
+            concurrent = write(other)
+            recovered = recovering.result(timeout=30)
+        for result in (concurrent, recovered):
+            assert result.applied and not result.appended, result
+        assert _counter_and_rows(live.admin, *tenant) == ((4, "active"), [1, 2, 3, 4])
+        with live.admin.cursor() as cur:
+            cur.execute("SELECT event_type, payload FROM public.journal_event WHERE org_id = %s "
+                        "AND graph_id = %s ORDER BY seq", tenant)
+            assert cur.fetchall() == [
+                (event["type"], {k: v for k, v in event.items() if k not in ("type", "ts")})
+                for event in (session, seed, other, carrier)
+            ]
+            cur.execute("SELECT node_key, content, reviewed FROM public.point "
+                        "WHERE org_id = %s AND graph_id = %s", tenant)
+            points = {key: (content, reviewed) for key, content, reviewed in cur}
+        assert points[first] == ("updated", True if competitor == "PointRevised" else None)
+        assert last in points
+        if competitor == "TurnsRecorded":
+            assert "other-turn" in points
+
+
+@pytestmark_live
 def test_the_acceptance_zero_divergence_under_concurrent_writers(
         monkeypatch, record_schema, tmp_path):
     """⛔ THE ISSUE'S ACCEPTANCE, MEASURED (window and write count stated).
