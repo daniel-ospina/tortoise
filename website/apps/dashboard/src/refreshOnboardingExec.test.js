@@ -143,7 +143,7 @@ function preFixVariant(fnText) {
 const DEP_NAMES = [
   'api', 'fetch', 'supabaseClient', 'sessionTokenRef', 'orgIdRef',
   'onboardingRefreshSeqRef', 'onboardingTeamQ', 'onboardingStaleRef',
-  'setOnboarding', 'setOnboardingComplete', 'setOnboardingLoading',
+  'setOnboarding', 'setOnboardingOrgId', 'setOnboardingComplete', 'setOnboardingLoading',
   // #14907 wave 3: the ref that mirrors the projection this function APPLIES, so
   // the advance handler can decide from the fresh read instead of the closure.
   'onboardingLatestRef',
@@ -188,6 +188,7 @@ function environment(overrides = {}) {
       next: structuredClone(typeof v === 'function' ? v(structuredClone(SERVER_PAYLOAD)) : v),
       ref: typeof v === 'function' ? null : v,
     }),
+    setOnboardingOrgId: () => {},
     setOnboardingComplete: (v) => completeCalls.push(v),
     setOnboardingLoading: (v) => loadingCalls.push(v),
     ...overrides,
