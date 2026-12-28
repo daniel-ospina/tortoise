@@ -288,6 +288,8 @@ def tortoise_search(query: str | None = None,
 
     if not has_query and mode not in (None, "hybrid"):
         res = _mode_call(None)
+        if mode == "issue_insight" and isinstance(res, dict):
+            return _strip_payload(res)
         return _clean_search_rows(res, contested_only=contested_only,
                                   min_confidence=min_confidence)
 
@@ -443,6 +445,8 @@ def tortoise_search(query: str | None = None,
             traversal_path=traversal_path, agent=agent, topics=topics,
             after=after, before=before, title=title, body=body, repo=repo,
         )
+        if mode == "issue_insight" and isinstance(res, dict):
+            return _strip_payload(res)
         return _clean_search_rows(res, contested_only=contested_only,
                                   min_confidence=min_confidence)
     except Exception as exc:
