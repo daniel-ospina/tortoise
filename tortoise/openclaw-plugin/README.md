@@ -81,11 +81,21 @@ the plugin config, so the plugin files nothing to the network itself.
 
 | Key | Default | Meaning |
 |---|---|---|
-| `command` | `$TORTOISE_COMMAND` | Local `tortoise` executable to run the reflex through (preferred — no key leaves the machine) |
-| `apiKey` | vault-first (`~/.tortoise/credentials.json`), then plugin config `apiKey` | Key for the hosted reflex (`POST /v1/context`, the documented `{window, session_id, prior_context}` contract). Bare `$TORTOISE_API_KEY` is **not** read on this per-turn seam (`#2369 D1b`) |
+| `command` | `$TORTOISE_COMMAND` | Local `tortoise` executable for a **best-effort** local reflex — keeps the turn on-box (no key leaves the machine), but every turn spawns a Python process and **cannot meet the hosted `≤300 ms p95` target**; raise `timeoutMs` well above the default (see below) or use the hosted `apiKey` path |
+| `apiKey` | vault-first (`~/.tortoise/credentials.json`), then plugin config `apiKey` | Key for the hosted reflex — the preferred, target-meeting path (`POST /v1/context`, the documented `{window, session_id, prior_context}` contract). Bare `$TORTOISE_API_KEY` is **not** read on this per-turn seam (`#2369 D1b`) |
 | `apiUrl` | vault `api_url` when the vault supplies `api_key`, else plugin config `apiUrl`, else `https://api.premiselabs.co` | Hosted API base. Bare `$TORTOISE_API_URL` is **not** read on this per-turn seam (`#2369 D1b`) |
-| `timeoutMs` | `800` | Per-turn reflex budget. It matches the HOSTED call (the `≤300 ms p95` delivery target); the local `command` path spawns a Python process that loads the graph engine + embedding model on every turn — measured ~10–13 s per invocation on a dev box with the `embeddings` extra (2026-10-13) — so raise it well above the default when `command` is set, or the plugin's fail-open timeout injects nothing (`#8959`) |
+| `timeoutMs` | `800` | Per-turn reflex budget. It matches the HOSTED call (the `≤300 ms p95` delivery target); the local `command` path spawns a Python process on every turn — measured ~1.4–13 s per invocation depending on host and embedding install (re-measured 2026-12-28, still far above the default) — so raise it well above the default when `command` is set, or the plugin's fail-open timeout injects nothing and leaves an `install-inert` breadcrumb (`#4314`, `#8959`) |
 | `capture` | `true` | Append turns to the capture spool |
+
+`apiKey` and `command` are two transports for the same reflex. The hosted
+`POST /v1/context` path is the preferred one — it is the only path that can
+meet the `≤300 ms p95` per-turn target. The local `command` path is
+**best-effort** and slow by construction (process startup + graph load every
+turn). A local-command timeout or spawn failure is no longer silent: it writes
+an `install-inert` breadcrumb to
+`$HOME/.tortoise/capture-errors/openclaw-install.json` (or
+`$(dirname $TORTOISE_IMPORT_RECEIPT_DIR)/capture-errors/` when that override is
+set) and logs the reason to stderr (`#4314`, `#8959`).
 
 ## Test
 

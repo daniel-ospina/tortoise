@@ -1,4 +1,4 @@
-// tortoise-hook-version: 4
+// tortoise-hook-version: 5
 // Tortoise volunteering-memory seam for OpenClaw (epic #2080, issue #2120).
 //
 // The `tortoise-hook-version` marker above is the install-contract generation
@@ -45,6 +45,7 @@ import {
   readSync,
   realpathSync,
   statSync,
+  writeFileSync,
 } from "node:fs";
 import { createHash } from "node:crypto";
 import { homedir } from "node:os";
@@ -53,6 +54,7 @@ import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 export const PLUGIN_ID = "tortoise";
 export const DEFAULT_TIMEOUT_MS = 800;
 export const DEFAULT_API_URL = "https://api.premiselabs.co";
+export const INSTALL_INERT_KIND = "install-inert";
 
 function stripTrailingSlashes(s) {
   let end = s.length;
@@ -150,6 +152,41 @@ export function spoolFile(sessionKey, sessionId, env = process.env, home = homed
 
 function positiveInt(value, fallback) {
   return Number.isInteger(value) && value > 0 ? value : fallback;
+}
+
+/**
+ * Canonical #4314 ``install-inert`` breadcrumb slot for OpenClaw.
+ *
+ * Mirrors ``hook_install.local_state_dir`` / ``breadcrumb_name``:
+ * ``<receipt-dir>.parent/capture-errors/<harness>-install.json`` where the
+ * receipt dir is ``$TORTOISE_IMPORT_RECEIPT_DIR`` or
+ * ``$HOME/.tortoise/import-receipts``.
+ */
+export function installInertBreadcrumbPath(env = process.env, home = homedir()) {
+  const override = env?.TORTOISE_IMPORT_RECEIPT_DIR;
+  const baseHome = env?.HOME && env.HOME.trim() ? env.HOME.trim() : home || "/nonexistent";
+  const receiptDir = override && override.trim()
+    ? override.trim()
+    : join(baseHome, ".tortoise", "import-receipts");
+  return join(dirname(receiptDir), "capture-errors", "openclaw-install.json");
+}
+
+/** Write the best-effort #4314 breadcrumb; never throws into the turn. */
+export function recordInstallInert(detail, env = process.env, home = homedir()) {
+  try {
+    const crumb = installInertBreadcrumbPath(env, home);
+    mkdirSync(dirname(crumb), { recursive: true });
+    const payload = {
+      harness: "openclaw",
+      detail: String(detail || "local reflex failed").slice(0, 2000),
+      recorded_at: new Date().toISOString().replace(/\.\d{3}Z$/, "Z"),
+      kind: INSTALL_INERT_KIND,
+    };
+    writeFileSync(crumb, `${JSON.stringify(payload, null, 2)}\n`, "utf8");
+    return crumb;
+  } catch {
+    return null;
+  }
 }
 
 const TRUTHY_ENV = new Set(["1", "true", "yes", "on"]);
@@ -590,6 +627,19 @@ function parseCommandOutput(stdout) {
   };
 }
 
+function localCommandFailureDetail(error, timeoutMs) {
+  const msg = String(error?.message || "");
+  const timedOut =
+    error?.killed === true ||
+    error?.code === "ETIMEDOUT" ||
+    /\btimed?\s*out\b/i.test(msg);
+  if (timedOut) {
+    return `local reflex command timed out after ${timeoutMs} ms and injected nothing — raise timeoutMs for the local command path or use the hosted apiKey`;
+  }
+  const reason = error?.code ?? error?.signal ?? (msg.trim() || "unknown error");
+  return `local reflex command failed (${reason}) and injected nothing — check the command executable or use the hosted apiKey`;
+}
+
 function runCommandDetailed(command, prompt, timeoutMs, continuity = {}) {
   return new Promise((resolve) => {
     const child = execFile(
@@ -598,6 +648,11 @@ function runCommandDetailed(command, prompt, timeoutMs, continuity = {}) {
       { timeout: timeoutMs, maxBuffer: 1 << 20 },
       (error, stdout) => {
         if (error) {
+          // A failed spawn/timeout is an inert seam: leave the #4314
+          // install-inert breadcrumb instead of failing open silently.
+          const detail = localCommandFailureDetail(error, timeoutMs);
+          recordInstallInert(detail);
+          process.stderr.write(`tortoise: volunteer ${detail}\n`);
           resolve({ ok: false, block: "", surfacedIds: [], degradedReason: null, policyDisabled: false });
           return;
         }
@@ -605,6 +660,9 @@ function runCommandDetailed(command, prompt, timeoutMs, continuity = {}) {
       },
     );
     if (!child.stdin) {
+      const detail = "local reflex command produced no stdin pipe and injected nothing";
+      recordInstallInert(detail);
+      process.stderr.write(`tortoise: volunteer ${detail}\n`);
       resolve({ ok: false, block: "", surfacedIds: [], degradedReason: null, policyDisabled: false });
       return;
     }
