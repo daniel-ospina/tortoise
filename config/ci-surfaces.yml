@@ -79,7 +79,7 @@ version: 1
 # slow-leg ceiling did not move; the matrix caps were re-derived 4 / 3 / 2.
 # THIS HEAD raised S 16 -> 19 for the SAME reason a FIFTH time: the 2026-12-27 sweep
 # repacked the fast pool so 16 shards emitted a 39 m worst-shard watchdog (arm-2 SUM
-# 65.64 m x 1.5 = 98.46 m against the 90 m cap); S=19 packs ~973.0 s -> 33 m (SUM
+# 65.64 m x 1.5 = 98.46 m against the 90 m cap); S=19 packs ~973.6 s -> 33 m (SUM
 # 59.64 m x 1.5 = 89.46 m, 0.54 m headroom). Neither the 90 m `test` cap nor the slow-leg
 # ceiling moved; the three matrix caps were re-derived as 5 / 3 / 1.
 # ⛔ THAT IS A PER-TREE MEASUREMENT, not a constant — re-measured on the tree this block MERGES

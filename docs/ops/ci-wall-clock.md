@@ -248,7 +248,7 @@ map took it over, and #11602 bought the room back by raising `fast_shards` 9 →
 raised it 10 → 11 for the same reason one merge later (the history is at the end of this
 parenthetical). At **`fast_shards: 19`** — the shipped shape at this head, re-packed from
 16 after the 2026-12-27 sweep grew the map (the 16-shard shape emitted **39 m**; the 19-shard
-re-pack packs ~973.0 s per shard and emits **33 m**) — the row reads: 5 m
+re-pack packs ~973.6 s per shard and emits **33 m**) — the row reads: 5 m
 last-failed pre-phase + the emitted **33 m** per-shard
 watchdog (`origin/main` at `69dcc57e1fa` — #15840's head, the tree these readings were taken on — reading; at `#15840`'s head it emitted **31 m**; at `#15906`'s head (`3e36697367`, which retired the two suites) it emitted **30 m**; at `#16443`'s head the 16-shard emission is **31 m** — see below) + 6 m embedder + **~7.3 m of MEASURED startup, not the ~1 m an earlier revision restated**
 (`Set up job` 182 s = 3 m 02 s, 10:21:30 → 10:24:32, plus 4 m 14 s of uncapped setup steps to the
@@ -418,8 +418,8 @@ a reader who checks the other finds a different minute and stops trusting either
 own words, wrapped across two comment lines: `S=12 packs the` … `same map to 27 m`), and the `test_demo_session_read_exclusion_8290.py`
 ROW carries it as a snapshot of the 2026-12-07 sweep head — its own words,
 `AT THE 2026-12-07 SWEEP HEAD`, a **32 m** emission. NEITHER is a second reading of the shipped tree: that tree emits
-**31 m** on a `5 m` pre-phase, so the row above (**57.6 m / 86.5 m / 3.5 m**,
-`5 + 31 + 13.64 + 8 = 57.64 m`) is the live trio and both snapshots are history. ⛔ THE S=11 FIGURES ARE RECORDED, NOT CARRIED: they are what made the
+**33 m** on a `5 m` pre-phase, so the row above (**59.64 m / 89.46 m / 0.54 m**,
+`5 + 33 + 13.64 + 8 = 59.64 m`) is the live trio and both snapshots are history. ⛔ THE S=11 FIGURES ARE RECORDED, NOT CARRIED: they are what made the
 raise necessary, not what the shipped map emits. At the 56.64 m total that clause read `84.9 / 5.1`
 before the `#14183` re-cut withdrew it: ⛔ **THIS PARAGRAPH WAS RESTATED AT 84.9 m / 5.1 m UNTIL THE `#14183`
 RE-CUT** — exactly the ROUNDED-SUM path the clause just above forbids — and `origin/main` and this
@@ -437,14 +437,14 @@ not fit — but on the measured rates, not on an assumption: this run's degraded
 sustained (3,019,898,880 B in 3,412 s, cancelled at 77.8% of the payload), while the same runner
 class completed a cold 3,616,385,308 B save in 12 m 21 s four hours later (PR 11036, job 127280762096,
 `Sent 3616385308 of 3616385308 (100.0%), 7.1 MBs/sec` ≈ 4.9 MB/s end to end) — i.e. ~13 m healthy and
-~57 m+ degraded against the **~10.36 m** of room the SUM leaves. Splitting the payload is what brings it
+~57 m+ degraded against the **~8.36 m** of room the SUM leaves. Splitting the payload is what brings it
 inside. The room is `60 − SUM_without_cache_write` (arm 2 is `SUM x 1.5 <= 90`, so `SUM <= 60`):
-`60 − (5 + 31 + 6 + 3.03 + 4.23 + 0.38)` = `60 − 49.64` = **10.36 m**. It read `9.36 m` while the
+`60 − (5 + 33 + 6 + 3.03 + 4.23 + 0.38)` = `60 − 51.64` = **8.36 m**. It read `9.36 m` while the
 emission was **32 m** (`60 − 50.64`), and `8.36 m` before that, on the **28 m** worst-shard map
-(`60 − 51.64`); this file records the 23 → 25 → 28 → 27 → 32 → 31 m moves above in this section, i.e.
+(`60 − 51.64`); this file records the 23 → 25 → 28 → 27 → 32 → 31 → 33 m moves above in this section, i.e.
 the figure has followed the emission every time while the rest of the paragraph was re-cut. Re-derive
 it with the emission rather than restating it, exactly like the trio above.
-(⛔ `10.36` is the 2-dp arithmetic on the terms as PRINTED above — `60 − 49.64`. The `58.64 m / 2.04 m`
+(⛔ `8.36` is the 2-dp arithmetic on the terms as PRINTED above — `60 − 51.64`. The `58.64 m / 2.04 m`
 the `config/ci-surfaces.yml` copies state is TWO DATED SNAPSHOTS of two different maps, and the copy
 carrying the **32 m** head is the `test_demo_session_read_exclusion_8290.py` ROW (the 2026-12-07 sweep —
 its own words: `AT THE 2026-12-07 SWEEP HEAD`) — NOT the header block, which states the same
@@ -830,7 +830,7 @@ one wave of the slow-leg wall is 9.16 m on the
 committed map's PROJECTION (`slow_wall_projection()`'s 7.16 m max leg + 2.0 m setup = 9.16 m/wave — ⛔ not the
 measured p50, which the row above puts at 8.9 m; a projection is not a measurement and this file does
 not conflate them), so its capped band is 2 × 9.16 m ≈ 18.31 m, still narrower than
-the fast band at 19 shards / cap 5 (4 waves × (16.2167 m + 2.0 m setup) ≈ 72.87 m), so it does not become the run's widest leg. **The wall
+the fast band at 19 shards / cap 5 (4 waves × (16.2267 m + 2.0 m setup) ≈ 72.91 m), so it does not become the run's widest leg. **The wall
 guard measures that band, not the per-leg share**: `slow_wall_projection()` takes the job's
 `max-parallel` and reports `waves x (max leg + setup)` — `7.16 m` max leg + `2.0 m` setup =
 `9.16 m`/wave → 2 × 9.16 m ≈ **`18.31 m`** at cap 3 over 6 legs from the committed `durations` map (at #16443's 5-leg
@@ -954,7 +954,7 @@ add one, correct it in the same change — nothing reads THESE comments, so noth
 (a `path:line` citation in a comment IS read: `tests/test_ci_selection.py` grades one). If
 a shard's wall grows, the accepted regression grows with it, because each added wave costs one
 shard wall: recompute `waves × wall` for each capped matrix (at the shipped 19 / 6 / 4 × 5 / 3 / 1:
-fast `4 × (16.2167 m + 2.0 m setup) ≈ 72.87 m` (`ceil(19/5)` = 4 waves at `fast_shards: 19`, worst shard ~973.0 s —
+fast `4 × (16.2267 m + 2.0 m setup) ≈ 72.91 m` (`ceil(19/5)` = 4 waves at `fast_shards: 19`, worst shard ~973.6 s —
 read it off the band pin below, not the 3-wave reading `ceil(9/3)` an earlier 9-shard shape gave),
 slow `2 × 9.16 m ≈ 18.31 m` (the `7.16 m` max leg + `2.0 m` setup allowance; take the product on
 the HIGHER-PRECISION leg, not a 2-dp one — the same ROUNDED-SUM trap the
