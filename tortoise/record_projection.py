@@ -12419,6 +12419,8 @@ class ReplayReport:
     no_effects: list[str] = field(default_factory=list)
     first_seq: int = 0
     last_seq: int = 0
+    # The writer still holds the turn locks while measuring the journal.
+    _turn_recovery_deadline: float | None = field(default=None, repr=False, compare=False)
 
     def __str__(self) -> str:  # pragma: no cover - cosmetic
         return (f"replayed {self.events} journal records → {self.statements} "
@@ -13428,6 +13430,33 @@ LIMIT 1
 _TURN_PROBE_INTERVAL = 0.25
 
 
+def _tighten_turn_timeout(cursor: Any, remaining_ms: int) -> str:
+    """Apply a transaction-local bound without lengthening a shorter timeout."""
+    cursor.execute(
+        "SELECT setting, set_config('statement_timeout', "
+        "LEAST(NULLIF(setting::int, 0), %s)::text, true) "
+        "FROM pg_catalog.pg_settings WHERE name = 'statement_timeout'",
+        (remaining_ms,))
+    row = cursor.fetchone()
+    return row["setting"] if isinstance(row, Mapping) else row[0]
+
+
+def _prepare_turn_meter(cursor: Any, deadline: float) -> bool:
+    """Inside the meter savepoint, yield to waiters and cap the optional read."""
+    def bound_step() -> bool:
+        budget = int(min(_TURN_PROBE_INTERVAL, deadline - time.monotonic()) * 1000)
+        if budget <= 0:
+            return False
+        _tighten_turn_timeout(cursor, budget)
+        return True
+
+    # The probe itself can stall. Charge its elapsed time to the same deadline.
+    if not bound_step():
+        return False
+    cursor.execute(_TURN_LOCK_WAITER_SQL)
+    return cursor.fetchone() is None and bound_step()
+
+
 @dataclass
 class _TurnRecovery:
     """One lock-hold budget across the retry, remaining chunks and journal."""
@@ -13443,24 +13472,23 @@ class _TurnRecovery:
         now = time.monotonic()
         if now >= self.deadline:
             raise self.error from self.cause
-        if now < self.next_probe:
+        probe = now >= self.next_probe
+        # The first retry needs its SQL bound even before the next lock poll.
+        if not probe and self.original_timeout is not None:
             return
-        self.next_probe = now + _TURN_PROBE_INTERVAL
         try:
-            cursor.execute(_TURN_LOCK_WAITER_SQL)
-            waiting = cursor.fetchone() is not None
+            waiting = False
+            if probe:
+                self.next_probe = now + _TURN_PROBE_INTERVAL
+                cursor.execute(_TURN_LOCK_WAITER_SQL)
+                waiting = cursor.fetchone() is not None
             # A statement can start just before the next probe. Reserve that
             # interval and never lengthen an existing shorter timeout.
             remaining = int((self.deadline - time.monotonic() - _TURN_PROBE_INTERVAL) * 1000)
             if not waiting and remaining > 0:
-                cursor.execute(
-                    "SELECT setting, set_config('statement_timeout', "
-                    "LEAST(NULLIF(setting::int, 0), %s)::text, true) "
-                    "FROM pg_catalog.pg_settings WHERE name = 'statement_timeout'",
-                    (remaining,))
-                row = cursor.fetchone()
+                previous = _tighten_turn_timeout(cursor, remaining)
                 if self.original_timeout is None:
-                    self.original_timeout = row["setting"] if isinstance(row, Mapping) else row[0]
+                    self.original_timeout = previous
                 return
         except Exception:
             _LOGGER.warning("cannot bound turn recovery — retrying whole write")
@@ -13889,6 +13917,8 @@ def replay(records: Sequence[Mapping[str, Any]], conn: Any, *, org_id: str,
         cursor.execute("SELECT set_config('statement_timeout', %s, true)",
                        (recovery.original_timeout,))
     report = ReplayReport(events=len(records), statements=0)
+    if recovery is not None:
+        report._turn_recovery_deadline = recovery.deadline
     for statement in plan:
         if _JOURNAL_INSERT_PREFIX in statement.sql:
             continue

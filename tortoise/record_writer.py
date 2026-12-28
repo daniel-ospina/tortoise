@@ -3342,6 +3342,7 @@ class RecordWriter:
             first_seq=watermark_first,
             n_records=len(records),
             position=position,
+            recovery_deadline=getattr(report, "_turn_recovery_deadline", None),
         )
 
         return RecordWrite(
@@ -3366,6 +3367,7 @@ def _measure_written_bytes(
     first_seq: int,
     n_records: int,
     position: bool,
+    recovery_deadline: float | None = None,
 ) -> postgres_bytes.WrittenRows | None:
     """Measure the STORED bytes of the rows this write just created (#12762).
 
@@ -3411,11 +3413,16 @@ def _measure_written_bytes(
     if not position or n_records <= 0:
         return None
     try:
+        options = {}
+        if recovery_deadline is not None:
+            options["prepare"] = lambda cur: record_projection._prepare_turn_meter(
+                cur, recovery_deadline)
         return postgres_bytes.measure_written_rows(
             conn,
             org_id=org_id,
             graph_id=graph_id,
             seqs=range(first_seq, first_seq + n_records),
+            **options,
         )
     except Exception:  # never fail a write for a meter
         _logger.debug(

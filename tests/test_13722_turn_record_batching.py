@@ -498,8 +498,13 @@ def test_slow_singleton_leaves_only_remaining_budget_for_next_insert(monkeypatch
     conn = _SplittingConnection(fail_point_row_count=insert)
     rp.replay([carrier], conn, org_id=_ORG, graph_id=_GRAPH,
               position=False, adaptive_turn_batches=True)
-    budget, = [params[0] for sql, params in conn.executed
-               if sql.startswith("SELECT setting, set_config(")]
+    bounds = [(i, params[0]) for i, (sql, params) in enumerate(conn.executed)
+              if sql.startswith("SELECT setting, set_config(")]
+    inserts = [i for i, (sql, _) in enumerate(conn.executed)
+               if sql.startswith("INSERT INTO public.point ")]
+    (initial, first_budget), (later, budget) = bounds
+    assert inserts[0] < initial < inserts[1] < later < inserts[2]
+    assert 5700 <= first_budget <= 5750
     assert 1400 <= budget <= 1450
     assert conn.executed[-1] == ("SELECT set_config('statement_timeout', %s, true)", ("5000",))
 
