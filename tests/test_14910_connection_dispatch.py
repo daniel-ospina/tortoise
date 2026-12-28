@@ -4370,6 +4370,8 @@ class TestGroundedContainmentAndDeclaredDispatch14910:
     @pytest.mark.parametrize("later", [
         "It is not included.",
         "It is no longer included.",
+        "It used to be included.",
+        "Never included.",
         "Maybe.",
         "Usually.",
     ])
@@ -5912,6 +5914,40 @@ def test_zero_quantity_grounding_dispatch_parity(quantity, part):
 @pytest.mark.parametrize("denial", [
     "Basic: Not included.",
     "Basic: Never included.",
+    "Basic: Currently not included.",
+    "Basic: Is not included.",
+    "Basic: Was never included.",
+    "Basic: Removed.",
+    "Basic: It has since been removed.",
+    "Basic: It hasn’t ever been included.",
+    "Basic: It won't ever be included.",
+    "Basic: It’s since been removed.",
+    "Basic: It’ll never be included.",
+    "Basic: That’s since been dropped.",
+    "Basic: They’ve never been included.",
+    "Basic: Has it since been removed?",
+    "Basic: Is it sold separately?",
+    "Basic: There is no feature included.",
+    "Basic: Is there any feature included?",
+    "Basic: Upgrade required.",
+    "Basic: Upgrade required by Friday.",
+    "Basic: Separate license required for enterprise.",
+    "Basic: Separate license required.",
+    "Basic: Extra fee required.",
+    "Basic: Paid add-on.",
+    "Basic: Requires a paid upgrade.",
+    "Basic: It requires an upgrade.",
+    "Basic: An upgrade is required.",
+    "Basic: A separate license is required.",
+    "Basic: An extra fee is required.",
+    "Basic: Is an upgrade required?",
+    "Basic: Is an additional fee required?",
+    "Upgrade required.",
+    "Basic: Has this feature since been removed?",
+    "Basic: The feature's been removed.",
+    "Basic: Isn't it included?",
+    "Basic: The feature was never included.",
+    "Basic: Not even included.",
     "Basic: Correction. Not included.",
     "Basic: Correction. Nope.",
     "Basic: Nope.",
@@ -5925,6 +5961,31 @@ def test_zero_quantity_grounding_dispatch_parity(quantity, part):
 ])
 def test_untagged_parent_header_preserves_correction(raw, intro, outsider, denial):
     correction = denial + (" Payroll closes Friday." if outsider else "")
+    _assert_parent_correction(raw, intro, outsider, correction)
+
+
+@pytest.mark.parametrize("raw", [False, True])
+@pytest.mark.parametrize("intro", ["Basic includes SSO.", "Basic actually includes SSO."])
+@pytest.mark.parametrize("correction", [
+    "Basic: Not included, Payroll: Closes Friday.",
+    "Basic: Upgrade required. Payroll: Closes Friday.",
+    "Payroll: Closes Friday. Basic: Upgrade required.",
+    "Payroll: Closes Friday, Basic: Not included.",
+    "Basic: Support hours are 9 to 5. Payroll: Closes Friday. Basic: Upgrade required.",
+    "Basic: Support hours are 9 to 5. Payroll: Closes Friday. Basic: Nope.",
+    "Payroll: Support hours are 9 to 5, Basic: Not included, Payroll: Closes Friday.",
+    "Payroll: Closes Friday, Basic: Nope.",
+    "Payroll: Closes Friday; Basic: Nope.",
+    "Payroll: Closes Friday — Basic: Upgrade required.",
+    "Payroll: Closes Friday – Ｂａｓｉｃ： Not included.",
+    "It is not included in Payroll.",
+    "Correction: It is not included in Payroll.",
+])
+def test_parent_correction_beside_outsider_heading(raw, intro, correction):
+    _assert_parent_correction(raw, intro, True, correction)
+
+
+def _assert_parent_correction(raw, intro, outsider, correction):
     batch = _containment_fixture(intro, payroll=outsider)
     turns = [intro, correction] if raw else None
     if not raw:
@@ -5960,6 +6021,54 @@ def test_untagged_parent_header_preserves_correction(raw, intro, outsider, denia
     ("Basic: Not every shipment arrives Friday.", False),
     ("Basic: Not every delivery arrives Friday.", False),
     ("Basic: Not every provider responds Friday.", False),
+    ("Basic: Not every order is shipped.", False),
+    ("Basic: Not every order has since been shipped.", False),
+    ("Basic: Not every package is delivered.", False),
+    ("Basic: Not every option is offered.", False),
+    ("Basic: Not all orders are shipped.", False),
+    ("Basic: The order was removed.", False),
+    ("Basic: Currently not included in Payroll.", True),
+    ("Payroll: Upgrade required.", True),
+    ("Payroll: Not included.", True),
+    ("Payroll: It is not included.", True),
+    ("Basic: Support hours are 9 to 5. Payroll: Upgrade required.", True),
+    ("Payroll: Upgrade required. Basic: Support hours are 9 to 5.", True),
+    ("Basic: Support hours are 9 to 5. Payroll: Not included.", True),
+    ("Basic: Support hours are 9 to 5. Payroll: Upgrade required. Not included.", True),
+    ("Basic: Support hours are 9 to 5, Payroll: Upgrade required.", True),
+    ("Basic: Support hours are 9 to 5. Payroll: Closes Friday. Correction: Not included.", True),
+    ("Payroll: Closes Friday. It is not included.", True),
+    ("Payroll: It is not included. Basic: Support hours are 9 to 5.", True),
+    ("Ｐａｙｒｏｌｌ： It is not included. Basic: Support hours are 9 to 5.", True),
+    ("Basic: Support hours are 9 to 5. Ｐａｙｒｏｌｌ： Not included.", True),
+] + [
+    (detail + (" Payroll closes Friday." if payroll else ""), payroll)
+    for detail in (
+        "Basic: Has every order been shipped?",
+        "Basic: Will the package be delivered?",
+        "Basic: Is the order shipped?",
+        "Basic: Isn't the package delivered?",
+        "Basic: Is the order available?",
+        "Basic: Never has every order been shipped.",
+        "Basic: There is no order shipped.",
+        "Basic: Is there any order shipped?",
+        "Basic: Support hours are 9 to 5.",
+        "Basic: Does support run on weekends?",
+        "Basic: Not every support ticket closes Friday.",
+        "Basic: Every order requires approval.",
+        "Basic: The package costs extra.",
+        "Basic: An order approval is required.",
+        "Basic: Order approval required.",
+        "Basic: Order approval required by Friday.",
+        "Basic: Is order approval required?",
+        "Basic: The order's been shipped.",
+        "Basic: The package'll be delivered.",
+        "Basic: Basic's order is shipped.",
+        "Basic: The order's not included.",
+        "Basic: The package'll never be delivered.",
+        "Basic: Basic's only order is not shipped.",
+    )
+    for payroll in (False, True)
 ])
 def test_parent_description_does_not_contest_the_part(raw, detail, payroll):
     intro = "Basic includes SSO."
@@ -5969,12 +6078,14 @@ def test_parent_description_does_not_contest_the_part(raw, detail, payroll):
         assert _grounded(batch)
     out = dispatch_connections(batch, source_turns=[intro, detail] if raw else None)
     assert _edges(out) == {("Basic", "SSO")}
+    assert not any(d["src"] == "SSO" and "isolated correction" in d["evidence"]
+                   for d in out["decisions"])
 
 
 @pytest.mark.parametrize("raw", [False, True])
-def test_parent_followup_cache_respects_other_entities(raw):
+@pytest.mark.parametrize("detail", ["Not every Payroll run is bundled.", "Not included in Payroll."])
+def test_parent_followup_cache_respects_other_entities(raw, detail):
     intro = "Basic includes SSO."
-    detail = "Not every Payroll run is bundled."
     # The bare turn and the header body have identical text but different entity scope.
     turns = [intro, detail, f"Basic: {detail}"]
     batch = _containment_fixture(intro, payroll=True)

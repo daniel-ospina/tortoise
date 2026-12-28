@@ -540,36 +540,27 @@ def test_untrusted_entity_text_cannot_inject_a_source_passage():
 
 
 def test_choice_batch_groups_by_scope_and_fails_closed():
-    import json
+    count = 5
+    shared = [_question(i) for i in range(count)]
+    markers = [f"Private passage {i}." for i in range(count)]
+    distinct = [(iid, f'{text}\n"{marker}"', labels)
+                for (iid, text, labels), marker in zip(shared, markers, strict=True)]
 
-    a = ("part_of:SSO",
-         'Endpoints: ["SSO"]\nSource passage:\n"Basic includes SSO."',
-         ["Basic", "none"])
-    b = ("part_of:SSO2",
-         'Endpoints: ["SSO2"]\nSource passage:\n"Pro includes SSO2."',
-         ["Pro", "none"])
+    def confirm(questions):
+        model = _ChoiceModel()
+        results = llm_choice.confirm_batch([(*q, "Basic") for q in questions], model=model)
+        assert set(results) == {q[0] for q in questions}
+        assert all(label == "Basic" and meta["stage2_confirmed"] for label, meta in results.values())
+        return model.calls
 
-    class TwoScopes:
-        def __init__(self):
-            self.calls: list[str] = []
+    # Even passages differing only in their last unit must never share a prompt.
+    scopes = [[m for m in markers if m in call["user"]] for call in confirm(distinct)]
+    assert sorted(scopes) == sorted([[m] for m in markers])
+    calls = confirm(shared)
+    assert len(calls) == 1
+    assert len(_sheet_ids(**calls[0])) == count
 
-        def complete(self, *, system, user, max_tokens):
-            self.calls.append(user)
-            if "Independently verify" not in system:
-                return "Basic"
-            quote = ("Basic includes SSO." if "Basic includes SSO." in user
-                     else "Pro includes SSO2.")
-            label = quote.split()[0]
-            return json.dumps({"results": [{
-                "id": "P1", "label": label, "unit": 1, "quote": quote}]})
-
-    model = TwoScopes()
-    results = llm_choice.confirm_batch([(*a, "Basic"), (*b, "Pro")], model=model)
-    assert results["part_of:SSO"][0] == "Basic"
-    assert results["part_of:SSO2"][0] == "Pro"
-    assert len(model.calls) == 2
-    assert all(("Basic includes SSO." in call) != ("Pro includes SSO2." in call)
-               for call in model.calls)
+    a, b = distinct[:2]
 
     class NoCall:
         def complete(self, **kwargs):
@@ -589,7 +580,7 @@ def test_choice_batch_groups_by_scope_and_fails_closed():
             raise TimeoutError("budget stop")
 
     stopper = Stops()
-    stopped = llm_choice.confirm_batch([(*a, "Basic"), (*b, "Pro")], model=stopper)
+    stopped = llm_choice.confirm_batch([(*a, "Basic"), (*b, "Basic")], model=stopper)
     assert stopper.calls == 1
     assert all(meta.get("budget_exhausted") for _, meta in stopped.values())
 

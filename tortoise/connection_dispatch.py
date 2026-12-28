@@ -114,6 +114,7 @@ from collections.abc import Set as AbstractSet
 from dataclasses import dataclass, field
 from enum import Enum, auto
 from functools import cache
+from itertools import pairwise
 from typing import Any
 
 from .relation_guards import (
@@ -2354,6 +2355,13 @@ def _source_surrounding_sentences(
     return pt_single.sentences, pt_single.sentences
 
 
+_SUBJECT_MODIFIERS = frozenset({
+    "now", "also", "still", "currently", "already", "actually",
+    "does", "do", "did", "not", "never", "no", "longer",
+    "really", "always", "just", "even", "the", "a", "an",
+})
+
+
 def _is_other_container_exclusion(
     stoks_seq: Sequence[str],
     part_name: object,
@@ -2365,11 +2373,6 @@ def _is_other_container_exclusion(
     p_spans = _contiguous_entity_spans(stoks_seq, part_name)
     if not p_spans or _contiguous_entity_spans(stoks_seq, container_name):
         return False
-    subj_modifiers = frozenset({
-        "now", "also", "still", "currently", "already", "actually",
-        "does", "do", "did", "not", "never", "no", "longer",
-        "really", "always", "just", "even", "the", "a", "an",
-    })
     subj_pronouns = frozenset({
         "it", "they", "this", "that", "we", "i",
         "he", "she", "you", "there", "who", "which",
@@ -2385,7 +2388,7 @@ def _is_other_container_exclusion(
             continue
         subj = [
             t for t in stoks_seq[:vi]
-            if t not in subj_modifiers and not t.endswith("ly")
+            if t not in _SUBJECT_MODIFIERS and not t.endswith("ly")
         ]
         if subj and not any(t in subj_pronouns for t in subj):
             return True
@@ -2572,13 +2575,17 @@ def _text_is_contested(text: str) -> bool:
     )
 
 
+_CONTAINMENT_PARTICIPLES = frozenset({
+    "included", "contained", "bundled", "embedded", "comprised",
+    "shipped", "delivered", "provided", "offered",
+})
 _FOLLOWUP_CONTEST_CUES: frozenset[str] = (
     _FAST_VERB_CUES
+    | _CONTAINMENT_PARTICIPLES
     | _FAST_PREP_SINGLE
     | _GENERIC_PART_NOUNS
     | frozenset({
-        "included", "contained", "bundled", "embedded", "comprised",
-        "shipped", "delivered", "provided", "offered", "part", "member",
+        "part", "member",
         "true", "right", "correct", "available", "supported",
         "longer", "anymore", "case", "mistake", "apply", "applies",
         "exist", "exists", "belongs", "belong",
@@ -2624,6 +2631,29 @@ _TRANSITIVE_CONTEST_VERBS: frozenset[str] = frozenset({
 })
 
 
+_FINITE_AUXILIARIES = frozenset({
+    "is", "are", "was", "were", "am", "has", "have", "had", "do", "does", "did",
+    "will", "would", "can", "cannot", "could", "shall", "should", "may", "might", "must",
+})
+_CLITIC_AUX_TOKENS = frozenset({"'s", "'re", "'ll", "'ve", "'d", "'m"})
+_FOLLOWUP_AUX = _FINITE_AUXILIARIES | _CLITIC_AUX_TOKENS
+_ENTITLEMENT_SUBJECTS = _ENTITLEMENT_STANDALONE_WORDS | _ENTITLEMENT_OBJECT_NOUNS | {"separate", "additional"}
+_FOLLOWUP_PREDICATES = (
+    _FOLLOWUP_AUX | _PASSIVE_AUX | _FAST_VERB_CUES | _CONTAINMENT_PARTICIPLES
+    | _TRANSITIVE_CONTEST_VERBS | _ENTITLEMENT_COST_VERBS | (_ENTITLEMENT_REQUIRE_VERBS - {"required"}) | {"used"}
+)
+_FOLLOWUP_SUBJECT_HEADS = _PART_REF_ANAPHORA | _GENERIC_PART_NOUNS | {"they", "these", "those", "we", "i", "one"}
+_FOLLOWUP_SUBJECT_WORDS = (
+    _FOLLOWUP_ELLIPTICAL_ALLOWED | _FOLLOWUP_SUBJECT_HEADS | _FOLLOWUP_NEGATIONS | _FOLLOWUP_MODAL_HEDGES
+    | _REL_CLAUSE_LEAD_ADVERBS | _SUBJECT_MODIFIERS | {"since", "ever", "once", "there", "any"}
+)
+_FOLLOWUP_STOPS = _FAST_STOP_WORDS - _FOLLOWUP_NEGATIONS - _FOLLOWUP_MODAL_HEDGES
+_INVERTED_PREDICATE_STOPS = (
+    _FOLLOWUP_PREDICATES | _FOLLOWUP_CONTEST_CUES | _FOLLOWUP_STOPS
+    | _ENTITLEMENT_STANDALONE_WORDS | _ENTITLEMENT_OBJECT_NOUNS | {"required"}
+)
+
+
 def _split_clauses_with_tokens(
     chunk: str,
     anchors: frozenset[str] = frozenset(),
@@ -2641,14 +2671,60 @@ def _split_clauses(text: str) -> list[str]:
     return [c.strip() for c in _CLAUSE_SPLIT_RE.split(normalised) if c and c.strip()]
 
 
+def _subject_tokens(toks: list[str]) -> list[str]:
+    """Expose clitic auxiliaries locally, preserving possessives in noun phrases."""
+    result = []
+    for i, tok in enumerate(toks):
+        stem, _, ending = tok.rpartition("'")
+        suffix = "'" + ending
+        if stem and suffix in _CLITIC_AUX_TOKENS and (
+            suffix != "'s" or stem in {"it", "that", "this", "they", "we", "i", "there"}
+            or (i + 1 < len(toks) and toks[i + 1] in _PASSIVE_AUX | {"not", "never"})
+        ):
+            result.extend((stem, suffix))
+        else:
+            result.append(tok)
+    return result
+
+
+def _subject_is_allowed(span: list[str], container: str, extra: frozenset[str] = frozenset()) -> bool:
+    if container:
+        span = span.copy()
+        for start, end in reversed(_contiguous_entity_spans(span, container)):
+            del span[start:end]
+    return all(t in _FOLLOWUP_SUBJECT_WORDS or t in extra or t.endswith("ly") for t in span)
+
+
 def _clause_has_contest_signal(
     clause: str,
     delim: str = "",
     extra_cues: Sequence[str] | frozenset[str] = (),
+    *, container: str = "",
 ) -> bool:
     toks = _raw_token_seq(clause)
     if not toks:
         return False
+    words = _subject_tokens(toks) if any("'" in t for t in toks) else toks
+    verb = next((i for i, t in enumerate(words) if t in _FOLLOWUP_PREDICATES), None)
+    if verb is None and "required" in words and not _subject_is_allowed(
+            words[:words.index("required")], container, _ENTITLEMENT_SUBJECTS):
+        return False
+    if verb is not None:
+        pre = words[:verb]
+        extra = _ENTITLEMENT_SUBJECTS if "required" in words[verb + 1:] else frozenset()
+        if pre and not _subject_is_allowed(pre, container, extra):
+            return False
+        # Inversion puts the subject after the auxiliary, even after "never" or "there".
+        has_head = any(t in _FOLLOWUP_SUBJECT_HEADS for t in pre) or bool(
+            pre and container and _contiguous_entity_spans(pre, container))
+        if not has_head and words[verb] in _FOLLOWUP_AUX:
+            rest = words[verb + 1:]
+            if rest and rest[0] == "not":
+                rest = rest[1:]
+            if rest and rest[0] not in {"it", "they", "we", "i"}:
+                end = next((i for i, t in enumerate(rest) if t in _INVERTED_PREDICATE_STOPS), len(rest))
+                if not _subject_is_allowed(rest[:end], container, extra):
+                    return False
     allowed_after_verb = _OBJECT_ANAPHORS | {"in", "on", "for", "by", "with"}
     if any(
         tok in _FAST_VERB_CUES
@@ -2678,25 +2754,12 @@ def _clause_has_contest_signal(
         or any(_cue_prefix_match(t, c) for c in extra_cues)
         for t in toks
     )
-    removal_stops = (
-        _FAST_STOP_WORDS
-        - _FOLLOWUP_NEGATIONS
-        - _FOLLOWUP_MODAL_HEDGES
-        - _FOLLOWUP_RETRACTION_WORDS
-    )
-    has_removal = any(t in removal_stops for t in toks)
-    has_retraction = any(t in _FOLLOWUP_RETRACTION_WORDS for t in toks) and not any(
-        toks[k] == "to" and k + 1 < len(toks) for k in range(len(toks))
-    )
-    has_used_to = any(
-        toks[k] == "used" and k + 1 < len(toks) and toks[k + 1] == "to"
-        for k in range(len(toks))
-    )
+    has_removal = not (_FOLLOWUP_STOPS - _FOLLOWUP_RETRACTION_WORDS).isdisjoint(toks)
+    has_retraction = not _FOLLOWUP_RETRACTION_WORDS.isdisjoint(toks) and "to" not in toks[:-1]
+    has_used_to = ("used", "to") in pairwise(toks)
     has_modal = any(t in _FOLLOWUP_MODAL_HEDGES for t in toks)
     has_neg = any(t in _FOLLOWUP_NEGATIONS for t in toks)
-    if _has_entitlement_restriction(toks, clause):
-        return True
-    if has_removal or has_retraction:
+    if has_removal or has_retraction or _has_entitlement_restriction(toks, clause):
         return True
     if has_used_to and has_cue:
         return True
@@ -2715,10 +2778,7 @@ def _followup_has_contest_signal(
     extra_cues: Sequence[str] | frozenset[str] = (),
 ) -> bool:
     """True when ANY clause of a follow-up sentence structurally contests the prior claim."""
-    clauses = _split_clauses(chunk)
-    if not clauses:
-        return False
-    return any(_clause_has_contest_signal(cl, delim, extra_cues) for cl in clauses)
+    return any(_clause_has_contest_signal(cl, delim, extra_cues) for cl in _split_clauses(chunk))
 
 
 def _sentence_qualifies_followup(
@@ -2740,20 +2800,32 @@ def _sentence_qualifies_followup(
         return False
     if _starts_with_opener(clow_body, _ELLIPTICAL_CONTINUATION_OPENERS):
         return True
-    if (_starts_with_opener(clow_body, _BARE_ANAPHOR_OPENERS)
-            and _followup_has_contest_signal(clow_body, delim, extra_cues)):
-        return True
-    if (
-        _starts_with_opener(clow_body, _SPEAKER_ANAPHOR_OPENERS)
-        and bool(set(_raw_token_seq(clow_body)) & _OBJECT_ANAPHORS)
-        and _followup_has_contest_signal(clow_body, delim, extra_cues)
-    ):
-        return True
-    if (
-        _has_entitlement_restriction(_raw_token_seq(clow_body), clow_body)
-    ):
+    toks = _raw_token_seq(clow_body)
+    candidate = (_starts_with_opener(clow_body, _BARE_ANAPHOR_OPENERS)
+                 or (_starts_with_opener(clow_body, _SPEAKER_ANAPHOR_OPENERS) and bool(set(toks) & _OBJECT_ANAPHORS))
+                 or _has_entitlement_restriction(toks, clow_body))
+    if candidate and _followup_has_contest_signal(clow_body, delim, extra_cues):
         return True
     return allow_bare_fragment and (clow_body.strip(_SENT_STRIP_CHARS) in _BARE_FRAGMENT_PHRASES)
+
+
+def _scoped_sentences(
+    text: str, others: Iterable[str], *, parent: str = "", headed: bool = False,
+) -> Iterable[tuple[str, str, bool]]:
+    """A registered heading owns subsequent clauses and sentences until the next heading."""
+    keys = {_norm_anchor_key(name) for name in others} | ({parent} if parent else set())
+    owner = parent if headed else None
+    for sc, sd in _split_sentences(text, initialism_boundaries=True):
+        norm, start = _normalize_width(sc), 0
+        for match in re.finditer(r"(?:^|[,;—–])([^:,;—–]+):", norm):
+            key = _norm_anchor_key(match[1])
+            if key not in keys:
+                continue
+            if owner in (None, parent) and (segment := norm[start:match.start()].strip()):
+                yield segment, sd, owner == parent
+            owner, start = key, match.end()
+        if owner in (None, parent) and (segment := norm[start:].strip()):
+            yield segment, sd, owner == parent
 
 
 def _followup_vetoes_fast_path(
@@ -2770,12 +2842,9 @@ def _followup_vetoes_fast_path(
         return any(name and _contains_anchor(seg, name) for name in other_entities)
 
     def _clauses_after_discourse(sc_clean: str) -> list[str]:
-        sc_body = (
-            _DISCOURSE_STRIP_RE.sub("", sc_clean).strip()
-            if _starts_with_opener(_normalize_width_and_fold(sc_clean), _DISCOURSE_OPENERS)
-            else sc_clean
-        ) or sc_clean
-        return _split_clauses(sc_body)
+        if _starts_with_opener(_normalize_width_and_fold(sc_clean), _DISCOURSE_OPENERS):
+            sc_clean = _DISCOURSE_STRIP_RE.sub("", sc_clean).strip() or sc_clean
+        return _split_clauses(sc_clean)
 
     m = _CORRECTION_PREFIX_RE.match(raw)
     if m:
@@ -2788,18 +2857,10 @@ def _followup_vetoes_fast_path(
                 if not sc_clean:
                     continue
                 clauses = _clauses_after_discourse(sc_clean)
-                seen_other = False
                 for ci, cl in enumerate(clauses):
                     if _mentions_other(cl):
-                        seen_other = True
-                        continue
-                    if seen_other:
-                        continue
-                    eff_d = (
-                        (sd or ("?" if _is_question_text(cl) else ""))
-                        if ci == len(clauses) - 1
-                        else ""
-                    )
+                        break
+                    eff_d = (sd or ("?" if _is_question_text(cl) else "")) if ci == len(clauses) - 1 else ""
                     cl_low = _normalize_width_and_fold(cl).replace("\u2019", "'").strip()
                     words = re.findall(r"[a-z]+", cl_low)
                     if (
@@ -2816,10 +2877,7 @@ def _followup_vetoes_fast_path(
                     ):
                         return True
         return False
-    for chunk, delim in _split_sentences(raw, initialism_boundaries=True):
-        sc_clean = chunk.strip()
-        if not sc_clean:
-            continue
+    for sc_clean, delim, _ in _scoped_sentences(raw, other_entities):
         clauses = _clauses_after_discourse(sc_clean)
         for ci, cl in enumerate(clauses):
             if _mentions_other(cl):
@@ -2959,7 +3017,7 @@ def _prepare_source_turns(
                 ck_full = (ck + ("?" if _is_question_text(delim) else "")) if ck else ""
                 stoks = frozenset(_raw_token_seq(chunk))
                 s_anaph = bool(stoks & turn_anaphora)
-                s_contested = _sentence_is_contested(chunk, delim)
+                s_contested = _sentence_is_contested(chunk, delim) or bool(stoks & _ENTITLEMENT_REQUIRE_VERBS)
                 sc_norm = _norm_ws_fold(chunk)
                 cached_sent = (ck_full, stoks, s_contested, s_anaph, sc_norm)
                 sent_cache[cache_key] = cached_sent
@@ -4089,24 +4147,28 @@ def _assess_containment_pair(
             return True, signal or zero or subordinate, bool(others - parent_names)
         correction = zero or subordinate
         if has_c and not has_p and not declared:
-            header, separator, body = _normalize_width(text).partition(":")
-            if separator and _norm_anchor_key(header) == c:
-                # A separate denial still contests the pair, but a clause
-                # about another registered entity cannot supply that denial.
-                correction = correction or index.follows(body.strip(), cues, tuple(sorted(others)))
-            else:
-                correction = correction or any(
-                    _starts_with_opener(_norm_ws_fold(sc), _ELLIPTICAL_CONTINUATION_OPENERS)
-                    or (_contains_anchor(sc, c) and (
-                        _followup_has_contest_signal(sc, sd) or (tagged and _sentence_is_contested(sc, sd))))
-                    or (_cand_sentence_relates_to_part(sc, sd, _raw_tokens(sc))
-                        and (_contains_anchor(sc, c) or bool(_raw_tokens(sc) & _FOLLOWUP_CONTEST_CUES)))
-                    for sc, sd in _split_sentences(text, initialism_boundaries=True))
+            for sc, sd, headed in _scoped_sentences(text, others, parent=c):
+                if correction:
+                    break
+                anchored = headed or _contains_anchor(sc, c)
+                if anchored:
+                    correction = (headed and index.follows(sc + sd, cues, tuple(sorted(others)))) or any(
+                        _clause_has_contest_signal(cl, sd, container=c)
+                        for cl in _split_clauses(sc) if not (index.mentions(cl) - pair))
+                if not headed and not correction:
+                    correction = (
+                        _starts_with_opener(_norm_ws_fold(sc), _ELLIPTICAL_CONTINUATION_OPENERS)
+                        or (anchored and tagged and _sentence_is_contested(sc, sd))
+                        or (_cand_sentence_relates_to_part(sc, sd, _raw_tokens(sc))
+                            and (anchored or bool(_raw_tokens(sc) & _FOLLOWUP_CONTEST_CUES))))
         else:
+            if others and ":" in _normalize_width(text):
+                text = " ".join(sc + sd for sc, sd, _ in _scoped_sentences(text, others, parent=c))
             signal = _text_is_contested(text) or _has_entitlement_restriction(tokens, text)
             correction |= index.follows(text, cues) or (signal and (has_p or tagged or (has_c and anaphoric)))
         if others and not (has_p or has_c or tagged) and not anaphoric:
-            return False, False, False
+            correction = correction and any(index.follows(sc, cues) for sc, _ in _split_sentences(text)
+                                            if not index.mentions(sc) and _raw_tokens(sc) & _ENTITLEMENT_REQUIRE_VERBS)
         if (others and not correction and not (has_p and has_c)
                 and not (has_p and others <= parent_names)):
             # A child mention is not evidence about the child's parent.
