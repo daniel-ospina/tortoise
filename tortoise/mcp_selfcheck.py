@@ -48,6 +48,7 @@ import json
 import os
 import re
 import shutil
+import sys
 import urllib.parse
 import warnings
 from collections import namedtuple
@@ -3249,7 +3250,18 @@ def _resolve_stdio_executable(
     return _resolve_on_path(command, child_env=child_env, probe_cwd=probe_cwd)
 
 
-def _parse_pip_exec_wrapper(second_line: bytes) -> tuple[str, tuple[str, ...]] | None:
+_UV_RELOCATABLE_HEAD_RE = re.compile(
+    r'^"\$\(dirname -- "\$\(realpath -- "\$0"\)"\)"/'
+    r"(?:'([^'/\\\x00]+)'|\"([^\"/\\\x00]+)\"|([^ \t'\"/\\\x00]+))"
+    r"(?:[ \t]+(.+))?$"
+)
+
+
+def _parse_pip_exec_wrapper(
+    second_line: bytes,
+    *,
+    script_path: Path | None = None,
+) -> tuple[str, tuple[str, ...], tuple[tuple[str, bool], ...]] | None:
     """Parse pip/uv's `'''exec' '<python>' [flags...] \"$0\" [\"$@\"]` line-2 wrapper."""
     import shlex
 
@@ -3278,6 +3290,35 @@ def _parse_pip_exec_wrapper(second_line: bytes) -> tuple[str, tuple[str, ...]] |
     head = rest[:m_suffix.start()].rstrip(" \t")
     if not head:
         return None
+    # ⛔ Recognize `uv venv --relocatable`'s exact relative launcher form:
+    # `'''exec' "$(dirname -- "$(realpath -- "$0")")"/'python' "$0" "$@"`
+    # resolving the sibling interpreter from the real script directory and
+    # requiring `dirname` + `realpath` on the child's PATH (#17674 R9).
+    m_reloc = _UV_RELOCATABLE_HEAD_RE.fullmatch(head)
+    if m_reloc is not None:
+        if script_path is None:
+            return None
+        py_name = m_reloc.group(1) or m_reloc.group(2) or m_reloc.group(3)
+        if not py_name or not _looks_like_python(py_name):
+            return None
+        extra_str = (m_reloc.group(4) or "").strip(" \t")
+        if extra_str:
+            try:
+                extra_tokens = shlex.split(extra_str)
+            except ValueError:
+                return None
+            flags = _extract_python_flags(extra_tokens)
+            if flags is None:
+                return None
+        else:
+            flags = ()
+        try:
+            real_dir = script_path.resolve(strict=True).parent
+        except (OSError, RuntimeError):
+            return None
+        if "\n" in str(real_dir):
+            return None
+        return str(real_dir / py_name), flags, (("dirname", True), ("realpath", True))
     try:
         exec_tokens = shlex.split(head)
     except ValueError:
@@ -3287,7 +3328,7 @@ def _parse_pip_exec_wrapper(second_line: bytes) -> tuple[str, tuple[str, ...]] |
     flags = _extract_python_flags(exec_tokens[1:])
     if flags is None:
         return None
-    return exec_tokens[0], flags
+    return exec_tokens[0], flags, ()
 
 
 def _is_main_guard(test: ast.expr) -> bool:
@@ -3441,6 +3482,7 @@ def _parse_shebang_line(
     second_line: bytes,
     *,
     allow_quoted_interpreter: bool = False,
+    script_path: Path | None = None,
 ) -> _ShebangLauncher | None:
     """Parse a `#!` header into a `_ShebangLauncher`, or None.
 
@@ -3479,12 +3521,16 @@ def _parse_shebang_line(
     if Path(outer).name == "sh":
         if len(tokens) > 1:
             return None
-        parsed = _parse_pip_exec_wrapper(second_line)
+        parsed = _parse_pip_exec_wrapper(second_line, script_path=script_path)
         if parsed is None:
             return None
-        py_cmd, flags = parsed
+        py_cmd, flags, helper_execs = parsed
         return _ShebangLauncher(
-            required_execs=((outer, False), (py_cmd, not _has_path_sep(py_cmd))),
+            required_execs=(
+                (outer, False),
+                *helper_execs,
+                (py_cmd, not _has_path_sep(py_cmd)),
+            ),
             python_cmd=py_cmd,
             python_flags=flags,
         )
@@ -3532,14 +3578,15 @@ def _parse_shebang_line(
         if Path(target).name == "sh":
             if idx + 1 < len(env_tokens):
                 return None
-            parsed = _parse_pip_exec_wrapper(second_line)
+            parsed = _parse_pip_exec_wrapper(second_line, script_path=script_path)
             if parsed is None:
                 return None
-            py_cmd, flags = parsed
+            py_cmd, flags, helper_execs = parsed
             return _ShebangLauncher(
                 required_execs=(
                     (outer, False),
                     (target, not _has_path_sep(target)),
+                    *helper_execs,
                     (py_cmd, not _has_path_sep(py_cmd)),
                 ),
                 python_cmd=py_cmd,
@@ -3653,8 +3700,10 @@ def _shebang_python(
         return None
     try:
         with resolved.open("rb") as fh:
-            first_line = fh.readline(512)
+            first_line = fh.readline(513)
             if first_line.startswith(b"#!"):
+                if len(first_line) > 512:
+                    return None
                 second_line = fh.readline(4096)
                 remaining_budget = max(0, _MAX_EXE_MAIN_BYTES + 1 - len(first_line) - len(second_line))
                 body_bytes: bytes | None = first_line + second_line + fh.read(remaining_budget)
@@ -3670,11 +3719,16 @@ def _shebang_python(
     # execve with ENOENT on `<interp>\r`), and NUL bytes truncate the header.
     if b"\r" in raw_first or b"\x00" in raw_first:
         return None
+    # ⛔ On macOS (XNU `exec_shell_imgact`), `#` terminates the physical `#!`
+    # line as a comment, so `#!.../project#1/bin/python` tries to exec
+    # `.../project` and fails with ENOENT (#17674 R9).
+    if sys.platform == "darwin" and b"#" in raw_first:
+        raw_first = raw_first.split(b"#", 1)[0]
     try:
         shebang = raw_first.decode("utf-8").strip(" \t")
     except UnicodeDecodeError:
         return None
-    launcher = _parse_shebang_line(shebang, second_line)
+    launcher = _parse_shebang_line(shebang, second_line, script_path=resolved)
     if launcher is None:
         return None
     return replace(launcher, invokes_bridge_main=_body_invokes_bridge_main(body_bytes))

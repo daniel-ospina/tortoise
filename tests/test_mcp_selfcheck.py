@@ -5968,3 +5968,99 @@ def test_non_bmp_and_nbsp_install_paths_verify_ok(project, tmp_path, monkeypatch
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_darwin_hash_in_direct_shebang_and_uv_relocatable_wrapper(
+        project, tmp_path, monkeypatch):
+    """#17674 R9: Darwin `#` in direct `#!` does not pass OK; `uv --relocatable` verifies OK and checks PATH helpers."""
+    import os
+    import venv
+
+    launcher_body = (
+        "import sys\n"
+        "from tortoise.mcp_bridge import main\n"
+        "if __name__ == '__main__':\n"
+        "    sys.exit(main())\n"
+    )
+
+    def _make_venv(name: str) -> Path:
+        venv_dir = tmp_path / name
+        venv.EnvBuilder(with_pip=False, symlinks=True).create(venv_dir)
+        site_pkgs = next(venv_dir.glob("lib/python*/site-packages"))
+        (site_pkgs / "tortoise").mkdir()
+        (site_pkgs / "tortoise" / "__init__.py").write_text("", encoding="utf-8")
+        (site_pkgs / "tortoise" / "mcp_bridge.py").write_text(
+            "def main():\n    return 0\n", encoding="utf-8"
+        )
+        return venv_dir
+
+    server = HTTPServer(("127.0.0.1", 0), _Ok)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        monkeypatch.setenv("TORTOISE_MCP_URL",
+                           f"http://127.0.0.1:{server.server_port}/mcp")
+        monkeypatch.setenv("TORTOISE_API_KEY", "tt_x-17674")
+        base_path = os.environ.get("PATH", "")
+
+        # 1a. On Darwin, `#` in a direct `#!` path truncates the interpreter line.
+        monkeypatch.setattr(mcp_selfcheck.sys, "platform", "darwin")
+        hash_venv = _make_venv("project#1")
+        hash_launcher = hash_venv / "bin" / "tortoise-mcp-bridge"
+        hash_launcher.write_text(f"#!{hash_venv / 'bin' / 'python'}\n{launcher_body}", encoding="utf-8")
+        hash_launcher.chmod(0o755)
+        monkeypatch.setenv("PATH", f"{hash_venv / 'bin'}{os.pathsep}{base_path}")
+        res_hash = harness_onboard.onboard("pi", project_dir=project, hooks=False)
+        assert not res_hash.ok
+        assert res_hash.verdict is not None
+        assert res_hash.verdict.status == mcp_selfcheck.RESOLVES_UNPROBED, res_hash.verdict.line()
+        assert not (project / "AGENTS.md").exists()
+
+        # 1b. Control: `Project#1 with spaces` uses `#!/bin/sh` + quoted line 2 -> OK on Darwin.
+        spaced_hash_venv = _make_venv("Project#1 with spaces")
+        spaced_hash_launcher = spaced_hash_venv / "bin" / "tortoise-mcp-bridge"
+        spaced_hash_launcher.write_text(
+            f"#!/bin/sh\n'''exec' '{spaced_hash_venv / 'bin' / 'python'}' \"$0\" \"$@\"\n' '''\n{launcher_body}",
+            encoding="utf-8",
+        )
+        spaced_hash_launcher.chmod(0o755)
+        proj_spaced = tmp_path / "proj-spaced-hash"
+        proj_spaced.mkdir()
+        (proj_spaced / ".git").mkdir()
+        monkeypatch.setenv("PATH", f"{spaced_hash_venv / 'bin'}{os.pathsep}{base_path}")
+        res_spaced = harness_onboard.onboard("pi", project_dir=proj_spaced, hooks=False)
+        assert res_spaced.ok, res_spaced.verdict.line() if res_spaced.verdict else "no verdict"
+        assert (proj_spaced / "AGENTS.md").exists()
+
+        # 2a. `uv venv --relocatable` wrapper verifies OK when dirname/realpath are on PATH.
+        reloc_venv = _make_venv("reloc-venv")
+        reloc_launcher = reloc_venv / "bin" / "tortoise-mcp-bridge"
+        reloc_launcher.write_text(
+            "#!/bin/sh\n"
+            "'''exec' \"$(dirname -- \"$(realpath -- \"$0\")\")\"/'python' \"$0\" \"$@\"\n"
+            "' '''\n"
+            + launcher_body,
+            encoding="utf-8",
+        )
+        reloc_launcher.chmod(0o755)
+        proj_reloc = tmp_path / "proj-reloc"
+        proj_reloc.mkdir()
+        (proj_reloc / ".git").mkdir()
+        monkeypatch.setenv("PATH", f"{reloc_venv / 'bin'}{os.pathsep}{base_path}")
+        res_reloc = harness_onboard.onboard("pi", project_dir=proj_reloc, hooks=False)
+        assert res_reloc.ok, res_reloc.verdict.line() if res_reloc.verdict else "no verdict"
+        assert (proj_reloc / "AGENTS.md").exists()
+
+        # 2b. Missing `dirname`/`realpath` on child PATH -> `command-missing`, no AGENTS.md.
+        proj_no_helpers = tmp_path / "proj-reloc-no-helpers"
+        proj_no_helpers.mkdir()
+        (proj_no_helpers / ".git").mkdir()
+        monkeypatch.setenv("PATH", str(reloc_venv / "bin"))
+        res_missing = harness_onboard.onboard("pi", project_dir=proj_no_helpers, hooks=False)
+        assert not res_missing.ok
+        assert res_missing.verdict is not None
+        assert res_missing.verdict.status == mcp_selfcheck.COMMAND_MISSING, res_missing.verdict.line()
+        assert not (proj_no_helpers / "AGENTS.md").exists()
+    finally:
+        server.shutdown()
+        server.server_close()
