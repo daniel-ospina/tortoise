@@ -78,7 +78,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal
 
-from tortoise.project_routing import checkout_roots
+from tortoise.project_routing import _read_git_path, checkout_roots
 
 #: The marker token.  A canonical marker is a column-0 comment line of the
 #: form ``# tortoise-hook-version: <int>`` (shell) or
@@ -401,15 +401,16 @@ def _record_hook_src_dir(home: Path | None = None) -> None:
         roots = checkout_roots(source)
         if next(roots, None) == source:
             main = next(roots, None)
-            if main is not None:
-                if not (main / "tortoise" / "__init__.py").is_file():
-                    logging.getLogger(__name__).warning(
-                        "Cannot record a durable hook source: %s has no Tortoise "
-                        "package. Run the hook installer from a stable Tortoise "
-                        "installation to refresh %s.", main, target,
-                    )
-                    return
+            git_dir = _read_git_path(source / ".git", b"gitdir: ")
+            if main is not None and (main / "tortoise" / "__init__.py").is_file():
                 source = main
+            elif git_dir is not None and (source / git_dir / "commondir").is_file():
+                logging.getLogger(__name__).warning(
+                    "Cannot record a durable hook source from %s. "
+                    "Run the hook installer from a stable Tortoise installation "
+                    "to refresh %s.", source, target,
+                )
+                return
         text = str(source) + "\n"
         if target.is_file() and target.read_text(encoding="utf-8") == text:
             return

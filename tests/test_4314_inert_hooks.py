@@ -53,9 +53,9 @@ def _module_dir(root: Path) -> Path:
 
 
 @pytest.mark.skipif(shutil.which("git") is None, reason="requires git")
-@pytest.mark.parametrize("main_has_package", [True, False])
+@pytest.mark.parametrize("layout", ["main", "main_without_package", "bare"])
 def test_hook_source_record_survives_linked_worktree_removal(
-    tmp_path, monkeypatch, caplog, main_has_package,
+    tmp_path, monkeypatch, caplog, layout,
 ):
     main = _module_dir(tmp_path / "main checkout")
     linked = tmp_path / "linked checkout"
@@ -68,27 +68,27 @@ def test_hook_source_record_survives_linked_worktree_removal(
          "commit", "-m", "Initial package"],
         check=True,
     )
-    subprocess.run(
-        ["git", "-C", str(main), "worktree", "add", "--detach", str(linked)],
-        check=True,
-    )
+    git = ["git", "-C", str(main)]
+    if layout == "bare":
+        bare = tmp_path / "common.git"
+        subprocess.run(["git", "clone", "--bare", str(main), str(bare)], check=True)
+        git = ["git", "--git-dir", str(bare)]
+    subprocess.run([*git, "worktree", "add", "--detach", str(linked)], check=True)
     monkeypatch.setattr(hi, "__file__", str(linked / "tortoise" / "hook_install.py"))
     record = home / hi.HOOK_SRC_DIR_RELPATH
     record.parent.mkdir(parents=True)
-    previous = linked if main_has_package else _module_dir(tmp_path / "previous")
+    previous = linked if layout == "main" else _module_dir(tmp_path / "previous")
     record.write_text(f"{previous}\n", encoding="utf-8")
-    if not main_has_package:
+    if layout == "main_without_package":
         (main / "tortoise" / "__init__.py").unlink()
 
     hi._record_hook_src_dir(home)
-    subprocess.run(
-        ["git", "-C", str(main), "worktree", "remove", str(linked)], check=True,
-    )
+    subprocess.run([*git, "worktree", "remove", str(linked)], check=True)
 
     recorded_source = Path(record.read_text(encoding="utf-8").strip())
-    assert recorded_source == (main if main_has_package else previous)
+    assert recorded_source == (main if layout == "main" else previous)
     assert (recorded_source / "tortoise" / "__init__.py").is_file()
-    if not main_has_package:
+    if layout != "main":
         assert "Cannot record a durable hook source" in caplog.text
 
 
