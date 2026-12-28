@@ -149,56 +149,73 @@ def fetch_jobs(repo: str, run_id: str) -> list[dict]:
 # --- eligible-run selection (ci-timing.yml `find` step) ---------------------
 
 PYTHON_CI_WORKFLOW = "python-ci.yml"
-PICK_RUN_PER_PAGE = 10
+PICK_RUN_PER_PAGE = 100
+PICK_RUN_MAX_PAGES = 5
 ELIGIBLE_CONCLUSIONS = ("success", "failure")
 
 
-def pick_run_query(repo: str, per_page: int = PICK_RUN_PER_PAGE) -> str:
+def pick_run_query(repo: str, per_page: int = PICK_RUN_PER_PAGE, page: int = 1) -> str:
     """Single source of truth for the candidate-run query (shared with the tests).
 
     event=push + branch=main excludes PR smoke runs and nightlies (comparable
     data requires the FULL matrix); status=completed + exclude_pull_requests
     keeps only real push-to-main runs.
     """
+    if isinstance(per_page, bool) or not isinstance(per_page, int) or not 1 <= per_page <= 100:
+        raise ValueError("per_page must be an integer between 1 and 100")
+    if isinstance(page, bool) or not isinstance(page, int) or page < 1:
+        raise ValueError("page must be a positive integer")
     return (f"repos/{repo}/actions/workflows/{PYTHON_CI_WORKFLOW}/runs"
             f"?event=push&branch=main&status=completed"
-            f"&exclude_pull_requests=true&per_page={per_page}")
+            f"&exclude_pull_requests=true&per_page={per_page}&page={page}")
 
 
-def pick_run(repo: str, per_page: int = PICK_RUN_PER_PAGE) -> str | None:
-    """Latest completed push-to-main, non-PR python-ci run id whose conclusion is
-    success/failure (cancelled/skipped runs are not comparable). None when the
-    last `per_page` completed runs contain no eligible one.
+def pick_run(
+    repo: str, per_page: int = PICK_RUN_PER_PAGE, max_pages: int = PICK_RUN_MAX_PAGES
+) -> str | None:
+    """Return the newest eligible run ID, or warn and return None."""
+    if isinstance(max_pages, bool) or not isinstance(max_pages, int) or max_pages < 1:
+        raise ValueError("max_pages must be a positive integer")
 
-    This lives here rather than as an inline `python3 -c` inside the workflow's
-    YAML block scalar: the inline form was indented against the block's dedent,
-    so python received a module whose first statement was indented and died with
-    `IndentationError: unexpected indent` on every weekly run — the find step
-    failed, the dependent artifact steps were skipped, and the measurement loop
-    never ran green (#3400 / audit F8). A function under unit test cannot be
-    broken by YAML indentation.
-    """
-    try:
-        data = gh_api(repo, pick_run_query(repo, per_page))
-    except (subprocess.CalledProcessError, DurationsBridgeError) as exc:
-        # Behaviour parity with the old inline shell: an API failure is not fatal
-        # (measurement-only workflow) — warn and let the step report "none found".
-        #
-        # This catches DurationsBridgeError too, and not merely for symmetry:
-        # ci-timing.yml runs this under `bash -e`, so an uncaught refusal would
-        # redden the weekly measurement job instead of reporting no candidate.
-        # A malformed body is the same class of event as a non-zero exit here —
-        # the fetch failed (#6092 review round 8).
-        print(f"::warning::gh api run-list failed: {exc}", file=sys.stderr)
-        return None
-    workflow_runs = data.get("workflow_runs")
-    if not isinstance(workflow_runs, list):
-        print(f"::warning::gh api run-list returned a non-list `workflow_runs` "
-              f"({type(workflow_runs).__name__})", file=sys.stderr)
-        return None
-    for run in workflow_runs:
-        if isinstance(run, dict) and run.get("conclusion") in ELIGIBLE_CONCLUSIONS:
-            return str(run["id"])
+    scanned = 0
+    for page in range(1, max_pages + 1):
+        query = pick_run_query(repo, per_page, page)
+        try:
+            data = gh_api(repo, query)
+        except (subprocess.CalledProcessError, DurationsBridgeError) as exc:
+            # Preserve the CLI's warning and empty result on fetch failure (#6092).
+            print(f"::warning::gh api run-list failed: {exc}", file=sys.stderr)
+            return None
+
+        workflow_runs = data.get("workflow_runs")
+        if not isinstance(workflow_runs, list):
+            print(f"::warning::gh api run-list returned a non-list `workflow_runs` "
+                  f"({type(workflow_runs).__name__}) on page {page}", file=sys.stderr)
+            return None
+        for run in workflow_runs:
+            if not isinstance(run, dict) or run.get("conclusion") not in ELIGIBLE_CONCLUSIONS:
+                continue
+            run_id = run.get("id")
+            if isinstance(run_id, int) and not isinstance(run_id, bool) and run_id > 0:
+                return str(run_id)
+            if isinstance(run_id, str) and run_id.isdigit():
+                try:
+                    if int(run_id) > 0:
+                        return run_id
+                except ValueError:
+                    # Some Unicode digits and overlong strings cannot be parsed by int().
+                    continue
+
+        scanned += len(workflow_runs)
+        if len(workflow_runs) < per_page:
+            break
+
+    print(
+        "::warning::no eligible completed push-to-main python-ci run found "
+        f"after scanning {scanned} run(s) across {page} page(s) "
+        f"(limit {max_pages} x {per_page})",
+        file=sys.stderr,
+    )
     return None
 
 
