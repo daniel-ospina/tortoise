@@ -11893,15 +11893,7 @@ def _item_stored_key(item: dict) -> str | None:
 
 
 def _item_point_kind(item: dict) -> str:
-    """The ``pointKind`` an ingest ``points`` item writes — the value the write
-    loop passes to ``create_point`` as its positional ``kind`` (``statement``
-    when the item declares none).
-
-    One home so the two Phase-1 readers of that value cannot drift: the batched
-    candidate read (:meth:`TortoiseSDK._terminal_content_candidates`) is built
-    BEFORE the ``points`` loop and the loop's own ``pkind`` is read after it, so
-    a guard scoped by a different kind than the write would resolve a different
-    node set (fail-open or over-reject). #9819.
+    """The positional kind passed to ``create_point``, before props overrides.
 
     ⚠️ Always a ``str``, including for a NON-string spelling. Such a kind is
     already a Phase-1 violation (``_check_kind``: "pointKind must be a string")
@@ -12155,18 +12147,9 @@ def _item_stored_point_kind(item: dict) -> str | None:
     ``item["props"]``'s own keys and no further; see that constant for the
     measurement and its pinning test.
 
-    ⛔ THIS IS NOT A REPLACEMENT FOR ``_item_point_kind`` — the two answer
-    different questions and the guard needs BOTH. The writer's dedup QUERY
-    scopes by the POSITIONAL kind (``_resolve_dedup_hit(content,
-    pointKind=kind)`` -> ``_find_point_by_content``'s ``n.pointKind = $kind``,
-    and ``_find_points_by_key(key, pointKind=kind)``), so every LOOKUP and
-    every graph read keeps the positional kind. Only the bundle-order RECORD
-    of a node this bundle MINTS is keyed by the STORED one, because that is
-    the value a LATER item's dedup query compares against. Keying the record
-    by the positional kind instead failed OPEN (a later item whose positional
-    kind equals this item's STORED kind resolves the minted node and the
-    simulation never recorded it) and over-rejected the mirror — measured, and
-    pinned by ``TestTheMintRecordIsKeyedByTheSTOREDKind``.
+    Both dedup lookups and the bundle-order mint record use this kind
+    (#17669). Only a fold into an existing point can expose a second level
+    of props to ``update_point``. That level cannot select the fold target.
 
     ``None`` for a declared non-string ``pointKind``: ``n.pointKind = $kind``
     can match no string kind, so nobody can fold onto that mint. ⛔ The write
@@ -12183,7 +12166,86 @@ def _item_stored_point_kind(item: dict) -> str | None:
         item, "pointKind", _POINT_ITEM_MINT_STATUS_DEPTH)
     if declares:
         return value if isinstance(value, str) else None
+    # normalize_kind_aliases runs AFTER flattening: even a nested canonical
+    # spelling wins over a top-level alias. A null alias clears only itself.
+    _, alias = _item_prop_at_depth(item, "point_kind", _POINT_ITEM_MINT_STATUS_DEPTH)
+    if alias is not None:
+        return alias if isinstance(alias, str) else None
     return _item_point_kind(item)
+
+
+_POINT_PROVENANCE_KEYS = (
+    "externalCoordinate", "connectorId", "logicalSourceKey",
+    "orgId", "graphId", "admissionScope", "sourceUrl",
+    "configGeneration",
+)
+_POINT_OWNER_KEYS = (
+    "externalCoordinate", "connectorId", "orgId", "graphId",
+)
+
+
+def _point_fold_provenance(node: Mapping, depth: int = 0) -> dict:
+    from .live import _event_state_key_names
+
+    found: dict = {}
+    items = list(_raw_items(node))
+    # Deeper nested props first; explicit outer keys win
+    # (same precedence as _coerce_props flattening). Only one
+    # remaining nested props level is applied by the writer.
+    if depth < 1:
+        for _k, _v in items:
+            if (("props" in _event_state_key_names(_k)
+                 or _key_matches(_k, "props"))
+                    and isinstance(_v, Mapping)):
+                found.update(
+                    _point_fold_provenance(_v, depth + 1))
+    for _k, _v in items:
+        for _name in _POINT_PROVENANCE_KEYS:
+            if (_name in _event_state_key_names(_k)
+                    or _key_matches(_k, _name)):
+                found[_name] = _v
+    return found
+
+
+def _same_point_owner(existing: Mapping, incoming: Mapping) -> bool:
+    """A dedup fold can apply connector props only to the same owned point."""
+    return any(str(existing.get(k) or "") for k in _POINT_OWNER_KEYS) and all(
+        str(existing.get(k) or "") == str(incoming.get(k) or "") for k in _POINT_OWNER_KEYS
+    )
+
+
+def _claim_candidate_aliases(
+    pid: str, aliases: Any, alias_sources: Any, visible_ids: frozenset[str] | None,
+) -> list[str]:
+    """Use the same source-visible wording for authored folds and bundle replay."""
+    if visible_ids is not None:
+        try:
+            from .entity_visibility import filter_scoped_entity_payload
+            aliases = filter_scoped_entity_payload(
+                {"id": pid, "aliases": aliases, "aliasSources": alias_sources},
+                visible_ids=visible_ids, entity=True,
+            ).get("aliases")
+        except Exception:
+            return []
+    if not isinstance(aliases, (list, tuple)):
+        return []
+    return [str(a) for a in aliases if isinstance(a, str) and a.strip()]
+
+
+def _point_dedup_kind(kind: str, stored_kind: object) -> str | None:
+    """Use the stored kind for matching, unless either kind denotes a journal.
+
+    None means skip lookup, never search all kinds. Preserve the positional
+    scope for malformed overrides that cannot supply a string identity.
+    """
+    lookup = stored_kind if isinstance(stored_kind, str) and stored_kind else kind
+    if kind in _JOURNAL_KINDS or lookup in _JOURNAL_KINDS:
+        return None
+    return lookup
+
+
+def _item_dedup_kind(item: dict) -> str | None:
+    return _point_dedup_kind(_item_point_kind(item), _item_stored_point_kind(item))
 
 
 def _item_flatten_depth(item: dict, section: str) -> int:
@@ -26721,8 +26783,7 @@ class TortoiseSDK:
         two writes to one address must serialize across kinds too, because
         public.point's primary key is (org, graph, node_key), so address
         identities are kind-independent). When props pointKind differs from the
-        positional kind, both kind scopes are locked (the graph lookup resolves
-        by positional kind, the record guard by the stored kind, #9819). The
+        positional kind, both kind scopes are locked (#9879). The
         stripes are acquired in sorted order, so a key write and a content
         write of the same claim share a stripe and the two concurrent writers
         #9879 describes serialize.
@@ -26801,10 +26862,8 @@ class TortoiseSDK:
                     self._get_proj().required_embedding_dim)
             except Exception:
                 pass  # Graceful — embedding is optional
-        # Lock BOTH kinds when props pointKind differs from the positional
-        # kind: graph dedup resolves by positional kind (#9819) while the
-        # record guard resolves by the stored/effective kind, so a write on
-        # either identity must serialize with its peers. Address and kind
+        # Retain both lock scopes even though graph and record dedup now
+        # agree on the effective kind (#17669). Address and kind
         # scopes acquire ONE globally sorted stripe set so writers cannot
         # cycle across groups.
         _graph_lock_key = str(getattr(self, "_graph_name", "") or "")
@@ -27281,7 +27340,8 @@ class TortoiseSDK:
         # direct `create_point('diary', …)`), and pinned end to end by
         # `tests/test_11609_create_arms.py::
         # test_the_diary_arm_mints_a_new_entry_each_time_as_the_door_did`.
-        if kind in _JOURNAL_KINDS:
+        _lookup_kind = _point_dedup_kind(kind, _effective_kind)
+        if _lookup_kind is None:
             dedup = False
         _repaired_from_record = False
         _repaired_snapshot: dict | None = None
@@ -27411,7 +27471,7 @@ class TortoiseSDK:
             _has_key = (isinstance(_supplied_key, str)
                         and bool(_supplied_key.strip()))
             existing_id, _key_hits = self._resolve_dedup_hit(
-                content, pointKind=kind,
+                content, pointKind=_lookup_kind,
                 key=_supplied_key if _has_key else None)
             # Apply the #15700 explicit-id override BEFORE the record guard
             # decision: a graph content hit the caller will discard (explicit id
@@ -27491,7 +27551,7 @@ class TortoiseSDK:
                     "%r — a pre-existing duplicate the write path cannot "
                     "repair; returning %s. Re-key the extras or delete them "
                     "(#6110)",
-                    len(_key_hits), _supplied_key, kind, _key_hits, _key_hits[0])
+                    len(_key_hits), _supplied_key, _lookup_kind, _key_hits, _key_hits[0])
             # ── #15700 Rung 2/3: the PARAPHRASE fold, through the one service ──
             # Rung 1 above answers "byte-identical, or the same key". It cannot
             # answer "the same fact, said again", which is what an authored
@@ -27552,7 +27612,7 @@ class TortoiseSDK:
                     _repaired_from_record = True
             if not existing_id and not _repaired_from_record and explicit_id is None:
                 _paraphrase = self._resolve_authored_paraphrase(
-                    content, kind, exclude_id=explicit_id)
+                    content, _lookup_kind, exclude_id=explicit_id)
                 if _paraphrase is not None:
                     if _paraphrase.is_fold:
                         existing_id = _paraphrase.prior_id
@@ -27864,58 +27924,16 @@ class TortoiseSDK:
                 # one connector would delete the other's knowledge. This runs
                 # before extractedFrom folding so a cross-connector collision
                 # cannot attach the incoming connector's :Source either.
-                _prov_keys = (
-                    "externalCoordinate", "connectorId", "logicalSourceKey",
-                    "orgId", "graphId", "admissionScope", "sourceUrl",
-                    "configGeneration",
-                )
-                _identity_keys = (
-                    "externalCoordinate", "connectorId", "orgId", "graphId",
-                )
-                _provenance_conflict = False
-
-                def _collect_incoming_prov(node: Mapping, depth: int = 0) -> dict:
-                    from .live import _event_state_key_names
-
-                    found: dict = {}
-                    items = list(_raw_items(node))
-                    # Deeper nested props first; explicit outer keys win
-                    # (same precedence as _coerce_props flattening). Only one
-                    # remaining nested props level is applied by the writer.
-                    if depth < 1:
-                        for _k, _v in items:
-                            if (("props" in _event_state_key_names(_k)
-                                 or _key_matches(_k, "props"))
-                                    and isinstance(_v, Mapping)):
-                                found.update(
-                                    _collect_incoming_prov(_v, depth + 1))
-                    for _k, _v in items:
-                        for _name in _prov_keys:
-                            if (_name in _event_state_key_names(_k)
-                                    or _key_matches(_k, _name)):
-                                found[_name] = _v
-                    return found
-
-                _incoming_prov = _collect_incoming_prov(props)
-                if _incoming_prov:
-                    _existing_owner = self._get_point(pid)
-                    _existing_has_identity = any(
-                        str(_existing_owner.get(_pk) or "")
-                        for _pk in _identity_keys
-                    )
-                    _same_owner = _existing_has_identity and all(
-                        str(_existing_owner.get(_pk) or "")
-                        == str(_incoming_prov.get(_pk) or "")
-                        for _pk in _identity_keys
-                    )
-                    if not _same_owner:
-                        _provenance_conflict = True
-                        _logger.warning(
-                            "create_point: dedup hit on point %s belongs to "
-                            "another connector/coordinate/scope — keeping "
-                            "existing provenance and dropping incoming props",
-                            pid)
-                        props.clear()
+                _incoming_prov = _point_fold_provenance(props)
+                _provenance_conflict = bool(_incoming_prov) and not _same_point_owner(
+                    self._get_point(pid), _incoming_prov)
+                if _provenance_conflict:
+                    _logger.warning(
+                        "create_point: dedup hit on point %s belongs to "
+                        "another connector/coordinate/scope — keeping "
+                        "existing provenance and dropping incoming props",
+                        pid)
+                    props.clear()
                 # ── #7704 (OWNER RULING 2026-10-25): a dedup hit KEEPS the new
                 # evidence. The owner ruled the W4-b "twin" case a DUPLICATION
                 # defect — "The dedup is the key here to solve the problem you
@@ -48155,7 +48173,8 @@ class TortoiseSDK:
         }
 
     def _check_endpoints(self, bundle: dict, violations: list[dict],
-                         effective_routes: list[str] | None = None) -> None:
+                         effective_routes: list[str] | None = None, *,
+                         content_fold_keys: dict[int, bool]) -> None:
         """Check 3 (endpoint half) — typed endpoints (external + bundle-local,
         cycle-2) and the direct-edge terminal-status guard (cycle-3, refined
         cycle-17/18). A connection endpoint must carry one of the four
@@ -49287,18 +49306,10 @@ class TortoiseSDK:
                     # 'int' object has no attribute 'encode') — shape violation
                     # already reported (check 1), skip the dedup-hit scan.
                     continue
-                # #9819 review P3: the item's ``pointKind`` has ONE home —
-                # ``_item_point_kind`` — and this leg is one of its Phase-1
-                # readers. It used to re-derive the value inline
-                # (``item.get("kind") or "statement"``), which is the same
-                # answer for a ``str`` kind but a THIRD reader of it: a truthy
-                # non-``str`` spelling (``kind: {"a": 1}``) would reach
-                # ``_find_terminal_dedup_hit`` as ``pointKind`` and raise a raw
-                # driver error out of Phase 1 instead of the structured verdict
-                # ``_check_kind`` owes the caller. Dead today (the
-                # ``route != "direct"`` skip above), so this is the leg being
-                # correct BEFORE a #8499 narrowing re-arms it.
-                kind = _item_point_kind(item)
+                # Use the same scope as the batched terminal check (#9819).
+                kind = _item_dedup_kind(item)
+                if kind is None:
+                    continue
                 # #8400: pass the item's effective key with `_coerce_props`'
                 # precedence (top-level wins by PRESENCE, not truthiness), so
                 # the guard resolves exactly the point the writer folds onto —
@@ -49373,24 +49384,10 @@ class TortoiseSDK:
         # mints — without this map the later item is recorded as a terminal
         # mint it never performs and the bundle is refused for a fold onto a
         # mint that does not happen (#9819 review P2).
-        # ⛔ ALL THREE maps below are keyed by the STORED `pointKind`
-        # (`mkind`) and queried by the item's POSITIONAL one (`pkind`): the
-        # writer's dedup query scopes by the positional kind, so that is the
-        # value a LATER item compares against, while the node a mint creates
-        # carries the stored one. One kind for both sides is the drift
-        # `_item_stored_point_kind` and `_item_point_kind` exist to stop.
+        # Both lookup and mint use the effective pointKind (#17669).
         minted_content: dict[tuple[str, str], int] = {}
-        # The `key` the node an in-bundle CREATION stores, per content identity
-        # (`None` = the mint wrote no key). It exists because the graph read
-        # (`_terminal_content_candidates`) cannot see a node minted earlier in
-        # THIS bundle, and whether a later item's supply of its own key is
-        # WRITTEN or POPPED on that fold turns on that node's key (#9819 review
-        # P1 — see `_key_writes_here`). Same conventional keys as
-        # `minted_content`: recorded under the STORED `pointKind`, looked up
-        # with the later item's POSITIONAL one.
-        minted_content_keys: dict[tuple[str, str], str | None] = {}
         # The non-empty `key` values the fold target for a content identity is
-        # known to hold AFTER the items processed so far, per (POSITIONAL kind,
+        # known to hold AFTER the items processed so far, per (effective kind,
         # content id). Seeded on first resolution from the writer's own arm (the
         # batched graph read's `_fold_keys`, or the key an in-bundle mint
         # stored) and extended by every FOLD that writes one — because the graph
@@ -49431,26 +49428,20 @@ class TortoiseSDK:
         # decides LATER whether the content leg is reached at all; an item that
         # never reaches it simply never looks its answer up.
         _content_cands = self._terminal_content_candidates([
-            (pitem.get("content"), _item_point_kind(pitem))
+            (pitem.get("content"), lookup_kind)
             for pitem in (bundle.get("points") or [])
             if isinstance(pitem, dict) and isinstance(pitem.get("content"), str)
+            and (lookup_kind := _item_dedup_kind(pitem)) is not None
         ])
         for j, pitem in enumerate(bundle.get("points") or []):
             if not isinstance(pitem, dict):
                 continue
             pkey = _item_dedup_key(pitem)
             _has_pkey = isinstance(pkey, str) and bool(pkey.strip())
-            # ⛔ TWO kinds, deliberately (#9819 review P2, round 5): `pkind` is
-            # the item's POSITIONAL kind — the value the writer hands its dedup
-            # query (`_resolve_dedup_hit(content, pointKind=kind)` /
-            # `_find_points_by_key(key, pointKind=kind)`), so it is what every
-            # LOOKUP and the batched graph read below use. `mkind` is the
-            # `pointKind` the minted NODE will store (a props `pointKind` WINS
-            # over the positional one — `_item_stored_point_kind`), and it is
-            # what the bundle-order RECORDS are keyed by, because that is the
-            # value a LATER item's dedup query compares against.
-            pkind = _item_point_kind(pitem)
+            # A malformed override still needs a scoped lookup, but cannot
+            # supply a string identity to record for a later item.
             mkind = _item_stored_point_kind(pitem)
+            pkind = _point_dedup_kind(_item_point_kind(pitem), mkind)
             holders: list[str] = []
             # ⛔ The writer resolves the KEY first (`_resolve_dedup_hit`), so an
             # item whose key FOLDS — onto a committed holder, or onto a node an
@@ -49461,7 +49452,7 @@ class TortoiseSDK:
             # for a fold onto a terminal point the item would never touch
             # (#9819 review P2).
             _key_folds_here = False
-            if _has_pkey:
+            if _has_pkey and pkind is not None:
                 holders, holder = self._key_holder_state(pkind, pkey)
                 if holder:
                     violations.append({
@@ -49509,7 +49500,7 @@ class TortoiseSDK:
                     # so no content check runs here either.
                     continue
                 # …and the IN-BUNDLE holder is the same fact one snapshot
-                # later. `minted_keys` records the (POSITIONAL kind, key) pair an
+                # later. `minted_keys` records the (effective kind, key) pair an
                 # EARLIER item's write applied, which is exactly what this item's
                 # key-first resolution lands on — but the graph read above is a
                 # snapshot taken before ANY item was written, so `holders` is
@@ -49560,7 +49551,12 @@ class TortoiseSDK:
             # stamped, #9819 review P1/P3). The KEY leg's truthiness test above
             # is parity, not a precedent: `_resolve_dedup_hit` itself treats a
             # blank key as absent, and nothing treats blank content that way.
-            if isinstance(content, str):
+            if pkind is None and isinstance(content, str):
+                # Journal entries always mint, but the resulting node is a
+                # candidate for later non-journal items under its stored kind.
+                _content_id = _content_hash(content)
+                _mints = True
+            elif isinstance(content, str):
                 _content_id = _content_hash(content)
                 chit, _mints, _fold_keys = _content_candidate_resolution(
                     _content_cands, content, pkind)
@@ -49656,76 +49652,36 @@ class TortoiseSDK:
             # ⛔ …and the fold target is a MOVING value, not a Phase-1 constant:
             # the graph read is a snapshot taken before ANY item is written, so
             # the first fold that lands a key on a keyless target changes what
-            # every LATER fold under that content sees. Tracking it is
-            # `content_target_keys` — seeded once per identity from the arm the
-            # writer would use (the batched graph read, or the key that an
-            # in-bundle mint stored) and extended by each fold that writes one.
+            # every LATER fold under that content sees.
+            # A journal entry can mint a second holder of the same content
+            # under a props override. Keep every candidate's key, including
+            # earlier mints, so a keyless sibling cannot hide a conflict.
+            # A paraphrase can fold despite a hash miss. The ordered replay
+            # records these folds even when the caller supplied no key.
+            _no_exact_match = _mints and (pkind, _content_id) not in minted_content
+            _mints_here = _no_exact_match and not _key_folds_here and j not in content_fold_keys
             _key_writes_here = False
-            if _has_pkey and not _key_folds_here and mkind is not None:
-                # `None` = this item CREATES the node (the CREATE stores the
-                # key); a set = the keys the fold target is known to hold.
-                _fold_target: set[str] | None = None
-                # …and `False` when the record the target's key lives in is
-                # MISSING — which cannot happen while the two maps are written in
-                # one block, so it can only mean they drifted. That case fails
-                # CLOSED ("the key may be dropped"), the direction that cannot
-                # mask a later fold.
-                _target_known = True
-                if (isinstance(content, str)
-                        and (pkind, _content_id) in minted_content):
-                    # An EARLIER item of this bundle minted that node, so the
-                    # graph read cannot see it — its stored key is the one that
-                    # item supplied (`minted_content_keys`).
-                    if (pkind, _content_id) in minted_content_keys:
-                        _mk = minted_content_keys[(pkind, _content_id)]
-                        _fold_target = set() if _mk is None else {_mk}
-                    else:
-                        _target_known = False
-                elif _mints or not isinstance(content, str):
-                    # …the CREATE leg (a non-str content item is refused on its
-                    # own, `_check_item_shape`, so it reaches no write at all).
-                    _fold_target = None
+            if (_has_pkey and not _key_folds_here and mkind is not None
+                    and content_fold_keys.get(j, True)):
+                if _no_exact_match or not isinstance(content, str):
+                    # A key adopted via an alias belongs to the matched point,
+                    # never to a future mint of the incoming text.
+                    _key_writes_here = True
                 else:
-                    # …a content fold onto a node already in the GRAPH. "May be
-                    # dropped" wins over "may land" when duplicate candidates
-                    # disagree — the writer picks `rows[0]` with no ORDER BY.
-                    _fold_target = set(_fold_keys)
-                if _fold_target is None:
-                    _key_writes_here = _target_known
-                else:
-                    _live = content_target_keys.get((pkind, _content_id))
-                    if _live is None:
-                        _live = content_target_keys[(pkind, _content_id)] = (
-                            _fold_target)
+                    _live = content_target_keys.setdefault((pkind, _content_id), set())
+                    _live.update(_fold_keys)
                     _key_writes_here = all(k == pkey for k in _live)
                     if _key_writes_here:
-                        # …and a WRITTEN key is what every later fold under this
-                        # content sees from now on.
                         _live.add(pkey)
-            # ⛔ The TERMINAL record is still written by the FIRST minting item,
-            # so a fold onto an intra-bundle TERMINAL point stays refused. Its
-            # key is the STORED kind (`mkind`) — see the map declarations.
-            _mints_here = (_mints and not _key_folds_here
-                           and (pkind, _content_id) not in minted_content)
             if _key_writes_here:
                 minted_keys[(mkind, pkey)] = j
             if _mints_here and mkind is not None:
                 minted_content[(mkind, _content_id)] = j
-                # The key the minted NODE stores, so a later item that
-                # content-folds onto it can answer the same question without a
-                # graph read (`_key_writes_here` above). `None` means "the mint
-                # wrote no POPPABLE key", which accepts any supplied one.
-                # ⛔ `_item_stored_key`, NOT `pkey if _has_pkey else None`: the
-                # record describes what the node HOLDS, and the writer's test on
-                # a held key is TRUTHINESS, not `_item_dedup_key`'s `.strip()`.
-                # Reading it with the resolver's test recorded `None` for a mint
-                # storing `key="  "`, so the next item's key looked applied
-                # while `create_point` popped it — a phantom `minted_keys`
-                # record, then an unrecorded terminal mint, then a certified
-                # fold onto it: the round-9 fail-open, re-entered through the
-                # two tests' disagreement (#9819 review P2).
-                minted_content_keys[(mkind, _content_id)] = (
-                    _item_stored_key(pitem))
+                # Use storage truthiness here: even a whitespace-only key
+                # can prevent a later content fold from assigning a new key.
+                stored_key = _item_stored_key(pitem)
+                if stored_key is not None:
+                    content_target_keys.setdefault((mkind, _content_id), set()).add(stored_key)
             if (isinstance(mint_status, str)
                     and mint_status in TERMINAL_EXCLUDED_STATUSES):
                 # ⛔ This record predicts a node BORN TERMINAL, so BOTH halves
@@ -49982,7 +49938,8 @@ class TortoiseSDK:
         *,
         violations: list[dict] | None = None,
         _reserved_point_ids: dict[int, str] | None = None,
-        _last_explicit_id_idx: int = -1,
+        _replay_through: int = -1,
+        _content_fold_keys: dict[int, bool] | None = None,
     ) -> dict[str, tuple[str, str]]:
         """Map connection endpoint strings to resolved node/mint identities.
 
@@ -49990,14 +49947,14 @@ class TortoiseSDK:
         key arm, paraphrase candidate arm, physical sibling expansion, and
         explicit-ID collision probe) plus Sources in plain Cypher queries and
         fails closed on lookup errors. Replays the referenced ``points`` prefix
-        (and through the final explicit-ID point) in memory by physical node
+        (including explicit IDs and reused identities) in memory by physical node
         identity, mirroring ``_create_point`` / ``_resolve_dedup_hit``
         key-first precedence, index-aware padded-key matching, hash-tier-first
         content dedup, authored paraphrase folding (excluding explicit IDs),
         explicit-ID collision refusal, and reserved real ``ulid()`` mint IDs
         reused via ContextVar during Phase 2.
         """
-        if not names and _last_explicit_id_idx < 0:
+        if not names and _replay_through < 0:
             return {}
 
         from tortoise.dedup_service import (
@@ -50136,7 +50093,7 @@ class TortoiseSDK:
             raw_ref = dict(_raw_items(item)).get("ref")
             if isinstance(raw_ref, str) and raw_ref and raw_ref in names:
                 last_point_ref_idx = idx
-        last_point_idx = max(last_point_ref_idx, _last_explicit_id_idx)
+        last_point_idx = max(last_point_ref_idx, _replay_through)
 
         parsed_points: list[dict[str, Any]] = []
         mut_keys = {"pointKind", "content", *_kind_aliases}
@@ -50182,26 +50139,21 @@ class TortoiseSDK:
             )
             has_content = isinstance(content, str)
             ch = _content_hash(content) if has_content else None
-            folds = isinstance(pkind, str) and pkind not in _JOURNAL_KINDS
+            lookup_kind = _point_dedup_kind(pkind, mkind) if isinstance(pkind, str) else None
+            folds = lookup_kind is not None
             raw_status = sim.get("status")
             if isinstance(raw_status, str):
                 st_norm = raw_status.strip().lower()
                 declared_status = _LIFECYCLE_STATUS_SYNONYMS.get(st_norm, st_norm)
             else:
                 declared_status = "live"
-            raw_aliases = sim.get("aliases")
-            mint_aliases = (
-                [str(a) for a in raw_aliases if isinstance(a, str) and a.strip()]
-                if isinstance(raw_aliases, (list, tuple))
-                else []
-            )
             if _nested_has_padded_key(sim, 2):
                 has_padded_key = True
             parsed_points.append({
                 "idx": idx,
                 "sim": sim,
                 "ref": ref,
-                "pkind": pkind,
+                "pkind": lookup_kind,
                 "content": content,
                 "explicit_id": explicit_id,
                 "mkind": mkind,
@@ -50212,7 +50164,6 @@ class TortoiseSDK:
                 "ch": ch,
                 "folds": folds,
                 "declared_status": declared_status,
-                "mint_aliases": mint_aliases,
                 "cred_word_label": cred_word_label,
                 "can_mutate_kind_or_content": folds and _nested_declares(sim, mut_keys, 2),
                 "can_mutate_props": folds and (
@@ -50308,34 +50259,38 @@ class TortoiseSDK:
         )
         paraphrase_rows: list[Any] = []
         paraphrase_cap = int(CLAIM_CANDIDATE_BUDGET * 8)
+        paraphrase_query = (
+            "MATCH (n:Point) "
+            "WHERE (n.is_operator IS NULL OR n.is_operator = false) "
+            "AND (n.op_type IS NULL OR n.is_operator = false) "
+            "AND n.pointKind IN $kinds AND n.content IS NOT NULL "
+        )
+        paraphrase_params: dict[str, Any] = {"kinds": paraphrase_kinds}
+        if _scope_vis is not None:
+            paraphrase_query += "AND n.id IN $visible_claim_ids "
+            paraphrase_params["visible_claim_ids"] = sorted(_scope_vis)
         if paraphrase_kinds and not has_fold_kind_or_content_mutation and not has_fold_prop_mutation:
             paraphrase_rows = list(
                 proj.g.ro_query(
-                    "MATCH (n:Point) "
-                    "WHERE (n.is_operator IS NULL OR n.is_operator = false) "
-                    "AND (n.op_type IS NULL OR n.is_operator = false) "
-                    "AND n.pointKind IN $kinds AND n.content IS NOT NULL "
-                    "WITH n ORDER BY n.updatedAt DESC, n.id DESC, ID(n) DESC "
+                    paraphrase_query
+                    + "WITH n ORDER BY n.updatedAt DESC, n.id DESC, ID(n) DESC "
                     "WITH n.pointKind AS pk, "
                     "collect([ID(n), n.id, n.pointKind, n.key, n.content_hash, n.content, "
                     "n.status, n.aliases, n.updatedAt, n.outdated])[0..$limit] AS top_rows "
                     "UNWIND top_rows AS row "
                     "RETURN row[0], row[1], row[2], row[3], row[4], row[5], "
                     "row[6], row[7], row[8], row[9]",
-                    params={"kinds": paraphrase_kinds, "limit": paraphrase_cap},
+                    params={**paraphrase_params, "limit": paraphrase_cap},
                 ).result_set
             )
         elif paraphrase_kinds:
             paraphrase_rows = list(
                 proj.g.ro_query(
-                    "MATCH (n:Point) "
-                    "WHERE (n.is_operator IS NULL OR n.is_operator = false) "
-                    "AND (n.op_type IS NULL OR n.is_operator = false) "
-                    "AND n.pointKind IN $kinds AND n.content IS NOT NULL "
-                    "RETURN ID(n), n.id, n.pointKind, n.key, n.content_hash, n.content, "
+                    paraphrase_query
+                    + "RETURN ID(n), n.id, n.pointKind, n.key, n.content_hash, n.content, "
                     "n.status, n.aliases, n.updatedAt, n.outdated "
                     "ORDER BY n.updatedAt DESC, n.id DESC, ID(n) DESC",
-                    params={"kinds": paraphrase_kinds},
+                    params=paraphrase_params,
                 ).result_set
             )
         loaded_pids = sorted({
@@ -50349,7 +50304,8 @@ class TortoiseSDK:
                 "RETURN ID(n), n.id, n.pointKind, n.key, n.content_hash, n.content, "
                 "n.status, n.aliases, n.updatedAt, n.outdated, n.is_operator, n.op_type, "
                 "n.credibility, n.baseline_set, n.baseline_system_default, "
-                "n.baseline_source, n.tags",
+                "n.baseline_source, n.tags, n.externalCoordinate, n.connectorId, n.orgId, n.graphId, "
+                "n.aliasSources",
                 params={"ids": loaded_pids},
             ).result_set
             if loaded_pids
@@ -50421,9 +50377,12 @@ class TortoiseSDK:
 
         primary_point_by_id: dict[str, tuple[int, str | None]] = {}
         terminal_point_ids: set[str] = set()
+        point_owners: dict[str, Mapping] = {}
         point_primary_meta_nid: dict[str, int] = {}
         point_primary_cred: dict[str, list[Any]] = {}
         point_primary_tags: dict[str, Any] = {}
+        # Alias provenance belongs to the physical row, even for duplicate IDs.
+        point_alias_sources: dict[int, Any] = {}
 
         def _note_physical_row(row_data: Any) -> None:
             _nid, _pid, _gk = row_data[0], row_data[1], row_data[3]
@@ -50445,6 +50404,7 @@ class TortoiseSDK:
             if isinstance(_r[1], str):
                 _s_nid = int(_r[0])
                 _s_pid = _r[1]
+                point_alias_sources[_s_nid] = _r[21]
                 _prev_m = point_primary_meta_nid.get(_s_pid)
                 if _prev_m is None or _s_nid < _prev_m:
                     point_primary_meta_nid[_s_pid] = _s_nid
@@ -50454,6 +50414,7 @@ class TortoiseSDK:
                         bool(_r[14]),
                         _r[15],
                     ]
+                    point_owners[_s_pid] = dict(zip(_POINT_OWNER_KEYS, _r[17:21], strict=True))
                     _raw_t = _r[16]
                     point_primary_tags[_s_pid] = (
                         list(_raw_t) if isinstance(_raw_t, (list, tuple)) else _raw_t
@@ -50600,23 +50561,19 @@ class TortoiseSDK:
                 g_ch = (
                     _content_hash(raw_content) if isinstance(raw_content, str) else None
                 )
-            aliases_list = (
-                [str(a) for a in raw_aliases if isinstance(a, str) and a.strip()]
-                if isinstance(raw_aliases, (list, tuple))
-                else []
-            )
             cand_id = pid if isinstance(pid, str) and pid else ""
             id_ord = _cypher_order_key(pid)
             nid_ord = (0, int(internal_nid))
             node_paraphrase[tok] = [
                 raw_content if isinstance(raw_content, str) else None,
                 str(raw_status or "").strip().lower(),
-                aliases_list,
+                raw_aliases,
                 _cypher_order_key(raw_updated_at),
                 cand_id,
                 bool(raw_outdated),
                 id_ord,
                 nid_ord,
+                point_alias_sources.get(int(internal_nid)),
             ]
             _set_node_state(tok, norm_kind, norm_sk, g_ch, g_has_hash)
 
@@ -50635,10 +50592,11 @@ class TortoiseSDK:
             ch = p["ch"]
             folds = p["folds"]
             declared_status = p["declared_status"]
-            mint_aliases = p["mint_aliases"]
 
             def _apply_fold_update(
                 tok: tuple[str, Any],
+                *,
+                by_content: bool = False,
                 _idx: int = idx,
                 _sim: dict = sim,
                 _has_k: bool = has_key,
@@ -50663,6 +50621,10 @@ class TortoiseSDK:
                         for t_tok in targets
                     )
                 ):
+                    # The fold still consumed this item, but a terminal or
+                    # outdated holder cannot adopt the supplied key.
+                    if by_content and _content_fold_keys is not None:
+                        _content_fold_keys[_idx] = False
                     return
                 pid_key = (
                     resolved[1]
@@ -50714,6 +50676,14 @@ class TortoiseSDK:
                 for _vk in list(keys_rendering_as(upd_base, _value_guarded)):
                     if upd_base[_vk] is None:
                         upd_base.pop(_vk, None)
+                incoming = _point_fold_provenance(upd_base)
+                if incoming and not _same_point_owner(point_owners.get(pid_key, {}), incoming):
+                    upd_base.clear()
+                    _cred_label = None
+                # Leave key-first matches to the terminal guard: it considers
+                # all possible earlier holders when duplicate rows disagree.
+                if by_content and _content_fold_keys is not None:
+                    _content_fold_keys[_idx] = "key" in upd_base
                 word_applied = False
                 if _cred_label is not None and isinstance(pid_key, str) and pid_key:
                     _c_info = point_primary_cred.get(pid_key)
@@ -50820,12 +50790,9 @@ class TortoiseSDK:
                             elif upd_base["content"] is None:
                                 para[0] = None
                         if "aliases" in upd_base:
-                            ra = upd_base["aliases"]
-                            para[2] = (
-                                [str(a) for a in ra if isinstance(a, str) and a.strip()]
-                                if isinstance(ra, (list, tuple))
-                                else []
-                            )
+                            para[2] = upd_base["aliases"]
+                        if "aliasSources" in upd_base:
+                            para[8] = upd_base["aliasSources"]
                         para[3] = _cypher_order_key(f"{_replay_now}~{_idx:012d}")
 
             token: tuple[str, Any] | None = None
@@ -50846,6 +50813,7 @@ class TortoiseSDK:
                 and has_content
                 and explicit_id is None
                 and content.strip()
+                and (_scope_vis is None or _scope_vis)
             ):
                 scored_cands: list[
                     tuple[
@@ -50857,6 +50825,9 @@ class TortoiseSDK:
                 for cand_tok, para in node_paraphrase.items():
                     if node_state[cand_tok][0] != pkind or para[0] is None:
                         continue
+                    # Exact probes and earlier writes also feed this window.
+                    if _scope_vis is not None and not _scope_id_visible(para[4], _scope_vis):
+                        continue
                     scored_cands.append(((para[3], para[6], para[7]), cand_tok, para))
                 if scored_cands:
                     scored_cands.sort(key=lambda entry: entry[0], reverse=True)
@@ -50866,12 +50837,13 @@ class TortoiseSDK:
                         (
                             raw_c,
                             st_low,
-                            al_list,
+                            raw_aliases,
                             _upd_ord,
                             cand_id,
                             _is_outdated,
                             _id_ord,
                             _nid_ord,
+                            alias_sources,
                         ) = para
                         if not raw_c or not cand_id or st_low in _TERMINAL_STATUSES:
                             continue
@@ -50881,6 +50853,8 @@ class TortoiseSDK:
                             "content_hash": str(node_state[cand_tok][2] or ""),
                             "kind": "statement",
                         }
+                        al_list = _claim_candidate_aliases(
+                            cand_id, raw_aliases, alias_sources, _scope_vis)
                         if al_list:
                             row_dict["aliases"] = al_list
                         cand_rows.append(row_dict)
@@ -50909,7 +50883,7 @@ class TortoiseSDK:
                                     token = hit_tok
 
             if token is not None:
-                _apply_fold_update(token)
+                _apply_fold_update(token, by_content=True)
             else:
                 token = ("mint", str(idx))
                 if explicit_id is not None:
@@ -50963,6 +50937,7 @@ class TortoiseSDK:
                     if isinstance(_raw_mint_tags, (list, tuple))
                     else _raw_mint_tags
                 )
+                point_owners.setdefault(cand_id, sim)
                 point_primary_tags.setdefault(cand_id, _mint_tags)
                 if isinstance(_mint_tags, (list, tuple)):
                     _mint_tcnt = _effective_tag_edge_count(_mint_tags)
@@ -50973,12 +50948,13 @@ class TortoiseSDK:
                 node_paraphrase[token] = [
                     content if has_content else None,
                     declared_status,
-                    mint_aliases,
+                    sim.get("aliases"),
                     _cypher_order_key(mint_updated_at),
                     cand_id,
                     False,
                     _cypher_order_key(cand_id),
                     (1, idx),
+                    sim.get("aliasSources"),
                 ]
                 _set_node_state(token, mkind, stored_key_mint, ch, True)
 
@@ -51585,7 +51561,9 @@ class TortoiseSDK:
     def _check_duplicates(self, bundle: dict, violations: list[dict],
                           effective_routes: list[str] | None = None,
                           *,
-                          _reserved_point_ids: dict[int, str] | None = None) -> None:
+                          content_fold_keys: dict[int, bool],
+                          _reserved_point_ids: dict[int, str] | None = None,
+                          ) -> dict[str, tuple[str, str]]:
         """Check 7 — intra-bundle duplicate connections (§5.2.7).
 
         Identical duplicates (same from/to/operator with identical direction
@@ -51603,27 +51581,29 @@ class TortoiseSDK:
         keeps it: there the MERGE key is (src, tgt, type) and the second edge
         would silently overwrite the first's label.
         """
-        last_explicit_id_idx = -1
+        replay_through = -1
+        last_use: dict[tuple[str, str, str], int] = {}
         for p_idx, p_item in enumerate(bundle.get("points") or []):
             if not isinstance(p_item, dict):
                 continue
             has_pid, pid_val = _item_prop_at_depth(p_item, "id", 1)
             if has_pid and isinstance(pid_val, str):
-                last_explicit_id_idx = p_idx
+                replay_through = p_idx
+            # Replay through earlier uses of repeated identities. A hash
+            # miss alone cannot tell the terminal guard whether they minted.
+            kind = _item_dedup_kind(p_item)
+            if kind is not None:
+                for axis, value in (("key", _item_dedup_key(p_item)),
+                                    ("content", p_item.get("content"))):
+                    if isinstance(value, str):
+                        identity = (kind, axis, value)
+                        replay_through = max(replay_through, last_use.get(identity, -1))
+                        last_use[identity] = p_idx
 
         ops = [(i, c) for i, c in enumerate(bundle.get("connections") or [])
                if isinstance(c, dict) and "operator" in c]
-        if len(ops) < 2 and last_explicit_id_idx < 0:
-            return
-        if len(ops) < 2:
-            self._bundle_endpoint_identities(
-                bundle,
-                set(),
-                violations=violations,
-                _reserved_point_ids=_reserved_point_ids,
-                _last_explicit_id_idx=last_explicit_id_idx,
-            )
-            return
+        if not ops and replay_through < 0:
+            return {}
         # #8623: the label arm of the conflict predicate is DIRECT-edge-scoped,
         # so it must read the EFFECTIVE route the write loop will take — a
         # Point-bearing pair is promoted to the operator route by the
@@ -51641,14 +51621,24 @@ class TortoiseSDK:
             raw_to = c.get("to")
             if isinstance(raw_to, str):
                 endpoint_names.add(raw_to)
-            elif isinstance(raw_to, list):
+            elif isinstance(raw_to, (list, tuple, set, frozenset)):
                 endpoint_names.update(t for t in raw_to if isinstance(t, str))
+        # Check 9 needs the same Point identities even for a single mechanism
+        # against an existing pair. Keep non-Point refs local to that check.
+        point_refs = {
+            item["ref"] for item in bundle.get("points") or []
+            if isinstance(item, dict) and isinstance(item.get("ref"), str)
+            and item["ref"] in endpoint_names
+        }
+        if len(ops) < 2:
+            endpoint_names = point_refs
         identities = self._bundle_endpoint_identities(
             bundle,
             endpoint_names,
             violations=violations,
             _reserved_point_ids=_reserved_point_ids,
-            _last_explicit_id_idx=last_explicit_id_idx,
+            _replay_through=replay_through,
+            _content_fold_keys=content_fold_keys,
         )
 
         def _resolve(name: str) -> tuple[str, str]:
@@ -51707,6 +51697,8 @@ class TortoiseSDK:
                                        f"contradictions — a bidirectional edge "
                                        f"already covers both directions",
                         })
+
+        return {ref: identities[ref] for ref in point_refs if ref in identities}
 
     def _check_gated_status(self, bundle: dict, promotion_policy: str,
                             violations: list[dict]) -> None:
@@ -51948,20 +51940,25 @@ class TortoiseSDK:
                 i, conn, violations,
                 effective_routes[i] if i < len(effective_routes) else None)
         self._check_refs(bundle, violations)
-        self._check_endpoints(bundle, violations, effective_routes)
-        self._check_selected_in_targets(bundle, violations)
-        self._check_duplicates(
+        content_fold_keys: dict[int, bool] = {}
+        duplicate_violations: list[dict] = []
+        point_landings = self._check_duplicates(
             bundle,
-            violations,
+            duplicate_violations,
             effective_routes,
+            content_fold_keys=content_fold_keys,
             _reserved_point_ids=_reserved_point_ids,
         )
-        self._check_pair_mechanisms(bundle, violations)
+        self._check_endpoints(bundle, violations, effective_routes,
+                              content_fold_keys=content_fold_keys)
+        self._check_selected_in_targets(bundle, violations)
+        violations.extend(duplicate_violations)
+        self._check_pair_mechanisms(bundle, violations, point_landings)
         self._check_gated_status(bundle, promotion_policy, violations)
         return violations
 
-    def _check_pair_mechanisms(self, bundle: dict,
-                               violations: list[dict]) -> None:
+    def _check_pair_mechanisms(self, bundle: dict, violations: list[dict],
+                               point_landings: dict[str, tuple[str, str]]) -> None:
         """Check 9 — the closed mechanism set, at PHASE 1 (#12067).
 
         ⛔ WHY THIS IS NOT LEFT TO THE EXECUTION DOOR. `create_operator` refuses a
@@ -51988,13 +51985,10 @@ class TortoiseSDK:
            `from`/`to` STRINGS into the reader, which seeks `p.id IN $ids` — so for
            refs (the idiomatic spelling) the check was a silent NO-OP. Endpoints are
            resolved the way the writer resolves them: a ref naming a `points` item
-           is that item's dedup LANDING id (`_resolve_dedup_hit`, the writer's own
-           resolver), else the node this bundle MINTS.
-        3. **Two refs can denote ONE minted node.** `create_point` folds on `key`
-           and on `(pointKind, content_hash)`, so `{ref: r1, content: C}` and
-           `{ref: r2, content: C}` are one node — and two connections naming them
-           are two mechanisms on one pair. Minted refs are therefore grouped by the
-           writer's own fold aliases (`_bundle_mint_groups`).
+           is that item's dedup landing id or the node this bundle mints.
+        3. **Two refs can denote ONE minted node.** Reuse Check 7's ordered
+           replay. A separate first-by-content map missed aliases and could
+           choose the wrong holder after a journal mint (#17669).
         4. **The bundle's own writes.** Phase 1 reads the GRAPH, so a conflict
            created by two connections OF THE SAME BUNDLE was invisible. Pairs are
            accumulated across the bundle, and the second statement of a pair in a
@@ -52027,7 +52021,6 @@ class TortoiseSDK:
         conns = [c for c in (bundle.get("connections") or [])
                  if isinstance(c, dict)]
         shape: list[tuple[int, str, list[str], tuple]] = []
-        endpoint_names: set[str] = set()
         for i, conn in enumerate(conns):
             mechanism = conn.get("operator")
             if mechanism not in CORE_PREDICATES:
@@ -52053,23 +52046,14 @@ class TortoiseSDK:
                 continue
             shape.append((i, mechanism, [src, *targets],
                           (conn.get("direction"), conn.get("semantics"), conn.get("label"))))
-            endpoint_names.update([src, *targets])
         if not shape:
             return
-        landing = self._bundle_point_ref_landings(bundle, endpoint_names)
-        mint_group = self._bundle_mint_groups(bundle, endpoint_names, landing)
         local_refs = self._bundle_local_refs(bundle)
 
         def _node(name: str) -> tuple[str, str]:
-            """The pair KEY for one endpoint: the node the bundle or the graph
-            will hold, else the bundle-local identity of whatever it will be."""
-            if name in landing:
-                if landing[name]:
-                    return ("id", landing[name])
-                return ("mint", mint_group.get(name, name))
-            if name in local_refs:
-                return ("mint", mint_group.get(name, name))
-            return ("id", name)
+            if name in point_landings:
+                return point_landings[name]
+            return ("local", name) if name in local_refs else ("id", name)
 
         proj = self._get_proj()
         # `seen` keys are the PAIR IDENTITY pairstyle: `("id", <node id>)` or
@@ -52158,140 +52142,6 @@ class TortoiseSDK:
                     if isinstance(ref, str) and ref:
                         out.add(ref)
         return out
-
-    def _bundle_point_ref_landings(self, bundle: dict,
-                                   names: set[str]) -> dict[str, str | None]:
-        """``{ref: landing_id_or_None}`` for the ``points`` refs in ``names``.
-
-        The WRITER's own resolution (``_resolve_dedup_hit``, keyed by
-        ``_item_dedup_key`` and the POSITIONAL kind ``_item_point_kind`` — never
-        the ``pointKind`` spelling, which rides props and would scope the probe
-        differently from the write, #9819), so Phase 1 predicts the id step 2 will
-        fold onto instead of guessing from content: a ref whose point dedups onto
-        an existing node has a landing id TODAY, and that id is what a mechanism
-        pair must be looked up by. ``None`` = the bundle MINTS a point.
-
-        Only the refs actually named by a mechanism connection are resolved — one
-        query each, and none for a bundle that names none.
-        """
-        out: dict[str, str | None] = {}
-        if not names:
-            return out
-        for item in bundle.get("points") or []:
-            if not isinstance(item, dict):
-                continue
-            ref = item.get("ref")
-            if not isinstance(ref, str) or not ref or ref not in names:
-                continue
-            content = item.get("content")
-            if not isinstance(content, str) or not content.strip():
-                out[ref] = None
-                continue
-            try:
-                hit, _key_hits = self._resolve_dedup_hit(
-                    content, pointKind=_item_point_kind(item),
-                    key=_item_dedup_key(item))
-            except Exception:
-                # A PROBE, never a gate: an unreadable landing falls back to
-                # "this bundle mints it", which skips the GRAPH arm for that
-                # pair and leaves the execution door's `raise` as the
-                # backstop. Phase 1 must aggregate, never fail fast.
-                out[ref] = None
-                continue
-            out[ref] = hit
-        return out
-
-    def _bundle_mint_groups(self, bundle: dict, names: set[str],
-                            landing: dict[str, str | None]) -> dict[str, str]:
-        """``{ref: group_representative}`` for the refs this bundle MINTS (#12067).
-
-        ⛔ Two refs can denote ONE node: `create_point` folds on the item's `key`
-        and, when the key MISSES, on ``(pointKind, content_hash)`` — so two
-        `points` items repeating the same content (the documented #6110 retry
-        shape) land on one node. Judging their connection endpoints as two
-        distinct bundle-local names hid the conflict, and the bundle then aborted
-        MID-WRITE with the points already committed (measured, #12067 review
-        round 5, P1).
-
-        ⛔ ORDER-AWARE, because the writer's fold is (#12067 review round 6, P2).
-        A key hit DISCARDS the item's content — it is never stored, so it never
-        becomes a node and must not bridge two refs. Walking the items in bundle
-        order and suppressing the content alias on a key hit is what keeps this
-        grouping from inventing a node the writer does not create: with
-        ``{key: K, content: alpha}``, ``{key: K, content: beta}`` and
-        ``{content: beta}`` the writer mints TWO nodes (K/alpha and beta), so the
-        second ref must not fold the third onto the first (a false refusal of a
-        legitimate bundle — measured).
-
-        The alias kind is the POSITIONAL kind (`_item_point_kind`), the value
-        `create_point` dedups by; the `pointKind` prop only renames the stored
-        value and does not scope the fold (#9819).
-        """
-        parent: dict[str, str] = {}
-
-        def _find(x: str) -> str:
-            parent.setdefault(x, x)
-            root = x
-            while parent[root] != root:
-                root = parent[root]
-            while parent[x] != root:
-                parent[x], x = root, parent[x]
-            return root
-
-        def _union(a: str, b: str) -> None:
-            ra, rb = _find(a), _find(b)
-            if ra != rb:
-                parent[max(ra, rb)] = min(ra, rb)
-
-        key_owner: dict[tuple, str] = {}
-        content_owner: dict[tuple, str] = {}
-        for item in bundle.get("points") or []:
-            if not isinstance(item, dict):
-                continue
-            ref = item.get("ref")
-            if not isinstance(ref, str) or not ref:
-                continue
-            if landing.get(ref):
-                continue                      # a real node: its id is the key
-            kind = _item_point_kind(item)
-            key = _item_dedup_key(item)
-            content = item.get("content")
-            has_content = isinstance(content, str) and bool(content.strip())
-            tracked = ref in names
-            if key:
-                owner = key_owner.get((kind, key))
-                if owner is None:
-                    key_owner[(kind, key)] = ref
-                    if tracked:
-                        _find(ref)
-                    # No key hit ⇒ the item's content IS stored, so it may bridge.
-                    if has_content:
-                        cowner = content_owner.get((kind, _content_hash(content)))
-                        if cowner is None:
-                            content_owner[(kind, _content_hash(content))] = ref
-                        elif tracked:
-                            _union(cowner, ref)
-                    continue
-                # KEY HIT: `create_point` keeps the existing node and DISCARDS
-                # this item's content, so it must not bridge anything.
-                if tracked:
-                    _find(ref)
-                    _union(owner, ref)
-                continue
-            if not has_content:
-                if tracked:
-                    _find(ref)
-                continue
-            alias = (kind, _content_hash(content))
-            cowner = content_owner.get(alias)
-            if cowner is None:
-                content_owner[alias] = ref
-                if tracked:
-                    _find(ref)
-            elif tracked:
-                _find(ref)
-                _union(cowner, ref)
-        return {ref: _find(ref) for ref in list(parent)}
 
     @_cache_fold_disclosing
     def write_knowledge_batch(self, bundle: dict, granularity: str = "bulk", *,
@@ -52805,6 +52655,7 @@ class TortoiseSDK:
             # CYCLE-25: kind-absent DEFAULTS to 'statement' (v3.8 canonical —
             # the extraction write kind). Legacy kinds are write-compat; the
             # event kind is rejected by the shared _check_kind helper (check 2).
+            dedup_kind = _item_dedup_kind(item)
             kind = item.pop("kind", None) or "statement"
             self._check_kind(kind, i, viols)
             if viols:
@@ -52842,8 +52693,10 @@ class TortoiseSDK:
             # SHADOWS a nested `props["key"]` (presence wins, not truthiness),
             # so the counter cannot consult a key the writer never uses and
             # report a fold for a write that mints.
-            existed, _ = self._resolve_dedup_hit(
-                content, pointKind=kind, key=_item_dedup_key(item))
+            existed = None
+            if dedup_kind is not None:
+                existed, _ = self._resolve_dedup_hit(
+                    content, pointKind=dedup_kind, key=_item_dedup_key(item))
             # #1088 / #2199: decide the status on the WRITE COPY only — never
             # on `item` itself. An explicit per-item status (top-level or
             # nested props) ALWAYS wins: the branches below fill only items
@@ -64582,20 +64435,9 @@ class TortoiseSDK:
                 continue
             if str(status or "").strip().lower() in _TERMINAL_STATUSES:
                 continue
-            if _vis is not None:
-                if not is_id_visible(str(pid), _vis):
-                    continue
-                try:
-                    from .entity_visibility import filter_scoped_entity_payload
-                    _pf = filter_scoped_entity_payload(
-                        {"id": str(pid), "aliases": aliases,
-                         "aliasSources": alias_sources},
-                        visible_ids=_vis, entity=True,
-                    )
-                    aliases = _pf.get("aliases")
-                except Exception:
-                    aliases = None
-            alias_list = [str(a) for a in aliases if isinstance(a, str) and a.strip()] if isinstance(aliases, (list, tuple)) else []
+            if _vis is not None and not is_id_visible(str(pid), _vis):
+                continue
+            alias_list = _claim_candidate_aliases(str(pid), aliases, alias_sources, _vis)
             row_dict = {"id": str(pid), "content": str(row_content),
                         "content_hash": str(content_hash or ""),
                         "kind": "statement"}

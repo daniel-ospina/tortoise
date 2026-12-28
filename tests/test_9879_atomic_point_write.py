@@ -57,7 +57,7 @@ def _point_count(sdk: TortoiseSDK, content: str) -> int:
 
 # ── embedded / SDK lane ────────────────────────────────────────────────────
 
-def _run_pair_create(sdk: TortoiseSDK, content: str) -> list[str | None]:
+def _run_pair_create(sdk: TortoiseSDK, content: str, **props) -> list[str | None]:
     barrier = threading.Barrier(2)
     ids: list[str | None] = [None, None]
     errors: list[BaseException] = []
@@ -66,7 +66,7 @@ def _run_pair_create(sdk: TortoiseSDK, content: str) -> list[str | None]:
             _barrier=barrier, _ids=ids, _errors=errors) -> None:
         try:
             _barrier.wait(timeout=10)
-            point = _sdk._create_point("statement", _content, dedup=True)
+            point = _sdk._create_point("statement", _content, dedup=True, **props)
             _ids[slot] = point.get("id")
         except BaseException as exc:
             _errors.append(exc)
@@ -94,6 +94,20 @@ def test_concurrent_identical_creates_mint_exactly_one_point(sdk_factory):
                 f"round {round_no}: writers returned different ids {ids!r}")
         finally:
             sdk.close()
+
+
+def test_17669_concurrent_and_nested_retries_share_the_stored_kind(sdk_factory):
+    sdk = sdk_factory()
+    try:
+        content = "Concurrent observations of the same event"
+        ids = _run_pair_create(sdk, content, pointKind="observation")
+        retry = sdk._create_point(
+            "statement", content, dedup=True, props={"pointKind": "observation"})
+        assert _point_count(sdk, content) == 1
+        assert ids[0] == ids[1] == retry["folded_into"] == retry["id"]
+        assert retry["pointKind"] == "observation"
+    finally:
+        sdk.close()
 
 
 def test_concurrent_key_and_content_writer_fold_to_one_point(sdk_factory):

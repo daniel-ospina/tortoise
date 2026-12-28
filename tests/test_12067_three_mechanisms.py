@@ -777,7 +777,7 @@ def test_a_REF_endpoint_resolves_to_its_LANDING_node(sdk):
     The writer resolves a ref to the node its point DEDUPS onto, so when both refs
     fold onto a pair that already carries a mechanism the door raised a bare
     `ValueError` after the dedup write had landed. Phase 1 now resolves each ref
-    with the writer's own resolver (`_resolve_dedup_hit`) before judging the pair.
+    with the writer's endpoint replay before judging the pair.
     """
     from tortoise.exceptions import BundleValidationError
 
@@ -831,7 +831,7 @@ def test_two_REFS_that_fold_onto_one_minted_node_are_ONE_pair(sdk):
     Judged per REF, they were two different bundle-local names: the intra-bundle
     arm never fired, the graph arm was skipped (nothing to look up), and the
     bundle aborted MID-WRITE with the points already committed. The grouping is the
-    writer's own fold (`_bundle_mint_groups`), not an invention.
+    same endpoint replay used for duplicate connections.
     """
     from tortoise.exceptions import BundleValidationError
 
@@ -853,6 +853,30 @@ def test_two_REFS_that_fold_onto_one_minted_node_are_ONE_pair(sdk):
         "MATCH (p:Point) WHERE p.content = 'same claim, twice' RETURN count(p)"
     ).result_set
     assert rows[0][0] == 0, rows
+
+
+@pytest.mark.parametrize("alias", [False, True])
+def test_17669_mechanism_check_uses_the_overridden_kinds_actual_landing(sdk, alias):
+    from tortoise.exceptions import BundleValidationError
+
+    target = sdk._create_point("statement", "shared target")["id"]
+    text = "Retry ceiling for external requests stays under half a minute"
+    if alias:
+        points = [{"ref": "p", "kind": "observation", "aliases": [text],
+                   "content": "We cap API retry backoff at 30 seconds"}]
+    else:
+        # The journal entry mints separately and sorts before the older holder.
+        points = [
+            {"ref": "older", "id": "zzz", "kind": "observation", "content": text},
+            {"ref": "p", "id": "aaa", "kind": "diary", "pointKind": "observation", "content": text},
+        ]
+    points.append({"ref": "retry", "props": {"pointKind": "observation"}, "content": text})
+    with pytest.raises(BundleValidationError, match="SECOND mechanism"):
+        sdk._ingest({"points": points, "connections": [
+            {"operator": "IMPL", "from": "p", "to": target},
+            {"operator": "NAND", "from": "retry", "to": target},
+        ]})
+    assert sdk._get_proj().g.query("MATCH (p:Point) RETURN p.id").result_set == [[target]]
 
 
 def test_a_bare_edge_on_a_TARGET_SUBPAIR_is_NOT_a_conflict(sdk):
