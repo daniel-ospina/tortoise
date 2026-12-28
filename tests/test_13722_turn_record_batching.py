@@ -527,11 +527,16 @@ def test_allocation_timeout_after_singleton_keeps_allocator_failure(monkeypatch)
     assert ra.metrics()["query_cancelled"] == before + 1
 
 
-def test_exhausted_turn_timeout_does_not_park_earlier_locks(monkeypatch):
+@pytest.mark.parametrize(("failure", "cause", "attempts"), [
+    (_QueryCanceled(), "query_cancelled", [1, 1]),
+    (_NonTimeout("55P03"), "lock_timeout", [1]),
+])
+def test_exhausted_turn_failure_does_not_park_earlier_locks(
+        monkeypatch, failure, cause, attempts):
     from tortoise import skos_type_seeder as seeder
 
     monkeypatch.setattr(seeder, "record_type_schemes_seeded", lambda *a, **kw: True)
-    raw = _SplittingConnection(fail_point_row_count=lambda _: _QueryCanceled())
+    raw = _SplittingConnection(fail_point_row_count=lambda _: failure)
     closed = []
     monkeypatch.setattr(raw, "close", lambda: closed.append(True))
     parked = []
@@ -541,9 +546,27 @@ def test_exhausted_turn_timeout_does_not_park_earlier_locks(monkeypatch):
     with pytest.raises(rw.RecordWriteError) as caught:
         writer.write([_carrier(1)], org_id=_ORG, graph_id=_GRAPH,
                      position=False, statement_timeout_ms=5000)
-    assert rw._retryable_cause(caught.value) == "query_cancelled"
-    assert raw.point_attempts == [1, 1]
+    assert rw._retryable_cause(caught.value) == cause
+    assert raw.point_attempts == attempts
     assert closed and not parked
+
+
+def test_waiter_inspection_failure_propagates_original_timeout(monkeypatch):
+    failure = _QueryCanceled()
+    conn = _SplittingConnection(fail_point_row_count=lambda _: failure)
+    execute = _SplittingCursor.execute
+
+    def fail_inspection(self, sql, params=None):
+        if sql == rp._TURN_LOCK_WAITER_SQL:
+            raise _NonTimeout("42703")
+        execute(self, sql, params)
+
+    monkeypatch.setattr(_SplittingCursor, "execute", fail_inspection)
+    with pytest.raises(rp.RecordStatementError) as caught:
+        rp.replay([_carrier(1)], conn, org_id=_ORG, graph_id=_GRAPH,
+                  position=False, adaptive_turn_batches=True)
+    assert caught.value.__cause__ is failure
+    assert conn.point_attempts == [1]
 
 
 @pytest.mark.parametrize("remaining", [1, 100])

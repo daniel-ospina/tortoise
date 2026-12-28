@@ -3260,8 +3260,8 @@ class RecordWriter:
             # every read borrow; see `_park_connection`). What bounds the parked
             # transaction, and with it the AccessShareLock an INTRANS handle would
             # otherwise hold indefinitely, is
-            # IDLE_IN_TRANSACTION_TIMEOUT_SECONDS on the server side. A timed
-            # out turn batch is different: savepoint cleanup can leave earlier
+            # IDLE_IN_TRANSACTION_TIMEOUT_SECONDS on the server side. A retryable
+            # turn write is different: an abort between batches can leave earlier
             # row locks live. Discard that backend before the whole-write retry
             # so another journal writer need not wait for a pool borrow (#17162).
             # An INJECTED connection is never touched — it is the caller's.
@@ -3270,10 +3270,9 @@ class RecordWriter:
                 # what the caller has to report, and a close that raised would
                 # replace it with a less informative error.
                 with contextlib.suppress(Exception):
-                    if (isinstance(exc, record_projection.RecordStatementError)
-                            and record_projection._is_statement_timeout(exc)
-                            and any(r.get("type") == record_projection.TURNS_RECORD_TYPE
-                                    for r in records)):
+                    if (any(r.get("type") == record_projection.TURNS_RECORD_TYPE
+                            for r in records)
+                            and _retryable_cause(exc) is not None):
                         discard_connection(opened)
                     else:
                         opened.close()
