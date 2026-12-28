@@ -47468,8 +47468,12 @@ class TortoiseSDK:
             if _etype not in _ENTITY_LAYER_LABEL \
                     or not isinstance(_name, str) or not _name:
                 continue
-            _relayed_item = _door_relayed_props(_etype, dict(item))
-            if _props_name_pack_kind(_relayed_item):
+            try:
+                _item_names_pack = _props_name_pack_kind(
+                    _door_relayed_props(_etype, dict(item)))
+            except Exception:  # noqa: BLE001, RUF100 — probe only, never refuses
+                _item_names_pack = False
+            if _item_names_pack:
                 if not _bundle_gate_cache:
                     _bundle_gate_cache.append(
                         _advisory_installed_namespaces(self))

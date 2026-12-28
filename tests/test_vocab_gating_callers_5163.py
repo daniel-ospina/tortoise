@@ -1046,3 +1046,31 @@ class TestCaller5KindLayerLookupGate:
             assert calls == [], f"core-only bundle paid {len(calls)} graph scans"
         finally:
             sdk.close()
+
+    def test_validate_bundle_stays_fail_open_on_a_raising_kind_probe(
+            self, tmp_path):
+        """The advisory gate probe must not refuse/raise a bundle write (#1934).
+
+        `_landing_entity_label` wraps its relay in try/except so a raising
+        `__str__` on a layer-kind value falls back to the declared label; the
+        gate check must share that fail-open posture.
+        """
+        from tortoise.pack_state import set_graph_packs
+        from tortoise.sdk import TortoiseSDK
+
+        class _BadStr:
+            def __str__(self):
+                raise RuntimeError("boom")
+
+        sdk = TortoiseSDK(db_path=str(tmp_path / "bundle_badstr.db"),
+                          namespace="test_bundle_badstr_5163")
+        try:
+            set_graph_packs(sdk, packs=[{"namespace": DEV}],
+                            expected_revision=0, updated_by="test")
+            violations = sdk._validate_bundle({
+                "entities": [{"type": "object", "name": "E1",
+                              "objectKind": _BadStr()}],
+            })
+            assert isinstance(violations, list)
+        finally:
+            sdk.close()
