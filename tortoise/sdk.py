@@ -62913,7 +62913,7 @@ class TortoiseSDK:
     def _fold_source_evidence(self, pid: str, present: list[str],
                               missing: list[str], *,
                               existing_snapshot: dict | None = None,
-                              restate_versions: dict[str, str] | None = None,
+                              restate_versions: dict[str, str | None] | None = None,
                               fold_in_graph: bool = True) -> dict:
         """The WRITE half of a dedup fold: add the incoming source refs to a
         Point that already exists, and journal it so the state is replayable.
@@ -63104,12 +63104,13 @@ class TortoiseSDK:
             _spelling[_key] = _ref
             accumulated.append(_ref)
             _wired.append(_ref)
-        versions = resolve_source_versions(proj.g, _wired) if fold_in_graph else {}
-        # An interrupted fold can have all the edges and only the old
-        # properties. Carry the actual read versions of those edges forward,
-        # even if the Source itself has since advanced to a newer version.
-        if restate_versions is not None:
-            for url, version in restate_versions.items():
+        # A transfer reuses the original read, including an unversioned
+        # read. Only genuinely new references may use today's contentHash.
+        reads = restate_versions or {}
+        fresh = [ref for ref in _wired if not reads or _key_of(ref) not in reads]
+        versions = resolve_source_versions(proj.g, fresh) if fold_in_graph and fresh else {}
+        for url, version in reads.items():
+            if version is not None:
                 versions[_spelling[url]] = version
         # Keep the pairs the Point already carries for refs it still holds —
         # decided on the EDGE identity, which is the only authoritative

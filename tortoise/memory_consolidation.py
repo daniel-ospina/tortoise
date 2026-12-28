@@ -39,7 +39,7 @@ import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
-from typing import Any
+from typing import Any, Literal
 
 from .ep_visibility import current_ep_visibility_scope, is_id_visible
 from .live import _terminal_excluded
@@ -1722,7 +1722,7 @@ def _classify_reconciliation_pair(
                 "confidence": 0.97,
                 "evidence": f"declared constraint {cid!r} makes both impossible together: {expr}",
                 "differing": differing,
-                "constraint": {"constraint": cid, "expression": expr},
+                "constraint": cv.as_record(),
             }
 
     options = _option_marked(ca) and _option_marked(cb)
@@ -1799,6 +1799,62 @@ _BOUND = re.compile(
 )
 
 
+def _scalar_relation(text: str) -> Literal["exact", "bounded", "offering", "unknown"]:
+    """Only closed measurement frames assert one value for the whole subject.
+
+    Parse the original slot boundaries before tokenization loses a plus sign
+    or turns a compound modifier into a standalone count. Possession alone
+    gives no evidence that two available configurations exclude one another.
+    """
+    before, after = _NUMBER_SLOT.split(text)
+    prefix = before.split()
+    suffix = after.removesuffix(".").split()
+    if _BOUND.search(text) or after.startswith("+") or "or" in suffix:
+        return "bounded"
+    if after.startswith("-") or prefix[-1:] == ["has"]:
+        return "offering"
+    if not before.endswith(" ") or not after.startswith(" ") or not suffix:
+        return "unknown"
+    # A duration, a rate, or a measurement with an explicit scope. Extra
+    # complements do not establish equality and must not be discarded.
+    unit, *tail = suffix
+    if not unit.isalpha():
+        return "unknown"
+    if prefix[-1:] == ["for"] and {"keeps", "retains"}.intersection(prefix):
+        return "exact" if not tail else "unknown"
+    if len(prefix) < 3:
+        return "unknown"
+    attribute, verb = prefix[-2:]
+    if (attribute in {"latency", "timeout", "duration"} and verb in {"is", "was", "records", "equals"}
+            and (not tail or (tail[0] == "for" and len(tail) > 1))):
+        return "exact"
+    if (attribute == "limit" and verb in {"is", "was", "equals"}
+            and (not tail or (len(tail) == 2 and tail[0] == "per" and tail[1].isalpha()))):
+        return "exact"
+    return "unknown"
+
+
+def _confirmed_constraint(
+    ca: str, cb: str, proposed: Mapping[str, Any], subjects: set[str], constraints: tuple[Any, ...],
+) -> bool:
+    """Reconstruct the proposed arithmetic witness using only its named rule."""
+    from .constraint_incompatibility import SHARE_OF_ONE_WHOLE, check_pair, period_tokens
+
+    cid = proposed.get("constraint")
+    if not cid or period_tokens(ca) != period_tokens(cb):
+        return False
+    rules = tuple(spec for spec in constraints if spec.id == cid)
+    if cid == SHARE_OF_ONE_WHOLE:
+        rules = ()
+    elif len(rules) != 1 or not subjects:
+        return False
+    # The shared arithmetic engine owns pool identity, declared subject
+    # matching, unit mappings, and comparator semantics. Compare all terms,
+    # including units and the bound, rather than just matching the rule ID.
+    witness = check_pair(ca, cb, constraints=rules, subjects=subjects)
+    return witness is not None and witness.as_record() == proposed
+
+
 def _same_assertion(ca: str, cb: str, band: str) -> bool:
     """Independent witness: one changed scalar or polarity in an ordered assertion.
 
@@ -1808,7 +1864,7 @@ def _same_assertion(ca: str, cb: str, band: str) -> bool:
     left, right = map(_normalize_reconciliation_text, (ca, cb))
     if "?" in left + right or _BOUND.search(left) or _BOUND.search(right):
         return False
-    if band in ("attribute_conflict", "constraint"):
+    if band == "attribute_conflict":
         from decimal import Decimal
 
         from .extractor_v2 import _value_bindings
@@ -1821,13 +1877,8 @@ def _same_assertion(ca: str, cb: str, band: str) -> bool:
             return False
         if _NUMBER_SLOT.sub("#", left) != _NUMBER_SLOT.sub("#", right):
             return False
-        # Counts of non-exclusive capabilities and negated values need more
-        # evidence. Only accept an asserted scalar bound to the same predicate.
-        before = _NUMBER_SLOT.split(left)[0].strip()
-        # A prepositional complement alone need not be exclusive (e.g.
-        # multiple license offers). A retention duration binds to its verb.
-        retention = re.search(r"\b(?:retains|keeps)\s+[^.!?]+\s+for$", before)
-        if not retention and not re.search(r"\b(?:is|are|equals|records|retains|keeps|has|was|were)$", before):
+        # The same masked frame applies to both values.
+        if _scalar_relation(left) != "exact":
             return False
         a, b = (_value_bindings(t, with_following=True, asserted_only=True)
                 for t in (left, right))
@@ -1859,6 +1910,7 @@ def _confirm_reconciliation_verdict(
     b: Mapping[str, Any],
     *,
     shared_anchor_names: set[str],
+    constraints: tuple[Any, ...] = (),
 ) -> dict[str, Any]:
     """AD-2 Stage 2. Explicitly abstain whenever equivalence is uncertain."""
     abstain = {"verdict": "abstain", "confirmed": False}
@@ -1876,7 +1928,10 @@ def _confirm_reconciliation_verdict(
         band = str(verdict["band"])
         if band == "attribute_conflict" and verdict.get("differing") == "negation":
             band = "attribute_conflict_negation"
-        if not _same_assertion(ca, cb, band):
+        if band == "constraint":
+            if not _confirmed_constraint(ca, cb, verdict["constraint"], shared_anchor_names, constraints):
+                return abstain
+        elif not _same_assertion(ca, cb, band):
             return abstain
     else:
         return abstain
@@ -1991,6 +2046,8 @@ class _Coverage:
     failed_legs: tuple[str, ...] = ()
     overflow: bool = False
     more_pairs: bool = False
+    page: int = 0
+    version: str = ""
 
     def include(self, result: Any) -> None:
         if self.state == "unconfigured":
@@ -2011,6 +2068,8 @@ def _generate_reconciliation_pairs(
     exclude_pairs: set[tuple[str, str]] | None = None,
     sources: Mapping[str, set[str]] | None = None,
     page: int = 0,
+    progress: Mapping[str, Any] | None = None,
+    versions: Mapping[str, str] | None = None,
 ) -> tuple[list[tuple[str, str]], bool, _Coverage]:
     """Rank eligible pairs in bounded postings, paging dense anchors and predicates."""
     import heapq
@@ -2045,6 +2104,20 @@ def _generate_reconciliation_pairs(
         for key in keys[pid]:
             postings[key].append(pid)
 
+    if progress is not None and versions is not None:
+        # A page offset is meaningful only within the postings this batch
+        # can read. Keep their order, excluding unrelated anchor sets, kinds
+        # and vocabulary. Edits elsewhere must not restart a dense scan.
+        def scope(pid: str) -> tuple[frozenset[str], Any]:
+            return anchors[pid], by_id[pid].get("point_kind")
+
+        active = {(scope(pid), key) for pid in dirty_ids for key in keys[pid]}
+        members = [(pid, versions[pid]) for pid in by_id
+                   if any((scope(pid), key) in active for key in keys[pid])]
+        coverage.version = hashlib.sha256(json.dumps([dirty_ids, members]).encode()).hexdigest()
+        if progress.get("version") == coverage.version:
+            page = int(progress["page"])
+    coverage.page = page
     window = RECONCILIATION_MAX_CANDIDATES_PER_POINT
     offset = page * window
 
@@ -2139,7 +2212,7 @@ def _pair_current(
 
 def _fold_provenance(
     proj: Any, pid: str,
-) -> tuple[dict[str, str], dict[str, str], bool]:
+) -> tuple[dict[str, str], dict[str, str | None], bool]:
     """Read the authoritative edges and the journal-replayable property set."""
     from .projection.entities import _point_source_refs
     from .source_identity import resolve_source_key
@@ -2152,26 +2225,31 @@ def _fold_provenance(
     if not rows:
         return {}, {}, False
     edges = {str(row[0]): str(row[1]) for row in rows if row[0] and row[1]}
-    versions = {str(row[1]): str(row[2]) for row in rows if row[1] and row[2]}
+    versions = {str(row[1]): str(row[2]) if row[2] else None for row in rows if row[1]}
     refs = {resolve_source_key(proj.g, url) for url in _point_source_refs(rows[0][3])}
     transit = {resolve_source_key(proj.g, url): version for url, version in rows[0][4] or ()}
-    return edges, versions, set(edges.values()) <= refs and versions.items() <= transit.items()
+    return edges, versions, set(edges.values()) <= refs and all(
+        transit.get(url) == version for url, version in versions.items()
+    )
 
 
 def _apply_reconciliation_fold(
     sdk: Any, survivor: dict[str, Any], folded: dict[str, Any],
     anchors: Mapping[str, Sequence[str]], required: dict[str, str],
+    reads: dict[str, str | None],
 ) -> list[str]:
     """Transfer and read back every source before recording a non-destructive fold."""
     proj = sdk._get_proj()
     sid, fid = survivor["id"], folded["id"]
     edges, versions, complete = _fold_provenance(proj, sid)
+    if not versions.items() <= reads.items():
+        raise RuntimeError("survivor read versions changed")
     present = sorted(set(edges.values()))
     missing = sorted(set(required.values()).difference(present))
     if missing or not complete:
-        sdk._fold_source_evidence(sid, present, missing, restate_versions=versions)
-    attached, _, complete = _fold_provenance(proj, sid)
-    if not complete or not required.items() <= attached.items():
+        sdk._fold_source_evidence(sid, present, missing, restate_versions=reads)
+    attached, actual, complete = _fold_provenance(proj, sid)
+    if not complete or not required.items() <= attached.items() or not reads.items() <= actual.items():
         raise RuntimeError("source attachment incomplete")
     if not _pair_current(proj, survivor, folded, anchors):
         raise RuntimeError("fold endpoints changed during attachment")
@@ -2273,7 +2351,7 @@ def run_retrospective_reconciliation(
     existing_clarify_pairs = _load_existing_clarify_conflict_pairs(proj, point_ids)
     resolved_pairs = existing_nand | existing_clarify_pairs
     previous = _read_pair_progress(proj)
-    # Pages depend on the full snapshot, abstentions only on both endpoints.
+    # Pages depend on active postings, abstentions only on both endpoints.
     # Mutation retries are separate: attaching evidence can itself change the snapshot.
     sources = {pid: _point_source_identity_set(p, links, source_meta)
                for pid, p in point_by_id.items()}
@@ -2281,12 +2359,10 @@ def run_retrospective_reconciliation(
         return hashlib.sha256(json.dumps(value, sort_keys=True, default=str).encode()).hexdigest()
 
     versions = {
-        pid: digest([2, p, anchors_by_point[pid],
+        pid: digest([3, p, anchors_by_point[pid],
                      [(sid, source_meta[sid]) for sid in sorted(sources[pid])]])
         for pid, p in point_by_id.items()
     }
-    version = digest([dirty_ids, versions])
-    page = int(previous.get("page", 0)) if previous.get("version") == version else 0
     examined = {
         (a, b) for a, b, va, vb in previous.get("examined", [])
         if versions.get(a) == va and versions.get(b) == vb
@@ -2305,7 +2381,7 @@ def run_retrospective_reconciliation(
     pairs, truncated, retrieval = _generate_reconciliation_pairs(
         sdk, points, dirty_ids, anchors_by_point,
         max_pairs=cfg.max_reconciliation_pairs,
-        exclude_pairs=resolved_pairs, sources=sources, page=page,
+        exclude_pairs=resolved_pairs, sources=sources, progress=previous, versions=versions,
     )
     if pending:
         left, right = sorted((pending["survivor"], pending["folded"]))
@@ -2330,7 +2406,7 @@ def run_retrospective_reconciliation(
 
     def save_progress() -> None:
         _save_pair_progress(proj, {
-            "version": version, "page": page,
+            "version": retrieval.version, "page": retrieval.page,
             "examined": [[a, b, versions[a], versions[b]] for a, b in sorted(examined)],
             "fold": pending,
         })
@@ -2346,7 +2422,9 @@ def run_retrospective_reconciliation(
         proposal = _classify_reconciliation_pair(
             a, b, shared_anchor_names=names, constraints=constraints,
         )
-        result = _confirm_reconciliation_verdict(proposal, a, b, shared_anchor_names=names)
+        result = _confirm_reconciliation_verdict(
+            proposal, a, b, shared_anchor_names=names, constraints=constraints,
+        )
         assessment = {
             **result, "claim_a_id": ida, "claim_b_id": idb,
             "shared_anchors": anchors, "source_independent": True,
@@ -2442,14 +2520,32 @@ def run_retrospective_reconciliation(
             if dry_run:
                 fold["planned"] = True
                 continue
-            pending = {"survivor": sid, "folded": fid, "from": sorted(sources[fid]),
-                       "to": sorted(prior_sources), "content": digest([survivor["content"], folded["content"]])}
-            save_progress()
             try:
                 if not all(required.values()):
                     raise ValueError("source URL unavailable")
+                # Pin both sets of reads before the first journal append. A
+                # single edge cannot losslessly represent two different reads
+                # of the same Source, even when both claims have identical text.
+                kept_edges, kept, _ = _fold_provenance(proj, sid)
+                incoming_edges, incoming, _ = _fold_provenance(proj, fid)
+                retrying = pending and (sid, fid) == (pending["survivor"], pending["folded"])
+                reads = pending.get("reads", kept | incoming) if retrying else kept | incoming
+                if (not kept.items() <= reads.items() or not incoming.items() <= reads.items()
+                        or set(kept_edges) != sources[sid] or set(incoming_edges) != sources[fid]
+                        or set(reads) != set(required.values())):
+                    # A permanent incompatibility cannot be fixed by retrying
+                    # the same transfer. Leave both Points intact and move on.
+                    assessment["action"] = "incompatible_source_reads"
+                    examined.add((ida, idb))
+                    if retrying:
+                        pending = {}
+                    continue
+                pending = {"survivor": sid, "folded": fid, "from": sorted(sources[fid]),
+                           "to": sorted(prior_sources), "reads": reads,
+                           "content": digest([survivor["content"], folded["content"]])}
+                save_progress()
                 fold["sources_attached"] = _apply_reconciliation_fold(
-                    sdk, survivor, folded, anchors_by_point, required,
+                    sdk, survivor, folded, anchors_by_point, required, reads,
                 )
             except Exception as exc:
                 fold["source_fold_error"] = type(exc).__name__
@@ -2524,7 +2620,7 @@ def run_retrospective_reconciliation(
     if not dry_run:
         if truncated or defer_watermark:
             if retrieval.overflow and not retrieval.more_pairs and not defer_watermark:
-                page += 1
+                retrieval.page += 1
                 examined.clear()
             save_progress()
         else:

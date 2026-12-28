@@ -234,27 +234,34 @@ and unanchored token postings are paged after source eligibility checks.
 The point limit bounds dirty inputs while the index still includes older
 claims. Selection and checkpointing use the same order, by the latest change
 to a Point or its non-agent Sources and then Point ID. A shared Source edit
-can span several cycles without repeating the first Point. Eligibility, existing NAND and Clarify pairs, and completed negative
-assessments are checked before the pair budget. A separate
+can span several cycles without repeating the first Point. Eligibility,
+existing NAND and Clarify pairs, and completed negative assessments are
+checked before the pair budget. A separate
 `ConsolidationWatermark` entry stores the current page, examined pairs and a
-snapshot fingerprint. A changed input resets the page. A negative assessment
-expires when either endpoint changes. Capped or failed mutations remain
-pending. Only a completed pass
-advances the dirty cursor. A dry run writes neither progress nor graph changes.
+fingerprint of the dirty batch and the ordered members of its active postings.
+An edit outside the batch's anchor sets, claim kinds and blocking keys leaves
+the page intact. A negative assessment expires when either endpoint changes.
+Capped or failed mutations remain pending. Only a completed pass advances
+the dirty cursor. A dry run writes neither progress nor graph changes.
 
 AD-2 separates candidate generation, deterministic classification and
 confirmation. A difference that vetoes an O4 fold does not establish a
 contradiction. Confirmation requires matching context and an independent
-witness for the changed value or polarity. Uncertain pairs abstain. High-impact
+witness for the changed value or polarity. Scalar confirmation requires a
+single exact measurement. Bounds and available configurations abstain.
+Arithmetic conflicts use the named rule and the pass's cached declarations
+to verify the subject, period, units, terms and bound. High-impact
 conflicts compete by descending VOI, then stable claim IDs, for at most five
 D7 slots. Clarify stores graph Source IDs. Low-impact conflicts use NAND under
 `#14924`. The worker rechecks both endpoints before writing.
 
 An automatic fold requires a shared dedup decision and a proposal slot.
-The worker records the original witnesses before attaching evidence, then
-reads back the Source edges, `extractedFromAll` and `sourceVersionTransit`
-before marking the duplicate. A retry restores missing properties from the
-edge versions. Only the interrupted pair can use the original witnesses.
+The worker records the original witnesses and both Points' edge read
+versions before attaching evidence. The journal and graph retain those
+versions even when a Source has since changed. An unversioned read stays
+unversioned. The worker checks the Source edges, `extractedFromAll` and
+`sourceVersionTransit` against the saved union before marking the duplicate.
+Only the interrupted pair can use those saved witnesses on retry.
 The original claim and its wording remain available. Automatic folds do not
 create user-approved aliases. This worker runs outside `dream.py`.
 

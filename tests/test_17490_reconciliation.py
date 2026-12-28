@@ -552,6 +552,10 @@ OTHER = LIMIT.replace("100", "250")
     ("Pine retains 40 records in Europe.", "Pine retains 60 records in Canada."),
     ("Pine supports at least 10 users.", "Pine supports at least 20 users."),
     ("Kestrel offers a license for 10 users.", "Kestrel offers a license for 20 users."),
+    ("Kestrel has 10 or more active users.", "Kestrel has 20 or more active users."),
+    ("Kestrel has 10+ active users.", "Kestrel has 20+ active users."),
+    ("Kestrel has 10-seat licenses available.", "Kestrel has 20-seat licenses available."),
+    ("Kestrel retains invoices for 10 days or longer.", "Kestrel retains invoices for 20 days or longer."),
 ])
 def test_ambiguous_claims_abstain(graph, left, right):
     ids = [_add_point(graph, left, SRC_A), _add_point(graph, right, SRC_B)]
@@ -657,11 +661,21 @@ def test_fold_requires_independent_source_and_write_budget(graph, source, budget
             for i in ids] == [(None, [SRC_A]), (None, [source])]
 
 
-def test_shared_decision_preserves_two_distinct_attributes(graph):
-    a = "The operations team schedules weekly database maintenance every Friday evening in London."
-    ids = [_add_point(graph, a, SRC_A), _add_point(graph, a.replace("database", "network"), SRC_B)]
+def test_shared_decision_veto_blocks_confirmed_duplicate(graph, monkeypatch):
+    ids = [_add_point(graph, LIMIT, url) for url in (SRC_A, SRC_B)]
+    calls = []
+
+    def refuse(point, priors, **kwargs):
+        calls.append({point["id"], priors[0]["id"]})
+        return dedup_service.DedupDecision(
+            outcome=dedup_service.DedupOutcome.SUPERSEDE, prior_id=priors[0]["id"],
+        )
+
+    monkeypatch.setattr(dedup_service, "resolve_claim", refuse)
     run_retrospective_reconciliation(graph)
-    assert [graph._get_point(i).get("dedup_reviewed") for i in ids] == [None, None]
+    assert set(ids) in calls
+    assert [(graph._get_point(i).get("dedup_reviewed"), mc._point_source_urls(graph._get_proj(), i))
+            for i in ids] == [(None, [SRC_A]), (None, [SRC_B])]
 
 
 @pytest.mark.parametrize(("bad", "expected"), [
@@ -832,3 +846,96 @@ def test_repair_provenance_after_edge_before_property_failure(graph, monkeypatch
     assert (result["duplicates_folded"], set(restored.get("extractedFromAll") or ()),
             dict(restored.get("sourceVersionTransit") or ())) == (
         1, {SRC_A, SRC_B}, {SRC_A: "v1", SRC_B: "v1"})
+
+
+def test_dense_progress_survives_unrelated_edits(graph):
+    g = graph._get_proj().g
+    eid = graph.create_entity("object", "Kestrel", objectKind="note")["node"]["id"]
+    root = _add_point(graph, LIMIT, SRC_A, about=[eid])
+    unrelated = _add_point(graph, "Distant mountains.", SRC_A)
+    mc._graph_query(g, "MATCH (p:Point {id:$id}) SET p.id = 'a', p.updatedAt = '2090-01-01'",
+                    {"id": root})
+    # All peers share one predicate and anchor. Only the 33rd shares scope.
+    mc._graph_query(
+        g, "MATCH (e {id:$eid}), (s:Source {url:$url}) UNWIND $ids AS pid "
+        "CREATE (p:Point {id:pid, pointKind:'statement', content:$text, updatedAt:'2091-01-01'}) "
+        "CREATE (p)-[:extractedFrom]->(s), (p)-[:aboutObject]->(e) "
+        "SET p.scope = CASE WHEN pid = 'b032' THEN null ELSE 'other' END",
+        {"eid": eid, "url": SRC_B, "text": OTHER, "ids": [f"b{i:03d}" for i in range(205)]},
+    )
+    budget = ConsolidationBudget(max_reconciliation_points=1, max_reconciliation_pairs=32, max_proposals=1)
+    for n in (1, 2):
+        mc._graph_query(g, "MATCH (p:Point {id:$id}) SET p.updatedAt = $ts",
+                        {"id": unrelated, "ts": f"2092-01-0{n}"})
+        result = run_retrospective_reconciliation(graph, budget=budget)
+        if n == 1:
+            assert [a["claim_b_id"] for a in result["assessments"]] == [f"b{i:03d}" for i in range(32)]
+    assert _nand_pairs(graph, ["a", "b032"]) == {frozenset(("a", "b032"))}
+
+
+@pytest.mark.parametrize("retry", [False, True])
+def test_fold_preserves_original_read_version(graph, monkeypatch, retry):
+    g = graph._get_proj().g
+
+    def advance(version):
+        mc._graph_query(g, "MATCH (s:Source {url:$url}) SET s.contentHash = $version",
+                        {"url": SRC_B, "version": version})
+
+    survivor = _add_point(graph, LIMIT, SRC_A, confidence=0.65)
+    advance("v1")
+    folded = _add_point(graph, LIMIT, SRC_B)
+    advance("v2")
+    journal = []
+    emit = graph._emit_event
+
+    def capture(event, *args, **kwargs):
+        if event == "PointAdded" and kwargs["point"]["id"] == survivor:
+            journal.append(dict(kwargs["point"].get("sourceVersionTransit") or ()))
+        return emit(event, *args, **kwargs)
+
+    monkeypatch.setattr(graph, "_emit_event", capture)
+    if retry:
+        attempts = []
+
+        def drop_attachment(pid, present, missing, **kwargs):
+            attempts.append((pid, present, missing))
+            return {}
+
+        with monkeypatch.context() as patch:
+            patch.setattr(graph, "_fold_source_evidence", drop_attachment)
+            first = run_retrospective_reconciliation(graph)
+        assert attempts == [(survivor, [SRC_A], [SRC_B])]
+        assert first["duplicates_folded"] == 0
+        assert [(f["survivor_id"], f["folded_id"], f["written"]) for f in first["folds"]] == [
+            (survivor, folded, False),
+        ]
+        advance("v3")
+    result = run_retrospective_reconciliation(graph)
+    edges = g.ro_query(
+        "MATCH (p:Point)-[r:extractedFrom]->(s:Source {url:$url}) RETURN p.id, r.sourceVersion",
+        params={"url": SRC_B}).result_set
+    assert (dict(edges), journal, dict(graph._get_point(survivor).get("sourceVersionTransit") or ()),
+            result["duplicates_folded"]) == (
+        {survivor: "v1", folded: "v1"}, [{SRC_B: "v1"}], {SRC_B: "v1"}, 1)
+
+
+@pytest.mark.parametrize(("left", "right", "subject", "constraint_id"), [
+    ("Fund A takes 60% of the 2027 budget.", "Fund B takes 70% of the 2027 budget.",
+     None, "implicit:share_of_one_whole"),
+    ("The vendor licence is 20 seats.", "Twenty-five people need access to the tool.",
+     "Vendor licence", "licence-seats"),
+    ("Fund A takes 60% of the 2027 budget.", "Fund B takes 70% of the 2028 budget.", None, None),
+    ("The vendor licence is 20 seats.", "Twenty-five people need access to the tool.", "Venue", None),
+])
+def test_arithmetic_confirmation(graph, monkeypatch, left, right, subject, constraint_id):
+    from tortoise.declared_constraints import ConstraintSpec
+
+    spec = ConstraintSpec(id="licence-seats", kind="capacity", on="dev:licence",
+                          bound=20, unit="seat", capacity_by_unit={"seat": "person"})
+    monkeypatch.setattr(mc, "_declared_reconciliation_constraints", lambda: (spec,))
+    about = [graph.create_entity("object", subject, objectKind="note")["node"]["id"]] if subject else []
+    ids = [_add_point(graph, text, url, about=about) for text, url in ((left, SRC_A), (right, SRC_B))]
+    result = run_retrospective_reconciliation(graph)
+    assert _nand_pairs(graph, ids) == ({frozenset(ids)} if constraint_id else set())
+    if constraint_id:
+        assert result["assessments"][0]["constraint"]["constraint"] == constraint_id
