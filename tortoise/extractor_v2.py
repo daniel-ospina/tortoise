@@ -4451,6 +4451,40 @@ def _enrich_point_priors(sdk, points: list[dict]) -> str | None:
     if not ids:
         return None
     try:
+        from .ep_visibility import is_id_visible, resolve_visible_ids
+        _enrich_vis = resolve_visible_ids()
+    except Exception:
+        _enrich_vis = frozenset()
+    _scoped_objects: dict[str, list] = {}
+    _scoped_subjects: dict[str, list] = {}
+    _scoped_sources: dict[str, list] = {}
+    if _enrich_vis is not None:
+        try:
+            _orows = proj.g.ro_query(
+                "MATCH (p:Point) WHERE p.id IN $ids "
+                "OPTIONAL MATCH (p)-[:aboutObject]->(o:Object) "
+                "RETURN p.id, collect(DISTINCT [o.id, o.name])",
+                params={"ids": ids}).result_set
+            for _pid, _pairs in _orows or ():
+                _scoped_objects[str(_pid)] = list(_pairs or [])
+            _srows = proj.g.ro_query(
+                "MATCH (p:Point) WHERE p.id IN $ids "
+                "OPTIONAL MATCH (p)-[:aboutSubject]->(s:Subject) "
+                "RETURN p.id, collect(DISTINCT [s.id, s.name])",
+                params={"ids": ids}).result_set
+            for _pid, _pairs in _srows or ():
+                _scoped_subjects[str(_pid)] = list(_pairs or [])
+            _srcrows = proj.g.ro_query(
+                "MATCH (p:Point) WHERE p.id IN $ids "
+                "OPTIONAL MATCH (p)-[:extractedFrom]->(src:Source) "
+                "RETURN p.id, collect(DISTINCT [src.id, src.url, "
+                "src.urlAliases, src.sourceKind, src.contentHash])",
+                params={"ids": ids}).result_set
+            for _pid, _recs in _srcrows or ():
+                _scoped_sources[str(_pid)] = list(_recs or [])
+        except Exception as e:  # noqa: BLE001, RUF100
+            return f"{type(e).__name__}: {e}"
+    try:
         # ⛔ `ro_query`, not `query`: this is a pure READ, and `query` is
         # GRAPH.QUERY — the verb that CREATES the named graph. Same rule the
         # traversal statement follows (#15456); a minting verb on a read path is a
@@ -4474,33 +4508,43 @@ def _enrich_point_priors(sdk, points: list[dict]) -> str | None:
         row = by_id.get(str(p.get("id") or ""))
         if not row:
             continue
-        names = [n for n in (row[1] or []) if n]
-        # ⛔ SET ON EVERY ROW THIS READ COVERED, empty included: `_attachments_preserved`
-        # (#5006) reads the key as the prior's attachment set and fails OPEN on an
-        # absent one, so leaving `[]` unset made a point with NO `aboutObject` edge
-        # read as UNKNOWN. It bit only the caller that did not run the traversal,
-        # because `search_graph` keeps the FTS dict when both legs find the same
-        # point — so the two producers disagreed about one key (#15470 review,
-        # measured: a fold silently dropped the candidate's attachments). Rows this
-        # read did NOT cover (`not row`, above) stay untouched: unknown is correct
-        # there, and fail-open follows.
+        names: list[str] = []
+        object_ids: list[str] = []
+        subject_ids: list[str] = []
+        subject_names: list[str] = []
+        if _enrich_vis is not None:
+            _pid = str(p.get("id") or "")
+            for _pair in _scoped_objects.get(_pid, []):
+                if not isinstance(_pair, (list, tuple)) or len(_pair) < 2:
+                    continue
+                _oid, _oname = _pair[0], _pair[1]
+                if not (isinstance(_oid, str) and _oid
+                        and is_id_visible(_oid, _enrich_vis)):
+                    continue
+                if _oname:
+                    names.append(_oname)
+                object_ids.append(_oid)
+            for _pair in _scoped_subjects.get(_pid, []):
+                if not isinstance(_pair, (list, tuple)) or len(_pair) < 2:
+                    continue
+                _sid, _sname = _pair[0], _pair[1]
+                if not (isinstance(_sid, str) and _sid
+                        and is_id_visible(_sid, _enrich_vis)):
+                    continue
+                if _sname:
+                    subject_names.append(_sname)
+                subject_ids.append(_sid)
+        else:
+            names = [n for n in (row[1] or []) if n]
+            subject_names = [n for n in (row[6] if len(row) > 6 and row[6] else ()) if n]
+            object_ids = [str(i) for i in (row[4] or []) if i]
+            subject_ids = [str(i) for i in (row[5] or []) if i]
         p["about_entities"] = names
         if row[2]:
             p["when"] = row[2]
         if row[3]:
             p["created_at"] = row[3]
-        # #15456: the traversal seeds, not classifier inputs — kept OFF
-        # ``about_entities`` so the entity gate's documented meaning (the
-        # ``aboutObject`` names) does not widen silently with this change.
-        # #14691: Subject attachments are collected BESIDE the Object names so
-        # the entity gate and `_attachments_preserved` can see both halves of
-        # a point's evidence. SET ON EVERY COVERED ROW (empty included) for the
-        # same reason `about_entities` is: absent reads as UNKNOWN to a fold
-        # guard, which fails open and drops the attachment.
-        subject_names = [n for n in (row[6] if len(row) > 6 and row[6] else ()) if n]
         p["about_subject_entities"] = subject_names
-        object_ids = [str(i) for i in (row[4] or []) if i]
-        subject_ids = [str(i) for i in (row[5] or []) if i]
         if object_ids:
             p["about_object_ids"] = object_ids
         if subject_ids:
@@ -4517,33 +4561,56 @@ def _enrich_point_priors(sdk, points: list[dict]) -> str | None:
         # stamps it, so a session-captured prior carrying it would refuse its
         # own explicit reversal as cross-source — rows 7/8 are filtered below.
         _ids: list[str] = []
-        if len(row) > 9 and row[9]:
-            _ids.extend(str(u) for u in row[9] if u)
-        if len(row) > 10 and row[10]:
-            for _aliases in row[10]:
-                if isinstance(_aliases, (list, tuple)):
-                    _ids.extend(str(a) for a in _aliases if a)
-                elif _aliases:
-                    _ids.append(str(_aliases))
-        for _idx in (7, 8):
-            _val = str(row[_idx] or "").strip() if len(row) > _idx else ""
-            if _val and not _val.startswith("src_"):
-                _ids.append(_val)
-        # A document-mode capture stamps `source_url` (falling back to
-        # `session:doc:<hash16>` from the Source's contentHash when omitted,
-        # sdk.py:83944), so the same document compares as
-        # ONE party across the two strings. A session Source's contentHash is
-        # its TRANSCRIPT hash — no capture stamps that — so the `agentSession`
-        # kind is the one excluded; every other kind (a spreadsheet ingest too)
-        # still stamps the doc hash.
-        if len(row) > 11 and row[11]:
-            for _pair in row[11]:
-                if not isinstance(_pair, (list, tuple)) or len(_pair) < 2:
+        if _enrich_vis is not None:
+            _visible_refs: set[str] = set()
+            for _rec in _scoped_sources.get(str(p.get("id") or ""), []):
+                if not isinstance(_rec, (list, tuple)) or len(_rec) < 2:
                     continue
-                _kind = str(_pair[0] or "").strip().casefold()
-                _h = str(_pair[1] or "").strip().casefold()
+                _sid = _rec[0]
+                if not (isinstance(_sid, str) and _sid
+                        and is_id_visible(_sid, _enrich_vis)):
+                    continue
+                _u = _rec[1] if len(_rec) > 1 else None
+                _aliases = _rec[2] if len(_rec) > 2 else None
+                _kind = str((_rec[3] if len(_rec) > 3 else "") or "").strip().casefold()
+                _h = str((_rec[4] if len(_rec) > 4 else "") or "").strip().casefold()
+                if _u:
+                    _ids.append(str(_u))
+                    _visible_refs.add(str(_u))
+                if isinstance(_aliases, (list, tuple)):
+                    for _a in _aliases:
+                        if _a:
+                            _ids.append(str(_a))
+                            _visible_refs.add(str(_a))
                 if _kind != "agentsession" and _h:
                     _ids.append("doc:" + _h[:16])
+            for _idx in (7, 8):
+                _val = str(row[_idx] or "").strip() if len(row) > _idx else ""
+                if (_val and not _val.startswith("src_")
+                        and (_val in _visible_refs
+                             or is_id_visible(_val, _enrich_vis))):
+                    _ids.append(_val)
+        else:
+            if len(row) > 9 and row[9]:
+                _ids.extend(str(u) for u in row[9] if u)
+            if len(row) > 10 and row[10]:
+                for _aliases in row[10]:
+                    if isinstance(_aliases, (list, tuple)):
+                        _ids.extend(str(a) for a in _aliases if a)
+                    elif _aliases:
+                        _ids.append(str(_aliases))
+            for _idx in (7, 8):
+                _val = str(row[_idx] or "").strip() if len(row) > _idx else ""
+                if _val and not _val.startswith("src_"):
+                    _ids.append(_val)
+            if len(row) > 11 and row[11]:
+                for _pair in row[11]:
+                    if not isinstance(_pair, (list, tuple)) or len(_pair) < 2:
+                        continue
+                    _kind = str(_pair[0] or "").strip().casefold()
+                    _h = str(_pair[1] or "").strip().casefold()
+                    if _kind != "agentsession" and _h:
+                        _ids.append("doc:" + _h[:16])
         # The opaque `src_…` id is NOT stateable by a capture, even when a
         # Source row's url/alias carries it (or extractedFrom/provenanceSource
         # did) — exporting it would make a session capture's own explicit
@@ -4580,13 +4647,21 @@ def _structural_prior_seeds(results: dict, entity_labels: dict) -> dict[str, lis
     """
     seeds: dict[str, list[str]] = {label: [] for label, _rel in _STRUCTURAL_REL_BY_LABEL}
     seen: set[str] = set()
+    try:
+        from .ep_visibility import is_id_visible, resolve_visible_ids
+        _seed_vis = resolve_visible_ids()
+    except Exception:
+        _seed_vis = frozenset()
 
     def _add(label: str, ids: list[str]) -> None:
         bucket = seeds.setdefault(label, [])
         for rid in ids:
-            if rid and rid not in seen:
-                seen.add(rid)
-                bucket.append(rid)
+            if not rid or rid in seen:
+                continue
+            if _seed_vis is not None and not is_id_visible(str(rid), _seed_vis):
+                continue
+            seen.add(rid)
+            bucket.append(rid)
 
     for row in (results.get("entities") or {}).values():
         rid = str(row.get("id") or "")
@@ -4715,6 +4790,11 @@ def _structural_prior_rows(sdk, seeds: dict[str, list[str]], *,
         # Same rule as the no-projection arm above: nothing was traversed.
         report["error"] = "the projection holds no graph — traversal did not run"
         return {"rows": [], "report": report}
+    try:
+        from .ep_visibility import is_id_visible, resolve_visible_ids
+        _structural_vis = resolve_visible_ids()
+    except Exception:
+        _structural_vis = frozenset()
     live_pred = _terminal_excluded("p.status")
     found: dict[str, dict] = {}
     #: ``(entity id, row id)`` pairs already charged against a per-entity budget.
@@ -4729,6 +4809,12 @@ def _structural_prior_rows(sdk, seeds: dict[str, list[str]], *,
     per_seed: dict[str, list[tuple[tuple[str, str], str]]] = {}
     for label, rel in _STRUCTURAL_REL_BY_LABEL:
         ids = _bound.get(label) or []
+        if _structural_vis is not None:
+            ids = [
+                rid for rid in ids
+                if isinstance(rid, str)
+                and is_id_visible(rid, _structural_vis)
+            ]
         if not ids:
             continue
         cypher = (
@@ -4810,6 +4896,9 @@ def _structural_prior_rows(sdk, seeds: dict[str, list[str]], *,
             for r in rows or []:
                 rid = str(r[0] or "")
                 if not rid:
+                    continue
+                if (_structural_vis is not None
+                        and not is_id_visible(rid, _structural_vis)):
                     continue
                 # `e.id` comes back UNAGGREGATED (`collect(DISTINCT ...)` is what
                 # destroyed the graph window's order), so it is ONE id, not a list.

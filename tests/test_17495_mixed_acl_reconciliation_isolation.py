@@ -2951,3 +2951,88 @@ def test_17495_round20_batch_nli_prompt_framing():
     }
     assert "Proposed label:" in confirm
 
+
+def test_17495_round21_structural_and_enrichment_prior_visibility(mixed_env):
+    """Round-21: structural prior traversal/enrichment filter hidden neighbours."""
+    import tortoise.extractor_v2 as ext_mod
+
+    env = mixed_env
+    sdk = env["sdk"]
+    g = sdk._get_proj().g
+
+    visible_obj = "obj-r21-shared-17495"
+    hidden_point = "pt-r21-hidden-secret-17495"
+    secret_text = "SECRET PRIVATE CONTRADICTION 17495"
+    _graph_query(
+        g,
+        "MERGE (o:Object {id:$oid}) SET o.name='R21 Shared Entity', "
+        "o.canonical_name='r21 shared entity', o.objectKind='core:company', "
+        "o.status='live', o.createdAt='2026-12-01T00:00:00+00:00' "
+        "MERGE (p:Point {id:$pid}) SET p.content=$txt, "
+        "p.pointKind='statement', p.status='live', p.is_operator=false, "
+        "p.createdAt='2026-12-02T00:00:00+00:00' "
+        "WITH p MATCH (o:Object {id:$oid}) MERGE (p)-[:aboutObject]->(o)",
+        {"oid": visible_obj, "pid": hidden_point, "txt": secret_text},
+    )
+    with ep_visibility_scope(frozenset({visible_obj})):
+        out = ext_mod._structural_prior_rows(
+            sdk, {"Object": [visible_obj], "Subject": []},
+        )
+        assert hidden_point not in json.dumps(out, default=str)
+        assert secret_text not in json.dumps(out, default=str)
+        assert out["report"]["rows"] == 0
+        # Seeds from a visible point's hidden attachment ids are filtered too.
+        seeds = ext_mod._structural_prior_seeds(
+            {"entities": {}, "points": {
+                "pt-vis-seed": {"about_object_ids": [hidden_point]},
+            }},
+            {},
+        )
+        assert hidden_point not in json.dumps(seeds, default=str)
+    owner_out = ext_mod._structural_prior_rows(
+        sdk, {"Object": [visible_obj], "Subject": []},
+    )
+    assert hidden_point in json.dumps(owner_out, default=str)
+    assert secret_text in json.dumps(owner_out, default=str)
+
+    # ── Enrichment filters hidden attachment entities and source identities ──
+    vis_point = "pt-r21-visible-17495"
+    hidden_obj = "obj-r21-hidden-attached-17495"
+    hidden_source = "src-r21-hidden-17495"
+    secret_obj_name = "SECRET PRIVATE OBJECT 17495"
+    secret_source_url = "https://private.example.test/r21-secret-source"
+    _graph_query(
+        g,
+        "MERGE (p:Point {id:$pid}) SET p.content='R21 visible point', "
+        "p.pointKind='statement', p.status='live', p.is_operator=false, "
+        "p.createdAt='2026-12-03T00:00:00+00:00' "
+        "MERGE (o:Object {id:$oid}) SET o.name=$oname, "
+        "o.canonical_name='secret private object 17495', "
+        "o.objectKind='core:company', o.status='live' "
+        "MERGE (s:Source {id:$sid}) SET s.url=$surl, "
+        "s.sourceKind='document', s.contentHash='abc123r21', "
+        "s.title='R21 secret source' "
+        "WITH p, o, s "
+        "MERGE (p)-[:aboutObject]->(o) "
+        "MERGE (p)-[:extractedFrom]->(s)",
+        {"pid": vis_point, "oid": hidden_obj, "oname": secret_obj_name,
+         "sid": hidden_source, "surl": secret_source_url},
+    )
+    with ep_visibility_scope(frozenset({vis_point})):
+        scoped_row = {"id": vis_point, "content": "R21 visible point"}
+        err = ext_mod._enrich_point_priors(sdk, [scoped_row])
+        assert err is None
+        assert scoped_row.get("about_entities") == []
+        assert "about_object_ids" not in scoped_row
+        assert "source_identities" not in scoped_row
+        assert secret_obj_name not in json.dumps(scoped_row, default=str)
+        assert hidden_obj not in json.dumps(scoped_row, default=str)
+        assert secret_source_url not in json.dumps(scoped_row, default=str)
+
+    row = {"id": vis_point, "content": "R21 visible point"}
+    err = ext_mod._enrich_point_priors(sdk, [row])
+    assert err is None
+    assert secret_obj_name in json.dumps(row, default=str)
+    assert hidden_obj in json.dumps(row, default=str)
+    assert secret_source_url in json.dumps(row, default=str)
+
