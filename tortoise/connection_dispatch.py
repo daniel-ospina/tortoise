@@ -4450,7 +4450,9 @@ def _dispatch_part_of(
                 f"{c['name']} ({c['kind']})" + (f" — {c['summary']}" if c.get("summary") else "")
                 for c in group)
             text = (f"Endpoints: {json.dumps([name], ensure_ascii=False)}\n"
-                    f"Element (potential part): {name} ({part['kind']})\n"
+                    + (f"Source endpoints: {json.dumps([name], ensure_ascii=False)}\n"
+                       if store_backed else "")
+                    + f"Element (potential part): {name} ({part['kind']})\n"
                     f"Source passage:\n{passage}\n"
                     + ("Candidate EXISTING parent(s) already in the graph: " if store_backed else
                        "Candidate parent(s) that might contain or include this element: ")

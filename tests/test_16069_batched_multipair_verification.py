@@ -359,6 +359,76 @@ def test_choice_confirmation_requires_matching_source_span():
         result = llm_choice.as_confirm(Reply())(iid, text, labels, "Basic")
         assert result == ("Basic" if entries == [valid] else None), entries
 
+    # Possessive part: the container name is nested inside the part span.
+    possessive_iid = "part_of:Basic's SSO"
+    possessive_text = ('Endpoints: ["Basic\'s SSO"]\nSource passage:\n'
+                       '"Basic\'s SSO is included, but only for admins."')
+    possessive_entry = {"id": "P1", "unit": 1, "label": "Basic",
+                        "quote": "Basic's SSO is included, but only for admins."}
+
+    class _PossessiveReply:
+        def complete(self, **kwargs):
+            return json.dumps({"results": [possessive_entry]})
+
+    assert llm_choice.as_confirm(_PossessiveReply())(
+        possessive_iid, possessive_text, ["Basic", "none"], "Basic") == "Basic"
+
+    # Stored cross-document parent: only the part endpoint is in the source.
+    store_text = ('Endpoints: ["SSO"]\nSource endpoints: ["SSO"]\n'
+                  'Source passage:\n"SSO supports enterprise login."\n'
+                  'Candidate EXISTING parent(s) already in the graph: Harbor')
+    store_entry = {"id": "P1", "unit": 1, "label": "Harbor",
+                   "quote": "SSO supports enterprise login."}
+
+    class _StoreReply:
+        def complete(self, **kwargs):
+            return json.dumps({"results": [store_entry]})
+
+    assert llm_choice.as_confirm(_StoreReply())(
+        iid, store_text, ["Harbor", "none"], "Harbor") == "Harbor"
+    # Without the explicit source-endpoint override the parent must be covered.
+    assert llm_choice.as_confirm(_StoreReply())(
+        iid, store_text.replace('Source endpoints: ["SSO"]\n', ''),
+        ["Harbor", "none"], "Harbor") is None
+
+    # Stored name whose punctuation differs from the document matches on tokens.
+    punct_iid = "declared:Acme, Inc.->hot-region compaction"
+    punct_text = ('Endpoints: ["Acme, Inc.","hot-region compaction"]\n'
+                  'Source passage:\n"Acme Inc ships hot-region compaction."')
+    punct_entry = {"id": "P1", "unit": 1, "label": "supports",
+                   "quote": "Acme Inc ships hot-region compaction."}
+
+    class _PunctReply:
+        def complete(self, **kwargs):
+            return json.dumps({"results": [punct_entry]})
+
+    assert llm_choice.as_confirm(_PunctReply())(
+        punct_iid, punct_text, ["supports", "none"], "supports") == "supports"
+
+
+def test_store_backed_cross_document_parent_confirms_against_part_quote():
+    import json
+
+    class _Model(_BatchModel):
+        def complete(self, *, system, user, max_tokens):
+            self.calls.append({"system": system, "user": user,
+                               "max_tokens": max_tokens})
+            if "verify each proposed relation" in system:
+                return json.dumps({"results": [{
+                    "id": "P1", "label": "Harbor", "unit": 1,
+                    "quote": "SSO supports enterprise login."}]})
+            return "Harbor"
+
+    model = _Model()
+    out = dispatch_connections(
+        {"entities": [{"name": "SSO", "kind": "product-strategy:feature"}],
+         "points": [{"content": "SSO supports enterprise login.",
+                     "about_entities": ["SSO"]}]},
+        escalate=llm_choice.as_escalate(model=model),
+        store_entities=[{"name": "Harbor", "id": "h1",
+                         "kind": "product-strategy:product"}])
+    assert {(r["src"], r["dst"]) for r in out["relations"]} == {("Harbor", "SSO")}
+
 
 def test_choice_batch_equivalence_and_budget_stop():
     for count in (1, 4, 5, 15, 16, 21):
