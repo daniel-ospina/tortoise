@@ -55037,13 +55037,13 @@ class TortoiseSDK:
                             "the ranking is scoped to (#15195 retired the `outcome` field)")
                     raise ValueError(
                         f"rank_options: {decision!r} names no Event. It takes a decision's "
-                        "id (or eventId) — use tortoise_belief_timeline to find one")
+                        "id (or eventId) — use tortoise_read_tool(name='belief_timeline', ...) to find one")
             decision_id, event_kind = found[0]
             if not names_a_decision(event_kind):
                 raise ValueError(
                     f"rank_options: {decision!r} is an Event but not a decision "
                     f"(eventKind={event_kind!r}). Only a decision has options to rank; "
-                    "for a claim's confidence use tortoise_check_confidence")
+                    "for a claim's confidence use tortoise_get(include_evidence=True)")
 
             from .ep_visibility import is_id_visible as _is_id_visible
             from .ep_visibility import resolve_visible_ids as _resolve_visible_ids
@@ -55054,7 +55054,7 @@ class TortoiseSDK:
             ):
                 raise ValueError(
                     f"rank_options: {decision!r} names no Event. It takes a decision's "
-                    "id (or eventId) — use tortoise_belief_timeline to find one")
+                    "id (or eventId) — use tortoise_read_tool(name='belief_timeline', ...) to find one")
 
             def _admitted(eid):
                 if _vis is not None and not _is_id_visible(eid, _vis):
@@ -94104,10 +94104,11 @@ class TortoiseSDK:
                 "written here carries no set record, so the set would have no "
                 "identity and no couplings — it would not appear in "
                 "`graph_overview(section=\"choices\")` at all. Use "
-                "`tortoise_choices(operation=\"add\", word=<the relationship>, "
-                "source=<the set's owner>, members=[...])` instead; read the "
-                "landscape back with `graph_overview(section=\"choices\", "
-                "read=\"browse\")`.")
+                "`tortoise_admin_tool(name=\"manage_choices\", arguments={"
+                "\"operation\": \"add\", \"word\": <the relationship>, "
+                "\"source\": <the set's owner>, \"members\": [...]})` instead; "
+                "read the landscape back with `tortoise_read_tool(name="
+                "\"graph_overview\", arguments={\"section\": \"choices\"})`.")
         _declaration_notes = self._relation_pair_notes(
             predicate=relation, source_id=from_id, target_ids=[to_id])
         created = self._create_structural_edge_with_denial(

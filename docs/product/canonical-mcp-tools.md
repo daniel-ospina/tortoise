@@ -611,7 +611,7 @@ name — so the composed surface is:
   ⛔ NOT `config/surface-order.yml`: that file is the ordering / keyword table (its header says
   the lint "must not be satisfiable by editing the rows it checks"), and its `baseline_counts`
   sum to the **advertised 8**, not the served 8, so it cannot total a served population;
-- **39 public SDK methods**, composed the same way, on a surface this wave does not touch:
+- **36 public SDK methods** (37 approved entries incl. the `Tortoise` entry point), composed the same way:
   125 → 120 (#12901 wave 1) → 112 (#11609's READ/QUERY family A, #12951: six containers in,
   fourteen read methods re-privatised) → 111 (lane B: four retired, three delivered) → 110
   (batch 2: six approved in, seven retired out) → **94** (#12901 wave 2: sixteen control-plane
