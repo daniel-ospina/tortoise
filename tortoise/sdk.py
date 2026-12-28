@@ -36514,6 +36514,13 @@ class TortoiseSDK:
         # raises (structural failure — would orphan an outdated point).
         self._assert_lifecycle_guard(
             corrected_by_id, method="invalidation", role="corrector")
+        # The window end (when valid_to is omitted) is the wall-clock instant,
+        # while ``now`` mints above the graph water mark for the monotonic
+        # updatedAt cursor. The inversion guard therefore compares against the
+        # wall clock for the fallback case so a backdated/frozen clock cannot
+        # hide a future-dated validFrom behind a water-mark bump.
+        from datetime import datetime, timezone
+        _wall_now = datetime.now(timezone.utc).isoformat()  # noqa: UP017
         now = self._mint_updated_at_for(
             self._mutation_clock_previous(id)[0])
         # #2350 (E-prec): 'unknown' closes the window WITHOUT a fabricated
@@ -36524,16 +36531,17 @@ class TortoiseSDK:
         from .validity import normalize_precision as _normalize_precision
         end_precision = _normalize_precision(
             valid_to_precision, field="valid_to_precision")
-        # #4282: a caller-named instant IS the window end; `now` is the fallback
-        # for a caller who named none. Resolved BEFORE the #5358 inversion guard,
-        # which must measure the value that is about to be stored.
+        # #4282: a caller-named instant IS the window end; the wall clock is the
+        # fallback for a caller who named none. Resolved BEFORE the #5358
+        # inversion guard, which must measure the value about to be stored.
         end_instant = valid_to if valid_to is not None else now
+        guard_instant = valid_to if valid_to is not None else _wall_now
         stamp_valid_to = None if end_precision == _PREC_UNKNOWN else end_instant
         # #5358: refuse an INVERTED predecessor window BEFORE any mutation.
         # The check is shared with the MCP dry-run preview
         # (`_preview_invalidate`) so the writer and its preview cannot drift.
         if stamp_valid_to is not None:
-            self._assert_window_start_not_inverted(id, stamp_valid_to)
+            self._assert_window_start_not_inverted(id, guard_instant)
 
         _inv_denial = _published_cache_fold_denial()
         # #2488 (rebuild-parity fix): kwargs-style PointInvalidated emission —
