@@ -210,10 +210,10 @@ def _point_structural_descriptors(proj: Any, ids: list[str]) -> list[tuple]:
     rows = proj.g.query(
         "MATCH (old:Point)-[r]->(target) "
         "WHERE old.id IN $ids AND type(r) IN $rels "
-        "RETURN type(r), labels(target), properties(target), properties(r)",
+        "RETURN old.id, type(r), labels(target), properties(target), properties(r)",
         params={"ids": ids, "rels": list(SUPERSEDE_STRUCTURAL_RELS)},
     ).result_set
-    for rel, labels, target, attrs in rows:
+    for owner, rel, labels, target, attrs in rows:
         if rel in DERIVABLE_STRUCTURAL_RELS:
             keyed = stub_key(rel, target)
         elif rel in ID_ADDRESSED_STRUCTURAL_RELS:
@@ -221,7 +221,7 @@ def _point_structural_descriptors(proj: Any, ids: list[str]) -> list[tuple]:
         else:
             continue
         if keyed is not None:
-            out.append((rel, *keyed, {
+            out.append((owner, rel, *keyed, {
                 k: v for k, v in (attrs or {}).items() if k in DIRECT_EDGE_ATTR_KEYS
             }))
     return out
@@ -311,11 +311,18 @@ class _Plan:
                         },
                     }
 
-        # Rebuild resolves a structural descriptor one successor at a time.
-        # Include both components' transferred links, even on record-only writes.
-        targets = _point_structural_descriptors(proj, self.order)
+        # Only the pending predecessor's edges are actually transferred live
+        # (by `_supersede_point`); emit its descriptors on the hop that
+        # supersedes that owner, so replay never invents moves for other
+        # lineage members.
+        if not self.pending:
+            return
+        owner = self.pending[0]
+        targets = _point_structural_descriptors(proj, [owner])
         for older, newer in pairwise(self.order):
-            for rel, label, key, attrs in targets:
+            if older != owner:
+                continue
+            for _owner, rel, label, key, attrs in targets:
                 yield {
                     "id": f"{older}->{newer}:{rel}:{key}:t17493",
                     "src": older, "tgt": key, "target_label": label,
@@ -600,7 +607,7 @@ def reconcile_point_supersession(
         }
     for pid, ev in times.items():
         if ev and ev["field"] != "validFrom" and props[pid].get("validFromPrecision") != "unknown":
-            patches[pid] = {"validFrom": ev["value"]}
+            patches.setdefault(pid, {}).update({"validFrom": ev["value"]})
     def _undated_bound(old, newer):
         from .sdk import _WRITER_CLOCK, _supersede_window_start_source
         from .search_engine import _created_sort_key

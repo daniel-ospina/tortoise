@@ -1839,3 +1839,56 @@ def test_undated_successor_bound_stays_monotone_across_arrival_orders(sdk):
     assert _props(sdk, u)["validTo"] == "2025-08-01"
     assert _props(sdk, d)["validTo"] == "2025-09-01"
     assert sdk.get_historical_knowledge(c, "2025-08-15")["status"] != "ambiguous"
+
+
+
+def test_revival_patch_survives_source_date_validfrom_patch(sdk):
+    """A revived top whose evidence clock comes from :Source.sourceDate must
+    keep its live status and cleared window after reconciliation."""
+    b = sdk._create_point(
+        "statement", "Source-date revival claim", id="pt_revival_b",
+        extractedFrom="https://revival.example.test/source", dedup=False,
+    )["id"]
+    sdk.register_source(
+        "https://revival.example.test/source", "document",
+        tier="T4", sourceDate="2026-06-01", contentHash="revival-hash",
+    )
+    x = sdk._create_point(
+        "statement", "Revival undated claim", id="pt_revival_x", dedup=False,
+    )["id"]
+    _fold(sdk, (b, x))
+    _fold(sdk, (x, b))
+    b_props = _props(sdk, b)
+    assert b_props["status"] == "live", b_props
+    assert b_props.get("outdated") in (None, False), b_props
+    assert b_props.get("validTo") is None, b_props
+    assert _props(sdk, x)["status"] == "superseded"
+
+
+def test_structural_descriptors_only_for_transferred_owner(journal):
+    """A structural descriptor must be emitted only for the pending owner that
+    live actually transfers, never for edges resident on other lineage nodes."""
+    sdk, directory = journal
+    ids, _, _ = _ingest_sequence(sdk, ("jan", "jun"))
+    ids["mar"] = _ingest_claim(sdk, "mar")
+    target = sdk.create_entity(
+        "object", "Descriptor Target", objectKind="core:Project"
+    )["node"]["id"]
+    g = sdk._get_proj().g
+    g.query(
+        "MATCH (p:Point {id:$p}), (e:Object {id:$e}) "
+        "MERGE (p)-[:aboutObject]->(e)",
+        params={"p": ids["jan"], "e": target},
+    )
+    # Insert a late claim; reconciliation runs with pending owner mar (no
+    # structural edge) while jan still holds a resident aboutObject edge.
+    _fold(sdk, (ids["jun"], ids["mar"]))
+    lines = [json.loads(line) for line in
+             (directory / "events.jsonl").read_text().splitlines() if line.strip()]
+    phantom = [
+        event for event in lines
+        if event.get("type") == "DirectEdgeRepoint"
+        and event.get("edge_type") == "aboutObject"
+        and event.get("src") == ids["jan"]
+    ]
+    assert phantom == []

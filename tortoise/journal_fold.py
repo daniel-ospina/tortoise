@@ -1720,7 +1720,10 @@ def finalize_state(state: JournalFoldState) -> JournalFoldState:
                     continue
                 # Old-side delete + move eligibility (the delete-leg runs even
                 # when the create leg is skipped, matching the graph replay).
-                dest = state.point_succ.get(src)
+                # Resolve the owner's FINAL successor: the live 2b transfer
+                # moves the owner's edges to the live top in one hop, not to
+                # an intermediate terminal claim that is itself superseded.
+                dest = _final_point(src)
                 create_allowed = (
                     _edge_tgt is not None
                     and dest is not None
