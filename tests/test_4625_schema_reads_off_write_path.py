@@ -36,7 +36,6 @@ so a future edit cannot keep the fix and silently drop the refresh.
 from __future__ import annotations
 
 import os
-import re
 import shutil
 import time
 from pathlib import Path
@@ -518,12 +517,17 @@ def test_the_partial_read_witness_is_declared_by_the_omitted_file_alone():
     omitting the one under test no longer produces a partial read — the two arms
     below then fail with a message about the FIXTURE, which is the right diagnosis
     and a bad way to learn it (`#13094`'s `graph_event.payload` did exactly that to
-    `payload`). Read off the files, not restated.
+    `payload`). Inspect Record table column types so an RPC return field with
+    the same name does not count as a table column.
     """
     source = _real_migrations()
-    declaring = [name for name in rp.RECORD_MIGRATIONS
-                 if re.search(rf"\b{re.escape(_PARTIAL_JSONB_WITNESS)}\s+jsonb",
-                              (source / name).read_text(encoding="utf-8"))]
+    declaring = []
+    for name in rp.RECORD_MIGRATIONS:
+        sql = rp._strip_sql_comments((source / name).read_text(encoding="utf-8"))
+        declared_types = rp._declared_types_from_chunks([sql])
+        if any(columns.get(_PARTIAL_JSONB_WITNESS) == "jsonb"
+               for columns in declared_types.values()):
+            declaring.append(name)
     assert declaring == [_PARTIAL_JSONB_OMITTED], (
         f"`{_PARTIAL_JSONB_WITNESS}` is declared by {declaring} — the witness must "
         f"be declared by {_PARTIAL_JSONB_OMITTED} alone, or the fixture stops "

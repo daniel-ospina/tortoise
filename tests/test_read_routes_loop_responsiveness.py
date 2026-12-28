@@ -2949,7 +2949,9 @@ def bounded_read_surface(client, monkeypatch, force_sparse_tfidf):
         registry.close()
 
     async def owner():
-        return {"user_id": "read-loop-owner"}
+        from datetime import UTC, datetime
+        return {"user_id": "read-loop-owner",
+                "auth_time": datetime.now(UTC).isoformat()}
 
     async def authorized(*args, **kwargs):
         pass

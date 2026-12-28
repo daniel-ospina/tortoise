@@ -228,7 +228,7 @@ Grouped by **who reaches them**. This is the ranking that matters for cutting: e
 | `TortoiseSDK.list_memory_graphs` | reached by no registered MCP tool; caller categories: engine, other-tooling, tenant-rest | tooling, docs | **review** | no MCP tool binds it; callers: engine, other-tooling, tenant-rest |
 | `TortoiseSDK.poll_events` | reached by no registered MCP tool; caller categories: engine, other-tooling, tenant-rest | tooling, docs | **review** | no MCP tool binds it; callers: engine, other-tooling, tenant-rest |
 | `TortoiseSDK.register_source` | reached by no registered MCP tool; caller categories: engine, other-tooling, tenant-rest | tooling, docs | **review** | no MCP tool binds it; callers: engine, other-tooling, tenant-rest |
-| `TortoiseSDK.write_knowledge_batch` | reached by no registered MCP tool; caller categories: other-tooling, tenant-rest | tooling, docs | **review** | no MCP tool binds it; callers: other-tooling, tenant-rest |
+| `TortoiseSDK.write_knowledge_batch` | reached by no registered MCP tool; caller categories: engine, other-tooling, tenant-rest | tooling, docs | **review** | no MCP tool binds it; callers: engine, other-tooling, tenant-rest |
 
 ### no-caller-found — 17
 

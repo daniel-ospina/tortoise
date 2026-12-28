@@ -1847,11 +1847,13 @@ class TestTheClearedDoorsReasonsAreMeasured:
         had no in-process wire path. `tests/test_14919_rest_ingest.py`'s route is exactly such
         a path, so the assertion went red on this tree.
 
-        ⛔ THE GATE IS KEPT AND NARROWED, not deleted: the ONE module allowed to call the
-        approved write is `hosted_api.py`, and it is allowed BECAUSE it serves the ingest
-        route that cleared reason 3. A second module reaching the write reds with the original
-        message — that is the shape a half-finished conversion takes (a helper, a selfhost
-        route, a script), and it is the state in which archiving this door would be wrong.
+        ⛔ THE GATE IS KEPT AND NARROWED, not deleted: `hosted_api.py` is allowed
+        BECAUSE it serves the ingest route that cleared reason 3, and the background
+        connector sync worker (`connectors/sync_worker.py`, #2639) is the
+        approved second caller for connector-scoped draft admission. Any other
+        module reaching the write reds with the original message — that is the
+        shape a half-finished conversion takes (a helper, a selfhost route, a
+        script), and it is the state in which archiving this door would be wrong.
         """
         from pathlib import Path
 
@@ -1869,9 +1871,20 @@ class TestTheClearedDoorsReasonsAreMeasured:
             "no module under `tortoise/` names either seam — this leg would grade nothing, "
             "which is worse than not having it"
         )
-        # ⛔ THE ALLOWLIST IS ONE MODULE, and its justification is the route, not a preference:
-        # the route-name leg above has already pinned that the only bundle route is #14919's.
+        # ⛔ THE ALLOWLIST IS EXPLICIT, not a preference: the route-name leg above
+        # pinned that the only bundle ROUTE is #14919's; the background connector
+        # sync worker is an approved second CALLER (#2639 connector-scoped draft admission)
+        # that resolves its tenant through its connector-scoped SDK factory and
+        # must call only write_knowledge_batch, never the engine's _ingest.
         INGEST_ROUTE_MODULE = "hosted_api.py"
+        APPROVED_CALLERS = {
+            INGEST_ROUTE_MODULE: {
+                "ingest_graph_bundle._write": {"write_knowledge_batch"},
+            },
+            "connectors/sync_worker.py": {
+                "_default_admit_items": {"write_knowledge_batch"},
+            },
+        }
         for module, src in _call_population(root):
             # ⛔ GRADES A CALL, NOT A WORD (#11609 lane P17 review): prose naming the
             # destination must not red the leg, and a real call must not avoid it.
@@ -1882,13 +1895,17 @@ class TestTheClearedDoorsReasonsAreMeasured:
             ]
             if not hits:
                 continue
-            assert module == INGEST_ROUTE_MODULE, (
+            assert module in APPROVED_CALLERS, (
                 f"`{module}` calls {hits} — the approved structured-bundle write, outside "
-                f"`{INGEST_ROUTE_MODULE}`. Reason 3 was cleared by ONE named route "
+                f"{sorted(APPROVED_CALLERS)}. Reason 3 was cleared by ONE named route "
                 "(`POST /v1/graphs/{graph_id}/ingest`, #14919 / PR #15164); a second caller "
                 "is a different wire path for the same bundle, and this door is still held "
                 "on reason 2 (the caller). Re-measure all four before archiving — archiving "
                 "on a second half-built path moves the writer under a wrong-tenant write"
+            )
+            assert hits == ["write_knowledge_batch"], (
+                f"`{module}` calls the engine seam {hits}; approved callers may only "
+                "perform the SDK write_knowledge_batch write"
             )
         # ⛔ AND THE ALLOWED MODULE MUST NOT CALL `_ingest` DIRECTLY: it must go through the
         # approved `write_knowledge_batch` row, which is what makes it a REST replacement for
@@ -1909,8 +1926,6 @@ class TestTheClearedDoorsReasonsAreMeasured:
         # seam call in the allowed module rather than the module itself.
         import ast as _ast
 
-        seam_calls: dict[str, set[str]] = {}
-
         def _walk(node, stack):
             if isinstance(node, (_ast.FunctionDef, _ast.AsyncFunctionDef)):
                 stack = [*stack, node.name]
@@ -1918,19 +1933,21 @@ class TestTheClearedDoorsReasonsAreMeasured:
                 func = node.func
                 called_name = getattr(func, "attr", None) or getattr(func, "id", None)
                 if called_name in ("write_knowledge_batch", "_ingest") and stack:
-                    seam_calls.setdefault(stack[0], set()).add(called_name)
+                    seam_calls.setdefault(".".join(stack), set()).add(called_name)
             for child in _ast.iter_child_nodes(node):
                 _walk(child, stack)
 
-        _walk(_ast.parse((root / INGEST_ROUTE_MODULE).read_text()), [])
-        assert seam_calls == {"ingest_graph_bundle": {"write_knowledge_batch"}}, (
-            "the structured-bundle seam is called from more than the ONE named route: "
-            f"{seam_calls}. Reason 3 was cleared by `POST /v1/graphs/{{graph_id}}/ingest` and "
-            "nothing else; a second FUNCTION in the allowed module is a second wire path for "
-            "the same bundle, and the module-level allowlist above cannot see it because it "
-            "grades the file rather than the callsite. Re-measure all four reasons before "
-            "archiving"
-        )
+        for _mod, _expected in APPROVED_CALLERS.items():
+            seam_calls = {}
+            _walk(_ast.parse((root / _mod).read_text()), [])
+            assert seam_calls == _expected, (
+                "the structured-bundle seam is called from an unexpected callsite: "
+                f"{_mod}: {seam_calls}, expected {_expected}. Reason 3 was cleared by "
+                "`POST /v1/graphs/{graph_id}/ingest` and the connector sync worker is the "
+                "only other approved caller; a second FUNCTION in an allowed module is a "
+                "second wire path for the same bundle, and the module-level allowlist above "
+                "cannot see it because it grades the file rather than the callsite."
+            )
 
     def test_the_record_tenant_cannot_be_named_for_an_explicit_target_graph(self):
         """Reason 4 — and the one that makes the REST route a DESIGN, not a wrapper.

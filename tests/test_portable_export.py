@@ -63,7 +63,7 @@ from tests._http_fixtures import (
 )
 from tests._verdict import verdict_client
 from tests.fake_control_plane import FakeControlPlane
-from tests.test_supabase_control import FREE_TEAM, _membership_row
+from tests.test_supabase_control import FREE_TEAM, TOKEN, _key_row, _membership_row
 
 ORG_ID = "org-export-001"
 OWNER_UID = "00000000-0000-4000-8000-000000000001"
@@ -916,6 +916,13 @@ def hosted_export_client(tmp_path, monkeypatch):
 
     monkeypatch.setattr(ha_mod, "_async_audit", _cap_audit)
 
+    from datetime import UTC, datetime, timedelta
+    fresh_signin = (datetime.now(UTC) - timedelta(seconds=30)).isoformat()
+    monkeypatch.setattr(
+        ha_mod, "_identity_admin_user",
+        lambda uid: {"id": uid, "last_sign_in_at": fresh_signin},
+    )
+
     with patched_tortoise_sdk(db_path), verdict_client(app) as tc:
         yield tc, fake, db_path, audit_events
     app.dependency_overrides.clear()
@@ -976,13 +983,17 @@ def test_hosted_export_org_and_graph_formats_authz_headers_and_redaction(hosted_
 
     # Enriched audit trail
     assert any(
-        e["operation"] == "team_export" and e["detail"]["format"] == "jsonld"
-        and e["detail"]["redacted"] is True
+        e["operation"] == "team_export" and e["detail"].get("status") == "allowed"
+        and e["detail"].get("reason") == "allowed"
+        and e["detail"].get("format") == "jsonld"
+        and e["detail"].get("redacted") is True
         for e in audit_events
     )
     assert any(
         e["operation"] == "graph_export" and e["resource_id"] == "g-custom-2"
-        and e["detail"]["format"] == "turtle"
+        and e["detail"].get("status") == "allowed"
+        and e["detail"].get("reason") == "allowed"
+        and e["detail"].get("format") == "turtle"
         for e in audit_events
     )
 
@@ -1029,6 +1040,212 @@ def test_hosted_graph_export_rate_limited(hosted_export_client, monkeypatch):
         assert "Retry-After" in r_429.headers
     finally:
         ha_mod._SENSITIVE_BUCKETS.clear()
+
+
+def test_hosted_export_requires_fresh_step_up_and_ignores_client_flags(
+    hosted_export_client, monkeypatch
+):
+    """#17584: both export routes fail closed on a stale interactive session.
+
+    Client-supplied freshness hints (header / query / cookie) are never trusted:
+    the gate reads the server-verified GoTrue sign-in timestamp only.
+    """
+    tc, _fake, _db_path, audit_events = hosted_export_client
+    stale = "2020-01-01T00:00:00+00:00"
+    monkeypatch.setattr(
+        ha_mod, "_identity_admin_user",
+        lambda uid: {"id": uid, "last_sign_in_at": stale},
+    )
+    app.dependency_overrides[get_current_user] = lambda: {"user_id": OWNER_UID}
+    for url in (
+        f"/v1/organizations/{ORG_ID}/export?format=jsonld&reauth_fresh=1",
+        f"/v1/graphs/g-custom-2/export?org_id={ORG_ID}&format=turtle&reauth_fresh=1",
+    ):
+        r = tc.get(url, headers={
+            "X-Reauth-Fresh": "1",
+            "X-Auth-Time": "2099-01-01T00:00:00Z",
+            "Cookie": "reauth_fresh=1; reauth_at=2099-01-01T00:00:00Z",
+        })
+        assert r.status_code == 403, r.text
+        body = r.json()
+        assert body["code"] == "REAUTH_REQUIRED"
+        assert body["max_age_seconds"] == 900
+        assert body["detail"]["code"] == "REAUTH_REQUIRED"
+        assert "REAUTH_REQUIRED" in body["detail"]["message"]
+
+    refused = [e for e in audit_events if e["detail"].get("status") == "refused"]
+    assert len(refused) == 2
+    assert {e["operation"] for e in refused} == {"team_export", "graph_export"}
+    assert all(e["actor_user_id"] == OWNER_UID for e in refused)
+    assert all(e["detail"]["reason"] == "reauth_required" for e in refused)
+    assert all(e["detail"]["reauth_at"] == stale for e in refused)
+    assert {e["detail"]["format"] for e in refused} == {"jsonld", "turtle"}
+    assert any(e["detail"]["graph_id"] == "g-custom-2" for e in refused)
+
+    # Missing server-verified timestamp also fails closed.
+    monkeypatch.setattr(ha_mod, "_identity_admin_user", lambda uid: None)
+    r = tc.get(f"/v1/organizations/{ORG_ID}/export?format=jsonld")
+    assert r.status_code == 403
+    assert r.json()["code"] == "REAUTH_REQUIRED"
+
+
+def test_hosted_export_step_up_window(hosted_export_client, monkeypatch):
+    """#17584: inside the 15-minute step-up window succeeds; outside refuses."""
+    from datetime import UTC, datetime, timedelta
+
+    tc, _fake, _db_path, audit_events = hosted_export_client
+    app.dependency_overrides[get_current_user] = lambda: {"user_id": OWNER_UID}
+
+    def _admin_at(seconds_ago):
+        ts = (datetime.now(UTC) - timedelta(seconds=seconds_ago)).isoformat()
+        return lambda uid: {"id": uid, "last_sign_in_at": ts}, ts
+
+    fresh_admin, fresh_ts = _admin_at(850)
+    monkeypatch.setattr(ha_mod, "_identity_admin_user", fresh_admin)
+    r = tc.get(f"/v1/organizations/{ORG_ID}/export?format=jsonld")
+    assert r.status_code == 200, r.text
+    r = tc.get(f"/v1/graphs/g-custom-2/export?org_id={ORG_ID}&format=turtle")
+    assert r.status_code == 200, r.text
+    allowed = [e for e in audit_events if e["detail"].get("status") == "allowed"]
+    assert len(allowed) == 2
+    assert all(e["detail"]["reauth_at"] == fresh_ts for e in allowed)
+    assert all(e["detail"]["reason"] == "allowed" for e in allowed)
+    by_op = {e["operation"]: e["detail"] for e in allowed}
+    assert by_op["team_export"]["graph_id"] is None
+    assert by_op["graph_export"]["graph_id"] == "g-custom-2"
+
+    stale_admin, _ = _admin_at(950)
+    monkeypatch.setattr(ha_mod, "_identity_admin_user", stale_admin)
+    r = tc.get(f"/v1/graphs/g-custom-2/export?org_id={ORG_ID}&format=turtle")
+    assert r.status_code == 403
+    assert r.json()["code"] == "REAUTH_REQUIRED"
+
+
+def test_hosted_export_forbids_non_owner_with_typed_code(hosted_export_client, monkeypatch):
+    """#17584: non-owner gets 403 EXPORT_FORBIDDEN even with a fresh session,
+    and still EXPORT_FORBIDDEN (not REAUTH_REQUIRED) when the session is stale."""
+    tc, _fake, _db_path, audit_events = hosted_export_client
+    monkeypatch.setattr(
+        ha_mod, "_identity_admin_user",
+        lambda uid: {"id": uid, "last_sign_in_at": "2020-01-01T00:00:00+00:00"},
+    )
+    app.dependency_overrides[get_current_user] = lambda: {"user_id": MEMBER_UID}
+    for url in (
+        f"/v1/organizations/{ORG_ID}/export?format=jsonld",
+        f"/v1/graphs/g-custom-2/export?org_id={ORG_ID}&format=turtle",
+    ):
+        r = tc.get(url)
+        assert r.status_code == 403, r.text
+        assert r.json()["detail"]["error_code"] == "EXPORT_FORBIDDEN"
+    forbidden = [
+        e for e in audit_events
+        if e["detail"].get("reason") == "export_forbidden"
+    ]
+    assert len(forbidden) == 2
+    assert all(e["actor_user_id"] == MEMBER_UID for e in forbidden)
+
+
+def test_hosted_export_refuses_api_key_and_agent_tokens(hosted_export_client):
+    """#17584: export is session-only — a VALID API key and agent tokens are refused."""
+    tc, fake, _db_path, _audit = hosted_export_client
+    fake.seed("api_keys", [_key_row(org_id=ORG_ID, id="key-export-1")])
+    app.dependency_overrides.pop(get_current_user, None)
+    for token in (TOKEN, "oat_agent_token", "st_agent_token"):
+        r = tc.get(
+            f"/v1/organizations/{ORG_ID}/export",
+            headers={
+                "Authorization": f"Bearer {token}",
+                "X-Reauth-Fresh": "1",
+            },
+        )
+        assert r.status_code == 401, r.text
+
+
+def test_hosted_export_audits_project_narrowing_refusal_on_both_routes(hosted_export_client):
+    """#17584: project-org mismatch refusal is audited consistently on org and graph export."""
+    tc, _fake, _db_path, audit_events = hosted_export_client
+    app.dependency_overrides[get_current_user] = lambda: {"user_id": OWNER_UID}
+    headers = {"X-Tortoise-Org": "org-mismatch-other"}
+    r_org = tc.get(f"/v1/organizations/{ORG_ID}/export?format=jsonld", headers=headers)
+    assert r_org.status_code == 403, r_org.text
+    assert r_org.json()["detail"]["error_code"] == "PROJECT_ORG_MISMATCH"
+
+    r_graph = tc.get(
+        f"/v1/graphs/g-custom-2/export?org_id={ORG_ID}&format=turtle",
+        headers=headers,
+    )
+    assert r_graph.status_code == 403, r_graph.text
+    assert r_graph.json()["detail"]["error_code"] == "PROJECT_ORG_MISMATCH"
+
+    org_audits = [e for e in audit_events if e["operation"] == "team_export"]
+    graph_audits = [e for e in audit_events if e["operation"] == "graph_export"]
+    assert len(org_audits) == 1
+    assert org_audits[0]["detail"]["status"] == "refused"
+    assert org_audits[0]["detail"]["reason"] == "project_org_mismatch"
+    assert len(graph_audits) == 1
+    assert graph_audits[0]["detail"]["status"] == "refused"
+    assert graph_audits[0]["detail"]["reason"] == "project_org_mismatch"
+    assert graph_audits[0]["detail"]["graph_id"] == "g-custom-2"
+
+
+def test_hosted_export_audits_401_and_429_refusals_on_both_routes(hosted_export_client, monkeypatch):
+    """#17584: unauthenticated (401) and rate-limited (429) export attempts are audited."""
+    tc, _fake, _db_path, audit_events = hosted_export_client
+    app.dependency_overrides.pop(get_current_user, None)
+
+    r_org_401 = tc.get(f"/v1/organizations/{ORG_ID}/export?format=jsonld")
+    assert r_org_401.status_code == 401, r_org_401.text
+    r_graph_401 = tc.get(f"/v1/graphs/g-custom-2/export?org_id={ORG_ID}&format=turtle")
+    assert r_graph_401.status_code == 401, r_graph_401.text
+
+    org_401 = [e for e in audit_events if e["operation"] == "team_export"]
+    graph_401 = [e for e in audit_events if e["operation"] == "graph_export"]
+    assert len(org_401) == 1 and org_401[0]["detail"]["status"] == "refused"
+    assert org_401[0]["detail"]["reason"] == "http_401"
+    assert len(graph_401) == 1 and graph_401[0]["detail"]["status"] == "refused"
+    assert graph_401[0]["detail"]["reason"] == "http_401"
+    assert graph_401[0]["detail"]["graph_id"] == "g-custom-2"
+
+    audit_events.clear()
+    app.dependency_overrides[get_current_user] = lambda: {"user_id": OWNER_UID}
+
+    from fastapi import HTTPException
+
+    async def _rate_limited(*args, **kwargs):
+        raise HTTPException(status_code=429, detail="Too many export requests")
+
+    monkeypatch.setattr(ha_mod, "_check_sensitive_op_rate_limit", _rate_limited)
+    r_org_429 = tc.get(f"/v1/organizations/{ORG_ID}/export?format=jsonld")
+    assert r_org_429.status_code == 429, r_org_429.text
+    r_graph_429 = tc.get(f"/v1/graphs/g-custom-2/export?org_id={ORG_ID}&format=turtle")
+    assert r_graph_429.status_code == 429, r_graph_429.text
+
+    org_429 = [e for e in audit_events if e["operation"] == "team_export"]
+    graph_429 = [e for e in audit_events if e["operation"] == "graph_export"]
+    assert len(org_429) == 1 and org_429[0]["detail"]["reason"] == "rate_limited"
+    assert org_429[0]["actor_user_id"] == OWNER_UID
+    assert len(graph_429) == 1 and graph_429[0]["detail"]["reason"] == "rate_limited"
+    assert graph_429[0]["detail"]["graph_id"] == "g-custom-2"
+
+
+def test_hosted_export_refusal_survives_audit_worker_failure(hosted_export_client, monkeypatch):
+    """#17584: an audit subsystem 503 must never mask the typed 403 export refusal."""
+    tc, _fake, _db_path, _audit_events = hosted_export_client
+    app.dependency_overrides[get_current_user] = lambda: {"user_id": MEMBER_UID}
+
+    from fastapi import HTTPException
+
+    async def _audit_boom(*args, **kwargs):
+        raise HTTPException(status_code=503, detail={"error": "graph_unavailable"})
+
+    monkeypatch.setattr(ha_mod, "_async_audit", _audit_boom)
+    r_org = tc.get(f"/v1/organizations/{ORG_ID}/export?format=jsonld")
+    assert r_org.status_code == 403, r_org.text
+    assert r_org.json()["detail"]["error_code"] == "EXPORT_FORBIDDEN"
+
+    r_graph = tc.get(f"/v1/graphs/g-custom-2/export?org_id={ORG_ID}&format=turtle")
+    assert r_graph.status_code == 403, r_graph.text
+    assert r_graph.json()["detail"]["error_code"] == "EXPORT_FORBIDDEN"
 
 
 def test_build_portable_artifact_wrapper_compat():
@@ -2596,7 +2813,7 @@ def test_hosted_graph_export_defaults_to_the_tortoise_format(hosted_export_clien
     default path raising `UnboundLocalError` and answering 500 — the format most
     callers use (review P3, found while fixing the resolver scope, not by a test).
     """
-    tc, _fake, db_path, _audit = hosted_export_client
+    tc, _fake, db_path, audit_events = hosted_export_client
 
     sdk_custom = TortoiseSDK(db_path=db_path, namespace=f"{ORG_ID}_g-custom-2")
     custom_pt = sdk_custom._create_point("statement", "Default format knowledge")
@@ -2610,6 +2827,14 @@ def test_hosted_graph_export_defaults_to_the_tortoise_format(hosted_export_clien
     assert body["graph_id"] == "g-custom-2"
     assert any(p.get("id") == custom_pt["id"] for p in body["points"]), body["points"]
     assert r.headers["x-content-type-options"] == "nosniff"
+    assert any(
+        e["operation"] == "graph_export"
+        and e["detail"].get("format") == "tortoise"
+        and e["detail"].get("status") == "allowed"
+        and e["detail"].get("reason") == "allowed"
+        and e["detail"].get("graph_id") == "g-custom-2"
+        for e in audit_events
+    )
 
 
 def test_hosted_graph_export_classifies_a_resolver_fault(hosted_export_client, monkeypatch):

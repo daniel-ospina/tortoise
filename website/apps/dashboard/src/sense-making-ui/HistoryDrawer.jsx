@@ -1,3 +1,5 @@
+import { useState } from 'react'
+
 import {
   safeExternalUrl,
   supersessionBadgeForState,
@@ -41,16 +43,21 @@ export function HistoryDrawer({
   error = null,
   focusSupersession = false,
   actionBusy = false,
+  notice = '',
   onApproveSupersession = null,
   onRejectSupersession = null,
   onRestoreSupersession = null,
+  onUnmerge = null,
   onClose = null,
 }) {
+  const [confirmingMergeId, setConfirmingMergeId] = useState(null)
   if (!history && !loading && !error) return null
 
   const entity = history?.entity || {}
   const grounding = history?.grounding || entity?.grounding || null
   const supersession = history?.supersession || null
+  const mergeInfo = history?.merge || entity?.merge || null
+  const mergeReceipts = Array.isArray(mergeInfo?.receipts) ? mergeInfo.receipts : []
   const sources = Array.isArray(history?.sources) ? history.sources : []
   const revisions = Array.isArray(history?.revisions) ? history.revisions : []
   const readings = Array.isArray(history?.readings) ? history.readings : []
@@ -86,11 +93,90 @@ export function HistoryDrawer({
         )}
       </div>
 
+      {notice && <div className="sm-banner" role="status" aria-live="polite"><span>{notice}</span></div>}
       {loading && <p className="sm-dim">Loading provenance and history…</p>}
       {error && <div className="sm-banner error" role="alert">{error}</div>}
 
       {history && (
         <>
+          {mergeReceipts.length > 0 && (
+            <section className="sm-merge-history" aria-label="Merge history">
+              <div className="sm-card-header">
+                <span className="sm-section-label">Merge history</span>
+                <span className="sm-pill sm-pill-xs dim">{mergeReceipts.length}</span>
+              </div>
+              <ul>
+                {mergeReceipts.map((receipt, idx) => {
+                  const key = String(receipt.merge_id || idx)
+                  const reversed = Boolean(receipt.reversed)
+                  const confirming = confirmingMergeId === key
+                  const canUnmerge = Boolean(
+                    canPromote &&
+                      !reversed &&
+                      receipt.merged_id &&
+                      receipt.merge_id &&
+                      typeof onUnmerge === 'function',
+                  )
+                  const aliasCount = Array.isArray(receipt.added_aliases)
+                    ? receipt.added_aliases.length
+                    : 0
+                  const edgeCount = Array.isArray(receipt.repointed_edges)
+                    ? receipt.repointed_edges.length
+                    : 0
+                  return (
+                    <li key={key} className="sm-merge-receipt" data-merge-receipt={receipt.merge_id || 'receipt'}>
+                      <div>
+                        {reversed
+                          ? `Unmerged "${receipt.merged_id}" from "${receipt.survivor_id}"`
+                          : `Merged "${receipt.merged_id}" into "${receipt.survivor_id}"`}
+                      </div>
+                      <div className="sm-dim">
+                        {reversed ? 'Reversed' : 'Active'}
+                        {receipt.method ? ` · ${receipt.method}` : ''}
+                        {receipt.merged_at ? ` · ${receipt.merged_at}` : ''}
+                      </div>
+                      <div className="sm-dim">
+                        Aliases added {aliasCount} · Edges reattached {edgeCount}
+                      </div>
+                      {canUnmerge && !confirming && (
+                        <button
+                          type="button"
+                          className="sm-btn sm-btn-xs"
+                          disabled={actionBusy}
+                          onClick={() => setConfirmingMergeId(key)}
+                        >
+                          Unmerge
+                        </button>
+                      )}
+                      {canUnmerge && confirming && (
+                        <div className="sm-pill-group">
+                          <button
+                            type="button"
+                            className="sm-btn primary sm-btn-xs"
+                            disabled={actionBusy}
+                            onClick={() => {
+                              setConfirmingMergeId(null)
+                              onUnmerge(receipt)
+                            }}
+                          >
+                            Confirm unmerge
+                          </button>
+                          <button
+                            type="button"
+                            className="sm-btn sm-btn-xs"
+                            disabled={actionBusy}
+                            onClick={() => setConfirmingMergeId(null)}
+                          >
+                            Cancel
+                          </button>
+                        </div>
+                      )}
+                    </li>
+                  )
+                })}
+              </ul>
+            </section>
+          )}
           {(supersession || isSettledOrSuperseded) && (
             <section
               className={`sm-supersession-panel${focusSupersession ? ' focused' : ''}`}

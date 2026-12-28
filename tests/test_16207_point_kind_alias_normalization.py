@@ -408,7 +408,10 @@ def test_explicit_null_alias_is_not_journaled_as_a_canonical_clear(tmp_path) -> 
         assert "point_kind" not in props
         revised = [r for r in EventLog(str(log_path)).read_all()
                    if r.get("type") == "PointRevised"]
-        assert all(r.get("pointKind") is not None for r in revised), revised
+        # The contract is that no revision carries a canonical `pointKind: null`;
+        # a timestamp-only revision from the monotonic updatedAt stamp is legal.
+        assert all("pointKind" not in r or r["pointKind"] is not None
+                   for r in revised), revised
         verdict = check_consistency(str(log_path), proj)
         assert verdict["ok"], verdict
     finally:
