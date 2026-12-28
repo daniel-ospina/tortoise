@@ -1,5 +1,5 @@
 -- ============================================================================
--- SQL-level verification for migration 20261228000001 (issue #2639, epic #17497)
+-- SQL-level verification for migration 20261229040000 (issue #2639, epic #17497)
 -- Durable connector sync queue: enqueue -> SKIP LOCKED claim -> lease-expiry
 -- recovery -> retry with backoff -> dead-letter -> atomic cursor completion,
 -- per-tenant isolation, fencing, and health/lag metrics.
