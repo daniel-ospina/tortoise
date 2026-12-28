@@ -21732,6 +21732,29 @@ class TortoiseSDK:
                 ) from exc
             return False, None, FALLBACK_RECORD_UNAVAILABLE
 
+    @staticmethod
+    def _mark_graph_partial_on_fold_denial(proj) -> None:
+        """Declare skipped graph coverage without risking the durable write."""
+        try:
+            from . import residency
+
+            if proj is None or not residency.residency_enabled():
+                return
+            from .cache_projection import write_declaration
+
+            graph = proj.g
+            declared = residency.read_declaration(graph)
+            if (declared is not None and declared.partial
+                    and declared.source == f"meta:{residency.DECLARATION_META_KEY}"
+                    and not declared.hot_keys):
+                return
+            with _graph_metadata_write_scope("cache-fold-denial"):
+                write_declaration(graph, residency.ResidencyDeclaration(
+                    coverage=residency.COVERAGE_PARTIAL, source="cache_fold_denial"))
+        except Exception as exc:  # noqa: BLE001, RUF100 — the durable write already landed
+            _logger.warning("Could not mark graph partial after cache fold denial (%s)",
+                            type(exc).__name__)
+
     def _mark_cache_skipped_write(self, *, skipped: bool = True) -> None:
         """Durably mark that this journal holds writes skipped from FalkorDB (#16385).
 
@@ -21747,6 +21770,7 @@ class TortoiseSDK:
             self._cache_skipped_writes = True
         if not skipped:
             return
+        self._mark_graph_partial_on_fold_denial(getattr(self, "_proj", None))
         # #17485 — remember the verdict for THIS write so the door can disclose it.
         try:
             from .allowance_gate import note_cache_fold_skipped
@@ -69286,6 +69310,7 @@ class TortoiseSDK:
             _trace_entry,
             QUERY_EMBED_BUDGET_EXCEEDED,
             VECTOR_LEG_BUDGET_MS, VECTOR_MECHANISM_KEY, MECHANISM_PGVECTOR,
+            record_text_leg_budget_ms,
             # #13674: the non-raising mirror of #2952 — "which legs did this
             # read actually use" as a word, so a query DECLARES ``hybrid``
             # instead of leaving it to be inferred from a missing marker.
@@ -70580,8 +70605,10 @@ class TortoiseSDK:
         # Request-local to this one searcher. Read only after a successful
         # record result, never when the worker timed out and may still run.
         _text_props: dict[str, dict] = {}
+        _text_budget_ms = (int(_elevated_timeout_ms) if _elevated_timeout_ms
+                           else record_text_leg_budget_ms())
         _pg_text = _record_lexical_searcher(
-            self, timeout_ms=_leg_budget_ms, projection=proj, out=_text_route,
+            self, timeout_ms=_text_budget_ms, projection=proj, out=_text_route,
             kinds=tuple(expanded_kinds or ()),
             kind_concept_ids=tuple(_filter_kcids or ()),
             hit_props=_text_props, status_trace=_text_status_trace)

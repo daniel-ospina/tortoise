@@ -307,6 +307,9 @@ LABEL_NOT_SERVED: dict[str, str] = {
 }
 
 
+_UNSET: Any = object()
+
+
 class RecordTextError(RuntimeError):
     """The record did not answer. The caller keeps the graph's answer."""
 
@@ -745,6 +748,8 @@ def rpc_text_statement(
     query: str,
     limit: int,
     *,
+    allowed_space_ids: Any = _UNSET,
+    graph_namespace: Any = _UNSET,
     excluded_keys: Sequence[str] | None = None,
     excluded_statuses: tuple | None = None,
     kinds: Sequence[str] | None = None,
@@ -780,11 +785,13 @@ def rpc_text_statement(
 
     from .ep_visibility import current_allowed_space_ids, current_graph_namespace
 
-    _allowed_spaces = current_allowed_space_ids()
+    _allowed_spaces = (current_allowed_space_ids()
+                       if allowed_space_ids is _UNSET else allowed_space_ids)
     allowed_spaces_arg = (
         list(sorted(_allowed_spaces)) if _allowed_spaces is not None else None
     )
-    graph_namespace_arg = current_graph_namespace()
+    graph_namespace_arg = (current_graph_namespace()
+                           if graph_namespace is _UNSET else graph_namespace)
     if entity_type == "point":
         ex_statuses, ex_outdated, ex_terminal = _point_status_rpc_args(excluded_statuses)
         call_sql = (
@@ -1047,6 +1054,8 @@ def pg_search_statement(
     query: str,
     limit: int,
     *,
+    allowed_space_ids: Any = _UNSET,
+    graph_namespace: Any = _UNSET,
     where: Sequence[str] | None = None,
     key_params: Sequence[Any] = (),
     excluded_statuses: tuple | None = None,
@@ -1077,7 +1086,8 @@ def pg_search_statement(
     )
     from .ep_visibility import current_allowed_space_ids, current_graph_namespace
 
-    _allowed_spaces = current_allowed_space_ids()
+    _allowed_spaces = (current_allowed_space_ids()
+                       if allowed_space_ids is _UNSET else allowed_space_ids)
     if _allowed_spaces is not None:
         where = [
             *where,
@@ -1085,7 +1095,8 @@ def pg_search_statement(
             "%s, coalesce(t.id, t.node_key), %s::text[], %s::text)",
         ]
         key_params = (*key_params, scope.org_id, sorted(_allowed_spaces),
-                      current_graph_namespace())
+                      current_graph_namespace() if graph_namespace is _UNSET
+                      else graph_namespace)
     order_tail = _order_tail(entity_type, key_column, recency)
     detail, detail_params = _hit_detail(entity_type, include_hit_props)
     node_key_col = ", t.node_key AS _node_key" if include_node_key else ""
@@ -1114,6 +1125,8 @@ def text_statement(
     query: str,
     limit: int,
     *,
+    allowed_space_ids: Any = _UNSET,
+    graph_namespace: Any = _UNSET,
     where: Sequence[str] | None = None,
     key_params: Sequence[Any] = (),
     excluded_statuses: tuple | None = None,
@@ -1155,6 +1168,7 @@ def text_statement(
     if resolved_engine == ENGINE_PG_SEARCH:
         return pg_search_statement(
             entity_type, scope, query, limit,
+            allowed_space_ids=allowed_space_ids, graph_namespace=graph_namespace,
             where=where, key_params=key_params,
             excluded_statuses=excluded_statuses, kinds=kinds,
             kind_concept_ids=kind_concept_ids,
@@ -1170,7 +1184,8 @@ def text_statement(
     )
     from .ep_visibility import current_allowed_space_ids, current_graph_namespace
 
-    _allowed_spaces = current_allowed_space_ids()
+    _allowed_spaces = (current_allowed_space_ids()
+                       if allowed_space_ids is _UNSET else allowed_space_ids)
     if _allowed_spaces is not None:
         where = [
             *where,
@@ -1178,7 +1193,8 @@ def text_statement(
             "%s, coalesce(t.id, t.node_key), %s::text[], %s::text)",
         ]
         key_params = (*key_params, scope.org_id, sorted(_allowed_spaces),
-                      current_graph_namespace())
+                      current_graph_namespace() if graph_namespace is _UNSET
+                      else graph_namespace)
     # ⛔ THE UNION, NOT EITHER HALF ALONE. Two tokenisers are in play and both
     # are RIGHT about different shapes, so the read asks for both:
     #
@@ -1307,6 +1323,8 @@ def text_search(
     query: str,
     limit: int,
     *,
+    allowed_space_ids: Any = _UNSET,
+    graph_namespace: Any = _UNSET,
     record_dsn: str | None = None,
     excluded_statuses: tuple | None = None,
     kinds: Sequence[str] | None = None,
@@ -1343,6 +1361,13 @@ def text_search(
         raise RecordTextDeclined(
             "no tenant could be resolved, so the record read would return ZERO "
             "rows under RLS with no error — declining instead")
+
+    from .ep_visibility import current_allowed_space_ids, current_graph_namespace
+
+    if allowed_space_ids is _UNSET:
+        allowed_space_ids = current_allowed_space_ids()
+    if graph_namespace is _UNSET:
+        graph_namespace = current_graph_namespace()
 
     from . import record_vector as _rv
     from .record_projection import scope_connection
@@ -1412,6 +1437,8 @@ def text_search(
         if only_secondary:
             return rpc_text_statement(
                 entity_type, scope, query, batch_limit,
+                allowed_space_ids=allowed_space_ids,
+                graph_namespace=graph_namespace,
                 excluded_keys=terminal_keys,
                 excluded_kinds=kinds,
                 excluded_kind_concept_ids=kind_concept_ids,
@@ -1422,6 +1449,8 @@ def text_search(
             )
         stmt = rpc_text_statement(
             entity_type, scope, query, batch_limit,
+            allowed_space_ids=allowed_space_ids,
+            graph_namespace=graph_namespace,
             excluded_keys=terminal_keys,
             excluded_statuses=excluded_statuses,
             kinds=kinds,
@@ -1441,6 +1470,8 @@ def text_search(
             if named:
                 secondary = rpc_text_statement(
                     entity_type, scope, query, batch_limit,
+                    allowed_space_ids=allowed_space_ids,
+                    graph_namespace=graph_namespace,
                     excluded_keys=terminal_keys,
                     excluded_kinds=kinds,
                     excluded_kind_concept_ids=kind_concept_ids,
@@ -1457,6 +1488,8 @@ def text_search(
                 if others and len(others) < len(TIER_PRIORS):
                     secondary = rpc_text_statement(
                         entity_type, scope, query, batch_limit,
+                        allowed_space_ids=allowed_space_ids,
+                        graph_namespace=graph_namespace,
                         kinds=sorted(others),
                         excluded_statuses=excluded_statuses,
                         include_hit_props=True,
@@ -1493,6 +1526,8 @@ def text_search(
                 return None
             return text_statement(
                 entity_type, scope, query, batch_limit,
+                allowed_space_ids=allowed_space_ids,
+                graph_namespace=graph_namespace,
                 where=[*(cur_where or []), *neg_preds],
                 key_params=(*cur_key_params, *neg_params),
                 include_hit_props=True,
@@ -1503,6 +1538,8 @@ def text_search(
             )
         stmt = text_statement(
             entity_type, scope, query, batch_limit,
+            allowed_space_ids=allowed_space_ids,
+            graph_namespace=graph_namespace,
             where=cur_where, key_params=cur_key_params,
             excluded_statuses=excluded_statuses,
             kinds=kinds,
@@ -1537,6 +1574,8 @@ def text_search(
                 if neg_preds:
                     secondary = text_statement(
                         entity_type, scope, query, batch_limit,
+                        allowed_space_ids=allowed_space_ids,
+                        graph_namespace=graph_namespace,
                         where=[*(cur_where or []), *neg_preds],
                         key_params=(*cur_key_params, *neg_params), include_hit_props=True,
                         include_node_key=include_node_key,
@@ -1550,6 +1589,8 @@ def text_search(
                 if others and len(others) < len(TIER_PRIORS):
                     secondary = text_statement(
                         entity_type, scope, query, batch_limit, kinds=sorted(others),
+                        allowed_space_ids=allowed_space_ids,
+                        graph_namespace=graph_namespace,
                         excluded_statuses=excluded_statuses, include_hit_props=True,
                         include_node_key=include_node_key,
                         keep_numeric=keep_numeric, expansion_terms=expansion_terms,
@@ -1906,6 +1947,10 @@ def searcher(
     scope = _resolve_scope(carried)
     if scope is None:
         return None
+    from .ep_visibility import current_allowed_space_ids, current_graph_namespace
+
+    allowed_space_ids = current_allowed_space_ids()
+    graph_namespace = current_graph_namespace()
     trace_sink: list[dict] = status_trace if status_trace is not None else []
 
     from .ep_visibility import _bind_record_space_scope
@@ -1920,6 +1965,8 @@ def searcher(
     ) -> list[tuple[str, float]]:
         return text_search(
             scope, entity_type, query, limit,
+            allowed_space_ids=allowed_space_ids,
+            graph_namespace=graph_namespace,
             record_dsn=record_dsn,
             excluded_statuses=excluded_statuses,
             kinds=kinds,

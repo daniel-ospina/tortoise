@@ -2692,7 +2692,9 @@ def _trace_entry(leg: str, *, ran: bool, degraded: bool,
                  residency: str | None = None,
                  residency_source: str | None = None,
                  residency_declaration_read: str | None = None,
-                 shortfall: dict | None = None) -> dict:
+                 shortfall: dict | None = None,
+                 error_type: str | None = None,
+                 detail: str | None = None) -> dict:
     entry = {"leg": leg, "ran": ran, "degraded": degraded,
              "reason": reason, "count": count}
     if mechanism is not None:
@@ -2738,6 +2740,10 @@ def _trace_entry(leg: str, *, ran: bool, degraded: bool,
         # nothing to report. The vocabulary above is complete only where a
         # decision exists.
         entry["residencyDeclaration"] = residency_declaration_read
+    if error_type is not None:
+        entry["error_type"] = error_type
+    if detail is not None:
+        entry["detail"] = detail
     return entry
 
 
@@ -2882,6 +2888,25 @@ VECTOR_SHORTFALL_KEY = "shortfall"
 #: was a leg the cap could not bound — and is still a leg whose own store work
 #: outlives the read, holding a door slot the read has stopped waiting for.
 VECTOR_LEG_BUDGET_MS = 500
+RECORD_TEXT_LEG_BUDGET_MS = 1500
+RECORD_TEXT_LEG_BUDGET_ENV = "TORTOISE_RECORD_TEXT_LEG_BUDGET_MS"
+
+
+def record_text_leg_budget_ms() -> int:
+    """Read the current record lexical budget within the supported bounds."""
+    try:
+        from .record_serve import RECORD_STATEMENT_TIMEOUT_MS
+    except ImportError:
+        RECORD_STATEMENT_TIMEOUT_MS = 15_000
+
+    try:
+        budget = int(os.environ.get(RECORD_TEXT_LEG_BUDGET_ENV, ""))
+    except ValueError:
+        budget = RECORD_TEXT_LEG_BUDGET_MS
+    if budget <= 0:
+        budget = RECORD_TEXT_LEG_BUDGET_MS
+    return min(RECORD_STATEMENT_TIMEOUT_MS, max(VECTOR_LEG_BUDGET_MS, budget))
+
 
 
 def remaining_read_ms(started_at: float, read_budget_ms: int) -> int:
@@ -3692,19 +3717,24 @@ def run_fts_query(
         _why_from = getattr(pg_text, "residency_source", None)
         _why_read = getattr(pg_text, "residency_declaration_read", None)
         verifying = False
+        wait_ms = timeout_ms
         try:
             if _reserve_graph:
                 # #15546: statement_timeout cannot bound connection setup or
-                # the whole transaction. Leave a third of the shared deadline
+                # the whole transaction. Reserve part of the shared deadline
                 # for graph FTS. Only the tenant-bound read may outlive this
                 # wait. The worker never writes to the trace or uses the graph.
                 pending: dict = {}
                 with _leg_executor(1, pending) as pool:
-                    future = pool.submit(pg_text, entity_type, query, int(limit),
-                                         excluded_statuses, keep_numeric=keep_numeric,
-                                         expansion_terms=expansion_terms)
+                    future = pool.submit(
+                        contextvars.copy_context().run, pg_text,
+                        entity_type, query, int(limit), excluded_statuses,
+                        keep_numeric=keep_numeric, expansion_terms=expansion_terms,
+                    )
                     pending[future] = "record_text"
-                    wait_ms = remaining_read_ms(_started, timeout_ms * 2 // 3)
+                    record_share = (timeout_ms * 4 // 5 if timeout_ms >= 1000
+                                    else timeout_ms * 2 // 3)
+                    wait_ms = remaining_read_ms(_started, record_share)
                     rows = future.result(timeout=wait_ms / 1000)
             else:
                 rows = pg_text(entity_type, query, int(limit), excluded_statuses,
@@ -3720,9 +3750,16 @@ def run_fts_query(
             _drain_pg_text_trace()
         except Exception as e:  # noqa: BLE001, RUF100 — the graph may still answer
             _drain_pg_text_trace()
-            logger.info(
-                "record lexical leg did not answer (%s) — falling back to "
-                "the graph", scrub_error_for_log(e, query))
+            err_type = type(e).__name__
+            raw_detail = scrub_error_for_log(e, query).removeprefix(f"{err_type}: ").strip()
+            if not raw_detail:
+                raw_detail = (f"timed out after {wait_ms}ms" if isinstance(e, TimeoutError)
+                              else "no exception message")
+            logger.warning(
+                "record lexical leg did not answer: error_type=%s wait_ms=%d "
+                "timeout_ms=%d detail=%s — falling back to the graph",
+                err_type, wait_ms, timeout_ms, raw_detail,
+            )
             if leg_trace is not None:
                 leg_trace.append(_trace_entry(
                     # A failed resident check leaves actual matches unresolved,
@@ -3731,7 +3768,8 @@ def run_fts_query(
                     reason="record_text_declined", count=0,
                     declined=True, provenance="record_lexical", residency=_why,
                     residency_source=_why_from,
-                    residency_declaration_read=_why_read))
+                    residency_declaration_read=_why_read,
+                    error_type=err_type, detail=raw_detail))
             return None
         if leg_trace is not None:
             leg_trace.append(_trace_entry(
@@ -6529,6 +6567,9 @@ def degradation_chain(
     with _leg_executor(3, futures, abandonment) as executor:
         # Submit all enabled strategies in parallel
         runner_timeout = int(elevated_timeout_ms or VECTOR_LEG_BUDGET_MS)
+        fts_timeout = runner_timeout
+        if pg_text is not None and strategies.get("fts") and query and elevated_timeout_ms is None:
+            fts_timeout = record_text_leg_budget_ms()
         # R3 (#1542) D4: the per-strategy private list is passed ONLY when
         # tracing is active — a default (leg_trace=None) caller sees
         # byte-identical submit kwargs (the bench fakes in
@@ -6561,7 +6602,7 @@ def degradation_chain(
                 bind_metering_context(_retrieval_metering.bind_worker_context(
                     _abandonable("fts", run_fts_query))), graph, query,
                 entity_type=entity_type, limit=limit,
-                timeout_ms=runner_timeout, excluded_statuses=excluded_statuses,
+                timeout_ms=fts_timeout, excluded_statuses=excluded_statuses,
                 keep_numeric=keep_numeric,
                 **_fts_kwargs,
             )] = "fts"
@@ -6613,12 +6654,10 @@ def degradation_chain(
                 **_struct_kwargs,
             )] = "structural"
 
-        # Collect results with 500ms total timeout across all strategies.
-        # as_completed(timeout=0.5) raises TimeoutError if any future
-        # hasn't completed within 500ms from the start of iteration.
-        # #316: elevated_timeout_ms threads the benchmark cap into the
-        # deadline too (default-off — production callers keep 0.5s).
-        deadline = (elevated_timeout_ms or VECTOR_LEG_BUDGET_MS) / 1000.0
+        # Let the record-backed FTS leg use its full wait without raising the
+        # timeouts passed to the vector and structural runners.
+        deadline_ms = max(runner_timeout, fts_timeout)
+        deadline = deadline_ms / 1000.0
         timed_out: set[str] = set()
         try:
             for future in concurrent.futures.as_completed(futures, timeout=deadline):
@@ -6649,7 +6688,7 @@ def degradation_chain(
             logger.warning(
                 "%s (collected %d/%d, cancelling remaining)",
                 format_cap_error(
-                    "timeout_ms", runner_timeout,
+                    "timeout_ms", deadline_ms,
                     hint="narrow the query/kind/scope, lower limit, or raise "
                          "the read budget"),
                 len(results), len(futures),
