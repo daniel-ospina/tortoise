@@ -4652,6 +4652,47 @@ def memory_consolidation_sweep_cursor_advance(
     return result
 
 
+def memory_consolidation_eligibility_anchor(
+    cp,
+    *,
+    org_id: str,
+    graph_id: str,
+    graph_namespace: str,
+    now: object = None,
+) -> dict:
+    """Anchor an eligible graph's first-seen instant durably (#17644/#17645).
+
+    Idempotent: a repeat (or concurrent first sighting / restart) preserves
+    the original ``first_seen_at``. Never derived from graphs.created_at — an
+    old graph newly promoted to default is eligible only from first sighting.
+    """
+    body: dict[str, object] = {
+        "p_org_id": _require_schedule_string("org_id", org_id),
+        "p_graph_id": _require_schedule_string("graph_id", graph_id),
+        "p_graph_namespace": _require_schedule_string(
+            "graph_namespace", graph_namespace),
+    }
+    now_arg = _consolidation_schedule_now(now)
+    if now_arg is not None:
+        body["p_now"] = now_arg
+    result = cp.rpc_value("anchor_memory_consolidation_eligibility", body)
+    if not isinstance(result, dict):
+        raise RuntimeError(
+            "anchor_memory_consolidation_eligibility returned non-dict result: "
+            f"{result!r}")
+    return result
+
+
+def memory_consolidation_eligibility_read(cp) -> tuple[list[dict], bool]:
+    """Read every durable eligibility anchor; returns ``(rows, complete)``."""
+    rows, complete = cp.query_all(
+        "memory_consolidation_eligibility",
+        select=["org_id", "graph_id", "graph_namespace", "first_seen_at"],
+        cursor="graph_id",
+    )
+    return list(rows or []), bool(complete)
+
+
 def snapshot_run_fail(cp, *, run_id: str, org_id: str, connector_id: str,
                       expected_config_generation: int,
                       error: str = "") -> dict:

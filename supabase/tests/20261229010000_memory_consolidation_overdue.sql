@@ -1,16 +1,18 @@
 -- Assertion suite for migration 20261229010000 (#17644, #16956):
 -- public.flag_memory_consolidation_overdue on top of 20261229000000.
 --
--- Runs against the REAL SQL function on PGlite. Every check RAISEs on failure.
--- Covers:
+-- NULL-safe assertions: IS DISTINCT FROM, JSON booleans via -> (not ->>),
+-- required-field checks and FOUND after SELECTs. Covers:
 --   1. argument validation (owner, window);
 --   2. not_scheduled / identity_mismatch / lease_held refusals;
 --   3. observed_in_window refusal (an outcome inside the trailing window is
 --      coverage, not overdue);
---   4. overdue flag persists owner + count and increments once per window
---      (already_flagged on repeat inside the same window);
---   5. a new window after another full window of silence flags again;
---   6. service_role-only grants.
+--   4. not_yet_overdue: ONE FULL WINDOW PAST DUE is required — a due instant
+--      only just reached (or within window of it) is refused;
+--   5. after one full window past due: flag persists owner + count and
+--      increments once per window (already_flagged on repeat in same window);
+--   6. a new window after another full silent window flags again;
+--   7. service_role-only grants.
 
 INSERT INTO public.organizations (id, name, graph_name) VALUES
     ('sched-17644', 'sched-17644', 'org_sched-17644')
@@ -25,40 +27,50 @@ DECLARE
     t0 timestamptz := '2026-12-29T00:00:00+00'::timestamptz;
     r  jsonb;
     row public.memory_consolidation_schedule%ROWTYPE;
+    v_due timestamptz;
+    v_due_plus_window timestamptz;
 BEGIN
     -- ── 1. Argument validation ───────────────────────────────────────────
     r := public.flag_memory_consolidation_overdue(
         'sched-17644', 'g_sched_ov', 'org_sched_ov', '', 86400, t0);
-    IF r ->> 'reason' <> 'missing_owner' THEN
+    IF r IS NULL OR jsonb_typeof(r) IS DISTINCT FROM 'object' THEN
+        RAISE EXCEPTION '#17644: receipt must be a jsonb object: %', r;
+    END IF;
+    IF (r -> 'flagged') IS DISTINCT FROM 'false'::jsonb
+       OR (r ->> 'reason') IS DISTINCT FROM 'missing_owner' THEN
         RAISE EXCEPTION '#17644: empty owner must be refused: %', r;
     END IF;
     r := public.flag_memory_consolidation_overdue(
         'sched-17644', 'g_sched_ov', 'org_sched_ov', 'operator:team', 10, t0);
-    IF r ->> 'reason' <> 'invalid_window_seconds' THEN
+    IF (r -> 'flagged') IS DISTINCT FROM 'false'::jsonb
+       OR (r ->> 'reason') IS DISTINCT FROM 'invalid_window_seconds' THEN
         RAISE EXCEPTION '#17644: window=10 must be invalid: %', r;
     END IF;
 
     -- ── 2. Refusals: not scheduled / identity / lease ────────────────────
     r := public.flag_memory_consolidation_overdue(
         'sched-17644', 'g_sched_ov', 'org_sched_ov', 'operator:team', 86400, t0);
-    IF r ->> 'reason' <> 'not_scheduled' THEN
+    IF (r -> 'flagged') IS DISTINCT FROM 'false'::jsonb
+       OR (r ->> 'reason') IS DISTINCT FROM 'not_scheduled' THEN
         RAISE EXCEPTION '#17644: unscheduled row must be not_scheduled: %', r;
     END IF;
 
     -- Seed a due row and claim it (live lease).
     r := public.claim_memory_consolidation_window(
         'sched-17644', 'g_sched_ov', 'org_sched_ov', 'w1', 'tok-1', 600, 86400, t0);
-    IF NOT (r ->> 'claimed')::boolean THEN
+    IF (r -> 'claimed') IS DISTINCT FROM 'true'::jsonb THEN
         RAISE EXCEPTION '#17644: fixture claim must succeed: %', r;
     END IF;
     r := public.flag_memory_consolidation_overdue(
         'sched-17644', 'g_sched_ov', 'org_WRONG', 'operator:team', 86400, t0 + interval '1 minute');
-    IF r ->> 'reason' <> 'identity_mismatch' THEN
+    IF (r -> 'flagged') IS DISTINCT FROM 'false'::jsonb
+       OR (r ->> 'reason') IS DISTINCT FROM 'identity_mismatch' THEN
         RAISE EXCEPTION '#17644: wrong namespace must be identity_mismatch: %', r;
     END IF;
     r := public.flag_memory_consolidation_overdue(
         'sched-17644', 'g_sched_ov', 'org_sched_ov', 'operator:team', 86400, t0 + interval '1 minute');
-    IF r ->> 'reason' <> 'lease_held' THEN
+    IF (r -> 'flagged') IS DISTINCT FROM 'false'::jsonb
+       OR (r ->> 'reason') IS DISTINCT FROM 'lease_held' THEN
         RAISE EXCEPTION '#17644: live lease must block overdue flag: %', r;
     END IF;
 
@@ -66,48 +78,82 @@ BEGIN
     r := public.complete_memory_consolidation_window(
         'sched-17644', 'g_sched_ov', 'org_sched_ov', 'tok-1', 'completed_empty',
         NULL, 86400, NULL, false, t0 + interval '2 minutes');
-    IF NOT (r ->> 'completed')::boolean THEN
+    IF (r -> 'completed') IS DISTINCT FROM 'true'::jsonb THEN
         RAISE EXCEPTION '#17644: fixture completion must succeed: %', r;
     END IF;
     r := public.flag_memory_consolidation_overdue(
         'sched-17644', 'g_sched_ov', 'org_sched_ov', 'operator:team',
         86400, t0 + interval '2 minutes' + interval '1 hour');
-    IF r ->> 'reason' <> 'observed_in_window' THEN
+    IF (r -> 'flagged') IS DISTINCT FROM 'false'::jsonb
+       OR (r ->> 'reason') IS DISTINCT FROM 'observed_in_window' THEN
         RAISE EXCEPTION '#17644: observed window must refuse overdue flag: %', r;
     END IF;
 
-    -- ── 4. After one daily window of silence the flag fires, once ───────
+    -- ── 4. One full window PAST DUE is required ─────────────────────────
+    SELECT due_at INTO v_due FROM public.memory_consolidation_schedule
+     WHERE org_id = 'sched-17644' AND graph_id = 'g_sched_ov';
+    v_due_plus_window := v_due + interval '86400 seconds';
+
+    -- Due only just reached (exactly at due_at): NOT overdue yet.
+    r := public.flag_memory_consolidation_overdue(
+        'sched-17644', 'g_sched_ov', 'org_sched_ov', 'operator:team', 86400, v_due);
+    IF (r -> 'flagged') IS DISTINCT FROM 'false'::jsonb
+       OR (r ->> 'reason') IS DISTINCT FROM 'not_yet_overdue'
+       OR (r ->> 'due_at')::timestamptz IS DISTINCT FROM v_due
+       OR (r ->> 'overdue_after')::timestamptz IS DISTINCT FROM v_due_plus_window THEN
+        RAISE EXCEPTION '#17644: due-at with no full window past must be not_yet_overdue: %', r;
+    END IF;
+
+    -- Within the window after due (30 minutes past due): still NOT overdue.
+    r := public.flag_memory_consolidation_overdue(
+        'sched-17644', 'g_sched_ov', 'org_sched_ov', 'operator:team',
+        86400, v_due + interval '30 minutes');
+    IF (r -> 'flagged') IS DISTINCT FROM 'false'::jsonb
+       OR (r ->> 'reason') IS DISTINCT FROM 'not_yet_overdue' THEN
+        RAISE EXCEPTION '#17644: 30m past due must be not_yet_overdue: %', r;
+    END IF;
+
+    -- ── 5. After one full window past due the flag fires, once ──────────
     r := public.flag_memory_consolidation_overdue(
         'sched-17644', 'g_sched_ov', 'org_sched_ov', 'operator:epistemic-team',
-        86400, t0 + interval '2 minutes' + interval '86400 seconds' + interval '1 second');
-    IF NOT (r ->> 'flagged')::boolean OR r ->> 'owner' <> 'operator:epistemic-team'
-       OR (r ->> 'overdue_count')::int <> 1 THEN
+        86400, v_due_plus_window + interval '1 second');
+    IF (r -> 'flagged') IS DISTINCT FROM 'true'::jsonb
+       OR (r -> 'overdue') IS DISTINCT FROM 'true'::jsonb
+       OR (r ->> 'owner') IS DISTINCT FROM 'operator:epistemic-team'
+       OR (r ->> 'overdue_count') IS DISTINCT FROM '1' THEN
         RAISE EXCEPTION '#17644: first overdue flag wrong: %', r;
     END IF;
     SELECT * INTO row FROM public.memory_consolidation_schedule
      WHERE org_id = 'sched-17644' AND graph_id = 'g_sched_ov';
-    IF row.overdue_owner <> 'operator:epistemic-team' OR row.overdue_count <> 1
+    IF NOT FOUND THEN
+        RAISE EXCEPTION '#17644: schedule row missing after flag';
+    END IF;
+    IF row.overdue_owner IS DISTINCT FROM 'operator:epistemic-team'
+       OR row.overdue_count IS DISTINCT FROM 1
        OR row.overdue_flagged_at IS NULL THEN
         RAISE EXCEPTION '#17644: durable overdue state wrong: %', row_to_json(row);
     END IF;
 
     r := public.flag_memory_consolidation_overdue(
         'sched-17644', 'g_sched_ov', 'org_sched_ov', 'operator:other',
-        86400, t0 + interval '2 minutes' + interval '86400 seconds' + interval '2 hours');
-    IF (r ->> 'flagged')::boolean OR r ->> 'reason' <> 'already_flagged'
-       OR (r ->> 'overdue_count')::int <> 1 OR r ->> 'owner' <> 'operator:epistemic-team' THEN
+        86400, v_due_plus_window + interval '2 hours');
+    IF (r -> 'flagged') IS DISTINCT FROM 'false'::jsonb
+       OR (r ->> 'reason') IS DISTINCT FROM 'already_flagged'
+       OR (r ->> 'overdue_count') IS DISTINCT FROM '1'
+       OR (r ->> 'owner') IS DISTINCT FROM 'operator:epistemic-team' THEN
         RAISE EXCEPTION '#17644: same-window repeat must be already_flagged: %', r;
     END IF;
 
-    -- ── 5. Another full silent window flags again ───────────────────────
+    -- ── 6. Another full silent window flags again ───────────────────────
     r := public.flag_memory_consolidation_overdue(
         'sched-17644', 'g_sched_ov', 'org_sched_ov', 'operator:epistemic-team',
-        86400, t0 + interval '2 minutes' + interval '2 days' + interval '2 seconds');
-    IF NOT (r ->> 'flagged')::boolean OR (r ->> 'overdue_count')::int <> 2 THEN
+        86400, v_due_plus_window + interval '86400 seconds' + interval '2 seconds');
+    IF (r -> 'flagged') IS DISTINCT FROM 'true'::jsonb
+       OR (r ->> 'overdue_count') IS DISTINCT FROM '2' THEN
         RAISE EXCEPTION '#17644: next silent window must flag again: %', r;
     END IF;
 
-    -- ── 6. Grants: service_role only ────────────────────────────────────
+    -- ── 7. Grants: service_role only ────────────────────────────────────
     IF EXISTS (
         SELECT 1 FROM pg_proc p JOIN pg_namespace ns ON ns.oid = p.pronamespace
          WHERE ns.nspname = 'public'

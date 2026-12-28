@@ -837,6 +837,10 @@ const suites = [
   // insert, CAS advance, stale-expected cursor_moved refusal, unchanged no-op
   // and service_role-only grants + RLS. NOTE: this list is EXPLICIT, not a glob.
   '20261229020000_memory_consolidation_sweep_cursor.sql',  // #17643
+  // #17644/#17645 — durable eligibility anchor for the overdue clock: first
+  // anchor insert, repeat preserves first_seen_at, namespace identity refusal
+  // and service_role-only grants + RLS. NOTE: this list is EXPLICIT, not a glob.
+  '20261229030000_memory_consolidation_eligibility.sql',  // #17644
   // #4492 — the Postgres storage footprint + per-org analytics row growth,
   // driven against the REAL SQL functions. NOTE: this list is EXPLICIT, not a
   // glob — a suite file that is not named here never runs, and "the suite

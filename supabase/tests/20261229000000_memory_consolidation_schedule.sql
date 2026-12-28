@@ -1,9 +1,9 @@
 -- Assertion suite for migration 20261229000000 (#17642, #16956):
 -- public.memory_consolidation_schedule + claim/complete RPCs.
 --
--- Runs against the REAL SQL functions on PGlite (the harness applies every
--- migration first). Every check RAISEs on failure; the harness is
--- ON_ERROR_STOP. Covers:
+-- NULL-safe assertions: IS DISTINCT FROM, JSON booleans via -> (not ->>, so a
+-- string "false"/"true" fails), required-field checks and FOUND after SELECTs.
+-- Covers:
 --   1. argument validation (token/ttl/window/outcome);
 --   2. graph listing + namespace identity revalidation at claim;
 --   3. first claim is due immediately, live lease refuses a second worker,
@@ -14,9 +14,18 @@
 --      windows late is claimed ONCE and reports coalesced_windows;
 --   6. outcome recording separate from applied changes: completed_empty vs
 --      failed/capped, attempts reset only on a completed scheduling pass;
---   7. service_role-only grants + RLS enabled.
+--   7. same-token renewal extends lease without consuming an attempt;
+--   8. service_role-only grants + RLS enabled.
 
--- ── Seed: one org, two active graphs + one deleted graph ────────────────────
+CREATE OR REPLACE FUNCTION pg_temp.assert_receipt(r jsonb, label text)
+RETURNS void LANGUAGE plpgsql AS $$
+BEGIN
+    IF r IS NULL OR jsonb_typeof(r) IS DISTINCT FROM 'object' THEN
+        RAISE EXCEPTION '%: receipt must be a jsonb object (got %)', label, r;
+    END IF;
+END $$;
+
+-- ── Seed: one org, three active graphs + one deleted graph ──────────────────
 INSERT INTO public.organizations (id, name, graph_name) VALUES
     ('sched-17642', 'sched-17642', 'org_sched-17642')
 ON CONFLICT (id) DO NOTHING;
@@ -39,28 +48,36 @@ BEGIN
     r := public.claim_memory_consolidation_window(
         'sched-17642', 'g_sched_a', 'org_sched_a', 'worker-1', '',
         300, 86400, t0);
-    IF r ->> 'reason' <> 'missing_claim_token' OR (r ->> 'claimed')::boolean THEN
+    PERFORM pg_temp.assert_receipt(r, '#17642 empty claim token');
+    IF (r -> 'claimed') IS DISTINCT FROM 'false'::jsonb
+       OR (r ->> 'reason') IS DISTINCT FROM 'missing_claim_token' THEN
         RAISE EXCEPTION '#17642: empty claim token must be refused: %', r;
     END IF;
 
     r := public.claim_memory_consolidation_window(
         'sched-17642', 'g_sched_a', 'org_sched_a', 'worker-1', 'tok-a',
         0, 86400, t0);
-    IF r ->> 'reason' <> 'invalid_ttl_seconds' THEN
+    PERFORM pg_temp.assert_receipt(r, '#17642 ttl=0');
+    IF (r -> 'claimed') IS DISTINCT FROM 'false'::jsonb
+       OR (r ->> 'reason') IS DISTINCT FROM 'invalid_ttl_seconds' THEN
         RAISE EXCEPTION '#17642: ttl=0 must be invalid: %', r;
     END IF;
 
     r := public.claim_memory_consolidation_window(
         'sched-17642', 'g_sched_a', 'org_sched_a', 'worker-1', 'tok-a',
         300, 10, t0);
-    IF r ->> 'reason' <> 'invalid_window_seconds' THEN
+    PERFORM pg_temp.assert_receipt(r, '#17642 window=10');
+    IF (r -> 'claimed') IS DISTINCT FROM 'false'::jsonb
+       OR (r ->> 'reason') IS DISTINCT FROM 'invalid_window_seconds' THEN
         RAISE EXCEPTION '#17642: window=10 must be invalid: %', r;
     END IF;
 
     r := public.complete_memory_consolidation_window(
         'sched-17642', 'g_sched_a', 'org_sched_a', 'tok-a', 'not-an-outcome',
         NULL, 86400, NULL, false, t0);
-    IF r ->> 'reason' <> 'invalid_outcome' THEN
+    PERFORM pg_temp.assert_receipt(r, '#17642 unknown outcome');
+    IF (r -> 'completed') IS DISTINCT FROM 'false'::jsonb
+       OR (r ->> 'reason') IS DISTINCT FROM 'invalid_outcome' THEN
         RAISE EXCEPTION '#17642: unknown outcome must be refused: %', r;
     END IF;
 
@@ -68,27 +85,33 @@ BEGIN
     r := public.claim_memory_consolidation_window(
         'sched-17642', 'g_missing', 'org_missing', 'worker-1', 'tok-a',
         300, 86400, t0);
-    IF r ->> 'reason' <> 'graph_unlisted' THEN
+    PERFORM pg_temp.assert_receipt(r, '#17642 unknown graph');
+    IF (r -> 'claimed') IS DISTINCT FROM 'false'::jsonb
+       OR (r ->> 'reason') IS DISTINCT FROM 'graph_unlisted' THEN
         RAISE EXCEPTION '#17642: unknown graph must be graph_unlisted: %', r;
     END IF;
 
     r := public.claim_memory_consolidation_window(
         'sched-17642', 'g_sched_deleted', 'org_sched_deleted', 'worker-1', 'tok-a',
         300, 86400, t0);
-    IF r ->> 'reason' <> 'graph_unlisted' THEN
+    PERFORM pg_temp.assert_receipt(r, '#17642 deleted graph');
+    IF (r -> 'claimed') IS DISTINCT FROM 'false'::jsonb
+       OR (r ->> 'reason') IS DISTINCT FROM 'graph_unlisted' THEN
         RAISE EXCEPTION '#17642: deleted graph must be graph_unlisted: %', r;
     END IF;
 
     r := public.claim_memory_consolidation_window(
         'sched-17642', 'g_sched_a', 'org_WRONG', 'worker-1', 'tok-a',
         300, 86400, t0);
-    IF r ->> 'reason' <> 'identity_mismatch' THEN
+    PERFORM pg_temp.assert_receipt(r, '#17642 wrong namespace');
+    IF (r -> 'claimed') IS DISTINCT FROM 'false'::jsonb
+       OR (r ->> 'reason') IS DISTINCT FROM 'identity_mismatch' THEN
         RAISE EXCEPTION '#17642: wrong namespace must be identity_mismatch: %', r;
     END IF;
 
     SELECT count(*) INTO n FROM public.memory_consolidation_schedule
      WHERE graph_id = 'g_sched_a';
-    IF n <> 0 THEN
+    IF n IS DISTINCT FROM 0 THEN
         RAISE EXCEPTION '#17642: a refused first claim must not seed a row (found %)', n;
     END IF;
 
@@ -96,20 +119,24 @@ BEGIN
     r := public.claim_memory_consolidation_window(
         'sched-17642', 'g_sched_a', 'org_sched_a', 'worker-1', 'tok-a',
         300, 86400, t0);
-    IF NOT (r ->> 'claimed')::boolean THEN
+    PERFORM pg_temp.assert_receipt(r, '#17642 first claim');
+    IF (r -> 'claimed') IS DISTINCT FROM 'true'::jsonb THEN
         RAISE EXCEPTION '#17642: first claim must succeed: %', r;
     END IF;
-    IF (r ->> 'attempt')::int <> 1 OR (r ->> 'coalesced_windows')::int <> 0 THEN
+    IF (r ->> 'attempt')::int IS DISTINCT FROM 1
+       OR (r ->> 'coalesced_windows')::int IS DISTINCT FROM 0 THEN
         RAISE EXCEPTION '#17642: first claim must be attempt 1 with 0 coalesced: %', r;
     END IF;
-    IF (r ->> 'lease_expires_at')::timestamptz <> t0 + interval '300 seconds' THEN
-        RAISE EXCEPTION '#17642: lease expiry wrong: %', r ->> 'lease_expires_at';
+    IF (r ->> 'lease_expires_at')::timestamptz IS DISTINCT FROM t0 + interval '300 seconds' THEN
+        RAISE EXCEPTION '#17642: lease expiry wrong: %', r;
     END IF;
 
     r := public.claim_memory_consolidation_window(
         'sched-17642', 'g_sched_a', 'org_sched_a', 'worker-2', 'tok-b',
         300, 86400, t0 + interval '60 seconds');
-    IF r ->> 'reason' <> 'lease_held' THEN
+    PERFORM pg_temp.assert_receipt(r, '#17642 lease_held');
+    IF (r -> 'claimed') IS DISTINCT FROM 'false'::jsonb
+       OR (r ->> 'reason') IS DISTINCT FROM 'lease_held' THEN
         RAISE EXCEPTION '#17642: live lease must hold the second worker: %', r;
     END IF;
 
@@ -117,20 +144,27 @@ BEGIN
     r := public.claim_memory_consolidation_window(
         'sched-17642', 'g_sched_a', 'org_sched_a', 'worker-2', 'tok-b',
         300, 86400, t0 + interval '301 seconds');
-    IF NOT (r ->> 'claimed')::boolean OR (r ->> 'attempt')::int <> 2 THEN
+    PERFORM pg_temp.assert_receipt(r, '#17642 expired takeover');
+    IF (r -> 'claimed') IS DISTINCT FROM 'true'::jsonb
+       OR (r ->> 'attempt')::int IS DISTINCT FROM 2 THEN
         RAISE EXCEPTION '#17642: expired lease must be reclaimable as attempt 2: %', r;
     END IF;
 
     r := public.complete_memory_consolidation_window(
         'sched-17642', 'g_sched_a', 'org_sched_a', 'tok-a', 'completed_empty',
         NULL, 86400, NULL, false, t0 + interval '302 seconds');
-    IF (r ->> 'completed')::boolean OR r ->> 'reason' <> 'stale_claim' THEN
+    PERFORM pg_temp.assert_receipt(r, '#17642 stale completion');
+    IF (r -> 'completed') IS DISTINCT FROM 'false'::jsonb
+       OR (r ->> 'reason') IS DISTINCT FROM 'stale_claim' THEN
         RAISE EXCEPTION '#17642: replaced worker completion must be stale_claim: %', r;
     END IF;
 
     SELECT * INTO rows FROM public.memory_consolidation_schedule
      WHERE org_id = 'sched-17642' AND graph_id = 'g_sched_a';
-    IF rows.claim_token <> 'tok-b' OR rows.last_outcome IS NOT NULL THEN
+    IF NOT FOUND THEN
+        RAISE EXCEPTION '#17642: schedule row missing after first claim';
+    END IF;
+    IF rows.claim_token IS DISTINCT FROM 'tok-b' OR rows.last_outcome IS NOT NULL THEN
         RAISE EXCEPTION '#17642: stale completion must not change the row: %', row_to_json(rows);
     END IF;
 
@@ -138,25 +172,32 @@ BEGIN
     r := public.complete_memory_consolidation_window(
         'sched-17642', 'g_sched_a', 'org_sched_a', 'tok-b', 'completed_empty',
         NULL, 86400, NULL, false, t0 + interval '302 seconds');
-    IF NOT (r ->> 'completed')::boolean
-       OR (r ->> 'next_due_at')::timestamptz <> t0 + interval '302 seconds' + interval '86400 seconds' THEN
+    PERFORM pg_temp.assert_receipt(r, '#17642 completion');
+    IF (r -> 'completed') IS DISTINCT FROM 'true'::jsonb
+       OR (r ->> 'next_due_at')::timestamptz IS DISTINCT FROM
+            t0 + interval '302 seconds' + interval '86400 seconds' THEN
         RAISE EXCEPTION '#17642: completion must set next due = now + window: %', r;
     END IF;
-    IF (r ->> 'attempts')::int <> 0 THEN
+    IF (r ->> 'attempts')::int IS DISTINCT FROM 0 THEN
         RAISE EXCEPTION '#17642: completed pass must reset attempts: %', r;
     END IF;
 
     SELECT * INTO rows FROM public.memory_consolidation_schedule
      WHERE org_id = 'sched-17642' AND graph_id = 'g_sched_a';
-    IF rows.last_outcome <> 'completed_empty' OR rows.last_applied
-       OR rows.last_completed_at <> t0 + interval '302 seconds' THEN
+    IF NOT FOUND THEN
+        RAISE EXCEPTION '#17642: schedule row missing after completion';
+    END IF;
+    IF rows.last_outcome IS DISTINCT FROM 'completed_empty' OR rows.last_applied
+       OR rows.last_completed_at IS DISTINCT FROM t0 + interval '302 seconds' THEN
         RAISE EXCEPTION '#17642: completed_empty outcome not recorded separately: %', row_to_json(rows);
     END IF;
 
     r := public.claim_memory_consolidation_window(
         'sched-17642', 'g_sched_a', 'org_sched_a', 'worker-1', 'tok-c',
         300, 86400, t0 + interval '3600 seconds');
-    IF r ->> 'reason' <> 'not_due' THEN
+    PERFORM pg_temp.assert_receipt(r, '#17642 not_due');
+    IF (r -> 'claimed') IS DISTINCT FROM 'false'::jsonb
+       OR (r ->> 'reason') IS DISTINCT FROM 'not_due' THEN
         RAISE EXCEPTION '#17642: claim before due must be not_due: %', r;
     END IF;
 
@@ -164,7 +205,9 @@ BEGIN
     r := public.claim_memory_consolidation_window(
         'sched-17642', 'g_sched_a', 'org_sched_a', 'worker-1', 'tok-d',
         300, 86400, t0 + interval '302 seconds' + interval '4 days');
-    IF NOT (r ->> 'claimed')::boolean OR (r ->> 'coalesced_windows')::int <> 3 THEN
+    PERFORM pg_temp.assert_receipt(r, '#17642 coalesced claim');
+    IF (r -> 'claimed') IS DISTINCT FROM 'true'::jsonb
+       OR (r ->> 'coalesced_windows')::int IS DISTINCT FROM 3 THEN
         RAISE EXCEPTION '#17642: 3 whole windows past due must coalesce into one claim: %', r;
     END IF;
 
@@ -172,14 +215,21 @@ BEGIN
     r := public.complete_memory_consolidation_window(
         'sched-17642', 'g_sched_a', 'org_sched_a', 'tok-d', 'failed',
         'graph_timeout', 86400, 900, false, t0 + interval '302 seconds' + interval '4 days');
-    IF NOT (r ->> 'completed')::boolean OR (r ->> 'attempts')::int <> 1 THEN
+    PERFORM pg_temp.assert_receipt(r, '#17642 failed completion');
+    IF (r -> 'completed') IS DISTINCT FROM 'true'::jsonb
+       OR (r ->> 'attempts')::int IS DISTINCT FROM 1 THEN
         RAISE EXCEPTION '#17642: failed completion must keep attempts: %', r;
     END IF;
     SELECT * INTO rows FROM public.memory_consolidation_schedule
      WHERE org_id = 'sched-17642' AND graph_id = 'g_sched_a';
-    IF rows.last_outcome <> 'failed' OR rows.last_error_class <> 'graph_timeout'
-       OR rows.due_at <> t0 + interval '302 seconds' + interval '4 days' + interval '900 seconds'
-       OR rows.last_completed_at <> t0 + interval '302 seconds' THEN
+    IF NOT FOUND THEN
+        RAISE EXCEPTION '#17642: schedule row missing after failed completion';
+    END IF;
+    IF rows.last_outcome IS DISTINCT FROM 'failed'
+       OR rows.last_error_class IS DISTINCT FROM 'graph_timeout'
+       OR rows.due_at IS DISTINCT FROM
+            t0 + interval '302 seconds' + interval '4 days' + interval '900 seconds'
+       OR rows.last_completed_at IS DISTINCT FROM t0 + interval '302 seconds' THEN
         RAISE EXCEPTION '#17642: failed outcome/retry/due state wrong: %', row_to_json(rows);
     END IF;
 
@@ -187,16 +237,25 @@ BEGIN
     r := public.claim_memory_consolidation_window(
         'sched-17642', 'g_sched_a', 'org_sched_a', 'worker-1', 'tok-e',
         300, 86400, t0 + interval '302 seconds' + interval '4 days' + interval '900 seconds');
-    IF NOT (r ->> 'claimed')::boolean OR (r ->> 'attempt')::int <> 2 THEN
+    PERFORM pg_temp.assert_receipt(r, '#17642 retry claim');
+    IF (r -> 'claimed') IS DISTINCT FROM 'true'::jsonb
+       OR (r ->> 'attempt')::int IS DISTINCT FROM 2 THEN
         RAISE EXCEPTION '#17642: retry claim after failure must be attempt 2: %', r;
     END IF;
     r := public.complete_memory_consolidation_window(
         'sched-17642', 'g_sched_a', 'org_sched_a', 'tok-e', 'capped',
         NULL, 86400, NULL, false, t0 + interval '302 seconds' + interval '4 days' + interval '1000 seconds');
+    PERFORM pg_temp.assert_receipt(r, '#17642 capped completion');
+    IF (r -> 'completed') IS DISTINCT FROM 'true'::jsonb THEN
+        RAISE EXCEPTION '#17642: capped completion must succeed as a pass: %', r;
+    END IF;
     SELECT * INTO rows FROM public.memory_consolidation_schedule
      WHERE org_id = 'sched-17642' AND graph_id = 'g_sched_a';
-    IF rows.last_outcome <> 'capped' OR rows.attempts <> 0
-       OR rows.last_completed_at <> t0 + interval '302 seconds' THEN
+    IF NOT FOUND THEN
+        RAISE EXCEPTION '#17642: schedule row missing after capped completion';
+    END IF;
+    IF rows.last_outcome IS DISTINCT FROM 'capped' OR rows.attempts IS DISTINCT FROM 0
+       OR rows.last_completed_at IS DISTINCT FROM t0 + interval '302 seconds' THEN
         RAISE EXCEPTION '#17642: capped outcome must not look like a completed pass: %', row_to_json(rows);
     END IF;
 
@@ -204,17 +263,23 @@ BEGIN
     r := public.claim_memory_consolidation_window(
         'sched-17642', 'g_sched_b', 'org_sched_b', 'worker-1', 'tok-b1',
         300, 86400, t0);
-    IF NOT (r ->> 'claimed')::boolean THEN
+    PERFORM pg_temp.assert_receipt(r, '#17642 graph B claim');
+    IF (r -> 'claimed') IS DISTINCT FROM 'true'::jsonb THEN
         RAISE EXCEPTION '#17642: graph B first claim must succeed: %', r;
     END IF;
     r := public.complete_memory_consolidation_window(
         'sched-17642', 'g_sched_b', 'org_other', 'tok-b1', 'completed_observed',
         NULL, 86400, NULL, true, t0 + interval '1 minute');
-    IF (r ->> 'completed')::boolean OR r ->> 'reason' <> 'identity_mismatch' THEN
+    PERFORM pg_temp.assert_receipt(r, '#17642 completion identity mismatch');
+    IF (r -> 'completed') IS DISTINCT FROM 'false'::jsonb
+       OR (r ->> 'reason') IS DISTINCT FROM 'identity_mismatch' THEN
         RAISE EXCEPTION '#17642: completion namespace mismatch must refuse: %', r;
     END IF;
     SELECT * INTO rows FROM public.memory_consolidation_schedule
      WHERE org_id = 'sched-17642' AND graph_id = 'g_sched_b';
+    IF NOT FOUND THEN
+        RAISE EXCEPTION '#17642: schedule row missing for graph B';
+    END IF;
     IF rows.claim_token IS NOT NULL OR rows.lease_expires_at IS NOT NULL
        OR rows.last_outcome IS NOT NULL THEN
         RAISE EXCEPTION '#17642: identity mismatch must clear claim without recording outcome: %', row_to_json(rows);
@@ -224,10 +289,16 @@ BEGIN
     r := public.claim_memory_consolidation_window(
         'sched-17642', 'g_sched_b', 'org_sched_b', 'worker-1', 'tok-b2',
         300, 86400, t0 + interval '2 minutes');
+    PERFORM pg_temp.assert_receipt(r, '#17642 graph B second claim');
+    IF (r -> 'claimed') IS DISTINCT FROM 'true'::jsonb THEN
+        RAISE EXCEPTION '#17642: graph B second claim must succeed: %', r;
+    END IF;
     r := public.complete_memory_consolidation_window(
         'sched-17642', 'g_sched_b', 'org_sched_b', 'tok-b2', 'completed_observed',
         NULL, 86400, NULL, true, t0 + interval '3 minutes');
-    IF NOT (r ->> 'completed')::boolean OR NOT (r ->> 'applied')::boolean THEN
+    PERFORM pg_temp.assert_receipt(r, '#17642 applied completion');
+    IF (r -> 'completed') IS DISTINCT FROM 'true'::jsonb
+       OR (r -> 'applied') IS DISTINCT FROM 'true'::jsonb THEN
         RAISE EXCEPTION '#17642: applied flag must round-trip on completion: %', r;
     END IF;
 
@@ -235,27 +306,35 @@ BEGIN
     r := public.claim_memory_consolidation_window(
         'sched-17642', 'g_sched_c', 'org_sched_c', 'worker-1', 'tok-r',
         300, 86400, t0);
-    IF NOT (r ->> 'claimed')::boolean OR (r ->> 'attempt')::int <> 1 THEN
+    PERFORM pg_temp.assert_receipt(r, '#17642 graph C fixture claim');
+    IF (r -> 'claimed') IS DISTINCT FROM 'true'::jsonb
+       OR (r ->> 'attempt')::int IS DISTINCT FROM 1 THEN
         RAISE EXCEPTION '#17642: fixture claim on graph C must succeed: %', r;
     END IF;
     r := public.claim_memory_consolidation_window(
         'sched-17642', 'g_sched_c', 'org_sched_c', 'worker-1', 'tok-r',
         300, 86400, t0 + interval '200 seconds');
-    IF NOT (r ->> 'claimed')::boolean OR NOT (r ->> 'renewed')::boolean
-       OR (r ->> 'lease_expires_at')::timestamptz <> t0 + interval '500 seconds'
-       OR (r ->> 'attempt')::int <> 1 THEN
+    PERFORM pg_temp.assert_receipt(r, '#17642 renewal');
+    IF (r -> 'claimed') IS DISTINCT FROM 'true'::jsonb
+       OR (r -> 'renewed') IS DISTINCT FROM 'true'::jsonb
+       OR (r ->> 'lease_expires_at')::timestamptz IS DISTINCT FROM t0 + interval '500 seconds'
+       OR (r ->> 'attempt')::int IS DISTINCT FROM 1 THEN
         RAISE EXCEPTION '#17642: same-token renewal must extend lease without attempt: %', r;
     END IF;
     r := public.claim_memory_consolidation_window(
         'sched-17642', 'g_sched_c', 'org_sched_c', 'worker-2', 'tok-other',
         300, 86400, t0 + interval '450 seconds');
-    IF r ->> 'reason' <> 'lease_held' THEN
+    PERFORM pg_temp.assert_receipt(r, '#17642 renewed lease hold');
+    IF (r -> 'claimed') IS DISTINCT FROM 'false'::jsonb
+       OR (r ->> 'reason') IS DISTINCT FROM 'lease_held' THEN
         RAISE EXCEPTION '#17642: renewed lease must still hold other workers: %', r;
     END IF;
     r := public.claim_memory_consolidation_window(
         'sched-17642', 'g_sched_c', 'org_sched_c', 'worker-2', 'tok-other',
         300, 86400, t0 + interval '501 seconds');
-    IF NOT (r ->> 'claimed')::boolean OR (r ->> 'attempt')::int <> 2 THEN
+    PERFORM pg_temp.assert_receipt(r, '#17642 takeover after renewal');
+    IF (r -> 'claimed') IS DISTINCT FROM 'true'::jsonb
+       OR (r ->> 'attempt')::int IS DISTINCT FROM 2 THEN
         RAISE EXCEPTION '#17642: takeover after renewed lease expiry must be attempt 2: %', r;
     END IF;
 

@@ -281,6 +281,8 @@ TIMESTAMPTZ_COLUMNS: set[tuple[str, str]] = {
     ("capacity_census_snapshot", "captured_at"),
     ("connector_logical_source_state", "lease_expires_at"),
     ("connector_logical_source_state", "updated_at"),
+    ("memory_consolidation_eligibility", "first_seen_at"),
+    ("memory_consolidation_eligibility", "updated_at"),
     ("memory_feedback_judgements", "created_at"),
     ("memory_injection_events", "created_at"),
     ("org_encryption_keys", "created_at"),
@@ -1137,6 +1139,51 @@ class FakeControlPlane:
             row["updated_at"] = now_dt.isoformat()
             return {"advanced": True, "after_org_id": after_org,
                     "after_graph_id": after_graph}
+
+    def _rpc_memory_consolidation_eligibility_anchor(self, p: dict) -> dict:
+        # #17644/#17645 — mirrors public.anchor_memory_consolidation_eligibility
+        # (migration 20261229030000): first sighting inserts; repeats preserve
+        # first_seen_at; namespace mismatch is refused without overwriting.
+        with self._patch_lock:
+            def _s(name):
+                v = p.get(name)
+                return v.strip() if isinstance(v, str) else ""
+            org_id = _s("p_org_id")
+            graph_id = _s("p_graph_id")
+            graph_namespace = _s("p_graph_namespace")
+            raw_now = p.get("p_now")
+            if not org_id:
+                return {"anchored": False, "reason": "missing_org_id"}
+            if not graph_id:
+                return {"anchored": False, "reason": "missing_graph_id"}
+            if not graph_namespace:
+                return {"anchored": False, "reason": "missing_graph_namespace"}
+            now_dt = _ts(raw_now) if raw_now is not None else _utcnow()
+            now_iso = now_dt.isoformat()
+            rows = self.tables.setdefault("memory_consolidation_eligibility", [])
+            row = next(
+                (r for r in rows
+                 if r.get("org_id") == org_id and r.get("graph_id") == graph_id),
+                None,
+            )
+            inserted = False
+            if row is None:
+                row = {
+                    "org_id": org_id,
+                    "graph_id": graph_id,
+                    "graph_namespace": graph_namespace,
+                    "first_seen_at": now_iso,
+                    "updated_at": now_iso,
+                }
+                rows.append(row)
+                inserted = True
+            if row.get("graph_namespace") != graph_namespace:
+                return {"anchored": False, "reason": "identity_mismatch",
+                        "first_seen_at": row.get("first_seen_at"),
+                        "stored_graph_namespace": row.get("graph_namespace")}
+            return {"anchored": True, "created": inserted,
+                    "first_seen_at": row["first_seen_at"],
+                    "graph_namespace": row["graph_namespace"]}
 
     # ── #2639 connector sync queue RPCs (migration 20261227020000) ──────────
     def _emulate_connector_sync_queue_rpc(
@@ -2076,6 +2123,8 @@ class FakeControlPlane:
             return self._rpc_memory_consolidation_overdue(body or {})
         if fn == "advance_memory_consolidation_sweep_cursor":
             return self._rpc_memory_consolidation_cursor_advance(body or {})
+        if fn == "anchor_memory_consolidation_eligibility":
+            return self._rpc_memory_consolidation_eligibility_anchor(body or {})
         if fn in (
             "enqueue_connector_sync_job",
             "claim_connector_sync_job",

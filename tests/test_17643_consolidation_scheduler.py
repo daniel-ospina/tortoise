@@ -510,7 +510,7 @@ def test_applied_worker_opens_exact_namespace_and_reports_outcome(monkeypatch):
     monkeypatch.setattr(mc, "run_consolidation_cycle",
                         lambda sdk, now=None, **kw: {"proposals_written": 2})
     obs = cs.run_worker_applied(GRAPH_A, T0, cp)
-    assert obs == cs.Observation("completed_observed")
+    assert obs == cs.Observation("completed_observed", applied=True, work=2)
     assert opened == [GRAPH_A.graph_namespace]
 
 

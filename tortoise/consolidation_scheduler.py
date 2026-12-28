@@ -60,10 +60,43 @@ class EligibleGraph:
 
 @dataclass(frozen=True)
 class Observation:
-    """The classified result of one claimed graph pass."""
+    """The classified result of one claimed graph pass.
+
+    ``outcome`` is the SCHEDULING outcome (closed vocabulary); ``applied`` and
+    ``work`` describe ACTUAL graph changes separately (#17645): a capped pass
+    with no changes is ``applied=False``, and duplicate folds / proposals /
+    queued Clarify items / NANDs all count as work.
+    """
 
     outcome: str
     error_class: str | None = None
+    applied: bool = False
+    work: int = 0
+
+
+#: Every run_consolidation_cycle top-level counter that records a real graph
+#: mutation (proposals/links, Clarify queue items, NANDs, duplicate folds).
+WORK_MUTATION_COUNTERS: tuple[str, ...] = (
+    "proposals_written",
+    "clarify_queued",
+    "nands_written",
+    "nands_clarified",
+    "duplicates_folded",
+)
+
+
+def worker_work_count(result: object) -> int:
+    """Total ACTUAL graph mutations reported by one worker cycle."""
+    if not isinstance(result, dict):
+        return 0
+    total = 0
+    for name in WORK_MUTATION_COUNTERS:
+        value = result.get(name)
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            continue
+        if value > 0:
+            total += int(value)
+    return total
 
 
 def consolidation_mode(env: dict[str, str] | None = None) -> str:
@@ -346,15 +379,19 @@ def run_worker_applied(
             with contextlib.suppress(Exception):
                 sdk.close()
 
+    work = worker_work_count(result)
+    applied = work > 0
+    # Scheduling outcome and applied work are SEPARATE: a capped pass with no
+    # actual mutation is outcome="capped", applied=False; a capped pass that
+    # did mutate is outcome="capped", applied=True. duplicates_folded counts as
+    # real work.
     if result.get("budget_capped"):
-        return Observation("capped")
-    work = (
-        int(result.get("proposals_written") or 0)
-        + int(result.get("clarify_queued") or 0)
-        + int(result.get("nands_written") or 0)
-        + int(result.get("nands_clarified") or 0)
+        return Observation("capped", applied=applied, work=work)
+    return Observation(
+        "completed_observed" if applied else "completed_empty",
+        applied=applied,
+        work=work,
     )
-    return Observation("completed_observed" if work else "completed_empty")
 
 
 LEASE_MAX_RENEWALS = 6
@@ -547,6 +584,17 @@ def run_due_sweep(
     outcomes: dict[str, int] = summary["outcomes"]  # type: ignore[assignment]
     entries: list[dict] = summary["graphs"]  # type: ignore[assignment]
 
+    # #17644/#17645: evaluate overdue BEFORE any blocking work and BEFORE a
+    # catch-up pass can overwrite last_outcome/last_completed_at. A 4-day gap
+    # followed by a successful catch-up must still produce the accountable
+    # overdue action. Eligibility is anchored durably here (independent roster,
+    # including never-scheduled graphs) so a fresh graph deferred by budget is
+    # NOT overdue until one full window past due.
+    owner_name = accountable_owner(env)
+    pre_coverage = observation_window_report(
+        cp, now=ref_now, window_seconds=window, owner=owner_name)
+    pre_action = run_overdue_action(pre_coverage, cp=cp, now=ref_now)
+
     cursor_org, cursor_graph = _read_sweep_cursor(cp, summary)
     cursor_expected_org, cursor_expected_graph = cursor_org, cursor_graph
     cursor_info: dict = summary["cursor"]  # type: ignore[assignment]
@@ -555,17 +603,19 @@ def run_due_sweep(
     inspected = 0
     claimed_count = 0
 
-    def _checkpoint(graph: EligibleGraph, step_now: datetime) -> None:
+    def _checkpoint(graph: EligibleGraph, step_now: datetime) -> bool:
         """Persist the cursor BEFORE any blocking claim/observe/complete work.
+
+        Returns False when the walk is STALE: another worker moved the cursor
+        past our read, so this pass's ordered traversal is no longer valid.
+        In that case the caller stops inspecting immediately — a stale walk
+        must never keep checkpointing (the next graph in the stale order could
+        roll the winner's cursor backwards from E to C).
 
         A pass interrupted inside one graph's observation (deploy, OOM, hang)
         must not restart at the same graph forever: the durable cursor already
         names the graph being worked, so the next pass starts strictly after
         it and reaches the rest of the roster (bounded rotation preserved).
-        The compare-and-set expected value follows the last accepted cursor:
-        a concurrent worker's move is adopted (never retried with stale
-        expected), so a slower pass cannot roll the cursor back or spin on
-        refusals.
         """
         nonlocal cursor_expected_org, cursor_expected_graph
         try:
@@ -586,18 +636,21 @@ def run_due_sweep(
                 "%s/%s: %s", graph.org_id, graph.graph_id, exc)
         cursor_info["advance"] = receipt
         cursor_info["checkpoints"] = int(cursor_info["checkpoints"]) + 1
+        if receipt.get("reason") == "cursor_moved":
+            # Stale walk: stop here and do NOT adopt/advance the winner's
+            # cursor with stale-order keys; the next pass recomputes traversal
+            # from the durable cursor.
+            cursor_info["conflict"] = receipt
+            return False
         cur_o = receipt.get("after_org_id")
         cur_g = receipt.get("after_graph_id")
-        if receipt.get("advanced") or receipt.get("reason") in (
-                "unchanged", "cursor_moved"):
+        if receipt.get("advanced") or receipt.get("reason") == "unchanged":
             if isinstance(cur_o, str) and isinstance(cur_g, str):
                 cursor_expected_org, cursor_expected_graph = cur_o, cur_g
             elif receipt.get("advanced"):
                 cursor_expected_org, cursor_expected_graph = (
                     graph.org_id, graph.graph_id)
-            elif receipt.get("reason") == "cursor_moved":
-                # Cursor row is absent; next checkpoint may initialize it.
-                cursor_expected_org, cursor_expected_graph = None, None
+        return True
 
     for graph in ordered[:inspection_budget]:
         if claimed_count >= claim_budget:
@@ -612,7 +665,10 @@ def run_due_sweep(
         step_now = _ref_now(now)
         # Checkpoint BEFORE the blocking claim/observation/worker work: an
         # interruption inside this graph cannot pin every future restart here.
-        _checkpoint(graph, step_now)
+        # A cursor_moved conflict means this walk is stale — stop inspecting
+        # (never checkpoint stale C after a winner advanced to E).
+        if not _checkpoint(graph, step_now):
+            break
         claim_token = uuid.uuid4().hex
         try:
             claim = _sc.memory_consolidation_window_claim(
@@ -681,10 +737,7 @@ def run_due_sweep(
             retry_seconds = retry_delay_s(attempt, window)
         elif outcome in ("identity_changed", "skipped"):
             retry_seconds = window
-        applied = (
-            active_mode == APPLIED_MODE
-            and outcome in ("completed_observed", "capped")
-        )
+        applied = bool(active_mode == APPLIED_MODE and obs.applied)
         completion: dict = {}
         # Completion is stamped at completion time (fresh wall clock unless a
         # fixed test clock was supplied), so next_due/retry is computed from
@@ -728,6 +781,7 @@ def run_due_sweep(
             "next_due_at": completion.get("next_due_at"),
             "retry_seconds": retry_seconds,
             "applied": applied,
+            "work": int(getattr(obs, "work", 0) or 0),
         })
 
     if entries or summary["errors"]:
@@ -742,15 +796,20 @@ def run_due_sweep(
 
     end_now = _ref_now(now)
 
-    # #17644 (#16956): one daily observation window verified against an
-    # independent roster of eligible graphs; unknown coverage triggers the
-    # accountable overdue action (owner + next retry; no customer message).
+    # Post-sweep coverage is maintained for the summary; the overdue action is
+    # evaluated pre-sweep (evidence-preserving) and again post-sweep for any
+    # graph that became unknown/overdue during this pass. Both use the same
+    # per-window throttling (durable flag RPC + operator dedupe), so a graph is
+    # never double-alerted in one window.
     coverage = observation_window_report(
-        cp, now=end_now, window_seconds=window,
-        owner=accountable_owner(env))
-    action = run_overdue_action(coverage, cp=cp, now=end_now)
+        cp, now=end_now, window_seconds=window, owner=owner_name)
+    post_action = run_overdue_action(coverage, cp=cp, now=end_now)
     summary["coverage"] = coverage
-    summary["overdue_action"] = action
+    summary["overdue_action_pre"] = pre_action
+    summary["overdue_action_post"] = post_action
+    summary["overdue_action"] = (
+        pre_action if pre_action.get("actioned") else post_action)
+    summary["eligibility_reason"] = coverage.get("eligibility_reason")
     return summary
 
 
@@ -886,6 +945,71 @@ def _coverage_bucket(
     return "unknown", "no_observation_in_window"
 
 
+def _load_or_anchor_eligibility(
+    cp,
+    roster_entries: list[EligibleGraph],
+    ref_now: datetime,
+) -> tuple[dict[tuple[str, str], dict], bool, str | None]:
+    """Durable eligibility anchors for every roster graph (#17644/#17645).
+
+    A graph's eligibility clock is the instant the independent roster FIRST
+    observed it as eligible — deliberately NOT graphs.created_at: an old graph
+    newly promoted to default is newly eligible and must not be instantly
+    overdue. Missing anchors (including graphs that have never been scheduled
+    and have no schedule row) are inserted once, idempotently; repeats and
+    concurrent first sightings preserve the original first_seen_at.
+    """
+    anchors: dict[tuple[str, str], dict] = {}
+    try:
+        rows, complete = _sc.memory_consolidation_eligibility_read(cp)
+    except Exception as exc:  # eligibility clock unavailable -> no false alerts
+        return {}, False, f"eligibility_unavailable:{type(exc).__name__}"
+    anchors_complete = bool(complete)
+    reason: str | None = None if complete else "eligibility_incomplete"
+    for row in rows:
+        key = (str(row.get("org_id") or ""), str(row.get("graph_id") or ""))
+        seen = _parse_iso_dt(row.get("first_seen_at"))
+        if key[0] and key[1] and seen is not None:
+            anchors[key] = {
+                "first_seen_at": seen,
+                "graph_namespace": str(row.get("graph_namespace") or ""),
+            }
+    for graph in roster_entries:
+        key = (graph.org_id, graph.graph_id)
+        existing = anchors.get(key)
+        if existing is not None:
+            if existing.get("graph_namespace") == graph.graph_namespace:
+                continue
+            # A stored anchor for the same graph_id under another namespace is
+            # not usable as this graph's eligibility clock.
+            anchors_complete = False
+            reason = "eligibility_identity_mismatch"
+            anchors.pop(key, None)
+            continue
+        try:
+            receipt = _sc.memory_consolidation_eligibility_anchor(
+                cp, org_id=graph.org_id, graph_id=graph.graph_id,
+                graph_namespace=graph.graph_namespace, now=ref_now)
+        except Exception as exc:  #  - unknown clock, no false alert
+            anchors_complete = False
+            reason = f"eligibility_anchor_error:{type(exc).__name__}"
+            continue
+        if not receipt.get("anchored"):
+            anchors_complete = False
+            reason = f"eligibility_anchor_refused:{receipt.get('reason')}"
+            continue
+        seen = _parse_iso_dt(receipt.get("first_seen_at"))
+        if seen is None:
+            anchors_complete = False
+            reason = "eligibility_anchor_missing_first_seen_at"
+            continue
+        anchors[key] = {
+            "first_seen_at": seen,
+            "graph_namespace": graph.graph_namespace,
+        }
+    return anchors, anchors_complete, reason
+
+
 def observation_window_report(
     cp,
     *,
@@ -899,11 +1023,20 @@ def observation_window_report(
     Reconciles every graph on the independent roster against its durable
     schedule outcome: completed_empty / completed_observed / capped / failed /
     unknown. ``unknown`` (no observation outcome in the window, or a roster
-    graph with no schedule row at all) is the overdue condition; every overdue
-    entry carries the accountable owner and the next retry instant. Schedule
-    outcome is never confused with applied graph changes (``last_applied`` is
-    surfaced separately). ``reconciled`` is True only when both walks are
-    complete and every roster graph is classified.
+    graph with no schedule row at all) is DISTINCT from ``overdue``: overdue
+    requires ONE FULL WINDOW PAST DUE (#17644) —
+
+        due_base = schedule.due_at when a valid schedule row exists,
+                   else eligibility.first_seen_at (never scheduled);
+        overdue  <=> now >= due_base + window
+                    and no live lease and the window outcome is unknown/failed.
+
+    Every overdue entry carries the accountable owner and the next retry
+    instant. Eligibility anchors are durably recorded for missing graphs from
+    the independent roster (never graphs.created_at). Schedule outcome is never
+    confused with applied graph changes (``last_applied`` is surfaced
+    separately). ``reconciled`` is True only when the roster and schedule walks
+    are complete and every roster graph is classified.
     """
     ref_now = _ref_now(now)
     window = int(window_seconds)
@@ -930,9 +1063,12 @@ def observation_window_report(
         "overdue": [],
         "unknown_coverage": [],
         "stale_schedule_rows": 0,
+        "stale_eligibility_rows": 0,
         "coverage_known": False,
         "reconciled": False,
         "schedule_rows_complete": False,
+        "eligibility_complete": False,
+        "eligibility_reason": None,
     }
     try:
         rows, rows_complete = cp.query_all(
@@ -941,6 +1077,11 @@ def observation_window_report(
     except Exception as exc:  #  - unreadable rows = unknown coverage
         base["schedule_reason"] = f"schedule_unavailable:{type(exc).__name__}"
         return base
+
+    anchors, anchors_complete, anchor_reason = _load_or_anchor_eligibility(
+        cp, roster_entries, ref_now)
+    base["eligibility_complete"] = bool(anchors_complete)
+    base["eligibility_reason"] = anchor_reason
 
     rows_by_key: dict[tuple[str, str], dict] = {}
     for row in rows:
@@ -958,7 +1099,7 @@ def observation_window_report(
         )
         if namespace_mismatch:
             # A row stored under a different namespace is not coverage for the
-            # roster graph's identity: unknown (overdue), never green.
+            # roster graph's identity: unknown, never green.
             row = None
         elif row is not None:
             matched_keys.add(key)
@@ -974,7 +1115,22 @@ def observation_window_report(
             lease_dt = _parse_iso_dt(row.get("lease_expires_at"))
             lease_live = lease_dt is not None and lease_dt > ref_now
             due_dt = _parse_iso_dt(row.get("due_at"))
-        overdue = bucket == "unknown" and not lease_live
+        anchor = anchors.get(key)
+        eligible_since = (
+            anchor.get("first_seen_at") if anchor is not None else None)
+        # One full window PAST DUE: schedule due_at when scheduled, else the
+        # durable eligibility anchor for a never-scheduled graph.
+        due_base = due_dt if due_dt is not None else eligible_since
+        overdue_after = (
+            due_base + timedelta(seconds=window)
+            if due_base is not None else None
+        )
+        overdue = bool(
+            bucket in ("unknown", "failed")
+            and not lease_live
+            and overdue_after is not None
+            and ref_now >= overdue_after
+        )
         if due_dt is not None and due_dt > ref_now:
             next_retry_at = due_dt.isoformat()
         else:
@@ -993,6 +1149,10 @@ def observation_window_report(
             "last_applied": None if row is None else row.get("last_applied"),
             "attempts": None if row is None else row.get("attempts"),
             "due_at": None if due_dt is None else due_dt.isoformat(),
+            "eligible_since": (eligible_since.isoformat()
+                               if eligible_since is not None else None),
+            "overdue_after": (overdue_after.isoformat()
+                              if overdue_after is not None else None),
             "lease_expires_at": None if lease_dt is None else lease_dt.isoformat(),
             "lease_live": lease_live,
             "overdue": overdue,
@@ -1001,11 +1161,15 @@ def observation_window_report(
         })
 
     stale = sum(1 for key in rows_by_key if key not in matched_keys)
+    roster_keys = {(g.org_id, g.graph_id) for g in roster_entries}
+    stale_anchors = sum(1 for key in anchors if key not in roster_keys)
     base["stale_schedule_rows"] = stale
+    base["stale_eligibility_rows"] = stale_anchors
     base["schedule_rows_complete"] = bool(rows_complete)
-    base["coverage_known"] = bool(roster_complete and rows_complete)
+    base["coverage_known"] = bool(
+        roster_complete and rows_complete and anchors_complete)
     base["reconciled"] = bool(
-        roster_complete and rows_complete
+        roster_complete and rows_complete and anchors_complete
         and len(entries) == len(roster_entries)
         and sum(counts.values()) == len(roster_entries)
     )
@@ -1013,7 +1177,7 @@ def observation_window_report(
     base["unknown_coverage"] = [
         {"org_id": e["org_id"], "graph_id": e["graph_id"],
          "reason": e["reason"], "next_retry_at": e["next_retry_at"],
-         "owner": e["owner"]}
+         "owner": e["owner"], "overdue": e["overdue"]}
         for e in entries if e["bucket"] == "unknown"
     ]
     return base
@@ -1076,7 +1240,8 @@ def run_overdue_action(
             if receipt.get("flagged"):
                 to_log.append({**entry, "flag": "flagged"})
             elif receipt.get("reason") not in (
-                    "already_flagged", "observed_in_window", "lease_held"):
+                    "already_flagged", "observed_in_window", "lease_held",
+                    "not_yet_overdue"):
                 # A refused flag (identity mismatch, flag_error, ...) is not
                 # silent: one operator alert per graph per window.
                 reason = str(receipt.get("reason") or "flag_refused")

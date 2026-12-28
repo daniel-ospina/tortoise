@@ -73,6 +73,18 @@ BEGIN
             'last_outcome', v_row.last_outcome
         );
     END IF;
+    -- #17644 "after one daily window": durable due + window requirement. A
+    -- graph that has only just reached due (or is still within window of its
+    -- due instant) is NOT overdue yet; alert only once a full window elapsed
+    -- past due_at.
+    IF v_row.due_at > v_window_start THEN
+        RETURN jsonb_build_object(
+            'flagged', false,
+            'reason', 'not_yet_overdue',
+            'due_at', v_row.due_at,
+            'overdue_after', v_row.due_at + make_interval(secs => p_window_seconds)
+        );
+    END IF;
     IF v_row.overdue_flagged_at IS NOT NULL AND v_row.overdue_flagged_at > v_window_start THEN
         RETURN jsonb_build_object(
             'flagged', false,
