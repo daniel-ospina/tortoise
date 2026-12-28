@@ -396,7 +396,8 @@ def _graph_identity_guard(cp, graph: EligibleGraph) -> Observation | None:
     if not org_rows or org_rows[0].get("deleted_at") is not None:
         return Observation("unavailable", "org_not_active")
     try:
-        current, unreadable = _sc._default_graph_row_with_status(cp, graph.org_id)
+        current, unreadable = _sc._default_graph_row_with_status(
+            cp, graph.org_id, include_deleted_at=True)
     except Exception as exc:  #  - control-plane unavailable
         return Observation(
             "unavailable", f"identity_read_{type(exc).__name__}")

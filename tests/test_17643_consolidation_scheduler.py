@@ -255,7 +255,7 @@ def test_identity_change_and_production_observer_read_only(monkeypatch):
     monkeypatch.setattr(cs, "_list_graph_names_write_free",
                         lambda: {GRAPH_A.graph_namespace})
     monkeypatch.setattr(sc, "_default_graph_row_with_status",
-                        lambda _cp, _org: ({"id": "g_promoted", "namespace": "org_page"}, False))
+                        lambda _cp, _org, **_kw: ({"id": "g_promoted", "namespace": "org_page"}, False))
     changed = cs.observe_graph_readonly(GRAPH_A, T0, cp)
     assert changed == cs.Observation("identity_changed", "default_graph_changed")
 
@@ -299,7 +299,7 @@ def test_identity_change_and_production_observer_read_only(monkeypatch):
 
         monkeypatch.setattr(cs, "_open_write_free_projection", _open_proj)
         monkeypatch.setattr(sc, "_default_graph_row_with_status",
-                            lambda _cp, _org: ({"id": GRAPH_A.graph_id,
+                            lambda _cp, _org, **_kw: ({"id": GRAPH_A.graph_id,
                                                 "namespace": GRAPH_A.graph_namespace}, False))
         monkeypatch.setattr(mc, "run_consolidation_cycle",
                             lambda *a, **k: (_ for _ in ()).throw(
@@ -349,7 +349,7 @@ def test_identity_change_and_production_observer_read_only(monkeypatch):
     monkeypatch.setattr(cs, "_list_graph_names_write_free",
                         lambda: {GRAPH_A.graph_namespace})
     monkeypatch.setattr(sc, "_default_graph_row_with_status",
-                        lambda _cp, _org: (None, True))
+                        lambda _cp, _org, **_kw: (None, True))
     assert cs.observe_graph_readonly(GRAPH_A, T0, cp) == cs.Observation(
         "unavailable", "identity_read_failed")
 

@@ -309,7 +309,7 @@ def test_capstone_identity_change_on_graph_promotion_and_stale_rows(monkeypatch)
     # probe revalidates the default-graph row before opening).
     monkeypatch.setattr(cs, "_list_graph_names_write_free", lambda: {"ns_a"})
     monkeypatch.setattr(sc, "_default_graph_row_with_status",
-                        lambda _cp, _org: ({"id": "g_b", "namespace": "ns_b"}, False))
+                        lambda _cp, _org, **_kw: ({"id": "g_b", "namespace": "ns_b"}, False))
     assert cs.observe_graph_readonly(a_old, T0 + timedelta(seconds=10), cp) == (
         cs.Observation("identity_changed", "default_graph_changed"))
 

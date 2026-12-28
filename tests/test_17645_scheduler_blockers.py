@@ -948,7 +948,7 @@ def test_observation_under_deadline_sets_actual_read_timeout(monkeypatch):
             return None
 
     monkeypatch.setattr(cs, "_list_graph_names_write_free", lambda: {"ns_a"})
-    monkeypatch.setattr(sc, "_default_graph_row_with_status", lambda _cp, _org: (
+    monkeypatch.setattr(sc, "_default_graph_row_with_status", lambda _cp, _org, **_kw: (
         {"id": "g_a", "namespace": "ns_a", "deleted_at": None}, False))
     monkeypatch.setattr(cs, "_open_write_free_projection", lambda ns: _Proj())
     obs = cs._run_observation_bounded(
