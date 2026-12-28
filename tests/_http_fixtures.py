@@ -188,6 +188,17 @@ async def quiet_boot_sweeps() -> None:
     """
 
 
+async def quiet_memory_consolidation_sweep(*_args, **_kwargs) -> None:
+    """#17643: no-op stand-in for the lifespan's hosted consolidation sweep loop.
+
+    `_memory_consolidation_sweep_loop` runs its first due-state pass IMMEDIATELY
+    at startup (no sleep-first), so a TestClient entry under a fake control
+    plane records the sweep's anchor/claim RPCs in `fake.rpc_calls` and writes
+    schedule rows into `fake.tables`. An `async def` stub (armed via
+    `create_task(...)`) quiesces that work for the whole test.
+    """
+
+
 def quiesce_testclient_background_work(monkeypatch) -> None:
     """#3472/#3505: make `TestClient(app)` entry safe for the fixtures that call it
     (``sb_client``, ``reg_client``, ``supabase_client``, and
@@ -238,8 +249,10 @@ def quiesce_testclient_background_work(monkeypatch) -> None:
        `_purge_deleted_accounts`, `_sweep_oauth_retention`,
        `_sweep_invite_ghosts`, `_sweep_expired_invitations` (#8089 — the
        Supabase-lane clock-expiry sweep), `_reconcile_metering_periods`
-       (boot + loop), and `_refresh_cost_allocation` (loop only). A new sweep
-       reachable from either entry point belongs here.
+       (boot + loop), `_refresh_cost_allocation` (loop only), and
+       `_memory_consolidation_sweep_loop` (#17643 — hosted due-state sweep whose
+       FIRST pass runs at startup). A new sweep reachable from either entry
+       point belongs here.
 
        The CALLEE is deliberately not stubbed: `tests/test_export_delete.py`
        calls `ha_mod._purge_deleted_orgs()` directly and resolves it off the
@@ -291,6 +304,11 @@ def quiesce_testclient_background_work(monkeypatch) -> None:
     import tortoise.hosted_api as ha_mod
 
     monkeypatch.setattr(ha_mod, "_run_boot_sweeps", quiet_boot_sweeps)
+    # #17643: the hosted consolidation sweep loop's first pass runs at startup
+    # (no sleep-first), so quiesce the LOOP too — not its callees, which stay
+    # under test.
+    monkeypatch.setattr(ha_mod, "_memory_consolidation_sweep_loop",
+                        quiet_memory_consolidation_sweep)
     monkeypatch.setattr(ha_mod, "event_retention_interval",
                         lambda *args, **kwargs: 86400.0)
     # #17428: the telemetry stream sweep loop also sleeps first; keep it quiet
