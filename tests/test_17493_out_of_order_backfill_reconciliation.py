@@ -1298,3 +1298,37 @@ def test_equal_instant_new_claim_in_unrelated_chain_follows_explicit_direction(s
     assert _props(sdk, z)["status"] == "superseded"
     assert _props(sdk, a)["status"] == "superseded"
     assert _corrects_edges(sdk, [a, x, z]) == {(x, a), (a, z)}
+
+
+def test_refused_denied_supersession_leaves_no_pointsuperseded_event(sdk):
+    """A refused (journalless) denied supersession must not leave a durable
+    PointSuperseded change-feed row announcing a transition that never landed."""
+    from tortoise import allowance_gate
+    from tortoise.allowance_gate import CacheFoldDenial
+
+    ids, _, _ = _ingest_sequence(sdk, ("jan", "jun"))
+    ids["mar"] = _ingest_claim(sdk, "mar")
+
+    def superseded_events() -> int:
+        rows = sdk._get_proj().g.query(
+            "MATCH (e:GraphEvent) WHERE e.type = 'PointSuperseded' RETURN count(e)",
+        ).result_set
+        return rows[0][0] if rows else 0
+
+    before = superseded_events()
+    denial = CacheFoldDenial("graph_storage_mb", 201., 150., 100., False, "test cap")
+    token = allowance_gate._CACHE_FOLD_DENIED.set(denial)
+    warnings: list[str] = []
+    skipped: list[dict] = []
+    try:
+        applied = apply_supersessions(
+            sdk._get_proj(), sdk,
+            [{"superseded": ids["jun"], "supersedes_by": ids["mar"]}],
+            session_id="session-journalless-denial-events",
+            warn=warnings.append, skipped=skipped,
+        )
+    finally:
+        allowance_gate._CACHE_FOLD_DENIED.reset(token)
+        allowance_gate.clear_cache_fold_skipped()
+    assert applied == 0
+    assert superseded_events() == before

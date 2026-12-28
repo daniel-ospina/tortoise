@@ -24462,94 +24462,100 @@ class TortoiseSDK:
         # feed; JSONL = rebuild source), so declining one leaves the other
         # untouched. `point` — not `payload` — decides: the flag rides the
         # journal snapshot, which is the shape `record_is_evidence_fold` reads.
-        _is_fold_record = (
-            type_ == "PointAdded" and isinstance(point, dict)
-            and bool(point.get(EVIDENCE_FOLD_KEY)))
-        if (type_ in _GRAPH_EVENT_TYPES or (
-                type_ == "PointRevised" and _change_feed_enabled())
-                ) and not _is_fold_record:
-            # #2600: copy FIRST — a caller-reused payload dict must never
-            # gain an unexpected key from the actor merge below; then merge
-            # the ContextVar actor (set by mcp_auth middleware / hosted
-            # _data_sdk) when present (additive — legacy/embedded lanes with
-            # no server-resolved human stay byte-identical).
-            actor = _current_actor_user_id.get()
-            graph_payload = payload
-            if graph_payload is not None:
-                graph_payload = dict(graph_payload)  # copy FIRST (#2600)
-            else:
-                if point is not None:
-                    graph_payload = {"id": point.get("id")}
-                elif id is not None:
-                    graph_payload = {"id": id, **extra}
+        def _append_graph_event() -> None:
+            _is_fold_record = (
+                type_ == "PointAdded" and isinstance(point, dict)
+                and bool(point.get(EVIDENCE_FOLD_KEY)))
+            if (type_ in _GRAPH_EVENT_TYPES or (
+                    type_ == "PointRevised" and _change_feed_enabled())
+                    ) and not _is_fold_record:
+                # #2600: copy FIRST — a caller-reused payload dict must never
+                # gain an unexpected key from the actor merge below; then merge
+                # the ContextVar actor (set by mcp_auth middleware / hosted
+                # _data_sdk) when present (additive — legacy/embedded lanes with
+                # no server-resolved human stay byte-identical).
+                actor = _current_actor_user_id.get()
+                graph_payload = payload
+                if graph_payload is not None:
+                    graph_payload = dict(graph_payload)  # copy FIRST (#2600)
                 else:
-                    graph_payload = {}
-            if actor is not None:
-                graph_payload["actor_user_id"] = actor
-            # #16917: operation correlation (batch_id / operation_id) — only
-            # when a write runs inside an operation context; unset elsewhere,
-            # so every other write's payload stays byte-identical.
-            graph_payload = _stamp_operation_correlation(graph_payload)
-            # #15707 axis 3: the recording audit trail, LAST (beside the
-            # `#2600` actor write above, as the owner ruling specifies) and
-            # ONLY when a context actually resolves. `RecordingContext.resolve`
-            # deliberately returns None for "nothing but an actor", so a
-            # write with no harness/client/model/session identity keeps the
-            # envelope byte-identical to what shipped before this.
-            if _recorded_by is not None:
-                graph_payload["recorded_by"] = _recorded_by
-            # #9208: bound BEFORE the try so the handler below cannot raise
-            # `NameError` on the one path where `_get_proj()` (or the import)
-            # is itself what failed — an exception in an exception handler
-            # would break the write this leg exists to keep best-effort.
-            proj = None
-            try:
-                from .event_store import append_event, ensure_event_schema, next_seq
-                proj = self._get_proj()
-                ensure_event_schema(proj)
-                seq = next_seq(proj)
-                append_event(proj, seq, type_, graph_payload, self._ulid(), mirror_tenant=getattr(self, "_record_tenant", None) or None)  # #13094: the CARRIED tenant — the hosted REST lane carries it by value and enters no ambient scope, so an ambient-only resolution would answer `no_tenant` there (record_tenant_effective still lets the scope/env pair answer where this is None)
-            except Exception as exc:  # noqa: BLE001, RUF100
-                # #9208: this leg stays BEST-EFFORT — `_emit_event` is the
-                # outbox's commit signal for the JSONL journal below, and a
-                # raise here would make a broken change-feed store report a
-                # FAILED mutation (several doors emit after their cache write).
-                # It must not be SILENT, though: §17.1's third door refusing
-                # one of these writes used to reach only a WARNING, so the feed
-                # stopped while `poll_events` kept answering `[]` — a quiet
-                # stream and a dead one, the same reply. The loss is recorded
-                # as the named degraded state the feed's CONSUMER can see.
-                #
-                # The recorder is itself `try`-wrapped: its import is from the
-                # very module named above as a possible failure (`_emit_event`
-                # may have got here because `tortoise.event_store` failed to
-                # exec, and an import that raised is re-executed), and a raise
-                # INSIDE this handler would escape `_emit_event` and defeat the
-                # best-effort contract it is here to preserve.
-                try:
-                    from .event_store import record_degraded
-                    if proj is None:
-                        # No projection ⇒ no graph to key the state to, and a
-                        # reader would hit the same `_get_proj()` failure rather
-                        # than a successful poll, so nothing can be hidden here.
-                        # Logged loudly, not filed under a bucket no reader reads.
-                        _logger.warning(
-                            "event emission failed for %s and the projection "
-                            "could not be resolved, so the change feed's "
-                            "degraded state cannot be attributed: %s: %s",
-                            type_, type(exc).__name__, exc)
+                    if point is not None:
+                        graph_payload = {"id": point.get("id")}
+                    elif id is not None:
+                        graph_payload = {"id": id, **extra}
                     else:
-                        state = record_degraded(proj, "emit", type_, None, exc)
-                        _logger.warning(
-                            "event emission failed for %s — the change feed is "
-                            "DEGRADED (%s lost, %s: %s); poll_events will "
-                            "refuse to answer until this is acknowledged "
-                            "(#9208)",
-                            type_, state["lost"], type(exc).__name__, exc)
-                except Exception:  # noqa: BLE001, RUF100
-                    _logger.exception(
-                        "event emission failed for %s — and recording the "
-                        "degraded state failed too (#9208)", type_)
+                        graph_payload = {}
+                if actor is not None:
+                    graph_payload["actor_user_id"] = actor
+                # #16917: operation correlation (batch_id / operation_id) — only
+                # when a write runs inside an operation context; unset elsewhere,
+                # so every other write's payload stays byte-identical.
+                graph_payload = _stamp_operation_correlation(graph_payload)
+                # #15707 axis 3: the recording audit trail, LAST (beside the
+                # `#2600` actor write above, as the owner ruling specifies) and
+                # ONLY when a context actually resolves. `RecordingContext.resolve`
+                # deliberately returns None for "nothing but an actor", so a
+                # write with no harness/client/model/session identity keeps the
+                # envelope byte-identical to what shipped before this.
+                if _recorded_by is not None:
+                    graph_payload["recorded_by"] = _recorded_by
+                # #9208: bound BEFORE the try so the handler below cannot raise
+                # `NameError` on the one path where `_get_proj()` (or the import)
+                # is itself what failed — an exception in an exception handler
+                # would break the write this leg exists to keep best-effort.
+                proj = None
+                try:
+                    from .event_store import append_event, ensure_event_schema, next_seq
+                    proj = self._get_proj()
+                    ensure_event_schema(proj)
+                    seq = next_seq(proj)
+                    append_event(proj, seq, type_, graph_payload, self._ulid(), mirror_tenant=getattr(self, "_record_tenant", None) or None)  # #13094: the CARRIED tenant — the hosted REST lane carries it by value and enters no ambient scope, so an ambient-only resolution would answer `no_tenant` there (record_tenant_effective still lets the scope/env pair answer where this is None)
+                except Exception as exc:  # noqa: BLE001, RUF100
+                    # #9208: this leg stays BEST-EFFORT — `_emit_event` is the
+                    # outbox's commit signal for the JSONL journal below, and a
+                    # raise here would make a broken change-feed store report a
+                    # FAILED mutation (several doors emit after their cache write).
+                    # It must not be SILENT, though: §17.1's third door refusing
+                    # one of these writes used to reach only a WARNING, so the feed
+                    # stopped while `poll_events` kept answering `[]` — a quiet
+                    # stream and a dead one, the same reply. The loss is recorded
+                    # as the named degraded state the feed's CONSUMER can see.
+                    #
+                    # The recorder is itself `try`-wrapped: its import is from the
+                    # very module named above as a possible failure (`_emit_event`
+                    # may have got here because `tortoise.event_store` failed to
+                    # exec, and an import that raised is re-executed), and a raise
+                    # INSIDE this handler would escape `_emit_event` and defeat the
+                    # best-effort contract it is here to preserve.
+                    try:
+                        from .event_store import record_degraded
+                        if proj is None:
+                            # No projection ⇒ no graph to key the state to, and a
+                            # reader would hit the same `_get_proj()` failure rather
+                            # than a successful poll, so nothing can be hidden here.
+                            # Logged loudly, not filed under a bucket no reader reads.
+                            _logger.warning(
+                                "event emission failed for %s and the projection "
+                                "could not be resolved, so the change feed's "
+                                "degraded state cannot be attributed: %s: %s",
+                                type_, type(exc).__name__, exc)
+                        else:
+                            state = record_degraded(proj, "emit", type_, None, exc)
+                            _logger.warning(
+                                "event emission failed for %s — the change feed is "
+                                "DEGRADED (%s lost, %s: %s); poll_events will "
+                                "refuse to answer until this is acknowledged "
+                                "(#9208)",
+                                type_, state["lost"], type(exc).__name__, exc)
+                    except Exception:  # noqa: BLE001, RUF100
+                        _logger.exception(
+                            "event emission failed for %s — and recording the "
+                            "degraded state failed too (#9208)", type_)
+
+        _graph_event_deferred = (
+            write_sink is not None and type_ == "PointSuperseded")
+        if not _graph_event_deferred:
+            _append_graph_event()
 
         # ── JSONL event log (#548) ─────────────────────────────────
         # `turns` is a payload like `point` is (#10017 step 7): a carrier with no
@@ -24565,6 +24571,8 @@ class TortoiseSDK:
             "EntityUntagged",
         )
         if point is None and id is None and not extra.get("turns") and type_ not in _skos_journal_types:
+            if _graph_event_deferred and not _has_pending_cache_fold_denial():
+                _append_graph_event()
             return None  # nothing meaningful to log
         log = self._get_event_log()
         if log is None:
@@ -24574,6 +24582,8 @@ class TortoiseSDK:
             # signal, which is why it is counted rather than left silent (the
             # journal-less lane is a supported shape: `tortoise/config.py`).
             self._record_write_without_journal(type_)
+            if _graph_event_deferred and not _has_pending_cache_fold_denial():
+                _append_graph_event()
             return None
         from .ids import ulid, now_iso  # noqa: I001
         event: dict = {
@@ -24858,12 +24868,17 @@ class TortoiseSDK:
         # through `live_write.write` and is answered as LANDED on purpose: a chokepoint
         # that ever reported nothing must not turn a write into a "not landed" refusal.
         if write is None or write.appended:
+            if _graph_event_deferred:
+                _append_graph_event()
             return True
         # The record-only arm: no line exists, so the RECORD is the only store
         # that could hold this write and its own verdict is the commit signal.
         # `False` here is the `appended=False, applied=False` pair — in NEITHER
         # store — which is the one outcome a caller must never be told landed.
-        return bool(getattr(write.record, "applied", False))
+        _applied = bool(getattr(write.record, "applied", False))
+        if _applied and _graph_event_deferred:
+            _append_graph_event()
+        return _applied
 
     def _write_record_projection(self, record: dict,
                                  seq: int | None, *,
