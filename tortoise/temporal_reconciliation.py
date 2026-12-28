@@ -291,6 +291,7 @@ class _Plan:
     patches: dict[str, dict[str, Any]]
     pending: list[str]
     folded: bool = False
+    revive_top: bool = False
 
     def _descriptors(self, proj, direct):
         from .projection.edges import DIRECT_EDGE_ATTR_KEYS
@@ -555,19 +556,11 @@ def reconcile_point_supersession(
         comp_rank = {pid: 0 for pid in ids}
     else:
         comp_rank = {pid: (0 if pid in old_comp else 1) for pid in ids}
-
-    from .search_engine import _created_sort_key
-    created_key = {
-        pid: _created_sort_key(props[pid].get("createdAt")) for pid in ids
-    }
+    all_undated_boundary = old_t is None and new_t is None
 
     def priority(pid: str):
-        ev = times[pid]
-        if ev is not None:
-            return (ev["epoch"], (0, None), comp_rank.get(pid, 0), base_index[pid])
-        # Undated claims have no evidence clock; order them deterministically
-        # by creation time only among otherwise-unconstrained peers.
-        return (float("-inf"), created_key[pid], comp_rank.get(pid, 0), base_index[pid])
+        boundary_rank = (-1 if all_undated_boundary and pid == new_id else 0)
+        return (instant(pid), boundary_rank, comp_rank.get(pid, 0), base_index[pid])
 
     import heapq
     heap = [(priority(pid), pid) for pid in ids if indeg[pid] == 0]
@@ -583,8 +576,11 @@ def reconcile_point_supersession(
     if len(order) != len(ids):
         raise ValueError("cyclic correction history")
     top = order[-1]
+    revive_top = False
     if _is_terminal(props[top]):
-        raise ValueError("no live winner in correction history")
+        if props[top].get("status") != "superseded" or top != new_id:
+            raise ValueError("no live winner in correction history")
+        revive_top = True
     pending = [pid for pid in order[:-1] if not _is_terminal(props[pid])]
     if len(pending) > 1:
         raise ValueError("ambiguous live correction history")
@@ -592,7 +588,16 @@ def reconcile_point_supersession(
     patches: dict[str, dict[str, Any]] = {}
     now = datetime.now(UTC).isoformat()
     hops = []
-    changed = len(edges) != len(order) - 1 or bool(pending)
+    changed = len(edges) != len(order) - 1 or bool(pending) or revive_top
+    if revive_top:
+        patches[top] = {
+            "status": "live",
+            "outdated": False,
+            "updatedAt": now,
+            "validTo": None,
+            "validToPrecision": None,
+            "expiredAt": None,
+        }
     for pid, ev in times.items():
         if ev and ev["field"] != "validFrom" and props[pid].get("validFromPrecision") != "unknown":
             patches[pid] = {"validFrom": ev["value"]}
@@ -675,7 +680,12 @@ def reconcile_point_supersession(
         if replaced or older in pending:
             if older in pending:
                 sdk._assert_lifecycle_guard(older, method="supersession", role="source")
-                sdk._assert_lifecycle_guard(top, method="supersession", role="target")
+                target_guard = sdk._assert_lifecycle_guard(
+                    top, method="supersession", role="target",
+                    refuse_terminal=not revive_top)
+                if revive_top and (target_guard or {}).get("status") != "superseded":
+                    raise ValueError(
+                        "temporal reconciliation revival target must be superseded")
             if claim_class.blocks_override(classes.get(newer), classes.get(older)):
                 raise ValueError(claim_class.supersede_refusal(old_id=older, new_id=newer))
             if old.get("supersessionLockedIn") and older not in pending:
@@ -706,7 +716,7 @@ def reconcile_point_supersession(
                          recorded_ts=now))
     if not changed and not patches:
         return {"handled": True, "applied": False}
-    plan = _Plan(order, hops, patches, pending)
+    plan = _Plan(order, hops, patches, pending, revive_top=revive_top)
     with _live_write_scope("temporal_reconciliation"):
         if pending:
             sdk._supersede_point(

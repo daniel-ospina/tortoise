@@ -1667,17 +1667,19 @@ def test_all_undated_redundant_supersessions_converge(sdk):
     """All-undated transitive supersessions must converge to the same chain
     regardless of which order the records arrive in."""
     for n, arrival in enumerate(itertools.permutations(("au", "uc", "ac"))):
-        a = sdk._create_point(
-            "statement", f"All undated a {n}",
-            id=f"pt_all_undated_a_{n}", dedup=False,
+        # Create in reverse chain order so creation time cannot encode the
+        # final explicit chain.
+        c = sdk._create_point(
+            "statement", f"All undated c {n}",
+            id=f"pt_all_undated_c_{n}", dedup=False,
         )["id"]
         u = sdk._create_point(
             "statement", f"All undated u {n}",
             id=f"pt_all_undated_u_{n}", dedup=False,
         )["id"]
-        c = sdk._create_point(
-            "statement", f"All undated c {n}",
-            id=f"pt_all_undated_c_{n}", dedup=False,
+        a = sdk._create_point(
+            "statement", f"All undated a {n}",
+            id=f"pt_all_undated_a_{n}", dedup=False,
         )["id"]
         records = {"au": (a, u), "uc": (u, c), "ac": (a, c)}
         for key in arrival:

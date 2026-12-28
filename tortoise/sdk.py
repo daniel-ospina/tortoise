@@ -37250,8 +37250,17 @@ class TortoiseSDK:
         # #2498: the SAME shared guard for the successor — a terminal (or
         # operator) target would terminalize the old point with no valid
         # replacement (phantom PointSuperseded).
-        self._assert_lifecycle_guard(new_id, method="supersession",
-                                     role="target")
+        _revive_target = bool(
+            _reconciliation is not None
+            and getattr(_reconciliation, "revive_top", False)
+            and _reconciliation.order
+            and new_id == _reconciliation.order[-1])
+        _target_guard = self._assert_lifecycle_guard(
+            new_id, method="supersession", role="target",
+            refuse_terminal=not _revive_target)
+        if _revive_target and (_target_guard or {}).get("status") != "superseded":
+            raise ValueError(
+                "supersede_point: revival target must be a superseded point")
         # #2351 (epic #2349 E-derived): the ASSERTED-vs-DERIVED override guard.
         # Supersession IS an override — `supersede_point` terminalises the
         # predecessor and transfers its edges and standing to the successor —
