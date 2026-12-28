@@ -3146,17 +3146,17 @@ def _resolve_on_path(
     """
     if not name:
         return None
-    if os.name == "nt":
-        path_val = (child_env.get("PATH") if child_env is not None
-                    else os.environ.get("PATH"))
-        found = shutil.which(name, path=path_val)
-        return _anchor_executable(Path(found)) if found else None
     path_str = (child_env.get("PATH") if child_env is not None
                 else os.environ.get("PATH")) or ""
     base_cwd = _anchor_dir(probe_cwd) if probe_cwd is not None else _anchor_dir(Path.cwd())
-    for raw_dir in path_str.split(os.pathsep):
-        entry_dir = Path(raw_dir) if raw_dir else Path(".")
-        search_dir = _anchor_dir(entry_dir, base_cwd)
+    search_dirs = [
+        _anchor_dir(Path(raw_dir) if raw_dir else Path("."), base_cwd)
+        for raw_dir in path_str.split(os.pathsep)
+    ]
+    if os.name == "nt":
+        found = shutil.which(name, path=os.pathsep.join(str(d) for d in search_dirs))
+        return _anchor_executable(Path(found)) if found else None
+    for search_dir in search_dirs:
         candidate = search_dir / name
         if candidate.is_file() and os.access(candidate, os.X_OK):
             return candidate
@@ -3248,27 +3248,24 @@ def _parse_pip_exec_wrapper(second_line: bytes) -> tuple[str, tuple[str, ...]] |
     line2 = raw_line2.decode("utf-8", errors="ignore").strip()
     if not line2.startswith("'''exec' "):
         return None
+    # ⛔ Require the shell-expanding double-quoted `"$0"` suffix (optionally
+    # `"$@"`): single-quoted/escaped `'$0'`/`\"\\$0\"` and unquoted forms pass a
+    # literal or space-split filename instead of the script, so the bridge never
+    # runs even though shlex yields the same tokens (#17674 R5/R6).
+    rest = line2[len("'''exec' "):].rstrip()
+    suffix = next((c for c in ('"$0" "$@"', '"$0"') if rest.endswith(c)), None)
+    if suffix is None:
+        return None
+    head = rest[:-len(suffix)].rstrip()
+    if not head:
+        return None
     try:
-        exec_tokens = shlex.split(line2[len("'''exec' "):])
+        exec_tokens = shlex.split(head)
     except ValueError:
         return None
     if not exec_tokens or not _looks_like_python(exec_tokens[0]):
         return None
-    # ⛔ Require the script-forwarding `"$0"` suffix (with optional `"$@"`):
-    # `'''exec' "PY"` without `"$0"` starts bare Python and exits on EOF without
-    # ever running the bridge (#17674 R5).
-    raw_flags: list[str] = []
-    suffix_idx: int | None = None
-    for idx, tok in enumerate(exec_tokens[1:], start=1):
-        if tok == "$0":
-            suffix_idx = idx
-            break
-        raw_flags.append(tok)
-    if suffix_idx is None:
-        return None
-    if exec_tokens[suffix_idx:] not in (["$0"], ["$0", "$@"]):
-        return None
-    flags = _extract_python_flags(raw_flags)
+    flags = _extract_python_flags(exec_tokens[1:])
     if flags is None:
         return None
     return exec_tokens[0], flags
@@ -3450,7 +3447,7 @@ def _embedded_exe_shebang(resolved: Path) -> _ShebangLauncher | None:
         with resolved.open("rb") as fh:
             fh.seek(window_start)
             prefix = fh.read(zip_start - window_start)
-    except (OSError, EOFError, RuntimeError, zlib.error,
+    except (OSError, EOFError, RuntimeError, UnicodeError, zlib.error,
             zipfile.BadZipFile, zipfile.LargeZipFile):
         return None
     if not prefix.endswith(b"\n"):

@@ -5540,9 +5540,11 @@ def test_symlink_followed_by_parent_dotdot_resolves_via_os_not_lexically(
 
 def test_damaged_pe_zip_member_and_incomplete_pip_exec_wrapper_abstain(
         project, tmp_path, monkeypatch):
-    """#17674 R5 F2/F3: unreadable PE ZIP local header and missing `$0` pip wrapper abstain."""
+    """#17674 R5 F2/F3: malformed PE ZIP payloads and unsupported pip wrappers abstain."""
+    import binascii
     import io
     import os
+    import struct
     import zipfile
 
     zip_buf = io.BytesIO()
@@ -5589,6 +5591,53 @@ def test_damaged_pe_zip_member_and_incomplete_pip_exec_wrapper_abstain(
         assert res_sh.verdict is not None
         assert res_sh.verdict.status == mcp_selfcheck.RESOLVES_UNPROBED, (
             res_sh.verdict.line()
+        )
+        assert not (project / "AGENTS.md").exists()
+
+        # 3. Single-quoted '$0' passes a literal file name instead of the script -> abstain.
+        single_bin = tmp_path / "single-quote-sh-bin"
+        single_bin.mkdir()
+        single_sh = single_bin / "tortoise-mcp-bridge"
+        single_sh.write_text(
+            f"#!/bin/sh\n'''exec' \"{sys.executable}\" '$0' '$@'\n' '''\n",
+            encoding="utf-8",
+        )
+        single_sh.chmod(0o755)
+        monkeypatch.setenv("PATH", f"{single_bin}{os.pathsep}{os.environ.get('PATH', '')}")
+        res_sq = harness_onboard.onboard("pi", project_dir=project, hooks=False)
+        assert not res_sq.ok
+        assert res_sq.verdict is not None
+        assert res_sq.verdict.status == mcp_selfcheck.RESOLVES_UNPROBED, (
+            res_sq.verdict.line()
+        )
+        assert not (project / "AGENTS.md").exists()
+
+        # 4. PE+ZIP with a malformed UTF-8 central-directory filename -> abstain, no crash.
+        bad_name = b"\xff.py"
+        member_data = b"pass\n"
+        crc = binascii.crc32(member_data) & 0xFFFFFFFF
+        local = struct.pack(
+            "<IHHHHHIIIHH", 0x04034B50, 20, 0x800, 0, 0, 0, crc,
+            len(member_data), len(member_data), len(bad_name), 0,
+        ) + bad_name + member_data
+        central = struct.pack(
+            "<IHHHHHHIIIHHHHHII", 0x02014B50, 20, 20, 0x800, 0, 0, 0, crc,
+            len(member_data), len(member_data), len(bad_name), 0, 0, 0, 0, 0, 0,
+        ) + bad_name
+        eocd = struct.pack(
+            "<IHHHHIIH", 0x06054B50, 0, 0, 1, 1, len(central), len(local), 0
+        )
+        bad_utf8_exe = tmp_path / "bad-utf8" / "tortoise-mcp-bridge.exe"
+        bad_utf8_exe.parent.mkdir()
+        bad_utf8_exe.write_bytes(pe_header + local + central + eocd)
+        bad_utf8_exe.chmod(0o755)
+        res_utf8 = harness_onboard.onboard(
+            "pi", project_dir=project, python=str(bad_utf8_exe), hooks=False
+        )
+        assert not res_utf8.ok
+        assert res_utf8.verdict is not None
+        assert res_utf8.verdict.status == mcp_selfcheck.RESOLVES_UNPROBED, (
+            res_utf8.verdict.line()
         )
         assert not (project / "AGENTS.md").exists()
     finally:
