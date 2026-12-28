@@ -469,6 +469,57 @@ def _safe_query(cp, table: str, **kwargs: Any) -> list[dict]:
     return rows or []
 
 
+def _query_all(cp, table: str, *, select: list[str] | None = None,
+               filters: list[tuple[str, str, Any]] | None = None,
+               cursor: str = "id") -> list[dict]:
+    """Walk every matching row via keyset pagination (PostgREST 1,000-row cap)."""
+    walker = getattr(cp, "query_all", None)
+    if callable(walker):
+        rows, _complete = walker(
+            table, select=select, filters=filters, cursor=cursor)
+        return list(rows or [])
+    out: list[dict] = []
+    seen: set = set()
+    last_cursor: Any = None
+    for _ in range(100):
+        page_filters = list(filters or [])
+        if last_cursor is not None:
+            page_filters.append((cursor, "gt", last_cursor))
+        page = cp.query(
+            table, select=select, filters=page_filters or None,
+            order=cursor, limit=1000) or []
+        if not page:
+            break
+        progressed = False
+        for row in page:
+            cid = row.get(cursor) if isinstance(row, dict) else None
+            if cid is not None and cid not in seen:
+                seen.add(cid)
+                out.append(row)
+                last_cursor = cid
+                progressed = True
+            elif cid is None:
+                out.append(row)
+        if not progressed:
+            break
+    return out
+
+
+def _safe_query_all(cp, table: str, *, select: list[str] | None = None,
+                    filters: list[tuple[str, str, Any]] | None = None,
+                    cursor: str = "id") -> list[dict]:
+    """Paginated read that degrades a missing-table/column drift to ``[]``."""
+    try:
+        return _query_all(cp, table, select=select, filters=filters,
+                          cursor=cursor)
+    except Exception as exc:
+        if _schema_drift(exc):
+            logger.debug("agent_permissions: %s read degraded on drift: %s",
+                         table, exc)
+            return []
+        raise
+
+
 def _safe_patch(cp, table: str, *, filters: list[tuple], values: dict) -> None:
     try:
         cp.query(table, method="PATCH", filters=filters, json_body=values)
@@ -495,8 +546,8 @@ def list_org_graphs(cp, org_id: str) -> list[dict]:
     if not isinstance(org_id, str) or not org_id:
         return []
     try:
-        rows = cp.query(
-            "graphs",
+        rows = _query_all(
+            cp, "graphs",
             select=["id", "name", "kind", "status", "namespace",
                     "restricted"],
             filters=[("org_id", "eq", org_id)],
@@ -504,8 +555,8 @@ def list_org_graphs(cp, org_id: str) -> list[dict]:
     except Exception as exc:
         if not _schema_drift(exc):
             raise
-        rows = cp.query(
-            "graphs",
+        rows = _query_all(
+            cp, "graphs",
             select=["id", "name", "kind", "status", "namespace"],
             filters=[("org_id", "eq", org_id)],
         )
@@ -1149,20 +1200,20 @@ def _derived_key_graph_scope_display(cp, row: Mapping) -> dict:
 
 def _oauth_agent_entries(cp, user_id: str, now: datetime, *, include_inactive: bool) -> list[dict]:
     try:
-        access_rows = cp.query(
-            "oauth_access_tokens",
+        access_rows = _query_all(
+            cp, "oauth_access_tokens",
             select=["id", "client_id", "user_id", "org_id", "scope",
                     "expires_at", "revoked_at", "created_at", "last_used_at"],
             filters=[("user_id", "eq", user_id)])
     except Exception as exc:
         if not _schema_drift(exc):
             raise
-        access_rows = cp.query(
-            "oauth_access_tokens",
+        access_rows = _query_all(
+            cp, "oauth_access_tokens",
             select=["id", "client_id", "user_id", "org_id", "scope",
                     "expires_at", "revoked_at", "created_at"],
             filters=[("user_id", "eq", user_id)])
-    refresh_rows = _safe_query(
+    refresh_rows = _safe_query_all(
         cp, "oauth_refresh_tokens",
         select=["id", "client_id", "user_id", "org_id", "scope",
                 "expires_at", "revoked_at", "created_at"],
@@ -1236,8 +1287,8 @@ def _oauth_agent_entries(cp, user_id: str, now: datetime, *, include_inactive: b
 
 def _api_key_agent_entries(cp, user_id: str, now: datetime, *, include_inactive: bool) -> list[dict]:
     try:
-        rows = cp.query(
-            "api_keys",
+        rows = _query_all(
+            cp, "api_keys",
             select=["id", "org_id", "key_prefix", "name", "scopes",
                     "graph_id", "read_scope_mode", "read_graph_ids",
                     "delegation_depth", "created_via", "enabled",

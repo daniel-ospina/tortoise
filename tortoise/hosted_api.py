@@ -71588,7 +71588,7 @@ def _patch_connected_agent_sync(cp, user_id: str, agent_id: str,
     if agent["kind"] == "oauth":
         _now = datetime.now(UTC)
         for _tbl in ("oauth_access_tokens", "oauth_refresh_tokens"):
-            _rows = ap._safe_query(
+            _rows = ap._safe_query_all(
                 cp, _tbl, select=["id", "scope", "expires_at", "revoked_at"],
                 filters=[("user_id", "eq", user_id),
                          ("org_id", "eq", org_id),

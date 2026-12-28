@@ -339,15 +339,28 @@ def test_list_org_graphs_reads_only_real_graphs_columns():
     allowed = {"id", "org_id", "name", "kind", "namespace", "status",
                "recording", "created_at", "auto_inject", "restricted"}
     real_query = cp.query
+    real_qwt = cp.query_with_total
+    checked = 0
 
-    def strict_query(table, *args, **kwargs):
+    def _check_select(table, kwargs):
+        nonlocal checked
         if table == "graphs" and kwargs.get("select"):
+            checked += 1
             bad = set(kwargs["select"]) - allowed
             assert not bad, f"selected non-existent graphs columns: {bad}"
+
+    def strict_query(table, *args, **kwargs):
+        _check_select(table, kwargs)
         return real_query(table, *args, **kwargs)
 
+    def strict_qwt(table, *args, **kwargs):
+        _check_select(table, kwargs)
+        return real_qwt(table, *args, **kwargs)
+
     cp.query = strict_query
+    cp.query_with_total = strict_qwt
     rows = ap.list_org_graphs(cp, ORG_A)
+    assert checked >= 1
     assert {g["graph_id"] for g in rows} == {GA_DEFAULT, GA_CUSTOM}
 
 
@@ -2891,3 +2904,183 @@ def test_write_only_graphs_do_not_interfere_with_delete_targeting(env):
     assert "cannot delete" in def_msg.lower(), def_msg
     assert GA_CUSTOM in def_msg and ga_archive in def_msg, def_msg
     assert ga_drafts not in def_msg and "drafts" not in def_msg.lower(), def_msg
+
+
+def test_first_time_oauth_consent_recovers_missing_default_graph(env, monkeypatch):
+    """An active org missing its default graph row must recover it before
+    rendering the consent matrix so first-time OAuth consent never dead-ends
+    with `No access selected` and Authorize disabled."""
+    import tortoise.supabase_control as sc
+
+    api_tc, _, cp, session = env
+    # Clear the per-org mint retry backoff cache in case a prior test ran.
+    sc._DEFAULT_ROW_MINT_RETRY.pop(ORG_A, None)
+    cp.tables["graphs"] = [g for g in cp.tables["graphs"] if g["org_id"] != ORG_A]
+    session["user_id"] = OWNER_A
+
+    prev = api_tc.get(
+        "/oauth/consent/preview",
+        params={"scope": "mcp"},
+        headers={"Authorization": "Bearer fake-session"},
+    )
+    assert prev.status_code == 200, prev.text
+    body = prev.json()
+    assert len(body["graphs"]) == 1, body
+    recovered = body["graphs"][0]
+    assert recovered["kind"] == "default", recovered
+    assert recovered["restricted"] is False, recovered
+    assert recovered["default_actions"]["read"] is True, recovered
+    assert any(
+        g["org_id"] == ORG_A and g["kind"] == "default"
+        and g["id"] == recovered["graph_id"]
+        and g["namespace"] == f"org_{ORG_A}"
+        for g in cp.tables["graphs"]
+    ), cp.tables["graphs"]
+
+    # Completing consent against the recovered graph mints a valid auth code.
+    _, challenge = _pkce()
+    binding = oauth.mint_scope_binding(
+        scope="mcp:read mcp:write", client_id=CLIENT_ID,
+        redirect_uri=REDIRECT, code_challenge=challenge, state="st-heal")
+    consent = api_tc.post("/oauth/consent", json={
+        "client_id": CLIENT_ID,
+        "redirect_uri": REDIRECT,
+        "response_type": "code",
+        "code_challenge": challenge,
+        "code_challenge_method": "S256",
+        "state": "st-heal",
+        "scope": "mcp:read mcp:write",
+        "requested_scope": "mcp:read mcp:write",
+        "scope_binding": binding,
+        "graph_scope": {"mode": "selected", "graphs": {
+            recovered["graph_id"]: ["read", "write"]}},
+    }, headers={"Authorization": "Bearer fake-session"})
+    assert consent.status_code == 200, consent.text
+
+    # Once a default row exists, preview does not re-invoke recovery.
+    called = []
+    monkeypatch.setattr(
+        sc, "default_graph_for_credential",
+        lambda *a, **k: called.append((a, k)))
+    prev2 = api_tc.get(
+        "/oauth/consent/preview",
+        params={"scope": "mcp"},
+        headers={"Authorization": "Bearer fake-session"},
+    )
+    assert prev2.status_code == 200, prev2.text
+    assert called == []
+
+
+def test_connected_agents_paginates_past_postgrest_1000_row_cap(env):
+    """Connected Agents list/find/PATCH/DELETE must paginate oauth token tables
+    so >1,000 historical rows never hide a live client or cause false 404s."""
+    import types
+
+    from tortoise.supabase_control import SupabaseControlPlane
+
+    api_tc, _, cp, _ = env
+    past_iso = (datetime.now(UTC) - timedelta(days=2)).isoformat()
+    future_iso = (datetime.now(UTC) + timedelta(hours=2)).isoformat()
+
+    # Seed 1,000 historical expired access + refresh rows whose IDs sort BEFORE
+    # the live client's rows (0000..0999 < zzz-live-*).
+    for idx in range(1000):
+        cp.tables["oauth_access_tokens"].append({
+            "id": f"0000-hist-at-{idx:04d}",
+            "token_hash": oauth._sha256(f"hist-at-{idx}"),
+            "client_id": f"hist-client-{idx % 5}",
+            "user_id": ADMIN_A,
+            "org_id": ORG_A,
+            "scope": "mcp:read",
+            "expires_at": past_iso,
+            "revoked_at": None,
+            "created_at": past_iso,
+        })
+        cp.tables["oauth_refresh_tokens"].append({
+            "id": f"0000-hist-rt-{idx:04d}",
+            "token_hash": oauth._sha256(f"hist-rt-{idx}"),
+            "client_id": f"hist-client-{idx % 5}",
+            "user_id": ADMIN_A,
+            "org_id": ORG_A,
+            "scope": "mcp:read offline_access",
+            "expires_at": past_iso,
+            "revoked_at": None,
+            "created_at": past_iso,
+        })
+
+    # Seed the live client's rows AFTER the 1,000 historical rows, plus 1,000
+    # expired historical rows for the SAME live client so PATCH's per-client
+    # live-token scan is also forced across multiple pages.
+    live_token = _access_token_fixture("z")
+    for idx in range(1000):
+        cp.tables["oauth_access_tokens"].append({
+            "id": f"0001-same-at-{idx:04d}",
+            "token_hash": oauth._sha256(f"same-at-{idx}"),
+            "client_id": CLIENT_ID,
+            "user_id": ADMIN_A,
+            "org_id": ORG_A,
+            "scope": "mcp:read mcp:write",
+            "expires_at": past_iso,
+            "revoked_at": None,
+            "created_at": past_iso,
+        })
+    cp.tables["oauth_access_tokens"].append({
+        "id": "zzz-live-at-0001",
+        "token_hash": oauth._sha256(live_token),
+        "client_id": CLIENT_ID,
+        "user_id": ADMIN_A,
+        "org_id": ORG_A,
+        "scope": "mcp:read mcp:write",
+        "expires_at": future_iso,
+        "revoked_at": None,
+        "created_at": future_iso,
+    })
+    cp.tables["oauth_refresh_tokens"].append({
+        "id": "zzz-live-rt-0001",
+        "token_hash": oauth._sha256(live_token + "_refresh"),
+        "client_id": CLIENT_ID,
+        "user_id": ADMIN_A,
+        "org_id": ORG_A,
+        "scope": "mcp:read mcp:write offline_access",
+        "expires_at": future_iso,
+        "revoked_at": None,
+        "created_at": future_iso,
+    })
+
+    # Enforce PostgREST's 1,000-row cap on query / query_with_total and bind
+    # the real keyset walker (`SupabaseControlPlane.query_all`) onto `cp`.
+    real_qwt = cp.query_with_total
+    page_calls: dict[str, int] = {}
+
+    def capped_qwt(table, *args, **kwargs):
+        rows, total = real_qwt(table, *args, **kwargs)
+        if table in ("oauth_access_tokens", "oauth_refresh_tokens"):
+            page_calls[table] = page_calls.get(table, 0) + 1
+            if len(rows) > 1000:
+                rows = rows[:1000]
+        return rows, total
+
+    cp.query_with_total = capped_qwt
+    cp.query_all = types.MethodType(SupabaseControlPlane.query_all, cp)
+
+    aid = ap.agent_id_for(
+        kind="oauth", org_id=ORG_A, user_id=ADMIN_A, credential_id=CLIENT_ID)
+    listed = ap.list_connected_agents(cp, ADMIN_A)
+    assert [a["agent_id"] for a in listed] == [aid], listed
+    assert page_calls.get("oauth_access_tokens", 0) >= 3, page_calls
+    assert page_calls.get("oauth_refresh_tokens", 0) >= 2, page_calls
+    assert ap.find_connected_agent(cp, ADMIN_A, aid) is not None
+
+    # PATCH clamps the live token sitting past the 1,000-row boundary (not 404).
+    patched = api_tc.patch(
+        f"/v1/me/agents/{aid}", json={"capabilities": ["read"]})
+    assert patched.status_code == 200, patched.text
+    assert patched.json()["agent"]["capabilities"] == ["read"]
+    live_at = next(r for r in cp.tables["oauth_access_tokens"]
+                   if r["id"] == "zzz-live-at-0001")
+    assert live_at["scope"] == "mcp:read", live_at
+
+    # DELETE finds and revokes the live client past the 1,000-row boundary.
+    deleted = api_tc.delete(f"/v1/me/agents/{aid}")
+    assert deleted.status_code == 200, deleted.text
+    assert live_at["revoked_at"] is not None

@@ -1354,11 +1354,24 @@ def consent_preview(cp, user_id: str, base: str, resource: str | None,
                      "before connecting an MCP client.")
 
 
+def _org_graphs_with_default(cp, org_id: str) -> list[dict]:
+    """List org graphs, recovering a missing default graph row on first consent."""
+    graphs = _agent_perm.list_org_graphs(cp, org_id)
+    if not any(g.get("kind") == "default" for g in graphs):
+        from tortoise.supabase_control import default_graph_for_credential
+
+        default_graph_for_credential(
+            cp, org_id, context="oauth consent self-heal")
+        graphs = _agent_perm.list_org_graphs(cp, org_id)
+    return graphs
+
+
 def _consent_graph_entries(
     cp, user_id: str, org_id: str, *,
     requested_actions: frozenset[str] | None = None,
 ) -> list[dict]:
     """Accessible graphs for the consent matrix, with safe default actions."""
+    graphs = _org_graphs_with_default(cp, org_id)
     caps = _agent_perm.user_capabilities(cp, user_id, org_id)
     if caps is None:
         return []
@@ -1374,7 +1387,7 @@ def _consent_graph_entries(
                 "default_actions": {a: on and a in actions for a, on in defaults.items()}}
 
     out: list[dict] = []
-    for graph in _agent_perm.list_org_graphs(cp, org_id):
+    for graph in graphs:
         if allowed_ids is not None and graph["graph_id"] not in allowed_ids:
             continue
         restricted = bool(graph.get("restricted"))
@@ -1512,6 +1525,7 @@ def _validate_consent_graph_selection(
     except ValueError as exc:
         raise OAuthError(400, "invalid_request",
                          f"Invalid graph selection: {exc}") from None
+    org_graphs = _org_graphs_with_default(cp, org_id)
     user_caps = _agent_perm.user_capabilities(cp, user_id, org_id)
     if user_caps is None:
         raise OAuthError(403, "invalid_grant", "No active membership in team.")
@@ -1519,7 +1533,6 @@ def _validate_consent_graph_selection(
     if caps - user_actions:
         raise OAuthError(403, "invalid_grant",
                          "The granted actions exceed your current access.")
-    org_graphs = _agent_perm.list_org_graphs(cp, org_id)
     allowed_graphs = user_caps.get("graph_ids")
     if user_caps["spaces"] is not None:
         if not normalized.get("spaces"):
