@@ -1704,6 +1704,13 @@ class TestCoMentionIsNotContainment:
             "Acme includes Harbor, which contains Quickstart.",
         ):
             found = dispatch_connections(_batch(part_text))
+            if part_text in {
+                "Harbor contains Quickstart.",
+                "Quickstart is part of Harbor.",
+                "Harbor contains search and Quickstart.",
+                "Within Harbor, Quickstart is included.",
+            }:
+                assert _edges(found) == {("Harbor", "Quickstart")}, part_text
             if not _edges(found):
                 seen: list[str] = []
                 found = dispatch_connections(
@@ -2713,11 +2720,17 @@ class TestGroundedContainmentAndDeclaredDispatch14910:
             return "targets"
 
         # Missing/non-matching/over-budget source_turns holds with 0 calls.
-        for turns in ([], ["Unrelated."], ["SSO targets Banks " + "x" * 2048]):
+        for turns, expected in (
+            ([], "no complete source passage within budget"),
+            (["Unrelated."], "no complete source passage within budget"),
+            (["SSO targets Banks " + "x" * 2048], "passage budget"),
+        ):
             out_hold = dispatch_connections(batch, declared=declared, source_turns=turns, escalate=choose)
             assert _edges(out_hold) == set()
             assert not calls
-            assert any(d["band"] == "held" for d in out_hold["decisions"])
+            held = [d for d in out_hold["decisions"] if d["band"] == "held"]
+            assert held
+            assert any(expected in str(d.get("evidence")) for d in held), held
 
         out_ok = dispatch_connections(
             batch, declared=declared, source_turns=["SSO targets Banks."], escalate=choose)

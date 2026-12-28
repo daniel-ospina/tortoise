@@ -20949,8 +20949,13 @@ def _cmd_decide(args) -> int:
         if args.edges:
             data["edges"] = _json.loads(args.edges)
 
+    if getattr(args, "context", None):
+        data["context"] = args.context
+    if getattr(args, "no_org_criteria", False):
+        data["include_org_criteria"] = False
+
     options = data.get("options", {})
-    criteria = data.get("criteria", {})
+    criteria = dict(data.get("criteria") or {})
     findings = data.get("findings", {})
     edges = data.get("edges", [])
     truth_edges = data.get("truth_edges", [])
@@ -20986,9 +20991,18 @@ def _cmd_decide(args) -> int:
         # #9631 is why it is not a copy: this door kept its own per-run edge
         # cache long after the script was fixed, and a second copy of THIS would
         # drift the same way.
+        # #16784 — Graph-First Criteria Discovery (read-only; abstains cleanly;
+        # explicit soft opt-out for hypothetical scenarios).
+        from tortoise.decide_wiring import (
+            prepare_goal_criteria_discovery,
+        )
+        criteria, _discovery = prepare_goal_criteria_discovery(
+            sdk, data, criteria, report=print,
+        )
+
         from tortoise.decide_wiring import create_decision_nodes
         all_points, option_ids, _option_status = create_decision_nodes(
-            sdk, options, criteria, findings, report=print)
+            sdk, options, criteria, findings, report=print, discovery=_discovery)
 
         # ── Resolve helper: name → point_id ──
         def _resolve(name: str) -> str:
@@ -22929,6 +22943,9 @@ def main(argv: list[str] | None = None) -> int:
                          "Use the --direction=VALUE form for the arrow tokens.")
     dc.add_argument("--context-free", action="store_true",
                     help="Deprecated no-op — context-free (explicit factors) is the only mode since #49 Phase 2",)
+    dc.add_argument("--context", help="Decision title/context used for Graph-First Goal Cascade criteria discovery (#16784)")
+    dc.add_argument("--no-org-criteria", action="store_true",
+                    help="Soft opt-out (#16784): skip Graph-First discovery of active Goal Cascades/priorities/rules/standards/strategies for a hypothetical decision, with explicit disclosure")
     dc.add_argument("--db", help=(
         f"DB target override — URI ({uri_schemes_hint}) or absolute path "
         "(default: TORTOISE_DB_URI, else legacy FALKORDB_*, else embedded path)"))

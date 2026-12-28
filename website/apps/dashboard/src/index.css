@@ -681,6 +681,33 @@ html { scroll-padding-top: 24px; }
   color: var(--text-dim);
 }
 .wizard { margin-top: 1rem; border-top: 1px solid var(--border, #1e293b); padding-top: 1.1rem; }
+/* #17566 D8 attribution: one question, 13 radio options (two columns on
+   desktop, stacked on narrow mobile), optional Other single-line input. */
+.attribution-step { margin-top: 0; }
+.attribution-step form { margin-top: 1.1rem; border-top: 1px solid var(--border, #1e293b); padding-top: 1.1rem; }
+.attribution-fieldset { border: 0; margin: 0; padding: 0; min-width: 0; }
+.attribution-options { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.attribution-option {
+  display: flex; align-items: flex-start; gap: 10px;
+  min-height: 44px; padding: 10px 12px;
+  border: 1px solid var(--border, #1e293b); border-radius: 8px;
+  background: var(--surface, #0d1a2d);
+  font-size: 13px; line-height: 1.4; color: var(--text, #e2e8f0);
+  cursor: pointer; word-break: break-word; overflow-wrap: anywhere;
+}
+.attribution-option.selected { border-color: var(--accent, #38bdf8); background: rgba(6, 182, 212, 0.08); }
+.attribution-option input { margin-top: 2px; flex: 0 0 auto; accent-color: var(--accent, #38bdf8); }
+.attribution-other { display: flex; flex-direction: column; gap: 0.35rem; margin-top: 0.9rem; }
+.attribution-other input {
+  width: 100%; padding: 0.5rem 0.7rem;
+  background: var(--surface, #0d1a2d);
+  border: 1px solid var(--control-border, rgba(255, 255, 255, 0.36));
+  border-radius: 8px; font-size: 14px; color: var(--text, #e2e8f0);
+}
+.attribution-actions { margin-top: 1rem; }
+@media (max-width: 560px) {
+  .attribution-options { grid-template-columns: 1fr; }
+}
 .wizard-progress { display: flex; gap: 6px; margin-bottom: 1.25rem; }
 .wizard-step { flex: 1; height: 4px; border-radius: 2px; background: rgba(255,255,255,0.1); }
 .wizard-step.active { background: var(--accent, #38bdf8); }

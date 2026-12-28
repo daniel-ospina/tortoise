@@ -2179,6 +2179,30 @@ class TestCaptureProvenanceThreading15892:
             "a one-shot `relations` was not materialised (or the edge set is not stable "
             f"across reads, which `emitted` relies on): {_first} then {_second} vs {rel_list}")
 
+        # ── ⛔ A ONE-SHOT `entities` WAS THE SAME LOSS ONE SECTION OVER. The shared
+        #: assessment reads the batch's entities from BOTH the containment proofs and the
+        #: declared/scoped passage, so one generator left the second reader an empty set:
+        #: the same sentence gave two edges as a list and one as a generator, with no
+        #: warning. Asserted as the WRITE the caller sees, not as a receipt key.
+        ent_rows = [{"name": "Basic", "kind": "product-strategy:product"},
+                    {"name": "Audit Logs", "kind": "product-strategy:feature"},
+                    {"name": "Login Feature", "kind": "product-strategy:feature"}]
+        ent_text = "Basic includes Audit Logs and Login Feature."
+        ent_batch = {
+            "entities": list(ent_rows),
+            "points": [{"content": ent_text, "quote": ent_text,
+                        "about_entities": [e["name"] for e in ent_rows]}],
+            "events": [], "operators": [], "relations": [],
+        }
+        ent_list = dispatch_connections(ent_batch)
+        ent_gen = dispatch_connections({**ent_batch, "entities": (e for e in ent_rows)})
+        edges_list = {(r["src"], r["dst"]) for r in ent_list["relations"]}
+        edges_gen = {(r["src"], r["dst"]) for r in ent_gen["relations"]}
+        assert len(edges_list) == 2, edges_list
+        assert edges_gen == edges_list, (
+            "a one-shot `entities` iterable was consumed by the first reader: "
+            f"list={edges_list} generator={edges_gen}")
+
         # ── ⛔ AND MATERIALISING MUST NOT BREAK THE "NEVER RAISES" CONTRACT. The batch is
         #: materialised BEFORE the first reader, and that call sat outside every `try`, so a
         #: section whose ITERATION raised escaped a function whose own docstring promises

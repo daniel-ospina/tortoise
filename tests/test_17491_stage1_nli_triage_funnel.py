@@ -600,10 +600,12 @@ class TestStage1IntegrationWithBatchedStage2:
     def test_uncertain_band_uses_batched_stage2_not_per_pair_calls(self):
         model = _ScriptedBatchModel()
         # 7 points -> C(7,2)=21 numeric-conflict pairs; fallback escalates all.
+        # The per-point tail keeps IMPL token similarity below its threshold.
         batch = {
             "entities": [{"name": "metric", "kind": ""}],
             "points": [
-                {"content": f"The metric is {i}.",
+                {"content": (
+                    f"The metric is {i} unique{i} region{i} cohort{i}."),
                  "about_entities": ["metric"], "source_ref": "doc-a"}
                 for i in range(7)
             ],
@@ -633,7 +635,8 @@ class TestStage1IntegrationWithBatchedStage2:
         batch = {
             "entities": [{"name": "metric", "kind": ""}],
             "points": [
-                {"content": f"The metric is {i}.",
+                {"content": (
+                    f"The metric is {i} unique{i} region{i} cohort{i}."),
                  "about_entities": ["metric"], "source_ref": "doc-a"}
                 for i in range(5)
             ],
@@ -696,7 +699,8 @@ class TestStage1IntegrationWithBatchedStage2:
 
         model = _ScriptedBatchModel()
         escalate = llm_choice.as_escalate(model=model, confirm_on_write=False)
-        batch = _nand_batch([("The metric is 0.", "The metric is 1.")])
+        batch = _nand_batch([("The metric is 0 alpha beta.",
+                              "The metric is 1 gamma delta.")])
         out = dispatch_connections(
             batch, escalate=escalate,
             stage1=Stage1NliGate(scorer=scorer, backend="onnx"))
@@ -864,7 +868,8 @@ class TestStage1SpendAttribution:
         batch = {
             "entities": [{"name": "metric", "kind": ""}],
             "points": [
-                {"content": f"The metric is {i}.",
+                {"content": (
+                    f"The metric is {i} unique{i} region{i} cohort{i}."),
                  "about_entities": ["metric"], "source_ref": "doc-a"}
                 for i in range(5)
             ],

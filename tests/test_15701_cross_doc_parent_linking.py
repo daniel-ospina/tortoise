@@ -329,6 +329,36 @@ class TestCrossDocumentParentLinking:
         assert out["relations"] == []
         assert out["stats"]["store_partners_used"] == []
 
+    def test_a_sentence_after_a_protected_abbreviation_is_not_a_mention(self) -> None:
+        """`Acme, Inc. Platform teams …` opens a NEW sentence after the abbreviation."""
+        for content in (
+            "We benchmarked Acme, Inc. Platform teams shipped "
+            "hot-region compaction.",
+            "We benchmarked Acme, Inc., Platform teams shipped "
+            "hot-region compaction.",
+            "We benchmarked Acme, Inc.\u00a0Platform teams shipped "
+            "hot-region compaction.",
+            "We benchmarked Acme, Inc. \u201cPlatform teams shipped "
+            "hot-region compaction.\u201d",
+        ):
+            batch = {
+                "entities": [{"name": "hot-region compaction",
+                              "kind": "product-strategy:feature"}],
+                "points": [{"content": content,
+                            "about_entities": ["hot-region compaction"]}],
+                "events": [], "operators": [], "relations": [],
+            }
+            out = dispatch_connections(
+                batch,
+                declared={"supports": [("product-strategy:product",
+                                        "product-strategy:feature")]},
+                escalate=_Escalate("supports"),
+                store_entities=[{"id": "obj-p", "name": "Platform",
+                                 "kind": "product-strategy:product",
+                                 "summary": ""}])
+            assert out["relations"] == []
+            assert out["stats"]["store_partners_used"] == []
+
     def test_a_word_across_a_full_stop_never_forms_a_name(self) -> None:
         """`We benchmarked Acme. Corp shipped …` is not a mention of `Acme Corp`."""
         batch = {
@@ -348,6 +378,57 @@ class TestCrossDocumentParentLinking:
                              "kind": "product-strategy:product",
                              "summary": ""}])
         assert out["relations"] == []
+
+    def test_the_mention_token_space_keeps_initials_apostrophes_and_cjk_stops(self) -> None:
+        """Four measured edges of ONE token space (`#15701`).
+
+        A one-character token keeps its place, so a name spelled in initials does not
+        collapse onto its surname (a false write), and a name written with initials
+        or a typographic apostrophe is still a mention (a silent no-op). Every
+        sentence terminator the module's own splitter breaks on ends a token run,
+        including the full-width ones.
+        """
+
+        def _dispatch(store_name: str, content: str) -> dict:
+            batch = {
+                "entities": [{"name": "hot-region compaction",
+                              "kind": "product-strategy:feature"}],
+                "points": [{"content": content,
+                            "about_entities": ["hot-region compaction"]}],
+                "events": [], "operators": [], "relations": [],
+            }
+            return dispatch_connections(
+                batch,
+                declared={"supports": [("product-strategy:product",
+                                        "product-strategy:feature")]},
+                escalate=_Escalate("supports"),
+                store_entities=[{"id": "obj-store", "name": store_name,
+                                 "kind": "product-strategy:product",
+                                 "summary": ""}])
+
+        # Must NOT mention: the surname alone, and a name assembled across a stop.
+        for store_name, content in (
+            ("J.P. Morgan", "We use Morgan Stanley for hot-region compaction."),
+            ("Acme Corp", "We benchmarked Acme\u3002Corp shipped hot-region compaction."),
+            ("Acme Corp", "We benchmarked Acme\uff01Corp shipped hot-region compaction."),
+            ("Platform", "We benchmarked Acme Inc. Platform teams shipped hot-region compaction."),
+            ("Platform", "The meeting is at 9 a.m. Platform teams shipped hot-region compaction."),
+            ("Platform", "We benchmarked Acme\u3002Platform teams shipped hot-region compaction."),
+            ("Corp Beta", "We benchmarked Acme Corp. Beta shipped hot-region compaction."),
+        ):
+            out = _dispatch(store_name, content)
+            assert out["relations"] == [], (store_name, content)
+            assert out["stats"]["store_partners_used"] == [], (store_name, content)
+
+        # Must mention: initials inside the name, and a straight/curly apostrophe pair.
+        for store_name, content in (
+            ("H.B. Fuller", "We use H.B. Fuller for hot-region compaction."),
+            ("Acme\u2019s Suite", "We use Acme's Suite for hot-region compaction."),
+            ("Acme's Suite", "We use Acme\u2019s Suite for hot-region compaction."),
+        ):
+            out = _dispatch(store_name, content)
+            assert [r["predicate"] for r in out["relations"]] == ["supports"], (
+                store_name, content)
 
     def test_a_mid_sentence_name_is_still_a_mention(self) -> None:
         """The sentence split must not become a recall hole: mid-sentence names match."""

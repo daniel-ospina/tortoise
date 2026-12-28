@@ -578,7 +578,10 @@ def run_ask_lane(sdk: TortoiseSDK, question: str, *,
                 keep_numeric=keep_numeric,
                 search_keys_prf=search_keys_prf,
                 fusion_weights=fusion_weights,
-                fusion_k=fusion_k)
+                fusion_k=fusion_k,
+                # #16914: Ask / LongMemEval retrieval opts out of explicit-search
+                # relevance filtering so eval/ask latency and scoring stay pure.
+                _relevance_filter=False)
         except AskRetrievalUnavailable:
             raise
         except Exception as e:  # noqa: BLE001, RUF100 — map to the ask error vocabulary
