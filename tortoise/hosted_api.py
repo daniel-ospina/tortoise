@@ -37498,8 +37498,9 @@ async def commit_session(request: Request, org: dict = Depends(get_current_org_g
         if isinstance(_e, dict)
         and isinstance((_kind := _e.get("kind")), str) and _kind)
     for _kind in _unique_kinds:
-        _prop = ("subjectKind" if _is_subject_kind(
-            _kind, installed_namespaces=_gate_ns) else "objectKind")
+        # The property name is the catalog-axis label (what the caller named);
+        # the approval-set gate is `_gate_ns`, applied just below.
+        _prop = "subjectKind" if _is_subject_kind(_kind) else "objectKind"
         _refusal = sdk._unapproved_kind_refusal(_prop, _kind, _gate_ns)
         if _refusal is not None:
             raise HTTPException(

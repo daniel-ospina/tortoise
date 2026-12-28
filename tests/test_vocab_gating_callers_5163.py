@@ -476,6 +476,26 @@ class TestCaller3HostedCommitDoor:
         r = _post(client, _commit_payload(DEV_POINT))
         assert r.status_code == 200, r.text
 
+    def test_door_reports_an_uninstalled_subject_pack_kind_as_subject_kind(
+            self, client):
+        """The refusal's `property` is the caller's catalog axis, not the
+        approval-set answer: an uninstalled pack SUBJECT subtype
+        (`product-strategy:customer`) must be named `subjectKind`, not
+        re-labelled `objectKind` because its namespace was gated out."""
+        from tests.test_commit_schema import _finalize, _raw_payload
+
+        _seed_install(DEV)
+        payload = _finalize(_raw_payload(
+            points=[],
+            entities=[{"name": "Acme", "kind": "product-strategy:customer",
+                       "passes_frequency_gate": True}],
+            session_id="s2"))
+        r = _post(client, payload)
+        assert r.status_code == 422, r.text
+        body = r.json()["detail"]
+        assert body.get("error_code") == "KIND_NAMESPACE_NOT_INSTALLED", body
+        assert body.get("property") == "subjectKind", body
+
     def test_door_keeps_the_union_when_there_are_no_records(self, client):
         """#2714 indicator 3 at the door: no ``:PackInstall`` records ⇒ union.
 
@@ -993,5 +1013,36 @@ class TestCaller5KindLayerLookupGate:
                 "MATCH (n:Subject) WHERE n.name = 'Campaign Beta' "
                 "RETURN count(n)").result_set
             assert rows and rows[0][0] == 0
+        finally:
+            sdk.close()
+
+    def test_validate_bundle_does_not_pay_a_graph_scan_per_core_entity(
+            self, tmp_path, monkeypatch):
+        """The bundle validator must not run the O(nodes) pack scan per item
+        for core kinds — the gate is resolved at most once and only when an
+        item actually names a pack kind."""
+        import tortoise.pack_state as ps
+        from tortoise.pack_state import set_graph_packs
+        from tortoise.sdk import TortoiseSDK
+
+        sdk = TortoiseSDK(db_path=str(tmp_path / "bundle_gate.db"),
+                          namespace="test_bundle_gate_5163")
+        try:
+            set_graph_packs(sdk, packs=[{"namespace": DEV}],
+                            expected_revision=0, updated_by="test")
+            calls: list[int] = []
+            real = ps.graph_kind_namespaces
+
+            def _counting(g):
+                calls.append(1)
+                return real(g)
+
+            monkeypatch.setattr(ps, "graph_kind_namespaces", _counting)
+            bundle = {"entities": [
+                {"type": "object", "name": f"Entity {i}",
+                 "objectKind": "core:Project"}
+                for i in range(10)]}
+            sdk._validate_bundle(bundle)
+            assert calls == [], f"core-only bundle paid {len(calls)} graph scans"
         finally:
             sdk.close()

@@ -31048,8 +31048,7 @@ class TortoiseSDK:
             _erk = _payload_entity_kind(_ent) or ""
             _kind_refs.append({
                 "name": _en, "kind": _erk,
-                "label": "Subject" if is_subject_kind(
-                    _erk, installed_namespaces=_advisory_gate) else "Object",
+                "label": "Subject" if is_subject_kind(_erk) else "Object",
             })
         _kind_holds_by_index = _kind_conflict_holds(proj.g, _kind_refs)
         entity_kind_holds: list[dict] = []
@@ -31061,8 +31060,7 @@ class TortoiseSDK:
             # discriminator — see `_payload_entity_kind`, which is where the
             # family-fallback sentinel is dropped.
             _ekind = _payload_entity_kind(e)
-            _is_subject = is_subject_kind(
-                _ekind or "", installed_namespaces=_advisory_gate)
+            _is_subject = is_subject_kind(_ekind or "")
             _kind_conflict = _kind_holds_by_index.get(_ent_i)
             if _kind_conflict is not None:
                 _exc = (_kind_conflict.get("existing") or [{}])[0]
@@ -47461,6 +47459,7 @@ class TortoiseSDK:
         # Phase 1 and the refusal then landed in step 3 with the points already
         # committed. `_landing_entity_label` is the SAME authority step 3's
         # `_existing_entity_ids` uses, so the two cannot disagree.
+        _bundle_gate_cache: list = []
         for i, item in enumerate(bundle.get("entities") or []):
             if not isinstance(item, dict):
                 continue
@@ -47469,9 +47468,16 @@ class TortoiseSDK:
             if _etype not in _ENTITY_LAYER_LABEL \
                     or not isinstance(_name, str) or not _name:
                 continue
+            _relayed_item = _door_relayed_props(_etype, dict(item))
+            if _props_name_pack_kind(_relayed_item):
+                if not _bundle_gate_cache:
+                    _bundle_gate_cache.append(
+                        _advisory_installed_namespaces(self))
+                _ig = _bundle_gate_cache[0]
+            else:
+                _ig = None
             _elabel = _landing_entity_label(
-                _etype, dict(item),
-                installed_namespaces=_advisory_installed_namespaces(self))
+                _etype, dict(item), installed_namespaces=_ig)
             if _elabel not in ("Subject", "Object"):
                 continue
             _live_n = _name_holders(_elabel, _name)[4]
@@ -49866,6 +49872,7 @@ class TortoiseSDK:
             parsed_entities: list[dict[str, Any]] = []
             spellings_by_label: dict[str, set[str]] = {}
             folded_by_label: dict[str, set[str]] = {}
+            _bundle_gate_cache: list = []
             for ent_idx, item in enumerate(entity_items[: last_entity_ref_idx + 1]):
                 if not isinstance(item, dict):
                     continue
@@ -49880,12 +49887,18 @@ class TortoiseSDK:
                     or not name
                 ):
                     continue
+                relayed = _door_relayed_props(etype, props)
+                if _props_name_pack_kind(relayed):
+                    if not _bundle_gate_cache:
+                        _bundle_gate_cache.append(
+                            _advisory_installed_namespaces(self))
+                    _ig = _bundle_gate_cache[0]
+                else:
+                    _ig = None
                 ent_label = _landing_entity_label(
-                    etype, props,
-                    installed_namespaces=_advisory_installed_namespaces(self))
+                    etype, props, installed_namespaces=_ig)
                 if ent_label not in ("Object", "Subject"):
                     continue
-                relayed = _door_relayed_props(etype, props)
                 folded = normalize_entity_name(name)
                 has_explicit_canon = "canonical_name" in relayed
                 write_cn = relayed["canonical_name"] if has_explicit_canon else folded
