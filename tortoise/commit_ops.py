@@ -1550,7 +1550,7 @@ def _exact_subject_ref_ids(proj, ref: str) -> list:
     # call sites" by restoring this helper at that guard: it is the bug the commit
     # that introduced `_subject_family_holds_ref` removed.
     """
-    space, params = name_key_space_same_entity("s", ref)
+    space, params = name_key_space_same_entity("s", ref, graph=proj.g, labels=("Subject",))
     if not space:
         return []
     # ⛔ FLATTENED to ids (review round 25): this returned the query's raw
@@ -1593,7 +1593,7 @@ def _subject_family_holds_ref(proj, ref: str) -> bool:
     """
     if not ref:
         return False
-    space, params = name_key_space_same_entity("s", ref)
+    space, params = name_key_space_same_entity("s", ref, graph=proj.g, labels=("Subject",))
     where = "s.id = $ref" + (f" OR {space}" if space else "")
     return bool(proj.g.query(
         f"MATCH (s:Subject) WHERE {where} RETURN s.id LIMIT 1",
@@ -1712,7 +1712,7 @@ def _apply_subject_supersession(proj, sdk, ref, supersedes_by,
         # below is unchanged — it counts candidates over the writer's space, and
         # the rows are grouped by ENTITY first so a merged-away carrier is not
         # counted as a second carrier (see `_entity_rows`).
-        _ref_space, _ref_params = name_key_space_same_entity("s", ref)
+        _ref_space, _ref_params = name_key_space_same_entity("s", ref, graph=proj.g, labels=("Subject",))
         _subj_raw = _entity_rows(
             proj.g, "Subject",
             proj.g.query(
@@ -2280,7 +2280,7 @@ def _apply_supersessions_impl(proj, sdk, records, *, session_id, warn=None,
         # variable `_successor_candidates` queries per family: the predicate is
         # per-variable, so an `o.` clause inside `MATCH (s:Subject)` would be a
         # Cypher error (`'o' not defined`), not a miss.
-        _sb_space, _sb_params = name_key_space_same_entity("n", supersedes_by)
+        _sb_space, _sb_params = name_key_space_same_entity("n", supersedes_by, graph=proj.g, labels=("Object", "Subject"))
         # The successor rows are grouped by ENTITY (a merged-away carrier is not
         # a second candidate): the self-alias guard below asks "is every candidate
         # the target", and that question is about entities, not nodes (#12120
@@ -2383,7 +2383,7 @@ def _apply_supersessions_impl(proj, sdk, records, *, session_id, warn=None,
             "RETURN ID(o), o.id, o.name, o.status, o.supersededBy",
             params={"ref": ref},
         ).result_set
-        _ref_space, _ref_params = name_key_space_same_entity("o", ref)
+        _ref_space, _ref_params = name_key_space_same_entity("o", ref, graph=proj.g, labels=("Object",))
         _name_rows = proj.g.query(
             f"MATCH (o:Object) WHERE {_ref_space} "
             "RETURN ID(o), o.id, o.name, o.status, o.supersededBy",

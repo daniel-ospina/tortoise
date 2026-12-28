@@ -228,11 +228,18 @@ def _is_visible_to_caller(
     if not node_id:
         return False
     if visibility is not None:
-        allowed_ids = getattr(visibility, "allowed_ids", None)
-        if allowed_ids is not None and node_id not in allowed_ids:
-            return False
-        allows = getattr(visibility, "allows_node", None)
-        if callable(allows) and not bool(allows(node_id)):
+        try:
+            allowed_ids = getattr(visibility, "allowed_ids", None)
+            if allowed_ids is not None and node_id not in allowed_ids:
+                return False
+            allows = getattr(visibility, "allows_node", None)
+            if callable(allows):
+                if not bool(allows(node_id)):
+                    return False
+            elif allowed_ids is None:
+                # Fail closed when the policy carries no usable metadata.
+                return False
+        except Exception:
             return False
     return not (vis_set is not None and not is_id_visible(node_id, vis_set))
 
@@ -241,11 +248,14 @@ def _resolve_visibility_scope(
     visibility: Any = None,
     visible_ids: Sequence[str] | None = None,
 ) -> tuple[Any, frozenset[str] | None]:
-    vis_set = resolve_visible_ids(
-        frozenset(visible_ids) if visible_ids is not None else None
-    )
-    if vis_set is None:
-        vis_set = current_ep_visibility_scope()
+    try:
+        vis_set = resolve_visible_ids(
+            frozenset(visible_ids) if visible_ids is not None else None
+        )
+        if vis_set is None:
+            vis_set = current_ep_visibility_scope()
+    except Exception:
+        vis_set = frozenset()
     return visibility, vis_set
 
 
@@ -331,6 +341,45 @@ def canonical_binding_from_props(props: Mapping[str, Any] | None) -> dict[str, A
                 "official_state": _parse_official_state(official_raw),
             }
     return None
+
+
+def _scoped_binding_props(
+    props: Mapping[str, Any] | None,
+    visibility: Any,
+    vis_set: frozenset[str] | None,
+) -> Mapping[str, Any] | None:
+    """Filter ``externalIds`` by visible provenance before deriving a binding.
+
+    A merged private external id must not become the canonical binding shown to
+    a restricted caller (#17495). Missing provenance or a visibility error fails
+    closed by withholding every external id.
+    """
+    if not isinstance(props, Mapping):
+        return props
+    if visibility is None and vis_set is None:
+        return props
+    try:
+        from .entity_visibility import (
+            _filter_external_ids,
+            external_id_source_map,
+        )
+
+        out = dict(props)
+        source_ids: set[str] = set()
+        for rec in external_id_source_map(out.get("externalIdSources")):
+            for src in (rec.get("sources") or []):
+                if isinstance(src, str) and src:
+                    source_ids.add(src)
+        visible = frozenset(
+            sid for sid in source_ids
+            if _is_visible_to_caller(sid, visibility=visibility, vis_set=vis_set)
+        )
+        _filter_external_ids(out, visible)
+        return out
+    except Exception:
+        out = dict(props)
+        out.pop("externalIds", None)
+        return out
 
 
 #: String spellings of a truthy node property (``contradictsOfficialState`` and
@@ -1796,7 +1845,9 @@ def evaluate_entity_drift(
     the derived drift record (with ``status`` in ``clean | drift | snoozed |
     dismissed``). NEVER mutates ``official_state`` or any persisted EP field.
     """
-    binding = canonical_binding_from_props(node_props)
+    binding = canonical_binding_from_props(
+        _scoped_binding_props(node_props, visibility, vis_set)
+    )
     if binding is None:
         return None
 
@@ -2008,20 +2059,27 @@ def read_visible_drift_state(
     signals are filtered BEFORE evaluation so an unauthorized caller sees a
     clean state (zero drift leak, zero confidence drop) — #16596 / perm-d7.
     """
-    binding = canonical_binding_from_props(node_props)
-    if binding is None:
-        return None
     entity_id = str(
         node_props.get("id") or node_props.get("eventId") or node_props.get("url") or ""
     )
     visibility, vis_set = _resolve_visibility_scope(visibility, visible_ids)
+    binding = canonical_binding_from_props(
+        _scoped_binding_props(node_props, visibility, vis_set)
+    )
+    if binding is None:
+        return None
     if entity_id and not _is_visible_to_caller(entity_id, visibility=visibility, vis_set=vis_set):
         return None
-    signals = (
-        fetch_entity_signals(proj, entity_id, visibility=visibility, visible_ids=visible_ids)
-        if entity_id
-        else []
-    )
+    signals: list[dict[str, Any]] = []
+    if entity_id:
+        try:
+            signals = fetch_entity_signals(
+                proj, entity_id, visibility=visibility, visible_ids=visible_ids
+            )
+        except Exception:
+            # Fail closed: an unverifiable signal set must not present hidden
+            # contradictions as visible drift (or lower visible confidence).
+            return None
     importance = (
         _entity_importance(
             proj, entity_id, list(labels or ()), node_props,
@@ -2075,7 +2133,9 @@ def _require_binding(
     canonical, labels, loaded = _load_entity(
         proj, entity_id, visibility=visibility, vis_set=vis_set
     )
-    binding = canonical_binding_from_props(loaded)
+    binding = canonical_binding_from_props(
+        _scoped_binding_props(loaded, visibility, vis_set)
+    )
     if binding is None:
         raise SenseMakingNotFoundError(f"Drift item not found: {entity_id!r}")
     return canonical, labels, loaded, binding
@@ -2126,7 +2186,8 @@ def list_drift_queue(
         if not _is_visible_to_caller(eid_str, visibility=visibility, vis_set=vis_set):
             continue
         props = dict(raw_props or {})
-        if canonical_binding_from_props(props) is None:
+        if canonical_binding_from_props(
+                _scoped_binding_props(props, visibility, vis_set)) is None:
             continue
         cards = decode_json_prop(props.get("driftHealthCards"), []) or []
         if isinstance(cards, list):
@@ -2134,9 +2195,12 @@ def list_drift_queue(
                 if isinstance(card, Mapping):
                     health_cards.append(dict(card))
         labels_list = list(labels or [])
-        signals = fetch_entity_signals(
-            proj, eid_str, visibility=visibility, visible_ids=visible_ids
-        )
+        try:
+            signals = fetch_entity_signals(
+                proj, eid_str, visibility=visibility, visible_ids=visible_ids
+            )
+        except Exception:
+            continue
         importance = _entity_importance(
             proj, eid_str, labels_list, props,
             visibility=visibility, vis_set=vis_set, now=now,

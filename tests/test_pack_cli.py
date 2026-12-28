@@ -440,3 +440,21 @@ class TestMintRoundTrip:
         n = reg.load_all()
         assert n == 1 and "mydomain" in reg.packs
         assert "mydomain:contract" in reg.expand_kind("mydomain:contract")
+
+
+class TestReservedCatalogNamespaces2728:
+    """#2728 — a shipped catalog namespace cannot be shadowed by a new pack.
+
+    `venture` (and the other shipped catalog namespaces) is compiled by the
+    catalog into `compile_value_brief` and `compile_kind_index_spec`; a
+    scaffolded pack claiming it would split one namespace's identity between
+    two texts (#3419 review).
+    """
+
+    @pytest.mark.parametrize("ns", ["venture", "finance", "gtm", "portfolio"])
+    def test_shipped_catalog_namespace_is_rejected(self, tmp_path, ns):
+        out_dir = tmp_path / "packs"
+        r = _run_cli("pack", "new", ns, "--dir", str(out_dir))
+        assert r.returncode == 1, f"{ns} should be rejected: {r.stdout}"
+        assert "reserved catalog pack" in r.stderr, r.stderr
+        assert not (out_dir / ns / "manifest.yaml").exists()
