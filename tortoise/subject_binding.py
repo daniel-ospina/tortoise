@@ -171,8 +171,12 @@ def subject_kind_names() -> frozenset[str]:
     return _declared_subject_kinds()
 
 
-def is_subject_kind(kind: Any) -> bool:
+def is_subject_kind(kind: Any, *,
+                    installed_namespaces: Any = None) -> bool:
     """True iff ``kind`` names a DECLARED §5 Subject kind (D2).
+
+    ``installed_namespaces`` (#5163) gates the pack-declared subject subtypes
+    to the graph's installed pack set (``None`` = catalog union).
 
     Accepted EXACTLY: either a declared key (``core:team``), its bare form —
     only when the declared key lives in the ``core:`` namespace (``team``) — or
@@ -192,7 +196,7 @@ def is_subject_kind(kind: Any) -> bool:
     ``tests/test_subject_binding_1370.py``.
     """
     from tortoise.kind_layers import declares_subject
-    return declares_subject(kind)
+    return declares_subject(kind, installed_namespaces=installed_namespaces)
 
 
 def _as_float(value: Any) -> float | None:

@@ -510,6 +510,16 @@ def _collapse_resolved_holders(g, label: str, holder_ids, *,
             live = {str(r[0]) for r in rows}
             collapsed = [c for c in collapsed
                          if not (c and str(c) not in live)]
+    try:
+        from .ep_visibility import is_id_visible, resolve_visible_ids
+        _collapse_vis = resolve_visible_ids()
+    except Exception:
+        _collapse_vis = frozenset()
+    if _collapse_vis is not None:
+        collapsed = [
+            c for c in collapsed
+            if isinstance(c, str) and is_id_visible(c, _collapse_vis)
+        ]
     return collapsed
 
 
@@ -600,8 +610,21 @@ def attachment_target_ids(g, label: str, holder_ids) -> list[str]:
     # sites attach nothing for it, which is what they did before #12244.
     addressable = [holder for holder in holder_ids
                    if isinstance(holder, str)]
-    return [str(holder) for holder in _collapse_resolved_holders(
+    try:
+        from .ep_visibility import is_id_visible, resolve_visible_ids
+        _vis = resolve_visible_ids()
+    except Exception:
+        _vis = frozenset()
+    if _vis is not None:
+        addressable = [
+            h for h in addressable
+            if is_id_visible(str(h), _vis)
+        ]
+    targets = [str(holder) for holder in _collapse_resolved_holders(
         g, label, addressable, drop_retired_survivors=False) if holder]
+    if _vis is not None:
+        targets = [t for t in targets if is_id_visible(t, _vis)]
+    return targets
 
 
 def _name_holder_ids_same_entity(g, label: str, name: str, *,
@@ -730,6 +753,19 @@ def live_holder_kinds(g, label: str, name: str) -> list[dict]:
         f"RETURN n.id, n.name, n.{kind_prop}",
         params=params,
     ).result_set
+    if rows:
+        _allowed = _scope_filter_holder_ids(
+            g, label, [r[0] if r else None for r in rows],
+            name=name, name_props=("name", "canonical_name"),
+            also=(folded,) if folded else (),
+            alias_of=(folded,) if folded else (),
+        )
+        _allowed_set = set(_allowed)
+        rows = [
+            r for r in rows
+            if r and ((r[0] is None and None in _allowed_set)
+                      or (r[0] is not None and str(r[0]) in _allowed_set))
+        ]
     if not rows:
         return []
     by_id: dict[str, dict] = {}
@@ -759,6 +795,14 @@ def live_holder_kinds(g, label: str, name: str) -> list[dict]:
                 fid = rid
             if fid not in final_ids:
                 final_ids.append(fid)
+        if final_ids:
+            _visible_final = _scope_filter_holder_ids(
+                g, label, final_ids,
+                name=name, name_props=("name", "canonical_name"),
+                also=(folded,) if folded else (),
+                alias_of=(folded,) if folded else (),
+            )
+            final_ids = [fid for fid in final_ids if fid in set(_visible_final)]
         # The hop's survivor must pass the SAME live predicate the writer's
         # merge-collapse applies (`_collapse_resolved_holders`: the ENTITY
         # terminal vocabulary, no `outdated` flag — not the Point vocabulary the
@@ -1232,7 +1276,13 @@ def _name_key_predicate(var: str, name: str, *,
     return f"({' OR '.join(arms)})", params
 
 
-def name_key_space_same_entity(var: str, name: str) -> tuple[str, dict]:
+def name_key_space_same_entity(
+    var: str,
+    name: str,
+    *,
+    graph: object = None,
+    labels: object = None,
+) -> tuple[str, dict]:
     """``(WHERE, params)`` for EVERY holder of ``name`` over the WRITER's union.
 
     #12120: :func:`resolve_entity_id_same_entity` is the right call for a reader
@@ -1281,9 +1331,178 @@ def name_key_space_same_entity(var: str, name: str) -> tuple[str, dict]:
         # backend (#9599), which is why every other name-keyed read misses it too.
         # The answer stays; its ENGINE-DEPENDENCE is stated rather than implied.
         return "", {}
-    return _name_key_predicate(
+    try:
+        from .ep_visibility import is_id_visible, resolve_visible_ids
+        _vis = resolve_visible_ids()
+    except Exception:
+        _vis = frozenset()
+    if _vis is None:
+        return _name_key_predicate(
+            var, name, name_props=("name", "canonical_name"),
+            also=(folded,), alias_of=(folded,))
+    # #17495: under an active visibility scope, drop hidden holders and only
+    # match aliases whose provenance is caller-visible (no private-alias oracle).
+    visible = _vis if isinstance(_vis, frozenset) else frozenset(_vis)
+    name_where, params = _name_key_predicate(
         var, name, name_props=("name", "canonical_name"),
-        also=(folded,), alias_of=(folded,))
+        also=(folded,), alias_of=())
+    params = dict(params)
+    params["__scoped_visible_ids"] = sorted(visible)
+    parts: list[str] = []
+    if name_where:
+        parts.append(f"({name_where})")
+    allowed_alias_ids: list[str] = []
+    if graph is not None:
+        label_list = (
+            [labels] if isinstance(labels, str)
+            else list(labels) if labels else ["Object", "Subject"]
+        )
+        try:
+            from .entity_visibility import filter_scoped_entity_payload
+        except Exception:
+            filter_scoped_entity_payload = None  # type: ignore[assignment]
+        for lbl in label_list:
+            if filter_scoped_entity_payload is None:
+                break
+            try:
+                rows = graph.query(  # type: ignore[attr-defined]
+                    f"MATCH (n:{lbl}) WHERE typeof(n.aliases) = 'List' "
+                    "AND $folded IN n.aliases "
+                    "RETURN n.id, properties(n)",
+                    params={"folded": folded},
+                ).result_set
+            except Exception:
+                rows = []
+            for row in rows or ():
+                if not row or len(row) < 2:
+                    continue
+                rid, raw_props = row[0], row[1]
+                if not isinstance(rid, str) or not is_id_visible(rid, visible):
+                    continue
+                if not isinstance(raw_props, dict):
+                    continue
+                try:
+                    filtered = filter_scoped_entity_payload(
+                        dict(raw_props), visible_ids=visible, entity=True)
+                except Exception:
+                    continue
+                aliases = filtered.get("aliases")
+                if isinstance(aliases, str):
+                    aliases = [aliases]
+                if isinstance(aliases, (list, tuple)) and folded in aliases:
+                    allowed_alias_ids.append(rid)
+        if allowed_alias_ids:
+            parts.append(f"{var}.id IN $__scoped_alias_ids")
+            params["__scoped_alias_ids"] = sorted(set(allowed_alias_ids))
+    if not parts:
+        return "", {}
+    return (
+        f"(({' OR '.join(parts)}) AND "
+        f"({var}.id IN $__scoped_visible_ids))",
+        params,
+    )
+
+
+def _scope_filter_holder_ids(
+    g,
+    label: str,
+    holder_ids: list,
+    *,
+    name: str,
+    name_props: tuple = ("name",),
+    also: tuple = (),
+    alias_of: tuple = (),
+    case_insensitive: bool = False,
+) -> list:
+    """Filter name-holder ids through the active visibility scope (#17495).
+
+    Hidden holders are withheld, and a visible holder matched ONLY through a
+    hidden-source alias is dropped (a write-path existence oracle). Fail closed
+    when the scope is active and props cannot be read.
+    """
+    try:
+        from .ep_visibility import resolve_visible_ids
+    except Exception:
+        return []
+    try:
+        vis = resolve_visible_ids()
+    except Exception:
+        return []
+    if vis is None:
+        return list(holder_ids)
+    visible = vis if isinstance(vis, frozenset) else frozenset(vis)
+    try:
+        from .entity_visibility import filter_scoped_entity_payload
+        from .ep_visibility import is_id_visible
+    except Exception:
+        return []
+    spellings = [s for s in (name, *also) if isinstance(s, str) and s]
+    alias_spellings = [s for s in alias_of if isinstance(s, str) and s]
+    id_set = {
+        str(h) for h in holder_ids
+        if h is not None and is_id_visible(str(h), visible)
+    }
+    props_by_id: dict[str, dict] = {}
+    if id_set:
+        try:
+            rows = g.query(
+                f"MATCH (n:{label}) WHERE n.id IN $ids RETURN n.id, properties(n)",
+                params={"ids": sorted(id_set)},
+            ).result_set
+        except Exception:
+            return []
+        for row in rows or ():
+            if len(row) >= 2 and isinstance(row[0], str) and isinstance(row[1], dict):
+                props_by_id[row[0]] = dict(row[1])
+    out: list = []
+    for holder in holder_ids:
+        if holder is None:
+            # An id-less holder has no identity to check against the scope;
+            # fail closed and drop it while a visibility scope is active.
+            continue
+        sid = str(holder)
+        if not is_id_visible(sid, visible):
+            continue
+        raw_props = props_by_id.get(sid)
+        if raw_props is None:
+            continue
+        try:
+            filtered = filter_scoped_entity_payload(
+                raw_props, visible_ids=visible, entity=True)
+        except Exception:
+            continue
+        matched = False
+        for prop in name_props:
+            val = raw_props.get(prop)
+            if not isinstance(val, str):
+                continue
+            for spelling in spellings:
+                if case_insensitive:
+                    if val.casefold() == spelling.casefold():
+                        matched = True
+                        break
+                elif val == spelling:
+                    matched = True
+                    break
+            if matched:
+                break
+        if not matched and alias_spellings:
+            vis_aliases = filtered.get("aliases")
+            if isinstance(vis_aliases, str):
+                vis_aliases = [vis_aliases]
+            if isinstance(vis_aliases, (list, tuple)):
+                for alias in vis_aliases:
+                    if not isinstance(alias, str):
+                        continue
+                    for spelling in alias_spellings:
+                        if alias == spelling:
+                            matched = True
+                            break
+                    if matched:
+                        break
+        if matched:
+            out.append(holder)
+    return out
 
 
 def _name_holder_ids(g, label: str, name: str, *,
@@ -1316,7 +1535,11 @@ def _name_holder_ids(g, label: str, name: str, *,
         f"{live_pred}"
         "RETURN n.id",
         params=params).result_set
-    return [r[0] for r in rows]
+    ids = [r[0] for r in rows]
+    return _scope_filter_holder_ids(
+        g, label, ids, name=name, name_props=name_props,
+        also=also, alias_of=alias_of, case_insensitive=case_insensitive,
+    )
 
 
 def all_name_holder_ids(g, label: str, name: str, *,

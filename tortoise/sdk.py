@@ -8528,9 +8528,10 @@ def _successor_named_by(props: dict) -> bool:
 # ── #9964: the kind decides the layer ──────────────────────────────────────
 #
 # ONE authority answers "which layer does this kind belong to?"
-# (``kind_layers``, derived from the classifier's CATALOG-UNION section partition
-# — a superset of any graph-gated one, see ``kind_layers.section_of`` — plus the
-# §5 vocabularies). Before this, the SDK doors labelled a node from their own
+# (``kind_layers``, derived from the classifier's section partition — the graph's
+# installed-pack gate is threaded through the write doors (#5163), see
+# ``kind_layers.section_of`` — plus the §5 vocabularies). Before this, the SDK
+# doors labelled a node from their own
 # ``type`` ARGUMENT and never looked at the kind, while the classifier's
 # ``entity`` partition and the two write lanes that route by kind
 # (``is_subject_kind``) said something else — MEASURED at ``4c797596d``:
@@ -8669,7 +8670,8 @@ def _door_relayed_props(etype: str, item: dict) -> dict:
     return relayed
 
 
-def _landing_entity_label(etype: str, props: dict) -> str | None:
+def _landing_entity_label(etype: str, props: dict, *,
+                          installed_namespaces=None) -> str | None:
     """The label an ENTITY item's write actually LANDS on — ``"Subject"``/
     ``"Object"`` (``None`` for anything that is neither).
 
@@ -8694,7 +8696,9 @@ def _landing_entity_label(etype: str, props: dict) -> str | None:
     write).
     """
     try:
-        probe = _kind_layer_note(etype, _door_relayed_props(etype, props))[0]
+        probe = _kind_layer_note(
+            etype, _door_relayed_props(etype, props),
+            installed_namespaces=installed_namespaces)[0]
     except Exception:  # noqa: BLE001, RUF100 — probe only, never refuses a write
         probe = etype
     return _ENTITY_LAYER_LABEL.get(probe) or _ENTITY_LAYER_LABEL.get(etype)
@@ -8969,7 +8973,8 @@ def _landed_entity_facts(reply: dict | None, door_layer: str,
     return door_layer, declared_kind
 
 
-def _kind_layer_note(t: str, props: dict) -> tuple[str, dict | None]:
+def _kind_layer_note(t: str, props: dict, *,
+                     installed_namespaces=None) -> tuple[str, dict | None]:
     """Route/annotate an ENTITY write by the kind it names (#9964).
 
     Returns ``(entity_type, note)``. ``note`` is ``None`` when the write is
@@ -8977,11 +8982,10 @@ def _kind_layer_note(t: str, props: dict) -> tuple[str, dict | None]:
     ``{"code", "kind", "layer" (requested), "actual" (declaring layers)}``
     for the caller to materialize as an advisory once the node id exists.
 
-    ⚠️ It reads the CATALOG-UNION partition, not this graph's: the graph gate
-    is not threaded through (see ``kind_layers.section_of``), so a pack that
-    ``packs/`` carries but this graph has not installed can still decide a
-    label. Anything that states this answer IS the classifier's own partition
-    is stating more than the code does.
+    ``installed_namespaces`` (#5163) is the graph's installed-pack gate: a
+    pack the catalog carries but this graph does not install contributes no
+    section and cannot decide a label. ``None`` = catalog union (catalog-level
+    callers and direct helper use).
 
     MUTATES ``props`` on the ONE routable case: every layer spelling the write
     named is removed and the kind is re-declared under the routed layer's
@@ -8997,12 +9001,13 @@ def _kind_layer_note(t: str, props: dict) -> tuple[str, dict | None]:
         return t, None
     if t not in ENTITY_LAYERS:
         # Event door (the document door's kind is a Source genre, not a layer).
-        return t, _first_layer_mismatch(named, t)
+        return t, _first_layer_mismatch(
+            named, t, installed_namespaces=installed_namespaces)
     # 1. Kinds that belong EXCLUSIVELY to one entity layer ROUTE the label — the
     #    kind is the decision, the door's `type` was only a hint. The authority is
-    #    `kind_layers.routing_layers` (the classifier's CATALOG-UNION section —
-    #    no graph gate, so a SUPERSET of this graph's; see
-    #    `kind_layers.section_of` — plus the §5 Subject
+    #    `kind_layers.routing_layers` (the classifier's section partition, gated
+    #    on this graph's installed pack set via `installed_namespaces` (#5163) —
+    #    see `kind_layers.section_of` — plus the §5 Subject
     #    vocabulary), NOT the write-gate vocabularies — see that function for the
     #    P1 that ruled the latter out. Every named
     #    kind must be THE SAME kind, so a write that names two different layers
@@ -9016,7 +9021,8 @@ def _kind_layer_note(t: str, props: dict) -> tuple[str, dict | None]:
     #    fit, and `named` is ordered by ``_KIND_PROP_SPELLINGS``'s dict iteration,
     #    so the survivor was an accident of declaration order. Such a write is
     #    REPORTED instead: nothing is dropped, nothing is rewritten.
-    routes = [entity_route(kind) for _layer, _spelling, kind in named]
+    routes = [entity_route(kind, installed_namespaces=installed_namespaces)
+              for _layer, _spelling, kind in named]
     named_kinds = {kind for _layer, _spelling, kind in named}
     target = (routes[0]
               if routes and all(r == routes[0] for r in routes)
@@ -9080,11 +9086,13 @@ def _kind_layer_note(t: str, props: dict) -> tuple[str, dict | None]:
                            f"asked for")}
     # 2. A kind declared only on other layer(s) cannot be re-routed here: report
     #    it (warn-not-block) and let the write land as asked.
-    return t, _first_layer_mismatch(named, t)
+    return t, _first_layer_mismatch(
+        named, t, installed_namespaces=installed_namespaces)
 
 
 def _first_layer_mismatch(named: list[tuple[str, str, str]],
-                          layer: str) -> dict | None:
+                          layer: str, *,
+                          installed_namespaces=None) -> dict | None:
     """The first named kind that ``layer`` does not declare, as a note.
 
     ``None`` when the layer declares every named kind (including the §5
@@ -9096,7 +9104,8 @@ def _first_layer_mismatch(named: list[tuple[str, str, str]],
     if layer not in LAYERS:
         return None
     for _named_layer, _spelling, kind in named:
-        others = undeclared_on(kind, layer)
+        others = undeclared_on(
+            kind, layer, installed_namespaces=installed_namespaces)
         if others:
             return {"code": "kind_other_layer", "kind": kind,
                     "layer": layer, "actual": others}
@@ -10714,6 +10723,23 @@ def _sanitize_props(props: dict, *, reject_id: bool = False,
         if _rendered_names_present(props, (key,)):
             raise ValueError(
                 f"{key!r} is a server-managed field and cannot be set via props."
+            )
+    from .entity_visibility import (
+        ENTITY_PROVENANCE_WRITE_PROPS as _ep_write_props,
+    )
+    from .entity_visibility import (
+        is_internal_entity_provenance_write as _internal_ep_write,
+    )
+
+    if not _internal_ep_write():
+        _managed_prov = sorted({
+            k for k in _ep_write_props
+            if _rendered_names_present(props, (k,))
+        })
+        if _managed_prov:
+            raise ValueError(
+                f"{_managed_prov!r} are server-managed provenance fields and "
+                "cannot be set via props (#17495)."
             )
     # #10017 R2 (review P1-2): `cache_tier` is the record's PLACEMENT
     # declaration — the row's own statement of which store it is for — and a
@@ -16640,6 +16666,45 @@ def _installed_namespaces_for_gate(sdk) -> frozenset[str] | None:
     return graph_installed_namespaces(sdk)
 
 
+def _advisory_installed_namespaces(sdk) -> frozenset[str] | None:
+    """Installed-pack gate for ADVISORY/probe paths — never raises (#1934).
+
+    A graph that is bound but unreachable must not refuse a write from an
+    advisory read; degrades to the catalog union (no gate), the pre-#5163
+    posture, with a loud warning so the outage is still visible.
+    """
+    try:
+        return _installed_namespaces_for_gate(sdk)
+    except Exception as exc:  # noqa: BLE001, RUF100 — advisory must never raise
+        _logger.warning(
+            "advisory installed-pack gate could not be read (%s: %s) — "
+            "kind<->layer advisories fall back to the catalog union (no gate) "
+            "and no write is refused",
+            type(exc).__name__, exc)
+        return None
+
+
+def _props_name_pack_kind(props: dict) -> bool:
+    """True when ``props`` carries a namespaced (non-core) layer kind.
+
+    The installed-pack gate (#5163) is only relevant to a pack-spelled kind; a
+    core or bare kind is never gated, so the advisory path skips the graph read
+    for the overwhelming majority of writes.
+    """
+    from tortoise.pack_state import _KIND_PROP_SPELLINGS
+
+    for spelling, canonical in _KIND_PROP_SPELLINGS.items():
+        if canonical not in _LAYER_KIND_PROPS or spelling not in props:
+            continue
+        value = props.get(spelling)
+        if not isinstance(value, str) or not value.strip():
+            continue
+        norm = value.strip()
+        if ":" in norm and not norm.startswith("core:"):
+            return True
+    return False
+
+
 def _read_stored_number(value, default):
     """Coerce a STORED numeric property for display/sorting; never raise (#6151).
 
@@ -16791,6 +16856,109 @@ _ROW_VECTOR_PROPS = (
 )
 
 
+def _filter_scoped_entity_search_ids(graph, label, ids, query, visible_ids):
+    """Drop entity hits whose only match was a hidden-source alias (#17495).
+
+    Entity FTS indexes ``name`` + ``_aliasText``. Under an active caller scope a
+    query that matches only a private alias must not surface the shared entity
+    (an existence side-channel). Keep a hit when any query token matches the
+    caller-visible name/canonical/aliases, or when the query did not match the
+    alias mirror at all (e.g. a vector/structural leg). Fail closed when the
+    entity's props cannot be read.
+    """
+    import re as _re
+
+    from .entity_visibility import filter_scoped_entity_payload
+    from .ep_visibility import is_id_visible
+
+    query_text = str(query or "").casefold()
+    tokens = [t for t in _re.findall(r"[^\W_]+", query_text, flags=_re.UNICODE) if t]
+    visible = visible_ids if isinstance(visible_ids, frozenset) else frozenset(visible_ids)
+    clean_ids = [str(i) for i in ids if isinstance(i, str) and i and i in visible]
+    if not clean_ids:
+        return []
+    try:
+        rows = graph.ro_query(
+            f"MATCH (n:{label}) WHERE n.id IN $ids RETURN n.id, properties(n)",
+            params={"ids": clean_ids},
+        ).result_set
+    except Exception:
+        return []
+    by_id: dict[str, dict] = {}
+    for row in rows or ():
+        if len(row) >= 2 and isinstance(row[0], str) and isinstance(row[1], dict):
+            by_id[row[0]] = dict(row[1])
+    def _search_terms(text: str) -> set[str] | None:
+        terms = {
+            t.casefold()
+            for t in _re.findall(r"[^\W_]+", text, flags=_re.UNICODE)
+            if t
+        }
+        try:
+            from .sparse import or_query_terms as _or_query_terms
+            _oq, _ = _or_query_terms(text, keep_numeric=True)
+            terms.update(
+                str(t).casefold() for t in (_oq or ()) if t
+            )
+        except Exception:
+            return None
+        return terms
+
+    expanded_query = _search_terms(query_text)
+    if expanded_query is None:
+        # Tokenization failure must fail closed, not degrade to regex-only
+        # comparison (which misses hidden identifier composites) (#17495).
+        return []
+    out: list[str] = []
+    for eid in clean_ids:
+        props = by_id.get(eid)
+        if props is None or not is_id_visible(eid, visible):
+            continue
+        filtered = filter_scoped_entity_payload(
+            props, visible_ids=visible, entity=True)
+        aliases = filtered.get("aliases")
+        visible_text = " ".join(str(x) for x in (
+            props.get("name") or "",
+            props.get("canonical_name") or "",
+            props.get("content") or "",
+            props.get("title") or "",
+            *(aliases if isinstance(aliases, list) else []),
+        )).casefold()
+        raw_aliases = props.get("aliases")
+        full_alias_text = " ".join(
+            str(x) for x in (
+                props.get("_aliasText") or "",
+                raw_aliases if isinstance(raw_aliases, list) else (raw_aliases or ""),
+            )
+        ).casefold()
+        q_raw = query_text.strip()
+        if not tokens:
+            # A punctuation/symbol-only query carries no token to compare:
+            # surface only when it plainly matches a visible spelling, else
+            # fail closed (hidden non-Latin/symbol aliases hit this arm).
+            if q_raw and q_raw in visible_text:
+                out.append(eid)
+            continue
+        visible_tokens = _search_terms(visible_text)
+        full_tokens = _search_terms(full_alias_text)
+        if visible_tokens is None or full_tokens is None:
+            continue
+        hidden_tokens = full_tokens - visible_tokens
+        if any(t in hidden_tokens for t in expanded_query):
+            continue
+        out.append(eid)
+    return out
+
+
+def _publish_entity_payload(payload):
+    """Final read-boundary filter for an entity echo (EP + scoped identity fields)."""
+    if not isinstance(payload, dict):
+        return payload
+    from .ep_visibility import resolve_visible_ids, strip_internal_ep_props
+
+    return strip_internal_ep_props(payload, visible_ids=resolve_visible_ids())
+
+
 def _drop_vector_props(
     row: dict,
     *,
@@ -16815,12 +16983,13 @@ def _drop_vector_props(
     """
     if not isinstance(row, dict):
         return row
-    from .ep_visibility import internal_ep_props_to_strip, strip_raw_source_fields
-    _drop_keys = _ROW_VECTOR_PROPS + tuple(internal_ep_props_to_strip(visible_ids))
-    cleaned = row
-    if any(k in row for k in _drop_keys):
-        cleaned = {k: v for k, v in row.items() if k not in _drop_keys}
-    return strip_raw_source_fields(cleaned)
+    from .ep_visibility import strip_internal_ep_props
+    _stripped = row
+    if any(k in row for k in _ROW_VECTOR_PROPS):
+        _stripped = {k: v for k, v in row.items() if k not in _ROW_VECTOR_PROPS}
+    # Strip internal EP props AND scope-filter entity identity fields
+    # (aliases/_aliasText/targets/receipts) for every served row shape (#17495).
+    return strip_internal_ep_props(_stripped, visible_ids=visible_ids)
 
 
 #: `read_ledger.ENTITY_TYPE_TO_LABEL` mirrored for the two aliases that are not
@@ -20886,7 +21055,7 @@ class TortoiseSDK:
             "corrected_by_id", "corrected_by", "superseded_by", "supersededBy",
             "entity_id", "eventId", "operator_id", "mitigates_operator_id",
             "dedup_target_id", "member_id", "set_id", "src", "dst",
-            "from_id", "to_id", "url",
+            "from_id", "to_id", "url", "merged_id", "survivor_id",
         )
         _LIST_ID_KEYS = ("target_ids", "operator_ids", "member_ids", "point_ids")
         _OP_EVENT_TYPES = frozenset({
@@ -20936,18 +21105,123 @@ class TortoiseSDK:
                     op_ids.append(oid)
             return refs, op_ids
 
-        def _sanitize_event(ev_dict: dict) -> dict:
+        def _event_prov_maps(payload: dict) -> tuple[object, object]:
+            from .entity_visibility import (
+                encode_alias_sources,
+                encode_external_id_sources,
+                merge_alias_source_map,
+                merge_external_id_source_map,
+                parse_alias_sources,
+                parse_external_id_sources,
+            )
+
+            alias_records: list[dict] = []
+            ext_records: list[dict] = []
+            for rid in (payload.get("survivor_id"), payload.get("merged_id")):
+                if not isinstance(rid, str) or not is_id_visible(rid, _vis):
+                    continue
+                rows = []
+                for label in ("Object", "Subject"):
+                    try:
+                        rows = proj.g.ro_query(
+                            f"MATCH (n:{label} {{id:$id}}) "
+                            "RETURN n.aliasSources, n.externalIdSources",
+                            params={"id": rid},
+                        ).result_set
+                    except Exception:
+                        rows = []
+                    if rows:
+                        break
+                if not rows:
+                    continue
+                a_raw, e_raw = rows[0][0], rows[0][1]
+                for a_rec in parse_alias_sources(a_raw):
+                    alias_records = merge_alias_source_map(
+                        alias_records,
+                        {a_rec["alias"]: a_rec.get("sources") or []})
+                for e_rec in parse_external_id_sources(e_raw):
+                    ext_records = merge_external_id_source_map(
+                        ext_records,
+                        {(e_rec["provider"], e_rec["id"]):
+                         e_rec.get("sources") or []})
+            return (
+                encode_alias_sources(alias_records) if alias_records else None,
+                encode_external_id_sources(ext_records) if ext_records else None,
+            )
+
+        def _sanitize_merge_payload(ev_type: str, payload: dict) -> dict | None:
+            from .entity_visibility import (
+                alias_key,
+                alias_source_map,
+                external_id_source_map,
+                filter_scoped_merge_receipt,
+                sources_visible,
+            )
+
+            alias_src, ext_src = _event_prov_maps(payload)
+            if ev_type == "EntityMerged":
+                return filter_scoped_merge_receipt(
+                    payload, _vis, alias_sources=alias_src,
+                    external_id_sources=ext_src,
+                )
+            if ev_type == "EntityMergeReversed":
+                out = dict(payload)
+                amap = alias_source_map(alias_src)
+                emap = external_id_source_map(ext_src)
+                if isinstance(out.get("removed_aliases"), list):
+                    out["removed_aliases"] = [
+                        a for a in out["removed_aliases"]
+                        if isinstance(a, str)
+                        and sources_visible(amap.get(alias_key(a)), _vis)
+                    ]
+                if isinstance(out.get("removed_external_ids"), list):
+                    out["removed_external_ids"] = [
+                        r for r in out["removed_external_ids"]
+                        if isinstance(r, dict)
+                        and sources_visible(emap.get((
+                            str(r.get("provider") or "").strip().lower(),
+                            str(r.get("id") or "").strip(),
+                        )), _vis)
+                    ]
+                if isinstance(out.get("restored_dependents"), list):
+                    out["restored_dependents"] = [
+                        d for d in out["restored_dependents"]
+                        if isinstance(d, str) and is_id_visible(d, _vis)
+                    ]
+                if isinstance(out.get("repointed_edges"), list):
+                    kept_edges = []
+                    for edge in out["repointed_edges"]:
+                        if not isinstance(edge, dict):
+                            continue
+                        peer = edge.get("peer_id")
+                        if not (isinstance(peer, str)
+                                and is_id_visible(peer, _vis)):
+                            continue
+                        kept_edges.append({
+                            k: v for k, v in edge.items() if k != "edge_props"
+                        })
+                    out["repointed_edges"] = kept_edges
+                return out
+            return None
+
+        def _sanitize_event(ev_dict: dict) -> dict | None:
             out_ev = dict(ev_dict)
             payload = out_ev.get("payload")
             if isinstance(payload, dict):
                 clean_payload = strip_internal_ep_props(payload, visible_ids=_vis)
-                for nested_key in ("point", "operator"):
+                for nested_key in ("point", "operator", "state"):
                     if isinstance(clean_payload.get(nested_key), dict):
                         if clean_payload is payload:
                             clean_payload = dict(clean_payload)
                         clean_payload[nested_key] = strip_internal_ep_props(
-                            clean_payload[nested_key], visible_ids=_vis,
+                            dict(clean_payload[nested_key]), visible_ids=_vis,
                         )
+                ev_type = str(out_ev.get("type") or "")
+                if ev_type in ("EntityMerged", "EntityMergeReversed"):
+                    clean_payload = _sanitize_merge_payload(
+                        ev_type, clean_payload)
+                    if clean_payload is None:
+                        return None
                 out_ev["payload"] = clean_payload
             return out_ev
 
@@ -20980,7 +21254,10 @@ class TortoiseSDK:
                     continue
                 if any(oid in ops_with_hidden for oid in oids):
                     continue
-                filtered_evs.append(_sanitize_event(ev))
+                _sanitized_ev = _sanitize_event(ev)
+                if _sanitized_ev is None:
+                    continue
+                filtered_evs.append(_sanitized_ev)
                 if len(filtered_evs) >= limit:
                     break
             scan_after = last
@@ -26219,9 +26496,14 @@ class TortoiseSDK:
         # write that landed before it existed — and the pack-manifest compile is
         # a real source of such a raise (see `kind_layers.section_of`).
         try:
+            _point_kind = str(props.get("pointKind") or kind)
+            _layer_gate = (
+                _advisory_installed_namespaces(self)
+                if ":" in _point_kind and not _point_kind.strip().startswith("core:")
+                else None)
             _layer_note = _first_layer_mismatch(
-                [("point", "pointKind", str(props.get("pointKind") or kind))],
-                "point")
+                [("point", "pointKind", _point_kind)],
+                "point", installed_namespaces=_layer_gate)
         except Exception as _layer_exc:  # noqa: BLE001, RUF100 — advisory must never raise
             _logger.warning(
                 "create_point: the kind<->layer advisory could not be computed "
@@ -31005,6 +31287,7 @@ class TortoiseSDK:
         from tortoise.extractor_v2 import HOLD_VETOED as _HOLD_VETOED
 
         _payload_entities = payload.get("entities", []) or []
+        _section_gate_cache: list = []
         _kind_refs: list[dict | None] = []
         for _ent in _payload_entities:
             if not isinstance(_ent, dict):
@@ -31059,7 +31342,13 @@ class TortoiseSDK:
                     and _endpoint_fold_hits(name, _event_folds)):
                 from tortoise.kind_layers import section_of
 
-                if section_of(_ekind) == "events" or section_of(f"core:{_ekind}") == "events":
+                if not _section_gate_cache:
+                    _section_gate_cache.append(
+                        _advisory_installed_namespaces(self))
+                _section_gate = _section_gate_cache[0]
+                if (section_of(_ekind, installed_namespaces=_section_gate) == "events"
+                        or section_of(f"core:{_ekind}",
+                                      installed_namespaces=_section_gate) == "events"):
                     warnings.append(
                         f"entity '{name[:60]}' also emitted in events[] — "
                         "not duplicated as an Object")
@@ -31085,6 +31374,7 @@ class TortoiseSDK:
                         **({"subjectKind": _ekind} if _ekind is not None else {}),
                         **({"aliases": _aliases_for_name}
                            if _aliases_for_name else {}),
+                        _provenance_source_url=source_key,
                         is_episodic=False)
                 else:
                     _written = self.create_entity(
@@ -31092,6 +31382,7 @@ class TortoiseSDK:
                         **({"objectKind": _ekind} if _ekind is not None else {}),
                         **({"aliases": _aliases_for_name}
                            if _aliases_for_name else {}),
+                        _provenance_source_url=source_key,
                         is_episodic=False)
                 # #11237: the S5 Job 1 relation write leg needs the GRAPH id
                 # each emitted entity resolved to — a relation names two
@@ -31227,7 +31518,10 @@ class TortoiseSDK:
                         str(_row.get("name") or ""),
                         filter_generic=False):
                     continue
-                self.update_knowledge(_rid, aliases=_union)
+                self.update_knowledge(
+                    _rid, aliases=_union,
+                    _provenance_source_url=source_key,
+                )
             except Exception as exc:  # noqa: BLE001, RUF100 — warning-grade
                 # An alias is a courtesy lookup key; losing one must never fail a
                 # capture whose entities and claims are already written. NAMED,
@@ -31575,7 +31869,7 @@ class TortoiseSDK:
                             # DISTINCT carriers this disposition protects still
                             # both keep their edge.
                             _space, _space_params = name_key_space_same_entity(
-                                "o", _n)
+                                "o", _n, graph=proj.g, labels=("Object",))
                             if _subject_fold_only and _space:
                                 # Exact spelling only — the reference IS the
                                 # subject channel's name in the writer's key
@@ -33982,6 +34276,7 @@ class TortoiseSDK:
                          invalid_at: str | None = None,
                          corrected_by_id: str | None = None,
                          annotation: dict | None = None,
+                         _provenance_source_url: str | None = None,
                          **props) -> dict:
         """Change what a stored thing says — **a node or a link** — or retract it.
 
@@ -34163,7 +34458,8 @@ class TortoiseSDK:
         # absorbed door used, so the container's behaviour IS the door's.
         with _cache_fold_denial_scope():
             return self._update_entity_any(
-                id, _stamp_updated_at=not _updated_at_stamp_suppressed.get(),
+                id, _provenance_source_url=_provenance_source_url,
+                _stamp_updated_at=not _updated_at_stamp_suppressed.get(),
                 **props)
 
     @_embed_seam.mark_interactive_write
@@ -40120,7 +40416,7 @@ class TortoiseSDK:
             # reported "no decisions" about a topic it had just resolved. The
             # uniqueness excuse in the census was a different question: unique is
             # not the same as spelled-this-way.
-            _space, _space_params = name_key_space_same_entity("o", topic)
+            _space, _space_params = name_key_space_same_entity("o", topic, graph=proj.g, labels=("Object",))
             if not _space:  # pragma: no cover - the resolver refuses a blank
                 return []
             entity_predicate = (
@@ -40367,6 +40663,12 @@ class TortoiseSDK:
             # pending queue — the same contract as the content branch, without a
             # second filter that would silently disagree with the first.
             return entity_candidates(proj.g, limit=limit)
+        from .ep_visibility import is_id_visible, resolve_visible_ids
+
+        try:
+            _vis = resolve_visible_ids()
+        except Exception:
+            return []
         if candidate_type == "content":
             rows = proj.g.query(
                 "MATCH (n:Point) "
@@ -40378,14 +40680,21 @@ class TortoiseSDK:
             ).result_set
             out = []
             for (props,) in rows:
+                _cid = props.get("id")
+                _tid = props.get("dedup_target_id")
+                if _vis is not None and not (
+                    is_id_visible(_cid, _vis)
+                    and is_id_visible(_tid, _vis)
+                ):
+                    continue
                 out.append({
-                    "id": props.get("id"),
+                    "id": _cid,
                     "content": props.get("content"),
                     "pointKind": props.get("pointKind"),
                     "method": props.get("dedup_method"),
                     "similarity": props.get("dedup_similarity"),
-                    "target_id": props.get("dedup_target_id"),
-                    "existing_id": props.get("dedup_target_id"),  # §6.1 alias
+                    "target_id": _tid,
+                    "existing_id": _tid,  # §6.1 alias
                     "candidate_type": "content",
                     "status": props.get("dedup_reviewed") or "pending",
                     "batch_id": props.get("batch_id"),
@@ -40403,12 +40712,19 @@ class TortoiseSDK:
         ).result_set
         out = []
         for (props,) in rows:
+            _cid = props.get("id")
+            _tid = props.get("temporal_target_id")
+            if _vis is not None and not (
+                is_id_visible(_cid, _vis)
+                and is_id_visible(_tid, _vis)
+            ):
+                continue
             out.append({
-                "id": props.get("id"),
+                "id": _cid,
                 "content": props.get("content"),
                 "pointKind": props.get("pointKind"),
-                "target_id": props.get("temporal_target_id"),
-                "existing_id": props.get("temporal_target_id"),
+                "target_id": _tid,
+                "existing_id": _tid,
                 "replacement": bool(props.get("temporal_replacement")),
                 "candidate_type": "temporal",
                 "status": props.get("temporal_reviewed") or "pending",
@@ -40507,6 +40823,19 @@ class TortoiseSDK:
             if ent_rows:
                 break
         if ent_rows:
+            from .ep_visibility import is_id_visible, resolve_visible_ids
+
+            _vis = resolve_visible_ids()
+            if _vis is not None:
+                _eprops = ent_rows[0][1] or {}
+                _eids = [
+                    v for v in (
+                        _eprops.get("id"), _eprops.get("eventId"),
+                        _eprops.get("url"), candidate_id,
+                    ) if isinstance(v, str) and v
+                ]
+                if _eids and not any(is_id_visible(v, _vis) for v in _eids):
+                    raise ValueError(f"No point {candidate_id!r}")
             _entity_verdict = self._approve_entity_merge(
                 candidate_id, action, ent_rows[0], target_id=target_id)
             # `None` = "this id is an entity, but there is no entity verdict and it
@@ -40521,6 +40850,27 @@ class TortoiseSDK:
         if not rows:
             raise ValueError(f"No point {candidate_id!r}")
         props = rows[0][0]
+        try:
+            from .ep_visibility import (
+                is_id_visible as _is_pt_visible,
+            )
+            from .ep_visibility import (
+                resolve_visible_ids as _resolve_pt_vis,
+            )
+            _pt_vis = _resolve_pt_vis()
+        except Exception:
+            raise ValueError(f"No point {candidate_id!r}") from None
+        if _pt_vis is not None:
+            _peids = [
+                v for v in (
+                    props.get("id"), props.get("eventId"),
+                    props.get("url"), candidate_id,
+                ) if isinstance(v, str) and v
+            ]
+            if not _peids or not any(
+                _is_pt_visible(v, _pt_vis) for v in _peids
+            ):
+                raise ValueError(f"No point {candidate_id!r}")
         is_temporal = bool(props.get("temporal_candidate"))
         if not (props.get("dedup_candidate") or is_temporal
                 or target_id is not None):
@@ -40536,6 +40886,10 @@ class TortoiseSDK:
                 "wired at promotion and cannot take a forced target_id "
                 "(#15708); use the dedup/entity surface for a forced merge")
         if is_temporal:
+            _temporal_target = props.get("temporal_target_id")
+            if (_pt_vis is not None and _temporal_target is not None
+                    and not _is_pt_visible(str(_temporal_target), _pt_vis)):
+                raise ValueError(f"No point {candidate_id!r}")
             # Temporal candidates: mark reviewed; the wire/supersede happens
             # at promotion (live-prior rule — never draft→live wiring).
             # Idempotent: re-approving with the SAME action is a no-op (no
@@ -40564,6 +40918,9 @@ class TortoiseSDK:
                     "deferred_to_promotion": action == "merge",
                     "target_id": props.get("temporal_target_id")}
         target_id = target_id or props.get("dedup_target_id")
+        if (_pt_vis is not None and target_id is not None
+                and not _is_pt_visible(str(target_id), _pt_vis)):
+            raise ValueError(f"No point {candidate_id!r}")
         if action == "merge" and target_id:
             # ── #15708: the survivor must be a MERGEABLE Point ──
             # ⛔ GATED ON `target_id`, NOT on `forced` (review P2): the alias
@@ -40632,6 +40989,7 @@ class TortoiseSDK:
             else:
                 deferred = True  # wired at promotion (Variant C)
         preserved: list[str] = []
+        _preserved_sources: str | None = None
         if action == "merge" and target_id:
             # ── #15708: KEEP THE WORDING THE USER MERGED AWAY ──
             # Runs on BOTH merge doors — a forced `target_id` and a reviewer
@@ -40641,24 +40999,35 @@ class TortoiseSDK:
             # candidate keeps its own text (`apply_entity_merge`'s
             # non-destructive rule, `#12047`/`#783`), so lineage is preserved and
             # nothing is deleted.
-            preserved = self._preserve_point_merge_alias(target_id, props)
+            preserved, _preserved_sources = self._preserve_point_merge_alias(
+                target_id, props)
         if action == "reject":
             self._emit_event("DedupeRejected", point=self._get_point(candidate_id))
         else:
             self._emit_event("DedupeRecorded", point=self._get_point(candidate_id))
+        _preserved_out = preserved
+        if preserved and _pt_vis is not None:
+            from .entity_visibility import filter_scoped_entity_payload
+            _pf = filter_scoped_entity_payload(
+                {"aliases": preserved, "aliasSources": _preserved_sources},
+                visible_ids=_pt_vis, entity=True,
+            )
+            _preserved_out = list(_pf.get("aliases") or [])
         return {"candidate_id": candidate_id, "action": action,
                 "wired": wired, "deferred_to_promotion": deferred,
                 "target_id": target_id,
-                **({"aliases": preserved} if preserved else {})}
+                **({"aliases": _preserved_out} if _preserved_out else {})}
 
     @staticmethod
-    def _aliases_decoration(row) -> dict:
+    def _aliases_decoration(row, *, alias_sources=None) -> dict:
         """``{"aliases": [...]}`` for an entity hit row whose last column is it.
 
         ``(#15708)`` Additive and absent-when-empty, the same rule the capture
         receipt uses. Never char-splits a bare-string array: a pre-#15708 graph
         may hold one (``aliases`` is undeclared-but-writable), and iterating it
-        would return ``["T", "h", "e", …]`` to a caller.
+        would return ``["T", "h", "e", …]`` to a caller. Under an active
+        caller-visibility scope, aliases contributed by hidden sources are
+        withheld through the shared entity field filter (#17495).
         """
         if len(row) <= 5 or not row[5]:
             return {}
@@ -40666,10 +41035,19 @@ class TortoiseSDK:
         if isinstance(stored, str):
             stored = [stored]
         aliases = [a for a in stored if isinstance(a, str) and a]
-        return {"aliases": aliases} if aliases else {}
+        if not aliases:
+            return {}
+        from .entity_visibility import filter_scoped_entity_payload
+
+        filtered = filter_scoped_entity_payload(
+            {"aliases": aliases, "aliasSources": alias_sources},
+            entity=True,
+        )
+        kept = filtered.get("aliases") or []
+        return {"aliases": kept} if kept else {}
 
     def _preserve_point_merge_alias(self, survivor_id: str,
-                                    candidate_props: dict) -> list[str]:
+                                    candidate_props: dict) -> tuple[list[str], str | None]:
         """Union a merged-away claim's text into the survivor's ``aliases[]``.
 
         ``#15708``'s Point half. Automatic paraphrase folding writes ZERO aliases
@@ -40681,6 +41059,11 @@ class TortoiseSDK:
         a rebuild loses — so the write goes through ``_journal_entity_mutation``
         with the same values it applied, exactly as ``apply_entity_merge`` does
         for entities.
+
+        Returns ``(aliases, alias_sources)``: the merge-contributed wording is
+        tagged with the candidate's source scope (#17495), so a scoped caller
+        who can see the survivor but not the candidate's sources never reads the
+        merged-away text.
         """
         from .alias_policy import (
             derive_alias_text,
@@ -40689,13 +41072,14 @@ class TortoiseSDK:
 
         proj = self._get_proj()
         rows = proj.g.ro_query(
-            "MATCH (n:Point {id:$id}) RETURN n.content, n.aliases",
+            "MATCH (n:Point {id:$id}) RETURN n.content, n.aliases, n.aliasSources",
             params={"id": survivor_id},
         ).result_set
         if not rows:
-            return []
+            return [], None
         survivor_content = rows[0][0] or ""
         existing = rows[0][1]
+        existing_sources_raw = rows[0][2] if len(rows[0]) > 2 else None
         incoming = [candidate_props.get("content") or ""]
         if isinstance(candidate_props.get("aliases"), (list, tuple)):
             incoming.extend(candidate_props.get("aliases") or [])
@@ -40704,15 +41088,64 @@ class TortoiseSDK:
         new_aliases = union_point_merge_aliases(
             existing, incoming, canonical_content=survivor_content)
         if not new_aliases:
-            return []
+            return [], None
         alias_text = derive_alias_text(new_aliases)
+        from .entity_visibility import (
+            ALIAS_SOURCE_PROP,
+            alias_key,
+            alias_source_map,
+            collect_entity_scope_ids,
+            encode_alias_sources,
+            merge_alias_source_map,
+        )
+
+        existing_keys = {
+            alias_key(a) for a in (
+                existing if isinstance(existing, (list, tuple)) else [existing]
+            ) if isinstance(a, str) and a
+        }
+        existing_sources = alias_source_map(existing_sources_raw)
+        # A candidate's OWN pre-existing aliases (unlike its content wording)
+        # carry their own provenance or none at all: keep their absence so an
+        # unprovenanced entry stays withheld under a scope, exactly as
+        # apply_entity_merge does for candidate alias entries.
+        _cand_aliases = candidate_props.get("aliases")
+        _cand_own_keys = {
+            alias_key(a) for a in (
+                _cand_aliases if isinstance(_cand_aliases, (list, tuple))
+                else [_cand_aliases]
+            ) if isinstance(a, str) and a
+        }
+        _cand_sources = alias_source_map(candidate_props.get("aliasSources"))
+        _cand_id = candidate_props.get("id")
+        candidate_scope_ids = collect_entity_scope_ids(
+            proj.g, label="Point",
+            node_id=str(_cand_id) if isinstance(_cand_id, str) and _cand_id else None,
+        )
+        alias_updates: dict = {}
+        for alias in new_aliases:
+            _ak = alias_key(alias)
+            if _ak in existing_keys or _ak in existing_sources:
+                continue
+            if _ak in _cand_own_keys:
+                if _cand_sources.get(_ak):
+                    alias_updates[alias] = _cand_sources[_ak]
+                continue
+            alias_updates[alias] = candidate_scope_ids
+        alias_sources = merge_alias_source_map(
+            existing_sources_raw, alias_updates)
+        alias_sources_raw = (
+            encode_alias_sources(alias_sources) if alias_sources else None
+        )
+        extra_props: dict = {"aliases": new_aliases, "_aliasText": alias_text}
+        if alias_sources_raw:
+            extra_props[ALIAS_SOURCE_PROP] = alias_sources_raw
         # Routed through the projection's extra-props lane — the one home for
         # writing props the fold does not declare — rather than a hand-rolled
         # `SET` from the SDK. Same single statement, one writer of the rule.
         proj._persist_extra_props(
             "MATCH (n:Point {id:$id})", {"id": survivor_id},
-            {"aliases": new_aliases, "_aliasText": alias_text},
-            frozenset())
+            extra_props, frozenset())
         # APPLY-FIRST, DECLARED: the cache write above, then this record (the
         # lane `approve_merge` carries, and `_preserve_point_merge_alias` is
         # inventoried in `tests/test_9124_declared_live_doors.py`). ⛔ The
@@ -40723,11 +41156,11 @@ class TortoiseSDK:
         # about.
         if self._journal_entity_mutation(
                 "Point", survivor_id, "revise",
-                state={"aliases": new_aliases, "_aliasText": alias_text}) is False:
+                state=dict(extra_props)) is False:
             _logger.warning(
                 "the preserved alias on Point %r could not be journalled — it is "
                 "LIVE-ONLY and a rebuild will drop it (#15708)", survivor_id)
-        return new_aliases
+        return new_aliases, alias_sources_raw
 
     def _approve_entity_merge(self, candidate_id: str, action: str,
                               row, target_id: str | None = None) -> dict | None:
@@ -40754,8 +41187,52 @@ class TortoiseSDK:
             entity_pair_for,
         )
 
-        _labels, props = row
-        reviewed = str(props.get("dedup_reviewed") or "")
+        _labels, raw_props = row
+        from .entity_visibility import filter_scoped_entity_payload
+        from .ep_visibility import is_id_visible, resolve_visible_ids
+
+        _vis = resolve_visible_ids()
+        _raw_props_map = dict(raw_props or {})
+        props = filter_scoped_entity_payload(
+            _raw_props_map, visible_ids=_vis, entity=True,
+        )
+        # The refusal guard reads the RAW verdict: the scoped payload withholds
+        # dedup_reviewed (hidden-pair existence), but a visible already-reviewed
+        # pair must still refuse a verdict overwrite (#17495). Outward-facing
+        # verdict names/idempotency use the VISIBLE verdict only.
+        reviewed = str(_raw_props_map.get("dedup_reviewed") or "")
+        if _vis is None:
+            visible_reviewed = reviewed
+        else:
+            visible_reviewed = ""
+            if reviewed == "merge":
+                _vrefs = [
+                    _raw_props_map.get(_k)
+                    for _k in (
+                        "resolved_from", "resolvedFrom", "mergedInto",
+                        "merged_into", "supersededBy", "superseded_by",
+                    )
+                    if _raw_props_map.get(_k) is not None
+                ]
+                if (
+                    any(is_id_visible(str(r), _vis) for r in _vrefs)
+                    or props.get("resolved_from")
+                    or props.get("mergedInto")
+                    or props.get("merged_into")
+                ):
+                    visible_reviewed = "merge"
+            elif reviewed == "reject":
+                if (
+                    props.get("dedup_rejected_targets")
+                    or props.get("dedup_target_id")
+                    or (
+                        _raw_props_map.get("dedup_target_id") is None
+                        and not _raw_props_map.get("dedup_rejected_targets")
+                    )
+                ):
+                    visible_reviewed = "reject"
+            else:
+                visible_reviewed = reviewed
         # ⛔ #12047 review F1: a REJECT verdict is PAIR-scoped, so "the candidate
         # is already rejected" is NOT the same question as "THIS pair is already
         # rejected". The queue's suppression filter (`_pair_reviewed`) suppresses
@@ -40766,7 +41243,7 @@ class TortoiseSDK:
         # un-rejectable. The MERGE arm keeps the plain early return (a merge is
         # final for the candidate); the reject arm decides below, once the pair
         # is known.
-        if reviewed == action and action != "reject":
+        if visible_reviewed == action and action != "reject":
             return {"candidate_id": candidate_id, "action": action,
                     "candidate_type": "entity", "already_reviewed": True,
                     "survived_id": props.get("resolved_from"),
@@ -40775,6 +41252,10 @@ class TortoiseSDK:
             # A verdict is a decision, not a toggle: flip-flopping one candidate
             # between merge and reject would leave the survivor's alias written
             # by the merge and the node rejected by the second call.
+            if _vis is not None and visible_reviewed != "merge":
+                raise ValueError(
+                    f"Entity {candidate_id!r} cannot be re-reviewed — refusing "
+                    f"to overwrite a prior entity verdict")
             raise ValueError(
                 f"Entity {candidate_id!r} was already reviewed as {reviewed!r} — "
                 f"refusing to overwrite that verdict with {action!r}")
@@ -40835,13 +41316,25 @@ class TortoiseSDK:
             # pair the reviewer had already answered. `dedup_rejected_targets` is
             # the authoritative list; the scalar is kept for readers written
             # before it existed.
-            prior_targets = [str(t) for t in
-                             (props.get("dedup_rejected_targets") or [])
-                             if t is not None]
-            prior_scalar = props.get("dedup_target_id")
-            if prior_scalar is not None and str(prior_scalar) not in prior_targets:
-                prior_targets.append(str(prior_scalar))
-            if reviewed == "reject" and (
+            # #17495: the filtered payload drops hidden targets; preserve the
+            # stored (raw) reject set so a scoped reject cannot erase hidden
+            # pair suppressions. The response below still uses `props` and
+            # never echoes these hidden ids.
+            raw_prior_targets = (
+                raw_props.get("dedup_rejected_targets")
+                if isinstance(raw_props, dict) else None
+            )
+            prior_targets = [
+                str(t) for t in (raw_prior_targets or [])
+                if t is not None
+            ]
+            raw_scalar = (
+                raw_props.get("dedup_target_id")
+                if isinstance(raw_props, dict) else None
+            )
+            if raw_scalar is not None and str(raw_scalar) not in prior_targets:
+                prior_targets.append(str(raw_scalar))
+            if visible_reviewed == "reject" and (
                     target_id is None or str(target_id) in prior_targets):
                 # Already answered: either there is no pair left to act on (the
                 # earlier rejection named no survivor — an ambiguous set — or the
@@ -40893,6 +41386,18 @@ class TortoiseSDK:
                     params={"id": str(target_id)},
                 ).result_set
                 _tlabel = "Subject" if _trow else None
+            if _trow and _vis is not None:
+                from .ep_visibility import is_id_visible as _is_visible_id
+
+                _tp = _trow[0][1] or {}
+                _tcand = [
+                    v for v in (
+                        _tp.get("id"), _tp.get("eventId"), _tp.get("url"),
+                        str(target_id),
+                    ) if isinstance(v, str) and v
+                ]
+                if _tcand and not any(_is_visible_id(v, _vis) for v in _tcand):
+                    _trow = None
             if not _trow:
                 raise ValueError(
                     f"No entity {target_id!r} to merge {candidate_id!r} into "
@@ -40903,11 +41408,19 @@ class TortoiseSDK:
                     f"{_tlabel} — a forced merge needs the SAME label on both "
                     "sides (#15708)")
             _tprops = _trow[0][1] or {}
-            if _tprops.get("resolved_from"):
+            _resolved_ref = _tprops.get("resolved_from")
+            if _resolved_ref:
+                _ref_visible = (
+                    _vis is None
+                    or _is_visible_id(str(_resolved_ref), _vis)
+                )
+                _ref_part = (
+                    f" (resolved_from={_resolved_ref!r})"
+                    if _ref_visible else ""
+                )
                 raise ValueError(
-                    f"Entity {target_id!r} was itself merged away "
-                    f"(resolved_from={_tprops.get('resolved_from')!r}) — a forced "
-                    "merge needs a LIVE survivor, not a retired carrier "
+                    f"Entity {target_id!r} was itself merged away{_ref_part} — "
+                    "a forced merge needs a LIVE survivor, not a retired carrier "
                     "(#15708)")
             # ⛔ AND NOT A TERMINAL ONE (#15708 review, P3): a preserved alias on a
             # `deprecated`/`superseded` node is an alias no read surface serves —
@@ -40936,9 +41449,21 @@ class TortoiseSDK:
                 _tprops.get(_k) for _k in ("supersededBy", "superseded_by",
                                            "supersededAt", "superseded_at"))
             if (_tstatus and _tstatus in _dead_statuses) or _superseded:
+                _status_show = _tstatus
+                if not _status_show:
+                    for _sk in ("supersededBy", "superseded_by"):
+                        _sv = _tprops.get(_sk)
+                        if _sv and (
+                            _vis is None
+                            or _is_visible_id(str(_sv), _vis)
+                        ):
+                            _status_show = str(_sv)
+                            break
+                _status_part = (
+                    f"status={_status_show!r}" if _status_show else "status=terminal"
+                )
                 raise ValueError(
-                    f"Entity {target_id!r} is TERMINAL "
-                    f"(status={_tstatus or _tprops.get('supersededBy')!r}) — "
+                    f"Entity {target_id!r} is TERMINAL ({_status_part}) — "
                     "preserved aliases must land on a live survivor or no read "
                     "surface will see them (#15708)")
             pair = {"survivor_id": str(target_id), "method": "user_forced",
@@ -40966,7 +41491,7 @@ class TortoiseSDK:
                 f"Entity {candidate_id!r} has no ambiguity pair on the current "
                 f"graph — nothing to merge (re-list the queue to see the "
                 f"candidates that exist now)")
-        if reviewed:
+        if visible_reviewed:
             # #12047 review F1: the flip refusal is PAIR-scoped, like the filter
             # that decides what the queue offers. A `reject` records the survivor
             # it was decided against (`dedup_target_id` / `dedup_rejected_targets`)
@@ -40983,9 +41508,9 @@ class TortoiseSDK:
                 rejected.add(str(prior_target))
             if not rejected or str(pair["survivor_id"]) in rejected:
                 raise ValueError(
-                    f"Entity {candidate_id!r} was already reviewed as {reviewed!r} "
-                    f"against {prior_target!r} — refusing to overwrite that "
-                    f"verdict with 'merge' onto the same survivor")
+                    f"Entity {candidate_id!r} was already reviewed as "
+                    f"{visible_reviewed!r} against {prior_target!r} — refusing "
+                    "to overwrite that verdict with 'merge' onto the same survivor")
         result = apply_entity_merge(
             self, candidate_id, pair["survivor_id"],
             method=pair["method"], similarity=pair["similarity"],
@@ -41015,7 +41540,8 @@ class TortoiseSDK:
                 **({"repointed_edges": result["repointed_edges"]}
                    if result.get("repointed_edges") else {}),
                 "merge_id": result["merge_id"],
-                "merge_receipt": result["merge_receipt"],
+                **({"merge_receipt": result["merge_receipt"]}
+                   if result.get("merge_receipt") is not None else {}),
                 "aliases": result["aliases"],
                 "method": pair["method"],
                 "similarity": pair["similarity"],
@@ -47487,6 +48013,7 @@ class TortoiseSDK:
         # Phase 1 and the refusal then landed in step 3 with the points already
         # committed. `_landing_entity_label` is the SAME authority step 3's
         # `_existing_entity_ids` uses, so the two cannot disagree.
+        _bundle_gate_cache: list = []
         for i, item in enumerate(bundle.get("entities") or []):
             if not isinstance(item, dict):
                 continue
@@ -47495,7 +48022,20 @@ class TortoiseSDK:
             if _etype not in _ENTITY_LAYER_LABEL \
                     or not isinstance(_name, str) or not _name:
                 continue
-            _elabel = _landing_entity_label(_etype, dict(item))
+            try:
+                _item_names_pack = _props_name_pack_kind(
+                    _door_relayed_props(_etype, dict(item)))
+            except Exception:  # noqa: BLE001, RUF100 — probe only, never refuses
+                _item_names_pack = False
+            if _item_names_pack:
+                if not _bundle_gate_cache:
+                    _bundle_gate_cache.append(
+                        _advisory_installed_namespaces(self))
+                _ig = _bundle_gate_cache[0]
+            else:
+                _ig = None
+            _elabel = _landing_entity_label(
+                _etype, dict(item), installed_namespaces=_ig)
             if _elabel not in ("Subject", "Object"):
                 continue
             _live_n = _name_holders(_elabel, _name)[4]
@@ -48861,6 +49401,16 @@ class TortoiseSDK:
         proj = self._get_proj()
         out: dict[str, tuple[str, str]] = {}
         _replay_now = now_iso()
+        try:
+            from .ep_visibility import (
+                is_id_visible as _scope_id_visible,
+            )
+            from .ep_visibility import (
+                resolve_visible_ids as _scope_resolve_visible,
+            )
+            _scope_vis = _scope_resolve_visible()
+        except Exception:
+            _scope_vis = frozenset()
 
         class _CypherNum:
             """Numeric ordering key matching FalkorDB: exact int/int, double-cast mixed."""
@@ -49890,6 +50440,7 @@ class TortoiseSDK:
             parsed_entities: list[dict[str, Any]] = []
             spellings_by_label: dict[str, set[str]] = {}
             folded_by_label: dict[str, set[str]] = {}
+            _bundle_gate_cache: list = []
             for ent_idx, item in enumerate(entity_items[: last_entity_ref_idx + 1]):
                 if not isinstance(item, dict):
                     continue
@@ -49904,10 +50455,23 @@ class TortoiseSDK:
                     or not name
                 ):
                     continue
-                ent_label = _landing_entity_label(etype, props)
+                relayed = {}
+                try:
+                    relayed = _door_relayed_props(etype, props)
+                    _item_names_pack = _props_name_pack_kind(relayed)
+                except Exception:  # noqa: BLE001, RUF100 — probe only, never refuses
+                    _item_names_pack = False
+                if _item_names_pack:
+                    if not _bundle_gate_cache:
+                        _bundle_gate_cache.append(
+                            _advisory_installed_namespaces(self))
+                    _ig = _bundle_gate_cache[0]
+                else:
+                    _ig = None
+                ent_label = _landing_entity_label(
+                    etype, props, installed_namespaces=_ig)
                 if ent_label not in ("Object", "Subject"):
                     continue
-                relayed = _door_relayed_props(etype, props)
                 folded = normalize_entity_name(name)
                 has_explicit_canon = "canonical_name" in relayed
                 write_cn = relayed["canonical_name"] if has_explicit_canon else folded
@@ -49996,7 +50560,8 @@ class TortoiseSDK:
                         "  AND coalesce(n.outdated, false) = false "
                         "  AND coalesce(n.isClosed, false) = false "
                         "  AND coalesce(n.pipelineSlot, '') <> 'terminal' "
-                        "RETURN ID(n), n.id, n.name, n.canonical_name, n.aliases, n.resolved_from",
+                        "RETURN ID(n), n.id, n.name, n.canonical_name, n.aliases, n.resolved_from, "
+                        "n.aliasSources",
                         params={"spellings": sp_list, "folded": fd_list},
                     ).result_set
                 else:
@@ -50009,9 +50574,35 @@ class TortoiseSDK:
                         "  AND coalesce(n.outdated, false) = false "
                         "  AND coalesce(n.isClosed, false) = false "
                         "  AND coalesce(n.pipelineSlot, '') <> 'terminal' "
-                        "RETURN ID(n), n.id, n.name, n.canonical_name, n.aliases, n.resolved_from",
+                        "RETURN ID(n), n.id, n.name, n.canonical_name, n.aliases, n.resolved_from, "
+                        "n.aliasSources",
                         params={"spellings": sp_list, "folded": fd_list},
                     ).result_set
+
+                if _scope_vis is not None:
+                    from .entity_visibility import filter_scoped_entity_payload
+                    _scope_rows = []
+                    for _r in raw_ent_rows:
+                        _rid = _r[1] if len(_r) > 1 else None
+                        _rref = _r[5] if len(_r) > 5 else None
+                        if not (isinstance(_rid, str) and _rid
+                                and _scope_id_visible(_rid, _scope_vis)):
+                            continue
+                        if (_rref and not _scope_id_visible(
+                                str(_rref), _scope_vis)):
+                            continue
+                        _rf = filter_scoped_entity_payload(
+                            {"id": _rid, "resolved_from": _rref,
+                             "aliases": _r[4] if len(_r) > 4 else None,
+                             "aliasSources": _r[6] if len(_r) > 6 else None},
+                            visible_ids=_scope_vis, entity=True,
+                        )
+                        _scope_rows.append((
+                            _r[0], _r[1], _r[2], _r[3], _rf.get("aliases"),
+                            _rf.get("resolved_from"),
+                            _r[6] if len(_r) > 6 else None,
+                        ))
+                    raw_ent_rows = _scope_rows
 
                 hop_nodes = hop_nodes_by_label[ent_label]
                 fetched_hop_ids: set[str] = set()
@@ -50034,14 +50625,14 @@ class TortoiseSDK:
                         hrows = proj.g.ro_query(
                             "MATCH (n:Object) WHERE n.id IN $ids "
                             "RETURN n.id, n.resolved_from, n.status, n.outdated, "
-                            "n.isClosed, n.pipelineSlot, n.name, n.canonical_name, n.aliases",
+                            "n.isClosed, n.pipelineSlot, n.name, n.canonical_name, n.aliases, n.aliasSources",
                             params={"ids": unfetched},
                         ).result_set
                     else:
                         hrows = proj.g.ro_query(
                             "MATCH (n:Subject) WHERE n.id IN $ids "
                             "RETURN n.id, n.resolved_from, n.status, n.outdated, "
-                            "n.isClosed, n.pipelineSlot, n.name, n.canonical_name, n.aliases",
+                            "n.isClosed, n.pipelineSlot, n.name, n.canonical_name, n.aliases, n.aliasSources",
                             params={"ids": unfetched},
                         ).result_set
                     next_frontier: list[str] = []
@@ -50055,10 +50646,25 @@ class TortoiseSDK:
                         hname,
                         hcanon,
                         haliases,
+                        hsrc,
                     ) in hrows:
                         if not (isinstance(hid, str) and hid):
                             continue
                         nxt = str(href) if href else None
+                        if _scope_vis is not None:
+                            if not _scope_id_visible(hid, _scope_vis):
+                                continue
+                            if nxt and not _scope_id_visible(nxt, _scope_vis):
+                                continue
+                            from .entity_visibility import (
+                                filter_scoped_entity_payload as _scope_filter,
+                            )
+                            _hf = _scope_filter(
+                                {"id": hid, "resolved_from": href,
+                                 "aliases": haliases, "aliasSources": hsrc},
+                                visible_ids=_scope_vis, entity=True,
+                            )
+                            haliases = _hf.get("aliases")
                         hop_nodes[hid] = (
                             nxt,
                             hst,
@@ -50072,7 +50678,7 @@ class TortoiseSDK:
                         if nxt and nxt not in fetched_hop_ids:
                             next_frontier.append(nxt)
                     frontier = next_frontier
-                for _nid, _cid, _cname, _ccanon, _caliases, _cref in raw_ent_rows:
+                for _nid, _cid, _cname, _ccanon, _caliases, _cref, _csrc in raw_ent_rows:
                     if isinstance(_cid, str) and _cid and _cref and str(_cref) != _cid:
                         hop_nodes.setdefault(
                             _cid,
@@ -50083,7 +50689,7 @@ class TortoiseSDK:
                 by_canon = ent_by_canon[ent_label]
                 alias_owners = ent_alias_owners[ent_label]
 
-                for internal_nid, cid, cname, ccanon, caliases, cref in raw_ent_rows:
+                for internal_nid, cid, cname, ccanon, caliases, cref, _csrc in raw_ent_rows:
                     if cid is None:
                         tok = ("idless", f"{ent_label}:{int(internal_nid)}")
                         ent_token_resolved[tok] = tok
@@ -56879,7 +57485,7 @@ class TortoiseSDK:
                     return {**chain, "subject": None}
                 sub = _sprops
             else:
-                _ns_expr, _ns_params = name_key_space_same_entity("s", author)
+                _ns_expr, _ns_params = name_key_space_same_entity("s", author, graph=proj.g, labels=("Subject",))
                 _name_where = (
                     f"({_ns_expr}) OR toLower(coalesce(s.name, '')) = toLower($a) "
                     "OR toLower(coalesce(s.canonical_name, '')) = toLower($a)"
@@ -63322,19 +63928,43 @@ class TortoiseSDK:
         # `ro_query` — the vendor's READ verb, which the projection handle guards
         # exactly like `query` — keeps this leg out of the untyped-`.query(`
         # residue the surface ratchet counts (this read is new in #15700).
+        try:
+            from .ep_visibility import is_id_visible, resolve_visible_ids
+            _vis = resolve_visible_ids()
+        except Exception:
+            return []
+        if _vis is not None:
+            if not _vis:
+                return []
+            clauses.append("n.id IN $visible_claim_ids")
+            params["visible_claim_ids"] = sorted(_vis)
         rows = self._get_proj().g.ro_query(
             "MATCH (n:Point) WHERE " + " AND ".join(clauses)
             + " AND n.content IS NOT NULL"
-            + " RETURN n.id, n.content, n.content_hash, n.status, n.aliases"
+            + " RETURN n.id, n.content, n.content_hash, n.status, n.aliases, "
+            + "n.aliasSources"
             + " ORDER BY n.updatedAt DESC, n.id DESC, ID(n) DESC LIMIT $limit",
             params=params,
         ).result_set
         out: list[dict] = []
-        for pid, row_content, content_hash, status, aliases in rows:
+        for pid, row_content, content_hash, status, aliases, alias_sources in rows:
             if not pid or not row_content:
                 continue
             if str(status or "").strip().lower() in _TERMINAL_STATUSES:
                 continue
+            if _vis is not None:
+                if not is_id_visible(str(pid), _vis):
+                    continue
+                try:
+                    from .entity_visibility import filter_scoped_entity_payload
+                    _pf = filter_scoped_entity_payload(
+                        {"id": str(pid), "aliases": aliases,
+                         "aliasSources": alias_sources},
+                        visible_ids=_vis, entity=True,
+                    )
+                    aliases = _pf.get("aliases")
+                except Exception:
+                    aliases = None
             alias_list = [str(a) for a in aliases if isinstance(a, str) and a.strip()] if isinstance(aliases, (list, tuple)) else []
             row_dict = {"id": str(pid), "content": str(row_content),
                         "content_hash": str(content_hash or ""),
@@ -63344,9 +63974,10 @@ class TortoiseSDK:
             out.append(row_dict)
         # #17490: on a record-backed deployment, seed the authored candidate
         # window from Postgres FTS + pgvector so a prior outside the recency
-        # window is still reachable. Additive + fail-open: embedded/unarmed is
-        # the empty answer and the graph window above stands unchanged.
-        if content and out is not None:
+        # window is still reachable. The record legs rank tenant-wide, so only
+        # use them without a caller filter. Hidden rows could otherwise displace
+        # visible candidates from the bounded seed window before graph hydration.
+        if content and _vis is None:
             seen_ids = {row["id"] for row in out}
             try:
                 from tortoise.dedup_service import record_claim_seed_ids
@@ -69382,19 +70013,21 @@ class TortoiseSDK:
                 kcid_col = f", n.{kcid_field}" if _filter_kcids else ""
                 rows = hit_rows(graph.query(
                     f"MATCH (n:{label}) WHERE n.id IN $ids RETURN collect([n.id, n.name, "
-                    f"n.{kind_field}, n.status, n.supersededBy, n.aliases, n.isClosed, n.pipelineSlot, n.outdated{kcid_col}])",
+                    f"n.{kind_field}, n.status, n.supersededBy, n.aliases, n.isClosed, n.pipelineSlot, n.outdated, n.aliasSources{kcid_col}])",
                     params={"ids": ids}, timeout=timeout_ms,
                 ).result_set)
                 observed: dict[str, dict | None] = {}
                 for row in rows:
                     key, name, value, status, successor, _, closed, slot, outdated = row[:9]
-                    kcid = row[9] if len(row) > 9 else None
+                    alias_sources = row[9] if len(row) > 9 else None
+                    kcid = row[10] if (_filter_kcids and len(row) > 10) else None
                     observed.setdefault(key, None)
                     if eligible_entity(value, status, closed, slot, kcid):
                         observed[key] = {
                             "content": name or "",
                             "kind": value or "",
-                            **self._aliases_decoration(row[:6]),
+                            **self._aliases_decoration(
+                                row[:6], alias_sources=alias_sources),
                             "status": status_as_reported(status),
                             "superseded_by": successor or "",
                             "_is_closed": closed,
@@ -70335,6 +70968,19 @@ class TortoiseSDK:
                                 ]
                     except Exception:
                         result_ids = []
+                if result_ids and query:
+                    result_ids = _filter_scoped_entity_search_ids(
+                        graph, "Point", result_ids, query, _vis_ids,
+                    )
+            elif entity_type in ("object", "subject"):
+                result_ids = [
+                    cid for cid in result_ids
+                    if _is_id_visible(cid, _vis_ids)
+                ]
+                if result_ids and query:
+                    result_ids = _filter_scoped_entity_search_ids(
+                        graph, graph_label, result_ids, query, _vis_ids,
+                    )
             else:
                 result_ids = [
                     cid for cid in result_ids
@@ -73094,6 +73740,19 @@ class TortoiseSDK:
             return None
         if not anchor_rows:
             return None
+        from .ep_visibility import resolve_visible_ids as _resolve_vis_ids
+        _harvest_vis = _resolve_vis_ids()
+        if _harvest_vis is not None:
+            _allowed_anchors = set(_filter_scoped_entity_search_ids(
+                proj.g, "Object", [pid for pid, _s in anchor_rows], query,
+                _harvest_vis,
+            ))
+            anchor_rows = [
+                (pid, score) for pid, score in anchor_rows
+                if pid in _allowed_anchors
+            ]
+            if not anchor_rows:
+                return None
         # stable deterministic order: (score desc, id asc) normalizes the
         # engine's row order before the harvest (no cross-run drift).
         anchors = sorted(
@@ -73104,18 +73763,29 @@ class TortoiseSDK:
         # same-subject point from a session the one-shot top-k starves match
         # the expanded OR union via its own alias keys).
         try:
-            rows = proj.g.query(
-                "MATCH (o:Object) WHERE o.id IN $ids "
-                "OPTIONAL MATCH (o)<-[:aboutObject]-(p:Point) "
-                # #15708: the anchor's OWN recorded spellings ride the harvest.
-                # They are the highest-precision expansion terms there are — the
-                # graph has already decided these names denote this node — and
-                # leaving them out meant a query spelled `Acme Corp` expanded from
-                # an anchor named `Acme` without ever trying `Acme Corp` itself.
-                "RETURN o.id, o.name, collect(coalesce(p.search_keys, '')), "
-                "o.aliases",
-                params={"ids": anchor_ids},
-            ).result_set
+            if _harvest_vis is None:
+                rows = proj.g.query(
+                    "MATCH (o:Object) WHERE o.id IN $ids "
+                    "OPTIONAL MATCH (o)<-[:aboutObject]-(p:Point) "
+                    # #15708: the anchor's OWN recorded spellings ride the harvest.
+                    # They are the highest-precision expansion terms there are — the
+                    # graph has already decided these names denote this node — and
+                    # leaving them out meant a query spelled `Acme Corp` expanded from
+                    # an anchor named `Acme` without ever trying `Acme Corp` itself.
+                    "RETURN o.id, o.name, collect(coalesce(p.search_keys, '')), "
+                    "o.aliases, o.aliasSources",
+                    params={"ids": anchor_ids},
+                ).result_set
+            else:
+                rows = proj.g.query(
+                    "MATCH (o:Object) WHERE o.id IN $ids "
+                    "OPTIONAL MATCH (o)<-[:aboutObject]-(p:Point) "
+                    "WHERE p.id IN $vis_ids "
+                    "RETURN o.id, o.name, collect(coalesce(p.search_keys, '')), "
+                    "o.aliases, o.aliasSources",
+                    params={"ids": anchor_ids,
+                            "vis_ids": sorted(_harvest_vis)},
+                ).result_set
         except Exception:
             _logger.warning(
                 # The harvest feeds BOTH halves (sparse AND dense), so the
@@ -73136,6 +73806,14 @@ class TortoiseSDK:
             # reachable — `entity_resolver`'s own reader guards this). Iterating
             # it would feed `T`, `h`, `e`, … into the expansion query as aliases.
             _stored_aliases = row[3] if len(row) > 3 else None
+            _alias_sources = row[4] if len(row) > 4 else None
+            if _harvest_vis is not None:
+                from .entity_visibility import filter_scoped_entity_payload
+
+                _stored_aliases = filter_scoped_entity_payload(
+                    {"aliases": _stored_aliases, "aliasSources": _alias_sources},
+                    visible_ids=_harvest_vis, entity=True,
+                ).get("aliases")
             if isinstance(_stored_aliases, str):
                 _stored_aliases = [_stored_aliases]
             for stored in (_stored_aliases or ()):
@@ -77764,6 +78442,30 @@ class TortoiseSDK:
             if isinstance(_ent_name, str) and _ent_name:
                 from .entity_resolver import normalize_entity_name
                 props["canonical_name"] = normalize_entity_name(_ent_name)
+        if label in ("Object", "Subject"):
+            from .entity_visibility import (
+                is_internal_entity_provenance_write,
+                stamp_entity_provenance_props,
+            )
+
+            if not is_internal_entity_provenance_write():
+                _stamp_existing = None
+                _stamp_read_ok = True
+                try:
+                    _stamp_rows = self._get_proj().g.ro_query(
+                        f"MATCH (n:{label} {{id:$id}}) RETURN properties(n)",
+                        params={"id": str(id_val)},
+                    ).result_set
+                    if _stamp_rows and _stamp_rows[0] and _stamp_rows[0][0]:
+                        _stamp_existing = dict(_stamp_rows[0][0])
+                except Exception:
+                    _stamp_read_ok = False
+                if _stamp_read_ok:
+                    props = stamp_entity_provenance_props(
+                        self._get_proj().g, label=label, node_id=str(id_val),
+                        props=props, existing_props=_stamp_existing,
+                        source_url=_provenance_source_url,
+                    )
         event = {"type": event_type, "id": id_val, **props}
         event["type"] = event_type
         if event_type == "EventRecorded":
@@ -78171,8 +78873,8 @@ class TortoiseSDK:
                 if label == "Event":
                     entity.setdefault("eventId", id_val)
                 if _return_apply_result:
-                    return entity, None
-                return entity
+                    return _publish_entity_payload(entity), None
+                return _publish_entity_payload(entity)
             # Apply through projection (writes to FalkorDB), OR emit durably
             # FIRST under `_strict_durable` so a durable refusal never leaves
             # partial FalkorDB visibility (#16575).
@@ -78304,8 +79006,8 @@ class TortoiseSDK:
                 if _ev_apply_rejected:
                     entity = self._get_entity(canonical_id)
                     if _return_apply_result:
-                        return entity, apply_result
-                    return entity
+                        return _publish_entity_payload(entity), apply_result
+                    return _publish_entity_payload(entity)
                 if props.get("authoredBy"):
                     proj.create_authored_by(canonical_id, props["authoredBy"])
                 if props.get("ownedBy"):
@@ -78327,8 +79029,8 @@ class TortoiseSDK:
                     )
                 entity = self._get_entity(canonical_id, _echo_written=dict(props))
                 if _return_apply_result:
-                    return entity, apply_result
-                return entity
+                    return _publish_entity_payload(entity), apply_result
+                return _publish_entity_payload(entity)
 
             if _defer_cache_apply:
                 _skip_keys = {"type", "ts", "object_kind", "subject_kind",
@@ -78460,7 +79162,7 @@ class TortoiseSDK:
                for lab in (_labs or [resolved[0].get("label") or ""])):
             _props = _decode_entity_json_record_props(_props)
         from .ep_visibility import strip_internal_ep_props
-        return strip_internal_ep_props(_props)
+        return strip_internal_ep_props(_props, entity_fields=False)
 
     def _stored_source_document_kinds(self, g, id_val: str):
         """EVERY `documentKind` the write below could overwrite (a list).
@@ -79718,6 +80420,7 @@ class TortoiseSDK:
     @_cache_fold_disclosing
     def _update_entity(self, id_val: str, *, _reserved_supplied: tuple = (),
                        _target_label: str | None = None,
+                       _provenance_source_url: str | None = None,
                        _stamp_updated_at: bool = False,
                        _delete_action: bool = False,
                        **props) -> dict:
@@ -80171,6 +80874,39 @@ class TortoiseSDK:
         # absent.
         _validate_external_ids(props.get("externalIds"), door="update_entity")
         _encode_entity_json_record_props(props)
+        from .entity_visibility import (
+            is_internal_entity_provenance_write,
+            stamp_entity_provenance_props,
+        )
+
+        if (not is_internal_entity_provenance_write()
+                and any(k in props for k in ("aliases", "externalIds"))):
+            _stamp_g = self._get_proj().g
+            if self._label_reachable_by(_stamp_g, "Object", id_val):
+                _stamp_label = "Object"
+            elif self._label_reachable_by(_stamp_g, "Subject", id_val):
+                _stamp_label = "Subject"
+            else:
+                _stamp_label = None
+            if _stamp_label is not None:
+                _existing_props = {}
+                _stamp_read_ok = True
+                try:
+                    _stamp_existing_rows = _stamp_g.ro_query(
+                        f"MATCH (n:{_stamp_label} {{id:$id}}) RETURN properties(n)",
+                        params={"id": id_val},
+                    ).result_set
+                    if (_stamp_existing_rows and _stamp_existing_rows[0]
+                            and _stamp_existing_rows[0][0]):
+                        _existing_props = dict(_stamp_existing_rows[0][0])
+                except Exception:
+                    _stamp_read_ok = False
+                if _stamp_read_ok:
+                    props = stamp_entity_provenance_props(
+                        _stamp_g, label=_stamp_label, node_id=id_val,
+                        props=props, existing_props=_existing_props,
+                        source_url=_provenance_source_url,
+                    )
         # E4 (#5007, re-review P2): the span invariant has to hold HERE too.
         # This is the generic tenant surface (`tortoise_update_entity`) and
         # its Point branch below writes caller props straight through
@@ -82557,9 +83293,8 @@ class TortoiseSDK:
                                 _merged_e.pop(_ak, None)
                         if _ue_result is None:
                             _ue_result = _merged_e
-                from .ep_visibility import strip_internal_ep_props
                 if _ue_result is not None:
-                    return strip_internal_ep_props(_ue_result)
+                    return _publish_entity_payload(_ue_result)
                 if _ue_point_status_updated is not None:
                     _rec_pt_only = self._lookup_nodes_in_record(
                         [id_val], labels=("Point",),
@@ -82567,7 +83302,7 @@ class TortoiseSDK:
                     _out_pt = dict(_rec_pt_only[1]) if _rec_pt_only is not None else {"id": id_val}
                     _out_pt.setdefault("id", id_val)
                     _out_pt["status"] = _ue_point_status_updated
-                    return strip_internal_ep_props(_out_pt)
+                    return _publish_entity_payload(_out_pt)
                 return {}
             _matched_labels: set[str] = set()
             for label, _prop in _CANONICAL_ENTITY_ID_PROPS:
@@ -83682,7 +84417,7 @@ class TortoiseSDK:
                     _preview_merged.pop(_pk, None)
                 else:
                     _preview_merged[_pk] = _pv
-            return _preview_merged
+            return _publish_entity_payload(_preview_merged)
         elif _evicted_updated or _ue_point_status_updated is not None:
             if (_evited_landed
                     and _deferred_graph_cache_applies.get() is None):
@@ -83692,10 +84427,7 @@ class TortoiseSDK:
                     # Cold Point records have no hot :Point node to persist
                     # ep_dirty on; advance the epoch without a dirty-root zombie.
                     self._advance_ep_version()
-            from .ep_visibility import strip_internal_ep_props
-            _out_ue = (strip_internal_ep_props(_evicted_result)
-                       if _evicted_result else
-                       (self._get_entity(post_write_id) or {}))
+            _out_ue = _evicted_result or self._get_entity(post_write_id) or {}
             if _ue_point_status_updated is not None:
                 if not _out_ue:
                     _rec_pt_only = self._lookup_nodes_in_record(
@@ -83706,12 +84438,12 @@ class TortoiseSDK:
                     _out_ue.setdefault("id", id_val)
                 _out_ue["status"] = _ue_point_status_updated
             if _out_ue:
-                return _out_ue
+                return _publish_entity_payload(_out_ue)
         elif _props_base or (_has_tags_prop and not tag_target_found):
             # A read by URL can find an unrelated Source even though the
             # guarded write found no target. Never acknowledge that as a hit.
             return {}
-        return self._get_entity(post_write_id)
+        return _publish_entity_payload(self._get_entity(post_write_id))
 
     @_declares_apply_first_write_lane("_delete_entity")
     def _delete_entity(self, id_val: str) -> bool:
@@ -83830,6 +84562,16 @@ class TortoiseSDK:
         )
         from .projection import _writable_id
 
+        try:
+            from .ep_visibility import (
+                is_id_visible as _scope_id_visible,
+            )
+            from .ep_visibility import (
+                resolve_visible_ids as _scope_resolve_visible,
+            )
+            _scope_vis = _scope_resolve_visible()
+        except Exception:
+            _scope_vis = frozenset()
         if isinstance(raw_about, str):
             raw_items = [raw_about]
         elif isinstance(raw_about, (list, tuple)):
@@ -83939,6 +84681,12 @@ class TortoiseSDK:
                 # Step A — direct id lookup (Object only; Subject skipped per #1370-D1).
                 rec_by_lbl = self._lookup_nodes_by_label_in_record(
                     [entry], labels=("Subject", "Object"))
+                if _scope_vis is not None and rec_by_lbl:
+                    rec_by_lbl = {
+                        k: v for k, v in rec_by_lbl.items()
+                        if isinstance(k[1], str)
+                        and _scope_id_visible(k[1], _scope_vis)
+                    }
                 if rec_by_lbl:
                     raw_obj_ids: list[str] = []
                     known_props: dict[str, dict] = {}
@@ -83950,9 +84698,21 @@ class TortoiseSDK:
                         if isinstance(tid, str) and tid:
                             raw_obj_ids.append(tid)
                             known_props[tid] = props
+                    if _scope_vis is not None:
+                        raw_obj_ids = [
+                            oid for oid in raw_obj_ids
+                            if _scope_id_visible(oid, _scope_vis)
+                        ]
+                        known_props = {
+                            k: v for k, v in known_props.items()
+                            if _scope_id_visible(k, _scope_vis)
+                        }
                     if raw_obj_ids:
                         for oid in _collapse_record_ids(
                                 "Object", raw_obj_ids, known_props):
+                            if (_scope_vis is not None
+                                    and not _scope_id_visible(oid, _scope_vis)):
+                                continue
                             _add_obj(oid, from_record=True)
                     continue
                 if _is_entity_id(entry):
@@ -83965,11 +84725,23 @@ class TortoiseSDK:
                 # and status-aware merge collapse.
                 rec_sids = self._lookup_entity_ids_by_name_in_record(
                     "Subject", entry)
+                if _scope_vis is not None:
+                    rec_sids = [
+                        sid for sid in rec_sids
+                        if isinstance(sid, str)
+                        and _scope_id_visible(sid, _scope_vis)
+                    ]
                 rec_sub_by_id = (
                     self._lookup_nodes_by_label_in_record(
                         rec_sids, labels=("Subject",))
                     if rec_sids else {}
                 )
+                if _scope_vis is not None and rec_sub_by_id:
+                    rec_sub_by_id = {
+                        k: v for k, v in rec_sub_by_id.items()
+                        if isinstance(k[1], str)
+                        and _scope_id_visible(k[1], _scope_vis)
+                    }
                 live_rec_subs = [
                     props for props in rec_sub_by_id.values()
                     if _hit_is_live({"label": "Subject", "properties": props})
@@ -83979,11 +84751,23 @@ class TortoiseSDK:
                     continue
                 rec_oids = self._lookup_entity_ids_by_name_in_record(
                     "Object", entry)
+                if _scope_vis is not None:
+                    rec_oids = [
+                        oid for oid in rec_oids
+                        if isinstance(oid, str)
+                        and _scope_id_visible(oid, _scope_vis)
+                    ]
                 rec_obj_by_id = (
                     self._lookup_nodes_by_label_in_record(
                         rec_oids, labels=("Object",))
                     if rec_oids else {}
                 )
+                if _scope_vis is not None and rec_obj_by_id:
+                    rec_obj_by_id = {
+                        k: v for k, v in rec_obj_by_id.items()
+                        if isinstance(k[1], str)
+                        and _scope_id_visible(k[1], _scope_vis)
+                    }
                 live_rec_objs: list[tuple[str, dict]] = []
                 obj_props_map: dict[str, dict] = {}
                 for oid in rec_oids:
@@ -84000,6 +84784,9 @@ class TortoiseSDK:
                 if exact_rec_oids:
                     for oid in _collapse_record_ids(
                             "Object", exact_rec_oids, obj_props_map):
+                        if (_scope_vis is not None
+                                and not _scope_id_visible(oid, _scope_vis)):
+                            continue
                         _add_obj(oid, from_record=True)
                     continue
                 # R3: F5 folded live :Subject guard — blocks folded Object fallback.
@@ -84010,6 +84797,9 @@ class TortoiseSDK:
                 if folded_rec_oids:
                     for oid in _collapse_record_ids(
                             "Object", folded_rec_oids, obj_props_map):
+                        if (_scope_vis is not None
+                                and not _scope_id_visible(oid, _scope_vis)):
+                            continue
                         _add_obj(oid, from_record=True)
                     continue
                 continue
@@ -84048,7 +84838,7 @@ class TortoiseSDK:
             # folded key space (`name_key_space_same_entity`), never a second
             # raw `{name:...}` read over a narrower key space than the write
             # it describes.
-            _s_exact, _s_exact_params = name_key_space_same_entity("s", entry)
+            _s_exact, _s_exact_params = name_key_space_same_entity("s", entry, graph=proj.g, labels=("Subject",))
             if _s_exact:
                 _s_exact = f"({_s_exact}) AND s.name = $exact"
                 _s_exact_params = {**_s_exact_params, "exact": entry}
@@ -84064,7 +84854,7 @@ class TortoiseSDK:
             # the same narrowing over the writer's folded union; the id-less
             # probe below carries the SAME narrowed space (never a raw name
             # comparison).
-            _o_exact, _o_exact_params = name_key_space_same_entity("o", entry)
+            _o_exact, _o_exact_params = name_key_space_same_entity("o", entry, graph=proj.g, labels=("Object",))
             if _o_exact:
                 _o_exact = f"({_o_exact}) AND o.name = $exact"
                 _o_exact_params = {**_o_exact_params, "exact": entry}
@@ -84085,7 +84875,7 @@ class TortoiseSDK:
                             _o_exact_params))
                     continue
             # B3: F5 folded/alias live :Subject guard — blocks folded Object fallback.
-            s_space, s_params = name_key_space_same_entity("s", entry)
+            s_space, s_params = name_key_space_same_entity("s", entry, graph=proj.g, labels=("Subject",))
             if s_space:
                 rows = proj.g.ro_query(
                     f"MATCH (s:Subject) WHERE ({s_space}) "
@@ -84096,7 +84886,7 @@ class TortoiseSDK:
                 if rows:
                     continue
             # B4: folded/alias live :Object
-            o_space, o_params = name_key_space_same_entity("o", entry)
+            o_space, o_params = name_key_space_same_entity("o", entry, graph=proj.g, labels=("Object",))
             if o_space:
                 rows = proj.g.ro_query(
                     f"MATCH (o:Object) WHERE ({o_space}) "
@@ -84253,6 +85043,16 @@ class TortoiseSDK:
         """
         _clear_cache_fold_skipped()  # #17485 — only THIS write may disclose
         _scope_denial = _published_cache_fold_denial()
+        try:
+            from .ep_visibility import (
+                is_id_visible as _ce_is_visible,
+            )
+            from .ep_visibility import (
+                resolve_visible_ids as _ce_resolve_visible,
+            )
+            _ce_scope_vis = _ce_resolve_visible()
+        except Exception:
+            _ce_scope_vis = frozenset()
         _coerce_props(props)  # accept MCP-style nested props= dict (#218)
         _internal_merge_keys = _forbidden_merge_provenance_keys(props)
         if _internal_merge_keys:
@@ -84366,7 +85166,11 @@ class TortoiseSDK:
         # landed before it existed (see `kind_layers.section_of`, whose spec
         # compile is a real source of such a raise).
         try:
-            t, _layer_note = _kind_layer_note(t, props)
+            _layer_gate = (
+                _advisory_installed_namespaces(self)
+                if _props_name_pack_kind(props) else None)
+            t, _layer_note = _kind_layer_note(
+                t, props, installed_namespaces=_layer_gate)
         except Exception as _layer_exc:  # noqa: BLE001, RUF100 — advisory must never raise
             _logger.warning(
                 "create_entity: the kind<->layer advisory could not be "
@@ -84434,6 +85238,14 @@ class TortoiseSDK:
             # replay fold all carry the same spelling.
             _validate_external_ids(props.get("externalIds"), door="create_entity")
             _encode_entity_json_record_props(props)
+        if _provenance_source_url is not None and not isinstance(_provenance_source_url, str):
+            raise ValueError(
+                "create_entity: _provenance_source_url must be a str, got "
+                f"{_provenance_source_url.__class__.__name__}")
+        if _provenance_source_kind is not None and not isinstance(_provenance_source_kind, str):
+            raise ValueError(
+                "create_entity: _provenance_source_kind must be a str, got "
+                f"{_provenance_source_kind.__class__.__name__}")
         _event_create_rejected = False
         if t == "subject":
             # #12047: a role Subject may DECLARE who holds it. The prop is a write
@@ -84537,7 +85349,10 @@ class TortoiseSDK:
                                 "Subject", name)
                         else:
                             _rec_sid = _pre_rec_sid
-                        if _rec_sid:
+                        if _rec_sid and (
+                            _ce_scope_vis is None
+                            or _ce_is_visible(str(_rec_sid), _ce_scope_vis)
+                        ):
                             _subject_id = _rec_sid
                             _subject_created = False
                     _identity = {
@@ -84568,7 +85383,9 @@ class TortoiseSDK:
                             "subjectKind", name, _with_folded_entity_name(name, props)),
                         "SubjectAdded", is_episodic=is_episodic,
                         _release_entity_lock=_subject_lock.release,
-                        _notify_ep_committed=_subject_created)
+                        _notify_ep_committed=_subject_created,
+                        _provenance_source_url=_provenance_source_url,
+                        _provenance_source_kind=_provenance_source_kind)
                 finally:
                     _subject_lock.release()
             if _role_holder is not None:
@@ -84686,7 +85503,10 @@ class TortoiseSDK:
                                 "Object", name)
                         else:
                             _rec_oid = _pre_rec_oid
-                        if _rec_oid:
+                        if _rec_oid and (
+                            _ce_scope_vis is None
+                            or _ce_is_visible(str(_rec_oid), _ce_scope_vis)
+                        ):
                             _obj_target = _rec_oid
                             _obj_created = False
                     # #15144 / I1: the reply says WHICH happened.
@@ -84730,7 +85550,9 @@ class TortoiseSDK:
                         "ObjectRegistered", is_episodic=is_episodic,
                         _status_lands=_status_lands,
                         _release_entity_lock=_obj_lock.release,
-                        _notify_ep_committed=_obj_created)
+                        _notify_ep_committed=_obj_created,
+                        _provenance_source_url=_provenance_source_url,
+                        _provenance_source_kind=_provenance_source_kind)
                 finally:
                     _obj_lock.release()
         elif t == "event":
@@ -93890,7 +94712,8 @@ class TortoiseSDK:
                 return out
             if not self._entity_visible_to_scope(id_val, out, _vis):
                 return {}
-            return out
+            from .ep_visibility import strip_internal_ep_props
+            return strip_internal_ep_props(out, visible_ids=_vis)
         return self._get_entity_served(id_val)
 
     def _entity_visible_to_scope(
@@ -94126,6 +94949,7 @@ class TortoiseSDK:
         )
 
     def _update_entity_any(self, id_val: str, *,
+                           _provenance_source_url: str | None = None,
                            _stamp_updated_at: bool = False,
                            **props) -> dict:
         """Update any entity's properties. Implementation behind
@@ -94166,9 +94990,10 @@ class TortoiseSDK:
         props.pop("_reserved_supplied", None)
         _reserved = sorted(
             set(_drop_reserved_emit_props(props)) - _RESERVED_ACTOR_PROPS)
-        return self._update_entity(id_val, _reserved_supplied=_reserved,
-                                   _stamp_updated_at=_stamp_updated_at,
-                                   **props)
+        return self._update_entity(
+            id_val, _reserved_supplied=_reserved,
+            _provenance_source_url=_provenance_source_url,
+            _stamp_updated_at=_stamp_updated_at, **props)
 
     def _update_merge_provenance(self, id_val: str, **props) -> dict:
         """Internal writer for server-managed merge provenance properties."""

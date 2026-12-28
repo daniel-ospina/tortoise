@@ -4526,6 +4526,7 @@ surfaces:
   - test_17490_reconciliation.py
   - test_17491_stage1_nli_triage_funnel.py
   - test_17492_copy_aware_dependence.py
+  - test_17495_mixed_acl_reconciliation_isolation.py
   - test_17507_cold_structural_edges.py
   - test_17511_cold_endpoint_doors.py
   - test_17582_permission_w2_enforcement.py
@@ -15722,6 +15723,7 @@ durations:
   test_17570_update_knowledge_projection_sync.py: 2.0  # new in #17570 (#17578), flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it
   test_17483_decision_event_no_status.py: 2.0  # new in #17483, flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it
   test_17582_permission_w2_enforcement.py: 2.0  # new in #17582 (#17595), flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it
+  test_17495_mixed_acl_reconciliation_isolation.py: 2.0  # new in #17495, flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it
   test_15597_index_placement.py: 0.1  # new in #15597 (this PR), flat DEFAULT_FAST_WEIGHT until a sweep measures it; the row must EXIST because the `core` registration puts the file in `fast_pool()` and `--integrity` stays green over an absent row. `tools/ci_timing.py --refresh-durations` replaces it from the first push-to-main junit sweep. No local seconds figure is quoted on purpose. — ci-timing junit-census+top-15 2026-12-14 (run 49196071237); was 0.2
   test_10297_deleted_session_record_turns.py: 1.3  # new in #10297 (this PR), flat weight until a push-to-main junit sweep measures it — a file a PR ADDS cannot carry a CI reading (#3400/#4348), and this map forbids a LOCAL seconds figure as a shard-layout input (#2818/#3419). The row must EXIST, not merely default ("a default is not a reading"): the `api` + `core` registrations above put the file in `fast_pool()`. What the weight covers is three functional items on a throwaway embedded DB + temp journal — the real `DELETE /v1/sessions/{id}` route with the record seam stubbed (turn-key enumeration, the fold's identity-parent + row delete, the dedup against a legacy graph turn node), the graph-store lane's no-record-read arm, and the record-outage arm — no Postgres, no FalkorDB server, no model. `tools/ci_timing.py --refresh-durations` replaces it from the first push-to-main junit sweep that includes the file. ⛔ No case count is quoted on purpose — it moves with every review round. — ci-timing junit-census+top-15 2026-12-27 (run 52137417564): census-corroborated; was 2.2
   test_13103_fault_in.py: 2.8  # new in #13103 (this PR), flat DEFAULT_FAST_WEIGHT until a sweep measures it; the row must EXIST because the `core` registration puts the file in `fast_pool()` and `--integrity` stays green over an absent row. — ci-timing junit-census+top-15 2026-12-27 (run 52137417564): census-corroborated; was 1.5

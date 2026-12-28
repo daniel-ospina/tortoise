@@ -17504,7 +17504,10 @@ def _cmd_pack_new(args) -> int:
     with the namespace + name + version.
     """
 
-    from tortoise.pack_registry import canonical_kind_words
+    from tortoise.pack_registry import (
+        canonical_kind_words,
+        shipped_catalog_namespaces,
+    )
 
     ns = (args.namespace or "").strip()
     errors: list[str] = []
@@ -17520,6 +17523,12 @@ def _cmd_pack_new(args) -> int:
         errors.append(f"namespace '{ns}' should be camelCase (lowercase first letter)")
     if ns and ns in RESERVED_STARTER_NAMESPACES:
         errors.append(f"namespace '{ns}' is a reserved starter pack — pick a different name")
+    # #2728: a namespace the shipped catalog already declares cannot be
+    # shadowed either — a tenant pack reusing it (e.g. `venture`) would split
+    # one namespace's identity between the catalog's compile paths (#3419).
+    elif ns and ns in shipped_catalog_namespaces():
+        errors.append(
+            f"namespace '{ns}' is a reserved catalog pack — pick a different name")
     # D10 (#5013, ONTOLOGY v3.15, #5022) moved `document` from the object-kind
     # axis to the SOURCE-kind axis (a document is a `:Source`), so the guard must
     # read the source vocabulary too: the word was reserved before only
