@@ -4184,6 +4184,166 @@ def connector_source_lease_release(
     return result
 
 
+# ── #17642 (#16956): durable memory-consolidation schedule + fenced claims ───
+#: Closed scheduling-outcome vocabulary. ``completed_empty`` and
+#: ``completed_observed`` are the only outcomes that advance
+#: ``last_completed_at``; ``capped``, ``failed``, ``unavailable``,
+#: ``identity_changed`` and ``skipped`` are NOT successful completed passes.
+MEMORY_CONSOLIDATION_OUTCOMES: frozenset[str] = frozenset({
+    "completed_empty",
+    "completed_observed",
+    "capped",
+    "failed",
+    "unavailable",
+    "identity_changed",
+    "skipped",
+})
+
+
+def _consolidation_schedule_now(now: object) -> str | None:
+    """ISO timestamp argument for the schedule RPCs (None -> server now())."""
+    if now is None:
+        return None
+    if isinstance(now, datetime):
+        dt = now if now.tzinfo else now.replace(tzinfo=UTC)
+        return dt.isoformat()
+    if isinstance(now, str) and now.strip():
+        return now
+    raise ValueError("now must be a datetime, a non-empty ISO string, or None")
+
+
+def _require_schedule_string(name: str, value: object) -> str:
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError(f"{name} must be a non-empty string")
+    return value
+
+
+def _require_schedule_int(name: str, value: object, lo: int, hi: int) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or value < lo or value > hi:
+        raise ValueError(f"{name} must be an exact int in {lo}..{hi}")
+    return value
+
+
+def memory_consolidation_window_claim(
+    cp,
+    *,
+    org_id: str,
+    graph_id: str,
+    graph_namespace: str,
+    worker_id: str,
+    claim_token: str,
+    ttl_seconds: int = 300,
+    window_seconds: int = 86400,
+    now: object = None,
+) -> dict:
+    """Acquire the expiring per-(org, graph) consolidation window claim."""
+    body: dict[str, object] = {
+        "p_org_id": _require_schedule_string("org_id", org_id),
+        "p_graph_id": _require_schedule_string("graph_id", graph_id),
+        "p_graph_namespace": _require_schedule_string(
+            "graph_namespace", graph_namespace),
+        "p_worker_id": _require_schedule_string("worker_id", worker_id),
+        "p_claim_token": _require_schedule_string("claim_token", claim_token),
+        "p_ttl_seconds": _require_schedule_int(
+            "ttl_seconds", ttl_seconds, 1, 3600),
+        "p_window_seconds": _require_schedule_int(
+            "window_seconds", window_seconds, 60, 2678400),
+    }
+    now_arg = _consolidation_schedule_now(now)
+    if now_arg is not None:
+        body["p_now"] = now_arg
+    result = cp.rpc_value("claim_memory_consolidation_window", body)
+    if not isinstance(result, dict):
+        raise RuntimeError(
+            "claim_memory_consolidation_window returned non-dict result: "
+            f"{result!r}")
+    return result
+
+
+def memory_consolidation_window_complete(
+    cp,
+    *,
+    org_id: str,
+    graph_id: str,
+    graph_namespace: str,
+    claim_token: str,
+    outcome: str,
+    error_class: str | None = None,
+    window_seconds: int = 86400,
+    retry_seconds: int | None = None,
+    applied: bool = False,
+    now: object = None,
+) -> dict:
+    """Fenced completion of a claimed window; refused once the token is replaced."""
+    if outcome not in MEMORY_CONSOLIDATION_OUTCOMES:
+        raise ValueError(
+            f"outcome must be one of {sorted(MEMORY_CONSOLIDATION_OUTCOMES)}")
+    if error_class is not None and not isinstance(error_class, str):
+        raise ValueError("error_class must be a string or None")
+    if not isinstance(applied, bool):
+        raise ValueError("applied must be a bool")
+    body: dict[str, object] = {
+        "p_org_id": _require_schedule_string("org_id", org_id),
+        "p_graph_id": _require_schedule_string("graph_id", graph_id),
+        "p_graph_namespace": _require_schedule_string(
+            "graph_namespace", graph_namespace),
+        "p_claim_token": _require_schedule_string("claim_token", claim_token),
+        "p_outcome": outcome,
+        "p_error_class": error_class,
+        "p_window_seconds": _require_schedule_int(
+            "window_seconds", window_seconds, 60, 2678400),
+        "p_applied": applied,
+    }
+    if retry_seconds is not None:
+        body["p_retry_seconds"] = _require_schedule_int(
+            "retry_seconds", retry_seconds, 1, 2678400)
+    now_arg = _consolidation_schedule_now(now)
+    if now_arg is not None:
+        body["p_now"] = now_arg
+    result = cp.rpc_value("complete_memory_consolidation_window", body)
+    if not isinstance(result, dict):
+        raise RuntimeError(
+            "complete_memory_consolidation_window returned non-dict result: "
+            f"{result!r}")
+    return result
+
+
+def memory_consolidation_overdue_flag(
+    cp,
+    *,
+    org_id: str,
+    graph_id: str,
+    graph_namespace: str,
+    owner: str,
+    window_seconds: int = 86400,
+    now: object = None,
+) -> dict:
+    """Durably flag an unknown-coverage window with its accountable owner.
+
+    #17644 (#16956). Throttled per window by the SQL RPC; returns
+    ``flagged: false, reason: 'already_flagged'`` on a repeat inside the same
+    window. No customer message is sent.
+    """
+    body: dict[str, object] = {
+        "p_org_id": _require_schedule_string("org_id", org_id),
+        "p_graph_id": _require_schedule_string("graph_id", graph_id),
+        "p_graph_namespace": _require_schedule_string(
+            "graph_namespace", graph_namespace),
+        "p_owner": _require_schedule_string("owner", owner),
+        "p_window_seconds": _require_schedule_int(
+            "window_seconds", window_seconds, 60, 2678400),
+    }
+    now_arg = _consolidation_schedule_now(now)
+    if now_arg is not None:
+        body["p_now"] = now_arg
+    result = cp.rpc_value("flag_memory_consolidation_overdue", body)
+    if not isinstance(result, dict):
+        raise RuntimeError(
+            "flag_memory_consolidation_overdue returned non-dict result: "
+            f"{result!r}")
+    return result
+
+
 def snapshot_run_fail(cp, *, run_id: str, org_id: str, connector_id: str,
                       expected_config_generation: int,
                       error: str = "") -> dict:

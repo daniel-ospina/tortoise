@@ -816,6 +816,17 @@ const suites = [
   // planner proof for the journal probes. NOTE: this list is EXPLICIT, not a
   // glob — add the entry in the same commit as the file.
   '20261226000000_capacity_census.sql',  // #17427
+  // #17642 (#16956) — durable memory-consolidation schedule + fenced expiring
+  // per-graph claims: argument validation, graph listing/identity revalidation,
+  // first-claim due, live-lease refusal, expired-lease takeover, stale-token
+  // completion refusal, next-due/coalescing, outcome vs applied recording and
+  // service_role-only grants. NOTE: this list is EXPLICIT, not a glob — add the
+  // entry in the same commit as the file.
+  '20261229000000_memory_consolidation_schedule.sql',  // #17642
+  // #17644 (#16956) — accountable overdue flag: refusals (not scheduled,
+  // identity, live lease, observed-in-window), durable owner/count and the
+  // once-per-window throttle. NOTE: this list is EXPLICIT, not a glob.
+  '20261229010000_memory_consolidation_overdue.sql',  // #17644
   // #4492 — the Postgres storage footprint + per-org analytics row growth,
   // driven against the REAL SQL functions. NOTE: this list is EXPLICIT, not a
   // glob — a suite file that is not named here never runs, and "the suite

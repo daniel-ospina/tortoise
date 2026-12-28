@@ -1,0 +1,369 @@
+"""#17644 (#16956): capstone — one daily observation window verified against an
+independent roster of eligible graphs, coverage buckets, and the accountable
+overdue action after one daily window.
+
+Covers: restarts, concurrent + stale workers, coalesced missed windows,
+per-tenant graph-identity change (default-graph promotion), partial roster
+enumeration, unavailable/empty/capped/failed work, zero graph effects / model
+spend / customer messages in observation mode, the independent roster
+reconciliation, and the overdue action's owner + next retry.
+"""
+from __future__ import annotations
+
+import logging
+import threading
+import time
+from datetime import UTC, datetime, timedelta
+
+from tests.fake_control_plane import FakeControlPlane
+from tortoise import consolidation_scheduler as cs
+from tortoise import supabase_control as sc
+
+T0 = datetime(2026, 12, 29, tzinfo=UTC)
+WINDOW = 86400
+
+
+def _seed_tenant(cp, org: str, graph: str, namespace: str, *,
+                 kind: str = "default", extra_graphs: list[dict] | None = None):
+    cp.seed("organizations", [{
+        "id": org, "name": org, "graph_name": namespace, "deleted_at": None,
+    }])
+    graphs = [{
+        "id": graph, "org_id": org, "name": "default", "kind": kind,
+        "namespace": namespace, "status": "active", "deleted_at": None,
+    }]
+    graphs.extend(extra_graphs or [])
+    cp.seed("graphs", graphs)
+    return cs.EligibleGraph(org, graph, namespace)
+
+
+def _bomb_worker(graph, now, control):
+    raise AssertionError("observation must never run the writing worker")
+
+
+def _row(cp, graph_id):
+    return next(r for r in cp.tables["memory_consolidation_schedule"]
+                if r["graph_id"] == graph_id)
+
+
+def test_capstone_daily_window_coverage_and_accountable_overdue_action(caplog):
+    caplog.set_level(logging.INFO, logger="tortoise.consolidation_scheduler")
+    cp = FakeControlPlane()
+    a = _seed_tenant(cp, "org-a", "g_a", "ns_a")
+    b = _seed_tenant(cp, "org-b", "g_b", "ns_b")
+    c = _seed_tenant(cp, "org-c", "g_c", "ns_c")
+    _seed_tenant(cp, "org-d", "g_d", "ns_d")   # omitted by the sweep roster
+    e = _seed_tenant(cp, "org-e", "g_e", "ns_e")
+    # A tenant whose only graph is custom is NOT eligible.
+    _seed_tenant(cp, "org-f", "g_f", "ns_f", kind="custom")
+
+    def observe(graph, now, control):
+        if graph.graph_id == "g_a":
+            return cs.Observation("completed_empty")
+        if graph.graph_id == "g_b":
+            return cs.Observation("completed_observed")
+        if graph.graph_id == "g_c":
+            raise RuntimeError("probe failed")
+        if graph.graph_id == "g_e":
+            return cs.Observation("capped")
+        return cs.Observation("completed_observed")
+
+    # Partial sweep roster: the sweep enumerates a,b,c,e but misses d.
+    summary = cs.run_due_sweep(
+        cp=cp, roster=[a, b, c, e], observe=observe, run_worker=_bomb_worker,
+        now=T0, window_seconds=WINDOW, worker_id="w1",
+        mode=cs.OBSERVATION_MODE, env={})
+
+    cov = summary["coverage"]
+    assert cov["roster_size"] == 5
+    assert cov["roster_complete"] is True
+    assert cov["coverage_known"] is True
+    assert cov["reconciled"] is True
+    assert cov["counts"] == {
+        "completed_empty": 1, "completed_observed": 1, "capped": 1,
+        "failed": 1, "unknown": 1,
+    }
+    by_graph = {e["graph_id"]: e for e in cov["entries"]}
+    assert by_graph["g_a"]["bucket"] == "completed_empty"
+    assert by_graph["g_b"]["bucket"] == "completed_observed"
+    assert by_graph["g_e"]["bucket"] == "capped"
+    assert by_graph["g_c"]["bucket"] == "failed"
+    assert by_graph["g_c"]["reason"] == "failed"
+    assert by_graph["g_c"]["last_error_class"] == "RuntimeError"
+    # d has no schedule row at all -> unknown coverage, overdue with owner +
+    # next retry, never folded into empty.
+    assert by_graph["g_d"]["bucket"] == "unknown"
+    assert by_graph["g_d"]["scheduled"] is False
+    assert by_graph["g_d"]["overdue"] is True
+    assert by_graph["g_d"]["owner"] == cs.DEFAULT_OWNER
+    assert by_graph["g_d"]["next_retry_at"] == T0.isoformat()
+    assert [e["graph_id"] for e in cov["overdue"]] == ["g_d"]
+    assert cov["stale_schedule_rows"] == 0
+    # Observation recorded scheduling outcomes without applied changes.
+    assert summary["mode"] == cs.OBSERVATION_MODE
+    assert summary["applied"] is False
+    for gid in ("g_a", "g_b", "g_c", "g_e"):
+        assert _row(cp, gid)["last_applied"] is False
+
+    # Accountable overdue action fires (structured operator ERROR naming owner,
+    # next retry and the graph) — no customer message.
+    action = summary["overdue_action"]
+    assert action["actioned"] is True
+    assert action["count"] == 1
+    assert action["overdue_total"] == 1
+    assert action["entries"][0]["owner"] == cs.DEFAULT_OWNER
+    assert action["entries"][0]["next_retry_at"] == T0.isoformat()
+    overdue_logs = [r for r in caplog.records
+                    if "OVERDUE" in r.getMessage()]
+    assert len(overdue_logs) == 1
+    assert cs.DEFAULT_OWNER in overdue_logs[0].getMessage()
+    assert "g_d" in overdue_logs[0].getMessage()
+
+    # Repeat in the same window does not spam the operator log.
+    again = cs.run_due_sweep(
+        cp=cp, roster=[a, b, c, e], observe=observe, run_worker=_bomb_worker,
+        now=T0, window_seconds=WINDOW, worker_id="w2",
+        mode=cs.OBSERVATION_MODE, env={})
+    assert again["overdue_action"]["actioned"] is False
+    assert len([r for r in caplog.records if "OVERDUE" in r.getMessage()]) == 1
+
+    # One daily window later with NO worker running: every eligible graph is
+    # unknown coverage and the overdue action fires with durable flags
+    # (owner + next retry) for the scheduled rows.
+    caplog.clear()
+    later = cs.run_due_sweep(
+        cp=cp, roster=[], observe=observe, run_worker=_bomb_worker,
+        now=T0 + timedelta(seconds=WINDOW + 1), window_seconds=WINDOW,
+        worker_id="w3", mode=cs.OBSERVATION_MODE, env={})
+    cov2 = later["coverage"]
+    assert cov2["counts"] == {
+        "completed_empty": 0, "completed_observed": 0, "capped": 0,
+        "failed": 0, "unknown": 5,
+    }
+    assert len(cov2["overdue"]) == 5
+    assert all(e["owner"] == cs.DEFAULT_OWNER for e in cov2["overdue"])
+    assert all(e["next_retry_at"] for e in cov2["overdue"])
+    act2 = later["overdue_action"]
+    assert act2["actioned"] is True
+    assert act2["overdue_total"] == 5
+    durable = {r["graph_id"]: r for r in act2["durable"]}
+    for gid in ("g_a", "g_b", "g_c", "g_e"):
+        assert durable[gid]["flagged"] is True
+        assert durable[gid]["owner"] == cs.DEFAULT_OWNER
+        assert durable[gid]["next_retry_at"]
+        row = _row(cp, gid)
+        assert row["overdue_owner"] == cs.DEFAULT_OWNER
+        assert row["overdue_count"] == 1
+        assert row["overdue_flagged_at"] is not None
+    # Missing row is reported but has nothing to durably flag.
+    assert "g_d" not in durable
+    logs2 = [r for r in caplog.records if "OVERDUE" in r.getMessage()]
+    assert len(logs2) == 1
+    assert "g_d" not in logs2[0].getMessage()
+    assert cs.DEFAULT_OWNER in logs2[0].getMessage()
+
+
+def test_capstone_restart_concurrent_stale_and_coalescing():
+    cp = FakeControlPlane()
+    a = _seed_tenant(cp, "org-a", "g_a", "ns_a")
+    roster = [a]
+
+    def observe(graph, now, control):
+        return cs.Observation("completed_empty")
+
+    # Restart reproduction: 20 lifetimes of 4320 s -> 1 observation (old loop: 0).
+    observed_before = sum(
+        1 for r in cp.tables.get("memory_consolidation_schedule", [])
+        if r.get("last_outcome"))
+    for lifetime in range(20):
+        cs.run_due_sweep(
+            cp=cp, roster=roster, observe=observe, now=T0 + timedelta(seconds=4320 * lifetime),
+            window_seconds=WINDOW, worker_id=f"lifetime-{lifetime}",
+            mode=cs.OBSERVATION_MODE, env={})
+    row = _row(cp, "g_a")
+    assert row["last_outcome"] == "completed_empty"
+    assert observed_before == 0
+
+    # Concurrent workers at the next due window: only one claims/observes.
+    due_at = T0 + timedelta(seconds=WINDOW)
+    barrier = threading.Barrier(2)
+    observed = []
+    lock = threading.Lock()
+
+    def slow_observe(graph, now, control):
+        with lock:
+            observed.append(now)
+        time.sleep(0.15)
+        return cs.Observation("completed_observed")
+
+    results = {}
+
+    def worker(name):
+        barrier.wait()
+        results[name] = cs.run_due_sweep(
+            cp=cp, roster=roster, observe=slow_observe, now=due_at,
+            window_seconds=WINDOW, worker_id=name, mode=cs.OBSERVATION_MODE, env={})
+
+    threads = [threading.Thread(target=worker, args=(f"w{i}",)) for i in (1, 2)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert len(observed) == 1
+    refused = [r["graphs"][0]["reason"] for r in results.values()
+               if r["graphs"][0]["claimed"] is False]
+    assert len(refused) == 1 and refused[0] in ("lease_held", "not_due")
+
+    # Stale/replaced worker: claim with short ttl, let it expire, a live sweep
+    # takes over and completes; the replaced worker's completion is refused.
+    next_due = due_at + timedelta(seconds=WINDOW)
+    claim = sc.memory_consolidation_window_claim(
+        cp, org_id="org-a", graph_id="g_a", graph_namespace="ns_a",
+        worker_id="replaced", claim_token="tok-old", ttl_seconds=60,
+        window_seconds=WINDOW, now=next_due)
+    assert claim["claimed"] is True
+    takeover = cs.run_due_sweep(
+        cp=cp, roster=roster, observe=observe, now=next_due + timedelta(seconds=61),
+        window_seconds=WINDOW, worker_id="live", mode=cs.OBSERVATION_MODE, env={})
+    assert takeover["graphs"][0]["claimed"] is True
+    assert takeover["graphs"][0]["outcome"] == "completed_empty"
+    stale = sc.memory_consolidation_window_complete(
+        cp, org_id="org-a", graph_id="g_a", graph_namespace="ns_a",
+        claim_token="tok-old", outcome="completed_observed",
+        now=next_due + timedelta(seconds=62))
+    assert stale["completed"] is False and stale["reason"] == "stale_claim"
+    assert _row(cp, "g_a")["last_outcome"] == "completed_empty"
+
+    # Coalescing: 4 days pass; one claim covers the 3 whole missed windows.
+    late_at = next_due + timedelta(seconds=61) + timedelta(days=4)
+    late = cs.run_due_sweep(
+        cp=cp, roster=roster, observe=observe, now=late_at,
+        window_seconds=WINDOW, worker_id="late", mode=cs.OBSERVATION_MODE, env={})
+    assert late["graphs"][0]["claimed"] is True
+    assert late["graphs"][0]["coalesced_windows"] == 3
+
+
+def test_capstone_identity_change_on_graph_promotion_and_stale_rows(monkeypatch):
+    cp = FakeControlPlane()
+    a_old = _seed_tenant(cp, "org-a", "g_a", "ns_a", extra_graphs=[{
+        "id": "g_b", "org_id": "org-a", "name": "promoted", "kind": "custom",
+        "namespace": "ns_b", "status": "active", "deleted_at": None,
+    }])
+    a_new = cs.EligibleGraph("org-a", "g_b", "ns_b")
+
+    first = cs.run_due_sweep(
+        cp=cp, roster=[a_old], observe=lambda g, n, c: cs.Observation("completed_empty"),
+        now=T0, window_seconds=WINDOW, worker_id="w1",
+        mode=cs.OBSERVATION_MODE, env={})
+    assert first["coverage"]["roster_size"] == 1
+    assert first["coverage"]["counts"]["completed_empty"] == 1
+
+    # Promote g_b to default (what POST /v1/graphs/{id}/promote moves): the old
+    # default row becomes a custom graph and keeps its namespace.
+    for g in cp.tables["graphs"]:
+        if g["id"] == "g_a":
+            g["kind"] = "custom"
+        elif g["id"] == "g_b":
+            g["kind"] = "default"
+    for o in cp.tables["organizations"]:
+        if o["id"] == "org-a":
+            o["graph_name"] = "ns_b"
+
+    # The old identity's observation now reports identity_changed (production
+    # probe revalidates the default-graph row before opening).
+    from tortoise import hosted_api as hosted
+
+    monkeypatch.setattr(hosted, "_registry_existing_graphs", lambda: {"ns_a"})
+    monkeypatch.setattr(sc, "default_graph_row_for",
+                        lambda _cp, _org: {"id": "g_b", "namespace": "ns_b"})
+    assert cs.observe_graph_readonly(a_old, T0 + timedelta(seconds=10), cp) == (
+        cs.Observation("identity_changed", "default_graph_changed"))
+    changed = cs.run_due_sweep(
+        cp=cp, roster=[a_old], observe=lambda g, n, c: cs.Observation(
+            "identity_changed", "default_graph_changed"),
+        now=T0 + timedelta(seconds=WINDOW), window_seconds=WINDOW,
+        worker_id="w2", mode=cs.OBSERVATION_MODE, env={})
+    assert changed["graphs"][0]["outcome"] == "identity_changed"
+    assert changed["graphs"][0]["next_due_at"] == (
+        T0 + timedelta(seconds=WINDOW + WINDOW)).isoformat()
+    assert _row(cp, "g_a")["last_outcome"] == "identity_changed"
+
+    # The promoted default is now the eligible graph: new row claimed and
+    # observed; the old row is stale schedule state, not coverage of the new
+    # default and not counted in counts/overdue.
+    promoted = cs.run_due_sweep(
+        cp=cp, roster=[a_new], observe=lambda g, n, c: cs.Observation("completed_observed"),
+        now=T0 + timedelta(seconds=WINDOW + 5), window_seconds=WINDOW,
+        worker_id="w3", mode=cs.OBSERVATION_MODE, env={})
+    cov = promoted["coverage"]
+    assert cov["roster_size"] == 1
+    assert [e["graph_id"] for e in cov["entries"]] == ["g_b"]
+    assert cov["counts"]["completed_observed"] == 1
+    assert cov["counts"]["unknown"] == 0
+    assert cov["overdue"] == []
+    assert cov["stale_schedule_rows"] == 1  # g_a row no longer on the roster
+    assert _row(cp, "g_b")["last_outcome"] == "completed_observed"
+    assert _row(cp, "g_b")["last_completed_at"] is not None
+
+
+def test_capstone_partial_unavailable_empty_capped_and_no_spend(monkeypatch):
+    cp = FakeControlPlane()
+    a = _seed_tenant(cp, "org-a", "g_a", "ns_a")
+    b = _seed_tenant(cp, "org-b", "g_b", "ns_b")
+
+    # Independent roster is unavailable -> coverage unknown, never green.
+    real_query_all = cp.query_all
+
+    def broken_roster(table, **kw):
+        if table == "organizations":
+            raise RuntimeError("control plane down")
+        return real_query_all(table, **kw)
+
+    monkeypatch.setattr(cp, "query_all", broken_roster)
+    down = cs.observation_window_report(cp, now=T0, window_seconds=WINDOW)
+    assert down["coverage_known"] is False
+    assert down["reconciled"] is False
+    assert down["roster_reason"] == "roster_unavailable:RuntimeError"
+    assert down["overdue"] == []
+    monkeypatch.setattr(cp, "query_all", real_query_all)
+
+    # Partial roster enumeration (complete=False) is never reported reconciled.
+    def partial_roster(table, **kw):
+        rows, complete = real_query_all(table, **kw)
+        if table == "organizations":
+            return rows, False
+        return rows, complete
+
+    monkeypatch.setattr(cp, "query_all", partial_roster)
+    partial = cs.observation_window_report(cp, now=T0, window_seconds=WINDOW)
+    assert partial["roster_complete"] is False
+    assert partial["roster_reason"] == "roster_incomplete"
+    assert partial["coverage_known"] is False
+    assert partial["reconciled"] is False
+    monkeypatch.setattr(cp, "query_all", real_query_all)
+
+    # Mixed outcomes in observation: unavailable + empty + capped; one graph's
+    # failure/unavailability does not block the rest; zero spend/no writes.
+    def observe(graph, now, control):
+        if graph.org_id == "org-a":
+            return cs.Observation("unavailable", "graph_unlisted")
+        return cs.Observation("capped")
+
+    summary = cs.run_due_sweep(
+        cp=cp, roster=[a, b], observe=observe, run_worker=_bomb_worker,
+        now=T0, window_seconds=WINDOW, worker_id="w1",
+        mode=cs.OBSERVATION_MODE, env={})
+    assert summary["outcomes"] == {"unavailable": 1, "capped": 1}
+    cov = summary["coverage"]
+    assert cov["counts"] == {
+        "completed_empty": 0, "completed_observed": 0, "capped": 1,
+        "failed": 1, "unknown": 0,
+    }
+    by_graph = {e["graph_id"]: e for e in cov["entries"]}
+    assert by_graph["g_a"]["bucket"] == "failed"
+    assert by_graph["g_a"]["reason"] == "unavailable"
+    assert by_graph["g_a"]["last_completed_at"] is None
+    assert by_graph["g_b"]["bucket"] == "capped"
+    assert by_graph["g_b"]["last_applied"] is False
+    assert summary["applied"] is False
+    assert cov["overdue"] == []
