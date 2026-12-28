@@ -134,6 +134,7 @@ import http.client
 import json
 import math
 import os
+import re
 import time
 import urllib.error
 import urllib.request
@@ -2760,6 +2761,23 @@ def search_relevance_cutoff(threshold: float | None = None) -> float:
     if not math.isfinite(val) or not (0.0 <= val <= max_level):
         return DEFAULT_RELEVANCE_CUTOFF
     return val
+
+
+def exact_relevance_passage(query: str, fields: Sequence[str]) -> str | None:
+    """Keep the whole literal in one scoring window, without joining across fields."""
+    literal = " ".join(query.split())
+    if not literal or len(literal) > ITEM_MAX:
+        return None
+    pattern = re.compile(r"(?<!\w)" + re.escape(literal) + r"(?!\w)", re.IGNORECASE)
+    for field in fields:
+        flat = " ".join(field.split())
+        match = pattern.search(flat)
+        if match:
+            if match.end() <= ITEM_MAX:
+                return flat[:ITEM_MAX]
+            start = min(match.start() - (ITEM_MAX - len(literal)) // 2, len(flat) - ITEM_MAX)
+            return flat[start:start + ITEM_MAX]
+    return None
 
 
 def score_relevance(

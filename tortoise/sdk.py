@@ -72460,6 +72460,7 @@ class TortoiseSDK:
             from .s2_decision_seam import (
                 SEARCH_RELEVANCE_TIMEOUT as _REL_TIMEOUT,
             )
+            from .s2_decision_seam import exact_relevance_passage
             from .s2_decision_seam import (
                 filter_off_topic_docs as _filter_off_topic_docs,
             )
@@ -72473,11 +72474,21 @@ class TortoiseSDK:
                 search_relevance_pool_width as _rel_pool_width,
             )
 
+            def _exact_point_passage(props: dict) -> str | None:
+                from .entity_visibility import filter_scoped_entity_payload
+                from .sparse import POINT_INDEX_TEXT_FIELDS, index_text
+
+                if _vis_ids is not None:
+                    props = filter_scoped_entity_payload(props, visible_ids=_vis_ids, entity=True)
+                return exact_relevance_passage(
+                    query, [index_text(props.get(field)) for field in POINT_INDEX_TEXT_FIELDS],
+                )
+
             def _cold_hit_text(props: dict | None) -> str:
                 if not props:
                     return ""
                 if entity_type == "point":
-                    return str(props.get("content") or "")
+                    return _exact_point_passage(props) or str(props.get("content") or "")
                 if entity_type == "event":
                     return str(props.get("name") or "").strip() or str(props.get("subject") or "")
                 if entity_type in ("source", "document"):
@@ -72504,6 +72515,27 @@ class TortoiseSDK:
                     _pre_rel_len = len(result_ids)
                     _rel_pool_n = _rel_pool_width(limit)
                     _rel_ids = result_ids[:_rel_pool_n]
+                    # #17664: give exact cold lexical hits a scoring opportunity within
+                    # the same budget. Keep the fused list intact for fail-open reads.
+                    if _record_points and not point_filter_failed and _pre_rel_len > _rel_pool_n:
+                        _fts_ids = {pid for pid, _ in raw_results.get("fts", ())}
+                        _vec_ids = {pid for pid, _ in raw_results.get("vector", ())}
+                        _other_ids = {pid for leg, rows in raw_results.items()
+                                      if leg not in ("fts", "vector") for pid, _ in rows}
+                        _vector_only = _vec_ids - _fts_ids - _other_ids
+                        _lexical_only = _fts_ids - _vec_ids - _other_ids - resident
+                        _replaceable = [pid for pid in _rel_ids if pid in _vector_only]
+                        _slots = min(limit, len(_replaceable))
+                        _extras = []
+                        for pid in result_ids[_rel_pool_n:]:
+                            if len(_extras) >= _slots:
+                                break
+                            if (pid in _lexical_only
+                                    and pid in _hit_props and _exact_point_passage(_hit_props[pid])):
+                                _extras.append(pid)
+                        if _extras:
+                            _displaced = set(_replaceable[-len(_extras):])
+                            _rel_ids = [pid for pid in _rel_ids if pid not in _displaced] + _extras
                     if named_entity:
                         _rel_texts: dict[str, str] = {}
                         for pid in _rel_ids:
@@ -72575,10 +72607,12 @@ class TortoiseSDK:
                             result_ids = [_scorable_ids[i] for i in _kept_sorted]
                             _rel_filter_ran = True
                             if status_trace is not None:
-                                status_trace.append(_trace_entry(
-                                    "relevance_filter", ran=True, degraded=False,
-                                    reason="ok", count=len(result_ids),
-                                ))
+                                status_trace.append({
+                                    **_trace_entry("relevance_filter", ran=True, degraded=False,
+                                                   reason="ok", count=len(result_ids)),
+                                    "pool_excluded": _pre_rel_len - len(_rel_ids),
+                                    "rejected": len(_scorable_ids) - len(result_ids),
+                                })
                         elif status_trace is not None:
                             status_trace.append(_trace_entry(
                                 "relevance_filter", ran=False, degraded=False,
