@@ -52,6 +52,46 @@ def _module_dir(root: Path) -> Path:
     return root
 
 
+@pytest.mark.skipif(shutil.which("git") is None, reason="requires git")
+@pytest.mark.parametrize("main_has_package", [True, False])
+def test_hook_source_record_survives_linked_worktree_removal(
+    tmp_path, monkeypatch, caplog, main_has_package,
+):
+    main = _module_dir(tmp_path / "main checkout")
+    linked = tmp_path / "linked checkout"
+    home = tmp_path / "home"
+    subprocess.run(["git", "init", str(main)], check=True)
+    subprocess.run(["git", "-C", str(main), "add", "tortoise"], check=True)
+    subprocess.run(
+        ["git", "-C", str(main), "-c", "user.name=Test", "-c",
+         "user.email=test@example.invalid", "-c", "commit.gpgsign=false",
+         "commit", "-m", "Initial package"],
+        check=True,
+    )
+    subprocess.run(
+        ["git", "-C", str(main), "worktree", "add", "--detach", str(linked)],
+        check=True,
+    )
+    monkeypatch.setattr(hi, "__file__", str(linked / "tortoise" / "hook_install.py"))
+    record = home / hi.HOOK_SRC_DIR_RELPATH
+    record.parent.mkdir(parents=True)
+    previous = linked if main_has_package else _module_dir(tmp_path / "previous")
+    record.write_text(f"{previous}\n", encoding="utf-8")
+    if not main_has_package:
+        (main / "tortoise" / "__init__.py").unlink()
+
+    hi._record_hook_src_dir(home)
+    subprocess.run(
+        ["git", "-C", str(main), "worktree", "remove", str(linked)], check=True,
+    )
+
+    recorded_source = Path(record.read_text(encoding="utf-8").strip())
+    assert recorded_source == (main if main_has_package else previous)
+    assert (recorded_source / "tortoise" / "__init__.py").is_file()
+    if not main_has_package:
+        assert "Cannot record a durable hook source" in caplog.text
+
+
 def _write_claude_transcript(path: Path) -> Path:
     """One parseable Claude turn, so the hook reaches module resolution."""
     path.write_text(
@@ -302,12 +342,15 @@ def test_hook_records_a_breadcrumb_when_nothing_resolves(tmp_path):
     assert "could not resolve" in body["detail"], body
 
 
-def test_install_capture_records_the_module_dir(tmp_path):
+def test_install_capture_records_the_module_dir(tmp_path, monkeypatch):
     """The real install path records where the hooks came FROM.
 
     Mutation: drop the ``_record_hook_src_dir`` call from
     ``install_capture`` (or from ``upgrade_install``) — the record is absent
     and this REDs."""
+    source = _module_dir(tmp_path / "installed package")
+    shutil.copytree(CODEX_HOOK.parent, source / "tortoise" / "codex-hooks")
+    monkeypatch.setattr(hi, "__file__", str(source / "tortoise" / "hook_install.py"))
     home = tmp_path / "home"
     home.mkdir()
     result = install_capture("codex", home=home)
@@ -317,7 +360,7 @@ def test_install_capture_records_the_module_dir(tmp_path):
     assert record.is_file(), (
         "install_capture did not record the module dir it installed FROM")
     recorded = Path(record.read_text(encoding="utf-8").strip())
-    assert (recorded / "tortoise").is_dir(), recorded
+    assert recorded == source
 
 
 def test_verify_reports_inert_for_an_rc0_but_effectless_install(
@@ -670,7 +713,7 @@ def test_verify_reads_inert_when_the_hook_cannot_resolve(tmp_path, monkeypatch):
     # The installer recorded where the hooks came FROM; remove it so the
     # resolution genuinely fails, as it does for a home-scoped install whose
     # record was never written.
-    (home / ".tortoise" / "hook-src-dir").unlink()
+    (home / ".tortoise" / "hook-src-dir").unlink(missing_ok=True)
 
     receipts = tmp_path / "receipts"
     monkeypatch.setenv("HOME", str(home))

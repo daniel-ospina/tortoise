@@ -64,6 +64,7 @@ import contextlib
 import errno
 import hashlib
 import json
+import logging
 import math
 import os
 import re
@@ -76,6 +77,8 @@ import unicodedata
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal
+
+from tortoise.project_routing import checkout_roots
 
 #: The marker token.  A canonical marker is a column-0 comment line of the
 #: form ``# tortoise-hook-version: <int>`` (shell) or
@@ -381,7 +384,8 @@ def _record_hook_src_dir(home: Path | None = None) -> None:
     """Record this package's module dir for the installed hooks to resolve.
 
     The module dir is the directory that CONTAINS the ``tortoise`` package —
-    the repo root for a checkout, ``site-packages`` for a wheel install.  A
+    the main checkout for a linked worktree, the repo root for a standalone
+    checkout, or ``site-packages`` for a wheel install. A
     hook accepts a candidate only when ``<candidate>/tortoise`` exists, so this
     record is what keeps an installed hook from falling through to its silent
     no-op (#4314).
@@ -392,8 +396,21 @@ def _record_hook_src_dir(home: Path | None = None) -> None:
     """
     base = _hook_src_dir_base(home)
     target = base / HOOK_SRC_DIR_RELPATH
-    text = str(Path(__file__).resolve().parent.parent) + "\n"
     try:
+        source = Path(__file__).resolve().parent.parent
+        roots = checkout_roots(source)
+        if next(roots, None) == source:
+            main = next(roots, None)
+            if main is not None:
+                if not (main / "tortoise" / "__init__.py").is_file():
+                    logging.getLogger(__name__).warning(
+                        "Cannot record a durable hook source: %s has no Tortoise "
+                        "package. Run the hook installer from a stable Tortoise "
+                        "installation to refresh %s.", main, target,
+                    )
+                    return
+                source = main
+        text = str(source) + "\n"
         if target.is_file() and target.read_text(encoding="utf-8") == text:
             return
         target.parent.mkdir(parents=True, exist_ok=True)
