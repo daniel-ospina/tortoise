@@ -677,3 +677,62 @@ the plugin-header refusal, provider-cap/token-budget splitting, the uncut-first
 `_within_window` halving, the `provider` receipt into `stats["jev"]`, the
 listwise rank + ordered cut (no "none"), the binary fail-open `could_change`
 gate, and the benchmark harness's scoring/pairing.
+
+## 11. Stage-1 NLI disagreement triage gate (#17491 / AD-2)
+
+The dispatch's four-way NLI question is asked of every ambiguous candidate pair
+and every proposed graph write is confirmed. On `evals/claim-relations` that was
+116–120 calls per 83 pairs (~18× amplification, `#15629`). **AD-2**
+(`1a2b48fb6c5-be328b63678f`, CONCLUDED) places a **calibrated cheap Stage-1
+gate** in front of that escalation so continuous multi-source reconciliation
+stays inside the `<$9/mo` COGS goal; the production capture path arms it by
+default (`TORTOISE_S3_DISPATCH_STAGE1`, `env_flag` default ON; explicit `=0`
+restores the pre-#17491 shape). The gate lives in `tortoise/stage1_nli_gate.py`
+and is wired through `connection_dispatch.triage_pairs(..., stage1=…)` and
+`extractor_v2`'s dispatch arm; `s2_decision_seam.nli_stage1_scorer` exposes the
+optional cheap hosted classifier backend over the existing `nli_scores`
+distribution.
+
+**Three bands (`Stage1Bands` — caller-owned, validated, recorded in
+`stats["stage1"]["bands"]`):**
+
+| band | when | what happens |
+|---|---|---|
+| **auto-pass** | a non-write label (`neutral` / `entailment`) is confident: `p >= auto_pass_min` and `margin >= min_margin` | verdict recorded at rung `stage1`; **no LLM call** |
+| **propose** | a mutating label (`contradiction` / `replacement`) is confident: `p >= propose_min` and `margin >= min_margin` | the Stage-1 LLM ask is skipped; the proposal goes **straight to batched Stage-2 confirmation** (`confirm_batch`, with the `#15835` `NEWER:` direction and Decision-A `KIND:` gates) |
+| **escalate** | everything else (uncertain band, low margin, non-write/conflict ambiguity) | batched Stage-2 triage (`llm_choice.ask_batch` + `confirm_batch`, `#16069`); no flat call cap (`#4010`) |
+
+**Backends, and the disclosed deterministic fallback.** `auto` (default) tries a
+local ONNX NLI model (`TORTOISE_S3_DISPATCH_STAGE1_ONNX_PATH`, then an optional
+`sentence-transformers` cross-encoder via `TORTOISE_S3_DISPATCH_STAGE1_MODEL`),
+else the deterministic calibrated classifier. `TORTOISE_S3_DISPATCH_STAGE1_BACKEND=seam`
+selects the optional cheap hosted classifier over `s2_decision_seam.nli_scores`.
+On a minimal box with neither optional runtime nor model artifact, the gate
+does **not** crash or pretend a model ran: it falls back to the deterministic
+classifier and records `degraded: true` plus a `degraded_reason` naming what was
+missing. The fallback only ever routes: it auto-passes **near-restatement
+entailments only**, treats every conflict-shaped signal (negation asymmetry,
+update marker, numeric/date mismatch, antonym pair, high-overlap competing
+values) as escalate, and **never proposes a mutating label** — so exclusivity
+remains an inference under constraints, never a lexical XOR (`#14924`). The
+deterministic guards still run first: Guard 1 (ordered identity) and Guard 2
+(arithmetic constraints) decide before the gate is consulted.
+
+**Receipt and spend attribution.** Every verdict carries `stage1` (route, label,
+confidence, backend, degraded reason), and the dispatch receipt carries
+`stats["stage1"]` (`pairs`, `auto_pass`, `propose`, `escalate`, `backend`,
+`degraded`, `calls`, tokens, `cost_usd`, `provider`, `model`, `bands`) plus
+`stage1_auto_pass` / `stage1_proposed` / `stage1_escalated` / `stage2` counts and
+rung tallies (`stage1`, `stage2`). Local inference is free (`local: true`,
+`calls: 0`) and is not priced as an API call; a paid Stage-1 backend (the seam)
+records calls/tokens/charge and `rollup_dispatch_spend` folds it into
+`stats["llm"]` under `by_stage["dispatch_stage1"]` beside Stage-2's
+`dispatch_escalate` — no silent spend (`#15635`, `#15958`).
+
+**Tests and public benchmark:** `tests/test_17491_stage1_nli_triage_funnel.py`
+pins calibrated routing, fallback disclosure, staged-proposal confirm-only
+routing, batched uncertain-band escalation, constraint ordering and spend
+roll-up. `tools/stage1_funnel_benchmark.py` measures the public 500-pair messy
+fixture + 131-row real-capture NAND audit corpus (the proprietary
+`evals/claim-relations` suite moved to `premise-labs` in `#16910`); the recorded
+numbers live in `docs/evidence/17491-stage1-funnel/README.md`.

@@ -1,0 +1,44 @@
+{
+  "audit": {
+    "by_class": {
+      "a": {
+        "escalated": 30,
+        "pairs": 30
+      },
+      "c": {
+        "escalated": 101,
+        "pairs": 101
+      }
+    },
+    "false_nand": 0,
+    "rows": 131
+  },
+  "fixture": {
+    "baseline": {
+      "f1": 1.0,
+      "false_nand": 0,
+      "fn": 0,
+      "fp": 0,
+      "tp": 150
+    },
+    "baseline_calls": 650,
+    "call_reduction": 0.8846,
+    "cost_usd_per_fixture": 0.019992,
+    "funnel": {
+      "f1": 1.0,
+      "false_nand": 0,
+      "fn": 0,
+      "fp": 0,
+      "tp": 150
+    },
+    "funnel_calls": 75,
+    "funnel_input_tokens": 120000,
+    "funnel_output_tokens": 11400,
+    "monthly_scale": 100.0,
+    "pairs": 500,
+    "projected_monthly_cogs_usd": 1.9992,
+    "stage1_auto_pass": 50,
+    "stage1_escalated": 450,
+    "target_monthly_cogs_usd": 2.5
+  }
+}

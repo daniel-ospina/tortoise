@@ -1368,12 +1368,13 @@ def _store_confirm_result(
     confirmed: str | None,
     meta: Mapping | None,
     offered: Sequence[str],
+    rung: str = "jev",
 ) -> None:
     """Record one Stage-2 outcome, preserving ``_ask``'s fail-closed keys."""
     meta_d = dict(meta) if isinstance(meta, Mapping) else {}
     stats_d = {**(base_stats or {}), **meta_d}
     if confirmed in offered:
-        results[idx] = (confirmed, "jev", {
+        results[idx] = (confirmed, rung, {
             **stats_d,
             "stage2_confirmed": True,
             "stage1_proposed": proposed,
@@ -1458,6 +1459,38 @@ def _ask_many(
         item_id = str(q.get("item_id") or "")
         text = str(q.get("text") or "")
         is_nli = is_nli_choice(offered)
+        # ``#17491`` — a Stage-1 gate may have PROPOSED a mutating label. It
+        # skips the Stage-1 LLM ask: AD-2 routes a cheap proposal straight to
+        # batched Stage-2 confirmation (or holds it when no confirm slot exists).
+        staged = q.get("staged_proposal")
+        if staged is not None:
+            staged_meta = q.get("staged_proposal_meta")
+            base = {"stage1": staged_meta} if isinstance(staged_meta, Mapping) else {}
+            if not is_nli or staged not in offered:
+                pending_escalate.append((idx, q, base))
+                continue
+            if _canonical_label(staged) in NLI_MUTATING_LABELS:
+                confirm_fn = (
+                    confirm if confirm is not None
+                    else getattr(escalate, "confirm_write", None))
+                if confirm_fn is None:
+                    if getattr(escalate, "confirms_on_write", None) is False:
+                        results[idx] = (None, "held", {
+                            **base,
+                            "escalate_declined_confirm": True,
+                            "proposed_unconfirmed": staged,
+                        })
+                    else:
+                        results[idx] = (None, "held", {
+                            **base,
+                            "unconfirmed_write_held": True,
+                            "proposed_unconfirmed": staged,
+                        })
+                else:
+                    pending_confirm.append((idx, q, staged, base, confirm_fn))
+            else:
+                results[idx] = (staged, "stage1", {**base})
+            continue
         if decider is not None:
             try:
                 if is_nli and getattr(decider, "nli_single_round", False):
@@ -1520,8 +1553,10 @@ def _ask_many(
             meta = {"confirm_error": type(exc).__name__,
                     **_slot_exception_meta(exc)}
             confirmed = None
-        _store_confirm_result(results, idx, base_stats, proposed, confirmed,
-                              meta, offered)
+        _store_confirm_result(
+            results, idx, base_stats, proposed, confirmed, meta, offered,
+            rung=("stage2" if isinstance(base_stats, Mapping)
+                  and base_stats.get("stage1") is not None else "jev"))
 
     if pending_confirm:
         fn = pending_confirm[0][4]
@@ -1544,8 +1579,12 @@ def _ask_many(
                         confirmed, meta = got
                     else:
                         confirmed, meta = got, {}
-                    _store_confirm_result(results, idx, base_stats, proposed,
-                                          confirmed, meta, offered)
+                    _store_confirm_result(
+                        results, idx, base_stats, proposed, confirmed, meta,
+                        offered,
+                        rung=("stage2" if isinstance(base_stats, Mapping)
+                              and base_stats.get("stage1") is not None
+                              else "jev"))
                     if results[idx][2].get("budget_exhausted"):
                         budget_stopped = True
             else:
@@ -6634,6 +6673,7 @@ def triage_pairs(
     constraints: Sequence[Any] | None = None,
     confirm: Callable[[str, str, Sequence[str], str], str | None] | None = None,
     multi_source: bool | None = None,
+    stage1: Any | None = None,
 ) -> tuple[list[dict], dict]:
     """NLI triage over each question scope's pairs — ``(verdicts, stats)``.
 
@@ -6716,7 +6756,9 @@ def triage_pairs(
     stats: dict = {"pairs": 0, "identity": 0, "constraint": 0, "jev": 0,
                    "escalated": 0, "held": 0, "contradiction": 0,
                    "baseline_flags": 0, "baseline_misses": 0,
-                   "pairs_truncated": 0, "cost_usd": 0.0}
+                   "pairs_truncated": 0, "cost_usd": 0.0,
+                   "stage1_auto_pass": 0, "stage1_proposed": 0,
+                   "stage1_escalated": 0, "stage2": 0}
     order: list[dict | None] = []
     deferred: list[tuple[int, Mapping, Mapping, Mapping, list]] = []
     # Content pairs already asked, across EVERY scope (#14978 review NEW-1).
@@ -6767,7 +6809,7 @@ def triage_pairs(
                 rec = _triage_one(
                     scope, a, b, decider=decider, escalate=escalate,
                     stats=stats, constraints=constraints, confirm=confirm,
-                    defer_to=collected)
+                    defer_to=collected, stage1=stage1)
                 if rec is None:
                     deferred.append((len(order), scope, a, b, collected))
                     order.append(None)
@@ -6779,14 +6821,81 @@ def triage_pairs(
         stats["pairs_truncated"] += total_pairs - reached
     if deferred:
         questions = [item[4][0] for item in deferred]
-        answers = _ask_many(
-            questions, decider=decider, escalate=escalate, confirm=confirm)
-        for (pos, d_scope, d_a, d_b, _collected), answer in zip(
-                deferred, answers, strict=True):
-            order[pos] = _triage_one(
-                d_scope, d_a, d_b, decider=decider, escalate=escalate,
-                stats=stats, constraints=constraints, confirm=confirm,
-                precomputed=answer)
+        if stage1 is not None:
+            gate_inputs = [q.get("stage1_input") for q in questions]
+            try:
+                decisions, stage1_stats = stage1.decide_many(gate_inputs)
+            except Exception as exc:
+                from .stage1_nli_gate import Stage1Decision
+                decisions = [
+                    Stage1Decision(
+                        route="escalate", backend="deterministic",
+                        degraded=True,
+                        degraded_reason=(f"Stage-1 gate failed "
+                                         f"({type(exc).__name__}: {exc}) — held "
+                                         "to batched Stage-2"))
+                    for _ in questions
+                ]
+                stage1_stats = {
+                    "enabled": True, "degraded": True,
+                    "degraded_reason": (f"Stage-1 gate failed "
+                                        f"({type(exc).__name__}: {exc})"),
+                    "pairs": len(questions), "auto_pass": 0, "propose": 0,
+                    "escalate": len(questions), "calls": 0, "cost_usd": 0.0,
+                }
+            if not isinstance(decisions, Sequence) or len(decisions) != len(questions):
+                from .stage1_nli_gate import Stage1Decision
+                decisions = [
+                    Stage1Decision(route="escalate", backend="deterministic",
+                                   degraded=True,
+                                   degraded_reason="Stage-1 gate returned a "
+                                                   "misaligned decision list")
+                    for _ in questions
+                ]
+                stage1_stats = {**(stage1_stats or {}),
+                                "degraded": True, "auto_pass": 0,
+                                "propose": 0, "escalate": len(questions)}
+            stats["stage1"] = dict(stage1_stats or {})
+            stats["cost_usd"] += float((stage1_stats or {}).get("cost_usd") or 0.0)
+            remaining_deferred: list = []
+            remaining_questions: list = []
+            for entry, q, dec in zip(deferred, questions, decisions, strict=True):
+                pos, d_scope, d_a, d_b, _collected = entry
+                route = str(getattr(dec, "route", "escalate") or "escalate")
+                label = getattr(dec, "label", None)
+                if route == "auto_pass" and label:
+                    choice_stats = {
+                        "stage1": dec.as_record(), "calls": 0, "cost_usd": 0.0,
+                    }
+                    order[pos] = _triage_one(
+                        d_scope, d_a, d_b, decider=decider, escalate=escalate,
+                        stats=stats, constraints=constraints, confirm=confirm,
+                        precomputed=(label, "stage1", choice_stats),
+                        stage1=stage1)
+                elif route == "propose" and label:
+                    stats["stage1_proposed"] += 1
+                    q["staged_proposal"] = label
+                    q["staged_proposal_meta"] = dec.as_record()
+                    remaining_deferred.append(entry)
+                    remaining_questions.append(q)
+                else:
+                    stats["stage1_escalated"] += 1
+                    as_record = getattr(dec, "as_record", None)
+                    if callable(as_record):
+                        q["stage1_escalated"] = as_record()
+                    remaining_deferred.append(entry)
+                    remaining_questions.append(q)
+            deferred = remaining_deferred
+            questions = remaining_questions
+        if deferred:
+            answers = _ask_many(
+                questions, decider=decider, escalate=escalate, confirm=confirm)
+            for (pos, d_scope, d_a, d_b, _collected), answer in zip(
+                    deferred, answers, strict=True):
+                order[pos] = _triage_one(
+                    d_scope, d_a, d_b, decider=decider, escalate=escalate,
+                    stats=stats, constraints=constraints, confirm=confirm,
+                    precomputed=answer, stage1=stage1)
     verdicts = [r for r in order if r is not None]
     return verdicts, stats
 
@@ -7396,6 +7505,36 @@ def _provenance_line(a: Mapping, b: Mapping, scope: Mapping) -> str:
             "conversation).")
 
 
+def _build_stage1_input(item_id: str, question_text: str, a: Mapping,
+                         b: Mapping, scope: Mapping, *, cosine: float,
+                         provenance: str):
+    """One candidate pair's evidence for the Stage-1 NLI gate (#17491)."""
+    from .stage1_nli_gate import Stage1Input
+
+    names_a = a.get("names") or frozenset()
+    names_b = b.get("names") or frozenset()
+    try:
+        same_source = _same_source(a, b, scope)
+    except Exception:
+        same_source = None
+    return Stage1Input(
+        item_id=item_id,
+        text=question_text,
+        offered=tuple(TRIAGE_LABELS),
+        a_text=str(a.get("content") or ""),
+        b_text=str(b.get("content") or ""),
+        a_tokens=frozenset(a.get("tokens") or ()),
+        b_tokens=frozenset(b.get("tokens") or ()),
+        a_answer=frozenset(a.get("answer") or ()),
+        b_answer=frozenset(b.get("answer") or ()),
+        cosine=float(cosine or 0.0),
+        same_source=same_source,
+        same_author=scope.get("same_author"),
+        provenance=provenance,
+        shared_names=tuple(sorted(str(n) for n in (names_a & names_b))),
+    )
+
+
 def _triage_one(
     scope: Mapping, a: Mapping, b: Mapping, *,
     decider: Callable[..., Any] | None,
@@ -7405,6 +7544,7 @@ def _triage_one(
     confirm: Callable[[str, str, Sequence[str], str], str | None] | None = None,
     defer_to: list | None = None,
     precomputed: tuple[str | None, str, dict] | None = None,
+    stage1: Any | None = None,
 ) -> dict | None:
     """One pair's verdict + the cosine baseline it is reported against.
 
@@ -7598,7 +7738,7 @@ def _triage_one(
         return record
 
     # ── Guard 3: no model → HELD, and never a guessed verdict ────────────────
-    if decider is None and escalate is None:
+    if decider is None and escalate is None and stage1 is None:
         record |= {
             "verdict": "held", "label": None, "band": "held", "rung": "held",
             "evidence": ("no model was supplied and neither deterministic guard "
@@ -7631,12 +7771,17 @@ def _triage_one(
         f"A: {_one_line(a.get('content'))}\nB: {_one_line(b.get('content'))}\n\n"
         f"Provenance: {provenance}")
     if defer_to is not None:
-        defer_to.append({
+        deferred_entry = {
             "item_id": item_id,
             "text": question_text,
             "offered": list(TRIAGE_LABELS),
             "provenance": provenance,
-        })
+        }
+        if stage1 is not None:
+            deferred_entry["stage1_input"] = _build_stage1_input(
+                item_id, question_text, a, b, scope,
+                cosine=base, provenance=provenance)
+        defer_to.append(deferred_entry)
         return None
     if precomputed is not None:
         answer, rung, choice = precomputed
@@ -7648,6 +7793,8 @@ def _triage_one(
             decider=decider, escalate=escalate, confirm=confirm)
     record["choice"] = choice
     record["rung"] = rung
+    if isinstance(choice.get("stage1"), Mapping):
+        record["stage1"] = dict(choice["stage1"])
     if answer is None:
         if choice.get("budget_exhausted"):
             held_evidence = (
@@ -7701,7 +7848,13 @@ def _triage_one(
         stats["held"] += 1
     else:
         verdict = NLI_SUPERSEDE if answer == _PROMPT_SUPERSEDE else str(answer)
-        if choice.get("stage2_confirmed"):
+        if rung == "stage1":
+            _s1 = choice.get("stage1") if isinstance(choice.get("stage1"), Mapping) else {}
+            evidence = (
+                f"Stage-1 NLI gate auto-passed {answer} "
+                f"(backend={_s1.get('backend')}, "
+                f"confidence={_s1.get('confidence')}) — no LLM call")
+        elif choice.get("stage2_confirmed"):
             if choice.get("stage2_overridden"):
                 evidence = (
                     f"triage answered {answer} at the {rung} rung "
@@ -7767,9 +7920,18 @@ def _triage_one(
                         f"triage answered {answer} at the {rung} rung, but the two "
                         "sides are DIFFERENT sources and different sources never "
                         "replace each other — recorded as a contradiction instead")
-        record |= {"verdict": verdict, "label": verdict, "band": "choice",
+        record |= {"verdict": verdict, "label": verdict,
+                   "band": "stage1" if rung == "stage1" else "choice",
                    "evidence": evidence}
-        stats[rung if rung in ("jev", "escalated") else "jev"] += 1
+        if rung == "stage1":
+            stats["stage1_auto_pass"] = stats.get("stage1_auto_pass", 0) + 1
+        elif rung == "stage2":
+            stats["stage2"] = stats.get("stage2", 0) + 1
+            if choice.get("stage2_confirmed"):
+                stats["stage2_confirmed"] = (stats.get("stage2_confirmed", 0)
+                                              + 1)
+        else:
+            stats[rung if rung in ("jev", "escalated") else "jev"] += 1
         if verdict == NLI_SUPERSEDE:
             stats["supersede"] = stats.get("supersede", 0) + 1
     if choice.get("cost_usd"):
@@ -8105,6 +8267,7 @@ def dispatch_connections(
     store_entities: Mapping[str, Mapping] | Sequence[Mapping] | None = None,
     confirm: Callable[[str, str, Sequence[str], str], str | None] | None = None,
     source_turns: Sequence[str] | None = None,
+    stage1: Any | None = None,
 ) -> dict:
     """Run all five type-dispatched searches over ONE batch.
 
@@ -8310,6 +8473,7 @@ def dispatch_connections(
             scopes, decider=decider, escalate=bounded_escalate,
             constraints=constraints,
             confirm=bounded_confirm,
+            stage1=stage1,
             #: THE STAMPED BATCH'S OWN EVIDENCE FIRST (`_multi_source`, written by
             #: `extractor_v2.stamp_batch_source_identity`), then the item rows: when every
             #: item is AMBIGUOUS, the turns still named several sources and no item carries
@@ -8433,7 +8597,8 @@ def dispatch_connections(
         # band here as well put one NAND decision on the receipt twice.
         _band = verdict.get("band") or "scope"
         if not (_band == "choice"
-                and str(verdict.get("rung") or "") in ("jev", "escalated")):
+                and str(verdict.get("rung") or "") in (
+                    "jev", "escalated", "stage2")):
             stats["bands"][FAMILY_NAND][_band] = (
                 stats["bands"][FAMILY_NAND].get(_band, 0) + 1)
     for key in ("held",):
@@ -8443,7 +8608,8 @@ def dispatch_connections(
     # a capture whose only model-answered decision was a contradiction still reported
     # `nand: {choice: 0, escalated: 0}`. Folded here, and added to the global rung
     # tally, so both readers agree.
-    for _from, _to in (("jev", "choice"), ("escalated", "escalated")):
+    for _from, _to in (("jev", "choice"), ("escalated", "escalated"),
+                       ("stage2", "stage2")):
         _n = int(nand_stats.get(_from) or 0)
         if _n:
             stats["bands"][FAMILY_NAND][_to] = (
@@ -8456,6 +8622,15 @@ def dispatch_connections(
     for _det in ("identity", "constraint"):
         if nand_stats.get(_det):
             rungs[_det] = rungs.get(_det, 0) + int(nand_stats[_det])
+    if nand_stats.get("stage1_auto_pass"):
+        rungs["stage1"] = rungs.get("stage1", 0) + int(
+            nand_stats["stage1_auto_pass"])
+    if isinstance(nand_stats.get("stage1"), Mapping):
+        stats["stage1"] = dict(nand_stats["stage1"])
+    for _key in ("stage1_auto_pass", "stage1_proposed", "stage1_escalated",
+                 "stage2", "stage2_confirmed"):
+        if _key in nand_stats:
+            stats[_key] = int(nand_stats.get(_key) or 0)
     if nand_stats.get("held"):
         rungs["held"] = rungs.get("held", 0) + int(nand_stats["held"])
     stats["rungs"] = rungs
