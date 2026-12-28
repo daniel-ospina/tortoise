@@ -591,7 +591,7 @@ def reconcile_point_supersession(
     for pid, ev in times.items():
         if ev and ev["field"] != "validFrom" and props[pid].get("validFromPrecision") != "unknown":
             patches[pid] = {"validFrom": ev["value"]}
-    for older, newer in pairwise(order):
+    def hop_bound(older: str, newer: str):
         old = props[older]
         clock = times[newer]
         if old.get("validToPrecision") == "unknown":
@@ -604,27 +604,56 @@ def reconcile_point_supersession(
             bound = clock["value"]
         else:
             # Match the canonical undated-successor bound so both arrival
-            # orders converge on the same historical window (#5360).
+            # orders converge on the same historical window (#5360). Keep a
+            # predecessor's settled bound instead of extending it to the
+            # writer clock and overlapping a later dated claim.
             from .sdk import (
                 _WRITER_CLOCK,
                 _supersede_window_start_source,
             )
             from .search_engine import _created_sort_key
-            resolved = _supersede_window_start_source(
-                None, props[newer].get("createdAt"))
             precision = None
-            if resolved is _WRITER_CLOCK:
-                existing = old.get("validTo")
-                if (existing is not None
-                        and _created_sort_key(existing)[0] == 0):
-                    bound = existing
-                else:
-                    bound = now
+            existing = old.get("validTo")
+            if (existing is not None
+                    and _created_sort_key(existing)[0] == 0):
+                bound = existing
             else:
-                bound = resolved
+                resolved = _supersede_window_start_source(
+                    None, props[newer].get("createdAt"))
+                bound = now if resolved is _WRITER_CLOCK else resolved
         if precision == "unknown":
             bound = None
+        return precision, bound
+
+    computed = []
+    for older, newer in pairwise(order):
+        old = props[older]
+        precision, bound = hop_bound(older, newer)
         replaced = (newer, older) not in edges or old.get("supersessionCandidateId") != newer
+        rewritten = replaced or older in pending or old.get("validTo") != bound
+        computed.append((older, newer, precision, bound, replaced, rewritten))
+
+    # Window invariant, fail-closed: a rewritten hop's bound may not precede
+    # the predecessor's own start (an inverted window).
+    for hop in computed:
+        older, bound, rewritten = hop[0], hop[3], hop[5]
+        if not rewritten or bound is None:
+            continue
+        bound_epoch = _orderable_epoch(bound)
+        if bound_epoch is None:
+            continue
+        old = props[older]
+        older_start = old.get("validFrom")
+        if _orderable_epoch(older_start) is None and times[older] is not None:
+            older_start = times[older]["value"]
+        older_epoch = _orderable_epoch(older_start)
+        if older_epoch is not None and bound_epoch < older_epoch:
+            raise ValueError(
+                "reconciliation would persist an inverted window — "
+                f"bound {bound!r} precedes predecessor start {older_start!r}")
+
+    for older, newer, precision, bound, replaced, _rewritten in computed:
+        old = props[older]
         changed |= replaced or old.get("validTo") != bound or old.get("validToPrecision") != precision
         if replaced or older in pending:
             if older in pending:

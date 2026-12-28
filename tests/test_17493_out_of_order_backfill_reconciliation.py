@@ -1735,3 +1735,44 @@ def test_unknown_valid_to_precision_is_not_overwritten(sdk, successor_dated):
     props = _props(sdk, old)
     assert props.get("validTo") is None
     assert props["validToPrecision"] == "unknown"
+
+
+def test_undated_successor_of_terminal_dated_claim_keeps_settled_window(sdk):
+    """An undated successor arriving over an already-terminal dated claim must
+    not extend the predecessor's bound past its settled dated successor."""
+    b = sdk._create_point(
+        "statement", "Dated June base", id="pt_win_b",
+        validFrom="2025-06-01", dedup=False,
+    )["id"]
+    c = sdk._create_point(
+        "statement", "Dated September top", id="pt_win_c",
+        validFrom="2025-09-01", dedup=False,
+    )["id"]
+    u = sdk._create_point(
+        "statement", "Undated late successor", id="pt_win_u",
+        createdAt="2026-12-28T00:00:00Z", dedup=False,
+    )["id"]
+    _fold(sdk, (b, c))
+    _fold(sdk, (b, u))
+    assert _props(sdk, c)["status"] == "live"
+    assert _props(sdk, b)["validTo"] == "2025-09-01"
+    assert sdk.get_historical_knowledge(c, "2025-10-01")["status"] != "ambiguous"
+
+    # The bound must never invert even when the writer clock is earlier than
+    # the base's own start.
+    b2 = sdk._create_point(
+        "statement", "Dated December base", id="pt_win_b2",
+        validFrom="2026-12-31", dedup=False,
+    )["id"]
+    c2 = sdk._create_point(
+        "statement", "Dated March top", id="pt_win_c2",
+        validFrom="2027-03-01", dedup=False,
+    )["id"]
+    u2 = sdk._create_point(
+        "statement", "Undated early successor", id="pt_win_u2",
+        createdAt="2026-12-28T00:00:00Z", dedup=False,
+    )["id"]
+    _fold(sdk, (b2, c2))
+    _fold(sdk, (b2, u2))
+    assert _props(sdk, c2)["status"] == "live"
+    assert _props(sdk, b2)["validTo"] == "2027-03-01"
