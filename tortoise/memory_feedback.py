@@ -1088,6 +1088,18 @@ def _turn_evidence_sql(point_alias: str, session_expr: str) -> str:
     )
 
 
+def _session_transcript_sql(session_expr: str) -> str:
+    """EXISTS arms for one session id's readable transcript."""
+    return (
+        "EXISTS (SELECT 1 FROM public.session_narrative AS n2 "
+        "    WHERE n2.org_id = e.org_id AND n2.graph_id = e.graph_id "
+        f"      AND n2.session_id = {session_expr} "
+        "      AND n2.narrative IS NOT NULL "
+        "      AND n2.narrative ~ '[^[:space:]]')"
+        " OR " + _turn_evidence_sql("p2", session_expr)
+    )
+
+
 def _captured_evidence_sql() -> str:
     """SQL predicate requiring a JOINABLE captured transcript for ``e.session_id``.
 
@@ -1096,16 +1108,18 @@ def _captured_evidence_sql() -> str:
     occupy the top-N window for the whole retention window and starve captured
     sessions behind them (#17224). Mirrors what ``_session_turn_texts`` can
     actually join: a non-blank narrative row, episodic turn Points with a valid
-    ``<sid>_t<digits>`` key, or a linked per-turn child Session (via
-    ``props->>'source'`` / ``props->>'parent_session_id'``) that itself has one
-    of those readable transcripts.
+    ``<sid>_t<digits>`` key, or a linked per-turn child Session that itself has
+    one of those readable transcripts.
+
+    Child-session lookup goes through the SECURITY DEFINER
+    ``record_child_sessions_by_parent`` RPC rather than inline
+    ``props->>`` predicates: ``jsonb ->>`` is non-LEAKPROOF, so under
+    ``tortoise_record_app``'s RLS the expression indexes cannot be used and a
+    per-row scan of ``public.session`` results (#17224).
     """
-    source_arms = " OR ".join(
-        f"(pg_catalog.md5(s.props->>'source') = "
-        f"pg_catalog.md5('{prefix}' || e.session_id) "
-        f"AND s.props->>'source' = '{prefix}' || e.session_id)"
-        for prefix in _PARENT_SOURCE_PREFIXES
-    )
+    child_sources = "ARRAY[" + ", ".join(
+        f"'{prefix}' || e.session_id" for prefix in _PARENT_SOURCE_PREFIXES
+    ) + ", e.session_id]"
     return (
         "  AND ("
         "      EXISTS (SELECT 1 FROM public.session_narrative AS n "
@@ -1114,28 +1128,14 @@ def _captured_evidence_sql() -> str:
         "            AND n.narrative IS NOT NULL "
         "            AND n.narrative ~ '[^[:space:]]')"
         "      OR " + _turn_evidence_sql("p", "e.session_id") +
-        "      OR EXISTS (SELECT 1 FROM ("
-        "          SELECT s.id FROM public.session AS s "
+        "      OR EXISTS (SELECT 1 FROM public.session AS s "
         "          WHERE s.org_id = e.org_id AND s.graph_id = e.graph_id "
-        "            AND (s.node_key = e.session_id "
-        "                 OR (pg_catalog.md5(s.props->>'parent_session_id') = "
-        "                     pg_catalog.md5(e.session_id) "
-        "                     AND s.props->>'parent_session_id' = e.session_id) "
-        "                 OR (pg_catalog.md5(s.props->>'source') = "
-        "                     pg_catalog.md5(e.session_id) "
-        "                     AND s.props->>'source' = e.session_id) "
-        f"                 OR {source_arms}) "
-        "          ORDER BY s.created_at ASC NULLS LAST, s.id ASC "
-        "          LIMIT 200"
-        "      ) AS s "
-        "      WHERE ("
-        "          EXISTS (SELECT 1 FROM public.session_narrative AS n2 "
-        "              WHERE n2.org_id = e.org_id AND n2.graph_id = e.graph_id "
-        "                AND n2.session_id = s.id "
-        "                AND n2.narrative IS NOT NULL "
-        "                AND n2.narrative ~ '[^[:space:]]') "
-        "          OR " + _turn_evidence_sql("p2", "s.id") +
-        "      ))"
+        "            AND s.node_key = e.session_id "
+        "            AND (" + _session_transcript_sql("s.id") + "))"
+        "      OR EXISTS (SELECT 1 "
+        "          FROM public.record_child_sessions_by_parent("
+        f"              e.graph_id, e.session_id, {child_sources}, 200) AS c "
+        "          WHERE " + _session_transcript_sql("c.session_id") + ")"
         "  ) "
     )
 
@@ -1151,7 +1151,7 @@ def _pending_tier1_session_ids(
     """Return recent captured session IDs with at least one unjudged event."""
     cur = conn.cursor()
     cur.execute(
-        "WITH pending_sessions AS ("
+        "WITH pending_sessions AS MATERIALIZED ("
         "  SELECT e.org_id, e.graph_id, e.session_id, "
         "         max(e.created_at) AS latest "
         "  FROM public.memory_injection_events AS e "
@@ -1191,7 +1191,7 @@ def _pending_tier2_session_ids(
     """Return recent captured session IDs with an event lacking Tier-2."""
     cur = conn.cursor()
     cur.execute(
-        "WITH pending_sessions AS ("
+        "WITH pending_sessions AS MATERIALIZED ("
         "  SELECT e.org_id, e.graph_id, e.session_id, "
         "         max(e.created_at) AS latest "
         "  FROM public.memory_injection_events AS e "

@@ -56007,7 +56007,7 @@ async def volunteer_context(
             # instead of continuing past the await timeout (which cannot
             # cancel a thread) and saturating the 8-worker pool.
             _remaining_s = max(
-                0.05, _vol_ceiling_s - 0.2 - (_time.monotonic() - t0))
+                0.0, _vol_ceiling_s - 0.2 - (_time.monotonic() - t0))
             with pipeline_deadline_scope(_remaining_s):
                 return sdk._volunteer_context(
                     window,
