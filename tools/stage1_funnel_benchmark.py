@@ -164,7 +164,7 @@ def build_messy_fixture(n_pairs: int = FIXTURE_PAIRS) -> list[dict]:
         elif bucket == 5:
             scopes.append(_scope(
                 f"Account {i} customers churn because onboarding is slow.",
-                f"Onboarding is slow because account {i} customers churn.",
+                f"The account {i} customers churn because onboarding is slow.",
                 source_a=src_a, source_b=src_b, label="entailment", idx=idx))
         elif bucket == 6:
             scopes.append(_scope(

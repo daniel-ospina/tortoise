@@ -6859,11 +6859,22 @@ def triage_pairs(
             stats["cost_usd"] += float((stage1_stats or {}).get("cost_usd") or 0.0)
             remaining_deferred: list = []
             remaining_questions: list = []
+            from .stage1_nli_gate import NON_WRITE_LABELS
             for entry, q, dec in zip(deferred, questions, decisions, strict=True):
                 pos, d_scope, d_a, d_b, _collected = entry
                 route = str(getattr(dec, "route", "escalate") or "escalate")
                 label = getattr(dec, "label", None)
-                if route == "auto_pass" and label:
+                auto_pass_ok = (
+                    route == "auto_pass" and bool(label)
+                    and str(label).strip().casefold() in NON_WRITE_LABELS)
+                demoted_auto_pass = route == "auto_pass" and not auto_pass_ok
+                if demoted_auto_pass:
+                    # Fail closed: the public ``stage1`` seam is not trusted to
+                    # auto-write a mutating label. A malformed backend's
+                    # "auto_pass contradiction" escalates to Stage-2 instead
+                    # (#14198/#15834 confirm-on-write).
+                    route = "escalate"
+                if auto_pass_ok:
                     choice_stats = {
                         "stage1": dec.as_record(), "calls": 0, "cost_usd": 0.0,
                     }
@@ -6882,7 +6893,13 @@ def triage_pairs(
                     stats["stage1_escalated"] += 1
                     as_record = getattr(dec, "as_record", None)
                     if callable(as_record):
-                        q["stage1_escalated"] = as_record()
+                        rec = as_record()
+                        if demoted_auto_pass and isinstance(rec, dict):
+                            rec = {**rec, "route": "escalate",
+                                   "reason": ("auto_pass rejected: label is not "
+                                              "a non-write label — escalated to "
+                                              "batched Stage-2")}
+                        q["stage1_escalated"] = rec
                     remaining_deferred.append(entry)
                     remaining_questions.append(q)
             deferred = remaining_deferred

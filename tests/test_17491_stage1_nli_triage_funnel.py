@@ -234,10 +234,10 @@ class TestStage1BandsAndFallback:
 
         inp = Stage1Input(
             item_id="p1",
-            text="A: The policy is monthly.\nB: Monthly is the policy.",
+            text="A: The policy is monthly.\nB: Policy is monthly.",
             offered=LABELS,
             a_text="The policy is monthly.",
-            b_text="Monthly is the policy.",
+            b_text="Policy is monthly.",
             a_tokens=frozenset({"policy", "monthly"}),
             b_tokens=frozenset({"policy", "monthly"}),
             cosine=1.0)
@@ -346,6 +346,18 @@ class TestStage1CalibratedRouting:
         assert dec.route == "auto_pass"
         assert dec.label == "entailment"
 
+    def test_role_reversed_pairs_are_never_auto_passed(self):
+        """Same token set, reversed roles is a possible contradiction; the
+        deterministic fallback requires an ORDERED content match to auto-pass."""
+        gate = build_stage1_gate(backend="deterministic")
+        for a, b in (("Alice manages Bob.", "Bob manages Alice."),
+                     ("Smoking causes cancer.", "Cancer causes smoking.")):
+            dec = gate.decide(Stage1Input(
+                item_id="p1", text=f"A: {a}\nB: {b}", offered=LABELS,
+                a_text=a, b_text=b, cosine=1.0))
+            assert dec.route == "escalate", (a, b, dec)
+            assert dec.label is None
+
 
 # ── integration with the batched Stage-2 path ─────────────────────────────
 
@@ -357,7 +369,7 @@ class TestStage1IntegrationWithBatchedStage2:
             "points": [
                 {"content": "The policy is monthly.",
                  "about_entities": ["policy"], "source_ref": "doc-a"},
-                {"content": "Monthly is the policy.",
+                {"content": "Policy is monthly.",
                  "about_entities": ["policy"], "source_ref": "doc-a"},
             ],
             "events": [], "operators": [], "relations": [],
@@ -453,6 +465,68 @@ class TestStage1IntegrationWithBatchedStage2:
         assert out["operators"] == []
         assert model.calls == []
 
+    def test_malformed_auto_pass_mutating_label_is_demoted_and_never_written(self):
+        from tortoise.stage1_nli_gate import Stage1Decision
+
+        class _MalformedGate:
+            def decide_many(self, inputs):
+                return ([Stage1Decision(
+                    route="auto_pass", label="contradiction",
+                    backend="onnx", confidence=0.99)
+                    for _ in inputs],
+                    {"enabled": True, "pairs": len(inputs),
+                     "auto_pass": len(inputs), "propose": 0, "escalate": 0,
+                     "calls": 0, "cost_usd": 0.0})
+
+        batch = _nand_batch([("The office is in Lisbon.",
+                              "The office is in Porto.")])
+        model = _ScriptedBatchModel()
+        out = dispatch_connections(
+            batch, escalate=llm_choice.as_escalate(model=model),
+            stage1=_MalformedGate())
+        verdict = out["nand"][0]
+        assert verdict["verdict"] == NLI_NEUTRAL
+        assert verdict["rung"] == "escalated"
+        assert out["stats"]["stage1_escalated"] == 1
+        assert out["operators"] == []
+
+    def test_partial_stage1_scores_do_not_corrupt_later_scored_items(self):
+
+        gate = Stage1NliGate(
+            backend="onnx", model="fake-nli")
+
+        def scorer(inputs):
+            # First item is missing from the scorer's map; second is present.
+            dec = [i for i in inputs if i.item_id == "p2"]
+            return ({i.item_id: {"contradiction": 0.95,
+                                 "replacement": 0.01,
+                                 "entailment": 0.02,
+                                 "neutral": 0.02}
+                     for i in dec},
+                    {"calls": 1, "cost_usd": 0.0, "local": True,
+                     "backend": "onnx", "model": "fake-nli"})
+
+        gate._scorer = scorer
+        decisions, stats = gate.decide_many([
+            Stage1Input(item_id="p1", text="", offered=LABELS,
+                        a_text="The launch date is March.",
+                        b_text="The launch date is April."),
+            Stage1Input(item_id="p2", text="", offered=LABELS,
+                        a_text="The quota is 100 seats.",
+                        b_text="The quota is 120 seats."),
+        ])
+        # The scored item keeps the model backend and can still propose.
+        assert decisions[1].route == "propose"
+        assert decisions[1].backend == "onnx"
+        assert decisions[1].label == "contradiction"
+        # The missing item fell back to deterministic and escalated.
+        assert decisions[0].route == "escalate"
+        assert decisions[0].backend == "deterministic_fallback"
+        assert stats["degraded"] is True
+        assert stats["partial_fallback_pairs"] == 1
+        assert stats["degraded_reason"]
+        assert stats["backend"] == "onnx"
+
     def test_stage1_route_never_bypasses_the_arithmetic_constraint_guard(self):
         # A scorer that would confidently auto-pass "neutral" must not pre-empt
         # Guard 2 (the deterministic arithmetic leg).
@@ -532,7 +606,7 @@ class TestStage1SpendAttribution:
 
     def test_local_stage1_is_free_and_not_counted_as_unpriced_api_call(self):
         batch = _nand_batch([("The policy is monthly.",
-                              "Monthly is the policy.")])
+                              "Policy is monthly.")])
         out = dispatch_connections(
             batch, stage1=build_stage1_gate(backend="deterministic"))
         llm = _empty_llm_stats()
@@ -655,7 +729,7 @@ def build_messy_fixture(n_pairs: int = 500) -> list[dict]:
             # Near-restatement entailment (reordered, same content tokens).
             scopes.append(_scope(
                 f"Account {i} customers churn because onboarding is slow.",
-                f"Onboarding is slow because account {i} customers churn.",
+                f"The account {i} customers churn because onboarding is slow.",
                 source_a=src_a, source_b=src_b, label="entailment", idx=idx))
         elif bucket == 6:
             # Wrong / reversed fact, explicit negation (contradiction).

@@ -366,6 +366,15 @@ def _deterministic_probabilities(inp: Stage1Input) -> tuple[dict[str, float],
     """
     a_text, b_text = inp.a_text or inp.text, inp.b_text or inp.text
     a_words, b_words = set(_words(a_text)), set(_words(b_text))
+    # Ordered content sequences are load-bearing for the only auto-pass the
+    # deterministic fallback allows: "Alice manages Bob" / "Bob manages Alice"
+    # and "Smoking causes cancer" / "Cancer causes smoking" share every token
+    # and reverse the roles — a token set cannot see that, and auto-passing it
+    # would silently suppress a real contradiction.
+    seq_a = tuple(w for w in _words(a_text)
+                  if w not in _STOPWORDS and len(w) > 1)
+    seq_b = tuple(w for w in _words(b_text)
+                  if w not in _STOPWORDS and len(w) > 1)
     tok_a = set(inp.a_tokens) or set(_content_words(a_text))
     tok_b = set(inp.b_tokens) or set(_content_words(b_text))
     if not tok_a or not tok_b:
@@ -439,6 +448,7 @@ def _deterministic_probabilities(inp: Stage1Input) -> tuple[dict[str, float],
         "jaccard": round(jaccard, 4),
         "answer_overlap": round(answer_overlap, 4),
         "cosine": round(cosine, 4),
+        "ordered_content_match": (bool(seq_a) and seq_a == seq_b),
     }
     return probs, signals, features
 
@@ -879,6 +889,7 @@ class Stage1NliGate:
                 stats["degraded"] = degraded
                 stats["degraded_reason"] = degraded_reason
 
+        missing_scores = 0
         for inp in inputs:
             raw = scored.get(inp.item_id) if isinstance(scored, Mapping) else None
             if raw is not None:
@@ -888,12 +899,16 @@ class Stage1NliGate:
                     degraded_reason=degraded_reason)
             else:
                 probs, signals, features = _deterministic_probabilities(inp)
-                _fallback_degraded = bool(scored) or degraded or self.degraded
+                _from_scored_batch = bool(scored)
+                if _from_scored_batch:
+                    missing_scores += 1
+                _fallback_degraded = (_from_scored_batch or degraded
+                                       or self.degraded)
                 _fallback_reason = (degraded_reason or
                                     self.degraded_reason or
-                                    ("some pairs lacked a Stage-1 model score — "
+                                    ("this pair lacked a Stage-1 model score — "
                                      "fell back to the deterministic classifier"
-                                     if scored else None))
+                                     if _from_scored_batch else None))
                 dec = self._decide_from_probs(
                     inp, probs, backend=(
                         "deterministic" if not scored else "deterministic_fallback"),
@@ -913,17 +928,21 @@ class Stage1NliGate:
                     # Lexical unrelatedness cannot prove semantic
                     # compatibility ("requires private deployment" vs "was a
                     # standard rollout" shares almost no words and is a real
-                    # contradiction). The deterministic fallback therefore
-                    # auto-passes ONLY near-restatement entailments; everything
-                    # else escalates to the batched Stage-2 model.
+                    # contradiction), and unordered token overlap cannot see a
+                    # role reversal ("Alice manages Bob" vs "Bob manages
+                    # Alice"). The deterministic fallback therefore auto-passes
+                    # ONLY ordered near-restatement entailments; everything else
+                    # escalates to the batched Stage-2 model.
                     coverage = float(features.get("overlap_coverage") or 0.0)
                     answer_overlap = float(features.get("answer_overlap") or 0.0)
+                    ordered_match = bool(features.get("ordered_content_match"))
                     if (dec.label != "entailment"
+                            or not ordered_match
                             or (coverage < 0.75 and answer_overlap < 0.6)):
                         dec.route = "escalate"
                         dec.label = None
                         dec.reason = (
-                            "deterministic fallback auto-passes only "
+                            "deterministic fallback auto-passes only ordered "
                             "near-restatement entailments; escalated to batched "
                             "Stage-2")
                     else:
@@ -933,14 +952,6 @@ class Stage1NliGate:
                     dec.signals = ()
                 if features:
                     dec.probabilities = {**dec.probabilities}
-                if scored:
-                    degraded = True
-                    backend = "deterministic"
-                    model = None
-                    stats["backend"] = backend
-                    stats["model"] = model
-                    stats["degraded"] = degraded
-                    stats["degraded_reason"] = degraded_reason
             # A deterministic fallback must never propose a mutating write.
             if dec.route == "propose" and dec.backend.startswith("deterministic"):
                 dec.route = "escalate"
@@ -955,6 +966,14 @@ class Stage1NliGate:
                 stats["propose"] += 1
             else:
                 stats["escalate"] += 1
+        if missing_scores:
+            stats["partial_fallback_pairs"] = missing_scores
+            stats["degraded"] = True
+            if not stats.get("degraded_reason"):
+                stats["degraded_reason"] = (
+                    f"{missing_scores} of {len(inputs)} pairs lacked a Stage-1 "
+                    "model score — fell back to the deterministic classifier "
+                    "for those pairs")
         if stats["degraded"] and stats["degraded_reason"] is None:
             stats["degraded_reason"] = degraded_reason
         return decisions, stats
