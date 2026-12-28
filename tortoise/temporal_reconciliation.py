@@ -521,9 +521,16 @@ def reconcile_point_supersession(
     adj: dict[str, list[str]] = {pid: [] for pid in ids}
     indeg: dict[str, int] = {pid: 0 for pid in ids}
     for newer, older in edges:
-        if newer in node_ids and older in node_ids:
-            adj[older].append(newer)
-            indeg[newer] += 1
+        if newer not in node_ids or older not in node_ids:
+            continue
+        newer_t, older_t = times[newer], times[older]
+        if (newer_t is not None and older_t is not None
+                and newer_t["epoch"] < older_t["epoch"]):
+            # A recorded direction contradicted by evidence time yields to the
+            # chronological order (late historical inserts re-sort the pair).
+            continue
+        adj[older].append(newer)
+        indeg[newer] += 1
     old_t, new_t = times[old_id], times[new_id]
     # The explicit old->new direction is a constraint unless both ends carry
     # evidence dates and the successor's date is earlier (historical insert).

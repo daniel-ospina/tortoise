@@ -1578,3 +1578,20 @@ def test_undated_successor_branch_preserves_dated_cross_component_order(sdk):
         start, end = props.get("validFrom"), props.get("validTo")
         if start and end and _created_sort_key(start)[0] == 0 and _created_sort_key(end)[0] == 0:
             assert _created_sort_key(start) <= _created_sort_key(end), (pid, props)
+
+
+def test_conflicting_recorded_edge_defers_to_evidence_time(sdk):
+    """A recorded CORRECTS direction that contradicts evidence dates must not
+    keep an older dated claim live when reconciliation runs on the lineage."""
+    jan, jun = [_ingest_claim(sdk, k, dated=False) for k in ("jan", "jun")]
+    mar = _ingest_claim(sdk, "mar", dated=False)
+    # Arrival-order canonical supersede records the wrong direction jan->jun
+    # and terminalizes jun even though June is the newest evidence date.
+    sdk.supersede_knowledge(jun, jan)
+    # Evidence-time ordering puts jun (Jun) on top; it is already terminal
+    # from the wrong canonical record, so reconciliation refuses rather than
+    # silently reinstating the older mar (Mar) as the live winner.
+    reason = _fold(sdk, (jan, mar), refused=True)
+    assert "no live winner" in reason
+    assert _props(sdk, jun)["status"] == "superseded"
+    assert _props(sdk, mar)["status"] == "live"
