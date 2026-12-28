@@ -473,7 +473,9 @@ def names_a_decision(event_kind: object) -> bool:
     """
     if not isinstance(event_kind, str):
         return False
-    token = event_kind.strip().lower()
+    # Content rendering: the journal/record store a str subclass's content,
+    # so a subclass overriding strip()/lower() must not hide a decision.
+    token = str.__str__(event_kind).strip().lower()
     if token == DECISION_EVENT_KIND:
         return True
     # A namespaced kind (`core:decision`, `pkg:x:decision`) — the segment after

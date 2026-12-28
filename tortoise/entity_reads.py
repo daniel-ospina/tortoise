@@ -406,6 +406,7 @@ def list_layer(
     # at all (see the docstring). ``count(n)`` above is deliberately UNCHANGED by
     # that rule: the row is redacted, not dropped, so the total still counts the
     # rows the page can return.
+    from .ep_visibility import strip_raw_source_fields
     from .projection.entities import publishable_payload
 
     rows = proj.g.ro_query(
@@ -417,8 +418,9 @@ def list_layer(
     # label set is then unknowable, and the branch label is the strongest thing
     # the row states — the same fallback the by-id routes take for an entry that
     # carries no ``labels``, rather than a silent skip of the rule.
-    return [publishable_payload(dict(r[0]),
-                                r[1] if len(r) > 1 else [label])
+    return [strip_raw_source_fields(
+                publishable_payload(dict(r[0]),
+                                    r[1] if len(r) > 1 else [label]))
             for r in rows], total
 
 
@@ -733,7 +735,12 @@ def entity_relations(
     without a second COUNT over the whole edge set, so the caller passes
     ``exact=False`` and never publishes the probe as a total.
     """
+    from .ep_visibility import resolve_visible_ids as _resolve_visible_ids_early
     from .navigation import _HOP_KEYS, _resolve_root
+    _vis_early = _resolve_visible_ids_early()
+    if _vis_early is not None and len(_vis_early) == 0:
+        return ({"entity": None, "relations": [], "count": 0,
+                 "declarationsReadable": True}, 0)
 
     # Identity comes from navigation's own root table (`_resolve_root` is the
     # index-backed labeled union `entityProfile`/`tortoise_traverse` resolve a
@@ -747,7 +754,8 @@ def entity_relations(
     # document read is `/v1/sources/{url}` (which uses the `:path` converter).
     # Stated rather than implied, because the alternative — a `:path` converter
     # here — would greedily swallow the trailing `/relations`.
-    root_label, root, root_key, root_labels = _resolve_root(proj.g, entity_id)
+    root_label, root, root_key, root_labels = _resolve_root(
+        proj.g, entity_id, visible_ids=_vis_early)
     if root_label is None:
         return ({"entity": None, "relations": [], "count": 0,
                  "declarationsReadable": True}, 0)
@@ -872,9 +880,10 @@ def entity_relations(
             "declaredBy": (None if declared is None
                            else list(declared.get(predicate, ()))),
         })
-    return {
+    from .ep_visibility import strip_raw_source_fields as _strip_raw
+    return _strip_raw({
         "entity": _root_preview(entity_id, root_label, root, root_labels),
         "relations": relations,
         "count": len(relations),
         "declarationsReadable": declared is not None,
-    }, candidates
+    }), candidates

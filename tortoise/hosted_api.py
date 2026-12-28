@@ -78,9 +78,14 @@ from tortoise.abuse import (
 )
 from tortoise.alert_store import OpenOutcome, ResolveOutcome  # #3820 resolve/open tri-state
 from tortoise.analytics import (  # #528 server analytics (fail-safe, no-op without key)
+    ATTRIBUTION_QUESTION_VERSION,
+    ATTRIBUTION_SOURCE_LABELS,
     api_key_created,
     first_api_call,
     first_api_call_pending,
+    onboarding_attribution_answered,
+    onboarding_attribution_shown,
+    onboarding_attribution_skipped,
     onboarding_decide_complete,
     onboarding_seed_complete,
     tenant_provisioned,
@@ -9946,7 +9951,7 @@ class EPVisibilityMiddleware:
 
         from tortoise.ep_visibility import (
             _request_ep_visibility_frame,
-            _resolve_request_visible_ids_offload,
+            _resolve_request_visibility_offload,
             get_ep_visibility_resolver,
             get_ep_write_hook,
         )
@@ -9974,7 +9979,7 @@ class EPVisibilityMiddleware:
             "headers": headers,
             "state": state,
         }
-        resolved = await _resolve_request_visible_ids_offload(
+        resolved = await _resolve_request_visibility_offload(
             pre_auth_ctx, _offload_ep_visibility
         )
         with _request_ep_visibility_frame(pre_auth_ctx, pre_resolved=resolved):
@@ -9988,6 +9993,12 @@ def _write_refusal(exc: _ep.EPWriteQuarantinedError | _ep.EPWriteDeniedError) ->
     if isinstance(exc, _ep.EPWriteQuarantinedError):
         return JSONResponse(status_code=202, content=exc.as_dict())
     return JSONResponse(status_code=403, content={"detail": "Write denied by policy."})
+
+
+@app.exception_handler(_ep.ActionDeniedError)
+async def _action_denied_handler(request: Request, exc: _ep.ActionDeniedError):
+    """Fail-closed 403 for an action gate denied by the active visibility frame."""
+    return JSONResponse(status_code=403, content={"detail": exc.as_dict()})
 
 
 class McpPathCanonicalizerMiddleware:
@@ -16108,7 +16119,7 @@ async def _bind_http_ep_visibility_async(
     """#17013: resolve off-loop, then bind ContextVars on the request task."""
     from tortoise.ep_visibility import (
         _rebind_authenticated_ep_visibility,
-        _resolve_request_visible_ids_offload,
+        _resolve_request_visibility_offload,
         get_ep_visibility_resolver,
         get_ep_write_hook,
     )
@@ -16116,7 +16127,46 @@ async def _bind_http_ep_visibility_async(
     if get_ep_visibility_resolver() is None and get_ep_write_hook() is None:
         return
     context = _http_ep_visibility_context(org, request)
-    resolved = await _resolve_request_visible_ids_offload(
+    resolved = await _resolve_request_visibility_offload(
+        context, _offload_ep_visibility
+    )
+    _rebind_authenticated_ep_visibility(context, pre_resolved=resolved)
+
+
+async def _bind_user_action_context(
+    user: dict, org_id: str | None, request: Request | None = None,
+) -> None:
+    """Bind authenticated caller visibility for routes auth'd by get_current_user.
+
+    Routes that authenticate with a session user rather than an org credential
+    never pass through get_current_org*/_data_sdk, so their visibility frame
+    would otherwise remain the pre-auth (unauthenticated, org-less) one and an
+    action gate keyed on the authenticated principal could not fire.
+    """
+    from tortoise.ep_visibility import (
+        _rebind_authenticated_ep_visibility,
+        _resolve_request_visibility_offload,
+        get_ep_visibility_resolver,
+        get_ep_write_hook,
+    )
+
+    if get_ep_visibility_resolver() is None and get_ep_write_hook() is None:
+        return
+    context: dict = {
+        "surface": "http",
+        "authenticated": True,
+        "org_id": org_id,
+        "user_id": user.get("user_id") if isinstance(user, dict) else None,
+        "key_id": None,
+        "graph_id": None,
+        "graph_namespace": None,
+        "scopes": None,
+    }
+    if request is not None:
+        url = getattr(request, "url", None)
+        context["path"] = getattr(url, "path", None) if url is not None else None
+        context["method"] = getattr(request, "method", None)
+    resolved = await _resolve_request_visibility_offload(
         context, _offload_ep_visibility
     )
     _rebind_authenticated_ep_visibility(context, pre_resolved=resolved)
@@ -18506,6 +18556,7 @@ from pydantic import (  # noqa: E402
     BaseModel,
     ConfigDict,
     Field,
+    StrictBool,
     ValidationError,
     field_validator,
     model_validator,
@@ -30198,6 +30249,8 @@ async def revoke_api_key(key_id: str, request: Request, org: dict = Depends(get_
     # gating). #2299 (landed): the sibling inline pin checks consolidated
     # into the shared helpers; this #2297 owner/admin gate stays here.
     await _require_owner_admin_if_session(org, permission=Permission.KEYS_REVOKE_ANY)
+    from tortoise.ep_visibility import require_action
+    require_action("can_delete")
     if is_supabase_enabled():
         try:
             row = await _cp_offload(
@@ -38517,11 +38570,25 @@ async def get_session_detail(session_id: str, org: dict = Depends(get_current_or
     # was never captured — which is what it is: the user never captured it.
     if is_demo_session_id(session_id):
         raise HTTPException(status_code=404, detail="Session not found")
-    from tortoise.ep_visibility import is_id_visible, resolve_visible_ids
+    from tortoise.ep_visibility import (
+        is_id_visible,
+        is_raw_source_allowed,
+        resolve_visible_ids,
+    )
 
     _vis = resolve_visible_ids()
     if _vis is not None and not is_id_visible(session_id, _vis):
         raise HTTPException(status_code=404, detail="Session not found")
+    if not is_raw_source_allowed():
+        raise HTTPException(
+            status_code=403,
+            detail={
+                "error_code": "raw_read_denied",
+                "code": "raw_read_denied",
+                "action": "raw_read",
+                "detail": "Raw session transcript requires raw source access",
+            },
+        )
     # #3718: the construction is off the loop (see list_points).
     #
     # CONTRACT, scoped: `#1591` covers a MISSING/BROKEN org graph — a STORE
@@ -40172,8 +40239,13 @@ async def delete_session(session_id: str, org: dict = Depends(get_current_org_se
     _require_scope(org, "graphs:write", "delete_session", skip_policy_target=True)
     org = await _resolve_capture_target_org(org, request, require_write=True)
     _require_scope(org, "graphs:write", "delete_session")
-    from tortoise.ep_visibility import is_id_visible, resolve_visible_ids
+    from tortoise.ep_visibility import (
+        is_id_visible,
+        require_action,
+        resolve_visible_ids,
+    )
 
+    require_action("can_delete")
     _vis = resolve_visible_ids()
     if _vis is not None and not is_id_visible(session_id, _vis):
         raise HTTPException(status_code=404, detail="Session not found")
@@ -44024,6 +44096,8 @@ async def promote_graph(graph_id: str, request: Request, org_id: str,
         missing_scope_detail="Missing team:manage scope",
     )
     await _enforce_graph_admin_target_policy(key_ctx, org_id, graph_id)
+    from tortoise.ep_visibility import require_action
+    require_action("can_share_internal")
     from tortoise.supabase_control import (
         PromoteDefaultGraphError,
         default_graph_id_for,
@@ -44162,6 +44236,8 @@ async def delete_graph(graph_id: str, org_id: str,
     if org is None:
         raise HTTPException(status_code=404, detail="Unknown organization")
     _ensure_not_suspended(org)
+    from tortoise.ep_visibility import require_action
+    require_action("can_delete")
     # Auth: key with graphs:delete (or legacy full access) — else the
     # caller is a session user whose membership role must hold team.settings.
     await _require_key_scope_or_session_permission(
@@ -46411,7 +46487,8 @@ def _set_invite_email_sent(cp, invitation_id: str) -> None:
 
 
 @app.post("/v1/invites")
-async def invite_to_org(body: dict, user: dict = Depends(get_current_user)):  # noqa: B008
+async def invite_to_org(body: dict, request: Request = None,
+                        user: dict = Depends(get_current_user)):  # noqa: B008
     """E3 — invite a user to the org (admin/member roles; Team tier)."""
     org_id = (body or {}).get("org_id")
     email = ((body or {}).get("email") or "").strip().lower()
@@ -46420,6 +46497,9 @@ async def invite_to_org(body: dict, user: dict = Depends(get_current_user)):  # 
         raise HTTPException(status_code=422, detail="org_id and valid email required")
     if role not in ("admin", "member"):
         raise HTTPException(status_code=422, detail="role must be 'admin' or 'member'")
+    await _bind_user_action_context(user, org_id, request)
+    from tortoise.ep_visibility import require_action
+    require_action("can_share_internal")
 
     # ── Supabase mode (plan Task 4): invitations table, lookup_hash verify ──
     from tortoise.supabase_control import (
@@ -47724,6 +47804,9 @@ async def resend_invite(invitation_id: str, org_id: str, request: Request,
     )
     await _require_owner_admin(
         user["user_id"], org_id, permission=Permission.MEMBERS_MANAGE)
+    await _bind_user_action_context(user, org_id, request)
+    from tortoise.ep_visibility import require_action
+    require_action("can_share_internal")
     await _check_invite_resend_rate_limit(request, invitation_id)
 
     if is_supabase_enabled():
@@ -48103,11 +48186,14 @@ async def accept_invite_by_id(invitation_id: str,
 
 
 @app.delete("/v1/invites/pending/{invitation_id}")
-async def decline_invite(invitation_id: str,
+async def decline_invite(invitation_id: str, request: Request = None,
                          user: dict = Depends(get_current_user)):  # noqa: B008
     """#1875: invitee-side decline (email-match authz; idempotent). The
     registry lane also deletes the fake invite-{iid} membership row
     (#1880 ghost cleanup — the third terminal state)."""
+    await _bind_user_action_context(user, None, request)
+    from tortoise.ep_visibility import require_action
+    require_action("can_delete")
     from tortoise.supabase_control import (
         InvitationError,
         decline_invitation_by_email,
@@ -48167,6 +48253,9 @@ async def rescind_invite(invitation_id: str, org_id: str,
     Soft delete: status → 'revoked'. A revoked invite cannot be accepted
     (E2E-3). Org-scoped: an invitation from another org is a 404.
     """
+    await _bind_user_action_context(user, org_id, None)
+    from tortoise.ep_visibility import require_action
+    require_action("can_delete")
     from tortoise.supabase_control import (
         InvitationError,
         get_control_plane,
@@ -48263,6 +48352,9 @@ async def remove_member(org_id: str, user_id: str, user: dict = Depends(get_curr
     The registry path stays for selfhost."""
     membership = await _require_owner_admin(  # noqa: F841
         user["user_id"], org_id, permission=Permission.MEMBERS_MANAGE)
+    await _bind_user_action_context(user, org_id, None)
+    from tortoise.ep_visibility import require_action
+    require_action("can_delete")
     from tortoise.supabase_control import (
         get_control_plane,
         is_supabase_enabled,
@@ -49221,6 +49313,9 @@ async def export_org(
     await _require_owner(
         user["user_id"], org_id, allow_removed=deleted_at,
         permission=Permission.ORG_EXPORT)
+    await _bind_user_action_context(user, org_id, request)
+    from tortoise.ep_visibility import require_action
+    require_action("can_share_external")
     if org_node is None:
         raise HTTPException(status_code=404, detail="Organization not found")
     if deleted_at:
@@ -49416,6 +49511,9 @@ async def export_graph(
     await _require_owner(
         user["user_id"], org_id, allow_removed=deleted_at,
         permission=Permission.ORG_EXPORT)
+    await _bind_user_action_context(user, org_id, request)
+    from tortoise.ep_visibility import require_action
+    require_action("can_share_external")
     if org_node is None:
         raise HTTPException(status_code=404, detail="Organization not found")
     if deleted_at:
@@ -51032,6 +51130,9 @@ async def delete_org(org_id: str, request: Request,
     await _require_owner(
         user["user_id"], org_id, allow_removed=deleted_at,
         permission=Permission.ORG_DELETE)
+    await _bind_user_action_context(user, org_id, request)
+    from tortoise.ep_visibility import require_action
+    require_action("can_delete")
     if org_node is None:
         raise HTTPException(status_code=404, detail="Organization not found")
 
@@ -51242,6 +51343,9 @@ async def delete_user_account(request: Request,
     (owner ruling 2B): they age out on the existing backup cycle; the erasure
     below removes the auth account and the deletion ledger row.
     """
+    await _bind_user_action_context(user, None, request)
+    from tortoise.ep_visibility import require_action
+    require_action("can_delete")
     from tortoise.supabase_control import (
         account_deletion_row,
         begin_account_deletion,
@@ -55048,6 +55152,8 @@ async def delete_context_subscription(
     retried forever) — recreate it to resume delivery from the tail.
     """
     _require_scope(org, "graphs:write", "context subscription delete")
+    from tortoise.ep_visibility import require_action
+    require_action("can_delete")
     from tortoise import webhook_delivery as _webhook_delivery
 
     sdk = await _data_sdk_offloaded(org)
@@ -57680,6 +57786,336 @@ _PATCH_REJECTED_STEP_FIELDS = {
 }
 
 
+# ── #17566: D8 post-signup attribution (premise-labs#667) ───────────────────
+# A session-only, explicit-org surface: the dashboard's first post-signup
+# question writes public.org_attribution (service-role INSERT ... ON CONFLICT
+# DO NOTHING) and mirrors three PostHog events. No API-key lane, no
+# default-first-org fallback — the caller names the org and membership + the
+# suspension gate come from the ONE session resolver `_session_user_org`.
+_ATTRIBUTION_DETAIL_RE = re.compile(r"^[a-z0-9][a-z0-9_!-]{0,119}$")
+
+
+class OnboardingAttributionSubmitRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    org_id: str
+    question_version: str
+    skipped: StrictBool | None = None
+    attribution_source: str | None = None
+    attribution_detail: str | None = None
+    attribution_free_text: str | None = None
+
+    @model_validator(mode="after")
+    def _reject_explicit_null_skipped(self):
+        if "skipped" in self.model_fields_set and self.skipped is None:
+            raise ValueError("skipped must be a boolean")
+        return self
+
+
+class OnboardingAttributionShownRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    org_id: str
+    question_version: str
+
+
+async def _attribution_session_org(
+    request: Request, user: dict, *, body_org_id: str | None = None,
+) -> dict:
+    """Resolve the explicit `?org_id=` through the ONE session resolver."""
+    pinned = (request.query_params.get("org_id") or "").strip()
+    if not pinned:
+        raise HTTPException(
+            status_code=422, detail="org_id query parameter is required")
+    if body_org_id is not None and body_org_id != pinned:
+        raise HTTPException(
+            status_code=422, detail="org_id does not match query parameter")
+    org = await _session_user_org(request, user)
+    if org.get("org_id") != pinned:
+        raise HTTPException(status_code=403, detail="No membership in team")
+    return org
+
+
+def _validate_attribution_submit(body: OnboardingAttributionSubmitRequest) -> dict:
+    if body.question_version != ATTRIBUTION_QUESTION_VERSION:
+        raise HTTPException(status_code=422, detail="Unsupported question_version")
+    if body.skipped is not None and not isinstance(body.skipped, bool):
+        raise HTTPException(status_code=422, detail="skipped must be a boolean")
+    if body.skipped is True:
+        if (body.attribution_source is not None
+                or body.attribution_detail is not None
+                or body.attribution_free_text is not None):
+            raise HTTPException(
+                status_code=422,
+                detail="Skip payload must not include answer fields")
+        return {"skipped": True}
+    if body.skipped is not None:
+        raise HTTPException(status_code=422, detail="skipped must be true when provided")
+    source = body.attribution_source
+    if not isinstance(source, str) or source not in ATTRIBUTION_SOURCE_LABELS:
+        # `unknown` is a skip-only sentinel, never a client answer.
+        raise HTTPException(status_code=422, detail="Invalid attribution_source")
+    detail = body.attribution_detail
+    if detail is not None and (
+            not isinstance(detail, str) or not _ATTRIBUTION_DETAIL_RE.fullmatch(detail)):
+        raise HTTPException(status_code=422, detail="Invalid attribution_detail")
+    free_text = body.attribution_free_text
+    if free_text is not None:
+        if source != "other":
+            raise HTTPException(
+                status_code=422,
+                detail="attribution_free_text is only allowed for Other")
+        if not isinstance(free_text, str):
+            raise HTTPException(status_code=422, detail="Invalid attribution_free_text")
+        if len(free_text) > 200:
+            raise HTTPException(
+                status_code=422,
+                detail="attribution_free_text must be 200 characters or fewer")
+        if free_text == "":
+            free_text = None
+    return {
+        "skipped": False,
+        "attribution_source": source,
+        "attribution_detail": detail,
+        "attribution_free_text": free_text,
+    }
+
+
+def _attribution_row_read(cp, org_id: str) -> dict | None:
+    rows = cp.query(
+        "org_attribution",
+        select=["org_id", "question_version", "attribution_source",
+                "attribution_detail", "attribution_free_text",
+                "answered_at", "skipped_at", "created_at", "updated_at"],
+        filters=[("org_id", "eq", org_id),
+                 ("question_version", "eq", ATTRIBUTION_QUESTION_VERSION)],
+        limit=1,
+    )
+    return rows[0] if rows else None
+
+
+def _attribution_status(row: dict | None) -> str:
+    if not row:
+        return "pending"
+    if row.get("answered_at") is not None:
+        return "answered"
+    if row.get("skipped_at") is not None:
+        return "skipped"
+    return "pending"
+
+
+def _attribution_insert(cp, row: dict) -> bool:
+    """INSERT … ON CONFLICT (org_id, question_version) DO NOTHING RETURNING.
+
+    Returns True only when THIS call created the row — the exact-once gate for
+    the event emits (first commit wins, replay/opposite submission creates
+    nothing and updates nothing)."""
+    inserted = cp.query(
+        "org_attribution",
+        method="POST",
+        json_body=row,
+        select=["org_id", "question_version"],
+        on_conflict="org_id,question_version",
+        resolution="ignore-duplicates",
+    )
+    return len(inserted) > 0
+
+
+def _attribution_shown_insert(cp, *, org_id: str, session_hash: str) -> bool:
+    inserted = cp.query(
+        "org_attribution_shown",
+        method="POST",
+        json_body={
+            "org_id": org_id,
+            "question_version": ATTRIBUTION_QUESTION_VERSION,
+            "session_hash": session_hash,
+            "created_at": datetime.now(UTC).isoformat(),
+        },
+        select=["org_id"],
+        on_conflict="org_id,question_version,session_hash",
+        resolution="ignore-duplicates",
+    )
+    return len(inserted) > 0
+
+
+def _attribution_session_hash(user: dict) -> str:
+    """Opaque per-auth-session receipt key (never stores the raw identifier)."""
+    import hashlib
+    sid = user.get("session_id")
+    ident = f"session:{sid}" if isinstance(sid, str) and sid else f"user:{user.get('user_id') or ''}"
+    return hashlib.sha256(ident.encode("utf-8")).hexdigest()
+
+
+async def _dispatch_attribution_posthog(posthog_call) -> None:
+    """Dispatch one D8 PostHog event off-loop, swallowing failures.
+
+    Called only after a WINNING write; the analytics_events mirror is dispatched
+    independently beside this call so one sink's outage never blocks the other."""
+    with contextlib.suppress(Exception):
+        await asyncio.to_thread(posthog_call)
+
+
+@app.get("/v1/onboarding/attribution", response_model=dict)
+async def get_onboarding_attribution(
+    request: Request, user: dict = Depends(get_current_user),  # noqa: B008
+):
+    """D8 attribution state for an explicit org: pending | answered | skipped.
+
+    Never returns the answer content; session-JWT only (an API key is not a
+    session and `get_current_user` rejects it)."""
+    org = await _attribution_session_org(request, user)
+    from tortoise.supabase_control import get_control_plane
+    try:
+        cp = get_control_plane()
+        row = await _cp_offload(
+            lambda: _attribution_row_read(cp, org["org_id"]),
+            op="onboarding_attribution_read")
+    except HTTPException:
+        raise
+    except Exception:
+        raise HTTPException(
+            status_code=503,
+            detail="Attribution storage unavailable — retry later") from None
+    return {
+        "question_version": ATTRIBUTION_QUESTION_VERSION,
+        "status": _attribution_status(row),
+    }
+
+
+@app.post("/v1/onboarding/attribution", response_model=dict)
+async def post_onboarding_attribution(
+    body: OnboardingAttributionSubmitRequest,
+    request: Request,
+    user: dict = Depends(get_current_user),  # noqa: B008
+):
+    """Record the D8 answer or skip. First commit wins; a replay never updates."""
+    org = await _attribution_session_org(request, user, body_org_id=body.org_id)
+    payload = _validate_attribution_submit(body)
+    org_id = org["org_id"]
+    now = datetime.now(UTC).isoformat()
+    if payload["skipped"]:
+        row = {
+            "org_id": org_id,
+            "question_version": ATTRIBUTION_QUESTION_VERSION,
+            "attribution_source": "unknown",
+            "skipped_at": now,
+        }
+    else:
+        row = {
+            "org_id": org_id,
+            "question_version": ATTRIBUTION_QUESTION_VERSION,
+            "attribution_source": payload["attribution_source"],
+            "attribution_detail": payload["attribution_detail"],
+            "attribution_free_text": payload["attribution_free_text"],
+            "answered_at": now,
+        }
+    from tortoise.supabase_control import get_control_plane
+    try:
+        cp = get_control_plane()
+        created = await _cp_offload(
+            lambda: _attribution_insert(cp, row),
+            op="onboarding_attribution_write")
+        if created:
+            status = "skipped" if payload["skipped"] else "answered"
+        else:
+            existing = await _cp_offload(
+                lambda: _attribution_row_read(cp, org_id),
+                op="onboarding_attribution_read")
+            status = _attribution_status(existing)
+    except HTTPException:
+        raise
+    except Exception:
+        raise HTTPException(
+            status_code=503,
+            detail="Attribution storage unavailable — retry later") from None
+    if created:
+        distinct_id = str(user.get("user_id") or "")
+        if payload["skipped"]:
+            await _dispatch_attribution_posthog(
+                functools.partial(onboarding_attribution_skipped, distinct_id, org_id))
+            # Mirror props are a literal at this emit site so the telemetry
+            # registration gate resolves the exact allowlisted keys (#17566).
+            with contextlib.suppress(Exception):
+                await _emit_analytics_off_loop(
+                    org_id,
+                    "onboarding_attribution_skipped",
+                    {
+                        "question_version": ATTRIBUTION_QUESTION_VERSION,
+                        "step": "signup_attribution",
+                        "surface": "dashboard_onboarding",
+                    },
+                )
+        else:
+            free_text_supplied = bool(payload["attribution_free_text"])
+            answer_method = "free_text" if free_text_supplied else "select"
+            await _dispatch_attribution_posthog(functools.partial(
+                onboarding_attribution_answered,
+                distinct_id,
+                org_id,
+                attribution_source=payload["attribution_source"],
+                attribution_detail=payload["attribution_detail"],
+                answer_method=answer_method,
+            ))
+            with contextlib.suppress(Exception):
+                await _emit_analytics_off_loop(
+                    org_id,
+                    "onboarding_attribution_answered",
+                    {
+                        "question_version": ATTRIBUTION_QUESTION_VERSION,
+                        "step": "signup_attribution",
+                        "surface": "dashboard_onboarding",
+                        "attribution_source": payload["attribution_source"],
+                        "attribution_detail": payload["attribution_detail"],
+                    },
+                )
+    return {"status": status, "created": created}
+
+
+@app.post("/v1/onboarding/attribution/shown", response_model=dict)
+async def post_onboarding_attribution_shown(
+    body: OnboardingAttributionShownRequest,
+    request: Request,
+    user: dict = Depends(get_current_user),  # noqa: B008
+):
+    """Record that the D8 prompt was visibly mounted (atomic per-session dedupe).
+
+    Writes ONLY to the receipt table — never a placeholder org_attribution row.
+    """
+    org = await _attribution_session_org(request, user, body_org_id=body.org_id)
+    if body.question_version != ATTRIBUTION_QUESTION_VERSION:
+        raise HTTPException(status_code=422, detail="Unsupported question_version")
+    org_id = org["org_id"]
+    session_hash = _attribution_session_hash(user)
+    from tortoise.supabase_control import get_control_plane
+    try:
+        cp = get_control_plane()
+        created = await _cp_offload(
+            lambda: _attribution_shown_insert(
+                cp, org_id=org_id, session_hash=session_hash),
+            op="onboarding_attribution_shown")
+    except HTTPException:
+        raise
+    except Exception:
+        raise HTTPException(
+            status_code=503,
+            detail="Attribution storage unavailable — retry later") from None
+    if created:
+        distinct_id = str(user.get("user_id") or "")
+        await _dispatch_attribution_posthog(
+            functools.partial(onboarding_attribution_shown, distinct_id, org_id))
+        with contextlib.suppress(Exception):
+            await _emit_analytics_off_loop(
+                org_id,
+                "onboarding_attribution_shown",
+                {
+                    "question_version": ATTRIBUTION_QUESTION_VERSION,
+                    "step": "signup_attribution",
+                    "surface": "dashboard_onboarding",
+                },
+            )
+    return {"created": created}
+
+
 @app.get("/v1/capabilities", response_model=dict)
 async def get_capabilities(org: dict = Depends(get_current_org_session_ungated)):  # noqa: B008
     """Return the pullable builder capability catalog (#2004 W8, epic I-7).
@@ -59117,6 +59553,11 @@ _ALLOWED_ANALYTICS_PROPS = {
     # Registering them here repairs that shipped, silent loss; the structural
     # registration test is what keeps the two sets from drifting again.
     "plan", "tier",
+    # #17566 D8 post-signup attribution: the three fields growth_analytics.
+    # attribution_events projects from analytics_events (warehouse_read_views.sql).
+    # `attribution_source_raw`, `answer_method`, `screen_position` and `$groups`
+    # ride the PostHog event only; the mirror sends this allowlisted projection.
+    "question_version", "attribution_source", "attribution_detail",
     # #3514 (epic #1714 J4): the coming-soon demand record. These four keys are
     # the row's WHOLE payload — `integration_key` (which tile), `action`,
     # `surface` (which UI) and the SERVER-derived `org_key` (which team, at
@@ -62199,6 +62640,8 @@ async def delete_connector(
         is_supabase_enabled,
     )
     org_id = org["org_id"]
+    from tortoise.ep_visibility import require_action
+    require_action("can_delete")
     if is_supabase_enabled():
         connector_id = _require_uuid_connector_id(connector_id)
         control = get_control_plane()

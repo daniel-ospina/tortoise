@@ -189,6 +189,24 @@ class TestHappyPaths:
         assert result["email"] == "user@example.com"
         assert result["app_metadata"] == {"providers": ["github"]}
 
+    def test_session_id_claim_surfaces_for_receipt_dedupe(self, monkeypatch):
+        # #17566: the opaque auth-session id rides the verified user dict so the
+        # attribution shown-receipt can dedupe per session server-side.
+        priv, pub = u.make_ec_keypair()
+        warm_cache(monkeypatch, u.build_ec_jwks(pub, "kid-1"))
+        token = u.mint_es256_token(
+            priv, "kid-1", base_payload(session_id="sess-42"), iss=FIXED_ISSUER)
+        assert verify_ok(token)["session_id"] == "sess-42"
+        # absent -> None (caller falls back to the user id)
+        plain = u.mint_es256_token(priv, "kid-1", base_payload(), iss=FIXED_ISSUER)
+        assert verify_ok(plain)["session_id"] is None
+        # wrong-typed claim fails closed like every other shaped claim
+        bad = u.mint_es256_token(
+            priv, "kid-1", base_payload(session_id=[1]), iss=FIXED_ISSUER)
+        with pytest.raises(HTTPException) as ei:
+            verify_ok(bad)
+        assert ei.value.status_code == 401
+
     def test_rs256_verifies(self, monkeypatch):
         # RS256 regression pin — the allowlist keeps RS256 for older
         # Supabase projects/selfhost; a distinct code branch needing coverage.
