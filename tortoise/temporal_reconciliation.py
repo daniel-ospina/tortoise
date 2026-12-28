@@ -544,6 +544,39 @@ def reconcile_point_supersession(
             # A fabricated opposite CORRECTS edge must not block the explicit
             # direction; the plan will prune it to the computed chain.
             dag_edges.discard(opposite)
+
+            def _constraint_adj() -> dict[str, list[str]]:
+                adj_now: dict[str, list[str]] = {pid: [] for pid in ids}
+                for newer, older in dag_edges:
+                    if newer not in node_ids or older not in node_ids:
+                        continue
+                    nt, ot = times[newer], times[older]
+                    if (nt is not None and ot is not None
+                            and nt["epoch"] < ot["epoch"]):
+                        continue
+                    adj_now[older].append(newer)
+                return adj_now
+
+            # If existing constraints already place new_id before old_id, the
+            # explicit old->new edge would close a cycle: drop the recorded
+            # constraint entering old_id (the arbitrary placement that put it
+            # after new_id) so the explicit direction and priority re-order it.
+            for _ in range(len(dag_edges) + 1):
+                adj_now = _constraint_adj()
+                stack, parent = [new_id], {new_id: None}
+                while stack and old_id not in parent:
+                    cur = stack.pop()
+                    for nxt in adj_now.get(cur, ()):
+                        if nxt not in parent:
+                            parent[nxt] = cur
+                            stack.append(nxt)
+                if old_id not in parent:
+                    break
+                prev = parent[old_id]
+                if (old_id, prev) in dag_edges:
+                    dag_edges.discard((old_id, prev))
+                else:
+                    break
             dag_edges.add(desired)
     base_index = {pid: idx for idx, pid in enumerate(
         _existing_chain_order(ids, dag_edges))}
@@ -566,9 +599,28 @@ def reconcile_point_supersession(
         comp_rank = {pid: (0 if pid in old_comp else 1) for pid in ids}
     all_undated_boundary = old_t is None and new_t is None
 
+    from .search_engine import _created_sort_key
+    dated_epochs = [ev["epoch"] for ev in times.values() if ev is not None]
+    prio_epoch: dict[str, float] = {}
+    for pid in ids:
+        ev = times[pid]
+        if ev is not None:
+            prio_epoch[pid] = ev["epoch"]
+            continue
+        created_key = _created_sort_key(props[pid].get("createdAt"))
+        created_epoch = (
+            float(created_key[1]) if created_key[0] == 0 else None)
+        if (created_epoch is not None
+                and any(de > created_epoch for de in dated_epochs)):
+            # An undated claim whose creation lies inside the dated range
+            # keeps its place there; otherwise the convention is oldest.
+            prio_epoch[pid] = created_epoch
+        else:
+            prio_epoch[pid] = float("-inf")
+
     def priority(pid: str):
         boundary_rank = (-1 if all_undated_boundary and pid == new_id else 0)
-        return (instant(pid), boundary_rank, comp_rank.get(pid, 0), base_index[pid])
+        return (prio_epoch[pid], boundary_rank, comp_rank.get(pid, 0), base_index[pid])
 
     import heapq
     heap = [(priority(pid), pid) for pid in ids if indeg[pid] == 0]
@@ -598,6 +650,19 @@ def reconcile_point_supersession(
     hops = []
     changed = len(edges) != len(order) - 1 or bool(pending) or revive_top
     if revive_top:
+        # Treat the revived top as having no outgoing decision when computing
+        # its incoming transition fields, so its surviving state matches an
+        # order where it had never been superseded.
+        for _stale_key in (
+                "supersessionCandidateId", "supersessionChallengeId",
+                "supersessionBand", "supersessionLLR",
+                "supersessionConfidence", "supersessionRatio",
+                "supersessionSources", "supersessionVerifications",
+                "supersessionPriorStatus", "supersessionLockedIn",
+                "supersessionUpdatedAt"):
+            props[top].pop(_stale_key, None)
+        # A revived live top must not keep the stale outgoing supersession
+        # decision fields from when it was superseded.
         patches[top] = {
             "status": "live",
             "outdated": False,
@@ -605,6 +670,17 @@ def reconcile_point_supersession(
             "validTo": None,
             "validToPrecision": None,
             "expiredAt": None,
+            "supersessionCandidateId": None,
+            "supersessionChallengeId": None,
+            "supersessionBand": None,
+            "supersessionLLR": None,
+            "supersessionConfidence": None,
+            "supersessionRatio": None,
+            "supersessionSources": None,
+            "supersessionVerifications": None,
+            "supersessionPriorStatus": None,
+            "supersessionLockedIn": None,
+            "supersessionUpdatedAt": None,
         }
     for pid, ev in times.items():
         if ev and ev["field"] != "validFrom" and props[pid].get("validFromPrecision") != "unknown":
@@ -728,6 +804,17 @@ def reconcile_point_supersession(
         hops.append(dict(id=older, new_id=newer, valid_from=bound, valid_to=bound,
                          valid_to_precision=precision, expired_at=old.get("expiredAt") or now,
                          recorded_ts=now))
+    # Converge each claim's chain pointers on the computed order so arrival
+    # order cannot leave a stale candidate/target pointer behind.
+    for idx, pid in enumerate(order):
+        expected_next = order[idx + 1] if idx + 1 < len(order) else None
+        expected_prev = order[idx - 1] if idx else None
+        if props[pid].get("supersessionCandidateId") != expected_next:
+            patches.setdefault(pid, {})["supersessionCandidateId"] = expected_next
+            changed = True
+        if props[pid].get("supersessionTargetId") != expected_prev:
+            patches.setdefault(pid, {})["supersessionTargetId"] = expected_prev
+            changed = True
     if not changed and not patches:
         return {"handled": True, "applied": False}
     plan = _Plan(order, hops, patches, pending, revive_top=revive_top)

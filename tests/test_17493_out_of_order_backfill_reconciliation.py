@@ -1892,3 +1892,102 @@ def test_structural_descriptors_only_for_transferred_owner(journal):
         and event.get("src") == ids["jan"]
     ]
     assert phantom == []
+
+
+def test_four_claim_redundant_orders_converge():
+    """A 4-claim mixed dated/undated redundant set must converge to one chain
+    and bound set across all 24 arrival orders."""
+    def run_mixed(order):
+        directory = tempfile.mkdtemp(prefix="tortoise_17493_perm_")
+        client = TortoiseSDK(os.path.join(directory, "test.db"))
+        try:
+            proj = client._get_proj()
+            a = client._create_point(
+                "statement", "perm a", id="pt_perm_a",
+                validFrom="2025-01-01", dedup=False)["id"]
+            u1 = client._create_point(
+                "statement", "perm u1", id="pt_perm_u1",
+                createdAt="2025-05-01T00:00:00Z", dedup=False)["id"]
+            u2 = client._create_point(
+                "statement", "perm u2", id="pt_perm_u2",
+                createdAt="2025-08-01T00:00:00Z", dedup=False)["id"]
+            c = client._create_point(
+                "statement", "perm c", id="pt_perm_c",
+                validFrom="2025-09-01", dedup=False)["id"]
+            records = {"au1": (a, u1), "u1u2": (u1, u2),
+                       "u2c": (u2, c), "ac": (a, c)}
+            for key in order:
+                old, new = records[key]
+                warnings, skipped = [], []
+                apply_supersessions(
+                    proj, client,
+                    [{"superseded": old, "supersedes_by": new}],
+                    session_id="session-perm", warn=warnings.append,
+                    skipped=skipped)
+                assert not warnings and not skipped, (order, key, warnings, skipped)
+            return (
+                _props(client, a)["validTo"],
+                _corrects_edges(client, [a, u1, u2, c]),
+                _props(client, c)["status"],
+            )
+        finally:
+            client.close()
+            shutil.rmtree(directory, ignore_errors=True)
+
+    reference = None
+    for order in itertools.permutations(("au1", "u1u2", "u2c", "ac")):
+        state = run_mixed(order)
+        if reference is None:
+            reference = state
+        assert state == reference, (order, state, reference)
+    assert reference[0].startswith("2025-05-01")
+    assert reference[2] == "live"
+
+
+def test_all_undated_revival_clears_supersession_decision_fields():
+    """A revived live top carries the same cleared decision state regardless of
+    which arrival order built the chain."""
+    def run_all_undated(order):
+        directory = tempfile.mkdtemp(prefix="tortoise_17493_revive_")
+        client = TortoiseSDK(os.path.join(directory, "test.db"))
+        try:
+            proj = client._get_proj()
+            c = client._create_point(
+                "statement", "rev c", id="pt_rev_c",
+                createdAt="2025-01-01T00:00:00Z", dedup=False)["id"]
+            u = client._create_point(
+                "statement", "rev u", id="pt_rev_u",
+                createdAt="2025-02-01T00:00:00Z", dedup=False)["id"]
+            a = client._create_point(
+                "statement", "rev a", id="pt_rev_a",
+                createdAt="2025-03-01T00:00:00Z", dedup=False)["id"]
+            records = {"au": (a, u), "uc": (u, c), "ac": (a, c)}
+            for key in order:
+                old, new = records[key]
+                warnings, skipped = [], []
+                apply_supersessions(
+                    proj, client,
+                    [{"superseded": old, "supersedes_by": new}],
+                    session_id="session-revive", warn=warnings.append,
+                    skipped=skipped)
+                assert not warnings and not skipped, (order, key, warnings, skipped)
+            props = _props(client, c)
+            assert props["status"] == "live"
+            assert props.get("supersessionCandidateId") is None
+            return (
+                _corrects_edges(client, [a, u, c]),
+                props.get("supersessionBand"),
+                props.get("supersessionChallengeId"),
+                props.get("supersessionLLR"),
+            )
+        finally:
+            client.close()
+            shutil.rmtree(directory, ignore_errors=True)
+
+    reference = None
+    for order in itertools.permutations(("au", "uc", "ac")):
+        state = run_all_undated(order)
+        if reference is None:
+            reference = state
+        assert state == reference, (order, state, reference)
+    assert reference[0] == {("pt_rev_c", "pt_rev_u"), ("pt_rev_u", "pt_rev_a")}
