@@ -1020,7 +1020,7 @@ def _edge_message_value_ok(value) -> bool:
 # precise: mining events carry bare `source` without sourceKind/sourceUrl and must
 # never materialize a Source node.
 _CONNECTOR_SOURCE_KINDS: frozenset = frozenset({
-    "github_issue", "github_pr", "github_check_run",
+    "github_issue", "github_pr",
     "linear_card", "slack_message",
     # #388: linear_cycle rides BOTH legs — the explicit container-level
     # fallback sourceUrl (linear.py) and the kind leg (belt-and-suspenders,

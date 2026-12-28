@@ -530,7 +530,7 @@ def check_run_to_event(check_run: dict, repo: str) -> dict | None:
         "endedAt": completed_at or None,
         "source": f"github:{repo}",
         "sourceUrl": html_url,
-        "sourceKind": "github_check_run",
+        "sourceKind": "github_pr",
         "participants": [],
         "conclusion": conclusion,
         **(({"headSha": head_sha}) if head_sha else {}),

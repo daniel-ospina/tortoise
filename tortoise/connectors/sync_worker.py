@@ -878,6 +878,9 @@ class ConnectorSyncWorker:
                     if job.trigger == "webhook":
                         poll_cursor = dict(poll_cursor or {})
                         poll_cursor["__trigger"] = "webhook"
+                        key_parts = (job.idempotency_key or "").split(":")
+                        if len(key_parts) >= 3:
+                            poll_cursor["__trigger_event"] = key_parts[2]
                     event_batch = adapter.poll_events(
                         connector=connector,
                         cursor=poll_cursor,

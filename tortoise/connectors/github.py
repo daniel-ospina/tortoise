@@ -22,6 +22,7 @@ import subprocess
 import threading
 from datetime import UTC, datetime
 from http.server import HTTPServer, BaseHTTPRequestHandler
+from collections.abc import Mapping
 from typing import Any, Callable  # noqa: UP035
 
 logger = logging.getLogger(__name__)
@@ -645,9 +646,10 @@ class GitHubConnector:
         sec = secret
         if connector is not None:
             # Event-feed ingress path: prefer the per-connector secret handed
-            # in (decrypted from credential_enc); only when none exists fall
-            # back to the deployment webhook secret (#324).
-            if not sec:
+            # in (decrypted from credential_enc). None means no secret source
+            # was available (env fallback allowed); "" means a credential
+            # existed without a per-connector secret and must fail closed.
+            if sec is None:
                 env_secret = os.environ.get("GITHUB_WEBHOOK_SECRET")
                 if env_secret is not None:
                     sec = env_secret
@@ -686,6 +688,16 @@ class GitHubConnector:
         """
         if event_type not in ("issues", "pull_request", "check_run"):
             return None
+        action = str((payload or {}).get("action") or "")
+        if event_type == "issues" and action not in (
+                "opened", "closed", "reopened", "deleted"):
+            return None
+        if event_type == "pull_request" and action not in (
+                "opened", "closed", "reopened"):
+            return None
+        if event_type == "check_run" and action not in (
+                "completed", ""):
+            return None
         repo = self._resolve_event_repo(connector)
         payload_repo = ""
         raw_repo = (payload or {}).get("repository")
@@ -701,7 +713,6 @@ class GitHubConnector:
                 ignored=True,
                 reason="repo_mismatch",
             )
-        action = str((payload or {}).get("action") or "")
         ident: object = ""
         if event_type == "issues":
             issue = (payload or {}).get("issue") or {}
@@ -785,7 +796,7 @@ class GitHubConnector:
         """
         try:
             rows = self._gh_api_json(
-                f"repos/{repo}/pulls?state=all&sort=updated&direction=desc&per_page=100",
+                f"repos/{repo}/pulls?state=open&sort=updated&direction=desc&per_page=100",
                 credential=credential,
             )
         except Exception:
@@ -885,14 +896,28 @@ class GitHubConnector:
             prev_number = int(cur.get("issues_number") or 0)
         except (TypeError, ValueError):
             prev_number = 0
-        states = dict(cur.get("states") or {})
-        check_run_seen = dict(cur.get("check_run_seen") or {})
-        watched_shas = [str(s) for s in (cur.get("check_run_shas") or []) if s]
+        def _safe_dict(value) -> dict:
+            return dict(value) if isinstance(value, Mapping) else {}
+
+        def _safe_list(value) -> list:
+            return list(value) if isinstance(value, (list, tuple)) else []
+
+        def _safe_int(value) -> int:
+            try:
+                return int(value or 0)
+            except (TypeError, ValueError):
+                return 0
+
+        states = _safe_dict(cur.get("states"))
+        check_run_seen = _safe_dict(cur.get("check_run_seen"))
+        watched_shas = [str(s) for s in _safe_list(cur.get("check_run_shas"))
+                        if s]
         baseline_initialized = bool(cur.get("check_run_baseline_initialized"))
-        pending_baseline = list(cur.get("check_run_pending_baseline_shas") or [])
+        pending_baseline = [str(s) for s in _safe_list(
+            cur.get("check_run_pending_baseline_shas")) if s]
         baseline_at = str(cur.get("check_run_baseline_at") or "")
-        scan_offset = int(cur.get("check_run_scan_offset") or 0)
-        webhook_nudge = cur.get("__trigger") == "webhook"
+        scan_offset = _safe_int(cur.get("check_run_scan_offset"))
+        webhook_nudge = cur.get("__trigger_event") == "check_run"
 
         def _touch(mapping: dict, key: str, value) -> None:
             mapping.pop(key, None)
@@ -987,7 +1012,7 @@ class GitHubConnector:
         head_by_pr = self._fetch_pull_head_shas(repo, credential=token)
         if head_by_pr is not None:
             watched_shas = (
-                list(dict.fromkeys(head_by_pr.values()))
+                sorted(set(head_by_pr.values()))
                 if head_by_pr else []
             )
             watched_shas = watched_shas[:100]
@@ -1063,8 +1088,8 @@ class GitHubConnector:
                 pending_set.discard(sha)
             pending_baseline = list(pending_set)[:100]
         else:
-            scan_offset = int(cur.get("check_run_scan_offset") or 0)
-        webhook_nudge = cur.get("__trigger") == "webhook"
+            scan_offset = _safe_int(cur.get("check_run_scan_offset"))
+        webhook_nudge = cur.get("__trigger_event") == "check_run"
 
         # Bound the maps as LRU (updating an existing key moves it to the end);
         # admission also repairs a missing state via the frozen creation event.

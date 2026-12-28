@@ -272,13 +272,13 @@ EVENT_KIND_TO_CONCEPT_ID: dict[str, str] = {
 SOURCE_KIND_TO_CONCEPT_ID: dict[str, str] = {
     **{k: _cid(CORE_SOURCE_TYPES_SCHEME, f"core:{k}") for k in (
         "Source", "T0", "T1", "T2", "T3", "T4", "document", "github_issue",
-        "github_pr", "github_check_run", "slack_message", "linear_card",
+        "github_pr", "slack_message", "linear_card",
         "linear_cycle", "agentSession", "meeting_summary",
         "meeting_transcript", "meeting_minutes", "conversation",
     )},
     **{f"core:{k}": _cid(CORE_SOURCE_TYPES_SCHEME, f"core:{k}") for k in (
         "Source", "T0", "T1", "T2", "T3", "T4", "document", "github_issue",
-        "github_pr", "github_check_run", "slack_message", "linear_card",
+        "github_pr", "slack_message", "linear_card",
         "linear_cycle", "agentSession", "meeting_summary",
         "meeting_transcript", "meeting_minutes", "conversation",
     )},

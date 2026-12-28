@@ -138,7 +138,8 @@ class WebhookNudge:
 
     @property
     def queue_key(self) -> str:
-        return self.idempotency_key or f"{self.provider}:webhook:{self.delivery_key}"
+        return (self.idempotency_key
+                or f"{self.provider}:webhook:{self.event_type}:{self.delivery_key}")
 
 
 class ConnectorEventAdapter(Protocol):
@@ -624,11 +625,13 @@ def admit_connector_events(
             changed = (_record_changed(proj, record, label, identity)
                        if existed else True)
             if (existed and (changed or scope_missing) and identity
+                    and label != "Subject"
                     and (not frozen_history or scope_missing)):
                 event_touched_ids.append(identity)
                 if ledger_record is not None:
                     ledger_record(coordinate, identity)
-            if not existed and identity and ledger_record is not None:
+            if (not existed and identity and ledger_record is not None
+                    and label != "Subject"):
                 ledger_record(coordinate, identity)
             if not frozen_history or scope_missing:
                 apply_and_journal(
@@ -819,6 +822,11 @@ class EventFeedIngress:
                         if isinstance(cv, str) and cv:
                             secret = cv
                             break
+                if secret is None:
+                    # A connector credential exists but carries no webhook
+                    # secret: fail closed rather than accepting a deployment-
+                    # wide secret for a tenant connector.
+                    secret = ""
         effective_source_type = (
             str(connector.get("source_type") or "")
             if isinstance(connector, Mapping) else ""

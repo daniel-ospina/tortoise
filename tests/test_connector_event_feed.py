@@ -1322,8 +1322,8 @@ def test_new_head_check_run_completed_before_scan_still_emits(sdk) -> None:
     adapter.head_shas[8] = "newsha8"
     adapter.check_runs["newsha8"] = [{
         "id": 9100, "name": "new-ci", "status": "completed",
-        "conclusion": "success", "started_at": "2026-07-20T08:20:00Z",
-        "completed_at": "2026-07-20T08:25:00Z",
+        "conclusion": "success", "started_at": "2026-07-20T07:40:00Z",
+        "completed_at": "2026-07-20T07:50:00Z",
         "html_url": "https://github.com/acme/repo1/runs/9100",
         "head_sha": "newsha8",
     }]
@@ -1741,11 +1741,18 @@ def test_blocked_single_event_preserves_shared_subject(sdk, monkeypatch) -> None
         _issue(1, state="open", updated_at="2026-07-19T12:00:00Z"),
     ])
     worker = _worker(cp, sdk, adapter)
+    proj = sdk._get_proj()
+    # Pre-existing shared actor with a different subjectKind (the reviewer
+    # repro shape) must survive a blocked single-event compensation.
+    sdk._apply_and_journal(proj, {
+        "type": "SubjectAdded", "id": "github-user:alice",
+        "name": "alice", "subject_kind": "other",
+    })
     orig = sdk._apply_and_journal
     injected = {"done": False}
 
-    def _late(proj, event, *, journal=True):
-        result = orig(proj, event, journal=journal)
+    def _late(proj_arg, event, *, journal=True):
+        result = orig(proj_arg, event, journal=journal)
         if not injected["done"]:
             injected["done"] = True
             cp.tables.setdefault("connector_erasure_tombstones", []).append({
@@ -1761,7 +1768,6 @@ def test_blocked_single_event_preserves_shared_subject(sdk, monkeypatch) -> None
     outcome = worker.run_one(T0)
     assert outcome is not None and outcome.status == "done"
     assert outcome.events_withheld == 1
-    proj = sdk._get_proj()
     assert proj.g.query(
         "MATCH (o:Object {id:'github-issue-acme/repo1-1'}) "
         "RETURN count(o)").result_set[0][0] == 0
@@ -1773,8 +1779,10 @@ def test_blocked_single_event_preserves_shared_subject(sdk, monkeypatch) -> None
 
 def test_check_run_webhook_scans_watched_set_for_rotated_sha(sdk) -> None:
     cp = _cp()
-    head_shas = {7: "sha0", **{100 + i: f"rsha{i + 1}" for i in range(11)}}
-    target_sha = "rsha11"
+    head_shas = {7: "sha0",
+                 **{100 + i: f"rsha{i + 1:02d}" for i in range(25)}}
+    target_sha = "zzzz-target"
+    head_shas[200] = target_sha
     adapter = _FakeGitHub(
         issues=[_pr(7, state="open", updated_at="2026-07-20T08:00:00Z")],
         head_shas=head_shas,
@@ -1805,9 +1813,7 @@ def test_check_run_webhook_scans_watched_set_for_rotated_sha(sdk) -> None:
         "RETURN count(e)").result_set[0][0] == 1
 
 
-def test_non_json_credential_falls_through_to_env_secret(
-    sdk, monkeypatch,
-) -> None:
+def test_non_json_credential_fails_closed_not_503(sdk, monkeypatch) -> None:
     from tortoise.crypto import encrypt_token
 
     cp = _cp()
@@ -1826,9 +1832,17 @@ def test_non_json_credential_falls_through_to_env_secret(
         org_id=ORG, connector_id=CONN, source_type="github",
         event_type="issues", payload=payload, headers=headers, body=body,
     )
-    assert result["status_code"] in (200, 202)
-    assert result["enqueued"] is True
-
+    # A credential exists but has no per-connector webhook_secret: fail
+    # closed (403), never accept the deployment-wide secret and never 503.
+    assert result["status_code"] == 403
+    assert result["enqueued"] is False
+    # Without a credential, the deployment-wide secret still works (#324).
+    del _connector_row(cp)["credential_enc"]
+    ok = EventFeedIngress(worker).handle_webhook(
+        org_id=ORG, connector_id=CONN, source_type="github",
+        event_type="issues", payload=payload, headers=headers, body=body,
+    )
+    assert ok["enqueued"] is True
 
 def test_fallback_delivery_key_varies_across_transitions() -> None:
     gh = _FakeGitHub()
@@ -1843,6 +1857,8 @@ def test_fallback_delivery_key_varies_across_transitions() -> None:
                   "closed_at": "2026-07-22T08:00:00Z"},
     }
     n1 = gh.parse_webhook(event_type="issues", payload=base, headers={})
+    n1b = gh.parse_webhook(event_type="issues", payload=base, headers={})
     n2 = gh.parse_webhook(event_type="issues", payload=later, headers={})
-    assert n1 is not None and n2 is not None
+    assert n1 is not None and n2 is not None and n1b is not None
     assert n1.delivery_key != n2.delivery_key
+    assert [n1.delivery_key] == [n1b.delivery_key]
