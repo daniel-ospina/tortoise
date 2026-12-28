@@ -348,6 +348,9 @@ class TestCrossDocumentParentLinking:
             ("J.P. Morgan", "We use Morgan Stanley for hot-region compaction."),
             ("Acme Corp", "We benchmarked Acme\u3002Corp shipped hot-region compaction."),
             ("Acme Corp", "We benchmarked Acme\uff01Corp shipped hot-region compaction."),
+            ("Platform", "We benchmarked Acme Inc. Platform teams shipped hot-region compaction."),
+            ("Platform", "The meeting is at 9 a.m. Platform teams shipped hot-region compaction."),
+            ("Platform", "We benchmarked Acme\u3002Platform teams shipped hot-region compaction."),
         ):
             out = _dispatch(store_name, content)
             assert out["relations"] == [], (store_name, content)

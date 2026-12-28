@@ -3958,18 +3958,6 @@ def _endpoint_spans_by_tokens(unit: str, name: str) -> list[tuple[int, int]]:
             continue
         spans.append((run[0][1], run[-1][2]))
     return spans
-    span = len(wanted)
-    spans: list[tuple[int, int]] = []
-    offset = 0
-    for chunk, delimiter in _split_sentences(unit):
-        tokens = _cased_token_spans(chunk)
-        for start in range(len(tokens) - span + 1):
-            run = tokens[start:start + span]
-            if [token for token, _s, _e in run] != wanted:
-                continue
-            spans.append((offset + run[0][1], offset + run[-1][2]))
-        offset += len(chunk) + len(delimiter)
-    return spans
 
 
 def _endpoint_spans(unit: str, name: str) -> list[tuple[int, int]]:
