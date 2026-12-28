@@ -4387,6 +4387,7 @@ surfaces:
   - test_15094_lost_write_alarm.py
   - test_15094_skos_seed_savepoint.py
   - test_15148_abandoned_leg_breaker.py
+  - test_15656_single_char_tokens.py
   - test_15903_memory_consolidation.py
   - test_16006_producer_source_identity.py
   - test_16069_batched_multipair_verification.py
@@ -4409,6 +4410,7 @@ surfaces:
   - test_16675_create_entity_and_event_search_latency.py
   - test_16684_embed_seam_interactive_priority.py
   - test_16700_mcp_write_latency.py
+  - test_16784_decide_goal_discovery.py
   - test_16804_p0_mcp_write_isolation.py
   - test_16833_coherence_operator_and_neutral_packs.py
   - test_16839_skos_seed_fastpath_and_record_write.py
