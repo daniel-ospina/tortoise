@@ -2011,11 +2011,27 @@ def test_all_undated_revival_clears_supersession_decision_fields():
             props = _props(client, c)
             assert props["status"] == "live"
             assert props.get("supersessionCandidateId") is None
+            node_states = tuple(
+                (pid, _props(client, pid).get("status"),
+                 _props(client, pid).get("supersessionCandidateId"),
+                 _props(client, pid).get("supersessionBand"),
+                 _props(client, pid).get("supersessionChallengeId"),
+                 _props(client, pid).get("supersessionLLR"),
+                 _props(client, pid).get("supersessionTargetId"),
+                 _props(client, pid).get("supersessionLockedIn"),
+                 _props(client, pid).get("supersessionLockedInBy"),
+                 _props(client, pid).get("supersessionPriorStatus"),
+                 _props(client, pid).get("confidence"),
+                 _props(client, pid).get("posterior_alpha"),
+                 _props(client, pid).get("posterior_beta"))
+                for pid in sorted((a, u, c))
+            )
             return (
                 _corrects_edges(client, [a, u, c]),
                 props.get("supersessionBand"),
                 props.get("supersessionChallengeId"),
                 props.get("supersessionLLR"),
+                node_states,
             )
         finally:
             client.close()
@@ -2028,3 +2044,26 @@ def test_all_undated_revival_clears_supersession_decision_fields():
             reference = state
         assert state == reference, (order, state, reference)
     assert reference[0] == {("pt_rev_c", "pt_rev_u"), ("pt_rev_u", "pt_rev_a")}
+    for row in reference[4]:
+        pid, _st, _cand, _band, _chal, _llr, _tgt, locked, by, prior, conf, a_, b_ = row
+        assert locked is False, row
+        assert by is None, row
+        if pid == "pt_rev_c":
+            assert conf is None and a_ is None and b_ is None, row
+            assert prior is None, row
+
+
+def test_supersession_transition_uses_actual_old_status_and_lock(sdk):
+    old = sdk._create_point(
+        "statement", "draft prior status claim", id="pt_draft_prior",
+        status="draft", validFrom="2025-01-01", dedup=False)["id"]
+    new = sdk._create_point(
+        "statement", "draft prior status successor", id="pt_draft_prior_new",
+        validFrom="2025-02-01", dedup=False)["id"]
+    _fold(sdk, (old, new))
+    old_props = _props(sdk, old)
+    new_props = _props(sdk, new)
+    assert old_props.get("supersessionPriorStatus") == "draft", old_props
+    assert old_props.get("supersessionLockedIn") is False
+    assert old_props.get("supersessionLockedInBy") is None
+    assert new_props.get("supersessionLockedIn") is False

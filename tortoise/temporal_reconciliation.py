@@ -481,11 +481,17 @@ def _transition(proj, older, newer, props, now):
         "supersessionLLR": result["llr"], "supersessionConfidence": result["confidence"],
         "supersessionRatio": result["ratio"], "supersessionSources": _serialize_sources(sources),
         "supersessionVerifications": result["verifications"],
-        "supersessionPriorStatus": old.get("supersessionPriorStatus") or "live",
+        "supersessionPriorStatus": (
+            old.get("supersessionPriorStatus") or old.get("status") or "live"),
+        "supersessionLockedIn": bool(locked),
+        "supersessionLockedInBy": None,
     }
     incoming = {"supersessionTargetId": older}
     if not props[newer].get("supersessionCandidateId"):
         incoming.update(shared)
+    incoming["supersessionLockedIn"] = bool(
+        props[newer].get("supersessionLockedIn"))
+    incoming["supersessionLockedInBy"] = None
     return outgoing, incoming
 
 
@@ -650,6 +656,9 @@ def reconcile_point_supersession(
     hops = []
     changed = len(edges) != len(order) - 1 or bool(pending) or revive_top
     if revive_top:
+        from .live import VACUITY_BELIEF
+        top_decayed_belief = all(
+            props[top].get(k) == v for k, v in VACUITY_BELIEF.items())
         # Treat the revived top as having no outgoing decision when computing
         # its incoming transition fields, so its surviving state matches an
         # order where it had never been superseded.
@@ -659,7 +668,7 @@ def reconcile_point_supersession(
                 "supersessionConfidence", "supersessionRatio",
                 "supersessionSources", "supersessionVerifications",
                 "supersessionPriorStatus", "supersessionLockedIn",
-                "supersessionUpdatedAt"):
+                "supersessionLockedInBy", "supersessionUpdatedAt"):
             props[top].pop(_stale_key, None)
         # A revived live top must not keep the stale outgoing supersession
         # decision fields from when it was superseded.
@@ -680,8 +689,12 @@ def reconcile_point_supersession(
             "supersessionVerifications": None,
             "supersessionPriorStatus": None,
             "supersessionLockedIn": None,
+            "supersessionLockedInBy": None,
             "supersessionUpdatedAt": None,
         }
+        if top_decayed_belief:
+            for _belief_key in VACUITY_BELIEF:
+                patches[top][_belief_key] = None
     for pid, ev in times.items():
         if ev and ev["field"] != "validFrom" and props[pid].get("validFromPrecision") != "unknown":
             patches.setdefault(pid, {}).update({"validFrom": ev["value"]})
