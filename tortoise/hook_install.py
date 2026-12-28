@@ -451,9 +451,23 @@ def _main_hook_checkout(source: Path) -> Path | None:
     if not first[0].startswith(b"worktree ") or b"bare" in first[1:]:
         return None
     main = Path(os.fsdecode(first[0][len(b"worktree "):]))
-    if not main.is_absolute() or not (main / "tortoise" / "__init__.py").is_file():
+    if not main.is_absolute():
         return None
-    return main
+    if main == git_dir.parent.parent:
+        # With separate Git metadata, Git can list the metadata directory
+        # itself. An explicit core.worktree identifies its real checkout.
+        try:
+            configured = subprocess.run(
+                ["git", "--git-dir", str(main), "config", "--local", "--path",
+                 "--get", "core.worktree"],
+                env=env, capture_output=True, check=True, timeout=3,
+            ).stdout
+        except (OSError, subprocess.SubprocessError):
+            return None
+        main = (main / os.fsdecode(configured.removesuffix(b"\n"))).resolve()
+    if (main / "tortoise" / "__init__.py").is_file():
+        return main
+    return None
 
 
 def _record_hook_src_dir_best_effort(home: Path | None = None) -> None:
