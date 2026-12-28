@@ -1011,11 +1011,20 @@ class GitHubConnector:
         # instead of latching a baseline over an unreadable listing.
         head_by_pr = self._fetch_pull_head_shas(repo, credential=token)
         if head_by_pr is not None:
-            watched_shas = (
-                sorted(set(head_by_pr.values()))
-                if head_by_pr else []
-            )
-            watched_shas = watched_shas[:100]
+            # Retain previously watched head SHAs when a PR merges/closes:
+            # GitHub drops it from ``pulls?state=open`` immediately, but a
+            # check run that completes after the merge must still be polled
+            # (and a delivered check_run webhook nudge scans this set).
+            open_shas = sorted(set(head_by_pr.values())) if head_by_pr else []
+            prior_shas = sorted(set(watched_shas))
+            watched_shas = open_shas[:100]
+            seen_watched = set(watched_shas)
+            for sha in prior_shas:
+                if len(watched_shas) >= 100:
+                    break
+                if sha not in seen_watched:
+                    watched_shas.append(sha)
+                    seen_watched.add(sha)
             pending_set = set(pending_baseline)
             if not baseline_initialized:
                 # The connector's first readable poll baselines the then-known

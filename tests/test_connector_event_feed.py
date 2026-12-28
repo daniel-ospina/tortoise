@@ -428,9 +428,9 @@ def test_check_run_webhook_recovers_completion_without_pr_update(sdk) -> None:
     cp = _cp()
     adapter = _FakeGitHub(
         issues=[_pr(7, state="open", updated_at="2026-07-20T08:00:00Z")],
-        head_shas={7: "abc123",
+        head_shas={7: "zzz-target",
                    **{100 + i: f"othersha{i}" for i in range(25)}},
-        check_runs={"abc123": []},
+        check_runs={"zzz-target": []},
     )
     worker = _worker(cp, sdk, adapter)
     assert worker.enqueue(ORG, CONN, trigger="schedule", now=T0)["enqueued"]
@@ -438,19 +438,19 @@ def test_check_run_webhook_recovers_completion_without_pr_update(sdk) -> None:
     cursor_first = dict(_connector_row(cp)["sync_cursor"])
     # One bounded pulls page (per_page=100) still keeps >20 head SHAs.
     assert len(cursor_first["check_run_shas"]) == 26
-    assert "abc123" in cursor_first["check_run_shas"]
+    assert "zzz-target" in cursor_first["check_run_shas"]
     check_run_calls = [p for p in adapter.api_calls if "/check-runs" in p]
     assert len(check_run_calls) <= 10  # bounded scan window
 
     # The check run completes WITHOUT the PR's updated_at moving (GitHub does
     # not bump the PR on a check-run completion). A webhook nudge must recover
     # it from the HEAD SHA, not from a changed PR item.
-    adapter.check_runs["abc123"] = [{
+    adapter.check_runs["zzz-target"] = [{
         "id": 9002, "name": "lint", "status": "completed",
         "conclusion": "failure", "started_at": "2026-07-20T08:01:00Z",
         "completed_at": "2026-07-20T08:03:00Z",
         "html_url": "https://github.com/acme/repo1/runs/9002",
-        "head_sha": "abc123",
+        "head_sha": "zzz-target",
     }]
     payload = {
         "action": "completed",
@@ -1590,9 +1590,11 @@ def test_historical_check_runs_beyond_first_scan_window_are_baselined(
     sdk,
 ) -> None:
     cp = _cp()
-    head_shas = {7: "sha0", **{100 + i: f"sha{i + 1}" for i in range(11)}}
-    # 12 SHAs: first poll scans 10; sha11's historical run must still be
-    # suppressed when its pending-baseline scan happens on a later poll.
+    head_shas = {7: "sha0",
+                 **{100 + i: f"sha{i + 1:02d}" for i in range(11)}}
+    # 12 SHAs; lexical sort puts sha11 last so the first poll's bounded window
+    # (10 SHAs) does not scan it. Its historical run must still be suppressed
+    # when the pending-baseline scan reaches it on a later poll.
     adapter = _FakeGitHub(
         issues=[_pr(7, state="open", updated_at="2026-07-20T08:00:00Z")],
         head_shas=head_shas,
@@ -1771,10 +1773,13 @@ def test_blocked_single_event_preserves_shared_subject(sdk, monkeypatch) -> None
     assert proj.g.query(
         "MATCH (o:Object {id:'github-issue-acme/repo1-1'}) "
         "RETURN count(o)").result_set[0][0] == 0
-    # The shared actor Subject survives erasure of one coordinate.
-    assert proj.g.query(
+    # The shared actor Subject survives erasure of one coordinate AND keeps
+    # its pre-existing content (no mutation, no journaled overwrite).
+    rows = proj.g.query(
         "MATCH (s:Subject {id:'github-user:alice'}) "
-        "RETURN count(s)").result_set[0][0] == 1
+        "RETURN count(s), s.subjectKind").result_set
+    assert rows[0][0] == 1
+    assert rows[0][1] == "other"
 
 
 def test_check_run_webhook_scans_watched_set_for_rotated_sha(sdk) -> None:
@@ -1862,3 +1867,78 @@ def test_fallback_delivery_key_varies_across_transitions() -> None:
     assert n1 is not None and n2 is not None and n1b is not None
     assert n1.delivery_key != n2.delivery_key
     assert [n1.delivery_key] == [n1b.delivery_key]
+
+
+def test_stale_cursor_reopen_replay_after_later_close_is_deduped(sdk) -> None:
+    cp = _cp()
+    adapter = _FakeGitHub(issues=[
+        _issue(1, state="open", updated_at="2026-07-19T12:00:00Z"),
+    ])
+    worker = _worker(cp, sdk, adapter)
+    assert worker.enqueue(ORG, CONN, trigger="schedule", now=T0)["enqueued"]
+    assert worker.run_one(T0).status == "done"
+    adapter.issues = [_issue(
+        1, state="closed", closed_at="2026-07-20T08:00:00Z",
+        updated_at="2026-07-20T08:00:00Z")]
+    assert worker.enqueue(ORG, CONN, trigger="manual", now=T0)["enqueued"]
+    assert worker.run_one(T0).status == "done"
+    cursor_pre_reopen = dict(_connector_row(cp)["sync_cursor"])
+    adapter.issues = [_issue(
+        1, state="open", updated_at="2026-07-21T08:00:00Z")]
+    assert worker.enqueue(ORG, CONN, trigger="manual", now=T0)["enqueued"]
+    assert worker.run_one(T0).status == "done"
+    adapter.issues = [_issue(
+        1, state="closed", closed_at="2026-07-22T08:00:00Z",
+        updated_at="2026-07-22T08:00:00Z")]
+    assert worker.enqueue(ORG, CONN, trigger="manual", now=T0)["enqueued"]
+    assert worker.run_one(T0).status == "done"
+    proj = sdk._get_proj()
+    # Replaying the pre-reopen cursor after a later close must dedup and leave
+    # the issue closed (no spurious -reopened-2 / state flip).
+    _connector_row(cp)["sync_cursor"] = cursor_pre_reopen
+    adapter.issues = [_issue(
+        1, state="open", updated_at="2026-07-21T09:30:00Z")]
+    assert worker.enqueue(ORG, CONN, trigger="manual", now=T0)["enqueued"]
+    replay = worker.run_one(T0)
+    assert replay is not None and replay.status == "done"
+    assert replay.events_created == 0
+    assert proj.g.query(
+        "MATCH (e:Event) WHERE e.eventId STARTS WITH "
+        "'github-issue-acme/repo1-1-reopened' RETURN e.eventId"
+    ).result_set == [["github-issue-acme/repo1-1-reopened"]]
+    state = proj.g.query(
+        "MATCH (o:Object {id:'github-issue-acme/repo1-1'}) "
+        "RETURN o.isClosed, o.pipelineSlot, o.pipelineStageId"
+    ).result_set
+    assert state == [[True, "terminal", "done"]]
+
+
+def test_check_run_completion_after_pr_closes_is_recovered(sdk) -> None:
+    cp = _cp()
+    adapter = _FakeGitHub(
+        issues=[_pr(7, state="open", updated_at="2026-07-20T08:00:00Z")],
+        head_shas={7: "merge-sha"},
+        check_runs={"merge-sha": []},
+    )
+    worker = _worker(cp, sdk, adapter)
+    assert worker.enqueue(ORG, CONN, trigger="schedule", now=T0)["enqueued"]
+    assert worker.run_one(T0).status == "done"
+    # PR merges/closes and disappears from pulls?state=open; its check run
+    # completes afterwards and must still be polled from the retained SHA.
+    adapter.issues = []
+    adapter.head_shas.clear()
+    adapter.check_runs["merge-sha"] = [{
+        "id": 9500, "name": "post-merge", "status": "completed",
+        "conclusion": "success", "started_at": "2026-07-20T08:01:00Z",
+        "completed_at": "2026-07-20T08:02:00Z",
+        "html_url": "https://github.com/acme/repo1/runs/9500",
+        "head_sha": "merge-sha",
+    }]
+    assert worker.enqueue(ORG, CONN, trigger="manual", now=T0)["enqueued"]
+    outcome = worker.run_one(T0)
+    assert outcome is not None and outcome.status == "done"
+    assert outcome.events_created == 1
+    proj = sdk._get_proj()
+    assert proj.g.query(
+        "MATCH (e:Event {eventId:'github-check-run-acme/repo1-9500-success'}) "
+        "RETURN count(e)").result_set[0][0] == 1

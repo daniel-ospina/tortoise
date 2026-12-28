@@ -391,6 +391,65 @@ def _transition_suffix_num(event_id: str) -> int:
     return 1
 
 
+def _parse_iso(value: Any) -> Any:
+    from datetime import UTC, datetime
+    raw = str(value or "").strip()
+    if not raw:
+        return None
+    try:
+        dt = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=UTC)
+    return dt
+
+
+def _occurrence_le(left: Any, right: Any) -> bool:
+    ld, rd = _parse_iso(left), _parse_iso(right)
+    if ld is not None and rd is not None:
+        return ld <= rd
+    return str(left or "") <= str(right or "")
+
+
+def _transition_time(row: Mapping[str, Any]) -> str:
+    return str(row.get("observedAt") or row.get("endedAt") or "")
+
+
+def _stale_reopen_match(
+    proj: Any, base: str, record: Mapping[str, Any],
+) -> str | None:
+    """Reuse an existing open/reopened occurrence for a stale cursor replay.
+
+    A replay from an older cursor carries an open item whose observedAt is at
+    or before a close that already happened later. Without this check the
+    later-close graph looks closed and the replay would mint a spurious
+    ``-reopened-2`` and flip the Object back open.
+    """
+    rows = _issue_transition_rows(proj, base)
+    closed_rows = [r for r in rows
+                   if r["eventKind"] == "github.issue.closed"]
+    if not closed_rows:
+        return None
+    latest_close = max(
+        closed_rows, key=lambda r: _transition_suffix_num(r["eventId"]))
+    close_ts = _transition_time(latest_close)
+    incoming = str(record.get("observedAt") or record.get("endedAt") or "")
+    if not close_ts or not incoming or not _occurrence_le(incoming, close_ts):
+        return None
+    reopened_rows = [r for r in rows
+                     if r["eventKind"] == "github.issue.reopened"]
+    if reopened_rows:
+        latest_reopen = max(
+            reopened_rows, key=lambda r: _transition_suffix_num(r["eventId"]))
+        return str(latest_reopen["eventId"])
+    created = _event_node(proj, base + "-created")
+    if created is not None and str(created.get("eventKind") or "") in (
+            "github.issue.open", "github.issue.closed"):
+        return base + "-created"
+    return None
+
+
 def _latest_transition_of_kind(
     proj: Any, base: str, event_kind: str,
 ) -> dict[str, Any] | None:
@@ -474,10 +533,18 @@ def _resolve_event_record(
             if str(existing.get("eventKind") or "") == "github.issue.open":
                 if graph_closed is not True:
                     return rec, True
+                stale = _stale_reopen_match(proj, base, rec)
+                if stale is not None:
+                    return rec, True
             elif reopened is not None and graph_closed is False:
                 _set_event_id(rec, reopened["eventId"],
                               "github.issue.reopened")
                 return rec, True
+            elif graph_closed is True:
+                stale = _stale_reopen_match(proj, base, rec)
+                if stale is not None:
+                    _set_event_id(rec, stale, "github.issue.reopened")
+                    return rec, True
         new_kind = ("github.issue.closed" if desired_closed
                     else "github.issue.reopened")
         suffix = "-closed" if desired_closed else "-reopened"
@@ -509,6 +576,11 @@ def _resolve_event_record(
     if reopened is not None and graph_closed is not True:
         _set_event_id(rec, reopened["eventId"], "github.issue.reopened")
         return rec, True
+    if graph_closed is True:
+        stale = _stale_reopen_match(proj, base, rec)
+        if stale is not None:
+            _set_event_id(rec, stale, "github.issue.reopened")
+            return rec, True
     _set_event_id(
         rec,
         _next_free_transition_id(proj, base, "-reopened"),
@@ -633,7 +705,9 @@ def admit_connector_events(
             if (not existed and identity and ledger_record is not None
                     and label != "Subject"):
                 ledger_record(coordinate, identity)
-            if not frozen_history or scope_missing:
+            preserve_existing_subject = label == "Subject" and existed
+            if (not preserve_existing_subject
+                    and (not frozen_history or scope_missing)):
                 apply_and_journal(
                     proj, record,
                     journal=(not existed) or changed or scope_missing)
@@ -790,8 +864,20 @@ class EventFeedIngress:
             # (never the public config column). Decrypt it when the caller did
             # not supply an explicit secret (even when connector was passed).
             from tortoise import supabase_control as sc
-            row = sc.connector_by_id_with_secret(
-                cp, org_id, connector_id) or connector
+            try:
+                row = sc.connector_by_id_with_secret(
+                    cp, org_id, connector_id) or connector
+            except Exception as exc:
+                _logger.warning(
+                    "connector webhook secret lookup failed type=%s",
+                    type(exc).__name__)
+                return {
+                    "status_code": 503,
+                    "accepted": False,
+                    "enqueued": False,
+                    "duplicate": False,
+                    "reason": "connector_lookup_failed",
+                }
             enc = row.get("credential_enc")
             if enc:
                 try:
