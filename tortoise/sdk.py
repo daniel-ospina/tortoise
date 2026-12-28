@@ -23962,9 +23962,14 @@ class TortoiseSDK:
         """Resolve all live ``:Subject`` / ``:Object`` ids matching *name* in the truth store (#16385, #17300)."""
         if label not in ("Subject", "Object") or not isinstance(name, str) or not name.strip():
             return []
-        from .entity_resolver import normalize_entity_name
+        from .entity_resolver import (
+            _pre_17487_fold,
+            _stored_or_name_fold,
+            normalize_entity_name,
+        )
 
         folded = normalize_entity_name(name)
+        legacy = _pre_17487_fold(name)
         dead_set = _SUBJECT_TERMINAL_STATUSES if label == "Subject" else _OBJECT_TERMINAL_STATUSES
         pg_scope = self._pg_record_scope()
         if pg_scope is not None:
@@ -23974,14 +23979,30 @@ class TortoiseSDK:
                     conn, cur, label=label, graph_id=graph_id, name=name,
                     folded=folded, org_id=org_id,
                 )
+                if folded and legacy and legacy != folded:
+                    # #17487: a pre-#17487 row stores its old-fold key; ask for
+                    # it too so a variant of the row's CURRENT fold still finds it
+                    # (the row filter below rejects anything that is not this
+                    # entity).
+                    rows = list(rows) + list(_query_entity_rows_by_name(
+                        conn, cur, label=label, graph_id=graph_id, name=name,
+                        folded=legacy, org_id=org_id,
+                    ))
             live_ids: list[str] = []
             for nkey, _nm, props_val in rows:
                 props_d = props_val if isinstance(props_val, dict) else {}
                 st = props_d.get("status")
                 if isinstance(st, str) and st in dead_set:
                     continue
-                if isinstance(nkey, str) and nkey:
-                    live_ids.append(nkey)
+                if not (isinstance(nkey, str) and nkey):
+                    continue
+                if (_nm != name
+                        and _stored_or_name_fold(
+                            _nm, props_d.get("canonical_name")) != folded):
+                    continue
+                if nkey in live_ids:
+                    continue
+                live_ids.append(nkey)
             return live_ids
 
         if not self._has_unprojected_jsonl_writes():
@@ -24036,7 +24057,7 @@ class TortoiseSDK:
             cn = info.get("canonical_name") or (
                 normalize_entity_name(nm) if isinstance(nm, str) and nm else None
             )
-            if nm == name or (folded and cn == folded):
+            if nm == name or (folded and _stored_or_name_fold(nm, cn) == folded):
                 matches.append(nid)
         return matches
 
@@ -48371,7 +48392,10 @@ class TortoiseSDK:
             resolve_claim,
             retrieve_claim_candidates,
         )
-        from tortoise.entity_resolver import normalize_entity_name
+        from tortoise.entity_resolver import (
+            _stored_or_name_fold,
+            normalize_entity_name,
+        )
         from tortoise.ids import normalize_tag_name, now_iso
 
         local_refs = self._bundle_local_refs(bundle)
@@ -49614,7 +49638,9 @@ class TortoiseSDK:
                         if isinstance(cname, str) and cname:
                             by_name.setdefault(cname, set()).add(tok)
                         if isinstance(ccanon, str) and ccanon:
-                            by_canon.setdefault(ccanon, set()).add(tok)
+                            by_canon.setdefault(
+                                _stored_or_name_fold(cname, ccanon),
+                                set()).add(tok)
                         if isinstance(caliases, (list, tuple)):
                             for _a in caliases:
                                 if isinstance(_a, str):
@@ -49658,7 +49684,9 @@ class TortoiseSDK:
                             if isinstance(cname, str) and cname:
                                 by_name.setdefault(cname, set()).add(tok)
                             if isinstance(ccanon, str) and ccanon:
-                                by_canon.setdefault(ccanon, set()).add(tok)
+                                by_canon.setdefault(
+                                    _stored_or_name_fold(cname, ccanon),
+                                    set()).add(tok)
                             if isinstance(caliases, (list, tuple)):
                                 for _a in caliases:
                                     if isinstance(_a, str):
@@ -49674,7 +49702,9 @@ class TortoiseSDK:
                             if isinstance(cname, str) and cname:
                                 by_name.setdefault(cname, set()).add(tok)
                             if isinstance(ccanon, str) and ccanon:
-                                by_canon.setdefault(ccanon, set()).add(tok)
+                                by_canon.setdefault(
+                                    _stored_or_name_fold(cname, ccanon),
+                                    set()).add(tok)
                             if isinstance(caliases, (list, tuple)):
                                 for _a in caliases:
                                     if isinstance(_a, str):

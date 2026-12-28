@@ -38,7 +38,11 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import pytest
 
-from tortoise.entity_identity import AmbiguousEntityName, resolve_entity_id
+from tortoise.entity_identity import (
+    AmbiguousEntityName,
+    resolve_entity_id,
+    resolve_or_mint,
+)
 from tortoise.entity_resolver import (
     EntityScanUnavailable,
     apply_entity_merge,
@@ -104,6 +108,52 @@ class TestNormalizeEntityName:
 
     def test_genuinely_different_names_do_not_fold_together(self):
         assert normalize_entity_name("the founder") != normalize_entity_name("the operator")
+
+    def test_a_legacy_old_fold_canonical_name_is_not_revived_on_the_write_door(
+            self, sdk_factory):
+        """#17487: a legacy `C++` row storing the old-fold key `c` must not bind `C`.
+
+        The old fold destroyed identity-bearing punctuation (`C++` stored as `c`),
+        so the stored key matched a request for `C`. The write/resolver door must
+        not merge them, and a `C++` mention must still resolve onto the row.
+        """
+        sdk = sdk_factory()
+        _create_raw(sdk, "Object", "legacy-cpp", "C++", "objectKind", "other",
+                    ts="2026-01-01T00:00:00Z", canonical_name="c")
+        g = sdk._get_proj().g
+
+        assert resolve_entity_name(g, "Object", "C")["entity_id"] != "legacy-cpp"
+        assert resolve_or_mint(g, "Object", "C")[0] != "legacy-cpp"
+
+        hit = resolve_entity_name(g, "Object", "C++")
+        assert hit["entity_id"] == "legacy-cpp" and hit["resolution"] == "exact"
+        assert resolve_or_mint(g, "Object", "C++")[0] == "legacy-cpp"
+        # A variant of the legacy row's CURRENT fold still finds it (the legacy
+        # fold spelling is an extra arm, filtered against the row's current fold).
+        assert resolve_or_mint(g, "Object", "c++")[0] == "legacy-cpp"
+
+    def test_an_idless_legacy_row_is_adopted_by_a_variant_of_its_current_fold(
+            self, sdk_factory):
+        """#17487: adopting a legacy id-less row must find it via the legacy arm.
+
+        The resolving key space now finds a legacy row through the pre-#17487
+        fold spelling; the adopt `SET` must match the same space and repair the
+        stale `canonical_name`, or it is a no-op and the create mints a twin.
+        """
+        sdk = sdk_factory()
+        g = sdk._get_proj().g
+        g.query(
+            "MERGE (o:Object {name:'C++'}) "
+            "SET o.canonical_name='c', o.objectKind='other', o.status='live', "
+            "o.createdAt='2026-01-01T00:00:00Z'")
+
+        adopted_id, created = resolve_or_mint(g, "Object", "c++")
+        assert created is True
+        rows = g.query(
+            "MATCH (o:Object {name:'C++'}) RETURN o.id, o.canonical_name"
+        ).result_set
+        assert rows and rows[0][0] == adopted_id, rows
+        assert rows[0][1] == "c++", rows
 
 
 # ── the stub (the test that fails on the pre-fix tree) ────────────────────
@@ -462,8 +512,8 @@ class TestApproveMergeOnEntities:
         _create_raw(sdk, "Subject", "acme-cand", "Acme Ware", "subjectKind",
                     "organization", ts="2026-01-03T00:00:00Z")
 
-        # 3) Destructive fold collision (`C++` / `C#` / `C`) — distinct entities
-        # whose punctuation collapses under `normalize_entity_name`.
+        # 3) Identity-bearing punctuation (`C++` / `C#` / `C`) — distinct entities
+        # that #17487's tightened fold keeps distinct, so they are NOT paired.
         _create_raw(sdk, "Object", "lang-cpp", "C++", "objectKind", "other",
                     ts="2026-01-01T00:00:00Z")
         _create_raw(sdk, "Object", "lang-cs", "C#", "objectKind", "other",
@@ -513,8 +563,14 @@ class TestApproveMergeOnEntities:
         }
         assert not ({"obj-a", "obj-m", "obj-b"} & remaining_ids), remaining_ids
 
-        # All three genuinely ambiguous cases remain flagged and refuse blind merge.
-        for cid in ("acme-cand", "lang-c", "rej-3"):
+        # The punctuation-distinct entities are no longer a fold collision
+        # (#17487) — none of them may be queued against another.
+        assert not ({"lang-cpp", "lang-cs", "lang-c"} & set(queue)), (
+            f"identity-bearing punctuation still folded together: "
+            f"{sorted(set(queue) & {'lang-cpp', 'lang-cs', 'lang-c'})}")
+
+        # All genuinely ambiguous cases remain flagged and refuse blind merge.
+        for cid in ("acme-cand", "rej-3"):
             row = queue[cid]
             assert row["ambiguous"] is True, row
             assert row.get("tied_with"), row

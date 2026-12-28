@@ -99,13 +99,18 @@ def test_basename_key_is_declared_non_injective_and_is_symmetric():
 
 
 def test_hash_dropped_class_is_bound_by_the_fold_itself_no_second_key():
-    """`normalize_entity_name` scrubs every non-word run, so `#12295` IS `12295`.
+    """`normalize_entity_name` drops a LEADING `#` before a word, so `#12295` IS `12295`.
 
     A separate `#`-dropped namespace would be dead weight — and `#11901` measured
     that class at 0 % only because its harness fold scrubbed `[-_./]` and left
     the `#` behind.
     """
     assert key_of("#12295") == key_of("12295") == "12295"
+    # A bare/symbol-only hash is NOT a numeric reference: it keeps its symbol and
+    # never folds to the empty key (#17487).
+    for name in ("#", "###", "#!!!"):
+        assert key_of(name), f"{name!r} folded to an empty key"
+    assert key_of("#!!!") != key_of("!!!")
     got = attach_matches("12295", [{"id": "o1", "name": "#12295"}])
     assert [m["id"] for m in got] == ["o1"]
 
@@ -492,13 +497,13 @@ def _stub_scan(monkeypatch, entities):
 
 def _entity(mid, name, *, kind=None, created="2026-01-01T00:00:00Z",
             canonical=None, label="Object"):
-    from tortoise.entity_resolver import normalize_entity_name
+    from tortoise.entity_resolver import _stored_or_name_fold
 
     row = {"id": mid, "label": label, "name": name,
            "canonical_name": canonical, "kind": kind, "createdAt": created,
            "dedup_reviewed": "", "dedup_target_id": None,
            "dedup_rejected_targets": None,
-           "folded": normalize_entity_name(canonical or name)}
+           "folded": _stored_or_name_fold(name, canonical)}
     return row
 
 
@@ -646,8 +651,9 @@ def test_sibling_spellings_of_ONE_entity_resolve_to_one_canonical_survivor(monke
     """#16607: 3+ benign spellings of ONE entity resolve to one canonical survivor.
 
     Per-block ``settled`` stays in place so genuinely distinct carriers that
-    collide under ``normalize_entity_name`` (``C++`` / ``C#`` / ``C`` — see the
-    sibling test) remain visible as ``ambiguous`` / ``tied_with``. When the tied
+    tie on one folded name (e.g. conflicting declared kinds — ``C++``/``C#``/``C``
+    no longer collide as of #17487, see the sibling test) remain visible as
+    ``ambiguous`` / ``tied_with``. When the tied
     survivors are *mutually equivalent spelling variants* of ONE entity
     (``the plan doc`` / ``plan doc`` / ``plan_doc`` / ``plan-doc``), the ``best``
     reduction collapses them onto the oldest canonical survivor (``createdAt``,
@@ -685,31 +691,37 @@ def test_sibling_spellings_of_ONE_entity_resolve_to_one_canonical_survivor(monke
 
 
 def test_the_per_block_settle_is_what_keeps_a_TWO_CARRIER_tie_VISIBLE(monkeypatch):
-    """The tie must survive across BLOCKS, or the `E`-fold residual becomes a merge.
+    """The tie must survive across BLOCKS, or a two-carrier tie becomes a merge.
 
-    ``C++`` / ``C#`` / ``C`` are three DIFFERENT entities that fold to one key
-    (`#12295`'s third declared residual). They land in more than one block, and
-    ``settled`` is re-initialised per block, so ``C`` is compared against BOTH
-    carriers and comes out ``ambiguous`` — ``entity_pair_for`` refuses, which is
-    the only safe answer.
+    ``#17487`` tightened the ``E`` fold so ``C++`` / ``C#`` / ``C`` no longer
+    collide — the fixture is therefore the residual class where two DISTINCT
+    carriers still share one folded key: the same folded name declared under two
+    conflicting kinds (a wrong kind is part of the measured damage, and
+    ``_mutually_equivalent_spellings`` refuses to collapse a kind conflict).
+
+    They land in more than one block, and ``settled`` is re-initialised per block,
+    so ``o3`` is compared against BOTH carriers and comes out ``ambiguous`` —
+    ``entity_pair_for`` refuses, which is the only safe answer.
 
     ⛔ MEASURED, and this is why hoisting ``settled`` out of the block loop is
-    still refused under `#16607`: scan-scope ``settled`` collapses ``C`` against
-    the first carrier it meets, letting ``approve_merge`` fold ``C`` into
-    ``C++`` while ``C#`` exists. Collapsing only *mutually equivalent spelling
-    variants* in the ``best`` reduction keeps ``C++`` / ``C#`` / ``C`` visible
-    as a refused tie while unblocking benign 3+ spelling clusters
-    (``test_sibling_spellings_of_ONE_entity_resolve_to_one_canonical_survivor``).
+    still refused under `#16607`: scan-scope ``settled`` collapses ``o3`` against
+    the first carrier it meets, letting ``approve_merge`` fold ``o3`` into the
+    first carrier while the conflicting-kind carrier exists. Collapsing only
+    *mutually equivalent spelling variants* in the ``best`` reduction keeps those
+    two carriers visible as a refused tie while unblocking benign 3+ spelling
+    clusters (``test_sibling_spellings_of_ONE_entity_resolve_to_one_canonical_survivor``).
     """
     from tortoise import entity_resolver
 
     ents = [
-        _entity("o1", "C++", kind="core:other"),
-        _entity("o2", "C#", kind="core:other", created="2026-01-02T00:00:00Z"),
-        _entity("o3", "C", kind="core:other", created="2026-01-03T00:00:00Z"),
+        _entity("o1", "Acme", kind="core:organization"),
+        _entity("o2", "Acme", kind="core:software",
+                created="2026-01-02T00:00:00Z"),
+        _entity("o3", "acme", kind="core:other",
+                created="2026-01-03T00:00:00Z"),
     ]
-    assert {e["folded"] for e in ents} == {"c"}, (
-        "the fold no longer collides here — invariant 3's residual is stale")
+    assert {e["folded"] for e in ents} == {"acme"}, (
+        "the fixture no longer shares one folded key — it cannot exercise the tie")
     #: The collision is only VISIBLE across blocks: with a single block the
     #: per-block settle inside one block would hide it too. Asserted so a future
     #: single-key blocker cannot quietly turn this fixture into a tautology.
@@ -721,8 +733,8 @@ def test_the_per_block_settle_is_what_keeps_a_TWO_CARRIER_tie_VISIBLE(monkeypatc
     by_id = {r["id"]: r for r in rows}
 
     assert by_id["o3"]["ambiguous"] is True, (
-        f"`C` is no longer a tie against BOTH carriers: {by_id['o3']} — a hoisted "
-        "`settled` would let approve_merge fold `C` into `C++`")
+        f"`o3` is no longer a tie against BOTH carriers: {by_id['o3']} — a hoisted "
+        "`settled` would let approve_merge fold `o3` into the first carrier")
     assert by_id["o3"]["tied_with"] == ["o2"], by_id["o3"]
     try:
         entity_resolver.entity_pair_for(None, "o3")
@@ -730,40 +742,80 @@ def test_the_per_block_settle_is_what_keeps_a_TWO_CARRIER_tie_VISIBLE(monkeypatc
         assert "refusing to guess" in str(exc), exc
     else:  # pragma: no cover - the false merge this pin exists for
         raise AssertionError(
-            "`C` resolved to ONE survivor while `C#` is a different entity — the "
-            "declared E-fold residual just became a false merge")
+            "`o3` resolved to ONE survivor while a conflicting-kind carrier is a "
+            "different entity — the per-block settle tie just became a false merge")
 
 
-def test_the_fold_collision_is_a_declared_residual_not_a_regression():
-    """Pins the THIRD declared residual: `E` is non-injective and attaches alone.
+def test_the_fold_preserves_identity_bearing_punctuation():
+    """``#17487``: the fold no longer collapses ``C++`` / ``C#`` / ``C``.
 
-    ⛔ This test asserts the behaviour this PR *declares*, not behaviour it
-    introduced: `key_of` collapses punctuation, so `C++`, `C#` and `C` share one
-    folded key and a capture window holding exactly ONE collider binds the other
-    through the `folded` rung. The basename arm cannot see it (only one collider
-    need be present), so it is a residual of the fold — a `#12047` property the
-    dedupe scan reports as `exact`/`auto_mergeable` — and the module docstring's
-    invariant 3 names it as such (beside `space-to-hyphen` and `basename-only`).
-
-    Pinned from BOTH directions on purpose: if the fold is ever tightened, this
-    reds and the docstring's residual list must be updated in the same commit —
-    whereas a silent tightening would leave the docstring claiming a cost the code
-    no longer pays.
+    The pre-#17487 fold replaced every non-word run with a space, so ``C++``,
+    ``C#`` and ``C`` all folded to ``c`` (likewise ``.NET``/``NET``,
+    ``50%``/``50``, ``A-``/``A``) and a capture window holding ONE collider bound
+    the other through the ``folded`` rung — the declared residual this test used
+    to pin in reverse. The fold now keeps identity-bearing punctuation while still
+    folding benign spelling variance; ``entity_blocking.py`` invariant 3 records
+    the closure.
     """
     from tortoise.extractor_v2 import _find_existing_entity
 
-    keys = {name: key_of(name) for name in ("C++", "C#", "C", ".NET", "NET")}
-    assert keys["C++"] == keys["C#"] == keys["C"], (
-        f"the fold no longer collides on these: {keys} — the declared residual in "
-        "entity_blocking.py invariant 3 is now stale")
-    assert keys[".NET"] == keys["NET"]
+    keys = {name: key_of(name) for name in
+            ("C++", "C#", "C", ".NET", "NET", "50%", "50", "A-", "A", "S3")}
+    assert len({keys["C++"], keys["C#"], keys["C"]}) == 3, keys
+    assert keys[".NET"] != keys["NET"], keys
+    assert keys["50%"] != keys["50"], keys
+    assert keys["A-"] != keys["A"], keys
+    assert keys["S3"] == "s3", keys
+    # Benign spelling variance still folds together (the #11901 variant classes).
+    assert key_of("the plan doc") == key_of("plan-doc") == key_of("plan_doc") == "plan doc"
+    assert key_of("daniel-ospina/agent-infra") == "daniel ospina agent infra"
+    assert key_of("#12295") == key_of("12295") == "12295"
 
     existing = [{"id": "obj-csharp", "name": "C#", "kind": "core:other"}]
     node, method = _find_existing_entity(existing, "C++", "core:other")
-    assert (node["id"], method) == ("obj-csharp", "folded"), (
-        f"`C++` no longer binds a lone `C#` candidate (got {(node['id'], method)!r}) — if "
-        "that is deliberate, remove the residual from invariant 3 instead of "
-        "leaving it declared")
+    assert node is None and method == "none", (
+        f"`C++` still bound a lone `C#` candidate (got {(node, method)!r}) — the "
+        "identity-bearing punctuation was folded away again")
+
+    exact = [{"id": "obj-cpp", "name": "the C++", "kind": "core:other"}]
+    node, method = _find_existing_entity(exact, "C++", "core:other")
+    assert (node["id"], method) == ("obj-cpp", "folded"), (node, method)
+
+
+def test_a_legacy_old_fold_canonical_name_is_read_with_the_current_fold(monkeypatch):
+    """A row written before #17487 stored `C++`'s key as `c`; reading it repairs.
+
+    Re-folding the stale stored value cannot recover punctuation the old fold
+    destroyed, so `_stored_or_name_fold` uses the name's current fold when the
+    stored value IS the pre-#17487 fold of the name — while a caller-supplied key
+    that is not that legacy value is kept.
+    """
+    from tortoise import entity_resolver
+    from tortoise.entity_resolver import _stored_or_name_fold, normalize_entity_name
+
+    assert normalize_entity_name("C++") == "c++"
+    assert _stored_or_name_fold("C++", "c") == "c++"
+    assert _stored_or_name_fold("C#", "c") == "c#"
+    assert _stored_or_name_fold(".NET", "net") == ".net"
+    assert _stored_or_name_fold("C++", "my own key") == "my own key"
+    assert _stored_or_name_fold("a-b", "ab") == "ab"  # pre-#12047 shape kept
+    assert _stored_or_name_fold("Acme Inc", "acme inc") == "acme inc"
+    # The fold is not idempotent for article+separator names: a stored key that
+    # already IS the current fold must be returned unchanged, not re-folded.
+    assert _stored_or_name_fold("a-b", "a b") == "a b"
+    assert _stored_or_name_fold("the-plan", "the plan") == "the plan"
+    assert _stored_or_name_fold("-#a", "#a") == "#a"
+
+    ents = [
+        _entity("lang-cpp", "C++", kind="core:other", canonical="c"),
+        _entity("lang-c", "C", kind="core:other",
+                created="2026-01-02T00:00:00Z"),
+    ]
+    assert {e["folded"] for e in ents} == {"c++", "c"}
+    _stub_scan(monkeypatch, ents)
+    rows = entity_resolver.entity_candidates(None, include_semantic=False, limit=None)
+    assert not rows, (
+        f"a legacy `C++` (stored key `c`) still paired with `C`: {rows!r}")
 
 
 def test_a_whitespace_only_fold_is_never_indexed():
