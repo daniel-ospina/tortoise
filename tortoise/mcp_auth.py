@@ -2850,9 +2850,9 @@ class OrgResolutionMiddleware(BaseHTTPMiddleware):
             # (Supabase) and apikey_verify (registry, extended in C2) both
             # carry delegation_depth + scopes. tk_ keys minted with deleg=NULL
             # (an owner-minted scoped key — C3 surface) pass regardless.
+            from tortoise.agent_permissions import DATA_ACTION_API_SCOPES
             if not is_oauth and org.get("delegation_depth") == 0 and not (
-                    {"graphs:read", "graphs:write"}
-                    & set(org.get("scopes") or [])):
+                    DATA_ACTION_API_SCOPES & set(org.get("scopes") or [])):
                 # jsonrpc -32001 (ERR_UNAUTHORIZED) with HTTP 403 — mirrors
                 # the ERR_SUSPENDED precedent (403 status + data payload
                 # carrying a machine-readable code): MCP clients switching
@@ -2860,7 +2860,7 @@ class OrgResolutionMiddleware(BaseHTTPMiddleware):
                 return _jsonrpc_error(
                     ERR_UNAUTHORIZED,
                     "Minted keys cannot be used over MCP without a data "
-                    "scope (graphs:read/write).",
+                    "scope (graphs:read/write/delete_content).",
                     {"code": "KEY_NOT_USER_MINTED"},
                     status=403,
                 )

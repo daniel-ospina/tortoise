@@ -63,6 +63,7 @@ import itertools
 import logging
 import math
 import os
+import re
 import threading
 import time
 import uuid as _uuid
@@ -506,6 +507,59 @@ def _content_range_total(raw: str | None) -> int | None:
         return None
 
 
+def _build_postgrest_query_params(
+    *,
+    method: str,
+    select: list[str] | None = None,
+    filters: list[tuple[str, str, object]] | None = None,
+    in_filter: tuple[str, Iterable[str]] | None = None,
+    order: str | None = None,
+    limit: int | None = None,
+    on_conflict: str | None = None,
+) -> dict[str, str]:
+    """Build the PostgREST query parameter dict shared by execution and URL sizing.
+
+    Groups repeated filter columns into a PostgREST ``and=(...)`` logic tree so
+    a second condition on the same column never silently overwrites the first.
+    """
+    params: dict[str, str] = {}
+    if select:
+        params["select"] = ",".join(select)
+    by_col: dict[str, list[tuple[str, object]]] = {}
+    for col, op, value in filters or []:
+        if col == "and":
+            raise ValueError(
+                "filter column 'and' collides with the PostgREST logic-"
+                "tree key used to combine same-column conditions")
+        by_col.setdefault(col, []).append((op, value))
+    grouped: list[str] = []
+    for col, conds in by_col.items():
+        if len(conds) == 1:
+            op, value = conds[0]
+            params[col] = _encode(op, value)
+        else:
+            grouped.extend(
+                f"{col}.{_encode(op, value, in_logic_tree=True)}"
+                for op, value in conds)
+    if grouped:
+        params["and"] = f"({','.join(grouped)})"
+    if in_filter is not None:
+        if method != "GET":
+            raise ValueError("in_filter is only supported for GET queries")
+        in_col, in_vals = in_filter
+        if in_col == "and" or in_col in by_col:
+            raise ValueError(
+                f"in_filter column {in_col!r} collides with filters")
+        params[in_col] = _encode_in_list(in_vals)
+    if order:
+        params["order"] = order
+    if limit is not None:
+        params["limit"] = str(limit)
+    if on_conflict:
+        params["on_conflict"] = on_conflict
+    return params
+
+
 class SupabaseControlPlane:
     """PostgREST client for control-plane reads/writes (service role).
 
@@ -727,59 +781,15 @@ class SupabaseControlPlane:
         timeout", so it is deliberately NOT forwarded.
         """
         url = f"{self._url}/rest/v1/{table}"
-        params: dict[str, str] = {}
-        if select:
-            params["select"] = ",".join(select)
-
-        # ⛔ A PostgREST flat query string carries ONE operator per column, and
-        # `params` is keyed by column — so a SECOND condition on the SAME column
-        # overwrites the first and SILENTLY DROPS a bound. That is not
-        # hypothetical: `_read_recall` passed `created_at gt since` +
-        # `created_at lt until`, so the lower bound vanished and the analytics
-        # leg read the org's whole history instead of the requested window
-        # (found by code review of #3686). `abuse.rule_event_between` had the
-        # same latent drop.
-        #
-        # Fix: group by column. A column with several conditions goes into one
-        # `and=(...)` group (PostgREST ANDs it against the other, flat params);
-        # single-condition columns keep the plain flat form, so no existing
-        # caller's request shape changes.
-        by_col: dict[str, list[tuple[str, object]]] = {}
-        for col, op, value in filters or []:
-            if col == "and":
-                # `and` is the PostgREST logic-tree key this method itself
-                # writes. A filter on a column of that name would be silently
-                # overwritten by the grouped form — refuse it outright, not
-                # only when it happens to carry several conditions.
-                raise ValueError(
-                    "filter column 'and' collides with the PostgREST logic-"
-                    "tree key used to combine same-column conditions")
-            by_col.setdefault(col, []).append((op, value))
-        grouped: list[str] = []
-        for col, conds in by_col.items():
-            if len(conds) == 1:
-                op, value = conds[0]
-                params[col] = _encode(op, value)
-            else:
-                grouped.extend(
-                    f"{col}.{_encode(op, value, in_logic_tree=True)}"
-                    for op, value in conds)
-        if grouped:
-            params["and"] = f"({','.join(grouped)})"
-        if in_filter is not None:
-            if method != "GET":
-                raise ValueError("in_filter is only supported for GET queries")
-            in_col, in_vals = in_filter
-            if in_col == "and" or in_col in by_col:
-                raise ValueError(
-                    f"in_filter column {in_col!r} collides with filters")
-            params[in_col] = _encode_in_list(in_vals)
-        if order:
-            params["order"] = order
-        if limit is not None:
-            params["limit"] = str(limit)
-        if on_conflict:
-            params["on_conflict"] = on_conflict
+        params = _build_postgrest_query_params(
+            method=method,
+            select=select,
+            filters=filters,
+            in_filter=in_filter,
+            order=order,
+            limit=limit,
+            on_conflict=on_conflict,
+        )
 
         headers = {
             "apikey": self._key,
@@ -1051,33 +1061,77 @@ class SupabaseControlPlane:
         if not unique_ids:
             return [], True
 
+        import collections
+
+        import httpx
+
+        base_filters = list(filters or [])
+
+        def _encoded_page_query_len(
+            page_filters: list[tuple[str, str, object]],
+            candidate: list[str],
+        ) -> int:
+            params = _build_postgrest_query_params(
+                method="GET",
+                select=select,
+                filters=page_filters or None,
+                in_filter=(column, candidate),
+                order=cursor,
+                limit=page_size,
+            )
+            return len(httpx.URL("http://localhost", params=params).query)
+
+        # Enforce `max_url_chars` strictly on every singleton item up front so
+        # `query_by_ids` never silently emits an over-budget URL.
+        for item in unique_ids:
+            single_len = _encoded_page_query_len(base_filters, [item])
+            if single_len > max_url_chars:
+                raise ValueError(
+                    f"query_by_ids: single item exceeds max_url_chars "
+                    f"({single_len} > {max_url_chars} encoded query bytes)")
+
+        # Reserve cursor headroom when packing multi-item chunks for
+        # `cursor != column`, while falling back to `base_filters` if the
+        # probe itself would exceed a tight caller budget. Continuation pages
+        # also re-verify against the actual cursor and split dynamically.
+        sizing_filters = list(base_filters)
+        if cursor != column:
+            probe_filters = [*base_filters, (cursor, "gt", "0" * 128)]
+            if _encoded_page_query_len(probe_filters, [unique_ids[0]]) <= max_url_chars:
+                sizing_filters = probe_filters
+
         chunks: list[list[str]] = []
         cur_chunk: list[str] = []
-        cur_len = 4  # "in.()"
         for item in unique_ids:
-            item_len = len(item) + 3  # worst-case quotes + comma
-            if cur_chunk and (len(cur_chunk) >= chunk_size
-                              or cur_len + item_len > max_url_chars):
+            if cur_chunk and (
+                len(cur_chunk) >= chunk_size
+                or _encoded_page_query_len(sizing_filters, [*cur_chunk, item]) > max_url_chars
+            ):
                 chunks.append(cur_chunk)
                 cur_chunk = []
-                cur_len = 4
             cur_chunk.append(item)
-            cur_len += item_len
         if cur_chunk:
             chunks.append(cur_chunk)
 
         rows: list[dict] = []
         seen: set = set()
         pages_used = 0
-        for chunk in chunks:
-            chunk_seen: set = set()
-            chunk_total: int | None = None
-            chunk_exhausted = False
-            if cursor == column:
+        if cursor == column:
+            for chunk in chunks:
+                chunk_seen: set = set()
+                chunk_total: int | None = None
+                chunk_exhausted = False
                 remaining = list(chunk)
                 while remaining and pages_used < max_pages:
+                    actual_len = _encoded_page_query_len(base_filters, remaining)
+                    if actual_len > max_url_chars:
+                        raise ValueError(
+                            f"query_by_ids: query ({actual_len} bytes) exceeds "
+                            f"max_url_chars ({max_url_chars})")
                     pages_used += 1
-                    asked_for_count = chunk_total is None and len(remaining) == len(chunk)
+                    asked_for_count = (
+                        chunk_total is None and len(remaining) == len(chunk)
+                    )
                     page, page_total = self.query_with_total(
                         table, select=select, filters=filters,
                         in_filter=(column, remaining), order=cursor,
@@ -1113,51 +1167,90 @@ class SupabaseControlPlane:
                     if not remaining:
                         chunk_exhausted = True
                         break
-            else:
-                last_cursor: object | None = None
-                while pages_used < max_pages:
-                    pages_used += 1
-                    page_filters = list(filters or [])
-                    if last_cursor is not None:
-                        page_filters.append((cursor, "gt", last_cursor))
-                    asked_for_count = last_cursor is None
-                    page, page_total = self.query_with_total(
-                        table, select=select, filters=page_filters or None,
-                        in_filter=(column, chunk), order=cursor,
-                        limit=page_size, timeout=timeout,
-                        count_exact=asked_for_count)
-                    if not isinstance(page, list):
-                        raise RuntimeError(
-                            f"Supabase control-plane query_by_ids ({table}): "
-                            f"the store returned {type(page).__name__}, not a list")
-                    if asked_for_count and page_total is not None:
-                        chunk_total = page_total
-                    if not page:
+                if not chunk_exhausted or (
+                        chunk_total is not None and len(chunk_seen) < chunk_total):
+                    return rows, False
+            return rows, True
+
+        # Track every server-stated `count_exact` obligation across arbitrary
+        # continuation splits: when a chunk splits after receiving a page-1
+        # total, all descendant sub-chunks inherit the parent group tracker so
+        # a truncated continuation can never certify fewer rows than promised.
+        all_groups: list[dict] = []
+        pending: collections.deque[
+            tuple[list[str], object | None, tuple[dict, ...]]
+        ] = collections.deque((chunk, None, ()) for chunk in chunks)
+        while pending:
+            chunk, resume_cursor, ancestor_groups = pending.popleft()
+            chunk_seen = set()
+            chunk_total = None
+            chunk_exhausted = False
+            active_groups: tuple[dict, ...] = ancestor_groups
+            last_cursor: object | None = resume_cursor
+            first_page_of_chunk = True
+            while pages_used < max_pages:
+                page_filters = list(base_filters)
+                if last_cursor is not None:
+                    page_filters.append((cursor, "gt", last_cursor))
+                actual_len = _encoded_page_query_len(page_filters, chunk)
+                if actual_len > max_url_chars:
+                    if len(chunk) > 1:
+                        mid = len(chunk) // 2
+                        pending.appendleft((chunk[mid:], last_cursor, active_groups))
+                        pending.appendleft((chunk[:mid], last_cursor, active_groups))
                         chunk_exhausted = True
+                        chunk_total = None
                         break
-                    cursors = [r.get(cursor) if isinstance(r, dict) else None
-                               for r in page]
-                    for row, value in zip(page, cursors, strict=True):
-                        if value:
-                            if value in seen:
-                                continue
-                            seen.add(value)
-                            chunk_seen.add(value)
-                        rows.append(row)
-                    advanceable = [c for c in cursors if c]
-                    if not advanceable or any(
-                            a >= b for a, b in itertools.pairwise(advanceable)):
-                        break
-                    max_cursor = advanceable[-1]
-                    if last_cursor is not None and max_cursor <= last_cursor:
-                        break
-                    if chunk_total is not None and len(chunk_seen) >= chunk_total:
-                        chunk_exhausted = True
-                        break
-                    last_cursor = max_cursor
+                    raise ValueError(
+                        f"query_by_ids: continuation query ({actual_len} bytes) "
+                        f"exceeds max_url_chars ({max_url_chars}) for cursor {cursor!r}")
+                pages_used += 1
+                asked_for_count = first_page_of_chunk
+                first_page_of_chunk = False
+                page, page_total = self.query_with_total(
+                    table, select=select, filters=page_filters or None,
+                    in_filter=(column, chunk), order=cursor,
+                    limit=page_size, timeout=timeout,
+                    count_exact=asked_for_count)
+                if not isinstance(page, list):
+                    raise RuntimeError(
+                        f"Supabase control-plane query_by_ids ({table}): "
+                        f"the store returned {type(page).__name__}, not a list")
+                if asked_for_count and page_total is not None:
+                    chunk_total = page_total
+                    own_group: dict = {"seen": set(), "total": page_total}
+                    all_groups.append(own_group)
+                    active_groups = (*ancestor_groups, own_group)
+                if not page:
+                    chunk_exhausted = True
+                    break
+                cursors = [r.get(cursor) if isinstance(r, dict) else None
+                           for r in page]
+                for row, value in zip(page, cursors, strict=True):
+                    if value:
+                        for grp in active_groups:
+                            grp["seen"].add(value)
+                        if value in seen:
+                            continue
+                        seen.add(value)
+                        chunk_seen.add(value)
+                    rows.append(row)
+                advanceable = [c for c in cursors if c]
+                if not advanceable or any(
+                        a >= b for a, b in itertools.pairwise(advanceable)):
+                    break
+                max_cursor = advanceable[-1]
+                if last_cursor is not None and max_cursor <= last_cursor:
+                    break
+                if chunk_total is not None and len(chunk_seen) >= chunk_total:
+                    chunk_exhausted = True
+                    break
+                last_cursor = max_cursor
             if not chunk_exhausted or (
                     chunk_total is not None and len(chunk_seen) < chunk_total):
                 return rows, False
+        if any(len(grp["seen"]) < grp["total"] for grp in all_groups):
+            return rows, False
         return rows, True
 
 
@@ -1266,18 +1359,25 @@ def _parse_ts(value) -> datetime | None:
     return parsed
 
 
+_DRIFT_PG_CODES = frozenset({"42703", "PGRST204"})
+_PGRST_CODE_RE = re.compile(r"\bPGRST\d{3}\b")
+
+
 def _is_schema_drift_error(exc: Exception) -> bool:
     """True when ``exc`` reflects a missing-column PostgREST/PG schema drift
-    (HTTP 400 / PGRST204 / 42703), as opposed to a transient 5xx/timeout/network
-    error. Used by #15816 ceiling reads so rolling-deploy schema lag degrades to
-    default True while transient DB failures fail closed."""
-    if getattr(exc, "pg_code", None) in ("42703", "PGRST204"):
-        return True
+    (PGRST204 / 42703 — or a bare synthetic HTTP 400 carrying no specific
+    non-drift code), as opposed to a query syntax error (PGRST100), constraint
+    violation, or transient 5xx/timeout/network error."""
+    pg_code = getattr(exc, "pg_code", None)
+    if pg_code is not None:
+        return pg_code in _DRIFT_PG_CODES
+    msg = str(exc)
+    found_pgrst = _PGRST_CODE_RE.findall(msg)
+    if found_pgrst:
+        return any(code in _DRIFT_PG_CODES for code in found_pgrst)
     if getattr(exc, "status_code", None) == 400:
         return True
-    msg = str(exc)
-    return ("HTTP 400" in msg or "PGRST204" in msg or "42703" in msg
-            or "does not exist" in msg)
+    return ("HTTP 400" in msg or "42703" in msg or "does not exist" in msg)
 
 
 def _orgs_row_fail_soft(cp, org_id: str, *, select: list[str],
@@ -1747,14 +1847,18 @@ def _graph_namespace_for(cp, org_id: str, graph_id: str | None,
 
 
 def _default_graph_row_with_status(
-        cp, org_id: str, *, include_auto_inject: bool = False
+        cp, org_id: str, *, include_auto_inject: bool = False,
+        include_deleted_at: bool = False,
 ) -> tuple[dict | None, bool]:
     """Internal helper returning ``(row, unreadable)`` for the active default
     ``public.graphs`` row. ``unreadable`` is True ONLY on a non-drift read
     failure so ``/v1/context?intent=auto`` fails closed rather than silently
     bypassing a Graph-OFF override."""
-    select = (["id", "namespace", "auto_inject"]
-              if include_auto_inject else ["id", "namespace"])
+    select = ["id", "namespace"]
+    if include_auto_inject:
+        select.append("auto_inject")
+    if include_deleted_at:
+        select.append("deleted_at")
     try:
         rows = cp.query(
             "graphs", select=select,
@@ -1766,7 +1870,9 @@ def _default_graph_row_with_status(
         if include_auto_inject and _is_schema_drift_error(e):
             try:
                 rows = cp.query(
-                    "graphs", select=["id", "namespace"],
+                    "graphs", select=(
+                        ["id", "namespace", "deleted_at"]
+                        if include_deleted_at else ["id", "namespace"]),
                     filters=[("org_id", "eq", org_id), ("kind", "eq", "default"),
                              ("status", "eq", "active")],
                 )
@@ -4589,6 +4695,282 @@ def connector_source_lease_release(
             "release_connector_source_lease returned non-dict result: "
             f"{result!r}")
     return result
+
+
+# ── #17642 (#16956): durable memory-consolidation schedule + fenced claims ───
+#: Closed scheduling-outcome vocabulary. ``completed_empty`` and
+#: ``completed_observed`` are the only outcomes that advance
+#: ``last_completed_at``; ``capped``, ``failed``, ``unavailable``,
+#: ``identity_changed`` and ``skipped`` are NOT successful completed passes.
+MEMORY_CONSOLIDATION_OUTCOMES: frozenset[str] = frozenset({
+    "completed_empty",
+    "completed_observed",
+    "capped",
+    "failed",
+    "unavailable",
+    "identity_changed",
+    "skipped",
+})
+
+
+def _consolidation_schedule_now(now: object) -> str | None:
+    """ISO timestamp argument for the schedule RPCs (None -> server now())."""
+    if now is None:
+        return None
+    if isinstance(now, datetime):
+        dt = now if now.tzinfo else now.replace(tzinfo=UTC)
+        return dt.isoformat()
+    if isinstance(now, str) and now.strip():
+        return now
+    raise ValueError("now must be a datetime, a non-empty ISO string, or None")
+
+
+def _require_schedule_string(name: str, value: object) -> str:
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError(f"{name} must be a non-empty string")
+    return value
+
+
+def _require_schedule_int(name: str, value: object, lo: int, hi: int) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or value < lo or value > hi:
+        raise ValueError(f"{name} must be an exact int in {lo}..{hi}")
+    return value
+
+
+def memory_consolidation_window_claim(
+    cp,
+    *,
+    org_id: str,
+    graph_id: str,
+    graph_namespace: str,
+    worker_id: str,
+    claim_token: str,
+    ttl_seconds: int = 300,
+    window_seconds: int = 86400,
+    now: object = None,
+    renew_only: bool = False,
+) -> dict:
+    """Acquire or (``renew_only``) renew an expiring per-graph window claim.
+
+    ``renew_only=True`` mirrors the SQL renewal-only branch: it can ONLY
+    extend an existing claim held by the SAME token + owner for the same
+    identity with an UNEXPIRED lease — it never creates a schedule row and
+    never reacquires work after expiry/completion (delayed heartbeat safety).
+    """
+    if not isinstance(renew_only, bool):
+        raise ValueError("renew_only must be a bool")
+    body: dict[str, object] = {
+        "p_org_id": _require_schedule_string("org_id", org_id),
+        "p_graph_id": _require_schedule_string("graph_id", graph_id),
+        "p_graph_namespace": _require_schedule_string(
+            "graph_namespace", graph_namespace),
+        "p_worker_id": _require_schedule_string("worker_id", worker_id),
+        "p_claim_token": _require_schedule_string("claim_token", claim_token),
+        "p_ttl_seconds": _require_schedule_int(
+            "ttl_seconds", ttl_seconds, 1, 3600),
+        "p_window_seconds": _require_schedule_int(
+            "window_seconds", window_seconds, 60, 2678400),
+        "p_renew_only": renew_only,
+    }
+    now_arg = _consolidation_schedule_now(now)
+    if now_arg is not None:
+        body["p_now"] = now_arg
+    result = cp.rpc_value("claim_memory_consolidation_window", body)
+    if not isinstance(result, dict):
+        raise RuntimeError(
+            "claim_memory_consolidation_window returned non-dict result: "
+            f"{result!r}")
+    return result
+
+
+def memory_consolidation_window_complete(
+    cp,
+    *,
+    org_id: str,
+    graph_id: str,
+    graph_namespace: str,
+    claim_token: str,
+    outcome: str,
+    error_class: str | None = None,
+    window_seconds: int = 86400,
+    retry_seconds: int | None = None,
+    applied: bool = False,
+    now: object = None,
+) -> dict:
+    """Fenced completion of a claimed window; refused once the token is replaced."""
+    if outcome not in MEMORY_CONSOLIDATION_OUTCOMES:
+        raise ValueError(
+            f"outcome must be one of {sorted(MEMORY_CONSOLIDATION_OUTCOMES)}")
+    if error_class is not None and not isinstance(error_class, str):
+        raise ValueError("error_class must be a string or None")
+    if not isinstance(applied, bool):
+        raise ValueError("applied must be a bool")
+    body: dict[str, object] = {
+        "p_org_id": _require_schedule_string("org_id", org_id),
+        "p_graph_id": _require_schedule_string("graph_id", graph_id),
+        "p_graph_namespace": _require_schedule_string(
+            "graph_namespace", graph_namespace),
+        "p_claim_token": _require_schedule_string("claim_token", claim_token),
+        "p_outcome": outcome,
+        "p_error_class": error_class,
+        "p_window_seconds": _require_schedule_int(
+            "window_seconds", window_seconds, 60, 2678400),
+        "p_applied": applied,
+    }
+    if retry_seconds is not None:
+        body["p_retry_seconds"] = _require_schedule_int(
+            "retry_seconds", retry_seconds, 1, 2678400)
+    now_arg = _consolidation_schedule_now(now)
+    if now_arg is not None:
+        body["p_now"] = now_arg
+    result = cp.rpc_value("complete_memory_consolidation_window", body)
+    if not isinstance(result, dict):
+        raise RuntimeError(
+            "complete_memory_consolidation_window returned non-dict result: "
+            f"{result!r}")
+    return result
+
+
+def memory_consolidation_overdue_flag(
+    cp,
+    *,
+    org_id: str,
+    graph_id: str,
+    graph_namespace: str,
+    owner: str,
+    window_seconds: int = 86400,
+    now: object = None,
+) -> dict:
+    """Durably flag an unknown-coverage window with its accountable owner.
+
+    #17644 (#16956). Throttled per window by the SQL RPC; returns
+    ``flagged: false, reason: 'already_flagged'`` on a repeat inside the same
+    window. No customer message is sent.
+    """
+    body: dict[str, object] = {
+        "p_org_id": _require_schedule_string("org_id", org_id),
+        "p_graph_id": _require_schedule_string("graph_id", graph_id),
+        "p_graph_namespace": _require_schedule_string(
+            "graph_namespace", graph_namespace),
+        "p_owner": _require_schedule_string("owner", owner),
+        "p_window_seconds": _require_schedule_int(
+            "window_seconds", window_seconds, 60, 2678400),
+    }
+    now_arg = _consolidation_schedule_now(now)
+    if now_arg is not None:
+        body["p_now"] = now_arg
+    result = cp.rpc_value("flag_memory_consolidation_overdue", body)
+    if not isinstance(result, dict):
+        raise RuntimeError(
+            "flag_memory_consolidation_overdue returned non-dict result: "
+            f"{result!r}")
+    return result
+
+
+def memory_consolidation_sweep_cursor_read(
+    cp,
+) -> tuple[str | None, str | None]:
+    """Read the durable fair-progress cursor (#17643/#17645).
+
+    Returns ``(after_org_id, after_graph_id)``; ``(None, None)`` when no sweep
+    has advanced it yet (or the table is empty). Raises on an unreadable
+    control plane so the caller can record that visibility instead of
+    pretending the cursor is absent.
+    """
+    rows = cp.query(
+        "memory_consolidation_sweep_cursor",
+        select=["after_org_id", "after_graph_id"],
+        filters=[("id", "eq", "global")],
+    )
+    if not rows:
+        return None, None
+    row = rows[0] or {}
+    org_id = row.get("after_org_id") or None
+    graph_id = row.get("after_graph_id") or None
+    if (org_id is None) != (graph_id is None):
+        raise RuntimeError(
+            "memory_consolidation_sweep_cursor has a half-set cursor")
+    return (org_id, graph_id) if org_id is not None else (None, None)
+
+
+def memory_consolidation_sweep_cursor_advance(
+    cp,
+    *,
+    after_org_id: str,
+    after_graph_id: str,
+    expected_org_id: str | None = None,
+    expected_graph_id: str | None = None,
+    now: object = None,
+) -> dict:
+    """Compare-and-set advance of the durable sweep cursor (#17643/#17645).
+
+    ``expected_*`` is the cursor the caller read at pass start. A concurrent
+    worker that moved the cursor in between wins; this call returns
+    ``advanced: false, reason: 'cursor_moved'`` with the current value rather
+    than rolling the cursor backwards.
+    """
+    body: dict[str, object] = {
+        "p_after_org_id": _require_schedule_string("after_org_id", after_org_id),
+        "p_after_graph_id": _require_schedule_string(
+            "after_graph_id", after_graph_id),
+        "p_expected_org_id": expected_org_id,
+        "p_expected_graph_id": expected_graph_id,
+    }
+    if (expected_org_id is None) != (expected_graph_id is None):
+        raise ValueError("expected cursor must be both None or both set")
+    if expected_org_id is not None:
+        _require_schedule_string("expected_org_id", expected_org_id)
+        _require_schedule_string("expected_graph_id", expected_graph_id)
+    now_arg = _consolidation_schedule_now(now)
+    if now_arg is not None:
+        body["p_now"] = now_arg
+    result = cp.rpc_value("advance_memory_consolidation_sweep_cursor", body)
+    if not isinstance(result, dict):
+        raise RuntimeError(
+            "advance_memory_consolidation_sweep_cursor returned non-dict result: "
+            f"{result!r}")
+    return result
+
+
+def memory_consolidation_eligibility_anchor(
+    cp,
+    *,
+    org_id: str,
+    graph_id: str,
+    graph_namespace: str,
+    now: object = None,
+) -> dict:
+    """Anchor an eligible graph's first-seen instant durably (#17644/#17645).
+
+    Idempotent: a repeat (or concurrent first sighting / restart) preserves
+    the original ``first_seen_at``. Never derived from graphs.created_at — an
+    old graph newly promoted to default is eligible only from first sighting.
+    """
+    body: dict[str, object] = {
+        "p_org_id": _require_schedule_string("org_id", org_id),
+        "p_graph_id": _require_schedule_string("graph_id", graph_id),
+        "p_graph_namespace": _require_schedule_string(
+            "graph_namespace", graph_namespace),
+    }
+    now_arg = _consolidation_schedule_now(now)
+    if now_arg is not None:
+        body["p_now"] = now_arg
+    result = cp.rpc_value("anchor_memory_consolidation_eligibility", body)
+    if not isinstance(result, dict):
+        raise RuntimeError(
+            "anchor_memory_consolidation_eligibility returned non-dict result: "
+            f"{result!r}")
+    return result
+
+
+def memory_consolidation_eligibility_read(cp) -> tuple[list[dict], bool]:
+    """Read every durable eligibility anchor; returns ``(rows, complete)``."""
+    rows, complete = cp.query_all(
+        "memory_consolidation_eligibility",
+        select=["org_id", "graph_id", "graph_namespace", "first_seen_at"],
+        cursor="graph_id",
+    )
+    return list(rows or []), bool(complete)
 
 
 def snapshot_run_fail(cp, *, run_id: str, org_id: str, connector_id: str,

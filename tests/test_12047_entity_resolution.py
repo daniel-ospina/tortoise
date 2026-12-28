@@ -38,7 +38,14 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import pytest
 
-from tortoise.entity_identity import AmbiguousEntityName, resolve_entity_id
+from tortoise.entity_identity import (
+    AmbiguousEntityName,
+    live_holder_kinds,
+    live_name_holder_ids,
+    resolve_entity_id,
+    resolve_entity_id_same_entity,
+    resolve_or_mint,
+)
 from tortoise.entity_resolver import (
     EntityScanUnavailable,
     apply_entity_merge,
@@ -104,6 +111,126 @@ class TestNormalizeEntityName:
 
     def test_genuinely_different_names_do_not_fold_together(self):
         assert normalize_entity_name("the founder") != normalize_entity_name("the operator")
+
+    def test_a_legacy_old_fold_canonical_name_is_not_revived_on_the_write_door(
+            self, sdk_factory):
+        """#17487: a legacy `C++` row storing the old-fold key `c` must not bind `C`.
+
+        The old fold destroyed identity-bearing punctuation (`C++` stored as `c`),
+        so the stored key matched a request for `C`. The write/resolver door must
+        not merge them, and a `C++` mention must still resolve onto the row.
+        """
+        sdk = sdk_factory()
+        _create_raw(sdk, "Object", "legacy-cpp", "C++", "objectKind", "other",
+                    ts="2026-01-01T00:00:00Z", canonical_name="c")
+        g = sdk._get_proj().g
+
+        assert resolve_entity_name(g, "Object", "C")["entity_id"] != "legacy-cpp"
+        assert resolve_or_mint(g, "Object", "C")[0] != "legacy-cpp"
+
+        hit = resolve_entity_name(g, "Object", "C++")
+        assert hit["entity_id"] == "legacy-cpp" and hit["resolution"] == "exact"
+        assert resolve_or_mint(g, "Object", "C++")[0] == "legacy-cpp"
+        # A variant of the legacy row's CURRENT fold still finds it (the legacy
+        # fold spelling is an extra arm, filtered against the row's current fold).
+        assert resolve_or_mint(g, "Object", "c++")[0] == "legacy-cpp"
+
+    def test_an_idless_legacy_row_is_adopted_by_a_variant_of_its_current_fold(
+            self, sdk_factory):
+        """#17487: adopting a legacy id-less row must find it via the legacy arm.
+
+        The resolving key space now finds a legacy row through the pre-#17487
+        fold spelling; the adopt `SET` must match the same space and repair the
+        stale `canonical_name`, or it is a no-op and the create mints a twin.
+        """
+        sdk = sdk_factory()
+        g = sdk._get_proj().g
+        g.query(
+            "MERGE (o:Object {name:'C++'}) "
+            "SET o.canonical_name='c', o.objectKind='other', o.status='live', "
+            "o.createdAt='2026-01-01T00:00:00Z'")
+
+        adopted_id, created = resolve_or_mint(g, "Object", "c++")
+        assert created is True
+        rows = g.query(
+            "MATCH (o:Object {name:'C++'}) RETURN o.id, o.canonical_name"
+        ).result_set
+        assert rows and rows[0][0] == adopted_id, rows
+        assert rows[0][1] == "c++", rows
+
+    def test_an_idless_legacy_adopt_does_not_capture_a_distinct_collider(
+            self, sdk_factory):
+        """#17487: adopting legacy `C++` (key `c`) must not also stamp `C`."""
+        sdk = sdk_factory()
+        g = sdk._get_proj().g
+        for name in ("C++", "C"):
+            g.query(
+                f"MERGE (o:Object {{name:'{name}'}}) "
+                "SET o.canonical_name='c', o.objectKind='other', "
+                "o.status='live', o.createdAt='2026-01-01T00:00:00Z'")
+
+        adopted_id, created = resolve_or_mint(g, "Object", "c++")
+        assert created is True
+        rows = dict((r[0], (r[1], r[2])) for r in g.query(
+            "MATCH (o:Object) RETURN o.name, o.id, o.canonical_name"
+        ).result_set)
+        assert rows["C++"] == (adopted_id, "c++"), rows
+        assert rows["C"] == (None, "c"), rows
+
+    def test_adopting_a_legacy_row_does_not_stamp_a_sibling_that_shares_its_old_key(
+            self, sdk_factory):
+        """#17487 P0: `C++` and `C#` both stored as `c` must not get ONE adopted id.
+
+        The legacy-fold arm in the adopt query reaches both id-less rows; the
+        adopt must filter to the requested entity's current fold and address
+        that one row, leaving the sibling untouched.
+        """
+        sdk = sdk_factory()
+        g = sdk._get_proj().g
+        for nm in ("C++", "C#"):
+            g.query(
+                "MERGE (o:Object {name:$n}) "
+                "SET o.canonical_name='c', o.objectKind='other', "
+                "o.status='live', o.createdAt='2026-01-01T00:00:00Z'",
+                params={"n": nm})
+
+        adopted_id, created = resolve_or_mint(g, "Object", "C++")
+        assert created is True
+        rows = g.query(
+            "MATCH (o:Object) WHERE o.name IN ['C++','C#'] "
+            "RETURN o.name, o.id, o.canonical_name"
+        ).result_set
+        by_name = {r[0]: (r[1], r[2]) for r in rows}
+        assert by_name["C++"] == (adopted_id, "c++"), by_name
+        assert by_name["C#"] == (None, "c"), by_name
+
+    def test_a_visible_legacy_row_stays_a_holder_under_a_visibility_scope(
+            self, sdk_factory):
+        """#17487 x #17495: the scope filter keeps the legacy-fold equivalence."""
+        from tortoise.ep_visibility import ep_visibility_scope
+
+        sdk = sdk_factory()
+        _create_raw(sdk, "Object", "legacy-cpp", "C++", "objectKind", "other",
+                    ts="2026-01-01T00:00:00Z", canonical_name="c")
+        g = sdk._get_proj().g
+        _space = dict(name_props=("name", "canonical_name"),
+                      also=("c++",), alias_of=("c++",),
+                      canonical_also=("c",))
+        assert live_name_holder_ids(g, "Object", "c++", **_space) == [
+            "legacy-cpp"]
+        assert [h["id"] for h in live_holder_kinds(g, "Object", "c++")] == [
+            "legacy-cpp"]
+        with ep_visibility_scope(frozenset({"legacy-cpp"})):
+            assert live_name_holder_ids(g, "Object", "c++", **_space) == [
+                "legacy-cpp"]
+            assert [h["id"] for h in live_holder_kinds(g, "Object", "c++")] == [
+                "legacy-cpp"]
+            assert resolve_or_mint(g, "Object", "c++")[0] == "legacy-cpp"
+            assert resolve_entity_id_same_entity(
+                g, "Object", "c++") == "legacy-cpp"
+        with ep_visibility_scope(frozenset({"someone-else"})):
+            assert live_name_holder_ids(g, "Object", "c++", **_space) == []
+            assert live_holder_kinds(g, "Object", "c++") == []
 
 
 # ── the stub (the test that fails on the pre-fix tree) ────────────────────
@@ -462,8 +589,8 @@ class TestApproveMergeOnEntities:
         _create_raw(sdk, "Subject", "acme-cand", "Acme Ware", "subjectKind",
                     "organization", ts="2026-01-03T00:00:00Z")
 
-        # 3) Destructive fold collision (`C++` / `C#` / `C`) — distinct entities
-        # whose punctuation collapses under `normalize_entity_name`.
+        # 3) Identity-bearing punctuation (`C++` / `C#` / `C`) — distinct entities
+        # that #17487's tightened fold keeps distinct, so they are NOT paired.
         _create_raw(sdk, "Object", "lang-cpp", "C++", "objectKind", "other",
                     ts="2026-01-01T00:00:00Z")
         _create_raw(sdk, "Object", "lang-cs", "C#", "objectKind", "other",
@@ -513,8 +640,14 @@ class TestApproveMergeOnEntities:
         }
         assert not ({"obj-a", "obj-m", "obj-b"} & remaining_ids), remaining_ids
 
-        # All three genuinely ambiguous cases remain flagged and refuse blind merge.
-        for cid in ("acme-cand", "lang-c", "rej-3"):
+        # The punctuation-distinct entities are no longer a fold collision
+        # (#17487) — none of them may be queued against another.
+        assert not ({"lang-cpp", "lang-cs", "lang-c"} & set(queue)), (
+            f"identity-bearing punctuation still folded together: "
+            f"{sorted(set(queue) & {'lang-cpp', 'lang-cs', 'lang-c'})}")
+
+        # All genuinely ambiguous cases remain flagged and refuse blind merge.
+        for cid in ("acme-cand", "rej-3"):
             row = queue[cid]
             assert row["ambiguous"] is True, row
             assert row.get("tied_with"), row
@@ -5910,3 +6043,88 @@ class TestThe12120ReviewRound25:
                 f"(id-less) Subject holds the ref: {rows}")
         finally:
             sdk.close()
+
+
+def test_hosted_commit_about_entities_skips_an_idless_legacy_collider(tmp_path):
+    """#17487 P2: the hosted id-less `aboutObject` arm filters the legacy arm too.
+
+    `name_key_space_same_entity` carries the pre-#17487 fold spelling, so a point
+    about `C` matches an id-less legacy `C++` row whose stale `canonical_name` is
+    `c`. The hosted commit's id-less attach must filter with
+    `name_space_row_ok` (as the id-bearing holders and the sdk/near_dup sibling
+    sites do) and link only the `C` row.
+
+    The seeded rows carry a specific kind (`capability`) that conflicts with the
+    payload's `Project`; the kind-conflict hold keeps the declared `C` entity out
+    of step 6, so `C` really stays id-less and the `if _idless:` arm is reached.
+    """
+    from tortoise.commit_schema import (
+        GraphState,
+        compute_client_commit_id,
+        plan_commit,
+        validate_payload_dict,
+    )
+    from tortoise.hosted_api import _execute_commit_writes
+    from tortoise.ids import content_hash
+    from tortoise.sdk import TortoiseSDK
+
+    sdk = TortoiseSDK(str(tmp_path / "t.db"))
+    try:
+        g = sdk._get_proj().g
+        for nm in ("C++", "C"):
+            g.query(
+                "MERGE (o:Object {name:$n}) SET o.canonical_name='c', "
+                "o.objectKind='capability', o.status='live', "
+                "o.createdAt='2026-01-01T00:00:00Z'", params={"n": nm})
+        pid = "pt_" + content_hash("hosted-about-idless-collider")
+        raw = {
+            "schema_version": "1", "session_id": "s-about-idless",
+            "client_commit_id": "", "captured_at": "2026-09-19T10:00:00Z",
+            "extractor": {"version": "value@1.0.0+abc+def", "mode": "byok",
+                          "calibration_version": "v3"},
+            "summary": "summary", "story_arc": "arc",
+            "provenance_refs": [{"path": "session.md", "spans": ["7-30"]}],
+            "sources": [],
+            "entities": [{"name": "C", "kind": "Project",
+                          "passes_frequency_gate": True}],
+            "points": [{
+                "id": pid, "content": "the C team ships", "pointKind": "statement",
+                "reason": "NEW", "confidence": 0.9, "c_cal": 0.8,
+                "about_entities": ["C"], "source_ref": "session.md",
+                "quote": "", "status": "live", "span_start": 7,
+                "span_end": 30,
+            }],
+            "operators": [],
+            "telemetry": {
+                "extractor": {"version": "value@1.0.0+abc+def", "mode": "byok"},
+                "model": {"provider": "anthropic", "id": "claude-3-7",
+                          "cfg_hash": "h1"},
+                "counts": {"kept": 5, "candidate": 10, "segment": 12,
+                           "window": 3, "empty_windows": 0},
+                "keep_ratio": 0.5, "dedup_hits": 0, "frontier_calls": 1,
+                "llm_cost_usd": 0.02, "extraction_ms": 1234, "retry_count": 0,
+                "last_error_code": None,
+                "confidence_histogram": [0, 0, 0, 0, 0, 0, 0, 1, 2, 2],
+            },
+        }
+        raw["client_commit_id"] = compute_client_commit_id(
+            raw["session_id"], raw["points"], raw["entities"],
+            raw["operators"], raw["summary"], raw["story_arc"], [], [])
+        result, payload = validate_payload_dict(raw)
+        assert result.ok, result.errors
+        plan = plan_commit(payload, GraphState(), record=None)
+        _execute_commit_writes(sdk, payload, plan)
+
+        c_rows = g.query(
+            "MATCH (o:Object {name:'C'}) RETURN o.id").result_set
+        assert c_rows == [[None]], (
+            f"the declared entity was adopted, so the id-less arm was not "
+            f"reached: {c_rows}")
+        rows = g.query(
+            "MATCH (p:Point)-[:aboutObject]->(o:Object) "
+            "RETURN o.name, o.id").result_set
+        assert rows, "no aboutObject edge was written"
+        assert all(r[0] == "C" for r in rows), (
+            f"the point about C attached to a legacy collider: {rows}")
+    finally:
+        sdk.close()

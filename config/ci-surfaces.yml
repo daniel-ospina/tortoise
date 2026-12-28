@@ -3477,6 +3477,7 @@ surfaces:
   - test_oauth_mcp.py
   - test_16444_oauth_mcp_revocation.py  # #16444: offboarded oat_ membership check + immediate MCP auth cache eviction on key/token revoke and seat removal
   - test_17583_agent_permissions.py  # Connected-agent OAuth and API-key authorization.
+  - test_17666_connected_agent_pg_concurrency.py  # #17666: real multi-connection PG16 concurrency between OAuth rotation/mint and grant PATCH/DELETE (armed in test-record-postgres).
   # #2853: the `oauth_clients` row count that ruling C made part of the decision.
   # Registered on `api` because the ONLY file it guards, `tortoise/hosted_api.py`,
   # is an exact `api` SOURCE_PATTERN — so a change to the endpoint runs the guards
@@ -4537,6 +4538,12 @@ surfaces:
   - test_17507_cold_structural_edges.py
   - test_17511_cold_endpoint_doors.py
   - test_17582_permission_w2_enforcement.py
+  - test_17642_memory_consolidation_schedule.py
+  - test_17643_consolidation_scheduler.py
+  - test_17643_scheduler_fair_progress.py
+  - test_17644_observation_window_capstone.py
+  - test_17645_scheduler_blockers.py
+  - test_17645_scheduler_postgres.py
   - test_1843_github_issue_extraction.py
   - test_2124_devin_capture_seam.py
   - test_2124_gemini_opencode_cline_seams.py
@@ -12530,6 +12537,9 @@ surfaces:
   # #17583: user ∩ agent enforcement spans core auth/agent modules; dual
   # registered with `api` (hosted_api/oauth) so either surface selects it.
   - test_17583_agent_permissions.py
+  # #17666: real multi-connection PG16 concurrency leg (dual-registered with
+  # `api` and armed on `test-record-postgres`).
+  - test_17666_connected_agent_pg_concurrency.py
   ep:
   # #16917: the INFO-log scrub pins `ranking._identity_match`, whose subject
   # lives in `tortoise/ranking.py` (an EXACT `ep` match, replacing `core`).
@@ -18752,6 +18762,7 @@ durations:
   test_17511_cold_endpoint_doors.py: 2.0  # new in #17511, flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it
   test_9879_atomic_point_write.py: 2.0  # new in #9879, flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it
   test_17583_agent_permissions.py: 2.0  # DEFAULT_FAST_WEIGHT pending JUnit census
+  test_17666_connected_agent_pg_concurrency.py: 2.0  # DEFAULT_FAST_WEIGHT pending JUnit census (skips without TEST_RECORD_DB_URI; armed in test-record-postgres)
 # ── THE NON-GATING LANE (`on_demand:`) ──
 #
 # A file listed here RUNS but does not GATE: it is excluded from every pre-merge
