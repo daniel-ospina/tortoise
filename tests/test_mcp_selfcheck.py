@@ -4629,7 +4629,6 @@ def test_bridge_entry_defaults_to_console_script_and_overrides_legacy_base_args(
     default_entry = harness_onboard.bridge_entry(harness="pi")
     assert default_entry["command"] == harness_onboard.DEFAULT_BRIDGE_COMMAND
     assert default_entry["command"] == "tortoise-mcp-bridge"
-    assert "/" not in default_entry["command"]
     assert default_entry["args"] == []
 
     explicit_py = harness_onboard.bridge_entry(harness="pi", python="python3.12")
@@ -5224,3 +5223,145 @@ def test_verbose_python_flag_preserves_missing_module_diagnosis(
     assert verdict.status == mcp_selfcheck.PYTHON_LACKS_TORTOISE, verdict.line()
     assert "No module named 'tortoise'" in verdict.detail, verdict.detail
     assert "# clear" not in verdict.detail, verdict.detail
+
+
+def test_entry_env_overlay_is_applied_to_import_and_environment_probes(
+        project, tmp_path, monkeypatch):
+    """#17674 R3 F1: entry-level `env.PYTHONPATH` affects import & collision probes."""
+    import os
+    import venv
+
+    fresh_venv = tmp_path / "env-overlay-venv"
+    venv.create(fresh_venv, with_pip=False, symlinks=True)
+    venv_py = fresh_venv / "bin" / "python"
+    site_pkgs = next((fresh_venv / "lib").glob("python*/site-packages"))
+    (site_pkgs / "tortoise").mkdir(parents=True)
+    (site_pkgs / "tortoise" / "__init__.py").write_text("", encoding="utf-8")
+    (site_pkgs / "tortoise" / "mcp_bridge.py").write_text(
+        "def main(): return 0\n", encoding="utf-8"
+    )
+
+    shadow_pkg = project / "src" / "tortoise"
+    shadow_pkg.mkdir(parents=True)
+    (shadow_pkg / "__init__.py").write_text("", encoding="utf-8")
+
+    bin_dir = tmp_path / "env-overlay-bin"
+    bin_dir.mkdir()
+    launcher = bin_dir / "tortoise-mcp-bridge"
+    launcher.write_text(f"#!{venv_py}\n", encoding="utf-8")
+    launcher.chmod(0o755)
+
+    monkeypatch.chdir(project)
+    monkeypatch.delenv("PYTHONPATH", raising=False)
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}")
+    _write_config(project, {
+        "type": "stdio",
+        "command": "tortoise-mcp-bridge",
+        "args": [],
+        "env": {
+            "TORTOISE_MCP_URL": "https://api.premiselabs.co/mcp/",
+            "PYTHONPATH": "src",
+        },
+    })
+    verdict = mcp_selfcheck.classify("pi", project_dir=project)
+    assert verdict.status == mcp_selfcheck.PYTHON_LACKS_TORTOISE, verdict.line()
+    assert str((shadow_pkg / "__init__.py").resolve()) in verdict.detail, verdict.detail
+
+
+def test_relative_path_lookup_and_legacy_module_probe_use_project_cwd(
+        project, tmp_path, monkeypatch):
+    """#17674 R3 F2: relative `PATH=bin:...` and legacy `-m` both resolve in `project_dir`."""
+    import os
+    import venv
+
+    fresh_venv = tmp_path / "cwd-sync-venv"
+    venv.create(fresh_venv, with_pip=False, symlinks=True)
+    venv_py = fresh_venv / "bin" / "python"
+    site_pkgs = next((fresh_venv / "lib").glob("python*/site-packages"))
+    (site_pkgs / "tortoise").mkdir(parents=True)
+    (site_pkgs / "tortoise" / "__init__.py").write_text("", encoding="utf-8")
+    (site_pkgs / "tortoise" / "mcp_bridge.py").write_text(
+        "def main(): return 0\n", encoding="utf-8"
+    )
+
+    # 1. Caller cwd has a working `bin/tortoise-mcp-bridge`; `project/bin/tortoise-mcp-bridge`
+    # uses `-S` (broken). Running from parent with `project_dir=project` MUST pick `project/bin`.
+    caller_dir = tmp_path / "caller-parent"
+    (caller_dir / "bin").mkdir(parents=True)
+    caller_launcher = caller_dir / "bin" / "tortoise-mcp-bridge"
+    caller_launcher.write_text(f"#!{venv_py}\n", encoding="utf-8")
+    caller_launcher.chmod(0o755)
+
+    (project / "bin").mkdir(parents=True)
+    proj_launcher = project / "bin" / "tortoise-mcp-bridge"
+    proj_launcher.write_text(f"#!{venv_py} -S\n", encoding="utf-8")
+    proj_launcher.chmod(0o755)
+
+    monkeypatch.chdir(caller_dir)
+    monkeypatch.delenv("PYTHONPATH", raising=False)
+    monkeypatch.setenv("PATH", f"bin{os.pathsep}{os.environ.get('PATH', '')}")
+    _write_config(project, {
+        "type": "stdio",
+        "command": "tortoise-mcp-bridge",
+        "args": [],
+        "env": {"TORTOISE_MCP_URL": "https://api.premiselabs.co/mcp/"},
+    })
+    v_rel_path = mcp_selfcheck.classify("pi", project_dir=project)
+    assert v_rel_path.status == mcp_selfcheck.PYTHON_LACKS_TORTOISE, v_rel_path.line()
+
+    # 2. Legacy `-m` probe from parent cwd MUST also resolve relative `PYTHONPATH=src`
+    # inside `project_dir` (not caller cwd).
+    shadow_pkg = project / "src" / "tortoise"
+    shadow_pkg.mkdir(parents=True)
+    (shadow_pkg / "__init__.py").write_text("", encoding="utf-8")
+    monkeypatch.setenv("PYTHONPATH", "src")
+    _write_config(project, {
+        "type": "stdio",
+        "command": str(venv_py),
+        "args": ["-m", "tortoise.mcp_bridge"],
+        "env": {"TORTOISE_MCP_URL": "https://api.premiselabs.co/mcp/"},
+    })
+    v_legacy = mcp_selfcheck.classify("pi", project_dir=project)
+    assert v_legacy.status == mcp_selfcheck.PYTHON_LACKS_TORTOISE, v_legacy.line()
+    assert str((shadow_pkg / "__init__.py").resolve()) in v_legacy.detail, v_legacy.detail
+
+
+def test_crlf_spaced_direct_shebang_and_trailing_env_flag_abstain_on_live_check(
+        project, tmp_path, monkeypatch):
+    """#17674 R3 F3/F4: CRLF header, space-containing direct `#!`, and `env <py> -S` abstain."""
+    import os
+
+    spaced_dir = tmp_path / "spaced dir"
+    spaced_dir.mkdir()
+    spaced_py = spaced_dir / "python3"
+    spaced_py.symlink_to(sys.executable)
+
+    server = HTTPServer(("127.0.0.1", 0), _Ok)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        monkeypatch.setenv("TORTOISE_MCP_URL",
+                           f"http://127.0.0.1:{server.server_port}/mcp")
+        monkeypatch.setenv("TORTOISE_API_KEY", "tt_x-17674")
+        for idx, raw_header in enumerate((
+            f"#!{sys.executable}\r\n".encode(),
+            f"#!{spaced_py}\n".encode(),
+            f"#!/usr/bin/env {sys.executable} -S\n".encode(),
+        )):
+            bin_dir = tmp_path / f"abstain-bin-{idx}"
+            bin_dir.mkdir()
+            launcher = bin_dir / "tortoise-mcp-bridge"
+            launcher.write_bytes(raw_header)
+            launcher.chmod(0o755)
+            monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}")
+            res = harness_onboard.onboard("pi", project_dir=project, hooks=False)
+            assert not res.ok, (raw_header, res.verdict.line() if res.verdict else None)
+            assert res.verdict is not None
+            assert res.verdict.status == mcp_selfcheck.RESOLVES_UNPROBED, (
+                raw_header, res.verdict.line()
+            )
+            assert res.verdict.exit_code == 3
+            assert not (project / "AGENTS.md").exists()
+    finally:
+        server.shutdown()
+        server.server_close()
