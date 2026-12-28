@@ -1018,39 +1018,18 @@ def plan_graph_target(ref: Any, *, writes: bool = False,
     policy = current_effective_policy()
     if delete:
         # An agent's Delete column is independent of Write: plan graph targets
-        # against write ∪ delete reachability, and let the post-resolution
-        # per-graph delete gate decide the action. Legacy credentials leave
-        # delete_mode None and keep mirroring their write grant.
+        # against the delete ceiling alone so write-only graphs neither block
+        # automatic target selection nor appear in "Deletable graphs:" hints.
+        # Legacy credentials leave delete_mode None and keep mirroring their
+        # write grant.
         if getattr(policy, "delete_mode", None) is not None:
             from dataclasses import replace
-            d_mode = policy.delete_mode
-            if policy.write_mode == "all" or d_mode == "all":
-                policy = replace(policy, write_mode="all",
-                                 write_graph_id=None,
-                                 write_graph_ids=frozenset())
-            else:
-                ids: set[str] = set()
-                if policy.write_mode == "single" and policy.write_graph_id:
-                    ids.add(policy.write_graph_id)
-                elif policy.write_mode == "selected":
-                    ids.update(policy.write_graph_ids)
-                if d_mode == "single" and policy.delete_graph_id:
-                    ids.add(policy.delete_graph_id)
-                elif d_mode == "selected":
-                    ids.update(policy.delete_graph_ids)
-                if not ids:
-                    policy = replace(policy, write_mode="none",
-                                     write_graph_id=None,
-                                     write_graph_ids=frozenset())
-                elif policy.write_mode == "single" and d_mode == "single" \
-                        and policy.write_graph_id == policy.delete_graph_id:
-                    policy = replace(policy, write_mode="single",
-                                     write_graph_id=policy.write_graph_id,
-                                     write_graph_ids=frozenset())
-                else:
-                    policy = replace(policy, write_mode="selected",
-                                     write_graph_id=None,
-                                     write_graph_ids=frozenset(ids))
+            policy = replace(
+                policy,
+                write_mode=policy.delete_mode,
+                write_graph_id=policy.delete_graph_id,
+                write_graph_ids=policy.delete_graph_ids,
+            )
         writes = True
     if ref is None:
         return _plan_omitted_target(policy, writes=writes, delete=delete)
@@ -1077,6 +1056,19 @@ def plan_graph_target(ref: Any, *, writes: bool = False,
             row = resolve_graph_target(org_id, ref, rows=rows, policy=policy,
                                        writes=writes)
         except GraphTargetError:
+            if writes:
+                # If the caller named a graph it CAN read, emit the direction
+                # refusal ("cannot write/delete graph X. Writable/Deletable
+                # graphs: ...") without disclosing unreadable/foreign graphs.
+                try:
+                    readable_row = resolve_graph_target(
+                        org_id, ref, rows=rows, policy=policy, writes=False)
+                except GraphTargetError:
+                    readable_row = None
+                if readable_row is not None:
+                    raise _target_refusal_for_policy(
+                        readable_row, policy, rows, writes=writes,
+                        delete=delete) from None
             if bound:
                 # A graph-bound credential gets its bound-refusal vocabulary
                 # without naming any graph outside its effective policy.

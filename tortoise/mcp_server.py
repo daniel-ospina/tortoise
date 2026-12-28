@@ -2820,6 +2820,8 @@ _INTERACTIVE_WRITE_LANE: ContextVar[bool] = ContextVar(
     "_interactive_write_lane_16804", default=False)
 _dispatch_safe_failures: ContextVar[list[dict[str, Any]] | None] = ContextVar(
     "tortoise_dispatch_safe_failures", default=None)
+_dispatch_resolved_graph: ContextVar[list[dict[str, Any]] | None] = ContextVar(
+    "tortoise_dispatch_resolved_graph", default=None)
 
 #: Failures retained per dispatch. A tool body calls `_safe` a handful of times,
 #: so this is not reached in practice; it bounds the holder for a body that
@@ -3174,7 +3176,8 @@ GRAPH_SELECTOR_PARAMS = frozenset({"graph_id", "graph_name", "namespace"})
 
 def _graph_disclosure(graph_ref: str | None,
                       *, preview: bool = False,
-                      takes_no_argument: bool = False) -> dict[str, Any] | None:
+                      takes_no_argument: bool = False,
+                      resolved_plan: dict[str, Any] | None = None) -> dict[str, Any] | None:
     """What graph THIS dispatch targets, for a write that named none (#10084).
 
     Read at the seam, from the scope the CREDENTIAL resolution already applied:
@@ -3252,6 +3255,28 @@ def _graph_disclosure(graph_ref: str | None,
         if not org or org == _mcp_auth.SELFHOST_ORG_ID:
             info = {"graph": None, "requested": None,
                     "omitted": True, "source": "server-configured"}
+        elif isinstance(resolved_plan, dict) and not takes_no_argument:
+            # #17583/#17317: a restricted credential whose omitted `graph`
+            # auto-resolved via `plan_graph_target` inside `_scoped_dispatch`
+            # landed on `resolved_plan`, NOT the caller context's default/bound
+            # graph. Report the actual resolved target.
+            plan_kind = resolved_plan.get("kind") or ""
+            if plan_kind == _mcp_auth._DEFAULT_GRAPH_ID:
+                info = {
+                    "graph": _mcp_auth._DEFAULT_GRAPH_ID,
+                    "requested": None, "omitted": True,
+                    "source": "workspace-default",
+                }
+            else:
+                target_graph = (
+                    resolved_plan.get("graph_id")
+                    or _mcp_auth._row_real_id(resolved_plan)
+                )
+                info = {
+                    "graph": target_graph,
+                    "requested": None, "omitted": True,
+                    "source": "credential-scope",
+                }
         else:
             bound = _mcp_auth._current_graph_id.get()
             bound_is_default = (
@@ -3357,6 +3382,16 @@ def _graph_disclosure_message(info: dict[str, Any]) -> str:
             f"Graph disclosure: this write named no `graph`, so its target is "
             f"this credential's own graph ({graph!r}) — not the workspace "
             f"default. A graph-bound credential cannot be re-targeted." + preview)
+    if source == "credential-scope":
+        if named_default:
+            return (
+                f"Graph disclosure: this write named {named_default}, so its "
+                f"target is the sole graph permitted by this credential's "
+                f"scope ({graph!r}) — not the workspace default." + preview)
+        return (
+            f"Graph disclosure: this write named no `graph`, so its target is "
+            f"the sole graph permitted by this credential's scope ({graph!r}) "
+            f"— not the workspace default." + preview)
     return (f"Graph disclosure: this write's target is the graph you named "
             f"({graph!r})." + preview)
 
@@ -3585,7 +3620,8 @@ def _disclose_server_code(result: Any) -> Any:
 
 def _disclose_graph_resolution(result: Any, name: str,
                                graph_ref: str | None,
-                               arguments: dict[str, Any] | None = None) -> Any:
+                               arguments: dict[str, Any] | None = None,
+                               resolved_plan: dict[str, Any] | None = None) -> Any:
     """Attach the #10084 disclosure to a successful WRITE's result.
 
     Writes only: a read's target is not a change to the caller's data.
@@ -3644,7 +3680,8 @@ def _disclose_graph_resolution(result: Any, name: str,
         return result
     info = _graph_disclosure(graph_ref,
                              preview=_is_preview(name, arguments, result),
-                             takes_no_argument=excluded)
+                             takes_no_argument=excluded,
+                             resolved_plan=resolved_plan)
     if info is None:
         return result
     if not getattr(result, "content", None):
@@ -3763,7 +3800,7 @@ async def _resolve_graph_argument(ref: str | None,
                 monitoring.confine_context(
                     (lambda: _mcp_auth.plan_graph_target(
                         ref, writes=True, delete=_delete_plan))
-                    if _writes_plan else
+                    if (_writes_plan or _delete_plan) else
                     (lambda: _mcp_auth.plan_graph_target(ref))))
             plan = await asyncio.wrap_future(_plan_fut)
     except monitoring._WorkerBacklogFull:
@@ -3817,6 +3854,11 @@ async def _resolve_graph_argument(ref: str | None,
         # `exec_error / ToolError` no series can count.
         raise ToolError(str(exc)) from exc
     _mcp_auth.use_graph_target(plan)
+    if plan is not None:
+        _resolved_holder = _dispatch_resolved_graph.get()
+        if _resolved_holder is not None:
+            _resolved_holder.clear()
+            _resolved_holder.append(plan)
     tenant = _mcp_auth.record_tenant_for_graph(plan)
     if tenant is not None:
         from tortoise.record_writer import use_record_tenant
@@ -3976,6 +4018,9 @@ async def _wrapped_call_tool(name: str, arguments: dict[str, Any] | None = None,
     # created, so the task's copied context carries this exact list object into
     # the tool body (see `_dispatch_safe_failures`).
     _safe_failure_token = _dispatch_safe_failures.set([])
+    _resolved_graph_holder: list[dict[str, Any]] = []
+    _resolved_graph_token = _dispatch_resolved_graph.set(
+        _resolved_graph_holder)
     t0 = _time.perf_counter()
     # Wave 3B.3: schema-advertised optional/null choice (open decision) and the
     # plain-structural decision predicates' 1-element target list both need the
@@ -4151,8 +4196,15 @@ async def _wrapped_call_tool(name: str, arguments: dict[str, Any] | None = None,
         # after the envelope repair — so it can neither mask a refusal nor claim
         # a landing on a dispatch that failed, and only on an `ok` row.
         if status == "ok":
+            _resolved_plan = (
+                _resolved_graph_holder[-1] if _resolved_graph_holder else None
+            )
+            if _resolved_plan is not None and graph_ref is None:
+                _feedback_tenant = _mcp_auth.record_tenant_for_graph(
+                    _resolved_plan)
             result = _disclose_graph_resolution(
-                result, name, graph_ref, arguments)
+                result, name, graph_ref, arguments,
+                resolved_plan=_resolved_plan)
         # #9494: ...and the SERVER'S OWN freshness rides every successful reply.
         # Applied LAST so it can neither mask nor be masked by any classification
         # above, and only on a non-error result (see `_disclose_server_code`).
@@ -4190,6 +4242,7 @@ async def _wrapped_call_tool(name: str, arguments: dict[str, Any] | None = None,
         # caller's context (None outside a dispatch), so the list cannot outlive
         # this call.
         _dispatch_safe_failures.reset(_safe_failure_token)
+        _dispatch_resolved_graph.reset(_resolved_graph_token)
         try:
             _emit_mcp_tool_call_telemetry(org_id, name, status, latency_ms,
                                           error_kind, result_count)

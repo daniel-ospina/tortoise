@@ -253,6 +253,11 @@ def env(monkeypatch):
     import tortoise.supabase_control as sc
 
     quiesce_testclient_background_work(monkeypatch)
+    # Prevent TestClient(ha.app)'s background _health_probe_loop from spawning
+    # embedded redislite daemons inside short-lived per-test tempdirs.
+    monkeypatch.setattr(
+        ha, "_probe_db",
+        lambda: {"ok": True, "latency_ms": 1.0, "error": None})
     monkeypatch.setenv("TORTOISE_PEPPER", "test-pepper-17583")
     monkeypatch.setenv("RATE_LIMIT_DISABLED", "1")
     monkeypatch.setenv("ABUSE_DISABLED", "1")
@@ -268,6 +273,10 @@ def env(monkeypatch):
                         lambda texts, max_tokens=512: [[0.125] * 8 for _ in texts])
     monkeypatch.setattr(emb_mod.EmbeddingModel, "get",
                         classmethod(lambda cls, load_timeout=None: None))
+    monkeypatch.setattr(emb_mod.EmbeddingModel, "start_warm_up",
+                        classmethod(lambda cls, load_timeout=None: None))
+    monkeypatch.setattr(emb_mod.EmbeddingModel, "await_write_ready_reason",
+                        classmethod(lambda cls, budget: None))
     monkeypatch.setattr(sc, "is_supabase_enabled", lambda: True)
 
     cp = _seed_cp()
@@ -833,12 +842,16 @@ def test_mcp_delete_gates_per_target_graph(env):
         "jsonrpc": "2.0", "id": 1, "method": "tools/call",
         "params": {"name": "tortoise_delete_point",
                    "arguments": {"id": "pt_x", "graph": GA_DEFAULT}}})
-    assert denied.status_code in (200, 400, 403)
-    assert "targeted graph" in denied.text.lower(), denied.text
+    denied_res = _parse_mcp_result(denied)
+    assert denied_res.get("isError") is True, denied_res
+    assert "cannot delete" in denied.text.lower(), denied.text
+    assert "deletable graphs" in denied.text.lower(), denied.text
+    assert GA_CUSTOM in denied.text, denied.text
     allowed = mcp_tc.post("/mcp", json={
         "jsonrpc": "2.0", "id": 2, "method": "tools/call",
         "params": {"name": "tortoise_delete_point",
                    "arguments": {"id": "pt_x", "graph": GA_CUSTOM}}})
+    assert "cannot delete" not in allowed.text.lower(), allowed.text
     assert "targeted graph" not in allowed.text.lower(), allowed.text
 
 
@@ -1185,9 +1198,10 @@ def test_mcp_delete_gate_checks_the_resolved_target_graph(env, monkeypatch):
         "params": {"name": "tortoise_delete_point",
                    "arguments": {"id": "pt_nope", "graph": GA_CUSTOM}},
     })
-    assert "delete" in denied.text.lower() and (
-        "targeted graph" in denied.text.lower()
-        or "required capability" in denied.text.lower()), denied.text
+    denied_res = _parse_mcp_result(denied)
+    assert denied_res.get("isError") is True, denied_res
+    assert "cannot delete" in denied.text.lower(), denied.text
+    assert GA_DEFAULT in denied.text, denied.text
 
     assert [row["outcome"] for row in audit] == ["denied"]
     assert audit[0]["acting_for_user_id"] == ADMIN_A
@@ -2685,3 +2699,195 @@ def test_pause_resume_oauth_agent_preserves_distinct_live_session_scopes(env):
     assert set(rw_rt["scope"].split()) == {"mcp:read", "mcp:write", "offline_access"}
     assert oauth.resolve_oauth_access_token(cp, ro_token)["agent_capabilities"] == ["read"]
     assert oauth.resolve_oauth_access_token(cp, rw_token)["agent_capabilities"] == ["read", "write"]
+
+
+def test_omitted_graph_delete_preview_discloses_resolved_custom_graph(env):
+    """When a restricted credential omits `graph` and auto-targets a custom
+    graph, graph_resolution disclosure must report that custom graph — never
+    `default` / `workspace-default`."""
+    from tortoise import mcp_server as ms
+
+    _, mcp_tc, cp, _ = env
+    # Seed an entity inside GA_CUSTOM so dry-run preview resolves real data
+    # from the custom graph (not the default graph).
+    seed_tok = _access_token_fixture("s")
+    _seed_oauth_token(cp, user_id=ADMIN_A, token=seed_tok,
+                      scope="mcp:read mcp:write mcp:delete")
+    _seed_grant(cp, kind="oauth", org_id=ORG_A, user_id=ADMIN_A,
+                client_id=CLIENT_ID, capabilities=["read", "write", "delete"],
+                graph_scope={"mode": "selected", "graphs": {
+                    GA_CUSTOM: ["read", "write", "delete"]}})
+    mcp_tc.headers.update(_mcp_headers(seed_tok))
+    created = _assert_mcp_tool_succeeded(mcp_tc.post("/mcp", json={
+        "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+        "params": {"name": "tortoise_create_entity", "arguments": {
+            "type": "object",
+            "name": "custom-only-entity-" + secrets.token_hex(4)}},
+    }))
+    ent_id = (created.get("structuredContent") or {}).get("node", {}).get("id")
+    assert isinstance(ent_id, str) and ent_id, created
+    # Ordinary write omitting `graph` discloses the sole writable custom graph.
+    create_disc = ((created.get("_meta") or {}).get("tortoise") or {}).get(
+        "graph_resolution")
+    assert create_disc == {
+        "graph": GA_CUSTOM,
+        "requested": None,
+        "omitted": True,
+        "source": "credential-scope",
+    }, created
+
+    # Delete-only-on-custom credential calling tortoise_delete_knowledge with
+    # dry_run=True and omitted `graph` executes against GA_CUSTOM and reports
+    # GA_CUSTOM (not "default" / "workspace-default").
+    del_tok = _access_token_fixture("d")
+    _seed_oauth_token(cp, user_id=OWNER_A, token=del_tok,
+                      scope="mcp:read mcp:delete")
+    _seed_grant(cp, kind="oauth", org_id=ORG_A, user_id=OWNER_A,
+                client_id=CLIENT_ID, capabilities=["read", "delete"],
+                graph_scope={"mode": "selected", "graphs": {
+                    GA_CUSTOM: ["read", "delete"]}})
+    mcp_tc.headers.update(_mcp_headers(del_tok))
+    preview = _assert_mcp_tool_succeeded(mcp_tc.post("/mcp", json={
+        "jsonrpc": "2.0", "id": 2, "method": "tools/call",
+        "params": {"name": "tortoise_delete_knowledge", "arguments": {
+            "id": ent_id, "dry_run": True}},
+    }))
+    sc = preview.get("structuredContent") or {}
+    assert sc.get("dry_run") is True, preview
+    assert sc.get("id") == ent_id or sc.get("target_id") == ent_id or (
+        ent_id in json.dumps(sc)), preview
+    disc = ((preview.get("_meta") or {}).get("tortoise") or {}).get(
+        "graph_resolution")
+    assert disc == {
+        "graph": GA_CUSTOM,
+        "requested": None,
+        "omitted": True,
+        "source": "credential-scope",
+        "preview": True,
+    }, preview
+    disclosure_text = preview["content"][-1]["text"]
+    assert GA_CUSTOM in disclosure_text, disclosure_text
+    assert "not the workspace default" in disclosure_text, disclosure_text
+    assert "preview" in disclosure_text.lower(), disclosure_text
+
+    # Complement: when a custom-bound credential's resolved plan switches to
+    # the default row, disclosure reports workspace-default.
+    tokens = [ma._current_org_id.set(ORG_A),
+              ma._current_graph_id.set(GA_CUSTOM)]
+    try:
+        info = ms._graph_disclosure(
+            None, resolved_plan={"kind": "default", "stable_id": GA_DEFAULT})
+    finally:
+        ma._current_graph_id.reset(tokens[1])
+        ma._current_org_id.reset(tokens[0])
+    assert info == {
+        "graph": "default",
+        "requested": None,
+        "omitted": True,
+        "source": "workspace-default",
+    }, info
+
+
+def test_write_only_graphs_do_not_interfere_with_delete_targeting(env):
+    """Write-only graphs must neither block omitted-graph delete auto-targeting
+    nor appear in `Deletable graphs:` refusal hints."""
+    _, mcp_tc, cp, _ = env
+    ga_drafts = "g_17583adrafts0003"
+    ga_archive = "g_17583aarchiv0004"
+    cp.tables["graphs"].extend([
+        {"id": ga_drafts, "org_id": ORG_A, "name": "drafts",
+         "kind": "custom", "status": "active",
+         "namespace": f"org_{ORG_A}_{ga_drafts}"},
+        {"id": ga_archive, "org_id": ORG_A, "name": "archive",
+         "kind": "custom", "status": "active",
+         "namespace": f"org_{ORG_A}_{ga_archive}"},
+    ])
+
+    # Seed an entity in `work` (GA_CUSTOM).
+    seed_tok = _access_token_fixture("w")
+    _seed_oauth_token(cp, user_id=OWNER_A, token=seed_tok,
+                      scope="mcp:read mcp:write mcp:delete")
+    _seed_grant(cp, kind="oauth", org_id=ORG_A, user_id=OWNER_A,
+                client_id=CLIENT_ID, capabilities=["read", "write", "delete"],
+                graph_scope={"mode": "all"})
+    mcp_tc.headers.update(_mcp_headers(seed_tok))
+    created = _assert_mcp_tool_succeeded(mcp_tc.post("/mcp", json={
+        "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+        "params": {"name": "tortoise_create_entity", "arguments": {
+            "graph": GA_CUSTOM,
+            "type": "object",
+            "name": "work-target-" + secrets.token_hex(4)}},
+    }))
+    ent_id = (created.get("structuredContent") or {}).get("node", {}).get("id")
+    assert isinstance(ent_id, str) and ent_id, created
+
+    # Grant Read/Delete on `work` and Read/Write on `drafts`, neither on default.
+    tok = _access_token_fixture("t")
+    _seed_oauth_token(cp, user_id=ADMIN_A, token=tok,
+                      scope="mcp:read mcp:write mcp:delete")
+    _seed_grant(cp, kind="oauth", org_id=ORG_A, user_id=ADMIN_A,
+                client_id=CLIENT_ID, capabilities=["read", "write", "delete"],
+                graph_scope={"mode": "selected", "graphs": {
+                    GA_CUSTOM: ["read", "delete"],
+                    ga_drafts: ["read", "write"]}})
+    mcp_tc.headers.update(_mcp_headers(tok))
+
+    # 1. Omitting `graph` auto-targets `work` cleanly (not ambiguous with `drafts`).
+    auto_del = _assert_mcp_tool_succeeded(mcp_tc.post("/mcp", json={
+        "jsonrpc": "2.0", "id": 2, "method": "tools/call",
+        "params": {"name": "tortoise_delete_knowledge", "arguments": {
+            "id": ent_id, "dry_run": True}},
+    }))
+    disc = ((auto_del.get("_meta") or {}).get("tortoise") or {}).get(
+        "graph_resolution")
+    assert disc == {
+        "graph": GA_CUSTOM,
+        "requested": None,
+        "omitted": True,
+        "source": "credential-scope",
+        "preview": True,
+    }, auto_del
+
+    # 2. Explicitly targeting `drafts` refuses deletion and lists only `work`.
+    denied_drafts = _parse_mcp_result(mcp_tc.post("/mcp", json={
+        "jsonrpc": "2.0", "id": 3, "method": "tools/call",
+        "params": {"name": "tortoise_delete_knowledge", "arguments": {
+            "id": ent_id, "dry_run": True, "graph": "drafts"}},
+    }))
+    assert denied_drafts.get("isError") is True, denied_drafts
+    drafts_msg = denied_drafts["content"][0]["text"]
+    assert "cannot delete" in drafts_msg.lower(), drafts_msg
+    assert "deletable graphs:" in drafts_msg.lower(), drafts_msg
+    hint_part = drafts_msg.lower().split("deletable graphs:", 1)[1]
+    assert GA_CUSTOM in hint_part, drafts_msg
+    assert ga_drafts not in hint_part and "drafts" not in hint_part, drafts_msg
+
+    # 3. With two deletable graphs + write-only `drafts`, ambiguity refusal
+    # and explicit-default refusal list ONLY the deletable graphs, never `drafts`.
+    _seed_grant(cp, kind="oauth", org_id=ORG_A, user_id=ADMIN_A,
+                client_id=CLIENT_ID, capabilities=["read", "write", "delete"],
+                graph_scope={"mode": "selected", "graphs": {
+                    GA_CUSTOM: ["read", "delete"],
+                    ga_archive: ["read", "delete"],
+                    ga_drafts: ["read", "write"]}})
+    ambig = _parse_mcp_result(mcp_tc.post("/mcp", json={
+        "jsonrpc": "2.0", "id": 4, "method": "tools/call",
+        "params": {"name": "tortoise_delete_knowledge", "arguments": {
+            "id": ent_id, "dry_run": True}},
+    }))
+    assert ambig.get("isError") is True, ambig
+    ambig_msg = ambig["content"][0]["text"]
+    assert "not deletable" in ambig_msg.lower(), ambig_msg
+    assert GA_CUSTOM in ambig_msg and ga_archive in ambig_msg, ambig_msg
+    assert ga_drafts not in ambig_msg and "drafts" not in ambig_msg.lower(), ambig_msg
+
+    explicit_def = _parse_mcp_result(mcp_tc.post("/mcp", json={
+        "jsonrpc": "2.0", "id": 5, "method": "tools/call",
+        "params": {"name": "tortoise_delete_knowledge", "arguments": {
+            "id": ent_id, "dry_run": True, "graph": "default"}},
+    }))
+    assert explicit_def.get("isError") is True, explicit_def
+    def_msg = explicit_def["content"][0]["text"]
+    assert "cannot delete" in def_msg.lower(), def_msg
+    assert GA_CUSTOM in def_msg and ga_archive in def_msg, def_msg
+    assert ga_drafts not in def_msg and "drafts" not in def_msg.lower(), def_msg
