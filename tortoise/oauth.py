@@ -1555,11 +1555,6 @@ def _validate_consent_graph_selection(
                 snapshot, caps, allowed_graph_ids=allowed_graphs,
                 org_graphs=org_graphs):
             return frozenset(caps), {"mode": "all"}
-        from tortoise.key_permissions import MAX_READ_GRAPH_IDS
-        if len(snapshot["graphs"]) > MAX_READ_GRAPH_IDS:
-            raise OAuthError(
-                400, "invalid_request",
-                f"Select at most {MAX_READ_GRAPH_IDS} graphs, or select all graphs.")
         return frozenset(caps), snapshot
     org_graphs_by_id = {g["graph_id"]: g for g in org_graphs}
     union: set[str] = set()
@@ -1586,11 +1581,6 @@ def _validate_consent_graph_selection(
             normalized, caps, allowed_graph_ids=allowed_graphs,
             org_graphs=org_graphs):
         return frozenset(caps), {"mode": "all"}
-    from tortoise.key_permissions import MAX_READ_GRAPH_IDS
-    if len(normalized["graphs"]) > MAX_READ_GRAPH_IDS:
-        raise OAuthError(
-            400, "invalid_request",
-            f"Select at most {MAX_READ_GRAPH_IDS} graphs, or select all graphs.")
     effective = _agent_perm.normalize_actions(caps & union)
     return frozenset(effective), normalized
 

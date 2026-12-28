@@ -2510,12 +2510,13 @@ def test_pause_resume_legacy_admin_key_preserves_key_management_access(env):
     assert after["legacy_full_access"] is True
 
 
-def test_graph_selection_enforces_50_graph_policy_limit(env):
-    api_tc, _, cp, _ = env
+def test_large_workspace_over_50_graphs_supports_oauth_and_personal_keys(env):
+    api_tc, mcp_tc, cp, _ = env
     from tortoise.key_permissions import (
         MAX_READ_GRAPH_IDS,
         normalize_credential_policy,
     )
+    from tortoise.supabase_control import resolve_api_key
 
     existing = {g["id"] for g in cp.tables["graphs"] if g["org_id"] == ORG_A}
     extra_ids = []
@@ -2543,40 +2544,74 @@ def test_graph_selection_enforces_50_graph_policy_limit(env):
                       client_id=CLIENT_ID, capabilities=["read", "write"],
                       graph_scope={"mode": "all"})
 
-    # 50 graphs succeeds and resolves cleanly.
-    ok50 = api_tc.patch(
+    # 51 selected graphs (> 50 api_keys column bound) saves, normalizes, and
+    # authenticates cleanly over MCP without failing policy normalization.
+    ok51 = api_tc.patch(
         f"/v1/me/agents/{aid}",
         json={"graph_scope": {"mode": "selected",
-                              "graphs": {g: ["read"] for g in all_gids[:MAX_READ_GRAPH_IDS]}}})
-    assert ok50.status_code == 200, ok50.text
-    resolved50 = oauth.resolve_oauth_access_token(cp, live_token)
-    assert resolved50 is not None
-    assert len(normalize_credential_policy(resolved50).read_graph_ids) == MAX_READ_GRAPH_IDS
+                              "graphs": {g: ["read", "write"]
+                                         for g in all_gids[:MAX_READ_GRAPH_IDS + 1]}}})
+    assert ok51.status_code == 200, ok51.text
+    resolved51 = oauth.resolve_oauth_access_token(cp, live_token)
+    assert resolved51 is not None
+    policy51 = normalize_credential_policy(resolved51)
+    assert len(policy51.read_graph_ids) == MAX_READ_GRAPH_IDS + 1
+    assert len(policy51.write_graph_ids) == MAX_READ_GRAPH_IDS + 1
+    mcp_res = mcp_tc.post("/mcp", headers=_mcp_headers(live_token), json={
+        "jsonrpc": "2.0", "id": 1, "method": "tools/list"})
+    assert mcp_res.status_code == 200, mcp_res.text
 
-    # 51 graphs (strict subset > MAX_READ_GRAPH_IDS) fails cleanly with 400.
-    bad51 = api_tc.patch(
-        f"/v1/me/agents/{aid}",
-        json={"graph_scope": {"mode": "selected",
-                              "graphs": {g: ["read"] for g in all_gids[:MAX_READ_GRAPH_IDS + 1]}}})
-    assert bad51.status_code == 400, bad51.text
-
-    # Same 51-graph rejection on OAuth consent.
-    _, challenge = _pkce()
-    with pytest.raises(oauth.OAuthError) as exc:
-        oauth.issue_auth_code(
-            cp, client_id=CLIENT_ID, user_id=ADMIN_A, base=TEST_BASE,
-            redirect_uri=REDIRECT, code_challenge=challenge, state="lim",
-            scope="mcp:read", resource=None,
-            graph_scope={"mode": "selected",
-                         "graphs": {g: ["read"] for g in all_gids[:MAX_READ_GRAPH_IDS + 1]}})
-    assert exc.value.status == 400
-    assert exc.value.error == "invalid_request"
-
-    # Selecting all 52 graphs collapses to mode="all" and works.
+    # Selecting all 52 graphs collapses to mode="all".
     ok_all = api_tc.patch(
         f"/v1/me/agents/{aid}",
         json={"graph_scope": {"mode": "selected",
                               "graphs": {g: ["read", "write"] for g in all_gids}}})
     assert ok_all.status_code == 200, ok_all.text
     assert ok_all.json()["agent"]["graph_scope"] == {"mode": "all"}
-    assert oauth.resolve_oauth_access_token(cp, live_token) is not None
+
+    # Existing unbound personal key with selected Read + org-wide Write resolves
+    # and normalizes cleanly across all 52 graphs.
+    key_rw = _api_key_fixture("q")
+    _seed_key(cp, key_id="key-52-rw", plaintext=key_rw, owner_user_id=ADMIN_A,
+              scopes=["graphs:read", "graphs:write"])
+    krow_rw = next(r for r in cp.tables["api_keys"] if r["id"] == "key-52-rw")
+    krow_rw["read_scope_mode"] = "selected"
+    krow_rw["read_graph_ids"] = [GA_DEFAULT]
+    resolved_rw = resolve_api_key(cp, key_rw)
+    assert resolved_rw is not None
+    policy_rw = normalize_credential_policy(resolved_rw)
+    assert policy_rw.read_graph_ids == frozenset({GA_DEFAULT})
+    assert len(policy_rw.write_graph_ids) == MAX_READ_GRAPH_IDS + 2
+
+    # Unbound personal key with selected Read + org-wide Delete can be paused
+    # and have its capabilities patched in a 52-graph workspace.
+    key_rd = _api_key_fixture("r")
+    _seed_key(cp, key_id="key-52-rd", plaintext=key_rd, owner_user_id=ADMIN_A,
+              scopes=["graphs:read", "graphs:delete_content"])
+    krow_rd = next(r for r in cp.tables["api_keys"] if r["id"] == "key-52-rd")
+    krow_rd["read_scope_mode"] = "selected"
+    krow_rd["read_graph_ids"] = [GA_DEFAULT]
+    aid_rd = ap.agent_id_for(
+        kind="api_key", org_id=ORG_A, user_id=ADMIN_A,
+        credential_id="key-52-rd")
+    paused_rd = api_tc.patch(f"/v1/me/agents/{aid_rd}", json={"status": "paused"})
+    assert paused_rd.status_code == 200, paused_rd.text
+    caps_rd = api_tc.patch(
+        f"/v1/me/agents/{aid_rd}", json={"capabilities": ["read", "delete"]})
+    assert caps_rd.status_code == 200, caps_rd.text
+
+    # Non-agent API keys still enforce the 50-graph read/write policy bound.
+    with pytest.raises(ValueError, match="more than 50 graphs"):
+        normalize_credential_policy({
+            "key_id": "k-plain",
+            "scopes": ["graphs:read"],
+            "read_scope_mode": "selected",
+            "read_graph_ids": all_gids[:MAX_READ_GRAPH_IDS + 1],
+        })
+    with pytest.raises(ValueError, match="more than 50 graphs"):
+        normalize_credential_policy({
+            "key_id": "k-plain",
+            "scopes": ["graphs:write"],
+            "write_scope_mode": "selected",
+            "write_graph_ids": all_gids[:MAX_READ_GRAPH_IDS + 1],
+        })

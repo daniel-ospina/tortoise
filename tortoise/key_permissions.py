@@ -51,6 +51,8 @@ def _valid_graph_id(value: Any, *, field: str) -> str:
 def normalize_read_scope_fields(
     read_scope_mode: Any,
     read_graph_ids: Any,
+    *,
+    max_ids: int | None = MAX_READ_GRAPH_IDS,
 ) -> tuple[str, list[str]]:
     """Validate and canonicalize the stored read-scope fields.
 
@@ -76,9 +78,9 @@ def normalize_read_scope_fields(
             continue
         seen.add(raw)
         out.append(raw)
-    if len(out) > MAX_READ_GRAPH_IDS:
+    if max_ids is not None and len(out) > max_ids:
         raise ValueError(
-            f"read_graph_ids carries more than {MAX_READ_GRAPH_IDS} graphs"
+            f"read_graph_ids carries more than {max_ids} graphs"
         )
     if read_scope_mode in ("legacy", "all") and out:
         raise ValueError(
@@ -90,9 +92,13 @@ def normalize_read_scope_fields(
 def _mapping_read_scope(org: Mapping[str, Any]) -> tuple[str, list[str]]:
     # Absent fields are the pre-Wave-1A legacy shape. A present-but-null or
     # malformed value is invalid (never silently widened to legacy/all).
+    # Agent-scoped credentials derive read_graph_ids from JSONB agent_grants
+    # (already bounded by the org's active graphs) rather than the 50-entry
+    # api_keys column input bound.
     raw_mode = org.get("read_scope_mode", "legacy")
     raw_ids = org.get("read_graph_ids", [])
-    return normalize_read_scope_fields(raw_mode, raw_ids)
+    max_ids = None if org.get("agent_scoped") else MAX_READ_GRAPH_IDS
+    return normalize_read_scope_fields(raw_mode, raw_ids, max_ids=max_ids)
 
 
 def _mapping_scopes(org: Mapping[str, Any]) -> list[str]:
@@ -174,7 +180,7 @@ def normalize_credential_policy(org: Mapping[str, Any]) -> EffectiveKeyPolicy:
                 f"write_graph_ids must be a list of strings, got {type(raw_wids).__name__}")
         for raw in raw_wids:
             write_set.add(_valid_graph_id(raw, field="write_graph_ids"))
-        if len(write_set) > MAX_READ_GRAPH_IDS:
+        if not org.get("agent_scoped") and len(write_set) > MAX_READ_GRAPH_IDS:
             raise ValueError(
                 f"write_graph_ids carries more than {MAX_READ_GRAPH_IDS} graphs")
         if raw_wmode in ("all", "none") and write_set:

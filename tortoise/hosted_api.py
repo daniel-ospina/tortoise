@@ -71677,11 +71677,6 @@ def _patch_connected_agent_sync(cp, user_id: str, agent_id: str,
             kept = [a for a in ap.ACTIONS if a in new_caps and a in acts]
             if kept:
                 clamped[gid] = kept
-        from tortoise.key_permissions import MAX_READ_GRAPH_IDS
-        if len(clamped) > MAX_READ_GRAPH_IDS:
-            return "bad_request", (
-                f"Select at most {MAX_READ_GRAPH_IDS} graphs, "
-                "or select all graphs.")
         new_scope = ap.apply_space_ceiling(
             {"mode": "selected", "graphs": clamped}, None, new_scope.get("spaces"))
     new_status = status_req or agent.get("status") or "active"
