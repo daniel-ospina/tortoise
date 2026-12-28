@@ -748,18 +748,41 @@ def _tokenise(text: object) -> list[str]:
 #: with case intact. Used ONLY by the cross-document mention test, where the case is
 #: the evidence that the word is a PROPER NOUN and therefore a name rather than the
 #: ordinary noun it spells (`#15701` review): a lowercased fold made a one-word
-#: container name match any use of that word in prose.
-_CASED_TOKEN_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9'\-]+")
+#: container name match any use of that word in prose. ⛔ ONE-CHARACTER tokens are
+#: kept (no trailing `'`/`-`): dropping them collapsed a name whose tokens are
+#: initials onto its surname — stored `J.P. Morgan` tokenised to `['Morgan']` and so
+#: matched "We use Morgan Stanley …", a false write.
+_CASED_TOKEN_RE = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9'\-]*[A-Za-z0-9])?")
+
+
+def _cased_token_spans(text: object) -> list[tuple[str, int, int]]:
+    """The cased tokens with their source offsets.
+
+    ⛔ Typographic apostrophes fold to ASCII first, as on every other token path here —
+    otherwise `Acme’s Suite` and `Acme's Suite` are different token streams and the
+    cross-document link silently never proposes (`#15701`). The fold is a 1:1
+    character map, so the offsets stay source offsets.
+    """
+    s = _fold_apostrophes(str(text or ""))
+    return [(m.group(0), m.start(), m.end()) for m in _CASED_TOKEN_RE.finditer(s)]
+
+
+def _fold_apostrophes(raw: str) -> str:
+    """Typographic apostrophes to ASCII — a 1:1 map, so offsets survive."""
+    if not raw.isascii() and _APOSTROPHE_RE.search(raw):
+        return raw.translate(_APOSTROPHES)
+    return raw
 
 
 def _cased_tokens(text: object) -> list[str]:
     """Punctuation-dropping, function-word-keeping, CASE-KEEPING tokens."""
-    return _CASED_TOKEN_RE.findall(str(text or ""))
+    return [token for token, _s, _e in _cased_token_spans(text)]
 
 
 #: Sentence terminators + line breaks — the boundary a capital stops being evidence
-#: across. Declared, and deliberately narrow: it splits, it does not parse.
-_SENTENCE_SPLIT_RE = re.compile(r"[.!?;]+|\n+")
+#: across. The split itself is :func:`_split_sentences` (decimals / abbreviations /
+#: initials protected, CJK and Arabic terminators included) — one splitter, so the
+#: mention gate and the cue readers can never disagree about where a sentence ends.
 
 
 def _sentence_tokens(text: object) -> list[list[str]]:
@@ -773,7 +796,7 @@ def _sentence_tokens(text: object) -> list[list[str]]:
     stop from forming a contiguous run ("We benchmarked Acme. Corp shipped …").
     """
     out: list[list[str]] = []
-    for chunk in _SENTENCE_SPLIT_RE.split(str(text or "")):
+    for chunk, _delimiter in _split_sentences(text):
         tokens = _cased_tokens(chunk)
         if tokens:
             out.append(tokens)
@@ -3116,7 +3139,12 @@ _SENT_PROTECT_RE = re.compile(
     r"(?<=\d)\.(?=\d)"
     r"|\b(?:Inc|Ltd|Co|Corp|vs|Dr|Mr|Mrs|Ms|St|etc)\."
     r"|\b[ei]\.g\."
-    r"|\b[ei]\.e\.",
+    r"|\b[ei]\.e\."
+    # Two or more single-letter initials (`H.B. Fuller`) — the dot is not a sentence
+    # end. ONE initial is deliberately NOT protected: it is indistinguishable from a
+    # one-letter sentence-final word, and protecting it would make the next sentence's
+    # opening capital read as a proper noun again (`#15701`).
+    r"|\b(?:[A-Za-z]\.){2,}",
     re.IGNORECASE,
 )
 _SENT_SPLIT_RE = re.compile(
@@ -3839,9 +3867,6 @@ class _EvidenceIndex:
         return self.continuations[key]
 
 
-#: Characters the sentence splitter breaks on — a token run may not cross one.
-_SENTENCE_BREAK_CHARS = frozenset(".!?;\n")
-
 #: Folded token pattern for the punctuation-tolerant span lookup. Unlike
 #: `_TOKEN_RE` (a cue tokeniser), it must keep EVERY token of a name, including
 #: single-character and non-ASCII ones, or "Tier 1" would match "Tier 2" and
@@ -3855,30 +3880,46 @@ def _endpoint_spans_by_tokens(unit: str, name: str) -> list[tuple[int, int]]:
     ⛔ `_norm_anchor_key` KEEPS punctuation, so a stored `Acme, Inc.` has no
     punctuation-folded span in "Acme Inc ships …" even though the mention gate
     (which tokenises, dropping punctuation) admitted the pair — and the pair then
-    held as "missing endpoint" before any chooser was asked (`#15701`). Locate
-    a contiguous token run of EVERY name token, never letting a run cross a
-    sentence break.
+    held as "missing endpoint" before any chooser was asked (`#15701`). Locate a
+    contiguous token run of EVERY name token, one sentence chunk at a time so a
+    run can never cross a sentence break.
     """
-    text = str(unit or "")
+    # `_SPAN_TOKEN_RE` holds an ASCII `'` inside a token, so typographic apostrophes
+    # fold to ASCII first (a 1:1 map: the offsets stay source offsets).
+    text = _fold_apostrophes(str(unit or ""))
+    name_text = _fold_apostrophes(str(name or ""))
     wanted = [
         _normalize_width_and_fold(match.group(0))
-        for match in _SPAN_TOKEN_RE.finditer(str(name or ""))
+        for match in _SPAN_TOKEN_RE.finditer(name_text)
     ]
     if not wanted:
         return []
-    tokens = [
-        (_normalize_width_and_fold(match.group(0)), match.start(), match.end())
-        for match in _SPAN_TOKEN_RE.finditer(text)
-    ]
     span = len(wanted)
     spans: list[tuple[int, int]] = []
-    for start in range(len(tokens) - span + 1):
-        run = tokens[start:start + span]
-        if [token for token, _s, _e in run] != wanted:
-            continue
-        if any(ch in text[run[0][1] : run[-1][2]] for ch in _SENTENCE_BREAK_CHARS):
-            continue
-        spans.append((run[0][1], run[-1][2]))
+    offset = 0
+    for chunk, delimiter in _split_sentences(text):
+        tokens = [
+            (_normalize_width_and_fold(match.group(0)), match.start(), match.end())
+            for match in _SPAN_TOKEN_RE.finditer(chunk)
+        ]
+        for start in range(len(tokens) - span + 1):
+            run = tokens[start:start + span]
+            if [token for token, _s, _e in run] != wanted:
+                continue
+            spans.append((offset + run[0][1], offset + run[-1][2]))
+        offset += len(chunk) + len(delimiter)
+    return spans
+    span = len(wanted)
+    spans: list[tuple[int, int]] = []
+    offset = 0
+    for chunk, delimiter in _split_sentences(unit):
+        tokens = _cased_token_spans(chunk)
+        for start in range(len(tokens) - span + 1):
+            run = tokens[start:start + span]
+            if [token for token, _s, _e in run] != wanted:
+                continue
+            spans.append((offset + run[0][1], offset + run[-1][2]))
+        offset += len(chunk) + len(delimiter)
     return spans
 
 
