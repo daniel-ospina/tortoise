@@ -190,7 +190,7 @@ tortoise mine-conversation tests/sample_transcript.txt \
 tortoise mine-docs --dir ~/notes --db "$TORTOISE_DB_URI" --repo acme/docs
 ```
 
-Extracted claims land as `draft` Points so you can review and promote them via `tortoise_update_knowledge(id, props={"status": "live"})` or `tortoise_refresh_confidence(scope="promote", point_id=...)`.
+Extracted claims land as `draft` Points so you can review and promote them via `tortoise_admin_tool(name="update_entity", arguments={"id": id, "props": {"status": "live"}})`.
 
 Over local stdio MCP, you can also ingest single transcripts with `tortoise_write_tool(name="capture_session", arguments={"conversation": ..., "source_id": ...})`; bulk directory mining is CLI-only.
 

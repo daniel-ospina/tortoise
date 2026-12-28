@@ -2363,8 +2363,11 @@ def get_tool_by_name() -> dict[str, ToolDefinition]:
 #: opposite in its own body, and each rejects a graph-BOUND key outright
 #: (`_reject_graph_bound_mcp_org_surface`), so `workspace-default` is the only
 #: arm they can be on and the disclosure is true unconditionally:
-#:   * `tortoise_onboarding_github_index` — "indexes into the DEFAULT graph".
-#:   * `tortoise_manage_sources` — a `source` **enable** of a GITHUB source
+#:   * `configure_workspace_source` — a GitHub/recording branch writes graph data
+#:     into the DEFAULT graph (and rejects a graph-bound key); list/connect and
+#:     `agent_sessions` stay silent.
+#:   * historical pre-v2 members `tortoise_onboarding_github_index` /
+#:     `tortoise_manage_sources` — a `source` **enable** of a GITHUB source
 #:     starts the index job that writes into that same default graph. The seam
 #:     gates on that PAIR (`enable` + a `connection == "github"` source), not on
 #:     `action != "list"`: `disable`, and both `agent_sessions` directions, write
@@ -2910,7 +2913,7 @@ def _apply_groups(entries: list[ToolDefinition]) -> list[ToolDefinition]:
 # three risk-tier dispatchers; its definitions live in `tortoise/mcp_v2.py`.
 #
 # The pre-v2 names (29 live + 83 retired shims) are a CLEAN BREAK: no
-# compatibility shim answers them. `mcp_server._RemovedToolTransform` returns a
+# compatibility shim answers them. `mcp_server._MCPV2Transform` returns a
 # crisp actionable error naming the replacement and asking the client to refresh
 # its tool list.
 from tortoise.mcp_v2 import CORE_DESCRIPTIONS as _V2_CORE_DESCRIPTIONS  # noqa: E402

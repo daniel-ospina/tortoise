@@ -120,11 +120,11 @@ person managing their own account).
 | 36 | `bulk_delete_knowledge` | Bulk delete by selector with explicit dry_run | — (SDK-only) | builder |
 | 37 | `bulk_retract_knowledge` | Bulk retract/invalidate with per-ID status | — (SDK-only) | builder |
 
-> **Row 28's delivery approval (#10015).** `get_organisation_account` — *read the account and
+> **Row 24's delivery approval (#10015).** `get_organisation_account` — *read the account and
 > the plan it is on* — is approved to be **implemented**, with the plan's used count and limit
 > on its reply, by **daniel-ospina** on **2026-11-14**, recorded at
 > [#10015 comment `6863608333`](https://github.com/daniel-ospina/tortoise/issues/10015#issuecomment-6863608333).
-> No new name enters the surface: row 28 already **is** the name, so this delivers it rather than
+> No new name enters the surface: row 24 already **is** the name, so this delivers it rather than
 > adding to it. Two things are **not** approved and stay refused: `org_list` (or any scoped
 > account list — the 2026-10-25 ruling removed the unscoped one) and a `graph_count` name (its
 > logic survives as the internal `_graph_count`). `config/surface-manifest.yml`'s
@@ -132,11 +132,11 @@ person managing their own account).
 
 **37 methods** against **8** served MCP tools today.
 
-**Rows 41–42 amendment (2026-12-22, #16915).** `bulk_delete_knowledge` and
+**Rows 36–37 amendment (2026-12-22, #16915).** `bulk_delete_knowledge` and
 `bulk_retract_knowledge` are approved by **daniel-ospina** for the **public SDK only** —
 deliberately **not** added to the MCP tool surface (agents needing bulk delete/retract
 consult the SDK docs). The approved SDK target grows **40 → 42** (**41** public methods
-on `TortoiseSDK` plus row 1 `Tortoise(...)`); the MCP target at that pre-v2 amendment was **29** tools; the v2 clean break later moved it to 8 core tools + deferred toolsets. **MCP: 8 core tools** (26 at the 2026-09-21 ruling; 27 since #3540; 28 since #15195, 2026-12-07; 29 since #15147 S9's `tortoise_rank_options` merged on top of it) — every row except the tenancy block (28–39), `write_knowledge_batch`
+on `TortoiseSDK` plus row 1 `Tortoise(...)`); the MCP target at that pre-v2 amendment was **29** tools; the v2 clean break later moved it to 8 core tools + deferred toolsets. **MCP: 8 core tools** (26 at the 2026-09-21 ruling; 27 since #3540; 28 since #15195, 2026-12-07; 29 since #15147 S9's `tortoise_rank_options` merged on top of it) — every row except the tenancy block (24–35), `write_knowledge_batch`
 (builder-only, 13) and the constructor/`close` (1–2) — **plus row 30**, `update_memory_graph`,
 which is inside the tenancy block but is the one tenancy method with an MCP twin, because the
 owner's 2026-09-21 ruling kept the `graph_set_recording` tool. 40 − 12 − 1 − 2 + 1 = 26. That
@@ -147,7 +147,7 @@ switches it retires were not target tools — #15195 (2026-12-07) added the choi
 of the two latter doors has an SDK twin at all (each is served by a private seam — `_choice_set_write`
 and `_rank_options` — so no public method is minted), so both are declared in the MCP-only table
 below. The **served** surface moved the other way **at the #3540 ruling**, **82 → 81**; at this head
-at the v2 clean break it is **8 live core tools + 25 deferred toolsets and 0 retired-forward shims** (`config/surface-manifest.yml` pins `tools: 8`, `retired: 0`).
+at the v2 clean break it is **8 live core tools + 25 deferred tools across 4 toolsets and 0 retired-forward shims** (`config/surface-manifest.yml` pins `tools: 8`, `retired: 0`).
 
 > **Every name here is a target, not a description of today.** Only **four** of the 40 exist in the
 > current SDK (`create_entity`, `get_entity`, `approve_merge`, `close`). The MCP column names the *target* tool. None of the **29** target tools exists verbatim — every registered MCP tool carries a `tortoise_` prefix — and only **6** (`create_entity`, `get_entity`, `approve_merge`, `graph_set_recording`, `manage_sources`, `choices` ← `tortoise_choices`) have a prefixed equivalent. The other **23** have neither — no target name matches a served name verbatim.

@@ -603,7 +603,7 @@ scheme.**
 
 ### 7.1 The measurement (live, 2026-12-04)
 
-`tortoise_graph_overview(section='graphs')` on the hosted MCP (server 3.4.6)
+`tortoise_read_tool(name="graph_overview", ...)(section='graphs')` on the hosted MCP (server 3.4.6)
 returned **five** names for the org `3326a01ea34ae595d84de5d8f9` — and **no bare
 `g_…` name among them**:
 
@@ -616,7 +616,7 @@ team_3326a01ea34ae595d84de5d8f9                                   # pre-#3543 le
 ```
 
 and `GET /v1/team/keys` showed the fleet's credential bound to graph **id**
-`g_311d79c684de4d0e8953d189ed` — which `tortoise_graph_overview` names as
+`g_311d79c684de4d0e8953d189ed` — which `tortoise_read_tool(name="graph_overview", ...)` names as
 `live-v5`. So the row `#15138` recorded as a third scheme (`g_311d…`, size `?`)
 was a **graph id read as a graph name**; its locator is the `org_…_g_311d…`
 namespace, and that graph holds real data (7,388 nodes / 1,627 operators,

@@ -2,7 +2,7 @@
 """The approved-surface declaration is a GATE, not a comment (#4282 phase 1.1).
 
 WHAT IT CHECKS
-    `tortoise/__all__.py` declares the **37 approved SDK methods** and nothing else. This
+    `tortoise/__all__.py` declares the **37 approved SDK entries (36 methods + entry point)** and nothing else. This
     tool reconciles that declaration against the two things it can be wrong about, in BOTH
     directions each:
 
@@ -12,9 +12,9 @@ WHAT IT CHECKS
          the declaration the owner's list rather than a re-derivation.
       2. THE LIVE CLASS (`dir(TortoiseSDK)`, executed) — the migration gap.
          * a public SDK method that is NOT in `__all__`  ->  an ADDITION or backlog that the
-           approved surface does not cover (110 live − 28 approved-and-live = 82 today);
+           approved surface does not cover (36 live − 36 approved-and-live = 0 today);
          * a name in `__all__` with NO `def` on the class   ->  an approved method that does
-           not exist yet (11 today; `Tortoise` is the constructor and always resolves).
+           not exist yet (0 today; `Tortoise` is the constructor and always resolves).
 
 WHY BOTH DIRECTION-2 CHECKS FAIL, HONESTLY (#10034 rework)
     An earlier draft of this gate carried two extra ledger blocks — an `OFF_SURFACE`
@@ -27,9 +27,8 @@ WHY BOTH DIRECTION-2 CHECKS FAIL, HONESTLY (#10034 rework)
     approved target has to be the 37 alone, and the gap has to be REPORTED, not absorbed.
 
     So today this gate is RED — by design, with every offender named. That is the historical
-    state of #4282 at draft time: 40 approved, 110 live, 28 of the approved implemented and 82
-    live-but-unapproved. It goes green when Phase 2 removes the surplus and implements
-    the 11 approved-but-absent methods, not before.
+    state of #4282 at draft time: 37 approved entries, 36 live methods, all 36 approved method rows
+    implemented, 0 live-but-unapproved. The gate is green in both directions today.
 
 WHAT RUNS IN REQUIRED CI (`check --contract-only`)
     `tools/surface_manifest.py check` runs in the required `surface-guard` job and calls

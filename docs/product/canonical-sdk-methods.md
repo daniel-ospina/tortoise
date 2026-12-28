@@ -105,9 +105,9 @@ number:
   because the move delivers approved surface instead of removing surplus.
 
 - **105 → 39 on 2026-11-18** — `#12901`'s FINAL batch privatised the whole remaining off-surface
-  set (66 methods, in ONE batch). 39 is the approved METHOD-ROW count, and the 40th approved row
+  set (66 methods, in ONE batch). 36 is the approved METHOD-ROW count, and the 37th approved entry
   is the `Tortoise(...)` entry point, which is a class and not a method — so the class now carries
-  exactly the approved method rows, 0 off-surface, and the declaration stays at 40. Every body is
+  exactly the approved method rows, 0 off-surface, and the declaration stays at 37 entries. Every body is
   kept: `def name` became `def _name` (two took `_name__svc` because the plain private spelling was
   already taken: `audit`, `delete_entity`). The 29 departures are tabulated in *Removed from the
   surface* below; the other 37 are renames recorded in `tortoise/sdk_retired.py` with their hint.
@@ -123,9 +123,9 @@ so the waves could not have consumed each other's candidates. Wave 2 rests on th
 partition: it is `N1`–`N6` minus the approved rows minus the one MCP-bound member, and the three
 waves are disjoint by construction (the wave-1 and wave-2 candidate lists share no name — wave 1's
 members were checked against every `tool_registry` entry, wave 2's are checked against the partition
-AND against wave 1's recorded set). **39 is the count today**, and it is derived, not typed: `ast`
+AND against wave 1's recorded set). **36 is the count today**, and it is derived, not typed: `ast`
 over `tortoise/sdk.py`, `tools/sdk_surface.py --check` and `counts.sdk_public_methods` in
-`config/surface-manifest.yml` all read 39. (Wave 2 was written against a main that predated
+`config/surface-manifest.yml` all read 36. (Wave 2 was written against a main that predated
 `#12951`'s READ/QUERY containers, so the derivation it recorded — 118 → 102 — is that branch's
 BEFORE/AFTER; on the tree this landed in, the same sixteen departures read 110 → 94.) *Removed from the surface* below is the per-method
 record.

@@ -271,9 +271,9 @@ draft_claims = sdk.list_knowledge(kind="claim", status="draft")
 
 Equivalent MCP calls:
 
-- Recall subgraph: `tortoise_check_confidence(recall=True, mode="subgraph", seed="01J8…", depth=2, completeness="core")`
+- Recall subgraph: `tortoise_get(id_or_url="01J8…", include_evidence=True)` or `tortoise_explore("01J8…", hops=2)`
 - Full-text / kind search (paginated via `limit` and `offset`): `tortoise_search(mode="full_text", kind="statement")`
-- List claims: `tortoise_list_knowledge(kind="claim", limit=20)`
+- List claims: `tortoise_search(query=None, kind="claim", limit=20)`
 - Ingest a document or note directly over MCP: `tortoise_ingest(text="Architecture note...", title="Design Spec")`
 - Inspect team usage: `tortoise team info` (or `GET /v1/team`)
 
@@ -300,9 +300,9 @@ Tortoise is append-only by default so provenance stays intact:
 
 | Need | MCP tool | Behavior |
 |---|---|---|
-| Replace a wrong claim with a corrected one | `tortoise_supersede_knowledge(old_id="01J8…", new_id="01J9…")` | Marks the old Point superseded, links `(new)-[:CORRECTS]->(old)`, and transfers edges according to disposition rules |
-| Permanently delete an item | `tortoise_delete_knowledge(id="01J8…", dry_run=True)` | Previews affected edges and returns a confirmation token; pass `confirmation="<token>"` to confirm permanent deletion |
-| Retract (invalidate), update metadata, or promote a draft claim | `tortoise_update_knowledge(id="01J8…", valid_until="2026-12-17")` or `props={"status": "live"}` | Retracts/invalidates a claim temporally without deleting history, updates mutable properties, or promotes a draft claim to `live` |
+| Replace a wrong claim with a corrected one | `tortoise_admin_tool(name="supersede_entity", arguments={"old_id": "01J8…", "new_id": "01J9…"})` | Marks the old Point superseded, links `(new)-[:CORRECTS]->(old)`, and transfers edges according to disposition rules |
+| Permanently delete an item | `tortoise_admin_tool(name="delete_entity", arguments={"id": "01J8…", "dry_run": True})` | Previews affected edges and returns a confirmation token; pass `confirmation="<token>"` to confirm permanent deletion |
+| Retract (invalidate), update metadata, or promote a draft claim | `tortoise_admin_tool(name="update_entity", arguments={"id": "01J8…", "props": {"validTo": "2026-12-17"}})` or `props={"status": "live"}` | Retracts/invalidates a claim temporally without deleting history, updates mutable properties, or promotes a draft claim to `live` |
 
 To correct a wrongly ingested operator, create the corrected claims and operator, then supersede the incorrect claims so the old operator becomes inert.
 
@@ -349,8 +349,8 @@ Ingest continues to work if embeddings are unavailable; retrieval falls back to 
 ## 11. Promotion & Expectation Propagation (EP)
 
 - Under `promotion_policy="gated"`, ingested Points and operators start as `draft` and remain excluded from EP belief propagation until promoted.
-- Promote draft claims with `tortoise_update_knowledge(id="01J8…", props={"status": "live"})` or `sdk.update_knowledge(id="01J8…", props={"status": "live"})`.
-- Direct entity writes such as `tortoise_create_entity(type="point", name="Service uses TLS 1.3", props={"pointKind": "statement", "status": "live"})` and automated session captures (`POST /v1/sessions`) promote claims immediately when requested.
+- Promote draft claims with `tortoise_admin_tool(name="update_entity", arguments={"id": "01J8…", "props": {"status": "live"}})` or `sdk.update_knowledge(id="01J8…", props={"status": "live"})`.
+- Direct entity writes such as `tortoise_admin_tool(name="create_entity", arguments={"type": "point", "name": "Service uses TLS 1.3", "props": {"pointKind": "statement", "status": "live"}})` and automated session captures (`POST /v1/sessions`) promote claims immediately when requested.
 - **Derived liveness:** An operator participates in EP only when at least two of its connected claims are `live` and the operator itself is `live`.
 - **Authoring guidance:** Use `kind: "statement"` for all new extracted claims, record decisions as `eventKind: "decision"` Events, keep provenance `quote` strings to ≤200 characters, and omit server-managed fields (`batch_id`, `c_cal`). When omitting `direction` on ingest connections, `NAND` defaults to unidirectional (`->`) and `IMPL` defaults to mutual (`<->`).
 

@@ -3387,9 +3387,8 @@ def _excluded_writer_writes_the_default_graph(
     themselves, and #11609 batch 1 archived `tortoise_pack_install` — the third
     member then — so both are no longer members here.)
 
-    `tortoise_manage_sources` is CONDITIONAL on its own ARGUMENTS, because only
-    one branch writes graph data; see
-    `_manage_sources_call_indexes_into_the_default_graph`.
+    `configure_workspace_source` is CONDITIONAL on its own ARGUMENTS (recording,
+    and GitHub enable), because only those branches write graph data.
     """
     if name not in _mcp_auth.GRAPH_ARGUMENT_EXCLUDED_DEFAULT_TARGET:
         return False

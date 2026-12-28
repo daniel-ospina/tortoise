@@ -70,9 +70,9 @@ THE GATE
     dropped from here) and against the live class in both directions (a public method that
     is not on the approved surface; an approved method that does not exist on the SDK).
     Both gap directions FAIL by design, and TODAY NEITHER IS OPEN: the honest reading of this
-    declaration is "40 approved, 39 live, all 39 approved METHOD rows implemented, and 0
+    declaration is "37 approved entries, 36 live methods, all 36 approved METHOD rows implemented, and 0
     live-but-unapproved" — GREEN, for the first time in the migration, because #12901's final
-    batch removed the last 66 surplus methods. (39 is the live class count; the 40th approved
+    batch removed the last 66 surplus methods. (36 is the live class count; the 37th approved
     entry is the row-1 `Tortoise(...)` constructor, which is not a method.) The two directions
     still FAIL BY DESIGN — the arms that prove it synthesize a gap — so green here means "no
     surplus, nothing missing", never "the gate is off".
@@ -89,7 +89,7 @@ THE GATE
 # exemption directive, so one exemption has one home: `__all__` here names CLASS
 # MEMBERS of `TortoiseSDK` (F822's assumption is the opposite — this module is a
 # DECLARATION, not a namespace, see WHY A MODULE AND NOT THE PACKAGE `__all__` above), and
-# its order IS the owner's document order (`docs/product/beta-sdk-surface.md` rows 1-40), so
+# its order IS the owner's document order (`docs/product/beta-sdk-surface.md` rows 1-37), so
 # sorting it (RUF022) would rewrite the transcription the gate compares against.
 # The set is reconciled by `tools/sdk_surface_declaration.py`, never by `import *`.
 

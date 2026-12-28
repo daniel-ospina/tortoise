@@ -1526,7 +1526,7 @@ is that the driver is entitled to act on it.
   `hosted_api._TELEMETRY_DROP_COUNTS` above, but counting the same events; the
   monitoring leg is best-effort, so a metrics failure can only undercount it).
   That is the surface the hosted app actually serves, since it has no `/metrics`
-  route (the MCP `tortoise_health` tool and `monitoring.serve_health` both
+  route (the MCP `tortoise_read_tool(name="graph_overview", ...)` tool and `monitoring.serve_health` both
   render it; `tortoise_telemetry_drops_total` is the Prometheus series wherever
   a scrape exists).
 
