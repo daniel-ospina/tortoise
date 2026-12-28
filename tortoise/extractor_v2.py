@@ -27768,6 +27768,12 @@ def _unknown_delta_sections(added: object) -> list[str]:
             continue
         if key in _MERGE_KEPT_EXTRA_SECTIONS and _mention_rows_are_carried(value):
             continue
+        if key == "type" and value == "json_object":
+            # Provider JSON-mode echo (`response_format: {"type":
+            # "json_object"}` leaking back as a top-level key): carries no
+            # content, so the merge dropping it loses nothing and it must not
+            # read as a malformed section.
+            continue
         if value:
             out.append(key)
     return out
