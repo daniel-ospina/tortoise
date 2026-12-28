@@ -14754,6 +14754,40 @@ def _preview_delete(sdk, id: str) -> dict:
     resolved = sdk._get_proj()._resolve_entity(
         id, by_id=True, by_eventId=True, by_url=True)
     if not resolved:
+        # A cold (record-only / evicted) non-Point node still exists: the
+        # preview must report its blast radius instead of found:false (#17483).
+        # Cold Points are excluded because `_delete` reports False for them.
+        record_hits = (
+            sdk._lookup_entity_for_update_in_record(id)
+            if (sdk._pg_record_scope() is not None
+                or sdk._has_unprojected_jsonl_writes())
+            else []
+        )
+        # Mirror `_delete`: any cold Point hit makes the writer return False;
+        # otherwise every non-Point hit is tombstoned and its edges vanish.
+        if record_hits and not any(h[0] == "Point" for h in record_hits):
+            seen_edges: set = set()
+            edges: list[dict] = []
+            for hit_lbl, _hit_id, hit_props in record_hits:
+                for edge in sdk._record_incident_edges(
+                        id, hit_props, label=hit_lbl):
+                    key = (edge["type"], edge["from"], edge["to"])
+                    if key not in seen_edges:
+                        seen_edges.add(key)
+                        edges.append(edge)
+            label = record_hits[0][0]
+            out = _preview_result(
+                "tortoise_delete_knowledge", "delete",
+                found=True,
+                target={"id": id, "label": label},
+                nodes_removed=len(record_hits),
+                edges_removed=len(edges),
+                nodes=[id] * len(record_hits),
+                edges=edges,
+            )
+            out["tool"] = "tortoise_delete_knowledge"
+            out["target"] = {"id": id, "label": label}
+            return out
         return _preview_result(
             "tortoise_delete_knowledge", "delete",
             found=False,

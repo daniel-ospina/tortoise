@@ -425,7 +425,33 @@ _STOPWORDS: frozenset[str] = frozenset({
     "you", "your", "i", "my", "me", "us", "same", "both", "also", "very",
 })
 
-_TOKEN_RE = re.compile(r"[a-z0-9][a-z0-9'\-]+")
+_TOKEN_RE = re.compile(r"[a-z0-9][a-z0-9'\-]*")
+
+#: Group separators inside a number are REMOVED before tokenisation so ``2,000``
+#: and ``2000`` yield the same token, and a grouped number is not split into two
+#: tokens (#15656). A comma is a separator only when 3 digits follow it.
+_THOUSANDS_GROUP_RE = re.compile(r"(?<=\d),(?=\d{3}(?!\d))")
+
+#: Multi-letter dotted abbreviations (``e.g.``, ``i.e.``, ``U.S.``) contribute no
+#: tokens: with one-character tokens retained (#15656), their stray letters would
+#: otherwise enter the raw sequence and read as words between a subject and its
+#: cue. One longest-match, boundary-aware pattern is shared by token
+#: normalisation and sentence splitting: punctuated forms first (``U.S.``,
+#: ``U.S.A.``), then unpunctuated forms with a final letter (``U.S``,
+#: ``U.S.A``), each with an optional possessive. A single-character value
+#: followed by a sentence period (``Option A.``) is NOT an initialism and
+#: stays a token.
+_INITIALISM_PATTERN = (
+    r"\b(?:[A-Za-z]\.){2,}(?:['\u2019\u2018\u02bc][sS])?(?![A-Za-z0-9])"
+    r"|\b(?:[A-Za-z]\.)+[A-Za-z](?:['\u2019\u2018\u02bc][sS])?\b"
+)
+_DOTTED_INITIALISM_RE = re.compile(_INITIALISM_PATTERN)
+
+
+def _normalise_token_text(text: str) -> str:
+    """Shared normalisation for token views (never for split boundaries)."""
+    s = _THOUSANDS_GROUP_RE.sub("", text)
+    return _DOTTED_INITIALISM_RE.sub(" ", s)
 
 #: Contracted forms expanded at TOKENISATION — before ANY cue reader sees the tokens
 #: (#15645 class (vi), the reported harm). *"…hasn't changed in substance but now covers
@@ -733,9 +759,10 @@ def _tokenise(text: object) -> list[str]:
     :func:`_raw_token_seq` keeps it whole for the declared cue sets and for the
     clause reads below.
     """
-    s = str(text or "").casefold()
+    s = _normalise_token_text(str(text or ""))
     if not s.isascii() and _APOSTROPHE_RE.search(s):
         s = s.translate(_APOSTROPHES)
+    s = s.casefold()
     out: list[str] = []
     for token in _TOKEN_RE.findall(s):
         out.extend(_expand_contraction(token))
@@ -747,17 +774,15 @@ def _tokenise(text: object) -> list[str]:
 #: the evidence that the word is a PROPER NOUN and therefore a name rather than the
 #: ordinary noun it spells (`#15701` review): a lowercased fold made a one-word
 #: container name match any use of that word in prose.
-_CASED_TOKEN_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9'\-]+")
+_CASED_TOKEN_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9'\-]*")
 
 
 def _cased_tokens(text: object) -> list[str]:
     """Punctuation-dropping, function-word-keeping, CASE-KEEPING tokens."""
-    return _CASED_TOKEN_RE.findall(str(text or ""))
-
-
-#: Sentence terminators + line breaks — the boundary a capital stops being evidence
-#: across. Declared, and deliberately narrow: it splits, it does not parse.
-_SENTENCE_SPLIT_RE = re.compile(r"[.!?;]+|\n+")
+    s = _normalise_token_text(str(text or ""))
+    if not s.isascii() and _APOSTROPHE_RE.search(s):
+        s = s.translate(_APOSTROPHES)
+    return _CASED_TOKEN_RE.findall(s)
 
 
 def _sentence_tokens(text: object) -> list[list[str]]:
@@ -771,7 +796,9 @@ def _sentence_tokens(text: object) -> list[list[str]]:
     stop from forming a contiguous run ("We benchmarked Acme. Corp shipped …").
     """
     out: list[list[str]] = []
-    for chunk in _SENTENCE_SPLIT_RE.split(str(text or "")):
+    for chunk, _delim in _split_sentences(
+            text, initialism_boundaries=True,
+            final_abbreviation_boundaries=True):
         tokens = _cased_tokens(chunk)
         if tokens:
             out.append(tokens)
@@ -951,7 +978,8 @@ def _build_source_sentence_index(
         full_key = _normalize_sentence_key(collapsed)
         if full_key:
             keys.add(full_key)
-        for chunk, _delim in _split_sentences(collapsed):
+        for chunk, _delim in _split_sentences(
+                collapsed, initialism_boundaries=True):
             chunk_key = _normalize_sentence_key(chunk)
             if chunk_key:
                 keys.add(chunk_key)
@@ -987,7 +1015,8 @@ def _positive_item_text(
             return collapsed
         sent_keys = [
             key
-            for chunk, _delim in _split_sentences(collapsed)
+            for chunk, _delim in _split_sentences(
+                collapsed, initialism_boundaries=True)
             if (key := _normalize_sentence_key(chunk))
         ]
         if not sent_keys or not all(k in sent_index for k in sent_keys):
@@ -1368,12 +1397,13 @@ def _store_confirm_result(
     confirmed: str | None,
     meta: Mapping | None,
     offered: Sequence[str],
+    rung: str = "jev",
 ) -> None:
     """Record one Stage-2 outcome, preserving ``_ask``'s fail-closed keys."""
     meta_d = dict(meta) if isinstance(meta, Mapping) else {}
     stats_d = {**(base_stats or {}), **meta_d}
     if confirmed in offered:
-        results[idx] = (confirmed, "jev", {
+        results[idx] = (confirmed, rung, {
             **stats_d,
             "stage2_confirmed": True,
             "stage1_proposed": proposed,
@@ -1458,6 +1488,39 @@ def _ask_many(
         item_id = str(q.get("item_id") or "")
         text = str(q.get("text") or "")
         is_nli = is_nli_choice(offered)
+        # ``#17491`` — a Stage-1 gate may have PROPOSED a mutating label. It
+        # skips the Stage-1 LLM ask: AD-2 routes a cheap proposal straight to
+        # batched Stage-2 confirmation (or holds it when no confirm slot exists).
+        staged = q.get("staged_proposal")
+        if staged is not None:
+            staged_meta = q.get("staged_proposal_meta")
+            base = {"stage1": staged_meta} if isinstance(staged_meta, Mapping) else {}
+            # A staged proposal is a graph-MUTATING write only; it must never
+            # short-circuit Stage-2 confirmation. Anything else falls through to
+            # the ordinary batched triage path.
+            if (not is_nli or staged not in offered
+                    or _canonical_label(staged) not in NLI_MUTATING_LABELS):
+                pending_escalate.append((idx, q, base))
+                continue
+            confirm_fn = (
+                confirm if confirm is not None
+                else getattr(escalate, "confirm_write", None))
+            if confirm_fn is None:
+                if getattr(escalate, "confirms_on_write", None) is False:
+                    results[idx] = (None, "held", {
+                        **base,
+                        "escalate_declined_confirm": True,
+                        "proposed_unconfirmed": staged,
+                    })
+                else:
+                    results[idx] = (None, "held", {
+                        **base,
+                        "unconfirmed_write_held": True,
+                        "proposed_unconfirmed": staged,
+                    })
+            else:
+                pending_confirm.append((idx, q, staged, base, confirm_fn))
+            continue
         if decider is not None:
             try:
                 if is_nli and getattr(decider, "nli_single_round", False):
@@ -1520,8 +1583,10 @@ def _ask_many(
             meta = {"confirm_error": type(exc).__name__,
                     **_slot_exception_meta(exc)}
             confirmed = None
-        _store_confirm_result(results, idx, base_stats, proposed, confirmed,
-                              meta, offered)
+        _store_confirm_result(
+            results, idx, base_stats, proposed, confirmed, meta, offered,
+            rung=("stage2" if isinstance(base_stats, Mapping)
+                  and base_stats.get("stage1") is not None else "jev"))
 
     if pending_confirm:
         fn = pending_confirm[0][4]
@@ -1544,8 +1609,12 @@ def _ask_many(
                         confirmed, meta = got
                     else:
                         confirmed, meta = got, {}
-                    _store_confirm_result(results, idx, base_stats, proposed,
-                                          confirmed, meta, offered)
+                    _store_confirm_result(
+                        results, idx, base_stats, proposed, confirmed, meta,
+                        offered,
+                        rung=("stage2" if isinstance(base_stats, Mapping)
+                              and base_stats.get("stage1") is not None
+                              else "jev"))
                     if results[idx][2].get("budget_exhausted"):
                         budget_stopped = True
             else:
@@ -2037,9 +2106,11 @@ def _token_set_with_possessives(tokens: Sequence[str]) -> set[str]:
 
 
 def _subject_span_ok(tokens: Sequence[str], index: int, j: int,
-                     container_tokens: frozenset[str]) -> bool:
-    """Is the container at ``j`` the verb cue's grammatical SUBJECT?"""
-    if j > 0 and tokens[j - 1] in _PREP_BEFORE_CONTAINER:
+                     container_tokens: frozenset[str], *,
+                     span_start: int | None = None) -> bool:
+    """Is the container span ending at ``j`` the verb cue's subject?"""
+    start = j if span_start is None else span_start
+    if start > 0 and tokens[start - 1] in _PREP_BEFORE_CONTAINER:
         return False
     between = tokens[j + 1:index]
     if any(t in _RELATIVE_MARKERS for t in between):
@@ -2319,11 +2390,13 @@ def _has_bare_retraction_or_anaphor_sentence(text: object) -> bool:
     norm = _normalize_width_and_fold(text)
     if not norm.strip():
         return False
-    sentences = [
-        (chunk, delim, toks, set())
-        for chunk, delim in _split_sentences(norm)
-        if (toks := _raw_token_seq(chunk))
-    ]
+    sentences = []
+    # Split case-preserved text: sentence-final initialism detection needs case.
+    for chunk_cased, delim in _split_sentences(
+            _normalize_width(text), initialism_boundaries=True):
+        toks = _raw_token_seq(chunk_cased)
+        if toks:
+            sentences.append((chunk_cased.casefold(), delim, toks, set()))
     return _has_bare_retraction_or_anaphor_sentences(sentences)
 
 def _has_contest_word(tokens: Sequence[str]) -> bool:
@@ -2355,6 +2428,16 @@ _WIDTH_CHAR_RE = re.compile(r"[\u3000\uff01-\uffee]")
 _SLOW_SENT_KEY_RE = re.compile(r"[\n\u00df\u0149\u017f\u037e\u1e97\u1e9e\ufb01-\ufb06\u3000\uff01-\uffee]")
 
 
+def _normalize_width(text: object) -> str:
+    """Map only ``<wide>``/``<narrow>`` forms and compose NFC, preserving case."""
+    s = str(text or "")
+    if s.isascii():
+        return s
+    if _WIDTH_CHAR_RE.search(s):
+        s = s.translate(_WIDTH_TRANSLATE_TABLE)
+    return unicodedata.normalize("NFC", s)
+
+
 def _normalize_width_and_fold(text: object) -> str:
     """Map only ``<wide>``/``<narrow>`` forms, compose NFC, and casefold.
 
@@ -2362,12 +2445,7 @@ def _normalize_width_and_fold(text: object) -> str:
     half-width kana (``ｶﾞ`` -> ``ガ``) without collapsing symbols such as
     circled letters (``ⒶⒾ``) or superscripts (``²``).
     """
-    s = str(text or "")
-    if s.isascii():
-        return s.casefold()
-    if _WIDTH_CHAR_RE.search(s):
-        s = s.translate(_WIDTH_TRANSLATE_TABLE)
-    return unicodedata.normalize("NFC", s).casefold()
+    return _normalize_width(text).casefold()
 
 
 def _norm_ws_fold(text: object) -> str:
@@ -2446,7 +2524,8 @@ def _prepare_source_turns(
             full_key = _normalize_sentence_key(collapsed)
             if full_key:
                 turn_sent_keys.add(full_key)
-            for s_chunk, _s_delim in _split_sentences(collapsed):
+            for s_chunk, _s_delim in _split_sentences(
+                    collapsed, initialism_boundaries=True):
                 ck = _normalize_sentence_key(s_chunk)
                 if ck:
                     turn_sent_keys.add(ck)
@@ -2457,7 +2536,10 @@ def _prepare_source_turns(
         all_tset: set[str] = set()
         has_retraction = False
         has_bare = False
-        for chunk, delim in _split_sentences(norm_raw_ws):
+        # Split case-preserved text: candidate initialism boundaries need case.
+        for chunk_cased, delim in _split_sentences(
+                _normalize_width(turn), initialism_boundaries=True):
+            chunk = chunk_cased.casefold()
             if fast_sent_keys:
                 ck = " ".join(chunk.split()).strip(" .!?;:\"'")
                 if ck:
@@ -2750,23 +2832,70 @@ def _choice_passage(
 
 _SENT_PROTECT_RE = re.compile(
     r"(?<=\d)\.(?=\d)"
-    r"|\b(?:Inc|Ltd|Co|Corp|vs|Dr|Mr|Mrs|Ms|St|etc)\."
+    r"|\b(?:Dr|Mr|Mrs|Ms|St|vs)\."
     r"|\b[ei]\.g\."
-    r"|\b[ei]\.e\.",
+    r"|\b[ei]\.e\."
+    r"|(?P<final>\b(?:Inc|Ltd|Co|Corp|etc)\.)"
+    r"|(?P<initialism>" + _INITIALISM_PATTERN + r")",
     re.IGNORECASE,
 )
 _SENT_SPLIT_RE = re.compile(r"([.!?;]+|\n+)")
+#: An uppercase sentence opener after an initialism/abbreviation's trailing
+#: period: closing quotes/brackets, an optional comma/dash separator, then an
+#: opening quote/bracket and a capital. NBSP counts as whitespace.
+_INITIALISM_OPENER_RE = re.compile(
+    r"[ \t\u00a0,]*[\"'\u201c\u201d\u2018\u2019)\]]*[ \t\u00a0,\u2014\u2013]*"
+    r"[\"'\u201c\u2018\(\[]?[A-Z]")
 
 
 def _replace_protected_dot(match: re.Match[str]) -> str:
     return match.group(0).replace(".", "\u2024")
 
 
-def _split_sentences(text: object) -> list[tuple[str, str]]:
-    """Split text into ``(chunk, delimiter)`` pairs preserving decimals/abbreviations."""
+def _replace_protected_dot_with_boundaries(match: re.Match[str]) -> str:
+    """Protect dots except a trailing initialism period before an uppercase opener."""
+    text = match.group(0)
+    if (match.group("initialism") and text.endswith(".")
+            and _INITIALISM_OPENER_RE.match(match.string[match.end():])):
+        return text[:-1].replace(".", "\u2024") + "."
+    return text.replace(".", "\u2024")
+
+
+def _replace_protected_dot_with_all_boundaries(match: re.Match[str]) -> str:
+    """Like :func:`_replace_protected_dot_with_boundaries` but also splits
+    sentence-final abbreviations (``Inc.``, ``Ltd.``, ``Co.``, ``Corp.``, ``etc.``)."""
+    text = match.group(0)
+    if ((match.group("initialism") or match.group("final"))
+            and text.endswith(".")
+            and _INITIALISM_OPENER_RE.match(match.string[match.end():])):
+        return text[:-1].replace(".", "\u2024") + "."
+    return text.replace(".", "\u2024")
+
+
+def _split_sentences(
+    text: object, *, initialism_boundaries: bool = False,
+    final_abbreviation_boundaries: bool = False,
+) -> list[tuple[str, str]]:
+    """Split text into ``(chunk, delimiter)`` pairs preserving decimals/abbreviations.
+
+    By default every dot inside a dotted initialism is protected, so a modifier
+    phrase (``The U.S. Treasury``) stays in one sentence. Callers that need
+    sentence-start evidence or source sentence keys pass
+    ``initialism_boundaries=True``, which treats an initialism's trailing period
+    before an uppercase opener as a candidate boundary. Mention evidence also
+    passes ``final_abbreviation_boundaries=True`` for ``Inc.``/``Ltd.``/``Co.``/
+    ``Corp.``/``etc.``; containment keeps those protected so a leading guard is
+    not split away from its cue.
+    """
     _text = str(text or "")
     if "." in _text:
-        _text = _SENT_PROTECT_RE.sub(_replace_protected_dot, _text)
+        if initialism_boundaries and final_abbreviation_boundaries:
+            replace = _replace_protected_dot_with_all_boundaries
+        elif initialism_boundaries:
+            replace = _replace_protected_dot_with_boundaries
+        else:
+            replace = _replace_protected_dot
+        _text = _SENT_PROTECT_RE.sub(replace, _text)
     pieces = _SENT_SPLIT_RE.split(_text)
     return [
         (pieces[i].replace("\u2024", "."),
@@ -2810,10 +2939,10 @@ def _item_blocks_cooccurrence_containment(
         item_tset = None
         has_retraction = None
         has_bare = None
-    # Non-ASCII or 1-char names have no token view, so no positive containment
-    # can be confirmed for them: fail closed when the part is implicated, when
-    # a container-side item carries a retraction or contest word, or on an
-    # untagged bare retraction/anaphor (#14910).
+    # Non-ASCII or tokenless names have no token view, so no positive
+    # containment can be confirmed for them: fail closed when the part is
+    # implicated, when a container-side item carries a retraction or contest
+    # word, or on an untagged bare retraction/anaphor (#14910).
     if not part_tokens or not container_tokens:
         part_in_text = (
             _contains_anchor_norm(_preparsed.norm_turn, part_name)
@@ -2888,11 +3017,15 @@ def _item_blocks_cooccurrence_containment(
                 (ps.chunk, ps.delim, has_part, has_container, ps.has_cue)
             )
     else:
-        sentences = [
-            (chunk, delim, toks, _token_set_with_possessives(toks))
-            for chunk, delim in _split_sentences(norm_text)
-            if (toks := _raw_token_seq(chunk))
-        ]
+        sentences = []
+        # Split case-preserved text: candidate initialism boundaries need case.
+        for chunk_cased, delim in _split_sentences(
+                _normalize_width(item_text), initialism_boundaries=True):
+            toks = _raw_token_seq(chunk_cased)
+            if toks:
+                sentences.append((
+                    chunk_cased.casefold(), delim, toks,
+                    _token_set_with_possessives(toks)))
         if not sentences:
             return False
         item_tset = frozenset().union(*(tset for _, _, _, tset in sentences))
@@ -3126,7 +3259,8 @@ def _cross_kind_pair_supported(
             text = _positive_item_text(item, source_sentences=sent_index)
         if not text:
             continue
-        for chunk, delimiter in _split_sentences(text):
+        for chunk, delimiter in _split_sentences(
+                text, initialism_boundaries=True):
             if "?" in delimiter:
                 continue
             for _clause, tokens in _split_clauses_with_tokens(
@@ -3164,7 +3298,9 @@ def _cross_kind_pair_supported(
                         if tokens[v] not in _CROSS_KIND_DELIVERY_VERBS:
                             continue
                         if (
-                            _subject_span_ok(tokens, v, c_end, container_tokens)
+                            _subject_span_ok(
+                                tokens, v, c_end, container_tokens,
+                                span_start=c_start)
                             and all(t in delivery_obj_allowed for t in tokens[v + 1:p_start])
                             and not any(
                                 t in _CONTAINMENT_BLOCK_BEFORE
@@ -3263,7 +3399,8 @@ def _states_containment(embed_list: Mapping, part: Mapping,
         )
         if not text:
             continue
-        for chunk, delimiter in _split_sentences(text):
+        for chunk, delimiter in _split_sentences(
+                text, initialism_boundaries=True):
             # An interrogative or negated/hedged/conditional clause states no fact.
             if "?" in delimiter:
                 continue
@@ -3378,11 +3515,13 @@ def _states_containment(embed_list: Mapping, part: Mapping,
                         continue
                     container_before = any(
                         0 <= index - j <= 8
-                        and not _contrast_before(tokens, j)
-                        and not _has_complementizer_before(tokens, j)
+                        and not _contrast_before(tokens, j_start)
+                        and not _has_complementizer_before(tokens, j_start)
                         and _subject_span_ok(tokens, index, j,
-                                              container_tokens)
-                        for j in container_at)
+                                              container_tokens,
+                                              span_start=j_start)
+                        for j_start, j in zip(container_at, container_end_at,
+                                              strict=True))
                     if not container_before:
                         continue
                     for j in part_at:
@@ -3449,7 +3588,8 @@ def _states_containment(embed_list: Mapping, part: Mapping,
                         and not _contrast_before(tokens, j_start)
                         and not _has_complementizer_before(tokens, j_start)
                         and _subject_span_ok(tokens, index, j,
-                                             container_tokens)
+                                             container_tokens,
+                                             span_start=j_start)
                         for j_start, j in zip(container_at, container_end_at, strict=True))
                     # Passive locative fronting ("In Harbor, Quickstart is
                     # included"): container inside the locative PP before the
@@ -3534,7 +3674,8 @@ def _states_containment(embed_list: Mapping, part: Mapping,
                                and (any(0 < index - j <= 8
                                         and not _has_complementizer_before(tokens, j_start)
                                         and _subject_span_ok(
-                                            tokens, index, j, part_tokens)
+                                            tokens, index, j, part_tokens,
+                                            span_start=j_start)
                                         and not any(
                                             t in _INDIRECT_TOPIC_PREPS
                                             for t in tokens[:j_start])
@@ -4445,7 +4586,8 @@ def _dispatch_part_of(
                             check_containment_cues=False,
                         ):
                             return True
-                        for rchunk, rdelim in _split_sentences(str(text)):
+                        for rchunk, rdelim in _split_sentences(
+                                str(text), initialism_boundaries=True):
                             if _normalize_width_and_fold(rchunk).strip() in _matched_chunks:
                                 continue
                             if _item_blocks_cooccurrence_containment(
@@ -4473,7 +4615,8 @@ def _dispatch_part_of(
                         _preparsed=pt,
                     ):
                         return True
-                    for rchunk, rdelim in _split_sentences(pt.turn):
+                    for rchunk, rdelim in _split_sentences(
+                            pt.turn, initialism_boundaries=True):
                         if _normalize_width_and_fold(rchunk).strip() in _matched_chunks:
                             continue
                         if _item_blocks_cooccurrence_containment(
@@ -4517,7 +4660,8 @@ def _dispatch_part_of(
                 pos_text = positive_texts.get(idx, "")
                 if not pos_text:
                     continue
-                for chunk, delim in _split_sentences(pos_text):
+                for chunk, delim in _split_sentences(
+                        pos_text, initialism_boundaries=True):
                     if "?" in delim:
                         continue
                     stoks = _raw_token_seq(chunk)
@@ -4961,10 +5105,9 @@ def _possessive_as_part_head(tokens: list[str] | tuple[str, ...],
     """
     if k < 0 or k >= len(tokens) or tokens[k] != "as":
         return False
-    # `_raw_token_seq` (`_tokenise`) keeps 2+ character tokens: `as a feature`
-    # arrives as `["as", "feature"]` (the single-char `a` is dropped by
-    # `_TOKEN_RE`), while `as an/the feature` keeps its determiner. Accept both
-    # the bare part-head and the determiner form.
+    # `as a feature` arrives as `["as", "a", "feature"]`, `as feature` as
+    # `["as", "feature"]`, and `as an/the feature` keeps its determiner.
+    # Accept both the bare part-head and the determiner form.
     if k + 1 < len(tokens) and tokens[k + 1] in _POSSESSIVE_PART_HEADS:
         return True
     return (k + 2 < len(tokens)
@@ -5251,6 +5394,7 @@ def _split_clause_parts(
     tuple[str, ...],
     tuple[tuple[str, str, str, tuple[str, ...], tuple[str, ...], bool], ...],
 ]:
+    chunk = _THOUSANDS_GROUP_RE.sub("", chunk)
     parts = _CLAUSE_BREAK_RE.split(chunk)
     head = parts[0]
     head_toks = tuple(_raw_token_seq(head))
@@ -5686,7 +5830,8 @@ def _dispatch_declared(
                     pos_text = positive_texts.get(idx, "")
                     if not pos_text:
                         continue
-                    for chunk, delimiter in _split_sentences(pos_text):
+                    for chunk, delimiter in _split_sentences(
+                            pos_text, initialism_boundaries=True):
                         if "?" in delimiter:
                             continue
                         for _clause, ctoks in _split_clauses_with_tokens(
@@ -5729,7 +5874,9 @@ def _dispatch_declared(
                                     src_end = src_end_excl - 1
                                     dst_start, dst_end = min(dst_spans)
                                     if (
-                                        _subject_span_ok(ctoks, p0, src_end, src_tokens)
+                                        _subject_span_ok(
+                                            ctoks, p0, src_end, src_tokens,
+                                            span_start=src_start)
                                         and not _contrast_before(ctoks, p0)
                                         and not any(
                                             t in _CONTAINMENT_BLOCK_BEFORE
@@ -6634,6 +6781,7 @@ def triage_pairs(
     constraints: Sequence[Any] | None = None,
     confirm: Callable[[str, str, Sequence[str], str], str | None] | None = None,
     multi_source: bool | None = None,
+    stage1: Any | None = None,
 ) -> tuple[list[dict], dict]:
     """NLI triage over each question scope's pairs — ``(verdicts, stats)``.
 
@@ -6716,7 +6864,9 @@ def triage_pairs(
     stats: dict = {"pairs": 0, "identity": 0, "constraint": 0, "jev": 0,
                    "escalated": 0, "held": 0, "contradiction": 0,
                    "baseline_flags": 0, "baseline_misses": 0,
-                   "pairs_truncated": 0, "cost_usd": 0.0}
+                   "pairs_truncated": 0, "cost_usd": 0.0,
+                   "stage1_auto_pass": 0, "stage1_proposed": 0,
+                   "stage1_escalated": 0, "stage2": 0}
     order: list[dict | None] = []
     deferred: list[tuple[int, Mapping, Mapping, Mapping, list]] = []
     # Content pairs already asked, across EVERY scope (#14978 review NEW-1).
@@ -6767,7 +6917,7 @@ def triage_pairs(
                 rec = _triage_one(
                     scope, a, b, decider=decider, escalate=escalate,
                     stats=stats, constraints=constraints, confirm=confirm,
-                    defer_to=collected)
+                    defer_to=collected, stage1=stage1)
                 if rec is None:
                     deferred.append((len(order), scope, a, b, collected))
                     order.append(None)
@@ -6779,14 +6929,95 @@ def triage_pairs(
         stats["pairs_truncated"] += total_pairs - reached
     if deferred:
         questions = [item[4][0] for item in deferred]
-        answers = _ask_many(
-            questions, decider=decider, escalate=escalate, confirm=confirm)
-        for (pos, d_scope, d_a, d_b, _collected), answer in zip(
-                deferred, answers, strict=True):
-            order[pos] = _triage_one(
-                d_scope, d_a, d_b, decider=decider, escalate=escalate,
-                stats=stats, constraints=constraints, confirm=confirm,
-                precomputed=answer)
+        if stage1 is not None:
+            gate_inputs = [q.get("stage1_input") for q in questions]
+            try:
+                decisions, stage1_stats = stage1.decide_many(gate_inputs)
+            except Exception as exc:  # noqa: BLE001, RUF100 — never block a capture
+                from .stage1_nli_gate import Stage1Decision
+                decisions = [
+                    Stage1Decision(
+                        route="escalate", backend="deterministic",
+                        degraded=True,
+                        degraded_reason=(f"Stage-1 gate failed "
+                                         f"({type(exc).__name__}: {exc}) — held "
+                                         "to batched Stage-2"))
+                    for _ in questions
+                ]
+                stage1_stats = {
+                    "enabled": True, "degraded": True,
+                    "degraded_reason": (f"Stage-1 gate failed "
+                                        f"({type(exc).__name__}: {exc})"),
+                    "pairs": len(questions), "auto_pass": 0, "propose": 0,
+                    "escalate": len(questions), "calls": 0, "cost_usd": 0.0,
+                }
+            if not isinstance(stage1_stats, Mapping):
+                stage1_stats = {}
+            if not isinstance(decisions, Sequence) or len(decisions) != len(questions):
+                from .stage1_nli_gate import Stage1Decision
+                decisions = [
+                    Stage1Decision(route="escalate", backend="deterministic",
+                                   degraded=True,
+                                   degraded_reason="Stage-1 gate returned a "
+                                                   "misaligned decision list")
+                    for _ in questions
+                ]
+                stage1_stats = {**stage1_stats,
+                                "degraded": True, "auto_pass": 0,
+                                "propose": 0, "escalate": len(questions)}
+            stats["stage1"] = dict(stage1_stats)
+            stats["cost_usd"] += float(stage1_stats.get("cost_usd") or 0.0)
+            remaining_deferred: list = []
+            remaining_questions: list = []
+            from .llm_choice import NLI_MUTATING_LABELS, _canonical_label
+
+            for entry, q, dec in zip(deferred, questions, decisions, strict=True):
+                pos, d_scope, d_a, d_b, _collected = entry
+                route = str(getattr(dec, "route", "escalate") or "escalate")
+                label = getattr(dec, "label", None)
+                canonical = _canonical_label(label)
+                mutating = canonical in NLI_MUTATING_LABELS
+                non_write = canonical in ("neutral", "entailment")
+                # The seam enforces the AD-2 invariant even for a hand-rolled
+                # gate: auto-pass is NON-WRITE only, and a mutating label may
+                # never write without Stage-2 confirmation.
+                if route == "auto_pass" and label and non_write:
+                    as_record = getattr(dec, "as_record", None)
+                    choice_stats = {
+                        "stage1": (as_record() if callable(as_record) else {}),
+                        "calls": 0, "cost_usd": 0.0,
+                    }
+                    order[pos] = _triage_one(
+                        d_scope, d_a, d_b, decider=decider, escalate=escalate,
+                        stats=stats, constraints=constraints, confirm=confirm,
+                        precomputed=(str(label), "stage1", choice_stats),
+                        stage1=stage1)
+                elif route in ("auto_pass", "propose") and label and mutating:
+                    stats["stage1_proposed"] += 1
+                    q["staged_proposal"] = label
+                    as_record = getattr(dec, "as_record", None)
+                    q["staged_proposal_meta"] = (
+                        as_record() if callable(as_record) else {})
+                    remaining_deferred.append(entry)
+                    remaining_questions.append(q)
+                else:
+                    stats["stage1_escalated"] += 1
+                    as_record = getattr(dec, "as_record", None)
+                    if callable(as_record):
+                        q["stage1_escalated"] = as_record()
+                    remaining_deferred.append(entry)
+                    remaining_questions.append(q)
+            deferred = remaining_deferred
+            questions = remaining_questions
+        if deferred:
+            answers = _ask_many(
+                questions, decider=decider, escalate=escalate, confirm=confirm)
+            for (pos, d_scope, d_a, d_b, _collected), answer in zip(
+                    deferred, answers, strict=True):
+                order[pos] = _triage_one(
+                    d_scope, d_a, d_b, decider=decider, escalate=escalate,
+                    stats=stats, constraints=constraints, confirm=confirm,
+                    precomputed=answer, stage1=stage1)
     verdicts = [r for r in order if r is not None]
     return verdicts, stats
 
@@ -7396,6 +7627,36 @@ def _provenance_line(a: Mapping, b: Mapping, scope: Mapping) -> str:
             "conversation).")
 
 
+def _build_stage1_input(item_id: str, question_text: str, a: Mapping,
+                         b: Mapping, scope: Mapping, *, cosine: float,
+                         provenance: str):
+    """One candidate pair's evidence for the Stage-1 NLI gate (#17491)."""
+    from .stage1_nli_gate import Stage1Input
+
+    names_a = a.get("names") or frozenset()
+    names_b = b.get("names") or frozenset()
+    try:
+        same_source = _same_source(a, b, scope)
+    except Exception:  # noqa: BLE001, RUF100 — never block a capture on a routing hint
+        same_source = None
+    return Stage1Input(
+        item_id=item_id,
+        text=question_text,
+        offered=tuple(TRIAGE_LABELS),
+        a_text=str(a.get("content") or ""),
+        b_text=str(b.get("content") or ""),
+        a_tokens=frozenset(a.get("tokens") or ()),
+        b_tokens=frozenset(b.get("tokens") or ()),
+        a_answer=frozenset(a.get("answer") or ()),
+        b_answer=frozenset(b.get("answer") or ()),
+        cosine=float(cosine or 0.0),
+        same_source=same_source,
+        same_author=scope.get("same_author"),
+        provenance=provenance,
+        shared_names=tuple(sorted(str(n) for n in (names_a & names_b))),
+    )
+
+
 def _triage_one(
     scope: Mapping, a: Mapping, b: Mapping, *,
     decider: Callable[..., Any] | None,
@@ -7405,6 +7666,7 @@ def _triage_one(
     confirm: Callable[[str, str, Sequence[str], str], str | None] | None = None,
     defer_to: list | None = None,
     precomputed: tuple[str | None, str, dict] | None = None,
+    stage1: Any | None = None,
 ) -> dict | None:
     """One pair's verdict + the cosine baseline it is reported against.
 
@@ -7598,7 +7860,7 @@ def _triage_one(
         return record
 
     # ── Guard 3: no model → HELD, and never a guessed verdict ────────────────
-    if decider is None and escalate is None:
+    if decider is None and escalate is None and stage1 is None:
         record |= {
             "verdict": "held", "label": None, "band": "held", "rung": "held",
             "evidence": ("no model was supplied and neither deterministic guard "
@@ -7631,12 +7893,17 @@ def _triage_one(
         f"A: {_one_line(a.get('content'))}\nB: {_one_line(b.get('content'))}\n\n"
         f"Provenance: {provenance}")
     if defer_to is not None:
-        defer_to.append({
+        deferred_entry = {
             "item_id": item_id,
             "text": question_text,
             "offered": list(TRIAGE_LABELS),
             "provenance": provenance,
-        })
+        }
+        if stage1 is not None:
+            deferred_entry["stage1_input"] = _build_stage1_input(
+                item_id, question_text, a, b, scope,
+                cosine=base, provenance=provenance)
+        defer_to.append(deferred_entry)
         return None
     if precomputed is not None:
         answer, rung, choice = precomputed
@@ -7648,6 +7915,12 @@ def _triage_one(
             decider=decider, escalate=escalate, confirm=confirm)
     record["choice"] = choice
     record["rung"] = rung
+    if isinstance(choice.get("stage1"), Mapping):
+        record["stage1"] = dict(choice["stage1"])
+    _stage1_proposed = (
+        isinstance(choice.get("stage1"), Mapping)
+        and choice["stage1"].get("route") == "propose")
+    _proposer = "the Stage-1 gate" if _stage1_proposed else "the decider"
     if answer is None:
         if choice.get("budget_exhausted"):
             held_evidence = (
@@ -7658,7 +7931,7 @@ def _triage_one(
             record["budget_exhausted"] = True
         elif choice.get("unconfirmed_write_held"):
             held_evidence = (
-                f"the decider proposed {choice.get('proposed_unconfirmed')!r}, "
+                f"{_proposer} proposed {choice.get('proposed_unconfirmed')!r}, "
                 "which mutates the graph, and no Stage-2 confirm model was wired "
                 "— held rather than writing unconfirmed (#14198/#15834)"
             )
@@ -7672,14 +7945,14 @@ def _triage_one(
             )
         elif choice.get("escalate_declined_confirm"):
             held_evidence = (
-                f"the decider proposed {choice.get('proposed_unconfirmed')!r}, "
+                f"{_proposer} proposed {choice.get('proposed_unconfirmed')!r}, "
                 "which mutates the graph, and the wired escalate slot DECLARED it "
                 "does not confirm writes (``confirms_on_write=False``) — held "
                 "rather than writing unconfirmed (#14198/#15834)"
             )
         elif choice.get("confirm_held"):
             held_evidence = (
-                f"the decider proposed {choice.get('stage1_proposed')!r}, and "
+                f"{_proposer} proposed {choice.get('stage1_proposed')!r}, and "
                 "Stage-2 confirmation returned no usable label — held rather "
                 "than writing unconfirmed (#14198/#15834)"
             )
@@ -7701,7 +7974,13 @@ def _triage_one(
         stats["held"] += 1
     else:
         verdict = NLI_SUPERSEDE if answer == _PROMPT_SUPERSEDE else str(answer)
-        if choice.get("stage2_confirmed"):
+        if rung == "stage1":
+            _s1 = choice.get("stage1") if isinstance(choice.get("stage1"), Mapping) else {}
+            evidence = (
+                f"Stage-1 NLI gate auto-passed {answer} "
+                f"(backend={_s1.get('backend')}, "
+                f"confidence={_s1.get('confidence')}) — no LLM call")
+        elif choice.get("stage2_confirmed"):
             if choice.get("stage2_overridden"):
                 evidence = (
                     f"triage answered {answer} at the {rung} rung "
@@ -7767,9 +8046,18 @@ def _triage_one(
                         f"triage answered {answer} at the {rung} rung, but the two "
                         "sides are DIFFERENT sources and different sources never "
                         "replace each other — recorded as a contradiction instead")
-        record |= {"verdict": verdict, "label": verdict, "band": "choice",
+        record |= {"verdict": verdict, "label": verdict,
+                   "band": "stage1" if rung == "stage1" else "choice",
                    "evidence": evidence}
-        stats[rung if rung in ("jev", "escalated") else "jev"] += 1
+        if rung == "stage1":
+            stats["stage1_auto_pass"] = stats.get("stage1_auto_pass", 0) + 1
+        elif rung == "stage2":
+            stats["stage2"] = stats.get("stage2", 0) + 1
+            if choice.get("stage2_confirmed"):
+                stats["stage2_confirmed"] = (stats.get("stage2_confirmed", 0)
+                                              + 1)
+        else:
+            stats[rung if rung in ("jev", "escalated") else "jev"] += 1
         if verdict == NLI_SUPERSEDE:
             stats["supersede"] = stats.get("supersede", 0) + 1
     if choice.get("cost_usd"):
@@ -8105,6 +8393,7 @@ def dispatch_connections(
     store_entities: Mapping[str, Mapping] | Sequence[Mapping] | None = None,
     confirm: Callable[[str, str, Sequence[str], str], str | None] | None = None,
     source_turns: Sequence[str] | None = None,
+    stage1: Any | None = None,
 ) -> dict:
     """Run all five type-dispatched searches over ONE batch.
 
@@ -8310,6 +8599,7 @@ def dispatch_connections(
             scopes, decider=decider, escalate=bounded_escalate,
             constraints=constraints,
             confirm=bounded_confirm,
+            stage1=stage1,
             #: THE STAMPED BATCH'S OWN EVIDENCE FIRST (`_multi_source`, written by
             #: `extractor_v2.stamp_batch_source_identity`), then the item rows: when every
             #: item is AMBIGUOUS, the turns still named several sources and no item carries
@@ -8433,7 +8723,8 @@ def dispatch_connections(
         # band here as well put one NAND decision on the receipt twice.
         _band = verdict.get("band") or "scope"
         if not (_band == "choice"
-                and str(verdict.get("rung") or "") in ("jev", "escalated")):
+                and str(verdict.get("rung") or "") in (
+                    "jev", "escalated", "stage2")):
             stats["bands"][FAMILY_NAND][_band] = (
                 stats["bands"][FAMILY_NAND].get(_band, 0) + 1)
     for key in ("held",):
@@ -8443,7 +8734,8 @@ def dispatch_connections(
     # a capture whose only model-answered decision was a contradiction still reported
     # `nand: {choice: 0, escalated: 0}`. Folded here, and added to the global rung
     # tally, so both readers agree.
-    for _from, _to in (("jev", "choice"), ("escalated", "escalated")):
+    for _from, _to in (("jev", "choice"), ("escalated", "escalated"),
+                       ("stage2", "stage2")):
         _n = int(nand_stats.get(_from) or 0)
         if _n:
             stats["bands"][FAMILY_NAND][_to] = (
@@ -8456,6 +8748,15 @@ def dispatch_connections(
     for _det in ("identity", "constraint"):
         if nand_stats.get(_det):
             rungs[_det] = rungs.get(_det, 0) + int(nand_stats[_det])
+    if nand_stats.get("stage1_auto_pass"):
+        rungs["stage1"] = rungs.get("stage1", 0) + int(
+            nand_stats["stage1_auto_pass"])
+    if isinstance(nand_stats.get("stage1"), Mapping):
+        stats["stage1"] = dict(nand_stats["stage1"])
+    for _key in ("stage1_auto_pass", "stage1_proposed", "stage1_escalated",
+                 "stage2", "stage2_confirmed"):
+        if _key in nand_stats:
+            stats[_key] = int(nand_stats.get(_key) or 0)
     if nand_stats.get("held"):
         rungs["held"] = rungs.get("held", 0) + int(nand_stats["held"])
     stats["rungs"] = rungs

@@ -119,7 +119,7 @@ function skipString(src, i) {
 const DEP_NAMES = [
   'api', 'fetch', 'supabaseClient', 'sessionTokenRef', 'orgIdRef',
   'onboardingRefreshSeqRef', 'onboardingTeamQ', 'onboardingStaleRef',
-  'setOnboarding', 'setOnboardingComplete', 'setOnboardingLoading',
+  'setOnboarding', 'setOnboardingOrgId', 'setOnboardingComplete', 'setOnboardingLoading',
   'setWizardConnectBusy', 'setWizardPaused', 'setWizardStep', 'wizardCheckEpoch',
   // #14907 wave 3 made the pick a LIST: the handler warns about every ticked
   // harness the product can observe, so the array (not the primary leaf) is the
@@ -202,6 +202,7 @@ function environment(overrides = {}) {
     // "unavailable"` (a truthy STRING) and the flag has exactly one writer, so a
     // truthiness read latches `true` for the session and the re-entry door is gone
     // until reload.
+    setOnboardingOrgId: () => {},
     setOnboardingComplete: (v) => { env.completeCalls.push(v) },
     setOnboardingLoading: (v) => loadingCalls.push(v),
     setWizardConnectBusy: () => {},

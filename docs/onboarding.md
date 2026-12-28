@@ -1,11 +1,14 @@
 ---
 title: "Onboarding"
-type: guide
+type: operations
 domain: operations
 doc_status: live
 created: 2026-08-23
-updated: 2026-12-18
+updated: 2026-12-27
 ownedBy: epistemic-team
+subjects.team: epistemic-team
+aboutSubjects: "epistemic-team"
+aboutObjects: "tortoise, dashboard"
 ---
 
 # Onboarding
@@ -21,6 +24,14 @@ wizard guides you through setup:
 
 1. **Create your Organization** — create a new Organization or accept a pending
    invitation.
+
+   Right after your Organization exists — before step 2 — you may see one
+   optional question: **“How did you first hear about us?”**. Pick one answer
+   and select **Continue**, or select **Skip for now** without choosing. Choosing
+   **Other** reveals an optional single-line note (up to 200 characters; please
+   enter no personal information). The answer is used only to understand where
+   people find Tortoise and never adds fields to the signup form.
+
 2. **Choose how you'll use Tortoise** — pick whether you are setting up
    Tortoise for your own workflow, building an application on top of it, or
    deciding later. You can change this choice while setup is still in progress

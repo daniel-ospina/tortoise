@@ -78,9 +78,14 @@ from tortoise.abuse import (
 )
 from tortoise.alert_store import OpenOutcome, ResolveOutcome  # #3820 resolve/open tri-state
 from tortoise.analytics import (  # #528 server analytics (fail-safe, no-op without key)
+    ATTRIBUTION_QUESTION_VERSION,
+    ATTRIBUTION_SOURCE_LABELS,
     api_key_created,
     first_api_call,
     first_api_call_pending,
+    onboarding_attribution_answered,
+    onboarding_attribution_shown,
+    onboarding_attribution_skipped,
     onboarding_decide_complete,
     onboarding_seed_complete,
     tenant_provisioned,
@@ -18551,6 +18556,7 @@ from pydantic import (  # noqa: E402
     BaseModel,
     ConfigDict,
     Field,
+    StrictBool,
     ValidationError,
     field_validator,
     model_validator,
@@ -57780,6 +57786,336 @@ _PATCH_REJECTED_STEP_FIELDS = {
 }
 
 
+# ── #17566: D8 post-signup attribution (premise-labs#667) ───────────────────
+# A session-only, explicit-org surface: the dashboard's first post-signup
+# question writes public.org_attribution (service-role INSERT ... ON CONFLICT
+# DO NOTHING) and mirrors three PostHog events. No API-key lane, no
+# default-first-org fallback — the caller names the org and membership + the
+# suspension gate come from the ONE session resolver `_session_user_org`.
+_ATTRIBUTION_DETAIL_RE = re.compile(r"^[a-z0-9][a-z0-9_!-]{0,119}$")
+
+
+class OnboardingAttributionSubmitRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    org_id: str
+    question_version: str
+    skipped: StrictBool | None = None
+    attribution_source: str | None = None
+    attribution_detail: str | None = None
+    attribution_free_text: str | None = None
+
+    @model_validator(mode="after")
+    def _reject_explicit_null_skipped(self):
+        if "skipped" in self.model_fields_set and self.skipped is None:
+            raise ValueError("skipped must be a boolean")
+        return self
+
+
+class OnboardingAttributionShownRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    org_id: str
+    question_version: str
+
+
+async def _attribution_session_org(
+    request: Request, user: dict, *, body_org_id: str | None = None,
+) -> dict:
+    """Resolve the explicit `?org_id=` through the ONE session resolver."""
+    pinned = (request.query_params.get("org_id") or "").strip()
+    if not pinned:
+        raise HTTPException(
+            status_code=422, detail="org_id query parameter is required")
+    if body_org_id is not None and body_org_id != pinned:
+        raise HTTPException(
+            status_code=422, detail="org_id does not match query parameter")
+    org = await _session_user_org(request, user)
+    if org.get("org_id") != pinned:
+        raise HTTPException(status_code=403, detail="No membership in team")
+    return org
+
+
+def _validate_attribution_submit(body: OnboardingAttributionSubmitRequest) -> dict:
+    if body.question_version != ATTRIBUTION_QUESTION_VERSION:
+        raise HTTPException(status_code=422, detail="Unsupported question_version")
+    if body.skipped is not None and not isinstance(body.skipped, bool):
+        raise HTTPException(status_code=422, detail="skipped must be a boolean")
+    if body.skipped is True:
+        if (body.attribution_source is not None
+                or body.attribution_detail is not None
+                or body.attribution_free_text is not None):
+            raise HTTPException(
+                status_code=422,
+                detail="Skip payload must not include answer fields")
+        return {"skipped": True}
+    if body.skipped is not None:
+        raise HTTPException(status_code=422, detail="skipped must be true when provided")
+    source = body.attribution_source
+    if not isinstance(source, str) or source not in ATTRIBUTION_SOURCE_LABELS:
+        # `unknown` is a skip-only sentinel, never a client answer.
+        raise HTTPException(status_code=422, detail="Invalid attribution_source")
+    detail = body.attribution_detail
+    if detail is not None and (
+            not isinstance(detail, str) or not _ATTRIBUTION_DETAIL_RE.fullmatch(detail)):
+        raise HTTPException(status_code=422, detail="Invalid attribution_detail")
+    free_text = body.attribution_free_text
+    if free_text is not None:
+        if source != "other":
+            raise HTTPException(
+                status_code=422,
+                detail="attribution_free_text is only allowed for Other")
+        if not isinstance(free_text, str):
+            raise HTTPException(status_code=422, detail="Invalid attribution_free_text")
+        if len(free_text) > 200:
+            raise HTTPException(
+                status_code=422,
+                detail="attribution_free_text must be 200 characters or fewer")
+        if free_text == "":
+            free_text = None
+    return {
+        "skipped": False,
+        "attribution_source": source,
+        "attribution_detail": detail,
+        "attribution_free_text": free_text,
+    }
+
+
+def _attribution_row_read(cp, org_id: str) -> dict | None:
+    rows = cp.query(
+        "org_attribution",
+        select=["org_id", "question_version", "attribution_source",
+                "attribution_detail", "attribution_free_text",
+                "answered_at", "skipped_at", "created_at", "updated_at"],
+        filters=[("org_id", "eq", org_id),
+                 ("question_version", "eq", ATTRIBUTION_QUESTION_VERSION)],
+        limit=1,
+    )
+    return rows[0] if rows else None
+
+
+def _attribution_status(row: dict | None) -> str:
+    if not row:
+        return "pending"
+    if row.get("answered_at") is not None:
+        return "answered"
+    if row.get("skipped_at") is not None:
+        return "skipped"
+    return "pending"
+
+
+def _attribution_insert(cp, row: dict) -> bool:
+    """INSERT … ON CONFLICT (org_id, question_version) DO NOTHING RETURNING.
+
+    Returns True only when THIS call created the row — the exact-once gate for
+    the event emits (first commit wins, replay/opposite submission creates
+    nothing and updates nothing)."""
+    inserted = cp.query(
+        "org_attribution",
+        method="POST",
+        json_body=row,
+        select=["org_id", "question_version"],
+        on_conflict="org_id,question_version",
+        resolution="ignore-duplicates",
+    )
+    return len(inserted) > 0
+
+
+def _attribution_shown_insert(cp, *, org_id: str, session_hash: str) -> bool:
+    inserted = cp.query(
+        "org_attribution_shown",
+        method="POST",
+        json_body={
+            "org_id": org_id,
+            "question_version": ATTRIBUTION_QUESTION_VERSION,
+            "session_hash": session_hash,
+            "created_at": datetime.now(UTC).isoformat(),
+        },
+        select=["org_id"],
+        on_conflict="org_id,question_version,session_hash",
+        resolution="ignore-duplicates",
+    )
+    return len(inserted) > 0
+
+
+def _attribution_session_hash(user: dict) -> str:
+    """Opaque per-auth-session receipt key (never stores the raw identifier)."""
+    import hashlib
+    sid = user.get("session_id")
+    ident = f"session:{sid}" if isinstance(sid, str) and sid else f"user:{user.get('user_id') or ''}"
+    return hashlib.sha256(ident.encode("utf-8")).hexdigest()
+
+
+async def _dispatch_attribution_posthog(posthog_call) -> None:
+    """Dispatch one D8 PostHog event off-loop, swallowing failures.
+
+    Called only after a WINNING write; the analytics_events mirror is dispatched
+    independently beside this call so one sink's outage never blocks the other."""
+    with contextlib.suppress(Exception):
+        await asyncio.to_thread(posthog_call)
+
+
+@app.get("/v1/onboarding/attribution", response_model=dict)
+async def get_onboarding_attribution(
+    request: Request, user: dict = Depends(get_current_user),  # noqa: B008
+):
+    """D8 attribution state for an explicit org: pending | answered | skipped.
+
+    Never returns the answer content; session-JWT only (an API key is not a
+    session and `get_current_user` rejects it)."""
+    org = await _attribution_session_org(request, user)
+    from tortoise.supabase_control import get_control_plane
+    try:
+        cp = get_control_plane()
+        row = await _cp_offload(
+            lambda: _attribution_row_read(cp, org["org_id"]),
+            op="onboarding_attribution_read")
+    except HTTPException:
+        raise
+    except Exception:
+        raise HTTPException(
+            status_code=503,
+            detail="Attribution storage unavailable — retry later") from None
+    return {
+        "question_version": ATTRIBUTION_QUESTION_VERSION,
+        "status": _attribution_status(row),
+    }
+
+
+@app.post("/v1/onboarding/attribution", response_model=dict)
+async def post_onboarding_attribution(
+    body: OnboardingAttributionSubmitRequest,
+    request: Request,
+    user: dict = Depends(get_current_user),  # noqa: B008
+):
+    """Record the D8 answer or skip. First commit wins; a replay never updates."""
+    org = await _attribution_session_org(request, user, body_org_id=body.org_id)
+    payload = _validate_attribution_submit(body)
+    org_id = org["org_id"]
+    now = datetime.now(UTC).isoformat()
+    if payload["skipped"]:
+        row = {
+            "org_id": org_id,
+            "question_version": ATTRIBUTION_QUESTION_VERSION,
+            "attribution_source": "unknown",
+            "skipped_at": now,
+        }
+    else:
+        row = {
+            "org_id": org_id,
+            "question_version": ATTRIBUTION_QUESTION_VERSION,
+            "attribution_source": payload["attribution_source"],
+            "attribution_detail": payload["attribution_detail"],
+            "attribution_free_text": payload["attribution_free_text"],
+            "answered_at": now,
+        }
+    from tortoise.supabase_control import get_control_plane
+    try:
+        cp = get_control_plane()
+        created = await _cp_offload(
+            lambda: _attribution_insert(cp, row),
+            op="onboarding_attribution_write")
+        if created:
+            status = "skipped" if payload["skipped"] else "answered"
+        else:
+            existing = await _cp_offload(
+                lambda: _attribution_row_read(cp, org_id),
+                op="onboarding_attribution_read")
+            status = _attribution_status(existing)
+    except HTTPException:
+        raise
+    except Exception:
+        raise HTTPException(
+            status_code=503,
+            detail="Attribution storage unavailable — retry later") from None
+    if created:
+        distinct_id = str(user.get("user_id") or "")
+        if payload["skipped"]:
+            await _dispatch_attribution_posthog(
+                functools.partial(onboarding_attribution_skipped, distinct_id, org_id))
+            # Mirror props are a literal at this emit site so the telemetry
+            # registration gate resolves the exact allowlisted keys (#17566).
+            with contextlib.suppress(Exception):
+                await _emit_analytics_off_loop(
+                    org_id,
+                    "onboarding_attribution_skipped",
+                    {
+                        "question_version": ATTRIBUTION_QUESTION_VERSION,
+                        "step": "signup_attribution",
+                        "surface": "dashboard_onboarding",
+                    },
+                )
+        else:
+            free_text_supplied = bool(payload["attribution_free_text"])
+            answer_method = "free_text" if free_text_supplied else "select"
+            await _dispatch_attribution_posthog(functools.partial(
+                onboarding_attribution_answered,
+                distinct_id,
+                org_id,
+                attribution_source=payload["attribution_source"],
+                attribution_detail=payload["attribution_detail"],
+                answer_method=answer_method,
+            ))
+            with contextlib.suppress(Exception):
+                await _emit_analytics_off_loop(
+                    org_id,
+                    "onboarding_attribution_answered",
+                    {
+                        "question_version": ATTRIBUTION_QUESTION_VERSION,
+                        "step": "signup_attribution",
+                        "surface": "dashboard_onboarding",
+                        "attribution_source": payload["attribution_source"],
+                        "attribution_detail": payload["attribution_detail"],
+                    },
+                )
+    return {"status": status, "created": created}
+
+
+@app.post("/v1/onboarding/attribution/shown", response_model=dict)
+async def post_onboarding_attribution_shown(
+    body: OnboardingAttributionShownRequest,
+    request: Request,
+    user: dict = Depends(get_current_user),  # noqa: B008
+):
+    """Record that the D8 prompt was visibly mounted (atomic per-session dedupe).
+
+    Writes ONLY to the receipt table — never a placeholder org_attribution row.
+    """
+    org = await _attribution_session_org(request, user, body_org_id=body.org_id)
+    if body.question_version != ATTRIBUTION_QUESTION_VERSION:
+        raise HTTPException(status_code=422, detail="Unsupported question_version")
+    org_id = org["org_id"]
+    session_hash = _attribution_session_hash(user)
+    from tortoise.supabase_control import get_control_plane
+    try:
+        cp = get_control_plane()
+        created = await _cp_offload(
+            lambda: _attribution_shown_insert(
+                cp, org_id=org_id, session_hash=session_hash),
+            op="onboarding_attribution_shown")
+    except HTTPException:
+        raise
+    except Exception:
+        raise HTTPException(
+            status_code=503,
+            detail="Attribution storage unavailable — retry later") from None
+    if created:
+        distinct_id = str(user.get("user_id") or "")
+        await _dispatch_attribution_posthog(
+            functools.partial(onboarding_attribution_shown, distinct_id, org_id))
+        with contextlib.suppress(Exception):
+            await _emit_analytics_off_loop(
+                org_id,
+                "onboarding_attribution_shown",
+                {
+                    "question_version": ATTRIBUTION_QUESTION_VERSION,
+                    "step": "signup_attribution",
+                    "surface": "dashboard_onboarding",
+                },
+            )
+    return {"created": created}
+
+
 @app.get("/v1/capabilities", response_model=dict)
 async def get_capabilities(org: dict = Depends(get_current_org_session_ungated)):  # noqa: B008
     """Return the pullable builder capability catalog (#2004 W8, epic I-7).
@@ -59217,6 +59553,11 @@ _ALLOWED_ANALYTICS_PROPS = {
     # Registering them here repairs that shipped, silent loss; the structural
     # registration test is what keeps the two sets from drifting again.
     "plan", "tier",
+    # #17566 D8 post-signup attribution: the three fields growth_analytics.
+    # attribution_events projects from analytics_events (warehouse_read_views.sql).
+    # `attribution_source_raw`, `answer_method`, `screen_position` and `$groups`
+    # ride the PostHog event only; the mirror sends this allowlisted projection.
+    "question_version", "attribution_source", "attribution_detail",
     # #3514 (epic #1714 J4): the coming-soon demand record. These four keys are
     # the row's WHOLE payload — `integration_key` (which tile), `action`,
     # `surface` (which UI) and the SERVER-derived `org_key` (which team, at
