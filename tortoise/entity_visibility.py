@@ -156,7 +156,7 @@ def parse_alias_sources(raw: object) -> list[dict[str, Any]]:
     return records
 
 
-def cold_search_props_readable(label: str, props: object) -> bool:
+def cold_search_props_readable(label: str, props: object, *, require_sources: bool = True) -> bool:
     """Can a scoped search verify this record without losing malformed fields?
 
     The payload filter intentionally tolerates legacy formats and discards
@@ -181,7 +181,8 @@ def cold_search_props_readable(label: str, props: object) -> bool:
         return False
     raw = props.get(ALIAS_SOURCE_PROP)
     if raw is None:
-        return not aliases
+        # Manual Point aliases need no source proof when every ID is readable.
+        return not aliases or not require_sources
     parsed = _load_json(raw)
     # Accept the same legacy map and scope_ids spellings as parse_alias_sources.
     if isinstance(parsed, Mapping):

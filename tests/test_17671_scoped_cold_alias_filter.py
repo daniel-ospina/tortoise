@@ -722,3 +722,31 @@ def test_postgres_signed_alias_requires_indexed_literal(pg_search, label, query,
     hits, scored, _, trunc = pg_search.search(label, query, records)
     assert scored == [f"Box {query}"] and [hit["id"] for hit in hits] == ["literal"]
     assert not trunc["truncated"]
+
+
+def test_postgres_manual_alias_needs_provenance_only_with_restricted_ids(pg_search):
+    manual = {"aliases": ["Marina"], "_aliasText": "Marina"}
+    records = {"p": ("Harbor charter", manual)}
+    pg_search.seed("Point", records)
+    with pg_search.db.cursor() as cur:
+        cur.execute("UPDATE public.point SET quote = 'Restricted' WHERE org_id = %s AND graph_id = %s", pg_search.tenant)
+    hits, scored, _, trunc = pg_search.search("Point", "harbor", None)
+    assert scored == ["Harbor charter"] and [hit["id"] for hit in hits] == ["p"]
+    assert "quote" not in hits[0] and not trunc["truncated"]
+    hits, scored, _, _ = pg_search.search("Point", "restricted", None)
+    assert not hits and not scored
+    hits, scored, trace, trunc = pg_search.search("Point", "marina", records)
+    assert not hits and not scored and trunc["truncated"]
+    assert any(e["leg"] == "point_eligibility" and e["degraded"] for e in trace)
+
+
+def test_postgres_search_key_path_does_not_prove_private_identifier(pg_search):
+    keys = {"path": "dir/err4032.py", "host": "err4032.org", "literal": "err4032"}
+    pg_search.seed("Point", {key: (key, _aliases("err4032", "secret")) for key in keys})
+    with pg_search.db.cursor() as cur:
+        for key, value in keys.items():
+            cur.execute("UPDATE public.point SET search_keys = %s WHERE org_id = %s AND graph_id = %s AND id = %s",
+                        (value, *pg_search.tenant, key))
+    hits, scored, _, trunc = pg_search.search("Point", "err4032", keys)
+    assert scored == ["literal"] and [hit["id"] for hit in hits] == ["literal"]
+    assert not trunc["truncated"]

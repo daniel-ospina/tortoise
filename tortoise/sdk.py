@@ -16929,7 +16929,7 @@ def _filter_scoped_entity_search_ids(
         cold = load_cold_props(missing)
         for eid in missing:
             props = cold.get(eid)
-            if not cold_search_props_readable(label, props):
+            if not cold_search_props_readable(label, props, require_sources=visible is not None):
                 verification_failed = True
                 continue
             # A record-only operator has no graph endpoints for the caller's
@@ -16948,8 +16948,8 @@ def _filter_scoped_entity_search_ids(
         # alternatives. Neither "Box 1 item 23" nor a path or host proves
         # "1.23". A split or inferred identifier cannot prove a literal.
         words = _re.findall(
-            r"(?:[+-]|(?<![^\W_])(?<![./+-]))[0-9]+(?:\.[0-9]+)*(?:e[+-]?[0-9]+)?(?![0-9]|[./]\w)"
-            r"|[^\W\d_][^\W_]*", text)
+            r"(?:[+-](?=\d)|(?<![^\W_])(?<![./+-]))"
+            r"(?:\d+(?:\.\d+)+(?:e[+-]?\d+)?(?!\d)|\d+e[+-]?\d+|[^\W_]+(?![^\W_]))(?![./]\w)", text)
         return {word for word in words if any(c.isdigit() for c in word)}
 
     def _search_terms(text: str, *, expansion=None) -> set[str] | None:
