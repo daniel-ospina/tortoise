@@ -107,10 +107,10 @@ def test_the_tag_arms_unbounded_read_and_non_total_order_are_censused():
 _BOUNDED_STRUCTURAL_READS = (
     "tortoise_query(kind",
     'tortoise_search_knowledge(mode="full_text"',
+    "tortoise_search(",
 )
 
 
-@pytest.mark.skip(reason="MCP v2 clean break (#17543): all served skills are upstream-pinned")
 def test_every_editable_served_skill_that_reads_a_population_discloses_the_bound():
     """Review round 5 (findings P2-1 / F2) — the SHIPPED consumers, not only the tool text.
 
@@ -158,15 +158,17 @@ def test_every_editable_served_skill_that_reads_a_population_discloses_the_bound
     checked, offenders = [], []
     for skill in sorted(served_root.iterdir()):
         doc = skill / "SKILL.md"
-        if not doc.is_file() or skill.name in pinned:
+        if not doc.is_file():
             continue
         text = doc.read_text(encoding="utf-8")
         if not any(spelling in text for spelling in _BOUNDED_STRUCTURAL_READS):
             continue  # does not issue a structural read — nothing to disclose
         checked.append(skill.name)
-        if "hasMore" not in text or "offset=" not in text:
+        if "hasMore" not in text or "offset" not in text:
             offenders.append(skill.name)
 
+    assert pinned <= {skill.name for skill in served_root.iterdir() if (skill / "SKILL.md").is_file()}, (
+        "a pinned served skill is missing from the served tree")
     assert checked, (
         "no served skill was examined — the walk found nothing, so this arm proves "
         "nothing (a rename of the served-skills directory would do it)")

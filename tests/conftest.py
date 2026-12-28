@@ -3858,6 +3858,7 @@ _V2_RETIRED_TEST_MODULES = {
 def pytest_collection_modifyitems(session, config, items):
     for item in items:
         mod = getattr(item, "module", None)
-        stem = mod.__name__.rsplit(".", 1)[-1] if mod is not None else ""
-        if stem in _V2_RETIRED_TEST_MODULES:
+        mod_name = getattr(mod, "__name__", "") if mod is not None else ""
+        stem = mod_name.rsplit(".", 1)[-1]
+        if mod_name == f"tests.{stem}" and stem in _V2_RETIRED_TEST_MODULES:
             item.add_marker(pytest.mark.skip(reason=_V2_RETIRED_TEST_MODULES[stem]))

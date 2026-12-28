@@ -2524,7 +2524,11 @@ def main() -> int:
         from tortoise.mcp_v2 import CORE_TOOLS as _V2_CORE
         from tortoise.tool_registry import TOOL_REGISTRY as _TR
         if tuple(t.name for t in _TR) == tuple(_V2_CORE):
-            print("RETIRED (#17543 MCP v2 clean break): this Phase-0 bridge/rename table targets the pre-v2 112-tool surface and is superseded by MCP v2; no legacy drift gate applies.")
+            msg = "RETIRED (#17543 MCP v2 clean break): this Phase-0 bridge/rename generator targets the pre-v2 112-tool surface and is superseded by MCP v2."
+            if args.check:
+                print(msg + " --check cannot verify the retired artifact; remove the stale generated doc.", file=sys.stderr)
+                return 1
+            print(msg + " Generated documentation is a historical snapshot.")
             return 0
     except Exception:
         pass

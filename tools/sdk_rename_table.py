@@ -2094,7 +2094,11 @@ def main(argv: list[str] | None = None) -> int:
         _ns: dict = {}
         exec(compile(_decl.read_text(encoding="utf-8"), str(_decl), "exec"), _ns)
         if len(_ns.get("__all__", ())) == 37:
-            print("RETIRED (#17543 MCP v2 clean break): sdk-rename-table generator no longer applies to the 37-entry approved SDK surface.")
+            msg = "RETIRED (#17543 MCP v2 clean break): sdk-rename-table generator no longer applies to the 37-entry approved SDK surface."
+            if args.check:
+                print(msg + " --check unavailable; remove the stale generated artifact.", file=sys.stderr)
+                return 1
+            print(msg)
             return 0
     except Exception:
         pass

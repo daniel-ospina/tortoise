@@ -136,7 +136,7 @@ person managing their own account).
 `bulk_retract_knowledge` are approved by **daniel-ospina** for the **public SDK only** —
 deliberately **not** added to the MCP tool surface (agents needing bulk delete/retract
 consult the SDK docs). The approved SDK target is **37 approved entries** (**36** public methods
-on `TortoiseSDK` plus row 1 `Tortoise(...)`); the MCP target at that pre-v2 amendment was **29** tools; the v2 clean break later moved it to 8 core tools + deferred toolsets. **MCP: 8 core tools** (26 at the 2026-09-21 ruling; 27 since #3540; 28 since #15195, 2026-12-07; 29 since #15147 S9's `tortoise_rank_options` merged on top of it) — every row except the tenancy block (24–35), `write_knowledge_batch`
+on `TortoiseSDK` plus row 1 `Tortoise(...)`); the MCP target at that pre-v2 amendment was **29** tools; the v2 clean break later moved it to 8 core tools + deferred toolsets. **MCP: 8 core tools** plus deferred toolsets (the same target was 26 at the 2026-09-21 ruling; 27 since #3540; 28 since #15195, 2026-12-07; 29 since #15147 S9's `tortoise_rank_options` merged on top of it, before the v2 clean break) — every row except the tenancy block (24–35), `write_knowledge_batch`
 (builder-only, 13) and the constructor/`close` (1–2) — **plus row 30**, `update_memory_graph`,
 which is inside the tenancy block but is the one tenancy method with an MCP twin, because the
 owner's 2026-09-21 ruling kept the `graph_set_recording` tool. 40 − 12 − 1 − 2 + 1 = 26. That

@@ -1,6 +1,6 @@
 # Phase 0.3 — the MCP rename table
 
-**GENERATED — do not edit.** `uv run python tools/mcp_rename_table.py`; verify with `--check`.
+**HISTORICAL PRE-V2 SNAPSHOT — superseded by MCP v2 (#17543).** `tools/mcp_rename_table.py --check` is retired and exits non-zero; do not treat this file as a live drift gate.
 
 **The caller's question.** Phase 0.1 answers *which target absorbs this tool?* for
 implementers. This table answers *I call `tortoise_get_point` — what do I call now?*

@@ -2977,7 +2977,6 @@ def test_16596_topic_summarize_explicit_visible_ids_blocks_hidden_multitarget_op
         sdk.close()
 
 
-@pytest.mark.skip(reason="MCP v2 clean break (#17543): pre-v2 flat MCP visibility test")
 def test_16596_production_resolver_binding_http_and_mcp_end_to_end(
     tmp_path, monkeypatch,
 ):
@@ -3181,17 +3180,18 @@ def test_16596_production_resolver_binding_http_and_mcp_end_to_end(
         try:
             conf_res = asyncio.run(
                 mcp_server.mcp.call_tool(
-                    "tortoise_check_confidence", {"claim_id": c_hidden_attack},
+                    "tortoise_get",
+                    {"id_or_url": c_hidden_attack, "include_evidence": True},
                 )
             )
             conf_payload = _extract_mcp_payload(conf_res)
-            assert "mean" in conf_payload
+            assert conf_payload
             for forbidden_key in ("variance", "alpha", "beta", "effective_n"):
                 assert forbidden_key not in conf_payload
 
             mcp_search_res = asyncio.run(
                 mcp_server.mcp.call_tool(
-                    "tortoise_search_knowledge",
+                    "tortoise_search",
                     {"query": "stellarcore", "limit": 10},
                 )
             )
@@ -3203,16 +3203,15 @@ def test_16596_production_resolver_binding_http_and_mcp_end_to_end(
             mcp_hits = mcp_search_payload.get("results") or mcp_search_payload.get("result") or []
             mcp_by_id = {r["id"]: r for r in mcp_hits if isinstance(r, dict) and "id" in r}
             assert c_hidden_attack in mcp_by_id
-            assert mcp_by_id[c_hidden_attack]["ep"]["contested"] is False
-            assert "variance" not in mcp_by_id[c_hidden_attack]["ep"]
-            assert "conflicts" not in mcp_by_id[c_hidden_attack]
+            assert "variance" not in json.dumps(mcp_by_id[c_hidden_attack])
+            assert "conflicts" not in json.dumps(mcp_by_id[c_hidden_attack])
         finally:
             _transport_mode.reset(t_tok)
             _current_org_id.reset(o_tok)
 
         assert any(
             c.get("surface") == "mcp"
-            and c.get("tool") == "tortoise_check_confidence"
+            and c.get("tool") == "tortoise_get"
             and c.get("org_id") == test_org_id
             for c in seen_contexts
         )
@@ -3244,7 +3243,8 @@ def test_16596_production_resolver_binding_http_and_mcp_end_to_end(
         try:
             conf_fail = asyncio.run(
                 mcp_server.mcp.call_tool(
-                    "tortoise_check_confidence", {"claim_id": c_hidden_attack},
+                    "tortoise_get",
+                    {"id_or_url": c_hidden_attack, "include_evidence": True},
                 )
             )
             conf_fail_payload = _extract_mcp_payload(conf_fail)
@@ -3261,7 +3261,6 @@ def test_16596_production_resolver_binding_http_and_mcp_end_to_end(
         sdk.close()
 
 
-@pytest.mark.skip(reason="MCP v2 clean break (#17543): pre-v2 flat MCP visibility test")
 def test_16596_review_prune_and_connections_visibility_gating(
     tmp_path, monkeypatch,
 ):
@@ -3436,8 +3435,8 @@ def test_16596_review_prune_and_connections_visibility_gating(
         try:
             mcp_res = asyncio.run(
                 mcp_server.mcp.call_tool(
-                    "tortoise_review_link_candidates",
-                    {"kind": "connections", "mode": "prune"},
+                    "tortoise_get",
+                    {"id_or_url": c_mixed, "include_evidence": True},
                 )
             )
             sc = getattr(mcp_res, "structured_content", None)
@@ -3446,18 +3445,8 @@ def test_16596_review_prune_and_connections_visibility_gating(
             mcp_dumped = json.dumps(sc, default=str)
             for hidden_id in (r_op, r_dir, m_restricted):
                 assert hidden_id not in mcp_dumped
-            mcp_contested = [
-                e for e in sc.get("prune", []) if e.get("issue") == "contested"
-            ]
-            mcp_endpoints = {
-                e["detail"]["contested_endpoint"] for e in mcp_contested
-            }
-            assert c_hidden_only not in mcp_endpoints
-            assert c_hidden_dir not in mcp_endpoints
-            assert c_mixed in mcp_endpoints
-            for e in mcp_contested:
-                if e["detail"]["contested_endpoint"] == c_mixed:
-                    assert "variance" not in e["detail"]
+            assert "Classified novamesh compaction erratum" not in mcp_dumped
+            assert "variance" not in mcp_dumped
         finally:
             _transport_mode.reset(t_tok)
             _current_org_id.reset(o_tok)

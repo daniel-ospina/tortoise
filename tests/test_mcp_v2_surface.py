@@ -394,3 +394,22 @@ def test_registry_and_live_surface_match_and_all_targets_resolve():
     for name, spec in mcp_v2.DEFERRED_TOOLS.items():
         assert spec.handler is None or callable(spec.handler), name
         assert spec.toolset in mcp_v2.TOOLSETS, name
+
+
+def test_live_core_sdk_bindings_are_consumed():
+    """#3904 carried to v2: every declared core sdk_method is approved and read."""
+    import importlib
+    import inspect
+
+    from tortoise import mcp_server, mcp_v2
+    from tortoise.tool_registry import TOOL_REGISTRY
+
+    approved = importlib.import_module("tortoise.__all__").__all__
+    src = inspect.getsource(mcp_v2) + inspect.getsource(mcp_server)
+    for t in TOOL_REGISTRY:
+        if not t.sdk_method:
+            continue
+        assert t.sdk_method in approved, t.name
+        import re
+        assert re.search(rf"\.{re.escape(t.sdk_method)}\b", src), (
+            t.name, t.sdk_method)

@@ -399,38 +399,37 @@ def _mcp_result_text(body):
                    if isinstance(c, dict))
 
 
-@pytest.mark.skip(reason="MCP v2 clean break (#17543): pre-v2 flat-surface graph/tool case")
 def test_mcp_project_org_mismatch_403_and_cached_dict_not_mutated(
         tmp_path, monkeypatch):
     tc, reg, team, gs = _mcp_test_client(tmp_path, monkeypatch, "hdr-mcp")
     key = reg._apikey_create(team["id"], "owner")["api_key"]
     with tc:
-        r, body = _mcp_call(tc, key, "tortoise_graph_overview",
-                            {"section": "graphs"},
+        r, body = _mcp_call(tc, key, "tortoise_read_tool",
+                            {"name": "graph_overview", "arguments": {"section": "graphs"}},
                             {HEADER_ORG: "wrong-org"})
         assert r.status_code == 403, r.text
         assert "PROJECT_ORG_MISMATCH" in r.text or "PROJECT_ORG_MISMATCH" in str(body)
-        r, body = _mcp_call(tc, key, "tortoise_graph_overview",
-                            {"section": "graphs"},
+        r, body = _mcp_call(tc, key, "tortoise_read_tool",
+                            {"name": "graph_overview", "arguments": {"section": "graphs"}},
                             {HEADER_READ_GRAPHS: gs["a"]["graph_id"]})
         assert r.status_code == 200, r.text
         text = _mcp_result_text(body)
         assert gs["a"]["namespace"] in text, text
         assert gs["b"]["namespace"] not in text, text
-        r, body = _mcp_call(tc, key, "tortoise_graph_overview",
-                            {"section": "graphs"})
+        r, body = _mcp_call(tc, key, "tortoise_read_tool",
+                            {"name": "graph_overview", "arguments": {"section": "graphs"}})
         assert r.status_code == 200, r.text
         text = _mcp_result_text(body)
         assert gs["a"]["namespace"] in text and gs["b"]["namespace"] in text, text
 
 
-@pytest.mark.skip(reason="MCP v2 clean break (#17543): pre-v2 flat-surface graph/tool case")
 def test_mcp_header_write_none_disables_writes(tmp_path, monkeypatch):
     tc, reg, team, _gs = _mcp_test_client(tmp_path, monkeypatch, "wnone-mcp")
     key = reg._apikey_create(team["id"], "owner")["api_key"]
     with tc:
-        r, body = _mcp_call(tc, key, "tortoise_create_point",
-                            {"content": "blocked by header"},
+        r, body = _mcp_call(tc, key, "tortoise_write_tool",
+                            {"name": "create_entity",
+                             "arguments": {"type": "point", "name": "blocked by header"}},
                             {HEADER_WRITE_GRAPH: WRITE_GRAPH_NONE})
         assert r.status_code == 200, r.text
         result = (body or {}).get("result") or {}
@@ -438,7 +437,6 @@ def test_mcp_header_write_none_disables_writes(tmp_path, monkeypatch):
         assert "disabled" in _mcp_result_text(body).lower()
 
 
-@pytest.mark.skip(reason="MCP v2 clean break (#17543): pre-v2 flat-surface graph/tool case")
 def test_mcp_asymmetric_discovery_hides_unreadable_and_hint_does_not_leak(
         tmp_path, monkeypatch):
     tc, reg, team, gs = _mcp_test_client(tmp_path, monkeypatch, "asym-mcp")
@@ -447,13 +445,13 @@ def test_mcp_asymmetric_discovery_hides_unreadable_and_hint_does_not_leak(
         read_scope_mode="selected",
         read_graph_ids=[gs["a"]["graph_id"]])["api_key"]
     with tc:
-        r, body = _mcp_call(tc, key, "tortoise_graph_overview",
-                            {"section": "graphs"})
+        r, body = _mcp_call(tc, key, "tortoise_read_tool",
+                            {"name": "graph_overview", "arguments": {"section": "graphs"}})
         assert r.status_code == 200, r.text
         text = _mcp_result_text(body)
         assert gs["a"]["namespace"] in text, text
         assert gs["secret"]["namespace"] not in text, text
-        r, body = _mcp_call(tc, key, "tortoise_search_knowledge",
+        r, body = _mcp_call(tc, key, "tortoise_search",
                             {"query": "x", "graph": gs["b"]["graph_id"]})
         assert r.status_code == 200, r.text
         text = _mcp_result_text(body)
@@ -1091,15 +1089,16 @@ def test_mcp_unbound_manager_header_write_graph_denies_default_recording(
         team["id"], "mgr", scopes=["team:manage", "graphs:write"])["api_key"]
     with tc:
         r, body = _mcp_call(
-            tc, key, "tortoise_graph_set_recording",
-            {"recording": True, "graph_id": "default"},
+            tc, key, "tortoise_admin_tool",
+            {"name": "configure_workspace_source",
+             "arguments": {"source": "recording", "action": "set_recording",
+                           "recording": True, "graph_id": "default"}},
             {HEADER_WRITE_GRAPH: gs["b"]["graph_id"]})
         assert r.status_code == 200, r.text
         result = (body or {}).get("result") or {}
         assert result.get("isError") is True, body
 
 
-@pytest.mark.skip(reason="MCP v2 clean break (#17543): pre-v2 flat-surface graph/tool case")
 def test_mcp_discovery_lists_multiple_restricted_read_graphs_and_write_only(
         tmp_path, monkeypatch):
     tc, reg, team, gs = _mcp_test_client(tmp_path, monkeypatch, "disc-mcp")
@@ -1109,7 +1108,8 @@ def test_mcp_discovery_lists_multiple_restricted_read_graphs_and_write_only(
         read_graph_ids=[gs["a"]["graph_id"], gs["b"]["graph_id"]])["api_key"]
     owner = reg._apikey_create(team["id"], "owner")["api_key"]
     with tc:
-        r, body = _mcp_call(tc, multi, "tortoise_list_graphs", {})
+        r, body = _mcp_call(tc, multi, "tortoise_read_tool",
+                      {"name": "graph_overview", "arguments": {"section": "graphs"}})
         assert r.status_code == 200, r.text
         text = _mcp_result_text(body)
         assert gs["a"]["namespace"] in text, text
@@ -1117,20 +1117,22 @@ def test_mcp_discovery_lists_multiple_restricted_read_graphs_and_write_only(
         assert gs["secret"]["namespace"] not in text, text
         assert f'"{gs["default"]["namespace"]}"' not in text, text
 
-        r2, body2 = _mcp_call(tc, multi, "tortoise_graph_overview",
-                              {"section": "graphs"})
+        r2, body2 = _mcp_call(tc, multi, "tortoise_read_tool",
+                              {"name": "graph_overview", "arguments": {"section": "graphs"}})
         assert r2.status_code == 200, r2.text
         text2 = _mcp_result_text(body2)
         assert gs["a"]["namespace"] in text2 and gs["b"]["namespace"] in text2, text2
         assert gs["secret"]["namespace"] not in text2, text2
 
-        r3, body3 = _mcp_call(tc, owner, "tortoise_list_graphs", {},
+        r3, body3 = _mcp_call(tc, owner, "tortoise_read_tool",
+                      {"name": "graph_overview", "arguments": {"section": "graphs"}},
                               {HEADER_READ_GRAPHS: READ_GRAPHS_NONE})
         assert r3.status_code == 200, r3.text
         text3 = _mcp_result_text(body3)
         assert gs["a"]["namespace"] in text3 and gs["secret"]["namespace"] in text3, text3
         r4, body4 = _mcp_call(
-            tc, owner, "tortoise_graph_overview", {"section": "graphs"},
+            tc, owner, "tortoise_read_tool",
+            {"name": "graph_overview", "arguments": {"section": "graphs"}},
             {HEADER_READ_GRAPHS: READ_GRAPHS_NONE})
         assert r4.status_code == 200, r4.text
         text4 = _mcp_result_text(body4)
@@ -1158,7 +1160,6 @@ def test_project_write_header_equal_to_bound_policy_still_narrows():
     assert excinfo.value.status_code == 403
 
 
-@pytest.mark.skip(reason="MCP v2 clean break (#17543): pre-v2 flat-surface graph/tool case")
 def test_mcp_bound_manager_header_write_bound_graph_denies_default(
         tmp_path, monkeypatch):
     tc, reg, team, gs = _mcp_test_client(tmp_path, monkeypatch, "hdr-bound-mcp")
@@ -1167,16 +1168,20 @@ def test_mcp_bound_manager_header_write_bound_graph_denies_default(
         graph_id=gs["a"]["graph_id"])["api_key"]
     with tc:
         r, body = _mcp_call(
-            tc, key, "tortoise_graph_set_recording",
-            {"recording": True, "graph_id": "default"},
+            tc, key, "tortoise_admin_tool",
+            {"name": "configure_workspace_source",
+             "arguments": {"source": "recording", "action": "set_recording",
+                           "recording": True, "graph_id": "default"}},
             {HEADER_WRITE_GRAPH: gs["a"]["graph_id"]})
         assert r.status_code == 200, r.text
         result = (body or {}).get("result") or {}
         assert result.get("isError") is True, body
         # No project header: the documented C6 default-recovery exception stays.
         r2, body2 = _mcp_call(
-            tc, key, "tortoise_graph_set_recording",
-            {"recording": True, "graph_id": "default"})
+            tc, key, "tortoise_admin_tool",
+            {"name": "configure_workspace_source",
+             "arguments": {"source": "recording", "action": "set_recording",
+                           "recording": True, "graph_id": "default"}})
         assert r2.status_code == 200, r2.text
         result2 = (body2 or {}).get("result") or {}
         assert result2.get("isError") is not True, body2
@@ -1268,7 +1273,6 @@ def test_policy_scope_target_check_does_no_control_plane_io(monkeypatch):
     ha._require_scope(granted, "graphs:read", "points")
 
 
-@pytest.mark.skip(reason="MCP v2 clean break (#17543): pre-v2 flat-surface graph/tool case")
 def test_mcp_gate_refuses_malformed_unbound_write_with_asymmetric_read():
     from fastmcp.exceptions import AuthorizationError
 
@@ -1283,7 +1287,7 @@ def test_mcp_gate_refuses_malformed_unbound_write_with_asymmetric_read():
                          graph_id=None, scopes=["graphs:read", "graphs:write"],
                          legacy_full=False, asymmetric=True), \
             pytest.raises(AuthorizationError):
-        mcp_server._enforce_mcp_tool_scope("tortoise_create_point")
+        mcp_server._enforce_mcp_tool_scope("tortoise_ingest")
 
 
 def test_plan_target_short_circuits_when_policy_grants_all(monkeypatch):

@@ -317,11 +317,9 @@ def _v2_names_from_canonical(canonical: Path) -> tuple[str, ...]:
     end = text.find("Layer 2 toolset members", start)
     if end < 0:
         end = text.find("\n\n", start)
-    list_start = re.search(r"\*\*MCP target count is \d+\*\*:", text[start:end])
-    if list_start is not None:
-        list_start = start + list_start.start()
-    if list_start >= 0:
-        start = list_start
+    m = re.search(r"\*\*MCP target count is \d+\*\*:", text[start:end])
+    if m is not None:
+        start = start + m.start()
     para = text[start:end]
     names = tuple(dict.fromkeys(_V2_TOOL_NAME.findall(para)))
     if len(names) != 8:
