@@ -2706,14 +2706,16 @@ class TestGroundedContainmentAndDeclaredDispatch14910:
             return "targets"
 
         # Missing/non-matching/over-budget source_turns holds with 0 calls.
-        for turns in ([], ["Unrelated."], ["SSO targets Banks " + "x" * 2048]):
+        for turns, expected in (
+            ([], "no complete source passage within budget"),
+            (["Unrelated."], "no complete source passage within budget"),
+            (["SSO targets Banks " + "x" * 2048], "passage budget"),
+        ):
             out_hold = dispatch_connections(batch, declared=declared, source_turns=turns, escalate=choose)
             assert _edges(out_hold) == set()
             assert not calls
             held = [d for d in out_hold["decisions"] if d["band"] == "held"]
             assert held
-            expected = ("passage budget" if turns and len(turns[0]) > 500
-                        else "no complete source passage within budget")
             assert any(expected in str(d.get("evidence")) for d in held), held
 
         out_ok = dispatch_connections(
