@@ -10314,6 +10314,40 @@ def _key_matches(key, name: str) -> bool:
         return True
 
 
+_MERGE_PROVENANCE_PROP_NAMES = ("merge_receipt", "merge_history")
+
+
+def _forbidden_merge_provenance_keys(props: object) -> list[str]:
+    """Return merge provenance keys hidden anywhere in a nested props tree.
+
+    Uses raw dict items and `_key_matches` so dict subclasses, str-subclass
+    keys and nested `props=` layers cannot slip merge_receipt/merge_history
+    past the caller-write guard (#17488).
+    """
+    bad: set[str] = set()
+    seen: set[int] = set()
+
+    def _walk(mapping: object, depth: int = 0) -> None:
+        if not isinstance(mapping, Mapping) or depth > 32:
+            return
+        if id(mapping) in seen:
+            return
+        seen.add(id(mapping))
+        for key, value in _raw_items(mapping):
+            rendered = set(_key_rendering_names(key))
+            for managed in _MERGE_PROVENANCE_PROP_NAMES:
+                if managed in rendered or _key_matches(key, managed):
+                    bad.add(managed)
+            is_nested_props = (
+                "props" in rendered or _key_matches(key, "props")
+            )
+            if is_nested_props and isinstance(value, Mapping):
+                _walk(value, depth + 1)
+
+    _walk(props)
+    return sorted(bad)
+
+
 def _key_rendering_names(key) -> tuple[str, ...]:
     """Both renderer names for one key (#12446), delegated to live.py's rule."""
     from .live import _event_state_key_names
@@ -33983,6 +34017,12 @@ class TortoiseSDK:
         spellings of the same ``validTo``, so two DIFFERENT values in one call are
         a conflict and are refused as well, rather than one of them being dropped.
         """
+        _internal_merge_keys = _forbidden_merge_provenance_keys(props)
+        if _internal_merge_keys:
+            raise ValueError(
+                f"update_knowledge: {_internal_merge_keys} are internal merge "
+                "provenance and cannot be set directly — use approve_merge / "
+                "reverse_entity_merge")
         if annotation is not None:
             if not isinstance(annotation, dict):
                 raise ValueError(
@@ -83976,6 +84016,12 @@ class TortoiseSDK:
         _clear_cache_fold_skipped()  # #17485 — only THIS write may disclose
         _scope_denial = _published_cache_fold_denial()
         _coerce_props(props)  # accept MCP-style nested props= dict (#218)
+        _internal_merge_keys = _forbidden_merge_provenance_keys(props)
+        if _internal_merge_keys:
+            raise ValueError(
+                f"create_entity: {_internal_merge_keys} are internal merge "
+                "provenance and cannot be set directly — use approve_merge / "
+                "reverse_entity_merge")
         if "enforcement" in props and props["enforcement"] is not None:
             from .decide_wiring import normalize_enforcement
             props["enforcement"] = normalize_enforcement(
@@ -93876,6 +93922,10 @@ class TortoiseSDK:
         return self._update_entity(id_val, _reserved_supplied=_reserved,
                                    _stamp_updated_at=_stamp_updated_at,
                                    **props)
+
+    def _update_merge_provenance(self, id_val: str, **props) -> dict:
+        """Internal writer for server-managed merge provenance properties."""
+        return self._update_entity_any(id_val, **props)
 
     def _delete_entity__svc(self, id_val: str) -> bool:
         """Delete any entity by ID. Implementation behind delete(id) — the
