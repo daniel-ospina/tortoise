@@ -242,39 +242,66 @@ dirty Point. Each cursor fingerprints that Point and the ordered members of
 its own postings within the same anchor set and claim kind. An edit to an
 unrelated Point in the same batch leaves the cursor intact.
 
-Dense postings resume by page. Record retrieval excludes previously examined
-IDs because expanding either search can move an unseen result to the top
-of the fused ranking. Repeated rows count once per search. Only Points with
-more results advance their page and save the returned IDs, and only after
-the current comparisons and writes have completed. A negative assessment
-expires when either endpoint changes.
-Capped or failed mutations remain pending. Only a completed pass advances
-the dirty cursor. A dry run writes neither progress nor graph changes.
+Each dirty Point ranks eligible pairs by fewest attempts in the current
+scan, then by descending retrieval score and finally by stable pair ID.
+Edits invalidate a negative assessment but retain the pair's attempt count,
+so a repeatedly edited pair ranks behind untried pairs in the same queue.
+Counts drop when either Point leaves the live index or the scan finishes.
+The worker starts with distinct first choices and takes one unique pair
+per turn in round-robin order. A pair shared by two queues costs one slot.
+The next turn goes to a queue with remaining work even if another queue
+already served its first choice. Each Point advances its own
+page or marks it complete once its comparisons and writes finish. Unselected
+pairs, a failed retrieval leg, stale endpoints or a capped or failed write
+hold the affected cursors. Other Points can still advance.
+
+Dense postings resume by page. Record retrieval excludes previously seen
+IDs because expanding either search can promote an unseen result to the top
+of the fused ranking. Each leg counts repeated IDs once. Its initial
+`cap` is twice the page size plus the number of excluded IDs. A full prefix
+with fewer than `cap` distinct IDs triggers progressively larger reads at
+`2 * cap`, `4 * cap` and `8 * cap`, even if an intermediate read adds no IDs.
+The leg stops early on a short response or enough distinct IDs. At the
+bound, a duplicate-heavy prefix signals another page only if it contains
+an unconsumed ID. A longer duplicate run can hide hits beyond that bound.
+Negative assessments survive page changes and apply across graph and record
+retrieval until either endpoint version changes or the scan completes.
+Only a completed pass advances the dirty watermark. A dry run writes neither
+progress nor graph changes.
 
 AD-2 separates candidate generation, deterministic classification and
-confirmation. Questions and options abstain before either conflict or
-duplicate confirmation. A difference that vetoes an O4 fold does not establish a
+confirmation. Every path, including arithmetic constraints and duplicate
+folds, first requires two declarative claims. The worker abstains on
+recognized question forms, proposal labels, hypothetical or modal language,
+and conditional phrases such as `in case` and `provided that` anywhere in
+either claim. It recognizes contracted auxiliaries and allows an ordinary
+past-tense verb in a claim such as `Kestrel provided 10 seats.`
+A difference that vetoes an O4 fold does not establish a
 contradiction. Confirmation requires matching context and an independent
 witness for the changed value or polarity. Scalar confirmation requires a
 single exact measurement of the same population.
 
-Both scalar claims must start with their subject. The subject consists of
-a proper name or shared anchor followed by optional technical qualifiers
-(`api`, `queue`, `depth`, `rate`, `retention` or `telemetry`). When the resolved anchors
-supply name tokens, the first word must match a shared anchor token. The
-worker checks the original casing on both sides, including unanchored
-claims. It abstains on a leading clause marker, a subject word ending in
-`-ly` (a possible adverb), or a lowercase word followed by a capitalized
-word in the subject.
+Both scalar claims must start with the complete name of a shared resolved
+anchor. Without an anchor, each must start with a single capitalized name.
+Only technical qualifiers (`api`, `queue`, `depth`, `rate`, `retention` or
+`telemetry`) may follow that name before the attribute or retention verb.
+The worker checks both original subject spans before case folding.
 
 The retained object and any `for` scope each allow one alphabetic noun
 after an optional `all`, `every` or `the`. For example, `for pipelines`
-and `for all customers` qualify. Bare pronouns do not identify a population.
+and `for all customers` qualify. Bare pronouns, adverbs and recognized
+temporal nouns, including calendar plurals and relative scopes such as
+`for Mondays` and `for the moment`, cause abstention. A time unit can
+still measure a duration or serve as the denominator of a rate.
 The deterministic pass makes no model calls. It abstains on `for pipeline runs`
 and `for enterprise customers` because word shape alone cannot distinguish
 a definite subclass from an unspecified subset.
 Bounds, samples, partitions and available configurations also cause
-abstention. A rate such as `requests per minute` keeps its unit denominator.
+abstention. Retention, timeout, latency and duration require a recognized
+time unit. Limits require an explicit unit and, for rates, a valid denominator
+such as `minute` in `requests per minute`. Units distinguish measurements
+from calendar references. For example, `2000 milliseconds` is a measurement
+even though the same number could also name a year.
 
 Arithmetic conflicts use the named rule and the pass's cached declarations
 to verify the subject, period, units, terms and bound. High-impact

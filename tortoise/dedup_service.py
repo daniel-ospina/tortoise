@@ -448,6 +448,24 @@ class RecordClaimSeeds:
         return list(self.scores)
 
 
+def _distinct_record_leg(
+    fetch: Callable[[int], Sequence[tuple[Any, ...]] | None], cap: int, excluded: set[str],
+) -> tuple[list[str], bool]:
+    """Widen a full duplicate-heavy prefix, bounded to four reads per leg."""
+    for fetch_cap in (cap, 2 * cap, 4 * cap, 8 * cap):
+        rows = fetch(fetch_cap)
+        if rows is None:
+            raise ValueError("record search did not answer")
+        ids = list(dict.fromkeys(str(row[0]) for row in rows if row[0]))
+        if len(rows) < fetch_cap:
+            return ids, False
+        if len(ids) >= cap:
+            return ids, True
+    # A flat prefix can hide new rows beyond the current read. At the
+    # bound, continue only if this leg can contribute a new identity.
+    return ids, any(pid not in excluded for pid in ids)
+
+
 def record_claim_seeds(
     sdk: Any, *, content: str, limit: int = RECORD_CLAIM_SEED_LIMIT,
     embedding: Sequence[float] | None = None, exclude_ids: Iterable[str] = (),
@@ -465,16 +483,15 @@ def record_claim_seeds(
     scope, dsn = target
     excluded = set(exclude_ids)
     cap = 2 * limit + len(excluded)
-    ranked: list[list[str]] = []
+    ranked: list[tuple[list[str], bool]] = []
     failed: list[str] = []
     try:
         from . import record_lexical
 
-        hits = record_lexical.text_search(
-            scope, "point", text, cap, record_dsn=dsn,
+        ranked.append(_distinct_record_leg(lambda size: record_lexical.text_search(
+            scope, "point", text, size, record_dsn=dsn,
             timeout_ms=RECORD_CLAIM_SEED_TIMEOUT_MS,
-        )
-        ranked.append([str(pid) for pid, _ in hits if pid])
+        ), cap, excluded))
     except Exception:
         failed.append("fts")
     try:
@@ -487,22 +504,18 @@ def record_claim_seeds(
             if not vec:
                 raise ValueError("warm embedder did not produce a query")
         if vec:
-            dense = record_vector.vector_search(
-                scope, "point", vec, cap, record_dsn=dsn,
+            ranked.append(_distinct_record_leg(lambda size: record_vector.vector_search(
+                scope, "point", vec, size, record_dsn=dsn,
                 timeout_ms=RECORD_CLAIM_SEED_TIMEOUT_MS,
-            )
-            if dense is None:
-                raise ValueError("record vector search did not answer")
-            ranked.append([str(row[0]) for row in dense if row[0]])
+            ), cap, excluded))
     except Exception:
         failed.append("vector")
 
     fused: dict[str, float] = {}
     full_leg = False
-    for ranking in ranked:
-        distinct = dict.fromkeys(ranking)
-        full_leg |= len(distinct) >= cap
-        for rank, pid in enumerate(distinct, 1):
+    for ranking, truncated in ranked:
+        full_leg |= truncated
+        for rank, pid in enumerate(ranking, 1):
             if pid not in excluded:
                 fused[pid] = fused.get(pid, 0.0) + 1.0 / (60 + rank)
     ordered = sorted(fused, key=lambda pid: -fused[pid])

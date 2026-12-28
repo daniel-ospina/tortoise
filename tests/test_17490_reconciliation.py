@@ -549,6 +549,7 @@ OTHER = LIMIT.replace("100", "250")
     ("Pine supports 20 simultaneous read connections.",
      "Pine supports 10 simultaneous write connections."),
     ("Pine had 25 users in 2024.", "Pine had 25 users in 2025."),
+    ("Kestrel timeout is 2024.", "Kestrel timeout is 2025."),
     ("Pine retains 40 records in Europe.", "Pine retains 60 records in Canada."),
     ("Pine supports at least 10 users.", "Pine supports at least 20 users."),
     ("Kestrel offers a license for 10 users.", "Kestrel offers a license for 20 users."),
@@ -596,6 +597,17 @@ def test_ambiguous_claims_abstain(graph, left, right):
     ("Kestrel timeout is {} seconds for things.", False),
     ("Kestrel retains themself for {} days.", False),
     ("Kestrel timeout is {} seconds for themself.", False),
+    ("Kestrel timeout is {} seconds for now.", False),
+    ("Kestrel timeout is {} seconds for Monday.", False),
+    ("Kestrel timeout is {} seconds for currently.", False),
+    ("Kestrel timeout is {} seconds for good.", False),
+    ("Kestrel timeout is {} seconds for winter.", False),
+    ("Kestrel timeout is {} seconds for today.", False),
+    ("Kestrel timeout is {}.", False),
+    ("Kestrel timeout is {} invoices.", False),
+    ("Kestrel retains invoices for {} customers.", False),
+    ("Kestrel limit is {} requests per Monday.", False),
+    ("Kestrel limit is {} today.", False),
     ("Kestrel retains invoices for {} days", True),
     ("Kestrel retains all invoices for {} days", True),
     ("Kestrel keeps records for {} days.", True),
@@ -614,6 +626,17 @@ def test_scalar_population_must_be_closed(graph, template, exclusive):
 
 
 @pytest.mark.parametrize(("template", "anchored"), [
+    ("Kestrel timeout is {} seconds for the moment.", False),
+    ("Kestrel timeout is {} seconds for the moment.", True),
+    ("Kestrel timeout is {} seconds for Mondays.", False),
+    ("Kestrel timeout is {} seconds for Mondays.", True),
+    ("Sometimes Kestrel retains invoices for {} days.", False),
+    ("Often Kestrel timeout is {} seconds.", False),
+    ("Modulo Retries Kestrel timeout is {} seconds.", False),
+    ("Kestrel Modulo Retries timeout is {} seconds.", True),
+    ("Kestrel Billing timeout is {} seconds.", True),
+    ("Northwind Kestrel timeout is {} seconds.", False),
+    ("The API timeout is {} seconds.", False),
     ("Kestrel retains themself for {} days.", True),
     ("Kestrel timeout is {} seconds for themself.", True),
     ("After maintenance Kestrel queue limit is {} messages per minute.", False),
@@ -654,7 +677,7 @@ def test_scalar_subject_must_start_the_claim(graph, template, anchored):
 def test_scalar_checks_original_casing_on_both_sides(graph, ambiguous):
     # Case folding makes the subjects identical. Force both endpoint orders.
     for pid, n, url in (("a", 10, SRC_A), ("b", 20, SRC_B)):
-        subject = "Peak season Kestrel" if pid == ambiguous else "Peak Season Kestrel"
+        subject = "kestrel" if pid == ambiguous else "Kestrel"
         created = _add_point(graph, f"{subject} timeout is {n} seconds.", url)
         mc._graph_query(graph._get_proj().g, "MATCH (p:Point {id:$old}) SET p.id=$new",
                         {"old": created, "new": pid})
@@ -664,6 +687,17 @@ def test_scalar_checks_original_casing_on_both_sides(graph, ambiguous):
 
 
 @pytest.mark.parametrize(("left", "right"), [
+    *((f"{phrase} 60% of the 2027 budget", "Fund B takes 70% of the 2027 budget.") for phrase in (
+        "Has Fund A taken", "Whose fund takes", "If Fund A takes", "Fund A can take",
+        "Alternative: Fund A takes", "Even if Fund A takes", "Draft 2： Fund A takes",
+    )),
+    ("Has Kestrel enabled backups", "Has Kestrel enabled backups"),
+    ("Kestrel shouldn’t enable backups", "Kestrel shouldn’t enable backups"),
+    ("Hasn't Kestrel enabled backups", "Hasn't Kestrel enabled backups"),
+    ("In case Kestrel fails", "In case Kestrel fails"),
+    ("Fund A takes 60% of the 2027 budget in case of approval.", "Fund B takes 70% of the 2027 budget."),
+    ("Kestrel will enable backups provided that funding is approved.",
+     "Kestrel will enable backups provided that funding is approved."),
     ("Does Fund A take 60% of the 2027 budget?", "Fund B takes 70% of the 2027 budget."),
     ("Pine queue limit is 10 messages.", "Pine queue limit is 10 messages?"),
 ])
@@ -674,6 +708,23 @@ def test_questions_cannot_authorize_nand_or_fold(graph, left, right):
     assert [(graph._get_point(i).get("dedup_reviewed"), mc._point_source_urls(graph._get_proj(), i))
             for i in ids] == [(None, [SRC_A]), (None, [SRC_B])]
     assert [a["verdict"] for a in result["assessments"]] == ["abstain"]
+
+
+def test_provided_as_past_tense_verb_allows_fold(graph):
+    ids = [_add_point(graph, "Kestrel provided 10 seats.", url) for url in (SRC_A, SRC_B)]
+    result = run_retrospective_reconciliation(graph)
+    assert result["duplicates_folded"] == 1
+    assert sum(graph._get_point(pid).get("dedup_reviewed") == "merge" for pid in ids) == 1
+
+
+@pytest.mark.parametrize("value", [1899, 1900, 2000, 2100, 2101])
+@pytest.mark.parametrize("frame", ["timeout is {} milliseconds", "timeout is {} seconds",
+                                   "rate limit is {} requests per minute"])
+def test_explicit_measurements_are_not_calendar_years(graph, value, frame):
+    ids = [_add_point(graph, f"Kestrel {frame.format(n)}.", url)
+           for n, url in ((value, SRC_A), (3000, SRC_B))]
+    run_retrospective_reconciliation(graph)
+    assert _nand_pairs(graph, ids) == {frozenset(ids)}
 
 
 @pytest.mark.parametrize("other", [LIMIT, OTHER])
@@ -860,9 +911,9 @@ def test_worker_binds_graph_and_record_from_one_default_row(tmp_path, monkeypatc
 def test_clarify_admits_highest_voi_and_only_canonical_sources(graph):
     ids = []
     for i, name in enumerate(("Alder", "Birch", "Cedar", "Dogwood", "Elm", "Kestrel")):
-        eid = graph.create_entity("object", name, objectKind="note")["node"]["id"]
         # Lower VOI pairs have additional matching words and rank ahead on retrieval.
         subject = name if i == 5 else f"{name} Enterprise Messaging Platform"
+        eid = graph.create_entity("object", subject, objectKind="note")["node"]["id"]
         ids.append({_add_point(graph, text.replace("Kestrel", subject), url,
                                confidence=0.9 if i == 5 else 0.65, about=[eid])
                     for text, url in ((LIMIT, SRC_A), (OTHER, SRC_B))})
@@ -985,6 +1036,124 @@ def test_dense_progress_survives_unrelated_edits(graph, dirty_cap):
         if n == 1:
             assert [a["claim_b_id"] for a in result["assessments"]] == [f"b{i:03d}" for i in range(32)]
     assert _nand_pairs(graph, ["a", "b032"]) == {frozenset(("a", "b032"))}
+
+
+def test_edited_shared_pair_yields_to_unattempted_conflict(graph):
+    g = graph._get_proj().g
+    third = "https://docs.test/gamma"
+    graph.register_source(third, "document")
+    for pid, text, url, year in (("a", LIMIT, SRC_A, 2089), ("b", OTHER, SRC_B, 2090),
+                                 ("c", LIMIT.replace("100", "500"), third, 2091)):
+        created = _add_point(graph, text, url)
+        mc._graph_query(g, "MATCH (p:Point {id:$id}) SET p.id=$pid, p.updatedAt=$ts",
+                        {"id": created, "pid": pid, "ts": f"{year}-01-01"})
+    # All three pairs tie on score. Both queues start with (a, b), but
+    # only (b, c) refers to the same scope.
+    budget = ConsolidationBudget(max_reconciliation_points=2, max_reconciliation_pairs=1)
+    for day, expected in ((1, ("a", "b", "abstain")), (2, ("b", "c", "contradiction"))):
+        mc._graph_query(g, "MATCH (p:Point {id:'a'}) SET p.updatedAt=$ts, p.scope='other'",
+                        {"ts": f"2089-02-0{day}"})
+        result = run_retrospective_reconciliation(graph, budget=budget)
+        assert result["dirty_points"] == 2
+        assert [(a["claim_a_id"], a["claim_b_id"], a["verdict"]) for a in result["assessments"]] == [expected]
+    assert _nand_pairs(graph, ["a", "b", "c"]) == {frozenset(("b", "c"))}
+
+
+def test_busy_sibling_cannot_starve_candidate_33(graph):
+    g = graph._get_proj().g
+    for root, name, count in (("a", "Pine", 100), ("b", "Kestrel", 205)):
+        eid = graph.create_entity("object", name, objectKind="note")["node"]["id"]
+        pid = _add_point(graph, LIMIT.replace("Kestrel", name), SRC_A, about=[eid])
+        mc._graph_query(g, "MATCH (p:Point {id:$id}) SET p.id=$root, p.updatedAt='2090-01-01'",
+                        {"id": pid, "root": root})
+        mc._graph_query(
+            g, "MATCH (e {id:$eid}), (s:Source {url:$url}) UNWIND $ids AS pid "
+            "CREATE (p:Point {id:pid, pointKind:'statement', content:$text, updatedAt:'2091-01-01'}) "
+            "CREATE (p)-[:extractedFrom]->(s), (p)-[:aboutObject]->(e) "
+            "SET p.scope = CASE WHEN pid = 'b032' THEN null ELSE 'other' END",
+            {"eid": eid, "url": SRC_B, "text": OTHER.replace("Kestrel", name),
+             "ids": [f"{root}{i:03d}" for i in range(count)]},
+        )
+    budget = ConsolidationBudget(max_reconciliation_points=2, max_reconciliation_pairs=32, max_proposals=1)
+    for cycle in range(3):
+        # The busy sibling restarts with a full page of high-ranking candidates.
+        mc._graph_query(g, "MATCH (p:Point {id:'a'}) SET p.updatedAt=$ts", {"ts": f"2089-12-0{cycle + 1}"})
+        result = run_retrospective_reconciliation(graph, budget=budget)
+        assert (result["dirty_points"], result["candidate_pairs"]) == (2, 32)
+        assert sum(a["claim_a_id"] == "b" for a in result["assessments"]) == 16
+    assert _nand_pairs(graph, ["b", "b032"]) == {frozenset(("b", "b032"))}
+
+
+@pytest.mark.parametrize("edit_peer", [False, True])
+def test_negative_assessment_survives_record_page_transition(graph, monkeypatch, edit_peer):
+    root = _add_point(graph, LIMIT, SRC_A)
+    peer = _add_point(graph, "Kestrel queue depth measured on weekdays.", SRC_B)
+    tail = _add_point(graph, "Unrelated evidence.", SRC_B)
+    hits = [(pid, 1.0) for pid in [*(f"missing{i}" for i in range(32)), peer, tail]]
+    monkeypatch.setattr(dedup_service, "_record_claim_seed_target", lambda sdk: (object(), "stub"))
+    monkeypatch.setattr(embeddings_mod, "embedding_is_warm", lambda: False)
+    monkeypatch.setattr(record_lexical, "text_search", lambda scope, kind, q, limit, **kw:
+                        hits[:limit] if q == LIMIT else [])
+    budget = ConsolidationBudget(max_reconciliation_points=1, max_reconciliation_pairs=1)
+    first = run_retrospective_reconciliation(graph, budget=budget)
+    if edit_peer:
+        mc._graph_query(graph._get_proj().g,
+                        "MATCH (p:Point {id:$id}) SET p.updatedAt='2091-01-01', p.content=$text",
+                        {"id": peer, "text": OTHER})
+        retry = run_retrospective_reconciliation(graph, budget=budget)
+        assert retry["nands_written"] == 1
+        assert _nand_pairs(graph, [root, peer]) == {frozenset((root, peer))}
+    second = run_retrospective_reconciliation(graph, budget=budget)
+    for result, expected in ((first, peer), (second, tail)):
+        assert [({a["claim_a_id"], a["claim_b_id"]}, a["verdict"])
+                for a in result["assessments"]] == [({root, expected}, "abstain")]
+    assert first["pairs_truncated"] and not second["pairs_truncated"]
+
+
+def test_failed_record_leg_holds_only_its_own_cursor(graph, monkeypatch):
+    root = _add_point(graph, LIMIT, SRC_A)
+    sibling = _add_point(graph, "Unrelated evidence.", SRC_A)
+    target = _add_point(graph, OTHER, SRC_B)
+    mc._graph_query(graph._get_proj().g, "MATCH (p:Point {id:$id}) SET p.updatedAt='2091-01-01'",
+                    {"id": target})
+    monkeypatch.setattr(dedup_service, "_record_claim_seed_target", lambda sdk: (object(), "stub"))
+    monkeypatch.setattr(embeddings_mod, "embedding_is_warm", lambda: False)
+    calls = []
+
+    def search(scope, kind, q, limit, **kw):
+        calls.append(q)
+        if q != LIMIT:
+            raise RuntimeError("sibling retrieval failed")
+        return []
+
+    monkeypatch.setattr(record_lexical, "text_search", search)
+    budget = ConsolidationBudget(max_reconciliation_points=2)
+    for _ in range(2):
+        assert run_retrospective_reconciliation(graph, budget=budget)["failed_legs"] == ["fts"]
+    assert calls.count(LIMIT) == 1 and calls.count("Unrelated evidence.") == 2
+    assert _nand_pairs(graph, [root, sibling, target]) == {frozenset((root, target))}
+
+
+@pytest.mark.parametrize("leg", ["fts", "vector"])
+@pytest.mark.parametrize("copies", [64, 130, 300])
+def test_repeated_prefix_does_not_hide_conflict(graph, monkeypatch, leg, copies):
+    query = "Fund A takes 60% of the 2027 budget."
+    root = _add_point(graph, query, SRC_A)
+    target = _add_point(graph, "Fund B takes 70% of the 2027 budget.", SRC_B)
+    monkeypatch.setattr(mc, "_blocking_tokens", lambda text: set())
+    budget = ConsolidationBudget(max_reconciliation_points=1)
+    assert not run_retrospective_reconciliation(graph, budget=budget, dry_run=True)["candidate_pairs"]
+    monkeypatch.setattr(dedup_service, "_record_claim_seed_target", lambda sdk: (object(), "stub"))
+    monkeypatch.setattr(embeddings_mod, "embedding_is_warm", lambda: leg == "vector")
+    monkeypatch.setattr(embeddings_mod, "compute_embedding", lambda text: [1.0] if text == query else [])
+    hits = ["same"] * copies + [target]
+    monkeypatch.setattr(record_lexical, "text_search", lambda scope, kind, q, limit, **kw:
+                        [(pid, 1.0) for pid in hits[:limit]] if leg == "fts" and q == query else [])
+    monkeypatch.setattr(record_vector, "vector_search", lambda scope, kind, q, limit, **kw:
+                        [(pid, 1.0, None) for pid in hits[:limit]] if q == [1.0] else [])
+    result = run_retrospective_reconciliation(graph, budget=budget)
+    assert _nand_pairs(graph, [root, target]) == {frozenset((root, target))}
+    assert not result["pairs_truncated"]
 
 
 @pytest.mark.parametrize("pair_cap", [32, 16])
