@@ -13,7 +13,7 @@ approvedBy: daniel-ospina
 
 ---
 > **MCP v2 amendment (2026-12-27, #17543, owner-approved decisions AD-6/AD-6b/AD-6e/AD-6g/AD-6h).**
-> The public SDK surface is cleaned to **37 methods** (36 logical methods plus the row-1 entry
+> The public SDK surface is cleaned to **37 approved entries** (36 public methods plus the row-1 entry
 > point): promoted `rank_options`, `manage_choices`, `adjust_relevance`, `find_knowledge_gaps`,
 > and `belief_timeline`; dropped the 29-arg `check_confidence`, `diary`/`wing`,
 > `write_question`/`record_decision`, and raw BP knobs; `index`/`mine` remain strictly CLI-only.

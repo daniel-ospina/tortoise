@@ -192,7 +192,7 @@ not recorded here has no approval behind it, and the carve-out does not cover it
 
 | Tool | Does | Reaches | Used by | Recomm. | Status and rationale |
 |---|---|---|---|---|---|
-| `tortoise_get` | Fetch one entity/claim by id or URL, with optional evidence and source context. | get_entity | never called, tooling, docs | **merge** | in group `fetch-by-id` · never called — `tortoise_get_entity` in the same group already does this job (its own description names what it consolidates), so this is one name too many — the caller keeps working either way |
+| `tortoise_get` | Fetch one entity/claim by id or URL, with optional evidence and source context. | get_entity | never called, tooling, docs | **keep** | in group `fetch-by-id` · never called — `tortoise_get` is the v2 core fetch-by-id tool; its pre-v2 predecessor `tortoise_get_entity` was removed by the v2 clean break |
 
 ---
 
@@ -261,24 +261,15 @@ deciding 8 rows one at a time is not a reasonable thing to ask of you.
 
 **But these 8 lines are not all the same kind of statement, and the difference matters:**
 
-- **1 rows execute a decision Tortoise has already made.** The declaration itself
+- **0 rows execute a decision Tortoise has already made.** The declaration itself
   names one tool canonical and the other a duplicate. Correcting these follows from what we
   already decided to be. **These are recommendations in the strong sense.**
-- **7 rows only describe what is being done** — called, referenced, or not.
+- **8 rows only describe what is being done** — called, referenced, or not.
   Usage is not a decision, and it does not get to decide what we are. A tool nobody calls may
   be exactly what we decided Tortoise is, for a user we have not reached yet; a tool everyone
   calls may still be the wrong capability. **These rows are evidence for your decision, not a
   substitute for it.** I have stopped labelling them keep/kill, because that was me treating
   what is as what ought to be.
-
-### Fold in — 1 tools that duplicate a sibling
-
-Each of these is already covered by the tool named after the arrow, because that tool's
-**own description** says it consolidates this one. The caller keeps working; we stop
-shipping two names for one job. This is the single biggest reduction available and the
-only one where the evidence is the code's own words.
-
-- **`fetch-by-id` absorbs 1:** `tortoise_get`
 
 ### Nothing observable uses these — 4 tools (observed, not a verdict)
 
@@ -289,14 +280,14 @@ reached, or because it is genuinely dead. I cannot tell those apart from here.
 
 `tortoise_write_tool`, `tortoise_discover_tools`, `tortoise_admin_tool`, `tortoise_read_tool`.
 
-### In use today — 3 tools (observed, not a verdict)
+### In use today — 4 tools (observed, not a verdict)
 
 Called by agents, or referenced by an eval harness, internal tooling, or a skill.
 **This says we use them; it does not say we should.** Which of these we keep is a statement
 about what Tortoise is, and that is yours to make, not a reading of our own logs.
 
-**Net effect if you accept the one concrete action and none of the judgement calls:**
-8 tool names → **7**. Nothing an agent can
+**Net effect if you accept no concrete actions and none of the judgement calls:**
+8 tool names → **8**. Nothing an agent can
 call disappears — the folded names are the same capability under a name the code already
 designates as canonical.
 
@@ -330,7 +321,7 @@ argument, both ways, with the weak parts named.
 call in our own tool-call log. Mainstream clients cap the tools they will show — a
 reported 40 in Cursor — a cap the whole surface fits inside, so no tool is hidden by it,
 and we pay context for all 8 of them on every turn. We are not the largest: the biggest comparable, Letta, pins 18, against our 8,
-The MCP v2 clean break already retired the pre-v2 flat surface into the 8 core tools
+The MCP v2 clean break already retired the pre-v2 flat surface into 8 core tools
 plus deferred toolsets; all 8 advertised tools remain callable.
 
 **The case against, which is real and not a formality.** Tortoise is genuinely broader than the

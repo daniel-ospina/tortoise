@@ -996,10 +996,9 @@ rows:
   dependency: declares TortoiseSDK.get_entity (resolves)
   lifecycle: active
   used_by: never called, tooling, docs
-  recommendation: merge
-  basis: decided
-  reason: '`tortoise_get_entity` in the same group already does this job (its own description names what it consolidates),
-    so this is one name too many — the caller keeps working either way'
+  recommendation: keep
+  basis: observed
+  reason: '`tortoise_get` is the v2 core fetch-by-id tool; its pre-v2 predecessor `tortoise_get_entity` was removed by the v2 clean break'
   recommended_family: null
   proposed: false
   exemption: false

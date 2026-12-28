@@ -1,7 +1,7 @@
 """The APPROVED public SDK surface — the owner's target, and nothing else (#4282 1.1).
 
 This module declares the **37 approved SDK entries (36 methods + the Tortoise constructor)**, transcribed verbatim from
-`docs/product/beta-sdk-surface.md` rows 1-42 (approved 2026-09-21 by `daniel-ospina`;
+`docs/product/beta-sdk-surface.md` rows 1-37 (approved 2026-09-21 by `daniel-ospina`;
 approval record in `docs/product/canonical-mcp-tools.md`, PR 4120; amended 2026-12-22
 for #16915 adding SDK-only rows 41-42 `bulk_delete_knowledge` and
 `bulk_retract_knowledge`). It is **hand-maintained on purpose**: the approved surface is

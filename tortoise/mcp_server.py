@@ -3912,6 +3912,14 @@ async def _wrapped_call_tool(name: str, arguments: dict[str, Any] | None = None,
         _enforce_mcp_tool_scope(name)
     finally:
         _CURRENT_TOOL_ARGS.reset(_arg_tok)
+    _dry_run_name = name
+    _dry_run_args = arguments if isinstance(arguments, dict) else {}
+    if (name in ("tortoise_read_tool", "tortoise_write_tool", "tortoise_admin_tool")
+            and isinstance(arguments, dict)
+            and isinstance(arguments.get("name"), str)):
+        _dry_run_name = arguments.get("name")
+        _inner = arguments.get("arguments")
+        _dry_run_args = _inner if isinstance(_inner, dict) else {}
     maybe_record_mcp_read(
         name, org_id, _current_org_limits.get(),
         # REVIEW-FIX P2 (#4057): `arguments` is the raw PRE-validation dict, and
@@ -3930,8 +3938,8 @@ async def _wrapped_call_tool(name: str, arguments: dict[str, Any] | None = None,
         # `dry_run="false"`/`"no"`/`"0"` took the WRITE branch and were metered
         # as reads under `bool`).
         dry_run=(
-            name in _dry_run_tool_names()
-            and _coerces_to_true((arguments or {}).get("dry_run"))
+            _dry_run_name in _dry_run_tool_names()
+             and _coerces_to_true((_dry_run_args or {}).get("dry_run"))
         ),
     )
     status, error_kind, result_count = "ok", None, None

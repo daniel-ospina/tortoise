@@ -4238,7 +4238,7 @@ def cmd_render(args: argparse.Namespace) -> int:
         # case is on the intended path, not hypothetical.
         add("reported 40 in Cursor — a cap the whole surface fits inside, so no tool is hidden by it,")
         add(f"and we pay context for all {len(tools)} of them on every turn. {_comparable_clause}")
-    add("The MCP v2 clean break already retired the pre-v2 flat surface into the 8 core tools")
+    add(f"The MCP v2 clean break already retired the pre-v2 flat surface into {len(tools)} core tools")
     add(f"plus deferred toolsets; all {len(tools)} advertised tools remain callable.")
     add("")
     add("**The case against, which is real and not a formality.** Tortoise is genuinely broader than the")
@@ -4252,7 +4252,7 @@ def cmd_render(args: argparse.Namespace) -> int:
     # count and the "→ N" figure above are derived from the rows, never literals — an
     # earlier hardcoded version went stale the moment 4035 repaired the declarations and
     # the `fix-declaration` bucket emptied.
-    add("The `recomm.` column is a proposal; the implemented MCP v2 surface is the 8-tool")
+    add(f"The `recomm.` column is a proposal; the implemented MCP v2 surface is the {len(tools)}-tool")
     add("core registry plus deferred toolsets.")
     add("")
     add("**The evidence does not settle it.** The comparison is solid; the thresholds behind \"too many")

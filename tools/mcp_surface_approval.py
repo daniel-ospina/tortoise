@@ -319,6 +319,9 @@ def _v2_names_from_canonical(canonical: Path) -> tuple[str, ...]:
     end = text.find("Layer 2 toolset members", start)
     if end < 0:
         end = text.find("\n\n", start)
+    list_start = text.find("**MCP target count is 8**:", start, end)
+    if list_start >= 0:
+        start = list_start
     para = text[start:end]
     names = tuple(dict.fromkeys(_V2_TOOL_NAME.findall(para)))
     if len(names) != 8:
