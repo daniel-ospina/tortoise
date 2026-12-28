@@ -1481,9 +1481,12 @@ def _write_reconciliation_watermark(
 
 
 def _load_reconciliation_points(
-    proj: Any, *, limit: int | None = None, ids: Sequence[str] | None = None
+    proj: Any, *, limit: int | None = None, ids: Sequence[str] | None = None,
+    include_merged: bool = False,
 ) -> tuple[list[dict[str, Any]], bool]:
     where = _terminal_excluded("p.status")
+    if not include_merged:
+        where += " AND coalesce(p.dedup_reviewed, '') <> 'merge'"
     params: dict[str, Any] = {}
     if ids is not None:
         where += " AND p.id IN $ids"
@@ -1495,12 +1498,11 @@ def _load_reconciliation_points(
         "AND (p.is_operator IS NULL OR p.is_operator = false) "
         "AND p.op_type IS NULL "
         "AND p.content IS NOT NULL "
-        "AND coalesce(p.dedup_reviewed, '') <> 'merge' "
         "RETURN p.id, p.content, coalesce(p.content_hash, ''), "
         "coalesce(p.confidence, 0.5), coalesce(p.updatedAt, p.createdAt, ''), "
         "coalesce(p.pointKind, 'statement'), p.extractedFrom, p.source, "
         "p.source_id, p.sourceId, p.validFrom, p.validTo, p.asOf, p.scope, "
-        "p.subject, p.predicate, p.dedup_reviewed "
+        "p.subject, p.predicate, p.dedup_reviewed, p.dedup_target_id, p.reviewed, p.pointKind "
         "ORDER BY coalesce(p.updatedAt, p.createdAt, '') ASC, p.id ASC "
     )
     truncated = False
@@ -1538,6 +1540,9 @@ def _load_reconciliation_points(
             "prop_source_refs": sorted(set(refs)),
             "context": tuple(row[10:16]),
             "reviewed": row[16],
+            "dedup_target_id": row[17],
+            "reviewed_flag": row[18],
+            "raw_point_kind": row[19],
         })
     return out, truncated
 
@@ -1688,12 +1693,23 @@ _NONASSERTION_MARKERS = _OPTION_MARKERS | frozenset({
     "assuming", "hypothetically", "hypothetical", "potentially", "potential", "tentatively",
     "tentative", "presumably", "allegedly", "reportedly", "supposedly", "alternative",
     "alternatives", "proposal", "proposed", "candidate", "draft",
+    "probably", "probable", "likely", "unlikely", "possible", "unconfirmed", "unverified",
+    "speculative", "speculatively", "rumored", "rumoured", "unsure", "uncertain",
+})
+_QUALIFIERS = _NONASSERTION_LABELS | _NONASSERTION_MARKERS
+_FRAME_DISQUALIFIERS = frozenset({
+    "not", "no", "never", "neither", "nor", "none", "will", "false", "wrong", "incorrect",
+    "untrue", "rejected", "denied", "refuted", "disputed", "retracted", "withdrawn",
+    "canceled", "cancelled", "obsolete", "deprecated", "outdated",
 })
 _FRAME_QUOTES = str.maketrans({"‘": "'", "’": "'", "“": '"', "”": '"'})
-_FRAME_SEPARATOR = re.compile(r"[:：—–]|(?<=\s)-(?=\s)")
+_DASH = re.compile(r"[—–]|(?<=\s)-(?=\s)")
+_FRAME_SEPARATOR = re.compile(rf"[:：]|{_DASH.pattern}")
 _FRAME_MARKER = re.compile(r"""^(?:[-+•>–—#]+|[*_`~"'(\[]|(?:[0-9]+|[a-z])[.)](?=\s))""", re.I)
-_FRAME_LABEL = re.compile(rf"^[a-z][a-z0-9 _.,'&/;%-]*?(?:{_FRAME_SEPARATOR.pattern})", re.I)
-_FRAME_LEAD = re.compile(r"""^[a-z][\w.,'&/;-]* (?:[a-z0-9&][\w.,'&/;-]* )*(?=[*_`~"'(\[])""", re.I)
+_FRAME_LABEL = re.compile(rf"^[a-z][a-z0-9 _.,'&/|#;%-]*?(?:{_FRAME_SEPARATOR.pattern})", re.I)
+_FRAME_LEAD = re.compile(
+    r"""^[a-z][\w.,'&/|#;-]*(?: +[a-z0-9&/|#][\w.,'&/|#;-]*)*(?: +(?=[*_`~"'(\[])|(?=[(\[]))""", re.I,
+)
 _DELIMITER = re.compile(r"""\*+|_+|`+|~+|[\[\]()"']""")
 _CLOSE = {"[": "]", "(": ")", '"': '"', "'": "'"}
 _EMPHASIS = frozenset("*_`")
@@ -1757,17 +1773,63 @@ def _unwrap_leading_emphasis(text: str) -> str:
     return _unwrap_nested(span, emphasis_only=True) + rest
 
 
+_REVERSE_BRACKETS = str.maketrans("[]()", "][)(")
+
+
+def _label_disqualifies(label: str, *, is_frame: bool) -> bool:
+    """A discarded frame must not reverse or qualify the remaining claim."""
+    for segment in re.split(r"[/|:：]", label.lower()):
+        tokens = _TOKEN_RE.findall(segment)
+        if not tokens:
+            continue
+        if tokens[0] in _NONASSERTION_OPENERS or not _QUALIFIERS.isdisjoint(tokens):
+            return True
+        if is_frame and (not _FRAME_DISQUALIFIERS.isdisjoint(tokens)
+                         or re.search(r"\b[a-z]+n['’]t\b", segment)):
+            return True
+    return False
+
+
+def _qualified_tail(text: str) -> bool:
+    """Peel successive balanced tags and dash comments from the right."""
+    end = text.rstrip(" .!")
+    while end:
+        reverse = end[::-1].translate(_REVERSE_BRACKETS)
+        wrapped = _peel_wrapped_head(reverse)
+        if wrapped:
+            tag, rest = wrapped
+        elif dash := _DASH.search(reverse):
+            tag, rest = reverse[:dash.start()], reverse[dash.end():]
+        else:
+            break
+        if _label_disqualifies(tag[::-1], is_frame=True):
+            return True
+        end = end[:len(rest)].rstrip(" .!")
+    return False
+
+
 def _declarative_body(text: str) -> str:
     """Inspect consecutive labels before committing to a subject."""
+    if _qualified_tail(text):
+        return ""
     kept: list[str] = []
+
+    def disqualified(label: str, frame: bool) -> bool:
+        # A separator can turn a previously tentative subject into part
+        # of a discarded frame. Check that prefix before dropping it.
+        return _label_disqualifies(label, is_frame=frame) or (
+            frame and any(_label_disqualifies(part, is_frame=True) for part in kept)
+        )
+
     while text:
         wrapped = _peel_wrapped_head(text)
         if wrapped:
             span, rest = wrapped
             label = _unwrap_nested(span.strip())
-            if not _NONASSERTION_LABELS.isdisjoint(_TOKEN_RE.findall(label.lower())):
-                return ""
             separator = _FRAME_SEPARATOR.match(rest, len(rest) - len(rest.lstrip()))
+            frame = bool(separator or _FRAME_SEPARATOR.search(label) or (text[0] in "[(" and not kept))
+            if disqualified(label, frame):
+                return ""
             if separator:
                 kept.clear()
                 rest = rest[separator.end():]
@@ -1776,7 +1838,7 @@ def _declarative_body(text: str) -> str:
                 # before the marker scanner can mistake the suffix for a list.
                 text = label + rest
                 continue
-            elif _FRAME_SEPARATOR.search(label) or (text[0] in "[(" and not kept):
+            elif frame:
                 kept.clear()
             else:
                 # A benign wrapper might be part of the subject. Keep it
@@ -1788,13 +1850,14 @@ def _declarative_body(text: str) -> str:
         words = bare or _FRAME_LEAD.match(text)
         if words:
             tokens = _TOKEN_RE.findall(words[0].lower())
-            if not _NONASSERTION_LABELS.isdisjoint(tokens):
-                return ""
             # A dash can introduce a comment on a complete claim. Only
             # discard short, unambiguous headers after checking all labels.
             header = (len(tokens) <= 3 and _NONASSERTION_OPENERS.isdisjoint(tokens)
                       and "." not in words[0] and "%" not in words[0])
-            if bare and (bare[0][-1] in ":：" or header):
+            frame = bool(bare and (bare[0][-1] in ":：" or header))
+            if disqualified(words[0], frame):
+                return ""
+            if frame:
                 kept.clear()
             else:
                 kept.append(words[0].rstrip())
@@ -1844,17 +1907,22 @@ def _assertion_eligible(text: str) -> bool:
     text = " ".join(text.split()).translate(_FRAME_QUOTES)
     if "?" in text or "？" in text or _CONDITIONAL_PHRASE_RE.search(text.lower()):
         return False
+    # Check modality before removing a frame, including contracted modals.
+    if not _NONASSERTION_MARKERS.isdisjoint(_assertion_words(text)):
+        return False
     text = _declarative_body(text)
     if not text:
         return False
     verb = _PROVIDE_VERB.search(text)
     if verb and not _provides_object(text[:verb.start()], text[verb.end():]):
         return False
-    # A transcript may lack a question mark. Keep contractions intact until
-    # the auxiliary is recovered, even when the modality is mid-sentence.
-    words = [_NEGATIVE_BASE.get(word, word.removesuffix("n't"))
-             for word in re.findall(r"[a-z0-9]+(?:'t)?", text.lower())]
-    return bool(words) and words[0] not in _NONASSERTION_OPENERS and _NONASSERTION_MARKERS.isdisjoint(words)
+    words = _assertion_words(text)
+    return bool(words) and words[0] not in _NONASSERTION_OPENERS
+
+
+def _assertion_words(text: str) -> list[str]:
+    return [_NEGATIVE_BASE.get(word, word.removesuffix("n't"))
+            for word in re.findall(r"[a-z0-9]+(?:'t)?", text.lower())]
 
 
 def _antonym_pair(attr_a: set[str], attr_b: set[str]) -> tuple[str, str] | None:
@@ -2667,8 +2735,23 @@ def _pair_current(
     proj: Any, a: Mapping[str, Any], b: Mapping[str, Any],
     anchors: Mapping[str, Sequence[str]],
 ) -> bool:
+    return _endpoints_match(proj, a, b, anchors, include_merged=False)
+
+
+def _fold_endpoints_intact(
+    proj: Any, survivor: Mapping[str, Any], folded: Mapping[str, Any],
+    anchors: Mapping[str, Sequence[str]],
+) -> bool:
+    marked = {**folded, "reviewed": "merge", "dedup_target_id": survivor["id"], "reviewed_flag": True}
+    return _endpoints_match(proj, survivor, marked, anchors, include_merged=True)
+
+
+def _endpoints_match(
+    proj: Any, a: Mapping[str, Any], b: Mapping[str, Any],
+    anchors: Mapping[str, Sequence[str]], *, include_merged: bool,
+) -> bool:
     ids = [str(a["id"]), str(b["id"])]
-    rows, _ = _load_reconciliation_points(proj, ids=ids)
+    rows, _ = _load_reconciliation_points(proj, ids=ids, include_merged=include_merged)
     expected = {str(p["id"]): p for p in (a, b)}
     if len(rows) != 2 or {p["id"] for p in rows} != set(ids):
         return False
@@ -2677,7 +2760,9 @@ def _pair_current(
         pid = row["id"]
         if current_anchors[pid] != list(anchors[pid]):
             return False
-        if any(row[k] != expected[pid][k] for k in ("content", "point_kind", "context", "reviewed")):
+        if any(row[k] != expected[pid][k] for k in (
+            "content", "raw_point_kind", "context", "reviewed", "dedup_target_id", "reviewed_flag",
+        )):
             return False
     return True
 
@@ -2691,7 +2776,7 @@ def _fold_provenance(
 
     rows = proj.g.ro_query(
         "MATCH (p:Point {id:$id})-[r:extractedFrom]->(s:Source) "
-        "RETURN s.id, s.url, r.sourceVersion, p.extractedFromAll, p.sourceVersionTransit",
+        "RETURN s.id, s.url, r.sourceVersion, coalesce(p.extractedFromAll, p.extractedFrom), p.sourceVersionTransit",
         params={"id": pid},
     ).result_set
     if not rows:
@@ -2709,6 +2794,44 @@ def _fold_provenance(
     )
 
 
+def _reopen_fold(
+    sdk: Any, fid: str, sid: str, prior_reviewed: str | None, prior_target_id: str | None,
+    prior_reviewed_flag: bool | None,
+) -> bool:
+    """Undo only our own marker. A concurrent reviewer owns any other state."""
+    sdk._update_point(
+        fid, _cas={"dedup_reviewed": "merge", "dedup_target_id": sid},
+        dedup_reviewed=prior_reviewed, dedup_target_id=prior_target_id, reviewed=prior_reviewed_flag,
+    )
+    restored = sdk._get_point(fid)
+    if restored.get("id") == fid:
+        state = (restored.get("dedup_reviewed"), restored.get("dedup_target_id"), restored.get("reviewed"))
+        if state == (prior_reviewed, prior_target_id, prior_reviewed_flag):
+            return True
+        if state[:2] != ("merge", sid):
+            return False
+    raise RuntimeError("fold marker not cleared")
+
+
+def _recover_fold_marker(sdk: Any, pending: Mapping[str, Any]) -> bool:
+    """Inspect only the merge owned by this journal, after an interrupted commit."""
+    sid, fid = pending.get("survivor"), pending.get("folded")
+    if not sid or not fid:
+        return False
+    stored = sdk._get_point(fid)
+    if stored.get("dedup_reviewed") != "merge" or stored.get("dedup_target_id") != sid:
+        return False
+    proj = sdk._get_proj()
+    kept, reads, kept_ok = _fold_provenance(proj, sid)
+    incoming, versions, incoming_ok = _fold_provenance(proj, fid)
+    live_sid, _ = _load_reconciliation_points(proj, ids=[sid])
+    if (live_sid and kept_ok and incoming_ok and incoming.items() <= kept.items()
+            and versions.items() <= reads.items()):
+        return False
+    return _reopen_fold(sdk, fid, sid, pending.get("reviewed"), pending.get("target_id"),
+                        pending.get("reviewed_flag"))
+
+
 def _apply_reconciliation_fold(
     sdk: Any, survivor: dict[str, Any], folded: dict[str, Any],
     anchors: Mapping[str, Sequence[str]], required: dict[str, str],
@@ -2721,24 +2844,33 @@ def _apply_reconciliation_fold(
     edges, versions, complete = _fold_provenance(proj, sid)
     if not edges or not edges.items() <= required.items() or not versions.items() <= reads.items():
         raise RuntimeError("survivor evidence changed")
-    if _fold_provenance(proj, fid)[:2] != (incoming_edges, incoming_versions):
+    if _fold_provenance(proj, fid) != (incoming_edges, incoming_versions, True):
         raise RuntimeError("incoming evidence changed before attachment")
     present = sorted(set(edges.values()))
     missing = sorted(set(required.values()).difference(present))
     if missing or not complete:
         sdk._fold_source_evidence(sid, present, missing, restate_versions=reads)
+    if not _pair_current(proj, survivor, folded, anchors):
+        raise RuntimeError("fold endpoints changed during attachment")
     attached, actual, complete = _fold_provenance(proj, sid)
     if not complete or attached != required or actual != reads:
         raise RuntimeError("source attachment incomplete")
-    if _fold_provenance(proj, fid)[:2] != (incoming_edges, incoming_versions):
+    if _fold_provenance(proj, fid) != (incoming_edges, incoming_versions, True):
         raise RuntimeError("incoming evidence changed during attachment")
-    if not _pair_current(proj, survivor, folded, anchors):
-        raise RuntimeError("fold endpoints changed during attachment")
     # Use the journaled update door. Forced merge aliases are user decisions.
-    sdk._update_point(fid, dedup_reviewed="merge", dedup_target_id=sid, reviewed=True)
+    if not sdk._update_point(
+        fid, _cas={"survivor_id": sid, "survivor": survivor, "folded": folded},
+        dedup_reviewed="merge", dedup_target_id=sid, reviewed=True,
+    ):
+        raise RuntimeError("fold endpoints changed before marker")
     stored = sdk._get_point(fid)
     if stored.get("dedup_reviewed") != "merge" or stored.get("dedup_target_id") != sid:
         raise RuntimeError("fold marker not persisted")
+    if (_fold_provenance(proj, sid) != (required, reads, True)
+            or _fold_provenance(proj, fid) != (incoming_edges, incoming_versions, True)
+            or not _fold_endpoints_intact(proj, survivor, folded, anchors)):
+        _reopen_fold(sdk, fid, sid, folded["reviewed"], folded["dedup_target_id"], folded["reviewed_flag"])
+        raise RuntimeError("evidence changed at merge boundary")
     return missing
 
 
@@ -2775,12 +2907,16 @@ def _pending_fold_eligible(
     ):
         return False
     reads = pending.get("reads")
-    urls = {source_meta.get(i, {}).get("url") for i in sources[sid] | sources[fid]}
-    if not isinstance(reads, Mapping) or not all(urls) or set(reads) != urls:
+    saved_urls = pending.get("urls")
+    expected_urls = {i: source_meta.get(i, {}).get("url") for i in sources[sid] | sources[fid]}
+    if not isinstance(saved_urls, Mapping) or saved_urls != expected_urls or not all(expected_urls.values()):
+        return False
+    if not isinstance(reads, Mapping) or set(reads) != set(expected_urls.values()):
         return False
     for pid in (sid, fid):
         edges, versions, _ = _fold_provenance(proj, pid)
-        if set(edges) != sources[pid] or not versions.items() <= reads.items():
+        if (set(edges) != sources[pid] or any(url != saved_urls.get(i) for i, url in edges.items())
+                or not versions.items() <= reads.items()):
             return False
     return True
 
@@ -2842,6 +2978,15 @@ def run_retrospective_reconciliation(
     # still blocks new claims against every older claim; max_reconciliation_points
     # bounds how many dirty points are processed per cycle (cursor-safe).
     points, points_truncated = _load_reconciliation_points(proj, limit=None)
+    previous = _read_pair_progress(proj)
+    pending = previous.get("fold") or {}
+    if (pending and not dry_run and all(p["id"] != pending.get("folded") for p in points)
+            and _recover_fold_marker(sdk, pending)):
+        # A merge marker hides the incoming Point from the live scan. Put
+        # it back before loading Sources or advancing any cursor.
+        reopened, _ = _load_reconciliation_points(proj, ids=[pending["folded"]])
+        points.extend(reopened)
+        previous.setdefault("deferred", []).append(sorted((pending["survivor"], pending["folded"])))
     stats["points_truncated"] = bool(points_truncated)
     stats["scanned_points"] = len(points)
     point_ids = [str(p["id"]) for p in points]
@@ -2873,7 +3018,6 @@ def run_retrospective_reconciliation(
     existing_nand = _load_existing_nand_pairs(proj, point_ids)
     existing_clarify_pairs = _load_existing_clarify_conflict_pairs(proj, point_ids)
     resolved_pairs = existing_nand | existing_clarify_pairs
-    previous = _read_pair_progress(proj)
     # Pages depend on active postings, abstentions only on both endpoints.
     # Mutation retries are separate: attaching evidence can itself change the snapshot.
     sources = {pid: _point_source_identity_set(p, links, source_meta)
@@ -2891,7 +3035,6 @@ def run_retrospective_reconciliation(
         if versions.get(a) == va and versions.get(b) == vb
     }
     resolved_pairs |= examined
-    pending = previous.get("fold") or {}
     if pending and not _pending_fold_eligible(proj, pending, point_by_id, anchors_by_point, sources, source_meta):
         pending = {}
 
@@ -2927,7 +3070,14 @@ def run_retrospective_reconciliation(
     # checkpoint until its own assessment or write is durable.
     pending_carried = {(a, b) for a, b in previous.get("deferred", ())}.intersection(pairs)
 
-    def save_progress() -> None:
+    progress_cleared = False
+
+    def save_progress(*, finish: bool = False) -> None:
+        nonlocal progress_cleared
+        progress_cleared = finish
+        if finish:
+            _save_pair_progress(proj, {})
+            return
         checkpoint_deferred = retrieval.deferred | pending_carried
         if pending:
             left, right = sorted((pending["survivor"], pending["folded"]))
@@ -3065,7 +3215,8 @@ def run_retrospective_reconciliation(
                 incoming_edges, incoming, _ = _fold_provenance(proj, fid)
                 retrying = pending and (sid, fid) == (pending["survivor"], pending["folded"])
                 reads = pending.get("reads", kept | incoming) if retrying else kept | incoming
-                if (not kept.items() <= reads.items() or not incoming.items() <= reads.items()
+                if ((retrying and pending.get("urls") != required)
+                        or not kept.items() <= reads.items() or not incoming.items() <= reads.items()
                         or set(kept_edges) != sources[sid] or set(incoming_edges) != sources[fid]
                         or set(reads) != set(required.values())):
                     # A permanent incompatibility cannot be fixed by retrying
@@ -3077,13 +3228,42 @@ def run_retrospective_reconciliation(
                         pending = {}
                     continue
                 pending = {"survivor": sid, "folded": fid, "from": sorted(sources[fid]),
-                           "to": sorted(prior_sources), "reads": reads,
+                           "to": sorted(prior_sources), "reads": reads, "urls": dict(required),
+                           "reviewed": folded["reviewed"], "target_id": folded["dedup_target_id"],
+                           "reviewed_flag": folded["reviewed_flag"],
                            "metadata": _fold_metadata((sid, fid), point_by_id, anchors_by_point)}
-                pinned = (incoming_edges, incoming)
+                pinned = (incoming_edges, incoming, True)
                 save_progress()
                 fold["sources_attached"] = _apply_reconciliation_fold(
                     sdk, survivor, folded, anchors_by_point, required, reads, incoming_edges, incoming,
                 )
+                # Validate across the checkpoint write too. Keep the original
+                # journal available if either the read or compensation fails.
+                pending_snapshot = pending
+                pending = {}
+                pending_carried.discard((ida, idb))
+                try:
+                    save_progress(finish=position + 1 == len(confirmed_pairs)
+                                  and not (truncated or retrieval.point_deferred or retrieval.failed_legs))
+                    intact = (_fold_provenance(proj, sid) == (required, reads, True)
+                              and _fold_provenance(proj, fid) == pinned
+                              and _fold_endpoints_intact(proj, survivor, folded, anchors_by_point))
+                except Exception:
+                    pending = pending_snapshot
+                    raise
+                if not intact:
+                    pending = pending_snapshot
+                    save_progress()
+                    reopened = _reopen_fold(sdk, fid, sid, folded["reviewed"], folded["dedup_target_id"],
+                                            folded["reviewed_flag"])
+                    pending = {}
+                    if reopened:
+                        retrieval.deferred.add((ida, idb))
+                    retrieval.point_deferred.update((ida, idb))
+                    assessment["action"] = "fold_failed"
+                    fold["source_fold_error"] = "RuntimeError"
+                    save_progress()
+                    continue
             except Exception as exc:
                 fold["source_fold_error"] = type(exc).__name__
                 assessment["action"] = "fold_failed"
@@ -3091,7 +3271,8 @@ def run_retrospective_reconciliation(
                     # Replan a changed transfer from live evidence. A transient
                     # failure (including a failed reread) needs the original journal.
                     try:
-                        changed = _fold_provenance(proj, fid)[:2] != pinned
+                        changed = (_fold_provenance(proj, fid) != pinned
+                                   and sdk._get_point(fid).get("dedup_reviewed") != "merge")
                     except Exception:
                         changed = False
                     if changed:
@@ -3102,9 +3283,7 @@ def run_retrospective_reconciliation(
                 for unhandled in confirmed_pairs[position:]:
                     retrieval.point_deferred.update((unhandled["claim_a_id"], unhandled["claim_b_id"]))
                 break
-            pending = {}
             fold["written"] = True
-            pending_carried.discard((ida, idb))
             stats["duplicates_folded"] += 1
             continue
 
@@ -3175,7 +3354,7 @@ def run_retrospective_reconciliation(
             retrieval.advance_completed()
             save_progress()
         else:
-            if previous or stats["duplicates_folded"]:
+            if not progress_cleared and (previous or stats["duplicates_folded"]):
                 _save_pair_progress(proj, {})
             if mode == "since":
                 return stats

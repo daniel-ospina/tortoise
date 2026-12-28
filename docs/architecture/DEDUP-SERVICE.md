@@ -294,7 +294,10 @@ progress nor graph changes.
 AD-2 separates candidate generation, deterministic classification and
 confirmation. Every path, including arithmetic constraints and duplicate
 folds, first requires two declarative claims. The worker normalizes curly
-quotes, skips list markers and checks consecutive leading labels. It uses
+quotes and checks the entire claim for modality and uncertainty before
+removing any framing. A prefix such as `Reportedly -` or `If funding arrives:`
+cannot turn a qualified statement into an assertion. The worker skips
+list markers and checks consecutive leading labels. It uses
 adjacent whitespace to distinguish a bullet in `* **Draft**:` from nested
 emphasis in `*Note: **Draft***`. Quotes, brackets and parentheses can also
 nest. A benign first label does not end the scan. For example,
@@ -303,14 +306,25 @@ abstention. The scanner checks labels without a character or word limit.
 Colons, en and em dashes, and space-delimited hyphens can end labels.
 It recognizes `Draft for review -` and `Project status, **Idea**:` while
 preserving hyphenated names. Only short, benign headers are discarded at
-a dash. The worker also checks for the word `draft` throughout the claim,
-including a trailing `(Draft)`. Without a separator, a benign emphasized
+a dash. Slash and pipe separators, numbered labels and adjacent brackets
+are supported, including `Note / **Idea**:`, `Note | **Idea**:`, `Idea #2:`
+and `Idea(v2):`. Each label segment is checked for conditional openers,
+including `Note / **Given funding**:`. Expressions of uncertainty such as
+`probably` and `unconfirmed` disqualify the claim even in its body. Discarded
+frames and trailing tags also reject negation, contractions such as
+`won't` and disavowals such as `Rejected:`. The scanner works backwards
+through consecutive parenthetical, bracketed, quoted, emphasized and
+dash-separated tags. A benign suffix cannot hide an earlier qualification
+in `(Idea) [v2].` or `— idea — verified.`. Without a separator, a benign emphasized
 subject stays in the claim, as in `**Kestrel** provided 10 seats.`
 The worker also abstains on recognized questions, hypothetical language,
 modals including `must` and
 `shall`, and embedded conditions such as `in case` and `provided that`.
-Bare `provided` and `providing` require a simple subject and direct object,
-as in `Kestrel provided 10 seats.` A second clause does not qualify.
+Bare `provided` and `providing` require a simple alphabetic subject and
+direct object, as in `Kestrel provided 10 seats.` The subject must be a
+capitalized name or a single noun after an article. Selected auxiliary
+verbs are allowed. Names containing digits or punctuation and second
+clauses cause conservative abstention.
 A difference that vetoes an O4 fold does not establish a
 contradiction. Confirmation requires matching context and an independent
 witness for the changed value or polarity. Scalar confirmation requires a
@@ -351,8 +365,9 @@ D7 slots. Clarify stores graph Source IDs. Low-impact conflicts use NAND under
 `#14924`. The worker rechecks both endpoints before writing.
 
 An automatic fold requires a shared dedup decision and a proposal slot.
-The worker records the original witnesses and both Points' edge read
-versions before attaching evidence. The journal and graph retain those
+Before attachment, the worker journals the original witnesses, the URL
+for each Source ID (`urls`) and the edge read version for each URL
+(`reads`). The journal and graph retain those
 versions even when a Source has since changed. An unversioned read stays
 unversioned. Before attachment and again before marking the duplicate,
 the worker reads both Points' authoritative `extractedFrom` edges. Incoming
@@ -364,14 +379,39 @@ the read. If incoming evidence changes during attachment, the worker
 leaves the incoming Point live, clears the stale transfer and defers the
 pair. The next pass can include newly added Sources in a fresh union.
 Incompatible reads of the same Source keep both Points live.
+
+Immediately before marking the duplicate, the worker checks live claim
+eligibility and reads the evidence on both Points. The incoming edges
+must agree with their replayable properties throughout the transfer.
+A single conditional graph write compares both live Points' content, kind,
+context and review fields with the assessed snapshots. A missed comparison
+writes no marker, revision event or dirty root. The worker reads back the
+marker, endpoints, anchors and evidence after the write and again after
+clearing the fold checkpoint. If the latter check fails it restores the
+checkpoint before attempting compensation.
+
+The journal stores the incoming Point's original review decision, target
+and nullable review flag. Compensation restores those exact values only
+while the Point still carries this merge to this survivor. A different
+decision or target belongs to the concurrent writer. If the original
+marker remains after attempted compensation, the journal stays open.
+On restart, a non-dry pass checks an outstanding marker even without dirty
+Points. A retired or merged survivor, an incomplete evidence read or an
+incoming edge or read version missing from the survivor triggers reopening
+and reconsideration. The marker write is atomic. Evidence transfer,
+checkpointing and verification are separate operations, so these checks
+cannot cover a crash after journal clearance or edits after verification.
+
 Only the interrupted pair can use those saved witnesses on retry. The
 worker rechecks both live Points, their claim kinds, contexts, anchors,
 declarative content and review status. A digest binds both endpoints to
 their original content, kind, context and anchors. The original witnesses
 must still be independent, the incoming Sources unchanged and the survivor's
 Sources between its original set and the intended union. Before reserving
-a retry slot, the worker checks the saved URL set and both Points' live
-edge IDs and read versions. It discards a stale journal entry before
+a retry slot, the worker checks each saved ID-to-URL binding against the
+scan and both Points' live edges and read versions. Even a swap of two
+URLs invalidates a retry. The worker checks the bindings again at execution.
+It discards a stale journal entry before
 allocating the comparison budget. Unrelated comparisons
 keep their turns and any remaining progress stays checkpointed.
 The original claim and its wording remain available. Automatic folds do not

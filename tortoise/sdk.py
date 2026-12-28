@@ -34594,7 +34594,9 @@ class TortoiseSDK:
     @derived_embedding.one_encode_scope
     @_cache_fold_denial_scoped
     @_cache_fold_disclosing
-    def _update_point(self, id: str, *, is_episodic: bool | None = None, **props) -> dict:
+    def _update_point(
+        self, id: str, *, is_episodic: bool | None = None, _cas: Mapping[str, Any] | None = None, **props,
+    ) -> dict:
         """Update properties on an existing Point. Returns updated point dict.
 
         Implementation behind update(id, ...) — the consolidated Point/entity
@@ -34622,6 +34624,11 @@ class TortoiseSDK:
         _vis = resolve_visible_ids()
         if _vis is not None and not is_id_visible(id, _vis):
             return {}
+        if _cas is not None:
+            if set(props) != {"dedup_reviewed", "dedup_target_id", "reviewed"} or is_episodic is not None:
+                raise ValueError("fold guard requires exactly the three review properties")
+            if "survivor_id" in _cas and _vis is not None and not is_id_visible(_cas["survivor_id"], _vis):
+                return {}
         proj = self._get_proj()
         _coerce_props(props)  # accept MCP-style nested props= dict (#218)
         if "enforcement" in props and props["enforcement"] is not None:
@@ -35418,6 +35425,7 @@ class TortoiseSDK:
         # only, and a journal-generic reader would copy it into a point dict.
         emit_props = drop_null_kind_aliases(emit_props)
         _promote_arm = 'status' in props
+        _apply_first = _promote_arm or _cas is not None
         _has_tags_update = "tags" in props
         _sync_raw_tags = (props["tags"] or []) if _has_tags_update else None
         _sync_state: dict = {
@@ -35530,7 +35538,7 @@ class TortoiseSDK:
                              _skos_inferred=["kind"] if _upd_kcid else None,
                              new_content=props.get("content"), **emit_props)
 
-        if not _promote_arm:
+        if not _apply_first:
             # #15782: journal SKOS Concept events BEFORE PointRevised so replay
             # sees ConceptCreated before PointRevised._revise_point -> _sync_tags;
             # graph fold runs below ONLY once _target_landed proves the Point exists (#10473).
@@ -35578,7 +35586,7 @@ class TortoiseSDK:
         # cache. That arm therefore consumes the verdict and proceeds: the cap
         # does not bind for it.
         if _cache_fold_denial is not None:
-            if _promote_arm:
+            if _apply_first:
                 # No disclosure: the cache write rides through on this arm.
                 self._mark_cache_skipped_write(skipped=False)
                 _logger.warning(
@@ -35768,7 +35776,49 @@ class TortoiseSDK:
         # and #7405's window exists precisely to preserve it. Dropping the
         # append here would trade a stranded EP root for a LOST revision.
         _target_landed = True
-        if has_object:
+        if _cas is not None:
+            # A fold may mark only the snapshots it assessed. Compensation
+            # instead tests ownership of the marker, even on a retired Point.
+            match = "MATCH (n:Point {id:$id})"
+            params: dict[str, Any] = {"id": id, "props": _props_param}
+            if "survivor_id" in _cas:
+                match += ", (s:Point {id:$cas_sid})"
+                params["cas_sid"] = _cas["survivor_id"]
+                guards = ["coalesce(s.dedup_reviewed, '') <> 'merge'"]
+                context_fields = ("validFrom", "validTo", "asOf", "scope", "subject", "predicate")
+                for alias, snapshot in (("n", _cas["folded"]), ("s", _cas["survivor"])):
+                    guards.append(_terminal_excluded(f"{alias}.status"))
+                    guards.append(f"coalesce({alias}.status, '') <> 'deleted'")
+                    expected = {
+                        "content": snapshot["content"], "pointKind": snapshot["raw_point_kind"],
+                        "dedup_reviewed": snapshot["reviewed"], "dedup_target_id": snapshot["dedup_target_id"],
+                        "reviewed": snapshot["reviewed_flag"],
+                        **dict(zip(context_fields, snapshot["context"], strict=True)),
+                    }
+                    for field, value in expected.items():
+                        # Specialize NULL at construction, without a sentinel
+                        # that could collapse false, absent and empty values.
+                        if value is None:
+                            guards.append(f"{alias}.{field} IS NULL")
+                        else:
+                            param = f"cas_{alias}_{field}"
+                            params[param] = value
+                            guards.append(f"{alias}.{field} = ${param}")
+            else:
+                guards = ["n.dedup_reviewed = 'merge'", "n.dedup_target_id = $cas_tgt"]
+                params["cas_tgt"] = _cas["dedup_target_id"]
+            statement = match + " WHERE " + " AND ".join(guards) + " SET n += $props"
+            if has_object:
+                statement += ", n.version = coalesce(n.version, 0) + 1, n.updatedAt = $now"
+                params["now"] = now
+            result_cas = self._graph_write_with_retry(
+                lambda: proj.g.query(statement + " RETURN count(n)", params=params),
+                what="update_point SET (fold CAS)", witness=_landed_at_least_one,
+            )
+            if not _landed_at_least_one(result_cas):
+                return {}
+            _record_promote()
+        elif has_object:
             if 'status' in props:
                 # Promote guard folded INTO the WHERE clause (plan-review P2:
                 # single round trip, no widened write window).
@@ -35999,7 +36049,7 @@ class TortoiseSDK:
             # `test_a_vanished_tagged_target_issues_no_tag_sync` and the
             # negative control `test_a_LANDED_update_still_runs_the_ep_side_
             # effects`.
-            if (not _promote_arm and _has_tags_update
+            if (not _apply_first and _has_tags_update
                     and _record_committed is True
                     and isinstance(_sync_state.get("tags"), (list, tuple))
                     and (self._pg_record_scope() is not None
@@ -36050,7 +36100,7 @@ class TortoiseSDK:
         if _has_tags_update:
             from .concept_cache import _ro_query
 
-            if not _promote_arm and _sync_state.get("skos_committed"):
+            if not _apply_first and _sync_state.get("skos_committed"):
                 self._apply_skos_tag_events_to_graph(proj, _sync_state["skos_committed"])
 
             _pre_rows = _ro_query(proj.g)(
@@ -36093,7 +36143,7 @@ class TortoiseSDK:
                     "added_cids": [cid for cid in _wanted_cids if cid not in _pre_cids],
                     "removed_cids": sorted(_pre_cids - _wanted_set),
                 }
-            elif (not _promote_arm and _record_committed is True
+            elif (not _apply_first and _record_committed is True
                     and isinstance(_sync_state.get("tags"), (list, tuple))
                     and (self._pg_record_scope() is not None
                          or self._has_unprojected_jsonl_writes())):
