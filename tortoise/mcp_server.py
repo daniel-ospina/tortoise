@@ -3397,12 +3397,15 @@ def _excluded_writer_writes_the_default_graph(
         return _manage_sources_call_indexes_into_the_default_graph(arguments)
     if name == "configure_workspace_source":
         args = arguments if isinstance(arguments, dict) else {}
+        src = str(args.get("source") or "github").strip().lower()
         action = str(args.get("action") or "list").strip().lower()
-        if action in ("list", "connect"):
-            return False
-        if action == "set_recording":
+        recording = args.get("recording")
+        if (src in ("recording", "graph_set_recording")
+                or action == "set_recording" or recording is not None):
             return not bool(args.get("graph_id"))
-        return action == "enable"
+        if src in ("github", "github_issues", "github_documents"):
+            return action == "enable"
+        return False
     return True
 
 
@@ -3591,6 +3594,13 @@ def _disclose_graph_resolution(result: Any, name: str,
     `if True:`, this check still returns early. State that plainly rather than
     letting the test read as a non-vacuity proof it is not.
     """
+    if (name in ("tortoise_read_tool", "tortoise_write_tool", "tortoise_admin_tool")
+            and isinstance(arguments, dict)
+            and isinstance(arguments.get("name"), str)):
+        _inner = arguments.get("name")
+        _inner_args = arguments.get("arguments")
+        name = _inner
+        arguments = _inner_args if isinstance(_inner_args, dict) else None
     if name not in WRITE_TOOL_NAMES:
         return result
     excluded = name in _mcp_auth.GRAPH_ARGUMENT_EXCLUDED

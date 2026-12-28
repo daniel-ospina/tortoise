@@ -1657,7 +1657,7 @@ run_skills_delivery
 # version line is inside the marker window, so the replace below refreshes it
 # too. BUMP `AGENTS_BLOCK_VERSION` whenever the block's text changes; the
 # upgrade path needs nothing else.
-AGENTS_BLOCK_VERSION="4"
+AGENTS_BLOCK_VERSION="5"
 
 emit_codex_agents_block() {
   local file="AGENTS.md"
@@ -1780,7 +1780,7 @@ emit_codex_agents_block() {
 "${ms}
 <!-- tortoise:block v${AGENTS_BLOCK_VERSION} -->
 # Tortoise — agent memory (this project is connected to Tortoise Cloud)
-- If the Tortoise MCP tools are available in this session (search/query/health +
+- If the Tortoise MCP tools are available in this session (search/get/explore +
   graph-write tools) and these skills (how-to-use-tortoise, tortoise-decide)
   are installed, use the graph without
   being asked to: after a decision or a research finding, file it; search the graph
@@ -1789,9 +1789,9 @@ emit_codex_agents_block() {
   https://premiselabs.co/setup.md. Write the MCP config FIRST, then
   restart the client so the new session reads it — the server is loaded at
   session start, so the rest of THIS session cannot see it. Only in that NEW
-  session run the verify with tortoise_graph_overview(section=\"health\"), and report done from there.
+  session run the verify with tortoise_read_tool(name=\"graph_overview\", arguments={\"section\": \"summary\"}), and report done from there.
   Onboarding is delivered as INSTRUCTIONS, not as an installed skill.
-- First-time MCP calls may prompt for approval — tortoise_graph_overview and the read tools
+- First-time MCP calls may prompt for approval — tortoise_read_tool and the read tools
   are safe to allow.
 ${me}" > "$block" || _emit_fail "could not build the new block text — nothing was changed"
 
@@ -2346,7 +2346,7 @@ if [ ${#missing[@]} -eq 0 ]; then
     pi)
       echo "   pi — skills load from ~/.pi/agent/skills when the session starts."
       echo "   pi — verify the MCP CONNECTION too (installed skills are not proof it connected):"
-      echo "        ask the agent to call tortoise_health — \"ok\" is a graph-status reply, not a tool error."
+      echo "        ask the agent to call tortoise_read_tool(name=\"check_connection\") — a connectivity reply, not a tool error."
       echo "        If tortoise_read_tool is missing, the first connect to the cold hosted machine"
       echo "        failed: have the agent run  mcp_load tortoise  and call tortoise_read_tool again."
       ;;

@@ -941,3 +941,40 @@ def test_an_error_result_is_not_disclosed():
     err = ToolResult(content=[TextContent(type="text", text='{"error": "nope"}')],
                structured_content=None, is_error=True)
     assert ms._disclose_graph_resolution(err, "tortoise_create_point", None) is err
+
+
+def test_configure_workspace_source_disclosure_through_v2_dispatcher():
+    """v2 dispatcher unwraps to the excluded writer and matches handler branches."""
+    from fastmcp.tools import ToolResult
+
+    def _ok():
+        return ToolResult(
+            content=[TextContent(type="text", text='{"id": "x"}')],
+            structured_content={"id": "x"}, is_error=False)
+
+    def _call(arguments):
+        return ms._disclose_graph_resolution(
+            _ok(), "tortoise_admin_tool", None,
+            {"name": "configure_workspace_source", "arguments": arguments})
+
+    for args in (
+        {"action": "enable", "source": "github_issues"},
+        {"action": "set_recording", "recording": True},
+    ):
+        with _workspace():
+            out = _call(args)
+        info = ((out.meta or {}).get("tortoise") or {}).get("graph_resolution")
+        assert info and info["source"] == "workspace-default", (args, out)
+
+    for args in (
+        {"action": "list"},
+        {"action": "connect", "source": "github"},
+        {"action": "set_recording", "recording": True, "graph_id": "g1"},
+        {"action": "enable", "source": "agent_sessions"},
+    ):
+        result = _ok()
+        with _workspace():
+            out = ms._disclose_graph_resolution(
+                result, "tortoise_admin_tool", None,
+                {"name": "configure_workspace_source", "arguments": args})
+        assert out is result, args
