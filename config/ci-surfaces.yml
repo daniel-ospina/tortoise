@@ -4478,6 +4478,7 @@ surfaces:
   # ep_visibility) are `core`-selecting; also in `carve_out:` because it builds
   # per-test embedded stores (a file legitimately sits in both).
   - test_16682_canonical_drift.py
+  - test_17483_decision_event_no_status.py
   # #17489: live canonical drift writers + normalization/schema contracts;
   # also in `carve_out:` because it builds per-test embedded stores.
   - test_17489_canonical_drift_live.py
@@ -4505,9 +4506,12 @@ surfaces:
   - test_17480_partial_resident_overlay_and_edges.py
   - test_17485_write_grace_and_fold_disclosure.py
   - test_17486_messy_files_and_transcripts.py
+  - test_17490_reconciliation.py
+  - test_17491_stage1_nli_triage_funnel.py
   - test_17492_copy_aware_dependence.py
   - test_17507_cold_structural_edges.py
   - test_17511_cold_endpoint_doors.py
+  - test_17582_permission_w2_enforcement.py
   - test_1843_github_issue_extraction.py
   - test_2124_devin_capture_seam.py
   - test_2124_gemini_opencode_cline_seams.py
