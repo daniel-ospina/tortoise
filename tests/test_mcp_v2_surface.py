@@ -343,3 +343,35 @@ def test_deferred_author_decide_history_workspace(seeded, monkeypatch):
     assert cfg.get("requires_user") is True
     assert cfg.get("auth_url") == "https://example.test/github/connect"
     assert cfg.get("elicitation")
+
+
+def test_conclude_decision_fails_closed_when_prior_menu_unreadable(monkeypatch):
+    """A failed prior-menu read must abort before any selectedIn write/rollback."""
+    from tortoise import mcp_v2
+
+    calls = []
+
+    class _G:
+        def ro_query(self, *a, **k):
+            raise RuntimeError("menu read unavailable")
+
+    class _Sdk:
+        def get_entity(self, eid):
+            if eid == "d1":
+                return {"id": "d1", "eventKind": "decision"}
+            return {"id": eid}
+
+        def _get_proj(self):
+            return type("P", (), {"g": _G()})()
+
+        def link_entities(self, *a, **k):
+            calls.append(("link", a, k))
+
+        def update_knowledge(self, *a, **k):
+            calls.append(("update", a, k))
+
+    monkeypatch.setattr(mcp_v2, "_sdk", lambda: _Sdk())
+    monkeypatch.setattr(mcp_v2, "_call", lambda fn, *a, **k: fn(*a, **k))
+    out = mcp_v2.conclude_decision("d1", "o1")
+    assert isinstance(out, dict) and "menu read unavailable" in str(out)
+    assert calls == []

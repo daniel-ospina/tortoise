@@ -2274,7 +2274,7 @@ def get_write_tool_names() -> frozenset[str]:
     a read. FOUR retired shims ARE writers (`tortoise_ingest_corpus`,
     `tortoise_index_sessions`, and the two #3540 onboarding retirements
     `tortoise_onboarding_github_index` / `tortoise_onboarding_session_recording`),
-    so the served census (45) exceeds the live census (41) — the derivation over
+    so the served census exceeds the live census — the derivation over
     the served set is what keeps them counted, and it stops the census from
     silently shrinking when a live writer is retired.
 
@@ -2397,8 +2397,6 @@ def get_tool_by_name() -> dict[str, ToolDefinition]:
 #: assumed here.
 GRAPH_ARGUMENT_EXCLUDED_DEFAULT_TARGET: frozenset[str] = frozenset({
     "configure_workspace_source",
-    "tortoise_manage_sources",
-    "tortoise_onboarding_github_index",
 })
 
 #: `graph` per-tool description (#9340, #10084, #17513).

@@ -52,8 +52,9 @@ owner-approved `docs/product/canonical-mcp-tools.md`.
 | Rows in `config/surface-manifest.yml` (`counts.sdk_public_methods`) | **36** |
 
 *2026-12-22 amendment (#16915):* owner approved adding `bulk_delete_knowledge` and
-`bulk_retract_knowledge` to the **public SDK only** (not MCP), moving live public
-methods `37 → 37` approved entries (36 methods + entry point) (`Tortoise(...)` + 41 methods).
+`bulk_retract_knowledge` to the **public SDK only** (not MCP). After the #17543 MCP
+v2 parity cleanup the class carries **36 public methods** and **37 approved entries**
+(36 methods + the `Tortoise(...)` entry point).
 
 The two agree exactly. The count moved 150 → 149 in #4282 phase 2.3, then 149 → 147 on
 2026-10-25 (the plan-quota counter `graph_count` went internal as `_graph_count`; the

@@ -173,7 +173,7 @@ tortoise index directory ~/notes --db "$TORTOISE_DB_URI" --corpus-name my-notes
 
 #### Indexing notes
 
-- **Embedded full-text search:** Embedded FalkorDBLite does not maintain a full-text index, so the full-text search leg of `tortoise_search_knowledge(mode="hybrid", query=...)` requires server-mode FalkorDB (`docker://` / `redis://` / `rediss://`).
+- **Embedded full-text search:** Embedded FalkorDBLite does not maintain a full-text index, so the full-text search leg of `tortoise_search(mode="hybrid", query=...)` requires server-mode FalkorDB (`docker://` / `redis://` / `rediss://`).
 - **After a journal rebuild:** Re-run `tortoise index directory <dir>` after `tortoise rebuild` to restore session and meeting provenance edges.
 - **Resume fast-skip:** Resuming with a progress file skips files with identical `(size, mtime)`. Re-run without the progress file to force a full re-read.
 
@@ -192,7 +192,7 @@ tortoise mine-docs --dir ~/notes --db "$TORTOISE_DB_URI" --repo acme/docs
 
 Extracted claims land as `draft` Points so you can review and promote them via `tortoise_update_knowledge(id, props={"status": "live"})` or `tortoise_refresh_confidence(scope="promote", point_id=...)`.
 
-Over local stdio MCP, you can also ingest single transcripts with `tortoise_ingest_knowledge(conversation=..., source_id=...)` or a directory of transcripts with `tortoise_mine_knowledge_from_directory(directory=...)`.
+Over local stdio MCP, you can also ingest single transcripts with `tortoise_write_tool(name="capture_session", arguments={"conversation": ..., "source_id": ...})`; bulk directory mining is CLI-only.
 
 ### Managing Claude Code capture hooks
 
@@ -354,7 +354,7 @@ Export your local graph to an encrypted archive and import it into Tortoise Clou
      --data-binary @graph.tortoise
    ```
 
-4. **Verify parity:** Check `restored` counts, `tortoise team info`, and MCP `tortoise_graph_overview(section="structure")` and `tortoise_graph_overview(section="structure_check")`.
+4. **Verify parity:** Check `restored` counts, `tortoise team info`, and MCP `tortoise_read_tool(name="graph_overview", arguments={"section": "structure_check"})` and `tortoise_search`.
 
 ### Manual replay fallback
 

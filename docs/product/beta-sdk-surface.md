@@ -136,18 +136,18 @@ person managing their own account).
 `bulk_retract_knowledge` are approved by **daniel-ospina** for the **public SDK only** —
 deliberately **not** added to the MCP tool surface (agents needing bulk delete/retract
 consult the SDK docs). The approved SDK target grows **40 → 42** (**41** public methods
-on `TortoiseSDK` plus row 1 `Tortoise(...)`); the MCP target stays unchanged at **29** tools. **MCP: 29 tools at the pre-v2 amendment** (26 at the 2026-09-21 ruling; 27 since #3540; 28 since #15195, 2026-12-07; 29 since #15147 S9's `tortoise_rank_options` merged on top of it) — every row except the tenancy block (28–39), `write_knowledge_batch`
+on `TortoiseSDK` plus row 1 `Tortoise(...)`); the MCP target at that pre-v2 amendment was **29** tools; the v2 clean break later moved it to 8 core tools + deferred toolsets. **MCP: 8 core tools** (26 at the 2026-09-21 ruling; 27 since #3540; 28 since #15195, 2026-12-07; 29 since #15147 S9's `tortoise_rank_options` merged on top of it) — every row except the tenancy block (28–39), `write_knowledge_batch`
 (builder-only, 13) and the constructor/`close` (1–2) — **plus row 30**, `update_memory_graph`,
 which is inside the tenancy block but is the one tenancy method with an MCP twin, because the
 owner's 2026-09-21 ruling kept the `graph_set_recording` tool. 40 − 12 − 1 − 2 + 1 = 26. That
-arithmetic is the 2026-09-21 derivation and stays as written; the CURRENT target is **29**,
+arithmetic is the 2026-09-21 derivation and stays as written; the pre-v2 target was **29** (the v2 clean break now advertises 8 core MCP tools plus deferred toolsets),
 because #3540 (2026-10-17) added `tortoise_manage_sources`, which was never on this list — the two
 switches it retires were not target tools — #15195 (2026-12-07) added the choice-set door
 `tortoise_choices`, and #15147 S9 added the read-only ranking door `tortoise_rank_options`. Neither
 of the two latter doors has an SDK twin at all (each is served by a private seam — `_choice_set_write`
 and `_rank_options` — so no public method is minted), so both are declared in the MCP-only table
 below. The **served** surface moved the other way **at the #3540 ruling**, **82 → 81**; at this head
-it is **112 = 29 live + 83 retired-forward shims** (`config/surface-manifest.yml` pins `tools: 29`).
+at the v2 clean break it is **8 live core tools + 25 deferred toolsets and 0 retired-forward shims** (`config/surface-manifest.yml` pins `tools: 8`, `retired: 0`).
 
 > **Every name here is a target, not a description of today.** Only **four** of the 40 exist in the
 > current SDK (`create_entity`, `get_entity`, `approve_merge`, `close`). The MCP column names the *target* tool. None of the **29** target tools exists verbatim — every registered MCP tool carries a `tortoise_` prefix — and only **6** (`create_entity`, `get_entity`, `approve_merge`, `graph_set_recording`, `manage_sources`, `choices` ← `tortoise_choices`) have a prefixed equivalent. The other **23** have neither — no target name matches a served name verbatim.

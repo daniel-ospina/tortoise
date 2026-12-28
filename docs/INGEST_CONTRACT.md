@@ -1,5 +1,5 @@
 ---
-title: "Ingest Contract — Bundle Ingest & tortoise_ingest_knowledge"
+title: "Ingest Contract — Bundle Ingest & tortoise_ingest"
 type: engineering
 domain: platform
 doc_status: live
@@ -9,12 +9,12 @@ aboutSubjects: tortoise
 aboutObjects: tortoise-ingest, tortoise-mcp
 ---
 
-# Ingest Contract (`POST /v1/graphs/{graph_id}/ingest`, `sdk.write_knowledge_batch`, and `tortoise_ingest_knowledge`)
+# Ingest Contract (`POST /v1/graphs/{graph_id}/ingest`, `sdk.write_knowledge_batch`, and `tortoise_ingest`)
 
 Tortoise provides two complementary ingest surfaces:
 
 - **Structured bundle ingest** (`POST /v1/graphs/{graph_id}/ingest` over REST, or `sdk.write_knowledge_batch(...)` in Python) writes a complete bundle of **points, entities, sources, and connections** in a single validated call with deterministic zero-mutation Phase-1 validation and `batch_id` tracking.
-- **Unstructured & agent MCP ingest** (`tortoise_ingest_knowledge(...)`) extracts and ingests knowledge from plain text / Markdown (`text=`), documents or spreadsheets (`content_base64=`), URLs (`url=`), conversation turns (`conversation=`), or structured items (`items=`).
+- **Unstructured & agent MCP ingest** (`tortoise_ingest(...)`) extracts and ingests knowledge from plain text / Markdown (`text=`), documents or spreadsheets (`content_base64=`), URLs (`url=`), conversation turns (`conversation=`), or structured items (`items=`).
 
 This document is the customer contract for structured bundle ingest: bundle shape, worked examples with exact response payloads, warning keys, error codes and retry actions, quota semantics, promotion rules, and recovery tools.
 
@@ -27,7 +27,7 @@ Related docs:
 
 ## 1. Quickstart & authentication
 
-- **Hosted:** Use `https://api.premiselabs.co` with `Authorization: Bearer tt_<key>` (or a graph-scoped `tk_<key>`). Structured bundles post to `POST /v1/graphs/{graph_id}/ingest`; MCP agents connect to `https://api.premiselabs.co/mcp/` and call `tortoise_ingest_knowledge(text="...", title="...")`.
+- **Hosted:** Use `https://api.premiselabs.co` with `Authorization: Bearer tt_<key>` (or a graph-scoped `tk_<key>`). Structured bundles post to `POST /v1/graphs/{graph_id}/ingest`; MCP agents connect to `https://api.premiselabs.co/mcp/` and call `tortoise_ingest(text="...", title="...")`.
 - **Self-hosted:** Run the Docker Compose stack (`docker compose up -d`) or local daemon (`TORTOISE_DB_URI=docker://:<password>@localhost:6379/tortoise`).
 
 | Variable | Purpose |
@@ -272,9 +272,9 @@ draft_claims = sdk.list_knowledge(kind="claim", status="draft")
 Equivalent MCP calls:
 
 - Recall subgraph: `tortoise_check_confidence(recall=True, mode="subgraph", seed="01J8…", depth=2, completeness="core")`
-- Full-text / kind search (paginated via `limit` and `offset`): `tortoise_search_knowledge(mode="full_text", kind="statement")`
+- Full-text / kind search (paginated via `limit` and `offset`): `tortoise_search(mode="full_text", kind="statement")`
 - List claims: `tortoise_list_knowledge(kind="claim", limit=20)`
-- Ingest a document or note directly over MCP: `tortoise_ingest_knowledge(text="Architecture note...", title="Design Spec")`
+- Ingest a document or note directly over MCP: `tortoise_ingest(text="Architecture note...", title="Design Spec")`
 - Inspect team usage: `tortoise team info` (or `GET /v1/team`)
 
 ## 5. Validation errors (`ERR_BUNDLE_INVALID`)

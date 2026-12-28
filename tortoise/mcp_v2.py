@@ -1214,13 +1214,15 @@ def conclude_decision(decision_id: str = "", option_id: str | None = None,
                 return _err(f"conclude_decision: unknown option {opt!r}")
         prior_ended = existing.get("endedAt")
         prior_menu: set[tuple[str, str]] = set()
-        with contextlib.suppress(Exception):
+        try:
             for opt in opts:
                 _rows = sdk._get_proj().g.ro_query(
                     "MATCH (s {id:$sid})-[:consideredIn]->(e:Event {id:$did}) RETURN 1 LIMIT 1",
                     params={"sid": opt, "did": decision_id}).result_set
                 if _rows:
                     prior_menu.add((opt, decision_id))
+        except Exception as exc:
+            return _exc_err(exc)
         added: list[str] = []
         try:
             last = None
@@ -2191,7 +2193,7 @@ CORE_DESCRIPTIONS: dict[str, str] = {
 
 
 # ── Clean-break error catalogue for every removed tool name ──────────────────
-# 112 names from the pre-v2 surface (29 live + 83 retired shims). Calls to any
+# 113 names from the pre-v2 surface (29 live + 83 retired shims, plus historical names). Calls to any
 # of these names return a crisp, actionable error naming the replacement and
 # asking the client to refresh its MCP tool list.
 REMOVED_TOOL_MESSAGES: dict[str, str] = {}
