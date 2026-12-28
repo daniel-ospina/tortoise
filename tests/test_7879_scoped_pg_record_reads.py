@@ -144,6 +144,10 @@ def test_mechanism_lookup_binds_label_before_key_on_both_indexes(monkeypatch):
     assert op_args == (ORG, GRAPH, labels, ["a", "b"])
     assert bare_args == (ORG, GRAPH, labels, ["a", "b"], ["a", "b"])
 
+    calls.clear()
+    sdk._mechanism_population_in_record({"a"})
+    assert calls == [(operators, (ORG, GRAPH, labels, ["a"]))]
+
 
 def test_has_owned_by_path_reads_under_tenant_scope(monkeypatch):
     sdk = _sdk_with(monkeypatch, _RLSConn())

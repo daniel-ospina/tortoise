@@ -6287,6 +6287,14 @@ def test_mechanism_population_preserves_all_record_labels(tenant, monkeypatch):
                         "VALUES (%s,%s,%s,%s,'IMPL',%s,%s,%s)",
                         (org, scope, label, src, target_label, tgt, idx))
 
+        def operator(op, label, ended, scope=graph):
+            identity("Point", op, scope)
+            cur.execute("INSERT INTO public.point "
+                        "(org_id, graph_id, node_key, id, is_operator, op_type, outdated) "
+                        "VALUES (%s,%s,%s,%s,true,'IMPL',%s)", (org, scope, op, op, ended))
+            edge("Point", op, label, "shared", scope=scope)
+            edge("Point", op, "Point", "outside", 1, scope)
+
         identity("Point", "outside")
         for label in labels:
             # Every label shares the same key. Distinct operator IDs and
@@ -6295,16 +6303,13 @@ def test_mechanism_population_preserves_all_record_labels(tenant, monkeypatch):
             identity("Point", label)
             edge(label, "shared", "Point", label)
             for ended in (False, True):
-                op = f"op-{label}-{ended}"
-                identity("Point", op)
-                cur.execute("INSERT INTO public.point "
-                            "(org_id, graph_id, node_key, id, is_operator, op_type, outdated) "
-                            "VALUES (%s,%s,%s,%s,true,'IMPL',%s)", (*tenant, op, op, ended))
-                edge("Point", op, label, "shared")
-                edge("Point", op, "Point", "outside", 1)
+                operator(f"op-{label}-{ended}", label, ended)
 
-        identity("Point", "shared", graph + "-other")
-        edge("Point", "shared", "Point", "shared", scope=graph + "-other")
+        other = graph + "-other"
+        identity("Point", "shared", other)
+        identity("Point", "outside", other)
+        operator("other-graph-op", "Point", False, other)
+        edge("Point", "shared", "Point", "shared", scope=other)
 
     sdk = object.__new__(TortoiseSDK)
     monkeypatch.setattr(record_serve, "open_record", _record_replay_db)
