@@ -455,8 +455,19 @@ def test_the_write_path_refuses_a_point_that_rewrites_its_own_quote():
                for w in result["warnings"]), result["warnings"]
 
 
-def test_adjudication_skips_rewritten_value_and_preserves_batch(monkeypatch):
-    """#17399: a preview refusal must leave the rest of S5 intact."""
+@pytest.mark.parametrize(
+    ("about", "expected"),
+    [
+        (1, []),
+        (True, []),
+        (None, []),
+        ("Retry Storm", []),
+        ({"Retry Storm": True}, []),
+        (["Retry Storm", "", None], ["Retry Storm"]),
+    ],
+)
+def test_adjudication_skips_rewritten_value_and_preserves_batch(monkeypatch, about, expected):
+    """A preview refusal must leave the rest of S5 intact even with malformed mentions."""
     from tortoise import dedup_service
 
     monkeypatch.setenv(v2.STATE_VALUE_VERBATIM_SWITCH, "1")
@@ -464,6 +475,8 @@ def test_adjudication_skips_rewritten_value_and_preserves_batch(monkeypatch):
     valid = "The retry policy uses exponential backoff."
     embed = _embed(rewritten, "the p95 hit 4.2 seconds")
     embed["points"].append({"content": valid, "quote": None, "search_keys": "bad"})
+    for point in embed["points"]:
+        point["about_entities"] = about
     embed["entities"] = [
         {"name": "Retry Storm", "kind": "core:event"},
         {"name": "Deadline Rule", "kind": "core:rule"},
@@ -476,14 +489,15 @@ def test_adjudication_skips_rewritten_value_and_preserves_batch(monkeypatch):
     resolve = dedup_service.resolve_claim
 
     def track_candidate(point, *args, **kwargs):
-        candidates.append(point["content"])
+        candidates.append((point["content"], point["about_entities"]))
         return resolve(point, *args, **kwargs)
 
     monkeypatch.setattr(dedup_service, "resolve_claim", track_candidate)
     result = v2.execute_embed(embed, search, session_id="synthetic", adjudicate_model=object())
 
-    assert set(candidates) == {valid}
+    assert candidates and all(candidate == (valid, expected) for candidate in candidates)
     assert [p["content"] for p in result["payload"]["points"]] == [valid]
+    assert result["payload"]["points"][0]["about_entities"] == expected
     assert {e["name"] for e in result["payload"]["entities"]} == {"Retry Storm", "Deadline Rule"}
     assert result["relations"] == [relation]
     assert sum("REWRITES its own verbatim quote" in w for w in result["warnings"]) == 1

@@ -18950,6 +18950,12 @@ def execute_embed(embed_list: dict, search: dict, *, session_id: str,
             "content": str(p.get("content") or ""),
             "supersedes_kind": str(p.get("supersedes_kind") or "").strip().lower()})
 
+    def _point_mentions(point: dict) -> list[str]:
+        names = point.get("about_entities")
+        if not isinstance(names, (list, tuple, set)):
+            return []
+        return [str(name) for name in names if isinstance(name, str) and name.strip()]
+
     _active_dedup_adjudicator = dedup_adjudicator
     _verdicts_by_norm: dict[str, dict] = {}
     _det_by_idx: dict[int, Any] = {}
@@ -19009,10 +19015,7 @@ def execute_embed(embed_list: dict, search: dict, *, session_id: str,
                 continue
             _w = str(_p.get("when") or "").strip()
             _wv = _w if (_w and _valid_iso_date(_w)) else None
-            _ab = [
-                str(a) for a in (_p.get("about_entities") or [])
-                if isinstance(a, str) and a.strip()
-            ]
+            _ab = _point_mentions(_p)
             # Only the emit pass reports the refusal to the caller.
             if not _hc and _refuse_rewritten_value(_ct, _qt, warnings=[], armed=_vf):
                 continue
@@ -19236,8 +19239,7 @@ def execute_embed(embed_list: dict, search: dict, *, session_id: str,
         if when and not when_valid:
             warnings.append(
                 f"point when {when!r} is not a valid ISO date — dropped")
-        about_list = [str(a) for a in (p.get("about_entities") or [])
-                      if isinstance(a, str) and a.strip()]
+        about_list = _point_mentions(p)
         # E3 (D1/D4): atomicity soft guard + E3 point keys. The verbatim
         # quote (<=200) is the anchor; search_keys are sanitized aliases;
         # source_turn_id is resolved DETERMINISTICALLY (the model's index
