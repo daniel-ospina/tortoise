@@ -18846,45 +18846,63 @@ def test_fast_shards_reclaim_uv_cache_before_pytest(tmp_path):
     """#17695: a post-suite prune leaves tmp_path competing with stale wheels."""
     wf = _load_python_ci()
     sync, prune = _assert_fast_shard_prune_order(wf["jobs"]["test"]["steps"])
-    # Keep the runner's uv and cache out of both branches of the availability guard.
+    # Run both scripts so shell assignments and env wrappers reach the uv stub.
+    # The install step must not install packages, repair the runner or remove files.
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
-    for tool in ("du", "env"):
+    for tool in ("bash", "python3", "pip", "rm", "du", "awk"):
+        (bin_dir / tool).symlink_to(shutil.which("true"))
+    for tool in ("date", "env"):
         (bin_dir / tool).symlink_to(shutil.which(tool))
-    cache = tmp_path / "custom cache"
-    cache.mkdir()
-    sync_cache = _effective_step_env(wf, "test", sync).get("UV_CACHE_DIR", str(cache))
-    prune_cache = _effective_step_env(wf, "test", prune).get("UV_CACHE_DIR", str(cache))
-    assert prune_cache == sync_cache, "uv cache prune must use the same UV_CACHE_DIR as uv sync"
     log = tmp_path / "uv.calls"
-    log.touch()
 
-    def run_prune() -> None:
+    def run_step(step: dict) -> list[str]:
+        log.write_text("")
+        step_env = _effective_step_env(wf, "test", step)
+        cache_vars = ("HOME", "XDG_CACHE_HOME", "UV_CACHE_DIR", "UV_NO_CACHE")
+        # Bash runs this handler in a subshell. Record attempts even if || masks exit 127.
+        handler = 'command_not_found_handle() { printf "%s\\0" "$@" >> "$UV_LOG"; return 127; }\n'
         subprocess.run(
-            [shutil.which("bash"), "-e", "-c", prune["run"]],
+            [shutil.which("bash"), "-e", "-c", handler + step["run"]],
             cwd=tmp_path,
             check=True,
             timeout=10,
             env={
                 "HOME": str(tmp_path),
                 "PATH": str(bin_dir),
-                "UV_CACHE_DIR": prune_cache,
+                **{key: step_env[key] for key in cache_vars if key in step_env},
                 "UV_LOG": str(log),
             },
         )
+        return log.read_text().split("\0")[:-1]
 
     # Append every call with NUL-delimited fields to preserve argument boundaries.
     uv = bin_dir / "uv"
     uv.write_text(
         "#!/bin/sh\n"
-        """printf '%s\\0' "$@" "$UV_LOCK_TIMEOUT" "$UV_CACHE_DIR" >> "$UV_LOG"\n"""
+        "printf '%s\\0' "
+        '"$HOME" "$XDG_CACHE_HOME" "$UV_CACHE_DIR" "${UV_NO_CACHE-0}" '
+        '"$UV_LOCK_TIMEOUT" "$#" "$@" >> "$UV_LOG"\n'
     )
     uv.chmod(0o755)
-    run_prune()
-    assert log.read_text().split("\0") == ["cache", "prune", "10", sync_cache, ""]
+
+    def uv_call(step: dict) -> tuple[str, str, list[str]]:
+        fields = run_step(step)
+        assert fields, f"No uv invocation in {step['name']}"
+        home, xdg, cache, disabled, timeout, argc, *args = fields
+        assert len(args) == int(argc), f"Expected one uv invocation in {step['name']}"
+        assert disabled.lower() in {"0", "false", "f", "no", "n", "off"}, "uv needs a persistent cache"
+        assert not any(arg.split("=", 1)[0] in {"--cache-dir", "--no-cache", "-n"} for arg in args)
+        # On Linux an explicit uv directory wins over the XDG and home defaults.
+        root = xdg if os.path.isabs(xdg) else f"{home}/.cache"
+        return cache or f"{root}/uv", timeout, args
+
+    sync_cache, _, sync_args = uv_call(sync)
+    assert sync_args[:2] == ["sync", "--frozen"]
+    assert uv_call(prune) == (sync_cache, "10", ["cache", "prune"])
 
     uv.unlink()
-    run_prune()  # Missing uv must be a clean skip.
+    assert run_step(prune) == [], "Missing uv must be skipped without attempting to invoke it"
 
 
 def test_fast_shard_prune_requires_a_command_in_the_setup_window():
