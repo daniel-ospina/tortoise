@@ -319,6 +319,31 @@ def test_paid_document_can_cross_allowance(monkeypatch, wallet):
     assert document_budget.remaining_document_tokens(org, limits) == 0
 
 
+def test_armed_ledger_owns_paid_overage_from_resolved_limits(monkeypatch, wallet):
+    from tortoise import document_budget
+    from tortoise import supabase_control as cp
+
+    org = str(uuid4())
+    monkeypatch.setenv("TORTOISE_ARM_PAID_EXTRACTION_CAP", "1")
+    monkeypatch.setattr(cp, "is_supabase_enabled", lambda: True)
+    monkeypatch.setattr(cp, "get_control_plane", lambda: object())
+    monkeypatch.setattr(cp, "is_anon_org", lambda *_: False)
+    monkeypatch.setattr(cp, "_orgs_row_fail_soft", lambda *a, **kw: {"tier": "solo"})
+    usage = dict(measured=True, period_start="window", capture_tokens_total=2_499_999)
+    monkeypatch.setattr(metering, "get_capture_usage", lambda _: usage)
+
+    limits = quota.resolve_org_limits(org)
+    assert "max_extraction_tokens" not in limits
+    assert limits["_extraction_token_allowance"] == 2_500_000
+    # The legacy allowance gate must not pause at the included allowance; the
+    # credit ledger's own gate owns spending beyond it.
+    assert quota.check_extraction_allowance(limits, allow_pause=True) is None
+
+    wallet.post(org, "comped_internal", 1500, "grant", "test")
+    assert document_budget.remaining_document_tokens(org, limits) == 1001
+    assert credit.check_paid_capture(org) is None
+
+
 def test_annual_invoice_months_share_anchor(monkeypatch):
     from datetime import UTC, datetime
 
