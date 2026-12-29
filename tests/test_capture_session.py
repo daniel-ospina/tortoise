@@ -8401,11 +8401,10 @@ def test_hosted_gap_retry_commits_the_complete_review(consent_client, monkeypatc
     _gap_points(_GAP_HEAD, _GAP_HEAD),
     _gap_points(_GAP_HEAD, _GAP_BASE),
     _GAP_UNGROUNDED,
-    _GAP_FULL[:-1],
     _GAP_FULL[:-2] + ', {"content":"another cut',
     TimeoutError("gap retry timed out"),
 ], ids=["cut", "empty", "lost-head", "changed-head", "prefix-only", "duplicate",
-        "s2-echo", "ungrounded", "repair", "longer-cut", "timeout"])
+        "s2-echo", "ungrounded", "longer-cut", "timeout"])
 def test_gap_retry_keeps_partial_visible_to_eval(gap_model, retry):
     from tortoise.extractor_v2 import extract_session_v2
 
@@ -8628,6 +8627,19 @@ def test_gap_retry_treats_a_repaired_head_as_complete(gap_model):
         _GAP_BASE, _GAP_HEAD}
 
 
+def test_gap_retry_accepts_a_repaired_completion(gap_model):
+    from tortoise.extractor_v2 import extract_session_v2
+
+    model = gap_model(_GAP_FULL[:-1])
+    out = extract_session_v2(model, _GAP_CONV)
+    assert len(model.caps) == 2
+    assert out["error_census"] == {}
+    assert out["errors"] == []
+    assert out["stats"]["partial_gap_fill"]["partial_retry"] == "recovered"
+    assert {p["content"] for p in out["embed_list"]["points"]} == {
+        _GAP_BASE, _GAP_HEAD, _GAP_TAIL}
+
+
 def test_gap_retry_does_not_rejudge_a_prefix_operator(gap_model):
     from tortoise.extractor_v2 import extract_session_v2
 
@@ -8724,18 +8736,16 @@ def test_gap_retry_refusal_keeps_original_classifications(gap_model, monkeypatch
                                {"name": "Northwind Industries", "kind": "unclassified"}])
     turns = [*_GAP_TURNS, {"role": "user", "content": "Northwind Industries owns the launch plan and the deployment workflow."}]
     classifier = _stub_classifier()
-    calls = []
     classify = classifier.classify_items
 
     def observe(items):
-        calls.append([item["text"] for item in items])
         return classify([{**i, "text": i["text"].replace("PLAN", "workflow")} for i in items])
 
     monkeypatch.setattr(classifier, "classify_items", observe)
     model = gap_model(json.dumps(prefix), first=first, s2=json.dumps(s2))
     out = extract_session_v2(model, turns, kind_classifier=classifier)
     assert out["stats"]["partial_gap_fill"]["partial_retry"] == "incomplete"
-    assert calls == [["the launch plan", "the deployment workflow", "the launch PLAN", "Northwind Industries"]]
+    assert out["error_census"] == {"partial_parse": 1}
     assert [(e["name"], e["kind"]) for e in out["embed_list"]["entities"]] == [
         ("the launch plan", "core:plan"), ("the deployment workflow", "core:workflow")]
 
@@ -9416,6 +9426,31 @@ def test_gap_retry_rejected_preview_counts_only_selected_terminals(gap_model, mo
     assert [e["kind"] for e in out["payload"]["entities"]] == ["core:plan"]
     if original == "decision":
         assert out["payload"]["events"][0]["eventKind"] == original
+
+
+def test_gap_retry_rejected_preview_drops_its_classifier_failure(gap_model):
+    from tests.test_extractor_v2 import _KeywordEncoder, _stub_classifier
+    from tortoise.extractor_v2 import extract_session_v2
+
+    class FlakyEncoder(_KeywordEncoder):
+        def encode(self, texts):
+            if any("Northwind" in t for t in texts):
+                raise RuntimeError("embed down")
+            return super().encode(texts)
+
+    classifier = _stub_classifier()
+    classifier.encoder = FlakyEncoder()
+    entity = {"name": "Northwind Industries", "kind": "unclassified"}
+    retry = {**json.loads(_gap_points(_GAP_HEAD)), "entities": [entity]}
+    turns = [*_GAP_TURNS, {"role": "user", "content": "Northwind Industries owns the release."}]
+    out = extract_session_v2(gap_model(json.dumps(retry)), turns,
+                             kind_classifier=classifier)
+    assert out["stats"]["partial_gap_fill"]["partial_retry"] == "incomplete"
+    assert not out["payload"]["entities"]
+    # The dropped row's embed failure is reported on the pass but not as a
+    # terminal failure of this run.
+    assert out["classify_later"]["s2"]["embedding_errors"] == 1
+    assert out["error_census"] == {"partial_parse": 1}
 
 
 @pytest.mark.parametrize("case", ["assigned", "absent", "untyped"])

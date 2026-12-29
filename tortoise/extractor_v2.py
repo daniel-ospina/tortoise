@@ -7010,12 +7010,13 @@ def run_partial_gap_fill(model, narrative: str, embed_list: dict, *,
             + _render_untrusted_block("PARTIAL REVIEW", json.dumps(head)))
         retry = _complete_parsed(correction_model, system, correction, max_tokens=cap,
                                  stats=stats, seam="s4")
+        # A rung-3 repair is content-preserving, exactly as on the head.
+        repaired_retry = (int((stats.get("recovery") or {}).get("repair") or 0)
+                          > repair_before)
         if (not stats.get("partial")
-                and int((stats.get("recovery") or {}).get("repair") or 0)
-                <= repair_before
                 and stats.get("finish_reason") in (None, "stop")
                 and _gap_review_extends(correction_model, retry, head, embed_list,
-                                        edus, sdk, proposal)):
+                                        edus, sdk, proposal, repaired_retry)):
             if proposal and (proposal.entities or proposal.write_check is not None):
                 proposal.review = retry
                 stats["partial_retry"] = "pending"
@@ -7247,9 +7248,10 @@ def _gap_write_claims(batch, edus, universe):
 
 
 def _gap_review_extends(correction: _GapCorrection, retry: dict, head: dict, base: dict,
-                        edus: list[dict] | None, sdk, proposal: _GapProposal | None) -> bool:
+                        edus: list[dict] | None, sdk, proposal: _GapProposal | None,
+                        repaired: bool = False) -> bool:
     """A closed copy of the prefix or an S2 echo cannot resolve a torn tail."""
-    whole = correction.whole_object(retry)
+    whole = repaired or correction.whole_object(retry)
     if isinstance(retry, dict) and retry.get("type") == "json_object":
         retry.pop("type")
     # A junk key the partial prefix already carried is the head's defect, not
@@ -24759,21 +24761,35 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
             added = proposal.review
             s2_assignments = proposed_assignments
             gap_stage_stats["partial_retry"] = "recovered"
+            dropped = prefix_keys - preview_keys
         else:
             gap_stage_stats["partial_retry"] = "incomplete"
             gap_stage_stats["partial"] = True
             gap_stage_stats["recovery"].pop("s4_out_tokens", None)
+            dropped = preview_keys - prefix_keys
         # One classification pass covered both unions: its stats stay whole and
-        # consistent. The terminal census counts only the selected batch, and a
-        # dropped row's warning is not this run's warning.
-        dropped = (prefix_keys - preview_keys if recovered
-                   else preview_keys - prefix_keys)
-        s2_classify_warnings = [
+        # consistent. The census and warnings count only the selected batch, so
+        # a dropped row's per-item failure is not this run's failure.
+        dropped_warnings = [
             w for w in s2_classify_warnings
-            if not any(w.startswith(f"{k}:") for k in dropped)]
+            if any(w.startswith(f"{k}:") for k in dropped)]
+        s2_classify_warnings = [
+            w for w in s2_classify_warnings if w not in dropped_warnings]
         s2_unclassified = sum(
             a.get("kind") == UNCLASSIFIED for a in s2_assignments.values())
-        _bump_classify_census(error_census, s2_classify_stats)
+        census_stats = s2_classify_stats
+        if dropped_warnings and s2_classify_stats:
+            census_stats = dict(s2_classify_stats)
+            for w in dropped_warnings:
+                if "embed failed" in w:
+                    census_stats["embedding_errors"] = max(
+                        0, int(census_stats.get("embedding_errors") or 0) - 1)
+                elif any(tag in w for tag in (
+                        "retrieval failed", "no candidate kinds",
+                        "near-miss rerank failed")):
+                    census_stats["classify_errors"] = max(
+                        0, int(census_stats.get("classify_errors") or 0) - 1)
+        _bump_classify_census(error_census, census_stats)
 
     if added is not None:
         try:
