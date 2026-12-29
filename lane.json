@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/logs/merge-17714.log"
+    },
+    {
+      "kind": "branch",
+      "value": "main"
+    },
+    {
+      "kind": "sha",
+      "value": "df0a73a713dc8d8d65f8c1879d11cb10b5402c07"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 2400,
+  "duration_s": 303,
+  "ended_at": 1798507624,
+  "exit_code": 0,
+  "heartbeat_at": 1798507624,
+  "host": "pi-cell-4",
+  "issue": null,
+  "kind": "reviewer",
+  "lane_id": "pi-cell-4.kreviewer-17714-1798507321-p4045463-efa7b472",
+  "lease_until": 1798510024,
+  "pid": 4045463,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1798507321,
+  "state": "DONE",
+  "tag": "17714",
+  "worktree": "/home/cmux/tortoise"
+}
