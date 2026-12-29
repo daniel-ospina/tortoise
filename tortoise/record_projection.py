@@ -13432,13 +13432,17 @@ _TURN_PROBE_INTERVAL = 0.25
 
 def _tighten_turn_timeout(cursor: Any, remaining_ms: int) -> str:
     """Apply a transaction-local bound without lengthening a shorter timeout."""
+    # Reading pg_settings could itself block before the probe is bounded.
+    # current_setting needs no relation lock. Let PostgreSQL parse its units.
     cursor.execute(
         "SELECT setting, set_config('statement_timeout', "
-        "LEAST(NULLIF(setting::int, 0), %s)::text, true) "
-        "FROM pg_catalog.pg_settings WHERE name = 'statement_timeout'",
+        "LEAST(NULLIF(setting, 0), %s)::text, true) "
+        "FROM (SELECT (EXTRACT(EPOCH FROM "
+        "pg_catalog.current_setting('statement_timeout')::interval) * 1000)::int "
+        "AS setting) AS timeout_ms",
         (remaining_ms,))
     row = cursor.fetchone()
-    return row["setting"] if isinstance(row, Mapping) else row[0]
+    return str(row["setting"] if isinstance(row, Mapping) else row[0])
 
 
 def _prepare_turn_meter(cursor: Any, deadline: float) -> bool:
@@ -13498,7 +13502,7 @@ class _TurnRecovery:
             self.next_probe = time.monotonic() + _TURN_PROBE_INTERVAL
             remaining = int((self.deadline - self.next_probe) * 1000)
             if clear and remaining > 0 and self.original_timeout is not None:
-                # pg_settings reports milliseconds, with zero meaning unlimited.
+                # The saved timeout is in milliseconds, with zero meaning unlimited.
                 original_ms = int(self.original_timeout)
                 cursor.execute("SELECT set_config('statement_timeout', %s, true)",
                                (str(min(original_ms or remaining, remaining)),))

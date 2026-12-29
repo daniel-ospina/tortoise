@@ -1571,6 +1571,23 @@ def _journal(path: Path):
 
 
 @pytestmark_live
+@pytest.mark.parametrize(("setting", "milliseconds"), [
+    ("0", 0), ("125ms", 125), ("1500ms", 1500), ("5s", 5000),
+    ("1min", 60_000), ("1h", 3_600_000), ("1d", 86_400_000),
+])
+def test_turn_probe_timeout_units(setting, milliseconds):
+    from tortoise import record_projection
+
+    psycopg2 = pytest.importorskip("psycopg2")
+    dsn = os.environ["TEST_RECORD_DB_URI"]
+    with contextlib.closing(psycopg2.connect(dsn)) as conn, conn.cursor() as cur:
+        cur.execute("SELECT set_config('statement_timeout', %s, true)", (setting,))
+        assert record_projection._tighten_turn_timeout(cur, 250) == str(milliseconds)
+        cur.execute("SHOW statement_timeout")
+        assert cur.fetchone() == ("125ms" if setting == "125ms" else "250ms",)
+
+
+@pytestmark_live
 @pytest.mark.parametrize(("stall", "seconds"), [
     (None, 0.2), ("read", 0.2), ("probe", 0.2), (None, 2.0),
 ])
@@ -1666,6 +1683,7 @@ def test_first_singleton_retry_respects_both_timeouts(monkeypatch, record_schema
     ("PointRevised", 5, None), ("TurnsRecorded", 5, None), ("PointRevised", 6, None),
     ("PointRevised", 446, None), ("TurnsRecorded", 446, None),
     pytest.param("PointRevised", 5, "meter", id="late-writer-during-meter"),
+    pytest.param("PointRevised", 5, "settings", id="locked-pg-settings"),
     pytest.param("PointRevised", 5, "initial", id="stalled-initial-probe"),
     pytest.param("PointRevised", 5, "replay", id="stalled-replay-probe"),
 ])
@@ -1718,11 +1736,11 @@ def test_singleton_timeout_releases_earlier_turn_locks(
     class SlowTail(psycopg2.extensions.cursor):
         def execute(self, sql, params=None):
             metered = slow_meter and getattr(worker, "carrier", False)
-            if stall in ("initial", "replay") and sql == record_projection._TURN_LOCK_WAITER_SQL:
-                super().execute("SELECT setting::int FROM pg_settings "
-                                "WHERE name = 'statement_timeout'")
+            if (stall in ("initial", "replay", "settings")
+                    and sql == record_projection._TURN_LOCK_WAITER_SQL):
+                super().execute("SHOW statement_timeout")
                 probes.append(self.fetchone()[0])
-                if len(probes) == (1 if stall == "initial" else 3):
+                if len(probes) == {"initial": 1, "replay": 3}.get(stall):
                     super().execute("SELECT pg_sleep(3.9)")
             if metered and sql == record_projection.ALLOCATION_SQL:
                 sql = sql.replace("CROSS JOIN allocated",
@@ -1742,6 +1760,8 @@ def test_singleton_timeout_releases_earlier_turn_locks(
                                 locked.set()
                         elif not late and not slow_meter:
                             locked.set()
+                            if stall == "settings" and delay == 5.3:
+                                super().execute("SELECT pg_sleep(0.6)")
                             if stall == "initial" and delay == 5.3:
                                 super().execute("SELECT pg_sleep(1)")
                 if delay:
@@ -1771,7 +1791,14 @@ def test_singleton_timeout_releases_earlier_turn_locks(
                        turn_count=count, ts=RECORD["ts"])
         assert write(session).applied and write(seed).applied
         monkeypatch.setattr(rw._PooledConnection, "cursor", slow_cursor)
-        with ThreadPoolExecutor(max_workers=1) as pool:
+        with contextlib.ExitStack() as stack, ThreadPoolExecutor(max_workers=1) as pool:
+            if stall == "settings":
+                # An unbounded settings read spends another 2.5s lock wait
+                # after the 5s cancellation, exhausting the revision's retries.
+                blocker = stack.enter_context(contextlib.closing(
+                    psycopg2.connect(os.environ["TEST_RECORD_DB_URI"])))
+                with blocker.cursor() as cur:
+                    cur.execute("LOCK TABLE pg_catalog.pg_settings IN ACCESS EXCLUSIVE MODE")
             recovering = pool.submit(write, carrier)
             assert locked.wait(30 if late else 10)
             if slow_meter:
@@ -1780,8 +1807,8 @@ def test_singleton_timeout_releases_earlier_turn_locks(
             recovered = recovering.result(timeout=30)
         for result in (concurrent, recovered):
             assert result.applied and not result.appended, result
-        if stall in ("initial", "replay"):
-            assert probes == [250] * (1 if stall == "initial" else 3)
+        if stall in ("initial", "replay", "settings"):
+            assert probes == ["250ms"] * (3 if stall == "replay" else 1)
         if slow_meter:
             assert not meter_reads, "the revision was waiting before measurement"
         assert _counter_and_rows(live.admin, *tenant) == ((4, "active"), [1, 2, 3, 4])
