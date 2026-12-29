@@ -6505,8 +6505,10 @@ class CollisionPreflightTest(unittest.TestCase):
         dep = wt / "dep"
         if hide_untracked:
             _git(dep, "config", "--local", "status.showUntrackedFiles", "no")
-        scan(0)
+        self._check_dirty_states(dep, scan)
 
+    def _check_dirty_states(self, dep, scan):
+        scan(0)
         (dep / "seed.txt").write_text("modified")
         with self.subTest(state="unstaged"):
             scan(1)
@@ -6517,6 +6519,106 @@ class CollisionPreflightTest(unittest.TestCase):
         (dep / "new.txt").write_text("untracked")
         with self.subTest(state="untracked"):
             scan(1)
+        (dep / "new.txt").unlink()
+        scan(0)
+
+    def _nested_submodule_scan(self):
+        source = self.tmp / "source"
+        _git(self.repo, "clone", "-q", str(self.repo), str(source))
+        allow = ("-c", "protocol.file.allow=always", "submodule")
+        _git(source, *allow, "add", str(self.repo), "inner")
+        _git(source, "commit", "-qm", "add inner")
+        _git(self.repo, *allow, "add", str(source), "dep")
+        _git(self.repo, "commit", "-qm", "add dep")
+        wt, _, _, scan = self._targeted_merge_scan()
+        _git(wt, *allow, "update", "--init", "--recursive")
+        return wt, wt / "dep", wt / "dep" / "inner", scan
+
+    def test_targeted_merge_blocks_hidden_nested_submodule_work(self):
+        _, dep, inner, scan = self._nested_submodule_scan()
+        for key, value in (("submodule.inner.ignore", "dirty"), ("diff.ignoreSubmodules", "all")):
+            with self.subTest(config=key):
+                _git(dep, "config", key, value)
+                self._check_dirty_states(inner, scan)
+                _git(dep, "config", "--unset", key)
+
+    def test_targeted_merge_blocks_nested_head_drift(self):
+        _, dep, inner, scan = self._nested_submodule_scan()
+        _git(dep, "config", "submodule.inner.ignore", "all")
+        # Even explicit status flags cannot expose drift on an assume-unchanged link.
+        _git(dep, "update-index", "--assume-unchanged", "inner")
+        scan(0)
+        _git(inner, "commit", "--allow-empty", "-qm", "inner work")
+        scan(1)
+
+    def test_targeted_merge_blocks_staged_ignored_gitlink(self):
+        wt, dep, _, scan = self._nested_submodule_scan()
+        _git(wt, "config", "submodule.dep.ignore", "all")
+        _git(dep, "commit", "--allow-empty", "-qm", "dep work")
+        _git(wt, "add", "dep")
+        scan(1)
+        # Git 2.43 still shows staged gitlinks with ignore=all, but hides a moved checkout.
+        _git(wt, "restore", "--staged", "dep")
+        dep.rename(self.tmp / "moved")
+        scan(1)
+        dep.mkdir()  # An uninitialized submodule is an empty directory.
+        scan(0)
+
+    def test_targeted_merge_blocks_broken_nested_gitdir(self):
+        _, dep, inner, scan = self._nested_submodule_scan()
+        _git(dep, "update-index", "--assume-unchanged", "inner")
+        for content in ("gitdir: missing", "invalid"):
+            with self.subTest(pointer=content):
+                (inner / ".git").write_text(content)
+                scan(1)
+
+    def test_targeted_merge_blocks_unreadable_nested_checkout(self):
+        cp = _tool_module()
+        _, dep, inner, scan = self._nested_submodule_scan()
+        run = cp._run
+
+        def fail_read(cmd, cwd, *args, **kwargs):
+            if cwd == str(inner) and command in cmd:
+                return failure
+            return run(cmd, cwd, *args, **kwargs)
+
+        error = (1, "", "unreadable", False)
+        with mock.patch.object(cp, "_run", fail_read):
+            for command, failure in (
+                ("status", error),
+                ("rev-parse", error),
+                ("ls-files", error),
+                ("ls-files", (124, "", "timeout", True)),
+            ):
+                with self.subTest(command=command, failure=failure):
+                    scan(1)
+
+        _git(dep, "update-index", "--assume-unchanged", "inner")
+        inner.rename(self.tmp / "moved")
+        outside = self.tmp / "outside"
+        outside.mkdir()
+        inner.symlink_to(outside, target_is_directory=True)
+        scan(1)
+
+    def test_targeted_merge_checks_embedded_gitdirs_at_literal_index_paths(self):
+        name = "dep\rcheckout"
+        oid = self._git_out("rev-parse", "HEAD")
+        for path in (name, "second"):
+            _git(self.repo, "update-index", "--add", "--cacheinfo", "160000", oid, path)
+        _git(self.repo, "commit", "-qm", "record embedded repositories")
+        wt, _, _, scan = self._targeted_merge_scan()
+        dep = wt / name
+        _git(wt, "clone", "-q", str(self.repo), name)
+        _git(dep, "checkout", "-q", oid)
+        _git(wt, "update-index", "--assume-unchanged", name, "second")
+        scan(0)
+        (dep / "seed.txt").write_text("modified")
+        scan(1)
+        _git(dep, "restore", "seed.txt")
+        # Two checkouts sharing the same index cannot independently prove cleanliness.
+        (wt / "second" / "seed.txt").write_bytes((dep / "seed.txt").read_bytes())
+        (wt / "second" / ".git").write_text(f"gitdir: {dep / '.git'}\n")
+        scan(1)
 
     def test_targeted_merge_blocks_missing_nested_gitfile(self):
         wt, _, _, scan = self._targeted_merge_scan()
@@ -6743,7 +6845,9 @@ class CollisionPreflightTest(unittest.TestCase):
         with (
             mock.patch.object(cp.StaleHolder, "_process_cwds", return_value=([], "")),
             mock.patch.object(
-                cp, "_run", side_effect=[*registration, (0, "", "", False), *registration]
+                cp,
+                "_run",
+                side_effect=[*registration, (0, "", "", False), (0, "", "", False), *registration],
             ),
         ):
             live, _, unreadable = stale._owner(str(wt))
@@ -6899,7 +7003,9 @@ class CollisionPreflightTest(unittest.TestCase):
             scan(1)
         for call in run.call_args_list:
             if call.args[1] == str(wt):
-                self.assertTrue({"status", "symbolic-ref", "rev-parse"}.isdisjoint(call.args[0]))
+                self.assertTrue(
+                    {"status", "ls-files", "symbolic-ref", "rev-parse"}.isdisjoint(call.args[0])
+                )
 
     def test_targeted_merge_only_clears_the_same_idle_checkout(self):
         cp = _tool_module()
@@ -6910,11 +7016,12 @@ class CollisionPreflightTest(unittest.TestCase):
         observed = set()
 
         def check_binding(cmd, cwd, *args, **kwargs):
-            if cwd == str(wt) and ("status" in cmd or "HEAD" in cmd):
-                observed.update({"status", "symbolic-ref", "rev-parse"}.intersection(cmd))
+            if cwd == str(wt) and ("status" in cmd or "ls-files" in cmd or "HEAD" in cmd):
+                observed.update(
+                    {"status", "ls-files", "symbolic-ref", "rev-parse"}.intersection(cmd)
+                )
                 self.assertIn(f"--work-tree={wt}", cmd)
                 if "status" in cmd:
-                    # The inherited config would otherwise mask removal of the parent flag.
                     self.assertIn("--untracked-files=normal", cmd)
                 bound = next(arg.split("=", 1)[1] for arg in cmd if arg.startswith("--git-dir="))
                 if platform.startswith("linux"):
@@ -6932,7 +7039,7 @@ class CollisionPreflightTest(unittest.TestCase):
             ):
                 observed.clear()
                 hits = scan(0)
-                self.assertEqual(observed, {"status", "symbolic-ref", "rev-parse"})
+                self.assertEqual(observed, {"status", "ls-files", "symbolic-ref", "rev-parse"})
                 for hit in (
                     hits[cp.SURFACE_LOCAL_BRANCHES][f"refs/heads/{branch}"],
                     hits[cp.SURFACE_WORKTREES][label],

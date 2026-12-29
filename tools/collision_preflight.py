@@ -1318,6 +1318,7 @@ def _run(
     *,
     pass_fds: tuple[int, ...] = (),
     cwd_fd: int | None = None,
+    raw_paths: bool = False,
 ):
     """Run a command and capture output. Never raises for non-zero exit;
     returns (rc, stdout, stderr, timed_out).
@@ -1353,11 +1354,14 @@ def _run(
             cwd=cwd if cwd_fd is None else None,
             preexec_fn=preexec_fn,
             capture_output=True,
-            text=True,
+            text=not raw_paths,
             timeout=timeout,
             env=env,
             pass_fds=pass_fds,
         )
+        if raw_paths:
+            # NUL-delimited index paths may contain CR and non-UTF-8 bytes.
+            return proc.returncode, os.fsdecode(proc.stdout), os.fsdecode(proc.stderr), False
         return proc.returncode, proc.stdout, proc.stderr, False
     except FileNotFoundError:
         return 127, "", f"{cmd[0]}: command not found", False
@@ -3799,7 +3803,7 @@ class StaleHolder:
         with contextlib.ExitStack() as stack:
             try:
                 return self._read_checkout(path, real, expected, stack)
-            except (OSError, ValueError):
+            except (OSError, ValueError, RecursionError):
                 return True, "worktree changed or unreadable (git rev-parse)", True
 
     def _read_checkout(
@@ -3813,6 +3817,63 @@ class StaleHolder:
             return True, "worktree changed or unreadable (git rev-parse)", True
         directory, fd = registration
         identity = os.fstat(fd)
+        result = self._inspect_tree(path, real, directory, fd, set(), expected=expected)
+        if result is not None:
+            if expected is None or not result[2]:
+                self._owners[path] = result
+            return result
+        final = self._registered_checkout(path, real, stack)
+        if (
+            final is None
+            or final[0] != directory
+            or not os.path.samestat(identity, os.fstat(final[1]))
+        ):
+            return True, "worktree changed or unreadable (git rev-parse)", True
+        self._owners[path] = (
+            False,
+            "no live pi process in the worktree and no uncommitted work in it",
+            False,
+        )
+        return self._owners[path]
+
+    @staticmethod
+    def _submodule_gitdir(path: str) -> str | None:
+        entry = os.path.join(path, ".git")
+        try:
+            mode = os.lstat(entry).st_mode
+        except FileNotFoundError:
+            return None
+        if stat.S_ISDIR(mode):
+            return entry
+        if not stat.S_ISREG(mode):
+            raise ValueError("invalid submodule gitfile")
+        flags = os.O_RDONLY | os.O_NONBLOCK | getattr(os, "O_NOFOLLOW", 0)
+        with os.fdopen(os.open(entry, flags), "rb") as stream:
+            if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+                raise ValueError("invalid submodule gitfile")
+            data = os.fsdecode(stream.read()).removesuffix("\n").removesuffix("\r")
+        target = data.removeprefix("gitdir: ")
+        if target == data or not target or "\n" in target:
+            raise ValueError("invalid submodule gitdir")
+        return os.path.realpath(os.path.join(path, target), strict=True)
+
+    def _inspect_tree(
+        self,
+        path: str,
+        real: str,
+        directory: str,
+        fd: int,
+        visited: set[tuple[int, int]],
+        *,
+        expected: tuple[str, str] | None = None,
+        gitlink: str | None = None,
+    ) -> tuple[bool, str, bool] | None:
+        linux = sys.platform.startswith("linux")
+        identity = os.fstat(fd)
+        key = (identity.st_dev, identity.st_ino)
+        if key in visited:
+            raise ValueError("repeated checkout directory")
+        visited.add(key)
         # A temporary redirect can escape both pathname checks around a Git read.
         bound = f"/proc/self/fd/{fd}" if linux else "."
         cwd_fd = None if linux else fd
@@ -3822,32 +3883,71 @@ class StaleHolder:
         def read(*args: str):
             if not os.path.samestat(identity, os.lstat(directory)):
                 raise ValueError("checkout directory changed")
-            result = _run([*git, *args], path, self.timeout, env=env, pass_fds=(fd,), cwd_fd=cwd_fd)
+            result = _run(
+                [*git, *args],
+                path,
+                self.timeout,
+                env=env,
+                pass_fds=(fd,),
+                cwd_fd=cwd_fd,
+                raw_paths=args[0] == "ls-files",
+            )
             if not os.path.samestat(identity, os.lstat(directory)):
                 raise ValueError("checkout directory changed")
             return result
 
-        # Git's child status commands inherit command configuration, not the parent flags.
         rc, out, errout, timed_out = read(
-            "-c",
-            "status.showUntrackedFiles=normal",
-            "-c",
-            "diff.ignoreSubmodules=none",
             "status",
             "--porcelain",
             "--untracked-files=normal",
             "--ignore-submodules=none",
         )
-        if rc != 0:
+        if rc != 0 or timed_out:
             why = "timeout" if timed_out else f"exit {rc}"
-            basis = (f"`git status` in the worktree failed ({why}: "
-                     f"{_one_line(errout)}) — uncommitted work cannot be ruled out "
-                     "(NOT demoted)")
-            self._owners[path] = (True, basis, True)
-            return self._owners[path]
-        if out.strip():
-            self._owners[path] = (True, "the worktree has uncommitted work", False)
-            return self._owners[path]
+            basis = (
+                f"`git status` in the worktree failed ({why}: "
+                f"{_one_line(errout)}) — uncommitted work cannot be ruled out "
+                "(NOT demoted)"
+            )
+            return True, basis, True
+        dirty = (True, "the worktree has uncommitted work", False)
+        if out:
+            return dirty
+        if gitlink is not None:
+            rc, out, _, timed_out = read("rev-parse", "--verify", "HEAD")
+            if rc or timed_out:
+                raise ValueError("unreadable submodule HEAD")
+            if out.removesuffix("\n") != gitlink:
+                return dirty
+
+        # A parent's status flags do not override nested submodule ignore settings.
+        rc, out, _, timed_out = read("ls-files", "--stage", "-z")
+        if rc or timed_out or (out and not out.endswith("\0")):
+            raise ValueError("unreadable checkout index")
+        for record in out.split("\0"):
+            if not record.startswith("160000 "):
+                continue
+            header, _, name = record.partition("\t")
+            _, oid, stage = header.split()
+            sub = os.path.join(real, name)
+            if stage != "0" or not name or os.path.isabs(name):
+                raise ValueError("invalid gitlink")
+            resolved = os.path.realpath(sub)
+            if resolved != sub or resolved == real or os.path.commonpath((real, resolved)) != real:
+                raise ValueError("gitlink outside checkout")
+            child = self._submodule_gitdir(sub)
+            if child is None:
+                continue
+            flags = os.O_RDONLY | os.O_DIRECTORY | getattr(os, "O_NOFOLLOW", 0)
+            sfd = os.open(child, flags)
+            try:
+                result = self._inspect_tree(sub, resolved, child, sfd, visited, gitlink=oid)
+                if result is not None:
+                    return result
+                if self._submodule_gitdir(sub) != child:
+                    raise ValueError("submodule registration changed")
+            finally:
+                os.close(sfd)
         if expected is not None:
             ref, sha = expected
             for args, value in (
@@ -3857,16 +3957,7 @@ class StaleHolder:
                 rc, out, _, _ = read(*args)
                 if rc != 0 or out.removesuffix("\n") != value:
                     return True, f"worktree changed or unreadable (git {' '.join(args)})", True
-        final = self._registered_checkout(path, real, stack)
-        if (
-            final is None
-            or final[0] != directory
-            or not os.path.samestat(identity, os.fstat(final[1]))
-        ):
-            return True, "worktree changed or unreadable (git rev-parse)", True
-        self._owners[path] = (False, "no live pi process in the worktree and no "
-                                     "uncommitted work in it", False)
-        return self._owners[path]
+        return None
 
     def _live_worktree_owner(
         self, ref: str, sha: str | None,
