@@ -23766,6 +23766,20 @@ class TortoiseSDK:
             return True
         return self._has_edge_in_record(source_id, target_id, rel_type)
 
+    def _direct_edge_creation_batch(
+        self, proj, label_src: str, label_tgt: str, rel_type: str,
+        source_id: str, target_id: str,
+    ) -> str | None:
+        """Read-only read of a direct edge's creation batch, cache then journal."""
+        existing = proj.g.ro_query(
+            f"MATCH (a:{label_src} {{id:$src}})-[r:{rel_type}]->(b:{label_tgt} {{id:$tgt}}) "
+            "RETURN r.batch_id LIMIT 1",
+            params={"src": source_id, "tgt": target_id},
+        ).result_set
+        if existing and existing[0][0]:
+            return str(existing[0][0])
+        return self._journal_direct_batch(source_id, target_id, rel_type)
+
     def _probe_owned_by_cycle(self, proj, sources: list[dict], targets: list[dict]) -> bool:
         """Read-only cycle probe for ``ownedBy`` edges (#16385)."""
         for t in targets:
@@ -52731,15 +52745,8 @@ class TortoiseSDK:
             # A repeat of an existing worker-minted edge must carry its creation
             # batch: the journal match is keyed on it, so a batchless re-emit
             # would erase the pending citation.
-            existing = proj.g.ro_query(
-                f"MATCH (a:{label_src} {{id:$src}})-[r:{rel_type}]->(b:{label_tgt} {{id:$tgt}}) "
-                "RETURN r.batch_id LIMIT 1",
-                params={"src": source_id, "tgt": target_id},
-            ).result_set
-            if existing and existing[0][0]:
-                batch_id = str(existing[0][0])
-            else:
-                batch_id = self._journal_direct_batch(source_id, target_id, rel_type)
+            batch_id = self._direct_edge_creation_batch(
+                proj, label_src, label_tgt, rel_type, source_id, target_id)
         attrs = {"direction": direction}
         if confidence is not None:
             attrs["confidence"] = float(confidence)

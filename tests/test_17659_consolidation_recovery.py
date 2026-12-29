@@ -1379,3 +1379,29 @@ def test_pg_deleted_operator_projection_lags(tmp_path, monkeypatch):
         assert retry["skipped_ids"] == ["approval"] and not _citations(sdk)
         assert not sdk._get_proj().g.ro_query(
             "MATCH (n:Point {id:$id}) RETURN n.id", params={"id": oid}).result_set
+
+
+@pytest.mark.parametrize("kind", ["aboutObject", "addresses"])
+def test_dismissed_approval_releases_intent(tmp_path, monkeypatch, kind):
+    with _open(tmp_path) as sdk:
+        a, b = _interrupt_approval(sdk, monkeypatch, kind)
+        assert worker.dismiss_clarify_item(sdk, "approval")["status"] == "dismissed"
+    with _open(tmp_path) as sdk:
+        # A dismissed approval can never complete; the pair must not stay wedged
+        # as "awaiting separate approval" on every later cycle.
+        assert worker.batch_accept_clarify_items(sdk)["accepted_ids"] == []
+        cycle = worker.run_consolidation_cycle(sdk)
+        assert cycle["status"] == "complete"
+        assert _citations(sdk) == _effect(sdk, kind, a, b)
+
+
+def test_torn_journal_tail_does_not_wedge_recovery(tmp_path, monkeypatch):
+    with _open(tmp_path) as sdk:
+        a, b = _seed(sdk, "addresses")
+        with (tmp_path / "events.jsonl").open("ab") as handle:
+            handle.write(b'{"type": "DirectEdgeCreated", "src": "' + a.encode())
+        assert worker._direct_journal_found(sdk, a, b, "IMPL", "attempt") is None
+        assert worker._creation_store(sdk, batch="attempt") is None
+        cycle = worker.run_consolidation_cycle(sdk)
+        assert cycle["status"] == "complete"
+        assert _citations(sdk) == _effect(sdk, "addresses", a, b)

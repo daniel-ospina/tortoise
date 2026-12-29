@@ -49,12 +49,11 @@ class _LinkCheckpoint:
         return (self.projection is projection and self.data["from_id"] == src
                 and self.data["to_id"] == dst)
 
-    def on_create(self, predicate: str, params: dict[str, Any], src_label: str, tgt_label: str) -> str:
+    def on_create(self, predicate: str, params: dict[str, Any], src_label: str, tgt_label: str) -> tuple[str, str]:
         # A match, including a concurrent human write, confers no authorship.
         self.data.update(edge_type=predicate, src_label=src_label, tgt_label=tgt_label)
         params |= {"key": self.key, "owner": self.owner, "data": json.dumps(self.data)}
-        return ("MATCH (w:ConsolidationWatermark {id:$key, owner:$owner}) "
-                f"MERGE (s)-[r:{predicate}]->(t) "
+        return ("MATCH (w:ConsolidationWatermark {id:$key, owner:$owner}) ",
                 "ON CREATE SET w.progressJson=$data, w.attempt=$owner, r.batch_id=$owner "
                 "WITH r WHERE r.batch_id=$owner ")
 
@@ -1480,6 +1479,12 @@ def source_change_notices(g, source_refs, current_versions: dict[str, str] | Non
 # `docs/architecture/STORAGE-ARCHITECTURE.md` §9.6) and NO identity. Its whole
 # content is `(source, predicate, target)` between two entities that already
 # exist, so the write adds no state of its own: it is a DERIVATION.
+#
+# The ONE exception is the consolidation worker's recovery checkpoint: under
+# `_link_checkpoint` the same CREATE stamps `r.batch_id` and the reservation
+# node's `progressJson` in one atomic `ON CREATE`, so a lost response can tell
+# its own mint from an existing human edge (#17659). Outside that scope the
+# lane writes the bare relationship above.
 #
 # WHY DECLARED AND NOT JOURNALLED, PRECISELY. Two shapes would have made this
 # write honest without a declaration, and the evidence rejects BOTH:
@@ -3971,21 +3976,24 @@ class _EdgeHandlers:
         written: list[tuple[dict, dict, str | None]] = []
         # §17.1 (#9195): the lane's ONE mutating statement, DECLARED. Both
         # endpoints were just resolved by `MATCH` above, so this writes a bare
-        # relationship and nothing else — read the block above
+        # relationship (plus the atomic checkpoint stamp when one is in flight)
+        # — read the block above
         # `STRUCTURAL_EDGE_WRITE_LANE` for what the lane claims per relation and
         # for the carrier gap it discloses rather than blesses.
         with _structural_edge_write_scope():
             for s in sources:
                 for t in targets:
-                    merge = f"MERGE (s)-[r:{predicate}]->(t) "
                     params = {"sv": s["value"], "tv": t["value"]}
+                    prefix = suffix = ""
                     checkpoint = _link_checkpoint.get()
                     if checkpoint and checkpoint.matches(self, s["value"], t["value"]):
-                        merge = checkpoint.on_create(predicate, params, s["label"], t["label"])
+                        prefix, suffix = checkpoint.on_create(
+                            predicate, params, s["label"], t["label"])
                     r = self.g.query(
-                        f"MATCH (s:{s['label']} {{{s['key']}:$sv}}) "
+                        f"{prefix}MATCH (s:{s['label']} {{{s['key']}:$sv}}) "
                         f"MATCH (t:{t['label']} {{{t['key']}:$tv}}) "
-                        f"{merge}RETURN count(*) > 0, r.batch_id",
+                        f"MERGE (s)-[r:{predicate}]->(t) {suffix}"
+                        f"RETURN count(*) > 0, r.batch_id",
                         params=params,
                     )
                     if r.result_set and r.result_set[0][0]:

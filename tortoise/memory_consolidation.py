@@ -701,8 +701,15 @@ def _creation_store(sdk: Any, *, operator: str = "", batch: str = "") -> str | N
                 return "pg"
     for line in sdk._iter_journal_lines():
         if kind.encode() in line:
-            event = json.loads(line)
-            key = event.get("point", {}).get("id") if operator else event.get("batch_id")
+            try:
+                event = json.loads(line)
+            except Exception:
+                # A torn trailing append is expected after a crash.
+                continue
+            if not isinstance(event, dict):
+                continue
+            point = event.get("point")
+            key = (point.get("id") if isinstance(point, dict) else None) if operator else event.get("batch_id")
             if event.get("type") == kind and key == (operator or batch):
                 return "journal"
     return None
@@ -750,7 +757,13 @@ def _direct_journal_found(sdk: Any, src: str, dst: str, rel: str, batch: str) ->
     for line in sdk._iter_journal_lines():
         if b"DirectEdge" not in line:
             continue
-        event = json.loads(line)
+        try:
+            event = json.loads(line)
+        except Exception:
+            # A torn trailing append is expected after a crash.
+            continue
+        if not isinstance(event, dict):
+            continue
         if (event.get("src"), event.get("tgt"), event.get("edge_type")) != (src, dst, rel):
             continue
         etype = event.get("type")
@@ -1173,7 +1186,16 @@ def _write_link(
         data = json.loads(rows[0][0]) if rows[0][0] else {}
         if data:
             if data["item_id"] != item_id:
-                raise RuntimeError("link awaiting separate approval")
+                if item_id or _clarify_item_open(proj, data["item_id"]):
+                    raise RuntimeError("link awaiting separate approval")
+                # A dismissed or muted approval item can never complete: release
+                # its intent instead of wedging the pair as pending forever.
+                if _intent_absent(sdk, data):
+                    _graph_query(proj.g, "MATCH (w:ConsolidationWatermark {id:$key, owner:$owner}) "
+                                 "REMOVE w.progressJson, w.attempt", lease)
+                    data = {}
+                else:
+                    data["item_id"] = ""
             # An abandoned intent can precede the append. Revalidate after
             # acquisition, without treating a previously confirmed deletion as new.
             if item_id and not rows[0][1] and _intent_absent(sdk, data):
@@ -1234,13 +1256,33 @@ def _write_link(
     return receipt
 
 
+def _clarify_item_open(proj: Any, item_id: str) -> bool:
+    """Whether the approval item that owns a pending intent is still open."""
+    rows = proj.g.ro_query(
+        "MATCH (c:ConsolidationClarify {id:$cid}) RETURN coalesce(c.status, 'open')",
+        params={"cid": item_id},
+    ).result_set
+    return bool(rows) and rows[0][0] == "open"
+
+
 def _recover_links(sdk: Any, limit: int) -> list[dict[str, Any]]:
-    rows = sdk._get_proj().g.ro_query(
+    proj = sdk._get_proj()
+    rows = proj.g.ro_query(
         "MATCH (w:ConsolidationWatermark) WHERE w.id STARTS WITH 'citation:' "
         "AND w.progressJson IS NOT NULL RETURN w.progressJson ORDER BY w.id"
     ).result_set
     # Approvals must pass through visibility and authorization again.
-    pending = [d for (raw,) in rows if not (d := json.loads(raw))["item_id"]]
+    pending: list[dict[str, Any]] = []
+    for (raw,) in rows:
+        try:
+            entry = json.loads(raw)
+        except Exception:
+            continue
+        if not isinstance(entry, dict) or not entry.get("relation"):
+            continue
+        if entry.get("item_id") and _clarify_item_open(proj, entry["item_id"]):
+            continue
+        pending.append(entry)
     return [_write_link(sdk, d["relation"], d["from_id"], d["to_id"], d["label"],
                         d["source_id"], recover=True) for d in pending[:limit]]
 
@@ -3329,7 +3371,8 @@ def _apply_reconciliation_fold(
         raise RuntimeError("source attachment incomplete")
     if not _pair_current(proj, survivor, folded, anchors):
         raise RuntimeError("fold endpoints changed during attachment")
-    # Use the journaled update door. Forced merge aliases are user decisions.
+    # Forced merge aliases are user decisions. A recovered marker is already in
+    # the record, so it converges in replay scope without a second journal append.
     if recovered:
         from .projection import _replay_write_scope
 
