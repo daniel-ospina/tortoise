@@ -6945,13 +6945,19 @@ def run_partial_gap_fill(model, narrative: str, embed_list: dict, *,
     head = _complete_parsed(model, system, user, max_tokens=cap,
                             stats=stats, seam="s4")
     # A schema-valid prefix bypasses the parse-error retry. Only a first
-    # ordinary stop can spend that opportunity. Escalation is terminal (#2134).
+    # ordinary stop can spend that opportunity: a parse retry (llm.retries)
+    # or a #2134 escalation is terminal. A transient transport retry is not.
     if (not review_generalisation or not stats.get("partial")
-            or stats.get("attempts") != 1
+            or (stats.get("llm") or {}).get("retries")
+            or (stats.get("recovery") or {}).get("escalated")
             or stats.get("finish_reason") not in (None, "stop")):
         if review_generalisation and stats.get("partial"):
             stats["partial_retry"] = "incomplete"
         return head
+
+    # The correction's ladder starts its own attempt count; keep the head's.
+    head_attempts = int(stats.get("attempts") or 1)
+    head_retries = int(stats.get("retries") or 0)
 
     # The correction must preserve the prefix verbatim. If the prefix itself
     # cannot be admitted, leave its refusal to the normal sourcing gate.
@@ -6995,8 +7001,9 @@ def run_partial_gap_fill(model, narrative: str, embed_list: dict, *,
         # A raising parse retry overwrites the ladder's attempt counts. Count
         # actual calls, keeping #2134's escalation separate from retries.
         calls = len(correction_model.replies)
-        stats["attempts"] = 1 + calls
-        stats["retries"] = calls - stats["recovery"].get("escalated", 0)
+        stats["attempts"] = head_attempts + calls
+        stats["retries"] = (head_retries + calls
+                            - stats["recovery"].get("escalated", 0))
     stats["partial_retry"] = "incomplete"
     stats["partial"] = True
     stats["recovery"].pop("s4_out_tokens", None)

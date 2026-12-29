@@ -8514,6 +8514,30 @@ def ineffective_gap_retry(request, gap_model):
     return _gap_edge_retry(gap_model, request.param), turns
 
 
+def test_gap_retry_follows_a_transient_head_retry(gap_model, monkeypatch):
+    from tortoise.extractor_v2 import extract_session_v2
+
+    monkeypatch.setattr("tortoise.extractor_v2._COMPLETE_RETRIES", 1)
+    monkeypatch.setattr("tortoise.extractor_v2._BACKOFF_BASE_S", 0.0)
+
+    class FlakyHead(gap_model):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            self.raised = False
+
+        def complete(self, *, system, user, max_tokens=None):
+            if "GAP REVIEWER" in system and not self.raised:
+                self.raised = True
+                raise TimeoutError("transient head blip")
+            return super().complete(system=system, user=user, max_tokens=max_tokens)
+
+    out = extract_session_v2(FlakyHead(_GAP_FULL), _GAP_CONV)
+    assert out["error_census"] == {}
+    assert out["stats"]["partial_gap_fill"]["partial_retry"] == "recovered"
+    assert {p["content"] for p in out["embed_list"]["points"]} == {
+        _GAP_BASE, _GAP_HEAD, _GAP_TAIL}
+
+
 @pytest.mark.parametrize("wrapped", [
     f"Here is the completed review:\n```json\n{_GAP_FULL}\n```\nLet me know.",
     f"Here is the review [final]:\n{_GAP_FULL}\nLet me know if you need {{more}}.",
@@ -8772,6 +8796,7 @@ def test_gap_retry_waits_for_pack_entity_classification(gap_model, case):
             assert "entities" not in gap["added_by_section"]
         else:
             assert out["error_census"] == {"partial_parse": 1}
+            assert not out["payload"]["entities"]
 
 
 @pytest.mark.parametrize("prefix_typed", [True, False])
