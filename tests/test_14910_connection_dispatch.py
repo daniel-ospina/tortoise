@@ -10175,6 +10175,13 @@ class TestLeanRebuildInvariants17248:
             ("They are available for Alice and no longer western Europe or Canada.", [_seg("Alice"), _seg("Canada")], ["Alice", "Canada"]),
             ("They are available for Alice and no longer managed AWS or Canada.", [_seg("Alice"), _seg("Canada")], ["Alice", "Canada"]),
             ("They are available for Alice, not existing customers or Canada.", [_seg("Alice"), _seg("Canada")], ["Alice", "Canada"]),
+            ("They are available for Alice and no longer central Europe or Canada.", [_seg("Alice"), _seg("Canada")], ["Alice", "Canada"]),
+            ("They are available for Alice and no longer new UK customers or Canada.", [_seg("Alice"), _seg("Canada")], ["Alice", "Canada"]),
+            ("They are available for Alice and no longer current US customers or Canada.", [_seg("Alice"), _seg("Canada")], ["Alice", "Canada"]),
+            ("They are available for Alice and no longer small UK businesses or Canada.", [_seg("Alice"), _seg("Canada")], ["Alice", "Canada"]),
+            ("It is available for Alice, not nonpaying US customers or Canada.", [_seg("Alice"), _seg("Canada")], ["Alice", "Canada"]),
+            ("It is available for Alice, not paying US customers or Canada.", [_seg("Alice"), _seg("Canada")], ["Alice", "Canada"]),
+            ("It is available for Alice and no longer sales UK teams or Canada.", [_seg("Alice"), _seg("Canada")], ["Alice", "Canada"]),
         ]
         for qual, extra_ents, about in abstain_cases:
             ents = base + extra_ents

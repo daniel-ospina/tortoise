@@ -2334,9 +2334,19 @@ def _step_coord(before: Sequence[str], k: int) -> int:
     return -2
 
 
-_PRED_MOD_WORDS: frozenset[str] = frozenset({"no", "longer", "never", "not", "still", "already", "always"})
-_INTRANS_ING: frozenset[str] = frozenset({"existing", "emerging", "remaining", "upcoming", "ongoing", "pending", "recurring", "incoming", "outgoing", "participating", "qualifying"})
-_PL_VERB_EXCL: tuple[str, ...] = ("ed", "ing", "ern", "ous", "ful", "less", "ible", "ian", "ean", "ese", "ic")
+_PRED_VERB_STEMS: frozenset[str] = frozenset({"replace", "handle", "ignore", "supersede", "invoke", "replicate", "emulate", "simulate"})
+
+
+def _is_pred_verb(tok: str, *, allow_base: bool, allow_ed: bool, only_ing: bool) -> bool:
+    if tok.endswith("ing"):
+        return tok[:-3] in _PRED_VERB_STEMS or tok[:-3] + "e" in _PRED_VERB_STEMS
+    if only_ing:
+        return False
+    if tok.endswith("s") and _base_verb_stem(tok) in _PRED_VERB_STEMS:
+        return True
+    if allow_base and tok in _PRED_VERB_STEMS:
+        return True
+    return allow_ed and tok.endswith("ed") and (tok[:-2] in _PRED_VERB_STEMS or tok[:-1] in _PRED_VERB_STEMS)
 
 
 def _has_intervening_predicate(
@@ -2365,25 +2375,16 @@ def _has_intervening_predicate(
     if len(segs) < 2:
         return False
     cap_words = {w.casefold() for w in _UNICODE_WORD_RE.findall(raw_clause) if any(c.isupper() for c in w)}
-    has_pre_sig = bool(set(before[:prep_idx]) & _FOLLOWUP_SIGNAL_WORDS)
-    has_past = bool(set(before[:prep_idx]) & {"was", "were"})
+    allow_base = bool(before) and before[0] == "they"
+    allow_ed = bool(set(before[:prep_idx]) & {"was", "were"})
     for seg in segs[1:]:
-        p = had_mod = had_det = 0
+        p = had_det = 0
         while p < len(seg) and (seg[p] in _QUAL_COORD_MODS or _is_ly_adverb(seg[p])):
-            had_mod = had_mod or seg[p] in _PRED_MOD_WORDS or _is_ly_adverb(seg[p])
             had_det = had_det or seg[p] in _OPT_QUAL_DETS
             p += 1
         rest = seg[p:]
-        if len(rest) < 2 or rest[0] in cap_words or ("not" in seg[:p] and not rest[0].endswith("ing")):
-            continue
-        is_part = (rest[0].endswith("ing") and rest[0] not in _INTRANS_ING) or (has_past and rest[0].endswith("ed"))
-        is_s_verb = rest[0].endswith("s") and not rest[0].endswith(("ss", "us", "is", "ous", "ics"))
-        is_pl_verb = (
-            bool(before) and before[0] == "they" and (p == 0 or (had_mod and not had_det))
-            and not rest[0].endswith(_PL_VERB_EXCL)
-        )
-        if ((is_s_verb or is_part or is_pl_verb) and (rest[1] in _OPT_QUAL_DETS or rest[1] in cap_words)) or (
-            not cap_words and not has_pre_sig and "not" not in seg[:p] and had_mod and not had_det and (is_s_verb or is_pl_verb)
+        if not had_det and len(rest) >= 2 and rest[0] not in cap_words and _is_pred_verb(
+            rest[0], allow_base=allow_base, allow_ed=allow_ed, only_ing="not" in seg[:p]
         ):
             return True
     return False
