@@ -2305,6 +2305,18 @@ _FOLLOWUP_ALLOWED_TOKENS: frozenset[str] = (
 )
 
 
+def _base_verb_stem(tok: str) -> str:
+    if not tok.isalpha():
+        return tok
+    if tok.endswith(("shes", "ches", "xes", "zes", "sses")) and len(tok) >= 5:
+        return tok[:-2]
+    if tok.endswith("ies") and len(tok) >= 5:
+        return tok[:-3] + "y"
+    if tok.endswith("s") and not tok.endswith(("ss", "us", "is", "as", "os", "oes")) and len(tok) >= 4:
+        return tok[:-1]
+    return tok
+
+
 def _cue_prefix_match(tok: str, cue: str) -> bool:
     if tok == cue:
         return True
@@ -2327,6 +2339,7 @@ _QUALIFYING_PREPS: frozenset[str] = frozenset(
     {"for", "to", "in", "on", "under", "at", "during", "after", "before", "outside", "except"}
 )
 _OPT_QUAL_DETS: frozenset[str] = frozenset({"the", "a", "an", "this", "that", "our", "their"})
+_OPT_QUAL_LEAD: frozenset[str] = _OPT_QUAL_DETS | frozenset({"either", "neither", "both", "all"})
 
 
 def _followup_words_allowed(
@@ -2349,23 +2362,25 @@ def _followup_words_allowed(
     raw_words = _UNICODE_WORD_RE.findall(_THOUSANDS_GROUP_RE.sub("", s.translate(_APOSTROPHES)))
     if not raw_words:
         return False
-    saw_allowed = saw_prep = False
-    seen_cues: set[str] = set()
+    saw_allowed = saw_prep = cue_span_started = cue_span_closed = False
+    seen_cue_stems: set[str] = set()
     for w_idx, raw_orig in enumerate(raw_words):
         raw_w = raw_orig.casefold()
         has_upper = any(ch.isupper() for ch in raw_orig)
         for tok in _expand_contraction(raw_w):
             if tok in _FOLLOWUP_PREPS:
                 saw_prep = True
-            if tok in _STOPWORDS or (allow_digits and tok.isdigit()):
-                continue
             if (
-                reject_proper_nouns
-                and has_upper
+                reject_proper_nouns and has_upper
                 and (w_idx > 0 or not allow_initial_cap)
-                and not (tok in _FOLLOWUP_NEGATIONS and raw_orig.isupper())
+                and raw_orig != "I"
+                and not (tok in _FOLLOWUP_NEGATIONS and raw_orig.isupper() and not saw_prep)
             ):
                 return False
+            if tok in _STOPWORDS or (allow_digits and tok.isdigit()):
+                if cue_span_started:
+                    cue_span_closed = True
+                continue
             in_allowed = tok in allowed
             cue_ok = (
                 tok in extra_cues if exact_cues
@@ -2374,9 +2389,16 @@ def _followup_words_allowed(
             if not (in_allowed or cue_ok):
                 return False
             if reject_proper_nouns and not in_allowed:
-                if saw_prep or tok in seen_cues:
+                stem = _base_verb_stem(tok)
+                if (
+                    saw_prep or cue_span_closed or stem in seen_cue_stems
+                    or any(stem in p or p in stem for p in seen_cue_stems)
+                ):
                     return False
-                seen_cues.add(tok)
+                seen_cue_stems.add(stem)
+                cue_span_started = True
+            elif cue_span_started:
+                cue_span_closed = True
             saw_allowed = True
     return saw_allowed or not require_allowed
 
@@ -2506,23 +2528,27 @@ def _is_followup_continuation(
             matched_any = False
             pos = norm_clause.find(key)
             while pos >= 0:
-                end = pos + len(key)
-                if _anchor_boundary(norm_clause, pos, end):
+                if _anchor_boundary(norm_clause, pos, pos + len(key)):
                     matched_any = True
                     before = _raw_token_seq(norm_clause[:pos])
                     k = len(before) - 1
-                    while k >= 0 and before[k] in _OPT_QUAL_DETS:
+                    while k >= 0 and before[k] in _OPT_QUAL_LEAD:
                         k -= 1
+                    seen_coord = norm_clause[:pos].rstrip().endswith(",")
+                    while k >= 0 and before[k] not in _QUALIFYING_PREPS:
+                        if before[k] in {"and", "or", "nor"}:
+                            seen_coord = True
+                            k -= 1
+                            continue
+                        if seen_coord and before[k] not in _NP_COORD_STOP:
+                            k -= 1
+                            continue
+                        break
                     if k < 0 or before[k] not in _QUALIFYING_PREPS:
                         return False
-                    if (
-                        before[k] == "to"
-                        and k > 0
-                        and (
-                            before[k - 1] in {"belong", "belongs"}
-                            or before[k - 1] in extra_cues
-                            or any(_cue_prefix_match(before[k - 1], c) for c in extra_cues)
-                        )
+                    if before[k] == "to" and k > 0 and (
+                        before[k - 1] in {"belong", "belongs"} or before[k - 1] in extra_cues
+                        or any(_cue_prefix_match(before[k - 1], c) for c in extra_cues)
                     ):
                         return False
                 pos = norm_clause.find(key, pos + 1)
@@ -2972,49 +2998,49 @@ def _quote_anchor_disclosable(
     return True
 
 
+_NP_COORD_STOP: frozenset[str] = (
+    (_STOPWORDS - (_OPT_QUAL_DETS | {"and", "or"}))
+    | _FOLLOWUP_SIGNAL_WORDS | _FOLLOWUP_NEGATIONS | _FOLLOWUP_OBLIGATION_CUES
+    | _FAST_VERB_CUES | _FAST_STOP_WORDS
+    | frozenset({"excludes", "exclude", "lacks", "lack", "omits", "omit", "drops", "drop", "removes", "remove", "without"})
+)
 _TRANSPARENT_BLOCK_TOKENS: frozenset[str] = (
     _FAST_VERB_CUES | frozenset({"has", "have"}) | _FAST_STOP_WORDS
     | _FOLLOWUP_OBLIGATION_CUES | _FOLLOWUP_SIGNAL_WORDS | _FOLLOWUP_NEGATIONS
 )
 
 
-def _is_transparent_intervening(
+def _resets_followup_attribution(
     raw_text: str, norm_text: str, entity_norms: Sequence[str],
     extra_cues: Sequence[str] | frozenset[str] = (),
 ) -> bool:
     s = raw_text.strip()
-    if (not s or len(s) > 48 or _has_colon_like(s) or "$" in s or _has_question_mark(s)
+    if not s:
+        return False
+    if (_has_colon_like(s) or "$" in s or _has_question_mark(s)
             or _has_framed_quote(s) or any(ch.isdigit() for ch in s)):
-        return False
-    if len([sc for sc, _ in _split_sentences(s) if sc.strip()]) != 1:
-        return False
-    toks = _raw_token_seq(s)
-    if len(toks) > 4 or any(t in _TRANSPARENT_BLOCK_TOKENS or t in extra_cues for t in toks):
-        return False
-    return not any(_contains_anchor_precomputed(norm_text, en) for en in entity_norms)
+        return True
+    if any(_contains_anchor_precomputed(norm_text, en) for en in entity_norms):
+        return True
+    return any(t in _TRANSPARENT_BLOCK_TOKENS or t in extra_cues for t in _raw_token_seq(s))
 
 
 def _has_unincluded_followup_turn(
-    relevant_turns: Sequence[str],
-    prepared_turns: Sequence[_PreparedTurn] | None,
-    prepared_idxs_by_raw: Mapping[str, Sequence[int]],
-    other_names: Sequence[str],
-    extra_cues: Sequence[str] | frozenset[str] = (),
-    *,
-    all_entity_norms: Sequence[str] | None = None,
+    relevant_turns: Sequence[str], prepared_turns: Sequence[_PreparedTurn] | None,
+    prepared_idxs_by_raw: Mapping[str, Sequence[int]], other_names: Sequence[str],
+    extra_cues: Sequence[str] | frozenset[str] = (), *, all_entity_norms: Sequence[str] | None = None,
 ) -> bool:
-    """True when a follow-up turn follows a relevant turn (optionally across benign turns)."""
+    """True when a follow-up turn follows a relevant turn before a competing assertion/subject."""
     if prepared_turns is None or not relevant_turns:
         return False
-    relevant_set = set(relevant_turns)
-    n_turns = len(prepared_turns)
+    relevant_set, n_turns = set(relevant_turns), len(prepared_turns)
     entity_norms = (
         all_entity_norms if all_entity_norms is not None
         else [k for n in other_names if (k := _norm_anchor_key(n)) and _has_word_char(k)]
     )
     visited_idxs: set[int] = set()
     checked_fu: dict[str, bool] = {}
-    checked_tr: dict[str, bool] = {}
+    checked_reset: dict[str, bool] = {}
     for rt in relevant_set:
         for k_pt in prepared_idxs_by_raw.get(rt, ()):
             nxt_idx = k_pt + 1
@@ -3024,53 +3050,56 @@ def _has_unincluded_followup_turn(
                 nxt_turn = nxt_pt.raw_turn
                 if nxt_turn in relevant_set:
                     break
-                is_fu = checked_fu.get(nxt_turn)
-                if is_fu is None:
-                    is_fu = _is_followup_continuation(nxt_turn, other_names, extra_cues, for_disclosure=False)
-                    checked_fu[nxt_turn] = is_fu
-                if is_fu:
+                if checked_fu.setdefault(
+                    nxt_turn, _is_followup_continuation(nxt_turn, other_names, extra_cues, for_disclosure=False)
+                ):
                     return True
-                is_tr = checked_tr.get(nxt_turn)
-                if is_tr is None:
-                    is_tr = _is_transparent_intervening(nxt_turn, nxt_pt.norm_turn, entity_norms, extra_cues)
-                    checked_tr[nxt_turn] = is_tr
-                if not is_tr:
+                if checked_reset.setdefault(
+                    nxt_turn, _resets_followup_attribution(nxt_turn, nxt_pt.norm_turn, entity_norms, extra_cues)
+                ):
                     break
                 nxt_idx += 1
     return False
 
 
-def _has_tagged_followup_after_pair(
-    item_texts: Mapping[int, Mapping],
-    pair_idxs: Sequence[int] | set[int],
-    entity_norms: Sequence[str],
-    extra_cues: Sequence[str] | frozenset[str],
-    fu_check: Callable[[str], bool],
-) -> bool:
+def _scan_attributed_followups(
+    item_texts: Mapping[int, Mapping], pair_idxs: Sequence[int] | set[int],
+    entity_norms: Sequence[str], extra_cues: Sequence[str] | frozenset[str],
+    fu_abstain: Callable[[str], bool], *,
+    fu_disclose: Callable[[str], bool] | None = None, include_tagged: bool = True,
+    evidence_idxs: set[int] | frozenset[int] = frozenset(),
+) -> tuple[set[int], bool]:
+    disclosable: set[int] = set()
+    undisclosable = False
     visited_j: set[int] = set()
-    tr_cache: dict[str, bool] = {}
+    reset_cache: dict[str, bool] = {}
     for base_idx in sorted(pair_idxs):
         j = base_idx + 1
         while j in item_texts and j not in visited_j:
             visited_j.add(j)
-            if j in pair_idxs:
+            if j in pair_idxs or j in evidence_idxs:
                 break
             nxt_it = item_texts[j]
             nxt_fields = [str(v).strip() for v in (nxt_it.get("content"), nxt_it.get("quote")) if str(v or "").strip()]
             if not nxt_fields:
                 j += 1
                 continue
-            if nxt_it.get("about_entities"):
-                if any(fu_check(v) for v in nxt_fields):
-                    return True
+            if not nxt_it.get("about_entities"):
+                if fu_disclose is not None and all(fu_disclose(v) for v in nxt_fields):
+                    disclosable.add(j)
+                    j += 1
+                    continue
+                if any(fu_abstain(v) for v in nxt_fields):
+                    undisclosable = True
+                    break
+            else:
+                if include_tagged and any(fu_abstain(v) for v in nxt_fields):
+                    undisclosable = True
                 break
-            if any(fu_check(v) for v in nxt_fields):
+            if any(reset_cache.setdefault(v, _resets_followup_attribution(v, _norm_ws_fold(v), entity_norms, extra_cues)) for v in nxt_fields):
                 break
-            if all(tr_cache.setdefault(v, _is_transparent_intervening(v, _norm_ws_fold(v), entity_norms, extra_cues)) for v in nxt_fields):
-                j += 1
-                continue
-            break
-    return False
+            j += 1
+    return disclosable, undisclosable
 
 
 def _script_family(ch: str) -> str:
@@ -4279,19 +4308,9 @@ def containment_proposal_grounding(
                 break
         if cue is not None:
             for _idx, item in _batch_items(embed_list):
-                has_tags = bool(item.get("about_entities"))
                 for field_name in ("content", "quote"):
                     val = str(item.get(field_name) or "").strip()
-                    if not val:
-                        continue
-                    mentions_pair = (
-                        _contains_anchor(val, part)
-                        or _contains_anchor(val, container)
-                    )
-                    if (mentions_pair and _text_is_contested(val)) or (
-                        not has_tags
-                        and _is_followup_continuation(val, other_names, for_disclosure=False)
-                    ):
+                    if val and (_contains_anchor(val, part) or _contains_anchor(val, container)) and _text_is_contested(val):
                         cue = None
                         break
                 if cue is None:
@@ -4304,10 +4323,12 @@ def containment_proposal_grounding(
                 if (b := f"{it.get('content') or ''} {it.get('quote') or ''}")
                 and _contains_anchor(b, container) and _contains_anchor(b, part)
             }
-            if _has_tagged_followup_after_pair(
+            _, has_fu = _scan_attributed_followups(
                 g_items, g_pair_idxs, g_norms, (),
                 lambda v: _is_followup_continuation(v, other_names, for_disclosure=False),
-            ):
+                include_tagged=True,
+            )
+            if has_fu:
                 cue = None
     grounded = cue is not None
     reason = (
@@ -4719,26 +4740,23 @@ def _dispatch_part_of(
                 if idx in evidence_items:
                     continue
                 blob = f"{it.get('content') or ''} {it.get('quote') or ''}"
-                if (_contains_anchor(blob, _part_name)
-                        or any(_contains_anchor(blob, cn) for cn in cand_names_list)):
+                if _contains_anchor(blob, _part_name) or any(_contains_anchor(blob, cn) for cn in cand_names_list):
                     evidence_items.add(idx)
-                elif not it.get("about_entities"):
-                    non_empty_fields = [
-                        str(v).strip()
-                        for v in (it.get("content"), it.get("quote"))
-                        if str(v or "").strip()
-                    ]
-                    if non_empty_fields and all(_cached_fu(v, True) for v in non_empty_fields):
-                        evidence_items.add(idx)
-                    elif any(_cached_fu(v, False) for v in non_empty_fields):
-                        undisclosable_followup = True
-            if (
-                source_turns is None
-                and not undisclosable_followup
-                and _has_tagged_followup_after_pair(
-                    item_texts, _shared, all_entity_norms, (), lambda v: _cached_fu(v, False)
+            pair_idxs = set(_shared) | {
+                idx for idx in evidence_items
+                if idx in item_texts and _contains_anchor(
+                    f"{item_texts[idx].get('content') or ''} {item_texts[idx].get('quote') or ''}", _part_name
                 )
-            ):
+            }
+            fu_disc_idxs, fu_undisc = _scan_attributed_followups(
+                item_texts, pair_idxs, all_entity_norms, (),
+                lambda v: _cached_fu(v, False),
+                fu_disclose=lambda v: _cached_fu(v, True),
+                include_tagged=(source_turns is None),
+                evidence_idxs=evidence_items,
+            )
+            evidence_items |= fu_disc_idxs
+            if fu_undisc:
                 undisclosable_followup = True
             downward_only_items = {
                 idx for idx in evidence_items
@@ -5422,20 +5440,8 @@ def _offered_predicate_cue_tokens(offered: Sequence[str]) -> frozenset[str]:
             if tok in _STOPWORDS:
                 continue
             tokens.add(tok)
-            if not tok.isalpha():
-                continue
-            stem = ""
-            if tok.endswith(("shes", "ches", "xes", "zes", "sses")) and len(tok) >= 5:
-                stem = tok[:-2]
-            elif tok.endswith("ies") and len(tok) >= 5:
-                stem = tok[:-3] + "y"
-            elif (
-                tok.endswith("s")
-                and not tok.endswith(("ss", "us", "is", "as", "os", "oes"))
-                and len(tok) >= 4
-            ):
-                stem = tok[:-1]
-            if len(stem) >= 3 and stem not in _STOPWORDS:
+            stem = _base_verb_stem(tok)
+            if stem != tok and len(stem) >= 3 and stem not in _STOPWORDS:
                 tokens.add(stem)
     return frozenset(tokens)
 
@@ -5762,27 +5768,18 @@ def _dispatch_declared(
             if idx in evidence_items:
                 continue
             blob = f"{it.get('content') or ''} {it.get('quote') or ''}"
-            if (_contains_anchor(blob, src)
-                    or _contains_anchor(blob, dst)):
+            if _contains_anchor(blob, src) or _contains_anchor(blob, dst):
                 evidence_items.add(idx)
-            elif not it.get("about_entities"):
-                non_empty_fields = [
-                    str(v).strip()
-                    for v in (it.get("content"), it.get("quote"))
-                    if str(v or "").strip()
-                ]
-                if non_empty_fields and all(_cached_fu_decl(v, True) for v in non_empty_fields):
-                    evidence_items.add(idx)
-                elif any(_cached_fu_decl(v, False) for v in non_empty_fields):
-                    undisclosable_followup = True
-        if (
-            source_turns is None
-            and not undisclosable_followup
-            and _has_tagged_followup_after_pair(
-                item_texts, both_items, all_entity_norms, pair_cue_tokens,
-                lambda v: _cached_fu_decl(v, False),
-            )
-        ):
+        pair_idxs = set(both_items) if both_items else set(evidence_items)
+        fu_disc_idxs, fu_undisc = _scan_attributed_followups(
+            item_texts, pair_idxs, all_entity_norms, pair_cue_tokens,
+            lambda v: _cached_fu_decl(v, False),
+            fu_disclose=lambda v: _cached_fu_decl(v, True),
+            include_tagged=(source_turns is None),
+            evidence_idxs=evidence_items,
+        )
+        evidence_items |= fu_disc_idxs
+        if fu_undisc:
             undisclosable_followup = True
         decl_anchors = [src, dst]
         decl_endpoint_names = [src, dst]

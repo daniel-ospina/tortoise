@@ -69,7 +69,6 @@ import re
 import threading
 import unicodedata
 from collections.abc import Callable, Mapping, Sequence
-from collections.abc import Set as AbstractSet
 from contextlib import contextmanager
 from typing import Any
 
@@ -1077,12 +1076,11 @@ def _commit_confirm_outcome_stats(
     stats: dict | None,
     out: Mapping[str, tuple[str | None, dict]],
     confirmable_proposed: Mapping[str, str],
-    budget_skipped: AbstractSet[str] = frozenset(),
 ) -> None:
     if stats is None:
         return
     for fiid, matched in confirmable_proposed.items():
-        if fiid in budget_skipped or fiid not in out:
+        if fiid not in out:
             continue
         fans, fmeta = out[fiid]
         m = fmeta or {}
@@ -1428,7 +1426,6 @@ def confirm_batch(
     )
     out: dict[str, tuple[str | None, dict]] = {}
     confirmable_proposed: dict[str, str] = {}
-    budget_skipped: set[str] = set()
     total_calls = 0
     budget_stopped = False
 
@@ -1447,7 +1444,7 @@ def confirm_batch(
                 elif fans is not None:
                     out[fiid] = (None, dict(fmeta or {}))
         if _record_outcomes:
-            _commit_confirm_outcome_stats(stats, out, confirmable_proposed, budget_skipped)
+            _commit_confirm_outcome_stats(stats, out, confirmable_proposed)
         res = _BatchResult(out)
         res.model_calls = total_calls
         return res
@@ -1472,7 +1469,6 @@ def confirm_batch(
                     out[iid] = (None, meta)
                     continue
                 if budget_stopped:
-                    budget_skipped.add(iid)
                     out[iid] = (None, {"budget_exhausted": True,
                                        "stage1_proposed": matched,
                                        "stage2_confirmed": False,
@@ -1511,7 +1507,6 @@ def confirm_batch(
                 out[iid] = (None, meta)
                 continue
             if budget_stopped:
-                budget_skipped.add(iid)
                 out[iid] = (None, {"budget_exhausted": True,
                                    "stage1_proposed": matched,
                                    "stage2_confirmed": False,
@@ -1529,7 +1524,6 @@ def confirm_batch(
     for chunk in _batch_chunks(work):
         if budget_stopped:
             for iid, _text, _labels, matched in chunk:
-                budget_skipped.add(iid)
                 out[iid] = (None, {"budget_exhausted": True,
                                    "stage1_proposed": matched,
                                    "stage2_confirmed": False,
@@ -1556,7 +1550,6 @@ def confirm_batch(
         if call_meta.get("budget_exhausted"):
             budget_stopped = True
             for iid, _text, _labels, matched in chunk:
-                budget_skipped.add(iid)
                 out[iid] = (None, {"budget_exhausted": True,
                                    "error": call_meta.get("error"),
                                    "stage1_proposed": matched,
@@ -1572,7 +1565,6 @@ def confirm_batch(
                     out[iid] = (None, meta)
                     continue
                 if budget_stopped:
-                    budget_skipped.add(iid)
                     out[iid] = (None, {"budget_exhausted": True,
                                        "stage1_proposed": matched,
                                        "stage2_confirmed": False,
@@ -1593,7 +1585,6 @@ def confirm_batch(
             if getattr(gate, "is_cancelled", False):
                 break
             if budget_stopped:
-                budget_skipped.add(iid)
                 chunk_fallback[iid] = (None, {"budget_exhausted": True,
                                               "stage1_proposed": matched,
                                               "stage2_confirmed": False,
@@ -1782,7 +1773,6 @@ def ask_batch(
     )
     out: dict[str, tuple[str | None, dict]] = {}
     confirmable_proposed: dict[str, str] = {}
-    budget_skipped: set[str] = set()
     total_calls = 0
     budget_stopped = False
 
@@ -1800,7 +1790,7 @@ def ask_batch(
                     out[fiid] = (None, m)
                 elif fans is not None:
                     out[fiid] = (None, m)
-        _commit_confirm_outcome_stats(stats, out, confirmable_proposed, budget_skipped)
+        _commit_confirm_outcome_stats(stats, out, confirmable_proposed)
         res = _BatchResult(out)
         res.model_calls = total_calls
         return res
@@ -1967,7 +1957,6 @@ def ask_batch(
         total_calls += int(getattr(confirm_out, "model_calls", 0) or 0)
     elif budget_stopped:
         for iid, _text, _labels, answer in to_confirm:
-            budget_skipped.add(iid)
             confirm_out[iid] = (None, {"budget_exhausted": True,
                                        "stage1_proposed": answer,
                                        "stage2_confirmed": False,

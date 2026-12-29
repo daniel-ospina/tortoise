@@ -680,3 +680,75 @@ class TestBatchedMultiPairVerification:
         assert len(out4) == 5 and all(a is None and m.get("confirm_held") is True for a, m in out4.values())
         assert stats4.get("confirm_held") == 5 and stats4.get("confirm_overrides") == 5
         assert int(stats4.get("confirm_calls") or 0) == 3
+
+    def test_r11_5_budget_exhaustion_and_post_exhaustion_cancel_stats_match_outermost(
+        self,
+    ) -> None:
+        """Timeout exhaustion and post-exhaustion cancel record matching outermost counters."""
+        import json
+        import re
+        import threading
+
+        nli_labels = ["contradiction", "entailment", "neutral", "replacement"]
+
+        class _TimeoutConfirmModel:
+            def complete(self, *, system: str, user: str, max_tokens: int) -> str:
+                if "Judge each pair independently" in user:
+                    ids = re.findall(r"\[P(\d+)\]", user)
+                    return json.dumps({f"P{i}": {"label": "contradiction"} for i in ids})
+                raise TimeoutError("confirm budget exhausted")
+
+        # 1. Direct confirm_batch with 16 mutating NLI proposals.
+        s1: dict = {}
+        items16 = [(f"nli:{i}", f"A{i}\nB{i}", nli_labels, "contradiction") for i in range(16)]
+        out1 = llm_choice.confirm_batch(items16, model=_TimeoutConfirmModel(), stats=s1)
+        assert len(out1) == 16 and all(
+            a is None and m.get("budget_exhausted") is True and m.get("confirm_held") is True
+            for a, m in out1.values()
+        )
+        assert s1.get("confirm_held") == 16 and s1.get("confirm_overrides") == 16
+
+        # 2. Nested ask_batch with 16 mutating NLI proposals.
+        s2: dict = {}
+        ask16 = [(f"nli:{i}", f"A{i}\nB{i}", nli_labels) for i in range(16)]
+        out2 = llm_choice.ask_batch(ask16, model=_TimeoutConfirmModel(), stats=s2)
+        assert len(out2) == 16 and all(
+            a is None and m.get("budget_exhausted") is True and m.get("confirm_held") is True
+            for a, m in out2.values()
+        )
+        assert s2.get("confirm_held") == 16 and s2.get("confirm_overrides") == 16
+
+        # 3. Real-thread cancellation immediately after TimeoutError exhaustion before finalization.
+        entered = threading.Event()
+        release = threading.Event()
+        s3: dict = {}
+        out_box: list[dict] = []
+        err_box: list[BaseException] = []
+
+        class _CancelAfterTimeoutModel:
+            def complete(self, *, system: str, user: str, max_tokens: int) -> str:
+                entered.set()
+                assert release.wait(timeout=5.0)
+                raise TimeoutError("confirm budget exhausted before cancel")
+
+        with llm_choice.confirm_budget_gate(lambda: True):
+            fn = llm_choice.bind_confirm_budget_context(
+                lambda: llm_choice.confirm_batch(items16, model=_CancelAfterTimeoutModel(), stats=s3)
+            )
+
+            def _worker() -> None:
+                try:
+                    out_box.append(fn())
+                except BaseException as exc:  # pragma: no cover
+                    err_box.append(exc)
+
+            t = threading.Thread(target=_worker)
+            t.start()
+            assert entered.wait(timeout=5.0)
+        release.set()
+        t.join(timeout=5.0)
+        assert not t.is_alive() and not err_box and len(out_box) == 1
+        assert len(out_box[0]) == 16 and all(
+            a is None and m.get("confirm_held") is True for a, m in out_box[0].values()
+        )
+        assert s3.get("confirm_held") == 16 and s3.get("confirm_overrides") == 16
