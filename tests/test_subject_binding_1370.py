@@ -928,6 +928,8 @@ class TestCaptureSeam:
         ("subject", "Acme CORP"),
         ("subject", "Acme-Corp"),
         ("object", "Acme Corp"),
+        ("object", "Acme CORP"),
+        ("object", "Acme-Corp"),
     ])
     def test_ambiguous_actor_capture_and_probe(
             self, journal_sdk, monkeypatch, actor, other, same_bare_kind, actor_first,
@@ -953,6 +955,46 @@ class TestCaptureSeam:
         self._check_actor(journal_sdk, monkeypatch, emitted, "object", actor,
                           pack if actor == pack else None)
 
+    @pytest.mark.parametrize("deferred", [False, True])
+    @pytest.mark.parametrize("reverse", [False, True])
+    @pytest.mark.parametrize("variant", [
+        "Acme Corp", "Acme-Corp", "Acme–Corp", "Acme—Corp", "Acme−Corp",
+        "Acme_Corp", "Acme/Corp", "Acme CORP", "Acme  Corp",
+    ])
+    def test_explicit_object_confidence_across_spellings(
+            self, journal_sdk, monkeypatch, variant, reverse, deferred):
+        """An actor alias cannot raise an explicit Object above the binding threshold."""
+        if deferred:
+            monkeypatch.setenv("TORTOISE_CLASSIFY_LATER", "1")
+        else:
+            monkeypatch.delenv("TORTOISE_CLASSIFY_LATER", raising=False)
+        kind = "core:workflow"
+        emitted = [("Acme Corp", kind), (variant, kind)]
+        if reverse:
+            emitted.reverse()
+        slots = {"object": [{"name": "Acme Corp", "kind": kind, "confidence": 0.2}],
+                 "subject": [{"name": variant, "kind": kind, "confidence": 0.9}]}
+        self._check_actor(journal_sdk, monkeypatch, emitted, "object", kind, None,
+                          slots=slots)
+
+    @pytest.mark.parametrize("actor", ["core:workflow", "product-strategy:workflow"])
+    @pytest.mark.parametrize("first,last", [
+        ("workflow", "core:workflow"), ("core:workflow", "workflow"),
+    ])
+    @pytest.mark.parametrize("variant,merges", [
+        ("Acme CORP", True), ("Acme  Corp", True),
+        ("Acme-Corp", False), ("Acme/Corp", False),
+    ])
+    def test_spelling_namespace_capture_and_probe(
+            self, journal_sdk, monkeypatch, actor, first, last, variant, merges):
+        """Only an extractor duplicate keeps the first write position."""
+        pack = "product-strategy:workflow"
+        emitted = [(variant, first), ("Acme Corp", pack), ("Acme Corp", last)]
+        binds = actor == (pack if merges else "core:workflow")
+        stored = pack if merges else last
+        self._check_actor(journal_sdk, monkeypatch, emitted, "object", actor,
+                          stored if binds else None)
+
     @pytest.mark.parametrize("actor,other", [
         ("dev:issue", "pm:issue"),
         ("core:workflow", "product-strategy:workflow"),
@@ -964,7 +1006,8 @@ class TestCaptureSeam:
         emitted = [("Acme Corp", actor), ("Acme Corp", other)]
         self._check_actor(journal_sdk, monkeypatch, emitted, "object", actor, None)
 
-    def _check_actor(self, journal_sdk, monkeypatch, emitted, role, actor, expected):
+    def _check_actor(self, journal_sdk, monkeypatch, emitted, role, actor, expected, *,
+                     slots=None):
         from tools import operating_model_probe as probe
 
         sdk, jpath = journal_sdk
@@ -972,7 +1015,7 @@ class TestCaptureSeam:
                     for name, kind in emitted]
         ref = {"name": "Acme Corp", "kind": actor, "confidence": 0.9}
         content = "Acme Corp will ship the plan"
-        point = {"content": content, "pointKind": "statement", "slots": {role: [ref]}}
+        point = {"content": content, "pointKind": "statement", "slots": slots or {role: [ref]}}
         emission = {**_SLOTS_PAYLOAD, "entities": entities, "points": [point]}
         monkeypatch.setattr("tortoise.sdk._V2SessionMock", _make_slots_mock(emission))
         transcript = [*CONV, {"role": "user", "content": " and ".join(n for n, _ in emitted)}]
@@ -996,8 +1039,9 @@ class TestCaptureSeam:
                 for i, (text, kind) in enumerate(candidates)]
         score = probe.score(rows, emission, 0.45, menu={k: k for _, k in candidates})
         assert all(item["kind_match"] for item in score["items"]), score["items"]
+        bound = {kind.removeprefix("core:") for [kind] in edges}
         assert [item["linked"] for item in score["items"]] == [
-            bool(edges), *([kind] in edges for _, kind in emitted[:2])]
+            bool(edges), *(kind.removeprefix("core:") in bound for _, kind in emitted[:2])]
         assert bool(score["unbound_refs"]) is not bool(edges)
 
     def test_capture_binds_subject_and_routes_kind_to_subject(self, journal_sdk):

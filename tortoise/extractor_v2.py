@@ -9430,6 +9430,13 @@ def _content_id(prefix: str, content: str) -> str:
     return f"{prefix}_{content_hash(content)[:62]}"
 
 
+def _slot_identity(name: str, kind: str) -> tuple[str, str]:
+    """The writer's name fold and the binder's namespace-preserving kind."""
+    from tortoise.subject_binding import _normalize_kind
+
+    return normalize_entity_name(name) or name, _normalize_kind(kind)
+
+
 @dataclass
 class _SlotEntityIndex:
     # A folded name can veto recovery, but cannot authorize a new spelling.
@@ -9439,13 +9446,10 @@ class _SlotEntityIndex:
 
 def _slot_entity_index(entities: Iterable[tuple[str, str]]) -> _SlotEntityIndex:
     """Keep exact references separate from the writer's kind-conflict groups."""
-    from tortoise.subject_binding import _normalize_kind
-
     index = _SlotEntityIndex({}, {})
     for name, kind in entities:
-        normalized = _normalize_kind(kind)
+        identity, normalized = _slot_identity(name, kind)
         index.emitted.setdefault(name, set()).add(normalized)
-        identity = normalize_entity_name(name) or name
         index.by_identity.setdefault(identity, set()).add(normalized)
     return index
 
@@ -9550,23 +9554,21 @@ def _clean_slots(raw, warnings: list[str], ctx: str,
             out[role] = refs
     if "subject" in out and entity_keys:
         from tortoise.kind_layers import entity_route
-        from tortoise.subject_binding import _normalize_kind
 
         # A grammatical actor can be an Object. Keep the explicit object
         # confidence when the model also supplied that participant there.
         installed = master.get("_installed_namespaces")
-        seen = {(r["name"], _normalize_kind(r["kind"]))
-                for r in out.get("object", [])}
+        seen = {_slot_identity(r["name"], r["kind"]) for r in out.get("object", [])}
         subjects = []
         for ref in out["subject"]:
             name, kind = ref["name"], ref["kind"]
-            normalized = _normalize_kind(kind)
+            key = _slot_identity(name, kind)
+            identity, normalized = key
             if (normalized not in entity_keys.emitted.get(name, ())
-                    or entity_keys.by_identity[normalize_entity_name(name) or name] != {normalized}
+                    or entity_keys.by_identity[identity] != {normalized}
                     or entity_route(kind, installed_namespaces=installed) != "object"):
                 subjects.append(ref)
                 continue
-            key = (name, normalized)
             if key not in seen:
                 out.setdefault("object", []).append(ref)
                 seen.add(key)
@@ -21167,13 +21169,13 @@ def _rekey_slots(embed_list: dict) -> int:
     kind_by_name: dict[str, str | None] = {}
     for e in embed_list.get("entities") or []:
         if isinstance(e, dict) and e.get("name") and e.get("kind"):
-            k = str(e["kind"])
+            k = str(e["kind"]).strip()
             if k.lower() == UNCLASSIFIED:
                 # the sentinel is a terminal, never copied into a slot
                 # kind; slots must reference real kinds (the write path
                 # resolves the terminal on the top-level field itself)
                 continue
-            name = _norm(str(e["name"]))
+            name = normalize_entity_name(e["name"])
             previous = kind_by_name.setdefault(name, k)
             if previous and _normalize_kind(previous) != _normalize_kind(k):
                 kind_by_name[name] = None
@@ -21188,7 +21190,7 @@ def _rekey_slots(embed_list: dict) -> int:
             for role in ("subject", "object"):
                 for s in slots.get(role) or []:
                     if isinstance(s, dict) and s.get("name"):
-                        k = kind_by_name.get(_norm(str(s["name"])))
+                        k = kind_by_name.get(normalize_entity_name(s["name"]))
                         current = s.get("kind")
                         if k and current != k and not is_specific_kind(current):
                             s["kind"] = k

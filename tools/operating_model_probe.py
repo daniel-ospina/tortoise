@@ -442,7 +442,8 @@ def _bound_slot_keys(item: dict, bucket: str,
 
     Returns (keys, unbound) where ``unbound`` names the refs no edge will exist for.
     """
-    from tortoise.subject_binding import BOUND, _normalize_kind, decide_binding, is_subject_kind
+    from tortoise.extractor_v2 import _slot_identity
+    from tortoise.subject_binding import BOUND, decide_binding, is_subject_kind
 
     keys: set[tuple[str, str]] = set()
     unbound: list[str] = []
@@ -469,26 +470,27 @@ def _bound_slot_keys(item: dict, bucket: str,
             if role == "subject" and not is_subject_kind(kind):
                 unbound.append(f"{tag} (kind is not a Subject kind)")
                 continue
-            normalized = _normalize_kind(kind)
+            identity, normalized = _slot_identity(name, kind)
             if normalized not in emitted.get(name, ()):
                 unbound.append(f"{name} [{normalized}] (slot does not resolve against emitted entities)")
                 continue
             # The binder resolves by label and name, then compares the stored kind.
-            if role == "subject" and (name, role) not in slot_targets:
+            target = (identity, role)
+            if role == "subject" and target not in slot_targets:
                 unbound.append(f"{tag} (the target LANDed as an :Object — the "
                                f"subject-role lookup is label-scoped to :Subject)")
                 continue
-            if role == "object" and (name, role) not in slot_targets:
+            if role == "object" and target not in slot_targets:
                 unbound.append(f"{tag} (the target is a :Subject node — the "
                                f"object-role lookup is label-scoped to :Object)")
                 continue
             if decide_binding(ref.get("confidence")) != BOUND:
                 unbound.append(f"{tag} (confidence does not bind)")
                 continue
-            if slot_targets.get((name, role)) != normalized:
+            if slot_targets.get(target) != normalized:
                 unbound.append(f"{tag} (slot does not resolve against emitted entities)")
                 continue
-            keys.add((name, normalized))
+            keys.add((identity, normalized))
     return keys, unbound
 
 
@@ -553,10 +555,30 @@ def _entity_payload_kind(item: dict) -> str:
 
 
 def _entity_slot_key(item: dict) -> tuple[str, str]:
-    """Keep the binder's namespace when crediting the entity end of an edge."""
+    """Credit the same stored identity and namespace at both ends of a slot."""
+    from tortoise.extractor_v2 import _slot_identity
+
+    return _slot_identity(_item_name(item), _entity_payload_kind(item))
+
+
+def _payload_entities(items: list[dict], *, for_slots: bool = False) -> list[dict]:
+    """Preserve exact relation endpoints while modelling the slot write order."""
+    from tortoise.extractor_v2 import _merge_key
     from tortoise.subject_binding import _normalize_kind
 
-    return (_item_name(item), _normalize_kind(_entity_payload_kind(item)))
+    entities: dict[tuple, dict] = {}
+    for item in items:
+        name = _item_name(item)
+        if not name:
+            continue
+        kind = _entity_payload_kind(item)
+        if for_slots:
+            # A correction keeps its first position. Punctuation variants
+            # remain separate writes until the writer folds the name.
+            entities[_merge_key("entities", {"name": name, "kind": kind})] = item
+        else:
+            entities.setdefault((name, _normalize_kind(kind)), item)
+    return list(entities.values())
 
 
 def _payload_items(embed_list: dict, label: str, key: str) -> list[dict]:
@@ -599,25 +621,7 @@ def _payload_items(embed_list: dict, label: str, key: str) -> list[dict]:
     """
     items = _as_dicts(embed_list.get(key) or [], mapping_ok=False)
     if label == "entity":
-        # ⛔ `execute_embed` drops a NAMELESS entity whole (`name = str(e.get("name",
-        # "")).strip()`; `if not name: continue`), so one credited here is an item the
-        # graph never receives (round-7 review). As in the extractor merge, a bare
-        # kind and its core spelling share the first position. A later duplicate
-        # must not overwrite the stored kind selected by an intervening pack.
-        out: list[dict] = []
-        seen_entities: set[tuple[str, str]] = set()
-        for item in items:
-            # ⛔ `str(item.get("name", ""))` — NO `or ""`, the writer's own form
-            # (`name = str(e.get("name", "")).strip()`): a falsy-but-present name
-            # (`0`, `False`) is WRITABLE as its coerced text, and collapsing it here
-            # dropped a carrier the graph receives — the same defect fixed for
-            # `content` a few lines up (round-12 review).
-            key = _entity_slot_key(item)
-            if not key[0] or key in seen_entities:
-                continue
-            seen_entities.add(key)
-            out.append(item)
-        return out
+        return _payload_entities(items)
     W = _writer_population()
     out: list[dict] = []
     seen: set[str] = set()
@@ -1524,9 +1528,7 @@ def _is_linked(p: dict, bucket: str = "",
     # Without this, a name that exists in two buckets credited whichever node the row
     # was credited as, inflating `matched_and_linked` — the epic's end-goal number.
     if bucket == "entity":
-        # EXACT on both sets, and in the writer's key for each route: a relation
-        # endpoint is resolved by equality, and an ABOUT reference by name while a
-        # slot reference retains the namespace the binder checked.
+        # Relations and ABOUT use exact names. Bound slots address stored identities.
         ref_names, ref_keys = referenced or (set(), set())
         return bool(exact & (relations or set())
                     or exact & ref_names
@@ -1701,10 +1703,13 @@ def score(rows: list[dict], embed_list: dict, threshold: float, *,
     # reference the write path refuses.
     emitted_names = {n.strip() for n in entity_names if n.strip()}
     # Actor recovery also needs the namespace that Layer 1 strips.
+    from tortoise.entity_resolver import normalize_entity_name
     from tortoise.extractor_v2 import _slot_entity_index
 
+    slot_entities = _payload_entities(
+        _as_dicts(embed_list.get("entities") or [], mapping_ok=False), for_slots=True)
     emitted_slot_keys = _slot_entity_index(
-        (_item_name(e), _entity_payload_kind(e)) for e in entity_items)
+        (_item_name(e), _entity_payload_kind(e)) for e in slot_entities)
     # ⛔ The entities whose kind is a §5 SUBJECT kind. The writer routes their edge
     # through the BINDER (`is_subject_kind` → `subject_entity_names`, `sdk.py`), which
     # reads the point's `slots` — so an `about_entities` entry naming one creates NO
@@ -1726,6 +1731,7 @@ def score(rows: list[dict], embed_list: dict, threshold: float, *,
     # the CORE path (no graph read); a pack guard whose premise needs the graph's
     # install set is a declared residual, taken here as ABSTAIN (which `resolve` yields
     # for an empty installed set: no redirect, the declared layer stands).
+    @functools.cache
     def _landed_slot_target(name: str, payload_kind: str) -> tuple[str, str]:
         declared_layer = "subject" if _is_subject_kind(payload_kind) else "object"
         try:
@@ -1738,17 +1744,19 @@ def score(rows: list[dict], embed_list: dict, threshold: float, *,
     # On a fresh graph, kind_conflict_holds withholds different specific
     # kinds. Same-bare-kind writes share a node, whose last kind the binder sees.
     slot_targets: dict[tuple[str, str], str | None] = {}
-    for entity in entity_items:
+    subject_names = {
+        _item_name(e) for e in entity_items
+        if _landed_slot_target(_item_name(e), _entity_payload_kind(e))[0] == "subject"}
+    for entity in slot_entities:
         name = _item_name(entity)
         role, kind = _landed_slot_target(name, _entity_payload_kind(entity))
-        target = (name, role)
+        target = (normalize_entity_name(name) or name, role)
         if target not in slot_targets:
             slot_targets[target] = kind
         elif kinds_conflict(slot_targets[target], kind):
             slot_targets[target] = None
         elif slot_targets[target] is not None and is_specific_kind(kind):
             slot_targets[target] = kind
-    subject_names = {name for name, role in slot_targets if role == "subject"}
     referenced = _entity_ref_keys(embed_list, emitted_slot_keys, master, subject_names,
                                   slot_targets)
     dangling_refs = _unresolved_about_refs(embed_list, emitted_names)

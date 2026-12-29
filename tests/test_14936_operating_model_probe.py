@@ -692,6 +692,43 @@ def test_a_reference_the_writer_refuses_is_not_connectivity():
     assert "Ghost gate" in probe.render("narrative", refused, "synthetic")
 
 
+def test_event_slot_resolution_uses_bare_kind_without_crediting_an_edge():
+    ref = {"name": "Retention", "kind": "product-strategy:workflow", "confidence": 0.9}
+    event = {"content": "retention is ninety days", "eventKind": "core:decision",
+             "slots": {"object": [ref]}}
+    row = _row(1, "A", event["content"], event["eventKind"])
+    result = probe.score([row], {"events": [event], "entities": [
+        {"name": "Retention", "kind": "core:workflow"}]}, 0.45, menu=MENU)
+    assert result["items"][0]["matched"] and not result["items"][0]["linked"]
+    assert not result["unbound_refs"]
+
+
+@pytest.mark.parametrize("guard,kinds,slot_kind,binds", [
+    ("error", ["core:workflow"], "core:workflow", True),
+    ("redirect", ["core:workflow"], "core:workflow", False),
+    ("normal", ["core:workflow", "core:other"], "core:workflow", True),
+    ("normal", ["core:workflow", "core:tool", "product-strategy:workflow"],
+     "product-strategy:workflow", False),
+])
+def test_slot_credit_follows_landed_kind(monkeypatch, guard, kinds, slot_kind, binds):
+    from tortoise import kind_guards
+
+    def resolve(name, layer, kind, **kwargs):
+        if guard == "error":
+            raise ValueError("guard unavailable")
+        return kind_guards.GuardDecision(kind_guards.GuardOutcome.REDIRECT, layer, "core:tool")
+
+    if guard != "normal":
+        monkeypatch.setattr(kind_guards, "resolve", resolve)
+    entities = [{"name": "Retention", "kind": kind} for kind in kinds]
+    ref = {"name": "Retention", "kind": slot_kind, "confidence": 0.9}
+    point = {"content": "retention is ninety days", "slots": {"object": [ref]}}
+    row = _row(1, "A", point["content"], "statement")
+    result = probe.score([row], {"entities": entities, "points": [point]}, 0.45, menu=MENU)
+    assert result["items"][0]["matched"] and result["items"][0]["linked"] is binds
+    assert bool(result["unbound_refs"]) is not binds
+
+
 def test_the_master_list_is_threaded_into_the_slot_cleaning():
     """`score(master=…)` runs the writer's KIND REPAIR, so the slot resolves (#15960).
 

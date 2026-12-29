@@ -3188,6 +3188,10 @@ class TestParticipantSlots:
         for role in ("subject", "object", "event"):
             assert role in v2.OUTPUT_CONTRACT
         assert "confidence" in v2.OUTPUT_CONTRACT
+        guidance = " ".join(v2.OUTPUT_CONTRACT.split())
+        assert "Check directed endpoint pairs" in guidance
+        assert "omit workflow -> serves -> product" in guidance
+        assert "managedBy requires a Subject" in guidance
 
     def test_s2_and_s4_templates_teach_slots(self):
         for tmpl in (v2.S2_TMPL, v2.S4_TMPL):
@@ -3195,6 +3199,23 @@ class TestParticipantSlots:
             for role in ("subject", "object", "event"):
                 assert role in tmpl
             assert "provenance" in tmpl.lower()  # event slot binds content, never provenance
+            roles = " ".join(tmpl.split())
+            assert "subject only for SUBJECTS" in roles or "only SUBJECTS go in subject" in roles
+
+    def test_actor_recovery_requires_emitted_name_and_keeps_first_confidence(self):
+        tool = {"name": "Review console", "kind": "core:tool"}
+        alias = dict(tool, name="Review-console")
+        refs = [dict(tool, name="Review_console", confidence=1.0),
+                dict(tool, confidence=0.2), dict(alias, confidence=0.9)]
+        point = {"content": "The console finished", "slots": {"subject": refs}}
+        embed = {"entities": [tool, alias], "points": [point]}
+        payload = v2.execute_embed(embed, {}, session_id="aliases")["payload"]
+        assert payload["points"][0]["slots"] == {"object": [refs[1]]}
+
+        explicit = dict(tool, kind="tool", confidence=0.2)
+        point["slots"] = {"object": [explicit], "subject": [refs[2]]}
+        payload = v2.execute_embed(embed, {}, session_id="explicit")["payload"]
+        assert payload["points"][0]["slots"] == {"object": [explicit]}
 
     def test_execute_embed_carries_point_slots_with_confidence(self):
         result = v2.execute_embed(SLOTS_FIXTURE, {}, session_id="s1")
@@ -5286,6 +5307,17 @@ class TestClassifyStage:
                                  for kind in ("dev:issue", "pm:issue"))
         assert v2._rekey_slots(embed) == 1
         assert [slot["kind"] for slot in slots] == ["dev:issue", "pm:issue", "core:other"]
+
+    @pytest.mark.parametrize("other,expected", [
+        ("workflow", "core:workflow"), ("product-strategy:workflow", "core:other"),
+    ])
+    def test_slot_rekey_compares_classifications_across_spellings(self, other, expected):
+        slot = {"name": "Acme Corp", "kind": "core:other"}
+        embed = {"entities": [{"name": "Acme Corp", "kind": "core:workflow"},
+                              {"name": "Acme-Corp", "kind": other}],
+                 "points": [{"slots": {"object": [slot]}}]}
+        v2._rekey_slots(embed)
+        assert slot["kind"] == expected
 
     def test_flag_on_via_env_toggle_only(self, monkeypatch):
         """The env toggle alone (no injected classifier) enables the
