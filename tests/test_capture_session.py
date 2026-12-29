@@ -8602,10 +8602,38 @@ def test_gap_retry_accepts_a_prose_wrapped_completion(gap_model, wrapped):
 def test_gap_retry_ignores_a_junk_key_in_the_partial_prefix(gap_model):
     from tortoise.extractor_v2 import extract_session_v2
 
+    point = json.dumps(json.loads(_gap_points(_GAP_HEAD))["points"][0])
+    cut = ('{"note": "model commentary", "points": [' + point
+           + ', {"content":"Support')
+    model = gap_model(_GAP_FULL, first=cut)
+    out = extract_session_v2(model, _GAP_CONV)
+    assert out["error_census"] == {}
+    assert out["stats"]["partial_gap_fill"]["partial_retry"] == "recovered"
+    assert {p["content"] for p in out["embed_list"]["points"]} == {
+        _GAP_BASE, _GAP_HEAD, _GAP_TAIL}
+
+
+def test_gap_retry_accepts_a_completion_after_a_repaired_head(gap_model):
+    from tortoise.extractor_v2 import extract_session_v2
+
+    out = extract_session_v2(
+        gap_model(_GAP_FULL, first=_gap_points(_GAP_HEAD)[:-1]), _GAP_CONV)
+    assert out["error_census"] == {}
+    assert out["errors"] == []
+    assert out["stats"]["partial_gap_fill"]["partial_retry"] == "recovered"
+    assert {p["content"] for p in out["embed_list"]["points"]} == {
+        _GAP_BASE, _GAP_HEAD, _GAP_TAIL}
+
+
+def test_gap_retry_does_not_rejudge_a_prefix_operator(gap_model):
+    from tortoise.extractor_v2 import extract_session_v2
+
     head = json.loads(_gap_points(_GAP_HEAD))
-    head["note"] = "model commentary"
-    cut = json.dumps(head)[:-1] + ', {"content":"cut'
-    out = extract_session_v2(gap_model(_GAP_FULL, first=cut), _GAP_CONV)
+    head["operators"] = [{"src": _GAP_HEAD, "dst": _GAP_HEAD, "op_type": "IMPL"}]
+    cut = json.dumps(head)[:-2] + ', {"content":"Support'
+    retry = {**json.loads(_GAP_FULL), "operators": head["operators"]}
+    out = extract_session_v2(
+        gap_model(json.dumps(retry), first=cut), _GAP_CONV)
     assert out["error_census"] == {}
     assert out["stats"]["partial_gap_fill"]["partial_retry"] == "recovered"
     assert {p["content"] for p in out["embed_list"]["points"]} == {

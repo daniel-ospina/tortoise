@@ -6981,6 +6981,8 @@ def run_partial_gap_fill(model, narrative: str, embed_list: dict, *,
         return head
 
     stats.pop("partial")
+    # The correction is graded on ITS parse: the head's own repair count stays.
+    repair_before = int((stats.get("recovery") or {}).get("repair") or 0)
     correction_model = _GapCorrection(model, stats)
     try:
         correction = (
@@ -6990,7 +6992,9 @@ def run_partial_gap_fill(model, narrative: str, embed_list: dict, *,
             + _render_untrusted_block("PARTIAL REVIEW", json.dumps(head)))
         retry = _complete_parsed(correction_model, system, correction, max_tokens=cap,
                                  stats=stats, seam="s4")
-        if (not stats.get("partial") and not stats["recovery"].get("repair")
+        if (not stats.get("partial")
+                and int((stats.get("recovery") or {}).get("repair") or 0)
+                <= repair_before
                 and stats.get("finish_reason") in (None, "stop")
                 and _gap_review_extends(correction_model, retry, head, embed_list,
                                         edus, sdk, proposal)):
@@ -7182,7 +7186,13 @@ def _gap_review_extends(correction: _GapCorrection, retry: dict, head: dict, bas
     original = identities(base)
     previous = _gap_effective_edges(original | identities(head))
     reviewed = original | identities(grounded)
-    if not _gap_operators_supported(base, grounded, reviewed | previous):
+    # Prefix operators ride through verbatim: a defect S5 drops is the head's,
+    # not the retry's.
+    added_ops = _section_list(grounded, "operators")[
+        len(_section_list(head, "operators")):]
+    if not _gap_operators_supported(base,
+                                    {**grounded, "operators": added_ops},
+                                    reviewed | previous):
         correction.stats["partial_retry_error"] = "gap_fill_shape_error"
         return False
     additions = _gap_effective_edges(reviewed) - previous
