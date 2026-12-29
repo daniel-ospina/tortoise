@@ -180,7 +180,9 @@ Notes on other surfaces:
 
 ### Processing deferred session backlogs
 
-If sessions were captured before an LLM extraction provider key was configured (or while extraction was paused), their transcripts are saved without extracted claims. Manage the backlog with:
+If a session was saved without extraction, for example because a provider key was missing or extraction was paused, you can process it later. The backlog lists captures recorded on this machine. Review the estimated cost before starting extraction.
+
+The Pi extension keeps the transcript path and capture result in its local spool. Run `tortoise sessions backlog`, `tortoise doctor`, or `tortoise session drain` to pick up deferred Pi sessions. Keep the original JSONL file and use the same project and credentials to process it. If the conversation has changed, review it before importing it explicitly. Older Pi captures without this information, and entries evicted before pickup, need an explicit `tortoise sessions import --harness pi --file <path> --session-id <id>`.
 
 ```bash
 tortoise sessions backlog                # inspect deferred sessions and estimated units

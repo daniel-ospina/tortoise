@@ -1822,3 +1822,376 @@ def test_an_unwritable_policy_does_not_make_the_report_contradict_the_run(
     captured = capsys.readouterr()
     assert "Could not record the choice" in captured.err
     assert "NOT extracted" not in captured.out
+
+
+def _pi_spool(home, monkeypatch, receipt, sid="pi-saved"):
+    """Seed the shared disk format, with a real Pi transcript for re-import."""
+    from tortoise import capture_spool as spool
+
+    root = home / "spool"
+    monkeypatch.setenv("TORTOISE_CAPTURE_SPOOL_DIR", str(root))
+    path = _transcript(home, sid + ".jsonl")
+    turns = [json.loads(line)["message"] for line in path.read_text().splitlines()]
+    snap = spool.Snapshot(
+        session_id=sid, harness="pi", source=sid, machine_id="m", turns=turns,
+        destination={"endpoint": "https://legit.example.com"},
+        credential_fingerprint=spool.key_fingerprint("tt_test"))
+    spool.write_spool_entry(root, snap)
+    meta = spool.read_spool_meta(root, sid)
+    meta["transcript_path"] = str(path)
+    if receipt is not None:
+        meta.update(filed_key=meta["capture_key"], backlog_receipt=receipt,
+                    backlog_key=meta["capture_key"])
+    spool._write_meta(root, meta)
+    return root, snap, path
+
+
+def test_pi_doctor_prices_spooled_turns_and_process_reimports(places, monkeypatch, capsys):
+    from tortoise import sdk
+
+    home, _ = places
+    _, snap, path = _pi_spool(home, monkeypatch, {"extraction_mode": "no-provider"})
+    with mock.patch.object(sdk, "_session_extraction_estimate", return_value=71) as price:
+        main.main(["doctor", "--offline", "--path", str(home / "doctor.db")])
+    line = next(ln for ln in capsys.readouterr().out.splitlines() if "Saved backlog" in ln)
+    assert "~71 estimated extraction unit(s)" in line
+    price.assert_called_once_with(snap.turns)
+    record, = backlog.sessions()
+    assert (record["file"], record["turns"], record["reason"]) == (str(path), 4, "no-provider")
+
+    urlopen, posted = _posting(lambda p: _extracted_body(p["session_id"]))
+    with mock.patch("urllib.request.urlopen", urlopen):
+        assert main.main(["sessions", "backlog", "--process"]) == 0
+    payload, = posted
+    assert (payload["session_id"], payload["harness"], payload["conversation"]) == (
+        snap.session_id, "pi", snap.turns)
+    assert backlog.summary()["counts"][backlog.STATUS_PROCESSED] == 1
+
+
+def test_pi_backlog_retries_failed_write_and_forget_survives_resync(places, monkeypatch, capsys):
+    from tortoise import capture_spool as spool
+
+    home, _ = places
+    receipt = _refused_replay_body("pi-saved", disabled=True)
+    root, snap, _ = _pi_spool(home, monkeypatch, receipt)
+    cmd = ["sessions", "backlog", "--json"]
+    with mock.patch.object(backlog, "record_not_processed", return_value=False):
+        main.main(cmd)
+    capsys.readouterr()
+    assert not backlog.pi_receipt_absorbed(spool.read_spool_meta(root, snap.session_id))
+    main.main(cmd)
+    record, = json.loads(capsys.readouterr().out)["not_processed"]
+    assert record["reason"] == "upgrade refused: extraction disabled"
+    assert main.main(["sessions", "backlog", "--forget", snap.session_id]) == 0
+    snap.turns.append({"role": "user", "content": "resumed"})
+    spool.write_spool_entry(root, snap)
+    capsys.readouterr()
+    main.main(cmd)
+    assert json.loads(capsys.readouterr().out)["not_processed"] == []
+
+
+def test_pi_drain_absorbs_filed_markers_and_keeps_path_for_its_own_post(places, monkeypatch):
+    from tortoise import capture_spool as spool
+
+    home, _ = places
+    root, snap, path = _pi_spool(home, monkeypatch, {"errors": True})
+    _, _, other = _pi_spool(home, monkeypatch, None, "interrupted")
+    monkeypatch.setattr(main, "_session_post", lambda *_: lambda payload: spool.PostOutcome(
+        ok=True, status=200, body={"extraction_mode": "extraction-disabled"}))
+    main.main(["session", "drain"])
+    assert {r["session_id"]: (r["file"], r["reason"]) for r in backlog.sessions()} == {
+        snap.session_id: (str(path), "extraction failed: error"),
+        "interrupted": (str(other), "extraction-disabled")}
+    meta = spool.read_spool_meta(root, snap.session_id)
+    assert backlog.pi_receipt_absorbed(meta)
+    assert meta["filed_key"] == meta["capture_key"]
+
+
+@pytest.mark.parametrize("change", ["endpoint", "credential", "graph", "assertion", "transcript"])
+def test_pi_backlog_preserves_destination_after_spool_eviction(places, monkeypatch, change):
+    from tortoise import capture_spool as spool
+
+    home, _ = places
+    root, snap, path = _pi_spool(home, monkeypatch, {"extraction_mode": "empty"})
+    if change == "assertion":
+        meta = spool.read_spool_meta(root, snap.session_id)
+        meta["destination"].update(org_id="team", org_asserted=True)
+        meta.pop("credential_fingerprint")
+        spool._write_meta(root, meta)
+    main.main(["sessions", "backlog"])
+    spool.remove_spool_entry(root, snap.session_id)
+    if change == "transcript":
+        path.write_text(path.read_text().replace("saved turn", "other team"))
+    elif change == "endpoint":
+        _set_api_url(home, "https://other.example.com")
+    elif change in ("credential", "assertion"):
+        config = {"api_key": "tt_rotated", "api_url": "https://legit.example.com"}
+        if change == "assertion":
+            config["org_id"] = "team"  # a store hint cannot replace a project assertion
+        (home / ".tortoise" / "credentials.json").write_text(json.dumps(config))
+    else:
+        monkeypatch.chdir(home)
+        (home / ".tortoise.json").write_text(json.dumps({"write_graph": "elsewhere"}))
+    urlopen, posted = _posting(lambda p: _extracted_body(p["session_id"]))
+    with mock.patch("urllib.request.urlopen", urlopen):
+        assert main.main(["sessions", "backlog", "--process"]) == 1
+    assert posted == []
+
+
+def test_pi_backlog_skips_unusable_or_unconfirmed_entries(places, monkeypatch):
+    from tortoise import capture_spool as spool
+    from tortoise.session_verify import _probe_id
+
+    home, receipts = places
+    receipts.mkdir()
+    (receipts / "extracted.json").write_text("{}")
+    for sid, fields in {
+        "legacy": {"transcript_path": None},
+        "relative": {"transcript_path": "a.jsonl"},
+        "other": {"harness": "claude"},
+        "torn": {"content_digest": "stale"},
+        "unrelated": {"backlog_receipt": {"warnings": ["not an upgrade refusal"]}},
+        "extracted": {},
+        _probe_id("pi"): {},
+    }.items():
+        root, _, _ = _pi_spool(home, monkeypatch, {"extraction_mode": "no-provider"}, sid)
+        meta = spool.read_spool_meta(root, sid)
+        spool._write_meta(root, {**meta, **fields})
+    main.main(["sessions", "backlog"])
+    assert backlog.sessions() == []
+
+
+def test_pi_forget_does_not_claim_success_if_acknowledgment_fails(places, monkeypatch):
+    home, _ = places
+    _, snap, _ = _pi_spool(home, monkeypatch, {"extraction_mode": "empty"})
+    cmd = ["sessions", "backlog", "--forget", snap.session_id]
+    with mock.patch.object(backlog, "absorb_pi_receipt", return_value=False):
+        assert main.main(cmd) == 1
+    assert main.main(cmd) == 0
+    main.main(["sessions", "backlog"])
+    assert backlog.sessions() == []
+
+
+def test_pi_resnapshot_during_reconciliation_keeps_new_turns(places, monkeypatch):
+    from tortoise import capture_spool as spool
+
+    home, _ = places
+    receipt = {"extraction_mode": "no-provider"}
+    root, snap, path = _pi_spool(home, monkeypatch, receipt)
+    original = backlog.record_not_processed
+
+    def grow(**kwargs):
+        snap.turns.append({"role": "user", "content": "another turn"})
+        spool.write_spool_entry(root, snap)
+        return original(**kwargs)
+
+    with mock.patch.object(backlog, "record_not_processed", grow):
+        main.main(["sessions", "backlog"])
+    meta = spool.read_spool_meta(root, snap.session_id)
+    assert (meta["turns_count"], meta["transcript_path"], meta["backlog_receipt"]) == (
+        5, str(path), receipt)
+    main.main(["sessions", "backlog"])
+    assert backlog.sessions()[0]["turns"] == 5
+
+
+@pytest.mark.parametrize("picked_up", [False, True])
+def test_pi_later_extraction_supersedes_pending_receipt(places, monkeypatch, picked_up):
+    from tortoise import capture_spool as spool
+
+    home, _ = places
+    root, snap, _ = _pi_spool(home, monkeypatch, {"extraction_mode": "no-provider"})
+    if picked_up:
+        main.main(["sessions", "backlog"])
+    snap.turns.append({"role": "user", "content": "continued"})
+    spool.write_spool_entry(root, snap)
+    monkeypatch.setattr(main, "_session_post", lambda *_: lambda payload: spool.PostOutcome(
+        ok=True, status=200, body=_extracted_body(snap.session_id)))
+    main.main(["session", "drain"])
+    assert [r["status"] for r in backlog.sessions()] == (
+        [backlog.STATUS_PROCESSED] if picked_up else [])
+
+
+def test_pi_backlog_cannot_pair_another_projects_file_with_frozen_destination(places, monkeypatch):
+    from tortoise import capture_spool as spool
+
+    home, _ = places
+    root, snap, path = _pi_spool(home, monkeypatch, {"extraction_mode": "empty"})
+    main.main(["sessions", "backlog"])
+    meta = spool.read_spool_meta(root, snap.session_id)
+    meta["transcript_path"] = str(_transcript(home, "other.jsonl"))
+    meta["destination"]["graph_id"] = "other"
+    meta["backlog_receipt"] = {"extraction_mode": "no-provider"}
+    spool._write_meta(root, meta)
+    main.main(["sessions", "backlog"])
+    assert backlog.sessions()[0]["file"] == str(path)
+    assert not backlog.pi_receipt_absorbed(spool.read_spool_meta(root, snap.session_id))
+    assert not backlog.record_not_processed(
+        session_id=snap.session_id, file=meta["transcript_path"], destination=meta["destination"])
+    assert main.main(["sessions", "backlog", "--forget", snap.session_id]) == 0
+    main.main(["sessions", "backlog"])
+    assert backlog.sessions() == []
+
+
+def test_pi_queued_reimport_stays_retryable(places, monkeypatch, capsys):
+    home, receipts = places
+    _, snap, _ = _pi_spool(home, monkeypatch, {"extraction_mode": "no-provider"})
+    queued = {"status": "accepted", "extraction_outcome": "unknown", "extracted": 0,
+              "extraction_mode": None, "errors": [], "warnings": []}
+    with mock.patch("urllib.request.urlopen", _posting(lambda p: queued)[0]):
+        assert main.main(["sessions", "backlog", "--process"]) == 1
+    assert "extracted ✓" not in capsys.readouterr().out
+    assert not (receipts / f"{snap.session_id}.json").exists()
+    assert backlog.summary()["counts"][backlog.STATUS_NOT_PROCESSED] == 1
+    with mock.patch("urllib.request.urlopen", _posting(lambda p: _extracted_body(p["session_id"]))[0]):
+        assert main.main(["sessions", "backlog", "--process"]) == 0
+
+
+def test_pi_concurrent_forget_serializes_with_receipt_write(places, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor, wait
+    from threading import Event
+
+    home, _ = places
+    _, snap, _ = _pi_spool(home, monkeypatch, {"extraction_mode": "no-provider"})
+    backlog.record_not_processed(session_id=snap.session_id, harness="pi")
+    entered, resume = Event(), Event()
+    writer = backlog.record_not_processed
+
+    def paused(**kwargs):
+        entered.set()
+        assert resume.wait(5)
+        return writer(**kwargs)
+
+    with ThreadPoolExecutor(2) as pool:
+        with mock.patch.object(backlog, "record_not_processed", paused):
+            scan = pool.submit(main._reconcile_pi_backlog)
+            assert entered.wait(5)
+        # The scan has already checked the receipt. Forget must wait for
+        # the pending ledger write or it will immediately be undone.
+        try:
+            with mock.patch.object(main, "_reconcile_pi_backlog"):
+                forget = pool.submit(main.main, ["sessions", "backlog", "--forget", snap.session_id])
+                assert not wait([forget], timeout=0.5).done
+        finally:
+            resume.set()
+        scan.result(timeout=5)
+        assert forget.result(timeout=5) == 0
+    main.main(["sessions", "backlog"])
+    assert backlog.sessions() == []
+
+
+def test_pi_refused_upgrade_reprices_growth_but_unrelated_warning_keeps_forget(places, monkeypatch):
+    from tortoise import capture_spool as spool
+
+    home, _ = places
+    root, snap, _ = _pi_spool(home, monkeypatch, {"extraction_mode": "no-provider"})
+    main.main(["sessions", "backlog"])
+    snap.turns.append({"role": "user", "content": "continued"})
+    spool.write_spool_entry(root, snap)
+    meta = spool.read_spool_meta(root, snap.session_id)
+    warning, = _refused_replay_body(snap.session_id)["warnings"]
+    meta["backlog_receipt"]["warning_keys"] = {warning: meta["capture_key"], "z notice": "unrelated"}
+    spool._write_meta(root, meta)
+    main.main(["sessions", "backlog"])
+    entry, = backlog.sessions()
+    assert (entry["turns"], entry["reason"]) == (5, "upgrade refused: no provider key")
+    assert main.main(["sessions", "backlog", "--forget", snap.session_id]) == 0
+    meta["backlog_receipt"]["warning_keys"]["other notice"] = "new-key"
+    spool._write_meta(root, meta)
+    main.main(["sessions", "backlog"])
+    assert backlog.sessions() == []
+
+
+def test_pi_multipart_reimport_matches_hook_before_clipping(places, monkeypatch):
+    from tortoise import capture_spool as spool
+    from tortoise.sdk import _capture_turn_window
+
+    home, _ = places
+    root, snap, path = _pi_spool(home, monkeypatch, None)
+    lines = path.read_text().splitlines()
+    last = json.loads(lines[-1])
+    parts = ["first\n\n", "x" * 5100]
+    last["message"]["content"] = [{"type": "text", "text": part} for part in parts]
+    path.write_text("\n".join([*lines[:-1], json.dumps(last)]) + "\n")
+    snap.turns[-1]["content"] = "\n".join(parts)
+    snap.turns = _capture_turn_window(snap.turns)
+    spool.write_spool_entry(root, snap)
+    meta = spool.read_spool_meta(root, snap.session_id)
+    meta.update(filed_key=meta["capture_key"], backlog_receipt={"extraction_mode": "no-provider"},
+                backlog_key=meta["capture_key"])
+    spool._write_meta(root, meta)
+    urlopen, posted = _posting(lambda p: _extracted_body(p["session_id"]))
+    with mock.patch("urllib.request.urlopen", urlopen):
+        assert main.main(["sessions", "backlog", "--process"]) == 0
+    assert posted[0]["conversation"] == snap.turns
+
+
+def test_pi_drain_cannot_apply_a_stale_post_to_new_turns(places, monkeypatch):
+    from tortoise import capture_spool as spool
+
+    home, _ = places
+    root, snap, _ = _pi_spool(home, monkeypatch, None)
+
+    def grow(payload):
+        snap.turns.append({"role": "user", "content": "new turn"})
+        spool.write_spool_entry(root, snap)
+        return spool.PostOutcome(ok=True, status=200, body={"extraction_mode": "no-provider"})
+
+    monkeypatch.setattr(main, "_session_post", lambda *_: grow)
+    main.main(["session", "drain"])
+    assert len(spool.read_spool_turns(root, snap.session_id)) == 5
+    assert backlog.sessions() == []
+
+
+def test_pi_drain_retry_uses_the_filed_receipt_after_ledger_failure(places, monkeypatch):
+    from tortoise import capture_spool as spool
+
+    home, _ = places
+    _, snap, path = _pi_spool(home, monkeypatch, None)
+    monkeypatch.setattr(main, "_session_post", lambda *_: lambda payload: spool.PostOutcome(
+        ok=True, status=200, body=_refused_replay_body(snap.session_id)))
+    with mock.patch.object(backlog, "record_not_processed", return_value=False):
+        main.main(["session", "drain"])
+    main.main(["sessions", "backlog"])
+    entry, = backlog.sessions()
+    assert (entry["file"], entry["reason"]) == (str(path), "upgrade refused: no provider key")
+
+
+@pytest.mark.parametrize("text", ["\ufeffhello", "hello\u2028world"])
+def test_pi_unicode_jsonl_matches_live_hook(places, monkeypatch, text):
+    from tortoise import capture_spool as spool
+
+    home, _ = places
+    root, snap, path = _pi_spool(home, monkeypatch, None)
+    message = {"role": "user", "content": text}
+    with path.open("a") as stream:
+        stream.write(json.dumps({"type": "message", "message": message}, ensure_ascii=False) + "\n")
+    snap.turns.append({"role": "user", "content": text.lstrip("\ufeff")})
+    spool.write_spool_entry(root, snap)
+    meta = spool.read_spool_meta(root, snap.session_id)
+    meta.update(filed_key=meta["capture_key"], backlog_receipt={"extraction_mode": "no-provider"},
+                backlog_key=meta["capture_key"])
+    spool._write_meta(root, meta)
+    urlopen, posted = _posting(lambda p: _extracted_body(p["session_id"]))
+    with mock.patch("urllib.request.urlopen", urlopen):
+        assert main.main(["sessions", "backlog", "--process"]) == 0
+    assert posted[0]["conversation"] == snap.turns
+
+
+@pytest.mark.parametrize(("body", "expected"), [
+    ({"errors": ["detail"]}, {"errors": True}),
+    ({"extraction_outcome": "unknown", "errors": ["timeout"]}, None),
+    ({"confirmed": "unextracted"}, None),
+    ({"extraction_mode": "replayed"}, None),
+])
+def test_pi_drain_receipt_matches_extension(places, monkeypatch, body, expected):
+    from tortoise import capture_spool as spool
+
+    home, _ = places
+    root, snap, _ = _pi_spool(home, monkeypatch, None)
+    monkeypatch.setattr(main, "_session_post", lambda *_: lambda payload: spool.PostOutcome(
+        ok=True, status=200, body=body))
+    main.main(["session", "drain"])
+    meta = spool.read_spool_meta(root, snap.session_id)
+    assert meta.get("backlog_receipt") == expected
+    if expected:
+        assert meta["backlog_key"] == meta["filed_key"]

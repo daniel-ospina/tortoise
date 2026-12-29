@@ -12783,12 +12783,8 @@ def _record_drain_deferrals(root, summary) -> None:
     spool entry filed on ANY 2xx, so a body carrying extraction errors would
     otherwise leave the stored turns invisible to the offer forever.
 
-    The spool keeps the turns but NOT the transcript path, so the entry is
-    recorded without one: the offer still enumerates and prices it, and
-    ``--process`` reports it as skipped with the remedy (re-run the import with
-    the transcript) instead of pretending the backlog is empty. A later record
-    that DOES know the path (a ``session capture`` of the same id) fills it in —
-    ``record_not_processed`` never erases a recorded path.
+    Pi snapshots include a local transcript path for re-import. Older
+    entries and other harnesses may only have turns for pricing.
 
     Every write goes through :func:`_record_backlog_deferral`, the single writer
     for this ledger: a second, hand-rolled record shape here is how the probe
@@ -12797,6 +12793,7 @@ def _record_drain_deferrals(root, summary) -> None:
     Never raises: the drain's contract is exit 0, and losing the offer must
     never cost the filing that already succeeded.
     """
+    _reconcile_pi_backlog(root)
     try:
         from tortoise import capture_backlog
         from tortoise.capture_spool import read_spool_meta, read_spool_turns
@@ -12816,11 +12813,14 @@ def _record_drain_deferrals(root, summary) -> None:
                 # NOT by this writer.
                 continue
             _meta = read_spool_meta(root, sid) or {}
+            if _pi_transcript(_meta):
+                # Only the guarded filing knows whether this POST still
+                # matches the current turns. Its receipt was reconciled above.
+                continue
             _turns = read_spool_turns(root, sid)
             _record_backlog_deferral(
                 session_id=sid,
                 harness=_meta.get("harness"),
-                # The spool holds the turns, not the path they came from.
                 file_path=None,
                 turns=len(_turns) or int(_meta.get("turns_count") or 0),
                 estimate=capture_backlog.estimate_units(_turns),
@@ -14022,7 +14022,7 @@ def _deferral_reason(body) -> str | None:
 
 def _record_backlog_deferral(*, session_id: str, harness: str | None,
                              file_path, turns, reason: str,
-                             estimate=None) -> None:
+                             estimate=None, destination=None, turn_digest=None) -> bool:
     """Record ONE deferral in the saved-backlog ledger.
 
     The single writer for every deferral site, so the probe filter and the
@@ -14045,7 +14045,7 @@ def _record_backlog_deferral(*, session_id: str, harness: str | None,
     from tortoise.capture_spool import is_probe_session_id
 
     if is_probe_session_id(session_id):
-        return
+        return False
     if estimate is None:
         estimate = capture_backlog.estimate_units(turns)
     if isinstance(turns, int):
@@ -14053,11 +14053,95 @@ def _record_backlog_deferral(*, session_id: str, harness: str | None,
     else:
         turn_count = (len(turns) if hasattr(turns, "__len__")
                       else int(turns or 0))
-    capture_backlog.record_not_processed(
-        session_id=session_id, harness=harness,
+    return capture_backlog.record_not_processed(
+        session_id=session_id, harness=harness, destination=destination, turn_digest=turn_digest,
         file=str(file_path) if file_path else None,
         turns=turn_count, estimate=estimate, reason=reason,
         recorded_at=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()))
+
+
+def _pi_transcript(meta: dict) -> str | None:
+    path = meta.get("transcript_path")
+    if meta.get("harness") == "pi" and isinstance(path, str) and Path(path).is_absolute():
+        return path
+    return None
+
+
+def _pi_backlog_destination(meta: dict) -> dict | None:
+    """Keep the spool's routing constraint, never a credential or arbitrary meta."""
+    from tortoise.capture_spool import _meta_destination
+
+    dest = _meta_destination(meta) if _pi_transcript(meta) else None
+    if dest and meta.get("credential_fingerprint"):
+        dest["credential_fingerprint"] = meta["credential_fingerprint"]
+    return dest
+
+
+def _pi_filing(meta: dict) -> dict:
+    """Resolve replay warnings with the SDK vocabulary before deduplication.
+
+    An unrelated warning is not a new deferral and must not undo --forget.
+    Only a recognized refusal advances the key of an earlier store-only POST.
+    """
+    receipt = dict(meta["backlog_receipt"])
+    candidates = receipt.pop("warning_keys", {})
+    for warning, key in reversed(candidates.items()):
+        if _deferral_reason({"warnings": [warning]}):
+            return {**meta, "backlog_key": key, "backlog_receipt": {"warnings": [warning]}}
+    return {**meta, "backlog_receipt": receipt}
+
+
+def _reconcile_pi_backlog(root=None) -> None:
+    """Consume Pi's local receipt only after the ledger write lands (#17470).
+
+    A filed entry is skipped by the drain, so the CLI and doctor must also
+    pick it up directly. Never repair the spool on a read, nor write a stale
+    snapshot over a session that grew while we priced it.
+    """
+    from tortoise import capture_backlog
+    from tortoise import capture_spool as spool
+
+    try:
+        root = root or spool.spool_dir()
+        metas, _ = spool.list_spool_metas(root, repair=False)
+    except Exception:
+        return
+    records = None
+    for meta in metas:
+        receipt = meta.get("backlog_receipt")
+        if not isinstance(receipt, dict) or not (path := _pi_transcript(meta)):
+            continue
+        sid = meta["session_id"]
+        # One malformed entry or unavailable ledger must not block its peers.
+        with contextlib.suppress(Exception), capture_backlog.pi_receipt_lock():
+            if spool.read_spool_meta(root, sid) != meta:
+                continue
+            filing = _pi_filing(meta)
+            receipt = filing["backlog_receipt"]
+            if capture_backlog.pi_receipt_absorbed(filing):
+                continue
+            if records is None:
+                records = {r.get("session_id"): r for r in capture_backlog.sessions()}
+            prior = records.get(sid, {})
+            dest = _pi_backlog_destination(meta)
+            if prior.get("destination") and prior["destination"] != dest:
+                continue
+            if prior.get("status") != capture_backlog.STATUS_PROCESSED:
+                if receipt.get("confirmed") == "filed" or _import_receipt_for(sid).exists():
+                    if not prior or not capture_backlog.mark_processed(sid):
+                        continue
+                elif reason := _deferral_reason(receipt):
+                    turns = spool.read_spool_turns(root, sid)
+                    if not turns or spool.content_digest(turns) != meta.get("content_digest"):
+                        continue
+                    if not _record_backlog_deferral(
+                            session_id=sid, harness="pi", file_path=path, turns=turns,
+                            reason=reason, destination=dest, turn_digest=meta["content_digest"]):
+                        continue
+                else:
+                    continue
+            if spool.read_spool_meta(root, sid) == meta:
+                capture_backlog.absorb_pi_receipt(filing)
 
 
 def _capture_deferral_target(args, harness: str | None) -> tuple:
@@ -14103,6 +14187,8 @@ def _flush_backlog_offer(*, session_id: str,
     import time
 
     from tortoise import capture_backlog
+    if offer:
+        _reconcile_pi_backlog()
     _stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
     for _sid in {session_id, server_session_id}:
         if _sid:
@@ -14129,16 +14215,31 @@ def _cmd_sessions_backlog(args) -> int:
     from tortoise import capture_backlog
 
     now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    _reconcile_pi_backlog()
     state = capture_backlog.summary()
 
     if getattr(args, "forget", None):
-        # The deliberate way OUT of a record nothing can act on. A `session
-        # drain` deferral is recorded with NO transcript path (the spool keeps
-        # the turns, not the path), so `--process` can only skip it — and a
-        # record that inflates the pending count, the price and the `doctor`
-        # row while no command can clear it is a surface that cannot converge.
-        if not capture_backlog.forget(args.forget):
-            print(f"No saved-backlog record for {args.forget}.", file=sys.stderr)
+        from tortoise.capture_spool import PRIOR_META_ABSENT, _read_prior_meta, spool_dir
+
+        try:
+            with capture_backlog.pi_receipt_lock():
+                # The spool and ledger are independent atomic writes. Never announce
+                # a successful forget if the receipt could not be consumed.
+                known = state["not_processed"] + state["processed"]
+                if any(r.get("session_id") == args.forget and r.get("harness") == "pi" for r in known):
+                    meta, status = _read_prior_meta(spool_dir(), args.forget)
+                    filing = _pi_filing(meta) if meta and meta.get("backlog_receipt") else None
+                    if ((meta is None and status != PRIOR_META_ABSENT)
+                            or (filing and not capture_backlog.pi_receipt_absorbed(filing)
+                                and not capture_backlog.absorb_pi_receipt(filing))):
+                        print(f"Could not acknowledge the Pi capture receipt for {args.forget}. "
+                              "Check the local spool and ledger and retry.", file=sys.stderr)
+                        return 1
+                if not capture_backlog.forget(args.forget):
+                    print(f"No saved-backlog record for {args.forget}.", file=sys.stderr)
+                    return 1
+        except (OSError, TypeError, ValueError, AttributeError) as exc:
+            print(f"Could not update the saved backlog: {exc}", file=sys.stderr)
             return 1
         print(f"Dropped the saved-backlog record for {args.forget}.")
         return 0
@@ -14324,6 +14425,8 @@ def _process_saved_backlog(state: dict, *, decided_at: str) -> int:
             continue
         rc = _cmd_sessions_import(_argparse.Namespace(
             file=record.get("file"),
+            _backlog_destination=record.get("destination"),
+            _backlog_digest=record.get("turn_digest"),
             # The ledger may carry a harness the parsers spell differently
             # (`claude` for the Claude Code hook). Without this a backlog entry
             # written by the hook could never be processed — `parse_transcript`
@@ -14459,8 +14562,14 @@ def _cmd_sessions_import(args) -> int:
         print(f"Session file not found: {args.file}", file=_sys.stderr)
         _record_capture_error(harness, f"session file not found: {args.file}")
         return 1
+    expected = getattr(args, "_backlog_digest", None)
     try:
-        turns = parse_transcript(str(file_path), harness)
+        if expected and harness == "pi":
+            from tortoise.session_import.parsers import _walk_codex_records
+
+            turns = _walk_codex_records(file_path, role_key="pi", pi_capture=True)
+        else:
+            turns = parse_transcript(str(file_path), harness)
     except ValueError as e:
         print(f"parse failed: {e}", file=_sys.stderr)
         _record_capture_error(harness, f"parse failed: {e}")
@@ -14486,6 +14595,18 @@ def _cmd_sessions_import(args) -> int:
             f"conversation limit).",
             file=_sys.stderr,
         )
+
+    if expected:
+        from tortoise.capture_spool import content_digest
+        from tortoise.sdk import _capture_turn_window
+
+        # Price and transmit the same window. Never upload a replacement
+        # transcript or a new project's appended turns under a saved route.
+        turns = _capture_turn_window(turns)
+        if content_digest(turns) != expected:
+            print("The Pi transcript has changed. Review it before importing "
+                  "it explicitly.", file=_sys.stderr)
+            return 1
 
     if harness in ("hermes", "opencode"):
         # #2121/#2124: multi-session SQLite stores mutate as the harness runs,
@@ -14557,7 +14678,21 @@ def _cmd_sessions_import(args) -> int:
                               session_id=session_id)
         return 1
 
-    _destination_import = _capture_destination_for(_routing_import, config=_config)
+    _destination_import = _capture_destination_for(_routing_import, api_url, config=_config)
+    frozen = getattr(args, "_backlog_destination", None)
+    if frozen is not None:
+        from tortoise.capture_spool import destination_key, key_fingerprint
+
+        # The backlog is machine-wide. A later --process from another project
+        # must not send this Pi transcript to its current graph or credential.
+        fp = frozen.get("credential_fingerprint") if isinstance(frozen, dict) else None
+        if (not _destination_import
+                or destination_key(frozen) != destination_key(_destination_import)
+                or _destination_headers_for(frozen) != _destination_headers_for(_destination_import)
+                or (fp and fp != key_fingerprint(api_key))):
+            print(f"Cannot re-capture {session_id} here. Run sessions backlog "
+                  "--process with the original project and credentials.", file=_sys.stderr)
+            return 1
 
     def _spool_if_retryable(status: int | None, detail: str) -> None:
         """Park the turns in the DURABLE SPOOL unless the refusal is TERMINAL.
@@ -14858,6 +14993,13 @@ def _cmd_sessions_import(args) -> int:
     # failure surface for a capture whose turn mutation already happened, so it
     # is reported below and then deferred (no receipt) rather than treated as a
     # completed import.
+    from tortoise.capture_spool import outcome_unrecorded
+
+    if expected and outcome_unrecorded(result):
+        # Hosted intake may only have queued the Pi replay. A receipt now
+        # would prevent any retry if the queued extraction fails.
+        print("Pi import accepted, extraction outcome still unknown.", file=_sys.stderr)
+        return 0
     _degraded_body = _degraded_extraction(result)
     if result.get("errors") or result.get("warnings") or _degraded_body:
         print("import warnings: " + str(
@@ -20221,6 +20363,7 @@ def _cmd_doctor(args):
     # so a clean environment's doctor output is byte-identical.
     try:
         from tortoise import capture_backlog
+        _reconcile_pi_backlog()
         _backlog_state = capture_backlog.summary()
         _backlog_rec = capture_backlog.recommendation(_backlog_state)
         if _backlog_rec:

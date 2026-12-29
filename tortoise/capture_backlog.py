@@ -332,15 +332,54 @@ def estimate_units(conversation: list[dict] | None) -> int | None:
         return None
 
 
+@contextlib.contextmanager
+def pi_receipt_lock():
+    """Serialize Pi receipt consumption and --forget across local CLI processes."""
+    directory = backlog_dir() / "pi-receipts"
+    directory.mkdir(parents=True, exist_ok=True)
+    with (directory / ".lock").open("a+b") as handle:
+        if os.name == "nt":
+            import msvcrt
+
+            handle.seek(0)
+            msvcrt.locking(handle.fileno(), msvcrt.LK_LOCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(handle, fcntl.LOCK_EX)
+        yield  # Closing the file releases the lock, even on exception.
+
+
+def _pi_receipt_path(meta: dict) -> Path:
+    # One acknowledgment per session, separate from both the session records
+    # and the live spool. No transcript, path or credential survives --forget.
+    return backlog_dir() / "pi-receipts" / _session_path(meta["session_id"]).name
+
+
+def _pi_receipt_id(meta: dict) -> str:
+    payload = [meta.get("backlog_key"), meta["backlog_receipt"]]
+    return hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
+
+
+def pi_receipt_absorbed(meta: dict) -> bool:
+    ack = _read_json(_pi_receipt_path(meta))
+    return bool(ack and ack.get("receipt") == _pi_receipt_id(meta))
+
+
+def absorb_pi_receipt(meta: dict) -> bool:
+    """Remember the specific filing across --forget without rewriting Pi's spool."""
+    return _write_json(_pi_receipt_path(meta), {"receipt": _pi_receipt_id(meta)})
+
+
 def record_not_processed(*, session_id: str, harness: str | None = None,
                          file: str | None = None, turns: int = 0,
                          estimate: int | None = 0, reason: str | None = None,
+                         destination: dict | None = None, turn_digest: str | None = None,
                          recorded_at: str | None = None) -> bool:
     """Record that ``session_id`` was captured STORE-ONLY — never extracted.
 
-    Called from the two deferral points (``sessions import`` and
-    ``session capture``) at the moment the server's receipt says the capture
-    stored its turns and skipped extraction.
+    Called on a store-only receipt, including a Pi receipt picked up from
+    the shared spool. Keep its frozen destination even after spool eviction.
 
     IDEMPOTENT AND MONOTONIC: an existing ``processed`` record is never
     downgraded back to ``not-processed``.  A later store-only re-capture of a
@@ -355,6 +394,11 @@ def record_not_processed(*, session_id: str, harness: str | None = None,
         path = _existing_path(session_id)
         existing = _read_json(path)
         if existing and existing.get("status") == STATUS_PROCESSED:
+            return False
+        # Never attach a new project's transcript to an older frozen route.
+        frozen = (existing or {}).get("destination")
+        if (frozen and destination != frozen
+                and (destination or (file and str(file) != existing.get("file")))):
             return False
         record = {
             "session_id": str(session_id),
@@ -375,6 +419,11 @@ def record_not_processed(*, session_id: str, harness: str | None = None,
             "reason": reason,
             "recorded_at": recorded_at,
         }
+        if frozen or destination:
+            record["destination"] = frozen or destination
+        digest = turn_digest or (existing or {}).get("turn_digest")
+        if digest:
+            record["turn_digest"] = digest
         if existing and existing.get("processed_at"):
             # Preserve the historical processed facts on a re-record (only
             # reachable if a caller explicitly re-recorded after a keyless

@@ -1,4 +1,4 @@
-// tortoise-hook-version: 46
+// tortoise-hook-version: 47
 // tortoise-capture — the in-repo Pi capture extension (#3575, #1727 T1).
 //
 // The `tortoise-hook-version` marker above is the install-contract generation
@@ -2061,6 +2061,17 @@ export interface SpoolMeta {
   session_id: string;
   harness: string;
   source: string;
+  /** Local only. Python needs the actual Pi JSONL for sessions backlog --process. */
+  transcript_path?: string;
+  /** Pending evidence for Python's _deferral_reason, never a price or a ledger row. */
+  backlog_key?: string;
+  backlog_receipt?: {
+    extraction_mode?: string;
+    errors?: true;
+    confirmed?: "filed";
+    // Replay warnings are candidates until classified by Python.
+    warning_keys?: Record<string, string>;
+  };
   machine_id: string;
   model?: string;
   /** #3516 §B: the PRODUCER lane ('hook'). Set-only-when-present, carried
@@ -2175,6 +2186,7 @@ export interface DiscardRecord {
 
 export interface SpoolSnapshot {
   sessionId: string;
+  transcriptPath?: string;
   turns: Turn[];
   source: string;
   machineId: string;
@@ -4050,6 +4062,7 @@ export function writeSpoolEntry(
   // identical writes).
   const sameContent =
     prior !== undefined &&
+    (!snapshot.transcriptPath || snapshot.transcriptPath === prior.transcript_path) &&
     storedMatches &&
     destinationKey(metaDestination(prior)) === destinationKey(destination) &&
     prior.content_digest === newDigest &&
@@ -4243,6 +4256,9 @@ export function writeSpoolEntry(
     session_id: snapshot.sessionId,
     harness: HARNESS,
     source: snapshot.source,
+    transcript_path: snapshot.transcriptPath || prior?.transcript_path,
+    backlog_receipt: prior?.backlog_receipt,
+    backlog_key: prior?.backlog_key,
     machine_id: snapshot.machineId,
     ...(snapshot.model ? { model: snapshot.model } : {}),
     ...(lane ? { capture_lane: lane } : {}),
@@ -5633,6 +5649,43 @@ export function rearmPolicyParkedEntries(
 const UNRECORDED_OUTCOME_KEY = "extraction_outcome";
 const UNRECORDED_OUTCOME_VALUE = "unknown";
 
+// Keep only the receipt fields Python needs, in the same CAS as filed_key.
+// A plain replay says nothing about a previous deferral. In particular it
+// must not erase one while the user resumes a session before running doctor.
+function rememberBacklogReceipt(meta: SpoolMeta, body: unknown): void {
+  if (meta.harness !== HARNESS || !body || typeof body !== "object" ||
+      outcomeUnrecorded(body)) return;
+  const { extraction_mode, errors, warnings, extracted, confirmed } = body as Record<string, unknown>;
+  const mode = typeof extraction_mode === "string" ? extraction_mode : undefined;
+  const failed = Array.isArray(errors) && errors.length > 0;
+  const notices = Array.isArray(warnings)
+    ? warnings.filter((w): w is string => typeof w === "string") : [];
+  if (failed || ["no-provider", "extraction-disabled", "error", "empty"].includes(mode ?? "")) {
+    meta.backlog_receipt = {
+      ...(mode && { extraction_mode: mode }),
+      ...(failed && { errors: true }),
+    };
+  } else if (extractionObserved(extracted) || confirmed === "filed") {
+    // The earlier deferral may already be in the ledger. A positive
+    // receipt retires it on the next read, without creating a new row.
+    meta.backlog_receipt = { confirmed: "filed" };
+  } else if (notices.length) {
+    // Python owns the exact warning strings. Keep the earlier reason as
+    // well, so an unrelated warning cannot erase a pending deferral.
+    const receipt = meta.backlog_receipt ??= {};
+    receipt.warning_keys = {
+      ...receipt.warning_keys,
+      ...Object.fromEntries(notices.map(w => [w, meta.capture_key])),
+    };
+    return;
+  } else {
+    return;
+  }
+  // The receipt belongs to this POST, even after a subsequent snapshot
+  // changes capture_key. Merely growing a session cannot undo --forget.
+  meta.backlog_key = meta.capture_key;
+}
+
 /**
  * The `confirmed` verdicts that mean the capture's ending is settled, so a marker
  * standing over one of them is stale.
@@ -6120,19 +6173,19 @@ function servedTurnsAreOurCapture(
   return true;
 }
 
-/** #12603: the confirm-on-refusal read's three answers. See
+/** #12603: the confirm-on-refusal read's answers. See
  *  `refusalOutcomeVerdict`. */
-export type RefusalOutcomeVerdict = "unrecorded" | "recorded" | "inconclusive";
+export type RefusalOutcomeVerdict = "unrecorded" | "recorded" | "extracted" | "inconclusive";
 
 /**
  * #12603: after a RETRYABLE refusal, what did the server RECORD about extraction
- * for the capture we just posted? Three-valued, and both directions read it:
+ * for the capture we just posted?
  *
  * - `"unrecorded"` — an explicit `extraction.outcome_known === false` over a
  *   turn-matched read. STAMPS.
- * - `"recorded"` — a turn-matched read that proves an outcome exists: an
- *   integer `extracted >= 1` (`_extraction_verdict`'s `FILED`), or an explicit
- *   `outcome_known === true` (its `UNEXTRACTED`). CLEARS.
+ * - `"extracted"` — matching turns with points. Clears both traces.
+ * - `"recorded"` — matching turns with an explicit `outcome_known === true`.
+ *   Clears only the unknown-outcome trace.
  * - `"inconclusive"` — anything else (no/unreadable body, turn mismatch,
  *   missing or non-boolean `outcome_known`). Decides NOTHING.
  *
@@ -6236,7 +6289,7 @@ async function refusalOutcomeVerdict(
   // directions cannot drift; its one documented divergence from
   // `session_extracted` (a float-spelled count) is stated where it lives.
   if (extractionObserved((detail as Record<string, unknown>).extracted)) {
-    return "recorded";
+    return "extracted";
   }
   const block = (detail as Record<string, unknown>).extraction;
   if (!block || typeof block !== "object" || Array.isArray(block)) {
@@ -6774,6 +6827,7 @@ async function flushSpoolPass(
           } else if (outcomeRecorded(res.body)) {
             delete onDisk[UNRECORDED_OUTCOME_KEY];
           }
+          rememberBacklogReceipt(onDisk, res.body);
           writeMeta(dir, onDisk);
         }
         // else: the posted content WAS filed; the entry keeps the newer turns
@@ -6992,8 +7046,9 @@ async function flushSpoolPass(
       // which records nothing).
       if (verdict === "unrecorded") {
         pending[UNRECORDED_OUTCOME_KEY] = UNRECORDED_OUTCOME_VALUE;
-      } else if (verdict === "recorded") {
+      } else if (verdict === "recorded" || verdict === "extracted") {
         delete pending[UNRECORDED_OUTCOME_KEY];
+        if (verdict === "extracted") rememberBacklogReceipt(pending, { confirmed: "filed" });
       }
       writeMeta(dir, pending);
       summary.deferred += 1;
@@ -9766,6 +9821,7 @@ export default function tortoiseCapture(pi: ExtensionAPI, deps: CaptureDeps = {}
           sessionId,
           turns,
           source: sourceName(sessionFile),
+          transcriptPath: sessionFile ? pythonResolve(sessionFile) : undefined,
           machineId: deriveMachineId(),
           model: modelLabel(ctx?.model),
           // #3516 §B: this IS the in-process hook, so the entry it spools

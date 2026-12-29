@@ -2184,7 +2184,8 @@ def _parse_turns(data: bytes) -> list[dict]:
     """The tolerant decode + per-line filter — ONE reading for both states."""
     text = data.decode("utf-8", errors="replace")
     turns: list[dict] = []
-    for line in text.splitlines():
+    # JSONL uses LF. U+2028, U+2029 and U+0085 are legal inside a turn.
+    for line in text.split("\n"):
         if not line.strip():
             continue
         try:
@@ -4237,6 +4238,12 @@ def write_spool_entry(
     # a body this leg would clear on too.
     if (prior or {}).get(UNRECORDED_OUTCOME_KEY) == UNRECORDED_OUTCOME_VALUE:
         meta[UNRECORDED_OUTCOME_KEY] = UNRECORDED_OUTCOME_VALUE
+    # #17470: a Python re-snapshot can race the next backlog read. Carry
+    # Pi's local-only handoff across growth just as the extension does.
+    if prior and prior.get("harness") == meta["harness"] == "pi":
+        for field in ("transcript_path", "backlog_receipt", "backlog_key"):
+            if field in prior:
+                meta[field] = prior[field]
     # Set-only-when-present, FIRST-WRITER-WINS, and — unlike `model` below,
     # which is never carried forward — carried forward across snapshots. The
     # `prior` lane wins when both are set, so a later snapshot can only FILL IN
@@ -6849,6 +6856,35 @@ def _clear_breadcrumb_for(harness: str | None, session_id: str | None) -> None:
         return
 
 
+def _remember_pi_receipt(fresh: dict, body: dict, posted_key: str) -> None:
+    """Mirror rememberBacklogReceipt in the same guarded write as filed_key.
+
+    The drain summary also contains responses for snapshots superseded
+    during a POST. Only this write can associate a response with its turns.
+    """
+    mode = body.get("extraction_mode")
+    if body.get("errors") or mode in ("no-provider", "extraction-disabled", "error", "empty"):
+        receipt = {}
+        if isinstance(mode, str):
+            receipt["extraction_mode"] = mode
+        if body.get("errors"):
+            receipt["errors"] = True
+        fresh["backlog_receipt"] = receipt
+    elif outcome_recorded(body) and body.get("confirmed") != "unextracted":
+        fresh["backlog_receipt"] = {"confirmed": "filed"}
+    else:
+        warnings = body.get("warnings")
+        if isinstance(warnings, list) and warnings:
+            prior = fresh.get("backlog_receipt")
+            receipt = dict(prior) if isinstance(prior, dict) else {}
+            keys = receipt.get("warning_keys")
+            keys = dict(keys) if isinstance(keys, dict) else {}
+            keys.update({w: posted_key for w in warnings if isinstance(w, str)})
+            fresh["backlog_receipt"] = {**receipt, "warning_keys": keys}
+        return
+    fresh["backlog_key"] = posted_key
+
+
 def _flush_one(root: Path, meta: dict, sid: str, summary: FlushSummary, post: PostFn,
                now_ms: float, only_session_id: str | None,
                exclude_session_id: str | None, bounds: Bounds,
@@ -7192,6 +7228,9 @@ def _flush_one(root: Path, meta: dict, sid: str, summary: FlushSummary, post: Po
                 fresh[UNRECORDED_OUTCOME_KEY] = UNRECORDED_OUTCOME_VALUE
             elif outcome_recorded(outcome.body):
                 fresh.pop(UNRECORDED_OUTCOME_KEY, None)
+            if (not unrecorded and fresh.get("harness") == "pi"
+                    and fresh.get("transcript_path") and isinstance(outcome.body, dict)):
+                _remember_pi_receipt(fresh, outcome.body, posted_key)
             _write_meta(root, fresh)
         elif isinstance(outcome, _ConfirmedWhileDisabled) and fresh is not None and not _entry_is_filed(fresh):
             # The prior chat was confirmed durable by GET, but the POST returned

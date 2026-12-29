@@ -134,7 +134,7 @@ def _text_from_parts(parts) -> str:
     return " ".join(t for t in out if t).strip()
 
 
-def _walk_codex_records(path: Path, *, role_key: str) -> list[dict]:
+def _walk_codex_records(path: Path, *, role_key: str, pi_capture: bool = False) -> list[dict]:
     """Shared JSONL walk for the JSONL session stores.
 
     ``role_key`` selects where the message role lives (codex: the payload's
@@ -146,7 +146,8 @@ def _walk_codex_records(path: Path, *, role_key: str) -> list[dict]:
     """
     turns: list[dict] = []
     try:
-        lines = path.read_text(encoding="utf-8").splitlines()
+        raw = path.read_text(encoding="utf-8")
+        lines = raw.split("\n") if pi_capture else raw.splitlines()
     except (OSError, UnicodeDecodeError) as e:
         raise ValueError(f"cannot read session file {path}: {e}") from e
     for lineno, line in enumerate(lines, 1):
@@ -161,7 +162,17 @@ def _walk_codex_records(path: Path, *, role_key: str) -> list[dict]:
         role, content = _role_content(rec, role_key)
         if role not in _KEEP_ROLES:
             continue
-        text = _text_from_parts(content)
+        if pi_capture:
+            from tortoise.consent_token import _JS_TRIM_WHITESPACE
+
+            # Match Pi's flattenContent and JS trim before clipping. Trimming
+            # each part changes the length marker on long multipart turns.
+            if isinstance(content, list):
+                content = "\n".join(part["text"] for part in content
+                                    if isinstance(part, dict) and isinstance(part.get("text"), str))
+            text = content.strip(_JS_TRIM_WHITESPACE) if isinstance(content, str) else ""
+        else:
+            text = _text_from_parts(content)
         if not text:
             continue
         turns.append({"role": role, "content": text})
