@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import fcntl
 import json
+import os
 import subprocess
 import sys
 import time
@@ -557,6 +558,27 @@ def test_the_tools_own_artifacts_are_not_listed_as_lane_changes(wt: Path) -> Non
     assert "a.txt" not in files_section, "a.txt is unmodified against the base"
     assert REPORT_NAME not in files_section, "the report must not list itself"
     assert ".worktree-report" not in files_section, "its own state is not a lane change"
+
+
+def test_published_files_keep_a_readable_mode(wt: Path) -> None:
+    """Atomic publication must not narrow the artifacts to owner-only (#7957 H2).
+
+    mkstemp creates 0o600 and `os.replace` carries that mode onto the published path,
+    so a non-owner reader that could read the pre-change 0o644 report would fail later.
+    """
+    old_umask = os.umask(0o022)
+    try:
+        assert tool(wt, "init").returncode == 0
+    finally:
+        os.umask(old_umask)
+    for rel in (REPORT_NAME, STATE_REL):
+        assert (wt / rel).stat().st_mode & 0o777 == 0o644, rel
+
+    # An overwrite keeps the mode the file already had, as Path.write_text did.
+    markdown = wt / REPORT_NAME
+    markdown.chmod(0o640)
+    assert tool(wt, "write").returncode == 0
+    assert markdown.stat().st_mode & 0o777 == 0o640
 
 
 def test_overlapping_publication_omits_temporary_files(

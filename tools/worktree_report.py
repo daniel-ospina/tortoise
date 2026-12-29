@@ -114,7 +114,6 @@ import json
 import os
 import re
 import subprocess
-import tempfile
 import time
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -323,11 +322,28 @@ def _state_lock(wt: Path) -> Iterator[None]:
 
 
 def _atomic_write(path: Path, text: str) -> None:
-    with tempfile.NamedTemporaryFile(
-        mode="w", encoding="utf-8", prefix=TMP_PREFIX, dir=path.parent, delete=False
-    ) as f:
-        tmp = Path(f.name)
+    # mkstemp creates 0o600, and os.replace would make that the published file's mode
+    # — narrowing an artifact Path.write_text left readable (#7957 H2). Create the temp
+    # with 0o666 so the kernel applies the umask, and keep an existing file's mode.
+    try:
+        existing_mode: int | None = path.stat().st_mode & 0o777
+    except FileNotFoundError:
+        existing_mode = None
+    fd = -1
+    tmp = Path()
+    for seq in range(8):
+        tmp = path.parent / f"{TMP_PREFIX}{path.name}.{os.getpid()}.{seq}"
         try:
+            fd = os.open(tmp, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o666)
+            break
+        except FileExistsError:
+            continue
+    if fd < 0:
+        raise FileExistsError(f"could not create a unique temp beside {path}")
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        try:
+            if existing_mode is not None:
+                os.fchmod(f.fileno(), existing_mode)
             f.write(text)
             f.flush()
             os.fsync(f.fileno())
