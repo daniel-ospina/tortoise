@@ -12244,6 +12244,15 @@ def _point_dedup_kind(kind: str, stored_kind: object) -> str | None:
     return lookup
 
 
+class _PointKeyReplay:
+    """Per-item decisions from the ordered point replay used by terminal validation."""
+
+    def __init__(self) -> None:
+        self.content_fold_keys: dict[int, bool] = {}
+        self.moved_key_hits: dict[int, bool] = {}
+        self.changed_content: dict[int, tuple[str | None, bool, frozenset[str]]] = {}
+
+
 def _item_dedup_kind(item: dict) -> str | None:
     return _point_dedup_kind(_item_point_kind(item), _item_stored_point_kind(item))
 
@@ -48174,7 +48183,7 @@ class TortoiseSDK:
 
     def _check_endpoints(self, bundle: dict, violations: list[dict],
                          effective_routes: list[str] | None = None, *,
-                         content_fold_keys: dict[int, bool]) -> None:
+                         key_replay: _PointKeyReplay) -> None:
         """Check 3 (endpoint half) — typed endpoints (external + bundle-local,
         cycle-2) and the direct-edge terminal-status guard (cycle-3, refined
         cycle-17/18). A connection endpoint must carry one of the four
@@ -49451,7 +49460,6 @@ class TortoiseSDK:
             # all: computing it after the leg refused bundles the writer commits,
             # for a fold onto a terminal point the item would never touch
             # (#9819 review P2).
-            _key_folds_here = False
             if _has_pkey and pkind is not None:
                 holders, holder = self._key_holder_state(pkind, pkey)
                 if holder:
@@ -49491,32 +49499,11 @@ class TortoiseSDK:
                                    f"(#8400)",
                     })
                     continue
-                if holders:
-                    # A key HIT means the writer folds onto an existing point and
-                    # the declared status is popped before the dedup branch is
-                    # taken — so this item does not MINT anything terminal, and
-                    # later items under the key land on that live holder. The
-                    # writer never reaches its content leg on a key hit (#6110),
-                    # so no content check runs here either.
-                    continue
-                # …and the IN-BUNDLE holder is the same fact one snapshot
-                # later. `minted_keys` records the (effective kind, key) pair an
-                # EARLIER item's write applied, which is exactly what this item's
-                # key-first resolution lands on — but the graph read above is a
-                # snapshot taken before ANY item was written, so `holders` is
-                # empty and the `continue` there cannot fire. Judging the CONTENT
-                # identity of a key-folded item refused bundles the writer
-                # COMMITS: points[0] mints (K, content X); points[1] re-uses K and
-                # its content matches a STANDING terminal point, but
-                # `create_point` folds it by KEY and never reaches content, so
-                # that terminal point is never touched (#9819 review P2). The
-                # remediation the content leg printed ("mint OUTSIDE the bundle
-                # with DIFFERENT content") is wrong advice for this shape.
-                # ⚠️ AFTER the `minted_terminal` arm above, never before it: a
-                # key an earlier item minted TERMINAL is a real fold onto a
-                # terminal node and stays refused.
-                _key_folds_here = (pkind, pkey) in minted_keys
-                if _key_folds_here:
+                # An earlier fold can clear a committed key or move a key
+                # adopted in this bundle to another kind. For those identities,
+                # use the remaining holders at this item, after both terminal
+                # checks. Otherwise retain the conservative duplicate policy.
+                if key_replay.moved_key_hits.get(j, bool(holders) or (pkind, pkey) in minted_keys):
                     continue
             # ── #9819: the CONTENT identity half of the same point-write
             # prediction. Reached when the item carries NO key, or its key is a
@@ -49558,8 +49545,11 @@ class TortoiseSDK:
                 _mints = True
             elif isinstance(content, str):
                 _content_id = _content_hash(content)
-                chit, _mints, _fold_keys = _content_candidate_resolution(
-                    _content_cands, content, pkind)
+                if j in key_replay.changed_content:
+                    chit, _mints, _fold_keys = key_replay.changed_content[j]
+                else:
+                    chit, _mints, _fold_keys = _content_candidate_resolution(
+                        _content_cands, content, pkind)
                 if chit:
                     violations.append({
                         "section": "points", "index": j,
@@ -49612,14 +49602,8 @@ class TortoiseSDK:
             # content FOLDS onto that node and mints nothing. FIRST WRITER WINS
             # (`minted_content`), exactly as the key simulation does: the
             # record below must describe the write, not the graph read.
-            # ⛔ …and the writer's order is KEY FIRST. An item whose key an
-            # earlier item of THIS bundle minted folds onto that node by key,
-            # never reaches its content leg, and therefore mints nothing on the
-            # CONTENT axis. Recording it was a phantom mint on BOTH axes — the
-            # fail-open above and its mirror over-reject. `_key_folds_here` is
-            # settled in the KEY leg above (which is also where such an item
-            # skips this leg entirely); it is read — never recomputed — here so
-            # the two decisions cannot drift.
+            # Key-first hits already continued above, so only a content
+            # fold or a mint can reach this point.
             # ⛔ A key that is FREE among the records is NOT a key this item
             # WRITES (#9819 review P1). Those come apart on exactly one shape,
             # and the writer's own code names it: the key is free, the CONTENT
@@ -49658,16 +49642,19 @@ class TortoiseSDK:
             # earlier mints, so a keyless sibling cannot hide a conflict.
             # A paraphrase can fold despite a hash miss. The ordered replay
             # records these folds even when the caller supplied no key.
-            _no_exact_match = _mints and (pkind, _content_id) not in minted_content
-            _mints_here = _no_exact_match and not _key_folds_here and j not in content_fold_keys
+            _no_exact_match = _mints and (
+                j in key_replay.changed_content or (pkind, _content_id) not in minted_content)
+            _mints_here = _no_exact_match and j not in key_replay.content_fold_keys
             _key_writes_here = False
-            if (_has_pkey and not _key_folds_here and mkind is not None
-                    and content_fold_keys.get(j, True)):
+            if (_has_pkey and mkind is not None
+                    and key_replay.content_fold_keys.get(j, True)):
                 if _no_exact_match or not isinstance(content, str):
                     # A key adopted via an alias belongs to the matched point,
                     # never to a future mint of the incoming text.
                     _key_writes_here = True
                 else:
+                    if j in key_replay.changed_content:
+                        content_target_keys[(pkind, _content_id)] = set()
                     _live = content_target_keys.setdefault((pkind, _content_id), set())
                     _live.update(_fold_keys)
                     _key_writes_here = all(k == pkey for k in _live)
@@ -49939,7 +49926,7 @@ class TortoiseSDK:
         violations: list[dict] | None = None,
         _reserved_point_ids: dict[int, str] | None = None,
         _replay_through: int = -1,
-        _content_fold_keys: dict[int, bool] | None = None,
+        _key_replay: _PointKeyReplay | None = None,
     ) -> dict[str, tuple[str, str]]:
         """Map connection endpoint strings to resolved node/mint identities.
 
@@ -50096,7 +50083,9 @@ class TortoiseSDK:
         last_point_idx = max(last_point_ref_idx, _replay_through)
 
         parsed_points: list[dict[str, Any]] = []
-        mut_keys = {"pointKind", "content", *_kind_aliases}
+        # Changing operator eligibility can also remove a hashed candidate
+        # and expose a hashless sibling, even with no kind or text edit.
+        mut_keys = {"pointKind", "content", "is_operator", "op_type", *_kind_aliases}
         has_padded_key = False
         for idx, item in enumerate(points_items[: last_point_idx + 1]):
             if not isinstance(item, dict):
@@ -50305,7 +50294,7 @@ class TortoiseSDK:
                 "n.status, n.aliases, n.updatedAt, n.outdated, n.is_operator, n.op_type, "
                 "n.credibility, n.baseline_set, n.baseline_system_default, "
                 "n.baseline_source, n.tags, n.externalCoordinate, n.connectorId, n.orgId, n.graphId, "
-                "n.aliasSources",
+                f"n.aliasSources, {_terminal_expression('n')} AS term",
                 params={"ids": loaded_pids},
             ).result_set
             if loaded_pids
@@ -50396,7 +50385,13 @@ class TortoiseSDK:
                 if str(_rst or "").strip().lower() in _TERMINAL_STATUSES or bool(_rout):
                     terminal_point_ids.add(_pid)
 
+        def _plain_point(flag: object, op_type: object) -> bool:
+            # Same predicate as _dedup_match_clauses, including legacy rows.
+            return flag is False or (flag is None and op_type is None)
+
+        operator_fields: dict[tuple[str, Any], tuple[Any, Any]] = {}
         non_op_sibling_rows: list[tuple[Any, ...]] = []
+        terminal_rows: set[tuple[str, int]] = set()
         for _r in (*hash_rows, *fallback_rows, *key_rows, *paraphrase_rows):
             _note_physical_row(_r)
         for _r in sibling_rows:
@@ -50405,6 +50400,8 @@ class TortoiseSDK:
                 _s_nid = int(_r[0])
                 _s_pid = _r[1]
                 point_alias_sources[_s_nid] = _r[21]
+                if _r[22]:
+                    terminal_rows.add(("graph", _s_nid))
                 _prev_m = point_primary_meta_nid.get(_s_pid)
                 if _prev_m is None or _s_nid < _prev_m:
                     point_primary_meta_nid[_s_pid] = _s_nid
@@ -50420,7 +50417,8 @@ class TortoiseSDK:
                         list(_raw_t) if isinstance(_raw_t, (list, tuple)) else _raw_t
                     )
             _is_op, _op_type = _r[10], _r[11]
-            if (_is_op is None or _is_op is False) and (_op_type is None or _is_op is False):
+            if _plain_point(_is_op, _op_type):
+                operator_fields[("graph", int(_r[0]))] = (_is_op, _op_type)
                 non_op_sibling_rows.append(tuple(_r[:10]))
 
         all_loaded_rows = (
@@ -50452,6 +50450,8 @@ class TortoiseSDK:
         node_paraphrase: dict[tuple[str, Any], list[Any]] = {}
         tokens_by_id: dict[str, list[tuple[str, Any]]] = {}
         key_holders: dict[tuple[str, str], set[tuple[str, Any]]] = {}
+        moved_keys: set[tuple[str, str]] = set()
+        changed_content: set[tuple[str, str]] = set()
         content_holders: dict[tuple[str, str], set[tuple[str, Any]]] = {}
         minted_explicit_ids: set[str] = set()
         reserved_generated_ids: set[str] = set()
@@ -50516,6 +50516,21 @@ class TortoiseSDK:
             prev = node_state.get(token)
             if prev is not None:
                 old_kind, old_sk, old_ch, _old_hh = prev
+                # Normal adoption is already simulated by the terminal guard.
+                # A key leaving its old scope invalidates that snapshot.
+                if old_kind != new_kind or (old_sk and old_sk != new_sk):
+                    if old_kind is not None and old_ch is not None:
+                        changed_content.add((old_kind, old_ch))
+                    if new_kind is not None and new_ch is not None:
+                        changed_content.add((new_kind, new_ch))
+                    if old_kind is not None and old_sk:
+                        moved_keys.add((old_kind, _key_seek_term(old_sk)))
+                    # A fold can adopt a key and change kind in one update.
+                    # Check that key in both scopes, even on a keyless holder.
+                    if new_sk:
+                        for scope in (old_kind, new_kind):
+                            if scope is not None:
+                                moved_keys.add((scope, _key_seek_term(new_sk)))
                 if isinstance(old_kind, str):
                     old_bkey = _bucket_key_of(old_sk)
                     if old_bkey is not None:
@@ -50610,7 +50625,9 @@ class TortoiseSDK:
                     else [tok]
                 )
                 if (
-                    (
+                    (_scope_vis is not None
+                     and not _scope_id_visible(node_paraphrase[tok][4], _scope_vis))
+                    or (
                         resolved[0] == "id"
                         and isinstance(resolved[1], str)
                         and resolved[1] in terminal_point_ids
@@ -50621,10 +50638,10 @@ class TortoiseSDK:
                         for t_tok in targets
                     )
                 ):
-                    # The fold still consumed this item, but a terminal or
-                    # outdated holder cannot adopt the supplied key.
-                    if by_content and _content_fold_keys is not None:
-                        _content_fold_keys[_idx] = False
+                    # The fold still consumed this item, but update_point
+                    # cannot change a hidden, terminal or outdated holder.
+                    if by_content and _key_replay is not None:
+                        _key_replay.content_fold_keys[_idx] = False
                     return
                 pid_key = (
                     resolved[1]
@@ -50682,8 +50699,8 @@ class TortoiseSDK:
                     _cred_label = None
                 # Leave key-first matches to the terminal guard: it considers
                 # all possible earlier holders when duplicate rows disagree.
-                if by_content and _content_fold_keys is not None:
-                    _content_fold_keys[_idx] = "key" in upd_base
+                if by_content and _key_replay is not None:
+                    _key_replay.content_fold_keys[_idx] = "key" in upd_base
                 word_applied = False
                 if _cred_label is not None and isinstance(pid_key, str) and pid_key:
                     _c_info = point_primary_cred.get(pid_key)
@@ -50760,6 +50777,14 @@ class TortoiseSDK:
                         if "pointKind" in upd_base
                         else cur_kind
                     )
+                    if "is_operator" in upd_base or "op_type" in upd_base:
+                        flag, op = operator_fields.get(target_tok, (False, None))
+                        flag = upd_base.get("is_operator", flag)
+                        op = upd_base.get("op_type", op)
+                        operator_fields[target_tok] = (flag, op)
+                        if not _plain_point(flag, op):
+                            # No dedup kind can address an operator.
+                            new_kind = None
                     new_sk = (
                         (
                             upd_base["key"]
@@ -50798,6 +50823,8 @@ class TortoiseSDK:
             token: tuple[str, Any] | None = None
             if folds and has_key:
                 token = _pick_key_holder(pkind, supplied_key)
+                if _key_replay is not None and (pkind, _key_seek_term(supplied_key)) in moved_keys:
+                    _key_replay.moved_key_hits[idx] = token is not None
                 if token is not None:
                     _apply_fold_update(token)
                     if isinstance(ref, str) and ref and ref in names:
@@ -50806,6 +50833,18 @@ class TortoiseSDK:
 
             if token is None and folds and has_content and ch is not None:
                 token = _pick_content_holder((pkind, ch))
+                if _key_replay is not None and (pkind, ch) in changed_content:
+                    # A migration can expose a hashless terminal sibling. Use
+                    # every remaining holder in the writer's winning hash tier.
+                    tier = [] if token is None else [
+                        t for t in content_holders[(pkind, ch)]
+                        if node_state[t][3] == node_state[token][3]
+                    ]
+                    _key_replay.changed_content[idx] = (
+                        next((node_resolved[t][1] for t in tier if t in terminal_rows), None),
+                        not tier,
+                        frozenset(node_state[t][1] for t in tier if node_state[t][1]),
+                    )
 
             if (
                 token is None
@@ -50956,7 +50995,9 @@ class TortoiseSDK:
                     (1, idx),
                     sim.get("aliasSources"),
                 ]
-                _set_node_state(token, mkind, stored_key_mint, ch, True)
+                operator_fields[token] = (sim.get("is_operator", False), sim.get("op_type"))
+                eligible_kind = mkind if _plain_point(*operator_fields[token]) else None
+                _set_node_state(token, eligible_kind, stored_key_mint, ch, True)
 
             if isinstance(ref, str) and ref and ref in names:
                 out[ref] = node_resolved[token]
@@ -51561,7 +51602,7 @@ class TortoiseSDK:
     def _check_duplicates(self, bundle: dict, violations: list[dict],
                           effective_routes: list[str] | None = None,
                           *,
-                          content_fold_keys: dict[int, bool],
+                          key_replay: _PointKeyReplay,
                           _reserved_point_ids: dict[int, str] | None = None,
                           ) -> dict[str, tuple[str, str]]:
         """Check 7 — intra-bundle duplicate connections (§5.2.7).
@@ -51583,7 +51624,8 @@ class TortoiseSDK:
         """
         replay_through = -1
         last_use: dict[tuple[str, str, str], int] = {}
-        for p_idx, p_item in enumerate(bundle.get("points") or []):
+        points = bundle.get("points") or []
+        for p_idx, p_item in enumerate(points):
             if not isinstance(p_item, dict):
                 continue
             has_pid, pid_val = _item_prop_at_depth(p_item, "id", 1)
@@ -51593,7 +51635,24 @@ class TortoiseSDK:
             # miss alone cannot tell the terminal guard whether they minted.
             kind = _item_dedup_kind(p_item)
             if kind is not None:
-                for axis, value in (("key", _item_dedup_key(p_item)),
+                # A clear need not name the old key. The update-only props
+                # layer can move a holder out of both its key and content
+                # scopes. Later probes can therefore depend on this write
+                # even if the same identity appears only once in the input.
+                key = _item_dedup_key(p_item)
+                nested = p_item.get("props")
+                update = nested.get("props") if isinstance(nested, dict) else None
+                if p_idx + 1 < len(points) and (
+                    (key is None and _item_prop_at_depth(p_item, "key", 1)[0])
+                    or _item_stored_point_kind(p_item) != kind
+                    or any(isinstance(layer, dict) and ("is_operator" in layer or "op_type" in layer)
+                           for layer in (p_item, nested, update))
+                    or (isinstance(update, dict) and any(
+                        k in update for k in ("key", "pointKind", *kind_alias_spellings())))
+                ):
+                    replay_through = len(points) - 1
+                    break
+                for axis, value in (("key", key),
                                     ("content", p_item.get("content"))):
                     if isinstance(value, str):
                         identity = (kind, axis, value)
@@ -51638,7 +51697,7 @@ class TortoiseSDK:
             violations=violations,
             _reserved_point_ids=_reserved_point_ids,
             _replay_through=replay_through,
-            _content_fold_keys=content_fold_keys,
+            _key_replay=key_replay,
         )
 
         def _resolve(name: str) -> tuple[str, str]:
@@ -51940,17 +51999,17 @@ class TortoiseSDK:
                 i, conn, violations,
                 effective_routes[i] if i < len(effective_routes) else None)
         self._check_refs(bundle, violations)
-        content_fold_keys: dict[int, bool] = {}
+        key_replay = _PointKeyReplay()
         duplicate_violations: list[dict] = []
         point_landings = self._check_duplicates(
             bundle,
             duplicate_violations,
             effective_routes,
-            content_fold_keys=content_fold_keys,
+            key_replay=key_replay,
             _reserved_point_ids=_reserved_point_ids,
         )
         self._check_endpoints(bundle, violations, effective_routes,
-                              content_fold_keys=content_fold_keys)
+                              key_replay=key_replay)
         self._check_selected_in_targets(bundle, violations)
         violations.extend(duplicate_violations)
         self._check_pair_mechanisms(bundle, violations, point_landings)

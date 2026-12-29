@@ -1523,6 +1523,134 @@ def test_17669_ingest_checks_the_overridden_kind_before_writing(sdk, by_key):
         sdk._ingest({"points": [{**retry, "point_kind": "statement"}]})
 
 
+@pytest.mark.parametrize("cleared", [
+    {"pointKind": "observation", "key": None},
+    {"pointKind": "observation", "key": ""},
+    {"kind": "observation", "pointKind": None},
+], ids=["null-key", "empty-key", "null-kind"])
+def test_17669_r2_clear_rechecks_terminal_content_before_writing(sdk, cleared):
+    sdk._create_point("observation", "Apple", id="live", key="K")
+    sdk._create_point("observation", "Berry", id="dead", status="retracted")
+    with pytest.raises(BundleValidationError, match=r"points\[1\].*terminal point 'dead'"):
+        sdk._ingest({"points": [
+            {"content": "Apple", **cleared},
+            {"kind": "observation", "content": "Berry", "key": "K"},
+        ]}, promotion_policy="auto")
+    assert _points_with_key(sdk, "K") == ["live"]
+    assert not sdk._get_proj().g.query(
+        "MATCH (n:Point) WHERE n.batch_id IS NOT NULL RETURN n.id").result_set
+
+
+def test_17669_r2_migration_releases_an_alias_adopted_key(sdk):
+    alias = "Retry ceiling for external requests stays under half a minute"
+    sdk._create_point("observation", "We cap API retry backoff at 30 seconds",
+                      id="live", aliases=[alias])
+    sdk._create_point("observation", "Berry", id="dead", status="retracted")
+    with pytest.raises(BundleValidationError, match=r"points\[2\].*terminal point 'dead'"):
+        sdk._ingest({"points": [
+            {"content": alias, "pointKind": "observation", "key": "K"},
+            # Only update_point unwraps this second layer, after resolving K.
+            {"kind": "observation", "content": "Move", "key": "K",
+             "props": {"props": {"pointKind": "statement"}}},
+            {"kind": "observation", "content": "Berry", "key": "K"},
+        ]}, promotion_policy="auto")
+    assert not _points_with_key(sdk, "K")
+    assert not sdk._get_proj().g.query(
+        "MATCH (n:Point) WHERE n.batch_id IS NOT NULL RETURN n.id").result_set
+
+
+def test_17669_r2_migration_adopts_a_replacement_key_only_in_the_new_kind(sdk):
+    sdk._create_point("observation", "Apple", id="live", key="K")
+    sdk._create_point("observation", "Berry", id="dead", status="retracted")
+    with pytest.raises(BundleValidationError, match=r"points\[2\].*terminal point 'dead'"):
+        sdk._ingest({"points": [
+            {"kind": "observation", "content": "Apple", "key": None},
+            {"kind": "observation", "content": "Apple", "key": "L",
+             "props": {"props": {"pointKind": "statement"}}},
+            {"kind": "observation", "content": "Berry", "key": "L"},
+        ]}, promotion_policy="auto")
+    assert _points_with_key(sdk, "K", "observation") == ["live"]
+
+
+@pytest.mark.parametrize("visible", [True, False])
+def test_17669_r2_migrated_key_still_wins_in_its_new_kind(sdk, visible):
+    from tortoise.ep_visibility import ep_visibility_scope
+
+    sdk._create_point("observation", "Apple", id="live", key="K")
+    sdk._create_point("statement", "Berry", id="dead", status="retracted")
+    bundle = {"points": [
+        {"kind": "observation", "content": "Apple",
+         "props": {"props": {"pointKind": "statement"}}},
+        {"kind": "statement", "content": "Berry", "key": "K"},
+    ]}
+    if not visible:
+        # The update door cannot move a hidden point into the new kind.
+        with (
+            ep_visibility_scope(frozenset({"dead"})),
+            pytest.raises(BundleValidationError, match="terminal point 'dead'"),
+        ):
+            sdk._ingest(bundle, promotion_policy="auto")
+        assert _points_with_key(sdk, "K", "observation") == ["live"]
+        return
+    result = sdk._ingest(bundle, promotion_policy="auto")
+    assert result["ids"]["points"] == ["live", "live"]
+    assert _points_with_key(sdk, "K", "statement") == ["live"]
+
+
+@pytest.mark.parametrize("flag", [True, None, False])
+def test_17669_r2_operator_migration_only_keeps_plain_key_holders(sdk, flag):
+    sdk._create_point("observation", "Apple", id="live", key="K")
+    sdk._create_point("statement", "Berry", id="dead", status="retracted")
+    update = {"pointKind": "statement", "is_operator": flag, "op_type": "IMPL"}
+    bundle = {"points": [
+        {"kind": "observation", "content": "Apple", "props": {"props": update}},
+        {"kind": "statement", "content": "Berry", "key": "K"},
+    ]}
+    if flag is False:
+        result = sdk._ingest(bundle, promotion_policy="auto")
+        assert result["ids"]["points"] == ["live", "live"]
+    else:
+        with pytest.raises(BundleValidationError, match="terminal point 'dead'"):
+            sdk._ingest(bundle, promotion_policy="auto")
+        assert _points_with_key(sdk, "K", "observation") == ["live"]
+
+
+@pytest.mark.parametrize("retry_props", [{"key": "K"}, {}])
+def test_17669_r2_move_exposes_hashless_terminal(sdk, retry_props):
+    sdk._create_point("observation", "Apple", id="live", key="K")
+    sdk._create_point("observation", "Apple", id="dead", status="retracted", dedup=False)
+    sdk._get_proj().g.query("MATCH (n:Point {id:'dead'}) SET n.content_hash = NULL")
+    with pytest.raises(BundleValidationError, match=r"points\[1\].*terminal point 'dead'"):
+        sdk._ingest({"points": [
+            {"kind": "observation", "content": "Move", "key": "K",
+             "props": {"props": {"pointKind": "statement"}}},
+            {"content": "Apple", "pointKind": "observation", **retry_props},
+        ]}, promotion_policy="auto")
+    assert _points_with_key(sdk, "K", "observation") == ["live"]
+
+
+def test_17669_r2_operator_clear_exposes_hashless_terminal_without_paraphrases(sdk):
+    sdk._create_point("observation", "Apple", id="live", key="K")
+    sdk._create_point("observation", "Apple", id="dead", status="retracted", dedup=False)
+    sdk._get_proj().g.query("MATCH (n:Point {id:'dead'}) SET n.content_hash = NULL")
+    # Explicit IDs keep the alias candidate query from incidentally loading dead.
+    with pytest.raises(BundleValidationError, match=r"points\[1\].*terminal point 'dead'"):
+        sdk._ingest({"points": [
+            {"id": "first", "kind": "observation", "content": "Apple",
+             "key": None, "is_operator": True},
+            {"id": "second", "kind": "observation", "content": "Apple", "key": "K"},
+        ]}, promotion_policy="auto")
+    assert _points_with_key(sdk, "K") == ["live"]
+
+
+def test_17669_r2_hashless_override_is_not_masked_by_positional_hash(sdk):
+    sdk._create_point("statement", "Berry")
+    sdk._create_point("observation", "Berry", id="dead", status="retracted")
+    sdk._get_proj().g.query("MATCH (n:Point {id:'dead'}) SET n.content_hash = NULL")
+    with pytest.raises(BundleValidationError, match="terminal point 'dead'"):
+        sdk._ingest({"points": [{"content": "Berry", "pointKind": "observation"}]})
+
+
 @pytest.mark.parametrize("outdated", [False, True])
 def test_17669_alias_fold_does_not_reserve_a_key_the_holder_rejects(sdk, outdated):
     alias = "Retry ceiling for external requests stays under half a minute"
