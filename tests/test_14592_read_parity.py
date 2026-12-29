@@ -151,8 +151,11 @@ def test_objects_list_filters_on_the_kind_the_write_door_writes(tmp_path):
     """`objectKind` is the write door's own property; a filter on any other name
     would answer an empty page for a graph full of the thing asked for."""
     with _graph(str(tmp_path / "g.db")), _rest_client() as client:
-        client.post("/v1/objects", json={"name": "ACME", "objectKind": "organisation"})
-        client.post("/v1/objects", json={"name": "GROW", "objectKind": "goal"})
+        other = client.post(
+            "/v1/objects", json={"name": "ACME", "objectKind": "core:plan"})
+        assert other.status_code == 200, other.text
+        grown = client.post("/v1/objects", json={"name": "GROW", "objectKind": "goal"})
+        assert grown.status_code == 200, grown.text
         r = client.get("/v1/objects", params={"kind": "goal"})
         assert r.status_code == 200, r.text
         body = r.json()
@@ -513,7 +516,9 @@ def test_layer_lists_admit_a_declared_kind_this_graph_does_not_carry(tmp_path):
     (``product-strategy:customer``, #16414) on a graph with zero rows of those kinds.
     """
     with _graph(str(tmp_path / "g.db")), _rest_client() as client:
-        client.post("/v1/objects", json={"name": "ACME", "objectKind": "organisation"})
+        other = client.post(
+            "/v1/objects", json={"name": "ACME", "objectKind": "core:plan"})
+        assert other.status_code == 200, other.text
         r = client.get("/v1/objects", params={"kind": "goal"})
         assert r.status_code == 200, r.text
         assert r.json()["objects"] == [], r.json()
