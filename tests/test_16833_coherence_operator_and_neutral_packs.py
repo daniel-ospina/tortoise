@@ -4813,6 +4813,8 @@ def test_stale_canonical_key_bundle_connections(
     )
 
 
+@pytest.mark.parametrize("label", ["Object", "Subject"])
+@pytest.mark.parametrize("aliases", [[], ["hammer"]])
 @pytest.mark.parametrize("holder", ["idless", "registered", "resolved_from"])
 @pytest.mark.parametrize(
     "stored, canonical, declared, second_name",
@@ -4823,13 +4825,87 @@ def test_stale_canonical_key_bundle_connections(
     ],
 )
 def test_stale_key_requires_declarations_own_legacy_fold(
-    sdk_factory, holder, stored, canonical, declared, second_name
+    sdk_factory, holder, stored, canonical, declared, second_name, label, aliases
 ):
     # Only id-less adoption upgrades the key for a later declaration.
     conflict = holder == "idless" and declared == "c++"
     _check_canonical_connections(
-        sdk_factory, holder, stored, canonical, [], declared, second_name, conflict
+        sdk_factory, holder, stored, canonical, aliases, declared, second_name, conflict, label
     )
+
+
+@pytest.mark.parametrize("label", ["Object", "Subject"])
+@pytest.mark.parametrize("aliases", [[], ["hammer"]])
+@pytest.mark.parametrize(
+    "stored, canonical, declared, second_name",
+    [("c++", "the c", "the the C++", "the-c"), ("list++", "a list", "The A List++", "a-list")],
+)
+def test_adoption_retires_old_canonical_key(
+    sdk_factory, label, aliases, stored, canonical, declared, second_name
+):
+    _check_canonical_connections(
+        sdk_factory, "idless", stored, canonical, aliases, declared, second_name, False, label
+    )
+
+
+@pytest.mark.parametrize("label", ["Object", "Subject"])
+@pytest.mark.parametrize(
+    "holder, first, canonical, second, conflict",
+    [
+        ("idless", "c++", "other name", "the the C++", True),
+        ("registered", "c++", "other name", "the the C++", True),
+        ("resolved_from", "c++", "other name", "the the C++", True),
+        ("fresh", "C++", "c", "c++", True),
+        ("fresh", "C++", "c", "c", False),
+    ],
+)
+def test_legacy_candidate_bundle(sdk_factory, label, holder, first, canonical, second, conflict):
+    from tortoise.exceptions import BundleValidationError
+
+    sdk = sdk_factory()
+    try:
+        g = sdk._get_proj().g
+        fresh = holder == "fresh"
+        if not fresh:
+            _seed_canonical_holder(g, holder, "the the C++", "c", [], label)
+        bundle = _r13_entity_conflict_bundle(
+            [
+                {
+                    "ref": "first_entity",
+                    "type": label.lower(),
+                    "name": first,
+                    "canonical_name": canonical,
+                },
+                {
+                    "ref": "second_entity",
+                    "type": label.lower(),
+                    "name": second,
+                },
+            ],
+            to_a="first_entity",
+            to_b="second_entity",
+        )
+        if not conflict:
+            assert sdk._validate_bundle(bundle) == []
+            result = sdk._ingest(bundle)
+            assert (result["created"]["connections"], result["deduped"]["connections"]) == (2, 0)
+            return
+        assert any("conflicting duplicates" in v["message"] for v in sdk._validate_bundle(bundle))
+        with pytest.raises(BundleValidationError):
+            sdk._ingest(bundle)
+        bundle["connections"][1]["mitigation"]["strength"] = 0.2
+        assert sdk._validate_bundle(bundle) == []
+        result = sdk._ingest(bundle)
+        assert (result["created"]["connections"], result["deduped"]["connections"]) == (1, 1)
+        rows = g.query(
+            f"MATCH (n:{label}) WHERE n.name IN ['the the C++', 'c++', 'C++'] "
+            "RETURN n.name, n.canonical_name, n.id IS NOT NULL"
+        ).result_set
+        assert rows == [
+            ["C++" if fresh else "the the C++", "c++" if holder == "idless" else "c", True]
+        ]
+    finally:
+        sdk.close()
 
 
 def _check_canonical_connections(

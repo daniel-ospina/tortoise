@@ -320,13 +320,15 @@ def _adopt_idless_holder(g, label: str, name: str, node_id: str, *, name_props: 
     iid, stored_name, canonical, _ = matches[0]
     # An alias counts for ambiguity but cannot by itself adopt an id-less row.
     name_match = stored_name == name or (bool(folded) and stored_name == folded)
-    if _is_stale_canonical_name(stored_name, canonical):
-        canonical_match = (
-            bool(legacy) and canonical == legacy and normalize_entity_name(stored_name) == folded
-        )
-    else:
-        canonical_match = bool(canonical) and canonical in (name, folded)
-    if not (name_match or canonical_match):
+    legacy_canonical_match = (
+        bool(legacy) and canonical == legacy and normalize_entity_name(stored_name) == folded
+    )
+    direct_canonical_match = (
+        bool(canonical)
+        and not _is_stale_canonical_name(stored_name, canonical)
+        and canonical in (name, folded)
+    )
+    if not (name_match or legacy_canonical_match or direct_canonical_match):
         return
     canonical_set = (
         "    n.canonical_name = CASE WHEN n.canonical_name IS NULL "

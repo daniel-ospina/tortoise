@@ -51755,7 +51755,7 @@ class TortoiseSDK:
                 "Object": {},
                 "Subject": {},
             }
-            ent_by_stale_canon: dict[str, dict[tuple[str, str], set[tuple[str, str]]]] = {
+            ent_by_legacy_canon: dict[str, dict[tuple[str, str], set[tuple[str, str]]]] = {
                 "Object": {},
                 "Subject": {},
             }
@@ -51771,6 +51771,26 @@ class TortoiseSDK:
                 str, dict[str, tuple[str | None, Any, Any, Any, Any, Any, Any, Any]]
             ] = {"Object": {}, "Subject": {}}
             ent_direct_ineligible: set[tuple[str, str]] = set()
+
+            ent_stored_name: dict[tuple[str, str], Any] = {}
+            # Only id-less rows can replace a key. Remember their exact buckets so
+            # repair leaves other holders (including resolved carriers) untouched.
+            adoption_buckets: dict[tuple[str, str], list[set[tuple[str, str]]]] = {}
+
+            def _index_canonical(label, tok, stored_name, canonical):
+                key = stored_canonical_lookup_key(stored_name, canonical)
+                if not key:
+                    return
+                # A legacy probe is specific to the incoming spelling, even when
+                # the stored key is not stale for the row's own display name.
+                pair = (canonical, normalize_entity_name(stored_name))
+                buckets = [ent_by_legacy_canon[label].setdefault(pair, set())]
+                if key == canonical:
+                    buckets.append(ent_by_canon[label].setdefault(canonical, set()))
+                for bucket in buckets:
+                    bucket.add(tok)
+                if tok[0] == "idless":
+                    adoption_buckets[tok] = buckets
 
             def _follow_hop(ent_lbl: str, start_id: str) -> str:
                 nodes = hop_nodes_by_label[ent_lbl]
@@ -51942,8 +51962,6 @@ class TortoiseSDK:
                         )
 
                 by_name = ent_by_name[ent_label]
-                by_canon = ent_by_canon[ent_label]
-                by_stale_canon = ent_by_stale_canon[ent_label]
                 alias_owners = ent_alias_owners[ent_label]
 
                 for internal_nid, cid, cname, ccanon, caliases, cref, _csrc in raw_ent_rows:
@@ -51989,6 +52007,7 @@ class TortoiseSDK:
                             )
                             if _is_stored_entity_direct_ineligible(s_st, s_outd, s_closed, s_slot):
                                 ent_direct_ineligible.add(tok)
+                            ent_stored_name[tok] = _s_name
                             ent_canon_value.setdefault(tok, s_canon)
                             if tok not in ent_aliases:
                                 ent_aliases[tok] = (
@@ -52021,12 +52040,8 @@ class TortoiseSDK:
                                         alias_owners.setdefault(_a, set()).add(tok)
                     else:
                         continue
-                    # The batch query can preload a stale key for a different declaration.
-                    canon_key = stored_canonical_lookup_key(cname, ccanon)
-                    if canon_key and canon_key != ccanon:
-                        by_stale_canon.setdefault((ccanon, canon_key), set()).add(tok)
-                    elif canon_key:
-                        by_canon.setdefault(canon_key, set()).add(tok)
+                    ent_stored_name.setdefault(tok, cname)
+                    _index_canonical(ent_label, tok, cname, ccanon)
 
             for pe in parsed_entities:
                 ent_idx = pe["idx"]
@@ -52040,7 +52055,7 @@ class TortoiseSDK:
                 is_terminal_mint = pe["is_terminal_mint"]
                 by_name = ent_by_name[ent_label]
                 by_canon = ent_by_canon[ent_label]
-                by_stale_canon = ent_by_stale_canon[ent_label]
+                by_legacy_canon = ent_by_legacy_canon[ent_label]
                 alias_owners = ent_alias_owners[ent_label]
 
                 def _mint_fresh_entity(
@@ -52052,17 +52067,16 @@ class TortoiseSDK:
                     _incoming_aliases: Any = incoming_aliases,
                     _ref: Any = ref,
                     _by_name: dict[str, set[tuple[str, str]]] = by_name,
-                    _by_canon: dict[str, set[tuple[str, str]]] = by_canon,
                     _alias_owners: dict[str, set[tuple[str, str]]] = alias_owners,
                 ) -> None:
                     mint_tok = ("entity_mint", f"{_ent_label}:{_ent_idx}")
                     ent_token_resolved[mint_tok] = mint_tok
                     ent_phys_lookup_tok[mint_tok] = mint_tok
+                    ent_stored_name[mint_tok] = _name
                     ent_canon_value[mint_tok] = _write_cn
                     if not _is_terminal_mint:
                         _by_name.setdefault(_name, set()).add(mint_tok)
-                        if isinstance(_write_cn, str) and _write_cn:
-                            _by_canon.setdefault(_write_cn, set()).add(mint_tok)
+                        _index_canonical(_ent_label, mint_tok, _name, _write_cn)
                         if _incoming_aliases:
                             _mint_al = union_entity_aliases(
                                 (),
@@ -52077,8 +52091,8 @@ class TortoiseSDK:
                     if isinstance(_ref, str) and _ref and _ref in names:
                         out[_ref] = mint_tok
 
-                stale_hits = by_stale_canon.get((legacy, folded), ()) if folded and legacy else ()
-                holders: set[tuple[str, str]] = set(stale_hits)
+                legacy_hits = by_legacy_canon.get((legacy, folded), ()) if folded and legacy else ()
+                holders: set[tuple[str, str]] = set(legacy_hits)
                 holders.update(by_name.get(name, ()))
                 holders.update(by_canon.get(name, ()))
                 if folded:
@@ -52093,7 +52107,7 @@ class TortoiseSDK:
                     hit_tok = next(iter(holders))
                     if ent_token_resolved.get(hit_tok, hit_tok)[0] == "idless":
                         adopt_matches = (
-                            hit_tok in stale_hits
+                            hit_tok in legacy_hits
                             or hit_tok in by_name.get(name, ())
                             or hit_tok in by_canon.get(name, ())
                             or (
@@ -52112,9 +52126,10 @@ class TortoiseSDK:
                         if ent_canon_value.get(hit_tok) is None or (
                             legacy and ent_canon_value.get(hit_tok) == legacy
                         ):
+                            for bucket in adoption_buckets.pop(hit_tok, ()):
+                                bucket.discard(hit_tok)
                             ent_canon_value[hit_tok] = folded
-                            if isinstance(folded, str) and folded:
-                                by_canon.setdefault(folded, set()).add(hit_tok)
+                            _index_canonical(ent_label, hit_tok, ent_stored_name[hit_tok], folded)
                         write_tok = hit_tok
                         lookup_tok: tuple[str, str] | None = hit_tok
                     elif hit_tok[0] == "id":
@@ -52124,7 +52139,8 @@ class TortoiseSDK:
                         if final_id != hit_tok[1]:
                             hinfo = hop_nodes_by_label[ent_label].get(final_id)
                             if hinfo is not None:
-                                _hnxt, hst, hout, his_closed, hslot, _hn, hcanon, haliases = hinfo
+                                _hnxt, hst, hout, his_closed, hslot, hn, hcanon, haliases = hinfo
+                                ent_stored_name.setdefault(write_tok, hn)
                                 ent_canon_value.setdefault(write_tok, hcanon)
                                 if write_tok not in ent_aliases:
                                     ent_aliases[write_tok] = (
@@ -52146,7 +52162,9 @@ class TortoiseSDK:
                             and isinstance(write_cn, str)
                             and write_cn
                         ):
-                            by_canon.setdefault(write_cn, set()).add(lookup_tok)
+                            _index_canonical(
+                                ent_label, lookup_tok, ent_stored_name[write_tok], write_cn
+                            )
                     if incoming_aliases:
                         _prev_al = ent_aliases.get(write_tok)
                         _merged_al = union_entity_aliases(
