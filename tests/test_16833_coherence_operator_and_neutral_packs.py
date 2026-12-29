@@ -4807,6 +4807,31 @@ def test_stale_idless_canonical_key_keeps_bundle_connections_distinct(sdk_factor
         sdk.close()
 
 
+def test_registered_stored_canonical_exact_key_rejects_collapsed_bundle(sdk_factory):
+    from tortoise.exceptions import BundleValidationError
+
+    sdk = sdk_factory()
+    try:
+        sdk._get_proj().g.query(
+            "CREATE (:Object {id:'t1', name:'Tooling', aliases:['hammer'], "
+            "canonical_name:'a hammer'})"
+        )
+        bundle = _r13_entity_conflict_bundle(
+            [
+                {"ref": "b", "type": "object", "name": "a-hammer", "canonical_name": "other name"},
+                {"ref": "c", "type": "object", "name": "Tooling"},
+            ],
+            to_a="b",
+            to_b="c",
+        )
+        violations = sdk._validate_bundle(bundle)
+        assert any("conflicting duplicates" in v["message"] for v in violations), violations
+        with pytest.raises(BundleValidationError):
+            sdk._ingest(bundle)
+    finally:
+        sdk.close()
+
+
 def test_r14f4_alias_only_idless_holder_mints_with_explicit_canonical_name(sdk_factory):
     """PR #17128 R14-F4: alias-only id-less holder is not adopted and new mint keeps canonical_name."""
     from tortoise.exceptions import BundleValidationError
