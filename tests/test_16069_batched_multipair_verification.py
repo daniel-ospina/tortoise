@@ -318,3 +318,471 @@ class TestBatchedMultiPairVerification:
         assert verdict.get("budget_exhausted") is True
         assert verdict["choice"].get("budget_exhausted") is True
         assert out["stats"]["escalate_budget_exhausted"] is True
+
+    def test_r8_3_confirm_batch_enforces_confirm_budget_gate_and_cancellation(self) -> None:
+        """Batched confirmations honor active reservation, pre-cancel binding, and mid-flight cancel."""
+        nli_labels = ["contradiction", "entailment", "neutral", "replacement"]
+
+        class _CountingModel(_BatchModel):
+            def __init__(self, *, cancel_holder: list[object] | None = None) -> None:
+                super().__init__()
+                self.cancel_holder = cancel_holder
+
+            def complete(self, *, system: str, user: str, max_tokens: int) -> str:
+                self.calls.append({"system": system, "user": user, "max_tokens": max_tokens})
+                if self.cancel_holder and self.cancel_holder[0] is not None:
+                    self.cancel_holder[0].cancel()
+                return (
+                    '{"P1":{"newer":"B","kind":"contradiction","label":"contradiction"},'
+                    '"P2":{"newer":"B","kind":"contradiction","label":"contradiction"},'
+                    '"P3":{"newer":"B","kind":"contradiction","label":"contradiction"},'
+                    '"P4":{"newer":"B","kind":"contradiction","label":"contradiction"},'
+                    '"P5":{"newer":"B","kind":"contradiction","label":"contradiction"}}'
+                )
+
+        # 4 rows (single fallback) and 5 rows (structured batch) both stop at 0 model calls.
+        for count in (4, 5):
+            reserve_calls = 0
+
+            def _deny() -> bool:
+                nonlocal reserve_calls
+                reserve_calls += 1
+                return False
+
+            model = _CountingModel()
+            items = [(f"nli:{i}", f"A{i}\nB{i}", nli_labels, "contradiction") for i in range(count)]
+            with llm_choice.confirm_budget_gate(_deny):
+                out = llm_choice.confirm_batch(items, model=model)
+            assert model.calls == [], count
+            assert reserve_calls >= 1, count
+            assert all(ans is None and meta.get("confirm_held") is True for ans, meta in out.values())
+
+        # Worker bound before cancellation executes 5-row confirm_batch after exit: 0 calls.
+        model_late = _CountingModel()
+        items5 = [(f"nli:{i}", f"A{i}\nB{i}", nli_labels, "contradiction") for i in range(5)]
+        with llm_choice.confirm_budget_gate(lambda: True):
+            bound = llm_choice.bind_confirm_budget_context(
+                lambda: llm_choice.confirm_batch(items5, model=model_late)
+            )
+        out_late = bound()
+        assert model_late.calls == []
+        assert all(ans is None and meta.get("confirm_held") is True for ans, meta in out_late.values())
+
+        # Mid-flight cancellation during batch call discards reply and holds all 5 rows.
+        holder: list[object] = [None]
+        model_mid = _CountingModel(cancel_holder=holder)
+        with llm_choice.confirm_budget_gate(lambda: True) as gate:
+            holder[0] = gate
+            out_mid = llm_choice.confirm_batch(items5, model=model_mid)
+        assert len(model_mid.calls) == 1
+        assert all(ans is None and meta.get("confirm_held") is True for ans, meta in out_mid.values())
+
+    def test_r8_4_batch_apis_honor_grounded_choice_precedence(self) -> None:
+        """Batch APIs use is_nli_question(labels, iid) so grounded choices confirm properly."""
+
+        class _GroundedStub(_BatchModel):
+            def complete(self, *, system: str, user: str, max_tokens: int) -> str:
+                self.calls.append({"system": system, "user": user, "max_tokens": max_tokens})
+                if "OFFERED-LABELS" in user and "PROPOSED-LABEL" not in user:
+                    return "neutral"
+                return "REASON: Not supported by source.\nLABEL: none"
+
+        stub1 = _GroundedStub()
+        out1 = llm_choice.confirm_batch(
+            [("part_of:X", "passage", ["Basic", "none"], "Basic")],
+            model=stub1,
+        )
+        assert len(stub1.calls) == 1
+        assert out1["part_of:X"][0] == "none"
+
+        # Five part_of rows offering NLI words + none must route through grounded single-row ask+confirm.
+        nli_plus_none = ["contradiction", "entailment", "neutral", "replacement", "none"]
+        stub2 = _GroundedStub()
+        items5 = [(f"part_of:{i}", f"passage {i}", nli_plus_none, None) for i in range(5)]
+        out2 = llm_choice.ask_batch(
+            [(iid, txt, lbls) for iid, txt, lbls, _ in items5],
+            model=stub2,
+        )
+        # Each row does 1 Stage-1 ask + 1 Stage-2 grounded confirm = 10 calls total (never NLI batch).
+        assert len(stub2.calls) == 10
+        assert all(
+            "PAIR_IDS" not in c["system"] and "P1:" not in c["user"]
+            for c in stub2.calls
+        )
+        assert all(ans == "none" for ans, _meta in out2.values())
+
+    def test_r9_3_mid_retry_cancellation_holds_entire_batch_in_confirm_and_ask_batch(
+        self,
+    ) -> None:
+        """Cancellation while retrying a missing/invalid row holds every row in the chunk."""
+        import json
+        import threading
+
+        nli_labels = ["contradiction", "entailment", "neutral", "replacement"]
+        valid_entry = {"newer": "B", "kind": "contradiction", "label": "contradiction"}
+
+        def _run_cancel_during_retry(
+            *,
+            mode: str,
+            batch_entries: dict[str, dict],
+        ) -> tuple[dict[str, tuple[str | None, dict]], dict, list[dict]]:
+            entered_fallback = threading.Event()
+            release_fallback = threading.Event()
+            calls: list[dict] = []
+            stats: dict = {}
+
+            class _ThreadedRetryModel:
+                def complete(self, *, system: str, user: str, max_tokens: int) -> str:
+                    calls.append({"system": system, "user": user, "max_tokens": max_tokens})
+                    if mode == "ask_batch" and "Judge each pair independently" in user:
+                        return json.dumps({
+                            f"P{i}": {"label": "contradiction"} for i in range(1, 6)
+                        })
+                    if "For each pair, confirm or correct" in user:
+                        return json.dumps(batch_entries)
+                    entered_fallback.set()
+                    assert release_fallback.wait(timeout=5.0), "parent did not release fallback"
+                    return (
+                        "REASON: incompatible.\n"
+                        "NEWER: B\n"
+                        "KIND: contradiction\n"
+                        "LABEL: contradiction"
+                    )
+
+            model = _ThreadedRetryModel()
+            result_box: list[dict[str, tuple[str | None, dict]]] = []
+            err_box: list[BaseException] = []
+
+            with llm_choice.confirm_budget_gate(lambda: True):
+                if mode == "ask_batch":
+                    items = [(f"nli:{i}", f"A{i}\nB{i}", nli_labels) for i in range(1, 6)]
+                    fn = llm_choice.bind_confirm_budget_context(
+                        lambda: llm_choice.ask_batch(items, model=model, stats=stats)
+                    )
+                else:
+                    items = [
+                        (f"nli:{i}", f"A{i}\nB{i}", nli_labels, "contradiction")
+                        for i in range(1, 6)
+                    ]
+                    fn = llm_choice.bind_confirm_budget_context(
+                        lambda: llm_choice.confirm_batch(items, model=model, stats=stats)
+                    )
+
+                def _worker() -> None:
+                    try:
+                        result_box.append(fn())
+                    except BaseException as exc:  # pragma: no cover - surfaced below
+                        err_box.append(exc)
+
+                t = threading.Thread(target=_worker)
+                t.start()
+                assert entered_fallback.wait(timeout=5.0), "worker did not reach fallback"
+            # Context exited => gate is now cancelled before fallback completes.
+            release_fallback.set()
+            t.join(timeout=5.0)
+            assert not t.is_alive(), "worker thread hung"
+            assert not err_box, err_box
+            assert len(result_box) == 1
+            return result_box[0], stats, calls
+
+        # Case 1: missing P1 in confirm_batch.
+        out1, stats1, calls1 = _run_cancel_during_retry(
+            mode="confirm_batch",
+            batch_entries={f"P{i}": valid_entry for i in range(2, 6)},
+        )
+        assert len(calls1) == 2
+        assert len(out1) == 5
+        assert all(
+            ans is None
+            and meta.get("stage2_confirmed") is False
+            and meta.get("confirm_held") is True
+            for ans, meta in out1.values()
+        ), out1
+        assert stats1.get("confirm_held") == 5, stats1
+
+        # Case 2: invalid P1 label in confirm_batch.
+        entries_invalid = {f"P{i}": valid_entry for i in range(2, 6)}
+        entries_invalid["P1"] = {"newer": "B", "kind": "contradiction", "label": "bogus"}
+        out2, stats2, calls2 = _run_cancel_during_retry(
+            mode="confirm_batch",
+            batch_entries=entries_invalid,
+        )
+        assert len(calls2) == 2
+        assert all(
+            ans is None
+            and meta.get("stage2_confirmed") is False
+            and meta.get("confirm_held") is True
+            for ans, meta in out2.values()
+        ), out2
+        assert stats2.get("confirm_held") == 5, stats2
+
+        # Case 3: missing P5 (last row) in confirm_batch — P1..P4 must not commit.
+        out3, stats3, calls3 = _run_cancel_during_retry(
+            mode="confirm_batch",
+            batch_entries={f"P{i}": valid_entry for i in range(1, 5)},
+        )
+        assert len(calls3) == 2
+        assert all(
+            ans is None
+            and meta.get("stage2_confirmed") is False
+            and meta.get("confirm_held") is True
+            for ans, meta in out3.values()
+        ), out3
+        assert stats3.get("confirm_held") == 5, stats3
+        assert stats3.get("confirm_overrides") == 5, stats3
+
+        # Case 4: nested ask_batch Stage-1 proposes 5 contradictions -> Stage-2 omits P1.
+        out4, stats4, calls4 = _run_cancel_during_retry(
+            mode="ask_batch",
+            batch_entries={f"P{i}": valid_entry for i in range(2, 6)},
+        )
+        assert len(calls4) == 3
+        assert all(
+            ans is None
+            and meta.get("stage2_confirmed") is False
+            and meta.get("confirm_held") is True
+            for ans, meta in out4.values()
+        ), out4
+        assert stats4.get("confirm_held") == 5, stats4
+
+    def test_r10_4_cancellation_statistics_match_finalized_held_results(self) -> None:
+        """Finalized held counts and stats agree across multi-chunk, mixed, and retry cancels."""
+        import json
+        import re
+        import threading
+
+        nli_labels = ["contradiction", "entailment", "neutral", "replacement"]
+
+        def _run_threaded(fn_factory) -> tuple[dict[str, tuple[str | None, dict]], dict, threading.Event, threading.Event]:
+            entered = threading.Event()
+            release = threading.Event()
+            stats: dict = {}
+            out_box: list[dict[str, tuple[str | None, dict]]] = []
+            err_box: list[BaseException] = []
+            with llm_choice.confirm_budget_gate(lambda: True):
+                fn = llm_choice.bind_confirm_budget_context(fn_factory(entered, release, stats))
+
+                def _worker() -> None:
+                    try:
+                        out_box.append(fn())
+                    except BaseException as exc:  # pragma: no cover
+                        err_box.append(exc)
+
+                t = threading.Thread(target=_worker)
+                t.start()
+                assert entered.wait(timeout=5.0), "worker did not reach cancellation point"
+            release.set()
+            t.join(timeout=5.0)
+            assert not t.is_alive(), "worker thread hung"
+            assert not err_box, err_box
+            assert len(out_box) == 1
+            return out_box[0], stats, entered, release
+
+        # 1. 16 NLI rows in confirm_batch; chunk 1 (8 rows) succeeds, chunk 2 (8 rows) cancels.
+        def _case1(entered, release, stats):
+            batch_no = 0
+
+            class _M:
+                def complete(self, *, system: str, user: str, max_tokens: int) -> str:
+                    nonlocal batch_no
+                    batch_no += 1
+                    ids = re.findall(r"\[P(\d+)\]", user)
+                    if batch_no == 2:
+                        entered.set()
+                        assert release.wait(timeout=5.0)
+                    return json.dumps({
+                        f"P{i}": {"newer": "B", "kind": "contradiction", "label": "contradiction"}
+                        for i in ids
+                    })
+
+            items = [(f"nli:{i}", f"A{i}\nB{i}", nli_labels, "contradiction") for i in range(16)]
+            return lambda: llm_choice.confirm_batch(items, model=_M(), stats=stats)
+
+        out1, stats1, _, _ = _run_threaded(_case1)
+        assert len(out1) == 16 and all(a is None and m.get("confirm_held") is True for a, m in out1.values())
+        assert stats1.get("confirm_held") == 16 and stats1.get("confirm_overrides") == 16
+        assert int(stats1.get("confirm_calls") or 0) == 2
+
+        # 2. Nested ask_batch on 16 NLI rows; Stage-2 chunk 2 cancels.
+        def _case2(entered, release, stats):
+            c2_no = 0
+
+            class _M:
+                def complete(self, *, system: str, user: str, max_tokens: int) -> str:
+                    nonlocal c2_no
+                    ids = re.findall(r"\[P(\d+)\]", user)
+                    if "Judge each pair independently" in user:
+                        return json.dumps({f"P{i}": {"label": "contradiction"} for i in ids})
+                    c2_no += 1
+                    if c2_no == 2:
+                        entered.set()
+                        assert release.wait(timeout=5.0)
+                    return json.dumps({
+                        f"P{i}": {"newer": "B", "kind": "contradiction", "label": "contradiction"}
+                        for i in ids
+                    })
+
+            items = [(f"nli:{i}", f"A{i}\nB{i}", nli_labels) for i in range(16)]
+            return lambda: llm_choice.ask_batch(items, model=_M(), stats=stats)
+
+        out2, stats2, _, _ = _run_threaded(_case2)
+        assert len(out2) == 16 and all(a is None and m.get("confirm_held") is True for a, m in out2.values())
+        assert stats2.get("confirm_held") == 16 and stats2.get("confirm_overrides") == 16
+        assert int(stats2.get("confirm_calls") or 0) == 2
+
+        # 3. 5 NLI rows + 2 grounded choices in confirm_batch; grounded confirm, NLI cancels.
+        def _case3(entered, release, stats):
+            class _M:
+                def complete(self, *, system: str, user: str, max_tokens: int) -> str:
+                    if "For each pair, confirm or correct" in user:
+                        entered.set()
+                        assert release.wait(timeout=5.0)
+                        return json.dumps({
+                            f"P{i}": {"newer": "B", "kind": "contradiction", "label": "contradiction"}
+                            for i in range(1, 6)
+                        })
+                    return "REASON: Supported.\nLABEL: Basic"
+
+            items = [
+                ("part_of:0", "Basic includes SSO.", ["Basic", "none"], "Basic"),
+                ("part_of:1", "Basic includes API.", ["Basic", "none"], "Basic"),
+                *[(f"nli:{i}", f"A{i}\nB{i}", nli_labels, "contradiction") for i in range(5)],
+            ]
+            return lambda: llm_choice.confirm_batch(items, model=_M(), stats=stats)
+
+        out3, stats3, _, _ = _run_threaded(_case3)
+        assert len(out3) == 7 and all(a is None and m.get("confirm_held") is True for a, m in out3.values())
+        assert stats3.get("confirm_held") == 7 and stats3.get("confirm_overrides") == 7
+        assert int(stats3.get("confirm_calls") or 0) == 3
+
+        # 4. 5 NLI rows with 2 missing entries (P1, P2); retry 1 confirms, retry 2 cancels.
+        def _case4(entered, release, stats):
+            retries = 0
+
+            class _M:
+                def complete(self, *, system: str, user: str, max_tokens: int) -> str:
+                    nonlocal retries
+                    if "For each pair, confirm or correct" in user:
+                        return json.dumps({
+                            f"P{i}": {"newer": "B", "kind": "contradiction", "label": "contradiction"}
+                            for i in range(3, 6)
+                        })
+                    retries += 1
+                    if retries == 2:
+                        entered.set()
+                        assert release.wait(timeout=5.0)
+                    return "REASON: incompatible.\nNEWER: B\nKIND: contradiction\nLABEL: contradiction"
+
+            items = [(f"nli:{i}", f"A{i}\nB{i}", nli_labels, "contradiction") for i in range(5)]
+            return lambda: llm_choice.confirm_batch(items, model=_M(), stats=stats)
+
+        out4, stats4, _, _ = _run_threaded(_case4)
+        assert len(out4) == 5 and all(a is None and m.get("confirm_held") is True for a, m in out4.values())
+        assert stats4.get("confirm_held") == 5 and stats4.get("confirm_overrides") == 5
+        assert int(stats4.get("confirm_calls") or 0) == 3
+
+    def test_r11_5_budget_exhaustion_and_post_exhaustion_cancel_stats_match_outermost(
+        self,
+    ) -> None:
+        """Timeout exhaustion and post-exhaustion cancel record matching outermost counters."""
+        import json
+        import re
+        import threading
+
+        nli_labels = ["contradiction", "entailment", "neutral", "replacement"]
+
+        class _TimeoutConfirmModel:
+            def complete(self, *, system: str, user: str, max_tokens: int) -> str:
+                if "Judge each pair independently" in user:
+                    ids = re.findall(r"\[P(\d+)\]", user)
+                    return json.dumps({f"P{i}": {"label": "contradiction"} for i in ids})
+                raise TimeoutError("confirm budget exhausted")
+
+        # 1. Direct confirm_batch with 16 mutating NLI proposals.
+        s1: dict = {}
+        items16 = [(f"nli:{i}", f"A{i}\nB{i}", nli_labels, "contradiction") for i in range(16)]
+        out1 = llm_choice.confirm_batch(items16, model=_TimeoutConfirmModel(), stats=s1)
+        assert len(out1) == 16 and all(
+            a is None and m.get("budget_exhausted") is True and m.get("confirm_held") is True
+            for a, m in out1.values()
+        )
+        assert s1.get("confirm_held") == 16 and s1.get("confirm_overrides") == 16
+
+        # 2. Nested ask_batch with 16 mutating NLI proposals.
+        s2: dict = {}
+        ask16 = [(f"nli:{i}", f"A{i}\nB{i}", nli_labels) for i in range(16)]
+        out2 = llm_choice.ask_batch(ask16, model=_TimeoutConfirmModel(), stats=s2)
+        assert len(out2) == 16 and all(
+            a is None and m.get("budget_exhausted") is True and m.get("confirm_held") is True
+            for a, m in out2.values()
+        )
+        assert s2.get("confirm_held") == 16 and s2.get("confirm_overrides") == 16
+
+        # 3. Real-thread cancellation after budget_exhausted_calls is recorded (before finalization).
+        def _run_cancel_after_exhaustion(fn_factory, model, items, *, check_outcomes: bool) -> tuple[dict, dict]:
+            recorded = threading.Event()
+            release = threading.Event()
+            out_box: list[dict] = []
+            err_box: list[BaseException] = []
+
+            class _SyncOnExhaustStats(dict):
+                def __setitem__(self, key: str, value: object) -> None:
+                    super().__setitem__(key, value)
+                    if key == "budget_exhausted_calls":
+                        recorded.set()
+                        assert release.wait(timeout=5.0)
+
+            sync_stats = _SyncOnExhaustStats()
+            with llm_choice.confirm_budget_gate(lambda: True):
+                fn = llm_choice.bind_confirm_budget_context(
+                    lambda: fn_factory(items, model=model, stats=sync_stats)
+                )
+
+                def _worker() -> None:
+                    try:
+                        out_box.append(fn())
+                    except BaseException as exc:  # pragma: no cover
+                        err_box.append(exc)
+
+                t = threading.Thread(target=_worker)
+                t.start()
+                assert recorded.wait(timeout=5.0)
+            release.set()
+            t.join(timeout=5.0)
+            assert not t.is_alive() and not err_box and len(out_box) == 1
+            res = out_box[0]
+            assert len(res) == 16
+            assert sync_stats.get("budget_exhausted_calls") == 1
+            if check_outcomes:
+                assert all(
+                    a is None
+                    and m.get("confirm_held") is True
+                    and m.get("budget_exhausted") is True
+                    for a, m in res.values()
+                )
+                assert sync_stats.get("confirm_held") == 16
+                assert sync_stats.get("confirm_overrides") == 16
+            else:
+                assert all(
+                    a is None and m.get("budget_exhausted") is True
+                    for a, m in res.values()
+                )
+            return res, sync_stats
+
+        _run_cancel_after_exhaustion(
+            llm_choice.confirm_batch, _TimeoutConfirmModel(), items16, check_outcomes=True
+        )
+
+        # 4. Nested ask_batch Stage-2 timeout + cancel-after-exhaustion.
+        _run_cancel_after_exhaustion(
+            llm_choice.ask_batch, _TimeoutConfirmModel(), ask16, check_outcomes=True
+        )
+
+        # 5. ask_batch Stage-1 timeout + cancel-after-exhaustion.
+        class _Stage1TimeoutModel:
+            def complete(self, *, system: str, user: str, max_tokens: int) -> str:
+                raise TimeoutError("stage1 budget exhausted")
+
+        _run_cancel_after_exhaustion(
+            llm_choice.ask_batch, _Stage1TimeoutModel(), ask16, check_outcomes=False
+        )
