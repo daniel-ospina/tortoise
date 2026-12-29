@@ -3474,8 +3474,22 @@ def test_failed_extraction_submission_cannot_execute_queued_work(
 
     sid = "s-17733-submit-queued"
     payload = {"session_id": sid, "conversation": _CONV * 4}
+    seed = client.post("/v1/sessions", json=payload)
+    assert seed.status_code == 200, seed.text[:300]
+    _drain_tails()
+    _await_phase_gone(sid)
+    _seed_failed_v2_session(sid)
+
     entered, release, settled = (threading.Event() for _ in range(3))
     gate = threading.Event()
+    wrapper_started = threading.Event()
+    real_guard = ha._CaptureDispatchGuard
+
+    class ObservedGuard(real_guard):
+        def __call__(self, fn, args, kwargs):
+            wrapper_started.set()
+            return super().__call__(fn, args, kwargs)
+
     calls, faults, markers = [], [], []
     before = ha._CAPTURE_IN_FLIGHT
     pool = concurrent.futures.ThreadPoolExecutor(max_workers=2)
@@ -3519,6 +3533,7 @@ def test_failed_extraction_submission_cannot_execute_queued_work(
 
     monkeypatch.setattr(TortoiseSDK, "_extract_session_v2", extract)
     monkeypatch.setattr(ha, "_capture_abandoned_marker", observe_marker)
+    monkeypatch.setattr(ha, "_CaptureDispatchGuard", ObservedGuard)
     monkeypatch.setattr(hosted_errors, "record_hosted_fault",
                         lambda **kw: faults.append(kw["surface"]) or "ref-17733")
 
@@ -3552,11 +3567,14 @@ def test_failed_extraction_submission_cannot_execute_queued_work(
     finally:
         release.set()
         gate.set()
-        pool.shutdown(wait=True, cancel_futures=True)
+        # Drain the queued wrapper instead of cancelling it: the guard must
+        # refuse it when the occupied worker picks it up.
+        pool.shutdown(wait=True, cancel_futures=False)
         with contextlib.suppress(Exception):
             occupying.result(timeout=5)
 
     assert fail_next["v"] is False, "extraction submit never reached the pool"
+    assert wrapper_started.is_set(), "the queued wrapper was never picked up"
     assert len(calls) == 0, (
         "a failed submission ran queued extraction work untracked")
     row, = _session_row(sid)
@@ -3572,6 +3590,140 @@ def test_failed_extraction_submission_cannot_execute_queued_work(
     assert before == ha._CAPTURE_IN_FLIGHT
     assert not _key_held(sid)
 
+    retry = client.post("/v1/sessions", json=payload)
+    assert retry.status_code == 200, retry.text[:300]
+    assert retry.json()["extraction_mode"] != "replayed"
+    _drain_tails()
+    assert len(calls) == 1
+    assert _session_row(sid)[0][1] is True
+
+
+def test_worker_first_submission_failure_cannot_run_extraction(
+        client, monkeypatch):
+    """#17733 review P1: a worker picked up the wrapper before submit raised.
+
+    The gate holds the callable until submission returns, so the failed submit
+    refuses it even though a pool thread already owns the work item. It must
+    not run extraction, double-extract on retry, or pin capacity. Seeded with an
+    existing failed v2 session so a duplicate would be visible on the retry.
+    """
+    import concurrent.futures
+
+    import httpx
+
+    from tortoise import hosted_errors
+    from tortoise.sdk import TortoiseSDK
+
+    sid = "s-17733-submit-worker-first"
+    payload = {"session_id": sid, "conversation": _CONV * 4}
+    seed = client.post("/v1/sessions", json=payload)
+    assert seed.status_code == 200, seed.text[:300]
+    _drain_tails()
+    _await_phase_gone(sid)
+    _seed_failed_v2_session(sid)
+
+    entered, release, settled = (threading.Event() for _ in range(3))
+    worker_entered = threading.Event()
+    calls, faults, markers = [], [], []
+    before = ha._CAPTURE_IN_FLIGHT
+
+    pool = concurrent.futures.ThreadPoolExecutor(max_workers=1)
+    target, name = ha, "_write_session_and_turns"
+    write = getattr(target, name)
+    original_extract = TortoiseSDK._extract_session_v2
+    wait = ha._mcp_auth.await_under_wait_bound
+    marker = ha._capture_abandoned_marker
+    submit = ha._submit_off_loop
+    real_guard = ha._CaptureDispatchGuard
+
+    class ObservedGuard(real_guard):
+        def __call__(self, fn, args, kwargs):
+            worker_entered.set()
+            return super().__call__(fn, args, kwargs)
+
+    def parked(*args, **kwargs):
+        entered.set()
+        try:
+            assert release.wait(30)
+            return write(*args, **kwargs)
+        finally:
+            settled.set()
+
+    def extract(*args, **kwargs):
+        calls.append(True)
+        return original_extract(*args, **kwargs)
+
+    def fail_after_pickup(executor, fn, *args, **kwargs):
+        target_fn = getattr(fn, "_capture_dispatch_target", fn)
+        if getattr(target_fn, "__func__", None) is extract:
+            # The real pool picks the wrapper up BEFORE submit raises.
+            pool.submit(fn)
+            assert worker_entered.wait(30), "worker never picked up the wrapper"
+            raise RuntimeError("synthetic worker-first submit failure")
+        return submit(executor, fn, *args, **kwargs)
+
+    def observe_marker(*args, **kwargs):
+        markers.append(settled.is_set())
+        return marker(*args, **kwargs)
+
+    async def expire_at_write(task, timeout, **kwargs):
+        await _wait_event(entered)
+        return await wait(task, 0, **kwargs)
+
+    monkeypatch.setattr(TortoiseSDK, "_extract_session_v2", extract)
+    monkeypatch.setattr(target, name, parked)
+    monkeypatch.setattr(ha, "_CaptureDispatchGuard", ObservedGuard)
+    monkeypatch.setattr(ha, "_submit_off_loop", fail_after_pickup)
+    monkeypatch.setattr(ha, "_capture_abandoned_marker", observe_marker)
+    monkeypatch.setattr(hosted_errors, "record_hosted_fault",
+                        lambda **kw: faults.append(kw["surface"]) or "ref-17733")
+
+    async def run():
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=ha.app),
+                                     base_url="http://test") as ac:
+            try:
+                with monkeypatch.context() as m:
+                    m.setattr(ha._mcp_auth, "await_under_wait_bound",
+                              expire_at_write)
+                    response = await ac.post("/v1/sessions", json=payload)
+                assert response.status_code == 504
+                assert response.json()["stage"] == "capture_write"
+                assert _key_held(sid)
+                _assert_inflight_conflict(await ac.post(
+                    "/v1/sessions", json=payload))
+                assert not markers
+            finally:
+                release.set()
+                await _wait_event(settled)
+            async with asyncio.timeout(30):
+                while _key_held(sid):
+                    await asyncio.sleep(0.02)
+
+    try:
+        with monkeypatch.context() as m:
+            _force_ack(m)
+            asyncio.run(run())
+    finally:
+        release.set()
+        pool.shutdown(wait=True, cancel_futures=False)
+
+    assert worker_entered.is_set(), "worker-first ordering was never exercised"
+    assert len(calls) == 0, (
+        "a worker that won before submit failure ran extraction")
+    row, = _session_row(sid)
+    assert row[1] is False, row
+    assert row[2] == "v2", row
+    assert row[3:] == [None, None]
+    assert markers == [True]
+    assert faults == ["capture_dispatch"]
+    until = time.monotonic() + 20.0
+    while time.monotonic() < until and (
+            _key_held(sid) or before != ha._CAPTURE_IN_FLIGHT):
+        time.sleep(0.02)
+    assert before == ha._CAPTURE_IN_FLIGHT
+    assert not _key_held(sid)
+
+    monkeypatch.setattr(ha, "_submit_off_loop", submit)
     retry = client.post("/v1/sessions", json=payload)
     assert retry.status_code == 200, retry.text[:300]
     assert retry.json()["extraction_mode"] != "replayed"
