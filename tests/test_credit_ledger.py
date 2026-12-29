@@ -329,7 +329,7 @@ def test_armed_ledger_owns_paid_overage_from_resolved_limits(monkeypatch, wallet
     monkeypatch.setattr(cp, "get_control_plane", lambda: object())
     monkeypatch.setattr(cp, "is_anon_org", lambda *_: False)
     monkeypatch.setattr(cp, "_orgs_row_fail_soft", lambda *a, **kw: {"tier": "solo"})
-    usage = dict(measured=True, period_start="window", capture_tokens_total=2_499_999)
+    usage = dict(measured=True, period_start="window", capture_tokens_total=2_500_000)
     monkeypatch.setattr(metering, "get_capture_usage", lambda _: usage)
 
     limits = quota.resolve_org_limits(org)
@@ -340,7 +340,7 @@ def test_armed_ledger_owns_paid_overage_from_resolved_limits(monkeypatch, wallet
     assert quota.check_extraction_allowance(limits, allow_pause=True) is None
 
     wallet.post(org, "comped_internal", 1500, "grant", "test")
-    assert document_budget.remaining_document_tokens(org, limits) == 1001
+    assert document_budget.remaining_document_tokens(org, limits) == 1000
     assert credit.check_paid_capture(org) is None
 
 
