@@ -63,6 +63,7 @@ def test_routes_and_cache_prices(monkeypatch):
         monkeypatch.setattr(model._session, "post", post)
         assert model.complete(system="ping", user="ping") == "ok"
         assert post.call_args.args[0].startswith(f"https://{host}/")
+        assert model.last_served_model == wire
         body = post.call_args.kwargs["json"]
         assert body["model"] == wire
         if host == studio:
@@ -166,7 +167,8 @@ def test_three_arms_keep_mechanical_turn_and_only_repair_gaps(monkeypatch):
     def respond(payload, **kwargs):
         answers = {key: {"type": q["type"], "choice": "mechanical", "score": 3, "noul": .99}
                    for key, q in payload["questions"].items()}
-        return {"answers": answers, "usage": {"input_tokens": 60}}
+        return {"answers": answers, "usage": {"input_tokens": 60},
+                "model": "pplx-decider-flash-v1.3"}
 
     monkeypatch.setattr(seam, "_http_post", respond)
     for arm in pair.ARMS:
@@ -200,6 +202,8 @@ def test_three_arms_keep_mechanical_turn_and_only_repair_gaps(monkeypatch):
         assert row["env"][seam.MODEL_ENV] == spec.model
         assert row["env"][seam.BASE_URL_ENV] == spec.base_url
         assert not row["served_mismatches"]
+        assert all(call["served"] == "pplx-decider-flash-v1.3"
+                   for call in row["calls"] if "stage" in call)
         assert sum("GRAPH MAPPER" in s for s in seen) == 1
         assert any("STORY SUMMARIZER" in s for s in seen) == (arm == "option_a")
         assert any("GAP REVIEWER" in s for s in seen) == (arm == "option_a")
@@ -254,7 +258,7 @@ def test_transient_retry_and_recovered_truncation_keep_a_measured_row(monkeypatc
     monkeypatch.setattr(v2, "_default_kind_classifier", lambda *a, **kw: object())
 
     class Model:
-        last_served_model = "deepseek-flash"
+        last_served_model = "deepseek-flash-2026-12-01"
         provider = "deepseek-direct-peak"
         id = "deepseek-flash"
 
@@ -275,6 +279,9 @@ def test_transient_retry_and_recovered_truncation_keep_a_measured_row(monkeypatc
     row = pair._run(case, "option_a", Model(), "perplexity")
     assert row["retries"] >= 1 and row["cost_usd"] and not row["served_mismatches"]
     assert not row["errors"] and not pair._incomplete(row)
+    # A dated build of the requested route keeps its price and is not a mismatch.
+    assert row["calls"] and all(call["served"] == "deepseek-flash-2026-12-01"
+                                for call in row["calls"])
     # A recovered truncation is disclosed, not an abort reason.
     assert not pair._incomplete(dict(row, truncated=1))
 
@@ -287,6 +294,10 @@ def test_served_version_echo_keeps_its_price_and_a_different_model_does_not(monk
         assert seam._served_is_version_of(requested, served)
     assert not seam._served_is_version_of("deepseek-flash", "deepseek-v4-pro")
     assert not seam._served_is_version_of("deepseek-flash", "deepseek-pro")
+    assert not seam._served_is_version_of("deepseek-flash", "deepseek-flash-lite")
+    assert not seam._served_is_version_of("qwen3-32b", "qwen3-32b-instruct")
+    assert not seam._served_is_version_of("jev-latest", "jev-2-pro")
+    assert seam._served_is_version_of("Qwen/Qwen3-32B", "qwen/qwen3-32b-20261201")
 
     alias = pair._charge("typesafe", "jev-latest", {"input_tokens": 600},
                          served="jev-1.14.0")
@@ -303,6 +314,9 @@ def test_served_version_echo_keeps_its_price_and_a_different_model_does_not(monk
     substituted = pair._charge("deepseek-direct-peak", "deepseek-flash", flash,
                                served="deepseek-v4-pro")
     assert substituted["served"] == "deepseek-v4-pro" and substituted["usd"] is None
+    sibling = pair._charge("deepseek-direct-peak", "deepseek-flash", flash,
+                           served="deepseek-flash-lite")
+    assert sibling["served"] == "deepseek-flash-lite" and sibling["usd"] is None
 
     # Perplexity cost injection follows the same rule and never overwrites a
     # charge the provider itself reported.
@@ -310,7 +324,8 @@ def test_served_version_echo_keeps_its_price_and_a_different_model_does_not(monk
     questions = {"q": {"type": "noul", "instructions": "is it?"}}
     for model_echo, priced in (("pplx-decider-flash-v1.3", True),
                                ("pplx-decider-flash-v1.3-20261201", True),
-                               ("pplx-decider-flash-v2", False)):
+                               ("pplx-decider-flash-v2", False),
+                               ("pplx-decider-flash-v1.3-lite", False)):
         raw = {"answers": {"q": {"type": "noul", "noul": 0.5}},
                "usage": {"input_tokens": 600}, "model": model_echo}
         _, usage, _ = seam._parse_response(spec, raw, questions)

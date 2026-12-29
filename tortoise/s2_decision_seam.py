@@ -1187,6 +1187,30 @@ def _next_window_budget(budget: int | None) -> int:
     return min(MAX_QUESTION_TOKENS, budget // 2)
 
 
+#: Build/version markers a provider appends to the route it was asked for.
+#: Anything else after the route id names a DIFFERENT sibling model (``lite``,
+#: ``mini``, ``pro``, ``instruct``, …) and must not be priced as the route.
+_SERVED_BUILD_TAGS = frozenset({
+    "preview", "beta", "rc", "alpha", "exp", "experimental", "snapshot",
+    "latest", "pre",
+})
+_SERVED_VERSION_TAGS = re.compile(r"v?(?:alpha|beta|rc|pre|exp|snapshot)\d*", re.IGNORECASE)
+
+
+def _served_build_tokens(suffix: str) -> bool:
+    """Whether every token of a served suffix is a build/version marker."""
+    tokens = [t for t in re.split(r"[-_./:@]+", suffix.lower()) if t]
+    if not tokens:
+        return False
+    for token in tokens:
+        if token.isdigit() or token in _SERVED_BUILD_TAGS:
+            continue
+        if _SERVED_VERSION_TAGS.fullmatch(token):
+            continue
+        return False
+    return True
+
+
 def _served_is_version_of(requested: str, served: str) -> bool:
     """Whether ``served`` names a build of the route ``requested``.
 
@@ -1196,22 +1220,25 @@ def _served_is_version_of(requested: str, served: str) -> bool:
     ``jev-1.14.0`` for ``jev-latest``, or a dated build extending the id
     (``qwen4-35b-a3b-preview`` for ``qwen4-35b-a3b``), is the requested route
     answering, not a substitution: pricing and attribution stay on the route.
-    A different model (``deepseek-pro`` for ``deepseek-flash``) shares only a
-    vendor prefix and is NOT a version of it; callers must treat that as
-    unknown pricing.
+    A SIBLING model (``deepseek-flash-lite`` or ``qwen3-32b-instruct`` for
+    ``qwen3-32b``) is a different model even though the route id is its prefix,
+    so only a suffix made of build/version markers counts as the same route.
     """
-    if type(requested) is not str or type(served) is not str or not served:
+    if type(requested) is not str or type(served) is not str:
         return False
-    if served == requested:
+    req, got = requested.strip().lower(), served.strip().lower()
+    if not req or not got:
+        return False
+    if got == req:
         return True
     for sep in ("-", "_", ".", ":", "/", "@"):
-        if served.startswith(requested + sep):
+        if got.startswith(req + sep) and _served_build_tokens(got[len(req) + 1:]):
             return True
     for tag in ("-latest", "/latest", ":latest", "-auto"):
-        if requested.endswith(tag):
-            stem = requested[: -len(tag)]
-            rest = served[len(stem):] if served.startswith(stem) else ""
-            if rest[:1] in ("-", "_", ".", "/") and rest[1:2].isdigit():
+        if req.endswith(tag):
+            stem = req[: -len(tag)]
+            if ((got.startswith(stem + "-") or got.startswith(stem + "/"))
+                    and _served_build_tokens(got[len(stem) + 1:])):
                 return True
     return False
 
