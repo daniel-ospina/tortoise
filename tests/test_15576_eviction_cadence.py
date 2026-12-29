@@ -750,7 +750,7 @@ def test_detached_bounded_pass_uses_bg_budget_and_ignores_sync_cooldown(
     assert seen_calls == []
 
     # Detached background/sweep seam MUST run despite sync cooldown, with the
-    # detached default budget (30s) and pass cap (20).
+    # detached default budget and pass cap.
     assert pe._run_org_bounded_pass(
         sdk, org_id=ORG, allowance_mb=85.0, stop_mb=150.0) is True
     assert seen_calls == [{
@@ -764,3 +764,97 @@ def test_detached_bounded_pass_uses_bg_budget_and_ignores_sync_cooldown(
         sdk, org_id=ORG, allowance_mb=85.0, stop_mb=150.0) is True
     assert seen_calls[-1]["time_budget_s"] == pytest.approx(45.5)
 
+
+
+def test_over_stop_retries_after_five_seconds(monkeypatch):
+    monkeypatch.setenv(pe.EVICTION_ARMED_ENV, "1")
+    monkeypatch.setenv("TORTOISE_LIVE_GRAPH_METER", "1")
+    now = [1000.0]
+    monkeypatch.setattr(pe.time, "monotonic", lambda: now[0])
+
+    def finish_without_drain(*args, **kwargs):
+        with pe._BG_COOLDOWN_LOCK:
+            pe._BG_IN_FLIGHT.discard(ORG)
+        return True
+
+    monkeypatch.setattr(pe, "_submit_background_eviction", finish_without_drain)
+    sdk = SimpleNamespace()
+    options = dict(org_id=ORG, allowance_mb=100, stop_mb=150)
+    assert pe.schedule_background_eviction(sdk, **options, used_mb=120)
+    now[0] += 4
+    assert not pe.schedule_background_eviction(sdk, **options, used_mb=150)
+    now[0] += 1
+    assert not pe.schedule_background_eviction(sdk, **options, used_mb=120)
+    assert pe.schedule_background_eviction(sdk, **options, used_mb=150)
+
+
+@pytest.mark.parametrize(
+    "last_round",
+    [
+        {"after_mb": 85.0},
+        {"reason": "reclamation plateau"},
+        {"reason": "no evictable candidates"},
+        {"reason": "all candidates held"},
+        {"delete_unverified": True},
+        {"failed": True},
+        {"removed": 0},
+        {"after_mb": float("nan")},
+        {},  # The episode cap bounds continued progress above low water.
+    ],
+)
+def test_background_episode_retries_only_verified_progress(monkeypatch, last_round):
+    raw_graph = SimpleNamespace(name=GRAPH)
+    proj = SimpleNamespace(graph_name=GRAPH, g=raw_graph, db=object())
+    sdk = SimpleNamespace(_get_proj=lambda: proj)
+    calls = []
+    yields = []
+
+    def run(**kwargs):
+        calls.append(kwargs)
+        outcome = pe._BG_ROUND_OUTCOME.round
+        outcome.update(after_mb=160.0, removed=10)
+        if len(calls) == 2:
+            outcome.update(last_round)
+
+    def between_rounds(seconds):
+        assert not pe._lock_for((ORG, "")).locked()
+        assert pe.is_bg_eviction_in_flight(ORG)
+        yields.append(seconds)
+
+    monkeypatch.setattr(pe, "_run_production_pass", run)
+    monkeypatch.setattr(pe.time, "sleep", between_rounds)
+    assert pe._BG_SLOTS.acquire(blocking=False)
+    with pe._BG_COOLDOWN_LOCK:
+        pe._BG_IN_FLIGHT.add(ORG)
+
+    pe._background_eviction_task(sdk, ORG, 100.0, 150.0)
+
+    rounds = 2 if last_round else 10
+    assert len(calls) == rounds
+    assert yields == [0.5] * (rounds - 1)
+    assert not pe.is_bg_eviction_in_flight(ORG)
+    assert calls[0]["batch_size"] == 1000
+    assert calls[0]["scan_limit"] == 25_000
+
+
+def test_in_flight_drain_skips_sync_only_for_truth_carried_writes():
+    sync_calls = []
+    scheduled = []
+
+    def check(truth_carried):
+        return enforce_allowances(
+            _limits(max_graph_storage_mb=100), resource="points",
+            truth_carried=truth_carried, meters={"graph_storage": _meter(162)},
+            make_room=lambda *_: sync_calls.append(True) or False,
+            schedule_bg_eviction=lambda *_: scheduled.append(True) or False,
+        )
+
+    with pe._BG_COOLDOWN_LOCK:
+        pe._BG_IN_FLIGHT.add(ORG)
+    assert pe.is_bg_eviction_in_flight(ORG)
+    assert check(True).dimension == "graph_storage"
+    assert sync_calls == []
+    assert scheduled == [True]
+    with pytest.raises(QuotaExceededError):
+        check(False)
+    assert sync_calls == [True]
