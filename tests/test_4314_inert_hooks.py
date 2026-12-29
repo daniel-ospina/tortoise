@@ -183,14 +183,21 @@ def test_hook_source_record_falls_back_on_git_without_recent_flags(
     shim_dir.mkdir()
     shim = shim_dir / "git"
     shim.write_text(
-        "#!/bin/sh\n"
-        "unset GIT_CONFIG_GLOBAL GIT_CONFIG_SYSTEM GIT_CONFIG_NOSYSTEM\n"
-        'for arg in "$@"; do\n'
-        '  case "$arg" in\n'
-        '    --path-format=*|-z|--show-scope) echo "unknown option $arg" >&2; exit 129;;\n'
-        '  esac\n'
-        "done\n"
-        f"exec {shlex.quote(real_git)} \"$@\"\n",
+        f"#!{sys.executable}\n"
+        "import os, subprocess, sys\n"
+        "for key in ('GIT_CONFIG_GLOBAL', 'GIT_CONFIG_SYSTEM', "
+        "'GIT_CONFIG_NOSYSTEM'):\n"
+        "    os.environ.pop(key, None)\n"
+        "args = []\n"
+        "for arg in sys.argv[1:]:\n"
+        "    if arg.startswith('--path-format='):\n"
+        "        print(arg)\n"
+        "    elif arg == '-z':\n"
+        "        sys.stderr.write('unknown option z\\n')\n"
+        "        sys.exit(129)\n"
+        "    else:\n"
+        "        args.append(arg)\n"
+        f"sys.exit(subprocess.call([{real_git!r}, *args]))\n",
         encoding="utf-8",
     )
     shim.chmod(0o755)
@@ -203,6 +210,44 @@ def test_hook_source_record_falls_back_on_git_without_recent_flags(
         old_git_env.setenv("HOME", str(fake_home))
         old_git_env.setenv("XDG_CONFIG_HOME", str(fake_home))
         old_git_env.setenv("GIT_WORK_TREE", str(other))
+        hi._record_hook_src_dir(home)
+
+    assert (home / hi.HOOK_SRC_DIR_RELPATH).read_text(encoding="utf-8") == f"{main}\n"
+
+
+@pytest.mark.skipif(shutil.which("git") is None, reason="requires git")
+def test_hook_source_record_tolerates_slow_git(tmp_path, monkeypatch):
+    real_git = shutil.which("git")
+    main = _module_dir(tmp_path / "main checkout")
+    linked = tmp_path / "linked checkout"
+    subprocess.run(["git", "init", str(main)], check=True)
+    subprocess.run(["git", "-C", str(main), "add", "tortoise"], check=True)
+    subprocess.run(
+        ["git", "-C", str(main), "-c", "user.name=Test", "-c",
+         "user.email=test@example.invalid", "-c", "commit.gpgsign=false",
+         "commit", "-m", "Initial package"],
+        check=True,
+    )
+    subprocess.run(
+        ["git", "-C", str(main), "worktree", "add", "--detach", str(linked)], check=True,
+    )
+    shim_dir = tmp_path / "slow-git"
+    shim_dir.mkdir()
+    shim = shim_dir / "git"
+    shim.write_text(
+        f"#!{sys.executable}\n"
+        "import subprocess, sys, time\n"
+        "time.sleep(0.45)\n"
+        f"sys.exit(subprocess.call([{real_git!r}, *sys.argv[1:]]))\n",
+        encoding="utf-8",
+    )
+    shim.chmod(0o755)
+    monkeypatch.setattr(hi, "__file__", str(linked / "tortoise" / "hook_install.py"))
+    home = tmp_path / "home"
+    original_path = os.environ.get("PATH", "")
+
+    with monkeypatch.context() as slow_env:
+        slow_env.setenv("PATH", f"{shim_dir}{os.pathsep}{original_path}")
         hi._record_hook_src_dir(home)
 
     assert (home / hi.HOOK_SRC_DIR_RELPATH).read_text(encoding="utf-8") == f"{main}\n"

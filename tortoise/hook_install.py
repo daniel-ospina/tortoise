@@ -442,15 +442,15 @@ def _git_absolute_path(
     git: list[str], option: str, env: dict[str, str], base: Path,
     deadline: float,
 ) -> Path | None:
-    """Resolve a rev-parse path option, with a pre-Git-2.31 fallback."""
-    result = _git_run(
-        git, ["rev-parse", "--path-format=absolute", option], env, deadline,
-    )
+    """Resolve a rev-parse path option, joined against the command's cwd.
+
+    `--path-format=absolute` needs Git 2.31, and older `rev-parse` does not
+    reject an unknown option: it echoes it and exits 0, which would parse as a
+    bogus path. The portable relative form is resolved against `base` instead.
+    """
+    result = _git_run(git, ["rev-parse", option], env, deadline)
     if result is None or result.returncode != 0:
-        # `--path-format` needs Git 2.31; the relative form works on older Git.
-        result = _git_run(git, ["rev-parse", option], env, deadline)
-        if result is None or result.returncode != 0:
-            return None
+        return None
     output = result.stdout.removesuffix(b"\n")
     if not output:
         return None
@@ -467,7 +467,9 @@ def _main_hook_checkout(source: Path) -> Path | None:
     ):
         env.pop(key, None)
     git = ["git", "-C", str(source)]
-    deadline = time.monotonic() + 3.0
+    # One budget bounds the whole lookup, but it must tolerate a slow-but-working
+    # Git: the happy path runs ~8 short commands and the portable fallbacks ~13.
+    deadline = time.monotonic() + 10.0
     git_dir_result = _git_run(
         git, ["rev-parse", "--absolute-git-dir"], env, deadline,
     )
