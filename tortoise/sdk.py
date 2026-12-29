@@ -31920,7 +31920,7 @@ class TortoiseSDK:
         # topical entities (the pinned Session-link contract: the Session's
         # aboutObject set is the resolved reference targets, nothing else).
         from .session_link import link_entity
-        from .subject_binding import bind_point_subjects, is_subject_kind
+        from .subject_binding import BOUND, bind_event_slots, bind_point_subjects, is_subject_kind
         # #1370 / #4934: kind→label routing at the WRITE seam. The extractor's
         # declared §5 Subject kinds must become `:Subject` nodes — otherwise
         # the Subject layer is unreachable (no aboutSubject target exists) and
@@ -32708,10 +32708,9 @@ class TortoiseSDK:
                     try:
                         _sb_outcomes = bind_point_subjects(
                             proj, self, point_id=pid, slots=pt.get("slots"))
-                        from .subject_binding import BOUND as _SB_BOUND
                         for _outcome in _sb_outcomes or ():
                             if (isinstance(_outcome, dict)
-                                    and _outcome.get("outcome") == _SB_BOUND
+                                    and _outcome.get("outcome") == BOUND
                                     and _outcome.get("target_id")):
                                 _sb_role = _outcome.get("role")
                                 if _sb_role in ("subject", "object"):
@@ -33183,6 +33182,22 @@ class TortoiseSDK:
                         (str(_written_ev_id), _ev_kind_written))
                 if source_key and _written_ev_id:
                     _record_write_link(source_key, _written_ev_id, "references")
+                if _written_ev_id and ev.get("slots"):
+                    # Slots are topics only. Feeding them to about_entities would
+                    # also drive the pack lifecycle fold.
+                    try:
+                        with _live_write_scope("create_entity"):
+                            outcomes = bind_event_slots(
+                                proj, self, event_id=_written_ev_id, slots=ev["slots"],
+                                from_record=(self._pg_record_scope() is not None
+                                             or self._has_unprojected_jsonl_writes()))
+                        for outcome in outcomes:
+                            if outcome["outcome"] == BOUND:
+                                _record_write_link(
+                                    _written_ev_id, outcome["target_id"],
+                                    "aboutSubject" if outcome["role"] == "subject" else "aboutObject")
+                    except Exception as exc:  # noqa: BLE001, RUF100
+                        warnings.append(f"Event topic binding failed for {_written_ev_id}: {exc}")
                 if event_props["about_entities"] and _written_ev_id:
                     try:
                         _eq = (

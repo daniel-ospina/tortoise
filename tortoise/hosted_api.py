@@ -36416,7 +36416,7 @@ def _execute_commit_writes(
     # folded union, so without the narrowing a fold-equivalent spelling reached a
     # fold-equal Object and wrote the un-gated edge #1370/#4934 forbids.
     from tortoise.entity_resolver import normalize_entity_name as _fold
-    from tortoise.subject_binding import bind_point_subjects, is_subject_kind
+    from tortoise.subject_binding import bind_event_slots, bind_point_subjects, is_subject_kind
 
     # ⛔ The DECLARATION side is stripped, exactly as both sibling sites strip it
     # (`sdk.py`'s subject-name set, `near_dup_merge.py`'s) and as every reference
@@ -36817,14 +36817,7 @@ def _execute_commit_writes(
                 # dropping. So the fold arm only marks the reference EXACT-ONLY
                 # (see the deferral below): the exact spelling still resolves, a
                 # fold-only carrier does not.
-                # DELIBERATE drop, not a hand-off. This loop writes
-                # `aboutObject` ONLY — the binder reads a Point's `slots`, not
-                # an Event's `about_entities`, so nothing replaces this edge.
-                # The attribution is intentionally not emitted because the only
-                # permitted Event→Subject writer would have to be UN-GATED
-                # (bypassing the fail-closed contract the issue exists for).
-                # No edge, no Object stub, no id-less `MERGE`. Residual recorded
-                # in the scoping doc.
+                # Only a separately confidence-gated slot can supply a Subject topic.
                 continue
             # P2-4 (#1272 review): entity creation runs in step 6, AFTER this
             # event wiring — a MATCH-only Object lookup silently dropped the
@@ -37427,6 +37420,15 @@ def _execute_commit_writes(
                 "MERGE (e)-[:aboutObject]->(o)",
                 params={"eid": _eid, "oid": _oid},
             )
+
+    # Step 3b wrote Events before their targets existed. Bind after step 6a
+    # so a loose Object topic can receive its slot confidence on the same edge.
+    for ev in payload.events or ():
+        if ev.slots:
+            try:
+                bind_event_slots(proj, sdk, event_id=ev.id, slots=ev.slots)
+            except Exception:  # noqa: BLE001, RUF100
+                _logger.warning("Event topic binding failed for %s", ev.id, exc_info=True)
 
     # ── 6b. Supersessions — client-derived records (the deterministic channel
     # for the Object status fold, #1350), applied via the SHARED

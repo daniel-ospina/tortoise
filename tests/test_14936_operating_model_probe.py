@@ -553,9 +553,7 @@ def test_a_reference_the_writer_refuses_is_not_connectivity():
       confidence that does not BIND, or a name/kind no entity carries. Those are
       DROPPED by `_resolve_slot_refs`/the binder: the session commits and the row
       just loses the edge, so they are `unbound_refs`, never `dangling_entity_refs`;
-    * `slots.event` (and any slot on an EVENT) binds nothing — event-as-CONTENT,
-      `subject_binding._ROLE_TARGET` is subject/object and its only call site is
-      `bind_point_subjects` (#11021 / #1417);
+    * `slots.event` is event-as-content, outside the topic binder (#1417).
     * a non-string `about_entities` entry is FILTERED by the extractor before the
       payload, so it refuses nothing and credits nothing.
     """
@@ -606,7 +604,7 @@ def test_a_reference_the_writer_refuses_is_not_connectivity():
     assert res["unbound_refs"] == [
         "Retention [other] (slot does not resolve against emitted entities)"], res
 
-    # ── the `event` role and EVENT-carried slots bind nothing ───────────────────
+    # The event role cannot name an entity.
     # ⛔ Each fixture names an emitted ENTITY — the only shape that discriminates:
     # a `slots.event` naming an *event* resolves to nothing under either reading.
     bound_ref = {"name": "Retention", "kind": "core:team", "confidence": 0.9}
@@ -617,14 +615,13 @@ def test_a_reference_the_writer_refuses_is_not_connectivity():
                                   "points": [{**point, "slots": {"event": [bound_ref]}}], **ev},
                           0.45, menu=MENU)
         assert res["items"][0]["linked"] is False, (ev, res["items"][0])
-    # …and an EVENT's own subject slot, naming an emitted entity, binds nothing
-    # (the only binder call site is `bind_point_subjects`)
+    # An Event can carry a gated Subject topic.
     res = probe.score([row], {**far_entity,
                               "events": [{"content": "retention is ninety days",
                                           "eventKind": "core:decision",
                                           "slots": {"subject": [bound_ref]}}]},
                       0.45, menu=MENU)
-    assert res["items"][0]["bucket"] == "event" and res["items"][0]["linked"] is False, \
+    assert res["items"][0]["bucket"] == "event" and res["items"][0]["linked"] is True, \
         res["items"][0]
     # …and an EVENT slot naming NO emitted entity is DISCLOSED like a Point's, because
     # `_resolve_slot_refs` filters event slots too
@@ -1271,8 +1268,7 @@ def test_the_population_the_credit_path_reads_is_the_one_the_writer_writes():
     * an ENTITY carries no `about_entities` in the payload (`execute_embed` builds
       `{name, kind, passes_frequency_gate}`) and Layer 1 reads the field only on points
       and events — so an entity's own entry can neither buy nor refuse anything;
-    * the `about_entities` topic channel is points-only (#8653), so an Event's entry
-      buys no edge — and it is disclosed in ONE mode, not two;
+    * an Event can carry an Object topic through `about_entities` (#8653).
     * the binder's target lookup is LABEL-scoped (`_ROLE_TARGET` → `(n:{label})`), so an
       `object` slot naming a Subject-kind entity cannot bind;
     * a guard REDIRECT changes the landed label, so a redirect-away-from-subject name
@@ -1301,7 +1297,7 @@ def test_the_population_the_credit_path_reads_is_the_one_the_writer_writes():
     assert ent_about["dangling_entity_refs"] == [], ent_about
     assert ent_about["items"][0]["linked"] is True, ent_about["items"][0]
 
-    # ── an EVENT's about_entities buys no edge, disclosed exactly once ────────
+    # A resolved Object topic connects the Event.
     ev_row = _row(3, "A", "the freeze was approved", "`core:decision`")
     ev = probe.score([ev_row], {
         "entities": [{"name": "Freeze", "kind": "core:target"}],
@@ -1309,8 +1305,8 @@ def test_the_population_the_credit_path_reads_is_the_one_the_writer_writes():
                     "about_entities": ["Freeze"]},
                    {"content": "another claim entirely", "eventKind": "core:decision",
                     "about_entities": ["Ghost gate"]}]}, 0.45, menu=MENU)
-    assert ev["items"][0]["linked"] is False, ev["items"][0]
-    assert any("Freeze" in x and "points-only" in x for x in ev["unbound_refs"]), ev
+    assert ev["items"][0]["linked"] is True, ev["items"][0]
+    assert not any("Freeze" in x for x in ev["unbound_refs"]), ev
     # …and the unresolvable one is a SESSION refusal, not also an unbound ref
     assert ev["dangling_entity_refs"] == ["Ghost gate"], ev
     assert not any("Ghost gate" in x for x in ev["unbound_refs"]), ev

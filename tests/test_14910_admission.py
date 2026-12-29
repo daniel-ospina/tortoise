@@ -827,3 +827,38 @@ def test_invented_wrapper_heads_demoted_unless_stated_in_source(
     assert {sing_name, plur_name} <= {e["name"] for e in singular_in_source["entities"]}, (
         singular_in_source
     )
+
+
+def test_admission_demotes_session_placeholders_and_indicator_readings():
+    """(1) Fail if grounded noise mints entities or its evidence is lost.
+    (2) All names occur verbatim. Swarm names a product, not a generic agent.
+    """
+    noise = {
+        "the user": "core:naturalPerson", "the main session": "core:team",
+        "The User": "core:naturalPerson", "the  main session": "core:team",
+        "parent agent": "core:role", "background worker": "core:role",
+        "swarm": "core:agent", "conversion rate = 12.5%": "core:indicator",
+        "latency fell to 42 ms": "core:indicator",
+        "76%": "core:indicator", "38/50": "core:indicator",
+        "p95 latency 4.2 s": "core:indicator",
+    }
+    real = {
+        "User Research": "core:team", "Atlas background worker": "core:role",
+        "conversion rate": "core:indicator", "p95 latency": "core:indicator",
+        "Q4 conversion rate": "core:indicator",
+        "Swarm": "core:product", "the team": "core:team", "the owner": "core:role",
+    }
+    batch = {"entities": [{"name": n, "kind": k} for n, k in (noise | real).items()]}
+    reading = {"content": "conversion rate = 12.5%", "value": 12.5, "unit": "%",
+               "about_entities": ["conversion rate = 12.5%"]}
+    batch["events"] = [reading]
+    edus = [{"role": "user", "text": "We tracked " + ", ".join(noise | real)}]
+    result = admit_entities(batch, edus=edus, source="session:topics")
+    assert {e["name"] for e in result["entities"]} == set(real)
+    assert {e["name"] for e in result["demoted"] if e["source"] == "session:topics"} == set(noise)
+    assert result["admitted_events"] == [reading]
+    mention = next(e for e in result["demoted"] if e["name"] == reading["content"])
+    assert mention["quote"] == reading["content"]
+    assert mention["supports"][0]["section"] == "events"
+    document = admit_entities(batch, edus=edus, source="guide.md")
+    assert "the user" in {e["name"] for e in document["entities"]}

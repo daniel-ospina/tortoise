@@ -162,6 +162,7 @@ UNGROUNDED_ENTITY = "ungrounded_entity"
 UNGROUNDED_QUOTE = "ungrounded_quote"
 STANDALONE_MINUTIAE = "standalone_minutiae"
 CLAIM_SHAPED_ENTITY = "claim_shaped_entity"
+SESSION_PLACEHOLDER = "session_placeholder"
 
 #: Which TABLE a row lives in — never a kind. See the module docstring.
 LAYER_LABELS: frozenset[str] = frozenset({
@@ -858,6 +859,22 @@ _CLAIM_NAME_ABBREV: frozenset[str] = frozenset({
 })
 
 
+# Broader article and role filters drop real entities such as "the owner".
+_SESSION_PLACEHOLDERS = frozenset({
+    "the user", "the main session", "parent agent", "background worker", "swarm",
+})
+
+# A metric definition can include numbers ("p95 latency", "Q4 conversion").
+# Require a standalone reading, an explicit assignment or a trailing quantity
+# with a unit before treating the name as a reading.
+_QUANTITY = r"[+-]?\d+(?:\.\d+)?"
+_READING_UNIT = r"(?:%|ms|us|ns|s|sec|seconds?|minutes?|hours?|days?|/\s*\d+)"
+_INDICATOR_READING = re.compile(
+    rf"(?:^|[=:]\s*){_QUANTITY}(?:\s*{_READING_UNIT})?$"
+    rf"|\s{_QUANTITY}\s*{_READING_UNIT}$", re.IGNORECASE,
+)
+
+
 def is_claim_shaped_entity_name(name: object) -> bool:
     """True when an entity NAME is a clause / descriptive claim, not a name (#14691).
 
@@ -1501,7 +1518,7 @@ def _stats_skeleton(rows: int, points: int, events: int) -> dict:
         # #15710 additive buckets — each a distinct failure, never flattened
         # into `demoted`'s total without its own name.
         "ungrounded_entity": 0, "minutiae_entity": 0,
-        "claim_shaped_entity": 0,
+        "claim_shaped_entity": 0, "session_placeholder": 0,
         "bare_kind_echo": 0, "bare_ticket_ref": 0,
         "code_symbol_no_declared_kind": 0, "reclassified_code_symbol": 0,
         "points": points, "points_admitted": 0, "points_demoted": 0,
@@ -1830,7 +1847,19 @@ def admission_test(
             else:
                 _is_pack_kind = (_full_kind not in _core_kinds
                                  and _local_kind not in _core_kinds)
-            if not _is_pack_kind and is_claim_shaped_entity_name(name):
+            if (not _is_pack_kind and (source or "").startswith("session:")
+                    and " ".join(str(name).casefold().split()) in _SESSION_PLACEHOLDERS):
+                from tortoise.kind_layers import declares_subject
+
+                if declares_subject(entity.get("kind")):
+                    demoted_entities.append((entity, SESSION_PLACEHOLDER,
+                                             "generic session participant"))
+                    stats["session_placeholder"] += 1
+                    continue
+            if not _is_pack_kind and (
+                    is_claim_shaped_entity_name(name)
+                    or (_local_kind == "indicator"
+                        and _INDICATOR_READING.search(str(name).strip()))):
                 demoted_entities.append((entity, CLAIM_SHAPED_ENTITY,
                                          "claim-shaped entity name"))
                 stats["claim_shaped_entity"] += 1

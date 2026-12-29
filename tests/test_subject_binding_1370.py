@@ -1166,8 +1166,16 @@ class TestGraphAudit:
                 "source_label": "Document", "target_id": "subj-x",
                 "target_label": "Subject", "edge_type": "aboutSubject",
                 "confidence": 0.9}) + "\n")
+            fh.write(json.dumps({
+                "type": "EntityBindingRefused", "id": "event-x",
+                "source_label": "Event", "outcome": "unbound"}) + "\n")
+            # Older Point journals predate source_label.
+            fh.write(json.dumps({
+                "type": "EntityBindingRefused", "id": pid,
+                "point_id": pid, "outcome": "suspected"}) + "\n")
         rep2 = audit_subject_binding(sdk._get_proj().g, jpath)
-        assert rep2["attempted"] == rep["attempted"]
+        assert rep2["attempted"] == rep["attempted"] + 1
+        assert rep2["suspected"] == 1 and rep2["unbound"] == 0
 
     def test_audit_reports_no_journal_when_the_path_does_not_exist(self, sdk):
         """(1) Fails if a non-existent ``journal_path`` yields a non-None
@@ -1513,3 +1521,121 @@ class TestAuditCli:
             rep = audit_subject_binding(sdk._get_proj().g, journal_path=td)
         assert rep["journal"] == td
         assert rep["unbound_fraction"] is None
+
+
+@pytest.mark.parametrize("path", ["capture", "record_only", "hosted"])
+def test_event_slots_bind_only_confident_topics(path, journal_sdk, monkeypatch):
+    """(1) Fail on absent or speculative edges, including a live Event target.
+    (2) Local capture and hosted commit carry the same sparse and loose topics.
+    Record-only capture must resolve newly journaled targets during cache denial,
+    leave the cache empty and recover the topics from the journal on rebuild.
+    """
+    from contextlib import nullcontext
+
+    from tortoise import extractor_v2, hosted_api
+    from tortoise.allowance_gate import CacheFoldDenial, cache_fold_denial_scope
+    from tortoise.commit_schema import CommitEvent
+
+    monkeypatch.setenv("TORTOISE_SUBJECT_TAU_HI", "0.8")
+    monkeypatch.setenv("TORTOISE_SUBJECT_TAU_LO", "0.4")
+    sdk, journal = journal_sdk
+    _, payload, plan = _hosted_payload_and_plan("The team approved the plan", "s-topics")
+    payload.events.extend([
+        CommitEvent(id="ev_prior", eventKind="meeting", source_ref="session.md",
+                    content="prior meeting"),
+        CommitEvent(
+            # #17483 refuses status-less decisions under denial, before any binding.
+            id="ev_topics", eventKind="occurrence" if path == "record_only" else "decision",
+            source_ref="session.md",
+            content="The team discussed the plan.", about_entities=[],
+            slots={
+                "subject": [{"name": "the team", "kind": "team", "confidence": 0.8}],
+                "object": [{"name": "the plan", "kind": "core:plan", "confidence": 0.9}],
+                "event": [{"name": "prior meeting", "kind": "meeting", "confidence": 1}],
+            }),
+        CommitEvent(
+            id="ev_review", eventKind="review", source_ref="session.md",
+            content="The team reviewed the plan.", about_entities=["the team", "the plan"],
+            slots={
+                "subject": [{"name": "the team", "kind": "team", "confidence": 0.79}],
+                "object": [
+                    {"name": "the plan", "kind": "plan", "confidence": 0.2},
+                    {"name": "the plan", "kind": "target", "confidence": 1},
+                    {"name": "missing plan", "kind": "plan", "confidence": 1},
+                ],
+            }),
+        CommitEvent(
+            id="ev_both", eventKind="occurrence", source_ref="session.md",
+            content="The plan was discussed.", about_entities=["the plan"],
+            slots={"object": [{"name": "the plan", "kind": "plan", "confidence": 0.95}]}),
+    ])
+    if path == "hosted":
+        # A second commit must not duplicate edges or infer identity from a tie.
+        from tortoise.commit_schema import SlotRef
+
+        sdk._get_proj().g.query(
+            "CREATE (:Object {id:'a', name:'Shared', objectKind:'plan'}),"
+            "(:Object {id:'b', name:'Shared', objectKind:'plan'})")
+        payload.events[-1].slots.object.append(SlotRef(name="Shared", kind="plan", confidence=1))
+        hosted_api._execute_commit_writes(sdk, payload, plan)
+        hosted_api._execute_commit_writes(sdk, payload, plan)
+    else:
+        monkeypatch.setenv("TORTOISE_SESSION_LLM_MOCK", "1")
+        monkeypatch.setattr(extractor_v2, "extract_session_v2", lambda *a, **kw: {
+            "payload": payload.model_dump(), "warnings": [], "errors": []})
+        denial = CacheFoldDenial(dimension="derived_layer", used=200, limit=100,
+                                 allowance=100, estimated=False, detail="over cap")
+        with cache_fold_denial_scope(denial) if path == "record_only" else nullcontext():
+            sdk._extract_session_v2(CONV, "s-topics", "2026-01-01T00:00:00Z")
+
+    proj = sdk._get_proj()
+
+    def check_topics():
+        rows = proj.g.query(
+            "MATCH (e:Event)-[r:aboutSubject|aboutObject|aboutEvent]->(n) "
+            "WHERE e.id IN ['ev_topics','ev_review','ev_both'] RETURN e.id,type(r),n.name,r.confidence"
+        ).result_set
+        assert sorted(map(tuple, rows)) == [
+            ("ev_both", "aboutObject", "the plan", 0.95),
+            ("ev_review", "aboutObject", "the plan", None),
+            ("ev_topics", "aboutObject", "the plan", 0.9),
+            ("ev_topics", "aboutSubject", "the team", 0.8),
+        ]
+        assert not proj.g.query(
+            "MATCH (e:Event)-[r:performs|participatesIn|consideredIn|selectedIn]-() "
+            "WHERE e.id IN ['ev_topics','ev_review','ev_both'] RETURN type(r)"
+        ).result_set
+
+        assert not proj.g.query(
+            "MATCH (n {name:'missing plan'}) RETURN n"
+        ).result_set
+        assert proj.g.query("MATCH (e:Event {id:'ev_prior'}) RETURN e.name").result_set
+
+    if path == "record_only":
+        assert not proj.g.query("MATCH (e:Event) RETURN e.id").result_set
+        assert not proj.g.query(
+            "MATCH ()-[r:aboutSubject|aboutObject|aboutEvent]->() RETURN type(r)"
+        ).result_set
+    else:
+        check_topics()
+    # Hosted step 3b writes the Event directly. Only SDK capture journals its creation.
+    if path != "hosted":
+        proj.rebuild_all(str(journal.parent), confirm_destructive=True)
+        check_topics()
+    records = _journal(journal)
+    assert sorted((r["source_id"], r["edge_type"], r.get("confidence")) for r in records
+            if r["type"] == "EntityLinked" and r.get("source_label") == "Event"
+            and r.get("confidence") is not None) == sorted([
+        ("ev_topics", "aboutSubject", 0.8), ("ev_topics", "aboutObject", 0.9),
+        ("ev_both", "aboutObject", 0.95),
+    ])
+    refusals = [r for r in records
+                if r["type"] == "EntityBindingRefused" and r["id"].startswith("ev_")]
+    assert all(r["source_label"] == "Event" for r in refusals)
+    assert {(r["id"], r["role"], r["outcome"], r["reason"]) for r in refusals} == {
+        ("ev_review", "subject", "suspected", "confidence_band"),
+        ("ev_review", "object", "unbound", "confidence_band"),
+        ("ev_review", "object", "unbound", "kind_mismatch"),
+        ("ev_review", "object", "unbound", "unresolved"),
+        ("ev_topics", "event", "unbound", "unsupported_role"),
+    } | ({("ev_both", "object", "unbound", "unresolved")} if path == "hosted" else set())
