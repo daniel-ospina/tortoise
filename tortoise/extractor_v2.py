@@ -7400,7 +7400,7 @@ def _gap_review_extends(correction: _GapCorrection, retry: dict, head: dict, bas
         proposal.entities = [e for e in entities if e not in absent]
         return True
     existing = _section_list(base, "entities") + _section_list(head, "entities")
-    return _gap_entity_admitted(entities, existing, edus, sdk)
+    return _gap_entity_admitted(entities, existing, edus, sdk, union=batch)
 
 
 def _gap_operators(union, turns, resolve) -> dict:
@@ -7446,10 +7446,21 @@ def _gap_written_extension(prefix, batch, base, grounded, edus, sdk, stats) -> b
     return None
 
 
-def _gap_entity_admitted(entities: list[dict], existing: list[dict], edus, sdk) -> bool:
+def _gap_entity_admitted(entities: list[dict], existing: list[dict], edus, sdk,
+                         union: dict | None = None) -> bool:
     """An entity alone needs positive admission under the graph's pack set (#15710)."""
     from tortoise.admission import admit_entities
 
+    if union is not None:
+        # A mention route_mentions holds is removed from the merged list before
+        # the write path sees it, so it cannot prove recovery (#11021).
+        live = {_norm(str(row.get("name") or ""))
+                for row in _section_list(route_mentions(union), "entities")
+                if isinstance(row, dict)}
+        entities = [row for row in entities
+                    if _norm(str(row.get("name") or "")) in live]
+        if not entities:
+            return False
     universe = _gap_kind_universe(sdk)
 
     def admitted(rows):
@@ -24796,7 +24807,8 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
                 candidates, existing = [], []
                 for row, classified in zip(_section_list(preview, "entities"), typed["entities"], strict=True):
                     (candidates if id(row) in pending_ids else existing).append(classified)
-                result = _gap_entity_admitted(candidates, existing, edus, sdk)
+                result = _gap_entity_admitted(candidates, existing, edus, sdk,
+                                              union=preview)
             recovered = bool(result)
         except Exception as exc:
             from tortoise.document_budget import DocumentBudgetStopped

@@ -8585,6 +8585,20 @@ def test_gap_retry_follows_a_transient_head_retry(gap_model, monkeypatch):
         _GAP_BASE, _GAP_HEAD, _GAP_TAIL}
 
 
+def test_gap_retry_rejects_an_entity_route_mentions_holds(gap_model, monkeypatch):
+    from tortoise.extractor_v2 import extract_session_v2
+
+    monkeypatch.setenv("TORTOISE_REFERENTIALITY", "1")
+    point = {**json.loads(_gap_points(_GAP_HEAD))["points"][0],
+             "about_entities": ["it"]}
+    cut = '{"points": [' + json.dumps(point) + ', {"content":"Support'
+    retry = {"points": [point], "entities": [{"name": "it", "kind": "core:plan"}]}
+    out = extract_session_v2(gap_model(json.dumps(retry), first=cut), _GAP_CONV)
+    assert out["stats"]["partial_gap_fill"]["partial_retry"] == "incomplete"
+    assert out["error_census"] == {"partial_parse": 1}
+    assert not out["embed_list"].get("entities")
+
+
 @pytest.mark.parametrize("wrapped", [
     f"Here is the completed review:\n```json\n{_GAP_FULL}\n```\nLet me know.",
     f"Here is the review [final]:\n{_GAP_FULL}\nLet me know if you need {{more}}.",
