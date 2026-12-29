@@ -14022,7 +14022,7 @@ def _deferral_reason(body) -> str | None:
 
 def _record_backlog_deferral(*, session_id: str, harness: str | None,
                              file_path, turns, reason: str,
-                             estimate=None, destination=None, turn_digest=None) -> bool:
+                             estimate=None, destination=None, turn_digest=None, import_key=None) -> bool:
     """Record ONE deferral in the saved-backlog ledger.
 
     The single writer for every deferral site, so the probe filter and the
@@ -14053,11 +14053,18 @@ def _record_backlog_deferral(*, session_id: str, harness: str | None,
     else:
         turn_count = (len(turns) if hasattr(turns, "__len__")
                       else int(turns or 0))
-    return capture_backlog.record_not_processed(
-        session_id=session_id, harness=harness, destination=destination, turn_digest=turn_digest,
-        file=str(file_path) if file_path else None,
-        turns=turn_count, estimate=estimate, reason=reason,
-        recorded_at=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()))
+    # Spool reconciliation already holds the lock and supplies no import key.
+    lock = capture_backlog.pi_receipt_lock() if import_key else contextlib.nullcontext()
+    try:
+        with lock:
+            return capture_backlog.record_not_processed(
+                session_id=session_id, harness=harness, destination=destination, turn_digest=turn_digest,
+                import_key=import_key,
+                file=str(file_path) if file_path else None,
+                turns=turn_count, estimate=estimate, reason=reason,
+                recorded_at=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()))
+    except OSError:
+        return False
 
 
 def _pi_transcript(meta: dict) -> str | None:
@@ -14106,7 +14113,6 @@ def _reconcile_pi_backlog(root=None) -> None:
         metas, _ = spool.list_spool_metas(root, repair=False)
     except Exception:
         return
-    records = None
     for meta in metas:
         receipt = meta.get("backlog_receipt")
         if not isinstance(receipt, dict) or not (path := _pi_transcript(meta)):
@@ -14128,14 +14134,25 @@ def _reconcile_pi_backlog(root=None) -> None:
                 continue
             if capture_backlog.pi_receipt_absorbed(filing):
                 continue
-            if records is None:
-                records = {r.get("session_id"): r for r in capture_backlog.sessions()}
-            prior = records.get(sid, {})
+            prior = capture_backlog.pi_record(sid)
             if prior.get("destination") and prior["destination"] != dest:
                 continue
+            key = capture_backlog.pi_import_key(sid, dest, digest)
+            # A parked manual import may replace the spool with unrelated
+            # turns. Only a live Pi capture can advance the original window.
+            prior_key = capture_backlog.pi_record_key(prior)
+            if meta.get("manual_import") and prior:
+                if prior_key and prior_key != key:
+                    continue
+                if not prior_key and not capture_backlog.legacy_pi_matches(
+                        prior, (Path(path), meta.get("turns_count"))):
+                    continue
             if prior.get("status") != capture_backlog.STATUS_PROCESSED:
-                if receipt.get("confirmed") == "filed" or _import_receipt_for(sid).exists():
-                    if not prior or not capture_backlog.mark_processed(sid):
+                if receipt.get("confirmed") == "filed" or _import_completed(sid, key):
+                    # A live filing can supersede an older snapshot. Retire
+                    # only the row we observed before checking its successor.
+                    if prior and not capture_backlog.mark_processed(
+                            sid, import_keys={prior_key or key}, receipt_locked=True):
                         continue
                 elif reason := _deferral_reason(receipt):
                     turns = spool.read_spool_turns(root, sid)
@@ -14170,6 +14187,8 @@ def _capture_deferral_target(args, harness: str | None) -> tuple:
 
 def _flush_backlog_offer(*, session_id: str,
                          server_session_id: str | None = None,
+                         import_keys: set[str] | None = None,
+                         import_source: tuple[Path, int] | None = None,
                          offer: bool = True) -> None:
     """Retire the extracted session's backlog entry, then offer what remains.
 
@@ -14199,7 +14218,8 @@ def _flush_backlog_offer(*, session_id: str,
     _stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
     for _sid in {session_id, server_session_id}:
         if _sid:
-            capture_backlog.mark_processed(_sid, processed_at=_stamp)
+            capture_backlog.mark_processed(_sid, processed_at=_stamp, import_keys=import_keys,
+                                           import_source=import_source)
     if offer:
         _print_backlog_offer()
 
@@ -14313,6 +14333,25 @@ def _import_receipt_for(session_id: str) -> Path:
     return receipt_dir / f"{session_id}.json"
 
 
+def _pi_imports(receipt: dict) -> dict[str, bool]:
+    """Each scope has either an acknowledgment (False) or extraction proof (True)."""
+    imports = receipt.get("pi_imports")
+    return imports if isinstance(imports, dict) else {}
+
+
+def _import_completed(session_id: str, key: str | None, *, require_extraction: bool = True) -> bool:
+    """A legacy unscoped receipt cannot prove extraction for a frozen Pi filing."""
+    from tortoise import capture_backlog
+
+    path = _import_receipt_for(session_id)
+    if key is None:
+        # Preserve reconciliation for legacy unscoped ledger/receipt pairs.
+        # A modern ID-only acknowledgment is never extraction evidence.
+        return path.exists() and "pi_imports" not in (capture_backlog._read_json(path) or {})
+    extracted = _pi_imports(capture_backlog._read_json(path) or {}).get(key)
+    return extracted is True or (not require_extraction and extracted is False)
+
+
 #: The command that drops a record nothing can act on — named in the messages
 #: that report such a record, so the way out is discoverable where the dead end
 #: is reported rather than only in `--help`.
@@ -14411,7 +14450,8 @@ def _process_saved_backlog(state: dict, *, decided_at: str) -> int:
         # receipt check BEFORE the POST, be counted failed, and leave
         # `--process` exiting 1 and `doctor` warning forever, with no command
         # able to clear it.
-        if _import_receipt_for(session_id).exists():
+        import_key = capture_backlog.pi_record_key(record)
+        if _import_completed(session_id, import_key):
             _stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
             # Check the write, do not assume it: `mark_processed` returns
             # False when the record cannot be read or the write does not land
@@ -14421,7 +14461,8 @@ def _process_saved_backlog(state: dict, *, decided_at: str) -> int:
             # "N processed, 0 still not-processed" and exits 0. The sibling
             # re-capture path below reads the verdict BACK from the ledger for
             # the same reason, so the two halves of one loop must agree.
-            if capture_backlog.mark_processed(session_id, processed_at=_stamp):
+            if capture_backlog.mark_processed(session_id, processed_at=_stamp,
+                                              import_keys={import_key} if import_key else None):
                 processed += 1
                 print(f"  [{index}/{total}] {session_id}: extracted ✓ "
                       "(reconciled from its import receipt)")
@@ -14434,6 +14475,7 @@ def _process_saved_backlog(state: dict, *, decided_at: str) -> int:
             file=record.get("file"),
             _backlog_destination=record.get("destination"),
             _backlog_digest=record.get("turn_digest"),
+            _backlog_turns=record.get("turns"),
             # The ledger may carry a harness the parsers spell differently
             # (`claude` for the Claude Code hook). Without this a backlog entry
             # written by the hook could never be processed — `parse_transcript`
@@ -14571,7 +14613,7 @@ def _cmd_sessions_import(args) -> int:
         return 1
     expected = getattr(args, "_backlog_digest", None)
     try:
-        if expected and harness == "pi":
+        if harness == "pi":
             from tortoise.session_import.parsers import _walk_codex_records
 
             turns = _walk_codex_records(file_path, role_key="pi", pi_capture=True)
@@ -14603,14 +14645,17 @@ def _cmd_sessions_import(args) -> int:
             file=_sys.stderr,
         )
 
-    if expected:
+    if harness == "pi":
         from tortoise.capture_spool import content_digest
         from tortoise.sdk import _capture_turn_window
 
         # Price and transmit the same window. Never upload a replacement
         # transcript or a new project's appended turns under a saved route.
         turns = _capture_turn_window(turns)
-        if content_digest(turns) != expected:
+        # Legacy entries have only a count to identify the saved window.
+        saved_count = getattr(args, "_backlog_turns", None)
+        if ((expected and content_digest(turns) != expected)
+                or (not expected and saved_count and len(turns) != saved_count)):
             print("The Pi transcript has changed. Review it before importing "
                   "it explicitly.", file=_sys.stderr)
             return 1
@@ -14647,7 +14692,7 @@ def _cmd_sessions_import(args) -> int:
 
     # Local receipt — 2xx-only (a failed POST must never look imported).
     receipt = _import_receipt_for(session_id)
-    if receipt.exists():
+    if harness != "pi" and receipt.exists():
         print(f"Already imported: {session_id} (receipt present) — skipping.")
         return 0
 
@@ -14700,6 +14745,119 @@ def _cmd_sessions_import(args) -> int:
             print(f"Cannot re-capture {session_id} here. Run sessions backlog "
                   "--process with the original project and credentials.", file=_sys.stderr)
             return 1
+
+    pi_scope = {}
+    pi_key = None
+    pi_keys = set()
+    pi_source = None
+    pi_recovery = False
+    if harness == "pi":
+        from tortoise import capture_backlog
+        from tortoise.capture_spool import (
+            key_fingerprint,
+            outcome_unrecorded,
+            read_spool_meta,
+            spool_dir,
+        )
+
+        if not _destination_import:
+            print("Cannot identify the Pi import destination.", file=_sys.stderr)
+            return 1
+        dest = dict(_destination_import)
+        if not dest.get("org_id") or dest.get("org_asserted") is False:
+            dest["credential_fingerprint"] = key_fingerprint(api_key)
+        digest = content_digest(turns)
+        pi_key = capture_backlog.pi_import_key(session_id, dest, digest)
+        pi_scope = {"destination": dest, "turn_digest": digest, "import_key": pi_key}
+        pi_keys.add(pi_key)
+        pi_source = (file_path.absolute(), len(turns))
+        # Pi lets the first credential adopt an org-less filing captured
+        # before configuration. Its key cannot match another bound credential.
+        if not dest.get("org_id"):
+            unbound = {**dest, "credential_fingerprint": None}
+            pi_keys.add(capture_backlog.pi_import_key(session_id, unbound, digest))
+        pending = receipt.parent / "pi-pending" / pi_key
+        # A manual retry may precede the first backlog read. Inspect the
+        # original filing without consuming it or creating a priced row.
+        meta = read_spool_meta(spool_dir(), session_id) or {}
+        spool_dest = _pi_backlog_destination(meta)
+        deferred = (isinstance(meta.get("backlog_receipt"), dict)
+                    and _deferral_reason(_pi_filing(meta)["backlog_receipt"]))
+        spool_pending = (spool_dest and meta.get("content_digest") == digest
+                         and capture_backlog.pi_import_key(session_id, spool_dest, digest) in pi_keys
+                         and (outcome_unrecorded(meta) or deferred))
+        pi_recovery = (getattr(args, "_suppress_backlog_offer", False) or pending.exists()
+                       or spool_pending or capture_backlog.pi_pending(session_id, pi_keys, pi_source))
+        if _import_completed(session_id, pi_key, require_extraction=pi_recovery):
+            if pi_recovery:
+                # Legacy rows lack a frozen key. Only here, after resolving
+                # their file and route, can we verify a scoped extraction
+                # receipt and retry a missed ledger write without a POST.
+                capture_backlog.mark_processed(session_id, import_keys=pi_keys, import_source=pi_source)
+            print(f"Already imported: {session_id} (receipt present) — skipping.")
+            return 0
+
+    def _pending_pi_import(message: str = "") -> int:
+        # Persist only the scope hash. Unknown intake must not create a
+        # priced deferral or let a later ID-only response count as success.
+        try:
+            pending.parent.mkdir(parents=True, exist_ok=True)
+            pending.touch()
+        except OSError as exc:
+            print(f"Could not record pending Pi extraction: {exc}", file=_sys.stderr)
+            return 1
+        if message:
+            print(message, file=_sys.stderr)
+        return 0
+
+    def _collect_pi_filing(root) -> bool:
+        # The ledger and spool each have one slot per session. A failed
+        # pickup must leave the older filing available for the next read.
+        current = read_spool_meta(root, session_id) or {}
+        if not _pi_transcript(current) or not isinstance(current.get("backlog_receipt"), dict):
+            return True
+        filing = _pi_filing(current)
+        if not _deferral_reason(filing["backlog_receipt"]):
+            return True
+        _reconcile_pi_backlog(root)
+        return capture_backlog.pi_receipt_absorbed(filing)
+
+    def _defer_import(reason: str) -> int:
+        if pi_key and not _collect_pi_filing(spool_dir()):
+            return _pending_pi_import()
+        saved = _record_backlog_deferral(
+            session_id=session_id, harness=harness, turns=turns, reason=reason,
+            file_path=file_path.absolute() if pi_key else file_path, **pi_scope)
+        # The ledger has one slot per session. Keep a second destination
+        # retryable even after the original offer is processed.
+        return _pending_pi_import() if pi_key and not saved else 0
+
+    def _write_import_receipt(server_id, *, extracted: bool, confirmed: bool = False):
+        record = {
+            "session_id": server_id, "harness": harness, "file": str(file_path),
+            "imported_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+            "turns": len(turns),
+        }
+        if confirmed:
+            record["confirmed_after_refusal"] = True
+        if not pi_key:
+            receipt.parent.mkdir(parents=True, exist_ok=True)
+            receipt.write_text(_json.dumps(record, indent=2), encoding="utf-8")
+            return
+        # A later import to B must not erase A's proof before pickup.
+        with capture_backlog.pi_receipt_lock():
+            previous = capture_backlog._read_json(receipt) or {}
+            imports = _pi_imports(previous)
+            if extracted:
+                imports.update(dict.fromkeys(pi_keys, True))
+            else:
+                imports.setdefault(pi_key, False)
+            record["pi_imports"] = imports
+            if not capture_backlog._write_json(receipt, record):
+                raise OSError(f"Could not save Pi import receipt for {session_id}")
+        if extracted:
+            with contextlib.suppress(OSError):
+                pending.unlink(missing_ok=True)
 
     def _spool_if_retryable(status: int | None, detail: str) -> None:
         """Park the turns in the DURABLE SPOOL unless the refusal is TERMINAL.
@@ -14763,9 +14921,16 @@ def _cmd_sessions_import(args) -> int:
                             "content": _clip_capture_turn_content(t["content"])}
                            for t in turns]
             root = spool_dir()
+            if pi_key:
+                _pending_pi_import()
+                if not _collect_pi_filing(root):
+                    print("Kept an earlier Pi filing in the spool. Re-run this "
+                          "import to retry the new transcript.", file=_sys.stderr)
+                    return
             spooled = write_spool_entry(root, Snapshot(
                 session_id=session_id,
                 turns=spool_turns,
+                import_transcript_path=str(file_path.absolute()) if pi_key else None,
                 source=file_path.stem,
                 machine_id=sanitize_attribution_field(
                     derive_machine_id(), max_length=256) or "",
@@ -14886,15 +15051,7 @@ def _cmd_sessions_import(args) -> int:
                                session_id, turns,
                                headers=_imp_headers or None) != FILED:
                 return False
-            receipt.parent.mkdir(parents=True, exist_ok=True)
-            receipt.write_text(_json.dumps({
-                "session_id": session_id,
-                "harness": harness, "file": str(file_path),
-                "imported_at": time.strftime("%Y-%m-%dT%H:%M:%SZ",
-                                             time.gmtime()),
-                "turns": len(turns),
-                "confirmed_after_refusal": True,
-            }, indent=2), encoding="utf-8")
+            _write_import_receipt(session_id, extracted=True, confirmed=True)
             # `_clear_breadcrumb_for`, not `_clear_capture_error`: it checks
             # `kind == capture-failure` and matches the session id, so this can
             # never erase an unrelated record (the shared-spool sibling of that
@@ -14909,7 +15066,7 @@ def _cmd_sessions_import(args) -> int:
             # fact committed), and leaving the entry pending would offer the
             # user a session that is already extracted.
             _flush_backlog_offer(
-                session_id=session_id,
+                session_id=session_id, import_keys=pi_keys, import_source=pi_source,
                 offer=not getattr(args, "_suppress_backlog_offer", False))
             return True
         except Exception as exc:
@@ -15000,13 +15157,10 @@ def _cmd_sessions_import(args) -> int:
     # failure surface for a capture whose turn mutation already happened, so it
     # is reported below and then deferred (no receipt) rather than treated as a
     # completed import.
-    from tortoise.capture_spool import outcome_unrecorded
-
     if harness == "pi" and (outcome_unrecorded(result) or result.get("status") == "accepted"):
         # Hosted intake may only have queued the Pi replay. A receipt now
         # would prevent any retry if the queued extraction fails.
-        print("Pi import accepted, extraction outcome still unknown.", file=_sys.stderr)
-        return 0
+        return _pending_pi_import("Pi import accepted, extraction outcome still unknown.")
     _degraded_body = _degraded_extraction(result)
     if result.get("errors") or result.get("warnings") or _degraded_body:
         print("import warnings: " + str(
@@ -15056,10 +15210,7 @@ def _cmd_sessions_import(args) -> int:
               f"({result.get('errors') or result.get('extraction_mode')}) — "
               "turns stored, extraction skipped; re-run this import to "
               "re-attempt extraction.", file=_sys.stderr)
-        _record_backlog_deferral(
-            session_id=session_id, harness=harness, file_path=file_path,
-            turns=turns, reason=_degraded)
-        return 0
+        return _defer_import(_degraded)
     # THE single predicate, and the SINGLE recorded reason: the `_why` below is
     # the human-readable remedy, but the message the offer/report renders is the
     # ledger's `reason` field, so that field must be the value `capture` and
@@ -15100,38 +15251,27 @@ def _cmd_sessions_import(args) -> int:
         # the SAVED-BACKLOG ledger, so the machine can enumerate its own
         # backlog, price it, and report the user's choice (#4197).
         # Best-effort: losing the offer must never cost the capture.
-        _record_backlog_deferral(
-            session_id=session_id, harness=harness, file_path=file_path,
-            turns=turns, reason=_reason)
-        return 0
+        return _defer_import(_reason)
     if harness == "pi":
         from tortoise.session_confirm import session_extracted
 
         # A replay may only confirm storage after a queued attempt. Keep
         # the legacy ID-only explicit-import response contract, but never
         # retire a backlog item or a replay without extraction evidence.
-        if (not session_extracted(result) and result.get("confirmed") != "filed"
-                and (_capture_mode == "replayed" or "extracted" in result
-                     or getattr(args, "_suppress_backlog_offer", False))):
-            print("Pi turns stored, extraction still unconfirmed.", file=_sys.stderr)
-            return 0
-    receipt.parent.mkdir(parents=True, exist_ok=True)
-    receipt.write_text(_json.dumps({
-        "session_id": result.get("session_id", session_id),
-        "harness": harness, "file": str(file_path),
-        "imported_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-        "turns": len(turns),
-    }, indent=2), encoding="utf-8")
-    # #4197: extraction ran for a session that may have been deferred before —
-    # retire its backlog entry, and OFFER the remaining backlog (recommended)
-    # at exactly the point the provider key just proved it works. The offer is
-    # silent when the backlog is empty, so an ordinary import is unchanged.
-    # (Every deferring shape — store-only and degraded — returned above, so
-    # reaching this receipt means extraction actually ran.)
-    _flush_backlog_offer(
-        session_id=session_id,
-        server_session_id=result.get("session_id", session_id),
-        offer=not getattr(args, "_suppress_backlog_offer", False))
+        extracted = bool(session_extracted(result) or result.get("confirmed") == "filed")
+        if not extracted and (pi_recovery or _capture_mode == "replayed" or "extracted" in result):
+            return _pending_pi_import("Pi turns stored, extraction still unconfirmed.")
+    else:
+        extracted = True
+    _write_import_receipt(result.get("session_id", session_id), extracted=extracted)
+    # A first legacy import can be acknowledged without extraction proof.
+    # It cannot retire a Pi deferral that appeared during the POST.
+    if extracted:
+        _flush_backlog_offer(
+            session_id=session_id,
+            server_session_id=result.get("session_id", session_id),
+            import_keys=pi_keys, import_source=pi_source,
+            offer=not getattr(args, "_suppress_backlog_offer", False))
     print(f"Imported session {result.get('session_id', session_id)} "
           f"({len(turns)} turns, harness={harness})")
     return 0

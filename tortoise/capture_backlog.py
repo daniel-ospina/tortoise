@@ -334,7 +334,7 @@ def estimate_units(conversation: list[dict] | None) -> int | None:
 
 @contextlib.contextmanager
 def pi_receipt_lock():
-    """Serialize Pi receipt consumption and --forget across local CLI processes."""
+    """Serialize Pi imports, receipt consumption and --forget across CLI processes."""
     directory = backlog_dir() / "pi-receipts"
     directory.mkdir(parents=True, exist_ok=True)
     with (directory / ".lock").open("a+b") as handle:
@@ -375,7 +375,7 @@ def record_not_processed(*, session_id: str, harness: str | None = None,
                          file: str | None = None, turns: int = 0,
                          estimate: int | None = 0, reason: str | None = None,
                          destination: dict | None = None, turn_digest: str | None = None,
-                         recorded_at: str | None = None) -> bool:
+                         import_key: str | None = None, recorded_at: str | None = None) -> bool:
     """Record that ``session_id`` was captured STORE-ONLY — never extracted.
 
     Called on a store-only receipt, including a Pi receipt picked up from
@@ -395,6 +395,14 @@ def record_not_processed(*, session_id: str, harness: str | None = None,
         existing = _read_json(path)
         if existing and existing.get("status") == STATUS_PROCESSED:
             return False
+        # Only a new Pi filing can advance the captured window. A manual
+        # import can defer different turns under the same ID and route.
+        if import_key and existing:
+            key = pi_record_key(existing)
+            if key and key != import_key:
+                return False
+            if not key and file and not legacy_pi_matches(existing, (Path(file).absolute(), turns)):
+                return False
         # Never attach a new project's transcript to an older frozen route.
         frozen = (existing or {}).get("destination")
         if (frozen and destination != frozen
@@ -436,7 +444,51 @@ def record_not_processed(*, session_id: str, harness: str | None = None,
         return False
 
 
-def mark_processed(session_id: str, *, processed_at: str | None = None) -> bool:
+def pi_record(session_id: str) -> dict:
+    """Read the current ledger row inside a Pi receipt transaction."""
+    return _read_json(_existing_path(session_id)) or {}
+
+
+def legacy_pi_matches(record: dict, source: tuple[Path, int]) -> bool:
+    # Before scoped receipts, the transcript path and turn count were the
+    # only local evidence of which Pi upload a ledger entry represented.
+    if not record.get("file"):
+        return True
+    path, count = source
+    return (Path(record["file"]).absolute() == path
+            and (not record.get("turns") or record["turns"] == count))
+
+
+def pi_pending(session_id: str, import_keys: set[str], source: tuple[Path, int]) -> bool:
+    """An explicit import can be a retry even outside the backlog command."""
+    record = pi_record(session_id)
+    if record.get("status") != STATUS_NOT_PROCESSED:
+        return False
+    key = pi_record_key(record)
+    return legacy_pi_matches(record, source) if key is None else key in import_keys
+
+
+def pi_import_key(session_id: str, destination: dict, turn_digest: str) -> str:
+    """Identify the Pi window and route without putting credentials in receipts."""
+    from tortoise.capture_spool import _key_for_digest
+
+    # The spool key covers endpoint, org and graph, but not whether the
+    # org is asserted on the wire or which credential owns an unbound org.
+    asserted = bool(destination.get("org_id") and destination.get("org_asserted") is not False)
+    scope = [_key_for_digest(session_id, turn_digest, destination), asserted,
+             destination.get("credential_fingerprint")]
+    return hashlib.sha256(json.dumps(scope).encode()).hexdigest()
+
+
+def pi_record_key(record: dict) -> str | None:
+    if record.get("destination") and record.get("turn_digest"):
+        return pi_import_key(record["session_id"], record["destination"], record["turn_digest"])
+    return None
+
+
+def mark_processed(session_id: str, *, processed_at: str | None = None,
+                   import_keys: set[str] | None = None, receipt_locked: bool = False,
+                   import_source: tuple[Path, int] | None = None) -> bool:
     """Mark ``session_id``'s backlog entry as EXTRACTED.  Never raises.
 
     Called after a re-capture whose receipt says extraction ran.  A session
@@ -445,13 +497,25 @@ def mark_processed(session_id: str, *, processed_at: str | None = None) -> bool:
     normal capture would report a backlog that never existed.
     """
     try:
-        path = _existing_path(session_id)
-        existing = _read_json(path)
-        if not existing:
-            return False
-        existing["status"] = STATUS_PROCESSED
-        existing["processed_at"] = processed_at
-        return _write_json(path, existing)
+        # Reconciliation already owns this lock. A concurrent import must
+        # not replace a newer filing between its scope check and its write.
+        lock = pi_receipt_lock() if import_keys and not receipt_locked else contextlib.nullcontext()
+        with lock:
+            path = _existing_path(session_id)
+            existing = _read_json(path)
+            if not existing:
+                return False
+            # Compare with the record actually being retired, including when
+            # the spool advanced between the POST and this ledger write.
+            if import_keys is not None:
+                key = pi_record_key(existing)
+                if key and key not in import_keys:
+                    return False
+                if not key and import_source and not legacy_pi_matches(existing, import_source):
+                    return False
+            existing["status"] = STATUS_PROCESSED
+            existing["processed_at"] = processed_at
+            return _write_json(path, existing)
     except Exception:
         return False
 

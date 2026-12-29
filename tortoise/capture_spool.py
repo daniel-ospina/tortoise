@@ -455,6 +455,8 @@ class Snapshot:
     #: #17320: SHA-256 fingerprint of the capture credential, stored only for
     #: org-unbound destinations so a replay under a different key is held.
     credential_fingerprint: str | None = None
+    # Local Pi re-import source for a parked manual retry. Never sent.
+    import_transcript_path: str | None = None
 
 
 @dataclass
@@ -4252,6 +4254,11 @@ def write_spool_entry(
             for field in ("backlog_receipt", "backlog_key"):
                 if field in prior:
                     meta[field] = prior[field]
+    if meta["harness"] == "pi" and snapshot.import_transcript_path:
+        meta["transcript_path"] = snapshot.import_transcript_path
+        # This snapshot came from an explicit retry. A later live snapshot
+        # owns its own window and must not inherit this flag.
+        meta["manual_import"] = True
     # Set-only-when-present, FIRST-WRITER-WINS, and — unlike `model` below,
     # which is never carried forward — carried forward across snapshots. The
     # `prior` lane wins when both are set, so a later snapshot can only FILL IN
