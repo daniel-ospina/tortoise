@@ -61,10 +61,12 @@ subjects.team: epistemic-team
 - R2/T2 A cached tree crosses `check()` calls or mutated inputs, or a scope leaks into direct public calls, serving a stale verdict or making the control/mutant legs non-independent → new two-call temp-package mutation test (WIRED then mutated door → NOT WIRED), new fresh-call parse-count assertion, new direct real-tree `find_production_callers()` after temp `check()`, existing double-`check()` stale-gap and control/mutant arming tests.
 - R3/T3 A parse/read failure is swallowed by the shared scan so CANNOT ANSWER (exit 2) is lost → new unparseable-module temp-package test and existing `parse_problems` report key.
 - R4 The measured speedup is absent or made up by weakening coverage/timeout → before/after `check()` timing and parse-count test, plus full armed first-invocation run with unchanged workflow and leg gate.
+
 **Threat classes** — `T1` dropped rule slice → false WIRED; `T2` stale cross-call tree or mutated-input conflation → false PASS/red; `T3` swallowed parse failure → lost CANNOT ANSWER.
 **Out of scope — must NOT be raised**:
 
 - pre-existing defects outside the diff · style/prose preference with no behaviour change
 - architectures the plan did not propose · incidental test/fixture shape
 - #14788 per-test 300s timeout; other AST-using tools; timeout changes; test deletions.
+
 **Acceptance:** every `R<n>`/`T<n>` has its named evidence, and no open item remains on the declared surface.

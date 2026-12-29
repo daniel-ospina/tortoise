@@ -1061,6 +1061,11 @@ def test_check_reports_each_scan_rule_from_one_package_pass(
         'def f(rec, seq):\n'
         '    record_writer.write_live_record(rec, seq=seq)\n',
         encoding="utf-8")
+    (pkg / "bad_replay.py").write_text(
+        'from . import record_projection\n'
+        'def f(rec):\n'
+        '    record_projection.replay([rec], conn=None, org_id="o", graph_id="g")\n',
+        encoding="utf-8")
     monkeypatch.setattr(module, "PACKAGE", pkg)
     monkeypatch.setattr(module, "REPO_ROOT", tmp_path)
     code, report = module.check()
@@ -1072,11 +1077,14 @@ def test_check_reports_each_scan_rule_from_one_package_pass(
     assert "without `seq=`" in problems, problems
     assert "tortoise/bad_skip.py:" in problems, problems
     assert "without `journal_skipped=`" in problems, problems
+    assert "tortoise/bad_replay.py:" in problems, problems
+    assert "calls replay(…)" in problems, problems
     callers = {caller["module"] for caller in report["production_callers"]}
     assert {
         "tortoise/bad_position.py",
         "tortoise/bad_ordinal.py",
         "tortoise/bad_skip.py",
+        "tortoise/bad_replay.py",
     } <= callers, callers
 
 
