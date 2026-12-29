@@ -1203,6 +1203,9 @@ def test_starter_seed_respects_both_budgets(monkeypatch):
     monkeypatch.setattr(document_budget, "_extraction_tokens", spend)
     effective = seed_routes._effective_seed_limits("test", limits)
     assert document_budget.remaining_document_tokens("test", effective) == 70_000
+    monkeypatch.setenv("TORTOISE_GITHUB_DOCS_TOKEN_LIMITS", "   ")
+    effective = seed_routes._effective_seed_limits("test", limits)
+    assert document_budget.remaining_document_tokens("test", effective) == 70_000
     monkeypatch.setenv("TORTOISE_WEBSITE_SEED_TOKEN_BUDGET", "15000")
     effective = seed_routes._effective_seed_limits("test", limits)
     assert document_budget.remaining_document_tokens("test", effective) == 5_000

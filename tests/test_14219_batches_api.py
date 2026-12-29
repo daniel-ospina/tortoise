@@ -2701,6 +2701,32 @@ def test_the_list_route_complete_agrees_with_the_counts_it_reports(client, store
         "the LIST surface said the batch was complete beside counts.pending=1")
 
 
+@pytest.mark.parametrize(("monthly", "expected"), [(False, 402), (True, 503)])
+def test_batch_drop_condition_degrades_only_when_price_cannot_change(
+        client, monkeypatch, monthly, expected):
+    from tortoise import metering
+
+    async def carry(*args, **kwargs):
+        return {"max_extraction_tokens": 500_000, "_extraction_is_monthly": monthly}
+
+    def usage(oid, *, lifetime, check_drops):
+        assert lifetime is not monthly and check_drops
+        return {"measured": False, "unmeasured_reason": "unmetered_increment",
+                "capture_tokens_total": 0}
+
+    monkeypatch.setattr(ha, "_carry_allowances_off_loop", carry)
+    monkeypatch.setattr(metering, "get_capture_usage", usage)
+    items = [{"ref": f"/docs/{n}.md"} for n in range(100)]
+    response = client.post("/v1/batches", json={"items": items})
+    assert response.status_code == expected, response.text
+    if monthly:
+        detail = response.json()["detail"]
+        assert detail["error_code"] == "BATCH_ESTIMATE_UNAVAILABLE"
+        assert "billing window resets" in detail["message"]
+    else:
+        assert response.json()["detail"]["estimate"]["usage_measured"] is False
+
+
 @pytest.mark.parametrize("monthly", [False, True])
 def test_batch_uses_armed_window_and_only_prices_paid_overage(client, monkeypatch, monthly):
     from tortoise import metering

@@ -4554,6 +4554,10 @@ class _CaptureIncomplete(RuntimeError):
     """The capture path RETURNED — did not raise — with a non-clean receipt."""
 
 
+class _CapturePaused(_CaptureIncomplete):
+    """The capture stored its turns but extraction was paused by capacity/metering."""
+
+
 def _capture_incomplete_receipt(verb: object) -> _CaptureIncomplete | None:
     """The reason a returned capture receipt is NOT a terminal success, or None.
 
@@ -4568,9 +4572,17 @@ def _capture_incomplete_receipt(verb: object) -> _CaptureIncomplete | None:
     while a RAISED 5xx from the same extraction is retried by the attempt
     bound. And the client already pruned its spool copy on the 202. Same class
     of turn, so same treatment: charge an attempt, retry, park visibly.
+
+    A processing-paused capture is the same shape: the raw session is stored and
+    the receipt is `status: ok` with no errors, but extraction did not run and
+    the client has no copy to re-POST. Finishing the item would drop the turn's
+    extraction permanently, so it must stay queued for a later retry.
     """
     if not isinstance(verb, dict):
         return None
+    if verb.get("extraction_mode") == _CAPTURE_EXTRACTOR_LANE_PAUSED:
+        reason = verb.get("processing_pause_reason")
+        return _CapturePaused(f"extraction paused ({reason or 'processing-paused'})")
     status = verb.get("status")
     errors = verb.get("errors") or []
     if status in (None, _STATUS_OK) and not errors:
@@ -4599,6 +4611,8 @@ def _capture_intake_failure_class(exc: BaseException) -> tuple[str, int | None]:
     (an unauthenticated `/health`, the 202's tenant-facing `status_url`). The
     full text stays in the drain's own warning log line.
     """
+    if isinstance(exc, _CapturePaused):
+        return "processing_paused", None
     if isinstance(exc, _CaptureIncomplete):
         return "partial_extraction", None
     raw_status = getattr(exc, "status_code", None)
@@ -18433,8 +18447,7 @@ def _processing_pause_warning(reason: str, period_end: str | None) -> str:
             with contextlib.suppress(ValueError):
                 renewal += f" on {datetime.fromisoformat(period_end).date().isoformat()}"
         return ("You've used your included monthly processing capacity. "
-                f"{stored} Processing resumes {renewal}. "
-                "With overage enabled, adding credits resumes processing immediately.")
+                f"{stored} Processing resumes {renewal}.")
     return ("Processing is paused because we couldn't check usage. "
             f"{stored} Try processing this session again later.")
 
@@ -26661,20 +26674,37 @@ async def create_batch(body: BatchRequest,
         reason = usage.get("unmeasured_reason")
         unknown = usage.get("measured") is False and reason != "absent"
         usage_measured = bool(usage.get("measured", True))
-        if unknown and included_tokens is not None:
+        overage_usd_per_million = (
+            0 if starter else _batch_ingest.OVERAGE_USD_PER_MILLION_TOKENS)
+        # An unconfirmed increment is a window-long condition, not a transient
+        # read blip: retrying 30 s later cannot clear it. When there is no
+        # priced overage (starter), the figure does not change any price, so
+        # degrade and disclose rather than refuse for the rest of the window.
+        persistent_drop = reason == "unmetered_increment"
+        if unknown and included_tokens is not None and (
+                not persistent_drop or overage_usd_per_million):
             _logger.warning("batch estimate: usage ledger unreadable (%s)",
                             reason)
+            if persistent_drop:
+                headers = {}
+                message = (
+                    "we could not confirm this team's extraction usage for "
+                    "the current billing window, so the batch's allowance "
+                    "impact cannot be priced honestly. Nothing was accepted "
+                    "and nothing was charged — try again after the billing "
+                    "window resets.")
+            else:
+                headers = {"Retry-After": "30"}
+                message = (
+                    "we could not read this team's extraction usage just "
+                    "now, so the batch's allowance impact cannot be priced "
+                    "honestly. Nothing was accepted and nothing was charged — "
+                    "re-send in a few seconds.")
             raise HTTPException(
                 status_code=503,
-                headers={"Retry-After": "30"},
-                detail={
-                    "error_code": "BATCH_ESTIMATE_UNAVAILABLE",
-                    "message": "we could not read this team's extraction usage "
-                               "just now, so the batch's allowance impact "
-                               "cannot be priced honestly. Nothing was accepted "
-                               "and nothing was charged — re-send in a few "
-                               "seconds.",
-                })
+                headers=headers,
+                detail={"error_code": "BATCH_ESTIMATE_UNAVAILABLE",
+                        "message": message})
     except HTTPException:
         raise
     except Exception:
@@ -26765,7 +26795,7 @@ async def create_batch(body: BatchRequest,
 
     est = _batch_ingest.estimate_batch(
         len(body.items), included_tokens=included_tokens, tokens_already_used=used_tokens,
-        overage_usd_per_million=0 if starter else _batch_ingest.OVERAGE_USD_PER_MILLION_TOKENS)
+        overage_usd_per_million=overage_usd_per_million)
     est_dict = est.as_dict()
     est_dict["usage_measured"] = usage_measured
 
@@ -34866,8 +34896,12 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
             _store_only_lane(no_provider, extract_enabled) if store_only
             else ("m2" if os.environ.get("TORTOISE_SESSION_EXTRACTOR") == "m2"
                   else "v2"))
+        # A paused attempt was due to extract (the replay branch above handles
+        # every other existing-session case), so record its retryable state even
+        # when the session already existed — leaving capture_ok NULL would make
+        # a later re-POST look like a legacy replay and never extract.
         _record_session_state = (
-            (not session_existed) if store_only
+            (not session_existed) if (store_only and not processing_pause)
             else (not session_existed or retry_failed_capture))
         # #15541: the #15473 capture diagnostic — the prior set the classifier
         # was handed, the retrieval that fed it, and one row per adjudicated

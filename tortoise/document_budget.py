@@ -80,11 +80,13 @@ def remaining_document_tokens(org_id: str, limits: dict) -> int:
     if not starter and (key in limits or "_extraction_token_allowance" in limits):
         return _remaining(org_id, cap, check_drops=key in limits)
 
-    raw = os.environ.get("TORTOISE_GITHUB_DOCS_TOKEN_LIMITS", "{}")
-    try:
-        grants = json.loads(raw)
-    except (TypeError, ValueError):
-        return 0
+    raw = os.environ.get("TORTOISE_GITHUB_DOCS_TOKEN_LIMITS", "")
+    grants: object = {}
+    if raw.strip():
+        try:
+            grants = json.loads(raw)
+        except (TypeError, ValueError):
+            return 0
     if not isinstance(grants, dict):
         return 0
     grant = grants.get(org_id, limits.get("_document_token_grant"))
