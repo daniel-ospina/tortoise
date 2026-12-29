@@ -18780,22 +18780,61 @@ def _cross_family_restore_keys(step: dict) -> list:
             if rk and not (rk == own_root or rk.startswith(own_root))]
 
 
-def test_fast_shards_reclaim_uv_cache_before_pytest():
-    """#17695: a post-suite prune leaves tmp_path competing with stale wheels."""
-    steps = _load_python_ci()["jobs"]["test"]["steps"]
-
+def _assert_fast_shard_prune_order(steps: list[dict]) -> None:
     def step_running(command: str) -> int:
+        expected = command.split()
         for index, step in enumerate(steps):
-            for line in step.get("run", "").splitlines():
-                if command in _strip_shell_comments_and_quotes(line):
+            for _, statement in iter_shell_commands(step.get("run", "")):
+                # The watchdog duration is one argument after Actions expands it.
+                argv = re.sub(r"\$\{\{.*?\}\}", "EXPR", statement).split()
+                while argv and re.match(r"^[A-Za-z_][A-Za-z_0-9]*=", argv[0]):
+                    argv.pop(0)
+                # Both pytest invocations run under timeout and stdbuf.
+                if argv[:4] == ["timeout", "-s", "INT", "-k"]:
+                    argv = argv[6:]
+                if argv[:2] == ["stdbuf", "-oL"]:
+                    argv = argv[2:]
+                if argv[:len(expected)] == expected:
                     return index
         pytest.fail(f"Missing fast shard command: {command}")
 
     sync = step_running("uv sync --frozen")
     prune = step_running("uv cache prune")
-    collect = step_running("skip-guard.py --emit-manifest")
-    run = step_running("python -m pytest ")
-    assert sync < prune < min(collect, run)
+    collect = step_running("python3 tools/skip-guard.py --emit-manifest")
+    run = step_running("python -m pytest")
+    assert sync < prune < min(collect, run), "Prune after sync and before collection and pytest"
+
+
+def test_fast_shards_reclaim_uv_cache_before_pytest():
+    """#17695: a post-suite prune leaves tmp_path competing with stale wheels."""
+    _assert_fast_shard_prune_order(_load_python_ci()["jobs"]["test"]["steps"])
+
+
+def test_fast_shard_prune_requires_a_command_in_the_setup_window():
+    sync = {"run": "uv sync --frozen"}
+    prune = {"run": "UV_LOCK_TIMEOUT=10 uv cache prune"}
+    collect = {"run": "python3 tools/skip-guard.py --emit-manifest"}
+    run = {"run": "python -m pytest tests/"}
+    _assert_fast_shard_prune_order([sync, prune, collect, run])
+    for separator in ("\n", "&&", "||", ";", "|"):
+        joined = {"run": f"check {separator} OTHER=1 {prune['run']}"}
+        _assert_fast_shard_prune_order([sync, joined, collect, run])
+    for decoy in (
+        "UV_LOCK_TIMEOUT=10 # uv cache prune",
+        '"uv cache prune"',
+        'echo "uv cache prune"',
+        "UV_LOCK_TIMEOUT=10 echo uv cache prune",
+    ):
+        with pytest.raises(pytest.fail.Exception, match="Missing fast shard command: uv cache prune"):
+            _assert_fast_shard_prune_order([sync, {"run": decoy}, collect, run])
+    for steps in (
+        [prune, sync, collect, run],
+        [sync, collect, prune, run],
+        [sync, run, prune, collect],
+        [sync, collect, run, prune],
+    ):
+        with pytest.raises(AssertionError, match="Prune after sync"):
+            _assert_fast_shard_prune_order(steps)
 
 
 def test_the_test_job_carries_no_unbounded_cache_post_step():
