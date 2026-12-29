@@ -2336,58 +2336,75 @@ def _step_coord(before: Sequence[str], k: int) -> int:
     return -2
 
 
+_PRED_MOD_WORDS: frozenset[str] = frozenset({"no", "longer", "never", "not", "still", "already", "always"})
+
+
+def _has_intervening_predicate(
+    raw_clause: str, before: Sequence[str], prep_idx: int, last_coord_end: int
+) -> bool:
+    """True when an intervening coordinated conjunct carries an unrecognized predicate (R18-2)."""
+    segs, cur, i = [], [], prep_idx + 1
+    while i < last_coord_end:
+        if before[i] in _NP_COORDINATORS:
+            step = 1
+        elif i + 2 < last_coord_end and list(before[i : i + 3]) == ["as", "well", "as"]:
+            step = 3
+        elif i + 1 < last_coord_end and tuple(before[i : i + 2]) in (("let", "alone"), ("much", "less")):
+            step = 2
+        else:
+            cur.append(before[i])
+            i += 1
+            continue
+        segs.append(cur)
+        cur, i = [], i + step
+    segs.append(cur)
+    if len(segs) < 2:
+        return False
+    cap_words = {w.casefold() for w in _UNICODE_WORD_RE.findall(raw_clause) if any(c.isupper() for c in w)}
+    for seg in segs[1:]:
+        p = had_mod = had_det = 0
+        while p < len(seg) and (seg[p] in _QUAL_COORD_MODS or _is_ly_adverb(seg[p])):
+            had_mod = had_mod or seg[p] in _PRED_MOD_WORDS or _is_ly_adverb(seg[p])
+            had_det = had_det or seg[p] in _OPT_QUAL_DETS
+            p += 1
+        rest = seg[p:]
+        if len(rest) >= 2 and rest[0] not in cap_words and (
+            (had_mod and not had_det) or rest[1] in cap_words or rest[1] in _OPT_QUAL_DETS
+        ):
+            return True
+    return False
+
+
 def _followup_words_allowed(
-    text: str,
-    allowed: frozenset[str],
-    extra_cues: Sequence[str] | frozenset[str] = (),
-    *,
-    allow_digits: bool = False,
-    require_allowed: bool = True,
-    exact_cues: bool = True,
-    reject_proper_nouns: bool = False,
-    allow_initial_cap: bool = True,
+    text: str, allowed: frozenset[str], extra_cues: Sequence[str] | frozenset[str] = (), *,
+    allow_digits: bool = False, require_allowed: bool = True, exact_cues: bool = True,
+    reject_proper_nouns: bool = False, allow_initial_cap: bool = True,
 ) -> bool:
     """True only when every non-stopword Unicode word in ``text`` is allowed."""
     s = str(text or "")
     if not s.isascii():
-        if _WIDTH_CHAR_RE.search(s):
-            s = s.translate(_WIDTH_TRANSLATE_TABLE)
-        s = unicodedata.normalize("NFC", s)
+        s = unicodedata.normalize("NFC", s.translate(_WIDTH_TRANSLATE_TABLE) if _WIDTH_CHAR_RE.search(s) else s)
     raw_words = _UNICODE_WORD_RE.findall(_THOUSANDS_GROUP_RE.sub("", s.translate(_APOSTROPHES)))
     if not raw_words:
         return False
     saw_allowed = saw_prep = cue_span_started = cue_span_closed = False
     seen_cue_stems: set[str] = set()
     for w_idx, raw_orig in enumerate(raw_words):
-        raw_w = raw_orig.casefold()
-        has_upper = any(ch.isupper() for ch in raw_orig)
+        raw_w, has_upper = raw_orig.casefold(), any(ch.isupper() for ch in raw_orig)
         for tok in _expand_contraction(raw_w):
-            if tok in _FOLLOWUP_PREPS:
-                saw_prep = True
-            if (
-                reject_proper_nouns and has_upper
-                and (w_idx > 0 or not allow_initial_cap)
-                and raw_orig != "I"
-                and not (tok in _FOLLOWUP_NEGATIONS and raw_orig.isupper() and not saw_prep)
-            ):
+            saw_prep = saw_prep or tok in _FOLLOWUP_PREPS
+            if reject_proper_nouns and has_upper and (w_idx > 0 or not allow_initial_cap) and raw_orig != "I" and not (tok in _FOLLOWUP_NEGATIONS and raw_orig.isupper() and not saw_prep):
                 return False
             if tok in _STOPWORDS or (allow_digits and tok.isdigit()):
-                if cue_span_started:
-                    cue_span_closed = True
+                cue_span_closed = cue_span_closed or cue_span_started
                 continue
             in_allowed = tok in allowed
-            cue_ok = (
-                tok in extra_cues if exact_cues
-                else any(_cue_prefix_match(tok, c) for c in extra_cues)
-            )
+            cue_ok = tok in extra_cues if exact_cues else any(_cue_prefix_match(tok, c) for c in extra_cues)
             if not (in_allowed or cue_ok):
                 return False
             if reject_proper_nouns and not in_allowed:
                 stem = _base_verb_stem(tok)
-                if (
-                    saw_prep or cue_span_closed or stem in seen_cue_stems
-                    or any(stem in p or p in stem for p in seen_cue_stems)
-                ):
+                if saw_prep or cue_span_closed or stem in seen_cue_stems or any(stem in p or p in stem for p in seen_cue_stems):
                     return False
                 seen_cue_stems.add(stem)
                 cue_span_started = True
@@ -2398,54 +2415,27 @@ def _followup_words_allowed(
 
 
 def _followup_has_signal(
-    text: str,
-    extra_cues: Sequence[str] | frozenset[str] = (),
-    *,
-    exact_cues: bool = True,
-    reject_proper_nouns: bool = False,
+    text: str, extra_cues: Sequence[str] | frozenset[str] = (), *,
+    exact_cues: bool = True, reject_proper_nouns: bool = False,
 ) -> bool:
     toks = _raw_token_seq(text)
     if not toks:
         return False
-    cue_hit = any(
-        t in _FOLLOWUP_SIGNAL_WORDS
-        or (
-            t in extra_cues
-            if exact_cues
-            else any(_cue_prefix_match(t, c) for c in extra_cues)
-        )
-        for t in toks
-    )
-    neg_hit = any(t in _FOLLOWUP_NEGATIONS for t in toks)
-    if not (cue_hit or neg_hit):
+    cue_hit = any(t in _FOLLOWUP_SIGNAL_WORDS or (t in extra_cues if exact_cues else any(_cue_prefix_match(t, c) for c in extra_cues)) for t in toks)
+    if not (cue_hit or any(t in _FOLLOWUP_NEGATIONS for t in toks)):
         return False
-    return _followup_words_allowed(
-        text, _FOLLOWUP_ALLOWED_TOKENS, extra_cues,
-        require_allowed=False, exact_cues=exact_cues, reject_proper_nouns=reject_proper_nouns,
-    )
+    return _followup_words_allowed(text, _FOLLOWUP_ALLOWED_TOKENS, extra_cues, require_allowed=False, exact_cues=exact_cues, reject_proper_nouns=reject_proper_nouns)
 
 
 _FOLLOWUP_OBLIGATION_CUES: frozenset[str] = frozenset({
-    "pay", "pays", "paid", "paying", "buy", "buys", "bought", "buying", "purchase", "purchases",
-    "purchased", "purchasing", "subscribe", "subscribes", "subscribed", "subscription",
-    "subscriptions", "upgrade", "upgrades", "upgraded", "upgrading", "fee", "fees", "cost",
-    "costs", "charge", "charges", "charged", "license", "licenses", "licensed", "add-on", "addon",
+    "pay", "pays", "paid", "paying", "buy", "buys", "bought", "buying", "purchase", "purchases", "purchased", "purchasing",
+    "subscribe", "subscribes", "subscribed", "subscription", "subscriptions", "upgrade", "upgrades", "upgraded", "upgrading",
+    "fee", "fees", "cost", "costs", "charge", "charges", "charged", "license", "licenses", "licensed", "add-on", "addon",
     "extra", "separately", "require", "requires", "required", "must",
 })
-_ELLIPTICAL_FOLLOWUP_STARTS: frozenset[str] = frozenset({
-    "requires", "require", "required", "costs", "cost", "charges", "charge", "charged",
-    "needs", "need", "sold", "billed", "priced", "must",
-})
-_DEPENDENCY_MODIFIERS: frozenset[str] = frozenset({
-    "extra", "additional", "separately", "separate", "add-on", "addon",
-    "upgrade", "upgrades", "upgraded", "upgrading",
-})
-_FOLLOWUP_FINANCIAL_ALLOWED: frozenset[str] = (
-    _FOLLOWUP_ALLOWED_TOKENS | _FOLLOWUP_OBLIGATION_CUES | _DEPENDENCY_MODIFIERS | frozenset({
-        "customer", "customers", "user", "users", "team", "teams",
-        "client", "clients", "tier", "tiers", "account", "accounts", "seat", "seats",
-    })
-)
+_ELLIPTICAL_FOLLOWUP_STARTS: frozenset[str] = frozenset({"requires", "require", "required", "costs", "cost", "charges", "charge", "charged", "needs", "need", "sold", "billed", "priced", "must"})
+_DEPENDENCY_MODIFIERS: frozenset[str] = frozenset({"extra", "additional", "separately", "separate", "add-on", "addon", "upgrade", "upgrades", "upgraded", "upgrading"})
+_FOLLOWUP_FINANCIAL_ALLOWED: frozenset[str] = _FOLLOWUP_ALLOWED_TOKENS | _FOLLOWUP_OBLIGATION_CUES | _DEPENDENCY_MODIFIERS | frozenset({"customer", "customers", "user", "users", "team", "teams", "client", "clients", "tier", "tiers", "account", "accounts", "seat", "seats"})
 
 
 def _is_followup_continuation(
@@ -2460,12 +2450,8 @@ def _is_followup_continuation(
     a dependent opening sentence suffices to hold the deterministic fast-path.
     """
     raw = str(turn or "").strip()
-    if not raw:
+    if not raw or (for_disclosure and any(n and _contains_anchor(raw, n) for n in other_entities)):
         return False
-    if for_disclosure:
-        for name in other_entities:
-            if name and _contains_anchor(raw, name):
-                return False
     low = _normalize_width_and_fold(raw).replace("\u2019", "'").strip()
     has_digit = any(ch.isdigit() for ch in low)
     non_empty_sents = [(sc, sd) for sc, sd in _split_sentences(raw) if sc.strip()]
@@ -2516,6 +2502,7 @@ def _is_followup_continuation(
                         if not all(t in _QUAL_PRE_MODS or _is_ly_adverb(t) for t in before[k + 1 :]):
                             return False
                     else:
+                        last_coord_idx = k
                         k = _step_coord(before, k)
                         if k < -1:
                             return False
@@ -2528,6 +2515,8 @@ def _is_followup_continuation(
                                 break
                             k -= 1
                         if k < 0 or before[k] not in _QUALIFYING_PREPS:
+                            return False
+                        if _has_intervening_predicate(raw_clause, before, k, last_coord_idx):
                             return False
                     if _prep_embedded_in_sibling_object(before, k, extra_cues):
                         return False
@@ -2944,11 +2933,15 @@ _ADV_BIGRAMS: frozenset[tuple[str, str]] = frozenset({
     ("no", "more"), ("at", "all"), ("right", "now"), ("right", "away"), ("as", "standard"), ("so", "far"),
 })
 _DEMON_PRONOUN_FOLLOWERS: frozenset[str] = (
-    _QUALIFYING_PREPS | _FOLLOWUP_PREPS | frozenset({
-        "without", "until", "since", "while", "when", "unless", "if", "as",
-        "any", "no", "every", "each", "this", "that", "these", "those", "either", "neither",
-    })
+    _QUALIFYING_PREPS | _FOLLOWUP_PREPS
+    | frozenset({"without", "until", "since", "while", "when", "unless", "if", "as"})
 )
+_TIME_DETS: frozenset[str] = frozenset({"this", "next", "last", "every", "each", "all"})
+_TIME_UNITS: frozenset[str] = frozenset({
+    "day", "days", "week", "weeks", "month", "months", "quarter", "quarters", "year", "years",
+    "weekend", "weekends", "morning", "afternoon", "evening", "night",
+    "monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday",
+})
 _PP_BOUNDARY_STOPS: frozenset[str] = (
     _CLAUSE_PRED_STOPS | (_ACTIVE_TRANS_VERBS - {"including"})
     | frozenset({
@@ -2968,9 +2961,12 @@ def _consume_adverbs(seq: Sequence[str], idx: int) -> int:
     while idx < n:
         if seq[idx] in _OBJ_ADVERBS or _is_ly_adverb(seq[idx]):
             idx += 1
-        elif idx + 1 < n and (seq[idx], seq[idx + 1]) in _ADV_BIGRAMS:
+        elif idx + 1 < n and (
+            (seq[idx], seq[idx + 1]) in _ADV_BIGRAMS
+            or (seq[idx] in _TIME_DETS and seq[idx + 1] in _TIME_UNITS)
+        ):
             idx += 2
-        elif idx + 2 < n and seq[idx : idx + 3] == ["any", "time", "soon"]:
+        elif idx + 2 < n and seq[idx] == "any" and seq[idx + 1] in {"time", "day"} and seq[idx + 2] in {"soon", "now"}:
             idx += 3
         else:
             break
