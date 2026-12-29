@@ -503,6 +503,35 @@ def test_adjudication_skips_rewritten_value_and_preserves_batch(monkeypatch, abo
     assert sum("REWRITES its own verbatim quote" in w for w in result["warnings"]) == 1
 
 
+@pytest.mark.parametrize(
+    ("about", "expected"),
+    [
+        (1, []),
+        (True, []),
+        ("Retry Storm", []),
+        (["forty accounts by the end of December"],
+         ["reach 40 restaurant accounts by December"]),
+        (["Retry Storm", "", None], ["Retry Storm"]),
+    ],
+)
+def test_goal_value_rename_normalizes_point_mentions(about, expected):
+    """D3 resolution must not re-introduce the crash the preview guards against."""
+    embed = _embed("The goal is stated.", None)
+    embed["entities"] = [
+        {"name": "forty accounts by the end of December", "kind": "core:goal"}
+    ]
+    embed["points"][0]["about_entities"] = about
+    search = dict(_RESOLVED_SEARCH, entities=[{
+        "id": "g_dec",
+        "name": "reach 40 restaurant accounts by December",
+        "kind": "core:goal",
+    }])
+
+    result = v2.execute_embed(embed, search, session_id="synthetic")
+
+    assert [p["about_entities"] for p in result["payload"]["points"]] == [expected]
+
+
 def test_the_refusal_names_the_verbatim_value_it_would_have_lost():
     result = _write("the TTL is ten minutes", "the TTL is twenty minutes")
     joined = " ".join(result["warnings"])

@@ -11146,6 +11146,9 @@ def _apply_entity_resolution(
     _surviving_by_norm = {
         _norm(s): s for s in _surviving_stripped
     }
+    for _point in out.get("points") or []:
+        if isinstance(_point, dict):
+            _point["about_entities"] = _point_mentions(_point)
     for section in ("points", "events"):
         for item in out.get(section) or []:
             if not isinstance(item, dict):
@@ -18212,6 +18215,20 @@ def _embed_comparison_scope(fn):
     return wrapper
 
 
+def _point_mentions(point: dict) -> list[str]:
+    """The valid entity names in one point's ``about_entities``.
+
+    Lists, tuples and sets keep their nonblank string names. A bare string or
+    mapping contributes nothing on purpose: ``Iterable`` also accepts text,
+    bytes and mappings, which would let individual characters or keys stand in
+    for entity names. Preview and emission both read mentions through here.
+    """
+    names = point.get("about_entities")
+    if not isinstance(names, (list, tuple, set, frozenset)):
+        return []
+    return [name for name in names if isinstance(name, str) and name.strip()]
+
+
 @_embed_comparison_scope
 def execute_embed(embed_list: dict, search: dict, *, session_id: str,
                   story_arc: str = "", summary: str = "",
@@ -18949,12 +18966,6 @@ def execute_embed(embed_list: dict, search: dict, *, session_id: str,
             "source": _extract_source_identity(p),
             "content": str(p.get("content") or ""),
             "supersedes_kind": str(p.get("supersedes_kind") or "").strip().lower()})
-
-    def _point_mentions(point: dict) -> list[str]:
-        names = point.get("about_entities")
-        if not isinstance(names, (list, tuple, set)):
-            return []
-        return [str(name) for name in names if isinstance(name, str) and name.strip()]
 
     _active_dedup_adjudicator = dedup_adjudicator
     _verdicts_by_norm: dict[str, dict] = {}
