@@ -3701,8 +3701,10 @@ class StaleHolder:
             resolved = os.path.realpath(joined, strict=True)
         except FileNotFoundError:
             # Git retains registrations for moved or deleted checkouts until pruning.
-            if sibling_of is None or os.path.lexists(joined):
+            if sibling_of is None:
                 raise
+            if os.path.lexists(joined):
+                raise ValueError("broken checkout back-reference") from None
             resolved = os.path.realpath(joined, strict=False)
             if os.path.basename(resolved) != ".git" or os.path.dirname(resolved) == sibling_of:
                 raise ValueError("ambiguous missing checkout") from None
