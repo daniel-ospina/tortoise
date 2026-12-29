@@ -176,12 +176,15 @@ class TestPricingLoader:
         for name, path in _PRICING_ARTIFACTS.items():
             data = json.loads(path.read_text(encoding="utf-8"))
             for tier, spec in data["tiers"].items():
-                if name == "product/pricing.json" and tier == "anon":
+                if tier == "anon":
+                    # extraction_limits() resolves anon through Free's grant.
                     continue
                 field = ("included_ingest_tokens" if tier == "free"
                          else "included_ingest_tokens_per_month")
-                assert field in spec, (
-                    f"{name}: tier {tier!r} declares no {field}")
+                raw = spec.get(field)
+                assert type(raw) is int and raw >= 0, (
+                    f"{name}: tier {tier!r} {field}={raw!r} is not a "
+                    "non-negative integer")
 
     def test_no_max_teams_field(self):
         # Per-team billing: multi-team is a user capability, NOT a tier field
