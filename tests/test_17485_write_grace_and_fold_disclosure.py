@@ -74,13 +74,6 @@ def _usage(*served: tuple[str, str]) -> UsageReading:
         unresolved_skips=0, offset=0, replayed=False, stale=False)
 
 
-@pytest.fixture(autouse=True)
-def _clean_admission_window():
-    pe.reset_write_admission_for_tests()
-    yield
-    pe.reset_write_admission_for_tests()
-
-
 class _Graph:
     """A resident graph of Point keys, answering the eviction scan/deletes."""
 
@@ -166,28 +159,24 @@ class _Graph:
         return _R()
 
 
-def _rank(graph: _Graph, write_grace_s: float = 0.0) -> list:
+def _rank(graph: _Graph) -> list:
     return rank_from_usage_signal(
-        graph, _usage(("Point", "hot")), tenant=ORG, scan_limit=500,
-        write_grace_s=write_grace_s)
+        graph, _usage(("Point", "hot")), tenant=ORG, scan_limit=500)
 
 
 def test_a_just_written_node_is_held_while_aged_cold_nodes_leave():
     """The acceptance property: a 101 %-cap sweep evicts aged cold nodes only."""
     graph = _Graph(["old-1", "old-2", "old-3", "hot",
                     "vp", "goal", "decision", "opt-a", "opt-b"])
-    # The cache's own admission window: the five just-written keys.
-    for fresh in ("vp", "goal", "decision", "opt-a", "opt-b"):
-        pe.note_recent_write("Point", fresh)
+    fresh_keys = {"vp", "goal", "decision", "opt-a", "opt-b"}
     before = graph.reading().total_mb  # 9 nodes * 10 MB = 90 MB
     report = make_room(
         graph, target_mb=before - 3 * MB_PER_NODE,
         measure=graph.reading,
-        record_probe=lambda c: True,
-        ranked=_rank(graph, write_grace_s=DEFAULT_WRITE_GRACE_S),
+        record_probe=lambda c: pe.RecordHold.WRITE_GRACE if c.key in fresh_keys else True,
+        ranked=_rank(graph),
         hot_floor=pe.PRODUCTION_HOT_FLOOR,
         batch=10, max_passes=4,
-        write_grace_s=DEFAULT_WRITE_GRACE_S,
         dry_run=False)
 
     assert report.ok, report.as_dict()
@@ -201,13 +190,13 @@ def test_the_admission_window_is_server_owned_not_a_node_property():
     """A `createdAt` on the node cannot put it in the window (#17485).
 
     The update doors let a caller rewrite `createdAt`/`ingestedAt`; the window
-    is the cache's own record, so only a server write enters it.
+    comes from the first durable registration of that identity.
     """
     # The node carries a FRESH createdAt; the scan returns it too, so a ranking
     # that reads a node stamp would put it in the grace window.
     graph = _Graph(["touched"],
                    created_at={"touched": datetime.now(UTC).isoformat()})
-    ranked = _rank(graph, write_grace_s=DEFAULT_WRITE_GRACE_S)
+    ranked = _rank(graph)
     assert [c.key for c in ranked] == ["touched"]
     assert ranked[0].first_written_at is None
     # The resident scan never even ASKS for a node create stamp, and a fresh
@@ -218,38 +207,6 @@ def test_the_admission_window_is_server_owned_not_a_node_property():
     for _stmt in scan_statements:
         assert "createdAt" not in _stmt and "ingestedAt" not in _stmt
         assert "startedAt" not in _stmt
-
-    pe.note_recent_write("Point", "touched")
-    ranked = _rank(graph, write_grace_s=DEFAULT_WRITE_GRACE_S)
-    assert ranked[0].first_written_at is not None
-
-
-def test_every_created_label_enters_the_admission_window(embedded_sdk):
-    """Object/Subject/Event/Source/Document/Point/Operator are admitted."""
-    sdk = embedded_sdk
-    pe.reset_write_admission_for_tests()
-    obj = sdk.create_entity("object", "Admission Object 17485")["node"]["id"]
-    subj = sdk.create_entity("subject", "Admission Subject 17485")["node"]["id"]
-    ev = sdk.create_entity("event", "Admission Event 17485", eventKind="decision",
-                           status="live")["node"]["id"]
-    src = sdk.register_source("https://example.invalid/admission-17485",
-                              "web")["id"]
-    doc = sdk.create_entity("document", "Admission Document 17485",
-                            documentKind="note")["node"]["id"]
-    pt = sdk._create_point("statement", "Admission Point 17485")["id"]
-    a = sdk._create_point("statement", "Admission Op A 17485")["id"]
-    b = sdk._create_point("statement", "Admission Op B 17485")["id"]
-    op = sdk._create_operator("NAND", a, [b], promote_source=False)
-    op_id = op["id"]
-    row = sdk._get_proj().g.query(
-        "MATCH (n:Point {id:$id}) RETURN n.createdAt", {"id": op_id}
-    ).result_set
-    assert row and row[0][0], "the operator must carry createdAt"
-    keys = pe.recent_write_keys(DEFAULT_WRITE_GRACE_S)
-    for label, key in (("object", obj), ("subject", subj), ("event", ev),
-                       ("source", src), ("source", doc), ("point", pt),
-                       ("point", op_id)):
-        assert (label, key) in keys, (label, key, sorted(keys))
 
 
 def test_the_admission_window_expires_so_aged_nodes_still_leave():
@@ -269,11 +226,8 @@ def test_the_admission_window_expires_so_aged_nodes_still_leave():
     aged = ScoredKey(label="point", key="aged", score=0.01, heat=0.0,
                      booster=1.0, classified=True,
                      first_written_at=None)
-    assert [c.key for c in select([aged, fresh], batch=10,
-                                  write_grace_s=3600, now=NOW)] == ["aged"]
-    assert {c.key for c in select([aged, fresh], batch=10,
-                                  write_grace_s=3600, now=later)} == {
-        "fresh", "aged"}
+    # A ledger timestamp cannot override the record probe.
+    assert select([aged, fresh], batch=10) == [aged, fresh]
     # A stamp slightly in the future is clock skew; a far-future stamp is not a
     # pin (it must not hold a node out of eviction indefinitely).
     assert in_write_grace((NOW + timedelta(minutes=5)).isoformat(), NOW,
@@ -291,15 +245,14 @@ def test_the_window_is_read_from_the_env_and_can_be_disabled(monkeypatch):
     assert write_grace_seconds() == 0.0
 
 
-def test_select_reports_a_window_hold_not_a_pass_bound(monkeypatch):
+def test_sweep_reports_a_window_hold_not_a_pass_bound():
     graph = _Graph(["fresh"])
-    pe.note_recent_write("Point", "fresh")
     report = make_room(
         graph, target_mb=0.0, measure=graph.reading,
-        record_probe=lambda c: True,
-        ranked=_rank(graph, write_grace_s=1800.0),
-        hot_floor=pe.PRODUCTION_HOT_FLOOR, batch=10, max_passes=2,
-        write_grace_s=1800.0, dry_run=False)
+        record_probe=lambda c: pe.RecordHold.WRITE_GRACE,
+        ranked=_rank(graph),
+        hot_floor=pe.PRODUCTION_HOT_FLOOR, batch=10, max_passes=1,
+        dry_run=False)
     assert graph.deleted == []
     assert "write-admission window" in (report.reason or "")
 
@@ -430,13 +383,9 @@ def test_a_sweep_at_the_cap_keeps_the_active_decision_session_usable(embedded_sd
 
     sdk = embedded_sdk
     now = datetime.now(UTC)
-    # Aged cold nodes are written first, then the server-owned admission window
-    # is cleared to simulate their having been written long ago; the active
-    # session's writes below enter the window.
     aged_iso = (now - timedelta(days=200)).isoformat()
     aged = [sdk._create_point("statement", f"Aged cold {i}",
                               createdAt=aged_iso)["id"] for i in range(8)]
-    pe.reset_write_admission_for_tests()
 
     vp = sdk.create_entity("object", "Value Proposition 17485")["node"]["id"]
     goal = sdk.create_entity("object", "Delivery Goal 17485")["node"]["id"]
@@ -469,12 +418,10 @@ def test_a_sweep_at_the_cap_keeps_the_active_decision_session_usable(embedded_sd
     before = measure().total_mb
     report = make_room(
         graph, target_mb=before - (len(aged) - 1) * MB_PER_NODE, measure=measure,
-        record_probe=lambda c: True,
+        record_probe=lambda c: True if c.key in aged else pe.RecordHold.WRITE_GRACE,
         ranked=rank_from_usage_signal(graph, _usage(("Point", "served-hot")),
-                                      tenant=ORG, scan_limit=500,
-                                      write_grace_s=DEFAULT_WRITE_GRACE_S),
-        hot_floor=pe.PRODUCTION_HOT_FLOOR, batch=20, max_passes=4,
-        write_grace_s=DEFAULT_WRITE_GRACE_S, dry_run=False)
+                                      tenant=ORG, scan_limit=500),
+        hot_floor=pe.PRODUCTION_HOT_FLOOR, batch=20, max_passes=4, dry_run=False)
 
     assert report.ok, report.as_dict()
     assert graph.query("MATCH (n:Point) WHERE n.id IN $ids RETURN count(n)",
@@ -1000,92 +947,6 @@ def test_the_capture_receipts_disclose_a_denied_fold():
     assert out["cache_fold"]["dimension"] == "graph_storage"
 
 
-def test_a_retouch_does_not_extend_the_admission_window(embedded_sdk):
-    """A re-touch inside the window never extends the clock; expiry forgets."""
-    sdk = embedded_sdk
-    pe.reset_write_admission_for_tests()
-    ev = sdk.create_entity(
-        "event", "Retouch Event 17485", eventKind="decision",
-        status="live")["node"]["id"]
-    assert ("event", ev) in pe.recent_write_keys(DEFAULT_WRITE_GRACE_S)
-
-    # Re-create the SAME Event id: `EventRecorded` folds again and the
-    # projection funnel calls `note_recent_write` on the existing key. Age the
-    # entry to 60 s from expiry first: the clock must not reset to a full
-    # window, or deleting the no-retouch guard in `note_recent_write` would
-    # leave this test green.
-    pe.backdate_write_admission_for_tests(DEFAULT_WRITE_GRACE_S - 60)
-    again = sdk.create_entity(
-        "event", "Retouch Event 17485", eventKind="decision",
-        status="live", _server_id=ev)
-    assert again["node"]["id"] == ev
-    pe.backdate_write_admission_for_tests(120)
-    assert ("event", ev) not in pe.recent_write_keys(DEFAULT_WRITE_GRACE_S), (
-        "a re-touch inside the window must not extend the admission clock")
-
-    # Direct re-admission on the same key also cannot re-stamp inside the
-    # window; only expiry forgets it.
-    pe.reset_write_admission_for_tests()
-    pe.note_recent_write("Point", "recreated")
-    pe.backdate_write_admission_for_tests(DEFAULT_WRITE_GRACE_S - 60)
-    pe.note_recent_write("Point", "recreated")
-    pe.backdate_write_admission_for_tests(120)
-    assert ("point", "recreated") not in pe.recent_write_keys(DEFAULT_WRITE_GRACE_S)
-    # Expired entries are forgotten, so a node re-created after eviction can be
-    # admitted again (the window is bounded, never a permanent ban).
-    pe.backdate_write_admission_for_tests(DEFAULT_WRITE_GRACE_S * 10)
-    assert pe.recent_write_keys(DEFAULT_WRITE_GRACE_S) == set()
-    pe.note_recent_write("Point", "recreated")
-    assert ("point", "recreated") in pe.recent_write_keys(DEFAULT_WRITE_GRACE_S)
-
-
-def test_a_raw_cypher_mitigation_point_enters_the_admission_window(embedded_sdk):
-    """Raw-Cypher creation doors feed the window too."""
-    sdk = embedded_sdk
-    pe.reset_write_admission_for_tests()
-    a = sdk.create_entity("object", "Mitigate A 17485")["node"]["id"]
-    b = sdk.create_entity("object", "Mitigate B 17485")["node"]["id"]
-    op = sdk._create_operator("IMPL", a, [b])
-    pe.reset_write_admission_for_tests()
-    mit = sdk._mitigate_operator(op["id"], "because 17485")
-    mid = mit.get("id") if isinstance(mit, dict) else None
-    assert mid, mit
-    assert ("point", mid) in pe.recent_write_keys(DEFAULT_WRITE_GRACE_S)
-
-
-def test_a_remembered_object_is_not_re_admitted_by_a_re_mention(embedded_sdk):
-    """`resolve_or_mint`'s resolved branch is a touch, not a creation."""
-    sdk = embedded_sdk
-    pe.reset_write_admission_for_tests()
-    oid = sdk.create_entity("object", "Remembered Object 17485")["node"]["id"]
-    assert ("object", oid) in pe.recent_write_keys(DEFAULT_WRITE_GRACE_S)
-    pe.backdate_write_admission_for_tests(DEFAULT_WRITE_GRACE_S * 10)
-    assert pe.recent_write_keys(DEFAULT_WRITE_GRACE_S) == set()
-    again = sdk.create_entity("object", "Remembered Object 17485")
-    assert again["node"]["id"] == oid
-    assert ("object", oid) not in pe.recent_write_keys(DEFAULT_WRITE_GRACE_S)
-
-
-def test_the_admission_registry_overflow_prunes_oldest_not_all(monkeypatch):
-    """The size bound prunes old keys; a clear() would wipe a live session."""
-    from types import SimpleNamespace
-
-    clock = {"t": 1000.0}
-    monkeypatch.setattr(pe, "time", SimpleNamespace(monotonic=lambda: clock["t"]))
-    monkeypatch.setattr(pe, "ADMISSION_MAX_KEYS", 5)
-    pe.reset_write_admission_for_tests()
-    for i in range(5):
-        clock["t"] += 1
-        pe.note_recent_write("Point", f"old-{i}")
-    clock["t"] += 1
-    pe.note_recent_write("Point", "fresh")
-    keys = pe.recent_write_keys(DEFAULT_WRITE_GRACE_S, now=clock["t"])
-    assert ("point", "fresh") in keys, keys
-    assert ("point", "old-0") not in keys, "the oldest entry must be dropped"
-    assert ("point", "old-4") in keys, "clear() would wipe a live session key"
-    assert len(keys) == 5, keys
-
-
 def test_the_production_write_funnel_records_the_skip_verdict():
     """`live_write.write` marks the skip so the write door can disclose it."""
     from tests.test_13829_cache_cap_at_fold import (
@@ -1201,7 +1062,12 @@ def test_the_grace_drain_cursor_advances_past_a_held_page(
     monkeypatch.setenv("TORTOISE_EVICTION_COOLDOWN_S", "0")
     monkeypatch.setattr(pe, "write_grace_seconds", lambda: 1800.0)
     graph, hook = wiring["graph"], wiring["hook"]
-    fresh_stamp = datetime.now(UTC).isoformat()
+
+    def probe(candidate):
+        return pe.RecordHold.WRITE_GRACE if candidate.key == "cold2" else True
+
+    monkeypatch.setattr(pe, "_open_record_probe",
+                        lambda *_: (pe._RecordProbe(probe, lambda: None), lambda: None))
 
     def _fake_rank(handle, usage, **kwargs):
         if getattr(handle, "name", None) != graph.name:
@@ -1211,12 +1077,11 @@ def test_the_grace_drain_cursor_advances_past_a_held_page(
             offsets = {}
         if not offsets.get("Point"):
             # A partial scan page with more residents behind it, all held by
-            # the admission window: the pass selects/removes nothing.
+            # the admission window. The pass examines them and removes nothing.
             offsets["Point"] = 42
             return [ScoredKey(
-                label="point", key="cold1", score=0.01, heat=0.0,
-                booster=1.0, classified=True,
-                first_written_at=fresh_stamp)]
+                label="point", key="cold2", score=0.01, heat=0.0,
+                booster=1.0, classified=True)]
         # The second pass only reaches the aged node if the cursor kept the
         # advanced page offset from the grace-only pass.
         return [ScoredKey(
@@ -1227,7 +1092,7 @@ def test_the_grace_drain_cursor_advances_past_a_held_page(
     try:
         hook(SimpleNamespace(dimension="graph_storage"), _WIRING_ORG,
              70.0, 105.0)
-        assert "cold1" not in graph.deleted, graph.deleted
+        assert not graph.deleted, graph.deleted
         hook(SimpleNamespace(dimension="graph_storage"), _WIRING_ORG,
              70.0, 105.0)
         assert "cold1" in graph.deleted, (
@@ -1235,48 +1100,6 @@ def test_the_grace_drain_cursor_advances_past_a_held_page(
             f"({graph.deleted})")
     finally:
         reset_production_state_for_tests()
-
-def test_capture_turns_and_raw_event_door_enter_the_admission_window(
-        embedded_sdk, monkeypatch):
-    """The capture turn lanes and the raw-Cypher Event door feed the window."""
-    import tortoise.sdk as sdk_mod
-    from tests.test_10000_turns_record_only import _RecordSeam
-
-    sdk = embedded_sdk
-    turns = [{"role": "user", "content": "hello 17485"},
-             {"role": "assistant", "content": "hi 17485"}]
-    pe.reset_write_admission_for_tests()
-    sdk_mod._write_session_and_turns(
-        sdk._get_proj(), sdk, "s-17485-graph-turns", turns,
-        now="2026-12-27T00:00:00+00:00")
-    keys = pe.recent_write_keys(DEFAULT_WRITE_GRACE_S)
-    for i in range(2):
-        assert ("point", f"s-17485-graph-turns_t{i}") in keys, sorted(keys)
-
-    # Record-first refusal falls back to the graph lane; that write admits too.
-    monkeypatch.setenv("TORTOISE_RECORD_DSN", "postgresql://unused/record")
-    monkeypatch.setattr("tortoise.record_writer.write_live_record",
-                        _RecordSeam(None))
-    sdk._bind_record_tenant(ORG, "g-17485")
-    pe.reset_write_admission_for_tests()
-    sdk_mod._write_session_and_turns(
-        sdk._get_proj(), sdk, "s-17485-fallback-turns", turns,
-        now="2026-12-27T00:00:00+00:00")
-    keys = pe.recent_write_keys(DEFAULT_WRITE_GRACE_S)
-    for i in range(2):
-        assert ("point", f"s-17485-fallback-turns_t{i}") in keys, sorted(keys)
-
-    pe.reset_write_admission_for_tests()
-    ok = sdk._event_raw_write_door(
-        sdk._get_proj(),
-        "MERGE (e:Event {id:$eid}) SET e += $props",
-        event_id="evt-raw-17485",
-        props={"id": "evt-raw-17485", "name": "Raw event 17485"},
-        lane="test_17485")
-    assert ok is True
-    assert ("event", "evt-raw-17485") in pe.recent_write_keys(
-        DEFAULT_WRITE_GRACE_S)
-
 
 def test_the_promote_arm_does_not_disclose_a_denied_fold(embedded_sdk):
     """The apply-first promote arm lets its cache write through — no verdict."""

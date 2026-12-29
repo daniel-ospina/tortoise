@@ -5881,6 +5881,7 @@ surfaces:
   # replacement for it — the DB-free legs run here.
   - test_9078_record_written_by_production_path.py
   - test_17795_decision_connections.py
+  - test_17523_identity_admission.py
   # #11642 / #4051 V1: the Postgres dense leg and the two-store erasure
   # attestation. `core` because BOTH subjects are `core`-selected and neither
   # matches a `SOURCE_PATTERN`: `tortoise/record_vector.py` and

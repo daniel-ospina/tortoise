@@ -567,6 +567,13 @@ def test_source_trust_search_survives_eviction(tenant, eviction_sdk, monkeypatch
 
         literal_url = deterministic_source_id(ref)
         owner = sdk.register_source(literal_url, "T4", title="anchor", contentHash="first")["id"]
+        # Exercise trust changes and eviction after the initial protection expires.
+        with closing(_record_admin()) as conn, conn.cursor() as cur:
+            cur.execute("UPDATE public.node_identity SET created_at=now()-interval '1 day' "
+                        "WHERE org_id=%s AND graph_id=%s AND node_label='Source' "
+                        "AND node_key IN (%s,%s)", (*tenant, owner, sid))
+            assert cur.rowcount == 2
+            conn.commit()
         sdk._create_point("claim", "provenance", extractedFrom=[ref], dedup=False)
         sdk.manage_source_trust(literal_url, tier="T3")
         assert _evict_batch(sdk, tenant, [], [("Source", owner)]).removed == 1

@@ -5272,8 +5272,15 @@ def _key_list(record: Mapping[str, Any], keys_from: str) -> list[str]:
     return [key for key in value if isinstance(key, str)]
 
 
+def _identity_birth_sql(live_write: bool) -> str:
+    # A rebuilt identity with no surviving birth time has unknown age. PostgreSQL's
+    # negative infinity keeps it outside any finite grace window. A conflict
+    # always preserves the original clock, including on replay and re-registration.
+    return "now()" if live_write else "'-infinity'::timestamptz"
+
+
 def _identity_statement(org_id: str, graph_id: str, node: Node,
-                        key: str | _SqlExpr, *, skip_unbound: bool = False,
+                        key: str | _SqlExpr, *, live_write: bool, skip_unbound: bool = False,
                         gate: _SqlExpr | None = None) -> Statement:
     """The `(label, key)` FK parent. Written first, always.
 
@@ -5288,7 +5295,7 @@ def _identity_statement(org_id: str, graph_id: str, node: Node,
     `public.source` would refuse the pair.
     """
     key_sql, key_params = _render_value(key)
-    values = f"%s, %s, %s, {key_sql}"
+    values = f"%s, %s, %s, {key_sql}, {_identity_birth_sql(live_write)}"
     source = f"VALUES ({values})"
     where: list[str] = []
     params: list[Any] = [org_id, graph_id, node.label, *key_params]
@@ -5302,7 +5309,7 @@ def _identity_statement(org_id: str, graph_id: str, node: Node,
         source = f"SELECT {values} WHERE " + " AND ".join(where)
     return Statement(
         "INSERT INTO public.node_identity "
-        f"(org_id, graph_id, node_label, node_key) {source} "
+        f"(org_id, graph_id, node_label, node_key, created_at) {source} "
         "ON CONFLICT (org_id, graph_id, node_label, node_key) DO NOTHING",
         tuple(params),
     )
@@ -9380,6 +9387,7 @@ def _turn_row_statements(
     graph_id: str,
     columns: Mapping[str, frozenset[str]] | None = None,
     refused: Mapping[str, frozenset[str]] | None = None,
+    *, live_write: bool,
 ) -> list[Statement]:
     """The `public.point` rows :data:`TURNS_RECORD_TYPE` contributes — its HOME.
 
@@ -9449,7 +9457,7 @@ def _turn_row_statements(
     if len({key for key, _cv, _tail in rows}) != len(rows):
         statements: list[Statement] = []
         for key, col_values, tail in rows:
-            statements.append(_identity_statement(org_id, graph_id, node, key))
+            statements.append(_identity_statement(org_id, graph_id, node, key, live_write=live_write))
             statements.append(
                 _upsert_statement(org_id, graph_id, node, key, col_values, tail))
             statements.extend(_envelope_relation_statements(
@@ -9461,7 +9469,7 @@ def _turn_row_statements(
     for start in range(0, len(keys), _TURN_IDENTITY_BATCH_SIZE):
         statements.append(_batch_identity_statement(
             org_id, graph_id, node,
-            keys[start:start + _TURN_IDENTITY_BATCH_SIZE]))
+            keys[start:start + _TURN_IDENTITY_BATCH_SIZE], live_write=live_write))
     statements.extend(_batch_turn_rows_statements(
         org_id, graph_id, node, rows, columns[node.table]))
     # AFTER every identity + row upsert: the session endpoint must already be
@@ -9561,12 +9569,12 @@ def _iter_turn_row_chunks(
 
 
 def _batch_identity_statement(
-    org_id: str, graph_id: str, node: Node, keys: list[str],
+    org_id: str, graph_id: str, node: Node, keys: list[str], *, live_write: bool,
 ) -> Statement:
     return Statement(
         "INSERT INTO public.node_identity "
-        "(org_id, graph_id, node_label, node_key) "
-        "SELECT %s, %s, %s, k FROM unnest(%s::text[]) AS k "
+        "(org_id, graph_id, node_label, node_key, created_at) "
+        f"SELECT %s, %s, %s, k, {_identity_birth_sql(live_write)} FROM unnest(%s::text[]) AS k "
         "ON CONFLICT (org_id, graph_id, node_label, node_key) DO NOTHING",
         (org_id, graph_id, node.label, list(keys)),
     )
@@ -9788,6 +9796,7 @@ def mutations_for(
     columns: Mapping[str, frozenset[str]] | None = None,
     refused: Mapping[str, frozenset[str]] | None = None,
     derived: Mapping[str, Any] | None = None,
+    live_write: bool = False,
     source_position: int | _SourceAllocation | None = None,
 ) -> list[Statement]:
     """The Postgres mutations for ONE journal record. **Total by construction.**
@@ -9849,12 +9858,12 @@ def mutations_for(
         *_declared_mutations(
             record, org_id=org_id, graph_id=graph_id,
             columns=columns, refused=refused, derived=derived,
-            source_position=source_position, session_gate=session_gate,
+            source_position=source_position, session_gate=session_gate, live_write=live_write,
         ),
         *_narrative_statements(record, org_id, graph_id, gate=session_gate),
         # #10017 step 7: the raw-turn carrier's HOME home — one `public.point`
         # row per turn at `cache_tier = 'record_only'`, and no node anywhere.
-        *_turn_row_statements(record, org_id, graph_id, columns, refused),
+        *_turn_row_statements(record, org_id, graph_id, columns, refused, live_write=live_write),
     ]
 
 
@@ -10787,6 +10796,7 @@ def _declared_mutations(
     columns: Mapping[str, frozenset[str]] | None = None,
     refused: Mapping[str, frozenset[str]] | None = None,
     derived: Mapping[str, Any] | None = None,
+    live_write: bool = False,
     source_position: int | _SourceAllocation | None = None,
     session_gate: _SqlExpr | None = None,
 ) -> list[Statement]:
@@ -10823,7 +10833,7 @@ def _declared_mutations(
             # earlier extractedFrom edges. Keep it out of automatic eviction
             # even after a metadata edit, until the record is repaired.
             tail["_sourceTrustSeed"] = True
-            return [_identity_statement(org_id, graph_id, node, key),
+            return [_identity_statement(org_id, graph_id, node, key, live_write=live_write),
                     _upsert_statement(org_id, graph_id, node, key, values, tail, insert_only=True),
                     *patches]
         return patches
@@ -11239,7 +11249,7 @@ def _declared_mutations(
             _node_src_params = (org_id, graph_id, resolved_key)
         return [
             *registration,
-            _identity_statement(org_id, graph_id, node, resolved_key,
+            _identity_statement(org_id, graph_id, node, resolved_key, live_write=live_write,
                                 skip_unbound=node.table == "source",
                                 gate=session_gate if node.table == "session" else None),
             _upsert_statement(org_id, graph_id, node, resolved_key, col_values,
@@ -13607,6 +13617,7 @@ def replay(records: Sequence[Mapping[str, Any]], conn: Any, *, org_id: str,
            position: bool = True,
            allocate: bool = False,
            carried_positions: bool = False,
+           live_write: bool = False,
            derived: Mapping[int, Mapping[str, Any]] | None = None,
            adaptive_turn_batches: bool = False,
            ) -> ReplayReport:
@@ -13758,7 +13769,7 @@ def replay(records: Sequence[Mapping[str, Any]], conn: Any, *, org_id: str,
                            start_seq=start_seq, position=position,
                            allocate=allocate,
                            carried_positions=carried_positions,
-                           derived=derived)
+                           live_write=live_write, derived=derived)
     except Exception as exc:
         # ⛔ MARK THE PHASE, NOT THE TYPE (#11783). Everything `replay_plan`
         # raises is raised BEFORE a single statement runs — that is what the
@@ -14100,6 +14111,7 @@ def replay_plan(records: Sequence[Mapping[str, Any]], *, org_id: str,
                 position: bool = True,
                 allocate: bool = False,
                 carried_positions: bool = False,
+                live_write: bool = False,
                 derived: Mapping[int, Mapping[str, Any]] | None = None,
                 ) -> list[Statement]:
     """Every statement a full replay emits, in order, WITHOUT executing any.
@@ -14176,7 +14188,7 @@ def replay_plan(records: Sequence[Mapping[str, Any]], *, org_id: str,
         for index, record in enumerate(records):
             plan.extend(mutations_for(
                 record, org_id=org_id, graph_id=graph_id,
-                columns=columns, refused=refused,
+                columns=columns, refused=refused, live_write=live_write,
                 derived=(derived or {}).get(index), source_position=_SourceAllocation(index)))
         if records:
             plan.append(allocation_statement(
@@ -14203,7 +14215,7 @@ def replay_plan(records: Sequence[Mapping[str, Any]], *, org_id: str,
         # the carried column is the reading.
         plan.extend(mutations_for(
             record, org_id=org_id, graph_id=graph_id,
-            columns=columns, refused=refused,
+            columns=columns, refused=refused, live_write=live_write,
             derived=(derived or {}).get(index),
             source_position=start_seq + index if position else None))
         if position:
