@@ -31,6 +31,33 @@ from tortoise.token_rates import RATE_TABLE_VERSION, lookup_rate
 ARMS = ("option_a", "option_b", "option_bc")
 MODELS = ("deepseek-v4.1-flash", "qwen4-35b-a3b", "qwen3-32b")
 
+#: Every extractor behaviour switch is pinned here, at its shipped production
+#: default, for the whole screen and echoed on each row: an ambient flag must
+#: never be what separates one arm from another.
+PINNED_ENV = {
+    "TORTOISE_EXTRACTOR_PROMPT": "",
+    "TORTOISE_EXTRACTOR_MAX_TOKENS": "",
+    "TORTOISE_EXTRACTOR_ESCALATION_TOKENS": "",
+    "TORTOISE_EXTRACTOR_CHUNK_TOKENS": "8000",
+    "TORTOISE_EXTRACTOR_CHUNK_MIN_TURNS": "3",
+    "TORTOISE_EXTRACTOR_CHUNK_MAX_TURNS": "50",
+    "TORTOISE_EXTRACTOR_DOCUMENT_PIECE_TOKENS": "1500",
+    "TORTOISE_PARTIAL_GAP_FILL": "1",
+    "TORTOISE_STATE_VALUE_VERBATIM": "1",
+    "TORTOISE_REFERENTIALITY": "0",
+    "TORTOISE_VET": "0",
+    "TORTOISE_VALUE_GATE": "1",
+    "TORTOISE_CLASSIFY_LATER": "0",
+    "TORTOISE_S2_DECISION_SEAM": "0",
+    "TORTOISE_S3_DISPATCH_JEV": "0",
+    "TORTOISE_S3_DISPATCH_ESCALATE": "1",
+    "TORTOISE_S3_DISPATCH_STAGE1": "1",
+    "TORTOISE_RENARRATE_KEEP_RATE": "",
+    "TORTOISE_DEDUP_ADJUDICATOR": "",
+    "TORTOISE_LABEL_ORDER": "",
+    "TORTOISE_LABEL_ORDER_SEED": "",
+}
+
 
 def _matches(result, probe):
     section, required = probe
@@ -56,22 +83,31 @@ def _diagnose(case, result):
     }
 
 
-def _charge(provider, model, usage):
-    """USD without per-call rounding. Missing measurements propagate to the total."""
+def _charge(provider, model, usage, served=None):
+    """USD without per-call rounding. Missing measurements propagate to the total.
+
+    ``served`` is the model id the response echoed. A response naming a model
+    other than the route that was requested cannot be priced from the requested
+    route's rate row, so its charge stays unknown while the served identity is
+    kept on the row for the trace.
+    """
     usage = usage if isinstance(usage, dict) else {}
+    served = served if isinstance(served, str) and served.strip() else None
+    substituted = served is not None and served != model
     prompt = usage.get("prompt_tokens", usage.get("input_tokens"))
     output = usage.get("completion_tokens", usage.get("output_tokens"))
     details = usage.get("prompt_tokens_details") or {}
     hit = usage.get("prompt_cache_hit_tokens",
                     details.get("cached_tokens", 0) if isinstance(details, dict) else None)
     reported = decisions._finite(usage.get("cost", usage.get("cost_usd")))
-    row = dict(provider=provider, model=model, prompt=prompt, output=output, cached=hit,
-               usd=None, source="unknown")
-    rate = lookup_rate("typesafe-eval" if provider == "typesafe" else provider, model)
+    row = dict(provider=provider, model=model, served=served, prompt=prompt, output=output,
+               cached=hit, usd=None, source="unknown")
+    rate = (None if substituted else
+            lookup_rate("typesafe-eval" if provider == "typesafe" else provider, model))
     if reported is not None and reported >= 0:
         row.update(usd=str(reported), source="reported")
-    elif (rate and type(prompt) is int and type(hit) is int and prompt >= hit >= 0
-          and provider != "openrouter"):
+    elif (not substituted and rate and type(prompt) is int and type(hit) is int
+          and prompt >= hit >= 0 and provider != "openrouter"):
         if output is None and rate["completion_per_1m"] == 0:
             output = 0
             row["output"] = 0
@@ -90,7 +126,8 @@ def _run(case, arm, model, provider):
     model._paired_eval = True
 
     def capture(**kw):
-        charges.append(_charge(kw["provider"], kw["model_id"], kw["usage"]))
+        charges.append(_charge(kw["provider"], kw["model_id"], kw["usage"],
+                               served=getattr(model, "last_served_model", None)))
 
     model.usage_sink = capture
     send = decisions._http_post
@@ -108,8 +145,8 @@ def _run(case, arm, model, provider):
         raw = send(payload, timeout=timeout, provider=provider)
         if not isinstance(raw, dict):
             return raw
-        row.update(_charge(provider.name, provider.model, raw.get("usage")))
-        row["served"] = raw.get("model")
+        row.update(_charge(provider.name, provider.model, raw.get("usage"),
+                           served=raw.get("model")))
         try:
             answers, _, _ = decisions._parse_response(provider, raw, questions)
             for name, question in questions.items():
@@ -124,9 +161,7 @@ def _run(case, arm, model, provider):
         return raw
 
     # A and B use the chat model. Only B+C requests a decision provider.
-    env = {"TORTOISE_EXTRACTOR_EXPERIMENT": arm, "TORTOISE_DECISION_PROVIDER": provider,
-           "TORTOISE_S2_DECISION_SEAM": "0", "TORTOISE_CLASSIFY_LATER": "0",
-           "TORTOISE_S3_DISPATCH_JEV": "0", "TORTOISE_S3_DISPATCH_ESCALATE": "1"}
+    env = dict(PINNED_ENV, TORTOISE_EXTRACTOR_EXPERIMENT=arm, TORTOISE_DECISION_PROVIDER=provider)
     spec = decisions.resolve_provider(provider)
     env.update({decisions.MODEL_ENV: spec.model, decisions.BASE_URL_ENV: spec.base_url})
     started = time.monotonic()
@@ -151,8 +186,19 @@ def _run(case, arm, model, provider):
                               if type(source_tokens) is int and source_tokens > 0
                               and trace["total_tokens"] is not None else None)
     total = str(sum(Decimal(x["usd"]) for x in charges)) if complete else None
+    substitutions = sorted({(x["model"], x["served"]) for x in charges
+                            if x["served"] is not None and x["served"] != x["model"]})
     return dict(trace, calls=charges, cost_usd=total, rate_book=RATE_TABLE_VERSION,
+                env=dict(env), served_mismatches=substitutions,
                 elapsed_s=time.monotonic() - started)
+
+
+def _incomplete(row):
+    """A row whose measurement cannot be trusted; a live run stops on any of these."""
+    return bool(row["errors"] or row["cost_usd"] is None or row["truncated"]
+                or row["schema_rejects"] or row["total_tokens"] is None
+                or row["served_mismatches"]
+                or (row["input_tokens"] is not None and row["amplification"] is None))
 
 
 def main():
@@ -193,8 +239,7 @@ def main():
                     with closing(EXTRACTION_EVAL_MODELS[name]()) as model:
                         row.update(_run(case, arm, model, args.decider))
                 print(json.dumps(row, ensure_ascii=False), flush=True)
-                if args.execute and (row["errors"] or row["cost_usd"] is None or row["truncated"]
-                                     or row["schema_rejects"]):
+                if args.execute and _incomplete(row):
                     raise SystemExit("Incomplete measurement. Stop and inspect the trace.")
 
 

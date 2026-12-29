@@ -245,6 +245,10 @@ class _ChatCompletionsModel:
         # test ``is None``, not truthiness, or a real 0.0 free call is
         # re-priced from the (possibly wrong) token basis.
         self.last_cost_usd: float | None = None
+        # The model id the provider echoed for the last response, or None when it
+        # echoed none. Kept on the adapter so an evidence reader (the paired eval
+        # runner) can tell a substituted model from the one the route requested.
+        self.last_served_model: str | None = None
         # #2185: additive usage-capture seam (no-op unless the harness sets
         # it — the eval collector binds a sink at registration).
         self.usage_sink = None
@@ -335,6 +339,8 @@ class _ChatCompletionsModel:
         # see a silent substitution at all: the provider accepts the id and
         # serves a different model, and nothing in the response path noticed.
         _warn_on_model_substitution(self.id, data.get("model"))
+        self.last_served_model = (data.get("model")
+                                  if isinstance(data.get("model"), str) else None)
 
         # Extract usage for cost tracking
         usage = data.get('usage', {})
@@ -619,6 +625,8 @@ class DeepSeekDirectModel(OpenRouterModel):
         # served-model observation must live here too — exactly why the #2185
         # usage sink below is duplicated onto this path as well.
         _warn_on_model_substitution(self.id, data.get("model"))
+        self.last_served_model = (data.get("model")
+                                  if isinstance(data.get("model"), str) else None)
         usage = data.get("usage", {})
         self.last_prompt_tokens = usage.get("prompt_tokens", 0)
         self.last_completion_tokens = usage.get("completion_tokens", 0)

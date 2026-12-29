@@ -1049,11 +1049,18 @@ def _parse_response(spec: Provider, raw: Any,
     answers_raw = raw.get("answers")
     if not isinstance(answers_raw, Mapping):
         raise Unavailable("response has no answers map")
+    # Both experimental providers answer a set of questions: an unsolicited key
+    # beside a valid one must fail closed instead of being silently ignored, or
+    # a proposal the schema would have rejected binds through the other answer.
+    # Production typesafe (no experiment armed) keeps its shipped behaviour.
+    if (questions is not None and (spec.name == "perplexity" or _experiment_decisions())
+            and set(answers_raw) != set(questions)):
+        raise Unavailable("decision answer keys differ from the requested elements")
     if spec.name == "perplexity":
-        if questions is not None and set(answers_raw) != set(questions):
-            raise Unavailable("decision answer keys differ from the requested elements")
         tokens = _finite(usage.get("input_tokens"))
-        if tokens is not None and tokens >= 0 and tokens.is_integer():
+        # Never price the requested model when the response names another one.
+        if (tokens is not None and tokens >= 0 and tokens.is_integer()
+                and (served is None or served == spec.model)):
             from .token_rates import lookup_rate
             rate = lookup_rate(spec.name, spec.model)
             if rate:
