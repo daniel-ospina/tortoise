@@ -65,6 +65,7 @@ import tortoiseVolunteer, {
   createContinuity,
   createDedupe,
   disabled,
+  fetchHostedSessionContext,
   resolveInjectSettings,
   parseReflexJson,
   readDegradedReason,
@@ -2457,4 +2458,50 @@ test("#15030 interactive Pi routes volunteer health lines to ctx.ui.setStatus + 
   } finally {
     console.log = origConsoleLog;
   }
+});
+
+test("fetchHostedSessionContext forwards validated session_id on GET /v1/context (#17224)", async () => {
+  const seenUrls: string[] = [];
+  const fakeFetch = (async (input: string | URL) => {
+    seenUrls.push(String(input));
+    return {
+      ok: true,
+      status: 200,
+      statusText: "OK",
+      json: async () => ({
+        digest_block: "## Digest",
+        surfaced_ids: ["object/obj_1"],
+        policy_disabled: false,
+      }),
+    } as unknown as Response;
+  }) as unknown as typeof fetch;
+
+  await fetchHostedSessionContext(
+    "https://api.example.com/",
+    "tt_key_123",
+    5000,
+    fakeFetch,
+    "01a2c198-5f4f-7500-988e-c35efe1cca50",
+  );
+  await fetchHostedSessionContext(
+    "https://api.example.com/",
+    "tt_key_123",
+    5000,
+    fakeFetch,
+    "",
+  );
+  await fetchHostedSessionContext(
+    "https://api.example.com/",
+    "tt_key_123",
+    5000,
+    fakeFetch,
+    "   \n\0  ",
+  );
+
+  assert.equal(
+    seenUrls[0],
+    "https://api.example.com/v1/context?intent=auto&session_id=01a2c198-5f4f-7500-988e-c35efe1cca50",
+  );
+  assert.equal(seenUrls[1], "https://api.example.com/v1/context?intent=auto");
+  assert.equal(seenUrls[2], "https://api.example.com/v1/context?intent=auto");
 });

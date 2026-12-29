@@ -639,3 +639,266 @@ def test_retention_workflow_runs_on_ipv6_self_hosted_x64_without_pr_trigger():
     assert "schedule" in triggers and "workflow_dispatch" in triggers
     assert doc["jobs"]["purge"]["runs-on"] == ["self-hosted", "self-hosted-x64"]
 
+
+def test_surfaced_scores_sanitization_migration_and_skew_fallback():
+    """Per-pointer retrieval scores (#17224 Phase 3) must:
+    - drop prose, non-finite values, and refs outside surfaced_ids;
+    - compute canonical dense cosine bands matching volunteer.py floors;
+    - write surfaced_scores when present and fall back cleanly on SQLSTATE 42703."""
+    from pathlib import Path
+
+    from tortoise import record_projection as rp
+    from tortoise import volunteer as vol
+
+    assert vol.dense_score_band(None) == "unembedded"
+    assert vol.dense_score_band(float("inf")) == "unembedded"
+    assert vol.dense_score_band(float("-inf")) == "unembedded"
+    assert vol.dense_score_band(0.39) == "<0.42"
+    assert vol.dense_score_band(0.42) == "0.42-0.52"
+    assert vol.dense_score_band(0.52) == "0.52-0.58"
+    assert vol.dense_score_band(0.58) == "0.58-0.70"
+    assert vol.dense_score_band(0.70) == ">=0.70"
+
+    ev = mf.build_injection_event(
+        surface="turn_recall",
+        surfaced_ids=["event/ev_1", "point/pt_2"],
+        surfaced_scores={
+            "event/ev_1": {
+                "vec": 0.61234,
+                "score": 0.04567,
+                "ep": 0.85,
+                "band": "0.58-0.70",
+                "rank": 0,
+                "label": "secret prose must be dropped",
+            },
+            "point/pt_2": {"vec": float("nan"), "band": "bogus", "rank": 1},
+            "object/unlisted": {"vec": 0.9, "rank": 2},
+        },
+        session_id="sess_score",
+        turn_index=2,
+        strategy="balanced",
+        latency_ms=140,
+    )
+    assert ev is not None
+    assert ev["surfaced_scores"] == {
+        "event/ev_1": {
+            "vec": 0.6123,
+            "score": 0.0457,
+            "ep": 0.85,
+            "band": "0.58-0.70",
+            "rank": 0,
+        },
+        "point/pt_2": {"band": "unembedded", "rank": 1},
+    }
+
+    # Migration-skew fallback: 42703 on surfaced_scores falls back to 9-col insert.
+    class _SkewErr(Exception):
+        pgcode = "42703"
+
+    class _SkewCur:
+        def __init__(self):
+            self.sqls: list[str] = []
+
+        def execute(self, sql: str, params=()):
+            self.sqls.append(sql)
+            if "surfaced_scores" in sql and "INSERT INTO" in sql:
+                raise _SkewErr('column "surfaced_scores" does not exist')
+
+        def fetchone(self):
+            return (77,)
+
+        def fetchall(self):
+            return []
+
+    class _SkewConn:
+        def __init__(self, cur):
+            self._cur = cur
+
+        def cursor(self):
+            return self._cur
+
+    skew_cur = _SkewCur()
+    orig_scope = rp.scope_connection
+    rp.scope_connection = lambda c, org: skew_cur  # type: ignore[assignment]
+    try:
+        ev_id = mf._insert_injection_event(_SkewConn(skew_cur), "org_1", "g_1", ev)
+    finally:
+        rp.scope_connection = orig_scope  # type: ignore[assignment]
+    assert ev_id == 77
+    inserts = [s for s in skew_cur.sqls if "INSERT INTO" in s]
+    assert len(inserts) == 2
+    assert "surfaced_scores" in inserts[0]
+    assert "surfaced_scores" not in inserts[1]
+
+    # Migration file & RECORD_MIGRATIONS registration check.
+    mig_name = "20261230183000_record_memory_feedback_scores.sql"
+    assert mig_name in rp.RECORD_MIGRATIONS
+    sql = (Path(__file__).resolve().parents[1] / "supabase" / "migrations" / mig_name).read_text()
+    assert "ADD COLUMN IF NOT EXISTS surfaced_scores jsonb" in sql
+    assert "jsonb_typeof(surfaced_scores) = 'object'" in sql
+
+
+def test_volunteer_telemetry_scores_scope_captures_scores_without_mutating_contract(
+    monkeypatch,
+):
+    """telemetry_scores_scope captures per-pointer dense/hybrid/EP scores while
+    keeping run_volunteer_pipeline()'s published return keys identical."""
+    from tortoise import volunteer as vol
+
+    class _StubProj:
+        _is_embedded = True
+
+        def query(self, *a, **kw):
+            return []
+
+    def _search_fn(_query, **_kw):
+        return [
+            {
+                "id": "pt_dec_1",
+                "entity_type": "point",
+                "point_kind": "statement",
+                "content": "Postgres feedback telemetry retention is 180 days",
+                "match_source": "rrf",
+                "similarity": 0.0321,
+                "scores": {"vector": 0.6425, "fts": 0.4},
+                "ep": {"confidence_mean": 0.88},
+            },
+        ]
+
+    def _why_fn(_proj, ids, **_kw):
+        return {
+            pid: {
+                "point_id": pid,
+                "ep": {"confidence_mean": 0.88, "contested": False},
+                "conflicts": {"nands": []},
+                "supersession": {"status": "live"},
+                "support_chain": [],
+                "tradeoffs": [],
+            }
+            for pid in ids
+        }
+
+    monkeypatch.setattr(vol, "assemble_why_blocks", _why_fn)
+    monkeypatch.setattr(vol, "_fetch_ontology_links", lambda *a, **kw: {})
+
+    with vol.telemetry_scores_scope() as scores_sink:
+        out = vol.run_volunteer_pipeline(
+            _StubProj(),
+            [{"role": "user", "content": "What did we decide about Postgres feedback telemetry retention?"}],
+            _search_fn=_search_fn,
+        )
+
+    assert list(out) == ["pointers", "why", "surfaced", "block", "degraded_reason"]
+    assert "point/pt_dec_1" in scores_sink
+    entry = scores_sink["point/pt_dec_1"]
+    assert entry["vec"] == 0.6425
+    assert entry["score"] == 0.0321
+    assert entry["ep"] == 0.88
+    assert entry["band"] == "0.58-0.70"
+    assert entry["rank"] == 0
+
+
+def test_stale_no_followup_events_drain_while_fresh_events_stay_pending(monkeypatch):
+    """Trailing events >= 48h old whose session has captured turns ending earlier
+    must drain as skipped_clear (confidence=0.0) so they cannot pin the pending
+    sweep window forever, while fresh events (<48h) still wait for capture."""
+    from datetime import timedelta
+
+    stale_ts = datetime.now(UTC) - timedelta(hours=mf.STALE_NO_FOLLOWUP_HOURS + 2)
+    stale_row = (
+        401, "sess_stale", 3, "turn_recall", ["event/ev_1"],
+        "balanced", 150, None, stale_ts,
+    )
+    cur = _FakeFeedbackCursor(events_by_sid={"sess_stale": [stale_row]})
+    conn = _FakeConn(cur)
+    monkeypatch.setattr("tortoise.record_projection.scope_connection", lambda c, org: cur)
+    monkeypatch.setattr(mf, "tier2_opt_in_allowed", lambda *a, **kw: True)
+    monkeypatch.setattr(mf, "_fetch_entity_labels", lambda *a, **kw: {})
+    written: list[dict] = []
+    monkeypatch.setattr(mf, "write_judgement", lambda *a, **kw: (written.append(kw) or 1))
+    # Capture exists for turn 1 only -> _later_texts returns [] for turn 3.
+    monkeypatch.setattr(
+        mf, "_session_turn_texts", lambda *a, **kw: [(1, "[user] hi", None)])
+
+    t1 = mf.correlate_session(
+        conn, org_id="org_1", graph_id="g_1", session_id="sess_stale",
+    )
+    assert t1["written"] == 1
+    assert written[-1]["tier"] == "tier1_implicit"
+    assert written[-1]["verdict"] == "skipped_clear"
+    assert written[-1]["confidence"] == 0.0
+
+    prev_resolver = ep_visibility.get_ep_visibility_resolver()
+    ep_visibility.set_ep_visibility_resolver(lambda ctx: None)
+    try:
+        calls: list[str] = []
+        t2 = mf.run_tier2_judge(
+            conn, org_id="org_1", graph_id="g_1",
+            session_ids=["sess_stale"],
+            judge_callable=lambda *, system, user: (calls.append(user) or "{}"),
+        )
+    finally:
+        ep_visibility.set_ep_visibility_resolver(prev_resolver)
+    assert calls == []
+    assert t2["skipped_clear"] == 1
+    assert written[-1]["tier"] == "tier2_judge"
+    assert written[-1]["verdict"] == "skipped_clear"
+    assert written[-1]["confidence"] == 0.0
+
+
+def test_judge_prompt_requests_primary_entity_attribution_and_metrics_tolerates_score_skew():
+    """Tier-2 judge prompt must ask for entity_id attribution on multi-pointer
+    bundles, and compute_metrics must return score_band_counts (degrading to {}
+    on pre-migration SQLSTATE 42703)."""
+    prompt = mf.build_judge_prompt(
+        event={
+            "surface": "turn_recall",
+            "turn_index": 2,
+            "degraded_reason": None,
+            "surfaced_ids": ["event/ev_1", "object/obj_2"],
+        },
+        later_turn_texts=["[assistant] unrelated response"],
+        suspect_kind="touched",
+    )
+    assert "primary offending pointer" in prompt
+
+    class _SkewErr(Exception):
+        pgcode = "42703"
+
+    class _MetricsSkewCur:
+        def __init__(self):
+            self._rows = []
+
+        def execute(self, sql: str, params=()):
+            s = sql.upper()
+            if "SURFACED_SCORES" in s:
+                raise _SkewErr('column e.surfaced_scores does not exist')
+            if "COUNT(*) AS TOTAL" in s:
+                self._rows = [(5, 4, 1, 1, 0)]
+            else:
+                self._rows = []
+
+        def fetchone(self):
+            return self._rows[0] if self._rows else None
+
+        def fetchall(self):
+            return list(self._rows)
+
+    class _MetricsConn:
+        def __init__(self, cur):
+            self._cur = cur
+
+        def cursor(self):
+            return self._cur
+
+    from tortoise import record_projection as rp
+
+    mcur = _MetricsSkewCur()
+    orig_scope = rp.scope_connection
+    rp.scope_connection = lambda c, org: mcur  # type: ignore[assignment]
+    try:
+        metrics = mf.compute_metrics(_MetricsConn(mcur), org_id="org_1", graph_id="g_1")
+    finally:
+        rp.scope_connection = orig_scope  # type: ignore[assignment]
+    assert metrics["events_total"] == 5
+    assert metrics["score_band_counts"] == {}

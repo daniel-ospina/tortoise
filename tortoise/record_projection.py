@@ -587,6 +587,10 @@ RECORD_MIGRATIONS: tuple[str, ...] = (
     "20261227015000_record_drop_legacy_float32_hnsw.sql",
     "20261228020000_record_lexical_space_prefilter.sql",
     "20261229070000_record_extraction_checkpoints.sql",
+    # #17224 — Phase-3 calibration telemetry: nullable compact `surfaced_scores`
+    # jsonb column on `public.memory_injection_events` (whitelisted numeric /
+    # closed-enum retrieval scores per surfaced ref, zero prose).
+    "20261230183000_record_memory_feedback_scores.sql",
 )
 
 #: The tenancy GUC every record RLS policy reads (`*_read_org`, `*_app_tenant`).

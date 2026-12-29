@@ -29,11 +29,12 @@ import hashlib
 import hmac
 import json
 import logging
+import math
 import os
 import re
 import secrets
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 _logger = logging.getLogger(__name__)
@@ -46,9 +47,19 @@ RETENTION_DAYS_MAX = 3650
 CORRELATION_WINDOW_SECONDS = 300
 LOOKAHEAD_TURNS = 3
 DEFAULT_SESSIONS_PER_RUN = 50
+STALE_NO_FOLLOWUP_HOURS = 48
 MAX_INJECTED_IDS = 500
 MAX_SESSION_ID_CHARS = 256
 MAX_ENTITY_ID_CHARS = 128
+
+SCORE_BANDS: tuple[str, ...] = (
+    "<0.42",
+    "0.42-0.52",
+    "0.52-0.58",
+    "0.58-0.70",
+    ">=0.70",
+    "unembedded",
+)
 
 INJECTION_SURFACES: tuple[str, ...] = ("session_digest", "turn_recall")
 JUDGEMENT_TIERS: tuple[str, ...] = ("tier1_implicit", "tier2_judge")
@@ -248,10 +259,73 @@ def resolve_tenant(org: Mapping[str, Any] | None) -> tuple[str, str] | None:
 
 # ── Event / judgement builders ──────────────────────────────────────────────
 
+def _clean_score_float(value: object, *, low: float = -10.0, high: float = 10.0) -> float | None:
+    if value is None or isinstance(value, bool):
+        return None
+    if not isinstance(value, (int, float)):
+        return None
+    f = float(value)
+    if not math.isfinite(f) or f < low or f > high:
+        return None
+    return round(f, 4)
+
+
+def sanitize_surfaced_scores(
+    values: object,
+    *,
+    allowed_ids: Sequence[str] | None = None,
+) -> dict[str, dict[str, Any]] | None:
+    """Validate compact per-pointer retrieval score metadata; drops any prose."""
+    if not isinstance(values, Mapping) or not values:
+        return None
+    allowed = set(allowed_ids) if allowed_ids is not None else None
+    out: dict[str, dict[str, Any]] = {}
+    for raw_ref, raw_meta in values.items():
+        ref = normalize_ref(raw_ref)
+        if ref is None or not isinstance(raw_meta, Mapping):
+            continue
+        if allowed is not None and ref not in allowed:
+            continue
+        entry: dict[str, Any] = {}
+        vec = _clean_score_float(raw_meta.get("vec"), low=-1.0, high=1.0)
+        if vec is not None:
+            entry["vec"] = vec
+        score = _clean_score_float(raw_meta.get("score"), low=-100.0, high=100.0)
+        if score is not None:
+            entry["score"] = score
+        ep = _clean_score_float(raw_meta.get("ep"), low=0.0, high=1.0)
+        if ep is not None:
+            entry["ep"] = ep
+        band = raw_meta.get("band")
+        if isinstance(band, str) and band in SCORE_BANDS:
+            entry["band"] = band
+        elif vec is not None:
+            if vec < 0.42:
+                entry["band"] = "<0.42"
+            elif vec < 0.52:
+                entry["band"] = "0.42-0.52"
+            elif vec < 0.58:
+                entry["band"] = "0.52-0.58"
+            elif vec < 0.70:
+                entry["band"] = "0.58-0.70"
+            else:
+                entry["band"] = ">=0.70"
+        else:
+            entry["band"] = "unembedded"
+        rank = raw_meta.get("rank")
+        if isinstance(rank, int) and not isinstance(rank, bool) and 0 <= rank <= MAX_INJECTED_IDS:
+            entry["rank"] = rank
+        out[ref] = entry
+        if len(out) >= MAX_INJECTED_IDS:
+            break
+    return out or None
+
+
 def build_injection_event(
     *,
     surface: object,
     surfaced_ids: object = None,
+    surfaced_scores: object = None,
     session_id: object = None,
     turn_index: object = None,
     strategy: object = None,
@@ -261,15 +335,20 @@ def build_injection_event(
     """Normalize one telemetry row; returns None for an invalid surface."""
     if not isinstance(surface, str) or surface not in INJECTION_SURFACES:
         return None
-    return {
+    clean_ids = sanitize_surfaced_ids(surfaced_ids)
+    event: dict[str, Any] = {
         "surface": surface,
-        "surfaced_ids": sanitize_surfaced_ids(surfaced_ids),
+        "surfaced_ids": clean_ids,
         "session_id": _clean_session_id(session_id),
         "turn_index": _clean_turn_index(turn_index),
         "strategy": _clean_strategy(strategy),
         "latency_ms": _clean_latency_ms(latency_ms),
         "degraded_reason": _clean_degraded_reason(degraded_reason),
     }
+    clean_scores = sanitize_surfaced_scores(surfaced_scores, allowed_ids=clean_ids)
+    if clean_scores:
+        event["surfaced_scores"] = clean_scores
+    return event
 
 
 def surfaced_ids_from_session_context(result: object) -> list[str]:
@@ -321,28 +400,69 @@ def _submit_telemetry(fn: Callable[[], Any]):
     return fut
 
 
+def _is_undefined_column_error(exc: Exception, col_name: str) -> bool:
+    code = getattr(exc, "pgcode", None) or getattr(exc, "sqlstate", None)
+    return code == "42703" and col_name in str(exc)
+
+
 def _insert_injection_event(conn: Any, org_id: str, graph_id: str,
                             event: Mapping[str, Any]) -> int | None:
     from tortoise.record_projection import scope_connection
 
     cursor = scope_connection(conn, org_id)
-    cursor.execute(
-        "INSERT INTO public.memory_injection_events "
-        "(org_id, graph_id, session_id, turn_index, surface, surfaced_ids, "
-        " strategy, latency_ms, degraded_reason) "
-        "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s) RETURNING id",
-        (
-            org_id,
-            graph_id,
-            event.get("session_id"),
-            event.get("turn_index"),
-            event.get("surface"),
-            list(event.get("surfaced_ids") or ()),
-            event.get("strategy"),
-            event.get("latency_ms"),
-            event.get("degraded_reason"),
-        ),
+    scores = event.get("surfaced_scores")
+    base_params = (
+        org_id,
+        graph_id,
+        event.get("session_id"),
+        event.get("turn_index"),
+        event.get("surface"),
+        list(event.get("surfaced_ids") or ()),
+        event.get("strategy"),
+        event.get("latency_ms"),
+        event.get("degraded_reason"),
     )
+    if scores:
+        sp_created = False
+        try:
+            try:
+                cursor.execute("SAVEPOINT mf_insert_scores")
+                sp_created = True
+            except Exception:
+                sp_created = False
+            cursor.execute(
+                "INSERT INTO public.memory_injection_events "
+                "(org_id, graph_id, session_id, turn_index, surface, surfaced_ids, "
+                " strategy, latency_ms, degraded_reason, surfaced_scores) "
+                "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s::jsonb) RETURNING id",
+                (*base_params, json.dumps(scores, separators=(",", ":"), sort_keys=True)),
+            )
+            if sp_created:
+                with contextlib.suppress(Exception):
+                    cursor.execute("RELEASE SAVEPOINT mf_insert_scores")
+        except Exception as exc:
+            if sp_created:
+                with contextlib.suppress(Exception):
+                    cursor.execute("ROLLBACK TO SAVEPOINT mf_insert_scores")
+                    cursor.execute("RELEASE SAVEPOINT mf_insert_scores")
+            if not _is_undefined_column_error(exc, "surfaced_scores"):
+                raise
+            # Migration-skew fallback: DB predates 20261229070000; keep base telemetry.
+            cursor.execute(
+                "INSERT INTO public.memory_injection_events "
+                "(org_id, graph_id, session_id, turn_index, surface, surfaced_ids, "
+                " strategy, latency_ms, degraded_reason) "
+                "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s) RETURNING id",
+                base_params,
+            )
+    else:
+        cursor.execute(
+            "INSERT INTO public.memory_injection_events "
+            "(org_id, graph_id, session_id, turn_index, surface, surfaced_ids, "
+            " strategy, latency_ms, degraded_reason) "
+            "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s) RETURNING id",
+            base_params,
+        )
     row = cursor.fetchone()
     if not row:
         return None
@@ -359,6 +479,7 @@ def write_injection_event(
     graph_id: str,
     surface: object,
     surfaced_ids: object = None,
+    surfaced_scores: object = None,
     session_id: object = None,
     turn_index: object = None,
     strategy: object = None,
@@ -372,6 +493,7 @@ def write_injection_event(
     event = build_injection_event(
         surface=surface,
         surfaced_ids=surfaced_ids,
+        surfaced_scores=surfaced_scores,
         session_id=session_id,
         turn_index=turn_index,
         strategy=strategy,
@@ -391,6 +513,7 @@ def record_injection_event(tenant: object, event: Mapping[str, Any] | None) -> i
     clean = build_injection_event(
         surface=event.get("surface"),
         surfaced_ids=event.get("surfaced_ids"),
+        surfaced_scores=event.get("surfaced_scores"),
         session_id=event.get("session_id"),
         turn_index=event.get("turn_index"),
         strategy=event.get("strategy"),
@@ -425,6 +548,7 @@ def emit_injection_event(
     *,
     surface: object,
     surfaced_ids: object = None,
+    surfaced_scores: object = None,
     session_id: object = None,
     turn_index: object = None,
     strategy: object = None,
@@ -443,6 +567,7 @@ def emit_injection_event(
     event = build_injection_event(
         surface=surface,
         surfaced_ids=surfaced_ids,
+        surfaced_scores=surfaced_scores,
         session_id=session_id,
         turn_index=turn_index,
         strategy=strategy,
@@ -971,6 +1096,26 @@ def _session_turn_texts(conn: Any, *, org_id: str, graph_id: str,
     return _TurnTexts(stitched, per_turn_captures=True)
 
 
+def _is_stale_no_followup(
+    event_created_at: object,
+    *,
+    stale_hours: int = STALE_NO_FOLLOWUP_HOURS,
+    now: datetime | None = None,
+) -> bool:
+    """True when an event without a captured follow-up turn is too old to wait.
+
+    Fresh events (< 48h) stay pending so late-arriving session capture can still
+    be graded; stale trailing events whose session already has captured turns
+    that ended earlier drain as ``skipped_clear`` (``confidence=0.0``) so they
+    cannot permanently occupy the bounded pending sweep window (#17224).
+    """
+    ev_dt = _parse_ts(event_created_at)
+    if ev_dt is None:
+        return False
+    ref_now = now if now is not None else datetime.now(UTC)
+    return (ref_now - ev_dt) >= timedelta(hours=max(1, int(stale_hours)))
+
+
 def correlate_session(
     conn: Any,
     *,
@@ -1029,8 +1174,20 @@ def correlate_session(
             surface=event.get("surface"),
             event_created_at=event.get("created_at"))
         if not later:
-            # No captured follow-up turn yet — leave the event pending instead
-            # of sealing a verdict computed from absent evidence.
+            if _is_stale_no_followup(event.get("created_at")):
+                jid = write_judgement(
+                    conn,
+                    org_id=org_id,
+                    graph_id=graph_id,
+                    event_id=int(event["id"]),
+                    tier="tier1_implicit",
+                    verdict="skipped_clear",
+                    confidence=0.0,
+                )
+                if jid is not None:
+                    written += 1
+            # Fresh event with no captured follow-up turn yet — leave pending
+            # instead of sealing a verdict computed from absent evidence.
             continue
         signals = deterministic_signals(event, later, labels)
         signals_count += len(signals)
@@ -1485,6 +1642,86 @@ def compute_metrics(
         for mrow in (cursor.fetchall() or []) if mrow and mrow[0]
     }
 
+    score_band_counts: dict[str, dict[str, int]] = {}
+    sp_created = False
+    try:
+        try:
+            cursor.execute("SAVEPOINT mf_score_band_metrics")
+            sp_created = True
+        except Exception:
+            sp_created = False
+        cursor.execute(
+            "SELECT "
+            "  kv.value->>'band' AS band, "
+            "  count(*) AS impressions, "
+            "  count(DISTINCT e.id) AS events, "
+            "  count(*) FILTER (WHERE EXISTS ("
+            "      SELECT 1 FROM public.memory_feedback_judgements j "
+            "      WHERE j.org_id = e.org_id AND j.graph_id = e.graph_id "
+            "        AND j.event_id = e.id AND j.verdict = 'traversed_positive' "
+            "        AND j.entity_id = kv.key"
+            "  )) AS traversed_positive, "
+            "  count(*) FILTER (WHERE EXISTS ("
+            "      SELECT 1 FROM public.memory_feedback_judgements j "
+            "      WHERE j.org_id = e.org_id AND j.graph_id = e.graph_id "
+            "        AND j.event_id = e.id AND j.verdict = 'grounded_positive' "
+            "        AND j.entity_id = kv.key"
+            "  )) AS grounded_positive, "
+            "  count(*) FILTER (WHERE EXISTS ("
+            "      SELECT 1 FROM public.memory_feedback_judgements j "
+            "      WHERE j.org_id = e.org_id AND j.graph_id = e.graph_id "
+            "        AND j.event_id = e.id AND j.verdict = 'silently_useful' "
+            "        AND (j.entity_id = kv.key OR j.entity_id IS NULL)"
+            "  )) AS silently_useful, "
+            "  count(*) FILTER (WHERE EXISTS ("
+            "      SELECT 1 FROM public.memory_feedback_judgements j "
+            "      WHERE j.org_id = e.org_id AND j.graph_id = e.graph_id "
+            "        AND j.event_id = e.id AND j.verdict = 'irrelevant_noise' "
+            "        AND (j.entity_id = kv.key OR j.entity_id IS NULL)"
+            "  )) AS irrelevant_noise, "
+            "  count(*) FILTER (WHERE EXISTS ("
+            "      SELECT 1 FROM public.memory_feedback_judgements j "
+            "      WHERE j.org_id = e.org_id AND j.graph_id = e.graph_id "
+            "        AND j.event_id = e.id AND j.verdict = 'too_terse' "
+            "        AND (j.entity_id = kv.key OR j.entity_id IS NULL)"
+            "  )) AS too_terse, "
+            "  count(*) FILTER (WHERE EXISTS ("
+            "      SELECT 1 FROM public.memory_feedback_judgements j "
+            "      WHERE j.org_id = e.org_id AND j.graph_id = e.graph_id "
+            "        AND j.event_id = e.id AND j.verdict = 'stale' "
+            "        AND (j.entity_id = kv.key OR j.entity_id IS NULL)"
+            "  )) AS stale "
+            "FROM public.memory_injection_events e "
+            "CROSS JOIN LATERAL pg_catalog.jsonb_each(e.surfaced_scores) AS kv(key, value) "
+            "WHERE e.org_id = %s AND e.graph_id = %s "
+            "  AND e.created_at >= now() - make_interval(days => %s) "
+            "  AND e.surfaced_scores IS NOT NULL "
+            "GROUP BY kv.value->>'band'",
+            (org_id, graph_id, days),
+        )
+        for srow in cursor.fetchall() or []:
+            if srow and isinstance(srow[0], str) and srow[0] in SCORE_BANDS:
+                score_band_counts[srow[0]] = {
+                    "impressions": int(srow[1] or 0),
+                    "events": int(srow[2] or 0),
+                    "traversed_positive": int(srow[3] or 0),
+                    "grounded_positive": int(srow[4] or 0),
+                    "silently_useful": int(srow[5] or 0),
+                    "irrelevant_noise": int(srow[6] or 0),
+                    "too_terse": int(srow[7] or 0),
+                    "stale": int(srow[8] or 0),
+                }
+        if sp_created:
+            with contextlib.suppress(Exception):
+                cursor.execute("RELEASE SAVEPOINT mf_score_band_metrics")
+    except Exception as exc:
+        if sp_created:
+            with contextlib.suppress(Exception):
+                cursor.execute("ROLLBACK TO SAVEPOINT mf_score_band_metrics")
+                cursor.execute("RELEASE SAVEPOINT mf_score_band_metrics")
+        if not _is_undefined_column_error(exc, "surfaced_scores"):
+            raise
+
     def _rate(num: int, den: int) -> float | None:
         return round(num / den, 6) if den else None
 
@@ -1497,6 +1734,7 @@ def compute_metrics(
         "events_degraded": degraded,
         "verdict_event_counts": verdict_events,
         "miss_cause_counts": miss_cause_counts,
+        "score_band_counts": score_band_counts,
         "degradation_rate": _rate(degraded, total),
         "traversal_follow_through_rate": _rate(
             verdict_events.get("traversed_positive", 0), injected),
@@ -1628,8 +1866,11 @@ def build_judge_prompt(
             "The injection surfaced pointers that were not explicitly fetched "
             "or grounded. Classify whether it was silently_useful, "
             "irrelevant_noise (false positive), too_terse to act on, or stale. "
-            "Optionally name one surfaced entity_id that best explains it, or "
-            "null."
+            "Whenever surfaced_ids is non-empty, set entity_id to the single "
+            "surfaced entity_id that best explains the verdict (for "
+            "irrelevant_noise, too_terse, or stale, name the primary offending "
+            "pointer); use null only if surfaced_ids is empty or genuinely "
+            "indistinguishable."
         )
 
     def _scrub(value: str) -> str:
@@ -1978,8 +2219,14 @@ def run_tier2_judge(
                 surface=event.get("surface"),
                 event_created_at=event.get("created_at"))
             if not later:
-                # No captured follow-up turn yet — leave the event pending for a
-                # later sweep rather than judging without evidence.
+                if _is_stale_no_followup(event.get("created_at")):
+                    report["skipped_clear"] += 1
+                    write_judgement(
+                        conn, org_id=org_id, graph_id=graph_id,
+                        event_id=ev_id, tier="tier2_judge",
+                        verdict="skipped_clear", confidence=0.0)
+                # Fresh event with no captured follow-up turn yet — leave pending
+                # for a later sweep rather than judging without evidence.
                 continue
             signals = deterministic_signals(event_for_eval, later, event_labels)
             report["tier1_signals"] += len(signals)
