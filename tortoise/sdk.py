@@ -12492,6 +12492,24 @@ def _plain_point(flag: object, op_type: object) -> bool:
     return flag is False or (flag is None and op_type is None)
 
 
+class _BundleLandings:
+    """Phase-1 identities. A local ref shadows an external address.
+    Mint tokens stay distinct from stored IDs and caller-chosen ref strings.
+    """
+
+    def __init__(self):
+        self.local = {}
+        self.identities = {}
+        self.external = {}
+        self.events = {}
+
+    def node(self, name):
+        return self.local.get(name) or self.events.get(name)
+
+    def resolve(self, name):
+        return self.identities.get(name, self.external.get(name, ("id", name)))
+
+
 class _PointKeyReplay:
     """Per-item decisions from the ordered point replay used by terminal validation."""
 
@@ -47337,36 +47355,37 @@ class TortoiseSDK:
             params={"k": key, "cu": normalize_source_url(key)},
         ).result_set
 
-    def _bundle_source_addresses(self, bundle: dict) -> set[str]:
+    def _bundle_source_addresses(self, bundle: dict) -> dict[str, tuple[str, int]]:
         """Reserve Source addresses before resolving occurrence keys in either order."""
         from .source_identity import normalize_source_url
 
-        addresses = set()
+        addresses = {}
         source_refs = {item["ref"] for item in bundle.get("sources") or []
                        if isinstance(item, dict) and isinstance(item.get("ref"), str)}
 
-        def reserve(value, refs=()):
+        def reserve(origin, value, refs=()):
             for url in value if isinstance(value, (tuple, list)) else [value]:
                 if isinstance(url, str) and url.strip() and url not in refs:
-                    addresses.update((url, normalize_source_url(url)))
+                    addresses.setdefault(url, origin)
+                    addresses.setdefault(normalize_source_url(url), origin)
 
         for section in ("sources", "points", "entities"):
-            for item in bundle.get(section) or []:
+            for i, item in enumerate(bundle.get(section) or []):
                 if not isinstance(item, dict):
                     continue
                 item = dict(_raw_items(item))
                 if section == "sources":
-                    reserve(item.get("url"))
+                    reserve((section, i), item.get("url"))
                     continue
                 depth = _item_flatten_depth(item, section)
                 if section == "entities" and _item_type_text(item) == "document":
-                    reserve(_item_prop_at_depth(item, "url", depth)[1])
-                reserve(_item_prop_at_depth(item, "extractedFrom", depth)[1],
+                    reserve((section, i), _item_prop_at_depth(item, "url", depth)[1])
+                reserve((section, i), _item_prop_at_depth(item, "extractedFrom", depth)[1],
                         source_refs if section == "points" else ())
         local = self._bundle_local_refs(bundle)
-        for conn in bundle.get("connections") or []:
+        for i, conn in enumerate(bundle.get("connections") or []):
             if isinstance(conn, dict) and conn.get("relation") == "extractedFrom":
-                reserve(conn.get("to"), local)
+                reserve(("connections", i), conn.get("to"), local)
         return addresses
 
     def _bundle_landings(self, bundle, positions, promotion_policy, violations):
@@ -47386,19 +47405,38 @@ class TortoiseSDK:
                 key = raw.get("key") or raw.get("eventId")
                 if isinstance(key, str) and key:
                     keys.add(key)
+        landings = _BundleLandings()
+        source_addresses = self._bundle_source_addresses(bundle)
+        local_refs = self._bundle_local_refs(bundle)
+        endpoints = {}
+        for i, conn in enumerate(bundle.get("connections") or []):
+            if not isinstance(conn, dict):
+                continue
+            targets = conn.get("to")
+            for value in [conn.get("from"), *(targets if isinstance(targets, list) else [targets])]:
+                if isinstance(value, str) and value not in local_refs:
+                    endpoints.setdefault(value, ("connections", i))
         existing = {}
-        if keys:
-            for address in self._bundle_source_addresses(bundle):
-                existing[address] = {"Source"}
+        probes = keys | source_addresses.keys() | endpoints.keys()
+        if probes:
             query = " UNION ALL ".join(
                 f"MATCH (n:{label}) WHERE n.{prop} IN $keys "
-                f"RETURN n.{prop} AS address, '{label}' AS carrier"
+                f"RETURN n.{prop} AS address, '{label}' AS carrier, n.id AS node_id"
                 for label, prop in (*proj._RESOLVE_BRANCHES, ("Document", "id")))
-            for address, carrier in proj.g.query(query, params={"keys": sorted(keys)}).result_set:
-                existing.setdefault(address, set()).add(carrier)
+            for address, carrier, node_id in proj.g.query(query, params={"keys": sorted(probes)}).result_set:
+                existing.setdefault(address, set()).add("Source" if carrier == "Document" else carrier)
+                landings.external[address] = ("id", node_id or address, carrier)
+        for address in source_addresses:
+            existing.setdefault(address, set()).add("Source")
+        for address, labels in existing.items():
+            origin = source_addresses.get(address) or endpoints.get(address)
+            if origin and len(labels) > 1:
+                violations.append({"section": origin[0], "index": origin[1],
+                                   "message": f"ingest: ambiguous physical address {address!r}"})
 
-        events = read_nodes(proj, [key for key in keys if "Event" in existing.get(key, ())])
-        nodes, addresses, refs = {}, {}, {}
+        landings.events = read_nodes(proj, [address for address, labels in existing.items()
+                                            if "Event" in labels])
+        nodes, addresses = {}, {}
         document_urls = {}
         for section in ("sources", "points", "entities"):
             for i, item in enumerate(bundle.get(section) or []):
@@ -47416,7 +47454,7 @@ class TortoiseSDK:
                     if not isinstance(url, str) or not url:
                         continue
                     canonical = normalize_source_url(url)
-                    identity = ("source", canonical)
+                    identity = landings.external.get(url, ("source", canonical))
                     aliases = [url, canonical]
                 elif kind in ("object", "subject"):
                     raw = {k: v for k, v in item.items() if k not in ("ref", "name", "type")}
@@ -47437,12 +47475,12 @@ class TortoiseSDK:
                             violations.append({"section": section, "index": i,
                                                "message": "ingest: ambiguous occurrence key"})
                             continue
-                        identity = ("id", key)
+                        identity = landings.external.get(key, ("id", key, label))
                         aliases = [key]
                         if kind == "document":
                             hits = self._bundle_document_rows(key)
                             if hits:
-                                identity = ("id", hits[0][0])
+                                identity = ("id", hits[0][0], "Source")
                                 if not (hits[0][1] or {}).get("documentKind"):
                                     label = "Source"
                             elif key in document_urls:
@@ -47470,6 +47508,10 @@ class TortoiseSDK:
                         props["is_operator"] = _item_is_operator(item, depth)
                     if section == "points" and promotion_policy == "gated":
                         props["status"] = "draft"
+                # Legacy carriers of different labels can share an id string.
+                # Preserve the label on both replayed and external identities.
+                if identity[0] == "id" and len(identity) == 2:
+                    identity = (*identity, label)
                 if identity not in nodes:
                     node_id = ref or f"@{section}[{i}]"
                     stored = None
@@ -47477,7 +47519,7 @@ class TortoiseSDK:
                         node_id = identity[1]
                         aliases.append(node_id)
                         if label == "Event":
-                            stored = events.get(node_id)
+                            stored = landings.events.get(key) or landings.events.get(node_id)
                         elif bundle.get("choice_sets") and label not in ("Source", "Document"):
                             stored = read_nodes(proj, [node_id]).get(node_id)
                     nodes[identity] = stored or NodeInfo(node_id, (label,), props)
@@ -47485,10 +47527,11 @@ class TortoiseSDK:
                 for address in aliases:
                     addresses.setdefault(address, node)
                 if ref:
-                    refs[ref] = node
-        return refs
+                    landings.local[ref] = node
+                    landings.identities[ref] = identity
+        return landings
 
-    def _check_refs(self, bundle: dict, violations: list[dict], landings: dict) -> dict:
+    def _check_refs(self, bundle: dict, violations: list[dict], landings: _BundleLandings) -> dict:
         """Check 3 (ref-table half) — duplicate refs across the whole bundle
         and node-id-shadowing rejection: a ref shaped like a real node id —
         a bare ULID OR a prefixed entity id (e.g. ``sub-<hex26>``, #1553) —
@@ -47528,7 +47571,7 @@ class TortoiseSDK:
                                    f"the bundle",
                     })
                 else:
-                    seen[ref] = (landings[ref].labels[0] if ref in landings else
+                    seen[ref] = (landings.local[ref].labels[0] if ref in landings.local else
                                  "ChoiceSet" if section == "choice_sets" else "")
 
         for i, conn in enumerate(bundle.get("connections") or []):
@@ -47558,7 +47601,8 @@ class TortoiseSDK:
                 for dst in target if isinstance(target, list) else [target]:
                     if not isinstance(dst, str):
                         continue
-                    actual = seen.get(dst) or self._references_target_label(dst)
+                    node = landings.node(dst)
+                    actual = node.labels[0] if node else self._references_target_label(dst)
                     if actual != expected:
                         violations.append({"section": "connections", "index": i,
                                            "message": f"ingest: connections[{i}] entity_label "
@@ -47989,7 +48033,7 @@ class TortoiseSDK:
                 index, annotation, violations, field="mitigation.annotation")
 
     def _check_choice_sets(self, bundle: dict, violations: list[dict],
-                           local: dict,
+                           landings: _BundleLandings,
                            planned: dict, ref_labels: dict) -> None:
         """Check the choice writer's grammar before committing any bundle item."""
         from . import choice_sets as choices
@@ -48013,12 +48057,12 @@ class TortoiseSDK:
         proj = self._get_proj()
         sets = choices.fold_journal(choices.read_journal(proj))
         additions = {}
-        planned = {frozenset(local[t].id if t in local else t for t in pair): mechanism
+        planned = {frozenset(landings.node(t).id if landings.node(t) else t for t in pair): mechanism
                    for pair, mechanism in planned.items()}
 
         def resolve(token):
-            if token in ref_labels:
-                return local.get(token)
+            if token in ref_labels or token in landings.events:
+                return landings.node(token)
             node_id, ambiguous = choices._resolve_reference(proj, token)
             if node_id and not ambiguous:
                 return choices.read_nodes(proj, [node_id]).get(node_id)
@@ -48149,7 +48193,7 @@ class TortoiseSDK:
 
     def _check_connection(self, index: int, conn: Any,
                           violations: list[dict],
-                          effective_route: str | None) -> None:
+                          effective_route: str | None, resolve=None) -> None:
         """Check 4 — the connection contract (pure of its own graph access;
         the endpoint-kind answer, when one is needed, is handed IN).
 
@@ -48274,7 +48318,7 @@ class TortoiseSDK:
             # committed (the #8623 residual arm).
             write_route = (route if effective_route is None
                            else effective_route)
-            # (#9750) judge the DISTINCT ref list, not the raw one: the rule
+            # (#9750) judge distinct physical targets: the rule
             # exists because `create_direct_edge` takes ONE target, and two
             # identical spellings are ONE target — the write below reads
             # `dsts[0]` either way. Refusing `["o2", "o2"]` while accepting
@@ -48284,9 +48328,8 @@ class TortoiseSDK:
             # "identical graphs, not one accepted and one refused".
             # Non-string entries are excluded here: their SHAPE violation is
             # reported above, and this arm must not raise on an unhashable one.
-            _distinct_tos = ([t for t in _distinct_preserving_order(tos)
-                              if isinstance(t, str)]
-                             if isinstance(tos, list) else [])
+            _distinct_tos = ({resolve(t) if resolve else t for t in tos if isinstance(t, str)}
+                             if isinstance(tos, list) else set())
             if write_route == "direct" and isinstance(tos, list) \
                     and len(_distinct_tos) > 1:
                 violations.append({
@@ -49247,7 +49290,7 @@ class TortoiseSDK:
 
     def _check_endpoints(self, bundle: dict, violations: list[dict],
                          effective_routes: list[str] | None = None, *,
-                         key_replay: _PointKeyReplay, landings: dict) -> None:
+                         key_replay: _PointKeyReplay, landings: _BundleLandings) -> None:
         """Check 3 (endpoint half) — typed endpoints (external + bundle-local,
         cycle-2) and the direct-edge terminal-status guard (cycle-3, refined
         cycle-17/18). A connection endpoint must carry one of the four
@@ -49657,7 +49700,7 @@ class TortoiseSDK:
         # connection item. `_effective_connection_routes` runs one graph read
         # for the whole bundle (bundle-local point refs resolve without one).
         routes = (effective_routes if effective_routes is not None
-                  else self._effective_connection_routes(bundle))
+                  else self._effective_connection_routes(bundle, landings))
         for i, conn in enumerate(bundle.get("connections") or []):
             if not isinstance(conn, dict) or "operator" not in conn:
                 continue
@@ -49935,8 +49978,8 @@ class TortoiseSDK:
                     is_operator_item = _item_is_operator(
                         item, _item_flatten_depth(item, section))
                     operator_shaped = is_operator_item
-                    if elabel == "Event" and v in landings:
-                        operator_shaped = bool(landings[v].props.get("is_operator"))
+                    if elabel == "Event" and v in landings.local:
+                        operator_shaped = bool(landings.local[v].props.get("is_operator"))
                     operator_ref = None
                     tainted_by_bundle = False
                     if section == "entities" and elabel in ("Subject", "Object"):
@@ -50113,89 +50156,18 @@ class TortoiseSDK:
         for i, conn, route, vals in conns:  # noqa: B007
             if route != "direct":
                 continue
-            # #7925 review P1: endpoints that resolve to the SAME node are ONE
-            # node, so a direct edge between them is a self-edge that
-            # `create_direct_edge` refuses with a raw ValueError — after steps
-            # 2-3 committed (measured). `_check_connection`'s self-edge test
-            # compares REF STRINGS, so it cannot see this identity. The identity
-            # is (label, LANDING ID) on BOTH sides of the bundle/external
-            # boundary (review round 3): a bundle-local ref and the same node
-            # addressed by its id share it. Only the direct route is affected —
-            # a reified pair goes through `create_operator`, which tolerates the
-            # shared node (measured).
-            #
-            # ⛔ #3590: the landing id is resolved-or-minted, never derived from
-            # the name (the retired `ids.entity_name_id` + name MERGE are gone),
-            # and the shared-name case is answered by the mint key below. The
-            # previous text described the retired name-as-identity model.
-            merged: dict[tuple[str, str], str] = {}
-            for v in vals:
-                if not isinstance(v, str):
+            # Direct edges cannot join two spellings of one physical node.
+            first_ref = vals[0]
+            for v in vals[1:]:
+                if not isinstance(v, str) or not isinstance(first_ref, str):
                     continue
-                if v in local:
-                    esection, eitem = local[v]
-                    if esection != "entities":
-                        continue
-                    ep_label = entity_labels.get(_item_type_text(eitem))
-                    ep_name = eitem.get("name")
-                else:
-                    info = node_info.get(v) or {}
-                    ep_label = info.get("label")
-                    ep_name = info.get("name")
-                if ep_label not in ("Subject", "Object") \
-                        or not isinstance(ep_name, str) or not ep_name:
+                token = landings.resolve(v)
+                ep_label = (landings.local[v].labels[0] if v in landings.local else
+                            (node_info.get(v) or {}).get("label"))
+                if ep_label not in ("Subject", "Object", "Event"):
                     continue
-                # Compare the NODE each endpoint will land on, never the NAME.
-                # The landing id is what `create_direct_edge` sees, and it
-                # differs by ref kind:
-                #   * a bundle-local entity item lands on the id the create
-                #     RESOLVES or MINTS (below), so two refs are one node exactly
-                #     when they share that landing id — the same id for a shared
-                #     name only when neither lands on a carrier (#3590: no id is
-                #     derived from a name);
-                #   * an external ref lands on the node its id names, so two
-                #     carriers that share a NAME are two different endpoints and
-                #     the edge between them is legal (measured over-rejection:
-                #     `create_direct_edge` wrote the edge this guard refused).
-                # Comparing (label, name) got both of these backwards.
-                if v in local:
-                    # The node this item lands on. #3590: the create either
-                    # RESOLVES to the single live holder (id unchanged) or mints
-                    # a fresh id — and a shared name has no target at all, so no
-                    # landing id can be computed for it (the write refuses that
-                    # item; the connection is left to the per-item refusal).
-                    _h = _name_holders(ep_label, ep_name)
-                    if _h[6] is None:
-                        if _h[4] > 1:
-                            # 2+ LIVE carriers: the create REFUSES this item
-                            # (`AmbiguousEntityName`), so it has no landing id.
-                            # The per-item refusal reports it; this guard must
-                            # not invent a target.
-                            #
-                            # ⛔ `_h[4]`, NOT `_h[0]` (#3590 round-5 review
-                            # F1c): `exists_by_name` is true for ONE carrier
-                            # too — including a TERMINAL one, which the create
-                            # does not merge onto, it MINTS past. Reading it
-                            # here skipped the landing id for exactly the
-                            # shape whose write lands on a fresh node.
-                            continue
-                        # Zero LIVE carriers (none at all, or terminal-only):
-                        # the item MINTS; ONE id-less live carrier: it ADOPTS,
-                        # under an id minted mid-write. Either way no landing id
-                        # is predictable at Phase-1 time — and every ref naming
-                        # the SAME name lands on ONE node (the first create
-                        # makes/adopts the holder, the second resolves to it),
-                        # so the name is still a valid endpoint-collision key
-                        # here — it is the node's landing identity, not an id.
-                        lid = f"mint\x00{ep_name}"
-                    else:
-                        lid = _h[6]
-                else:
-                    lid = (node_info.get(v) or {}).get("id")
-                if not isinstance(lid, str) or not lid:
-                    continue
-                first_ref = merged.setdefault((ep_label, lid), v)
-                if first_ref != v:
+                lid = token[1]
+                if first_ref != v and landings.resolve(first_ref) == token:
                     violations.append({
                         "section": "connections", "index": i,
                         "message": f"ingest: connections[{i}] endpoints "
@@ -50271,8 +50243,8 @@ class TortoiseSDK:
                     declared = _item_effective_status(
                         item, _item_flatten_depth(item, section))
                     exists, hit, bad_status = False, None, None
-                    if elabel == "Event" and v in landings:
-                        landed = landings[v]
+                    if elabel == "Event" and v in landings.local:
+                        landed = landings.local[v]
                         declared = landed.props.get("status")
                         if not _status_is_evaluable(declared):
                             bad_status = landed.id
@@ -50905,7 +50877,7 @@ class TortoiseSDK:
                 return "operator"
         return route
 
-    def _effective_connection_routes(self, bundle: dict) -> list[str]:
+    def _effective_connection_routes(self, bundle: dict, landings: _BundleLandings) -> list[str]:
         """The EFFECTIVE route of EVERY connection item, positionally aligned
         with ``bundle['connections']`` (#8623).
 
@@ -50937,18 +50909,13 @@ class TortoiseSDK:
         conns = bundle.get("connections") or []
         routes = [self._connection_route(c) if isinstance(c, dict) else "relation"
                   for c in conns]
-        local_section: dict[str, str] = {}
-        for section in ("sources", "points", "entities"):
-            for item in bundle.get(section) or []:
-                if isinstance(item, dict) and isinstance(item.get("ref"), str):
-                    local_section[item["ref"]] = section
         external: set[str] = set()
         for conn, route in zip(conns, routes, strict=True):
             if route != "direct":
                 continue
             tos = conn.get("to")
             for v in [conn.get("from"), *(tos if isinstance(tos, list) else [tos])]:
-                if isinstance(v, str) and v not in local_section:
+                if isinstance(v, str) and v not in landings.local:
                     external.add(v)
         external_points = self._point_bearing_ids(sorted(external)) \
             if external else set()
@@ -50960,8 +50927,8 @@ class TortoiseSDK:
             tos = conn.get("to")
             vals = [conn.get("from"), *(tos if isinstance(tos, list) else [tos])]
             mediated = any(
-                isinstance(v, str) and (local_section[v] == "points"
-                                        if v in local_section
+                isinstance(v, str) and ("Point" in landings.local[v].labels
+                                        if v in landings.local
                                         else v in external_points)
                 for v in vals
             )
@@ -52825,12 +52792,7 @@ class TortoiseSDK:
         return out
 
     def _check_duplicates(self, bundle: dict, violations: list[dict],
-                          effective_routes: list[str] | None = None,
-                          *,
-                          key_replay: _PointKeyReplay,
-                          positions: dict,
-                          _reserved_point_ids: dict[int, str] | None = None,
-                          ) -> dict[str, tuple[str, str]]:
+                          routes: list[str], landings: _BundleLandings) -> None:
         """Check 7 — intra-bundle duplicate connections (§5.2.7).
 
         Identical duplicates (same from/to/operator with identical direction
@@ -52848,95 +52810,9 @@ class TortoiseSDK:
         keeps it: there the MERGE key is (src, tgt, type) and the second edge
         would silently overwrite the first's label.
         """
-        replay_through = -1
-        last_use: dict[tuple[str, str, str], int] = {}
-        points = bundle.get("points") or []
-        for p_idx, p_item in enumerate(points):
-            if not isinstance(p_item, dict):
-                continue
-            has_pid, pid_val = _item_prop_at_depth(p_item, "id", 1)
-            if has_pid and isinstance(pid_val, str):
-                replay_through = p_idx
-            # Replay through earlier uses of repeated identities. A hash
-            # miss alone cannot tell the terminal guard whether they minted.
-            kind = _item_dedup_kind(p_item)
-            if kind is not None:
-                # A clear need not name the old key. The update-only props
-                # layer can move a holder out of both its key and content
-                # scopes. Later probes can therefore depend on this write
-                # even if the same identity appears only once in the input.
-                key = _item_dedup_key(p_item)
-                nested = p_item.get("props")
-                update = nested.get("props") if isinstance(nested, dict) else None
-                if p_idx + 1 < len(points) and (
-                    (key is None and _item_prop_at_depth(p_item, "key", 1)[0])
-                    or _item_stored_point_kind(p_item) != kind
-                    or (isinstance(nested, dict) and "content" in nested)
-                    or any(isinstance(layer, dict) and ("is_operator" in layer or "op_type" in layer)
-                           for layer in (p_item, nested, update))
-                    or (isinstance(update, dict) and any(
-                        k in update for k in ("key", "content", "pointKind", *kind_alias_spellings())))
-                ):
-                    replay_through = len(points) - 1
-                    break
-                for axis, value in (("key", key),
-                                    ("content", p_item.get("content"))):
-                    if isinstance(value, str):
-                        identity = (kind, axis, value)
-                        replay_through = max(replay_through, last_use.get(identity, -1))
-                        last_use[identity] = p_idx
-
         ops = [(i, c) for i, c in enumerate(bundle.get("connections") or [])
                if isinstance(c, dict) and "operator" in c]
-        # Even a lone paraphrase can resolve to an ID with a terminal sibling,
-        # and an embedded alias can too — replay must not depend on a record DSN.
-        if points:
-            replay_through = len(points) - 1
-        choice_refs = self._bundle_local_refs(bundle) if bundle.get("choice_sets") else set()
-        if not ops and replay_through < 0 and not choice_refs:
-            return {}
-        # #8623: the label arm of the conflict predicate is DIRECT-edge-scoped,
-        # so it must read the EFFECTIVE route the write loop will take — a
-        # Point-bearing pair is promoted to the operator route by the
-        # endpoint-kind gate (#8499), where a differing label is LEGAL (the
-        # operator dedup key includes `label`, so both operators commit).
-        # Resolved ONCE per bundle: the predicate is pairwise, and each probe
-        # is a graph read.
-        routes = (effective_routes if effective_routes is not None
-                  else self._effective_connection_routes(bundle))
-        endpoint_names: set[str] = set()
-        for _, c in ops:
-            raw_from = c.get("from")
-            if isinstance(raw_from, str):
-                endpoint_names.add(raw_from)
-            raw_to = c.get("to")
-            if isinstance(raw_to, str):
-                endpoint_names.add(raw_to)
-            elif isinstance(raw_to, (list, tuple, set, frozenset)):
-                endpoint_names.update(t for t in raw_to if isinstance(t, str))
-        # Check 9 needs the same Point identities even for a single mechanism
-        # against an existing pair. Keep non-Point refs local to that check.
-        point_refs = {
-            item["ref"] for item in bundle.get("points") or []
-            if isinstance(item, dict) and isinstance(item.get("ref"), str)
-            and item["ref"] in endpoint_names
-        }
-        if len(ops) < 2:
-            endpoint_names = point_refs.copy()
-        endpoint_names |= choice_refs
-        identities = self._bundle_endpoint_identities(
-            bundle,
-            endpoint_names,
-            violations=violations,
-            _reserved_point_ids=_reserved_point_ids,
-            _replay_through=replay_through,
-            _key_replay=key_replay,
-            _positions=positions,
-        )
-
-        def _resolve(name: str) -> tuple[str, str]:
-            return identities.get(name, ("id", name))
-
+        _resolve = landings.resolve
         src_tokens = [
             _resolve(c.get("from")) if isinstance(c.get("from"), str) else None
             for _, c in ops
@@ -52991,8 +52867,6 @@ class TortoiseSDK:
                                        f"already covers both directions",
                         })
 
-        return {ref: identities[ref] for ref in point_refs | choice_refs if ref in identities}
-
     def _check_gated_status(self, bundle: dict, promotion_policy: str,
                             violations: list[dict]) -> None:
         """Check 5 (RETAINED piece, CYCLE-26) — under gated, an explicit
@@ -53031,7 +52905,7 @@ class TortoiseSDK:
                 })
 
     def _check_selected_in_targets(self, bundle: dict,
-                                   violations: list[dict], local: dict) -> None:
+                                   violations: list[dict], landings: _BundleLandings) -> None:
         """#15608 — a `selectedIn` connection targets a decision :Event.
 
         Phase-1 parity with the selection door (`link_entities`): the target
@@ -53052,56 +52926,27 @@ class TortoiseSDK:
                  if isinstance(c, dict) and c.get("relation") == "selectedIn"]
         if not conns:
             return
-        external: set[str] = set()
-        for _i, conn in conns:
-            to = conn.get("to")
-            target = to[0] if isinstance(to, list) and to else to
-            if isinstance(target, str) and target not in local:
-                external.add(target)
-        ext_info: dict[str, dict] = {}
-        if external:
-            rows = self._get_proj().g.query(
-                "MATCH (n) WHERE n.id IN $vals OR n.eventId IN $vals "
-                "RETURN n.id, n.eventId, labels(n), n.eventKind, n.status",
-                params={"vals": sorted(external)},
-            ).result_set
-            for node_id, event_id, labels, event_kind, status in rows:
-                entry = {
-                    "labels": list(labels or []),
-                    "eventKind": event_kind,
-                    "status": status,
-                }
-                for alias in (node_id, event_id):
-                    if isinstance(alias, str) and alias and (
-                            alias not in ext_info or alias == node_id):
-                        ext_info[alias] = entry
         for i, conn in conns:
             to = conn.get("to")
             targets = to if isinstance(to, list) else [to]
             target = targets[0] if targets else None
             if not isinstance(target, str) or not target:
                 continue  # shape/empty already reported by _check_connection
-            if target in local:
-                landed = local[target]
-                labels = landed.labels
-                event_kind = landed.props.get("eventKind")
-                status = landed.props.get("status")
-            else:
-                info = ext_info.get(target)
-                if info is None:
-                    violations.append({
-                        "section": "connections", "index": i,
-                        "message": (
-                            f"ingest: connections[{i}] selectedIn target "
-                            f"{target!r} does not resolve to a decision :Event "
-                            "— the selection door refuses it, so the bundle is "
-                            "rejected at validation. WHAT TO DO: point `to` at "
-                            "an `:Event {eventKind: 'decision'}`."),
-                    })
-                    continue
-                labels = info["labels"]
-                event_kind = info["eventKind"]
-                status = info["status"]
+            landed = landings.node(target)
+            if landed is None:
+                violations.append({
+                    "section": "connections", "index": i,
+                    "message": (
+                        f"ingest: connections[{i}] selectedIn target "
+                        f"{target!r} does not resolve to a decision :Event "
+                        "— the selection door refuses it, so the bundle is "
+                        "rejected at validation. WHAT TO DO: point `to` at "
+                        "an `:Event {eventKind: 'decision'}`."),
+                })
+                continue
+            labels = landed.labels
+            event_kind = landed.props.get("eventKind")
+            status = landed.props.get("status")
             if "Event" not in labels:
                 violations.append({
                     "section": "connections", "index": i,
@@ -53224,37 +53069,35 @@ class TortoiseSDK:
         # pair never reaches it. Resolved once here so the three checks share
         # one graph read instead of repeating it (#8623 did the same for the
         # duplicate-conflict label arm).
-        effective_routes = self._effective_connection_routes(bundle)
-        for i, conn in enumerate(bundle.get("connections") or []):
-            self._check_connection(
-                i, conn, violations,
-                effective_routes[i] if i < len(effective_routes) else None)
         positions = {}
         key_replay = _PointKeyReplay()
         duplicate_violations: list[dict] = []
-        point_landings = self._check_duplicates(
-            bundle,
-            duplicate_violations,
-            effective_routes,
-            key_replay=key_replay,
-            positions=positions,
+        # Replay once before any comparison. Include even single-edge refs:
+        # a direct self-edge can hide behind two different spellings.
+        self._bundle_endpoint_identities(
+            bundle, self._bundle_local_refs(bundle), violations=duplicate_violations,
             _reserved_point_ids=_reserved_point_ids,
-        )
+            _replay_through=len(bundle.get("points") or []) - 1,
+            _key_replay=key_replay, _positions=positions)
         landings = self._bundle_landings(bundle, positions, promotion_policy, violations)
+        effective_routes = self._effective_connection_routes(bundle, landings)
+        for i, conn in enumerate(bundle.get("connections") or []):
+            self._check_connection(i, conn, violations, effective_routes[i], landings.resolve)
         ref_labels = self._check_refs(bundle, violations, landings)
         self._check_endpoints(bundle, violations, effective_routes,
                               key_replay=key_replay, landings=landings)
         self._check_selected_in_targets(bundle, violations, landings)
+        self._check_duplicates(bundle, duplicate_violations, effective_routes, landings)
         violations.extend(duplicate_violations)
         planned = {}
-        self._check_pair_mechanisms(bundle, violations, point_landings, planned)
+        self._check_pair_mechanisms(bundle, violations, landings, planned)
         self._check_choice_sets(bundle, violations, landings, planned, ref_labels)
         self._check_gated_status(bundle, promotion_policy, violations)
         self._check_item_sanitize(bundle, violations)
         return violations
 
     def _check_pair_mechanisms(self, bundle: dict, violations: list[dict],
-                               point_landings: dict[str, tuple[str, str]],
+                               landings: _BundleLandings,
                                planned: dict | None = None) -> None:
         """Check 9 — the closed mechanism set, at PHASE 1 (#12067).
 
@@ -53283,7 +53126,7 @@ class TortoiseSDK:
            refs (the idiomatic spelling) the check was a silent NO-OP. Endpoints are
            resolved the way the writer resolves them: a ref naming a `points` item
            is that item's dedup landing id or the node this bundle mints.
-        3. **Two refs can denote ONE minted node.** Reuse Check 7's ordered
+        3. **Two refs can denote ONE minted node.** Reuse the shared ordered
            replay. A separate first-by-content map missed aliases and could
            choose the wrong holder after a journal mint (#17669).
         4. **The bundle's own writes.** Phase 1 reads the GRAPH, so a conflict
@@ -53307,11 +53150,6 @@ class TortoiseSDK:
         stricter than the door it predicts, it simply has no bare-edge spelling
         (#12067 review round 5, P2).
 
-        ⛔ STATED RESIDUAL: a ref naming a NON-point item (``entities``/
-        ``sources``) is not resolved to its landing node here — `resolve_or_mint`
-        decides that at write time — so a mechanism connection addressing such a
-        ref is judged on its bundle-local identity only. It remains covered by the
-        execution door's `raise` (the backstop), not by Phase 1.
         """
         from tortoise.pack_registry import CORE_PREDICATES
 
@@ -53345,12 +53183,7 @@ class TortoiseSDK:
                           (conn.get("direction"), conn.get("semantics"), conn.get("label"))))
         if not shape:
             return
-        local_refs = self._bundle_local_refs(bundle)
-
-        def _node(name: str) -> tuple[str, str]:
-            if name in point_landings:
-                return point_landings[name]
-            return ("local", name) if name in local_refs else ("id", name)
+        _node = landings.resolve
 
         proj = self._get_proj()
         # `seen` keys are the PAIR IDENTITY pairstyle: `("id", <node id>)` or
@@ -54273,7 +54106,7 @@ class TortoiseSDK:
                                   *(_to_v if isinstance(_to_v, list)
                                     else [_to_v])]]
                 _eff = self._effective_route(conn, _ids)
-            self._check_connection(i, conn, viols, _eff)
+            self._check_connection(i, conn, viols, _eff, lambda name: refs.get(name, name))
             self._check_endpoint_race(i, conn, refs, viols, _eff)
             if viols:
                 raise Phase2Error(viols[0]["message"], batch_id=batch_id)
@@ -54284,9 +54117,8 @@ class TortoiseSDK:
                 # ── #9750: de-duplicate the RESOLVED targets, by id ─────────
                 # Two different spellings can name ONE node (a bundle-local ref
                 # and the id it minted, or two items `create_point`'s content
-                # dedup folded onto one id), so this cannot be a Phase-1
-                # ref-level comparison — Phase 1 has no ids (`_check_connection`
-                # says so itself). The dedup therefore belongs HERE, at the seam
+                # dedup folded onto one id). Repeat the Phase-1 comparison
+                # on actual IDs at the seam
                 # that has just turned the caller's spellings into identities,
                 # and it must run BEFORE `_find_operator` below: that query's
                 # dedup key is `size(targets) = size($inputs)`, so handing it
@@ -60936,8 +60768,10 @@ class TortoiseSDK:
                 if pending:
                     dirty.add(root)
                 if capped:
-                    unresolved[root] = self._stale_unresolved.get(root) or {
-                        "attempts": attempts or self.retry_attempt_cap + 1,
+                    cached = self._stale_unresolved.get(root)
+                    count = attempts if attempts is not None else self.retry_attempt_cap + 1
+                    unresolved[root] = cached if cached and cached["attempts"] == count else {
+                        "attempts": count,
                         "backoff_state": "capped", "reason": "non_converged",
                     }
         for root in (self._retry_attempts.keys() | self._retry_backoff_until.keys()) - dirty:

@@ -635,3 +635,67 @@ def test_document_address_cannot_name_two_distinct_derivation_targets(sdk):
             "connections": [{"from": "o", "to": "d", "relation": "wasDerivedFrom"}],
         })
     assert not _rows(sdk, "MATCH (n) WHERE n:Source OR n:Object RETURN n")
+
+
+@pytest.mark.parametrize("origin", ["document", "point", "source", "entity", "edge"])
+def test_persisted_event_reserves_external_source_address(sdk, origin):
+    url = "https://example.org/brief"
+    sdk.write_knowledge_batch({"entities": [
+        {"type": "event", "key": url, "name": "Pick", "eventKind": "decision"}]})
+    obj = {"ref": "o", "type": "object", "name": "Oak"}
+    bundle = {"entities": [obj], "connections": [
+        {"from": "o", "to": url, "relation": "wasDerivedFrom"}]}
+    if origin == "document":
+        bundle["entities"].append({"type": "document", "name": "Doc", "documentKind": "report", "url": url})
+    elif origin == "source":
+        bundle["sources"] = [{"url": url, "sourceKind": "report"}]
+    elif origin == "entity":
+        obj["extractedFrom"] = url
+    else:
+        point = {"ref": "p", "content": "A sourced claim."}
+        bundle["points"] = [point]
+        if origin == "point":
+            point["extractedFrom"] = [url]
+        else:
+            bundle["connections"].append({"from": "p", "to": url, "relation": "extractedFrom"})
+    before = _count(sdk, "MATCH (n) RETURN count(n)")
+    with pytest.raises(BundleValidationError):
+        sdk.write_knowledge_batch(bundle)
+    assert _count(sdk, "MATCH (n) RETURN count(n)") == before
+    assert not _rows(sdk, "MATCH ()-[r:wasDerivedFrom]->() RETURN r")
+
+
+@pytest.mark.parametrize("external", [False, True])
+@pytest.mark.parametrize("case", ["self", "confidence", "direction", "mechanism"])
+def test_event_aliases_share_connection_identity(sdk, external, case):
+    event = {"type": "event", "key": "same", "eventKind": "occurrence", "name": "Visit"}
+    entities = [dict(event, ref="e"), {"ref": "o", "type": "object", "name": "Oak"}]
+    if external:
+        sdk.write_knowledge_batch({"entities": [event]})
+        alias = "same"
+    else:
+        entities.append(dict(event, ref="e2"))
+        alias = "e2"
+    a = {"from": "o", "to": "e", "operator": "IMPL"}
+    b = dict(a, to=alias)
+    if case == "confidence":
+        a["confidence"], b["confidence"] = 0.2, 0.8
+    elif case == "direction":
+        a["direction"], b["direction"] = "unidirectional", "bidirectional"
+    elif case == "mechanism":
+        b["operator"] = "NAND"
+    before = _count(sdk, "MATCH (n) RETURN count(n)")
+    for conns in ([[dict(b, **{"from": "e"})]] if case == "self" else [[a, b], [b, a]]):
+        with pytest.raises(BundleValidationError):
+            sdk.write_knowledge_batch({"entities": entities, "connections": conns})
+        assert _count(sdk, "MATCH (n) RETURN count(n)") == before
+
+
+def test_equivalent_event_aliases_are_one_direct_target(sdk):
+    event = {"type": "event", "key": "same", "eventKind": "occurrence", "name": "Visit"}
+    sdk.write_knowledge_batch({"entities": [event]})
+    sdk.write_knowledge_batch({
+        "entities": [dict(event, ref="e"), {"ref": "o", "type": "object", "name": "Oak"}],
+        "connections": [{"from": "o", "to": ["e", "same"], "operator": "IMPL"}],
+    })
+    assert _count(sdk, "MATCH (:Object)-[r:IMPL]-(:Event) RETURN count(r)") == 1

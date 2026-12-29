@@ -712,3 +712,14 @@ def test_health_keeps_actual_retirement_count_after_epoch_race(db_path, monkeypa
     assert asyncio.run(ha.dream_health(org))["region_attempts"][root] == 5
     ha._DREAM_RETRIES.clear()
     assert asyncio.run(ha.dream_health(org))["region_attempts"][root] == 5
+
+    # Another worker has a separate retry budget and retires the same root.
+    peer = TortoiseSDK(db_path)
+    try:
+        peer._mark_dirty([root])
+        for _ in range(4):
+            peer._register_failed_attempt({root}, run_ep=peer._ep_epoch())
+        assert peer._stale_unresolved[root]["attempts"] == 4
+    finally:
+        peer.close()
+    assert asyncio.run(ha.dream_health(org))["region_attempts"][root] == 4
