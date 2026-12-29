@@ -305,8 +305,10 @@ def _write_a_point(client, api_key: str, content: str) -> dict:
     client.headers["Authorization"] = f"Bearer {api_key}"
     response = client.post("/mcp", json={
         "jsonrpc": "2.0", "id": 1, "method": "tools/call",
-        "params": {"name": "tortoise_create_point",
-                   "arguments": {"kind": "statement", "content": content}},
+        "params": {"name": "tortoise_admin_tool", "arguments": {
+            "name": "create_entity",
+            "arguments": {"type": "point", "name": content, "props": {"pointKind": "statement"}},
+        }},
     })
     assert response.status_code == 200, response.text
     body = _parse_sse_json(response)

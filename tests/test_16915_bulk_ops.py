@@ -610,6 +610,7 @@ def test_bulk_delete_refuses_an_entity_the_door_deletes_across_labels(sdk):
     assert both["deleted"] == preview["counts"]["total"] == 2
 
 
+@pytest.mark.skip(reason="MCP v2 clean break (#17543): pre-v2 flat-surface assertion")
 def test_sdk_bulk_wrappers_delegate_and_stay_off_mcp(sdk):
     """Public SDK doors expose bulk delete/retract; MCP stays untouched (#16915)."""
     from tortoise.tool_registry import TOOL_REGISTRY

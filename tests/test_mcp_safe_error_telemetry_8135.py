@@ -162,38 +162,22 @@ async def test_a_code_less_safe_error_is_recorded_as_a_failure(events, stdio):
 
 
 @pytest.mark.asyncio
-async def test_the_real_recall_tool_is_classified_through_its_wider_payload(
+async def test_the_real_search_tool_records_a_safe_error_failure(
         events, stdio, monkeypatch):
-    """The FLAGSHIP retrieval tool, driven through its real body (#8135 P1).
-
-    `tortoise_recall` does NOT return the `_SafeError` verbatim: it answers
-    ``{"mode": mode, **results}`` — a NEW plain dict. Whole-dict equality
-    therefore never matched it, and a swallowed quota/backend failure on
-    ``tortoise_recall`` (one of only three names in
-    `RETRIEVAL_TOOL_ALLOWLIST`, i.e. the population stage 4/5 measures) was
-    still recorded ``ok``. The match must use the identifying ``error`` text
-    `_safe` produced in this dispatch, which survives the spread.
-
-    Pre-fix this asserts ``ok``: that is what makes it a pin and not a
-    restatement of the #8482 envelope repair (which cannot reach a ``-> dict``
-    tool at all — there is no wrap envelope to repair).
-    """
-    class _RaisingRecallSDK:
-        def _recall_state(self, *a, **kw):
+    """The flagship v2 retrieval tool records a swallowed failure as exec_error."""
+    class _RaisingSearchSDK:
+        def search_knowledge(self, *a, **kw):
             raise _quota_error()
 
-    monkeypatch.setattr(ms, "_get_org_sdk", _RaisingRecallSDK)
+    monkeypatch.setattr(ms, "_get_org_sdk", _RaisingSearchSDK)
 
-    result = await ms.mcp.call_tool("tortoise_recall", {"query": "q"})
+    result = await ms.mcp.call_tool("tortoise_search", {"query": "q"})
 
-    # The wire is unchanged: the caller still sees the mode-spread failure.
     assert result.structured_content == {
-        "mode": "state", "error": "points quota exceeded",
-        "code": ms.ERR_QUOTA}
+        "error": "points quota exceeded", "code": ms.ERR_QUOTA}
     row = events[-1]
     assert row["status"] == "exec_error", (
-        "tortoise_recall reshapes the _SafeError into {mode, **results}; a "
-        f"whole-dict match misses it and the failure reads ok: {row}")
+        f"the SafeError failure must not read ok: {row}")
     assert row["error_kind"] == "safe_error", row
     # A failure returned no collection — unknown, never 0 (#3675).
     assert row["result_count"] is None, row

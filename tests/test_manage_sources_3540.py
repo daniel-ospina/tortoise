@@ -314,18 +314,20 @@ def test_enable_dispatches_to_that_sources_own_index_job(ctx, monkeypatch):
         "the stored credential leaked into a tool response")
 
 
-# ── the retired names still answer (#3883) ─────────────────────────────────
 def test_the_retired_switches_point_at_this_call():
-    from tortoise.tool_registry import RETIRED_TOOL_REGISTRY
-    by_name = {t.name: t for t in RETIRED_TOOL_REGISTRY}
+    from tortoise.mcp_v2 import DEFERRED_TOOLS, REMOVED_TOOL_MESSAGES
 
-    for name, arg in (("tortoise_onboarding_github_index",
-                       'source="github_issues"'),
-                      ("tortoise_onboarding_session_recording",
-                       'source="agent_sessions"')):
-        pointer = by_name[name].retired_use_instead
-        assert "tortoise_manage_sources" in pointer
-        assert arg in pointer
+    tool = DEFERRED_TOOLS["configure_workspace_source"]
+    assert tool.risk == "admin"
+    props = tool.parameters["properties"]
+    for name, source in (("tortoise_onboarding_github_index", "github_issues"),
+                         ("tortoise_onboarding_session_recording", "agent_sessions")):
+        pointer = REMOVED_TOOL_MESSAGES[name]
+        assert "TOOL REMOVED" in pointer
+        assert "tortoise_admin_tool(name='configure_workspace_source'" in pointer
+        assert source in props["source"]["enum"]
+        if source == "agent_sessions":
+            assert "set_recording" in pointer and "set_recording" in props["action"]["enum"]
 
 
 # ── defaults are the product's, not this tool's invention ──────────────────

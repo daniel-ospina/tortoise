@@ -381,7 +381,7 @@ def test_portfolio_read_mapping_filters_cursor_order_and_scope(tmp_path):
             read_talking_points(sdk, status="bogus")
 
         # Existing SDK read layer still reaches the raw talking-point rows.
-        listed = sdk.list_knowledge(
+        listed = sdk._list_knowledge(
             kind="claim", point_kind=MARKETING_TALKING_POINT_KIND, limit=100,
             include_retracted=True,
         )

@@ -36,7 +36,6 @@ Runnable with:
 """
 from __future__ import annotations
 
-import asyncio
 import contextlib
 import os
 
@@ -501,16 +500,12 @@ def test_the_served_schema_advertises_goal_state_on_every_create_door():
     prop, and `tortoise_create_arms.py` pins that on a real graph) — what is gone
     is the separate SCHEMA, which is the whole point of the consolidation.
     """
-    from tortoise import mcp_server
+    from tortoise.mcp_v2 import DEFERRED_TOOLS
 
-    tools = {t.name: t for t in asyncio.run(mcp_server.mcp.list_tools())}
-    for tool_name in ("tortoise_create_entity",):
-        spec = tools[tool_name]
-        assert "goalState" in spec.parameters["properties"], (tool_name, spec.parameters)
-    # A parameter, NOT a new surface: the door keeps its name and its required
-    # arguments, and the SDK method behind it is unchanged.
-    assert tools["tortoise_create_entity"].parameters["required"] == [
-        "type", "name"]
+    spec = DEFERRED_TOOLS["create_entity"]
+    assert "goalState" in spec.parameters["properties"], spec.parameters
+    # A parameter, NOT a new surface: the door keeps its required arguments.
+    assert spec.parameters["required"] == ["type", "name"]
 
 
 # ── The two doors cannot drift apart ────────────────────────────────────────

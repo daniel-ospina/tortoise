@@ -82,7 +82,7 @@ set -euo pipefail
 
 SKILLS_VERSION="v4"   # bump when the skill set changes
 SKILLS_BASE="https://app.premiselabs.co/skills"
-# v4 (#17419): -tortoise-file-finding (retired — covered by how-to-use-tortoise / tortoise_ingest_knowledge).
+# v4 (#17419): -tortoise-file-finding (retired — covered by how-to-use-tortoise / tortoise_ingest).
 # v3 (#4365): -tortoise-onboarding. Onboarding is a one-time SETUP FLOW, not a
 # reusable capability, so it is NOT installed into a harness's skills
 # namespace — it is DELIVERED as instructions (the setup guide at
@@ -454,11 +454,14 @@ describe_tools() {
       edit) _part="editing files" ;; find) _part="finding files" ;;
       read) _part="reading files" ;; write) _part="writing files" ;;
       bash) _part="running shell commands" ;; grep) _part="searching file contents" ;;
-      mcp__tortoise__tortoise_create_entity) _part="creating graph points" ;;
-      mcp__tortoise__tortoise_register_source) _part="registering sources" ;;
-      mcp__tortoise__tortoise_link_entities) _part="linking graph entities" ;;
-      mcp__tortoise__tortoise_search_knowledge) _part="searching the graph" ;;
-      mcp__tortoise__tortoise_graph_overview) _part="reading the graph overview" ;;
+      mcp__tortoise__tortoise_write_tool) _part="writing to the graph" ;;
+      mcp__tortoise__tortoise_admin_tool) _part="administering the graph" ;;
+      mcp__tortoise__tortoise_search) _part="searching the graph" ;;
+      mcp__tortoise__tortoise_get) _part="reading a graph entity" ;;
+      mcp__tortoise__tortoise_explore) _part="exploring graph connections" ;;
+      mcp__tortoise__tortoise_read_tool) _part="reading the graph" ;;
+      mcp__tortoise__tortoise_discover_tools) _part="discovering graph tools" ;;
+      mcp__tortoise__tortoise_ingest) _part="ingesting knowledge" ;;
       *) _part="the tool '$_tok'" ;;
     esac
     if [ -n "$_desc" ]; then _desc="$_desc, $_part"; else _desc="$_part"; fi
@@ -1654,7 +1657,7 @@ run_skills_delivery
 # version line is inside the marker window, so the replace below refreshes it
 # too. BUMP `AGENTS_BLOCK_VERSION` whenever the block's text changes; the
 # upgrade path needs nothing else.
-AGENTS_BLOCK_VERSION="4"
+AGENTS_BLOCK_VERSION="5"
 
 emit_codex_agents_block() {
   local file="AGENTS.md"
@@ -1777,7 +1780,7 @@ emit_codex_agents_block() {
 "${ms}
 <!-- tortoise:block v${AGENTS_BLOCK_VERSION} -->
 # Tortoise — agent memory (this project is connected to Tortoise Cloud)
-- If the Tortoise MCP tools are available in this session (search/query/health +
+- If the Tortoise MCP tools are available in this session (search/get/explore +
   graph-write tools) and these skills (how-to-use-tortoise, tortoise-decide)
   are installed, use the graph without
   being asked to: after a decision or a research finding, file it; search the graph
@@ -1786,9 +1789,9 @@ emit_codex_agents_block() {
   https://premiselabs.co/setup.md. Write the MCP config FIRST, then
   restart the client so the new session reads it — the server is loaded at
   session start, so the rest of THIS session cannot see it. Only in that NEW
-  session run the verify with tortoise_graph_overview(section=\"health\"), and report done from there.
+  session run the verify with tortoise_read_tool(name=\"graph_overview\", arguments={\"section\": \"summary\"}), and report done from there.
   Onboarding is delivered as INSTRUCTIONS, not as an installed skill.
-- First-time MCP calls may prompt for approval — tortoise_graph_overview and the read tools
+- First-time MCP calls may prompt for approval — tortoise_read_tool and the read tools
   are safe to allow.
 ${me}" > "$block" || _emit_fail "could not build the new block text — nothing was changed"
 
@@ -2343,9 +2346,9 @@ if [ ${#missing[@]} -eq 0 ]; then
     pi)
       echo "   pi — skills load from ~/.pi/agent/skills when the session starts."
       echo "   pi — verify the MCP CONNECTION too (installed skills are not proof it connected):"
-      echo "        ask the agent to call tortoise_health — \"ok\" is a graph-status reply, not a tool error."
-      echo "        If tortoise_health is missing, the first connect to the cold hosted machine"
-      echo "        failed: have the agent run  mcp_load tortoise  and call tortoise_health again."
+      echo "        ask the agent to call tortoise_read_tool(name=\"check_connection\") — a connectivity reply, not a tool error."
+      echo "        If tortoise_read_tool is missing, the first connect to the cold hosted machine"
+      echo "        failed: have the agent run  mcp_load tortoise  and call tortoise_read_tool again."
       ;;
   esac
 

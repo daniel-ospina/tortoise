@@ -269,8 +269,8 @@ def test_fresh_install_writes_a_versioned_block(tmp_path):
     # Shell-quoting regression guard: the block is a double-quoted printf
     # argument, so an unescaped inner `"` is silently stripped from the emitted
     # file — assert the EMITTED text, not the installer source.
-    assert 'tortoise_graph_overview(section="health")' in agents, (
-        "the emitted AGENTS.md block lost the quotes around section=\"health\" — "
+    assert 'tortoise_read_tool(name="graph_overview", arguments={"section": "summary"})' in agents, (
+        "the emitted AGENTS.md block lost the v2 verify call or its quotes — "
         "an unescaped quote in the installer's printf string is stripped by the shell")
 
 
@@ -481,7 +481,7 @@ def test_an_older_installer_says_so_instead_of_calling_it_an_upgrade(tmp_path):
 #: report "refreshed (same version, updated text)" and mean it. So the text is
 #: pinned: edit it → update this pin AND bump AGENTS_BLOCK_VERSION, in one commit.
 #: The version line is excluded so a bump alone does not red this pin.
-BLOCK_PROSE_SHA256 = "a6f5b753c401a2efa97a4d47d80b55fcc821a2fc80a5ef77f96a0af3db0350cc"
+BLOCK_PROSE_SHA256 = "7f0d2dbeb3f03b79ee3ebcc76898591dfb3a134f8042f85a82a87545f03c7610"
 
 
 def _current_version() -> int:

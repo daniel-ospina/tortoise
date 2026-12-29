@@ -195,7 +195,7 @@ def merged_pair(sdk):
     from tortoise.entity_hold import write_never_merge_guard
 
     write_never_merge_guard(sdk, a, c)
-    result = sdk.approve_merge(a, action="merge", target_id=b)
+    result = sdk._approve_merge(a, action="merge", target_id=b)
     return a, b, c, point, result["merge_id"]
 
 

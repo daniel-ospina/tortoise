@@ -380,7 +380,7 @@ def test_decision_argument_graph_and_list_with_mitigation_and_sources(sdk_factor
         )
 
         # Calibrate graph for EP scenario
-        sdk.check_confidence(recompute=True)
+        sdk._check_confidence(recompute=True)
 
         listed = list_sense_making_decisions(sdk)
         assert any(d["decision_id"] == dec_id for d in listed["decisions"])
@@ -664,7 +664,7 @@ def test_argument_graph_honours_flow_direction_for_signal(sdk_factory):
         opt_rev = sdk.create_entity("object", "Reversed option", objectKind="core:Project")["node"]["id"]
         sdk.link_entities("consideredIn", opt_rev, dec_rev)
         sdk.link_entities("supports", claim, opt_rev, operator=True, direction="<-")
-        sdk.check_confidence(recompute=True)
+        sdk._check_confidence(recompute=True)
 
         assert any(d["decision_id"] == dec_fwd for d in list_sense_making_decisions(sdk)["decisions"])
         fwd = decision_argument_graph(sdk, dec_fwd)
@@ -687,7 +687,7 @@ def test_argument_graph_honours_flow_direction_for_signal(sdk_factory):
         opt_rev_m = sdk.create_entity("object", "Reversed measured option", objectKind="core:Project")["node"]["id"]
         sdk.link_entities("consideredIn", opt_rev_m, dec_rev_m)
         sdk.link_entities("supports", claim, opt_rev_m, operator=True, direction="<-")
-        sdk.check_confidence(recompute=True)
+        sdk._check_confidence(recompute=True)
         # Set the option's belief AFTER the EP pass so recompute cannot reset it:
         # the reversed edge's flow source is this option, so its signal weight is
         # now the option's own belief rather than an unmeasured 0.0.
@@ -1173,7 +1173,7 @@ def test_decision_argument_graph_draft_option_scenario_confidence(sdk_factory):
         sdk.link_entities("supports", pro_claim, opt_a, operator=True, direction="->")
         sdk.link_entities("refutes", con_claim, opt_b, operator=True, direction="->")
 
-        sdk.check_confidence(recompute=True)
+        sdk._check_confidence(recompute=True)
 
         graph = decision_argument_graph(sdk, dec_id)
         assert graph["ranking_unavailable"] is False

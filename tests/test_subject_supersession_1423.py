@@ -641,7 +641,7 @@ def test_provenance_chain_surfaces_the_subject_status(env):
                           authoredBy=sid)
     # The chain is not an EP surface: the posterior gate is opted out, exactly as
     # `_check_confidence_provenance` (mcp_server) does the same for the live door.
-    chain = sdk.check_confidence(pt["id"], include_provenance=True,
+    chain = sdk._check_confidence(pt["id"], include_provenance=True,
         require_calibration=False)['provenance']
     assert chain["subject"]["name"] == "Team Alpha", chain
     # #9974 R1: a status-less birth leaves the property ABSENT — and this read
@@ -652,7 +652,7 @@ def test_provenance_chain_surfaces_the_subject_status(env):
     # `status` family at all (#9974 R1 review P2).
     assert chain["subject"]["status"] == "live", chain
     _apply(proj, sdk, [RECORD])
-    assert sdk.check_confidence(pt["id"], include_provenance=True,
+    assert sdk._check_confidence(pt["id"], include_provenance=True,
         require_calibration=False)['provenance']["subject"]["status"] == "superseded"
 
 

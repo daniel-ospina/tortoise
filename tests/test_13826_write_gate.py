@@ -1256,7 +1256,7 @@ def test_the_completeness_clause_asks_the_gate(sdk, monkeypatch, tmp_path):
     g = sdk._get_proj().g
 
     _gate(monkeypatch, True)
-    r1 = sdk.index_sources_from_directory(str(corpus), extract_metadata=True,
+    r1 = sdk._index_sources_from_directory(str(corpus), extract_metadata=True,
                                           llm_model=None)
     assert r1["indexed"] == 1, r1
     assert g.query("MATCH (e:Event) WHERE e.embedding IS NOT NULL RETURN count(e)"
@@ -1266,7 +1266,7 @@ def test_the_completeness_clause_asks_the_gate(sdk, monkeypatch, tmp_path):
     g.query("MATCH (e:Event) SET e.embedding = NULL")
     attempts.clear()
     _gate(monkeypatch, False)
-    r2 = sdk.index_sources_from_directory(str(corpus), extract_metadata=True,
+    r2 = sdk._index_sources_from_directory(str(corpus), extract_metadata=True,
                                          llm_model=None)
     assert attempts == [], (
         "a gated deployment entered the EMBEDDING REPAIR path for a session unit whose "

@@ -157,8 +157,8 @@ class TestFlagContract:
         try:
             ids = _chain(sdk)
             # Settle any lazy-consistency dream before taking the baseline.
-            sdk.check_confidence(ids[0], require_calibration=False)
-            baseline = sdk.check_confidence(ids[0], require_calibration=False)
+            sdk._check_confidence(ids[0], require_calibration=False)
+            baseline = sdk._check_confidence(ids[0], require_calibration=False)
 
             _declare(sdk, hot_keys=None)
             recording = _RecordingGraph(sdk._get_proj().g)
@@ -167,7 +167,7 @@ class TestFlagContract:
                 "the declaration query was issued although TORTOISE_RESIDENCY is "
                 f"unset: {recording.seen}")
 
-            after = sdk.check_confidence(ids[0], require_calibration=False)
+            after = sdk._check_confidence(ids[0], require_calibration=False)
             assert after == baseline
             assert "degraded" not in after
         finally:
@@ -177,9 +177,9 @@ class TestFlagContract:
         sdk = sdk_factory()
         try:
             ids = _chain(sdk)
-            sdk.check_confidence(ids[0], require_calibration=False)
+            sdk._check_confidence(ids[0], require_calibration=False)
             _declare(sdk, hot_keys=None)
-            assert (sdk.check_confidence(ids[0], require_calibration=False)
+            assert (sdk._check_confidence(ids[0], require_calibration=False)
                     ["degraded"] == DEGRADED_TRUNCATED_BOUNDARY)
         finally:
             sdk.close()
@@ -191,13 +191,13 @@ class TestConfidenceDoors:
         try:
             ids = _chain(sdk)
             # Settle any lazy-consistency dream before taking the baseline.
-            sdk.check_confidence(ids[0], require_calibration=False)
-            before = sdk.check_confidence(ids[0], require_calibration=False)
+            sdk._check_confidence(ids[0], require_calibration=False)
+            before = sdk._check_confidence(ids[0], require_calibration=False)
             declare_residency(
                 sdk._get_proj().g,
                 ResidencyDeclaration(coverage=COVERAGE_COMPLETE),
             )
-            after = sdk.check_confidence(ids[0], require_calibration=False)
+            after = sdk._check_confidence(ids[0], require_calibration=False)
             assert before == after
             assert set(after) == {
                 "mean", "variance", "alpha", "beta", "effective_n",
@@ -214,19 +214,19 @@ class TestConfidenceDoors:
             # 0 hops: the target claim is not resident at all.
             _declare(sdk, hot_keys=None)
             _assert_refused(
-                sdk.check_confidence("missing-claim", require_calibration=False))
+                sdk._check_confidence("missing-claim", require_calibration=False))
 
             # 1 hop: only the target is declared hot; its neighbour is not.
             _declare(sdk, hot_keys=frozenset({f"Point:{ids[0]}"}))
             _assert_refused(
-                sdk.check_confidence(ids[0], require_calibration=False))
+                sdk._check_confidence(ids[0], require_calibration=False))
 
             # 2 hops: target + 1-hop neighbour are hot; the 2-hop node is not.
             _declare(sdk, hot_keys=frozenset({
                 f"Point:{ids[0]}", f"Point:{ids[1]}",
             }))
             _assert_refused(
-                sdk.check_confidence(ids[0], require_calibration=False))
+                sdk._check_confidence(ids[0], require_calibration=False))
         finally:
             sdk.close()
 
@@ -238,7 +238,7 @@ class TestConfidenceDoors:
             # evicted node marker at hop 1 refuses.
             _declare(sdk, hot_keys=None)
             _assert_refused(
-                sdk.check_confidence(ids[0], require_calibration=False))
+                sdk._check_confidence(ids[0], require_calibration=False))
         finally:
             sdk.close()
 
@@ -259,7 +259,7 @@ class TestConfidenceDoors:
             assert inspection.min_truncation_hop == 3
             assert inspection.degradation == DEGRADED_TRUNCATED_BOUNDARY
 
-            sdk_view = sdk.check_confidence(ids[0], require_calibration=False)
+            sdk_view = sdk._check_confidence(ids[0], require_calibration=False)
             assert sdk_view["degraded"] == DEGRADED_TRUNCATED_BOUNDARY
             assert isinstance(sdk_view["mean"], float)
             assert sdk_view["alpha"] + sdk_view["beta"] > 0
@@ -267,7 +267,7 @@ class TestConfidenceDoors:
             # An unenumerated partial declaration (the eviction pass shape)
             # with an intact 2-hop closure is the same degraded RETURN.
             _declare(sdk, hot_keys=None)
-            sdk_view = sdk.check_confidence(ids[0], require_calibration=False)
+            sdk_view = sdk._check_confidence(ids[0], require_calibration=False)
             assert sdk_view["degraded"] == DEGRADED_TRUNCATED_BOUNDARY
             assert isinstance(sdk_view["mean"], float)
         finally:
@@ -392,11 +392,11 @@ class TestEvictionPathDelivery:
                     coverage=COVERAGE_PARTIAL, hot_keys=frozenset(),
                     source="eviction:make_room"))
             _assert_refused(
-                sdk.check_confidence("evicted-claim", require_calibration=False))
+                sdk._check_confidence("evicted-claim", require_calibration=False))
 
             # …and an INTACT present claim under that same declaration is the
             # degraded RETURN, not a refusal.
-            view = sdk.check_confidence(ids[0], require_calibration=False)
+            view = sdk._check_confidence(ids[0], require_calibration=False)
             assert view["degraded"] == DEGRADED_TRUNCATED_BOUNDARY
             assert isinstance(view["mean"], float)
         finally:
@@ -504,6 +504,6 @@ class TestDreamRefusedPassIsNotASilentNoOp:
                 assert cid in before
             # …and the claims still read as refused at the boundary.
             _assert_refused(
-                sdk.check_confidence(ids[0], require_calibration=False))
+                sdk._check_confidence(ids[0], require_calibration=False))
         finally:
             sdk.close()

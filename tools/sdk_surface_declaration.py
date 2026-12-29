@@ -2,19 +2,19 @@
 """The approved-surface declaration is a GATE, not a comment (#4282 phase 1.1).
 
 WHAT IT CHECKS
-    `tortoise/__all__.py` declares the **42 approved SDK methods** and nothing else. This
+    `tortoise/__all__.py` declares the **37 approved SDK entries (36 methods + entry point)** and nothing else. This
     tool reconciles that declaration against the two things it can be wrong about, in BOTH
     directions each:
 
-      1. THE OWNER'S DOCUMENT (`docs/product/beta-sdk-surface.md` rows 1-42) — the contract.
+      1. THE OWNER'S DOCUMENT (`docs/product/beta-sdk-surface.md` rows 1-37) — the contract.
          A name in `__all__` that the owner did not approve, or an approved name dropped
          from `__all__`, is a CONTRACT violation. This must never be red; it is what makes
          the declaration the owner's list rather than a re-derivation.
       2. THE LIVE CLASS (`dir(TortoiseSDK)`, executed) — the migration gap.
          * a public SDK method that is NOT in `__all__`  ->  an ADDITION or backlog that the
-           approved surface does not cover (110 live − 28 approved-and-live = 82 today);
+           approved surface does not cover (36 live − 36 approved-and-live = 0 today);
          * a name in `__all__` with NO `def` on the class   ->  an approved method that does
-           not exist yet (11 today; `Tortoise` is the constructor and always resolves).
+           not exist yet (0 today; `Tortoise` is the constructor and always resolves).
 
 WHY BOTH DIRECTION-2 CHECKS FAIL, HONESTLY (#10034 rework)
     An earlier draft of this gate carried two extra ledger blocks — an `OFF_SURFACE`
@@ -24,12 +24,11 @@ WHY BOTH DIRECTION-2 CHECKS FAIL, HONESTLY (#10034 rework)
     pending + 140 backlog), the manifest was cut from `approved | backlog`, and "there is
     a method I never approved" became indistinguishable from "there is a method the
     migration has not removed yet" at the exact place the line has to be held. The
-    approved target has to be the 42 alone, and the gap has to be REPORTED, not absorbed.
+    approved target has to be the 37 alone, and the gap has to be REPORTED, not absorbed.
 
     So today this gate is RED — by design, with every offender named. That is the historical
-    state of #4282 at draft time: 40 approved, 110 live, 28 of the approved implemented and 82
-    live-but-unapproved. It goes green when Phase 2 removes the surplus and implements
-    the 11 approved-but-absent methods, not before.
+    state of #4282 at draft time: 37 approved entries, 36 live methods, all 36 approved method rows
+    implemented, 0 live-but-unapproved. The gate is green in both directions today.
 
 WHAT RUNS IN REQUIRED CI (`check --contract-only`)
     `tools/surface_manifest.py check` runs in the required `surface-guard` job and calls
@@ -41,6 +40,8 @@ WHAT RUNS IN REQUIRED CI (`check --contract-only`)
     permanently ignored one.
 
 WHAT IT IS NOT
+    0 live method(s) off the approved surface; Phase 2 IMPLEMENTS 0 approved-but-absent
+    methods (the 37 approved entries all resolve).
     Not an approval. A green run means the declaration is the owner's document; it cannot
     tell an approved addition from an unapproved one, because both look like "doc +
     declaration + code updated together". Daniel's approval is what carries the approval
@@ -88,8 +89,8 @@ BASELINE_DOC = ROOT / "docs" / "product" / "sdk-surface-baseline.md"
 #: from a declared name to the attribute that must exist.
 CONSTRUCTOR = "Tortoise"
 
-#: Exact row count in `docs/product/beta-sdk-surface.md` (40 from 2026-09-21 + rows 41-42 SDK-only bulk ops, 2026-12-22).
-APPROVED_ROW_COUNT = 42
+#: Exact row count in `docs/product/beta-sdk-surface.md` (37 approved entries: 36 methods + entry point).
+APPROVED_ROW_COUNT = 37
 
 #: Rows 1-42 of the approved table: `| 3 | \`search_knowledge\` | ... |`. Scoped to the
 #: recommended-surface section ON PURPOSE — the document carries other tables, and a
@@ -112,9 +113,9 @@ def _read(path: Path) -> str:
 
 
 def approved_from_doc(path: Path | None = None) -> list[str]:
-    """The 42 approved names, read from the owner's document — the authority, not a copy.
+    """The 37 approved names, read from the owner's document — the authority, not a copy.
 
-    Refuses unless the table yields rows numbered 1..42 contiguously, each with a distinct
+    Refuses unless the table yields rows numbered 1..37 contiguously, each with a distinct
     name. A partial read would make the declaration look padded (or the document look
     amended); a check that cannot read its evidence must not report success.
     """
@@ -176,7 +177,7 @@ def load_declaration(path: Path | None = None) -> dict:
     for banned in ("OFF_SURFACE", "APPROVED_PENDING"):
         if hasattr(module, banned):
             raise DeclarationUnreadable(
-                f"{path} declares `{banned}` — the declaration is the APPROVED 42 and may "
+                f"{path} declares `{banned}` — the declaration is the APPROVED 37 and may "
                 "not also carry a ledger of what exists (that would bless the surplus, "
                 "#10044). The baseline of what exists lives in "
                 f"{BASELINE_DOC.relative_to(ROOT)}."

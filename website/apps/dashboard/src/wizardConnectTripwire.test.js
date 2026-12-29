@@ -2043,7 +2043,7 @@ test('#3218/#3232: every config-writing step-1 prompt installs the skills before
 // Codex emitted ONE prompt carrying both calls with no restart cue anywhere in
 // the flow (Pi/Cursor already had the two-block handshake).
 test('#3232: every config-writing prompt crosses the MCP session boundary before it calls the server', () => {
-  const SERVER_CALLS = ['tortoise_graph_overview', 'tortoise_create_entity']
+  const SERVER_CALLS = ['tortoise_read_tool', 'tortoise_admin_tool']
   const RETIRED_CALLS = ['tortoise_health', 'tortoise_create_point']
   // R4 (branch neutrality): the copy may state what a RESTARTED session
   // guarantees, never what a client can or cannot do — C2 is documented-flow
@@ -2071,7 +2071,7 @@ test('#3232: every config-writing prompt crosses the MCP session boundary before
       for (const text of [step2, targeted]) {
         assert.ok(text.endsWith(WIZARD_STEP2_TEXT))
         const guard = text.slice(0, -WIZARD_STEP2_TEXT.length)
-        assert.match(guard, /tortoise_graph_overview\(section="graphs"\)/)
+        assert.match(guard, /tortoise_read_tool\(name="graph_overview", arguments=\{"section": "graphs"\}\)/)
         assert.match(guard, /if the call fails, stop without writing/i)
         assert.ok(!text.includes('tk_test'))
       }

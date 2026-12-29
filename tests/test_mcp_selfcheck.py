@@ -876,8 +876,8 @@ class _Ok(BaseHTTPRequestHandler):
                       "capabilities": {"tools": {}},
                       "serverInfo": {"name": "tortoise", "version": "test"}}
         elif method == "tools/list":
-            result = {"tools": [{"name": "tortoise_health",
-                                 "description": "health",
+            result = {"tools": [{"name": "tortoise_discover_tools",
+                                 "description": "discover tools",
                                  "inputSchema": {"type": "object"}}]}
         else:
             result = {}
@@ -1122,8 +1122,8 @@ class _AuthOk(BaseHTTPRequestHandler):
                       "capabilities": {"tools": {}},
                       "serverInfo": {"name": "tortoise", "version": "test"}}
         elif method == "tools/list":
-            result = {"tools": [{"name": "tortoise_health",
-                                 "description": "health",
+            result = {"tools": [{"name": "tortoise_discover_tools",
+                                 "description": "discover tools",
                                  "inputSchema": {"type": "object"}}]}
         else:
             result = {}

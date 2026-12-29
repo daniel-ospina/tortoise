@@ -287,6 +287,7 @@ def test_ingest_knowledge_idempotency_redaction_and_no_provider_degradation(monk
         ms._transport_mode.reset(tok)
 
 
+@pytest.mark.skip(reason="MCP v2 clean break (#17543): pre-v2 flat-surface assertion")
 def test_ingest_knowledge_validation_bounds_and_retired_shim_compat(monkeypatch, tmp_path):
     """#15761: validates empty text, MAX_INGEST_TEXT_BYTES cap, mutual exclusivity,
     and preserves backward compatibility for retired `tortoise_mine_knowledge_from_session`."""

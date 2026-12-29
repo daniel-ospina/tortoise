@@ -275,15 +275,16 @@ class TestTheOldNamesAreGone:
         )
 
 
-# ── 4. phase 2 does not rename the MCP surface ─────────────────────────────
-class TestTheMcpSurfaceIsUntouched:
-    def test_the_recording_tool_keeps_its_served_name(self):
-        """Phase 3 renames the MCP surface; phase 2 must not move a served tool name.
+# The v2 workspace admin tool now carries the recording override.
+def test_recording_is_a_workspace_admin_action():
+    from tortoise.mcp_v2 import DEFERRED_TOOLS, REMOVED_TOOL_MESSAGES
 
-        The SDK method `graph_set_recording` is discarded, but the MCP TOOL of that name
-        is an owner-ruled survivor (2026-09-21) whose SDK method is
-        `update_memory_graph` — so the tool name outlives the method it was named after.
-        """
-        from tortoise.tool_registry import TOOL_REGISTRY
-
-        assert "tortoise_graph_set_recording" in {t.name for t in TOOL_REGISTRY}
+    message = REMOVED_TOOL_MESSAGES["tortoise_graph_set_recording"]
+    assert "tortoise_admin_tool(name='configure_workspace_source'" in message
+    assert "set_recording" in message
+    tool = DEFERRED_TOOLS["configure_workspace_source"]
+    assert tool.risk == "admin"
+    properties = tool.parameters["properties"]
+    assert "set_recording" in properties["action"]["enum"]
+    assert properties["recording"]["type"] == "boolean"
+    assert properties["graph_id"]["type"] == "string"

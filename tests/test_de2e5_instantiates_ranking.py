@@ -87,7 +87,7 @@ class TestDe2e5:
         sdk._create_subject("alice")
         artifact = sdk.create_entity("document", "doc-1",
                                      documentKind="plan", objectKind="document")
-        sdk.record_decision(approver_id="alice",
+        sdk._record_decision(approver_id="alice",
                                 artifact_id=artifact["node"]["id"],
                                 point_ids=[claim["id"]])
         rows = sdk._get_proj().g.query(
@@ -115,7 +115,7 @@ class TestDe2e5:
         artifact = sdk.create_entity("document", "doc-1",
                                      documentKind="plan", objectKind="document")
         artifact_id = artifact["node"]["id"]
-        res = sdk.record_decision(approver_id="alice",
+        res = sdk._record_decision(approver_id="alice",
                                   artifact_id=artifact_id,
                                   point_ids=[claim["id"]])
         assert res["decision_point_id"] is None, res

@@ -1790,9 +1790,9 @@ def test_probe_joins_active_fallback_build_then_declines_when_invalidated(
 
 def test_authenticated_http_mcp_and_rest_issue_lookup_shortcut(
         tmp_path, encoder_gate, fake_record, monkeypatch):
-    """Real HTTP + real API-key auth: MCP search in issue mode, the
-    compatibility tool, and REST all proxy the SDK shortcut with 126 imported
-    issues (84 open), with both unconfigured and scoped-record states."""
+    """Real HTTP + real API-key auth: MCP search in issue mode and REST
+    both proxy the SDK shortcut with 126 imported issues (84 open), with both
+    unconfigured and scoped-record states."""
     import json
     from contextlib import asynccontextmanager
 
@@ -1868,46 +1868,38 @@ def test_authenticated_http_mcp_and_rest_issue_lookup_shortcut(
                 "Accept": "application/json, text/event-stream",
                 "Content-Type": "application/json",
             }
+            issue_args = {
+                "query": TITLE, "mode": "issue_insight",
+                "title": TITLE, "repo": REPO}
             unauth = mcp.post("/mcp", headers=headers, json={
                 "jsonrpc": "2.0", "id": 1, "method": "tools/call",
-                "params": {"name": "tortoise_issue_insight",
-                           "arguments": {"title": TITLE, "repo": REPO}}})
+                "params": {"name": "tortoise_search",
+                           "arguments": issue_args}})
             assert unauth.status_code == 401
-            for denied_name, denied_args in (
-                ("tortoise_issue_insight", {"title": TITLE, "repo": REPO}),
-                ("tortoise_search_knowledge", {
-                    "query": TITLE, "mode": "issue_insight",
-                    "title": TITLE, "repo": REPO}),
-            ):
-                denied_resp = mcp.post(
-                    "/mcp",
-                    headers={**headers,
-                             "Authorization": f"Bearer {denied_key}"},
-                    json={"jsonrpc": "2.0", "id": 1, "method": "tools/call",
-                          "params": {"name": denied_name,
-                                     "arguments": denied_args}})
-                assert denied_resp.status_code == 200, denied_resp.text
-                denied_body = _parse_mcp(denied_resp)
-                denied_result = denied_body.get("result", {})
-                assert denied_result.get("isError") is True, denied_body
-                denied_text = " ".join(
-                    item.get("text", "") for item in
-                    denied_result.get("content", []))
-                assert "lacks a graph data scope" in denied_text, denied_body
+            denied_resp = mcp.post(
+                "/mcp",
+                headers={**headers,
+                         "Authorization": f"Bearer {denied_key}"},
+                json={"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                      "params": {"name": "tortoise_search",
+                                 "arguments": issue_args}})
+            assert denied_resp.status_code == 200, denied_resp.text
+            denied_body = _parse_mcp(denied_resp)
+            denied_result = denied_body.get("result", {})
+            assert denied_result.get("isError") is True, denied_body
+            denied_text = " ".join(
+                item.get("text", "") for item in
+                denied_result.get("content", []))
+            assert "lacks a graph data scope" in denied_text, denied_body
             mcp_headers = {**headers, **auth}
-            for name, args in (
-                ("tortoise_issue_insight", {"title": TITLE, "repo": REPO}),
-                ("tortoise_search_knowledge", {
-                    "query": TITLE, "mode": "issue_insight",
-                    "title": TITLE, "repo": REPO}),
-            ):
-                encoder_gate.arm(wait_timeout=1.0)
-                r = mcp.post("/mcp", headers=mcp_headers, json={
-                    "jsonrpc": "2.0", "id": 1, "method": "tools/call",
-                    "params": {"name": name, "arguments": args}})
-                assert r.status_code == 200, r.text
-                assert not encoder_gate.calls, (name, encoder_gate.calls)
-                assert _mcp_result(_parse_mcp(r)) == control, name
+            encoder_gate.arm(wait_timeout=1.0)
+            r = mcp.post("/mcp", headers=mcp_headers, json={
+                "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                "params": {"name": "tortoise_search",
+                           "arguments": issue_args}})
+            assert r.status_code == 200, r.text
+            assert not encoder_gate.calls, encoder_gate.calls
+            assert _mcp_result(_parse_mcp(r)) == control
 
             # Configured idle scoped primary with no Point: both HTTP surfaces
             # keep the scoped probe and skip the withheld encoder.
@@ -1925,7 +1917,7 @@ def test_authenticated_http_mcp_and_rest_issue_lookup_shortcut(
             encoder_gate.arm(wait_timeout=1.0)
             r = mcp.post("/mcp", headers=mcp_headers, json={
                 "jsonrpc": "2.0", "id": 1, "method": "tools/call",
-                "params": {"name": "tortoise_search_knowledge", "arguments": {
+                "params": {"name": "tortoise_search", "arguments": {
                     "query": TITLE, "mode": "issue_insight",
                     "title": TITLE, "repo": REPO}}})
             assert r.status_code == 200, r.text
@@ -1946,7 +1938,8 @@ def test_authenticated_http_mcp_and_rest_issue_lookup_shortcut(
                        for dp in r.json()["data_points"]), r.text
             r = mcp.post("/mcp", headers=mcp_headers, json={
                 "jsonrpc": "2.0", "id": 1, "method": "tools/call",
-                "params": {"name": "tortoise_issue_insight", "arguments": {
+                "params": {"name": "tortoise_search", "arguments": {
+                    "query": TITLE, "mode": "issue_insight",
                     "title": TITLE, "repo": REPO}}})
             assert r.status_code == 200, r.text
             assert any(dp.get("kind") == "decision"

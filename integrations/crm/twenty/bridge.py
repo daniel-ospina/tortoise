@@ -270,12 +270,18 @@ def _point_id(result) -> tuple[str | None, str | None]:
                     if isinstance(parsed, dict):
                         if "error" in parsed:
                             return None, str(parsed.get("error"))[:200]
-                        return parsed.get("id"), None
+                        node = parsed.get("node")
+                        return parsed.get("id") or (
+                            node.get("id") if isinstance(node, dict) else None
+                        ), None
         # dict-shaped fallback (some fastmcp versions unwrap)
         if isinstance(result, dict):
             if "error" in result:
                 return None, str(result.get("error"))[:200]
-            return result.get("id"), None
+            node = result.get("node")
+            return result.get("id") or (
+                node.get("id") if isinstance(node, dict) else None
+            ), None
     except (TypeError, ValueError, AttributeError):
         pass
     return None, "unparseable_result"
@@ -319,7 +325,9 @@ def push_to_tortoise(frontmatter: dict) -> dict:
             from tortoise.mcp_client import describe_failure
 
             try:
-                return call_tool(name, payload)
+                return call_tool("tortoise_admin_tool", {
+                    "name": name, "arguments": payload,
+                })
             except ToolError as exc:
                 # ⛔ `describe_failure`, not `str(exc)`: this dict travels to
                 # `push_to_tortoise`'s result and `main()` PRINTS it on stdout, where
@@ -330,12 +338,20 @@ def push_to_tortoise(frontmatter: dict) -> dict:
                 # arm was redacted in the same change (review round 12).
                 return {"error": describe_failure(exc)[:200]}
 
-        meeting_point = _write("tortoise_create_point", {
-            "kind": "event",
-            "content": f"Meeting: {frontmatter['title']} ({frontmatter['date']})",
-            "authoredBy": "minutes-bridge",
-            "dedup": True,
-        })
+        def _write_point(kind: str, content: str) -> dict:
+            return _write("create_entity", {
+                "type": "point",
+                "name": content,
+                "props": {
+                    "pointKind": kind,
+                    "authoredBy": "minutes-bridge",
+                    "dedup": True,
+                },
+            })
+
+        meeting_point = _write_point(
+            "event",
+            f"Meeting: {frontmatter['title']} ({frontmatter['date']})")
         mid, merr = _point_id(meeting_point)
         point_ids.append({"type": "meeting", "id": mid})
         if merr:
@@ -344,12 +360,7 @@ def push_to_tortoise(frontmatter: dict) -> dict:
         for idx, decision in enumerate(frontmatter.get("decisions", [])):
             if not decision.get("text"):
                 continue
-            dp = _write("tortoise_create_point", {
-                "kind": "decision",
-                "content": decision["text"],
-                "authoredBy": "minutes-bridge",
-                "dedup": True,
-            })
+            dp = _write_point("decision", decision["text"])
             did, derr = _point_id(dp)
             point_ids.append({"type": "decision", "index": idx, "id": did})
             if derr:
@@ -358,12 +369,7 @@ def push_to_tortoise(frontmatter: dict) -> dict:
         for idx, commitment in enumerate(frontmatter.get("commitments", [])):
             if not commitment.get("text"):
                 continue
-            cp = _write("tortoise_create_point", {
-                "kind": "commitment",
-                "content": commitment["text"],
-                "authoredBy": "minutes-bridge",
-                "dedup": True,
-            })
+            cp = _write_point("commitment", commitment["text"])
             cid, cerr = _point_id(cp)
             point_ids.append({"type": "commitment", "index": idx, "id": cid})
             if cerr:
