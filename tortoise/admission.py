@@ -879,7 +879,8 @@ _INDICATOR_READING = re.compile(
 )
 _TRAILING_DURATION = re.compile(rf"(?<!\w){_QUANTITY}\s*{_DURATION_UNIT}$")
 _THRESHOLD = re.compile(
-    rf"(?P<label>.*?)\s*(?:[<>]=?|[≤≥]|\b(?:under|over|above|below)\b)\s*"
+    r"(?P<label>.*?)\s*(?:[<>]=?|[≤≥]|\b(?:under|over|above|below|"
+    r"(?:no )?(?:less|more) than|greater than|at (?:least|most))\b)\s*"
     rf"{_QUANTITY}\s*{_READING_UNIT}$"
 )
 _WINDOW_QUALIFIER = re.compile(
