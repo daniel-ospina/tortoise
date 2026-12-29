@@ -10254,6 +10254,12 @@ class TestLeanRebuildInvariants17248:
             ("It is available for Alice, not managing Directors & Officers or Canada.", [_seg("Alice"), _seg("managing Directors & Officers"), _seg("Canada")], ["Alice", "managing Directors & Officers", "Canada"]),
             ("It is available for Alice, not managing Directors or Officers or Canada.", [_seg("Alice"), _seg("managing Directors or Officers"), _seg("Canada")], ["Alice", "managing Directors or Officers", "Canada"]),
             ("They are available for Reporting and no longer process QA and Ops or Payroll.", [_feat("Reporting"), _feat("process QA and Ops"), _feat("Payroll")], ["Reporting", "process QA and Ops", "Payroll"]),
+            ("It is available for Alice, not managing Directors and Officers or Canada.", [_seg("Alice"), _seg("managing Directors and Officers"), _seg("Officers"), _seg("Canada")], ["Alice", "managing Directors and Officers", "Canada"]),
+            ("It is available for Alice, not managing Directors and Officers or Canada.", [_seg("Alice"), _seg("managing Directors and Officers"), _seg("managing Directors"), _seg("Directors"), _seg("Officers"), _seg("Canada")], ["Alice", "managing Directors and Officers", "Canada"]),
+            ("It is available for Alice, not managing Directors & Officers or Canada.", [_seg("Alice"), _seg("managing Directors & Officers"), _seg("Officers"), _seg("Canada")], ["Alice", "managing Directors & Officers", "Canada"]),
+            ("They are available for Reporting and no longer process QA and Ops or Payroll.", [_feat("Reporting"), _feat("process QA and Ops"), _feat("Ops"), _feat("Payroll")], ["Reporting", "process QA and Ops", "Payroll"]),
+            ("It is available for Alice, not Software as a Service or Canada.", [_seg("Alice"), _seg("Software as a Service"), _seg("Service"), _seg("Canada")], ["Alice", "Software as a Service", "Canada"]),
+            ("It is available for Alice, not managing Directors in Finance or Canada.", [_seg("Alice"), _seg("managing Directors in Finance"), _seg("Finance"), _seg("Canada")], ["Alice", "managing Directors in Finance", "Canada"]),
         ]
         for qual, extra_ents, about in abstain_cases:
             ents = base + extra_ents
@@ -10303,6 +10309,8 @@ class TestLeanRebuildInvariants17248:
             ("It was available for Alice and automated Billing software and Payroll.", [_seg("Alice"), _feat("Payroll")], ["Alice", "Payroll"]),
             ("They are available for Alice and manage Billing, not Payroll.", [_seg("Alice"), _feat("Payroll")], ["Alice", "Payroll"]),
             ("It is available for Alice and no longer processes Billing and Payroll.", [_seg("Alice"), _feat("Payroll")], ["Alice", "Payroll"]),
+            ("It is available for Alice, not managing Directors and Officers or Canada, not replacing Officers.", [_seg("Alice"), _seg("managing Directors and Officers"), _seg("Officers"), _seg("Canada")], ["Alice", "managing Directors and Officers", "Officers", "Canada"]),
+            ("It is available for Alice, not managing Directors and Officers or Canada while Officers remain separate.", [_seg("Alice"), _seg("managing Directors and Officers"), _seg("Officers"), _seg("Canada")], ["Alice", "managing Directors and Officers", "Officers", "Canada"]),
         ]
         for later, extra_ents, about in retain_cases:
             ents = base + extra_ents

@@ -2335,25 +2335,20 @@ def _is_structural_verb(tok: str, *, allow_base: bool, allow_ed: bool, only_ing:
 def _has_intervening_predicate(
     raw_clause: str, before: Sequence[str], prep_idx: int, last_coord_end: int, *,
     target_is_sibling_part: bool = False, sibling_norms: frozenset[str] = frozenset(),
-    non_sibling_norms: frozenset[str] = frozenset(), hit_tok_strs: frozenset[str] = frozenset(),
+    non_sibling_norms: frozenset[str] = frozenset(), in_ent: frozenset[int] = frozenset(),
 ) -> bool:
     """True when an intervening coordinated conjunct carries an unrecognized predicate (R18-2)."""
     if set(before[:prep_idx]) & (
         _FOLLOWUP_NEGATIONS | _FAST_STOP_WORDS | _FOLLOWUP_OBLIGATION_CUES | _DEPENDENCY_MODIFIERS
     ):
         return False
-    in_ent: set[int] = set()
-    for seq in (s.split() for s in hit_tok_strs):
-        for j in range(prep_idx + 1, last_coord_end - len(seq) + 1):
-            if before[j] == seq[0] and list(before[j : j + len(seq)]) == seq:
-                in_ent.update(range(j, j + len(seq)))
     segs, cur, i, cur_start = [], [], prep_idx + 1, prep_idx + 1
     while i < last_coord_end:
         if i not in in_ent and before[i] in _NP_COORDINATORS:
             step = 1
-        elif i not in in_ent and i + 2 < last_coord_end and list(before[i : i + 3]) == ["as", "well", "as"]:
+        elif i + 2 < last_coord_end and list(before[i : i + 3]) == ["as", "well", "as"] and not ({i, i + 1, i + 2} & in_ent):
             step = 3
-        elif i not in in_ent and i + 1 < last_coord_end and tuple(before[i : i + 2]) in (("let", "alone"), ("much", "less")):
+        elif i + 1 < last_coord_end and tuple(before[i : i + 2]) in (("let", "alone"), ("much", "less")) and not ({i, i + 1} & in_ent):
             step = 2
         else:
             cur.append(before[i])
@@ -2504,45 +2499,49 @@ def _is_followup_continuation(
         sibling_folds = {_fold(sn) for sn in sibling_part_names} if sibling_part_names else set()
         sibling_norms = frozenset(k for sn in sibling_part_names if (k := _norm_anchor_key(sn))) if sibling_part_names else frozenset()
         non_sibling_norms = frozenset(k for n in other_entities if n and _fold(n) not in sibling_folds and (k := _norm_anchor_key(n))) if sibling_part_names else frozenset()
-        hit_tok_strs = frozenset(s for n in other_hits if (s := " ".join(_raw_token_seq(_norm_ws_fold(n).translate(_COORD_PUNCT_TRANS)))))
+        spans: list[tuple[int, int, str]] = []
         for name in other_hits:
-            key = _norm_anchor_key(name)
-            if not key:
+            if not (key := _norm_anchor_key(name)):
                 continue
             matched_any, pos = False, norm_clause.find(key)
             while pos >= 0:
                 if _anchor_boundary(norm_clause, pos, pos + len(key)):
                     matched_any = True
-                    before = _raw_token_seq(norm_clause[:pos].translate(_COORD_PUNCT_TRANS))
-                    k = len(before) - 1
-                    while k >= 0 and (before[k] in _QUAL_COORD_MODS or _is_ly_adverb(before[k])):
-                        k -= 1
-                    if k < 0:
-                        return False
-                    if before[k] in _QUALIFYING_PREPS:
-                        if not all(t in _QUAL_PRE_MODS or _is_ly_adverb(t) for t in before[k + 1 :]):
-                            return False
-                    else:
-                        last_coord_idx = k
-                        k = _step_coord(before, k)
-                        if k < -1:
-                            return False
-                        while k >= 0 and before[k] not in _QUALIFYING_PREPS:
-                            nk = _step_coord(before, k)
-                            if nk >= -1:
-                                k = nk
-                                continue
-                            if before[k] in _PP_BOUNDARY_STOPS or before[k] in extra_cues:
-                                break
-                            k -= 1
-                        if k < 0 or before[k] not in _QUALIFYING_PREPS:
-                            return False
-                        if _has_intervening_predicate(raw_clause, before, k, last_coord_idx, target_is_sibling_part=(_fold(name) in sibling_folds), sibling_norms=sibling_norms, non_sibling_norms=non_sibling_norms, hit_tok_strs=hit_tok_strs):
-                            return False
-                    if _prep_embedded_in_sibling_object(before, k, extra_cues):
-                        return False
+                    spans.append((pos, pos + len(key), name))
                 pos = norm_clause.find(key, pos + 1)
             if not matched_any:
+                return False
+        outer = [(p, e, n) for p, e, n in spans if not any(s <= p and e <= t and (t - s) > (e - p) for s, t, _ in spans)]
+        tok_at = {o: len(_raw_token_seq(norm_clause[:o].translate(_COORD_PUNCT_TRANS))) for o in {x for p, e, _ in outer for x in (p, e)}}
+        for pos, _end, name in outer:
+            before = _raw_token_seq(norm_clause[:pos].translate(_COORD_PUNCT_TRANS))
+            in_ent = frozenset(t for s, e, _ in outer if e <= pos for t in range(tok_at[s], tok_at[e]))
+            k = len(before) - 1
+            while k >= 0 and k not in in_ent and (before[k] in _QUAL_COORD_MODS or _is_ly_adverb(before[k])):
+                k -= 1
+            if k < 0:
+                return False
+            if k not in in_ent and before[k] in _QUALIFYING_PREPS:
+                if not all(t in _QUAL_PRE_MODS or _is_ly_adverb(t) for t in before[k + 1 :]):
+                    return False
+            else:
+                last_coord_idx, k = k, _step_coord(before, k)
+                if k < -1 or any(t in in_ent for t in range(k + 1, last_coord_idx + 1)):
+                    return False
+                while k >= 0 and (k in in_ent or before[k] not in _QUALIFYING_PREPS):
+                    if k not in in_ent:
+                        nk = _step_coord(before, k)
+                        if nk >= -1 and not any(t in in_ent for t in range(nk + 1, k + 1)):
+                            k = nk
+                            continue
+                        if before[k] in _PP_BOUNDARY_STOPS or before[k] in extra_cues:
+                            break
+                    k -= 1
+                if k < 0 or k in in_ent or before[k] not in _QUALIFYING_PREPS:
+                    return False
+                if _has_intervening_predicate(raw_clause, before, k, last_coord_idx, target_is_sibling_part=(_fold(name) in sibling_folds), sibling_norms=sibling_norms, non_sibling_norms=non_sibling_norms, in_ent=in_ent):
+                    return False
+            if _prep_embedded_in_sibling_object(before, k, extra_cues):
                 return False
         return True
 
