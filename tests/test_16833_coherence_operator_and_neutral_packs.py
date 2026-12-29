@@ -5077,15 +5077,75 @@ def _check_alias_refusal(
             del bundle["connections"][connections:]
 
         violations = sdk._validate_bundle(bundle)
-        assert [(v["section"], v["index"]) for v in violations] == [("entities", 1)]
-        assert "2 LIVE entities" in violations[0]["message"]
-        with pytest.raises(BundleValidationError, match="2 LIVE entities"):
+        expected = [("entities", 1)]
+        if position is not None:
+            expected.insert(0, ("entities", position))
+            assert "'id' is server-managed" in violations[0]["message"]
+        assert [(v["section"], v["index"]) for v in violations] == expected
+        assert "2 LIVE entities" in violations[-1]["message"]
+        if stored == "Tooling":
+            assert "1 stored, 1 from earlier declarations" in violations[-1]["message"]
+        with pytest.raises(BundleValidationError) as exc:
             sdk._ingest(bundle)
+        assert exc.value.violations == violations
         assert g.query("MATCH (p:Point) RETURN count(p)").result_set == [[0]]
         rows = g.query(
             f"MATCH (n:{label}) RETURN n.name, n.canonical_name, n.aliases, n.id"
         ).result_set
         assert rows == [[stored, canonical, ["hammer"], None]]
+    finally:
+        sdk.close()
+
+
+@pytest.mark.parametrize("label", ["Object", "Subject"])
+@pytest.mark.parametrize("fields", [{"id": None}, {"id": "explicit"}, {"props": {"id": "nested"}}])
+def test_entity_id_refused_before_distinct_mint_on_retry(sdk_factory, label, fields):
+    from tortoise.exceptions import BundleValidationError
+
+    sdk = sdk_factory()
+    try:
+        g = sdk._get_proj().g
+        _seed_canonical_holder(g, "idless", "Tooling", None, ["hammer"], label)
+        entities = [
+            {"type": label.lower(), "name": "hammer", "canonical_name": "other name"},
+            {"type": label.lower(), "name": "Mallet", **fields},
+        ]
+        for items in (entities[1:], entities):
+            bundle = {"entities": items}
+            violations = sdk._validate_bundle(bundle)
+            assert [(v["section"], v["index"]) for v in violations] == [
+                ("entities", len(items) - 1)
+            ]
+            for _ in range(2):
+                with pytest.raises(BundleValidationError, match="'id' is server-managed") as exc:
+                    sdk._ingest(bundle)
+                assert isinstance(exc.value, ValueError)
+                assert exc.value.violations == violations
+                assert g.query(
+                    f"MATCH (n:{label}) RETURN n.name, n.canonical_name, n.aliases, n.id"
+                ).result_set == [["Tooling", None, ["hammer"], None]]
+    finally:
+        sdk.close()
+
+
+def test_ambiguity_from_two_bundle_mints_is_predicted(sdk_factory):
+    from tortoise.exceptions import BundleValidationError
+
+    sdk = sdk_factory()
+    try:
+        bundle = {
+            "entities": [
+                {"type": "object", "name": "Sledge", "aliases": ["hammer"]},
+                {"type": "object", "name": "Mallet", "aliases": ["hammer"]},
+                {"type": "object", "name": "hammer"},
+            ]
+        }
+        with pytest.raises(BundleValidationError, match="2 LIVE entities") as exc:
+            sdk._ingest(bundle)
+        message = str(exc.value)
+        assert "0 stored" in message and "2 from earlier declarations" in message
+        assert "already hold" not in message and "committed" not in message
+        assert sdk._get_proj().g.query("MATCH (n:Object) RETURN count(n)").result_set == [[0]]
     finally:
         sdk.close()
 

@@ -47158,6 +47158,17 @@ class TortoiseSDK:
                     "message": f"ingest: sources[{index}] requires 'sourceKind'",
                 })
         elif section == "entities":
+            if _item_prop_at_depth(item, "id", _door_depth)[0]:
+                violations.append(
+                    {
+                        "section": section,
+                        "index": index,
+                        "message": (
+                            f"ingest: {section}[{index}] 'id' is server-managed and "
+                            "cannot be set via props on bundle entity items"
+                        ),
+                    }
+                )
             etype = _type_text(item.get("type"))
             if not etype:
                 violations.append({
@@ -52192,16 +52203,28 @@ class TortoiseSDK:
                 elif len(holders) == 0:
                     _mint_fresh_entity()
                 elif violations is not None:
+                    minted_count = sum(h[0] == "entity_mint" for h in holders)
+                    if minted_count:
+                        detail = (
+                            f"which would match {len(holders)} LIVE entities "
+                            f"({len(holders) - minted_count} stored, "
+                            f"{minted_count} from earlier declarations in this bundle). "
+                            "Use distinct names or aliases to remove the ambiguity."
+                        )
+                    else:
+                        detail = (
+                            f"which {len(holders)} LIVE entities already hold — the create "
+                            "REFUSES to pick one for you (route-then-refuse) and raises in "
+                            "step 3 after the earlier items committed. "
+                            "Rename or retire one carrier first (#3590)"
+                        )
                     violations.append(
                         {
                             "section": "entities",
                             "index": ent_idx,
                             "message": (
                                 f"ingest: entities[{ent_idx}] names the {ent_label} {name!r}, "
-                                f"which {len(holders)} LIVE entities already hold — the create "
-                                "REFUSES to pick one for you (route-then-refuse) and raises in "
-                                "step 3 after the earlier items committed. "
-                                "Rename or retire one carrier first (#3590)"
+                                f"{detail}"
                             ),
                         }
                     )
