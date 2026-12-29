@@ -3983,6 +3983,15 @@ def write_spool_entry(
         and not lane_upgrade
         and not stamp_upgrade
     ):
+        # Update only an undelivered snapshot's path, keeping its origin.
+        # Never copy a filed marker over a concurrent live snapshot. For
+        # delivered turns the retry updates the matching ledger row instead.
+        path = snapshot.import_transcript_path
+        if (prior.get("harness") == snapshot.harness == "pi" and path
+                and not _entry_is_filed(prior)
+                and path != prior.get("transcript_path")
+                and read_spool_meta(root, snapshot.session_id) == prior):
+            _write_meta(root, {**prior, "transcript_path": path})
         return {"written": False, "bytes": _entry_bytes(root, snapshot.session_id), "discards": discards}
 
     # ⛔ THE LOG AXIS IS NOT NESTED INSIDE THE META AXIS (#14347 review, cycle 3,

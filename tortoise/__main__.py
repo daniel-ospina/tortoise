@@ -14358,6 +14358,37 @@ def _import_completed(session_id: str, key: str | None, *, require_extraction: b
 _FORGET_HINT = "tortoise sessions backlog --forget <session-id>"
 
 
+def _retire_from_import_receipt(record: dict, key: str | None, stamp: str) -> bool:
+    """Retire only the offer for which the import receipt was checked."""
+    from tortoise import capture_backlog
+
+    sid = record["session_id"]
+    if key is not None:
+        return capture_backlog.mark_processed(sid, processed_at=stamp, import_keys={key})
+
+    # Legacy receipts lack a scoped key. A Pi pickup can replace the row
+    # after the initial receipt check, so re-read both under the same lock
+    # that protects pickup and keep it through the ledger write.
+    try:
+        with capture_backlog.pi_receipt_lock():
+            if capture_backlog.pi_record(sid) != record:
+                return False
+            proof = capture_backlog._read_json(_import_receipt_for(sid))
+            if not proof or "pi_imports" in proof:
+                return False
+            if record.get("harness") == "pi":
+                for field in ("session_id", "harness", "destination", "turn_digest"):
+                    if field in proof and proof[field] != record.get(field):
+                        return False
+                if "turns" in proof and record.get("turns") and proof["turns"] != record["turns"]:
+                    return False
+                if "file" in proof and Path(proof["file"]).absolute() != Path(record["file"]).absolute():
+                    return False
+            return capture_backlog.mark_processed(sid, processed_at=stamp, receipt_locked=True)
+    except (OSError, TypeError, ValueError):
+        return False
+
+
 def _process_saved_backlog(state: dict, *, decided_at: str) -> int:
     """Run the saved backlog through the EXISTING re-capture path.
 
@@ -14461,8 +14492,7 @@ def _process_saved_backlog(state: dict, *, decided_at: str) -> int:
             # "N processed, 0 still not-processed" and exits 0. The sibling
             # re-capture path below reads the verdict BACK from the ledger for
             # the same reason, so the two halves of one loop must agree.
-            if capture_backlog.mark_processed(session_id, processed_at=_stamp,
-                                              import_keys={import_key} if import_key else None):
+            if _retire_from_import_receipt(record, import_key, _stamp):
                 processed += 1
                 print(f"  [{index}/{total}] {session_id}: extracted ✓ "
                       "(reconciled from its import receipt)")
@@ -14636,6 +14666,14 @@ def _cmd_sessions_import(args) -> int:
     # would otherwise clear the Pydantic boundary and still write no receipt.
     # Keep the MOST RECENT turns and REPORT the truncation (never a silent drop).
     parsed_total = len(turns)
+    # Check legacy Pi counts before capping. A 501st turn shifts the
+    # entire priced 500-turn window without changing its final length.
+    saved_count = getattr(args, "_backlog_turns", None)
+    if (harness == "pi" and not expected and saved_count
+            and (parsed_total != saved_count or parsed_total > MAX_TURNS)):
+        print("The Pi transcript has changed. Review it before importing "
+              "it explicitly.", file=_sys.stderr)
+        return 1
     turns, dropped_turns = window_turns(turns)
     if dropped_turns:
         print(
@@ -14652,10 +14690,7 @@ def _cmd_sessions_import(args) -> int:
         # Price and transmit the same window. Never upload a replacement
         # transcript or a new project's appended turns under a saved route.
         turns = _capture_turn_window(turns)
-        # Legacy entries have only a count to identify the saved window.
-        saved_count = getattr(args, "_backlog_turns", None)
-        if ((expected and content_digest(turns) != expected)
-                or (not expected and saved_count and len(turns) != saved_count)):
+        if expected and content_digest(turns) != expected:
             print("The Pi transcript has changed. Review it before importing "
                   "it explicitly.", file=_sys.stderr)
             return 1
@@ -14952,6 +14987,8 @@ def _cmd_sessions_import(args) -> int:
             meta = read_spool_meta(root, session_id) or {}
             already_filed = bool(meta.get("filed_key")) and \
                 meta.get("filed_key") == meta.get("capture_key")
+            if pi_key and already_filed:
+                capture_backlog.refresh_pi_path(session_id, pi_keys, file_path.absolute())
             if _terminal_marker(meta) is not None:
                 # #7708: a previous permanent refusal is terminal and the entry
                 # is KEPT but never retried, so telling the operator to run a

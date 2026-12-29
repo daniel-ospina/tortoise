@@ -486,6 +486,16 @@ def pi_record_key(record: dict) -> str | None:
     return None
 
 
+def refresh_pi_path(session_id: str, import_keys: set[str], transcript: Path) -> None:
+    """An absorbed filing will not be drained again to recover a moved file."""
+    with pi_receipt_lock():
+        record = pi_record(session_id)
+        if (record.get("status") == STATUS_NOT_PROCESSED
+                and pi_record_key(record) in import_keys
+                and record.get("file") != str(transcript)):
+            _write_json(_existing_path(session_id), {**record, "file": str(transcript)})
+
+
 def mark_processed(session_id: str, *, processed_at: str | None = None,
                    import_keys: set[str] | None = None, receipt_locked: bool = False,
                    import_source: tuple[Path, int] | None = None) -> bool:
