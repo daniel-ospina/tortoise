@@ -868,7 +868,8 @@ _SESSION_PLACEHOLDERS = frozenset({
 # A duration can define a metric's window or report its value. Classify the
 # syntax around the value independently of the vocabulary of metric names.
 _QUANTITY = r"[+-]?\d+(?:\.\d+)?"
-_DURATION_UNIT = r"(?:ms|us|ns|s|sec|seconds?|minutes?|hours?|days?|weeks?|months?|years?)"
+_SUB_MINUTE_UNIT = r"(?:ms|us|ns|s|sec|seconds?)"
+_DURATION_UNIT = rf"(?:{_SUB_MINUTE_UNIT}|minutes?|hours?|days?|weeks?|months?|years?)"
 _RATE_UNIT = r"(?:%|/\s*\d+)"
 _READING_UNIT = rf"(?:{_RATE_UNIT}|{_DURATION_UNIT})"
 _COMPARISON = (
@@ -878,14 +879,16 @@ _COMPARISON = (
 _READING_PREDICATE = re.compile(
     r"\b(?:hit|reached|measured|exceeded|averaged|totaled|(?:rose|fell|dropped|grew) to|"
     r"(?:peaked|came in|measured|landed|settled|spiked|clocked|closed|averaged|stood|"
-    r"sat|ran|dropped|rose|fell|capped|held|topped out|bottomed out) at\b)"
+    r"sat|ran|dropped|rose|fell|capped|held|topped out|bottomed out|"
+    r"stabilized|remained|hovered|plateaued|stayed|leveled off|dipped|surged|"
+    r"bounced|flatlined|climbed|jumped|plunged|slipped|drifted|floated) at\b)"
     rf"\s*(?:{_COMPARISON}\s*)?{_QUANTITY}\s*{_READING_UNIT}(?=\s|$)"
 )
 _INDICATOR_READING = re.compile(
     rf"(?:^|(?<![<>])[=:]\s*){_QUANTITY}(?:\s*{_READING_UNIT})?$"
     rf"|\s{_QUANTITY}\s*{_RATE_UNIT}$"
 )
-_TRAILING_DURATION = re.compile(rf"(?<!\w){_QUANTITY}\s*{_DURATION_UNIT}$")
+_TRAILING_DURATION = re.compile(rf"(?<!\w){_QUANTITY}\s*(?P<unit>{_DURATION_UNIT})$")
 _THRESHOLD = re.compile(rf"{_COMPARISON}\s*{_QUANTITY}\s*{_READING_UNIT}$")
 _OBSERVATION_PREFIX = re.compile(
     r"\b(?:observed|measured|recorded|reported|saw|see|noted|found|logged|showed|"
@@ -920,17 +923,26 @@ def _indicator_shape(norm: str, index: RawSourceIndex) -> str | None:
 
     mention = rf"(?<!\w){re.escape(norm)}(?!\w)"
     qualifiers = list(_WINDOW_QUALIFIER.finditer(label))
-    if qualifiers and qualifiers[-1].end() == len(label):
-        return "window" if qualifiers[-1].start() else "reading"
+    trailing = qualifiers[-1] if qualifiers and qualifiers[-1].end() == len(label) else None
+    if trailing and not trailing.start():
+        return "reading"
+    trailing_at = trailing is not None and trailing.group() == "at"
+    if trailing and not trailing_at:
+        return "window"
     grouped = any(q.group() in {"with", "by", "between"} for q in qualifiers)
     # An observation cannot disqualify a separate definition of the same name.
     observed = False
     for match in re.finditer(mention, index["doc"]):
-        if grouped and _OBSERVATION_PREFIX.search(index["doc"], 0, match.start()):
+        if (grouped or trailing_at) and _OBSERVATION_PREFIX.search(index["doc"], 0, match.start()):
             observed = True
-            continue
+            if not trailing_at:
+                continue
         if _DEFINITION_SUFFIX.match(index["doc"], match.end()):
             return "window"
+    if trailing_at:
+        if observed or re.fullmatch(_SUB_MINUTE_UNIT, duration["unit"]):
+            return "reading"
+        return "window"
     if grouped:
         return "reading" if observed else None
 
