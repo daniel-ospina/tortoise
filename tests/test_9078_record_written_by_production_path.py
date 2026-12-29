@@ -1098,21 +1098,46 @@ def test_check_rereads_the_tree_and_resets_the_scan_scope(
             (REPO_ROOT / "tortoise" / name).read_text(encoding="utf-8"),
             encoding="utf-8")
     door = pkg / "temp_door.py"
+    (pkg / "stub.py").write_text("def stub():\n    return 1\n",
+                                   encoding="utf-8")
     good = (
         "from . import record_writer\n\n"
         "def door(record, seq, journal_skipped):\n"
         "    return record_writer.write_live_record(\n"
         "        record, seq=seq, journal_skipped=journal_skipped)\n")
     door.write_text(good, encoding="utf-8")
+    parse_calls: list[str] = []
+    real_parse = module.ast.parse
+
+    def counted_check():
+        parse_calls.clear()
+
+        def counting_parse(source, filename="<unknown>", *args, **kwargs):
+            parse_calls.append(str(filename))
+            return real_parse(source, filename, *args, **kwargs)
+
+        module.ast.parse = counting_parse
+        try:
+            return module.check()
+        finally:
+            module.ast.parse = real_parse
+
     with monkeypatch.context() as scope:
         scope.setattr(module, "PACKAGE", pkg)
         scope.setattr(module, "REPO_ROOT", tmp_path)
-        code, report = module.check()
+        code, report = counted_check()
         assert (code, report["verdict"]) == (0, "WIRED"), report
+        # A second check on the UNCHANGED package must re-read it: a cross-call
+        # cache (even one keyed by mtime/size/content) would parse the unchanged
+        # files zero times and must fail here.
+        code, report = counted_check()
+        assert (code, report["verdict"]) == (0, "WIRED"), report
+        assert {"tortoise/stub.py", "tortoise/temp_door.py"} <= set(parse_calls), (
+            parse_calls)
         door.write_text(
             good.replace(", journal_skipped=journal_skipped", ""),
             encoding="utf-8")
-        code, report = module.check()
+        code, report = counted_check()
         assert (code, report["verdict"]) == (1, "NOT WIRED"), report
         assert any("journal_skipped" in p for p in report["position_problems"]), (
             report["position_problems"])
@@ -1123,7 +1148,7 @@ def test_check_rereads_the_tree_and_resets_the_scan_scope(
         assert old in source
         live.write_text(source.replace(old, "    journal_skipped = False", 1),
                         encoding="utf-8")
-        code, report = module.check()
+        code, report = counted_check()
         assert (code, report["verdict"]) == (1, "NOT WIRED"), report
         assert any("record_owns_position" in p
                    for p in report["position_problems"]), report["position_problems"]
