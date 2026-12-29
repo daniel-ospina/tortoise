@@ -74,6 +74,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 import unicodedata
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -423,11 +424,15 @@ def _record_hook_src_dir(home: Path | None = None) -> None:
 
 def _git_run(
     git: list[str], args: list[str], env: dict[str, str],
+    deadline: float | None = None,
 ) -> subprocess.CompletedProcess[bytes] | None:
     """Run a short best-effort Git command; None when it cannot complete."""
+    timeout = 3.0 if deadline is None else min(3.0, deadline - time.monotonic())
+    if timeout <= 0:
+        return None
     try:
         return subprocess.run(
-            [*git, *args], env=env, capture_output=True, timeout=3,
+            [*git, *args], env=env, capture_output=True, timeout=timeout,
         )
     except (OSError, subprocess.SubprocessError):
         return None
@@ -435,12 +440,15 @@ def _git_run(
 
 def _git_absolute_path(
     git: list[str], option: str, env: dict[str, str], base: Path,
+    deadline: float,
 ) -> Path | None:
     """Resolve a rev-parse path option, with a pre-Git-2.31 fallback."""
-    result = _git_run(git, ["rev-parse", "--path-format=absolute", option], env)
+    result = _git_run(
+        git, ["rev-parse", "--path-format=absolute", option], env, deadline,
+    )
     if result is None or result.returncode != 0:
         # `--path-format` needs Git 2.31; the relative form works on older Git.
-        result = _git_run(git, ["rev-parse", option], env)
+        result = _git_run(git, ["rev-parse", option], env, deadline)
         if result is None or result.returncode != 0:
             return None
     output = result.stdout.removesuffix(b"\n")
@@ -459,7 +467,10 @@ def _main_hook_checkout(source: Path) -> Path | None:
     ):
         env.pop(key, None)
     git = ["git", "-C", str(source)]
-    git_dir_result = _git_run(git, ["rev-parse", "--absolute-git-dir"], env)
+    deadline = time.monotonic() + 3.0
+    git_dir_result = _git_run(
+        git, ["rev-parse", "--absolute-git-dir"], env, deadline,
+    )
     if git_dir_result is None or git_dir_result.returncode != 0:
         return None
     git_dir = Path(os.fsdecode(git_dir_result.stdout.removesuffix(b"\n")))
@@ -471,10 +482,14 @@ def _main_hook_checkout(source: Path) -> Path | None:
         return source
     # `-z` needs Git 2.36; the line-oriented porcelain form is the portable
     # fallback, and only loses paths that themselves contain a newline.
-    worktrees = _git_run(git, ["worktree", "list", "--porcelain", "-z"], env)
+    worktrees = _git_run(
+        git, ["worktree", "list", "--porcelain", "-z"], env, deadline,
+    )
     nul_separated = worktrees is not None and worktrees.returncode == 0
     if not nul_separated:
-        worktrees = _git_run(git, ["worktree", "list", "--porcelain"], env)
+        worktrees = _git_run(
+            git, ["worktree", "list", "--porcelain"], env, deadline,
+        )
     if worktrees is None or worktrees.returncode != 0:
         return None
     if nul_separated:
@@ -490,7 +505,9 @@ def _main_hook_checkout(source: Path) -> Path | None:
         return None
     # Separate Git metadata can make the first entry name the metadata
     # directory or its parent. Read the main checkout's Git configuration.
-    common_dir = _git_absolute_path(git, "--git-common-dir", env, source)
+    common_dir = _git_absolute_path(
+        git, "--git-common-dir", env, source, deadline,
+    )
     if common_dir is None:
         return None
     # Read repository config explicitly: Git older than 2.32 ignores
@@ -501,7 +518,7 @@ def _main_hook_checkout(source: Path) -> Path | None:
         configured = _git_run(
             ["git", "--git-dir", str(common_dir)],
             ["config", scope, "--path", "--get", "core.worktree"],
-            env,
+            env, deadline,
         )
         if configured is None:
             return None
@@ -523,8 +540,12 @@ def _main_hook_checkout(source: Path) -> Path | None:
     # package-shaped files.
     main_resolved = main.resolve()
     main_git = ["git", "-C", str(main_resolved)]
-    main_top = _git_absolute_path(main_git, "--show-toplevel", env, main_resolved)
-    main_common = _git_absolute_path(main_git, "--git-common-dir", env, main_resolved)
+    main_top = _git_absolute_path(
+        main_git, "--show-toplevel", env, main_resolved, deadline,
+    )
+    main_common = _git_absolute_path(
+        main_git, "--git-common-dir", env, main_resolved, deadline,
+    )
     if (main_top is None or main_common is None
             or main_top.resolve() != main_resolved
             or main_common.resolve() != common_dir.resolve()):
