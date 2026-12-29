@@ -13906,9 +13906,6 @@ def replay(records: Sequence[Mapping[str, Any]], conn: Any, *, org_id: str,
             # the transaction and rolls the counter's increment back.
             _refuse_a_journal_collision(cursor, statement, index, total)
     recovery = adaptive_state.recovery
-    if recovery is not None and recovery.original_timeout is not None:
-        cursor.execute("SELECT set_config('statement_timeout', %s, true)",
-                       (recovery.original_timeout,))
     report = ReplayReport(events=len(records), statements=0)
     if recovery is not None:
         report._turn_recovery_deadline = recovery.deadline
@@ -14002,6 +13999,11 @@ def replay(records: Sequence[Mapping[str, Any]], conn: Any, *, org_id: str,
                         session.applied = str(row[4]) == "1"
                         session.persisted = True
                         break
+    # The restore runs after the post-loop SQL too: those statements still hold
+    # the recovered turn locks and must stay under the recovery budget (#17162).
+    if recovery is not None and recovery.original_timeout is not None:
+        cursor.execute("SELECT set_config('statement_timeout', %s, true)",
+                       (recovery.original_timeout,))
     return report
 
 
