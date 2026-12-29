@@ -187,6 +187,21 @@ def _event_row(**kwargs):
     return row
 
 
+def test_complete_decision_is_readable_without_broadening_event_coverage(armed):
+    from tortoise import ep_visibility
+
+    row = _event_row(event_kind="decision", subject="", object="", started_at="2026-12-29",
+                     participants=[], classification_level="internal", format="jsonl")
+    sdk = _sdk_class()(nodes=[])
+    for invalid in ({"event_kind": "meeting"}, {"event_id": "different"}, {"subject": None}):
+        armed({"event": [{**row, **invalid}]})
+        assert sdk.get_entity("ev-1").get("fallbackReason") == "record-label-not-served"
+    armed({"event": [row]})
+    assert sdk.get_entity("ev-1")["servedFrom"] == "record"
+    with ep_visibility.ep_visibility_scope([]):
+        assert sdk.get_entity("ev-1") == {}
+
+
 def _cache_object():
     return [["Object", "id", "obj-1",
              {"id": "obj-1", "name": "migration-goal", "objectKind": "other",
