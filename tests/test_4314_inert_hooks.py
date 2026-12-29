@@ -154,11 +154,21 @@ def test_hook_source_record_falls_back_on_git_without_recent_flags(
     subprocess.run(
         ["git", "-C", str(main), "worktree", "add", "--detach", str(linked)], check=True,
     )
+    other = tmp_path / "other checkout"
+    subprocess.run(
+        ["git", "-C", str(main), "worktree", "add", "--detach", str(other)], check=True,
+    )
+    fake_home = tmp_path / "fake-home"
+    fake_home.mkdir()
+    (fake_home / ".gitconfig").write_text(
+        f"[core]\n\tworktree = {other}\n", encoding="utf-8",
+    )
     shim_dir = tmp_path / "old-git"
     shim_dir.mkdir()
     shim = shim_dir / "git"
     shim.write_text(
         "#!/bin/sh\n"
+        "unset GIT_CONFIG_GLOBAL GIT_CONFIG_SYSTEM GIT_CONFIG_NOSYSTEM\n"
         'for arg in "$@"; do\n'
         '  case "$arg" in\n'
         '    --path-format=*|-z|--show-scope) echo "unknown option $arg" >&2; exit 129;;\n'
@@ -174,6 +184,8 @@ def test_hook_source_record_falls_back_on_git_without_recent_flags(
 
     with monkeypatch.context() as old_git_env:
         old_git_env.setenv("PATH", f"{shim_dir}{os.pathsep}{original_path}")
+        old_git_env.setenv("HOME", str(fake_home))
+        old_git_env.setenv("XDG_CONFIG_HOME", str(fake_home))
         hi._record_hook_src_dir(home)
 
     assert (home / hi.HOOK_SRC_DIR_RELPATH).read_text(encoding="utf-8") == f"{main}\n"

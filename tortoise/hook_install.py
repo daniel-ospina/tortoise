@@ -493,17 +493,27 @@ def _main_hook_checkout(source: Path) -> Path | None:
     common_dir = _git_absolute_path(git, "--git-common-dir", env, source)
     if common_dir is None:
         return None
-    configured = _git_run(
-        ["git", "--git-dir", str(common_dir)],
-        ["config", "--path", "--get", "core.worktree"],
-        {**env, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"},
-    )
-    if configured is None or configured.returncode not in (0, 1):
-        return None
-    # Global/system/command scopes are disabled above, so the value can only
-    # be the repository's own core.worktree. `--show-scope` would need Git
-    # 2.26, which is newer than the supported floor.
-    path = configured.stdout.removesuffix(b"\n")
+    # Read repository config explicitly: Git older than 2.32 ignores
+    # GIT_CONFIG_GLOBAL, so disabling scopes through the environment would
+    # let a user's global core.worktree select a disposable worktree.
+    path = b""
+    for scope in ("--local", "--worktree"):
+        configured = _git_run(
+            ["git", "--git-dir", str(common_dir)],
+            ["config", scope, "--path", "--get", "core.worktree"],
+            env,
+        )
+        if configured is None:
+            return None
+        # `--worktree` fails when extensions.worktreeConfig is disabled and
+        # there are multiple worktrees; that only means there is no per-
+        # worktree override to read.
+        if scope == "--local" and configured.returncode not in (0, 1):
+            return None
+        if configured.returncode == 0:
+            path = configured.stdout.removesuffix(b"\n")
+            if path:
+                break
     if path:
         main = (common_dir / os.fsdecode(path)).resolve()
     # Verify the candidate is an actual checkout root of this repository,
