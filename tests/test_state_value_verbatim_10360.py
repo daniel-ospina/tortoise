@@ -455,6 +455,40 @@ def test_the_write_path_refuses_a_point_that_rewrites_its_own_quote():
                for w in result["warnings"]), result["warnings"]
 
 
+def test_adjudication_skips_rewritten_value_and_preserves_batch(monkeypatch):
+    """#17399: a preview refusal must leave the rest of S5 intact."""
+    from tortoise import dedup_service
+
+    monkeypatch.setenv(v2.STATE_VALUE_VERBATIM_SWITCH, "1")
+    rewritten = "the p95 hit 4.0 seconds"
+    valid = "The retry policy uses exponential backoff."
+    embed = _embed(rewritten, "the p95 hit 4.2 seconds")
+    embed["points"].append({"content": valid, "quote": None, "search_keys": "bad"})
+    embed["entities"] = [
+        {"name": "Retry Storm", "kind": "core:event"},
+        {"name": "Deadline Rule", "kind": "core:rule"},
+    ]
+    relation = {"src": "Retry Storm", "dst": "Deadline Rule", "predicate": "IMPL"}
+    embed["relations"] = [relation.copy()]
+    search = dict(_RESOLVED_SEARCH, points=[{"id": "pt_prior", "content": "The sky is clear."}])
+
+    candidates = []
+    resolve = dedup_service.resolve_claim
+
+    def track_candidate(point, *args, **kwargs):
+        candidates.append(point["content"])
+        return resolve(point, *args, **kwargs)
+
+    monkeypatch.setattr(dedup_service, "resolve_claim", track_candidate)
+    result = v2.execute_embed(embed, search, session_id="synthetic", adjudicate_model=object())
+
+    assert set(candidates) == {valid}
+    assert [p["content"] for p in result["payload"]["points"]] == [valid]
+    assert {e["name"] for e in result["payload"]["entities"]} == {"Retry Storm", "Deadline Rule"}
+    assert result["relations"] == [relation]
+    assert sum("REWRITES its own verbatim quote" in w for w in result["warnings"]) == 1
+
+
 def test_the_refusal_names_the_verbatim_value_it_would_have_lost():
     result = _write("the TTL is ten minutes", "the TTL is twenty minutes")
     joined = " ".join(result["warnings"])
