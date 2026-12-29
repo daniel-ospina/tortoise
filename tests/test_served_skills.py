@@ -59,7 +59,7 @@ KNOWN_STALE_TOOL_NAMES: dict[str, set[str]] = {}
 
 # Markdown underscores can flank a tool, but internal underscores separate
 # name components. A wildcard or an infix in foo_tortoise_bar is not a call.
-_TOOL_TOKEN = re.compile(r"(?<!\w)_{0,2}(tortoise_[a-z0-9]+(?:_[a-z0-9]+)*)")
+_TOOL_TOKEN = re.compile(r"(?<![A-Za-z0-9_])(_*)(tortoise_[a-z0-9_]*[a-z0-9][a-z0-9_]*)")
 
 # A hyphen in a server alias can look like a bare-name boundary. Exclude
 # all namespaces from prose and grade only Tortoise grants. A single
@@ -75,7 +75,13 @@ def _tool_mentions(text):
     text = text.replace("`tortoise_decision_id=<decision_id>`", "")
     text = text.replace("passing `tortoise_decision_id`", "")
     text = _NAMESPACED_TOKEN.sub(" ", text)
-    return _TOOL_TOKEN.findall(text)
+    mentions = []
+    for leading, name in _TOOL_TOKEN.findall(text):
+        if leading:
+            trailing = len(name) - len(name.rstrip("_"))
+            name = name[: len(name) - min(len(leading), trailing)]
+        mentions.append(name)
+    return mentions
 
 
 def test_submit_brief_parameter_does_not_hide_tool_calls():
@@ -203,6 +209,8 @@ def test_15832_only_explicit_local_calls_can_use_stdio_tools():
     [
         "Hosted: call _tortoise_search()_",
         "Hosted: call _tortoise_search_",
+        "Hosted: call ___tortoise_search()___",
+        "Hosted: call ___tortoise_search___",
         "allowed-tools: mcp__tortoise-prod-us__tortoise_search",
     ],
 )
@@ -214,16 +222,35 @@ def test_15832_hosted_mentions_follow_http_policy(monkeypatch, instruction):
     assert _unadvertised_tools(instruction, live) == live
 
 
-def test_15832_emphasis_preserves_local_scope():
+@pytest.mark.parametrize("marker", ["_", "___"])
+def test_15832_emphasis_preserves_local_scope(marker):
     live = {"tortoise_local_example"}
-    local = "stdio-only: call _tortoise_local_example()_"
+    local = f"stdio-only: call {marker}tortoise_local_example(){marker}"
     hosted = "Hosted: call __tortoise_local_example()__"
     assert not _unadvertised_tools(local, live)
     assert _unadvertised_tools(hosted, live) == live
     assert _unadvertised_tools(f"{local} {hosted}", live) == live
-    assert _unadvertised_tools("stdio-only: call _tortoise_unknown2()_", live) == {
+    assert _unadvertised_tools(f"stdio-only: call {marker}tortoise_unknown2(){marker}", live) == {
         "tortoise_unknown2"
     }
+
+
+@pytest.mark.parametrize(
+    ("instruction", "unknown"),
+    [
+        ("Hosted: call `tortoise_search__unknown()`", "tortoise_search__unknown"),
+        ("Hosted: call `tortoise_search_`", "tortoise_search_"),
+        ("Hosted: call _tortoise_search___", "tortoise_search__"),
+        (
+            "allowed-tools: mcp__tortoise-prod-us__tortoise_unknown__tortoise_search",
+            "tortoise_unknown__tortoise_search",
+        ),
+    ],
+)
+def test_15832_unknown_names_are_checked_in_full(monkeypatch, instruction, unknown):
+    live = {"tortoise_search"}
+    monkeypatch.setattr(sys.modules[__name__], "HTTP_ALLOWED", live)
+    assert _unadvertised_tools(instruction, live) == {unknown}
 
 
 def test_15832_bare_mentions_and_grants_stay_separate():
