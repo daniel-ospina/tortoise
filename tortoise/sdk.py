@@ -73587,9 +73587,9 @@ class TortoiseSDK:
                     if _r and _r[0] and _r[1]:
                         _haystack_dates.setdefault(str(_r[0]), str(_r[1]))
 
-            def _fetch_session_meta(ids: list[str]) -> dict[str, dict]:
+            def _fetch_session_meta(ids: list[str]) -> list[dict]:
                 if not ids:
-                    return {}
+                    return []
                 _meta: dict[str, dict] = {}
                 _rows = graph.ro_query(
                     "MATCH (p:Point) WHERE p.id IN $ids "
@@ -73622,6 +73622,7 @@ class TortoiseSDK:
                             "session_date": _sdate,
                             "point_kind": str(_r[4] or ""),
                         }
+                _blocked: set[str] = set()
                 _cold_ids = [pid for pid in ids if pid not in _meta]
                 if _cold_ids and _record_points:
                     # #14344: on the record-backed point read a hit the graph
@@ -73630,6 +73631,11 @@ class TortoiseSDK:
                     # point_kind metadata lives there, not in the graph. An
                     # empty stub here silently disabled both levers on the
                     # hosted primary path.
+                    # A graph miss can also be a withheld resident (#16973).
+                    _blocked, _lookup_failed = _non_publishable_point_ids(_cold_ids)
+                    if _lookup_failed:
+                        _point_eligibility_failed()
+                    _cold_ids = [pid for pid in _cold_ids if pid not in _blocked]
                     load_cold_props(_cold_ids)
                     for _pid in _cold_ids:
                         _props = _hit_props.get(_pid)
@@ -73647,20 +73653,27 @@ class TortoiseSDK:
                 for _m in _meta.values():
                     if _m.get("session_id") and not _m.get("session_date"):
                         _m["session_date"] = _haystack_dates.get(_m["session_id"], "")
-                return _meta
+                return [
+                    _meta.get(
+                        pid,
+                        {
+                            "id": pid,
+                            "content": "",
+                            "session_id": "",
+                            "session_date": "",
+                            "point_kind": "",
+                        },
+                    )
+                    for pid in ids
+                    if pid not in _blocked
+                ]
 
             _meta_ok = False
-            _pool_meta: dict[str, dict] = {}
             _pool_hits: list[dict] = []
             _session_dates: dict[str, str] | None = None
             try:
                 _load_haystack_session_dates()
-                _pool_meta = _fetch_session_meta(_head_ids)
-                _pool_hits = [
-                    _pool_meta.get(pid, {"id": pid, "content": "", "session_id": "",
-                                         "session_date": "", "point_kind": ""})
-                    for pid in _head_ids
-                ]
+                _pool_hits = _fetch_session_meta(_head_ids)
                 for h in _pool_hits:
                     if h.get("session_id") and h.get("session_date"):
                         _haystack_dates.setdefault(h["session_id"], h["session_date"])
@@ -73735,14 +73748,7 @@ class TortoiseSDK:
                                     _exp_ids, expansion_terms=_exp["expansion_terms"])
                             _pool_set = {h["id"] for h in _pool_hits}
                             _new_ids = [pid for pid in _exp_ids if pid not in _pool_set]
-                            _added_hits: list[dict] = []
-                            if _new_ids:
-                                _new_meta = _fetch_session_meta(_new_ids)
-                                _added_hits = [
-                                    _new_meta.get(pid, {"id": pid, "content": "", "session_id": "",
-                                                       "session_date": "", "point_kind": ""})
-                                    for pid in _new_ids
-                                ]
+                            _added_hits = _fetch_session_meta(_new_ids)
                             _promoted: list[str] = []
                             if _exp_ids:
                                 _prev_top = _head_ids[:_cl_win]
