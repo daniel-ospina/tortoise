@@ -1133,7 +1133,7 @@ def test_eval_track4_drawer_drift_deep_link_and_zero_new_mcp_tools(tmp_path, mon
     try:
         ent_id = _create_canonical(
             sdk, "Deep Link Target", system="External Tracker", external_id="EXT-555",
-            object_kind="core:Product",
+            object_kind="product-strategy:product",
         )["id"]
         sig_id = _attach_source_signal(
             sdk, ent_id, slug="deeplink-sig", text="Contradiction for deep link",
@@ -1183,7 +1183,7 @@ def test_eval_track4_drawer_drift_deep_link_and_zero_new_mcp_tools(tmp_path, mon
         # Goals/work-routed canonical entity carries canonicalDrift too
         goal_id = _create_canonical(
             sdk, "Deep Link Goal", system="External Tracker", external_id="EXT-556",
-            object_kind="core:Goal",
+            object_kind="core:goal",
         )["id"]
         _attach_source_signal(
             sdk, goal_id, slug="deeplink-goal-sig", text="Goal contradiction",

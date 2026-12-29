@@ -548,7 +548,7 @@ def test_cache_declined_and_mixed_batch_writes_validate_positively(
             "entities": [
                 {"type": "object", "name": "Batch work", "objectKind": "core:WorkItem",
                  "ref": "bw"},
-                {"type": "object", "name": "Batch Meeting", "objectKind": "meeting",
+                {"type": "object", "name": "Batch Meeting", "objectKind": "core:goal",
                  "ref": "bm"},
             ],
             "points": [

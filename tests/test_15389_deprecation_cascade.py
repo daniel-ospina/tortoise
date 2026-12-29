@@ -60,7 +60,7 @@ class Lane:
         return self.object(name, "component")
 
     def api(self, name):
-        return self.object(name, "api")
+        return self.object(name, "component")
 
     def event(self, subject):
         return self.sdk.create_entity(

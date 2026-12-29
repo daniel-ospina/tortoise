@@ -1591,7 +1591,7 @@ class TestTheBundleValidationDoor:
         object_by_content = {
             "points": [{"content": "must-not-commit"}],
             "entities": [{"type": Lie("object"), "name": "ContentObject",
-                          "objectKind": "policy", "status": "superseded"}],
+                          "objectKind": "core:rule", "status": "superseded"}],
         }
         assert sdk._validate_bundle(object_by_content) == [], (
             "Phase 1 refused an :Object the writer files by content")
@@ -1599,7 +1599,7 @@ class TestTheBundleValidationDoor:
         renders_as_event = {
             "points": [{"content": "must-not-commit"}],
             "entities": [{"type": Reverse("object"), "name": "RenderOnly",
-                          "objectKind": "policy", "status": "superseded"}],
+                          "objectKind": "core:rule", "status": "superseded"}],
         }
         assert sdk._validate_bundle(renders_as_event) == [], (
             "Phase 1 refused an :Object because of a __str__ the writer never calls")
@@ -1627,7 +1627,7 @@ class TestTheBundleValidationDoor:
             "MATCH (n:Point) RETURN count(n)").result_set[0][0]
         bundle = {"points": [{"content": "writer-strip"}],
                   "entities": [{"type": LieStrip("object"), "name": "StripObj",
-                                "objectKind": "policy",
+                                "objectKind": "core:rule",
                                 "status": "superseded"}]}
         assert sdk._validate_bundle(bundle) == [], (
             "Phase 1 and the writer must read the same content")
@@ -1665,7 +1665,7 @@ class TestTheBundleValidationDoor:
               "subjectKind": "organization", "status": "dead"},
              "the Subject vocabulary arm: content 'subject', renders 'harmless'"),
             ({"type": Lie("object"), "name": "LieObject",
-              "objectKind": "policy", "status": "superseded"},
+              "objectKind": "core:rule", "status": "superseded"},
              "the Object/Event mint arm: content 'object', renders 'harmless'"),
         )
         # ⛔ The DEPTH the arm reads the status at is decided by the SAME
@@ -1779,7 +1779,7 @@ class TestTheBundleValidationDoor:
         """`:Object` has a lifecycle — its writer stores the value."""
         assert sdk._validate_bundle({
             "entities": [{"ref": "o1", "type": "object", "name": "PolicyV2",
-                          "objectKind": "policy", "status": "superseded"}],
+                          "objectKind": "core:rule", "status": "superseded"}],
         }) == []
 
     @pytest.mark.parametrize("label", ["object", "subject"])
@@ -1803,7 +1803,7 @@ class TestTheBundleValidationDoor:
         item = {"ref": "n1", "type": label, "name": "NullStatusItem",
                 "status": None}
         if label == "object":
-            item["objectKind"] = "policy"
+            item["objectKind"] = "core:rule"
         else:
             item["subjectKind"] = "organization"
         assert sdk._validate_bundle({"entities": [item]}) == [], (

@@ -77,6 +77,7 @@ from pathlib import Path
 
 import pytest
 
+from tortoise.exceptions import BundleValidationError
 from tortoise.kind_layers import (
     ENTITY_LAYERS,
     KIND_PROP,
@@ -875,8 +876,9 @@ def test_ingest_dedup_predicts_the_door_not_an_idealised_door(sdk):
         {"type": "object", "props": {"objectKind": " core:team "}},
     )):
         name = f"Ingest Refused {i}"
-        with pytest.raises(InvalidObjectKind):
+        with pytest.raises(BundleValidationError, match=r"Object creation refused.*core:team") as exc:
             sdk._ingest({"entities": [dict(raw, name=name)]})
+        assert [(v["section"], v["index"]) for v in exc.value.violations] == [("entities", 0)]
         assert _graph(sdk).query(
             "MATCH (n {name:$n}) RETURN count(n)",
             params={"n": name}).result_set[0][0] == 0

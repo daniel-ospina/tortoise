@@ -3334,11 +3334,11 @@ def test_17495_round26_exports_guards_canonical_and_internal_point(
     _graph_query(
         g,
         "MERGE (v:Object {id:$vid}) SET v.name='R26 Visible Guard', "
-        "v.canonical_name='r26 visible guard', v.objectKind='core:company', "
+        "v.canonical_name='r26 visible guard', v.objectKind='core:Object', "
         "v.status='live', v.never_merge_with=[$hid], "
         "v.createdAt='2026-12-01T00:00:00+00:00' "
         "MERGE (h:Object {id:$hid}) SET h.name='R26 Hidden Guard', "
-        "h.canonical_name='r26 hidden guard', h.objectKind='core:company', "
+        "h.canonical_name='r26 hidden guard', h.objectKind='core:Object', "
         "h.status='live', h.createdAt='2026-12-01T00:00:00+00:00'",
         {"vid": vis_obj, "hid": hidden_guard},
     )
@@ -3348,10 +3348,10 @@ def test_17495_round26_exports_guards_canonical_and_internal_point(
         assert "never_merge_with" not in ent
 
     surv = sdk.create_entity(
-        "object", "R26 Survivor 17495", objectKind="core:company",
+        "object", "R26 Survivor 17495", objectKind="core:Object",
     )["node"]["id"]
     cand = sdk.create_entity(
-        "object", "R26 Candidate 17495", objectKind="core:company",
+        "object", "R26 Candidate 17495", objectKind="core:Object",
     )["node"]["id"]
     _graph_query(
         g,
@@ -3390,7 +3390,7 @@ def test_17495_round26_exports_guards_canonical_and_internal_point(
         g,
         "MERGE (n:Object {id:$id}) SET n.name='R26 Canonical Entity', "
         "n.canonical_name='r26 canonical entity', "
-        "n.objectKind='core:company', n.status='live', "
+        "n.objectKind='core:Object', n.status='live', "
         "n.canonicalSystem='crm', n.externalId='R26-EXT-17495', "
         "n.officialState='{\"status\":\"open\"}', "
         "n.driftHealthCards=$cards, "
@@ -3508,7 +3508,7 @@ def test_17495_round27_wrapped_point_reads_canonical_sync_and_tag_alias(
 
     # ── apply_canonical_sync stamps canonical provenance and stays visible ──
     sync_obj = sdk.create_entity(
-        "object", "R27 Canonical Sync Target 17495", objectKind="core:company",
+        "object", "R27 Canonical Sync Target 17495", objectKind="core:Object",
     )["node"]["id"]
     apply_canonical_sync(
         sdk, str(sync_obj), [], system="External Tracker",
@@ -3703,7 +3703,7 @@ def test_17495_round28_terminal_dedup_canonical_creates_and_mcp_point(
 
     # One-sided canonical update keeps the visible binding addressable.
     obj_id = str(sdk.create_entity(
-        "object", "R28 Partial Canon Object 17495", objectKind="core:company",
+        "object", "R28 Partial Canon Object 17495", objectKind="core:Object",
         canonicalSystem="crm", externalId="R28-OLD-17495",
     )["node"]["id"])
     sdk.update_knowledge(obj_id, externalId="R28-NEW-17495")
@@ -3746,7 +3746,7 @@ def test_17495_round28_terminal_dedup_canonical_creates_and_mcp_point(
 
     # Scoped validation helpers do not leak hidden entity ids/existence.
     hidden_obj = sdk.create_entity(
-        "object", "R28 Hidden Name Holder 17495", objectKind="core:company",
+        "object", "R28 Hidden Name Holder 17495", objectKind="core:Object",
     )["node"]
     hidden_obj_id = str(hidden_obj["id"])
     with ep_visibility_scope(env["restricted_vis"]):
@@ -3851,7 +3851,7 @@ def test_17495_round28_terminal_dedup_canonical_creates_and_mcp_point(
     from tortoise.canonical_drift import read_visible_drift_state
     hyd_obj = str(sdk.create_entity(
         "object", "R28 Hydrate Drift Object 17495",
-        objectKind="core:company",
+        objectKind="core:Object",
     )["node"]["id"])
     _link_source_to_entity(sdk, env["public_url"], hyd_obj)
     sdk.update_knowledge(

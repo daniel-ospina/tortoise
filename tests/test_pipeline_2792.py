@@ -36,7 +36,7 @@ from tortoise import pipeline as P  # noqa: E402, RUF100
 from tortoise.pack_registry import PackRegistry  # noqa: E402, RUF100
 from tortoise.sdk import TortoiseSDK  # noqa: E402, RUF100
 
-KEY = "venture:deal"
+KEY = "core:goal"
 
 DECL = {
     "defaultStage": "stg_contact",

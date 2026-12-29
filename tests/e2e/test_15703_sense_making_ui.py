@@ -429,7 +429,8 @@ def test_sense_making_goal_cascade_decision_graph_readonly_xss_and_strict_csp(br
         expect(page.get_by_role("heading", name="Zero-downtime releases v2").first).to_be_visible(timeout=10_000)
 
         # Open Related on canvas, inspect Related card, promote to composer, and open History
-        page.get_by_role("button", name="Related (1)").click()
+        page.get_by_role("button", name="Related (2)").click()
+        expect(page.get_by_role("article", name="Checkout API")).to_be_visible()
         expect(page.get_by_role("article", name="Legacy runbook")).to_be_visible()
         page.get_by_role("article", name="Legacy runbook").click()
         page.get_by_role("button", name="Promote").click()
@@ -560,7 +561,8 @@ def test_sense_making_goal_cascade_decision_graph_readonly_xss_and_strict_csp(br
         # Switch to Data Model tab -> renders unpopulated conceptual schema map
         page.get_by_role("button", name="Data Model", exact=True).click()
         expect(page.get_by_label("Data Model reference map")).to_be_visible(timeout=15_000)
-        expect(page.get_by_role("article", name="Service")).to_be_visible()
+        expect(page.get_by_role("article", name="API", exact=True)).to_be_visible()
+        expect(page.get_by_role("article", name="Database", exact=True)).to_be_visible()
         expect(page.get_by_role("article", name="Team")).to_be_visible()
         bp_toolbar = page.locator(".sm-map-toolbar").bounding_box()
         assert bp_toolbar and bp_toolbar["height"] < 68, f"Toolbar wrapped on Data Model view: {bp_toolbar}"

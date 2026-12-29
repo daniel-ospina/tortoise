@@ -528,6 +528,7 @@ _DOORS: frozenset[str] = frozenset({
     "tortoise/hosted_api.py:create_object",
     "tortoise/hosted_api.py:create_subject",
     "tortoise/mining.py:ConversationMiner._emit_event",
+    "tortoise/sdk.py:TortoiseSDK._validate_object_create_kind",
     "tortoise/sdk.py:TortoiseSDK._apply_and_journal",
     "tortoise/sense_making_routes.py:_run_write",
     "tortoise/sdk.py:TortoiseSDK.create_entity",

@@ -7233,6 +7233,12 @@ def test_bundle_property_kind_refused_before_prefix(sdk_factory, monkeypatch, la
     _assert_blocked_bundle_kind(sdk_factory, monkeypatch, entity, prop)
 
 
+def test_bundle_undeclared_object_kind_refused_before_prefix(sdk_factory, monkeypatch):
+    # An installed namespace alone does not make the kind valid.
+    entity = dict(type="object", name="Unknown", objectKind="dev:undeclared")
+    _assert_blocked_bundle_kind(sdk_factory, monkeypatch, entity, "dev:undeclared")
+
+
 def _assert_blocked_bundle_kind(sdk_factory, monkeypatch, entity, prop):
     from tortoise import pack_state
     from tortoise.exceptions import BundleValidationError

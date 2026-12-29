@@ -1281,10 +1281,15 @@ def test_17676_product_has_part_declares_composition_and_alias_pairs():
 
 def test_17676_link_and_choice_set_accept_product_parts_and_refuse_undeclared(sdk):
     product = _obj(sdk, "Suite", "product-strategy:product")
+    # Existing architecture rows remain linkable after retirement from creation.
+    legacy = "obj-17676-legacy-module"
+    sdk._get_proj()._upsert_object({
+        "id": legacy, "name": "Legacy Module", "object_kind": "product-strategy:architecture",
+    })
     parts = [
         _obj(sdk, "Auth", "product-strategy:component"),
         _obj(sdk, "Auth API", "product-strategy:interface"),
-        _obj(sdk, "Legacy Module", "product-strategy:architecture"),
+        legacy,
         _obj(sdk, "CI", "core:workflow"),
     ]
     market = _obj(sdk, "SMB", "product-strategy:market")

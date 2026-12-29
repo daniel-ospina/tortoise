@@ -81776,7 +81776,9 @@ class TortoiseSDK:
         except Exception:  # noqa: BLE001, RUF100 — a refusal must never fail on this
             return set()
 
-    def _validate_object_create_kind(self, props: dict) -> str | None:
+    def _validate_object_create_kind(
+        self, props: dict, *, installed_provider: Callable[[], frozenset[str] | None] | None = None,
+    ) -> str | None:
         """Require a current Object kind before resolving or writing the entity."""
         from difflib import get_close_matches
 
@@ -81809,7 +81811,9 @@ class TortoiseSDK:
         matches = [item for slug, item in catalog.items()
                    if kind == slug or short_kind == slug.partition(":")[2].casefold()]
         core_match = len(matches) == 1 and matches[0].slug.startswith("core:")
-        approved = None if core_match else _installed_namespaces_for_gate(self)
+        approved = None
+        if not core_match:
+            approved = installed_provider() if installed_provider else _installed_namespaces_for_gate(self)
         refusal = self._unapproved_kind_refusal("objectKind", kind, approved)
         if refusal is not None:
             raise refusal
@@ -87261,13 +87265,17 @@ class TortoiseSDK:
                 _guard_exc,
             )
             _guard = None
+        # Bundle routing and validation must use the same installed-pack snapshot.
+        installed_provider = _dry_run.installed if _dry_run else None
         if _guard is not None and _guard.changed and declared_object_types:
             from .kind_layers import entity_route
 
             declared_kind = named_kind(declared_object_types.get("objectKind"))
             declared_kind = declared_kind or named_kind(declared_object_types.get("object_kind"))
             if entity_route(declared_kind) != "subject":
-                self._validate_object_create_kind(declared_object_types)
+                self._validate_object_create_kind(
+                    declared_object_types, installed_provider=installed_provider
+                )
         # ── #9964: the KIND decides the layer, then REPORT the disagreement ───
         # One authority answers which layer a kind is declared on; a kind that
         # belongs exclusively to the other entity layer ROUTES this write there
@@ -87396,7 +87404,9 @@ class TortoiseSDK:
                     raise ValueError("holdsRole needs a holder (a Subject id or name)")
                 prepared.role_holder = _role_holder
         if t == "object":
-            prepared.resolved_object_kind_id = self._validate_object_create_kind(props)
+            prepared.resolved_object_kind_id = self._validate_object_create_kind(
+                props, installed_provider=installed_provider
+            )
         if t in ("subject", "object"):
             prepared.payload = _entity_door_props(
                 f"{t}Kind", name, _with_folded_entity_name(name, dict(props))
