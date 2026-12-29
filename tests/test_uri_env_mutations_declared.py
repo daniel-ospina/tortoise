@@ -2241,15 +2241,15 @@ def _literal_items(node):
                 yield _literal_string(key), value
 
 
-def _mutation_name(call: ast.Call) -> str | None:
+def _mutation_name(call: ast.Call, *, keyword: str = "name") -> str | None:
     first = next(_positional_args(call.args), None)
     if first is not None:
         return _literal_string(first)
     for kw in call.keywords:
-        if kw.arg == "name":
+        if kw.arg == keyword:
             return _literal_string(kw.value)
         if kw.arg is None:
-            name = dict(_literal_items(kw.value)).get("name")
+            name = dict(_literal_items(kw.value)).get(keyword)
             if name is not None:
                 return _literal_string(name)
     return None
@@ -2266,11 +2266,12 @@ def _direct_environ_sites(src: str, node: ast.AST):
     if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
         if node.func.attr not in {"pop", "setdefault"}:
             return
-        first = next(_positional_args(node.args), None)
-        if first is None or _literal_string(first) != "TORTOISE_DB_URI":
+        if _mutation_name(node, keyword="key") != "TORTOISE_DB_URI":
             return
         targets = (node.func,)
-    elif isinstance(node, (ast.Assign, ast.Delete, ast.AnnAssign, ast.AugAssign)):
+    elif isinstance(node, (ast.Assign, ast.Delete, ast.AugAssign)) or (
+        isinstance(node, ast.AnnAssign) and node.value is not None
+    ):
         roots = node.targets if isinstance(node, (ast.Assign, ast.Delete)) else (node.target,)
         # A tuple can contain a direct target alongside unrelated names.
         targets = (
@@ -2419,6 +2420,10 @@ def test_landing_direct_environ_declarations(tmp_path):
         f"{pop}  # {allowed}",
         f"""os.environ.pop("TORTOISE_DB_URI", '{allowed}')""",
         f"{allowed}; {pop}",
+        'os.environ.pop(key="TORTOISE_DB_URI", default=None)',
+        'os.environ.setdefault(key="TORTOISE_DB_URI", value="other")',
+        'os.environ.pop(**{"key": "TORTOISE_DB_URI", "default": None})',
+        'os.environ.setdefault(**{"key": "TORTOISE_DB_URI", "value": "other"})',
         'other, os.environ["TORTOISE_DB_URI"] = values',
         'os.environ["TORTOISE_DB_URI"], a = "other", 1',
         'a, (os.environ["TORTOISE_DB_URI"], b) = 1, ("other", 2)',
@@ -2446,7 +2451,7 @@ def test_landing_direct_environ_declarations(tmp_path):
         assert rejected.returncode == 1, (mutation, rejected)
         assert "test_audit.py:2:" in rejected.stdout + rejected.stderr
 
-    audit.unlink()
+    audit.write_text('os.environ["TORTOISE_DB_URI"]: str')
     (tmp_path / "tests/test_hnsw_vector_index.py").write_text(f"_{pop}")
     clean = check()
     assert clean.returncode == 0, clean.stdout + clean.stderr
