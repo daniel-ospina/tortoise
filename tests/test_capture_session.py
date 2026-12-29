@@ -11408,6 +11408,49 @@ def test_backfill_maps_admission_refusals_and_journal_failure(consent_client, mo
     assert recover("gated3", execute=True, confirmed_server_fault=True) == "failed"
 
 
+def test_backfill_reconcile_requires_the_armed_record_to_land(monkeypatch):
+    """A retry whose armed record refuses the terminal row is not reconciled.
+
+    The journal append arm returns `True` for its own line, so a retry that
+    reads only that return reports `succeeded` and clears the owned error while
+    the armed record still refuses the terminal outcome (#17739 review R3).
+    """
+    from types import SimpleNamespace
+
+    from tortoise import capture_backfill, record_writer
+
+    monkeypatch.setattr(capture_backfill, "_provenance_ok",
+                        lambda api, proj, sid: True)
+    applied = record_writer.RecordWrite(
+        outcome=record_writer.RecordWriteOutcome.APPLIED, statements=1)
+    refused = record_writer._refused("plan_refused", None)
+    candidate = {"status": "succeeded", "capture_ok": True,
+                 "capture_extractor": "v2"}
+
+    def armed(outcome):
+        def emit(type_, **kwargs):
+            sink = kwargs.get("record_sink")
+            assert sink is not None
+            sink.append(outcome)
+            return True
+        return SimpleNamespace(_emit_event=emit,
+                               _pg_record_scope=lambda: ("org", "graph"))
+
+    assert capture_backfill._reconcile_succeeded(
+        None, armed(refused), None, "sid", candidate, True) is False
+    assert capture_backfill._reconcile_succeeded(
+        None, armed(applied), None, "sid", candidate, True) is True
+    # Unarmed record: the emit's own return is the only durable-store signal.
+    unarmed = SimpleNamespace(_emit_event=lambda type_, **kw: True,
+                              _pg_record_scope=lambda: None)
+    assert capture_backfill._reconcile_succeeded(
+        None, unarmed, None, "sid", candidate, True) is True
+    unarmed_false = SimpleNamespace(_emit_event=lambda type_, **kw: False,
+                                    _pg_record_scope=lambda: None)
+    assert capture_backfill._reconcile_succeeded(
+        None, unarmed_false, None, "sid", candidate, True) is False
+
+
 def test_capture_outcome_keeps_newer_error_and_refusal_clears_owner(consent_client, monkeypatch):
     import asyncio
     import hashlib
@@ -11516,6 +11559,7 @@ def test_backfill_recovery_reports_integer_redaction_count(consent_client, monke
 def test_backfill_recovery_does_not_reclip_stored_turns(consent_client, monkeypatch):
     import asyncio
 
+    import tortoise.sdk as sdk_mod
     from tortoise.capture_backfill import recover_session
     from tortoise.sdk import _CAPTURE_TURN_CAP
 
@@ -11527,6 +11571,28 @@ def test_backfill_recovery_does_not_reclip_stored_turns(consent_client, monkeypa
     def capture(*args, **kwargs):
         seen.append([dict(turn) for turn in args[1]])
         return original(*args, **kwargs)
+
+    # Every transcript the recovery derives (extractor, Source, quota estimate)
+    # is built from the windowed view, so an unclipped transcript proves the
+    # `clip_content` forward survived inside those helpers too.
+    transcripts = []
+    real_transcript = sdk_mod._session_llm_transcript
+
+    def transcript_spy(conversation, *args, **kwargs):
+        built = real_transcript(conversation, *args, **kwargs)
+        transcripts.append(built[0])
+        return built
+
+    # The v2 pipeline receives the extractor's own windowed view, so what
+    # reaches `extract_session_v2` proves the internal `clip_content` forward.
+    from tortoise import extractor_v2
+
+    extractor_inputs = []
+    real_v2 = extractor_v2.extract_session_v2
+
+    def v2_spy(model, conversation, *args, **kwargs):
+        extractor_inputs.append([dict(turn) for turn in conversation])
+        return real_v2(model, conversation, *args, **kwargs)
 
     # A stored turn redaction markup pushed past the window cap, plus a stored
     # body whose leading whitespace the serving inverse would strip.
@@ -11543,11 +11609,19 @@ def test_backfill_recovery_does_not_reclip_stored_turns(consent_client, monkeypa
         params={"c0": "[user] " + long_body,
                 "c1": "[assistant]   lead and trail  "})
     monkeypatch.setattr(TortoiseSDK, "_extract_session_v2", capture)
+    monkeypatch.setattr(sdk_mod, "_session_llm_transcript", transcript_spy)
+    monkeypatch.setattr(extractor_v2, "extract_session_v2", v2_spy)
     assert asyncio.run(recover_session(
         org, "grown", execute=True, confirmed_server_fault=True)) == "recovered"
     assert seen and seen[0][0]["content"] == long_body
     assert seen[0][0]["content"].endswith("A")
     assert seen[0][1]["content"] == "  lead and trail  "
+    assert transcripts
+    assert all("truncated:" not in t for t in transcripts)
+    assert any(long_body in t and "lead and trail" in t for t in transcripts)
+    assert extractor_inputs
+    assert extractor_inputs[0][0]["content"] == long_body
+    assert extractor_inputs[0][1]["content"] == "  lead and trail  "
 
 
 def test_backfill_recovery_keeps_stored_role_past_the_cap(
@@ -11568,6 +11642,15 @@ def test_backfill_recovery_keeps_stored_role_past_the_cap(
 
     # Redaction markup grew the stored role past the window cap; recovery must
     # re-extract the stored role whole, exactly as it keeps the stored body.
+    from tortoise import extractor_v2
+
+    extractor_roles = []
+    real_v2 = extractor_v2.extract_session_v2
+
+    def v2_spy(model, conversation, *args, **kwargs):
+        extractor_roles.append(conversation[0]["role"])
+        return real_v2(model, conversation, *args, **kwargs)
+
     long_role = "r" * (_CAPTURE_TURN_CAP + 8)
     graph.query(
         "MERGE (s:Session {id:'longrole'}) "
@@ -11578,9 +11661,35 @@ def test_backfill_recovery_keeps_stored_role_past_the_cap(
         "MERGE (s)-[:CONTAINS]->(p)",
         params={"c0": "[" + long_role + "] body TAIL"})
     monkeypatch.setattr(TortoiseSDK, "_extract_session_v2", capture)
+    monkeypatch.setattr(extractor_v2, "extract_session_v2", v2_spy)
     assert asyncio.run(recover_session(
         org, "longrole", execute=True, confirmed_server_fault=True)) == "recovered"
     assert seen and seen[0][0]["role"] == long_role
+    assert extractor_roles and extractor_roles[0] == long_role
+
+
+def test_recovery_terminal_session_record_requires_the_live_session_row():
+    """A delete ordered ahead of a recovery outcome wins in the record too.
+
+    `recovery_terminal` records the outcome of an EXISTING Session, so the
+    binding must prove the live `public.session` row still exists; an ordinary
+    capture creates that row and must not be gated on it (#17739 review R3).
+    """
+    from tortoise.record_projection import _session_binding_plan
+
+    def plan(record):
+        statements, _gate = _session_binding_plan(
+            "org-1", "graph-1", record, 5)
+        return statements, " ".join(statement.sql for statement in statements)
+
+    record = {"type": "SessionRecorded", "id": "s1", "capture_ok": True}
+    recovery_statements, recovery = plan({**record, "recovery_terminal": True})
+    _ordinary_statements, ordinary = plan(record)
+    guard = "EXISTS (SELECT 1 FROM public.session s"
+    assert guard in recovery
+    assert guard not in ordinary
+    assert any(tuple(stmt.params[-3:]) == ("org-1", "graph-1", "s1")
+               for stmt in recovery_statements)
 
 
 def test_backfill_recovery_runs_delete_race_sweep_and_keeps_receipt(

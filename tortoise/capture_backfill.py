@@ -8,7 +8,11 @@ from contextlib import closing
 
 from tortoise import record_read
 from tortoise.quota import MAX_SESSION_TURNS
-from tortoise.sdk import _CAPTURE_ROLE_PREFIX, _capture_turn_id
+from tortoise.sdk import (
+    _CAPTURE_ROLE_PREFIX,
+    _capture_record_landed,
+    _capture_turn_id,
+)
 
 
 def _stored_turn_parts(stored: str) -> tuple[str, str]:
@@ -184,9 +188,16 @@ def _reconcile_succeeded(api, sdk, proj, sid, candidate, execute) -> bool:
         return False
     if not execute:
         return True
+    sink: list = []
     emitted = sdk._emit_event(
-        "SessionRecorded", id=sid, capture_ok=candidate.get("capture_ok"),
+        "SessionRecorded", record_sink=sink, id=sid,
+        capture_ok=candidate.get("capture_ok"),
         capture_extractor=candidate.get("capture_extractor"), recovery_terminal=True)
+    # An ARMED record owns the live store, so the append arm's `True` (the
+    # journal line landed) is not durability evidence on its own: require the
+    # record's own verdict, the same criterion `_record_capture_outcome` uses.
+    if sdk._pg_record_scope() is not None:
+        return bool(sink) and _capture_record_landed(sink[0])
     return emitted is not False
 
 
