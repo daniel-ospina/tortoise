@@ -228,6 +228,30 @@ def test_storage_deferred_import_records_the_backlog_and_writes_no_receipt(
     assert "graph storage" in capsys.readouterr().err
 
 
+
+def test_a_queued_202_defers_without_a_receipt_or_priced_entry(places, tmp_path):
+    """P1: a 202 acceptance is not an imported receipt. Minting one would make
+    every later re-import skip the POST, while the queue may still drain into a
+    credit-paused store with no extraction."""
+    _, receipts = places
+    transcript = _transcript(tmp_path)
+    queued = {
+        "session_id": "imp_queued", "turns": 4, "extracted": 0, "points": [],
+        "extraction_mode": None, "errors": [], "warnings": [],
+        "extraction_outcome": "unknown",
+    }
+    with mock.patch("urllib.request.urlopen",
+                    _posting(lambda payload: queued)[0]):
+        rc = main._cmd_sessions_import(main.argparse.Namespace(
+            file=str(transcript), harness="pi", session_id="imp_queued"))
+
+    assert rc == 0
+    assert not (receipts / "imp_queued.json").exists(), \
+        "a queued 202 must not write an import receipt"
+    assert backlog.sessions() == [], \
+        "an unrecorded outcome must not be priced as a known deferral (#12362)"
+
+
 def test_summary_reports_all_three_states_with_cost(places):
     """not-processed / processed / declined — and the cost only counts what a
     run would still spend."""

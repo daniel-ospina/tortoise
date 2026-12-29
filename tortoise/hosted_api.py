@@ -4701,6 +4701,10 @@ async def _capture_intake_process_item(org: dict, key: str, item, slot: _Capture
 class _CaptureIncomplete(RuntimeError):
     """The capture path RETURNED — did not raise — with a non-clean receipt."""
 
+    def __init__(self, message: str, *, code: str = "partial_extraction") -> None:
+        super().__init__(message)
+        self.code = code
+
 
 class _CapturePaused(_CaptureIncomplete):
     """The capture stored its turns but extraction was paused by capacity/metering."""
@@ -4725,12 +4729,20 @@ def _capture_incomplete_receipt(verb: object) -> _CaptureIncomplete | None:
     the receipt is `status: ok` with no errors, but extraction did not run and
     the client has no copy to re-POST. Finishing the item would drop the turn's
     extraction permanently, so it must stay queued for a later retry.
+
+    A returned deferral (`credit-paused` / `m2-retry-deferred`) is the same
+    class: the turns were stored but no extraction ran, so deleting the row
+    would remove the only retry path left after the client dropped its copy.
     """
     if not isinstance(verb, dict):
         return None
     if verb.get("extraction_mode") == _CAPTURE_EXTRACTOR_LANE_PAUSED:
         reason = verb.get("processing_pause_reason")
         return _CapturePaused(f"extraction paused ({reason or 'processing-paused'})")
+    mode = verb.get("extraction_mode")
+    if mode in ("credit-paused", "m2-retry-deferred"):
+        return _CaptureIncomplete(
+            f"extraction deferred ({mode})", code=mode.replace("-", "_"))
     status = verb.get("status")
     errors = verb.get("errors") or []
     if status in (None, _STATUS_OK) and not errors:
@@ -4762,7 +4774,7 @@ def _capture_intake_failure_class(exc: BaseException) -> tuple[str, int | None]:
     if isinstance(exc, _CapturePaused):
         return "processing_paused", None
     if isinstance(exc, _CaptureIncomplete):
-        return "partial_extraction", None
+        return exc.code, None
     raw_status = getattr(exc, "status_code", None)
     status: int | None
     try:
@@ -32604,8 +32616,11 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
     # user-disabled cases can never drift apart.
     extract_enabled = _capture_extract_enabled(org, _onboard_state)
     from tortoise.credit_ledger import check_paid_capture, paid_cap_armed
-    credit_paused = (extract_enabled and not no_provider and paid_cap_armed()
+    _credit_pause = (extract_enabled and not no_provider and paid_cap_armed()
                      and await asyncio.to_thread(check_paid_capture, org["org_id"]))
+    credit_paused = bool(_credit_pause)
+    credit_pause_reason = (_credit_pause if isinstance(_credit_pause, str)
+                           else ("cap" if credit_paused else None))
     if credit_paused:
         extract_enabled = False  # reuse the retryable store-only lane
     store_only = no_provider or not extract_enabled
@@ -35442,6 +35457,8 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
                 # #14131) — the trigger for the in-conversation announcement (SKILL.md
                 # §8 copy contract; the wording renders from capture_disclosure.json, #3517).
                 "first_capture": bool(first_capture)}
+        if credit_paused and credit_pause_reason:
+            resp["credit_pause_reason"] = credit_pause_reason
         # #10180: NAME THE GRAPH THIS CAPTURE LANDED IN. A capture must be
         # answerable with "which graph did this land in?" — shown, never inferred
         # (the UX requirement on the issue), and it stopped being inferable once the

@@ -168,6 +168,24 @@ def test_an_unrecorded_outcome_never_retires_an_existing_deferral(places, tmp_pa
     assert "outcome not recorded yet" in err
 
 
+def test_a_confirmed_credit_pause_keeps_its_mode_after_a_504(
+        places, tmp_path, capsys):
+    """P2: a 504 followed by a confirmed credit-paused session must report
+    `credit-paused`, not fold into `no-provider`."""
+    transcript = _text_transcript(tmp_path)
+
+    def _detail(turns):
+        d = _served_detail(turns, extracted=0, outcome_known=True)
+        d["extraction"]["extractor"] = "credit-paused"
+        return d
+
+    rc = _run_capture(places, transcript, _detail)
+    err = capsys.readouterr().err
+    assert rc == 0
+    assert "Extraction: credit-paused" in err, err
+    assert "no-provider" not in err, err
+
+
 def test_the_wire_spelling_is_defined_once_and_the_cli_does_not_retype_it():
     """#12374 review (P2): the producer and the drain must share ONE spelling.
 

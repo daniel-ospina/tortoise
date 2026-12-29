@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import math
 import os
 from dataclasses import dataclass
 from threading import RLock
@@ -10,6 +11,9 @@ from threading import RLock
 INGEST = "capture_extraction"
 DIMENSIONS = (INGEST, "postgres_storage", "graph_storage")
 GRANTS = ("stripe_topup", "stripe_overage_sub", "comped_internal")
+PAUSE_CAP = "cap"
+PAUSE_BALANCE = "balance"
+PAUSE_UNAVAILABLE = "unavailable"
 
 
 def token_cost(tokens: int) -> int:
@@ -169,38 +173,67 @@ def paid_allowance(org):
     return limits["_extraction_token_allowance"]
 
 
-def extraction_budget(org, allowance, reading):
-    """Remaining included tokens plus spendable tokens at the published rate."""
+def _valid_used(value) -> bool:
+    return (isinstance(value, (int, float)) and not isinstance(value, bool)
+            and math.isfinite(value) and value >= 0)
+
+
+def _extraction_budget_and_state(org, allowance, reading):
     from tortoise.allowance_gate import ABSENT
 
     if reading is ABSENT:
-        return allowance
+        return allowance, "A_included"
     if reading is None or not reading.period_start:
         raise RuntimeError("missing metering window or usage")
-    used = int(reading.used)
+    used = getattr(reading, "used", None)
+    if not _valid_used(used):
+        raise ValueError("invalid measured usage")
+    used = int(used)
     summary = Ledger.hosted().summary(org, reading.period_start)
     verdict = evaluate(**summary, allowance=token_cost(allowance))
     # Largest n whose marginal floor((used + n) * 3/2) fits. An odd
     # overage count already carries half a microdollar into this increment.
     carry = max(0, used - allowance) % 2
-    return max(0, allowance - used) + (2 * verdict.available_microusd + 1 - carry) // 3
+    budget = max(0, allowance - used) + (2 * verdict.available_microusd + 1 - carry) // 3
+    return max(0, budget), verdict.state
+
+
+def extraction_budget(org, allowance, reading):
+    """Remaining included tokens plus spendable tokens at the published rate."""
+    budget, _state = _extraction_budget_and_state(org, allowance, reading)
+    return budget
 
 
 def check_paid_capture(org):
-    """Store-only on unavailable billing data. Never block the storage write."""
+    """Store-only on unavailable billing data. Never block the storage write.
+
+    Returns the pause reason (``cap``, ``balance`` or ``unavailable``), or
+    ``None`` when extraction may proceed. A meter fault is kept distinct from
+    an exhausted cap because the remedies differ.
+    """
     from tortoise.allowance_gate import ABSENT, _extraction_tokens
     from tortoise.supabase_control import is_supabase_enabled
 
     if not paid_cap_armed() or not is_supabase_enabled():
-        return False
+        return None
     try:
         allowance = paid_allowance(org)
         if allowance is None:
-            return False
+            return None
         reading = _extraction_tokens(org)
-        if reading is ABSENT or (reading is not None and reading.used < allowance):
-            return False
-        return not extraction_budget(org, allowance, reading)
+        if reading is ABSENT:
+            return None
+        if reading is None:
+            raise RuntimeError("missing credit usage")
+        used = getattr(reading, "used", None)
+        if not _valid_used(used):
+            raise ValueError("invalid measured usage")
+        if used < allowance:
+            return None
+        budget, state = _extraction_budget_and_state(org, allowance, reading)
+        if budget > 0:
+            return None
+        return PAUSE_CAP if state == "D_cap" else PAUSE_BALANCE
     except Exception:
         logging.getLogger(__name__).exception("paid extraction authorization unavailable")
-        return True
+        return PAUSE_UNAVAILABLE

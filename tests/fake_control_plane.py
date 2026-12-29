@@ -331,6 +331,10 @@ TIMESTAMPTZ_COLUMNS: set[tuple[str, str]] = {
     ("agent_grants", "revoked_at"),
     ("agent_grants", "updated_at"),
     ("oauth_access_tokens", "last_used_at"),
+    # #14245 (migration 20261229050000): the shared USD credit ledger and its
+    # per-attempt capture receipt.
+    ("credit_capture_receipts", "allowance_start"),
+    ("org_credit_ledger", "created_at"),
 }
 
 

@@ -11879,14 +11879,17 @@ def _session_post(api_key: str, api_url: str, *, org_id: str | None = None,
                 PENDING,
                 UNEXTRACTED,
                 confirm_capture,
+                extraction_mode,
             )
             from tortoise.session_verify import session_detail
 
             _route_headers = _destination_headers(org_id, graph_id)
+            _matched: dict = {}
             verdict = confirm_capture(
                 session_detail, api_url, api_key,
                 str(payload.get("session_id") or ""), turns,
-                headers=_route_headers or None)
+                headers=_route_headers or None,
+                on_match=_matched.update)
             if verdict in (FILED, PENDING, UNEXTRACTED):
                 # The spool's contract is TURN DURABILITY, so a confirmed
                 # capture terminalises on any of these three verdicts —
@@ -11906,8 +11909,7 @@ def _session_post(api_key: str, api_url: str, *, org_id: str | None = None,
                 # recorded a priced saved-backlog entry for work already done.
                 body: dict = {"confirmed": verdict}
                 if verdict == UNEXTRACTED:
-                    from tortoise.sdk import _CAPTURE_NO_PROVIDER_MODE
-                    body["extraction_mode"] = _CAPTURE_NO_PROVIDER_MODE
+                    body["extraction_mode"] = extraction_mode(_matched)
                 elif verdict == PENDING:
                     # ⛔ The WIRE SPELLING comes from `capture_spool`'s one
                     # definition (#12362): this body is read back by the drain
@@ -13979,6 +13981,22 @@ def _degraded_extraction(body) -> str | None:
     return None
 
 
+def _credit_pause_remedy(body) -> str:
+    """The action a credit pause asks for, from the server's own reason.
+
+    A meter-read fault is not a spending cap: recommending capacity there would
+    send the user to a purchase that cannot lift a fail-closed read error.
+    """
+    reason = body.get("credit_pause_reason") if isinstance(body, dict) else None
+    if reason == "unavailable":
+        return "retry this import once billing usage can be read."
+    if reason == "cap":
+        return "raise the spending cap, or wait for the next billing cycle."
+    if reason == "balance":
+        return "Add capacity"
+    return "retry this import once extraction can resume."
+
+
 def _deferral_reason(body) -> str | None:
     """WHY a 2xx stored the session without extracting — ``None`` if no KNOWN reason.
 
@@ -15314,6 +15332,13 @@ def _cmd_sessions_import(args) -> int:
         SESSION_DEFERRED_LANE,
     )
     _clear_capture_error(harness)
+    from tortoise.capture_spool import outcome_unrecorded
+    if outcome_unrecorded(result):
+        print("import deferred: outcome not recorded yet — the turns are STORED; "
+              "the server has not recorded whether extraction ran. No saved-"
+              "backlog deferral or import receipt was written; re-run this "
+              "import later.", file=_sys.stderr)
+        return 0
     _capture_mode = result.get("extraction_mode")
     _warns = result.get("warnings") or []
     # #4258/#4188: a store-only 2xx is DEFERRED in TWO shapes — the store-only
@@ -15370,7 +15395,7 @@ def _cmd_sessions_import(args) -> int:
             _remedy = ""
         elif _capture_mode == "credit-paused":
             _why = _capture_mode
-            _remedy = "Add capacity"
+            _remedy = _credit_pause_remedy(result)
         elif _setting_off and _keyless:
             _why = ("no LLM provider key, and extraction into memory is "
                     "turned OFF for this team (capture_extract)")

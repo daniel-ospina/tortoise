@@ -233,7 +233,7 @@ def test_subscription_pagination_and_recover_open_checkout(monkeypatch, wallet):
 
 
 def test_pause_is_deferred():
-    from tortoise.__main__ import _deferral_reason
+    from tortoise.__main__ import _credit_pause_remedy, _deferral_reason
     from tortoise.sdk import _capture_filing_block
 
     assert _deferral_reason({"extraction_mode": "credit-paused"}) == "credit-paused"
@@ -241,6 +241,35 @@ def test_pause_is_deferred():
         _capture_filing_block(None, "session", [], {"mode": "credit-paused"})["verdict"]
         == "not_applicable"
     )
+    assert "cap" in _credit_pause_remedy({"credit_pause_reason": "cap"})
+    assert "Add capacity" not in _credit_pause_remedy({"credit_pause_reason": "unavailable"})
+
+
+def test_pause_reason_distinguishes_cap_from_meter_fault(monkeypatch, wallet):
+    org = str(uuid4())
+    monkeypatch.setenv("TORTOISE_ARM_PAID_EXTRACTION_CAP", "1")
+    monkeypatch.setattr(sb, "is_supabase_enabled", lambda: True)
+    monkeypatch.setattr(
+        quota,
+        "resolve_org_limits",
+        lambda _: dict(tier="solo", _extraction_token_allowance=2500000),
+    )
+    monkeypatch.setattr(
+        metering,
+        "get_capture_usage",
+        lambda _: dict(measured=True, period_start="window", capture_tokens_total=2500000),
+    )
+    wallet.post(org, "comped_internal", 5_000_000, "grant", "test")
+    assert credit.check_paid_capture(org) is None
+    wallet.caps[(org, credit.INGEST)] = 0
+    assert credit.check_paid_capture(org) == "cap"
+    wallet.caps.clear()
+    monkeypatch.setattr(
+        metering,
+        "get_capture_usage",
+        lambda _: dict(measured=False, unmeasured_reason="unavailable"),
+    )
+    assert credit.check_paid_capture(org) == "unavailable"
 
 
 def test_paid_meter_uses_single_rpc(monkeypatch):
@@ -275,6 +304,8 @@ def test_paid_document_can_cross_allowance(monkeypatch, wallet):
     assert document_budget.remaining_document_tokens(org, limits) == 2501000
     usage.update(measured=True, capture_tokens_total=2499999)
     assert document_budget.remaining_document_tokens(org, limits) == 1001
+    usage.update(capture_tokens_total=-1)
+    assert document_budget.remaining_document_tokens(org, limits) == 0
 
 
 def test_annual_invoice_months_share_anchor(monkeypatch):

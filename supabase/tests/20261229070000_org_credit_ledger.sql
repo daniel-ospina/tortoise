@@ -28,6 +28,12 @@ begin
     end;
     assert public.credit_meter_capture(tenant,period::timestamptz,'2027-01-01',1,2,1,0,2,attempt)=1;
     assert public.credit_meter_capture(tenant,period::timestamptz,'2027-01-01',1,2,1,0,2,attempt)=0;
+    begin
+        perform public.credit_meter_capture(tenant,period::timestamptz,'2027-01-01',1,75,0,0,2,attempt);
+        raise exception 'conflicting receipt accepted';
+    exception when raise_exception then
+        if sqlerrm <> 'conflicting capture receipt' then raise; end if;
+    end;
     assert public.credit_meter_capture(tenant,period::timestamptz,'2027-01-01',1,1,0,0,2,gen_random_uuid())=2;
     insert into public.org_credit_caps values(tenant,dim,10);
     assert public.credit_meter_capture(tenant,period::timestamptz,'2027-01-01',1,20,0,0,2,gen_random_uuid())=7;

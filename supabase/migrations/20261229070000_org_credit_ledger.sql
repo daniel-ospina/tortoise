@@ -139,7 +139,18 @@ begin
     insert into public.credit_capture_receipts
         values(p_org,p_attempt,coalesce(p_month,p_period),p_input,p_output,p_calls,p_cost)
         on conflict do nothing;
-    if not found then return 0; end if;
+    if not found then
+        if not exists (
+            select 1 from public.credit_capture_receipts
+            where org_id=p_org and attempt=p_attempt
+              and (allowance_start,tokens_in,tokens_out,calls,cost_usd)
+                  is not distinct from
+                  (coalesce(p_month,p_period),p_input,p_output,p_calls,p_cost)
+        ) then
+            raise exception 'conflicting capture receipt';
+        end if;
+        return 0;
+    end if;
     perform public.metering_increment_capture_cost(p_org,p_period::timestamptz,p_end,
         p_calls,p_input,p_output,p_cost);
     if p_month is null then
