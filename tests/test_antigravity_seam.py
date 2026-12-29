@@ -3088,3 +3088,186 @@ def test_clear_capture_error_preserves_unrelated_transcript_failure(
         "antigravity", session_id="conv-a", observed_at_ns=newer_ns
     )
     assert not crumb_path.exists()
+
+
+def test_cross_harness_drain_respects_antigravity_default_idle_window(tmp_path):
+    """#17757 Codex R4 P1: an untargeted drain from another harness (e.g.
+    Claude SessionStart with `min_idle_seconds=0`) must still respect
+    Antigravity's per-entry 900s idle window, while targeted drains and
+    settled entries (>=900s) still file immediately."""
+    from datetime import datetime
+
+    from tortoise.capture_spool import (
+        PostOutcome,
+        Snapshot,
+        flush_spool,
+        read_spool_meta,
+        write_spool_entry,
+    )
+
+    root = tmp_path / "spool"
+    write_spool_entry(root, Snapshot(
+        session_id="ag-live-1",
+        turns=[{"role": "user", "content": "hi"}, {"role": "assistant", "content": "yo"}],
+        source="ag-live-1",
+        machine_id="m" * 64,
+        harness="antigravity",
+    ))
+    meta = read_spool_meta(root, "ag-live-1")
+    updated_ms = datetime.fromisoformat(
+        meta["updated_at"].replace("Z", "+00:00")
+    ).timestamp() * 1000.0
+    posts: list[dict] = []
+
+    def _ok_post(payload: dict) -> PostOutcome:
+        posts.append(payload)
+        return PostOutcome(ok=True, status=200, body={"extracted": 1})
+
+    # Untargeted Claude drain (min_idle_seconds=0.0) holds active Antigravity entry.
+    s_held = flush_spool(
+        root, _ok_post, now=updated_ms + 60_000.0, exclude_session_id="claude-live"
+    )
+    assert s_held.held_back == 1 and s_held.filed == 0 and posts == []
+
+    # Targeted final flush bypasses the idle floor immediately.
+    s_targeted = flush_spool(
+        root, _ok_post, now=updated_ms + 60_000.0, only_session_id="ag-live-1"
+    )
+    assert s_targeted.filed == 1 and len(posts) == 1
+
+    # Fresh entry aged >= 900s files on an untargeted Claude drain.
+    write_spool_entry(root, Snapshot(
+        session_id="ag-settled-1",
+        turns=[{"role": "user", "content": "done"}, {"role": "assistant", "content": "ok"}],
+        source="ag-settled-1",
+        machine_id="m" * 64,
+        harness="antigravity",
+    ))
+    meta2 = read_spool_meta(root, "ag-settled-1")
+    updated2_ms = datetime.fromisoformat(
+        meta2["updated_at"].replace("Z", "+00:00")
+    ).timestamp() * 1000.0
+    s_settled = flush_spool(
+        root, _ok_post, now=updated2_ms + 901_000.0, exclude_session_id="claude-live"
+    )
+    assert s_settled.filed == 1 and len(posts) == 2
+
+
+def test_stale_failure_writer_cannot_overwrite_newer_failure(
+        tmp_path, monkeypatch):
+    """#17757 Codex R4 P1: if writer A obtains an older timestamp before
+    writer B publishes a newer failure, A acquiring `breadcrumb_lock` second
+    must reject its stale write and leave B intact."""
+    import contextlib
+
+    import tortoise.__main__ as cli
+    import tortoise.hook_install as hi
+
+    home = tmp_path / "home"
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.delenv("TORTOISE_IMPORT_RECEIPT_DIR", raising=False)
+    crumb_path = hi.breadcrumb_file("antigravity", hi.KIND_CAPTURE_FAILURE)
+
+    orig_lock = hi.breadcrumb_lock
+    older_ns = 1_700_000_000_000_000_000
+    newer_ns = older_ns + 500_000
+    published = {"done": False}
+
+    @contextlib.contextmanager
+    def _interleave_newer_writer(harness: str):
+        if not published["done"]:
+            published["done"] = True
+            with orig_lock(harness):
+                crumb_path.parent.mkdir(parents=True, exist_ok=True)
+                crumb_path.write_text(json.dumps({
+                    "harness": harness,
+                    "detail": "newer failure B",
+                    "kind": hi.KIND_CAPTURE_FAILURE,
+                    "session_id": "conv-b",
+                    "recorded_at": "2026-12-29T00:00:00Z",
+                    "recorded_at_ns": newer_ns,
+                    "phase": "transcript",
+                }), encoding="utf-8")
+        with orig_lock(harness):
+            yield
+
+    monkeypatch.setattr(hi, "breadcrumb_lock", _interleave_newer_writer)
+    cli._record_capture_error(
+        "antigravity", "older failure A",
+        session_id="conv-a", phase="transcript", observed_at_ns=older_ns,
+    )
+    after = json.loads(crumb_path.read_text(encoding="utf-8"))
+    assert after["session_id"] == "conv-b", after
+    assert after["recorded_at_ns"] == newer_ns, after
+    assert after["detail"] == "newer failure B", after
+
+
+def test_concurrent_drain_before_recovery_stamp_does_not_strand_breadcrumb(
+        tmp_path, monkeypatch):
+    """#17757 Codex R4 P2: if a drain files the repaired snapshot AFTER
+    `_spool_transcript` read `already_filed=False` and BEFORE
+    `_mark_transcript_failure_recovered` acquires `breadcrumb_lock`, recovery
+    re-reads live spool meta under the lock, sees `_entry_is_filed == True`,
+    and unlinks the breadcrumb instead of stamping an already-filed key."""
+    from types import SimpleNamespace
+
+    import tortoise.__main__ as cli
+    import tortoise.capture_spool as spool
+    import tortoise.hook_install as hi
+
+    home = tmp_path / "home"
+    spool_root = tmp_path / "spool"
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.delenv("TORTOISE_IMPORT_RECEIPT_DIR", raising=False)
+    monkeypatch.setenv("TORTOISE_CAPTURE_SPOOL_DIR", str(spool_root))
+    monkeypatch.setattr(cli, "_project_routing_for_capture", lambda: None)
+    crumb_path = hi.breadcrumb_file("antigravity", hi.KIND_CAPTURE_FAILURE)
+
+    transcript = tmp_path / "race-recover.jsonl"
+    conv_id = "conv-recover-race"
+    transcript.write_text("{corrupt\n", encoding="utf-8")
+    assert cli._cmd_session_spool(SimpleNamespace(
+        file=str(transcript), harness="antigravity", session_id=conv_id, model=None
+    )) == 0
+    assert crumb_path.is_file()
+
+    transcript.write_text(_antigravity_turns(("Q1", "A1")), encoding="utf-8")
+    orig_mark = cli._mark_transcript_failure_recovered
+    drained = {"filed": 0}
+
+    def _drain_then_mark(*args, **kwargs):
+        s = spool.flush_spool(
+            spool_root,
+            lambda _p: spool.PostOutcome(ok=True, status=200, body={"extracted": 1}),
+            now=time.time() * 1000.0 + 1_000_000.0,
+        )
+        drained["filed"] += s.filed
+        # Drain ran before recovery stamped recovered_capture_key, so crumb survived.
+        assert crumb_path.is_file()
+        return orig_mark(*args, **kwargs)
+
+    monkeypatch.setattr(cli, "_mark_transcript_failure_recovered", _drain_then_mark)
+    assert cli._cmd_session_spool(SimpleNamespace(
+        file=str(transcript), harness="antigravity", session_id=conv_id, model=None
+    )) == 0
+    assert drained["filed"] == 1
+    assert not crumb_path.exists(), (
+        "recovery stamped an already-filed key and stranded the breadcrumb")
+
+
+def test_clear_capture_error_handles_invalid_utf8_breadcrumb(
+        tmp_path, monkeypatch):
+    """#17757 Codex R4 P2: invalid UTF-8 bytes in the breadcrumb file must
+    never raise `UnicodeDecodeError` out of `_clear_capture_error`."""
+    import tortoise.__main__ as cli
+    import tortoise.hook_install as hi
+
+    home = tmp_path / "home"
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.delenv("TORTOISE_IMPORT_RECEIPT_DIR", raising=False)
+    crumb_path = hi.breadcrumb_file("antigravity", hi.KIND_CAPTURE_FAILURE)
+    crumb_path.parent.mkdir(parents=True, exist_ok=True)
+    crumb_path.write_bytes(b"\xff")
+
+    cli._clear_capture_error("antigravity", session_id="a")
+    assert not crumb_path.exists()

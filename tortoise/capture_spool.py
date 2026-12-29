@@ -6484,6 +6484,14 @@ def _record_capture_status(root: Path, summary: FlushSummary, *,
 PostFn = Callable[[dict], PostOutcome]
 
 
+#: Per-harness minimum idle window enforced across ALL untargeted drains so
+#: another harness's SessionStart drain cannot prematurely file a still-active
+#: session (e.g. Claude draining the shared spool while Antigravity is live).
+HARNESS_DEFAULT_MIN_IDLE_SECONDS: dict[str, float] = {
+    "antigravity": 900.0,
+}
+
+
 def _normalise_min_idle_seconds(value: float) -> float:
     """Return a finite positive idle threshold in seconds, else 0.0 (disabled)."""
     if isinstance(value, bool) or not isinstance(value, (int, float)):
@@ -6505,7 +6513,10 @@ def _is_idle_held(meta: dict, *, now_ms: float,
     """
     if only_session_id:
         return False
-    threshold_s = _normalise_min_idle_seconds(min_idle_seconds)
+    harness_default = HARNESS_DEFAULT_MIN_IDLE_SECONDS.get(
+        _normalise_harness(meta.get("harness")), 0.0
+    )
+    threshold_s = max(_normalise_min_idle_seconds(min_idle_seconds), harness_default)
     if threshold_s <= 0.0:
         return False
     raw = meta.get("updated_at")
@@ -7253,13 +7264,6 @@ def _flush_one(root: Path, meta: dict, sid: str, summary: FlushSummary, post: Po
     outcome = post(payload)
     summary.outcomes[sid] = outcome
     if outcome.ok:
-        # The deferred session HAS now landed, so the machine-local "this
-        # harness lost its last capture" breadcrumb is no longer true. It was
-        # only ever cleared on a 2xx inside `sessions import`, which a
-        # spooled-then-drained session never takes — so a recovered capture
-        # left the breadcrumb standing (and `session verify` reading a failure
-        # that had already been resolved) (#4714 review).
-        _clear_breadcrumb_for(meta.get("harness"), sid, posted_key=posted_key)
         # #12379: the 2xx may be honest about the turns and silent about the
         # extraction — the server stored them and never recorded whether
         # extraction ran. FILING is right (the spool's contract is turn
@@ -7432,6 +7436,13 @@ def _flush_one(root: Path, meta: dict, sid: str, summary: FlushSummary, post: Po
             return
         # else: the posted content WAS filed; the entry keeps the newer turns
         # and stays unfiled, so they are re-posted next time.
+        #
+        # Clear the capture-failure breadcrumb AFTER the CAS `_write_meta` so
+        # `_mark_transcript_failure_recovered` (which re-reads spool meta under
+        # `breadcrumb_lock`) linearizes with `filed_key`: either recovery sees
+        # unfiled meta and stamps `recovered_capture_key` before this clear
+        # runs, or recovery sees `filed_key` already persisted and unlinks it.
+        _clear_breadcrumb_for(meta.get("harness"), sid, posted_key=posted_key)
         summary.filed += 1
         return
     if not may_keep_entry(outcome.status, outcome.detail):

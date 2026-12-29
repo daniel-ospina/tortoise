@@ -12246,9 +12246,10 @@ def _spool_transcript(args, api_url: str | None = None,
         )
         _meta = read_spool_meta(root, session_id)
         _cur_key = _meta.get("capture_key") if isinstance(_meta, dict) else None
+        _turns_digest = content_digest(turns)
         if (
             isinstance(_meta, dict)
-            and _meta.get("content_digest") == content_digest(turns)
+            and _meta.get("content_digest") == _turns_digest
             and not _meta.get("pending_digest")
             and _terminal_marker(_meta) is None
             and isinstance(_cur_key, str)
@@ -12260,6 +12261,8 @@ def _spool_transcript(args, api_url: str | None = None,
                 _cur_key,
                 already_filed=_entry_is_filed(_meta),
                 observed_at_ns=_transcript_observed_at_ns,
+                spool_root=root,
+                expected_digest=_turns_digest,
             )
     return {
         "rc": 0,
@@ -13865,7 +13868,8 @@ def _hook_run_json(harness: str, layout, root) -> dict | None:
 
 def _record_capture_error(harness: str, detail: str,
                           session_id: str | None = None,
-                          *, phase: str | None = None) -> None:
+                          *, phase: str | None = None,
+                          observed_at_ns: int | None = None) -> None:
     """Write the local capture-failure breadcrumb. Best-effort only — a
     breadcrumb write must never break the capture path it observes.
 
@@ -13883,6 +13887,11 @@ def _record_capture_error(harness: str, detail: str,
     import os as _os
     import threading as _threading
     import time
+    incoming_ns = (
+        observed_at_ns
+        if isinstance(observed_at_ns, int) and not isinstance(observed_at_ns, bool)
+        else time.time_ns()
+    )
     try:
         # INSIDE the guard on purpose: the derivation is FALLIBLE by contract
         # (`Path.home()` raises RuntimeError for `$HOME=~`/`~/x`), and this
@@ -13904,11 +13913,23 @@ def _record_capture_error(harness: str, detail: str,
             # record (#4714 review).
             "session_id": session_id,
             "recorded_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+            "recorded_at_ns": incoming_ns,
         }
         if phase is not None:
             payload["phase"] = phase
-            payload["recorded_at_ns"] = time.time_ns()
         with breadcrumb_lock(harness):
+            try:
+                existing = _json.loads(path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                existing = None
+            if isinstance(existing, dict):
+                existing_ns = existing.get("recorded_at_ns")
+                if (
+                    isinstance(existing_ns, int)
+                    and not isinstance(existing_ns, bool)
+                    and existing_ns > incoming_ns
+                ):
+                    return
             tmp = path.with_name(
                 f".{path.name}.{_os.getpid()}.{_threading.get_ident()}.tmp"
             )
@@ -13929,6 +13950,8 @@ def _mark_transcript_failure_recovered(
     *,
     already_filed: bool,
     observed_at_ns: int | None = None,
+    spool_root=None,
+    expected_digest: str | None = None,
 ) -> None:
     """Bind a recovered spool snapshot to a matching transcript-phase failure.
 
@@ -13936,7 +13959,10 @@ def _mark_transcript_failure_recovered(
     transcript-read/parse failure breadcrumb. Once a later valid snapshot lands
     in the spool, either unlink (if that exact snapshot is already filed) or
     stamp ``recovered_capture_key`` so only draining that key clears it. All
-    checks and mutations run under :func:`hook_install.breadcrumb_lock`.
+    checks and mutations run under :func:`hook_install.breadcrumb_lock`, and
+    when ``spool_root`` is supplied the entry's live filed state is re-read
+    inside the lock so a drain completing right before recovery cannot leave
+    a permanent breadcrumb behind.
     """
     import contextlib
     import json as _json
@@ -13970,7 +13996,27 @@ def _mark_transcript_failure_recovered(
                 and rec_ns > observed_at_ns
             ):
                 return
-            if already_filed:
+            is_filed = already_filed
+            if spool_root is not None:
+                from tortoise.capture_spool import (
+                    _entry_is_filed,
+                    _terminal_marker,
+                    read_spool_meta,
+                )
+                live_meta = read_spool_meta(spool_root, session_id)
+                if (
+                    not isinstance(live_meta, dict)
+                    or live_meta.get("pending_digest")
+                    or _terminal_marker(live_meta) is not None
+                    or live_meta.get("capture_key") != capture_key
+                    or (
+                        expected_digest is not None
+                        and live_meta.get("content_digest") != expected_digest
+                    )
+                ):
+                    return
+                is_filed = _entry_is_filed(live_meta)
+            if is_filed:
                 with contextlib.suppress(OSError):
                     path.unlink()
                 return
@@ -14015,10 +14061,13 @@ def _clear_capture_error(
                 raw = path.read_text(encoding="utf-8")
             except FileNotFoundError:
                 return
-            try:
-                record = _json.loads(raw)
-            except ValueError:
+            except UnicodeDecodeError:
                 record = None
+            else:
+                try:
+                    record = _json.loads(raw)
+                except ValueError:
+                    record = None
             if isinstance(record, dict) and record.get("phase") == "transcript":
                 if not session_id or record.get("session_id") != session_id:
                     return
@@ -14032,7 +14081,7 @@ def _clear_capture_error(
                     return
             with contextlib.suppress(OSError):
                 path.unlink()
-    except (OSError, RuntimeError):
+    except (OSError, RuntimeError, UnicodeDecodeError):
         return
 
 
