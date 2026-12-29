@@ -12058,6 +12058,19 @@ def _spool_transcript(args, api_url: str | None = None,
             # destination, so a later configured snapshot can bind it.
             _destination = None
     transcript_path = Path(args.file)
+    harness = getattr(args, "harness", None) or "claude"
+    _parser_harness = {"desktop": "claude-desktop"}.get(harness, harness)
+    _raw_sid = session_id_or_absent(getattr(args, "session_id", None))
+    from tortoise.session_import import (
+        PARSERS as _IMPORT_PARSERS,
+    )
+    from tortoise.session_import import (
+        parse_transcript as _parse_harness_transcript,
+    )
+    _use_import_parser = (
+        _parser_harness in _IMPORT_PARSERS
+        and _parser_harness not in ("hermes", "opencode")
+    )
     # NO `transcript_path.exists()` pre-check: `Path.exists()` RAISES
     # `PermissionError` when a parent directory lacks traverse permission (the
     # same class as the spool-ROOT bug), so the guard below was unreachable and
@@ -12067,6 +12080,12 @@ def _spool_transcript(args, api_url: str | None = None,
         text = transcript_path.read_text(encoding="utf-8")
     except FileNotFoundError:
         print(f"Transcript file not found: {args.file}", file=_sys.stderr)
+        if _use_import_parser:
+            _record_capture_error(
+                _parser_harness,
+                f"transcript file not found: {args.file}",
+                session_id=_raw_sid,
+            )
         return {"rc": 1}
     except (OSError, UnicodeDecodeError) as exc:
         # `session spool` documents "always exits 0" because it is the per-turn
@@ -12080,29 +12099,35 @@ def _spool_transcript(args, api_url: str | None = None,
             "reason": "transcript_unreadable",
             "detail": f"{args.file}: {exc}",
         })
+        if _use_import_parser:
+            _record_capture_error(
+                _parser_harness,
+                f"transcript unreadable: {args.file} ({exc})",
+                session_id=_raw_sid,
+            )
         return {"rc": 1}
 
-    harness = getattr(args, "harness", None) or "claude"
-    _parser_harness = {"desktop": "claude-desktop"}.get(harness, harness)
-    from tortoise.session_import import (
-        PARSERS as _IMPORT_PARSERS,
-    )
-    from tortoise.session_import import (
-        parse_transcript as _parse_harness_transcript,
-    )
     turns = []
-    if (_parser_harness in _IMPORT_PARSERS
-            and _parser_harness not in ("hermes", "opencode")):
+    if _use_import_parser:
         try:
             turns = _parse_harness_transcript(str(transcript_path), _parser_harness)
         except ValueError as exc:
             print(f"Transcript parse failed: {exc}", file=_sys.stderr)
+            _record_capture_error(
+                _parser_harness, f"parse failed: {exc}", session_id=_raw_sid
+            )
             return {"rc": 1}
     if not turns:
         turns = _parse_transcript(text)
 
     if not turns:
         print("No conversation turns found in transcript.", file=_sys.stderr)
+        if _use_import_parser:
+            _record_capture_error(
+                _parser_harness,
+                f"no conversation turns parsed from {transcript_path.name}",
+                session_id=_raw_sid,
+            )
         return {"rc": 1}
 
     # #3963: align the CLI leg with the server's legal window. The Pi leg caps
@@ -12132,6 +12157,12 @@ def _spool_transcript(args, api_url: str | None = None,
     turns = conversational
     if not turns:
         print("No user/assistant turns found in transcript.", file=_sys.stderr)
+        if _use_import_parser:
+            _record_capture_error(
+                _parser_harness,
+                f"no conversation turns parsed from {transcript_path.name}",
+                session_id=_raw_sid,
+            )
         return {"rc": 1}
     turns, dropped = window_turns(turns)
     if dropped:

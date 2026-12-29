@@ -2523,21 +2523,28 @@ def test_growing_antigravity_transcript_spools_under_one_id_with_and_without_con
         monkeypatch.setenv("TORTOISE_CAPTURE_SPOOL_DIR", str(spool_root))
         monkeypatch.setattr(cli, "_project_routing_for_capture", lambda: None)
 
-        records: list[dict] = []
+        compact_records: list[dict] = []
+        full_records: list[dict] = []
         for turn_idx in (1, 2, 3):
-            records.append({
+            user_rec = {
                 "type": "USER_INPUT",
                 "content": f"<USER_REQUEST>\nQuestion {turn_idx}\n</USER_REQUEST>",
-            })
-            records.append({
+            }
+            compact_records.append(user_rec)
+            compact_records.append({
                 "type": "PLANNER_RESPONSE",
-                "content": f"Full answer {turn_idx}",
+                "content": f"Truncated answer {turn_idx}...",
+                "truncated_fields": ["content"],
+            })
+            full_records.append(user_rec)
+            full_records.append({
+                "type": "PLANNER_RESPONSE",
+                "content": f"Full complete answer {turn_idx} with tail",
             })
             transcript.write_text(
-                "\n".join(json.dumps(r) for r in records) + "\n", encoding="utf-8")
-            # Compact stub truncated vs full sibling; parser must pick full sibling.
+                "\n".join(json.dumps(r) for r in compact_records) + "\n", encoding="utf-8")
             full_transcript.write_text(
-                "\n".join(json.dumps(r) for r in records) + "\n", encoding="utf-8")
+                "\n".join(json.dumps(r) for r in full_records) + "\n", encoding="utf-8")
             rc = cli._cmd_session_spool(SimpleNamespace(
                 file=str(transcript),
                 harness="antigravity",
@@ -2556,11 +2563,12 @@ def test_growing_antigravity_transcript_spools_under_one_id_with_and_without_con
             assert not sid.startswith("imp_"), sid
         turns = read_spool_turns(spool_root, sid)
         assert len(turns) == 6, turns
-        assert [t["content"] for t in turns] == [
-            "Question 1", "Full answer 1",
-            "Question 2", "Full answer 2",
-            "Question 3", "Full answer 3",
+        expected_contents = [
+            "Question 1", "Full complete answer 1 with tail",
+            "Question 2", "Full complete answer 2 with tail",
+            "Question 3", "Full complete answer 3 with tail",
         ]
+        assert [t["content"] for t in turns] == expected_contents
 
         posts: list[dict] = []
 
@@ -2575,6 +2583,7 @@ def test_growing_antigravity_transcript_spools_under_one_id_with_and_without_con
         )
         assert summary.filed == 1 and len(posts) == 1
         assert len(posts[0]["conversation"]) == 6
+        assert [t["content"] for t in posts[0]["conversation"]] == expected_contents
 
 
 def test_spool_transcript_desktop_alias_and_plain_fallback_and_value_error(
@@ -2646,3 +2655,53 @@ def test_session_start_drain_omits_exclude_without_conv_id(tmp_path):
     assert "--min-idle-seconds" in drain_argv, drain_argv
     assert drain_argv[drain_argv.index("--min-idle-seconds") + 1] == "900", drain_argv
     assert "--exclude-session-id" not in drain_argv, drain_argv
+
+
+def test_stop_hook_malformed_transcript_writes_capture_failure_breadcrumb_end_to_end(
+        tmp_path):
+    """#17757 Codex R1 P1: running the real `STOP_HOOK` against the real
+    `tortoise` CLI with a readable malformed JSONL transcript must keep exit 0
+    and `{"decision": "allow"}` while recording a `capture-failure` breadcrumb
+    instead of disappearing silently."""
+    home = tmp_path / "home"
+    (home / "tmp").mkdir(parents=True)
+    spool_root = tmp_path / "spool"
+    bad_transcript = tmp_path / "transcript.jsonl"
+    bad_transcript.write_text("{not valid json\njust garbage\n", encoding="utf-8")
+
+    # Symlink the worktree's `tortoise/` package + Python interpreter WITHOUT
+    # `.venv/bin/tortoise`: a linked worktree shares an editable `.venv` whose
+    # console script imports the hub checkout instead of `REPO_ROOT`.
+    checkout = tmp_path / "checkout"
+    checkout.mkdir()
+    (checkout / "tortoise").symlink_to(REPO_ROOT / "tortoise")
+    (checkout / ".venv" / "bin").mkdir(parents=True)
+    (checkout / ".venv" / "bin" / "python").symlink_to(sys.executable)
+
+    bindir = _bare_tool_path(tmp_path / "bin")
+    env = {
+        "HOME": str(home),
+        "PATH": str(bindir),
+        "PYTHON_BIN": sys.executable,
+        "TORTOISE_SRC_DIR": str(checkout),
+        "TORTOISE_CAPTURE_SPOOL_DIR": str(spool_root),
+        "TMPDIR": str(home / "tmp"),
+    }
+    proc = subprocess.run(
+        ["/bin/bash", str(STOP_HOOK)],
+        input=_stop_payload(bad_transcript, conversation_id="conv-malformed-1"),
+        text=True, capture_output=True, env=env, timeout=30,
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert json.loads(proc.stdout) == {"decision": "allow"}
+    _wait_for(bindir / "nohup.log", "NOHUP-DONE")
+
+    crumb_path = home / ".tortoise" / "capture-errors" / "antigravity.json"
+    assert crumb_path.is_file(), (
+        "malformed Antigravity transcript under Stop hook must leave a "
+        "capture-failure breadcrumb, not silence")
+    crumb = json.loads(crumb_path.read_text(encoding="utf-8"))
+    assert crumb["kind"] == "capture-failure", crumb
+    assert crumb["harness"] == "antigravity", crumb
+    assert crumb["session_id"] == "conv-malformed-1", crumb
+    assert "no conversation turns parsed" in crumb["detail"], crumb
