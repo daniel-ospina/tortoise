@@ -107,12 +107,13 @@ load-bearing and CI fails if it regresses.
 
 `baselines/main.json` (llm product lane) and `baselines/m2.json`
 (deterministic echo lane — the CI can-fail gate, byte-reproducible PASS at
-clean replay).  `m2.json` carries `config.reflex: "graded"` (#8125).
-`main.json` still carries `reflex: "null"`: it holds the last llm-lane
-number measured under the config that measured it, and re-blessing it needs
-a keyed product-lane run — until then a llm-posture run reports
-INCONCLUSIVE (`origin=config_mismatch`), which is honest, not a pass
-(follow-up: #9082).  Bless only at a CLEAN COMMITTED head (a receipt pinning a
+clean replay).  Both carry `config.reflex: "graded"` (#8125): `m2.json` is
+the deterministic CI lane, and `main.json` was re-blessed with a keyed
+product-lane run (receipt `w3h-w3h-22296d2f59c6.json`, commit `774c8372` —
+real DeepSeek extraction over the 15-session BPRE corpus, graded reflex over
+EP-warmed cells).  LLM-lane jitter is disclosed in the baseline history; a
+keyed re-run compares directionally against this snapshot.  Bless only at a
+CLEAN COMMITTED head (a receipt pinning a
 pre-runner commit is rejected in review); every publish needs a
 justification naming the failure class; `--bless-corpus` (fixture/gold
 regeneration) and `--bless-protocol` (judge/reflex re-pin) are the

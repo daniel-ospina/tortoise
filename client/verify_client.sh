@@ -108,6 +108,14 @@ assert c.__file__.startswith(os.environ['VENV']), f'not from venv wheel: {c.__fi
 print('OK  import tortoise_client ->', c.__version__)
 "
 
+echo "== Gate 1a: installed console script tortoise-mcp-bridge (#17674) =="
+if [[ ! -x "$VENV/bin/tortoise-mcp-bridge" ]]; then
+    echo "FAIL tortoise-mcp-bridge console script missing or not executable in $VENV/bin" >&2
+    exit 1
+fi
+HOME="$NEUTRAL" PATH="$VENV/bin" tortoise-mcp-bridge </dev/null
+echo "OK  tortoise-mcp-bridge console script starts and exits cleanly on EOF"
+
 echo "== Gate 1b: the declared transport can DRIVE the driver (#15310) =="
 # Gate 1 above proves `import tortoise.mcp_client` works, and that import touches
 # NO part of the fastmcp client surface (mcp_client imports fastmcp lazily). So a

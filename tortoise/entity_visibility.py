@@ -129,6 +129,11 @@ def _external_id_key(provider: object, external_id: object) -> tuple[str, str]:
     return (str(provider or "").strip().lower(), str(external_id or "").strip())
 
 
+def _alias_sources(entry: Mapping) -> object:
+    # Legacy provenance only applies when the canonical field is absent.
+    return entry["sources"] if "sources" in entry else entry.get("scope_ids")
+
+
 def parse_alias_sources(raw: object) -> list[dict[str, Any]]:
     """Decode ``aliasSources`` (JSON list of ``{alias, sources}`` records)."""
     parsed = _load_json(raw)
@@ -146,9 +151,61 @@ def parse_alias_sources(raw: object) -> list[dict[str, Any]]:
                 continue
             records.append({
                 "alias": alias,
-                "sources": _as_str_list(item.get("sources") or item.get("scope_ids")),
+                "sources": _as_str_list(_alias_sources(item)),
             })
     return records
+
+
+def cold_search_props_readable(label: str, props: object, *, require_sources: bool = True) -> bool:
+    """Can a scoped search verify this record without losing malformed fields?
+
+    The payload filter intentionally tolerates legacy formats and discards
+    unreadable entries. Search must distinguish that loss from a private alias
+    with readable sources, before either can reach scoring (#17671).
+    """
+    field = "content" if label == "Point" else "name"
+    # An explicit empty Point body can match a quote, search key or alias.
+    if not isinstance(props, dict) or not isinstance(props.get(field), str):
+        return False
+    for key in ("name", "canonical_name", "content", "title", "_aliasText"):
+        if props.get(key) is not None and not isinstance(props[key], str):
+            return False
+    aliases = props.get("aliases")
+    if isinstance(aliases, str):
+        aliases = [aliases] if aliases else []
+    if aliases is None:
+        aliases = []
+    if not isinstance(aliases, list) or not all(isinstance(a, str) and a.strip() for a in aliases):
+        return False
+    if props.get("_aliasText") and not aliases:
+        return False
+    raw = props.get(ALIAS_SOURCE_PROP)
+    if raw is None:
+        # Manual Point aliases need no source proof when every ID is readable.
+        return not aliases or not require_sources
+    parsed = _load_json(raw)
+    # Accept the same legacy map and scope_ids spellings as parse_alias_sources.
+    if isinstance(parsed, Mapping):
+        parsed = [{"alias": a, "sources": s} for a, s in parsed.items()]
+    if not isinstance(parsed, list):
+        return False
+    keys = set()
+    for item in parsed:
+        if not isinstance(item, Mapping):
+            return False
+        alias = item.get("alias")
+        if not isinstance(alias, str) or not alias.strip():
+            return False
+        sources = _alias_sources(item)
+        if isinstance(sources, str):
+            sources = [sources]
+        # A failed provenance lookup can persist an empty source list.
+        if not isinstance(sources, list) or not sources or not all(isinstance(s, str) and s.strip() for s in sources):
+            return False
+        keys.add(alias_key(alias))
+    # A merge can keep older aliases without adding provenance for them.
+    # The payload filter withholds those spellings individually (#17495).
+    return len(keys) == len(parsed) and (not aliases or any(alias_key(a) in keys for a in aliases))
 
 
 def parse_external_id_sources(raw: object) -> list[dict[str, Any]]:

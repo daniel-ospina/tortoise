@@ -3260,14 +3260,22 @@ class RecordWriter:
             # every read borrow; see `_park_connection`). What bounds the parked
             # transaction, and with it the AccessShareLock an INTRANS handle would
             # otherwise hold indefinitely, is
-            # IDLE_IN_TRANSACTION_TIMEOUT_SECONDS on the server side.
+            # IDLE_IN_TRANSACTION_TIMEOUT_SECONDS on the server side. A retryable
+            # turn write is different: an abort between batches can leave earlier
+            # row locks live. Discard that backend before the whole-write retry
+            # so another journal writer need not wait for a pool borrow (#17162).
             # An INJECTED connection is never touched — it is the caller's.
             if opened is not None:
                 # A close failure must not mask the cause — the write failure is
                 # what the caller has to report, and a close that raised would
                 # replace it with a less informative error.
                 with contextlib.suppress(Exception):
-                    opened.close()
+                    if (any(r.get("type") == record_projection.TURNS_RECORD_TYPE
+                            for r in records)
+                            and _retryable_cause(exc) is not None):
+                        discard_connection(opened)
+                    else:
+                        opened.close()
             raise RecordWriteError(
                 f"the record write failed after {len(records)} journal "
                 f"record(s) were materialized from position {first_seq} "
@@ -3334,6 +3342,7 @@ class RecordWriter:
             first_seq=watermark_first,
             n_records=len(records),
             position=position,
+            recovery_deadline=getattr(report, "_turn_recovery_deadline", None),
         )
 
         return RecordWrite(
@@ -3358,6 +3367,7 @@ def _measure_written_bytes(
     first_seq: int,
     n_records: int,
     position: bool,
+    recovery_deadline: float | None = None,
 ) -> postgres_bytes.WrittenRows | None:
     """Measure the STORED bytes of the rows this write just created (#12762).
 
@@ -3403,11 +3413,16 @@ def _measure_written_bytes(
     if not position or n_records <= 0:
         return None
     try:
+        options = {}
+        if recovery_deadline is not None:
+            options["prepare"] = lambda cur: record_projection._prepare_turn_meter(
+                cur, recovery_deadline)
         return postgres_bytes.measure_written_rows(
             conn,
             org_id=org_id,
             graph_id=graph_id,
             seqs=range(first_seq, first_seq + n_records),
+            **options,
         )
     except Exception:  # never fail a write for a meter
         _logger.debug(
