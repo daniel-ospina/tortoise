@@ -1571,8 +1571,10 @@ def _journal(path: Path):
 
 
 @pytestmark_live
-@pytest.mark.parametrize("stall", [None, "read", "probe"])
-def test_recovery_meter_restores_caller_timeout(monkeypatch, record_schema, stall):
+@pytest.mark.parametrize(("stall", "seconds"), [
+    (None, 0.2), ("read", 0.2), ("probe", 0.2), (None, 2.0),
+])
+def test_recovery_meter_restores_caller_timeout(monkeypatch, record_schema, stall, seconds):
     import time
 
     from tortoise import postgres_bytes, record_projection
@@ -1609,12 +1611,15 @@ def test_recovery_meter_restores_caller_timeout(monkeypatch, record_schema, stal
             cur.execute("SET LOCAL statement_timeout = '5s'")
             measured = rw._measure_written_bytes(
                 conn, org_id=live.org, graph_id=live.graph, first_seq=1, n_records=1,
-                position=True, recovery_deadline=time.monotonic() + 0.2)
+                position=True, recovery_deadline=time.monotonic() + seconds)
             assert (measured is None) == (stall is not None)
             assert cancelled == ([stall] if stall else [])
             assert list(budgets) == (["probe"] if stall == "probe" else ["probe", "read"])
-            assert all(0 < ms <= 200 for ms in budgets.values())
-            if stall is None:
+            if seconds == 2.0:
+                assert list(budgets.values()) == [250, 250]
+            else:
+                assert all(0 < ms <= 200 for ms in budgets.values())
+            if stall is None and seconds == 0.2:
                 assert budgets["read"] <= budgets["probe"] - 45
             cur.execute("SHOW statement_timeout")
             assert cur.fetchone() == ("5s",)
@@ -1657,13 +1662,15 @@ def test_first_singleton_retry_respects_both_timeouts(monkeypatch, record_schema
 
 
 @pytestmark_live
-@pytest.mark.parametrize(("competitor", "count", "slow_meter"), [
-    ("PointRevised", 5, False), ("TurnsRecorded", 5, False), ("PointRevised", 6, False),
-    ("PointRevised", 446, False), ("TurnsRecorded", 446, False),
-    pytest.param("PointRevised", 5, True, id="late-writer-during-meter"),
+@pytest.mark.parametrize(("competitor", "count", "stall"), [
+    ("PointRevised", 5, None), ("TurnsRecorded", 5, None), ("PointRevised", 6, None),
+    ("PointRevised", 446, None), ("TurnsRecorded", 446, None),
+    pytest.param("PointRevised", 5, "meter", id="late-writer-during-meter"),
+    pytest.param("PointRevised", 5, "initial", id="stalled-initial-probe"),
+    pytest.param("PointRevised", 5, "replay", id="stalled-replay-probe"),
 ])
 def test_singleton_timeout_releases_earlier_turn_locks(
-        monkeypatch, record_schema, tmp_path, competitor, count, slow_meter):
+        monkeypatch, record_schema, tmp_path, competitor, count, stall):
     """#17162 — a second 5s attempt under the same locks starves a live writer."""
     import time
     from concurrent.futures import ThreadPoolExecutor
@@ -1699,14 +1706,24 @@ def test_singleton_timeout_releases_earlier_turn_locks(
         # 4 -> 2 -> 1 at t80. Start the competitor at t120, about one second
         # into the slow singleton tail, after both initial probes missed it.
         delays = {carrier["turns"][80]["id"]: iter((5.2, 5.2, 5.2, 0))}
+    slow_meter = stall == "meter"
+    if stall == "replay":
+        delays = {last: iter((5.3, 4.1))}
     if slow_meter:
         delays = {first: iter((2.0,)), last: iter((5.4, 1.2))}
     worker = threading.local()
     meter_reads = []
+    probes = []
 
     class SlowTail(psycopg2.extensions.cursor):
         def execute(self, sql, params=None):
             metered = slow_meter and getattr(worker, "carrier", False)
+            if stall in ("initial", "replay") and sql == record_projection._TURN_LOCK_WAITER_SQL:
+                super().execute("SELECT setting::int FROM pg_settings "
+                                "WHERE name = 'statement_timeout'")
+                probes.append(self.fetchone()[0])
+                if len(probes) == (1 if stall == "initial" else 3):
+                    super().execute("SELECT pg_sleep(3.9)")
             if metered and sql == record_projection.ALLOCATION_SQL:
                 sql = sql.replace("CROSS JOIN allocated",
                                   "CROSS JOIN allocated CROSS JOIN pg_sleep(4.2)")
@@ -1719,9 +1736,14 @@ def test_singleton_timeout_releases_earlier_turn_locks(
                     locked.set()
                 for key, waits in delays.items():
                     if key in params:
-                        if not late and not slow_meter:
-                            locked.set()
                         delay = next(waits, 0)
+                        if stall == "replay":
+                            if delay == 4.1:  # arrive after the two initial samples
+                                locked.set()
+                        elif not late and not slow_meter:
+                            locked.set()
+                            if stall == "initial" and delay == 5.3:
+                                super().execute("SELECT pg_sleep(1)")
                 if delay:
                     sql = sql.replace("%s", f"(SELECT %s FROM pg_sleep({delay}))", 1)
             try:
@@ -1758,6 +1780,8 @@ def test_singleton_timeout_releases_earlier_turn_locks(
             recovered = recovering.result(timeout=30)
         for result in (concurrent, recovered):
             assert result.applied and not result.appended, result
+        if stall in ("initial", "replay"):
+            assert probes == [250] * (1 if stall == "initial" else 3)
         if slow_meter:
             assert not meter_reads, "the revision was waiting before measurement"
         assert _counter_and_rows(live.admin, *tenant) == ((4, "active"), [1, 2, 3, 4])

@@ -13465,52 +13465,47 @@ class _TurnRecovery:
     cause: Exception
     # Leave headroom within the competing writer's 3 x 2.5s lock waits.
     deadline: float = field(default_factory=lambda: time.monotonic() + 6.0)
-    next_probe: float = field(default_factory=lambda: time.monotonic() + _TURN_PROBE_INTERVAL)
+    next_probe: float = 0.0
     original_timeout: str | None = None
+
+    def _probe(self, cursor: Any) -> bool:
+        """Bound inspection itself, including both samples before the retry."""
+        budget = int(min(_TURN_PROBE_INTERVAL, self.deadline - time.monotonic()) * 1000)
+        if budget <= 0:
+            return False
+        previous = _tighten_turn_timeout(cursor, budget)
+        if self.original_timeout is None:
+            self.original_timeout = previous
+        cursor.execute(_TURN_LOCK_WAITER_SQL)
+        return cursor.fetchone() is None
 
     def check(self, cursor: Any) -> None:
         now = time.monotonic()
         if now >= self.deadline:
             raise self.error from self.cause
-        probe = now >= self.next_probe
-        # The first retry needs its SQL bound even before the next lock poll.
-        if not probe and self.original_timeout is not None:
+        if self.original_timeout is not None and now < self.next_probe:
             return
         try:
-            waiting = False
-            if probe:
-                self.next_probe = now + _TURN_PROBE_INTERVAL
-                cursor.execute(_TURN_LOCK_WAITER_SQL)
-                waiting = cursor.fetchone() is not None
-            # A statement can start just before the next probe. Reserve that
-            # interval and never lengthen an existing shorter timeout.
-            remaining = int((self.deadline - time.monotonic() - _TURN_PROBE_INTERVAL) * 1000)
-            if not waiting and remaining > 0:
-                previous = _tighten_turn_timeout(cursor, remaining)
-                if self.original_timeout is None:
-                    self.original_timeout = previous
+            # A writer can be between lock waits. Sample again beyond its
+            # 100ms backoff before retaining locks for another statement.
+            initial = self.original_timeout is None
+            clear = self._probe(cursor)
+            if initial and clear:
+                time.sleep(0.15)
+                clear = self._probe(cursor)
+            # Charge both samples and the backoff to the same deadline. Leave
+            # room for a statement starting just before the next sample.
+            self.next_probe = time.monotonic() + _TURN_PROBE_INTERVAL
+            remaining = int((self.deadline - self.next_probe) * 1000)
+            if clear and remaining > 0 and self.original_timeout is not None:
+                # pg_settings reports milliseconds, with zero meaning unlimited.
+                original_ms = int(self.original_timeout)
+                cursor.execute("SELECT set_config('statement_timeout', %s, true)",
+                               (str(min(original_ms or remaining, remaining)),))
                 return
         except Exception:
             _LOGGER.warning("cannot bound turn recovery — retrying whole write")
         raise self.error from self.cause
-
-
-def _turn_retry_would_block_writer(cursor: Any) -> bool:
-    """Yield to writers waiting on earlier batches, including between attempts."""
-    # After a 5s timeout a writer may already have spent two 2.5s lock waits.
-    # Sample again beyond its 100ms second backoff before retaining the locks
-    # for another full statement. Only a singleton timeout pays this cost.
-    try:
-        cursor.execute(_TURN_LOCK_WAITER_SQL)
-        if cursor.fetchone() is not None:
-            return True
-        time.sleep(0.15)
-        cursor.execute(_TURN_LOCK_WAITER_SQL)
-        return cursor.fetchone() is not None
-    except Exception:
-        # Preserve the original retryable 57014 if inspection is unavailable.
-        _LOGGER.warning("cannot check turn lock waiters — retrying whole write")
-        return True
 
 
 def _execute_adaptive_turn_statement(
@@ -13562,8 +13557,6 @@ def _execute_adaptive_turn_statement(
                 state.timeouts += 1
                 rows = len(spec.rows)
                 if rows == 1:
-                    if _turn_retry_would_block_writer(cursor):
-                        raise _statement_error(current, exc, index, total) from exc
                     # A transient stall can outlast the last split. Retry in
                     # place without forcing unrelated later batches to singles.
                     state.recovery = _TurnRecovery(
