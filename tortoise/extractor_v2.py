@@ -24821,6 +24821,7 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
 
     s2_classify_stats: dict = {}
     s2_classify_warnings: list[str] = []
+    s2_classify_failures: list[dict] = []
     s2_assignments: dict = {}
     s2_classify_keys: list[set[str]] = []
     s2_unclassified: int | None = None
@@ -24828,6 +24829,7 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
     def classify_s2(*batches):
         """Classify shared items once. Only an untyped survivor gets its assignment."""
         nonlocal s2_classify_stats, s2_classify_warnings, s2_classify_keys
+        nonlocal s2_classify_failures
         try:
             items = {}
             requests = []
@@ -24846,6 +24848,7 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
                 out = kind_classifier.classify_items(list(items.values()))
                 s2_classify_stats = out["stats"]
                 s2_classify_warnings = out["warnings"]
+                s2_classify_failures = out.get("failures") or []
                 # The adjudication tail's LLM spend (calls/retries/truncated)
                 # rolls into the per-session llm_stats — the A/B cost gate
                 # must see the flag-on arm's batched adjudication cost.
@@ -24917,7 +24920,9 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
             dropped = preview_keys - prefix_keys
         # One classification pass covered both unions: its stats stay whole and
         # consistent. The census and warnings count only the selected batch, so
-        # a dropped row's per-item failure is not this run's failure.
+        # a dropped row's failure is not this run's failure. Failures are
+        # attributed by item, so a batch-level failure is suppressed only when
+        # every item it affected was dropped.
         dropped_warnings = [
             w for w in s2_classify_warnings
             if any(w.startswith(f"{k}:") for k in dropped)]
@@ -24926,7 +24931,18 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
         s2_unclassified = sum(
             a.get("kind") == UNCLASSIFIED for a in s2_assignments.values())
         census_stats = s2_classify_stats
-        if dropped_warnings and s2_classify_stats:
+        dropped_failures = [
+            f for f in s2_classify_failures
+            if (f.get("ids") or []) and all(i in dropped for i in f["ids"])]
+        if dropped_failures and s2_classify_stats:
+            census_stats = dict(s2_classify_stats)
+            for f in dropped_failures:
+                bucket = f.get("bucket")
+                if bucket in ("embedding_errors", "classify_errors"):
+                    census_stats[bucket] = max(
+                        0, int(census_stats.get(bucket) or 0) - 1)
+        elif dropped_warnings and s2_classify_stats:
+            # A custom classifier that reports only warning strings.
             census_stats = dict(s2_classify_stats)
             for w in dropped_warnings:
                 if "embed failed" in w:
@@ -24934,7 +24950,8 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
                         0, int(census_stats.get("embedding_errors") or 0) - 1)
                 elif any(tag in w for tag in (
                         "retrieval failed", "no candidate kinds",
-                        "near-miss rerank failed")):
+                        "near-miss rerank failed", "adjudication",
+                        "decider failed")):
                     census_stats["classify_errors"] = max(
                         0, int(census_stats.get("classify_errors") or 0) - 1)
         _bump_classify_census(error_census, census_stats)

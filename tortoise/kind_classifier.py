@@ -310,6 +310,9 @@ class KindClassifier:
             "near_miss_retries": 0,
         }
         warnings: list[str] = []
+        # Each failure names the items it affects, so a caller that discards a
+        # subset of a shared pass can keep only the failures of what it kept.
+        failures: list[dict] = []
         tail: list[tuple[str, dict, list[tuple[str, float]]]] = []
         valid = [
             i
@@ -327,6 +330,7 @@ class KindClassifier:
                     f"{iid}: embed failed ({type(e).__name__}) — best-core fallback"
                 )
                 stats["embedding_errors"] += 1
+                failures.append({"bucket": "embedding_errors", "ids": [iid]})
                 assignments[iid] = self._fallback(item)
                 continue
             if _degraded != self.index.degraded:
@@ -372,11 +376,13 @@ class KindClassifier:
                     "best-core fallback"
                 )
                 stats["classify_errors"] += 1
+                failures.append({"bucket": "classify_errors", "ids": [iid]})
                 assignments[iid] = self._fallback(item)
                 continue
             if not top:
                 warnings.append(f"{iid}: no candidate kinds — best-core fallback")
                 stats["classify_errors"] += 1
+                failures.append({"bucket": "classify_errors", "ids": [iid]})
                 assignments[iid] = self._fallback(item)
                 continue
             top1, top2 = top[0], (top[1] if len(top) > 1 else (top[0][0], 0.0))
@@ -436,6 +442,7 @@ class KindClassifier:
                     "kNN top-1 fallback"
                 )
                 stats["classify_errors"] += 1
+                failures.append({"bucket": "classify_errors", "ids": [iid]})
                 stats["assigned_knn"] += 1
                 assignments[iid] = {"kind": top[0][0], "margin": top[0][1],
                                     "mode": "knn"}
@@ -478,7 +485,8 @@ class KindClassifier:
             stats["adjudication_tail"] += 1
             tail.append((iid, item, top))
         if tail and self.llm_tail:
-            calls, usage = self._adjudicate_batches(tail, assignments, stats, warnings)
+            calls, usage = self._adjudicate_batches(
+                tail, assignments, stats, warnings, failures)
             stats["adjudication_calls"] += calls
             # The batched LLM spend reaches the caller's stats so the A/B
             # cost gate sees the flag-on arm's adjudication calls (the
@@ -490,7 +498,8 @@ class KindClassifier:
             for iid, _item, top in tail:
                 stats["assigned_knn"] += 1
                 assignments[iid] = {"kind": top[0][0], "margin": top[0][1], "mode": "knn"}
-        return {"assignments": assignments, "stats": stats, "warnings": warnings}
+        return {"assignments": assignments, "stats": stats, "warnings": warnings,
+                "failures": failures}
 
     def _near_miss_rerank(self, top: list[tuple[str, float]]):
         """Tie-break only: when the top-2 sit within ``LAMBDA`` AND one is
@@ -515,7 +524,8 @@ class KindClassifier:
 
     # ── LLM adjudication (batched, object-wrapped) ─────────────────────────
 
-    def _adjudicate_batches(self, tail, assignments, stats, warnings) -> tuple[int, dict]:
+    def _adjudicate_batches(self, tail, assignments, stats, warnings,
+                            failures=None) -> tuple[int, dict]:
         """Batched adjudication: 25–50 items/call, ONE ``_complete_parsed``
         per batch, object-wrapped payload → object response. Fail-open:
         any exception → kNN top-1 fallback + ``classify_error`` census.
@@ -574,7 +584,8 @@ class KindClassifier:
                                             "margin": top[0][1],
                                             "mode": "knn"}
                     continue
-                self._decide_tail_seam(batch, assignments, stats, warnings)
+                self._decide_tail_seam(batch, assignments, stats, warnings,
+                                        failures)
                 continue
             calls += 1
             # Per-batch stats: the LLM spend (attempts/retries/truncated)
@@ -660,10 +671,16 @@ class KindClassifier:
                 from tortoise.document_budget import DocumentBudgetStopped
                 if isinstance(e, DocumentBudgetStopped):
                     raise
-                warnings.append(
-                    f"adjudication batch failed ({type(e).__name__}: {e}) — kNN top-1 fallback"
-                )
+                batch_ids = [iid for iid, _item, _top in batch]
+                for iid in batch_ids:
+                    warnings.append(
+                        f"{iid}: adjudication batch failed ({type(e).__name__}: {e}) "
+                        "— kNN top-1 fallback"
+                    )
                 stats["classify_errors"] += 1
+                if failures is not None:
+                    failures.append({"bucket": "classify_errors",
+                                     "ids": batch_ids})
                 for iid, _item, top in batch:
                     stats["assigned_knn"] += 1
                     assignments[iid] = {"kind": top[0][0], "margin": top[0][1], "mode": "knn"}
@@ -694,8 +711,15 @@ class KindClassifier:
                 # deliberately — the calls were made, so the spend is real.
                 _merge_cost_accumulator(usage, batch_stats)
             if not isinstance(parsed, dict):
-                warnings.append("adjudication returned a non-object — kNN top-1 fallback")
+                batch_ids = [iid for iid, _item, _top in batch]
+                for iid in batch_ids:
+                    warnings.append(
+                        f"{iid}: adjudication returned a non-object — kNN top-1 fallback"
+                    )
                 stats["classify_errors"] += 1
+                if failures is not None:
+                    failures.append({"bucket": "classify_errors",
+                                     "ids": batch_ids})
                 for iid, _item, top in batch:
                     stats["assigned_knn"] += 1
                     assignments[iid] = {"kind": top[0][0], "margin": top[0][1], "mode": "knn"}
@@ -730,7 +754,8 @@ class KindClassifier:
         usage["calls"] = calls
         return calls, usage
 
-    def _decide_tail_seam(self, batch, assignments, stats, warnings) -> None:
+    def _decide_tail_seam(self, batch, assignments, stats, warnings,
+                          failures=None) -> None:
         """The injected typed-decision tail (#5087) for ONE batch.
 
         The decider answers ONE question per item — a ``choice`` over the kinds
@@ -784,10 +809,16 @@ class KindClassifier:
                 for iid, item, top in batch
             ])
         except Exception as e:  # fail-open: the decider must not abort capture
-            warnings.append(
-                f"tail decider failed ({type(e).__name__}: {e}) — kNN top-1 fallback"
-            )
+            batch_ids = [iid for iid, _item, _top in batch]
+            for iid in batch_ids:
+                warnings.append(
+                    f"{iid}: tail decider failed ({type(e).__name__}: {e}) — "
+                    "kNN top-1 fallback"
+                )
             stats["classify_errors"] += 1
+            if failures is not None:
+                failures.append({"bucket": "classify_errors",
+                                 "ids": batch_ids})
             self._seam_capability_down = True
             decided, seam_stats = {}, {}
         if isinstance(seam_stats, dict):
