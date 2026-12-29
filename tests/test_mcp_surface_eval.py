@@ -168,7 +168,10 @@ def test_lookup_selector_names_a_row_not_a_position():
 
 
 @pytest.mark.parametrize("case", CASES, ids=[c["tool"] for c in CASES])
-def test_the_tool_answers_what_its_contract_states(seeded, case):
+def test_the_tool_answers_what_its_contract_states(seeded, case, monkeypatch):
+    if case["tool"] == "tortoise_ingest":
+        # Exercise extraction deterministically even on workers without provider keys.
+        monkeypatch.setenv("TORTOISE_SESSION_LLM_MOCK", "1")
     door, seed, _sdk = seeded
     status, out = door.call(case["tool"], _fill(case["args"], seed))
 

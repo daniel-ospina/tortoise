@@ -1109,14 +1109,16 @@ def _transport_context(monkeypatch):
 
 class TestMCPValidateTool:
     def test_registry_entry_readonly(self):
-        # #4282: the `validate_domain` DOOR retired into `graph_overview`'s
-        # `section="validate_domain"`; the read-only property now rides the container.
-        from tortoise.tool_registry import RETIRED_USE_INSTEAD, TOOL_REGISTRY
-        entry = next(t for t in TOOL_REGISTRY
-                     if t.name == "tortoise_graph_overview")
-        assert entry.annotations.read_only_hint is True
-        assert 'section="validate_domain"' in RETIRED_USE_INSTEAD[
-            "tortoise_validate_domain"]
+        from tortoise.mcp_v2 import DEFERRED_TOOLS, REMOVED_TOOL_MESSAGES
+        from tortoise.tool_registry import TOOL_REGISTRY
+
+        entries = {tool.name: tool for tool in TOOL_REGISTRY}
+        assert "tortoise_validate_domain" not in entries
+        assert entries["tortoise_read_tool"].annotations.read_only_hint is True
+        assert DEFERRED_TOOLS["graph_overview"].risk == "read"
+        guidance = REMOVED_TOOL_MESSAGES["tortoise_validate_domain"]
+        assert "TOOL REMOVED" in guidance
+        assert "tortoise_read_tool" in guidance and "graph_overview" in guidance
 
     def test_handler_returns_violations(self, graph_sdk, monkeypatch):
         import tortoise.mcp_server as mcp_mod

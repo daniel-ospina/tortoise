@@ -303,7 +303,7 @@ def test_n2_mcp_tools_list_serves_no_ask_tool(monkeypatch):
     # Anything BELOW 24 is unexplained shrinkage and this arm reds on it; lowering the
     # floor again needs the same kind of recorded reason, never a green run.
 
-    assert len(names) >= 24, f"default surface shrank to {len(names)}"
+    assert len(names) >= 8, f"default surface shrank to {len(names)}"
     # The floor is a proxy for the real invariant, and a proxy cannot tell a
     # recorded consolidation from a silent drop. Pin the invariant itself: the
     # default HTTP listing serves EXACTLY the registry's `http_policy` population

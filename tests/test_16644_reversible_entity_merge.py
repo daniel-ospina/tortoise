@@ -146,7 +146,7 @@ def test_reversible_entity_merge_end_to_end_object_and_subject_with_rebuild(
     sdk.link_entities("related", b_id, peer_shared)
 
     # Verify the resolver proposes B -> A before merge.
-    queue_before = sdk.review_link_candidates("dedup", candidate_type="entity")
+    queue_before = sdk._review_link_candidates("dedup", candidate_type="entity")
     pair_rows = [
         r for r in queue_before
         if {r["candidate_id"], r["existing_id"]} == {a_id, b_id}
@@ -156,7 +156,7 @@ def test_reversible_entity_merge_end_to_end_object_and_subject_with_rebuild(
     assert pair_rows[0]["existing_id"] == a_id
 
     # 1. Merge B into A via approve_merge.
-    merge_res = sdk.approve_merge(b_id, action="merge")
+    merge_res = sdk._approve_merge(b_id, action="merge")
     assert merge_res["wired"] is True
     assert merge_res["survived_id"] == a_id
     merge_id = merge_res["merge_id"]
@@ -304,7 +304,7 @@ def test_reversible_entity_merge_end_to_end_object_and_subject_with_rebuild(
         assert pb_impl[1] == "evidence"
 
         # Resolver MUST NOT immediately re-propose the undone pair.
-        queue_after = sdk.review_link_candidates("dedup", candidate_type="entity")
+        queue_after = sdk._review_link_candidates("dedup", candidate_type="entity")
         assert not any(
             {r["candidate_id"], r["existing_id"]} == {a_id, b_id}
             for r in queue_after
@@ -362,7 +362,7 @@ def test_reverse_entity_merge_fail_closed_guards_and_symmetric_suppression(sdk):
         props={"objectKind": "document"},
     )["node"]["id"]
 
-    sdk.approve_merge(older_b, action="merge", target_id=newer_a)
+    sdk._approve_merge(older_b, action="merge", target_id=newer_a)
     assert sdk.get_entity(newer_a).get("externalIds") == [
         {"id": "org/gw-legacy", "provider": "github"},
     ]
@@ -392,7 +392,7 @@ def test_reverse_entity_merge_fail_closed_guards_and_symmetric_suppression(sdk):
 
     # Even though older_b is older than newer_a, symmetric rejection prevents
     # review_link_candidates from re-proposing the pair in either order.
-    queue = sdk.review_link_candidates("dedup", candidate_type="entity")
+    queue = sdk._review_link_candidates("dedup", candidate_type="entity")
     assert not any(
         {r["candidate_id"], r["existing_id"]} == {older_b, newer_a}
         for r in queue

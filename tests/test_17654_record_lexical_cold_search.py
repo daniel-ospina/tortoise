@@ -1423,11 +1423,11 @@ async def test_cold_point_visibility_and_relevance_at_search_doors(monkeypatch, 
         else:
             token = mcp_server._transport_mode.set("http")
             try:
-                reply = mcp_server.tortoise_search_knowledge("harbor charter", limit=5)
+                reply = mcp_server.tortoise_search("harbor charter", limit=5)
             finally:
                 mcp_server._transport_mode.reset(token)
             assert not isinstance(reply, mcp_server._SafeError), reply
-            hits = reply.structured_content["result"]
+            hits = reply["results"]
     assert scopes and all(pair == (["space-a"], "request-graph") for pair in scopes)
     assert scored == ["Harbor charter public"]
     assert [(h["id"], h["content"]) for h in hits] == [("allowed", "Harbor charter public")]

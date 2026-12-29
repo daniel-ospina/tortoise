@@ -690,7 +690,7 @@ def test_rank_options_jsonl_arm_reuses_the_menu_overlay(pg_sdk, monkeypatch):
     overlay, and `_rank_options` reuses it when the interior did not grow — the
     same interior is never shaped twice."""
     sdk = pg_sdk
-    out = sdk.write_question(["opt a", "opt b"], [], 0)
+    out = sdk._write_question(["opt a", "opt b"], [], 0)
     # Select the JSONL/fallback truth-store arm explicitly (a projected SDK
     # with no unprojected journal writes reports source=None).
     monkeypatch.setattr(sdk, "_has_unprojected_jsonl_writes", lambda: True)

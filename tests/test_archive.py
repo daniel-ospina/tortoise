@@ -1253,8 +1253,8 @@ class TestRestoreDependenciesResolve:
                 local.add(node.name)
             elif isinstance(node, (ast.Import, ast.ImportFrom)):
                 local.update(a.asname or a.name.split(".")[0] for a in node.names)
-            elif isinstance(node, ast.Lambda):
-                # ⛔ A LAMBDA'S PARAMETERS ARE BOUND NAMES. Without this arm the `r` of
+            elif isinstance(node, (ast.Lambda, ast.FunctionDef, ast.AsyncFunctionDef)):
+                # ⛔ A LAMBDA'S / NESTED FUNCTION'S PARAMETERS ARE BOUND NAMES. Without this arm the `r` of
                 # `abuse_weight=lambda r, a, k: …` (the b13-last-door frozen handler,
                 # #14919) reads as a FREE name, so the arm demands a module-level `r`
                 # that no module has or should have — a FALSE red on a correct archive.
@@ -1266,6 +1266,8 @@ class TestRestoreDependenciesResolve:
                 for extra in (lam.vararg, lam.kwarg):
                     if extra is not None:
                         local.add(extra.arg)
+                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    local.add(node.name)
         loads = {n.id for n in ast.walk(handler)
                  if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load)}
         return loads - local - set(dir(builtins))
@@ -4852,3 +4854,30 @@ def test_a_CLEAN_tree_whose_newest_carrier_is_unreadable_names_the_READ(tree: Pa
     assert "the working tree differs from every commit" not in message, (
         f"a clean tree must not be told it differs from every commit: {message}"
     )
+
+
+def test_reinstatement_requires_the_closed_owner_approved_allow_list():
+    """A free-text `reinstated_by` is not consent (#17543 review P2)."""
+    surface = {
+        "tools": {"tortoise_link_entities", "tortoise_get"},
+        "methods": {"belief_timeline"},
+        "moduless": set(),
+        "modules": set(),
+        "forward": set(),
+        "sdk_retired": set(),
+    }
+    arbitrary = {
+        "kind": arch.MCP_TOOL,
+        "symbol": "tortoise_link_entities",
+        "reinstated_by": "anything",
+    }
+    violations = arch.surface_violations([arbitrary], surface)
+    assert any("REAPPEARED" in v for v in violations), violations
+    assert any("not an approved" in v for v in violations), violations
+
+    approved = {
+        "kind": arch.MCP_TOOL,
+        "symbol": "tortoise_get",
+        "reinstated_by": "daniel-ospina/tortoise#17543",
+    }
+    assert arch.surface_violations([approved], surface) == []

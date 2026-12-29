@@ -2355,10 +2355,11 @@ class TestMcpBoundary:
             rr = require_answered(
                 mcp_tc.post("/mcp", json={
                     "jsonrpc": "2.0", "id": 1, "method": "tools/call",
-                    "params": {"name": "tortoise_create_point",
-                                "arguments": {"kind": "statement",
-                                               "content": content}}}),
-                what="MCP tools/call tortoise_create_point answered")
+                    "params": {"name": "tortoise_admin_tool",
+                                "arguments": {"name": "create_entity", "arguments": {
+                                    "type": "point", "name": content,
+                                    "props": {"pointKind": "statement"}}}}}),
+                what="MCP tools/call tortoise_admin_tool create_entity answered")
             assert rr.status_code == 200, rr.text
             body = _parse_sse_json(rr)
             assert "result" in body, body

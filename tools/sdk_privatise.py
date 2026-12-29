@@ -141,6 +141,11 @@ SWEEP_BASE = "28ca66878d7c617a2f28a8025ddaa40352adfcb2"
 #: deriving both halves from the SAME era deliberately, not by re-pinning this count.
 SWEEP_NAMES = 66
 
+#: Owner-approved names promoted BACK to the public SDK surface after SWEEP_BASE
+#: (#17543 MCP v2 SDK parity). They stay in the 66-name base map for the vacuity
+#: pin, but are not privatisation targets in the current tree.
+PROMOTED_PUBLIC_METHODS = frozenset({"belief_timeline"})
+
 #: The residue the sweep REFUSED to guess at, pinned as `(rows, digest)` over the sorted rows so
 #: that a NEW untyped shape — the ordinary-word receivers (`x.query`, `x.update`, `x.delete`) that
 #: cannot be typed from evidence — reds `--check` instead of being silently absorbed into a fresh
@@ -3579,6 +3584,7 @@ def edits_for(path: Path, rmap: dict[str, str], src: str | None = None) -> FileE
     (a file that no longer exists in the working tree still needs its old identity for the SDK
     self-measurement, and `Path.resolve()` is non-strict, so the path need not exist).
     """
+    rmap = {k: v for k, v in rmap.items() if k not in PROMOTED_PUBLIC_METHODS}
     if src is None:
         src = path.read_text(encoding="utf-8")
     # SOUND, not a heuristic: an attribute, `def` or string reference to a name cannot exist

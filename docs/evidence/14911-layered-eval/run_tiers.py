@@ -365,7 +365,7 @@ def readback(sdk, tier: dict, profile: dict, receipts: list) -> dict:
             report["expanded"][eid] = {"error": f"{type(exc).__name__}: {exc}"}
 
     try:
-        report["sources"] = elide_vectors(sdk.list_knowledge(kind="source", limit=50))
+        report["sources"] = elide_vectors(sdk._list_knowledge(kind="source", limit=50))
     except Exception as exc:
         report["sources"] = {"error": f"{type(exc).__name__}: {exc}"}
         report["gaps"].append("list_knowledge(kind='source') failed — the source "

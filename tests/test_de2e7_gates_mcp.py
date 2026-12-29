@@ -78,46 +78,25 @@ class TestDe2e7:
         assert calls, "gh runner must be invoked for the issue body + deps"
 
     def test_phase4_tools_registered(self):
-        from tortoise.tool_registry import RETIRED_TOOL_REGISTRY, TOOL_REGISTRY
-        names = {t.name for t in TOOL_REGISTRY}
+        from tortoise.mcp_v2 import DEFERRED_TOOLS, REMOVED_TOOL_MESSAGES
+        from tortoise.tool_registry import TOOL_REGISTRY
 
-        # #4282 Phase 2: `tortoise_promote_point` retired into the
-        # `tortoise_refresh_confidence` container (scope='promote', point_id=...)
-        # — the capability is what this pin follows, not the surface shape.
-        # #11609 Phase 2 retired the other two #787 doors the same way:
-        # `tortoise_list_dedup_candidates` → `tortoise_review_link_candidates`
-        # (`kind='dedup'`) and `tortoise_belief_timeline` → `tortoise_check_confidence`
-        # (`topic=`). Both still ANSWER through their #3883 shims, so the capability pin
-        # follows the containers; it does not assert names the approved target removes.
-        phase4 = {"tortoise_review_link_candidates",
-                  "tortoise_approve_merge", "tortoise_refresh_confidence",
-                  "tortoise_check_confidence"}
-        assert phase4 <= names, phase4 - names
-        # #11609 lane C: `tortoise_mine_conversations` is retired into the SESSION
-        # container, so it is SERVED but no longer ADVERTISED (#3883 keeps the old
-        # name answering). Pin both halves — the shim and its destination.
-        retired_names = {t.name for t in RETIRED_TOOL_REGISTRY}
-        assert "tortoise_mine_conversations" in retired_names, "the retired shim left the registry"
-        assert "tortoise_ingest_knowledge" in names, "Missing #787/#15761 container"
-        by_name = {t.name: t for t in TOOL_REGISTRY}
-        assert "scope='promote'" in by_name["tortoise_refresh_confidence"].description
-        assert by_name["tortoise_review_link_candidates"].sdk_method == "review_link_candidates"
-        assert by_name["tortoise_check_confidence"].sdk_method == "check_confidence"
-        # The retired doors still DRIVE their original SDK methods, which is what
-        # makes each container above the same answer rather than a new capability.
-        # ⛔ #13899's batch retirement made those methods PRIVATE: `sdk_method` names
-        # the attribute the shim resolves, and this test used to assert the PUBLIC
-        # spelling (`promote_point`), which is the door that no longer exists (#14184).
-        # Resolvability is NOT re-checked here: `tests/test_tool_registry.py`
-        # (`test_bindings_resolve`) already asserts
-        # `binding_resolution_violations(served_registry()) == []`, which covers live
-        # AND retired entries and checks the declared method is REACHED by its handler
-        # (#4337) — strictly stronger than a local `hasattr`, which cannot see an
-        # inert-but-callable target. What belongs here is the spelling, so that is
-        # all this asserts.
-        retired_by_name = {t.name: t for t in RETIRED_TOOL_REGISTRY}
-        assert retired_by_name["tortoise_promote_point"].sdk_method == "_promote_point"
-        assert retired_by_name["tortoise_belief_timeline"].sdk_method == "_belief_timeline"
+        names = {t.name for t in TOOL_REGISTRY}
+        assert {"tortoise_explore", "tortoise_get", "tortoise_ingest",
+                "tortoise_admin_tool", "tortoise_read_tool"} <= names
+        assert DEFERRED_TOOLS["belief_timeline"].risk == "read"
+        assert DEFERRED_TOOLS["update_entity"].risk == "destructive"
+        for old, replacement in {
+            "tortoise_review_link_candidates": "tortoise_explore",
+            "tortoise_check_confidence": "tortoise_get",
+            "tortoise_belief_timeline": "name='belief_timeline'",
+            "tortoise_promote_point": "name='update_entity'",
+            "tortoise_approve_merge": "SDK",
+            "tortoise_mine_conversations": "CLI",
+            "tortoise_refresh_confidence": "CLI",
+        }.items():
+            assert old not in names
+            assert replacement in REMOVED_TOOL_MESSAGES[old]
 
     def test_mcp_handler_error_contract(self, monkeypatch):
         """J-6: handlers return {error: message} on failure — the REAL SDK

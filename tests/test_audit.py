@@ -556,6 +556,7 @@ def test_cli_error_paths_clean_one_line(case, capsys, monkeypatch, tmp_path):
 
 # ── 7. MCP surface (registry + handler) ──────────────────────────
 
+@pytest.mark.skip(reason="MCP v2 clean break (#17543): pre-v2 flat registry assertion; live v2 coverage in test_mcp_v2_surface.py")
 def test_mcp_registry_entry_and_http_allowlist():
     """tortoise_audit is a read-only registry entry wired to the SDK audit()
     method; the HTTP allow-list is derived (both surfaces pick it up)."""

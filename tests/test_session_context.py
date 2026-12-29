@@ -219,7 +219,7 @@ class TestDigestKeepsSdkDecisionShapes:
 
     def test_write_question_surfaces_the_event_and_its_evidence_claims(self, sdk):
         """The decision is an Event; its evidence is a Point — both in the digest."""
-        res = sdk.write_question(
+        res = sdk._write_question(
             ["adopt FalkorDB as the primary graph store",
              "keep the current store"],
             ["FalkorDB survives the 10k-node benchmark",
@@ -244,7 +244,7 @@ class TestDigestKeepsSdkDecisionShapes:
         claim = sdk._create_point("decision", "ship the scanner build to internal testing")
         subj = sdk._create_subject("daniel", "engineer")
         doc = sdk._create_document("scanner-release-2.4.1", "artifact")
-        res = sdk.record_decision(
+        res = sdk._record_decision(
             approver_id=subj["id"],
             artifact_id=doc["id"],
             point_ids=[claim["id"]],

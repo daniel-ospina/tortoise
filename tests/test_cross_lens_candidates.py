@@ -350,27 +350,18 @@ def _transport_context():
 
 
 def test_mcp_tool_registered_readonly():
-    from tortoise.tool_registry import (  # noqa: I001
-        RETIRED_TOOL_REGISTRY, RETIRED_USE_INSTEAD, TOOL_REGISTRY, GROUP_BY_NAME,
-    )
-    # #11609 door-retirement wave retired this door FORWARD into
-    # `tortoise_review_link_candidates(kind="cross_lens")`. It is still SERVED through
-    # the #3883 shim, with the same SDK binding and the same read-only hints — the
-    # property this case exists for — so the entry is read from the served population
-    # and the pointer is pinned beside it.
-    served = {t.name: t for t in (*TOOL_REGISTRY, *RETIRED_TOOL_REGISTRY)}
-    td = served["tortoise_find_cross_lens_candidates"]
-    pointer = RETIRED_USE_INSTEAD["tortoise_find_cross_lens_candidates"]
-    assert pointer.startswith("tortoise_review_link_candidates("), pointer
-    assert 'kind="cross_lens"' in pointer, pointer
-    # #12901 FINAL batch PRIVATISED the SDK method this door binds to (`_get_cross_lens_
-    # candidates`, body unchanged); the binding moves with it, the read-only posture
-    # does not change.
-    assert td.sdk_method == "_get_cross_lens_candidates"
-    assert td.annotations.read_only_hint is True
-    assert td.annotations.destructive_hint is False
-    assert td.http_policy is True
-    assert GROUP_BY_NAME[td.name] == "reasoning"
+    from tortoise.mcp_v2 import REMOVED_TOOL_MESSAGES
+    from tortoise.tool_registry import TOOL_REGISTRY
+
+    old = "tortoise_find_cross_lens_candidates"
+    served = {t.name: t for t in TOOL_REGISTRY}
+    assert old not in served
+    for name in ("tortoise_explore", "tortoise_search"):
+        assert name in REMOVED_TOOL_MESSAGES[old]
+        td = served[name]
+        assert td.annotations.read_only_hint is True
+        assert td.annotations.destructive_hint is False
+        assert td.http_policy is True
 
 
 def test_mcp_handler_delegates(sdk, monkeypatch):

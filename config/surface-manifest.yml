@@ -1,10 +1,10 @@
-# OVERRIDES: the frozen-snapshot-as-approval-baseline practice — a snapshot of the implementation cannot be the approved target; the target is read from docs/product/canonical-mcp-tools.md (owner, 29 MCP tools) and from the declared SDK surface in tortoise/__all__.py (owner, 42 methods; cross-checked against docs/product/beta-sdk-surface.md) — never from a count beside them.
+# OVERRIDES: the frozen-snapshot-as-approval-baseline practice — a snapshot of the implementation cannot be the approved target; the target is read from docs/product/canonical-mcp-tools.md (owner, 8 MCP tools) and from the declared SDK surface in tortoise/__all__.py (owner, 37 methods; cross-checked against docs/product/beta-sdk-surface.md) — never from a count beside them.
 #
 # ROW SET vs APPROVAL. The `sdk:` rows are the frozen baseline of the public SDK surface
 # as it exists today (`counts.sdk_public_methods`, derived — never typed into a comment)
 # because the required `surface-guard` job compares the live class against them and is run
 # from the BASE REF's copy — the set shrinks only when #4282 Phase 2 removes a method. The
-# APPROVAL is the per-row `approved` flag, cut from tortoise/__all__.py (42 names): a row
+# APPROVAL is the per-row `approved` flag, cut from tortoise/__all__.py (37 names): a row
 # with `approved: false` is migration backlog, not consent. `approved` is a DERIVED row
 # key, so a re-cut over a grown surface writes `approved: false` for the new method and
 # property 12 compares two identical derived values — green by construction. What reds an
@@ -41,7 +41,7 @@
 # MCP; agents needing bulk delete/retract check the SDK docs). Declared SDK
 # surface grew 40 → 42 (41 methods + row 1 `Tortoise(...)`), while MCP
 # tools stayed unchanged at 29. Recorded in `docs/product/beta-sdk-surface.md`
-# rows 41-42.
+# rows 36-37.
 #
 # RAISED 28 → 29 (tools) on 2026-12-08 by #15147 S9, the batch that ADDED
 # `tortoise_rank_options` — the read-only, decision-scoped ranking. This is the SECOND
@@ -309,91 +309,17 @@
 # it down here, not "fix" a row by cutting.
 manifest_version: 1
 issue: 3863
-cut_at_commit: ef58fedf2a7adb3d73558da2eb043f523f7ba77f
+cut_at_commit: a158bf82c7240095a9d0ea34be4576962aacc3bf
 allowed_transforms:
 - _HTTPToolFilter
-- _RetiredToolTransform
+- _MCPV2Transform
 response_fields:
-- response: tortoise_explore_connections
-  field: connected.*[]._from / connected.*[]._to
-  emitted_when: 'ALWAYS on every neighbour the entityProfile arm returns — that is `node_id=` without include_content=True,
-    AND `query=` once it resolves an entry point (it falls through to the same call) — the traversed edge''s two
-    endpoint ids in the EDGE''s own order, so `A -> B` and `B -> A` are distinguishable FROM THE REPLY. Both are
-    identity strings (id | url | eventId, the same value the node''s own `id` carries); ⛔ NEITHER CAN BE NULL: `_hop_query`''s
-    `WHERE NOT coalesce(m.id, m.url, m.eventId) IN $visited` drops an endpoint that carries none of the three BEFORE
-    it can be emitted, so a null here is unreachable rather than possible. ⛔ THE PAIR, not a direction token: the
-    walk dedupes on `visited`, so a depth-2 neighbour''s edge runs from the depth-1 node, which the payload does
-    not identify — a token would be unreadable there. The REST door''s `direction` (GET /v1/entities/{id}/relations)
-    is the same fact stated relative to the entity that request names: `_from == <anchor>` is its "out", `_to ==
-    <anchor>` its "in". #14852.'
-  unchanged_when_off: 'NO — two additive keys on each neighbour object of the BFS arm (the values are #14852''s
-    contract); every other field of the response is byte-identical. Not flag-gated.'
-- response: tortoise_explore_connections
-  field: connected.operators / connected.sessions / connected.other (entityProfile arm)
-  emitted_when: 'ALWAYS as keys (empty lists when nothing lands there) — #15097 added these three buckets and narrowed
-    `connected.points` to actual CLAIMS. The buckets are the ontology mapping of `docs/ONTOLOGY.md` §2, declared
-    once in `navigation.WALK_BUCKETS`: `operators` = a `:Point` carrying `op_type`/`is_operator` (a relationship''s
-    mechanism, NOT a peer belief), `sessions` = a `:Session` (the episodic container), `other` = a label the walk
-    does not know. ⛔ `points` NO LONGER HOLDS a `:Source`, a `:Session` or an operator — before #15097 every unrecognised
-    label fell through to it, which is how a provenance-only Point read as "no connections" to a caller reading
-    the typed buckets. `documents` now holds EVERY `:Source` (D10/§4.4: a document IS a Source), not only those
-    carrying a `documentKind`.'
-  unchanged_when_off: NO — three new bucket keys (each always present) and two buckets re-populated; a caller that
-    read `connected.points` as "everything" now sees only claims, and finds the rest under the bucket that declares
-    what it is. Not flag-gated.
-- response: tortoise_explore_connections
-  field: result[].bucket / result[].relationship / result[].related_type / result[].depth / result[].from / result[].to
-    (include_content=True arm)
-  emitted_when: 'ALWAYS on every entry of the expand arm (#15097). `bucket` is the SAME bucket the entityProfile
-    arm files that neighbour under (`navigation.bucket_for`) — one classifier, two views, so the arms cannot disagree
-    about what a node IS. `relationship` is the traversed edge type for a structural entry and the operator''s mechanism
-    for an epistemic one. `related_type` is the neighbour''s node label. `depth` is 1 for a direct edge, 2 through
-    the mediating operator, and the structural BFS depth otherwise. `from`/`to` are the traversed edge''s two endpoint
-    ids in the edge''s own order, present on STRUCTURAL entries only (the epistemic leg carries `direction` from
-    the operator''s idx instead) and `direction` is null there when the edge does not touch the walk root, for the
-    #14852 reason. Entries now also exist for PROVENANCE (`extractedFrom`), CONTAINMENT (`CONTAINS`, `hasPart`)
-    and ENTITY LINKS (`aboutObject`/`aboutSubject`, `references`, `ownedBy`, `mitigated_by`, …), which the arm previously
-    did not read at all.'
-  unchanged_when_off: NO — additive keys on each expand entry, and entries for edge families that were never reported
-    before; `predicate`/`mechanism`/`related_id`/`related_kind`/`direction`/`operator_id` on an epistemic entry
-    are byte-identical (`related_kind` and `related_content` instead come from the same publishable-filtered neighbour
-    read the profile arm uses, so a `:Source` payload is not disclosed). Not flag-gated.
-- response: tortoise_get_entity
-  field: <row>.direction (type="governance" arm)
-  emitted_when: 'ALWAYS on every row of the type="governance" reply — "in" when the edge runs (entity)->(subject),
-    which is the DECLARED orientation of `ownedBy`, so the Subject owns the row; "out" when it runs the other way,
-    so the row owns the Subject and the edge is stored against the declaration. Both orientations are returned (#14852)
-    because an empty list is a positive claim, and the one-sided read answered exactly that for a graph written
-    in the old stored order — #14691 measured 6 ownedBy rows and [] for all four owners asked. A consumer that wants
-    owned entities only filters on direction == "in". The key is REPLACED if an entity stores a property literally
-    named `direction`, which is what the field means on this response.'
-  unchanged_when_off: 'NO — one additive key per governance row (the values are #14852''s contract); every stored
-    property of the row is unrenamed and every other `type` arm of the tool is byte-identical. Not flag-gated.'
 - response: tortoise_get
   field: <row>.direction (type="governance" arm)
   emitted_when: 'the same #14852 key as tortoise_get_entity — `tortoise_get(id, type="governance")` dispatches to
     that door''s arm, so "in" (declared; the Subject owns the row) and "out" (the row owns the Subject) carry the
     same meaning and the same filter rule.'
   unchanged_when_off: NO — one additive key per governance row; every other `type` arm is byte-identical. Not flag-gated.
-- response: tortoise_traverse
-  field: nodes[].from / nodes[].to
-  emitted_when: 'ALWAYS on every node this retired door still serves (the #3883 shim answers with the original handler)
-    — the traversed edge''s two endpoint ids in the edge''s own order, the same pair `tortoise_explore_connections`
-    publishes as `_from`/`_to` (#14852). Recorded because the door is still callable through the shim even though
-    it is off `tools/list`.'
-  unchanged_when_off: NO — two additive keys per node entry; `relationship`, `idx`, `depth` and `node` are unchanged.
-    Not flag-gated.
-- response: tortoise_entity_profile
-  field: connected.*[]._from / connected.*[]._to
-  emitted_when: 'ALWAYS on every neighbour the retired name still serves: the #3883 shim answers with `entityProfile`''s
-    reply VERBATIM (`mcp_server` returns `_safe(entityProfile, …)` with no projection and no field filtering), so
-    a shim caller receives the same `_from`/`_to` pair as `tortoise_explore_connections`, in the same edge order
-    (#14852). Recorded for the SAME reason as `tortoise_traverse` above: the door is still callable through the
-    shim even though it is off `tools/list` and its registry entry is retired, so an unmigrated caller still gets
-    the keys and this table has to say so — a field that ships to a served door and is not recorded here is the
-    omission `CONTRIBUTING.md` forbids.'
-  unchanged_when_off: NO — two additive keys on each neighbour object of the shim reply; every other field of the
-    reply is byte-identical. Not flag-gated.
 - response: tortoise_search
   field: ep.informed_order
   emitted_when: 'a Point hit that carries an `ep` block also carries `informed_order` when the answer is knowable
@@ -406,14 +332,6 @@ response_fields:
     no claim is made rather than a guess. #10137.'
   unchanged_when_off: yes — no flag; the key is additive and the order, scores and every other field are byte-identical
     to the pre-#10137 response
-- response: tortoise_recall
-  field: ep.informed_order
-  emitted_when: 'same contract as tortoise_search -- a returned hit''s `ep` block carries "consulted" when the StateRanker
-    that produced the ORDER read the belief and the read answered for THAT row, "not_consulted" when the order measured
-    no belief at all (a read that failed, or one that answered none of the rows on this page -- every score then
-    came from a neutral default), and is ABSENT when the ranker''s read is unobservable or answered other rows but
-    not this one. #10137.'
-  unchanged_when_off: yes — additive; ordering and every other field unchanged
 - response: tortoise_search
   field: ep.ep_state
   emitted_when: 'ALWAYS on a Point hit that carries an `ep` block — the #11702 state NAME for the belief beside
@@ -436,24 +354,6 @@ response_fields:
     one vocabulary. #11702.'
   unchanged_when_off: 'NO — additive key on an existing `ep` block, so the key set grows by one on every Point hit
     that carries one (the values are the #11702 contract change; the field itself is additive). Not flag-gated'
-- response: tortoise_recall
-  field: ep.ep_state
-  emitted_when: 'same contract as tortoise_search — a returned hit''s `ep` block carries the #11702 state NAME beside
-    `confidence_mean` ("measured" / "baseline" / "absent"), and the value is `null` if and only if the state is
-    "absent". Distinct from the `recall_ranking.ep_state` row: that one is the ranker''s OWN row, this one is the
-    `ep` block that rides the hit payload. #11702.'
-  unchanged_when_off: NO — additive key on an existing `ep` block (see tortoise_search / ep.ep_state). Not flag-gated
-- response: tortoise_recall
-  field: nodes[].ep_state
-  emitted_when: 'ALWAYS on every `Point` node in `nodes[]` — the same #11702 three-token state as `ep.ep_state`
-    ("measured" / "baseline" / "absent"), paired with `nodes[].confidence`, which is `null` if and only if the state
-    is "absent". A non-Point node carries NEITHER key — not `ep_state` and not `confidence` — because a belief is
-    not that surface''s to report (`SubgraphExpander._enrich` writes both inside one `if state:` gate, so an absent
-    key set is the shape, not a `null` value; #2294 treats null-vs-absent as meaningful, so a consumer must read
-    the key, not only its value). The display read used to coalesce the absence to 0.5, which is the second path
-    §6.3 names. #11702.'
-  unchanged_when_off: 'NO — additive key, so on each POINT node payload the key set grows by one (the values are
-    the #11702 contract change); a non-Point node payload is byte-identical. Not flag-gated'
 - response: sdk:get_organisation_account
   field: plan.limit
   emitted_when: 'PRESENCE is the contract, and it has three states because a missing key and a null one mean different
@@ -682,50 +582,6 @@ response_fields:
     ruling 2026-09-26: withheld as the answer, disclosed as a sourced FYI). Omitted for current/unknown, so its
     absence means `no drift` rather than `drift we failed to name`'
   unchanged_when_off: yes — nested in the same flag-gated `provenance` block; absent when the flag is off
-- response: tortoise_ingest_knowledge
-  field: capture_redactions
-  emitted_when: always — the count of credential-shaped spans redacted from this capture's stored turn text (0 when
-    nothing matched)
-  unchanged_when_off: n/a — not gated by a flag; it is a receipt field, not a response-shape change (#4911)
-- response: tortoise_ingest_knowledge
-  field: error_ref
-  emitted_when: 'ONLY when the hosted capture recorded a server-side fault — an `err_<12hex>` reference (#15356)
-    correlating THIS receipt to the server-side log line and Sentry event that hold the raw text. #16026: the raw
-    extractor text no longer rides `errors`/`diagnostics`/`warnings` on a hosted response, and the per-harness `session_capture_last_error_<harness>`
-    sub-line, the batch item reasons and the index job bodies carry the same shape of reference. ABSENT on a clean
-    capture (a receipt with no fault has no ref) and ABSENT on self-host/stdio, where the raw `diagnostics` string
-    is the contract.'
-  unchanged_when_off: n/a — not flag-gated; absence means "no fault was recorded", so a clean receipt and a self-host
-    receipt are byte-identical to before. Recorded here because a new response field must have an approval behind
-    it (CONTRIBUTING → "The MCP tool surface … cannot grow by accident")
-- response: tortoise_session_capture
-  field: error_ref
-  emitted_when: 'ONLY on a hosted server-side fault (the `except Exception` arm of the tool — an unexpected failure,
-    never one of our own refusals): an `err_<12hex>` reference, published BESIDE `status: 500` and repeated in the
-    per-harness dashboard sub-line so the two surfaces agree. The same key appears on `tortoise_graph_set_recording`''s
-    fault arm and on `_safe()`''s hosted catch-all / quota-check payloads; it is absent on every success and on
-    every self-host/stdio response.'
-  unchanged_when_off: n/a — not flag-gated; absent unless a fault was recorded
-- response: tortoise_ingest_knowledge
-  field: stats.step_witness
-  emitted_when: 'always on the v2 capture path — the eight per-stage witness blocks (#9116), copied from the extractor''s
-    own return (reader/story/map/vet/classify_later/search/merge/commit), each carrying that stage''s counts. Recorded
-    because this receipt is caller-facing on both served surfaces, and the witness cannot drift between them — they
-    all read the SAME `meta[''stats'']` that `_extract_session_v2`''s meta fold produces. The MCP tool and the hosted
-    `POST /v1/sessions` body share `_capture_session_impl`''s receipt literal, so this key is identical on both.
-    `TortoiseSDK.capture_session` was the third binding — it assembled its own `resp` from that same `meta` — and
-    #4282 retired that PUBLIC name on 2026-10-27; the body survives as the private `TortoiseSDK._capture_session`
-    (still assembling its own `resp` from the same `meta`), so the SDK receipt is live and a field added to `_capture_session_impl`''s
-    literal alone still misses it'
-  unchanged_when_off: yes — a flag-gated stage still emits its block with `enabled` false, so the shape never moves
-    with a flag; the seam forwards COUNTS only (the VET gate's per-candidate `decisions` text stays on the extractor's
-    return), and the replay/M2 lanes never reach this fold, so their receipt is unchanged
-- response: sdk:check_confidence
-  field: provenance.raw
-  emitted_when: 'the point has an extractedFrom :Source — the index entry for the raw: source_id, content_hash,
-    raw_state, raw_state_at, available, permanent, retryable, label, message'
-  unchanged_when_off: n/a — not flag-gated; the key is absent when the point has no source, so a sourceless response
-    is byte-identical
 - response: sdk:get_historical_knowledge
   field: malformed
   emitted_when: only in the honest-absence branch, and only when a chain window is inverted (validTo before validFrom,
@@ -798,82 +654,6 @@ response_fields:
     pair can also disagree BY DESIGN: a legacy `outdated=true` point with no stored status reads `status="live"`
     beside `terminal=true`, because `status` is the stored word (the #9974 R1 rendering rule) and `terminal` is
     the predicate.'
-- response: tortoise_explore_connections
-  field: nodes[].idx
-- response: tortoise_explore_connections
-  field: connected.*._idx
-  emitted_when: 'always, on every connected node — the traversed edge''s idx (underscore-prefixed like the sibling
-    _relationship key, #6101)'
-  unchanged_when_off: n/a — not flag-gated; additive key on each connected node, present (null where the edge carries
-    no idx), and the categorised lists are unchanged
-- response: tortoise_get_session
-  field: extraction
-  emitted_when: always on the durable :Session arm — the server-resolved extraction status object {status, extractor,
-    outcome_known}. status is one of the three declared members (stored | stored-and-processed | stored-extraction-failed),
-    from tortoise/session_projection.py::SESSION_EXTRACTION_STATES, derived in ONE place (session_extraction_status);
-    extractor names the lane that ran (v2/m2, or none/disabled for a store-only capture — extraction never attempted
-    — or null when the record predates the property); outcome_known is the qualifier BESIDE the set (capture_ok
-    IS NOT NULL) that carries stored-with-an-UNRECORDED-outcome, so it is never read as not-processed (#3520)
-  unchanged_when_off: n/a — not flag-gated; an additive key APPENDED at the END of the projection, so every pre-existing
-    key keeps its value, the turn/point lists and `source` are untouched, and a consumer reading the projection
-    positionally does not shift
-- response: tortoise_recall
-  field: recall_ranking.ep_state
-  emitted_when: 'ALWAYS on every row of mode=state and mode=custom — the #11702 state NAME for the belief behind
-    the row: "measured" (a READABLE belief this claim MEASURED — the α predicate `posterior_alpha IS NOT NULL OR
-    (ep_alpha IS NOT NULL AND NOT baseline_set)` is true, spelled out because `baseline_set` gates the `ep_alpha`
-    arm ONLY; a direct update_point(…) writes a `posterior_alpha` too, so the token is NOT proof of an EP pass),
-    "baseline" (a READABLE belief EP has not measured: the belief comes from the `n.confidence` mirror, from a declared
-    baseline, or from a terminal claim whose posterior decayed), or "absent" (NO readable belief — the value is
-    null). The three tokens are decided by TWO RULES, never by a list of shapes: the VALUE rule (the `n.confidence`
-    mirror when it is a readable probability, else α/(α+β) when both operands are readable, non-negative and sum
-    to > 0, else null) decides absent-vs-present, then the α predicate decides measured-vs-baseline, and THEN the
-    #2490 fold turns `measured` into `baseline` for a TERMINAL claim; so "absent" is exactly "the value is null"
-    at the `ep` block — but on THIS ranker row the #2598 DRAFT display gate can withhold a value the row HOLDS,
-    so a null here is "absent" OR "withheld", and `ep_state` is what tells them apart. It is the key that makes
-    recall_ranking.confidence readable: null means the belief is ABSENT, **or** that this row withholds a belief
-    it has. `ep_state` is the AUTHORITY on which: "absent" means there is no belief, "baseline"/"measured" mean
-    there is one. A #2598 DRAFT row reports `confidence: null` with `confidence_source: "uncomputed"` and its REAL
-    state, because the draft gate suppresses the DISPLAY value and not the state (its `belief_informed_order` stays
-    true — the belief did move the order, via `base_score`). Note that `"uncomputed"` alone does NOT disambiguate:
-    a draft with no belief at all is `uncomputed` + "absent" too. So read `ep_state` for absent-vs-present and `confidence_source`
-    for why the value is missing — never infer the state from the number. The same three tokens are emitted by the
-    `ep` block of a search hit, by gaps_ranking.ep_state, by graph_ranking.ep_state and by the SubgraphExpander
-    node payload, so all of them join on one vocabulary. No stored shape THIS REPO HAS MEASURED splits it — a measurement,
-    not a proof, because the unconditional version of that sentence was falsified three times: the class was declared
-    closed at cycle 26 for one shape (a legacy belief OPERAND stored as a hex-float literal, `posterior_alpha =
-    "0x1p4"`, readable to the store — the Cypher presence predicate the rankers read reported "measured" — and not
-    to this process, whose `ep` block reported "absent"), and cycles 27 and 28 then found three more INSIDE it:
-    an exact float32 subnormal (`0x1p-127`) refused by a decimal-shaped underflow rule; a hex literal past a float32
-    midpoint (`0x1.0000010000000001p0`) that the 53-bit double rounded ONTO the midpoint; and a NEGATIVE exact midpoint
-    (`-1.0000000596046448`), where the ULP step read the sign-magnitude bit pattern as an integer so its neighbour
-    sat on the wrong side and the branch answered "not a midpoint". Issue 11897 then found a FIFTH shape, in a FOURTH
-    class of defect — the BOUND rather than the grammar: a 4,000-bit mantissa CANCELS a `p-4100`, so `"0x" + format((2**24+1)
-    * 2**4076, "x") + "p-4100"` is exactly 1 + 2⁻²⁴ — served by the store — and the guard refused it for having
-    an exponent past 4096; it now bounds the value''s MAGNITUDE, which is what the cost follows. All five agree
-    on state AND value now, and `confidence_source: "unreadable"` remains as a DEFENSIVE label for a future undecodable
-    spelling'
-  unchanged_when_off: NO — additive key on an existing payload, so the key set grows by one on every row (the values
-    are the contract change; the field itself is additive). Not flag-gated
-- response: tortoise_recall
-  field: recall_ranking.belief_informed_order
-  emitted_when: 'ALWAYS on every row of mode=state and mode=custom — false when the row''s ORDER came from relevance/
-    centrality alone because it has no belief (ep_state "absent"), true otherwise. It is the documented reading
-    of base_score/final_score: a multiplicative gate cannot express "absent" as a factor (`conf**exp` ranges over
-    (0, 1], so the identity 1.0 the absent row uses is that axis''s MAXIMUM), so the refusal is a SORT TIER — every
-    absent row sorts after every row with a belief — and this flag says when that tier applied. base_score/final_score
-    of an absent row are its non-belief factors and are therefore NOT comparable with a belief-informed row''s'
-  unchanged_when_off: NO — additive key on an existing payload (see recall_ranking.ep_state). Not flag-gated
-- response: tortoise_recall
-  field: gaps_ranking.ep_state
-  emitted_when: 'mode=gaps ONLY: the same three-token #11702 state as recall_ranking.ep_state, on the gaps ranker''s
-    own rows (it reads its own signal query). An absent gap carries confidence null + ep_state "absent" and is ordered
-    by STRUCTURE alone — the gaps score is load/(1+support), so a belief never participates in the gaps order and
-    an absent gap is NOT demoted relative to a belief-carrying one (unlike recall_ranking, which has the absent
-    tier). This key is NOT an ordering guarantee on mode=gaps. The recall_ranking.ep_state draft exception applies
-    verbatim: a DRAFT row carrying a persisted prior emits confidence null (the #2598 staging gate) beside ep_state
-    "baseline" and confidence_source "uncomputed"'
-  unchanged_when_off: NO — additive key on an existing payload. Not flag-gated
 - response: tortoise_search
   field: graph_ranking.confidence
   emitted_when: 'order_by="graph" ONLY: the hit''s belief VALUE as the GraphRanker read it — `float | null`. `null`
@@ -949,288 +729,11 @@ response_fields:
     #14853'
   unchanged_when_off: NO for a live Subject hit — it gains `status` ("live", or the stored word), which it did not
     carry before `#15217`; yes for a Point hit and for a live Object, whose key set is unchanged. Not flag-gated.
-- response: tortoise_recall
-  field: recall_ranking.draft
-  emitted_when: 'the row is a Point with status `draft` — present only when true (the #1353 D8 / #2294 additive
-    rule), so every live hit is byte-identical. It is the machine-readable badge: the status vocabulary is not something
-    a consumer should have to know to see that a row is staged. tortoise_recall mode=state and mode=custom (both
-    serve recall_state); mode=gaps has its OWN ranker and carries the `gaps_ranking.*` trio instead (below)'
-  unchanged_when_off: yes — not flag-gated; the key is ABSENT on every non-draft row
-- response: tortoise_recall
-  field: recall_ranking.confidence
-  emitted_when: 'the same rows as recall_ranking.draft, and only when EP has NOT measured the claim (no persisted
-    posterior, and no non-baseline legacy ep_alpha — the #3276 measured predicate): confidence becomes null. A draft
-    that DOES carry a persisted posterior (demoted after a real EP run) keeps its measured number, because there
-    the number is real and only the staging is the news. Rationale: a draft is EP-inert (live._live_only excludes
-    it at every factor-extraction call site), so no belief is computed for it, and the neutral 0.5 it used to report
-    could outrank a measured live claim below 0.5 (#2598 repro). The min_confidence floor refuses an uncomputed
-    draft for any POSITIVE floor; the default 0.0 floor keeps it, so drafts stay recallable and the ranker places
-    them after every live row'
-  unchanged_when_off: 'NO for an unmeasured draft, yes for everything else — deliberately not flag-gated. This is
-    a value change on an existing key, scoped to rows whose rendered number was never measured. Live rows: identical
-    number, identical key set, identical order. ⚠️ #11702 CHANGED THE LIVE-ROW RULE: an uncalibrated LIVE row now
-    carries null + ep_state "absent" instead of the neutral-0.5 convention this supersedes (no recorded decision
-    stood behind it), and the absent row is placed AFTER every row that has a belief. `docs/architecture/SEARCH-ARCHITECTURE.md`
-    §6.3 is the recorded decision (PR #11481) that supersedes the neutral-0.5 carve-out this row used to state —
-    OVERRIDES: the neutral-0.5 fallback for a claim with no persisted belief, because 0.5 is the maximum-entropy
-    value and made "no evidence" order exactly as a measured symmetric coin flip. min_confidence: an absent row
-    fails any floor ABOVE 0.0 and is kept by the 0.0 default'
-- response: tortoise_recall
-  field: recall_ranking.confidence_source
-  emitted_when: the same rows as recall_ranking.confidence becomes null — the source reads "uncomputed" instead
-    of "neutral", so a consumer can tell "no belief was computed for this staged row" from "a live row nobody measured"
-    without knowing the status vocabulary. A live row whose belief EXISTS but whose stored spelling this process
-    cannot decode (ep_state "baseline"/"measured", value null) reads "unreadable" — never "absent", which would
-    deny the state beside it. No stored shape this repo has MEASURED reaches it today, and the qualifier is the
-    finding — the class was closed at cycle 26 for one shape, a belief OPERAND written as a hex-float literal (`posterior_alpha
-    = "0x1p4"`), which the Python coercion now reads too (`float.fromhex`, 16.0 as the store does) — and cycles
-    27/28 then found an exact float32 subnormal (`0x1p-127`) and a hex literal past a float32 midpoint (`0x1.0000010000000001p0`)
-    still splitting it, and issue 11897 found a fourth in the exponent BOUND (a mantissa that cancels its `p` exponent
-    is in band and served, and the bound called it absent). All now read on both twins. A hex-float MIRROR (`n.confidence
-    = "0x1p4"`) never reached it — the served-belief band rejects 16.0 on both twins, so that row reads "absent"
-  unchanged_when_off: NO for an unmeasured draft, yes for everything else — the same scoping as recall_ranking.confidence;
-    every live row keeps its "posterior"/"neutral" verdict EXCEPT an uncalibrated one, which now reads "absent"
-    (#11702 — see recall_ranking.confidence above) and an unreadable-spelling one, which reads "unreadable"
-- response: tortoise_recall
-  field: gaps_ranking.draft
-  emitted_when: 'mode=gaps ONLY: the row is a Point with status `draft` — present only when true (the #1353 D8 /
-    #2294 additive rule), so every live gap is byte-identical. `recall_gaps` does not exclude drafts (a draft is
-    CURRENT, not terminal — live.py), so the gaps ranker is a second surface that can return one; the recall_ranking.draft
-    entry above is state/custom-only, which is why this is its own field'
-  unchanged_when_off: yes — not flag-gated; the key is ABSENT on every non-draft gap
-- response: tortoise_recall
-  field: gaps_ranking.confidence
-  emitted_when: 'mode=gaps ONLY: the same rows as gaps_ranking.draft, and only when EP has NOT measured the claim
-    (no persisted posterior, and no non-baseline legacy ep_alpha — the #3276 measured predicate): confidence becomes
-    null. Rationale is the one the state/custom entry states — a draft is EP-inert, so no belief is computed for
-    it, and the neutral 0.5 it used to report reads as a measurement. A draft gap that DOES carry a persisted posterior
-    keeps its measured number: the number is real, only the staging is the news. A draft gap also sorts after every
-    live gap (an explicit status tiebreaker — its structural score is not an acceptable basis for placing it first)'
-  unchanged_when_off: 'NO for an unmeasured draft, yes for everything else — deliberately not flag-gated. Live gaps:
-    identical number, identical key set, identical order. ⚠️ #11702 CHANGED THE LIVE-ROW RULE: an uncalibrated LIVE
-    gap now carries null + ep_state "absent" instead of the neutral-0.5 convention this supersedes (see recall_ranking.confidence
-    above — SEARCH-ARCHITECTURE.md §6.3 is the superseding decision). This key is NOT an ordering guarantee on mode=gaps:
-    the gaps score is load/(1+support) and a belief never enters it, so an absent gap is ordered by STRUCTURE alone
-    — exactly as gaps_ranking.ep_state states. (Cycle 3 removed this same "placed after every gap that has a belief"
-    claim from the ep_state row; it had survived here)'
-- response: tortoise_recall
-  field: gaps_ranking.confidence_source
-  emitted_when: the same rows as gaps_ranking.confidence becomes null — the source reads "uncomputed" instead of
-    "neutral", so a consumer can tell "no belief was computed for this staged row" from "a live gap nobody measured"
-    without knowing the status vocabulary. A live gap whose belief EXISTS but whose stored spelling this process
-    cannot decode (ep_state "baseline"/"measured", value null) reads "unreadable", exactly as recall_ranking.confidence_source
-    states — never "absent" beside a non-absent state. The shape that used to reach it — a belief OPERAND stored
-    as a hex-float literal — no longer does (the Python coercion reads hex now), and neither does a hex operand
-    whose `p` exponent exceeds the old bound while its mantissa cancels it back into band (#11897 — the bound now
-    measures the value's magnitude); a hex-float MIRROR is out of band and reads "absent" on both twins
-  unchanged_when_off: NO for an unmeasured draft, yes for everything else — the same scoping as gaps_ranking.confidence;
-    every live gap keeps its "posterior"/"neutral" verdict EXCEPT an uncalibrated one, which now reads "absent"
-    (#11702) and an unreadable-spelling one, which reads "unreadable"
-- response: tortoise_create_operator
-  field: direction_basis
-  emitted_when: 'always on every operator created through the #7852 W1 write path, whichever door the caller used
-    — the basis the recorded direction came from: explicit (the caller stated a non-default direction), semantics
-    (the declared Layer-2 meaning resolved it) or default (nothing was declared, so the caller-supplied/write-path
-    default was recorded — the signature default is bidirectional for EVERY op_type; only an explicit direction=None
-    canonicalizes per op_type). The SDK seam for this write path is PRIVATE since #12901 (`_create_operator`, frozen
-    at `archive/sdk-methods/12901-sdk-final/create_operator.py`), so the advertised surface that emits the key is
-    this tool (#7852 W1, owner-approved "w1 yes approved" 2026-10-09).'
-  unchanged_when_off: n/a — not flag-gated; the tool returns the operator properties, so every pre-existing key
-    keeps its value
-- response: tortoise_create_entity
-  field: advisories
-  emitted_when: 'a write this door cannot source is flagged — {advisories: [...]}, advisory-only (never a block,
-    never a refusal, never a change to what was stored). MEMBERS ARE NOT UNIFORM: every member carries `code`, `node_id`,
-    `message` and `advisory`; the two provenance codes below add `entity_type` and — where a performable shape exists
-    — `remedy`; `kind_layer_routed`/`kind_other_layer` carry the four only, so read `entity_type`/`remedy` off a
-    provenance code rather than assuming them. `no_source` fires for EVERY type — `document`, `subject`, `object`
-    and `event` — because the gap it reports is real on all of them: a node nothing can walk up to its source cannot
-    be served as evidence. THE REMEDY IS ONE SHAPE ON ALL FOUR: the inline `source={''url'': …}`, which this door
-    wires for `document`/`object`/`event`/`subject` — `references` is `Source -> Event | Object | Source | Subject`
-    (ONTOLOGY §3.4 as widened by the #15707 4C ruling; the doc edit itself rides #15733), so a `:Subject` IS a references
-    target and its write mints the `:Source` like the other three. The older `references_chain` remedy (an `:Event`
-    hop, `(Source)-[:references]->(:Event)` with `(Subject)-[:performs]->(:Event)`) is RETIRED and is emitted by
-    no path. A shape that is wired somewhere but NOT by this type carries `scope={type: point}` — the `extractedFrom`
-    alternative on `subject`/`object`/`event`, which would swap this note for `extracted_from_inert` and leave the
-    gap where it was. The `optional` quote/span keys are NOT offered on an entity door, because no entity stores
-    a span. `extracted_from_inert` fires on ANY type when an extractedFrom WAS declared but the type is not one
-    this door wires, and its `remedy` is `kind`-tagged like `no_source`''s: `inline_source` for `subject`/`object`/`event`
-    (the performable shape is the inline `source=`, not the declared ref). Two codes from the kind↔layer partition
-    (#9964) ride the same key: `kind_layer_routed` when the kind the write names is declared EXCLUSIVELY on the
-    other entity layer — the KIND decides the LABEL, so the node is written as a `:Subject`/`:Object` with the kind
-    re-declared on that layer''s canonical prop (objectKind=''core:organization'' at type=''object'' lands as a
-    :Subject carrying subjectKind) — and `kind_other_layer` when the kind is declared only on another AXIS (an Event
-    kind at an entity door), where the write LANDS as asked and the message names the door that writes the declaring
-    layer. Neither code ever blocks or refuses (#1934 warn-not-block). The routing authority is the classifier''s
-    section plus the §5 Subject vocabulary — never the write-gate vocabularies, so a kind only those know (`tool`)
-    is reported and left on the layer the caller chose. ⚠️ A re-route mints a LABEL-scoped id, so when a same-name
-    node already exists on the label the write left, the graph holds BOTH afterwards and the message names both
-    ids instead of claiming nothing was lost (#2489: no repair path)'
-  unchanged_when_off: n/a — not flag-gated; the key is ABSENT on a write the door can source, so a sourced response
-    stays byte-identical
-- response: tortoise_create_entity
-  field: kind_redirect
-  emitted_when: 'a write whose NAME matches a declared common confusion in the per-kind guard table (#12060) — {from:
-    {kind, layer}, to: {kind, layer}, rule, reason, override, undo, degraded, message}. The node was written at
-    the redirected kind/layer, and the caller is told what changed, why (a stable rule id), the exact override (`intent="as_declared"`)
-    and how to undo — so a client branches on DATA and never on English. A redirect whose target namespace is not
-    installed in this graph degrades to the guard''s declared CORE fallback and reports `degraded: true` here, alongside
-    `kind_redirect_skipped` naming the target it could not use. Two sibling fields ride the same feature: `kind_redirect_skipped`
-    {rule, target, reason} when the guard ABSTAINED (the write is UNCHANGED — a write must never fail because of
-    which packs are installed), and `kind_guard_overridden` {rule, target, declaredKind, declaredLayer} when the
-    caller passed `intent="as_declared"` — the caller''s intent is never silently overruled, and a guard that is
-    wrong becomes countable. A guard NEVER refuses a write (#1934 warn-not-block, and the feature''s own defining
-    rule: a guard may never refuse a case whose right home is known).'
-  unchanged_when_off: n/a — not flag-gated; all three keys are ABSENT when no guard matched, so an unguarded write's
-    response is byte-identical to before
-- response: tortoise_create_subject
-  field: kind_redirect
-  emitted_when: 'the same three keys on the alias door (#12060) — this door now surfaces them, where it used to
-    unwrap `result["node"]` and drop every top-level key (the same #8171 P2 the `advisories` row above records).
-    Additive; the node and every pre-existing property keep their value. A redirect can change the node LABEL as
-    well as the kind, so `issue:<repo>#<n>` written here without a kind lands as an `:Object` (objectKind `core:WorkItem`)
-    and reports the rule that did it.'
-  unchanged_when_off: n/a — not flag-gated; the keys are ABSENT when no guard matched
-- response: tortoise_create_object
-  field: kind_redirect
-  emitted_when: the same three keys on the object alias door (#12060), including the kind-only case — a write that
-    is already on the right LAYER but names no kind (or the NIL `other`) can still be re-filed by a guard, and the
-    message then reads "Object kind (unnamed) → core:WorkItem" rather than a no-op arrow.
-  unchanged_when_off: n/a — not flag-gated; the keys are ABSENT when no guard matched
-- response: tortoise_create_document
-  field: advisories
-  emitted_when: the same condition on the alias door — this door always materializes a declared extractedFrom as
-    a :Source (D10), so only the `no_source` code can fire here; the payload comes from the shared `_provenance_advisory`
-    (#8171)
-  unchanged_when_off: n/a — not flag-gated; the key is ABSENT on a sourced document write, so that response stays
-    byte-identical
-- response: tortoise_create_subject
-  field: advisories
-  emitted_when: 'the alias door now surfaces the same advisory as create_entity(type=''subject'') — `extracted_from_inert`
-    when the write declares an extractedFrom this door does not wire (subject writes have no `no_source`, see tortoise_create_entity).
-    Additive key; every pre-existing property keeps its value (#8171, review P2) — ⚠️ but the node LABEL is not
-    fixed: the kind decides the layer (#9964), so this alias writes an `:Object` when the subjectKind is a kind
-    the classifier partitions on the Object layer (e.g. subjectKind=''core:skill''; reported as `kind_layer_routed`),
-    and a kind declared only on another axis lands here reported as `kind_other_layer`'
-  unchanged_when_off: n/a — not flag-gated; the key is ABSENT when there is no advisory, so the response stays byte-identical
-- response: tortoise_create_object
-  field: advisories
-  emitted_when: 'the alias door now surfaces the same advisory as create_entity(type=''object'') — `extracted_from_inert`
-    when the write declares an extractedFrom this door does not wire (object writes have no `no_source`, see tortoise_create_entity).
-    Additive key; every pre-existing property keeps its value (#8171, review P2) — ⚠️ but the node LABEL is not
-    fixed: the kind decides the layer (#9964), so this alias writes a `:Subject` when objectKind is a §5 Subject
-    kind (e.g. objectKind=''core:organization''; reported as `kind_layer_routed`), and a kind declared only on another
-    axis lands here reported as `kind_other_layer`. The MCP tool requires objectKind, so this door also cannot express
-    "a Subject with no kind" — the kind is the only lever it has'
-  unchanged_when_off: n/a — not flag-gated; the key is ABSENT when there is no advisory, so the response stays byte-identical
-- response: tortoise_create_event
-  field: advisories
-  emitted_when: 'the alias door now surfaces the same advisory as create_entity(type=''event'') — `extracted_from_inert`
-    when the write declares an extractedFrom this door does not wire (event writes have no `no_source`, see tortoise_create_entity).
-    Additive key; every pre-existing property keeps its value (#8171, review P2) — the Event door never RE-LABELS
-    (an entity or point kind written here is reported as `kind_other_layer` and the :Event lands as asked, #9964/#1934),
-    so a `kind_layer_routed` code cannot fire here'
-  unchanged_when_off: n/a — not flag-gated; the key is ABSENT when there is no advisory, so the response stays byte-identical
-- response: tortoise_create_point
-  field: advisories
-  emitted_when: 'a CLAIM written with no source and no provenance is flagged — {advisories: [{code, node_id, message,
-    advisory}]} with code `no_source`, naming the cheap fix `extractedFrom=''session:<id>''` (the session that produced
-    the assertion, registered sourceKind=agentSession). Advisory-only: the write has already landed, the key never
-    blocks or refuses, and it changes nothing that was stored. Absent when the write carries a materialized extractedFrom
-    (a declared or `session_id`-inferred ref — this door creates the :Source and the edge) or an authored word (`credibility=`,
-    which #398 rules IS a source); a bare legacy point-level `sourceKind` does not silence it, because it is an
-    annotation with no link behind it (#8171). A second code rides the same key: `temporal_not_applied`, when the
-    write DEDUP-hits a point that is already a terminal claim and the payload carried a temporal prop — the whole
-    fold is dropped (#7819 refuses re-stamping a dead claim''s window), so the response reports the HIT plus this
-    advisory instead of a silent no-op. A THIRD code rides it too (#9964): `kind_other_layer`, when the declared
-    pointKind is declared only on another layer (an Event kind — e.g. pointKind=''core:deployment'') written as
-    a point — the point LANDS with that kind (#1934 warn-not-block) and the message names `create_event`. This door
-    never re-labels (a Point is a different record, not a relabel of an entity), so `kind_layer_routed` cannot fire
-    here. A FOURTH code rides it too (#10368): `terminal_fold_refused`, when the write DEDUP-hits a point that is
-    already a terminal claim and the fold carries NO temporal prop while it would write anything else — a caller
-    prop and/or an authored word — because a dedup hit never writes onto a settled belief: on the content leg the
-    caller never named the point (a content coincidence picked the target), and a `key`-resolved hit is an identity
-    match, not a licence to rewrite a settled record (#6110 decides identity; ingest already refuses the same fold,
-    #10377). The whole fold is dropped, the HIT is still reported, and the message names `update_point` as the addressed
-    route that does revise a dead claim deliberately. The journaled provenance retrofit (#7704) still folds, so
-    an evidence-bearing re-run keeps its source. All of these codes ride the SAME key on the dedup-hit return, so
-    a re-run reports them together rather than dropping one'
-  unchanged_when_off: n/a — not flag-gated; the key is PRESENT on EVERY one of the FOUR codes `emitted_when` lists
-    above, and each is a presence condition in its own right rather than a single "no source" rule — (1) `no_source`
-    — the write carries no source and no authored word (a materialized `extractedFrom`, or an authored `credibility=`,
-    makes it absent); (2) `temporal_not_applied` — a temporal prop arrived on a dedup target that is already a TERMINAL
-    claim, which reports REGARDLESS of source and of an authored word, because the whole fold is dropped and nothing
-    was applied; (3) `kind_other_layer` — the declared kind is declared only on another layer; (4) `terminal_fold_refused`
-    — the fold DEDUP-hits a TERMINAL claim and would write anything else (a caller prop and/or an authored word)
-    with NO temporal prop, which is why a word-bearing write is not absent by itself. A write that trips none of
-    the four codes keeps its byte-identical response
-- response: tortoise_check_structure
-  field: _meta.tortoise_error
-  emitted_when: 'only for the transport wait-bound refusal — the ONE producer whose failure payload is a `{code,
-    message, data}` mapping the advertised schema cannot carry; re-homed verbatim (the wait bound''s `data.retry_after`
-    is the retry delay''s ONE source, the refusal prose being digit-free by design). A `_safe` failure inside an
-    `array` envelope does NOT set this key: it is dropped from `structured_content` and survives as the JSON text
-    in `content`. Absent on every successful call'
-  unchanged_when_off: yes — a successful call's `structured_content` and `_meta` are byte-identical
-- response: tortoise_list_namespaces
-  field: _meta.tortoise_error
-  emitted_when: 'the same #8482 repair on this tool''s wrap envelope. `_meta.tortoise_error` is set ONLY by the
-    transport wait-bound refusal; a `_safe` failure is dropped from `structured_content` and survives as the JSON
-    text in `content`'
-  unchanged_when_off: yes — a successful call's `structured_content` and `_meta` are byte-identical
-- response: tortoise_list_batches
-  field: _meta.tortoise_error
-  emitted_when: 'the same #8482 repair on this tool''s wrap envelope. `_meta.tortoise_error` is set ONLY by the
-    transport wait-bound refusal; a `_safe` failure is dropped from `structured_content` and survives as the JSON
-    text in `content`'
-  unchanged_when_off: yes — a successful call's `structured_content` and `_meta` are byte-identical
-- response: tortoise_suggest_entry_points
-  field: _meta.tortoise_error
-  emitted_when: 'the same #8482 repair on this tool''s wrap envelope. `_meta.tortoise_error` is set ONLY by the
-    transport wait-bound refusal; a `_safe` failure is dropped from `structured_content` and survives as the JSON
-    text in `content`'
-  unchanged_when_off: yes — a successful call's `structured_content` and `_meta` are byte-identical
 - response: tortoise_search
-  field: _meta.tortoise_error
-  emitted_when: 'the same #8482 repair on this tool''s wrap envelope (the P0 fixture of the issue). `_meta.tortoise_error`
-    is set ONLY by the transport wait-bound refusal; a `_safe` failure is dropped from `structured_content` and
-    survives as the JSON text in `content`'
-  unchanged_when_off: yes — a successful call's `structured_content` and `_meta` are byte-identical
-- response: tortoise_expand_relationships
-  field: _meta.tortoise_error
-  emitted_when: 'the same #8482 repair on this tool''s wrap envelope. `_meta.tortoise_error` is set ONLY by the
-    transport wait-bound refusal; a `_safe` failure is dropped from `structured_content` and survives as the JSON
-    text in `content`'
-  unchanged_when_off: yes — a successful call's `structured_content` and `_meta` are byte-identical
-- response: tortoise_calibrate_summary
-  field: _meta.tortoise_error
-  emitted_when: 'the same #8482 repair on this tool''s wrap envelope. `_meta.tortoise_error` is set ONLY by the
-    transport wait-bound refusal; a `_safe` failure is dropped from `structured_content` and survives as the JSON
-    text in `content`'
-  unchanged_when_off: yes — a successful call's `structured_content` and `_meta` are byte-identical
-- response: tortoise_diary_read
-  field: _meta.tortoise_error
-  emitted_when: 'the same #8482 repair on this tool''s wrap envelope. `_meta.tortoise_error` is set ONLY by the
-    transport wait-bound refusal; a `_safe` failure is dropped from `structured_content` and survives as the JSON
-    text in `content`'
-  unchanged_when_off: yes — a successful call's `structured_content` and `_meta` are byte-identical
-- response: tortoise_list_graphs
-  field: _meta.tortoise_error
-  emitted_when: 'the same #8482 repair on this tool''s wrap envelope. `_meta.tortoise_error` is set ONLY by the
-    transport wait-bound refusal; a `_safe` failure is dropped from `structured_content` and survives as the JSON
-    text in `content`'
-  unchanged_when_off: yes — a successful call's `structured_content` and `_meta` are byte-identical
-- response: tortoise_search_sessions
-  field: _meta.tortoise_error
-  emitted_when: 'the same #8482 repair on this tool''s wrap envelope. `_meta.tortoise_error` is set ONLY by the
-    transport wait-bound refusal; a `_safe` failure is dropped from `structured_content` and survives as the JSON
-    text in `content`'
-  unchanged_when_off: yes — a successful call's `structured_content` and `_meta` are byte-identical
-- response: tortoise_delete_entity
-  field: _meta.tortoise_error
-  emitted_when: 'the same #8482 repair, on this tool''s UNION envelope, and ONLY for the wait-bound refusal — its
-    schema admits a dict `result`, so a `_safe` error dict is deliberately left untouched'
-  unchanged_when_off: yes — a successful call's `structured_content` and `_meta` are byte-identical
+  field: error.data.retry_after
+  emitted_when: A transport wait-bound refusal returns the retry delay in structuredContent.error.data. MCP v2 search
+    returns an object directly, without a FastMCP result wrapper.
+  unchanged_when_off: Successful calls omit the error object.
 - response: tortoise_search
   field: relationships_unavailable
   emitted_when: only on a Point search whose bounded relationship-decoration query RAISED — every hit of the batch
@@ -1249,29 +752,6 @@ response_fields:
     and its embedded fallback both set the key (#4889)
   unchanged_when_off: yes — not flag-gated; the key is ABSENT whenever a subject resolved or the graph can carry
     one, so those responses stay byte-identical and simply omit this key; no other key is affected either way
-- response: tortoise_poll_events
-  field: changes
-  emitted_when: TORTOISE_CHANGE_FEED is truthy (1/true/yes/on; unset or 0 means off) — the SAME `:GraphEvent` page
-    the response's `events` key carries, folded into per-claim semantic deltas with before/after (tortoise/change_feed.py
-    is the fold's ONE home; issue-2353), so answering what-changed-for-claim-X is one call instead of a client-side
-    replay across event types. `before` is OBSERVED only AND SCOPED TO THE PAGE it was observed in — the fold sees
-    one page, so a page boundary falling between a claim's revisions omits `before` for that delta rather than inventing
-    one; and a hard-delete row (the one whose `change` is "deleted") ENDS the incarnation, so the next event for
-    that id reports no `before` either, however much of the window was observed before it — the destroyed node's
-    fields are not the new node's history. It is never back-filled from a `precondition`, which rides its own key.
-    A transition's write-path guarantee rides its own `precondition` key, never a fabricated `before`. THE SAME
-    SWITCH also emits the store half — `PointRevised` records reach the `:GraphEvent` store only while it is on,
-    because that store's shape is the claim-TRANSITION contract (docs/plans/2026-08-08-432-subscriptions-plan.md
-    §Task 3, pinned by tests/test_event_store.py::test_content_edit_emits_nothing)
-  unchanged_when_off: the `changes` key is ABSENT and the response SHAPE is unchanged off. NOT byte-identical, and
-    the difference is called out here rather than buried — the hard-delete `PointRetracted` payload gained the `deleted`
-    marker UNCONDITIONALLY (qualification 2 below), so a hard delete's row differs from before this change whether
-    or not anything is switched on. TWO qualifications, each the consequence of the WRITE side being gated on this
-    switch — (1) the `PointRevised` store half is the EMITTING process's configuration, so an OFF reader polling
-    a store an ON writer filled sees rows it did not see before — new EVENTS, not a changed response shape; (2)
-    the hard-delete `PointRetracted` payload gains the `deleted` marker UNCONDITIONALLY, because the marker records
-    what the write path did and cannot be a function of the reader's switch — so that one row shape differs from
-    before this change whether or not anything is switched on
 - response: sdk:poll_events
   field: changes
   emitted_when: the same field on the SDK/assembly half — `TortoiseSDK.poll_events` is the ONE assembly site (tortoise/sdk.py)
@@ -1281,64 +761,6 @@ response_fields:
     only, NOT byte-identical (the hard-delete `deleted` marker, see below). The same two qualifications as the `tortoise_poll_events`
     row above apply, for the same reason — the WRITE side (the `PointRevised` store half, and the hard-delete `deleted`
     marker) is not scoped to the reader
-- response: tortoise_create_point
-  field: valid_to_shaped
-  emitted_when: '#9202 — emitted ONLY when the caller''s validTo DECLARED NO DATE (blank, or an uncertainty marker:
-    TBD, TBA, TBC, unknown, N/A, NA, -, --, —, ?) and was therefore shaped into the canonical un-datable end (no
-    validTo plus validToPrecision=''unknown''). Its value is {sent, validTo: null, validToPrecision: ''unknown''}
-    — the in-band receipt that keeps shaping honest, since a typo meant as a dash otherwise merges into ''the author
-    did not know'' with no trace. Absent on every other write: an accepted instant, a normalised format variant
-    (2024-3-1, 2024/03/01) and a refusal (ValueError) all return the pre-#9202 reply shape.'
-  unchanged_when_off: not flag-gated — the key is ABSENT unless a shaping happened, and a write that shapes nothing
-    returns byte-identical to before this field existed
-- response: tortoise_issue_insight
-  field: truncated
-  emitted_when: 'ALWAYS on the `issue_insight` arm — `tortoise_search_knowledge(mode="issue_insight")` (and its
-    SDK door `TortoiseSDK.search_knowledge`, and GET /v1/issue-insight) — the #8447 truncation marker on the read
-    whose whole job is to say "there is more in the graph": true when the delivered `data_points` are NOT the whole
-    set this read matched. THREE seams make it true and the caller can reach none of them: the `[:limit]` cut (`_issue_insight_rank(...)[:limit]`,
-    shipped default `limit=2`); a candidate pool that saturated its OWN retrieval window, where matches past it
-    were never read; and an ASKED retrieval leg that never answered (it raised, missed the deadline, or its breaker
-    refused) — a read where nothing was cut from the visible set and the missing rows are just as unreachable. `false`
-    only when nothing was dropped. It answers "did I get everything this read matched?", NOT "did the cap fire?".
-    It rides its OWN field — never a fifth term of the recorded status vocabulary (`tortoise/status_vocabulary.py`
-    forbids one; `tortoise/truncation.py` is the marker''s ONE home)'
-  unchanged_when_off: n/a — not flag-gated. The key is emitted on EVERY response path of this read (including the
-    `no_prior_knowledge` and `repo_not_indexed` bodies, which make POSITIVE claims of absence), because a marker
-    that defaults off preserves exactly the defect it fixes. Callers that read only the pre-existing keys are byte-identical;
-    `insight` changes only where it was previously WRONG (it rendered the post-cut length as the hit count)
-- response: tortoise_issue_insight
-  field: total_available
-  emitted_when: 'the `issue_insight` arm (`tortoise_search_knowledge(mode="issue_insight")`), ONLY when `truncated`
-    is true AND the count is EXACT — and "exact" is the RETRIEVAL path''s own recorded proof, RELAYED and never
-    re-derived here — this read consumes it and adds nothing to it. ⛔ Deliberately stated without enumerating the
-    proof''s conditions: exactness is WITHHELD both by a saturated retrieval window (or a lost ASKED leg) AND, independently,
-    by any post-window filter that shrank the union, and by the snapshot fallback arm — an enumeration that names
-    only the first is falsified by the code. What CAN be said precisely is the REGIME it holds in: a candidate pool
-    that returns EXACTLY its own bound `max(limit*5, 20)` is still EXACT and DOES publish a total ONLY while the
-    STORE stays below the retrieval window `max(120, 2*pool_bound)` — `pool_bound` being what is passed AS `limit`
-    to `tortoise_fts_query`, so the window is `max(120, 10*limit)` with the shipped defaults (pinned by `test_a_pool_at_exactly_its_bound_is_not_marked_cut`:
-    20 matches at `limit=2` → `total_available: 20`). ⛔ It is NOT a function of `limit`: 120 matches fill that 120-row
-    window and the read reports `truncated` with NO total WHILE the pool is at exactly its bound of 20 — measured
-    at the shipped `limit=2` and pinned by `test_a_full_window_withholds_the_total`. The failure direction is WITHHOLD,
-    never a floor wearing a total — but the blanket "a pool at its bound is still exact" this row used to carry
-    was FALSE. ABSENT means the exact total is UNKNOWN, never zero — a lower bound published as a total is the same
-    defect one level down (Elasticsearch carries `hits.total.relation: eq|gte` for exactly this)'
-  unchanged_when_off: n/a — not flag-gated; the key is absent on every complete or unprovable read
-- response: tortoise_update_knowledge
-  field: valid_to_shaped
-  emitted_through: the container's PROPERTY/retract arm (#11609 lane B) — it delegates to the same handlers this
-    row used to name, so the receipt is unchanged
-  emitted_when: 'same field, same condition, on the UPDATE door (#9202): the caller''s validTo declared no date
-    and was shaped into the canonical un-datable end. Emitted on every reply path of the door that WROTE the shaped
-    end; a `status` that was already applied does not suppress it, because the props write still applies the shaping.
-    The status-only and promote NO-OP replies write nothing and carry none. ⛔ ONE further exception, and it is the
-    rule rather than a hole: a reply for an id that does not exist returns {} and carries NO receipt, because nothing
-    was stored — the receipt reports an end that reached the record, and that path writes nothing (it is also the
-    documented absent-id contract). A downstream lane may therefore index reply["valid_to_shaped"] only after confirming
-    the reply is NON-EMPTY **and** that the call was not one whose reply is a no-op.'
-  unchanged_when_off: not flag-gated — the key is ABSENT unless a shaping happened, and a write that shapes nothing
-    returns byte-identical to before this field existed
 - response: tortoise_search
   field: successorId / successorName / allSuccessorIds / stage / endedAt / linkedEvents / the ended-row shape (the
     ended_scope read) — each a separate row key, never a wrapper object
@@ -1362,464 +784,61 @@ approval_principal: daniel-ospina
 approval_pr: '4120'
 approval_date: '2026-09-18'
 counts:
-  tools: 29
-  sdk_public_methods: 41
-  retired: 83
+  tools: 8
+  sdk_public_methods: 36
+  retired: 0
   keyword_distribution:
-    fetch: 6
-    create: 6
-    update: 4
-    delete: 2
-    list: 1
+    fetch: 2
+    create: 2
     find: 1
-    trace: 1
-    check: 4
-    link: 3
-    operate: 1
+    operate: 3
 high_water_counts:
-  tools: 29
-  sdk_public_methods: 41
-retired:
-- name: tortoise_annotate_operator
-  use_instead: tortoise_adjust_relationship(id, bias=..., precision=..., consistency=..., directness=...)
-  sdk_method: _annotate_operator
-  http_policy: true
-  approval: null
-- name: tortoise_assess_source
-  use_instead: tortoise_manage_source_trust(url, score=..., assessor=..., rationale=...)
-  sdk_method: assess_source
-  http_policy: true
-  approval: null
-- name: tortoise_audit
-  use_instead: tortoise_graph_overview(section="audit", point_kinds=...)
-  sdk_method: _audit__svc
-  http_policy: true
-  approval: null
-- name: tortoise_belief_timeline
-  use_instead: tortoise_check_confidence(topic=...)
-  sdk_method: _belief_timeline
-  http_policy: true
-  approval: null
-- name: tortoise_calibrate_summary
-  use_instead: tortoise_check_confidence(calibrate=True)
-  sdk_method: _calibrate_summary
-  http_policy: true
-  approval: null
-- name: tortoise_check_structure
-  use_instead: tortoise_graph_overview(section="structure_check")
-  sdk_method: _check_structure
-  http_policy: true
-  approval: null
-- name: tortoise_checkpoint
-  use_instead: tortoise_ingest_knowledge(items=..., agent_name=..., threshold=...)
-  sdk_method: checkpoint
-  http_policy: true
-  approval: null
-- name: tortoise_compute_confidence
-  use_instead: tortoise_check_confidence(recompute=True, factors=..., evidence=..., anchors=...)
-  sdk_method: _compute_confidence
-  http_policy: true
-  approval: null
-- name: tortoise_create_document
-  use_instead: 'tortoise_create_entity(type="document", name=<title>, props={"documentKind": ..., ...})'
-  sdk_method: _create_document
-  http_policy: true
-  approval: null
-- name: tortoise_create_edge
-  use_instead: tortoise_link_entities(relation=<predicate>, from_id=..., to_id=...)
-  sdk_method: _create_edge
-  http_policy: true
-  approval: null
-- name: tortoise_create_event
-  use_instead: 'tortoise_create_entity(type="event", name=..., props={"eventKind": ...})'
-  sdk_method: _create_event
-  http_policy: true
-  approval: null
-- name: tortoise_create_object
-  use_instead: 'tortoise_create_entity(type="object", name=..., props={"objectKind": ...})'
-  sdk_method: _create_object
-  http_policy: true
-  approval: null
-- name: tortoise_create_operator
-  use_instead: tortoise_link_entities(relation=<op_type>, from_id=..., target_ids=..., direction=..., semantics=...)
-  sdk_method: _create_operator
-  http_policy: true
-  approval: null
-- name: tortoise_create_point
-  use_instead: 'tortoise_create_entity(type="point", name=<content>, props={"pointKind": ..., ...})  (a repeat folds
-    by content, as this door did)'
-  sdk_method: _create_point
-  http_policy: true
-  approval: null
-- name: tortoise_create_source
-  use_instead: tortoise_register_source(url, sourceKind, tier=...)
-  sdk_method: create_source
-  http_policy: true
-  approval: null
-- name: tortoise_create_subject
-  use_instead: 'tortoise_create_entity(type="subject", name=..., props={"subjectKind": ...})'
-  sdk_method: _create_subject
-  http_policy: true
-  approval: null
-- name: tortoise_delete
-  use_instead: tortoise_delete_knowledge(id, dry_run=True) for the preview, then tortoise_delete_knowledge(id, confirmation=<token>)
-  sdk_method: _delete
-  http_policy: true
-  approval: null
-- name: tortoise_delete_entity
-  use_instead: tortoise_delete_knowledge(id, dry_run=True) for the preview, then tortoise_delete_knowledge(id, confirmation=<token>)
-  sdk_method: _delete_entity__svc
-  http_policy: true
-  approval: null
-- name: tortoise_delete_point
-  use_instead: tortoise_delete_knowledge(id, dry_run=True) for the preview, then tortoise_delete_knowledge(id, confirmation=<token>)
-  sdk_method: _delete_point_wrapped
-  http_policy: true
-  approval: null
-- name: tortoise_diary_read
-  use_instead: tortoise_list_knowledge(kind="diary", agent=..., limit=10, wing=...)
-  sdk_method: null
-  http_policy: true
-  approval: null
-- name: tortoise_diary_write
-  use_instead: 'tortoise_create_entity(type="diary", name=<entry>, props={"authoredBy": ..., "topic": ..., "wing":
-    ...})'
-  sdk_method: _diary_write
-  http_policy: true
-  approval: null
-- name: tortoise_dream
-  use_instead: tortoise_refresh_confidence(scope="dirty"|"full", ...)
-  sdk_method: _dream
-  http_policy: false
-  approval: null
-- name: tortoise_dream_health
-  use_instead: tortoise_graph_overview(section="dream_health")
-  sdk_method: _dream_health_check
-  http_policy: false
-  approval: null
-- name: tortoise_entity_profile
-  use_instead: tortoise_explore_connections(node_id, hops=...)
-  sdk_method: null
-  http_policy: true
-  approval: null
-- name: tortoise_events_poll
-  use_instead: tortoise_poll_events(after=..., types=..., limit=...)
-  sdk_method: poll_events
-  http_policy: true
-  approval: null
-- name: tortoise_expand_relationships
-  use_instead: tortoise_explore_connections(node_id, include_content=True, hops=...)
-  sdk_method: null
-  http_policy: false
-  approval: null
-- name: tortoise_file_decision
-  use_instead: tortoise_write_question(options, evidence, choice)
-  sdk_method: write_question
-  http_policy: true
-  approval: null
-- name: tortoise_file_human_approval
-  use_instead: tortoise_record_decision(approver_id, artifact_id, point_ids, decision_content=...)
-  sdk_method: record_decision
-  http_policy: true
-  approval: null
-- name: tortoise_find_cross_lens_candidates
-  use_instead: tortoise_review_link_candidates(kind="cross_lens", limit=..., threshold=...)
-  sdk_method: _get_cross_lens_candidates
-  http_policy: true
-  approval: null
-- name: tortoise_get
-  use_instead: tortoise_get_entity(id, type=...)
-  sdk_method: null
-  http_policy: true
-  approval: null
-- name: tortoise_get_confidence
-  use_instead: tortoise_check_confidence(claim_id=...)
-  sdk_method: _get_confidence
-  http_policy: true
-  approval: null
-- name: tortoise_get_events
-  use_instead: tortoise_get_entity(None, type="events")
-  sdk_method: _get_events
-  http_policy: true
-  approval: null
-- name: tortoise_get_governance
-  use_instead: tortoise_get_entity(id, type="governance")
-  sdk_method: _get_owned_entities
-  http_policy: true
-  approval: null
-- name: tortoise_get_operator
-  use_instead: tortoise_get_entity(id, type="operator")
-  sdk_method: _get_point
-  http_policy: true
-  approval: null
-- name: tortoise_get_point
-  use_instead: tortoise_get_entity(id, type="point")
-  sdk_method: _get_point
-  http_policy: true
-  approval: null
-- name: tortoise_get_session
-  use_instead: tortoise_get_entity(id, type="session")
-  sdk_method: _get_session
-  http_policy: true
-  approval: null
-- name: tortoise_get_source_reliability
-  use_instead: tortoise_list_knowledge(kind="source_reliability", url=...)
-  sdk_method: _get_source_reliability
-  http_policy: true
-  approval: null
-- name: tortoise_health
-  use_instead: tortoise_graph_overview(section="health")
-  sdk_method: health
-  http_policy: true
-  approval: null
-- name: tortoise_index_files
-  use_instead: tortoise_index_sources_from_directory(directory, file_type=..., progress_file=...)
-  sdk_method: index_directory
-  http_policy: false
-  approval: null
-- name: tortoise_index_sessions
-  use_instead: tortoise_index_sources_from_directory(directory, file_type="agent_session")
-  sdk_method: index_sessions
-  http_policy: false
-  approval: null
-- name: tortoise_ingest_corpus
-  use_instead: tortoise_index_sources_from_directory(directory, file_type="doc")
-  sdk_method: _ingest_corpus
-  http_policy: false
-  approval: null
-- name: tortoise_invalidate
-  use_instead: tortoise_supersede_knowledge(id, corrected_by_id, transfer_edges=False)
-  sdk_method: _invalidate_point
-  http_policy: true
-  approval: null
-- name: tortoise_issue_insight
-  use_instead: tortoise_search_knowledge(title=..., body=..., repo=..., mode="issue_insight")
-  sdk_method: _issue_insight
-  http_policy: true
-  approval: null
-- name: tortoise_list_batch
-  use_instead: tortoise_list_knowledge(kind="batch", id=...)
-  sdk_method: _list_batch
-  http_policy: true
-  approval: null
-- name: tortoise_list_batches
-  use_instead: tortoise_list_knowledge(kind="batch", limit=...)
-  sdk_method: _list_batches
-  http_policy: true
-  approval: null
-- name: tortoise_list_dedup_candidates
-  use_instead: tortoise_review_link_candidates(kind="dedup", candidate_type=...)
-  sdk_method: null
-  http_policy: true
-  approval: null
-- name: tortoise_list_graphs
-  use_instead: tortoise_graph_overview(section="graphs")
-  sdk_method: _list_graphs
-  http_policy: true
-  approval: null
-- name: tortoise_list_namespaces
-  use_instead: tortoise_list_knowledge(kind="namespace")
-  sdk_method: null
-  http_policy: true
-  approval: null
-- name: tortoise_list_pointkinds
-  use_instead: tortoise_graph_overview(section="pointkinds")
-  sdk_method: null
-  http_policy: true
-  approval: null
-- name: tortoise_list_sources
-  use_instead: tortoise_graph_overview(section="sources")
-  sdk_method: null
-  http_policy: true
-  approval: null
-- name: tortoise_list_tags
-  use_instead: tortoise_graph_overview(section="tags")
-  sdk_method: null
-  http_policy: true
-  approval: null
-- name: tortoise_list_topics
-  use_instead: tortoise_list_knowledge(kind="topic", entity_id=...)
-  sdk_method: null
-  http_policy: true
-  approval: null
-- name: tortoise_mine_conversations
-  use_instead: tortoise_mine_knowledge_from_directory(directory=..., extract_entities=...) for a corpus — the single-transcript
-    arm is tortoise_ingest_knowledge(conversation=<transcript>, source_id=...)
-  sdk_method: mine_corpus
-  http_policy: false
-  approval: null
-- name: tortoise_mine_knowledge_from_session
-  use_instead: tortoise_ingest_knowledge(text=..., conversation=..., items=...)
-  sdk_method: ingest_knowledge
-  http_policy: true
-  approval: null
-- name: tortoise_mitigate_operator
-  use_instead: tortoise_adjust_relationship(id, reason=..., magnitude=..., charge=..., credibility=...)
-  sdk_method: _mitigate_operator
-  http_policy: true
-  approval: null
-- name: tortoise_onboarding_github_index
-  use_instead: 'tortoise_manage_sources(action="enable", source="github_issues") (no per-repo scope: it indexes
-    every connected repo)'
-  sdk_method: null
-  http_policy: true
-  approval: null
-- name: tortoise_onboarding_session_recording
-  use_instead: tortoise_manage_sources(action="enable" or "disable", source="agent_sessions")
-  sdk_method: null
-  http_policy: true
-  approval: null
-- name: tortoise_operator_action
-  use_instead: tortoise_adjust_relationship(id, action="mitigate"|"annotate", ...)
-  sdk_method: null
-  http_policy: true
-  approval: null
-- name: tortoise_overview
-  use_instead: tortoise_graph_overview(section=...)
-  sdk_method: null
-  http_policy: true
-  approval: null
-- name: tortoise_paginated_query
-  use_instead: tortoise_search_knowledge(mode="full_text", offset=..., limit=...)
-  sdk_method: _paginated_query
-  http_policy: true
-  approval: null
-- name: tortoise_promote_point
-  use_instead: tortoise_refresh_confidence(scope="promote", point_id=...)
-  sdk_method: _promote_point
-  http_policy: true
-  approval: null
-- name: tortoise_provenance
-  use_instead: tortoise_check_confidence(claim_id, include_provenance=True)
-  sdk_method: null
-  http_policy: true
-  approval: null
-- name: tortoise_query_points_by_tag
-  use_instead: tortoise_search_knowledge(mode="tag", tag=..., offset=..., limit=...)
-  sdk_method: _query_points_by_tag
-  http_policy: true
-  approval: null
-- name: tortoise_recall
-  use_instead: tortoise_check_confidence(recall=True, query=..., mode="state", min_confidence=..., limit=...)
-  sdk_method: _recall_state
-  http_policy: true
-  approval: null
-- name: tortoise_retract_point
-  use_instead: tortoise_update_knowledge(id, invalid_at=...)
-  sdk_method: _retract_point
-  http_policy: true
-  approval: null
-- name: tortoise_review_connections
-  use_instead: tortoise_review_link_candidates(kind="connections", mode=...)
-  sdk_method: _review_connections
-  http_policy: true
-  approval: null
-- name: tortoise_search
-  use_instead: tortoise_search_knowledge(query=..., kind=..., limit=..., entity_type=..., order_by=..., min_confidence=...,
-    threshold=..., relationship_filter=..., traversal_path=...)
-  sdk_method: _tortoise_fts_query
-  http_policy: true
-  approval: null
-- name: tortoise_search_sessions
-  use_instead: tortoise_search_knowledge(mode="sessions", query=..., agent=..., topics=..., after=..., before=...,
-    limit=..., offset=...)
-  sdk_method: null
-  http_policy: true
-  approval: null
-- name: tortoise_session_capture
-  use_instead: tortoise_ingest_knowledge(conversation=..., harness=..., session_id=..., machine_id=..., model=...)
-  sdk_method: null
-  http_policy: true
-  approval: null
-- name: tortoise_session_context
-  use_instead: tortoise_check_confidence(session=True)
-  sdk_method: _session_context
-  http_policy: true
-  approval: null
-- name: tortoise_set_point_baseline
-  use_instead: tortoise_refresh_confidence(scope="baseline", point_id=..., alpha=..., beta=...)
-  sdk_method: _set_point_baseline
-  http_policy: true
-  approval: null
-- name: tortoise_set_source_tier
-  use_instead: tortoise_manage_source_trust(url, tier="T0"-"T4")
-  sdk_method: set_source_tier
-  http_policy: true
-  approval: null
-- name: tortoise_stale
-  use_instead: tortoise_graph_overview(section="stale", days=..., limit=...)
-  sdk_method: null
-  http_policy: true
-  approval: null
-- name: tortoise_status
-  use_instead: tortoise_graph_overview(section="status")
-  sdk_method: null
-  http_policy: true
-  approval: null
-- name: tortoise_suggest_entry_points
-  use_instead: tortoise_search_knowledge(mode="entry_points", query=..., limit=..., kind=...)
-  sdk_method: null
-  http_policy: true
-  approval: null
-- name: tortoise_summarize_structure
-  use_instead: tortoise_graph_overview(section="structure")
-  sdk_method: _summarize_structure
-  http_policy: true
-  approval: null
-- name: tortoise_supersede
-  use_instead: tortoise_supersede_knowledge(old_id, new_id, transfer_edges=...)
-  sdk_method: supersede_knowledge
-  http_policy: true
-  approval: null
-- name: tortoise_taxonomy
-  use_instead: tortoise_graph_overview(section="taxonomy")
-  sdk_method: null
-  http_policy: true
-  approval: null
-- name: tortoise_traverse
-  use_instead: tortoise_explore_connections(node_id, hops=...)
-  sdk_method: null
-  http_policy: true
-  approval: null
-- name: tortoise_update
-  use_instead: tortoise_update_knowledge(id, props=...)
-  sdk_method: update_knowledge
-  http_policy: true
-  approval: null
-- name: tortoise_update_entity
-  use_instead: tortoise_update_knowledge(id, props=...)
-  sdk_method: update_knowledge
-  http_policy: true
-  approval: null
-- name: tortoise_update_point
-  use_instead: tortoise_update_knowledge(id, props=...)
-  sdk_method: update_knowledge
-  http_policy: true
-  approval: null
-- name: tortoise_validate_domain
-  use_instead: tortoise_graph_overview(section="validate_domain", domain=...)
-  sdk_method: null
-  http_policy: true
-  approval: null
+  tools: 8
+  sdk_public_methods: 36
+retired: []
 rows:
-- name: tortoise_get_historical_knowledge
-  served_from: tortoise/mcp_server.py:4a28275833c22810
-  served_attributes: 68ac5380bf83d5d1
+- name: tortoise_search
+  served_from: tortoise/mcp_v2.py:011f02245095feaa
+  served_attributes: 5f0d53290c6af73b
   family: memory
   family_rank: 1
   served: http
-  sdk_method: get_historical_knowledge
+  sdk_method: search_knowledge
   group_source: mapped
   keyword: fetch
   keyword_rank: 1
   cluster: null
   canonical: null
-  job: 'Point-in-time read: what was true at `at_date`. Walks the CORRECTS chain from `point_id` (a current or superseded
-    Point) to the point whose [validFrom, validTo] window covers the date. EVERY reply carries `status` (found |
-    ambiguous | absent) and `found`; branch on `status`, never on `found` alone — `ambiguous` carries `found: true`
-    with two or more `candidates` and NO `valid_point`. A `found` reply carries `valid_point` plus `current` (the
-    chain head) and `chain`.'
-  dependency: declares TortoiseSDK.get_historical_knowledge (resolves)
+  job: 'Find knowledge by text, or browse when query is omitted. ⛔ `scope=` names the population: `current` = live
+    only, `history` = ended records ENUMERATED (no `query`), `all` = both. Omitted, `mode=''hybrid''` still routes
+    a history question to the ended population — wordings: https://github.com/daniel-ospina/tortoise/blob/main/docs/ax/state-question-routing.md;
+    other phrasings get relevance rows: an EMPTY reply is NOT evidence nothing ended.'
+  dependency: declares TortoiseSDK.search_knowledge (resolves)
+  lifecycle: active
+  used_by: never called, eval-harness, tooling, docs
+  recommendation: keep
+  basis: observed
+  reason: not called over MCP, but used by eval-harness, tooling — removing it would break that
+  recommended_family: null
+  proposed: false
+  exemption: false
+  approval: null
+  class: agent-reachable
+  cluster_canonical: null
+- name: tortoise_ingest
+  served_from: tortoise/mcp_v2.py:8eac843ba311bd1e
+  served_attributes: 02de7d32550aa75a
+  family: memory
+  family_rank: 1
+  served: http
+  sdk_method: ingest_knowledge
+  group_source: defaulted
+  keyword: create
+  keyword_rank: 2
+  cluster: null
+  canonical: null
+  job: Ingest text, a URL, or a base64 file.
+  dependency: declares TortoiseSDK.ingest_knowledge (resolves)
   lifecycle: active
   used_by: never called, tooling, docs
   recommendation: keep
@@ -1831,42 +850,9 @@ rows:
   approval: null
   class: agent-reachable
   cluster_canonical: null
-- name: tortoise_search_knowledge
-  served_from: tortoise/mcp_server.py:3f5f9e23370ca375
-  served_attributes: a90b64c0578875ea
-  family: memory
-  family_rank: 1
-  served: http
-  sdk_method: search_knowledge
-  group_source: mapped
-  keyword: fetch
-  keyword_rank: 1
-  cluster: null
-  canonical: null
-  job: 'Find things by text — ONE search door (#4282 row 3). mode selects: hybrid (default) = meaning-ranked RRF
-    fusion, EP-annotated (omit query + set kind to enumerate); full_text = exact pointKind/property match, NO ranking,
-    paged over a total order, returns {results,total,hasMore} (`query` refused); tag = Points reachable through
-    one Tag, sliced from a full scan — a walked page is APPROXIMATE; sessions = indexed agent sessions (agent/topics/after/before);
-    entry_points = query → entities; issue_insight = ''more in the graph'' for a would-be issue (title/body/repo);
-    call before filing. One id → tortoise_get_entity. ⛔ `scope=` names the population: `current` = live only, `history`
-    = ended records ENUMERATED (no `query`), `all` = both. Omitted, `mode=''hybrid''` still routes a history question
-    to the ended population — wordings: https://github.com/daniel-ospina/tortoise/blob/main/docs/ax/state-question-routing.md;
-    other phrasings get relevance rows: an EMPTY reply is NOT evidence nothing ended.'
-  dependency: declares TortoiseSDK.search_knowledge (resolves)
-  lifecycle: active
-  used_by: never called, tooling, skill-docs, docs
-  recommendation: keep
-  basis: observed
-  reason: not called over MCP, but used by tooling, skill-docs — removing it would break that
-  recommended_family: null
-  proposed: false
-  exemption: false
-  approval: null
-  class: agent-reachable
-  cluster_canonical: null
-- name: tortoise_choices
-  served_from: tortoise/mcp_server.py:5c3f182a559b170e
-  served_attributes: 5fcba7a4c591b517
+- name: tortoise_write_tool
+  served_from: tortoise/mcp_v2.py:a403858644998e38
+  served_attributes: c900cc919f8c2f12
   family: memory
   family_rank: 1
   served: http
@@ -1876,26 +862,7 @@ rows:
   keyword_rank: 2
   cluster: null
   canonical: null
-  job: 'Record and edit a SET of things that are alternatives, collaborators, or members of one arena. A set has
-    a SOURCE (the thing they are alternatives FOR) and a WORD that says what the relationship is; the word alone
-    decides how much belief the set carries, so there is no charge parameter. operation (default "add"): add | retire
-    | merge. add records members (re-adding one changes nothing); retire ends memberships and DELETES the couplings
-    and mitigation history that set recorded for them — the reply counts both; merge retires `retire` and adds `members`
-    in one call — use it when two things became one. word — THREE, one per kind of belief: mutuallyExclusive (they
-    cannot both hold, pick one: a company''s RIVALS, or a decision''s ALTERNATIVES — the source decides which reading),
-    hasPart (the source is made of these), hasMember (these are members of the source: a market''s participants,
-    or those who collaborate with it). Synonyms are accepted and normalised, and the reply echoes the word it stored:
-    competesWith and options mean mutuallyExclusive; participants and partner mean hasMember. `chosen` is NOT a
-    word — what a decision settled is its `selectedIn` edges (see tortoise_link_entities). The same pair may be
-    rivals in one set and collaborators in another: that is co-opetition, not a contradiction. members accepts ids
-    or names. source may be omitted to mean "us" (the seeded organisation) — except for options/chosen, whose source
-    is the decision. `set` addresses one set by id (the id graph_overview(section="choices") prints) and is only
-    accepted on retire. USE THIS, NOT tortoise_link_entities, for membership: a bare `hasMember` edge carries no
-    set record and is refused. USE THIS, NOT tortoise_write_question, when a decision''s options must be mutually
-    EXCLUSIVE: write_question records IMPL support edges, this records the pick-one belief. To record what a decision
-    SETTLED, use `link_entities(''selectedIn'', <option>, <decision>)` — one edge per chosen option, which also
-    concludes it. To READ a landscape — our competitors, which sets a member shares with us, a decision''s options
-    and what it settled — call graph_overview(section="choices").'
+  job: Call an additive write tool.
   dependency: 'handler-served: no declared SDK link'
   lifecycle: active
   used_by: never called, docs
@@ -1909,114 +876,72 @@ rows:
   approval: null
   class: agent-reachable
   cluster_canonical: null
-- name: tortoise_update_knowledge
-  served_from: tortoise/mcp_server.py:46a8605c049ed8f3
-  served_attributes: c76eb7b793da477b
+- name: tortoise_discover_tools
+  served_from: tortoise/mcp_v2.py:a52f6bbfd0b0a63e
+  served_attributes: 14c5fbf77a98f456
   family: memory
   family_rank: 1
   served: http
   sdk_method: ''
-  group_source: mapped
-  keyword: update
+  group_source: defaulted
+  keyword: find
   keyword_rank: 3
   cluster: null
   canonical: null
-  job: 'Change what a stored thing says — ONE revise verb for a Point, an entity or an epistemic link — or retract
-    it. Dispatches on WHICH FIELDS are set: props → a property update (point-lifecycle for a Point, plain properties
-    for an entity); annotation={bias,precision,consistency,directness} → annotate the link; invalid_at=/valid_until=
-    (+ corrected_by_id=) → retract, or invalidate against a successor. Retraction is a TEMPORAL FIELD here, not
-    a separate verb. One arm per call: a keyword the chosen arm cannot record is refused, never dropped.'
+  job: Browse/search deferred toolsets.
   dependency: 'handler-served: no declared SDK link'
   lifecycle: active
-  used_by: never called, tooling, skill-docs, docs
-  recommendation: keep
+  used_by: never called, docs
+  recommendation: review
   basis: observed
-  reason: not called over MCP, but used by tooling, skill-docs — removing it would break that
+  reason: never called and referenced only from documentation, so nothing observable uses it. This is the residue
+    that needs your judgement — I am not calling it fat on `never called` alone
   recommended_family: null
   proposed: false
   exemption: false
   approval: null
   class: agent-reachable
   cluster_canonical: null
-- name: tortoise_delete_knowledge
-  served_from: tortoise/mcp_server.py:317b9e715270c5a6
-  served_attributes: c5e5c4bda5ed08ed
+- name: tortoise_admin_tool
+  served_from: tortoise/mcp_v2.py:f9791e4d7cc41df8
+  served_attributes: c900cc919f8c2f12
   family: memory
   family_rank: 1
   served: http
-  sdk_method: _delete
-  group_source: mapped
-  keyword: delete
+  sdk_method: ''
+  group_source: defaulted
+  keyword: operate
   keyword_rank: 4
   cluster: null
   canonical: null
-  job: 'Delete one item by id — a Point, a relation (operators are Points), a Source, an Object, a Subject, or an
-    Event. DESTRUCTIVE and PERMANENT: cannot be undone. The FIRST call changes nothing: it previews which node resolves
-    and every edge that would go with it, and returns a confirmation token. Call again with confirmation=<token>
-    to delete. When the item is wrong rather than unwanted, supersede it or retract it instead.'
-  dependency: declares TortoiseSDK._delete (resolves)
+  job: Call an admin/destructive tool.
+  dependency: 'handler-served: no declared SDK link'
   lifecycle: active
-  used_by: never called, tooling, skill-docs, docs
-  recommendation: keep
+  used_by: never called, docs
+  recommendation: review
   basis: observed
-  reason: not called over MCP, but used by tooling, skill-docs — removing it would break that
+  reason: never called and referenced only from documentation, so nothing observable uses it. This is the residue
+    that needs your judgement — I am not calling it fat on `never called` alone
   recommended_family: null
   proposed: false
   exemption: false
   approval: null
   class: agent-reachable
   cluster_canonical: null
-- name: tortoise_supersede_knowledge
-  served_from: tortoise/mcp_server.py:b1b735e7c515c9cd
-  served_attributes: 3b483f3ddfc755b7
+- name: tortoise_explore
+  served_from: tortoise/mcp_v2.py:7bb4094a04df0337
+  served_attributes: 76c70ad4ed2ac44f
   family: memory
   family_rank: 1
   served: http
-  sdk_method: supersede_knowledge
-  group_source: mapped
-  keyword: delete
+  sdk_method: explore_connections
+  group_source: defaulted
+  keyword: operate
   keyword_rank: 4
   cluster: null
   canonical: null
-  job: 'Replace a node with a successor, keeping the history. The arm follows the OLD node''s label: a Point gets
-    a full supersede — CORRECTS edge, outdated flag, and every edge moved from old to new; an Object/Subject gets
-    the family supersede — status=''superseded'' + supersededBy (the successor''s NAME) + supersededAt, no edge
-    transfer. transfer_edges=None (default, not supplied) takes that label-driven arm; True/False are POINT-ONLY
-    and are REFUSED on an Object/Subject rather than silently dropped. dry_run=True previews with the same arm and
-    the same FAMILY-ARM checks, writes nothing, and reports the node count the write would touch; it is NOT refusal
-    parity on the hybrid shapes :Object:Event / :Subject:Event / :Object:Source / :Subject:Source, where the preview
-    says would-supersede and the write refuses (fail-closed; tortoise#13114).'
-  dependency: declares TortoiseSDK.supersede_knowledge (resolves)
-  lifecycle: active
-  used_by: never called, tooling, skill-docs, docs
-  recommendation: keep
-  basis: observed
-  reason: not called over MCP, but used by tooling, skill-docs — removing it would break that
-  recommended_family: null
-  proposed: false
-  exemption: false
-  approval: null
-  class: agent-reachable
-  cluster_canonical: null
-- name: tortoise_list_knowledge
-  served_from: tortoise/mcp_server.py:bd4308e0dab34cdc
-  served_attributes: e640c8f1b224c015
-  family: memory
-  family_rank: 1
-  served: http
-  sdk_method: list_knowledge
-  group_source: mapped
-  keyword: list
-  keyword_rank: 5
-  cluster: null
-  canonical: null
-  job: 'One list method; kind selects the collection (#4282 row 4). Browse and filter WITHOUT a text search. kind:
-    claim (default) = Points by pointKind/property filters, paged over a total order with {results,total,hasMore};
-    source = every provenance Source with its point count; source_reliability = one Source''s derived reliability
-    (url required — recomputes and caches the derivation); batch = one bundle''s stamped artifacts with id, or the
-    recent batch ids without; namespace = installed pack namespaces with kind counts; topic = one entity''s topic
-    profile (entity_id required); diary = an agent''s recent diary entries (agent required).'
-  dependency: declares TortoiseSDK.list_knowledge (resolves)
+  job: Walk outward from a node through its links.
+  dependency: declares TortoiseSDK.explore_connections (resolves)
   lifecycle: active
   used_by: never called, tooling, docs
   recommendation: keep
@@ -2028,42 +953,35 @@ rows:
   approval: null
   class: agent-reachable
   cluster_canonical: null
-- name: tortoise_check_confidence
-  served_from: tortoise/mcp_server.py:978a87923ae70f66
-  served_attributes: e3f8f18328387d37
+- name: tortoise_read_tool
+  served_from: tortoise/mcp_v2.py:c194862779abe12f
+  served_attributes: c900cc919f8c2f12
   family: memory
   family_rank: 1
   served: http
-  sdk_method: check_confidence
-  group_source: mapped
-  keyword: check
-  keyword_rank: 8
+  sdk_method: ''
+  group_source: defaulted
+  keyword: operate
+  keyword_rank: 4
   cluster: null
   canonical: null
-  job: 'How confident the graph is — the confidence view, its recompute, and its recall (#4282 row 5). Dispatch
-    is by argument: claim_id = one claim''s EP posterior {mean,variance,alpha,beta}, and include_provenance adds
-    the chain behind it; topic = the dated belief chain for a topic; session = what happened last session, including
-    its confidence changes; calibrate (or no selector) = the graph-wide calibration audit; recompute=True = RE-DERIVE
-    the posterior by EP belief propagation (factors/evidence/anchors, max_hops, rel_filter, direction); recall=True
-    = what is true and high-confidence right now, re-ranked by the multiplicative confidence gate, with mode=state|gaps|subgraph|custom.
-    ONE arm per call. It is NOT write-free: the claim_id arm reaches get_confidence, whose lazy consistency pass
-    dreams a dirty root, and recompute=True writes posteriors by definition — which is why this door is tiered maintenance
-    rather than read.'
-  dependency: declares TortoiseSDK.check_confidence (resolves)
+  job: Call a deferred read tool.
+  dependency: 'handler-served: no declared SDK link'
   lifecycle: active
-  used_by: never called, tooling, skill-docs, docs
-  recommendation: keep
+  used_by: never called, docs
+  recommendation: review
   basis: observed
-  reason: not called over MCP, but used by tooling, skill-docs — removing it would break that
+  reason: never called and referenced only from documentation, so nothing observable uses it. This is the residue
+    that needs your judgement — I am not calling it fat on `never called` alone
   recommended_family: null
   proposed: false
   exemption: false
   approval: null
   class: agent-reachable
   cluster_canonical: null
-- name: tortoise_get_entity
-  served_from: tortoise/mcp_server.py:faaf6508b2146468
-  served_attributes: fce9f1e16a49d0d4
+- name: tortoise_get
+  served_from: tortoise/mcp_v2.py:ec401115ca292751
+  served_attributes: ac904014d3f85674
   family: graph
   family_rank: 2
   served: http
@@ -2072,598 +990,15 @@ rows:
   keyword: fetch
   keyword_rank: 1
   cluster: fetch-by-id
-  canonical: true
-  job: 'Get any entity by ID, eventId, or url. `type` selects the node kind (point | entity | operator | event |
-    session | events | governance), dispatching exactly as the retired per-type getters did; omit it to look the
-    entity up by id. The canonical fetch-by-id tool. type=''governance'' returns every entity joined to the Subject
-    by an `ownedBy` edge, each row carrying `direction` relative to that Subject (#14852): "in" means the edge runs
-    (entity)->(subject) — the DECLARED orientation, so the Subject owns the row; "out" means it runs the other way,
-    i.e. the row owns the Subject and the edge is stored against the declaration. Both are returned because an empty
-    list is a positive claim; filter on direction=="in" for owned entities only.'
+  canonical: false
+  job: Fetch one entity/claim by id or URL, with optional evidence and source context.
   dependency: declares TortoiseSDK.get_entity (resolves)
   lifecycle: active
-  used_by: agents, tooling, docs
-  recommendation: keep
-  basis: observed
-  reason: called by agents
-  recommended_family: null
-  proposed: false
-  exemption: false
-  approval: null
-  class: agent-reachable
-  cluster_canonical: tortoise_get_entity
-- name: tortoise_create_entity
-  served_from: tortoise/mcp_server.py:df6af7f35a91d7a5
-  served_attributes: 93b456ed38374aa3
-  family: graph
-  family_rank: 2
-  served: http
-  sdk_method: create_entity
-  group_source: mapped
-  keyword: create
-  keyword_rank: 2
-  cluster: create
-  canonical: true
-  job: 'Create an entity — type: subject|object|event|document|point|diary. Event entities wire about* edges from
-    aboutSubject/aboutObject/aboutPoint/aboutDocument props. Returns {node, nudges, advisories?} — nudges suggest
-    IMPL/NAND/mitigate connections to related Points; advisories notes a write that declared no source and no provenance
-    (advisory only, never a block). For type=''document'', declaring extractedFrom materializes the :Source (#8171);
-    on subject/object/event it is inert and an extracted_from_inert advisory is returned. type=''point'' writes
-    a belief: `name` is the claim''s content and props={"pointKind": ...} is the kind (default ''statement''); dedup
-    defaults to True, so a repeat folds into the existing point by content. type=''diary'' writes a journal entry
-    pinned to kind ''diary'': `name` is the entry and props carries authoredBy (required), topic and wing.'
-  dependency: declares TortoiseSDK.create_entity (resolves)
-  lifecycle: active
-  used_by: agents, tooling, skill-docs, docs
-  recommendation: keep
-  basis: observed
-  reason: called by agents
-  recommended_family: null
-  proposed: false
-  exemption: false
-  approval: null
-  class: agent-reachable
-  cluster_canonical: tortoise_create_entity
-- name: tortoise_adjust_relationship
-  served_from: tortoise/mcp_server.py:a448045e49784f50
-  served_attributes: 416aa350fe5cccc1
-  family: graph
-  family_rank: 2
-  served: http
-  sdk_method: ''
-  group_source: mapped
-  keyword: link
-  keyword_rank: 9
-  cluster: null
-  canonical: null
-  job: 'Adjust an existing epistemic link. Dispatches on the ADJUSTMENT: reason=/magnitude=/charge=/credibility=
-    → add a RELEVANCE MODIFIER on how much the link bears on the matter (decrease x0.80/0.625/0.50/0.10, increase
-    x1.25/1.60/2.00, neutral 1.0; `strength` = deprecated dampening alias: 0-1, lowers only; boosts need `charge`);
-    bias/precision/consistency/directness → annotate its four dimensions; action=mitigate|annotate keeps the legacy
-    spelling. Annotating a link is `update_knowledge` — this verb is for RELEVANCE. ⛔ Idempotent only for a CURRENT
-    relevance modifier; once withdrawn (retracted/superseded/outdated/archived) re-assertion mints a NEW Point and
-    returns its id, so a refused retry does NOT converge by repeating.'
-  dependency: 'handler-served: no declared SDK link'
-  lifecycle: active
-  used_by: never called, tooling, skill-docs, docs
-  recommendation: keep
-  basis: observed
-  reason: not called over MCP, but used by tooling, skill-docs — removing it would break that
-  recommended_family: null
-  proposed: false
-  exemption: false
-  approval: null
-  class: agent-reachable
-  cluster_canonical: null
-- name: tortoise_link_entities
-  served_from: tortoise/mcp_server.py:c1f222821605457b
-  served_attributes: cec0dbea7d3e0037
-  family: graph
-  family_rank: 2
-  served: http
-  sdk_method: link_entities
-  group_source: mapped
-  keyword: link
-  keyword_rank: 9
-  cluster: null
-  canonical: null
-  job: 'Connect two nodes — the relation decides HOW: `wasDerivedFrom` -> derivation; `IMPL`/`NAND` without operator=true
-    -> bare direct edge; `supports`/`refutes`/`mutuallySupportive`/`mutuallyExclusive` or operator=true -> carrying
-    operator Point; a LIST of targets -> one operator fan-out with `semantics`; `references` + entity_label -> provenance
-    (sourceVersion anchored); else plain typed edge. Keywords an arm cannot record are refused, never dropped. Optional
-    idempotency_key (#13173) replays the original result; omitted keeps existing behavior.'
-  dependency: declares TortoiseSDK.link_entities (resolves)
-  lifecycle: active
-  used_by: never called, tooling, skill-docs, docs
-  recommendation: keep
-  basis: observed
-  reason: not called over MCP, but used by tooling, skill-docs — removing it would break that
-  recommended_family: null
-  proposed: false
-  exemption: false
-  approval: null
-  class: agent-reachable
-  cluster_canonical: null
-- name: tortoise_explore_connections
-  served_from: tortoise/mcp_server.py:1422a4cf5bcbdf47
-  served_attributes: 5371ba821439a0fe
-  family: reasoning
-  family_rank: 3
-  served: http
-  sdk_method: explore_connections
-  group_source: mapped
-  keyword: fetch
-  keyword_rank: 1
-  cluster: null
-  canonical: null
-  job: 'Walk outward from a node through its links (#4282 row 8). node_id = the entity-centric BFS from that node,
-    neighbours categorised by layer; node_id + include_content = the full payload for one Point, every neighbour''s
-    text included; query = resolve a natural-language query to the node it names, then walk from it. hops bounds
-    the walk (default 2). Every neighbour from the BFS arm carries the traversed edge: _relationship (its type),
-    _idx, and _from/_to (#14852) — the edge''s two endpoint ids in the edge''s own order, so which way it runs is
-    readable from the reply and not only from the order the nodes are listed in. _from/_to are orientation-exact
-    at any depth; a direction token would not be, because a depth-2 neighbour''s edge is relative to the depth-1
-    node rather than to the one you asked about.'
-  dependency: declares TortoiseSDK.explore_connections (resolves)
-  lifecycle: active
-  used_by: never called, tooling, skill-docs, docs
-  recommendation: keep
-  basis: observed
-  reason: not called over MCP, but used by tooling, skill-docs — removing it would break that
-  recommended_family: null
-  proposed: false
-  exemption: false
-  approval: null
-  class: agent-reachable
-  cluster_canonical: null
-- name: tortoise_graph_overview
-  served_from: tortoise/mcp_server.py:cfa504bd715d16d5
-  served_attributes: bc7aea0e6f44f0bf
-  family: reasoning
-  family_rank: 3
-  served: http
-  sdk_method: ''
-  group_source: mapped
-  keyword: fetch
-  keyword_rank: 1
-  cluster: null
-  canonical: null
-  job: 'What is in this memory graph and how it is shaped — ONE orientation call (#4282 row 6). section: taxonomy|structure|structure_check|pointkinds|tags|sources|namespaces|graphs|topics|health|status|stale
-    (the consolidated list_*/status/health zoo); validate_domain (requires domain); audit (optional point_kinds);
-    dream_health. Omit section → a compact combined summary in the same envelope this family has always returned.
-    topics requires entity_id; stale takes days (default 30) and limit (default 50).'
-  dependency: 'handler-served: no declared SDK link'
-  lifecycle: active
-  used_by: never called, tooling, skill-docs, docs
-  recommendation: keep
-  basis: observed
-  reason: not called over MCP, but used by tooling, skill-docs — removing it would break that
-  recommended_family: null
-  proposed: false
-  exemption: false
-  approval: null
-  class: agent-reachable
-  cluster_canonical: null
-- name: tortoise_rank_options
-  served_from: tortoise/mcp_server.py:cf38a49da6e139dc
-  served_attributes: 17f2b91ed85bc54e
-  family: reasoning
-  family_rank: 3
-  served: http
-  sdk_method: _rank_options
-  group_source: mapped
-  keyword: fetch
-  keyword_rank: 1
-  cluster: null
-  canonical: null
-  job: 'Rank the options a decision is weighing, against each other. Use when choosing between candidates: returns
-    a number per option plus the basis it came from. The number is a what-if for that decision, not this graph''s
-    belief — for a belief about one claim, use `tortoise_check_confidence`.'
-  dependency: declares TortoiseSDK._rank_options (resolves)
-  lifecycle: active
   used_by: never called, tooling, docs
   recommendation: keep
   basis: observed
-  reason: not called over MCP, but used by tooling — removing it would break that
-  recommended_family: null
-  proposed: false
-  exemption: false
-  approval: null
-  class: agent-reachable
-  cluster_canonical: null
-- name: tortoise_refresh_confidence
-  served_from: tortoise/mcp_server.py:6831593d9638c99e
-  served_attributes: 3616fcf15bd938ef
-  family: reasoning
-  family_rank: 3
-  served: stdio-only
-  sdk_method: ''
-  group_source: mapped
-  keyword: update
-  keyword_rank: 3
-  cluster: null
-  canonical: null
-  job: 'Recompute or seed a belief''s confidence. Dispatches on SCOPE: scope=''dirty'' (default) → dream the accumulated
-    dirty subgraph; scope=''full'' → whole-graph stabilization; scope=''promote'' → the reviewer-gated draft→live
-    promotion of point_id; scope=''baseline'' → set point_id''s Beta prior (alpha, beta). The two scopes are stated
-    as a parameter, never chosen silently.'
-  dependency: 'handler-served: no declared SDK link'
-  lifecycle: active
-  used_by: never called, tooling, skill-docs, docs
-  recommendation: keep
-  basis: observed
-  reason: not called over MCP, but used by tooling, skill-docs — removing it would break that
-  recommended_family: null
-  proposed: false
-  exemption: false
-  approval: null
-  class: agent-reachable
-  cluster_canonical: null
-- name: tortoise_review_link_candidates
-  served_from: tortoise/mcp_server.py:c00f5b1f175d3cc8
-  served_attributes: f6b160f62f0b2694
-  family: reasoning
-  family_rank: 3
-  served: http
-  sdk_method: review_link_candidates
-  group_source: mapped
-  keyword: check
-  keyword_rank: 8
-  cluster: null
-  canonical: null
-  job: 'Connections found but not made — READ-ONLY (#4282 row 10). kind: connections (default) = related-but-missing
-    suggestions and illogical/stale links, mode=add|prune|both with an optional scope; dedup = the deduplication
-    review queue (candidate_type=content|entity); cross_lens = unverified cross-source candidate pairs. Nothing
-    here writes: accept a candidate by calling link_entities with its two endpoints.'
-  dependency: declares TortoiseSDK.review_link_candidates (resolves)
-  lifecycle: active
-  used_by: never called, tooling, docs
-  recommendation: keep
-  basis: observed
-  reason: not called over MCP, but used by tooling — removing it would break that
-  recommended_family: null
-  proposed: false
-  exemption: false
-  approval: null
-  class: agent-reachable
-  cluster_canonical: null
-- name: tortoise_ingest_knowledge
-  served_from: tortoise/mcp_server.py:c28ea84bf53c55d8
-  served_attributes: 805c3399d02c354d
-  family: sessions
-  family_rank: 4
-  served: http
-  sdk_method: ingest_knowledge
-  group_source: mapped
-  keyword: create
-  keyword_rank: 2
-  cluster: null
-  canonical: null
-  job: 'Ingest & extract knowledge (#15761 row 16). Pass ONE of: `text=`, `content_base64=`+`filename=`, `url=`,
-    `conversation=` (turns), or `items=` (batch). CONSENT (#8547): `conversation=` needs `X-Tortoise-Capture: 1`
-    from client config; tell the user before you call.'
-  dependency: declares TortoiseSDK.ingest_knowledge (resolves)
-  lifecycle: active
-  used_by: never called, tooling, docs
-  recommendation: keep
-  basis: observed
-  reason: not called over MCP, but used by tooling — removing it would break that
-  recommended_family: null
-  proposed: false
-  exemption: false
-  approval: null
-  class: agent-reachable
-  cluster_canonical: null
-- name: tortoise_graph_set_recording
-  served_from: tortoise/mcp_server.py:6c6332aef64d2ad7
-  served_attributes: 153b4547ee465158
-  family: sessions
-  family_rank: 4
-  served: http
-  sdk_method: ''
-  group_source: mapped
-  keyword: update
-  keyword_rank: 3
-  cluster: null
-  canonical: null
-  job: 'Set or clear a graph''s session-recording override (#2302) — the MCP twin of PATCH /v1/graphs/{graph_id}
-    (recording), sharing the same hosted_api core so the surfaces never drift. recording: true/false sets the per-graph
-    override, null removes it (inherit the team default — never flips a team ON). Requires hosted mode + a team:manage-scoped
-    key (or legacy full-access) — the capture 409 (''Session recording is disabled for this graph'') routes agents
-    here; call this tool to turn recording back on, then retry the capture.'
-  dependency: 'handler-served: no declared SDK link'
-  lifecycle: active
-  used_by: agents, tooling, docs
-  recommendation: keep
-  basis: observed
-  reason: called by agents
-  recommended_family: null
-  proposed: false
-  exemption: false
-  approval: null
-  class: agent-reachable
-  cluster_canonical: null
-- name: tortoise_poll_events
-  served_from: tortoise/mcp_server.py:29e2a7af30242b7f
-  served_attributes: 324350c5a3a0d9bf
-  family: sessions
-  family_rank: 4
-  served: http
-  sdk_method: poll_events
-  group_source: mapped
-  keyword: trace
-  keyword_rank: 7
-  cluster: null
-  canonical: null
-  job: 'Poll graph/claim events after an opaque cursor (at-least-once). Returns {events, next_cursor}. Event types:
-    12 registered claim types (PointAdded, OperatorAdded, PointRetracted, PointSuperseded, OperatorAnnotated, PointPromoted,
-    OperatorPromoted, DedupeRecorded, DedupeRejected, ObjectSuperseded, PointInvalidated, PointRevised). PointRevised
-    reaches the store, and the response adds `changes` (per-claim before→after deltas), only while TORTOISE_CHANGE_FEED
-    is enabled.'
-  dependency: declares TortoiseSDK.poll_events (resolves)
-  lifecycle: active
-  used_by: never called, tooling, docs
-  recommendation: keep
-  basis: observed
-  reason: not called over MCP, but used by tooling — removing it would break that
-  recommended_family: null
-  proposed: false
-  exemption: false
-  approval: null
-  class: agent-reachable
-  cluster_canonical: null
-- name: tortoise_check_connection
-  served_from: tortoise/mcp_server.py:542ddf011a20fe69
-  served_attributes: 7f73effeff30bd74
-  family: onboarding
-  family_rank: 6
-  served: http
-  sdk_method: check_connection
-  group_source: mapped
-  keyword: check
-  keyword_rank: 8
-  cluster: null
-  canonical: null
-  job: 'What does this credential reach? (#4282 row 40 — programmatic, returns a result, NOT a wizard). Omit key_id:
-    connectivity, the resolved graph + namespace, and this caller''s own account. Pass key_id: one credential''s
-    declared reach (graph, scopes, delegation depth, revocation, expiry). Read-only. A key belonging to another
-    account and a key that does not exist give the SAME answer, so this cannot be used to probe another tenant''s
-    key ids.'
-  dependency: declares TortoiseSDK.check_connection (resolves)
-  lifecycle: active
-  used_by: never called, tooling, docs
-  recommendation: keep
-  basis: observed
-  reason: not called over MCP, but used by tooling — removing it would break that
-  recommended_family: null
-  proposed: false
-  exemption: false
-  approval: null
-  class: agent-reachable
-  cluster_canonical: null
-- name: tortoise_manage_sources
-  served_from: tortoise/mcp_server.py:a7e74a57ecd0efb5
-  served_attributes: c535c2fe97bf2889
-  family: onboarding
-  family_rank: 6
-  served: http
-  sdk_method: ''
-  group_source: mapped
-  keyword: link
-  keyword_rank: 9
-  cluster: null
-  canonical: null
-  job: 'Configure the memory sources this team uses (the ones Tortoise reads FROM). action: list|enable|disable;
-    source: github_issues|github_documents|agent_sessions. list returns EVERY source with its current state and
-    its default, in one call. enable/disable act only within the caller''s own permission for this team — a key
-    without graphs:write is REFUSED, never self-granted — and no action accepts, returns or echoes a credential:
-    authorising GitHub stays a host/user-side step — the OAuth handshake is deliberately not an agent-callable operation
-    (it runs from the dashboard, `POST /v1/onboarding/github/connect`). source is required for enable/disable and
-    ignored by list. The two GitHub sources share ONE connection but have SEPARATE enable intent (#1924), so disable
-    switches off only the named source and leaves the connection and the sibling source intact; that flag is intent-only
-    today and the payload says so. agent_sessions is ON by default (an optional off-switch, #1927): disable stops
-    recording; enable there reports already-on rather than changing a recorded default.'
-  dependency: 'handler-served: no declared SDK link'
-  lifecycle: active
-  used_by: never called, tooling, docs
-  recommendation: keep
-  basis: observed
-  reason: not called over MCP, but used by tooling — removing it would break that
-  recommended_family: null
-  proposed: false
-  exemption: false
-  approval: null
-  class: agent-reachable
-  cluster_canonical: null
-- name: tortoise_record_decision
-  served_from: tortoise/mcp_server.py:3aa884257b592581
-  served_attributes: bde251bf8d7cd4ae
-  family: journal
-  family_rank: 7
-  served: http
-  sdk_method: record_decision
-  group_source: mapped
-  keyword: create
-  keyword_rank: 2
-  cluster: null
-  canonical: null
-  job: 'Record that a question was resolved — the human-approval record. Use when a person approves an artifact:
-    writes the approval event and the `approvedBy` edges. The decision itself is the event; no separate decision
-    claim is created.'
-  dependency: declares TortoiseSDK.record_decision (resolves)
-  lifecycle: active
-  used_by: never called, tooling, docs
-  recommendation: keep
-  basis: observed
-  reason: not called over MCP, but used by tooling — removing it would break that
-  recommended_family: null
-  proposed: false
-  exemption: false
-  approval: null
-  class: agent-reachable
-  cluster_canonical: null
-- name: tortoise_write_question
-  served_from: tortoise/mcp_server.py:49198c1d9ccf96b9
-  served_attributes: 1021b9d28f9fcd82
-  family: journal
-  family_rank: 7
-  served: http
-  sdk_method: write_question
-  group_source: mapped
-  keyword: create
-  keyword_rank: 2
-  cluster: null
-  canonical: null
-  job: 'File a question with the options it weighs, the evidence, and the outcome. Use for a low-stakes decision
-    whose answer is clear: one call records the menu, the evidence and what was chosen. Pass `option_entities` when
-    the options already exist; omit it and one work item is created per option.'
-  dependency: declares TortoiseSDK.write_question (resolves)
-  lifecycle: active
-  used_by: never called, tooling, docs
-  recommendation: keep
-  basis: observed
-  reason: not called over MCP, but used by tooling — removing it would break that
-  recommended_family: null
-  proposed: false
-  exemption: false
-  approval: null
-  class: agent-reachable
-  cluster_canonical: null
-- name: tortoise_index_sources_from_directory
-  served_from: tortoise/mcp_server.py:4501d8ae1df4913c
-  served_attributes: 5efd82012e8dcbd5
-  family: sources
-  family_rank: 8
-  served: stdio-only
-  sdk_method: index_sources_from_directory
-  group_source: mapped
-  keyword: create
-  keyword_rank: 2
-  cluster: null
-  canonical: null
-  job: 'Register a directory''s files as sources — NOTHING is extracted (#4282 row 15). The three older per-kind
-    indexing doors redirect here: `file_type=''agent_session''` files a session transcript and `file_type=''doc''`
-    a document corpus. `extract_metadata` defaults PER ARM to the absorbed door''s own value (`true` for `agent_session`
-    only) and `llm_model` is forwarded on the arms that had it. `file_type`: auto | agent_session | meeting | doc.
-    Batched and resumable (progress_file). Returns the honest summary (file_count, indexed, updated, skipped, failed,
-    aborted, ignored, errors[], by_kind); idempotent — re-runs converge to skipped. On a shared graph, give each
-    corpus a unique corpus_name (default = directory basename) to avoid cross-corpus url collisions. EXCLUDED from
-    tenant HTTP — walks the server filesystem with a caller-supplied path.'
-  dependency: declares TortoiseSDK.index_sources_from_directory (resolves)
-  lifecycle: active
-  used_by: never called, tooling, docs
-  recommendation: keep
-  basis: observed
-  reason: not called over MCP, but used by tooling — removing it would break that
-  recommended_family: null
-  proposed: false
-  exemption: false
-  approval: null
-  class: agent-reachable
-  cluster_canonical: null
-- name: tortoise_manage_source_trust
-  served_from: tortoise/mcp_server.py:448636d9b9f8c822
-  served_attributes: 6334d34b6a02e696
-  family: sources
-  family_rank: 8
-  served: http
-  sdk_method: manage_source_trust
-  group_source: mapped
-  keyword: update
-  keyword_rank: 3
-  cluster: null
-  canonical: null
-  job: 'Set how far a source is trusted (#4282 row 18). Dispatch is BY ARGUMENT: `tier=` (T0-T4) sets the credibility
-    tier; `score=` with `assessor=` and `rationale=` records an assessment (a reputation-weighted Statement Point).
-    Passing both is refused — they are different writes. The one trust door — both former arms (set a tier, or record
-    a scored assessment) live here. Reads: tortoise_graph_overview(section=''sources'').'
-  dependency: declares TortoiseSDK.manage_source_trust (resolves)
-  lifecycle: active
-  used_by: never called, tooling, docs
-  recommendation: keep
-  basis: observed
-  reason: not called over MCP, but used by tooling — removing it would break that
-  recommended_family: null
-  proposed: false
-  exemption: false
-  approval: null
-  class: agent-reachable
-  cluster_canonical: null
-- name: tortoise_register_source
-  served_from: tortoise/mcp_server.py:f32c1157c955ed04
-  served_attributes: aeb2aaa1691a5367
-  family: sources
-  family_rank: 8
-  served: http
-  sdk_method: register_source
-  group_source: mapped
-  keyword: operate
-  keyword_rank: 10
-  cluster: null
-  canonical: null
-  job: 'Declare a source exists — the URL is its identity (#4282 row 14). The one declaring door: the retired per-kind
-    entry points redirect here. `tier` (T0-T4) overrides the tier the source KIND derives; `sourceDate` is the evidence-age
-    clock. An existing Source (URL collision) is never re-kinded.'
-  dependency: declares TortoiseSDK.register_source (resolves)
-  lifecycle: active
-  used_by: never called, tooling, docs
-  recommendation: keep
-  basis: observed
-  reason: not called over MCP, but used by tooling — removing it would break that
-  recommended_family: null
-  proposed: false
-  exemption: false
-  approval: null
-  class: agent-reachable
-  cluster_canonical: null
-- name: tortoise_approve_merge
-  served_from: tortoise/mcp_server.py:d3a87d87bb6ab6e6
-  served_attributes: 23397514056faaea
-  family: review
-  family_rank: 9
-  served: http
-  sdk_method: approve_merge
-  group_source: mapped
-  keyword: check
-  keyword_rank: 8
-  cluster: null
-  canonical: null
-  job: 'Review a dedup/temporal candidate — action=merge|reject. Optional target_id (#15708) picks a user-forced
-    merge''s survivor and keeps the merged-away name as a searchable alias. Wiring deferred for live priors. WRITES
-    review flags + wires edges. Not idempotent for DEDUP: a repeat re-records its event.'
-  dependency: declares TortoiseSDK.approve_merge (resolves)
-  lifecycle: active
-  used_by: never called, tooling, docs
-  recommendation: keep
-  basis: observed
-  reason: not called over MCP, but used by tooling — removing it would break that
-  recommended_family: null
-  proposed: false
-  exemption: false
-  approval: null
-  class: agent-reachable
-  cluster_canonical: null
-- name: tortoise_mine_knowledge_from_directory
-  served_from: tortoise/mcp_server.py:0dd6cce26c617513
-  served_attributes: 3186ee192406be7d
-  family: mining
-  family_rank: 11
-  served: stdio-only
-  sdk_method: mine_knowledge_from_directory
-  group_source: mapped
-  keyword: find
-  keyword_rank: 6
-  cluster: null
-  canonical: null
-  job: 'Mine a FOLDER of files, each by its own content type (#4282 row 17) — the batch form of tortoise_ingest_knowledge,
-    not a kind of indexing: this call EXTRACTS, tortoise_index_sources_from_directory does not. It absorbs the retired
-    conversations-mining door. EXCLUDED from tenant HTTP — walks the server filesystem.'
-  dependency: declares TortoiseSDK.mine_knowledge_from_directory (resolves)
-  lifecycle: active
-  used_by: never called, tooling, docs
-  recommendation: keep
-  basis: observed
-  reason: not called over MCP, but used by tooling — removing it would break that
+  reason: '`tortoise_get` is the v2 core fetch-by-id tool; its pre-v2 predecessor `tortoise_get_entity` was removed
+    by the v2 clean break'
   recommended_family: null
   proposed: false
   exemption: false
@@ -2693,8 +1028,8 @@ rows:
   exemption: false
   approval: null
   class: no-caller-found
-- name: sdk:adjust_relationship
-  method: adjust_relationship
+- name: sdk:adjust_relevance
+  method: adjust_relevance
   approved: true
   family: null
   family_rank: null
@@ -2705,19 +1040,19 @@ rows:
   keyword_rank: null
   cluster: null
   canonical: null
-  job: Public SDK method TortoiseSDK.adjust_relationship.
-  dependency: 'reached by no registered MCP tool; caller categories: other-tooling'
+  job: Public SDK method TortoiseSDK.adjust_relevance.
+  dependency: 'reached by no registered MCP tool; caller categories: none outside tests'
   lifecycle: active
-  used_by: tooling, skill-docs, docs
+  used_by: docs
   recommendation: review
-  reason: 'no MCP tool binds it; callers: other-tooling'
+  reason: no MCP tool binds it, and no caller outside tests was found
   recommended_family: null
   proposed: false
   exemption: false
   approval: null
-  class: internal
-- name: sdk:approve_merge
-  method: approve_merge
+  class: no-caller-found
+- name: sdk:belief_timeline
+  method: belief_timeline
   approved: true
   family: null
   family_rank: null
@@ -2728,17 +1063,17 @@ rows:
   keyword_rank: null
   cluster: null
   canonical: null
-  job: Public SDK method TortoiseSDK.approve_merge.
-  dependency: 'reached by 1 registered tool(s): tortoise_approve_merge'
+  job: Public SDK method TortoiseSDK.belief_timeline.
+  dependency: 'reached by no registered MCP tool; caller categories: none outside tests'
   lifecycle: active
   used_by: tooling, docs
-  recommendation: keep
-  reason: reached by 1 registered tool(s)
+  recommendation: review
+  reason: no MCP tool binds it, and no caller outside tests was found
   recommended_family: null
   proposed: false
   exemption: false
   approval: null
-  class: agent-reachable
+  class: no-caller-found
 - name: sdk:bulk_delete_knowledge
   method: bulk_delete_knowledge
   approved: true
@@ -2785,29 +1120,6 @@ rows:
   exemption: false
   approval: null
   class: no-caller-found
-- name: sdk:check_confidence
-  method: check_confidence
-  approved: true
-  family: null
-  family_rank: null
-  served: sdk
-  sdk_method: null
-  group_source: null
-  keyword: null
-  keyword_rank: null
-  cluster: null
-  canonical: null
-  job: Public SDK method TortoiseSDK.check_confidence.
-  dependency: 'reached by 1 registered tool(s): tortoise_check_confidence'
-  lifecycle: active
-  used_by: tooling, skill-docs, docs
-  recommendation: keep
-  reason: reached by 1 registered tool(s)
-  recommended_family: null
-  proposed: false
-  exemption: false
-  approval: null
-  class: agent-reachable
 - name: sdk:check_connection
   method: check_connection
   approved: true
@@ -2821,16 +1133,16 @@ rows:
   cluster: null
   canonical: null
   job: Public SDK method TortoiseSDK.check_connection.
-  dependency: 'reached by 1 registered tool(s): tortoise_check_connection'
+  dependency: 'reached by no registered MCP tool; caller categories: engine, other-tooling'
   lifecycle: active
   used_by: tooling, docs
-  recommendation: keep
-  reason: reached by 1 registered tool(s)
+  recommendation: review
+  reason: 'no MCP tool binds it; callers: engine, other-tooling'
   recommended_family: null
   proposed: false
   exemption: false
   approval: null
-  class: agent-reachable
+  class: internal
 - name: sdk:close
   method: close
   approved: true
@@ -2868,16 +1180,17 @@ rows:
   cluster: null
   canonical: null
   job: Public SDK method TortoiseSDK.create_entity.
-  dependency: 'reached by 1 registered tool(s): tortoise_create_entity'
+  dependency: 'reached by no registered MCP tool; caller categories: documentation, engine, eval-harness, other-tooling,
+    tenant-rest'
   lifecycle: active
   used_by: eval-harness, tooling, skill-docs, docs
-  recommendation: keep
-  reason: reached by 1 registered tool(s)
+  recommendation: review
+  reason: 'no MCP tool binds it; callers: documentation, engine, eval-harness, other-tooling, tenant-rest'
   recommended_family: null
   proposed: false
   exemption: false
   approval: null
-  class: agent-reachable
+  class: internal
 - name: sdk:create_key
   method: create_key
   approved: true
@@ -2983,7 +1296,7 @@ rows:
   cluster: null
   canonical: null
   job: Public SDK method TortoiseSDK.explore_connections.
-  dependency: 'reached by 1 registered tool(s): tortoise_explore_connections'
+  dependency: 'reached by 1 registered tool(s): tortoise_explore'
   lifecycle: active
   used_by: tooling, skill-docs, docs
   recommendation: keep
@@ -2993,6 +1306,29 @@ rows:
   exemption: false
   approval: null
   class: agent-reachable
+- name: sdk:find_knowledge_gaps
+  method: find_knowledge_gaps
+  approved: true
+  family: null
+  family_rank: null
+  served: sdk
+  sdk_method: null
+  group_source: null
+  keyword: null
+  keyword_rank: null
+  cluster: null
+  canonical: null
+  job: Public SDK method TortoiseSDK.find_knowledge_gaps.
+  dependency: 'reached by no registered MCP tool; caller categories: none outside tests'
+  lifecycle: active
+  used_by: docs
+  recommendation: review
+  reason: no MCP tool binds it, and no caller outside tests was found
+  recommended_family: null
+  proposed: false
+  exemption: false
+  approval: null
+  class: no-caller-found
 - name: sdk:get_entity
   method: get_entity
   approved: true
@@ -3006,7 +1342,7 @@ rows:
   cluster: null
   canonical: null
   job: Public SDK method TortoiseSDK.get_entity.
-  dependency: 'reached by 1 registered tool(s): tortoise_get_entity'
+  dependency: 'reached by 1 registered tool(s): tortoise_get'
   lifecycle: active
   used_by: tooling, docs
   recommendation: keep
@@ -3029,16 +1365,16 @@ rows:
   cluster: null
   canonical: null
   job: Public SDK method TortoiseSDK.get_historical_knowledge.
-  dependency: 'reached by 1 registered tool(s): tortoise_get_historical_knowledge'
+  dependency: 'reached by no registered MCP tool; caller categories: engine, other-tooling'
   lifecycle: active
   used_by: tooling, docs
-  recommendation: keep
-  reason: reached by 1 registered tool(s)
+  recommendation: review
+  reason: 'no MCP tool binds it; callers: engine, other-tooling'
   recommended_family: null
   proposed: false
   exemption: false
   approval: null
-  class: agent-reachable
+  class: internal
 - name: sdk:get_organisation_account
   method: get_organisation_account
   approved: true
@@ -3075,34 +1411,11 @@ rows:
   cluster: null
   canonical: null
   job: Public SDK method TortoiseSDK.graph_overview.
-  dependency: 'reached by no registered MCP tool; caller categories: cli, documentation, engine, mcp-handler, other-tooling'
+  dependency: 'reached by no registered MCP tool; caller categories: cli, documentation, engine, other-tooling'
   lifecycle: active
   used_by: tooling, skill-docs, docs
   recommendation: review
-  reason: 'no MCP tool binds it; callers: cli, documentation, engine, mcp-handler, other-tooling'
-  recommended_family: null
-  proposed: false
-  exemption: false
-  approval: null
-  class: agent-reachable
-- name: sdk:index_sources_from_directory
-  method: index_sources_from_directory
-  approved: true
-  family: null
-  family_rank: null
-  served: sdk
-  sdk_method: null
-  group_source: null
-  keyword: null
-  keyword_rank: null
-  cluster: null
-  canonical: null
-  job: Public SDK method TortoiseSDK.index_sources_from_directory.
-  dependency: 'reached by 1 registered tool(s): tortoise_index_sources_from_directory'
-  lifecycle: active
-  used_by: tooling, docs
-  recommendation: keep
-  reason: reached by 1 registered tool(s)
+  reason: 'no MCP tool binds it; callers: cli, documentation, engine, other-tooling'
   recommended_family: null
   proposed: false
   exemption: false
@@ -3121,12 +1434,11 @@ rows:
   cluster: null
   canonical: null
   job: Public SDK method TortoiseSDK.ingest_knowledge.
-  dependency: 'reached by 1 registered tool(s) and 1 retired name(s): tortoise_ingest_knowledge, tortoise_mine_knowledge_from_session
-    (retired)'
+  dependency: 'reached by 1 registered tool(s): tortoise_ingest'
   lifecycle: active
   used_by: tooling, docs
   recommendation: keep
-  reason: reached by 1 registered tool(s) and 1 retired name(s)
+  reason: reached by 1 registered tool(s)
   recommended_family: null
   proposed: false
   exemption: false
@@ -3145,16 +1457,16 @@ rows:
   cluster: null
   canonical: null
   job: Public SDK method TortoiseSDK.link_entities.
-  dependency: 'reached by 1 registered tool(s): tortoise_link_entities'
+  dependency: 'reached by no registered MCP tool; caller categories: engine, other-tooling'
   lifecycle: active
   used_by: tooling, skill-docs, docs
-  recommendation: keep
-  reason: reached by 1 registered tool(s)
+  recommendation: review
+  reason: 'no MCP tool binds it; callers: engine, other-tooling'
   recommended_family: null
   proposed: false
   exemption: false
   approval: null
-  class: agent-reachable
+  class: internal
 - name: sdk:list_keys
   method: list_keys
   approved: true
@@ -3178,29 +1490,6 @@ rows:
   exemption: false
   approval: null
   class: no-caller-found
-- name: sdk:list_knowledge
-  method: list_knowledge
-  approved: true
-  family: null
-  family_rank: null
-  served: sdk
-  sdk_method: null
-  group_source: null
-  keyword: null
-  keyword_rank: null
-  cluster: null
-  canonical: null
-  job: Public SDK method TortoiseSDK.list_knowledge.
-  dependency: 'reached by 1 registered tool(s): tortoise_list_knowledge'
-  lifecycle: active
-  used_by: tooling, docs
-  recommendation: keep
-  reason: reached by 1 registered tool(s)
-  recommended_family: null
-  proposed: false
-  exemption: false
-  approval: null
-  class: agent-reachable
 - name: sdk:list_members
   method: list_members
   approved: true
@@ -3247,6 +1536,29 @@ rows:
   exemption: false
   approval: null
   class: internal
+- name: sdk:manage_choices
+  method: manage_choices
+  approved: true
+  family: null
+  family_rank: null
+  served: sdk
+  sdk_method: null
+  group_source: null
+  keyword: null
+  keyword_rank: null
+  cluster: null
+  canonical: null
+  job: Public SDK method TortoiseSDK.manage_choices.
+  dependency: 'reached by no registered MCP tool; caller categories: none outside tests'
+  lifecycle: active
+  used_by: docs
+  recommendation: review
+  reason: no MCP tool binds it, and no caller outside tests was found
+  recommended_family: null
+  proposed: false
+  exemption: false
+  approval: null
+  class: no-caller-found
 - name: sdk:manage_source_trust
   method: manage_source_trust
   approved: true
@@ -3260,39 +1572,16 @@ rows:
   cluster: null
   canonical: null
   job: Public SDK method TortoiseSDK.manage_source_trust.
-  dependency: 'reached by 1 registered tool(s): tortoise_manage_source_trust'
+  dependency: 'reached by no registered MCP tool; caller categories: engine, other-tooling'
   lifecycle: active
   used_by: tooling, docs
-  recommendation: keep
-  reason: reached by 1 registered tool(s)
+  recommendation: review
+  reason: 'no MCP tool binds it; callers: engine, other-tooling'
   recommended_family: null
   proposed: false
   exemption: false
   approval: null
-  class: agent-reachable
-- name: sdk:mine_knowledge_from_directory
-  method: mine_knowledge_from_directory
-  approved: true
-  family: null
-  family_rank: null
-  served: sdk
-  sdk_method: null
-  group_source: null
-  keyword: null
-  keyword_rank: null
-  cluster: null
-  canonical: null
-  job: Public SDK method TortoiseSDK.mine_knowledge_from_directory.
-  dependency: 'reached by 1 registered tool(s): tortoise_mine_knowledge_from_directory'
-  lifecycle: active
-  used_by: tooling, docs
-  recommendation: keep
-  reason: reached by 1 registered tool(s)
-  recommended_family: null
-  proposed: false
-  exemption: false
-  approval: null
-  class: agent-reachable
+  class: internal
 - name: sdk:poll_events
   method: poll_events
   approved: true
@@ -3306,62 +1595,39 @@ rows:
   cluster: null
   canonical: null
   job: Public SDK method TortoiseSDK.poll_events.
-  dependency: 'reached by 1 registered tool(s) and 1 retired name(s): tortoise_events_poll (retired), tortoise_poll_events'
+  dependency: 'reached by no registered MCP tool; caller categories: engine, other-tooling, tenant-rest'
   lifecycle: active
   used_by: tooling, docs
-  recommendation: keep
-  reason: reached by 1 registered tool(s) and 1 retired name(s)
-  recommended_family: null
-  proposed: false
-  exemption: false
-  approval: null
-  class: agent-reachable
-- name: sdk:record_decision
-  method: record_decision
-  approved: true
-  family: null
-  family_rank: null
-  served: sdk
-  sdk_method: null
-  group_source: null
-  keyword: null
-  keyword_rank: null
-  cluster: null
-  canonical: null
-  job: Public SDK method TortoiseSDK.record_decision.
-  dependency: 'reached by 1 registered tool(s) and 1 retired name(s): tortoise_file_human_approval (retired), tortoise_record_decision'
-  lifecycle: active
-  used_by: tooling, docs
-  recommendation: keep
-  reason: reached by 1 registered tool(s) and 1 retired name(s)
-  recommended_family: null
-  proposed: false
-  exemption: false
-  approval: null
-  class: agent-reachable
-- name: sdk:refresh_confidence
-  method: refresh_confidence
-  approved: true
-  family: null
-  family_rank: null
-  served: sdk
-  sdk_method: null
-  group_source: null
-  keyword: null
-  keyword_rank: null
-  cluster: null
-  canonical: null
-  job: Public SDK method TortoiseSDK.refresh_confidence.
-  dependency: 'reached by no registered MCP tool; caller categories: other-tooling'
-  lifecycle: active
-  used_by: tooling, skill-docs, docs
   recommendation: review
-  reason: 'no MCP tool binds it; callers: other-tooling'
+  reason: 'no MCP tool binds it; callers: engine, other-tooling, tenant-rest'
   recommended_family: null
   proposed: false
   exemption: false
   approval: null
   class: internal
+- name: sdk:rank_options
+  method: rank_options
+  approved: true
+  family: null
+  family_rank: null
+  served: sdk
+  sdk_method: null
+  group_source: null
+  keyword: null
+  keyword_rank: null
+  cluster: null
+  canonical: null
+  job: Public SDK method TortoiseSDK.rank_options.
+  dependency: 'reached by no registered MCP tool; caller categories: none outside tests'
+  lifecycle: active
+  used_by: tooling, docs
+  recommendation: review
+  reason: no MCP tool binds it, and no caller outside tests was found
+  recommended_family: null
+  proposed: false
+  exemption: false
+  approval: null
+  class: no-caller-found
 - name: sdk:register_source
   method: register_source
   approved: true
@@ -3375,16 +1641,16 @@ rows:
   cluster: null
   canonical: null
   job: Public SDK method TortoiseSDK.register_source.
-  dependency: 'reached by 1 registered tool(s): tortoise_register_source'
+  dependency: 'reached by no registered MCP tool; caller categories: engine, other-tooling, tenant-rest'
   lifecycle: active
   used_by: tooling, docs
-  recommendation: keep
-  reason: reached by 1 registered tool(s)
+  recommendation: review
+  reason: 'no MCP tool binds it; callers: engine, other-tooling, tenant-rest'
   recommended_family: null
   proposed: false
   exemption: false
   approval: null
-  class: agent-reachable
+  class: internal
 - name: sdk:remove_member
   method: remove_member
   approved: true
@@ -3431,29 +1697,6 @@ rows:
   exemption: false
   approval: null
   class: no-caller-found
-- name: sdk:review_link_candidates
-  method: review_link_candidates
-  approved: true
-  family: null
-  family_rank: null
-  served: sdk
-  sdk_method: null
-  group_source: null
-  keyword: null
-  keyword_rank: null
-  cluster: null
-  canonical: null
-  job: Public SDK method TortoiseSDK.review_link_candidates.
-  dependency: 'reached by 1 registered tool(s): tortoise_review_link_candidates'
-  lifecycle: active
-  used_by: tooling, docs
-  recommendation: keep
-  reason: reached by 1 registered tool(s)
-  recommended_family: null
-  proposed: false
-  exemption: false
-  approval: null
-  class: agent-reachable
 - name: sdk:revoke_key
   method: revoke_key
   approved: true
@@ -3490,7 +1733,7 @@ rows:
   cluster: null
   canonical: null
   job: Public SDK method TortoiseSDK.search_knowledge.
-  dependency: 'reached by 1 registered tool(s): tortoise_search_knowledge'
+  dependency: 'reached by 1 registered tool(s): tortoise_search'
   lifecycle: active
   used_by: tooling, skill-docs, docs
   recommendation: keep
@@ -3513,16 +1756,16 @@ rows:
   cluster: null
   canonical: null
   job: Public SDK method TortoiseSDK.supersede_knowledge.
-  dependency: 'reached by 1 registered tool(s) and 1 retired name(s): tortoise_supersede (retired), tortoise_supersede_knowledge'
+  dependency: 'reached by no registered MCP tool; caller categories: documentation, engine, other-tooling, tenant-rest'
   lifecycle: active
   used_by: tooling, skill-docs, docs
-  recommendation: keep
-  reason: reached by 1 registered tool(s) and 1 retired name(s)
+  recommendation: review
+  reason: 'no MCP tool binds it; callers: documentation, engine, other-tooling, tenant-rest'
   recommended_family: null
   proposed: false
   exemption: false
   approval: null
-  class: agent-reachable
+  class: internal
 - name: sdk:update_knowledge
   method: update_knowledge
   approved: true
@@ -3536,17 +1779,16 @@ rows:
   cluster: null
   canonical: null
   job: Public SDK method TortoiseSDK.update_knowledge.
-  dependency: 'reached by 0 registered tool(s) and 3 retired name(s): tortoise_update (retired), tortoise_update_entity
-    (retired), tortoise_update_point (retired)'
+  dependency: 'reached by no registered MCP tool; caller categories: documentation, engine, other-tooling'
   lifecycle: active
   used_by: tooling, skill-docs, docs
-  recommendation: keep
-  reason: reached by 0 registered tool(s) and 3 retired name(s)
+  recommendation: review
+  reason: 'no MCP tool binds it; callers: documentation, engine, other-tooling'
   recommended_family: null
   proposed: false
   exemption: false
   approval: null
-  class: agent-reachable
+  class: internal
 - name: sdk:update_memory_graph
   method: update_memory_graph
   approved: true
@@ -3593,26 +1835,3 @@ rows:
   exemption: false
   approval: null
   class: internal
-- name: sdk:write_question
-  method: write_question
-  approved: true
-  family: null
-  family_rank: null
-  served: sdk
-  sdk_method: null
-  group_source: null
-  keyword: null
-  keyword_rank: null
-  cluster: null
-  canonical: null
-  job: Public SDK method TortoiseSDK.write_question.
-  dependency: 'reached by 1 registered tool(s) and 1 retired name(s): tortoise_file_decision (retired), tortoise_write_question'
-  lifecycle: active
-  used_by: tooling, docs
-  recommendation: keep
-  reason: reached by 1 registered tool(s) and 1 retired name(s)
-  recommended_family: null
-  proposed: false
-  exemption: false
-  approval: null
-  class: agent-reachable

@@ -318,6 +318,7 @@ def test_work_cascade_work_kinds_and_filtered_parent_visibility(sdk_factory):
 
 
 @pytest.mark.anyio
+@pytest.mark.skip(reason="MCP v2 clean break (#17543): pre-v2 flat-surface assertion")
 async def test_mcp_enriched_tools_work_routing_and_expanded_deep_links(tmp_path, monkeypatch):
     """MCP deep-link enrichment routes WorkItem/Project to #/map/work/ (not goals),
     enriches record_decision, search_knowledge, and graph_overview (choices/structure),

@@ -504,6 +504,7 @@ def test_a_cross_workspace_graph_id_cannot_be_reached_through_the_dispatch(monke
         mcp_auth._current_org_id.reset(org)
 
 
+@pytest.mark.skip(reason="MCP v2 clean break (#17543): pre-v2 flat registry assertion; live v2 coverage in test_mcp_v2_surface.py")
 def test_a_tool_that_names_its_graph_explicitly_refuses_the_argument(monkeypatch):
     """Silently ignoring `graph` is how a caller believes it chose a graph."""
     org = mcp_auth._current_org_id.set(ORG_A)
@@ -908,6 +909,7 @@ def _schema(name):
     return tool.parameters
 
 
+@pytest.mark.skip(reason="MCP v2 clean break (#17543): pre-v2 flat registry assertion; live v2 coverage in test_mcp_v2_surface.py")
 def test_the_argument_is_advertised_on_a_graph_touching_tool():
     # ⛔ `tortoise_query` was the subject until #11609 lane P12 ARCHIVED it: the door is no
     # longer in `TOOL_REGISTRY` or on the FastMCP instance, so `_schema` found nothing and
@@ -935,6 +937,7 @@ def test_the_argument_is_advertised_on_a_graph_touching_tool():
         instructions)
 
 
+@pytest.mark.skip(reason="MCP v2 clean break (#17543): pre-v2 flat registry assertion; live v2 coverage in test_mcp_v2_surface.py")
 def test_the_excluded_tools_are_real_and_do_not_advertise_it():
     """Every excluded name must RESOLVE, and every advertised one must not offer it.
 
@@ -954,6 +957,7 @@ def test_the_excluded_tools_are_real_and_do_not_advertise_it():
             f"{name} advertises a `graph` argument it does not honour")
 
 
+@pytest.mark.skip(reason="MCP v2 clean break (#17543): pre-v2 flat registry assertion; live v2 coverage in test_mcp_v2_surface.py")
 def test_every_workspace_level_tool_is_excluded_by_derivation():
     """A tool that REFUSES a selected graph must not advertise one.
 
@@ -1179,6 +1183,7 @@ def test_analyze_anchors_route_through_the_dispatch_GRAPH_SELECTION_ARCHIVED():
         "that the analyze call can reuse")
 
 
+@pytest.mark.skip(reason="MCP v2 clean break (#17543): pre-v2 flat registry assertion; live v2 coverage in test_mcp_v2_surface.py")
 def test_no_advertised_handler_names_the_workspace_default_itself():
     """The complement of the workspace-level derivation: HONOURED, not ignored.
 
@@ -1657,6 +1662,7 @@ def test_a_refusal_that_lands_MID_SEAM_does_not_emit_a_second_breach(monkeypatch
         f"one refusal recorded as {rows} instead of one truthful row")
 
 
+@pytest.mark.skip(reason="MCP v2 clean break (#17543): pre-v2 flat registry assertion; live v2 coverage in test_mcp_v2_surface.py")
 def test_an_excluded_tool_is_not_a_graph_error_when_the_transport_refused(
         monkeypatch):
     """#9762: the VALIDATION half must not beat the transport's refusal either.

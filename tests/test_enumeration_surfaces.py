@@ -168,7 +168,7 @@ class TestListPointKinds:
 class TestListSources:
     def test_empty_graph(self, sdk):
         """Empty graph returns empty list."""
-        result = sdk.list_knowledge("source")
+        result = sdk._list_knowledge("source")
         assert isinstance(result, list)
         assert result == []
 
@@ -186,7 +186,7 @@ class TestListSources:
         _make_point(sdk, kind="statement", content="point 2",
                     extractedFrom=url)
 
-        result = sdk.list_knowledge("source")
+        result = sdk._list_knowledge("source")
         assert len(result) == 1
         assert result[0]["url"] == url
         assert result[0]["sourceKind"] == "document"  # default from _link_source
@@ -206,7 +206,7 @@ class TestListSources:
         # Delete the point but Source remains
         sdk._delete_point(p["id"])
 
-        result = sdk.list_knowledge("source")
+        result = sdk._list_knowledge("source")
         source = [s for s in result if s["url"] == url]
         assert len(source) == 1
         assert source[0]["points"] == 0
@@ -224,7 +224,7 @@ class TestListSources:
         _make_point(sdk, kind="statement", content="p",
                     extractedFrom=url_b)
 
-        result = sdk.list_knowledge("source")
+        result = sdk._list_knowledge("source")
         # Filter to only our test sources
         ours = [s for s in result if s["url"] in (url_a, url_b)]
         assert len(ours) == 2

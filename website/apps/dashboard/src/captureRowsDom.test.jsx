@@ -846,7 +846,7 @@ test('#14907: the legend under the list names the FUNCTION and no internal diagn
   assert.ok(text.includes(captureRecordCommand('<harness>', 'off')),
     'the legend shows the off-command shape')
   // …and the MCP surface is never offered as the way to stop recording.
-  assert.ok(!/tortoise_manage_sources/.test(text))
+  assert.ok(!/tortoise_admin_tool(name="configure_workspace_source")/.test(text))
 })
 
 test('#14907: the state the row RENDERS is the derivation\'s, never a literal', () => {

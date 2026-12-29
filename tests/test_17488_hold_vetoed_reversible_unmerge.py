@@ -337,7 +337,7 @@ def test_unmerge_rest_restores_entities_edges_guard_and_consistency(
         "object", "Acme Platform Dependent", objectKind="core:plan"
     )["node"]["id"]
     sdk.update_knowledge(dep_id, resolved_from=b_id)
-    merged = sdk.approve_merge(b_id, action="merge", target_id=a_id)
+    merged = sdk._approve_merge(b_id, action="merge", target_id=a_id)
     merge_id = merged["merge_id"]
     post_point = sdk.create_entity(
         "point", "Claim added after the merge",
@@ -593,7 +593,7 @@ def test_unmerge_requires_survivor_authority_and_preserves_blanket_reject(
     b_id = sdk.create_entity(
         "object", "Acme Cores", objectKind="core:plan"
     )["node"]["id"]
-    merged = sdk.approve_merge(b_id, action="merge", target_id=a_id)
+    merged = sdk._approve_merge(b_id, action="merge", target_id=a_id)
     merge_id = merged["merge_id"]
     sdk.close()
 
@@ -921,7 +921,7 @@ def test_never_merge_guard_blocks_merge_execution_and_clarify_proposal(rest_env)
         ), after["clarify_items"]
 
         with pytest.raises(ValueError):
-            sdk.approve_merge(dup, action="merge", target_id=primary)
+            sdk._approve_merge(dup, action="merge", target_id=primary)
     finally:
         sdk.close()
 
@@ -1140,7 +1140,7 @@ def test_unmerge_and_history_admit_eventid_keyed_peer(rest_env):
         "CREATE (b)-[:related]->(ev)",
         params={"bid": b_id, "eid": ev_id},
     )
-    merged = sdk.approve_merge(b_id, action="merge", target_id=a_id)
+    merged = sdk._approve_merge(b_id, action="merge", target_id=a_id)
     merge_id = merged["merge_id"]
     receipt = sdk._get_proj().g.ro_query(
         "MATCH (n:Object {id:$id}) RETURN n.merge_receipt", params={"id": b_id}
@@ -1299,7 +1299,7 @@ def test_hold_resolution_hops_retired_candidate_to_live_survivor(rest_env):
     cand = sdk.create_entity(
         "object", "Old Acme", objectKind="core:plan"
     )["node"]["id"]
-    merged = sdk.approve_merge(cand, action="merge", target_id=surv)
+    merged = sdk._approve_merge(cand, action="merge", target_id=surv)
     assert merged["merge_id"]
     hold_merge = persist_entity_holds(
         sdk,
@@ -1522,7 +1522,7 @@ def test_unmerge_accepts_survivor_addressed_request(rest_env):
     cand = sdk.create_entity(
         "object", "Survivor Addressed Variant", objectKind="core:plan"
     )["node"]["id"]
-    merged = sdk.approve_merge(cand, action="merge", target_id=surv)
+    merged = sdk._approve_merge(cand, action="merge", target_id=surv)
     merge_id = merged["merge_id"]
     sdk.close()
 
@@ -1608,7 +1608,7 @@ def test_unmerge_refuses_unanchored_forged_receipt_on_real_merge(rest_env):
     victim = sdk.create_entity(
         "object", "Anchored Victim Variant", objectKind="core:plan"
     )["node"]["id"]
-    genuine = sdk.approve_merge(victim, action="merge", target_id=surv)
+    genuine = sdk._approve_merge(victim, action="merge", target_id=surv)
     genuine_id = genuine["merge_id"]
     attacker = sdk.create_entity(
         "object", "Anchored Forger", objectKind="core:plan"
@@ -1835,7 +1835,7 @@ def test_merge_propagates_guards_and_accepted_preferences_and_reverse_restores(
         write_never_merge_guard(sdk, a_id, d_id, reason="keep-separate")
         write_never_merge_guard(sdk, c_id, d_id, reason="keep-separate")
         sdk.update_knowledge(a_id, acceptedMentionKinds=["acme|project"])
-        merged = sdk.approve_merge(a_id, action="merge", target_id=c_id)
+        merged = sdk._approve_merge(a_id, action="merge", target_id=c_id)
         g = sdk._get_proj().g
 
         def _props(eid):
@@ -1852,9 +1852,9 @@ def test_merge_propagates_guards_and_accepted_preferences_and_reverse_restores(
         assert c_id in b_guard
         assert a_id not in b_guard
         with pytest.raises(ValueError):
-            sdk.approve_merge(b_id, action="merge", target_id=c_id)
+            sdk._approve_merge(b_id, action="merge", target_id=c_id)
         with pytest.raises(ValueError):
-            sdk.approve_merge(c_id, action="merge", target_id=b_id)
+            sdk._approve_merge(c_id, action="merge", target_id=b_id)
 
         sdk._reverse_entity_merge(
             merged_id=a_id, merge_id=merged["merge_id"])
@@ -1950,7 +1950,7 @@ def test_merge_history_and_unmerge_hide_guard_partner(rest_env):
     )["node"]["id"]
     write_never_merge_guard(sdk, a_id, b_id, reason="keep-separate")
     write_never_merge_guard(sdk, c_id, h_id, reason="keep-separate")
-    merged = sdk.approve_merge(a_id, action="merge", target_id=c_id)
+    merged = sdk._approve_merge(a_id, action="merge", target_id=c_id)
     sdk.close()
 
     class _Vis:
@@ -2021,7 +2021,7 @@ def test_unmerge_response_redacts_hidden_post_merge_guard_ids(rest_env):
     h_id = sdk.create_entity(
         "object", "Redact Guard Hidden", objectKind="core:plan"
     )["node"]["id"]
-    merged = sdk.approve_merge(a_id, action="merge", target_id=c_id)
+    merged = sdk._approve_merge(a_id, action="merge", target_id=c_id)
     write_never_merge_guard(sdk, c_id, h_id, reason="post-merge")
     sdk.close()
 
@@ -2121,8 +2121,8 @@ def test_unmerge_error_does_not_echo_hidden_resolved_from(rest_env):
     c_id = sdk.create_entity(
         "object", "Hop Leak Hidden C", objectKind="core:plan"
     )["node"]["id"]
-    m1 = sdk.approve_merge(a_id, action="merge", target_id=b_id)
-    sdk.approve_merge(b_id, action="merge", target_id=c_id)
+    m1 = sdk._approve_merge(a_id, action="merge", target_id=b_id)
+    sdk._approve_merge(b_id, action="merge", target_id=c_id)
     sdk.close()
 
     class _Vis:
@@ -2213,7 +2213,7 @@ def test_unmerge_respects_ambient_ep_visibility_of_addressed_entity(rest_env):
     b_id = sdk.create_entity(
         "object", "EP Visible Surv B", objectKind="core:plan"
     )["node"]["id"]
-    merged = sdk.approve_merge(a_id, action="merge", target_id=b_id)
+    merged = sdk._approve_merge(a_id, action="merge", target_id=b_id)
     sdk.close()
 
     orig_vis = smr._resolve_read_visibility
@@ -2310,10 +2310,10 @@ def test_shared_guard_survives_until_last_unmerge(rest_env, first):
         for source in sources:
             write_never_merge_guard(sdk, source, b)
         for source in sources:
-            sdk.approve_merge(source, action="merge", target_id=c)
+            sdk._approve_merge(source, action="merge", target_id=c)
         sdk._reverse_entity_merge(sources[first])
         with pytest.raises(ValueError, match="never-merge"):
-            sdk.approve_merge(b, action="merge", target_id=c)
+            sdk._approve_merge(b, action="merge", target_id=c)
         assert b in _guard_ids(sdk, c)
         assert _guard_ids(sdk, b) == {c, sources[first]}
         sdk._reverse_entity_merge(sources[1 - first])
@@ -2331,7 +2331,7 @@ def test_unmerge_retries_each_guard_write(rest_env, monkeypatch, fail_at):
         sdk.create_entity("object", name, objectKind="core:plan")["node"]["id"]
         for name in ("Retry candidate", "Retry survivor")
     ]
-    mid = sdk.approve_merge(a, action="merge", target_id=b)["merge_id"]
+    mid = sdk._approve_merge(a, action="merge", target_id=b)["merge_id"]
     sdk.close()
     original = TortoiseSDK.update_knowledge
     writes = []

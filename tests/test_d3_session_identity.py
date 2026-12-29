@@ -756,7 +756,7 @@ def test_search_handler_carries_the_captured_session(mcp_surface, monkeypatch):
     turn_id = _seed_captured_session(sdk, SID_A, TURNS_A)
     monkeypatch.setattr(mcp_surface, "sdk", sdk)
 
-    hits = mcp_surface.tortoise_search("gym schedule", limit=40)
+    hits = mcp_surface.tortoise_search("gym schedule", limit=40)["results"]
 
     assert isinstance(hits, list), hits
     # Membership, not order — see the seam note in
@@ -811,7 +811,7 @@ def test_handler_identity_is_derived_from_the_contains_edge(mcp_surface,
     turn_id = _seed_captured_session(sdk, SID_A, TURNS_A)
     monkeypatch.setattr(mcp_surface, "sdk", sdk)
 
-    green = mcp_surface.tortoise_search("gym schedule", limit=40)
+    green = mcp_surface.tortoise_search("gym schedule", limit=40)["results"]
     # Membership, not order — see the seam note in
     # ``test_search_wire_session_id_carries_the_captured_session`` (#10121).
     assert sorted(h["id"] for h in green) == sorted(
@@ -824,7 +824,7 @@ def test_handler_identity_is_derived_from_the_contains_edge(mcp_surface,
         params={"sid": SID_A},
     )
 
-    mutated = mcp_surface.tortoise_search("gym schedule", limit=40)
+    mutated = mcp_surface.tortoise_search("gym schedule", limit=40)["results"]
     assert sorted(h["id"] for h in mutated) == sorted(
         [turn_id, f"{SID_A}_t1"]), (
         "precondition: the turns must survive the edge delete — got "

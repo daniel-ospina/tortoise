@@ -178,8 +178,11 @@ _MCP_INSTRUCTIONS = (
     # nowhere; it also still named `tortoise_session_capture`, which is RETIRED and only
     # answers through the #3883 shim. Both are replaced by their live destinations, read
     # from `RETIRED_USE_INSTEAD` rather than chosen here.
-    "tortoise_search_knowledge surfaces durable facts from prior "
-    "sessions; tortoise_ingest_knowledge ingests a document/text, session transcript, or distilled batch. "
+    "tortoise_search finds durable facts; tortoise_get fetches one thing with evidence; "
+    "tortoise_explore walks connections; tortoise_ingest ingests text, a URL, or a file. "
+    "Call tortoise_discover_tools to browse deferred atomic domain toolsets, then use "
+    "tortoise_read_tool / tortoise_write_tool / tortoise_admin_tool (matching risk tier) "
+    "to run them. "
     "Only persist information that is durable, factual, and reusable — "
     "not transient task chatter. Cite what you act on, and prefer the "
     "structured pointKinds over free text. If a search/query returns "
@@ -207,7 +210,7 @@ _MCP_INSTRUCTIONS = (
     "asked for. If the refusal repeats with the graph you were asked for, stop and tell "
     "the user which graph was refused — never retry with `graph` dropped. "
     "Accepts, in order of preference: the graph's id, the namespace string "
-    "`tortoise_graph_overview(section=\"graphs\")` returns for it (e.g. "
+    "`tortoise_read_tool(name=\"graph_overview\", arguments={\"section\":\"graphs\"})` returns for it (e.g. "
     "`org_<workspace>_<graph_id>` — listings report namespaces, not ids), "
     "or its name when unique in this workspace. An unknown, "
     "ambiguous, deleted or other-workspace graph is refused. Any graph OTHER "
@@ -810,7 +813,7 @@ _WAIT_BOUND_COUNTED_KEY = "_wait_bound_counted"
 #: Separately named tools (including recall) keep their work live even
 #: when they reach the same collector.
 _QUERY_REFUSAL_TOOLS = frozenset({
-    "tortoise_search_knowledge", "tortoise_issue_insight",
+    "tortoise_search_knowledge", "tortoise_issue_insight", "tortoise_search",
 })
 
 
@@ -1688,6 +1691,17 @@ def _confirmation_tool_names() -> frozenset[str]:
                 continue
             if "confirmation" in params:
                 names.add(entry.name)
+        try:
+            from tortoise.mcp_v2 import DEFERRED_TOOLS
+            for deferred in DEFERRED_TOOLS.values():
+                try:
+                    params = inspect.signature(deferred.handler).parameters
+                except (TypeError, ValueError):
+                    continue
+                if "confirmation" in params:
+                    names.add(deferred.name)
+        except Exception:
+            pass
         _CONFIRMATION_TOOLS = frozenset(names)
     return _CONFIRMATION_TOOLS
 
@@ -1713,6 +1727,11 @@ def _arguments_say_preview(name: str, arguments) -> bool:
     """
     if not isinstance(arguments, dict):
         return False
+    if name in ("tortoise_read_tool", "tortoise_write_tool", "tortoise_admin_tool"):
+        inner_name = arguments.get("name")
+        inner_args = arguments.get("arguments")
+        if isinstance(inner_name, str) and inner_name.strip() in _mcp_v2.DEFERRED_TOOLS:
+            return _arguments_say_preview(inner_name.strip(), inner_args)
     if name in _dry_run_tool_names():
         # ⛔ The DEFAULT can itself be the preview: the (`#11609` batch-1 ARCHIVED)
         # handler of `tortoise_backfill_v25` was `dry_run: bool = True`, so the
@@ -1768,6 +1787,18 @@ def _write_retry_safety(name: str, arguments=None) -> bool:
     missing from it. The default is FAIL-CLOSED — a name the registry cannot
     resolve is never advertised as safe to repeat.
     """
+    # Use the same deferred declaration for direct calls and tier dispatch.
+    # A dispatcher itself makes no unconditional promise about its targets.
+    if name in ("tortoise_write_tool", "tortoise_admin_tool"):
+        if not isinstance(arguments, dict) or not isinstance(arguments.get("name"), str):
+            return False
+        name = arguments["name"].strip()
+        arguments = arguments.get("arguments")
+        if name not in _mcp_v2.DEFERRED_TOOLS:
+            return False
+    spec = _mcp_v2.DEFERRED_TOOLS.get(name)
+    if spec is not None:
+        return spec.idempotent is True or _arguments_carry_idempotency_key(name, arguments)
     # #13173 Step 2: an explicit idempotency_key arms the write-surface replay
     # contract, so repeating a keyed call is safe even where the operation's
     # own idempotent_hint is false (e.g. operator writes have no dedup). Only
@@ -1981,7 +2012,10 @@ async def _scoped_dispatch(name: str, arguments, graph_ref: str | None, *,
             _mcp_auth._current_graph_namespace.get(),
         )
         _entry = get_tool_by_name().get(name)
-        _writes_tool = bool(getattr(_entry, "writes", False))
+        _writes_tool = (
+            bool(getattr(_entry, "writes", False))
+            or name in WRITE_TOOL_NAMES
+        )
         _rw_tok = _RESOLVE_GRAPH_WRITES.set(_writes_tool)
         _del_tok = _RESOLVE_GRAPH_DELETE.set(
             _mcp_tool_action(name, arguments) == "delete")
@@ -2083,8 +2117,11 @@ async def _await_under_mcp_wait_bound(name: str, arguments, *, version,
     # Target is the ROUTE path, matching WaitBoundMiddleware's computation so
     # the same /mcp request joins its breach/outcome rows consistently; the
     # tool name rides its own prop.
+    key_args = arguments
+    if name in ("tortoise_write_tool", "tortoise_admin_tool") and isinstance(arguments, dict):
+        key_args = arguments.get("arguments")
     idem_fp = _mcp_auth.wait_bound_idempotency_fingerprint(
-        org_id_for_outcome, "/mcp", _wait_bound_idempotency_key(arguments))
+        org_id_for_outcome, "/mcp", _wait_bound_idempotency_key(key_args))
     if arrival is not None:
         wait_state = _wait_bound_state()
         if isinstance(wait_state, dict):
@@ -2117,12 +2154,7 @@ async def _await_under_mcp_wait_bound(name: str, arguments, *, version,
         # #9762: a graph-bearing dispatch is created from `_scoped_dispatch`,
         # so the resolution rides the task that owns the scope. A call that
         # named no graph dispatches directly — the fast path pays nothing.
-        _discovery_no_plan = (
-            name == "tortoise_list_graphs"
-            or (name == "tortoise_graph_overview"
-                and isinstance(arguments, dict)
-                and arguments.get("section") == "graphs")
-        )
+        _discovery_no_plan = _is_graphs_discovery_call(name, arguments)
         _needs_scope_plan = (
             graph_ref is not None
             or (not _discovery_no_plan
@@ -2279,6 +2311,19 @@ async def _await_under_mcp_wait_bound(name: str, arguments, *, version,
     return _wait_bound_refusal_result(name, arguments, stages=wire_stages)
 
 
+def _is_graphs_discovery_call(name: str, arguments: Any) -> bool:
+    if name == "tortoise_list_graphs":
+        return True
+    if not isinstance(arguments, dict):
+        return False
+    if name in ("tortoise_graph_overview", "graph_overview"):
+        return arguments.get("section") == "graphs"
+    if name == "tortoise_read_tool" and arguments.get("name") == "graph_overview":
+        inner = arguments.get("arguments")
+        return isinstance(inner, dict) and inner.get("section") == "graphs"
+    return False
+
+
 #: MCP tools whose effect deletes graph content — the `delete` capability.
 #: Derived from tool semantics, NOT `risk == "destructive"`: that tier is the
 #: MCP destructiveHint and marks ordinary writes (create_entity, update_point,
@@ -2289,21 +2334,39 @@ _DELETE_CAPABILITY_TOOLS: frozenset[str] = frozenset({
     "tortoise_delete_knowledge",
     "tortoise_delete",
     "tortoise_retract_point",
+    "delete_entity",
+    "retract_entity",
 })
 
 
 def _mcp_tool_action(name: str, arguments: Any = None) -> str:
     """Classify a tool call as read/write/delete, including container arms."""
+    if name in ("tortoise_read_tool", "tortoise_write_tool", "tortoise_admin_tool") \
+            and isinstance(arguments, dict) and isinstance(arguments.get("name"), str):
+        inner = arguments.get("arguments")
+        return _mcp_tool_action(arguments["name"],
+                                inner if isinstance(inner, dict) else {})
     if name in _DELETE_CAPABILITY_TOOLS:
         return "delete"
-    if name == "tortoise_update_knowledge" and isinstance(arguments, dict):
-        temporal = (arguments.get("valid_until") is not None
-                    or arguments.get("invalid_at") is not None)
-        if (temporal and arguments.get("corrected_by_id") is None
-                and arguments.get("props") is None
-                and arguments.get("annotation") is None):
+    if name in ("tortoise_update_knowledge", "update_entity") and isinstance(arguments, dict):
+        source = arguments
+        if name == "update_entity" and isinstance(arguments.get("props"), dict):
+            source = arguments["props"]
+        temporal = (source.get("valid_until") is not None
+                    or source.get("invalid_at") is not None)
+        if (temporal and source.get("corrected_by_id") is None
+                and source.get("props") is None
+                and source.get("annotation") is None):
             return "delete"
     entry = get_tool_by_name().get(name)
+    if entry is None:
+        try:
+            from tortoise.mcp_v2 import DEFERRED_TOOLS as _V2_D
+            _d = _V2_D.get(name)
+            if _d is not None:
+                return "write" if _d.risk in ("write", "destructive", "admin") else "read"
+        except Exception:
+            pass
     return "write" if getattr(entry, "writes", False) else "read"
 
 
@@ -2394,14 +2457,19 @@ def _enforce_mcp_tool_scope_checked(name: str) -> None:
     scopes = _current_scopes.get()
     legacy = bool(_current_legacy_full_access.get())
     policy = _mcp_auth.current_effective_policy()
+    from tortoise.mcp_v2 import DEFERRED_TOOLS as _V2_DEFERRED
+    from tortoise.mcp_v2 import REMOVED_TOOL_MESSAGES as _V2_REMOVED
+    if name in _V2_REMOVED:
+        return  # removed name: the transform returns the actionable error
     entry = get_tool_by_name().get(name)
+    if entry is None and name in _V2_DEFERRED:
+        _d = _V2_DEFERRED[name]
+        from tortoise.tool_registry import ToolDefinition as _TD
+        entry = _TD(name=_d.name, id=f"deferred.{_d.name}",
+                    description=_d.description, risk=_d.risk,
+                    http_policy=True, sdk_method="")
     _args = _CURRENT_TOOL_ARGS.get()
-    _is_graphs_discovery = (
-        name == "tortoise_list_graphs"
-        or (name == "tortoise_graph_overview"
-            and isinstance(_args, dict)
-            and _args.get("section") == "graphs")
-    )
+    _is_graphs_discovery = _is_graphs_discovery_call(name, _args)
     # #17583: an agent principal (OAuth token / user-owned API key) is bound by
     # its User ∩ Agent action ceiling on every tool call, including destructive
     # tools that a plain graphs:write scope used to permit unconditionally.
@@ -3112,12 +3180,35 @@ def _take_graph_argument(name: str,
     direction, and quietly dropping the argument is how a caller concludes
     "that is the graph I asked for" about a workspace-wide operation.
     """
-    if not isinstance(arguments, dict) or "graph" not in arguments:
+    if not isinstance(arguments, dict):
         return None
-    ref = arguments.pop("graph")
-    if name in _mcp_auth.GRAPH_ARGUMENT_EXCLUDED:
+    nested_ref = None
+    has_nested = False
+    if name in ("tortoise_read_tool", "tortoise_write_tool", "tortoise_admin_tool"):
+        inner = arguments.get("arguments")
+        if isinstance(inner, dict) and "graph" in inner:
+            nested_ref = inner.pop("graph")
+            has_nested = True
+    has_top = "graph" in arguments
+    top_ref = arguments.pop("graph") if has_top else None
+    if not has_top and not has_nested:
+        return None
+    if has_top and has_nested and top_ref != nested_ref:
         raise ToolError(
-            f"`{name}` does not take a `graph` argument — it targets the "
+            f"`{name}` received conflicting graph targets: top-level "
+            f"{top_ref!r} and arguments.graph {nested_ref!r}. Pass one graph.")
+    ref = top_ref if has_top else nested_ref
+    check_name = name
+    if name in ("tortoise_read_tool", "tortoise_write_tool", "tortoise_admin_tool"):
+        if isinstance(arguments.get("name"), str):
+            check_name = arguments["name"].strip()
+        else:
+            _inner = arguments.get("arguments")
+            if isinstance(_inner, dict) and isinstance(_inner.get("name"), str):
+                check_name = _inner["name"].strip()
+    if check_name in _mcp_auth.GRAPH_ARGUMENT_EXCLUDED:
+        raise ToolError(
+            f"`{check_name}` does not take a `graph` argument — it targets the "
             "workspace or names its graph explicitly. Remove the argument.")
     return ref
 
@@ -3455,6 +3546,13 @@ def _is_preview(name: str, arguments: dict[str, Any] | None, result: Any) -> boo
       way an unconfirmed `tortoise_delete` — no `dry_run` argument at all,
       nothing written — is labelled correctly.
     """
+    if name in ("tortoise_read_tool", "tortoise_write_tool", "tortoise_admin_tool"):
+        inner_name = (arguments or {}).get("name") if isinstance(arguments, dict) else None
+        inner_args = (arguments or {}).get("arguments") if isinstance(arguments, dict) else None
+        if isinstance(inner_name, str) and inner_name not in (
+                "tortoise_read_tool", "tortoise_write_tool", "tortoise_admin_tool"):
+            return _is_preview(inner_name, inner_args, result)
+        return False
     if name not in _dry_run_tool_names():
         return False
     return ((isinstance(arguments, dict)
@@ -3481,14 +3579,24 @@ def _excluded_writer_writes_the_default_graph(
     themselves, and #11609 batch 1 archived `tortoise_pack_install` — the third
     member then — so both are no longer members here.)
 
-    `tortoise_manage_sources` is CONDITIONAL on its own ARGUMENTS, because only
-    one branch writes graph data; see
-    `_manage_sources_call_indexes_into_the_default_graph`.
+    `configure_workspace_source` is CONDITIONAL on its own ARGUMENTS (recording,
+    and GitHub enable), because only those branches write graph data.
     """
     if name not in _mcp_auth.GRAPH_ARGUMENT_EXCLUDED_DEFAULT_TARGET:
         return False
     if name == "tortoise_manage_sources":
         return _manage_sources_call_indexes_into_the_default_graph(arguments)
+    if name == "configure_workspace_source":
+        args = arguments if isinstance(arguments, dict) else {}
+        src = str(args.get("source") or "github").strip().lower()
+        action = str(args.get("action") or "list").strip().lower()
+        recording = args.get("recording")
+        if (src in ("recording", "graph_set_recording")
+                or action == "set_recording" or recording is not None):
+            return not bool(args.get("graph_id"))
+        if src in ("github", "github_issues", "github_documents"):
+            return action == "enable"
+        return False
     return True
 
 
@@ -3678,6 +3786,13 @@ def _disclose_graph_resolution(result: Any, name: str,
     `if True:`, this check still returns early. State that plainly rather than
     letting the test read as a non-vacuity proof it is not.
     """
+    if (name in ("tortoise_read_tool", "tortoise_write_tool", "tortoise_admin_tool")
+            and isinstance(arguments, dict)
+            and isinstance(arguments.get("name"), str)):
+        _inner = arguments.get("name")
+        _inner_args = arguments.get("arguments")
+        name = _inner
+        arguments = _inner_args if isinstance(_inner_args, dict) else None
     if name not in WRITE_TOOL_NAMES:
         return result
     excluded = name in _mcp_auth.GRAPH_ARGUMENT_EXCLUDED
@@ -3998,6 +4113,14 @@ async def _wrapped_call_tool(name: str, arguments: dict[str, Any] | None = None,
         _enforce_mcp_tool_scope(name)
     finally:
         _CURRENT_TOOL_ARGS.reset(_arg_tok)
+    _dry_run_name = name
+    _dry_run_args = arguments if isinstance(arguments, dict) else {}
+    if (name in ("tortoise_read_tool", "tortoise_write_tool", "tortoise_admin_tool")
+            and isinstance(arguments, dict)
+            and isinstance(arguments.get("name"), str)):
+        _dry_run_name = arguments.get("name")
+        _inner = arguments.get("arguments")
+        _dry_run_args = _inner if isinstance(_inner, dict) else {}
     maybe_record_mcp_read(
         name, org_id, _current_org_limits.get(),
         # REVIEW-FIX P2 (#4057): `arguments` is the raw PRE-validation dict, and
@@ -4016,8 +4139,8 @@ async def _wrapped_call_tool(name: str, arguments: dict[str, Any] | None = None,
         # `dry_run="false"`/`"no"`/`"0"` took the WRITE branch and were metered
         # as reads under `bool`).
         dry_run=(
-            name in _dry_run_tool_names()
-            and _coerces_to_true((arguments or {}).get("dry_run"))
+            _dry_run_name in _dry_run_tool_names()
+             and _coerces_to_true((_dry_run_args or {}).get("dry_run"))
         ),
     )
     status, error_kind, result_count = "ok", None, None
@@ -4439,6 +4562,14 @@ _QUOTA_GATED: frozenset[str] = frozenset({
 from tortoise.tool_registry import get_tool_by_name, get_write_tool_names  # noqa: E402
 
 WRITE_TOOL_NAMES: frozenset[str] = get_write_tool_names()
+try:
+    from tortoise.mcp_v2 import deferred_risk_map as _v2_deferred_risk_map
+    WRITE_TOOL_NAMES = frozenset(WRITE_TOOL_NAMES) | frozenset(
+        name for name, risk in _v2_deferred_risk_map().items()
+        if risk in ("write", "destructive", "admin")
+    ) | frozenset({"tortoise_write_tool", "tortoise_admin_tool"})
+except Exception:
+    pass
 
 # #4057: a tool is dry-run-capable iff its SERVED HANDLER declares a `dry_run`
 # parameter — the fact this metering needs. It is deliberately NOT "the raw
@@ -4454,36 +4585,12 @@ _DRY_RUN_TOOLS: frozenset[str] | None = None
 
 
 def _dry_run_tool_names() -> frozenset[str]:
-    """Names whose handler declares `dry_run`, from BOTH registries (computed once).
+    """Names whose handler declares `dry_run` (computed once).
 
-    ⛔ THE POPULATION IS "NAMES THAT STILL ANSWER", NOT "NAMES IN `tools/list`".
-    A retired name is not advertised, but `_RetiredToolTransform` resolves it on
-    `get_tool` and `build_retired_tools` builds its shim from the ORIGINAL module
-    handler — so `tools/call` on it runs that very handler, `dry_run` argument and
-    all. Reading only `TOOL_REGISTRY` therefore dropped the preview arm for every
-    retired door whose handler still previews: measured at the #11609 Phase-2
-    head, `tortoise_supersede`, `tortoise_invalidate` and `tortoise_retract_point`
-    are each retired, still answering, still declaring `dry_run`, and were each
-    missing — so a real preview of a destructive write was reported
-    `committed: "unknown"` + "this call is NOT safe to repeat", the exact
-    falsehood #10084/#10849 fix (the CI red was
-    `test_wait_bound_write_ack.py::test_a_COERCED_true_is_a_preview_and_a_coerced_false_is_not`,   # noqa: E501
-    whose subject is `tortoise_supersede`).
-
-    Widening is safe in the other direction too: membership only ever permits a
-    PREVIEW reading, and every reader of it still asks the ARGUMENT as well —
-    `_arguments_say_preview` (the refusal's `committed` cell) coerces the spelling
-    the way the handler will, `_is_preview` (the "nothing was written" receipt)
-    keeps its deliberately STRICTER `is True` identity read — so an uncoerced
-    spelling MISSES that disclosure rather than forging it, which is the
-    fail-closed direction — and the metering half
-    (`maybe_record_mcp_read`'s caller) uses the coercing predicate rather than
-    `bool()` — so a `dry_run="false"` call that takes the WRITE branch is never
-    labelled a preview and never counted as a preview read. Each member is
-    verified by its own signature (a retired name with no module handler, or one
-    that does not declare `dry_run`, is not added), so the #4057 gate ("a client
-    cannot move the read counter for a tool whose schema REJECTS the key") is
-    untouched too: every member accepts the key.
+    Includes the live v2 registry and the v2 deferred tools that declare
+    `dry_run` (currently `delete_entity`). Every member is verified by its own
+    schema/signature so a client cannot move the read counter for a tool whose
+    schema rejects the key.
     """
     global _DRY_RUN_TOOLS
     if _DRY_RUN_TOOLS is None:
@@ -4500,6 +4607,17 @@ def _dry_run_tool_names() -> frozenset[str]:
                 continue
             if "dry_run" in params:
                 names.add(entry.name)
+        try:
+            from tortoise.mcp_v2 import DEFERRED_TOOLS
+            for deferred in DEFERRED_TOOLS.values():
+                try:
+                    params = inspect.signature(deferred.handler).parameters
+                except (TypeError, ValueError):
+                    continue
+                if "dry_run" in params:
+                    names.add(deferred.name)
+        except Exception:
+            pass
         _DRY_RUN_TOOLS = frozenset(names)
     return _DRY_RUN_TOOLS
 
@@ -5979,7 +6097,16 @@ def _arguments_carry_idempotency_key(name: str, arguments) -> bool:
     """
     if not isinstance(arguments, dict):
         return False
-    value = arguments.get("idempotency_key")
+    effective_name = name
+    effective_args = arguments
+    if name in ("tortoise_read_tool", "tortoise_write_tool", "tortoise_admin_tool"):
+        inner_name = arguments.get("name")
+        inner_args = arguments.get("arguments")
+        if isinstance(inner_name, str):
+            effective_name = inner_name
+        if isinstance(inner_args, dict):
+            effective_args = inner_args
+    value = effective_args.get("idempotency_key")
     if not isinstance(value, str) or not value.strip():
         return False
     try:
@@ -5989,7 +6116,13 @@ def _arguments_carry_idempotency_key(name: str, arguments) -> bool:
         # An invalid/oversized key is refused by the handler before any write,
         # so the call is not a keyed write whose repeat is replay-safe.
         return False
-    fn = globals().get(name)
+    fn = globals().get(effective_name)
+    if fn is None:
+        from tortoise.mcp_v2 import DEFERRED_TOOLS as _V2_DEF
+        _spec = _V2_DEF.get(effective_name)
+        if _spec is None and effective_name.startswith("tortoise_"):
+            _spec = _V2_DEF.get(effective_name[len("tortoise_"):])
+        fn = _spec.handler if _spec is not None else None
     if fn is None:
         return False
     try:
@@ -7477,7 +7610,7 @@ def tortoise_file_decision(options: Any, evidence: Any,
     # saw — 500 ids paid one quota unit and cleared a batch cap the description
     # path respects. It is in the weight too, because the cap bounds ONE call and
     # the weight is what the abuse engine sees.
-    result = _safe(_quota_gated(_get_org_sdk().write_question, "points",
+    result = _safe(_quota_gated(_get_org_sdk()._write_question, "points",
                           abuse_weight=lambda r, a, k: (
                               1
                               + max(len(a[0] or []),
@@ -7515,7 +7648,7 @@ def tortoise_file_human_approval(approver_id: str, artifact_id: str,
     Returns {event_id, decision_point_id, impl_operator_ids, confidence_delta}.
     """
     point_ids = _parse(point_ids)
-    return _safe(_quota_gated(_get_org_sdk().record_decision, "points",
+    return _safe(_quota_gated(_get_org_sdk()._record_decision, "points",
                               abuse_weight=1, truth_carried=True),
                  approver_id, artifact_id, point_ids, decision_content)
 
@@ -7845,7 +7978,7 @@ def tortoise_diary_read(agent_name: str, last_n: int = 10,
     """Read recent diary entries for an agent, newest first.
 
     Alias → list_knowledge(kind='diary', agent=...) (#4282 row 4)."""
-    return _safe(_get_org_sdk().list_knowledge, "diary", agent=agent_name,
+    return _safe(_get_org_sdk()._list_knowledge, "diary", agent=agent_name,
                  limit=last_n, wing=wing)
 
 
@@ -8460,7 +8593,7 @@ def _check_confidence_provenance(point_id: str) -> dict:
     review, found by the test sweep). The gate still governs every caller that
     serves the posterior, because the default posture is unchanged.
     """
-    payload = _safe(_get_org_sdk().check_confidence, point_id,
+    payload = _safe(_get_org_sdk()._check_confidence, point_id,
                     include_provenance=True, require_calibration=False)
     if isinstance(payload, _SafeError):
         return payload
@@ -9122,7 +9255,7 @@ def tortoise_index_sources_from_directory(directory: str,
     extra: dict[str, Any] = {}
     if llm_model is not None or metadata_arm:
         extra["llm_model"] = llm_model
-    return _safe(_quota_gated(_get_org_sdk().index_sources_from_directory, "points"),
+    return _safe(_quota_gated(_get_org_sdk()._index_sources_from_directory, "points"),
                  directory, file_type=file_type, corpus_name=corpus_name,
                  extract_metadata=extract_metadata, progress_file=progress_file,
                  **extra)
@@ -9492,7 +9625,7 @@ def tortoise_mine_knowledge_from_directory(directory: str,
     if not os.path.isdir(directory):
         return _SafeError({"error": f"Directory not found: {directory!r}. Provide a valid "
                                     f"path to a directory of conversation files."})
-    return _safe(_quota_gated(_get_org_sdk().mine_knowledge_from_directory, "points"),
+    return _safe(_quota_gated(_get_org_sdk()._mine_knowledge_from_directory, "points"),
                  directory, extract_entities=extract_entities)
 
 
@@ -10793,7 +10926,7 @@ def tortoise_list_knowledge(kind: str = "claim",
     # returned untouched — the default arm's `{results,total,hasMore}` keeps its
     # shape, which is the change the union annotation would have made.
     return _row_section_envelope(_safe(
-        _get_org_sdk().list_knowledge, kind, point_kind=point_kind, id=id,
+        _get_org_sdk()._list_knowledge, kind, point_kind=point_kind, id=id,
         url=url, entity_id=entity_id, agent=agent, wing=wing, limit=limit,
         offset=offset, include_retracted=include_retracted))
 
@@ -10988,7 +11121,7 @@ def tortoise_check_confidence(claim_id: str | None = None,
     # `tortoise_belief_timeline` shipped `{"result": [...]}` and the container now
     # agrees with it instead of dropping the envelope.
     return _row_section_envelope(_safe(
-        _get_org_sdk().check_confidence, claim_id, topic=topic, session=session,
+        _get_org_sdk()._check_confidence, claim_id, topic=topic, session=session,
         calibrate=calibrate, include_provenance=include_provenance,
         limit=limit, require_calibration=require_calibration))
 
@@ -11029,7 +11162,7 @@ def tortoise_review_link_candidates(kind: str = "connections",
     which is what the SDK container documents at `review_link_candidates`.
     """
     return _safe(
-        _get_org_sdk().review_link_candidates, kind, mode=mode, scope=scope,
+        _get_org_sdk()._review_link_candidates, kind, mode=mode, scope=scope,
         candidate_type=candidate_type, limit=limit, threshold=threshold)
 
 # ── The WRITE/MUTATE containers (#4282 Phase 2, #11609 lane B) ─────────────
@@ -12064,7 +12197,7 @@ def tortoise_list_dedup_candidates(candidate_type: str = "content",
     and not data-dependent. Enveloping the rows keeps the served declaration
     byte-identical (no owner approval owed) and gives the client one shape.
     """
-    rows = _safe(_get_org_sdk().review_link_candidates, "dedup",
+    rows = _safe(_get_org_sdk()._review_link_candidates, "dedup",
                  candidate_type=candidate_type, limit=limit)
     if isinstance(rows, _SafeError):
         return rows  # the failure channel stays _safe's, never an envelope
@@ -12092,7 +12225,7 @@ def tortoise_approve_merge(candidate_id: str,
     twice to poll_events.
     """
 
-    return _safe(_get_org_sdk().approve_merge, candidate_id, action=action,
+    return _safe(_get_org_sdk()._approve_merge, candidate_id, action=action,
                  target_id=target_id)
 
 
@@ -14496,7 +14629,8 @@ def create_http_app(*, allowed_origins: list[str] | None = None,
                 onboarding_done = await _org_onboarding_complete()
 
             def _visible(t):
-                if t.name not in HTTP_ALLOWED:
+                from tortoise.mcp_v2 import DEFERRED_TOOLS as _V2_DEFERRED_NAMES
+                if t.name not in HTTP_ALLOWED and t.name not in _V2_DEFERRED_NAMES:
                     return False
                 _entry = _by_name.get(t.name)
                 tgroup = getattr(_entry, "group", None)
@@ -15472,6 +15606,15 @@ _wq_params = [
 tortoise_write_question.__signature__ = inspect.signature(
     tortoise_write_question).replace(parameters=_wq_params)
 
+# ── MCP v2 core handlers (#17543) ───────────────────────────────────────────
+# Capture the legacy readers before replacing the module-level names: the new
+# surface is a clean break, but the old request helpers still resolve here.
+_legacy_tortoise_get = globals().get("tortoise_get")
+_legacy_tortoise_search = globals().get("tortoise_search")
+from tortoise import mcp_v2 as _mcp_v2  # noqa: E402
+
+globals().update(_mcp_v2.CORE_HANDLERS)
+
 from tortoise.tool_registry import TOOL_REGISTRY, FastMCPAdapter  # noqa: E402
 
 _adapter = FastMCPAdapter(mcp)
@@ -15597,9 +15740,8 @@ class _RetiredToolTransform(Transform):
     """Serve retired names on `get_tool` (with a warning) without advertising them.
 
     `list_tools` strips them so the advertised surface shrinks; `get_tool` falls
-    back to the shim when no live tool owns the name. Registered unconditionally,
-    even with zero retired names, so the gate reads the transform set from the
-    source and a name can never be retired without the gate noticing.
+    back to the shim when no live tool owns the name. The v2 clean break registers
+    no shims; this class remains as the retired-name shape for the surface gate.
     """
 
     def __init__(self, shims: dict[str, Any]) -> None:
@@ -15615,16 +15757,194 @@ class _RetiredToolTransform(Transform):
         return self._shims.get(name)
 
 
-from tortoise.tool_registry import RETIRED_TOOL_REGISTRY  # noqa: E402
+from fastmcp.exceptions import ToolError as _V2ToolError  # noqa: E402
 
-_RETIRED_SHIMS = build_retired_tools(RETIRED_TOOL_REGISTRY, {
-    t.name: globals()[t.name]
-    for t in RETIRED_TOOL_REGISTRY
-    if t.name in globals()
-})
-if not getattr(mcp, "_retired_tool_transform_registered", False):
-    mcp.add_transform(_RetiredToolTransform(_RETIRED_SHIMS))
-    mcp._retired_tool_transform_registered = True
+
+def _populate_removed_messages() -> dict[str, str]:
+    """Complete the removed-name catalogue (all 29 live + 83 retired pre-v2 names)."""
+    from tortoise.mcp_v2 import REMOVED_TOOL_MESSAGES, _removed
+    try:
+        import tortoise.tool_registry as _tr
+        old_names = [t.name for t in getattr(_tr, "_ENTRY_DECLARATIONS", [])]
+        old_names += list(getattr(_tr, "RETIRED_USE_INSTEAD", {}) or {})
+        live_core = set(_mcp_v2.CORE_TOOLS)
+        for old in set(old_names):
+            if old in live_core or old in REMOVED_TOOL_MESSAGES:
+                continue
+            target = (getattr(_tr, "RETIRED_USE_INSTEAD", {}) or {}).get(old)
+            if not target:
+                target = (
+                    "tortoise_search / tortoise_get / tortoise_explore / tortoise_ingest "
+                    "or tortoise_discover_tools for the deferred toolsets"
+                )
+            _removed(old, target)
+    except Exception:
+        pass
+    return REMOVED_TOOL_MESSAGES
+
+
+_REMOVED_TOOL_MESSAGES = _populate_removed_messages()
+
+
+def _make_removed_tool(name: str, message: str):
+    """A non-advertised tool that raises the actionable removal error."""
+    from fastmcp.tools import FunctionTool
+
+    def _removed_call(**kwargs):
+        raise _V2ToolError(message)
+
+    return FunctionTool(
+        name=name,
+        description=message,
+        parameters={"type": "object", "additionalProperties": True},
+        fn=_removed_call,
+    )
+
+
+_REMOVED_TOOLS_CACHE: dict[str, Any] = {}
+
+
+def _removed_tool(name: str):
+    if name not in _REMOVED_TOOL_MESSAGES:
+        return None
+    tool = _REMOVED_TOOLS_CACHE.get(name)
+    if tool is None:
+        tool = _make_removed_tool(name, _REMOVED_TOOL_MESSAGES[name])
+        _REMOVED_TOOLS_CACHE[name] = tool
+    return tool
+
+
+_DEFERRED_TOOL_CACHE: dict[str, Any] = {}
+
+
+def _deferred_tool(name: str):
+    """Build the FastMCP Tool for one deferred Layer-2 tool (lazy)."""
+    tool = _DEFERRED_TOOL_CACHE.get(name)
+    if tool is not None:
+        return tool
+    spec = _mcp_v2.DEFERRED_TOOLS.get(name)
+    if spec is None:
+        return None
+    from fastmcp.tools import FunctionTool
+
+    from tortoise.tool_registry import annotations_for_risk
+
+    handler = spec.handler
+    if spec.name == "configure_workspace_source":
+        handler = _mcp_v2._configure_workspace_source_async
+    elif handler is not None:
+        import functools as _functools
+        _orig_handler = handler
+
+        @_functools.wraps(_orig_handler)
+        def handler(**kwargs):
+            _gate = _mcp_v2._transport_gate()
+            if _gate is not None:
+                return _gate
+            return _orig_handler(**kwargs)
+    tool = FunctionTool.from_function(
+        handler,
+        name=spec.name,
+        description=spec.description,
+        annotations=annotations_for_risk(spec.risk, spec.idempotent),
+    )
+    tool = tool.model_copy(update={"parameters": spec.parameters})
+    cls = globals().get(
+        "_WriteLaneFunctionTool"
+        if spec.risk in ("write", "destructive", "admin")
+        else "_ReadLaneFunctionTool")
+    if cls is not None:
+        tool.__class__ = cls
+    _DEFERRED_TOOL_CACHE[name] = tool
+    return tool
+
+
+def _requested_toolsets() -> set[str]:
+    """The `?toolsets=core,author,decide` profile for the current HTTP request."""
+    try:
+        from fastmcp.server.dependencies import get_http_request
+        req = get_http_request()
+        raw = req.query_params.get("toolsets")
+    except Exception:
+        return set()
+    if not raw:
+        return set()
+    return {part.strip().lower() for part in str(raw).split(",") if part.strip()}
+
+
+class _MCPV2Transform(Transform):
+    """Advertise the 8-tool core by default; defer Layer 2 toolsets behind
+    `?toolsets=` / discovery. Removed pre-v2 names resolve to an actionable error."""
+
+    async def list_tools(self, tools: Any) -> Any:
+        base = list(tools)
+        requested = _requested_toolsets()
+        if not requested:
+            return [t for t in base if getattr(t, "name", None) not in _mcp_v2.DEFERRED_TOOLS]
+        all_on = "all" in requested or "*" in requested
+        names = []
+        for spec in _mcp_v2.DEFERRED_TOOLS.values():
+            if all_on or spec.toolset in requested:
+                tool = _deferred_tool(spec.name)
+                if tool is not None:
+                    names.append(tool)
+        existing = {getattr(t, "name", None) for t in base}
+        return [t for t in base if getattr(t, "name", None) not in _mcp_v2.DEFERRED_TOOLS] + [
+            t for t in names if t.name not in existing
+        ]
+
+    async def get_tool(self, name: str, call_next: Any, *, version: Any = None) -> Any:
+        tool = await call_next(name, version=version)
+        if tool is not None:
+            return tool
+        deferred = _deferred_tool(name)
+        if deferred is not None:
+            return deferred
+        return _removed_tool(name)
+
+
+if not getattr(mcp, "_mcp_v2_transform_registered", False):
+    mcp.add_transform(_MCPV2Transform())
+    mcp._mcp_v2_transform_registered = True
+
+
+# ── Read-only tortoise:// MCP Resources (human @-mentions, AD-6g) ────────────
+def _read_resource_scoped(tool_name: str):
+    """Scope, transport-gate, resolve-target and read-meter a data resource."""
+    from tortoise import mcp_v2 as _v2
+    gate = _v2._transport_gate()
+    if gate is not None:
+        raise PermissionError(str(gate.get("error", "authentication required")))
+    _enforce_mcp_tool_scope(tool_name)
+    plan = _mcp_auth.plan_graph_target(None, writes=False)
+    _mcp_auth.use_graph_target(plan)
+    maybe_record_mcp_read(
+        tool_name, _current_org_id.get(), _current_org_limits.get())
+
+
+@mcp.resource("tortoise://overview", mime_type="application/json")
+def _tortoise_overview_resource() -> str:
+    """Read-only workspace overview for human @-mentions."""
+    import json as _json
+    try:
+        _read_resource_scoped("tortoise_search")
+        data = _mcp_v2.graph_overview(section="summary")
+    except Exception as exc:
+        data = {"error": _scrub_error(str(exc))}
+    return _json.dumps(data, default=str, ensure_ascii=False)
+
+
+@mcp.resource("tortoise://entity/{entity_id}", mime_type="application/json")
+def _tortoise_entity_resource(entity_id: str) -> str:
+    """Read-only entity/claim view for human @-mentions."""
+    import json as _json
+    try:
+        _read_resource_scoped("tortoise_get")
+        data = _mcp_v2.tortoise_get(entity_id)
+    except Exception as exc:
+        data = {"error": _scrub_error(str(exc))}
+    return _json.dumps(data, default=str, ensure_ascii=False)
+
 
 # ── Wave 3B.3: module-level verb wrappers (post-registration) ────────────
 # The FastMCP adapter above registered the byte-identical handler objects whose
@@ -16010,6 +16330,11 @@ _UI_ENRICHED_TOOLS = frozenset({
     "tortoise_search_knowledge",
     "tortoise_graph_overview",
     "tortoise_supersede_knowledge",
+    "tortoise_get",
+    "tortoise_search",
+    "tortoise_read_tool",
+    "tortoise_write_tool",
+    "tortoise_admin_tool",
 })
 
 _MCP_WORK_BARE_KINDS = frozenset({
@@ -16156,6 +16481,34 @@ def _drift_ui_summary(state: dict[str, Any] | None) -> dict[str, Any] | None:
         "last_synced_at": state.get("last_synced_at"),
         "signal_count": len(state.get("contradicting_signals") or ()),
     }
+
+
+def _ui_enrichment_target(
+    name: str, arguments: dict[str, Any] | None,
+) -> tuple[str, dict[str, Any] | None]:
+    """Normalize v2 core/deferred names onto the legacy enrichment branches."""
+    args = arguments if isinstance(arguments, dict) else {}
+    if name in ("tortoise_read_tool", "tortoise_write_tool", "tortoise_admin_tool"):
+        inner = args.get("name")
+        inner_args = args.get("arguments")
+        if isinstance(inner, str):
+            mapping = {
+                "rank_options": "tortoise_rank_options",
+                "create_entity": "tortoise_create_entity",
+                "write_question": "tortoise_write_question",
+                "file_decision": "tortoise_write_question",
+                "record_decision": "tortoise_record_decision",
+                "conclude_decision": "tortoise_record_decision",
+                "graph_overview": "tortoise_graph_overview",
+                "supersede_entity": "tortoise_supersede_knowledge",
+            }
+            return mapping.get(inner, inner), (
+                inner_args if isinstance(inner_args, dict) else None)
+    if name == "tortoise_get":
+        return "tortoise_get_entity", args
+    if name == "tortoise_search":
+        return "tortoise_search_knowledge", args
+    return name, arguments
 
 
 def _build_ui_enrichment_sync(
@@ -16673,11 +17026,16 @@ async def _dispatch_with_ui_enrichment_inner(
 ):
     from tortoise.mcp_auth import org_sdk_memo
 
+    _direction_arg = None
+    if name == "tortoise_link_entities" and isinstance(arguments, dict):
+        _direction_arg = arguments.get("direction")
+    elif (name == "tortoise_write_tool" and isinstance(arguments, dict)
+          and arguments.get("name") == "link_entities"
+          and isinstance(arguments.get("arguments"), dict)):
+        _direction_arg = arguments["arguments"].get("direction")
     _dir_tok = (
-        _LINK_ENTITIES_RAW_DIRECTION.set(
-            arguments.get("direction") if isinstance(arguments, dict) else None
-        )
-        if name == "tortoise_link_entities"
+        _LINK_ENTITIES_RAW_DIRECTION.set(_direction_arg)
+        if _direction_arg is not None or name in ("tortoise_link_entities", "tortoise_write_tool")
         else None
     )
     try:
@@ -16687,7 +17045,8 @@ async def _dispatch_with_ui_enrichment_inner(
     finally:
         if _dir_tok is not None:
             _LINK_ENTITIES_RAW_DIRECTION.reset(_dir_tok)
-    if name not in _UI_ENRICHED_TOOLS:
+    _ui_name, _ui_args = _ui_enrichment_target(name, arguments)
+    if _ui_name not in _UI_ENRICHED_TOOLS:
         return res
     if not isinstance(res, ToolResult) or type(res).__name__ == "InputRequiredToolResult":
         return res
@@ -16709,7 +17068,7 @@ async def _dispatch_with_ui_enrichment_inner(
         return res
     if _returned_safe_failure(payload) is not None:
         return res
-    if name == "tortoise_get_entity" and "result" in payload and isinstance(payload["result"], list):
+    if _ui_name == "tortoise_get_entity" and "result" in payload and isinstance(payload["result"], list):
         return res
 
     _enrich_timeout = 2.0
@@ -16725,7 +17084,7 @@ async def _dispatch_with_ui_enrichment_inner(
 
         ui_meta, ws_url = await _mon.run_control_plane_call(
             _mon.confine_context(
-                lambda: _build_ui_enrichment_sync(name, arguments, payload)
+                lambda: _build_ui_enrichment_sync(_ui_name, _ui_args, payload)
             ),
             op=f"mcp.ui_enrich.{name}",
             pool="read",
@@ -16783,36 +17142,23 @@ async def _dispatch_with_ui_enrichment_inner(
 # dedicated `tortoise-write` daemon pool isolates MCP writes from anyio limiter
 # and default-executor saturation without modifying any `@mcp.tool` AST/schema.
 _MCP_INTERACTIVE_WRITE_TOOLS: frozenset[str] = frozenset({
-    "tortoise_adjust_relationship",
-    "tortoise_approve_merge",
-    "tortoise_check_confidence",
-    "tortoise_choices",
-    "tortoise_create_entity",
-    "tortoise_delete_knowledge",
-    "tortoise_graph_set_recording",
-    "tortoise_ingest_knowledge",
-    "tortoise_link_entities",
-    "tortoise_manage_source_trust",
-    "tortoise_record_decision",
-    "tortoise_register_source",
-    "tortoise_review_link_candidates",
-    "tortoise_supersede_knowledge",
-    "tortoise_update_knowledge",
-    "tortoise_write_question",
+    "tortoise_ingest", "tortoise_write_tool", "tortoise_admin_tool",
+    "create_entity", "link_entities", "link_evidence", "link_provenance",
+    "annotate_evidence", "update_entity", "retract_entity", "supersede_entity",
+    "delete_entity", "manage_choices", "adjust_relevance", "conclude_decision",
+    "register_source", "capture_session", "configure_workspace_source",
+    "set_source_trust",
 })
 
 # #16154: Dedicated interactive read-lane bulkhead for sync MCP read tools so
 # slow capture/mining/other calls sharing anyio's default 40-thread limiter
 # cannot starve interactive reads into 504 Gateway Timeouts.
 _MCP_INTERACTIVE_READ_TOOLS: frozenset[str] = frozenset({
-    "tortoise_check_connection",
-    "tortoise_explore_connections",
-    "tortoise_get_entity",
-    "tortoise_graph_overview",
-    "tortoise_list_knowledge",
-    "tortoise_poll_events",
-    "tortoise_rank_options",
-    "tortoise_search_knowledge",
+    "tortoise_search", "tortoise_get", "tortoise_explore",
+    "tortoise_discover_tools", "tortoise_read_tool",
+    "graph_overview", "show_goal_map", "list_workspace_sources",
+    "check_connection", "check_ingest_status", "rank_options",
+    "find_knowledge_gaps", "get_at_date", "belief_timeline",
 })
 
 
@@ -17075,6 +17421,8 @@ def _install_mcp_write_lane_bulkhead() -> None:
             except PydanticValidationError as e:
                 raise _ToolBodyError(str(e)) from e
 
+    globals()["_WriteLaneFunctionTool"] = _WriteLaneFunctionTool
+    globals()["_ReadLaneFunctionTool"] = _ReadLaneFunctionTool
     provider = getattr(mcp, "_local_provider", None)
     components = getattr(provider, "_components", None)
     if not isinstance(components, dict):

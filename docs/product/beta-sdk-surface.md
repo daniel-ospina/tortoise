@@ -10,7 +10,16 @@ aboutObjects: [tortoise-sdk, mcp-server]
 approval_status: approved
 approved: 2026-09-21
 approvedBy: daniel-ospina
+
 ---
+> **MCP v2 amendment (2026-12-27, #17543, owner-approved decisions AD-6/AD-6b/AD-6e/AD-6g/AD-6h).**
+> The public SDK surface is cleaned to **37 approved entries** (36 public methods plus the row-1 entry
+> point): promoted `rank_options`, `manage_choices`, `adjust_relevance`, `find_knowledge_gaps`,
+> and `belief_timeline`; dropped the 29-arg `check_confidence`, `diary`/`wing`,
+> `write_question`/`record_decision`, and raw BP knobs; `index`/`mine` remain strictly CLI-only.
+> The MCP twin is the 8-tool Layer 1 core plus discovered/deferred atomic domain toolsets.
+> **MCP: 8 tools** (owner-approved via #17543, 2026-12-27). The table below is the pre-v2
+> historical recommended surface kept for citation provenance.
 
 # Beta SDK surface
 
@@ -69,86 +78,76 @@ person managing their own account).
 
 ## The recommended surface
 
+**37 approved entries** against **8** served MCP core tools today (36 methods + the Tortoise entry point).
+
 | # | Name | Does | MCP twin | Who needs it |
 |---|---|---|---|---|
-| | **SETUP** | | | |
 | 1 | `Tortoise(...)` | Open a connection — the credential determines the account and the memory graph | — | builder |
 | 2 | `close()` | Release connections and background work | — | builder |
-| | **MEMORY — READ** | | | |
-| 3 | `search_knowledge` | Find things by text — full-text and hybrid. **Paged: returns a cursor** | `search_knowledge` | agent, builder |
-| 4 | `list_knowledge` | **One list method; `kind=` selects the kind** — claims, sources, questions, review batches. Browse and filter without text search. **Paged: cursor + limit** | `list_knowledge` | agent, builder |
-| 5 | `check_confidence` | How confident the graph is in each item, with the operators and mitigations behind it. **Returns the confidence view only** | `check_confidence` | agent |
-| 6 | `get_entity` | Fetch one node by id, any kind | `get_entity` | agent, builder |
-| 7 | `get_historical_knowledge` | **What a claim said on a given date.** Walks the revision chain to the version valid then | `get_historical_knowledge` | agent |
-| 8 | `explore_connections` | Walk outward from a node through its links. **Paged** | `explore_connections` | agent |
-| 9 | `graph_overview` | What is in this memory graph and how it is shaped. **Returns a named-section envelope**, not a flat dict | `graph_overview` | agent, builder |
-| 10 | `review_link_candidates` | Connections found but not made. Read-only. **Accept one by calling `link_entities` with its endpoints** | `review_link_candidates` | agent |
-| 11 | `poll_events` | Read the event log since a point in time. **Paged** | `poll_events` | agent, builder |
-| | **MEMORY — WRITE** | | | |
-| 12 | `create_entity` | Add one node — a claim, or a referent (subject, object, event, document) | `create_entity` | agent, builder |
-| 13 | `write_knowledge_batch` | Write many interconnected things in one call — **claims, entities, sources and the links between them** — atomically | — | builder |
-| 14 | `register_source` | Declare a source exists. The URL is its identity. **Trust defaults from the source kind**; `tier=` overrides | `register_source` | agent, builder |
-| 15 | `index_sources_from_directory` | Read files off disk and register each as a source with its content in memory. **Nothing is extracted.** Batched, resumable | `index_sources_from_directory` | builder |
-| 16 | `ingest_knowledge` | Extract claims, operators and entities from **one text/markdown document, conversation, or distilled batch** (#15761; widens/replaces `mine_knowledge_from_session`). The backend is the target graph's configuration | `ingest_knowledge` | agent, builder |
-| 17 | `mine_knowledge_from_directory` | The same for a **folder of files**, each mined by its own content type | `mine_knowledge_from_directory` | builder |
-| 18 | `manage_source_trust` | Set how reliable a source is, and return the new score. **Reads come from `list_knowledge(kind='source')`** | `manage_source_trust` | agent |
-| 19 | `link_entities` | Connect two nodes. An epistemic relation builds an operator, anything else a plain edge — the caller does not choose | `link_entities` | agent |
-| 20 | `write_question` | **File a question with its options and the evidence behind them.** Not a decision — a decision happens later, or not at all | `write_question` | agent, builder |
-| 21 | `record_decision` | **Record that a question was resolved**, by this choice, at this time. Accepts a full question inline for a one-call shortcut; **re-recording the same question is rejected, and the inline form on an already-filed question resolves it rather than filing a second** | `record_decision` | agent, builder |
-| | **MEMORY — REVISE** | | | |
-| 22 | `update_knowledge` | Change what a stored thing says — **a node or a link** — **or retract it.** Carries `valid_until` / `invalid_at`: retraction is a temporal field on update, not a separate verb | `update_knowledge` | agent |
-| 23 | `supersede_knowledge` | Replace a node with a successor, keeping the history. **Carries an explicit link policy** — whether the old node's links follow the successor | `supersede_knowledge` | agent |
-| 24 | `delete_knowledge` | Remove knowledge — **a node or a link**. Hard removal; there is no undo. **Choose by the rule: retract when nothing replaced the claim, supersede when a specific successor did, delete when it must not be retained** | `delete_knowledge` | agent, builder |
-| 25 | `adjust_relationship` | Change an existing epistemic link's strength. **Annotating a link is `update_knowledge` on it** | `adjust_relationship` | agent |
-| 26 | `refresh_confidence` | Recompute confidence after changes. **Two scopes: the changed nodes, or the whole graph** — stated as a parameter, not chosen silently | `refresh_confidence` | agent |
-| 27 | `approve_merge` | Approve merging two things the system thinks are the same. **`reject_merge` is not covered — see below** | `approve_merge` | agent |
-| | **TENANCY — SDK and REST only. NOT on the MCP** | | | |
-| 28 | `get_organisation_account` | Read the account and the plan it is on | — | admin |
-| 29 | `create_memory_graph` | **Provision a memory graph — one per end-customer, or per agent.** Takes `name` and `backend` at creation | — | builder |
-| 30 | `update_memory_graph` | **The one partial update a memory graph has** — rename it, or set/clear its session-recording override. A graph is created with its fields; this is the single place they change | `graph_set_recording` (recording only) | builder |
-| 31 | `list_memory_graphs` | List the account's memory graphs | — | admin, builder |
-| 32 | `delete_memory_graph` | Destroy a memory graph. **`purge=True` for irreversible erasure; the default is a recoverable delete** | — | builder |
-| 33 | `restore_memory_graph` | Undo a recoverable delete. **Refuses on a purged graph** | — | builder |
-| 34 | `create_key` | Mint a credential scoped to one memory graph. **The credential carries the tenant** — the client does not pass a graph id | — | builder |
-| 35 | `list_keys` | List a memory graph's credentials | — | builder |
-| 36 | `revoke_key` | Revoke a credential. **Rotation is mint-then-revoke — the new key is live before the old dies** | — | builder |
-| 37 | `add_member` | Grant a person access to the account | — | admin |
-| 38 | `list_members` | List who has access | — | admin |
-| 39 | `remove_member` | Revoke a person's access | — | admin |
-| | **PLATFORM** | | | |
-| 40 | `check_connection` | **What does this credential reach?** Omit `key_id` to check your own connection; pass one to inspect a specific credential. Makes the isolation promise verifiable. **Programmatic, returns a result — not a wizard** | `check_connection` | builder |
-| | **MEMORY — BULK (SDK-ONLY)** | | | |
-| 41 | `bulk_delete_knowledge` | Delete many nodes selected by `ids`, `source_url`, `url_prefix`, `batch_id`, or `tag` (AND semantics) in 100-item chunks with one trailing confidence refresh. **Requires explicit `dry_run=` (`True` for exact preview, `False` to write)** | — | builder |
-| 42 | `bulk_retract_knowledge` | Retract (tombstone) or invalidate (`corrected_by=`) up to 1,000 claims (`Point`s) in one call with per-ID status and one trailing confidence refresh; supports `dry_run=True` preview | — | builder |
+| 3 | `search_knowledge` | Find things by text, or browse with no query | `tortoise_search` | agent, builder |
+| 4 | `get_entity` | Fetch one node by id, eventId, or url | `tortoise_get` | agent, builder |
+| 5 | `get_historical_knowledge` | What did a claim say on a given date? | `tortoise_read_tool` | agent |
+| 6 | `explore_connections` | Walk outward from a node through its links | `tortoise_explore` | agent |
+| 7 | `graph_overview` | What is in this graph and how shaped | `tortoise_read_tool` | agent, builder |
+| 8 | `rank_options` | Rank a decision's options (read-only what-if) | `tortoise_read_tool` | agent |
+| 9 | `find_knowledge_gaps` | Find load-bearing, under-supported claims | `tortoise_read_tool` | agent |
+| 10 | `belief_timeline` | Dated chain of concluded decisions about a topic | `tortoise_read_tool` | agent |
+| 11 | `poll_events` | Read the event log since a cursor | — (SDK-only) | agent, builder |
+| 12 | `create_entity` | Add one node (point, subject, object, event, document, source) | `tortoise_admin_tool` | agent, builder |
+| 13 | `write_knowledge_batch` | Write interconnected things atomically | — (SDK-only) | builder |
+| 14 | `register_source` | Declare a source exists (URL is identity) | `tortoise_write_tool` | agent, builder |
+| 15 | `ingest_knowledge` | Extract knowledge from text, URL, file, or session | `tortoise_ingest` | agent, builder |
+| 16 | `manage_source_trust` | Set how reliable a source is | `tortoise_admin_tool` | agent |
+| 17 | `link_entities` | Connect two nodes with a structural edge | `tortoise_write_tool` | agent, builder |
+| 18 | `manage_choices` | Record/edit a set of alternatives or members | `tortoise_admin_tool` | agent, builder |
+| 19 | `adjust_relevance` | Change how much an evidence link contributes | `tortoise_admin_tool` | agent |
+| 20 | `update_knowledge` | Change what a stored thing says, or retract it | `tortoise_admin_tool` | agent, builder |
+| 21 | `supersede_knowledge` | Replace a node with a successor, keeping history | `tortoise_admin_tool` | agent |
+| 22 | `delete_knowledge` | Permanently remove knowledge | `tortoise_admin_tool` | agent, builder |
+| 23 | `check_connection` | What does this credential reach? | `tortoise_read_tool` | builder |
+| 24 | `get_organisation_account` | Read the account and plan | — (SDK/REST only) | admin |
+| 25 | `create_memory_graph` | Provision a memory graph | — (SDK/REST only) | builder |
+| 26 | `update_memory_graph` | Partial update of a graph (rename/recording) | — (SDK/REST only) | builder |
+| 27 | `list_memory_graphs` | List the account's memory graphs | — (SDK/REST only) | admin, builder |
+| 28 | `delete_memory_graph` | Destroy a memory graph | — (SDK/REST only) | builder |
+| 29 | `restore_memory_graph` | Undo a recoverable delete | — (SDK/REST only) | builder |
+| 30 | `create_key` | Mint a credential scoped to one graph | — (SDK/REST only) | builder |
+| 31 | `list_keys` | List a graph's credentials | — (SDK/REST only) | builder |
+| 32 | `revoke_key` | Revoke a credential | — (SDK/REST only) | builder |
+| 33 | `add_member` | Grant a person access to the account | — (SDK/REST only) | admin |
+| 34 | `list_members` | List who has access | — (SDK/REST only) | admin |
+| 35 | `remove_member` | Revoke a person's access | — (SDK/REST only) | admin |
+| 36 | `bulk_delete_knowledge` | Bulk delete by selector with explicit dry_run | — (SDK-only) | builder |
+| 37 | `bulk_retract_knowledge` | Bulk retract/invalidate with per-ID status | — (SDK-only) | builder |
 
-> **Row 28's delivery approval (#10015).** `get_organisation_account` — *read the account and
+> **Row 24's delivery approval (#10015).** `get_organisation_account` — *read the account and
 > the plan it is on* — is approved to be **implemented**, with the plan's used count and limit
 > on its reply, by **daniel-ospina** on **2026-11-14**, recorded at
 > [#10015 comment `6863608333`](https://github.com/daniel-ospina/tortoise/issues/10015#issuecomment-6863608333).
-> No new name enters the surface: row 28 already **is** the name, so this delivers it rather than
+> No new name enters the surface: row 24 already **is** the name, so this delivers it rather than
 > adding to it. Two things are **not** approved and stay refused: `org_list` (or any scoped
 > account list — the 2026-10-25 ruling removed the unscoped one) and a `graph_count` name (its
 > logic survives as the internal `_graph_count`). `config/surface-manifest.yml`'s
 > `high_water_counts` pin does **not** move, and the approved 40 does not grow.
 
-**42 methods** against **112** served MCP tools today.
+**37 approved entries** against **8** served MCP core tools today (36 methods + the Tortoise entry point).
 
-**Rows 41–42 amendment (2026-12-22, #16915).** `bulk_delete_knowledge` and
+**Rows 36–37 amendment (2026-12-22, #16915).** `bulk_delete_knowledge` and
 `bulk_retract_knowledge` are approved by **daniel-ospina** for the **public SDK only** —
 deliberately **not** added to the MCP tool surface (agents needing bulk delete/retract
-consult the SDK docs). The approved SDK target grows **40 → 42** (**41** public methods
-on `TortoiseSDK` plus row 1 `Tortoise(...)`); the MCP target stays unchanged at **29** tools. **MCP: 29 tools** (26 at the 2026-09-21 ruling; 27 since #3540; 28 since #15195, 2026-12-07; 29 since #15147 S9's `tortoise_rank_options` merged on top of it) — every row except the tenancy block (28–39), `write_knowledge_batch`
+consult the SDK docs). The approved SDK target is **37 approved entries** (**36** public methods
+on `TortoiseSDK` plus row 1 `Tortoise(...)`); the MCP target at that pre-v2 amendment was **29** tools; the v2 clean break later moved it to 8 core tools + deferred toolsets. **MCP: 8 core tools** plus deferred toolsets (the same target was 26 at the 2026-09-21 ruling; 27 since #3540; 28 since #15195, 2026-12-07; 29 since #15147 S9's `tortoise_rank_options` merged on top of it, before the v2 clean break) — every row except the tenancy block (24–35), `write_knowledge_batch`
 (builder-only, 13) and the constructor/`close` (1–2) — **plus row 30**, `update_memory_graph`,
 which is inside the tenancy block but is the one tenancy method with an MCP twin, because the
 owner's 2026-09-21 ruling kept the `graph_set_recording` tool. 40 − 12 − 1 − 2 + 1 = 26. That
-arithmetic is the 2026-09-21 derivation and stays as written; the CURRENT target is **29**,
+arithmetic is the 2026-09-21 derivation and stays as written; the pre-v2 target was **29** (the v2 clean break now advertises 8 core MCP tools plus deferred toolsets),
 because #3540 (2026-10-17) added `tortoise_manage_sources`, which was never on this list — the two
 switches it retires were not target tools — #15195 (2026-12-07) added the choice-set door
 `tortoise_choices`, and #15147 S9 added the read-only ranking door `tortoise_rank_options`. Neither
 of the two latter doors has an SDK twin at all (each is served by a private seam — `_choice_set_write`
 and `_rank_options` — so no public method is minted), so both are declared in the MCP-only table
 below. The **served** surface moved the other way **at the #3540 ruling**, **82 → 81**; at this head
-it is **112 = 29 live + 83 retired-forward shims** (`config/surface-manifest.yml` pins `tools: 29`).
+at the v2 clean break it is **8 live core tools + 25 deferred tools across 4 toolsets and 0 retired-forward shims** (`config/surface-manifest.yml` pins `tools: 8`, `retired: 0`).
 
 > **Every name here is a target, not a description of today.** Only **four** of the 40 exist in the
 > current SDK (`create_entity`, `get_entity`, `approve_merge`, `close`). The MCP column names the *target* tool. None of the **29** target tools exists verbatim — every registered MCP tool carries a `tortoise_` prefix — and only **6** (`create_entity`, `get_entity`, `approve_merge`, `graph_set_recording`, `manage_sources`, `choices` ← `tortoise_choices`) have a prefixed equivalent. The other **23** have neither — no target name matches a served name verbatim.

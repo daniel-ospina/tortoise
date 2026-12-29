@@ -127,7 +127,7 @@ class TestDecisionReachabilityAndParity:
             "two hundred and twenty characters so snippet truncation cannot hide the tail end"
         )
         assert len(long_choice) > 220
-        dec_id = sdk.write_question(
+        dec_id = sdk._write_question(
             ["short option", long_choice, "alternate option"],
             ["unrelated supporting note"],
             choice=1,
@@ -158,7 +158,7 @@ class TestDecisionReachabilityAndParity:
         # Mixed Point + Decision with exact truncation total_available and order_by axes
         sdk.create_entity("point", "mixbenchtoken primary point claim one", pointKind="statement")
         sdk.create_entity("point", "mixbenchtoken primary point claim two", pointKind="statement")
-        mix_dec_id = sdk.write_question(["mixbenchtoken decision choice"], ["seed"], choice=0)["decision_id"]
+        mix_dec_id = sdk._write_question(["mixbenchtoken decision choice"], ["seed"], choice=0)["decision_id"]
 
         all_mixed = sdk._tortoise_fts_query(query="mixbenchtoken", _include_decisions=True, limit=50)
         assert any(h.get("id") == mix_dec_id for h in all_mixed)
@@ -211,7 +211,7 @@ class TestDecisionReachabilityAndParity:
             )[i % 5]
             sdk.create_entity("event", f"satbeacon telemetry distractor {i}", eventKind=ek)
 
-        active_dec_id = sdk.write_question(
+        active_dec_id = sdk._write_question(
             ["satbeacon active architectural choice"], ["satbeacon note"], choice=0,
         )["decision_id"]
         term_dec = sdk.create_entity(
@@ -266,7 +266,7 @@ class TestDecisionReachabilityAndParity:
         """Full-scan event search and ``_get_events`` return identical sets for bare and ``core:``
         spellings (with distractors present), trim whitespace, and keep arbitrary namespaces exact.
         """
-        bare_dec_id = sdk.write_question(["bare decision"], ["seed"], choice=0)["decision_id"]
+        bare_dec_id = sdk._write_question(["bare decision"], ["seed"], choice=0)["decision_id"]
         core_dec = sdk.create_entity("event", "explicit core decision", eventKind="core:decision")["node"]
         core_dec_id = core_dec.get("eventId") or core_dec.get("id")
 

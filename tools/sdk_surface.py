@@ -4,7 +4,7 @@
 WHY THIS EXISTS (tortoise #4282, Phase 0.4 + 1.1)
 ------------------------------------------------
 #4282 describes this phase as *"`__all__` in `tortoise/__init__.py` — the root cause of the
-150"*, and 1.1 as *"`tortoise/__all__` lists exactly the 41 approved methods"*. **Both are
+150"*, and 1.1 as *"`tortoise/__all__` lists exactly the 37 approved entries"*. **Both are
 misdirected**, and each claim is wrong for a reason that is checkable:
 
   * `tortoise/__init__.py` binds six names (`__version__`, `os`, `RELATIVE_PATH_ERROR`,
@@ -15,8 +15,8 @@ misdirected**, and each claim is wrong for a reason that is checkable:
     `tortoise/sdk.py` (343 `def` statements in the class body, 150 of them public). A
     module-level `__all__` physically cannot name them, so adding one would declare nothing
     about the surface that drifted.
-  * The surface consumed in production is the CLASS body: `tests/test_surface_resolution.py`
-    resolves `getattr(TortoiseSDK, entry.sdk_method)`.
+  * The surface consumed in production is the CLASS body: `tests/test_mcp_v2_surface.py::test_registry_and_live_surface_match_and_all_targets_resolve`
+    resolves the live registry and callable handlers.
 
 So the deliverable is not an `__all__`; it is **a declaration of the `TortoiseSDK` public
 method set, derived from the code, plus a check that it cannot drift in either direction.**
@@ -46,7 +46,7 @@ disagreement in either direction:
   1. **AST** — `_sdk_targets()`, a class-body walk of `tortoise/sdk.py`. Sees what is
      *defined* in the class.
   2. **REFLECTION** — `dir(TortoiseSDK)` + `callable`, the view the production surface is
-     consumed through (`test_surface_resolution.py`) and the one `tools/surface-guard.py` and
+     consumed through (`test_mcp_v2_surface.py::test_registry_and_live_surface_match_and_all_targets_resolve`) and the one `tools/surface-guard.py` and
      `config/surface-manifest.yml` were cut from. Sees what is *reachable* on the class,
      including anything attached outside the class body — `tortoise/sdk.py` already contains
      exactly that pattern (`TortoiseSDK._EVENT_PURGE_LAST = now`, line 2376).
@@ -180,7 +180,7 @@ def declared_from_ast() -> set[str]:
 def reflected_from_runtime() -> set[str]:
     """The REACHABLE public surface — what `getattr(TortoiseSDK, name)` can resolve.
 
-    This is the view `tests/test_surface_resolution.py` consumes and the view the frozen
+    This is the view `tests/test_mcp_v2_surface.py::test_registry_and_live_surface_match_and_all_targets_resolve` consumes and the view the frozen
     baseline was cut from. It sees attributes attached outside the class body; the AST walk
     does not.
 
@@ -360,16 +360,16 @@ number here would red this gate on a comment insertion.
 | Claim | Measured |
 |---|---|
 | "the public surface is declared by convention" | `tortoise/__init__.py` binds six names (`__version__`, `os`, `RELATIVE_PATH_ERROR`, `enforce_embedded_fork_safety`, `fork_safe_serverconfig`, `atexit_fast_close`) and has no `__all__`. `tortoise/sdk.py` has none either. |
-| "`__all__` lists the 41 approved methods" | The methods are **class members**. A module-level `__all__` physically cannot name them. |
+| "`__all__` lists the 37 approved entries" | The methods are **class members**. A module-level `__all__` physically cannot name them. |
 | "the surface is the module's names" | `tests/test_surface_resolution.py` resolves `getattr(TortoiseSDK, entry.sdk_method)` — the **class body** is the surface production consumes. |
 
 **What #10034 added, and why it is a second artifact — with the boundary drawn honestly.** The
-approved **TARGET** is declared in `tortoise/__all__.py` — the owner's 42 methods, transcribed
+approved **TARGET** is declared in `tortoise/__all__.py` — the owner's 37 approved entries, transcribed
 from `beta-sdk-surface.md` — and held by `tools/sdk_surface_declaration.py`. This file and that
 module answer different questions and neither can be cut from the other: this one declares *what
-exists* (derived from the code, {len(frozen)}), that one declares *what is approved* (typed, 42).
+exists* (derived from the code, {len(frozen)}), that one declares *what is approved* (typed, 37).
 
-The declaration is **the 42 and nothing else** (#10044). An earlier draft also carried the
+The declaration is **the 37 and nothing else** (#10044). An earlier draft also carried the
 live-method inventory beside it, as an `OFF_SURFACE` backlog plus an `APPROVED_PENDING` gap
 list; that made the declaration describe every method twice over, and it blessed the whole
 off-surface backlog instead of reporting it — "there is a method I never approved" and "the

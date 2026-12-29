@@ -505,6 +505,34 @@ def test_cli_trust_records_exact_root_and_org(isolated, capsys, monkeypatch):
 # ── Bridge routing headers, graph injection, session reset ──────────────────
 
 
+def _create_entity_params(**routing):
+    return {
+        "name": "tortoise_admin_tool",
+        "arguments": {
+            "name": "create_entity",
+            "arguments": {"type": "object", "name": "sample"},
+            **routing,
+        },
+    }
+
+
+def test_bridge_routes_deferred_names_as_resolved_and_keeps_nested_graph():
+    connection = mcp_client.Connection(
+        url="http://upstream.example", key=None, source=None, sources=(),
+        project_graph="g-main", project_read_graph="g-read",
+    )
+    params = _create_entity_params()
+    params["arguments"]["name"] = " create_entity "
+    payload = {"method": "tools/call", "params": params}
+    routed = mcp_bridge._inject_graph_argument(payload, connection)
+    assert routed["params"]["arguments"]["graph"] == "g-main"
+
+    params["arguments"]["arguments"]["graph"] = "g-explicit"
+    routed = mcp_bridge._inject_graph_argument(payload, connection)
+    assert "graph" not in routed["params"]["arguments"]
+    assert routed["params"]["arguments"]["arguments"]["graph"] == "g-explicit"
+
+
 def test_bridge_narrowing_headers_and_graph_injection(isolated):
     _write_routing(isolated, {
         "org": "org-a", "write_graph": "g-main", "read_graphs": ["g-read"],
@@ -530,19 +558,20 @@ def test_bridge_narrowing_headers_and_graph_injection(isolated):
     })
     _forward(client, state, {
         "jsonrpc": "2.0", "id": 2, "method": "tools/call",
-        "params": {"name": "tortoise_create_entity", "arguments": {"type": "object"}},
+        "params": _create_entity_params(),
     })
     _forward(client, state, {
         "jsonrpc": "2.0", "id": 3, "method": "tools/call",
-        "params": {"name": "tortoise_list_graphs", "arguments": {}},
+        "params": {"name": "tortoise_read_tool",
+                   "arguments": {"name": "list_workspace_sources", "arguments": {}}},
     })
     _forward(client, state, {
         "jsonrpc": "2.0", "id": 4, "method": "tools/call",
-        "params": {"name": "tortoise_create_entity", "arguments": {"graph": "g-explicit"}},
+        "params": _create_entity_params(graph="g-explicit"),
     })
     _forward(client, state, {
         "jsonrpc": "2.0", "id": 5, "method": "tools/call",
-        "params": {"name": "tortoise_search_knowledge", "arguments": {"query": "x"}},
+        "params": {"name": "tortoise_search", "arguments": {"query": "x"}},
     })
 
     injected = client.requests[1]["payload"]["params"]["arguments"]
@@ -571,11 +600,11 @@ def test_read_only_routing_does_not_inject_into_write_tools(isolated):
     ])
     _forward(client, {}, {
         "jsonrpc": "2.0", "id": 1, "method": "tools/call",
-        "params": {"name": "tortoise_create_entity", "arguments": {"type": "object"}},
+        "params": _create_entity_params(),
     })
     _forward(client, {}, {
         "jsonrpc": "2.0", "id": 2, "method": "tools/call",
-        "params": {"name": "tortoise_search_knowledge", "arguments": {"query": "x"}},
+        "params": {"name": "tortoise_search", "arguments": {"query": "x"}},
     })
     assert "graph" not in client.requests[0]["payload"]["params"]["arguments"]
     assert client.requests[1]["payload"]["params"]["arguments"]["graph"] == "g-read"
@@ -592,7 +621,7 @@ def test_bridge_emits_sentinel_headers_for_null_and_empty_routing(isolated):
     ])
     _forward(client, {}, {
         "jsonrpc": "2.0", "id": 1, "method": "tools/call",
-        "params": {"name": "tortoise_create_entity", "arguments": {"type": "object"}},
+        "params": _create_entity_params(),
     })
     headers = client.requests[0]["headers"]
     assert headers["X-Tortoise-Write-Graph"] == "__none__"
@@ -630,7 +659,8 @@ def test_untrusted_routing_org_switch_fails_closed_until_trust(isolated):
     ])
     _forward(ok_client, {}, {
         "jsonrpc": "2.0", "id": 1, "method": "tools/call",
-        "params": {"name": "tortoise_list_graphs", "arguments": {}},
+        "params": {"name": "tortoise_read_tool",
+                   "arguments": {"name": "list_workspace_sources", "arguments": {}}},
     })
     assert ok_client.requests[0]["headers"]["X-Tortoise-Org"] == "org-a"
     assert ok_client.requests[0]["headers"]["Authorization"] == "Bearer tt_proj"
@@ -904,8 +934,8 @@ def test_graph_exclusion_and_write_sets_are_shared_with_tool_registry():
     from tortoise import tool_registry
     assert project_routing.GRAPH_ARGUMENT_EXCLUDED == tool_registry.GRAPH_ARGUMENT_EXCLUDED
     assert tool_registry.get_write_tool_names() == project_routing.GRAPH_WRITE_TOOL_NAMES
-    assert "tortoise_create_entity" not in project_routing.GRAPH_ARGUMENT_EXCLUDED
-    assert "tortoise_list_graphs" in project_routing.GRAPH_ARGUMENT_EXCLUDED
+    assert "create_entity" not in project_routing.GRAPH_ARGUMENT_EXCLUDED
+    assert "list_workspace_sources" in project_routing.GRAPH_ARGUMENT_EXCLUDED
 
 
 def test_whoami_accepts_graph_scoped_api_key_scope_refusal(isolated, capsys, monkeypatch):
