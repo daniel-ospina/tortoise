@@ -514,7 +514,7 @@ def _main_hook_checkout(source: Path) -> Path | None:
     # GIT_CONFIG_GLOBAL, so disabling scopes through the environment would
     # let a user's global core.worktree select a disposable worktree.
     path = b""
-    for scope in ("--local", "--worktree"):
+    for scope in ("--worktree", "--local"):
         configured = _git_run(
             ["git", "--git-dir", str(common_dir)],
             ["config", scope, "--path", "--get", "core.worktree"],
@@ -546,9 +546,16 @@ def _main_hook_checkout(source: Path) -> Path | None:
     main_common = _git_absolute_path(
         main_git, "--git-common-dir", env, main_resolved, deadline,
     )
-    if (main_top is None or main_common is None
+    main_git_dir = _git_absolute_path(
+        main_git, "--absolute-git-dir", env, main_resolved, deadline,
+    )
+    # The main worktree's own git dir IS the common dir; a linked worktree's
+    # lives under <common>/worktrees/, so this also rejects a `core.worktree`
+    # that points at another disposable linked worktree.
+    if (main_top is None or main_common is None or main_git_dir is None
             or main_top.resolve() != main_resolved
-            or main_common.resolve() != common_dir.resolve()):
+            or main_common.resolve() != common_dir.resolve()
+            or main_git_dir.resolve() != common_dir.resolve()):
         return None
     if main_resolved != source and (main_resolved / "tortoise" / "__init__.py").is_file():
         return main_resolved

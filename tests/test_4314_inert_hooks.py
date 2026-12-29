@@ -127,7 +127,23 @@ def test_hook_source_record_survives_linked_worktree_removal(
             config_env.setenv("GIT_CONFIG_COUNT", "1")
             config_env.setenv("GIT_CONFIG_KEY_0", "core.worktree")
             config_env.setenv("GIT_CONFIG_VALUE_0", str(linked))
+        if layout == "separate_dotgit":
+            other = tmp_path / "other checkout"
+            subprocess.run(
+                ["git", "-C", str(main), "worktree", "add", "--detach", str(other)],
+                check=True,
+            )
+            # A stale local core.worktree must lose to the worktree-scoped one.
+            subprocess.run(
+                ["git", "-C", str(main), "config", "--local", "core.worktree", str(other)],
+                check=True,
+            )
         hi._record_hook_src_dir(home)
+    if layout == "separate_dotgit":
+        subprocess.run(
+            ["git", "-C", str(main), "config", "--local", "--unset-all", "core.worktree"],
+            check=False,
+        )
     subprocess.run([*git, "worktree", "remove", str(linked)], check=True)
 
     recorded_source = Path(record.read_text(encoding="utf-8").strip())
@@ -186,6 +202,7 @@ def test_hook_source_record_falls_back_on_git_without_recent_flags(
         old_git_env.setenv("PATH", f"{shim_dir}{os.pathsep}{original_path}")
         old_git_env.setenv("HOME", str(fake_home))
         old_git_env.setenv("XDG_CONFIG_HOME", str(fake_home))
+        old_git_env.setenv("GIT_WORK_TREE", str(other))
         hi._record_hook_src_dir(home)
 
     assert (home / hi.HOOK_SRC_DIR_RELPATH).read_text(encoding="utf-8") == f"{main}\n"
