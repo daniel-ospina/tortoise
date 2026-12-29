@@ -927,3 +927,356 @@ def test_deletion_after_lost_operator_response(tmp_path, monkeypatch):
         retry = worker.batch_accept_clarify_items(sdk)
         assert retry["skipped_ids"] == ["approval"] and not _citations(sdk)
         assert len(_events(sdk, "OperatorAdded")) == 1
+
+
+def _replay_pg(sdk, tenant, *, allocate=False):
+    from tests.test_12894_record_cursor_live import _seed_and_arm
+    from tests.test_16228_direct_edge_endpoint_types import _app_conn
+    from tortoise import record_projection
+
+    events = [json.loads(line) for line in sdk._iter_journal_lines()]
+    with closing(_app_conn()) as conn:
+        record_projection.replay(events, conn, org_id=tenant[0], graph_id=tenant[1])
+        conn.commit()
+        if allocate:
+            _seed_and_arm(conn, *tenant, len(events))
+
+
+def _enable_pg(sdk, monkeypatch, *, allocate=False):
+    import os
+    from uuid import uuid4
+
+    from tests.test_9078_record_written_by_production_path import (
+        _app_role_dsn,
+        _ensure_record_schema,
+        _record_db,
+        _seed_tenant,
+    )
+
+    tenant = str(uuid4()), str(uuid4())
+    with closing(_record_db()) as conn:
+        with conn.cursor() as cur:
+            cur.execute("SELECT to_regclass('public.journal_event')")
+            if cur.fetchone()[0] is None:
+                _ensure_record_schema(conn)
+        _seed_tenant(conn, tenant)
+    _replay_pg(sdk, tenant, allocate=allocate)
+    monkeypatch.setenv("TORTOISE_RECORD_DSN", _app_role_dsn(os.environ["TEST_RECORD_DB_URI"]))
+    monkeypatch.setenv("TORTOISE_RECORD_ALLOCATE", str(int(allocate)))
+    sdk._bind_record_tenant(*tenant)
+    return tenant
+
+
+@pytest.mark.parametrize("kind,event", [("refutes", "OperatorAdded"), ("addresses", "DirectEdgeCreated")])
+def test_dual_append_takeover(tmp_path, monkeypatch, kind, event):
+    from tortoise.projection.edges import _link_checkpoint
+
+    with _open(tmp_path) as sdk:
+        a, b = _seed(sdk, kind)
+        _queue(sdk, kind, a, b)
+        tenant = _enable_pg(sdk, monkeypatch)
+        log = sdk._get_event_log()
+        append = log.append
+        nested = []
+
+        def pause(entry):
+            if entry["type"] == event:
+                checkpoint = _link_checkpoint.get()
+                worker._graph_query(checkpoint.projection.g,
+                                    "MATCH (w:ConsolidationWatermark {id:$key}) SET w.expiresAt=0",
+                                    {"key": checkpoint.key})
+                with monkeypatch.context() as patch:
+                    patch.setattr(log, "append", append)
+                    nested.append(worker.batch_accept_clarify_items(sdk))
+            return append(entry)
+
+        monkeypatch.setattr(log, "append", pause)
+        first = worker.batch_accept_clarify_items(sdk)
+        assert nested and len(_events(sdk, event)) == 1
+        assert not nested[0]["accepted_ids"] and first["accepted_ids"] == ["approval"]
+        _replay_pg(sdk, tenant)
+        assert _citations(sdk) == _effect(sdk, kind, a, b)
+
+
+@pytest.mark.parametrize("allocate", [False, True])
+def test_pg_deleted_structural_record(tmp_path, monkeypatch, allocate):
+    with _open(tmp_path) as sdk:
+        a, b = _seed(sdk, "aboutObject")
+        _queue(sdk, "aboutObject", a, b)
+        tenant = _enable_pg(sdk, monkeypatch, allocate=allocate)
+        with monkeypatch.context() as patch:
+            patch.setattr(worker, "_cite_agent_source", lambda *args, **kwargs: None)
+            assert worker.batch_accept_clarify_items(sdk)["status"] == "incomplete"
+        assert sdk._has_edge_in_record(a, b, "aboutObject", force=True)
+        emit = sdk._emit_event
+
+        def pause(event, *args, **kwargs):
+            result = emit(event, *args, **kwargs)
+            if event == "DirectEdgeDeleted" and result:
+                raise SystemExit
+            return result
+
+        monkeypatch.setattr(sdk, "_emit_event", pause)
+        with pytest.raises(SystemExit):
+            sdk._delete_structural_edge(a, b, "aboutObject", src_label="Point", tgt_label="Object")
+        assert not sdk._has_edge_in_record(a, b, "aboutObject", force=True)
+        assert len(_events(sdk, "DirectEdgeDeleted")) == int(not allocate)
+    with _open(tmp_path) as sdk:
+        sdk._bind_record_tenant(*tenant)
+        retry = worker.batch_accept_clarify_items(sdk)
+        assert not sdk._has_edge_in_record(a, b, "aboutObject", force=True)
+        assert not _citations(sdk) and retry["skipped_ids"] == ["approval"]
+
+
+def test_pg_operator_convergence(tmp_path, monkeypatch):
+    from tortoise import record_projection
+
+    with _open(tmp_path) as sdk:
+        a, b = _claims(sdk)
+        _queue(sdk, "refutes", a, b)
+        tenant = _enable_pg(sdk, monkeypatch)
+        replay = record_projection.replay
+
+        def fail(events, *args, **kwargs):
+            if any(e["type"] == "OperatorAdded" for e in events):
+                raise RuntimeError("projection interrupted")
+            return replay(events, *args, **kwargs)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(record_projection, "replay", fail)
+            first = worker.batch_accept_clarify_items(sdk)
+        op, = _events(sdk, "OperatorAdded")
+        assert not sdk._lookup_nodes_in_record([op["point"]["id"]], labels=("Point",))
+        assert first["status"] == "incomplete" and not _citations(sdk)
+        _replay_pg(sdk, tenant)
+    with _open(tmp_path) as sdk:
+        sdk._bind_record_tenant(*tenant)
+        retry = worker.batch_accept_clarify_items(sdk)
+        assert retry["accepted_ids"] == ["approval"] and retry["proposals_written"] == 0
+        assert first["proposals_written"] == 1
+        assert _citations(sdk) == _effect(sdk, "refutes", a, b)
+
+
+@pytest.mark.parametrize("kind", ["aboutObject", "addresses"])
+def test_pg_structural_convergence(tmp_path, monkeypatch, kind):
+    from tortoise import record_projection
+
+    with _open(tmp_path) as sdk:
+        a, b = _seed(sdk, kind)
+        run = worker.run_consolidation_cycle
+        if kind == "addresses":
+            _queue(sdk, kind, a, b)
+            run = worker.batch_accept_clarify_items
+        tenant = _enable_pg(sdk, monkeypatch)
+        replay = record_projection.replay
+
+        def fail(events, *args, **kwargs):
+            if any(e["type"] == "DirectEdgeCreated" for e in events):
+                raise RuntimeError("projection interrupted")
+            return replay(events, *args, **kwargs)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(record_projection, "replay", fail)
+            first = run(sdk)
+        assert first["status"] == "incomplete" and not _citations(sdk)
+        assert first["proposals_written"] == 1
+        assert run(sdk)["status"] == "incomplete"
+        assert len(_events(sdk, "DirectEdgeCreated")) == 1
+        _replay_pg(sdk, tenant)
+    with _open(tmp_path) as sdk:
+        sdk._bind_record_tenant(*tenant)
+        retry = run(sdk)
+        assert retry["status"] == "complete" and retry["proposals_written"] == 0
+        assert _citations(sdk) == _effect(sdk, kind, a, b)
+
+
+def test_deleted_replayed_operator(tmp_path, monkeypatch):
+    with _open(tmp_path) as sdk:
+        a, b = _claims(sdk)
+        _queue(sdk, "refutes", a, b)
+        emit = sdk._emit_event
+
+        def pause(event, *args, **kwargs):
+            result = emit(event, *args, **kwargs)
+            if event == "OperatorAdded":
+                raise SystemExit
+            return result
+
+        monkeypatch.setattr(sdk, "_emit_event", pause)
+        with pytest.raises(SystemExit):
+            worker.batch_accept_clarify_items(sdk)
+    with _open(tmp_path) as sdk:
+        creation, = _events(sdk, "OperatorAdded")
+        from tortoise.projection import _replay_write_scope
+
+        with _replay_write_scope():
+            sdk._get_proj().apply(creation)
+        assert sdk.delete_knowledge(creation["point"]["id"])
+        retry = worker.batch_accept_clarify_items(sdk)
+        assert len(_events(sdk, "OperatorAdded")) == 1
+        assert retry["skipped_ids"] == ["approval"] and not _citations(sdk)
+
+
+@pytest.mark.parametrize("stage", ["citation", "acceptance"])
+@pytest.mark.parametrize("kind", ["aboutObject", "serves", "refutes", "addresses"])
+def test_replacement_during_citation(tmp_path, monkeypatch, stage, kind):
+    with _open(tmp_path) as sdk:
+        a, b = _interrupt_approval(sdk, monkeypatch, kind)
+        query = worker._graph_query
+        replaced = []
+
+        def replace(g, cypher, params=None):
+            match = "consolidatedBy" if stage == "citation" else "c.status = 'accepted'"
+            if match in cypher and not replaced:
+                replaced.append(True)
+                if kind == "aboutObject":
+                    sdk._delete_structural_edge(a, b, kind, src_label="Point", tgt_label="Object")
+                elif kind == "addresses":
+                    from tortoise.projection import _replay_write_scope
+
+                    with _replay_write_scope():
+                        query(g, "MATCH (:Object {id:$a})-[r:IMPL]->(:Object {id:$b}) DELETE r",
+                              {"a": a, "b": b})
+                else:
+                    oid = g.ro_query("MATCH (op:Point {is_operator:true}) RETURN op.id").result_set[0][0]
+                    assert sdk.delete_knowledge(oid)
+                sdk.link_entities(kind, a, b)
+            return query(g, cypher, params)
+
+        monkeypatch.setattr(worker, "_graph_query", replace)
+        retry = worker.batch_accept_clarify_items(sdk)
+        assert replaced and retry["skipped_ids"] == ["approval"]
+        if stage == "citation":
+            assert not _citations(sdk)
+
+
+def test_repeated_structural_merge_preserves_progress(tmp_path, monkeypatch):
+    with _open(tmp_path) as sdk:
+        a, b = _seed(sdk, "aboutObject")
+        with monkeypatch.context() as patch:
+            patch.setattr(worker, "_cite_agent_source", lambda *args, **kwargs: None)
+            assert worker.run_consolidation_cycle(sdk)["status"] == "incomplete"
+        sdk.link_entities("aboutObject", a, b)
+        c, d = _claims(sdk)
+        retry = worker.run_retrospective_reconciliation(sdk)
+        assert retry["nands_written"] == 1
+        assert _citations(sdk) == sorted([a, *_effect(sdk, "refutes", c, d)])
+        assert retry["status"] == "complete"
+
+
+@pytest.mark.parametrize("stage", ["PointAdded", "PointRevised"])
+def test_overlapping_fold_append(tmp_path, monkeypatch, stage):
+    with _open(tmp_path) as sdk:
+        _claims(sdk, duplicate=True)
+        if stage == "PointRevised":
+            emit = sdk._emit_event
+
+            def interrupt(event, *args, **kwargs):
+                result = emit(event, *args, **kwargs)
+                if event == "PointAdded":
+                    raise RuntimeError("lost evidence response")
+                return result
+
+            with monkeypatch.context() as patch:
+                patch.setattr(sdk, "_emit_event", interrupt)
+                assert worker.run_retrospective_reconciliation(sdk)["status"] == "incomplete"
+    with _open(tmp_path) as sdk:
+        log = sdk._get_event_log()
+        append = log.append
+        nested = []
+
+        def pause(entry):
+            if entry["type"] == stage:
+                with monkeypatch.context() as patch:
+                    patch.setattr(log, "append", append)
+                    nested.append(worker.run_retrospective_reconciliation(sdk))
+            return append(entry)
+
+        monkeypatch.setattr(log, "append", pause)
+        outer = worker.run_retrospective_reconciliation(sdk)
+        assert nested and len(_events(sdk, "PointAdded")) == 3
+        assert len(_events(sdk, "PointRevised")) == 1
+        assert outer["duplicates_folded"] == 1 and not nested[0]["proposals_written"]
+
+
+@pytest.mark.parametrize("approve", [True, False])
+@pytest.mark.parametrize("stage", ["release", "read"])
+def test_checkpoint_ack_loss(tmp_path, monkeypatch, stage, approve):
+    with _open(tmp_path) as sdk:
+        a, b = _claims(sdk)
+        if approve:
+            _queue(sdk, "refutes", a, b)
+        g = sdk._get_proj().g
+        call = worker._graph_query if stage == "release" else type(g).ro_query
+        lost = []
+
+        def interrupt(*args, **kwargs):
+            result = call(*args, **kwargs)
+            if not lost and ("owner:$owner}) RETURN w.progressJson" if stage == "read"
+                             else "owner:$owner}) DELETE w" if not approve else "REMOVE w.owner") in str(args):
+                lost.append(True)
+                raise RuntimeError("checkpoint response lost")
+            return result
+
+        if stage == "release":
+            monkeypatch.setattr(worker, "_graph_query", interrupt)
+        else:
+            monkeypatch.setattr(type(g), "ro_query", interrupt)
+        run = worker.batch_accept_clarify_items if approve else worker.run_retrospective_reconciliation
+        first = run(sdk)
+        assert lost and first["proposals_written"] == 1
+        assert first["status"] == "incomplete" and first["receipts"][0]["committed"]
+        retry = run(sdk)
+        assert retry["status"] == "complete" and not retry["proposals_written"]
+        assert _citations(sdk) == _effect(sdk, "refutes", a, b)
+
+
+def test_pending_citation_allows_unrelated_work(tmp_path, monkeypatch):
+    with _open(tmp_path) as sdk:
+        a, _ = _seed(sdk, "aboutObject")
+        cite = worker._cite_agent_source
+
+        def partial(sdk, nid, sid, **kwargs):
+            if nid != a:
+                cite(sdk, nid, sid, **kwargs)
+
+        monkeypatch.setattr(worker, "_cite_agent_source", partial)
+        assert worker.run_consolidation_cycle(sdk)["status"] == "incomplete"
+        c, d = _claims(sdk)
+        retry = worker.run_retrospective_reconciliation(sdk)
+        assert retry["status"] == "incomplete" and retry["nands_written"] == 1
+        assert _citations(sdk) == _effect(sdk, "refutes", c, d)
+
+
+def test_fold_release_ack_loss(tmp_path, monkeypatch):
+    with _open(tmp_path) as sdk:
+        _claims(sdk, duplicate=True)
+        query = worker._graph_query
+        lost = []
+
+        def pause(g, cypher, params=None):
+            result = query(g, cypher, params)
+            if "DELETE w" in cypher and (params or {}).get("key", "").startswith("fold:"):
+                lost.append(True)
+                raise RuntimeError("lost release response")
+            return result
+
+        monkeypatch.setattr(worker, "_graph_query", pause)
+        first = worker.run_retrospective_reconciliation(sdk)
+        assert lost and first["status"] == "incomplete"
+        assert first["duplicates_folded"] == first["proposals_written"] == 1
+        assert worker.run_retrospective_reconciliation(sdk)["proposals_written"] == 0
+
+
+def test_pending_nand_consumes_one_attempt(tmp_path):
+    with _open(tmp_path) as sdk:
+        a, b = _claims(sdk)
+        with _denied():
+            first = worker.run_retrospective_reconciliation(sdk)
+            retry = worker.run_retrospective_reconciliation(sdk)
+        assert first["nands_written"] == 1 and retry["status"] == "incomplete"
+        assert retry["nands_written"] == retry["proposals_written"] == 0
+        assert retry["proposal_attempts"] == len(retry["receipts"]) == 1
+        assert worker.run_retrospective_reconciliation(sdk)["status"] == "complete"
+        assert len(_events(sdk, "OperatorAdded")) == 1
+        assert _citations(sdk) == _effect(sdk, "refutes", a, b)

@@ -1927,7 +1927,7 @@ class _EdgeHandlers:
     """Mixin: edge creation, about edges, source linking, edge stats."""
 
     def _record_structural_edges(self, rel: str, sources: list[dict],
-                                 targets: list[dict]) -> None:
+                                 targets: list[dict], *, batch_id: str | None = None) -> None:
         """Hand the edges this mint just wrote to the RECORD producer (#9553).
 
         ONE producer for the lane's two mints, called with the endpoints
@@ -2027,11 +2027,8 @@ class _EdgeHandlers:
                         )
                         break
                 else:
-                    checkpoint = _link_checkpoint.get()
-                    batch = ({"batch_id": checkpoint.owner}
-                             if checkpoint and checkpoint.matches(self, s["value"], t["value"]) else {})
                     recorder({
-                        **batch,
+                        **({"batch_id": batch_id} if batch_id else {}),
                         "edge_type": rel,
                         "src": _descriptor_endpoint_key(s),
                         "src_label": s["label"],
@@ -3971,7 +3968,7 @@ class _EdgeHandlers:
                     bound_ns=_bound_ns,
                     surface="create_edge",
                 )
-        created = False
+        written: list[tuple[dict, dict, str | None]] = []
         # §17.1 (#9195): the lane's ONE mutating statement, DECLARED. Both
         # endpoints were just resolved by `MATCH` above, so this writes a bare
         # relationship and nothing else — read the block above
@@ -3980,7 +3977,7 @@ class _EdgeHandlers:
         with _structural_edge_write_scope():
             for s in sources:
                 for t in targets:
-                    merge = f"MERGE (s)-[:{predicate}]->(t) "
+                    merge = f"MERGE (s)-[r:{predicate}]->(t) "
                     params = {"sv": s["value"], "tv": t["value"]}
                     checkpoint = _link_checkpoint.get()
                     if checkpoint and checkpoint.matches(self, s["value"], t["value"]):
@@ -3988,14 +3985,15 @@ class _EdgeHandlers:
                     r = self.g.query(
                         f"MATCH (s:{s['label']} {{{s['key']}:$sv}}) "
                         f"MATCH (t:{t['label']} {{{t['key']}:$tv}}) "
-                        f"{merge}RETURN count(*) > 0",
+                        f"{merge}RETURN count(*) > 0, r.batch_id",
                         params=params,
                     )
                     if r.result_set and r.result_set[0][0]:
-                        created = True
-        if created:
-            self._record_structural_edges(predicate, sources, targets)
-        return created
+                        written.append((s, t, r.result_set[0][1]))
+        # Re-emitting a matched edge must preserve its creation identity.
+        for s, t, batch_id in written:
+            self._record_structural_edges(predicate, [s], [t], batch_id=batch_id)
+        return bool(written)
 
     def create_owned_by(self, entity_id: str, subject_id: str) -> bool:
         """Create ownedBy edge with circular ownership DAG check."""

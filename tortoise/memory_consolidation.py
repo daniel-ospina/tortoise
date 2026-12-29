@@ -652,18 +652,24 @@ def _cite_agent_source(
     *,
     edge_type: str = "references",
     node_label: str = "Object",
+    effect: tuple[str, dict[str, str]] | None = None,
 ) -> None:
     """Ensure a provenance edge ``(node)-[:references|extractedFrom]->(agent_source)`` exists."""
     proj = sdk._get_proj()
     rel = "extractedFrom" if edge_type == "extractedFrom" else "references"
     label = node_label if node_label in _ALLOWED_CITE_LABELS else "Object"
+    guard = ""
+    params = {"nid": node_id, "sid": agent_source_id}
+    if effect:
+        guard, bindings = effect
+        params.update(bindings)
     _graph_query(
         proj.g,
-        f"MATCH (n:{label}), (s:Source) "
+        guard + f"MATCH (n:{label}), (s:Source) "
         f"WHERE n.id = $nid AND s.id = $sid "
         f"MERGE (n)-[r:{rel}]->(s) "
         f"SET r.consolidatedBy = 'memory_consolidation'",
-        {"nid": node_id, "sid": agent_source_id},
+        params,
     )
 
 
@@ -677,6 +683,29 @@ def _outcome(receipts: list[dict[str, Any]], *, planned: int = 0) -> dict[str, A
         "proposal_write_failures": len(failed),
         "nand_write_failures": sum(r.get("relation") == "refutes" for r in failed),
     }
+
+
+def _creation_store(sdk: Any, *, operator: str = "", batch: str = "") -> str | None:
+    """Absence from a current view cannot distinguish a refused append from deletion."""
+    scope = sdk._pg_record_scope()
+    kind = "OperatorAdded" if operator else "DirectEdgeCreated"
+    if scope is not None:
+        org, graph = scope
+        identity = "payload->'point'->>'id'" if operator else "payload->>'batch_id'"
+        with sdk._scoped_pg_record(org) as (_, cur):
+            cur.execute(
+                "SELECT 1 FROM public.journal_event WHERE org_id=%s AND graph_id=%s "
+                f"AND event_type=%s AND {identity}=%s LIMIT 1", (org, graph, kind, operator or batch),
+            )
+            if cur.fetchone():
+                return "pg"
+    for line in sdk._iter_journal_lines():
+        if kind.encode() in line:
+            event = json.loads(line)
+            key = event.get("point", {}).get("id") if operator else event.get("batch_id")
+            if event.get("type") == kind and key == (operator or batch):
+                return "journal"
+    return None
 
 
 def _operator_record_matches(sdk: Any, oid: str, mechanism: str, inputs: list[str]) -> bool:
@@ -723,6 +752,12 @@ def _operator_ready(sdk: Any, point: dict[str, Any], receipt: dict[str, Any]) ->
     rows = slots()
     if sdk._event_log_path or sdk._pg_record_scope() is not None:
         if not _operator_record_matches(sdk, oid, mechanism, inputs):
+            # The append can succeed before the PostgreSQL projection fails.
+            # Keep its citation obligation until replay converges.
+            if (sdk._pg_record_scope() and sdk._event_log_path
+                    and ("Point", oid) in sdk._journal_truth_snapshot()["typed_nodes"]):
+                receipt["committed"] = True
+                raise RuntimeError("operator record projection pending")
             return
     elif not rows:
         return
@@ -749,7 +784,9 @@ def _operator_ready(sdk: Any, point: dict[str, Any], receipt: dict[str, Any]) ->
         raise RuntimeError("operator projection incomplete")
 
 
-def _direct_record_committed(sdk: Any, data: dict[str, Any]) -> bool | None:
+def _direct_record_committed(
+    sdk: Any, data: dict[str, Any], receipt: dict[str, Any] | None = None,
+) -> bool | None:
     """Match an exact worker attempt, never just a human edge on the same pair."""
     src, dst, rel = data["from_id"], data["to_id"], data["edge_type"]
     batch = data["direct"]["batch_id"] if "direct" in data else data["attempt"]
@@ -764,7 +801,15 @@ def _direct_record_committed(sdk: Any, data: dict[str, Any]) -> bool | None:
                 (org, graph, src_label, tgt_label, src, dst, rel),
             )
             row = cur.fetchone()
-            return row[0] == batch if row else None
+            if row:
+                return bool(row[0] == batch)
+        store = _creation_store(sdk, batch=batch)
+        if store == "journal":
+            # Replay still owes the creation. Neither re-emit nor discard it.
+            if receipt is not None:
+                receipt["committed"] = True
+            raise RuntimeError("direct record projection pending")
+        return False if store == "pg" else None
     found = None
     seen_attempt = False
     for line in sdk._iter_journal_lines():
@@ -794,10 +839,13 @@ def _direct_ready(sdk: Any, data: dict[str, Any], receipt: dict[str, Any]) -> No
     params = {"src": data["from_id"], "dst": data["to_id"]}
     pattern = f"(a:Object {{id:$src}})-[r:{rel}]->(b:Object {{id:$dst}})"
     rows = proj.g.ro_query(f"MATCH {pattern} RETURN r.batch_id", params=params).result_set
+    if sdk._event_log_path or sdk._pg_record_scope() is not None:
+        if not _direct_record_committed(sdk, data, receipt):
+            return
+    elif not rows:
+        return
     if rows:
         receipt["committed"] = rows == [[attrs["batch_id"]]]
-        return
-    if not _direct_record_committed(sdk, data):
         return
     receipt["committed"] = True
     if not receipt["recovered"] or has_cache_fold_denial():
@@ -816,10 +864,31 @@ def _direct_ready(sdk: Any, data: dict[str, Any], receipt: dict[str, Any]) -> No
     sdk._get_ep().invalidate_messages(list(params.values()))
 
 
+def _effect_guard(data: dict[str, Any]) -> tuple[str, dict[str, str]]:
+    """Match the original effect in the same statement as the citation or acceptance."""
+    params = {"src": data["from_id"], "dst": data["to_id"]}
+    if "point" in data:
+        from .ep import MECHANISM_REL_TYPES
+
+        point = data["point"]
+        params.update(oid=point["id"], rel=MECHANISM_REL_TYPES[point["operator"]["op_type"]])
+        return (
+            "MATCH (op:Point {id:$oid})-[lhs]->(origin {id:$src}), (op)-[rhs]->(target {id:$dst}) "
+            "WHERE type(lhs)=$rel AND type(rhs)=$rel AND lhs.idx=0 AND rhs.idx=1 ", params,
+        )
+    batch = data["direct"]["batch_id"] if "direct" in data else data["attempt"]
+    params.update(rel=data["edge_type"], batch=batch)
+    return (
+        "MATCH (origin {id:$src})-[created]->(target {id:$dst}) "
+        "WHERE type(created)=$rel AND created.batch_id=$batch ", params,
+    )
+
+
 def _finish_link(sdk: Any, data: dict[str, Any], receipt: dict[str, Any]) -> None:
     from .allowance_gate import has_cache_fold_denial
 
     proj = sdk._get_proj()
+    effect = _effect_guard(data)
     if "point" in data:
         _operator_ready(sdk, data["point"], receipt)
     elif "direct" in data:
@@ -828,21 +897,21 @@ def _finish_link(sdk: Any, data: dict[str, Any], receipt: dict[str, Any]) -> Non
         # ON CREATE stamps only the edge we minted. A replacement, even on
         # the very same endpoints, cannot inherit a pending citation.
         if not data.get("attempt") or not proj.g.ro_query(
-            "MATCH (s {id:$src})-[r]->(t {id:$dst}) WHERE type(r)=$rel AND r.batch_id=$batch RETURN s.id",
-            params={"src": data["from_id"], "dst": data["to_id"], "rel": data["relation"],
-                    "batch": data["attempt"]},
+            effect[0] + "RETURN origin.id", params=effect[1],
         ).result_set:
             receipt["discard"] = not data["item_id"]
             raise RuntimeError("structural edge removed or replaced")
         if sdk._event_log_path or sdk._pg_record_scope() is not None:
-            recorded = _direct_record_committed(sdk, data)
+            recorded = _direct_record_committed(sdk, data, receipt)
             if recorded is None and receipt["recovered"] and not has_cache_fold_denial():
                 sdk._record_structural_edge({
                     "src": data["from_id"], "tgt": data["to_id"], "edge_type": data["edge_type"],
                     "src_label": data["src_label"], "tgt_label": data["tgt_label"], "batch_id": data["attempt"],
                 })
-                recorded = _direct_record_committed(sdk, data)
+                recorded = _direct_record_committed(sdk, data, receipt)
             if not recorded:
+                if recorded is False:
+                    receipt["discard"] = not data["item_id"]
                 raise RuntimeError("structural record pending")
         receipt["committed"] = True
     if not receipt["committed"]:
@@ -872,13 +941,15 @@ def _finish_link(sdk: Any, data: dict[str, Any], receipt: dict[str, Any]) -> Non
             if nid not in present:
                 if has_cache_fold_denial():
                     raise RuntimeError("citation projection pending")
-                _cite_agent_source(sdk, nid, sid, node_label=data["label"])
+                _cite_agent_source(sdk, nid, sid, node_label=data["label"], effect=effect)
     finally:
         receipt["citations_completed"] = len(cited_ids())
         receipt["cited"] = receipt["citations_completed"] == len(ids)
     if not receipt["cited"]:
         raise RuntimeError("citation did not land")
-    if not data["item_id"]:
+    if data["item_id"]:
+        receipt["_effect"] = effect
+    else:
         receipt["discard"] = True
 
 
@@ -909,7 +980,7 @@ def _reserve_link_record(
     scope = sdk._pg_record_scope()
     if scope is not None:
         from .record_projection import scope_connection
-        from .record_writer import _use_analytic_pre_replay_guard
+        from .record_writer import _use_analytic_pre_replay_guard, record_owns_position
 
         org, graph = scope
         coordinate = json.dumps([org, graph, lease["key"]])
@@ -937,7 +1008,8 @@ def _reserve_link_record(
         with scope_connection(conn, org) as cur:
             reserve(cur)
         locks.enter_context(_use_analytic_pre_replay_guard(fence))
-        return False
+        if record_owns_position(tenant=scope):
+            return False
     if sdk._event_log_path:
         from pathlib import Path
 
@@ -949,8 +1021,44 @@ def _reserve_link_record(
             path = Path(sdk._event_log_path).resolve()
             handle = locks.enter_context(path.with_name(path.name + ".consolidation.lock").open("a"))
             fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-            return True
+            return scope is None
     return False
+
+
+def _claim_transfer(sdk: Any, lease: dict[str, str], locks: ExitStack) -> list[Any]:
+    """Serialize graph takeover with the record transaction and any file append."""
+    with ExitStack() as claim:
+        locked = _reserve_link_record(sdk, lease, locks, claim)
+        rows = _graph_query(
+            sdk._get_proj().g,
+            "MERGE (w:ConsolidationWatermark {id:$key}) WITH w "
+            "WHERE $locked OR w.owner IS NULL OR w.expiresAt < timestamp() "
+            "SET w.owner=$owner, w.expiresAt=timestamp()+300000 RETURN w.progressJson, w.confirmed",
+            {**lease, "locked": locked},
+        ).result_set
+        if not rows:
+            raise RuntimeError("transfer in progress")
+        return rows
+
+
+def _release_transfer(
+    proj: Any, lease: dict[str, str], receipt: dict[str, Any], discard: bool,
+) -> None:
+    """A lost acknowledgement cannot erase the effect or release a successor."""
+    match = "MATCH (w:ConsolidationWatermark {id:$key, owner:$owner}) "
+    release = ("DELETE w" if discard else
+               "SET w.confirmed=coalesce(w.confirmed,false) OR $committed "
+               "REMOVE w.owner, w.expiresAt WITH w WHERE w.progressJson IS NULL DELETE w")
+    params = {**lease, "committed": receipt.get("committed", False)}
+    try:
+        _graph_query(proj.g, match + release, params)
+    except Exception as exc:
+        receipt.setdefault("write_error", type(exc).__name__)
+        try:
+            if proj.g.ro_query(match + "RETURN w.id", params=lease).result_set:
+                _graph_query(proj.g, match + release, params)
+        except Exception:
+            receipt["release_pending"] = True
 
 
 def _intent_absent(sdk: Any, data: dict[str, Any]) -> bool:
@@ -958,7 +1066,7 @@ def _intent_absent(sdk: Any, data: dict[str, Any]) -> bool:
     proj = sdk._get_proj()
     if "point" in data:
         oid = data["point"]["id"]
-        return not sdk._lookup_nodes_in_record([oid], labels=("Point",)) and not proj.g.ro_query(
+        return not _creation_store(sdk, operator=oid) and not proj.g.ro_query(
             "MATCH (op:Point {id:$oid}) RETURN op.id", params={"oid": oid},
         ).result_set
     if "direct" in data:
@@ -986,24 +1094,11 @@ def _write_link(
     }
 
     locks = ExitStack()
-    claim = locks.enter_context(ExitStack())
     acquired = False
     data: dict[str, Any] = {}
     try:
-        # In graph-only deployments the graph lease is the only reservation.
-        # A record lock makes an abandoned lease safe to reclaim immediately.
-        locked = _reserve_link_record(sdk, lease, locks, claim)
-        rows = _graph_query(
-            proj.g,
-            "MERGE (w:ConsolidationWatermark {id:$key}) WITH w "
-            "WHERE $locked OR w.owner IS NULL OR w.expiresAt < timestamp() "
-            "SET w.owner=$owner, w.expiresAt=timestamp()+300000 RETURN w.progressJson, w.confirmed",
-            {**lease, "locked": locked},
-        ).result_set
-        if not rows:
-            raise RuntimeError("link write in progress")
+        rows = _claim_transfer(sdk, lease, locks)
         acquired = True
-        claim.close()
         data = json.loads(rows[0][0]) if rows[0][0] else {}
         if data:
             if data["item_id"] != item_id:
@@ -1039,11 +1134,17 @@ def _write_link(
                 receipt["write_error"] = type(exc).__name__
             finally:
                 _link_checkpoint.reset(token)
-            rows = proj.g.ro_query(
-                "MATCH (w:ConsolidationWatermark {id:$key, owner:$owner}) RETURN w.progressJson",
-                params=lease,
-            ).result_set
-            data = json.loads(rows[0][0]) if rows and rows[0][0] else {}
+            try:
+                rows = proj.g.ro_query(
+                    "MATCH (w:ConsolidationWatermark {id:$key, owner:$owner}) RETURN w.progressJson",
+                    params=lease,
+                ).result_set
+                data = json.loads(rows[0][0]) if rows and rows[0][0] else {}
+            except Exception as exc:
+                # The in-flight intent identifies the effect. Its normal
+                # record and projection checks still have to prove commitment.
+                receipt["write_error"] = type(exc).__name__
+                data = checkpoint.data
             if not data:
                 receipt["discard"] = True
                 receipt.setdefault("write_error", "link refused or already present")
@@ -1058,12 +1159,7 @@ def _write_link(
         with locks:
             if acquired:
                 discard = receipt.pop("discard", False)
-                # A lost checkpoint read cannot authorize deleting an intent.
-                release = ("DELETE w" if discard else
-                           "SET w.confirmed=coalesce(w.confirmed,false) OR $committed "
-                           "REMOVE w.owner, w.expiresAt WITH w WHERE w.progressJson IS NULL DELETE w")
-                _graph_query(proj.g, "MATCH (w:ConsolidationWatermark {id:$key, owner:$owner}) " + release,
-                             {**lease, "committed": receipt["committed"]})
+                _release_transfer(proj, lease, receipt, discard)
     return receipt
 
 
@@ -1446,6 +1542,7 @@ def _apply_clarify_action(
     def link(relation: str, src: str, dst: str, label: str) -> Any:
         receipt.update(_write_link(sdk, relation, src, dst, label, None, item_id=item["id"]))
         if receipt.get("write_error"):
+            receipt.pop("_effect", None)
             raise RuntimeError(receipt["write_error"])
         return receipt.pop("result", None)
 
@@ -1578,10 +1675,12 @@ def batch_accept_clarify_items(
             action_res = _apply_clarify_action(sdk, item, receipt=receipt)
             params = {"cid": item["id"], "now_iso": now_iso, "actor": actor_id or "",
                       "key": receipt.get("key", ""), "attempt": receipt.get("attempt")}
+            guard, bindings = receipt.pop("_effect", ("", {}))
+            params.update(bindings)
             try:
                 result = _graph_query(
                     proj.g,
-                    "MATCH (c:ConsolidationClarify {id: $cid}) WHERE coalesce(c.status, 'open')='open' "
+                    guard + "MATCH (c:ConsolidationClarify {id: $cid}) WHERE coalesce(c.status, 'open')='open' "
                     "SET c.status = 'accepted', c.updatedAt = $now_iso, c.acceptedBy = $actor "
                     "WITH c OPTIONAL MATCH (w:ConsolidationWatermark {id:$key}) "
                     "WHERE w.owner IS NULL AND w.attempt=$attempt DELETE w RETURN c.id", params,
@@ -3258,8 +3357,8 @@ def run_retrospective_reconciliation(
         receipts.extend(_recover_links(sdk, cfg.max_proposals))
         stats.update(_outcome(receipts))
         stats["proposal_attempts"] = len(receipts)
-        if stats["status"] == "incomplete" or len(receipts) >= cfg.max_proposals:
-            stats["budget_capped"] = len(receipts) >= cfg.max_proposals
+        if len(receipts) >= cfg.max_proposals:
+            stats["budget_capped"] = True
             return stats
 
     if (
@@ -3306,6 +3405,12 @@ def run_retrospective_reconciliation(
     existing_nand = _load_existing_nand_pairs(proj, point_ids)
     existing_clarify_pairs = _load_existing_clarify_conflict_pairs(proj, point_ids)
     resolved_pairs = existing_nand | existing_clarify_pairs
+    # Recovery already spent an attempt on each committed NAND, even when
+    # quota prevents its slots from appearing in the graph this pass.
+    for receipt in receipts:
+        if receipt["relation"] == "refutes" and receipt["committed"]:
+            left, right = sorted((receipt["from_id"], receipt["to_id"]))
+            resolved_pairs.add((left, right))
     previous = _read_pair_progress(proj)
     # Pages depend on active postings, abstentions only on both endpoints.
     # Mutation retries are separate: attaching evidence can itself change the snapshot.
@@ -3488,7 +3593,12 @@ def run_retrospective_reconciliation(
                 fold["planned"] = True
                 continue
             kept_edges: dict[str, str] = {}
+            fold_locks = ExitStack()
             try:
+                key = "fold:" + hashlib.sha256(json.dumps(sorted([sid, fid])).encode()).hexdigest()
+                lease = {"key": key, "owner": uuid4().hex}
+                _claim_transfer(sdk, lease, fold_locks)
+                fold_locks.callback(_release_transfer, proj, lease, fold, True)
                 if not all(required.values()):
                     raise ValueError("source URL unavailable")
                 # Pin both sets of reads before the first journal append. A
@@ -3513,8 +3623,9 @@ def run_retrospective_reconciliation(
                            "to": sorted(prior_sources), "reads": reads,
                            "metadata": _fold_metadata((sid, fid), point_by_id, anchors_by_point)}
                 save_progress()
-                if retrying:
-                    _recover_fold_stage(sdk, sid, fid, reads, fold)
+                # A competing run may have committed after discovery but
+                # before reservation, including on a previously fresh pair.
+                _recover_fold_stage(sdk, sid, fid, reads, fold)
                 fold["sources_attached"] = _apply_reconciliation_fold(
                     sdk, survivor, folded, anchors_by_point, required, reads, recovered=bool(fold.get("recovered")),
                 )
@@ -3546,6 +3657,8 @@ def run_retrospective_reconciliation(
                 for unhandled in confirmed_pairs[position:]:
                     retrieval.point_deferred.update((unhandled["claim_a_id"], unhandled["claim_b_id"]))
                 break
+            finally:
+                fold_locks.close()
             pending = {}
             fold["committed"] = fold["written"] = True
             receipts.append(fold)
