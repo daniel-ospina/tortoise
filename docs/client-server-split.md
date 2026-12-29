@@ -159,8 +159,8 @@ stale and an unset variable can silently send an empty Bearer header.
    {
      "mcpServers": {
        "tortoise": {
-         "command": "python3",
-         "args": ["-m", "tortoise.mcp_bridge"],
+         "command": "tortoise-mcp-bridge",
+         "args": [],
          "env": {
            "TORTOISE_MCP_URL": "https://api.premiselabs.co/mcp/"
          }

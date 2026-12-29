@@ -31,8 +31,13 @@ The bridge moves the credential out of the config and into a process that reads
 it PER REQUEST. The harness declares a local command instead of a header:
 
     {"mcpServers": {"tortoise": {
-        "command": "python3", "args": ["-m", "tortoise.mcp_bridge"],
+        "command": "tortoise-mcp-bridge", "args": [],
         "env": {"TORTOISE_MCP_URL": "https://api.premiselabs.co/mcp/"}}}}
+
+(`python3.12 -m tortoise.mcp_bridge` also works when invoking an explicit
+Python >= 3.12 interpreter with ``tortoise-graph`` installed; the
+``tortoise-mcp-bridge`` console script avoids colliding with the unrelated PyPI
+``tortoise`` ORM package on a system ``python3``, #17674.)
 
 No key in the config, no `${VAR}` to expand, nothing to go stale. The bridge
 resolves the credential from the LIVE environment (`TORTOISE_API_KEY`, or the
