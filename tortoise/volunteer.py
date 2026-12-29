@@ -2157,6 +2157,7 @@ def run_volunteer_pipeline(
             _left = _remaining_budget_ms()
             if _is_sdk_hybrid and _left is not None:
                 _preencode_shared_query_vec()
+                _left = _remaining_budget_ms()
             if _left is not None and _left < 100.0:
                 return degraded_response(DEGRADED_TIMEOUT)
             point_kwargs = dict(kwargs)
