@@ -1734,7 +1734,8 @@ def _fetch_entity_grounding_inputs(
     ids: list[str],
     *,
     label: str,
-    id_prop: str,
+    key_expr: str,
+    source_aliases: dict[str | int, str] | None,
     entity_pids: dict[str, list[str]],
     entity_visible: dict[str, bool],
     vis: frozenset[str] | None,
@@ -1758,6 +1759,11 @@ def _fetch_entity_grounding_inputs(
     def _source_visible(sid, surl) -> bool:
         if vis is None:
             return True
+        if source_aliases is not None:
+            # A visible claim can reference several sources. Reuse only
+            # aliases whose physical ownership the SDK already verified.
+            return is_id_visible(sid, vis) or (
+                source_aliases.get(sid) == surl and is_id_visible(surl, vis))
         return (
             (isinstance(surl, str) and bool(surl) and is_id_visible(surl, vis))
             or (isinstance(sid, str) and bool(sid) and is_id_visible(sid, vis))
@@ -1807,12 +1813,17 @@ def _fetch_entity_grounding_inputs(
             for pid in pids:
                 if pid:
                     pid_to_eids.setdefault(pid, []).append(eid)
+        source_key = "s.id"
+        if source_aliases is not None:
+            from .search_engine import _id_expr
+
+            source_key = _id_expr("s", "source", "id")
         src_claim_rows = epistemic_sweep(
             projection.g,
             "MATCH (p:{label}) WHERE p.id IN $pids "
             "WITH p "
             "MATCH (p)-[:extractedFrom]->(s:Source) "
-            "RETURN p.id, s.id, s.url, s.canonicalUrl, s.credibilityTier, "
+            f"RETURN p.id, {source_key}, s.url, s.canonicalUrl, s.credibilityTier, "
             "s.sourceKind, s.sourceDate, s.ingestedAt, s.createdAt",
             {"pids": all_pids},
         )
@@ -1825,15 +1836,15 @@ def _fetch_entity_grounding_inputs(
     #    (s:Source)-[:references]->(n).
     if label != "Source":
         for direct_cypher in (
-            "MATCH (n:" + label + ") WHERE n." + id_prop + " IN $ids "
+            "MATCH (n:" + label + ") WHERE " + key_expr + " IN $ids "
             "WITH n "
             "MATCH (n)-[:extractedFrom]->(s:Source) "
-            "RETURN n." + id_prop + ", s.id, s.url, s.canonicalUrl, "
+            "RETURN " + key_expr + ", s.id, s.url, s.canonicalUrl, "
             "s.credibilityTier, s.sourceKind, s.sourceDate, s.ingestedAt, s.createdAt",
-            "MATCH (n:" + label + ") WHERE n." + id_prop + " IN $ids "
+            "MATCH (n:" + label + ") WHERE " + key_expr + " IN $ids "
             "WITH n "
             "MATCH (s:Source)-[:references]->(n) "
-            "RETURN n." + id_prop + ", s.id, s.url, s.canonicalUrl, "
+            "RETURN " + key_expr + ", s.id, s.url, s.canonicalUrl, "
             "s.credibilityTier, s.sourceKind, s.sourceDate, s.ingestedAt, s.createdAt",
         ):
             for row in projection.g.query(direct_cypher, params={"ids": ids}).result_set:
@@ -1841,7 +1852,7 @@ def _fetch_entity_grounding_inputs(
 
     # 3. Cross-spine non-SKOS neighbors (Decisions, Goals, distinct entity kinds).
     nb_cypher = (
-        "MATCH (n:" + label + ") WHERE n." + id_prop + " IN $ids "
+        "MATCH (n:" + label + ") WHERE " + key_expr + " IN $ids "
         "WITH n "
         "MATCH (n)-[r]-(nb) "
         f"WHERE NOT type(r) IN [{_GROUNDING_EXCLUDED_RELS_CYPHER}] "
@@ -1849,7 +1860,7 @@ def _fetch_entity_grounding_inputs(
         "  AND NOT nb:GraphEvent AND NOT nb:Source "
         "  AND (NOT nb:Point OR nb.pointType IN ['goal', 'core:goal'] "
         "       OR nb.kind IN ['goal', 'core:goal']) "
-        "RETURN n." + id_prop + ", coalesce(nb.id, nb.eventId), labels(nb), "
+        "RETURN " + key_expr + ", coalesce(nb.id, nb.eventId), labels(nb), "
         "nb.eventKind, nb.objectKind, nb.objectType, nb.kind, nb.subjectType, "
         "nb.pointType, coalesce(nb.updatedAt, nb.startedAt, nb.createdAt)"
     )
@@ -1915,10 +1926,29 @@ def fetch_entity_signals(projection, ids: list[str], *, entity_type: str,
         return {}
     vis = resolve_visible_ids(visible_ids)
     label, id_prop, extra_preds = ENTITY_SIGNAL_SPECS[entity_type]
+    # SDK batches carry physical IDs and only the URL aliases verified by
+    # the search. Use the same key for claims, dates and grounding reads.
+    binding = _signal_binding(projection, ids)
+    aliases = binding.source_aliases if binding is not None else None
+    if label == "Source" and aliases is not None:
+        id_prop = "id"
+        # Pass plain scalars to the graph driver.
+        ids = [int(key) if isinstance(key, int) else str(key) for key in ids]
+        # A forwarding worker may have no caller context, or a narrower
+        # one. Neither the worker nor an explicit filter can widen the
+        # visibility of the batch that supplied these physical keys.
+        scope = binding.source_visible_ids
+        if scope is not None:
+            vis = scope if vis is None else scope & vis
+    key_expr = "n." + id_prop
+    if label == "Source" and aliases is not None and any(isinstance(key, int) for key in ids):
+        from .search_engine import _id_expr
+
+        key_expr = _id_expr("n", entity_type, "id")
     preds = "|".join(tuple(extra_preds) + tuple(ABOUT_EDGE_TYPES))
     if vis is None:
         cypher = (
-            "MATCH (n:" + label + ") WHERE n." + id_prop + " IN $ids "
+            "MATCH (n:" + label + ") WHERE " + key_expr + " IN $ids "
             # The traversal position may hold ANY epistemic label (#7927): the
             # claims about an Object/Subject can be Points, and a Source's claims
             # are extractedFrom Points. ``p.id IS NOT NULL`` is #8538's rule — a
@@ -1928,23 +1958,30 @@ def fetch_entity_signals(projection, ids: list[str], *, entity_type: str,
             "OPTIONAL MATCH (p)-[a:" + preds + "]->(n) "
             f"  WHERE {epistemic_disjunction('p')} AND p.id IS NOT NULL "
             "WITH n, count(a) AS claim_degree, collect(DISTINCT p.id) AS pids "
-            "RETURN n." + id_prop + ", claim_degree, pids, n.createdAt"
+            "RETURN " + key_expr + ", claim_degree, pids, n.createdAt"
         )
     else:
         # #16596 P2: under an active caller-visibility scope, count ONLY
         # caller-visible inbound `about*` / `extra_preds` edges and average
         # belief strictly across those visible claims so hidden claims cannot
         # inflate claim_degree, confidence, ep_state, or entity ranking score.
-        _src_id_col = ", n.id" if label == "Source" else ""
+        _src_id_col = ", n.id" if label == "Source" and id_prop == "url" else ""
         cypher = (
-            "MATCH (n:" + label + ") WHERE n." + id_prop + " IN $ids "
+            "MATCH (n:" + label + ") WHERE " + key_expr + " IN $ids "
             "WITH n "
             "OPTIONAL MATCH (p)-[a:" + preds + "]->(n) "
             f"  WHERE {epistemic_disjunction('p')} AND p.id IS NOT NULL "
             "WITH n, collect(p.id) AS edge_pids "
-            "RETURN n." + id_prop + ", edge_pids, n.createdAt" + _src_id_col
+            "RETURN " + key_expr + ", edge_pids, n.createdAt" + _src_id_col
         )
     raw_rows = projection.g.query(cypher, params={"ids": ids}).result_set
+    if label == "Source" and id_prop == "url":
+        # Legacy callers have only URLs. An ambiguous URL has no signal
+        # owner, even when one of the siblings is visible.
+        from collections import Counter
+
+        counts = Counter(row[0] for row in raw_rows)
+        raw_rows = [row for row in raw_rows if counts[row[0]] == 1]
     entity_visible_map: dict[str, bool] = {}
     if vis is None:
         rows = raw_rows
@@ -1957,6 +1994,8 @@ def fetch_entity_signals(projection, ids: list[str], *, entity_type: str,
             edge_pids = raw_row[1] or ()
             created = raw_row[2] if len(raw_row) > 2 else None
             alt_id = raw_row[3] if len(raw_row) > 3 else None
+            if label == "Source" and aliases is not None:
+                alt_id = aliases.get(eid)
             entity_visible = is_id_visible(eid, vis) or (
                 alt_id is not None and is_id_visible(alt_id, vis)
             )
@@ -1974,7 +2013,8 @@ def fetch_entity_signals(projection, ids: list[str], *, entity_type: str,
                 created,
             ])
     all_pids = sorted({pid for row in rows for pid in (row[2] or ()) if pid})
-    point_sigs = point_signals(all_pids) if all_pids else {}
+    with ep_visibility_scope(vis) if aliases is not None else nullcontext():
+        point_sigs = point_signals(all_pids) if all_pids else {}
     entity_pids_map = {row[0]: list(row[2] or ()) for row in rows}
     fetched_ids = [row[0] for row in rows]
     grounding_inputs = (
@@ -1982,7 +2022,8 @@ def fetch_entity_signals(projection, ids: list[str], *, entity_type: str,
             projection,
             fetched_ids,
             label=label,
-            id_prop=id_prop,
+            key_expr=key_expr,
+            source_aliases=aliases if label == "Source" else None,
             entity_pids=entity_pids_map,
             entity_visible=entity_visible_map,
             vis=vis,
@@ -2038,16 +2079,31 @@ def fetch_entity_signals(projection, ids: list[str], *, entity_type: str,
     return out
 
 
-# In-context adapters can copy or reorder the batch. A worker thread receives
-# the batch itself but may have inherited a different context. Keep the binding
-# off the public result dictionaries and off the shared projection.
+# A ranker can copy the rows into an ordinary list and forward a subset
+# to a worker without the caller's context. Carry the binding on each
+# internal key, preserving its equality and hash for score lookups.
+class _PhysicalSourceId(str):
+    pass
+
+
+class _SourceStubId(int):
+    pass
+
+
 class _SignalBinding:
-    def __init__(self, projection, ids, snapshots):
+    def __init__(self, projection, ids, snapshots, *, source_aliases=None):
         self.projection_id = id(projection)
+        self.source_aliases = source_aliases
+        self.source_visible_ids = resolve_visible_ids() if source_aliases is not None else None
         self.ids = frozenset(ids)
         self.rebound = ids if isinstance(ids, _SignalBatch) else None
         self.snapshots = (None if snapshots is None else
                           {pid: snapshots[pid] for pid in self.ids if pid in snapshots})
+
+    def source_key(self, key):
+        tagged = _SourceStubId(key) if isinstance(key, int) else _PhysicalSourceId(key)
+        tagged.binding = self
+        return tagged
 
     def __deepcopy__(self, memo):
         # All copies must expire together when the SDK call ends.
@@ -2064,14 +2120,37 @@ class _SignalBatch(list):
         self.binding = binding
 
 
+def _signal_binding(projection, ids):
+    # Forwarding rankers can copy the batch in this context. A worker can
+    # instead receive the original batch with an unrelated inherited context.
+    binding = _point_signal_context.get()
+    if ids and isinstance(ids[0], (_PhysicalSourceId, _SourceStubId)):
+        binding = ids[0].binding
+        if (binding.projection_id != id(projection)
+                or any(getattr(key, "binding", None) is not binding for key in ids)):
+            raise ValueError("Source signals require one search batch and projection")
+    elif isinstance(ids, _SignalBatch) and (binding is None or binding.rebound is not ids):
+        binding = ids.binding
+    if binding is None or binding.projection_id != id(projection):
+        return None
+    # Source adapters can forward a shorter page. Point snapshots still
+    # require the exact batch for which the SDK fetched them.
+    if binding.source_aliases is not None:
+        return binding if binding.ids.issuperset(ids) else None
+    return binding if binding.ids == frozenset(ids) else None
+
+
 @contextmanager
-def _point_signal_scope(projection, ids, snapshots):
-    binding = _SignalBinding(projection, ids, snapshots)
+def _point_signal_scope(projection, ids, snapshots, *, source_aliases=None):
+    binding = _SignalBinding(projection, ids, snapshots, source_aliases=source_aliases)
     token = _point_signal_context.set(binding)
     try:
         yield binding
     finally:
         binding.snapshots = None
+        if binding.source_aliases is not None:
+            binding.source_aliases = {}  # expire grants, retain physical-key semantics
+            binding.source_visible_ids = frozenset()
         binding.rebound = None
         _point_signal_context.reset(token)
 
@@ -2546,15 +2625,8 @@ class GraphRanker:
             now=self._now())
 
     def _fetch_point_signals(self, ids: list[str]) -> dict[str, dict]:
-        binding = _point_signal_context.get()
-        # A reused worker may still have the first call's context. Prefer
-        # this batch unless a nested scope explicitly rebound this very list.
-        if isinstance(ids, _SignalBatch) and (binding is None or binding.rebound is not ids):
-            binding = ids.binding
-        snapshots = None
-        if (binding is not None and binding.projection_id == id(self.projection)
-                and binding.ids == frozenset(ids)):
-            snapshots = binding.snapshots
+        binding = _signal_binding(self.projection, ids)
+        snapshots = binding.snapshots if binding is not None else None
         if snapshots is not None:
             # A late refill cannot inform a record-only result.
             ids = [pid for pid in ids if pid in snapshots]

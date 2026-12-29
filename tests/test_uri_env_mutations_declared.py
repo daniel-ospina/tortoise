@@ -185,6 +185,12 @@ DELIBERATE_URI_MUTATIONS: dict[str, list[str]] = {
         r'monkeypatch\.delenv\(\s*"TORTOISE_DB_URI"',
     ],
 
+    # #17654: cold_sdk needs the DELIBERATE_EMBEDDED_LANE for real BM25
+    # over an isolated store. An ambient Docker URI redirects that store.
+    "test_17654_record_lexical_cold_search.py": [
+        r'monkeypatch\.delenv\(\s*"TORTOISE_DB_URI", raising=False\)',
+    ],
+
     # #13989: the eviction-arming measurement's two shim cases build a service with
     # NO database reachable so the arming decision is isolated from lane state —
     # an ambient URI would let the shard resolve a server graph and the arming
