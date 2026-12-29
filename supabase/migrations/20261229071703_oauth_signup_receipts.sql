@@ -14,8 +14,11 @@ GRANT SELECT, DELETE ON public.oauth_signup_receipts TO service_role;
 
 CREATE SCHEMA IF NOT EXISTS private;
 
+-- The migration's SET LOCAL expires at COMMIT. Bound each trigger's lock
+-- waits at runtime so its exception handler can drop telemetry on 55P03
+-- before the caller's statement timeout cancels the auth write.
 CREATE OR REPLACE FUNCTION private.record_oauth_signup() RETURNS trigger
-LANGUAGE plpgsql SECURITY DEFINER SET search_path = ''
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = '' SET lock_timeout = '50ms'
 AS $$
 BEGIN
     INSERT INTO public.oauth_signup_receipts (user_id, provider)
@@ -29,7 +32,7 @@ END;
 $$;
 
 CREATE OR REPLACE FUNCTION private.bind_oauth_signup_session() RETURNS trigger
-LANGUAGE plpgsql SECURITY DEFINER SET search_path = ''
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = '' SET lock_timeout = '50ms'
 AS $$
 BEGIN
     -- GoTrue inserts the session before advancing last_sign_in_at. The null

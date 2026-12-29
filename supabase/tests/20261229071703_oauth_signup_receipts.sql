@@ -8,6 +8,10 @@ DECLARE
     sid uuid := gen_random_uuid();
     got text;
 BEGIN
+    IF NOT EXISTS (SELECT FROM pg_class
+                    WHERE oid = 'public.oauth_signup_receipts'::regclass AND relrowsecurity) THEN
+        RAISE EXCEPTION 'signup receipt RLS disabled';
+    END IF;
     IF has_table_privilege('anon', 'public.oauth_signup_receipts', 'SELECT, INSERT, UPDATE, DELETE')
        OR has_table_privilege('authenticated', 'public.oauth_signup_receipts', 'SELECT, INSERT, UPDATE, DELETE')
        OR has_table_privilege('service_role', 'public.oauth_signup_receipts', 'INSERT, UPDATE') THEN

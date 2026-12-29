@@ -1612,10 +1612,13 @@
     // by the banner. Wrapped in try/catch (#527): a stub/analytics throw
     // must never abort the signup success path. /auth/signup rejects duplicate
     // accounts and returns a user id on success without exposing identities.
+    function hasSignupId(user) {
+      return typeof user?.id === "string" && user.id.trim().length > 0;
+    }
+
     function pushSignupEvents(user) {
       try {
-        if (typeof user?.id === "string" && user.id.trim() &&
-            window.posthog && window.consentState?.() === "granted") {
+        if (hasSignupId(user) && window.posthog && window.consentState?.() === "granted") {
           window.posthog.identify(user.id);
           window.posthog.capture("user_signed_up", { provider: "email" });
         }
@@ -1709,7 +1712,8 @@
           // reports `accountCreated`, the account EXISTS and only the session
           // could not be established — a plain "try again" there would send the
           // user to retry and hit "already exists". Say what happened instead.
-          if (payload.accountCreated) {
+          if (payload.accountCreated === true) {
+            if (hasSignupId(payload.user)) pushSignupEvents(payload.user);
             showError(payload.message || "Your account was created, but we couldn't sign you in automatically. Please sign in with your email and password.");
             return;
           }

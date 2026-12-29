@@ -8,7 +8,7 @@ import { JSDOM, VirtualConsole } from 'jsdom'
 
 const page = readFileSync(new URL('../public/signup.html', import.meta.url), 'utf8')
 
-async function submit({ consent, login = false, status = 200, data = { user: { id: 'u1' } } }) {
+async function submit({ consent, login = false, status = 200, data = { user: { id: 'u1' } }, conversions }) {
   const calls = []
   const requests = []
   const { window } = new JSDOM(page, {
@@ -17,6 +17,7 @@ async function submit({ consent, login = false, status = 200, data = { user: { i
     virtualConsole: new VirtualConsole(),
   })
   try {
+    if (conversions) window.dataLayer = conversions
     if (consent) window.consentState = () => consent
     window.posthog = {
       identify: id => calls.push(['identify', id]),
@@ -43,6 +44,30 @@ test('email signup identifies the BFF user without identities only with consent'
   for (const consent of ['denied', undefined]) assert.deepEqual(await submit({ consent }), [])
   assert.deepEqual(await submit({ consent: 'granted', data: { confirmationRequired: true } }), [])
   assert.deepEqual(await submit({ consent: 'granted', status: 400 }), [])
+})
+
+for (const error of ['session_unavailable', 'session_store_unavailable']) {
+  test(`confirmed email signup with ${error} tracks once with consent`, async () => {
+    const data = { error, accountCreated: true, confirmationRequired: false, user: { id: 'u1' } }
+    assert.deepEqual(await submit({ consent: 'granted', status: 503, data }), [
+      ['identify', 'u1'], ['user_signed_up', { provider: 'email' }],
+    ])
+    assert.deepEqual(await submit({ consent: 'denied', status: 503, data }), [])
+  })
+}
+
+test('503 without explicit creation and a valid user ID emits no signup events', async () => {
+  const error = 'session_store_unavailable'
+  for (const data of [
+    { error }, { error, user: { id: 'u1' } },
+    { error, accountCreated: 'true', user: { id: 'u1' } },
+    { error, accountCreated: true, user: {} },
+    { error, accountCreated: true, user: { id: '  ' } },
+  ]) {
+    const conversions = []
+    assert.deepEqual(await submit({ consent: 'granted', status: 503, data, conversions }), [])
+    assert.deepEqual(conversions, [])
+  }
 })
 
 test('returning password login never tracks a signup', async () => {
