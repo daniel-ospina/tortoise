@@ -2227,8 +2227,17 @@ class BackupWatcher:
         try:
             # VmHWM and ru_maxrss stay high even after a transient burst is freed.
             lines = _PROCESS_STATUS.read_text(encoding="utf-8", errors="replace").splitlines()
-            rss = next(int(line.split()[1]) for line in lines if line.startswith("VmRSS:"))
-        except (OSError, StopIteration, IndexError, ValueError):
+            parts = next(line.split() for line in lines if line.startswith("VmRSS:"))
+            if not (
+                len(parts) == 3
+                and parts[0] == "VmRSS:"
+                and parts[1].isascii()
+                and parts[1].isdigit()
+                and parts[2] == "kB"
+            ):
+                return
+            rss = int(parts[1])
+        except (OSError, StopIteration, ValueError):
             logger.debug("Current process RSS unavailable", exc_info=True)
             return
         if self._rss_baseline is None:

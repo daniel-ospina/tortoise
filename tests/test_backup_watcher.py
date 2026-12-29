@@ -471,6 +471,42 @@ def test_watcher_tracks_current_rss_across_peaks_and_missing_samples(monkeypatch
     assert "64.0" in alerts[0]
 
 
+@pytest.mark.parametrize(
+    "invalid",
+    [
+        "VmRSS: -60000 kB",
+        "VmRSS: +90000 kB",
+        "VmRSS: ９００００ kB",
+        "VmRSS: 90_000 kB",
+        "VmRSS: 90000.0 kB",
+        "VmRSS: 90000 MB",
+        "VmRSS: 90000",
+        "VmRSS: 90000 kB extra",
+        "VmRSS:other 90000 kB",
+        "VmRSS:",
+    ],
+)
+def test_watcher_skips_invalid_rss(invalid, monkeypatch, caplog, tmp_path):
+    watcher = _watcher(MemoryStorage(), _Channels())
+    status = tmp_path / "status"
+    monkeypatch.setattr("tortoise.backup_watcher._PROCESS_STATUS", status)
+    for sample in (invalid, "VmRSS:\t10000 kB", invalid):
+        status.write_text(sample, encoding="utf-8")
+        watcher._check_memory()
+    assert watcher._rss_baseline == 10000
+    assert not any("RSS growth" in msg for msg in caplog.messages)
+
+
+def test_watcher_alerts_only_above_rss_threshold(monkeypatch, caplog, tmp_path):
+    watcher = _watcher(MemoryStorage(), _Channels())
+    status = tmp_path / "status"
+    monkeypatch.setattr("tortoise.backup_watcher._PROCESS_STATUS", status)
+    for rss, expected_alerts in ((0, 0), (50000, 0), (50001, 1)):
+        status.write_text(f"VmRSS: {rss} kB", encoding="utf-8")
+        watcher._check_memory()
+        assert sum("RSS growth" in msg for msg in caplog.messages) == expected_alerts
+
+
 def test_watcher_opens_stale_incident_and_resolves():
     ch = _Channels()
     storage = MemoryStorage()
