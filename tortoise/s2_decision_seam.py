@@ -134,7 +134,9 @@ import http.client
 import json
 import math
 import os
+import re
 import time
+import unicodedata
 import urllib.error
 import urllib.request
 from collections.abc import Callable, Mapping, Sequence
@@ -2760,6 +2762,30 @@ def search_relevance_cutoff(threshold: float | None = None) -> float:
     if not math.isfinite(val) or not (0.0 <= val <= max_level):
         return DEFAULT_RELEVANCE_CUTOFF
     return val
+
+
+def exact_relevance_passage(query: str, fields: Sequence[str]) -> str | None:
+    """Keep the whole literal in one scoring window, without joining across fields."""
+    literal = " ".join(query.split())
+    if not literal or len(literal) > ITEM_MAX:
+        return None
+    pattern = re.compile(r"(?<!\w)" + re.escape(literal) + r"(?!\w)", re.IGNORECASE)
+    for field in fields:
+        flat = " ".join(field.split())
+        pos = 0
+        while match := pattern.search(flat, pos):
+            # A rejected occurrence can overlap the next valid literal.
+            pos = match.start() + 1
+            # Python's \w omits combining marks, which also continue a word.
+            if match.start() and unicodedata.category(flat[match.start() - 1]).startswith("M"):
+                continue
+            if match.end() < len(flat) and unicodedata.category(flat[match.end()]).startswith("M"):
+                continue
+            if match.end() <= ITEM_MAX:
+                return flat[:ITEM_MAX]
+            start = min(match.start() - (ITEM_MAX - len(literal)) // 2, len(flat) - ITEM_MAX)
+            return flat[start:start + ITEM_MAX]
+    return None
 
 
 def score_relevance(

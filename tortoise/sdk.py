@@ -17166,7 +17166,10 @@ def _filter_scoped_entity_search_ids(
         quote = props.get("quote") if label == "Point" else None
         raw_allowed = record_quote_permissions.get(eid)
         if quote and raw_allowed is None:
-            raw_allowed = "quote" in strip_raw_source_fields(props)
+            # Unknown item Space must not inherit the request's target Space.
+            space = (props.get("scope_id") or props.get("space_id")
+                     or props.get("scopeId") or props.get("spaceId") or "")
+            raw_allowed = "quote" in strip_raw_source_fields(props, space_id=space)
         if quote and raw_allowed and visible_quotes is not None:
             visible_quotes[eid] = quote
         # Kind-only enumeration still needs the per-Point quote decision.
@@ -71995,6 +71998,12 @@ class TortoiseSDK:
         _visible_quotes = {} if entity_type == "point" and frame and not frame.allow_raw_sources else None
         _check_visibility = _vis_ids is not None or _visible_quotes is not None
 
+        def verified_quote(pid, props):
+            # Scoring and hydration must agree on the exact value verified
+            # against the record binding, even if stored Space props are stale.
+            quote = props.get("quote", "")
+            return quote if _visible_quotes is None or quote == _visible_quotes.get(pid) else ""
+
         def scoped_point_ids(ids, *, expansion_terms=None):
             ids = [pid for pid in ids if _is_id_visible(pid, _vis_ids)]
             if not ids:
@@ -72202,8 +72211,22 @@ class TortoiseSDK:
 
         entity_data: dict[str, dict] = {}
         point_filter_failed = False
-        # A short unfiltered read may skip the prefilter. Only a successful
-        # lookup can establish which resident IDs need no further checks.
+        _relevance_requested = (
+            _rel_filter_armed
+            and not ended_scope
+            and not is_full_scan
+            and order_by == "relevance"
+            and not _recency_applied
+            and bool(query and isinstance(query, str) and query.strip())
+        )
+        if _relevance_requested:
+            from .s2_decision_seam import search_relevance_filter_enabled
+
+            _relevance_requested = search_relevance_filter_enabled()
+
+        # Even on short pages, only a completed prefilter can authorize
+        # record evidence. The scorer's text lookup omits withheld residents.
+        eligible_cold_ids: set[str] = set()
         resident: set[str] = set()
         _vt_intent = None
         if (query and _valid_time_rerank and result_ids
@@ -72216,7 +72239,7 @@ class TortoiseSDK:
         if (_record_points and result_ids
                 and (_has_kind_filter or exclude_turn_echo_session or claim_class is not None
                      or exclude_status or len(result_ids) > limit or _truncation_out is not None
-                     or rank_windows)):
+                     or rank_windows or _relevance_requested)):
             # An update to a resident Point may be newer than the journal.
             # Check the same row before paging, including on graph fallback.
             try:
@@ -72251,7 +72274,8 @@ class TortoiseSDK:
                 cold = [pid for pid in result_ids if pid not in resident]
                 # The unfiltered resident scan includes hybrids, so no id in
                 # cold needs a second label lookup before this prefilter.
-                allowed |= set(eligible_cold_points(cold))
+                eligible_cold_ids = set(eligible_cold_points(cold))
+                allowed |= eligible_cold_ids
                 result_ids = [pid for pid in result_ids if pid in allowed]
             except Exception:
                 point_filter_failed = True
@@ -72883,15 +72907,7 @@ class TortoiseSDK:
         #      `TORTOISE_SEARCH_RELEVANCE_FILTER=1`; POST /v1/context, capture
         #      priors, ask_lane, and internal callers stay zero-LLM.
         _rel_filter_ran = False
-        if (
-            _rel_filter_armed
-            and not ended_scope
-            and not is_full_scan
-            and order_by == "relevance"
-            and not _recency_applied
-            and bool(query and isinstance(query, str) and query.strip())
-            and result_ids
-        ):
+        if _relevance_requested and result_ids:
             from .monitoring import (
                 CONTROL_PLANE_READ_TIMEOUT_S as _READ_OFFLOAD_TIMEOUT_S,
             )
@@ -72899,6 +72915,7 @@ class TortoiseSDK:
             from .s2_decision_seam import (
                 SEARCH_RELEVANCE_TIMEOUT as _REL_TIMEOUT,
             )
+            from .s2_decision_seam import exact_relevance_passage
             from .s2_decision_seam import (
                 filter_off_topic_docs as _filter_off_topic_docs,
             )
@@ -72906,17 +72923,28 @@ class TortoiseSDK:
                 search_relevance_cutoff as _rel_cutoff,
             )
             from .s2_decision_seam import (
-                search_relevance_filter_enabled as _rel_filter_enabled,
-            )
-            from .s2_decision_seam import (
                 search_relevance_pool_width as _rel_pool_width,
             )
 
-            def _cold_hit_text(props: dict | None) -> str:
+            def _exact_point_passage(pid: str) -> str | None:
+                from .entity_visibility import filter_scoped_entity_payload
+                from .sparse import POINT_INDEX_TEXT_FIELDS, index_text
+
+                props = _hit_props[pid]
+                if props.get("quote"):
+                    props = {**props, "quote": verified_quote(pid, props)}
+                if _vis_ids is not None:
+                    props = filter_scoped_entity_payload(props, visible_ids=_vis_ids, entity=True)
+                return exact_relevance_passage(
+                    query, [index_text(props.get(field)) for field in POINT_INDEX_TEXT_FIELDS],
+                )
+
+            def _cold_hit_text(pid: str) -> str:
+                props = _hit_props.get(pid)
                 if not props:
                     return ""
                 if entity_type == "point":
-                    return str(props.get("content") or "")
+                    return _exact_point_passage(pid) or str(props.get("content") or "")
                 if entity_type == "event":
                     return str(props.get("name") or "").strip() or str(props.get("subject") or "")
                 if entity_type in ("source", "document"):
@@ -72925,7 +72953,9 @@ class TortoiseSDK:
                     return str(props.get("name") or "")
                 return str(props.get("content") or "")
 
-            if _rel_filter_enabled():
+            # A failed prefilter cannot authorize scoring. Hydration still
+            # rechecks the original candidates before returning the page.
+            if not point_filter_failed:
                 _rel_timeout = _REL_TIMEOUT
                 _stages = _current_read_stages()
                 if _stages is not None:
@@ -72949,12 +72979,33 @@ class TortoiseSDK:
                     _pre_rel_len = len(result_ids)
                     _rel_pool_n = _rel_pool_width(limit)
                     _rel_ids = result_ids[:_rel_pool_n]
+                    # #17664: give exact cold lexical hits a scoring opportunity within
+                    # the same budget. Keep the fused list intact for fail-open reads.
+                    if eligible_cold_ids and _pre_rel_len > _rel_pool_n:
+                        _fts_ids = {pid for pid, _ in raw_results.get("fts", ())}
+                        _vec_ids = {pid for pid, _ in raw_results.get("vector", ())}
+                        _other_ids = {pid for leg, rows in raw_results.items()
+                                      if leg not in ("fts", "vector") for pid, _ in rows}
+                        _vector_only = _vec_ids - _fts_ids - _other_ids
+                        _lexical_only_ids = (eligible_cold_ids & _fts_ids) - _vec_ids - _other_ids
+                        _replaceable = [pid for pid in _rel_ids if pid in _vector_only]
+                        _slots = min(limit, len(_replaceable))
+                        _extras = []
+                        for pid in result_ids[_rel_pool_n:]:
+                            if len(_extras) >= _slots:
+                                break
+                            if (pid in _lexical_only_ids
+                                    and pid in _hit_props and _exact_point_passage(pid)):
+                                _extras.append(pid)
+                        if _extras:
+                            _displaced = set(_replaceable[-len(_extras):])
+                            _rel_ids = [pid for pid in _rel_ids if pid not in _displaced] + _extras
                     if named_entity:
                         _rel_texts: dict[str, str] = {}
                         for pid in _rel_ids:
                             _etext = (
                                 (entity_data.get(pid) or {}).get("content")
-                                or _cold_hit_text(_hit_props.get(pid))
+                                or _cold_hit_text(pid)
                             )
                             if _etext and str(_etext).strip():
                                 _rel_texts[pid] = str(_etext)
@@ -72966,7 +73017,7 @@ class TortoiseSDK:
                         if _rel_cold and _record_entities:
                             load_cold_props(_rel_cold)
                             for _cpid in _rel_cold:
-                                _ctext = _cold_hit_text(_hit_props.get(_cpid))
+                                _ctext = _cold_hit_text(_cpid)
                                 if _ctext and _ctext.strip():
                                     _rel_texts[_cpid] = _ctext
                     else:
@@ -72975,13 +73026,17 @@ class TortoiseSDK:
                             **({"kinds": expanded_kinds} if _record_entities and expanded_kinds else {}),
                             **({"kind_concept_ids": _filter_kcids} if _record_entities and _filter_kcids else {}),
                         )
-                        _rel_cold = [
-                            pid for pid in _rel_ids
-                            if not (_rel_texts.get(pid) or "").strip()
-                        ]
+                        if entity_type == "point":
+                            # A blank resident Point still supersedes its older record.
+                            _rel_cold = [pid for pid in _rel_ids if pid in eligible_cold_ids and pid not in _rel_texts]
+                        else:
+                            _rel_cold = [
+                                pid for pid in _rel_ids
+                                if not (_rel_texts.get(pid) or "").strip()
+                            ]
                         if _rel_cold:
                             for _cpid in _rel_cold:
-                                _ctext = _cold_hit_text(_hit_props.get(_cpid))
+                                _ctext = _cold_hit_text(_cpid)
                                 if _ctext and _ctext.strip():
                                     _rel_texts[_cpid] = _ctext
                             _still_cold = [
@@ -72995,7 +73050,7 @@ class TortoiseSDK:
                             ):
                                 load_cold_props(_still_cold)
                                 for _cpid in _still_cold:
-                                    _ctext = _cold_hit_text(_hit_props.get(_cpid))
+                                    _ctext = _cold_hit_text(_cpid)
                                     if _ctext and _ctext.strip():
                                         _rel_texts[_cpid] = _ctext
                     _scorable_ids = [
@@ -73034,10 +73089,12 @@ class TortoiseSDK:
                                 _rel_calls, _rel_cost, _rel_model,
                             )
                             if status_trace is not None:
-                                status_trace.append(_trace_entry(
-                                    "relevance_filter", ran=True, degraded=False,
-                                    reason="ok", count=len(result_ids),
-                                ))
+                                status_trace.append({
+                                    **_trace_entry("relevance_filter", ran=True, degraded=False,
+                                                   reason="ok", count=len(result_ids)),
+                                    "pool_excluded": _pre_rel_len - len(_rel_ids),
+                                    "rejected": len(_scorable_ids) - len(result_ids),
+                                })
                         else:
                             _rel_reason = str(_rel_stats.get("degraded_reason") or "unavailable")
                             _logger.info(
@@ -73702,6 +73759,8 @@ class TortoiseSDK:
                 # re-captured and ``_FROZEN_CHUNKS`` updated under that
                 # module's own "documented, reviewed content change" clause —
                 # #3804 is that record.
+                from .ep_visibility import is_raw_source_allowed
+
                 _prov = search_provenance_enabled()
                 _prov_cols = ", n.extractedFrom, n.createdAt" if _prov else ""
                 # #8658: the verbatim provenance columns Slice A (#2683) and the
@@ -73732,7 +73791,9 @@ class TortoiseSDK:
                             "coalesce(n.has_answer, false), n.sessionId, "
                             "n.session_id, sess.id" + _prov_cols
                             + ", n.quote, n.source_turn_id, n.span_start, n.span_end"
-                            + _lifecycle_cols + f", {_POINT_IDENTITY}, labels(n)")
+                            + _lifecycle_cols
+                            + ", head([s IN [n.scope_id, n.space_id, n.scopeId, n.spaceId] WHERE s <> ''])"
+                            + f", {_POINT_IDENTITY}, labels(n)")
                     )
                     params = {"ids": ids, "publishable_labels": sorted(PUBLISHABLE_PAYLOAD_LABELS)}
                     rows = _point_query_rows(_gq, statement, params, bounded=_record_points)
@@ -73846,7 +73907,8 @@ class TortoiseSDK:
                     # / packages exactly as it did before. ``span_start == 0``
                     # is a real address — presence, never truthiness.
                     _quote = (row[_prov_q] or "") if len(row) > _prov_q else ""
-                    if _quote:
+                    # The Space immediately precedes the physical Point identity.
+                    if _quote and is_raw_source_allowed(row[-2] or ""):
                         entity_data[pid]["quote"] = _quote
                     _turn = (row[_prov_q + 1]
                              if len(row) > _prov_q + 1 else None)
@@ -74427,8 +74489,7 @@ class TortoiseSDK:
                 # #8658: the Point's verbatim provenance when the fetch found
                 # it — absent keys ⇒ the dataclass defaults ⇒ ``to_dict`` emits
                 # nothing, so an unprovenanced hit is byte-identical.
-                quote=(pt.get("quote", "") if _visible_quotes is None
-                       or pt.get("quote") == _visible_quotes.get(pid) else ""),
+                quote=verified_quote(pid, pt),
                 source_turn_id=pt.get("source_turn_id"),
                 span_start=pt.get("span_start"),
                 span_end=pt.get("span_end"),
