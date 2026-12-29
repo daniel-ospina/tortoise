@@ -6,6 +6,8 @@ import re
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
+
 from tortoise import record_lexical as rl
 from tortoise import record_projection as rp
 
@@ -253,7 +255,12 @@ def test_backfill_point_search_tsv_script_is_importable_and_batched() -> None:
     assert "coalesce(p.props->>'_aliastext', '')" in norm_sql
 
 
-def test_record_lexical_object_uses_candidate_postfold_never_whole_table_prefetch(monkeypatch) -> None:
+@pytest.mark.parametrize("cancel_at,second_exact", [
+    (None, True), ("backfill", True), ("backfill", False), ("refill", False),
+])
+def test_record_lexical_object_uses_candidate_postfold_never_whole_table_prefetch(
+    monkeypatch, cancel_at, second_exact,
+) -> None:
     """`record_lexical.text_search('object', ...)` must NEVER call whole-table
     `_folded_terminal_keys` (which overflows on live-v4's 43k+ objects); instead
     it runs `record_lexical_search_object` first, folds ONLY returned candidate
@@ -270,10 +277,16 @@ def test_record_lexical_object_uses_candidate_postfold_never_whole_table_prefetc
     monkeypatch.setattr(record_vector, "_FOLDED_CANDIDATE_MIN_WINDOW", 2)
     monkeypatch.setattr(record_vector, "_FOLDED_CANDIDATE_OVERFETCH", 1)
 
+    elapsed = 0.0
+    clock = SimpleNamespace(monotonic=lambda: elapsed)
+    monkeypatch.setattr(rl, "time", clock)
+    monkeypatch.setattr(record_vector, "time", clock)
     rpc_calls: list[tuple] = []
     fold_batches: list[list[str]] = []
+    transaction: list[str] = []
 
-    def _fake_candidate_fold(_conn, _cur, _scope, _et, candidate_ids, _excl, *, folded_props=None, **_kw):
+    def _fake_candidate_fold(_conn, _cur, _scope, _et, candidate_ids, _excl, *, folded_props=None, arm):
+        arm.guard()
         fold_batches.append(list(candidate_ids))
         if folded_props is not None:
             for cid in candidate_ids:
@@ -287,15 +300,26 @@ def test_record_lexical_object_uses_candidate_postfold_never_whole_table_prefetc
             self._rows = []
 
         def execute(self, sql, params=()):
+            nonlocal elapsed
+            if "SAVEPOINT" in sql:
+                transaction.append(sql)
+                return
             assert "record_lexical_search_object" in sql
             rpc_calls.append(tuple(params))
             ex = set(params[4] or ())
             if not ex:
-                # Round 1 fills window=2 with 1 dead + 1 live -> triggers round 2
-                self._rows = [("dead-1", 0.9, "2026-12-23"), ("live-1", 0.8, "2026-12-23")]
+                # Leave room for expansion even if both pages have a live exact hit.
+                self._rows = [("dead-1", 0.9, "2026-12-23"), ("live-1", 0.8, "2026-12-23"),
+                              ("dead-2", 0.75, "2026-12-23")]
             else:
-                assert ex == {"dead-1", "live-1"}
-                self._rows = [("live-2", 0.7, "2026-12-23")]
+                assert ex == {"dead-1", "live-1", "dead-2"}
+                if cancel_at == "refill" or (params[2] and cancel_at == "backfill"):
+                    bound = re.search(r"SET LOCAL statement_timeout = (\d+)", sql)
+                    elapsed += int(bound[1]) / 1000 if bound else 1.5
+                    cancelled = TimeoutError("second round cancelled")
+                    cancelled.pgcode = "57014"
+                    raise cancelled
+                self._rows = [("live-2", 0.7, "2026-12-23")] if second_exact else []
 
         def fetchall(self):
             return list(self._rows)
@@ -317,15 +341,33 @@ def test_record_lexical_object_uses_candidate_postfold_never_whole_table_prefetc
     monkeypatch.setattr(record_projection, "scope_connection", lambda conn, _org: conn.cursor())
 
     hit_props: dict[str, dict] = {}
+    trace = []
     out = rl.text_search(
-        scope, "object", "permissions architecture", 2,
-        record_dsn="postgresql://test", hit_props=hit_props,
+        scope, "object", "permissions architecture", 3,
+        record_dsn="postgresql://test", hit_props=hit_props, timeout_ms=1500, status_trace=trace,
     )
-    assert out == [("live-1", 0.8), ("live-2", 0.7)]
-    assert len(rpc_calls) == 2
-    assert fold_batches == [["dead-1", "live-1"], ["live-2"]]
+    assert out == [("live-1", 0.8)] + ([("live-2", 0.7)] if second_exact else [])
+    assert [entry["reason"] for entry in trace] == (
+        ["record_text_expansion_incomplete"] if cancel_at else [])
+    if cancel_at:
+        assert 0 < elapsed <= 0.8  # 600 ms for arm.guard() plus 100 ms to clean up
+    if cancel_at == "refill":
+        assert len(rpc_calls) == 2 and rpc_calls[1][2] is None
+        assert set(hit_props) == {"live-1"}
+        assert not transaction
+        return
+    first, refill, backfill = rpc_calls
+    assert first[2] is None and refill[2] is None
+    assert set(backfill[2]) == {"permissions", "architecture"}
+    assert refill[4] == backfill[4] == ["dead-1", "live-1", "dead-2"]
+    assert transaction == [
+        "SAVEPOINT lexical_backfill",
+        "ROLLBACK TO SAVEPOINT lexical_backfill; RELEASE SAVEPOINT lexical_backfill",
+    ]
+    assert fold_batches == [["dead-1", "live-1", "dead-2"]] + ([["live-2"]] if second_exact else [])
     assert hit_props["live-1"]["status"] == "live"
-    assert hit_props["live-2"]["status"] == "live"
+    if second_exact:
+        assert hit_props["live-2"]["status"] == "live"
 
 
 def test_record_lexical_event_uses_candidate_pk_postfilter_never_whole_table_scan(monkeypatch) -> None:
@@ -382,7 +424,12 @@ def test_record_lexical_event_uses_candidate_pk_postfilter_never_whole_table_sca
         record_dsn="postgresql://test",
     )
     assert out == [("ev-live-alias", 0.85)]
-    assert len(seen_sql) == 2
+    exact, status, savepoint, expanded, rollback = seen_sql
+    assert savepoint[0].startswith("SAVEPOINT ")
+    assert rollback[0].startswith("ROLLBACK TO SAVEPOINT ")
+    assert exact[1][2] is None
+    assert set(expanded[1][2]) == {"permissions", "decision"}
+    assert "t.node_key = ANY(%s)" in status[0]
 
 
 def test_record_vector_count_gives_single_aggregate_half_budget_reserve(monkeypatch) -> None:
