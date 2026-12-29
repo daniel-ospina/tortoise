@@ -1,5 +1,3 @@
-<!-- research-path: https://github.com/daniel-ospina/tortoise/issues/17750#issuecomment-8181343012 -->
-<!-- plan-review: cycles=3, status=clean, version=2.3.0 -->
 ---
 title: "Parse each package module once per record wiring check"
 type: engineering
@@ -8,6 +6,9 @@ doc_status: live
 created: 2026-12-29
 subjects.team: epistemic-team
 ---
+
+<!-- research-path: https://github.com/daniel-ospina/tortoise/issues/17750#issuecomment-8181343012 -->
+<!-- plan-review: cycles=3, status=clean, version=2.3.0 -->
 
 # Parse each package module once per record wiring check
 
@@ -39,6 +40,7 @@ subjects.team: epistemic-team
 ### Task 1 — Single shared package scan
 
 **Files:**
+
 - Modify: `tools/record_wiring_check.py`
 - Test: `tests/test_9078_record_written_by_production_path.py`, `tests/test_14002_record_only_journal.py`
 
@@ -51,14 +53,17 @@ subjects.team: epistemic-team
 7. Run the targeted affected tests with durations, the full `record_wiring_check.py` invocation, the capstone D3 static leg, and the armed `test-record-postgres` first invocation against disposable Postgres to prove completion, zero skips and unchanged capstone checks. Record before/after `check()` timings in the PR.
 
 ### Review Scope Contract
+
 **Class:** gate-enforcement
 **Risk surface** — what this change can break, each with the check that would catch it:
+
 - R1/T1 A shared scan drops a rule's per-module findings or the chokepoint prepend, turning a broken tree into a false WIRED → new end-to-end temp-package test asserting each rule's message and caller list flow through `check()`, new chokepoint `live_write.py` mutation through `check()`, new arming probe test, existing rule mutation tests (`test_9078`, `test_14002`, `test_13043`, `test_14860`).
 - R2/T2 A cached tree crosses `check()` calls or mutated inputs, or a scope leaks into direct public calls, serving a stale verdict or making the control/mutant legs non-independent → new two-call temp-package mutation test (WIRED then mutated door → NOT WIRED), new fresh-call parse-count assertion, new direct real-tree `find_production_callers()` after temp `check()`, existing double-`check()` stale-gap and control/mutant arming tests.
 - R3/T3 A parse/read failure is swallowed by the shared scan so CANNOT ANSWER (exit 2) is lost → new unparseable-module temp-package test and existing `parse_problems` report key.
 - R4 The measured speedup is absent or made up by weakening coverage/timeout → before/after `check()` timing and parse-count test, plus full armed first-invocation run with unchanged workflow and leg gate.
 **Threat classes** — `T1` dropped rule slice → false WIRED; `T2` stale cross-call tree or mutated-input conflation → false PASS/red; `T3` swallowed parse failure → lost CANNOT ANSWER.
 **Out of scope — must NOT be raised**:
+
 - pre-existing defects outside the diff · style/prose preference with no behaviour change
 - architectures the plan did not propose · incidental test/fixture shape
 - #14788 per-test 300s timeout; other AST-using tools; timeout changes; test deletions.
