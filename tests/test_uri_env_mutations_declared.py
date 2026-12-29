@@ -2268,17 +2268,21 @@ def _direct_environ_sites(src: str, node: ast.AST):
             return
         targets = (node.func,)
     elif isinstance(node, (ast.Assign, ast.Delete)):
-        targets = node.targets
+        # A tuple can contain a direct target alongside unrelated names.
+        targets = (
+            part
+            for target in node.targets
+            for part in ast.walk(target)
+            if isinstance(part, ast.Subscript) and isinstance(part.ctx, (ast.Store, ast.Del))
+        )
     else:
         return
 
     for target in targets:
-        if not isinstance(target, (ast.Attribute, ast.Subscript)):
-            continue
         receiver = target.value
         if not (isinstance(receiver, ast.Attribute) and receiver.attr == "environ"):
             continue
-        # Start at the target even in a chained assignment. A call ends at
+        # Start at the target even in a chained or tuple assignment. A call ends at
         # its own closing parenthesis, before any sibling expression.
         span = target if isinstance(node, ast.Delete) else node
         if isinstance(node, ast.Assign) and target is not node.targets[0]:
@@ -2404,6 +2408,7 @@ def test_landing_direct_environ_declarations(tmp_path):
         f"{pop}  # {allowed}",
         f"""os.environ.pop("TORTOISE_DB_URI", '{allowed}')""",
         f"{allowed}; {pop}",
+        'other, os.environ["TORTOISE_DB_URI"] = values',
     ):
         audit.write_text(source)
         rejected = check()
