@@ -245,7 +245,10 @@ def test_execute_embed_holds_core_goal_strips_refs_and_keeps_homonym():
         (r.get("searched_for") or "") not in ("entity 'Grow Revenue'", "entity 'Bare Goal'")
         for r in res["link_before_create"]
     )
-    assert any("S3 empty-on-nonempty (#17758)" in w for w in res["warnings"])
+    assert any(
+        "S3 empty-on-nonempty (#17758): held 3 new core:goal" in w
+        for w in res["warnings"]
+    ), res["warnings"]
     assert res["stats"]["held_entity_operators_dropped"] == 1
     assert len(payload["operators"]) == 1
     assert payload["operators"][0]["op_type"] == "IMPL"
@@ -496,3 +499,69 @@ def test_extract_session_v2_persists_empty_prior_goal_hold(monkeypatch):
     assert ("Double ARR", "core:goal") in ctrl_emitted
     assert not out_ctrl.get("resolution_held")
     assert not persisted_calls
+
+
+def test_execute_embed_preserves_existing_hold_reason_and_dedups_warning_count():
+    """#17758 Mutation R3 P2: `execute_embed` must preserve an existing keyed
+    hold's reason (never overwriting it to `HOLD_DISAMBIGUATION_FAILED`) and
+    count duplicate `core:goal` mentions once in its outage warning."""
+    search = {
+        "mode": "hosted",
+        "degraded": False,
+        "reason": "S3 empty-on-nonempty",
+        "empty_on_nonempty_graph": True,
+        "entities": [],
+        "points": [],
+        "events": [],
+        "queries_run": 12,
+        "query_coverage": {
+            "derived": {"object": 1, "subject": 0, "event": 0, "point": 0},
+            "ran": {"object": 1, "subject": 0, "event": 0, "point": 0},
+            "failed": {"object": 0, "subject": 0, "event": 0, "point": 0},
+        },
+        "query_results": {"ran": ["object:launch"], "failed": []},
+    }
+    embed_preheld = {
+        "entities": [
+            {"name": "Launch", "kind": "core:goal"},
+            {"name": "Launch", "kind": "core:goal"},
+        ],
+        "events": [],
+        "points": [],
+        "operators": [],
+        "chain_notes": [],
+        "link_before_create": [],
+    }
+    res_preheld = v2.execute_embed(
+        embed_preheld,
+        search,
+        session_id="s-17758-preheld",
+        held_entity_keys={("launch", "core:goal"): v2.HOLD_DISAMBIGUATION_UNDECIDED},
+    )
+    launch_holds = [
+        h for h in res_preheld["held"]
+        if h.get("content") == "Launch" and h.get("mention_kind") == "core:goal"
+    ]
+    assert launch_holds and all(
+        h.get("reason") == v2.HOLD_DISAMBIGUATION_UNDECIDED for h in launch_holds
+    ), launch_holds
+    assert not any(
+        "S3 empty-on-nonempty (#17758)" in w for w in res_preheld["warnings"]
+    ), res_preheld["warnings"]
+
+    embed_dup = {
+        "entities": [
+            {"name": "Grow Revenue", "kind": "core:goal"},
+            {"name": "Grow Revenue", "kind": "core:goal"},
+        ],
+        "events": [],
+        "points": [],
+        "operators": [],
+        "chain_notes": [],
+        "link_before_create": [],
+    }
+    res_dup = v2.execute_embed(embed_dup, search, session_id="s-17758-dup")
+    assert any(
+        "S3 empty-on-nonempty (#17758): held 1 new core:goal" in w
+        for w in res_dup["warnings"]
+    ), res_dup["warnings"]
