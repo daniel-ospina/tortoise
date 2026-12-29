@@ -746,6 +746,24 @@ def test_a_wrapped_gap_fill_answer_is_recorded_malformed_not_as_no_claim(
         "one census bump per dropped section, and a bare item has several")
 
 
+def test_a_provider_json_mode_echo_is_not_a_malformed_section(monkeypatch):
+    """The provider's `response_format: {"type": "json_object"}` can leak
+    back into the answer as a top-level key. It carries no content, so it must
+    not be censused as a malformed section — otherwise a valid gap-fill answer
+    records a shape error and the capture reports `ok=False`."""
+    echoed = _Model(gap_answer=json.dumps({
+        "type": "json_object",
+        "entities": [], "events": [], "operators": [],
+        "points": [{"content": _MISSING_POINT, "pointKind": "statement",
+                    "quote": _MISSING_QUOTE, "source_turn_id": 1}],
+    }))
+    out = _run(monkeypatch, echoed)
+    stats = out["stats"]["partial_gap_fill"]
+    assert "malformed_sections" not in stats
+    assert not any("malformed section" in e for e in out["errors"])
+    assert out["error_census"].get("gap_fill_shape_error", 0) == 0
+
+
 def test_the_statement_index_is_an_ADDRESS_not_the_statement_count():
     """The docstring used to claim the splitter and `_narrative_statements`
     "agree only up to the headings" — FALSE, and measured (review round 6, P2).
