@@ -9529,6 +9529,119 @@ class TestLeanRebuildInvariants17248:
                     {"src": "Basic", "dst": "SSO", "predicate": "hasPart"}
                 ]
 
+    def test_r16_demonstrative_span_exhaustion_bigrams_and_degree_negation(
+        self,
+    ) -> None:
+        from tortoise.extractor_v2 import _ground_model_containment_proposals
+
+        intro = "Basic includes SSO."
+        base = [
+            {"name": "Basic", "kind": "product-strategy:product", "type": "object"},
+            {"name": "SSO", "kind": "product-strategy:feature", "type": "object"},
+        ]
+
+        def _seg(name: str) -> dict:
+            return {"name": name, "kind": "product-strategy:customerSegment", "type": "object"}
+
+        def _feat(name: str) -> dict:
+            return {"name": name, "kind": "product-strategy:feature", "type": "object"}
+
+        retain_cases = [
+            ("It does not include that monthly subscription for Alice.", [_seg("Alice")], ["Alice"]),
+            ("It does not include these daily backups for Alice.", [_seg("Alice")], ["Alice"]),
+            ("It does not include that monthly subscription on weekends for Alice.", [_seg("Alice")], ["Alice"]),
+            ("It does not include that feature as standard for Alice.", [_seg("Alice")], ["Alice"]),
+            ("It does not include the US, and most definitely not the UK.", [_feat("UK")], ["UK"]),
+            ("It does not include support for the US, and most definitely not the Audit module.", [_feat("Audit")], ["Audit"]),
+            ("It is for Alice, but not Payroll.", [_seg("Alice"), _feat("Payroll")], ["Alice", "Payroll"]),
+            ("It is not for Alice that Payroll is omitted.", [_seg("Alice"), _feat("Payroll")], ["Alice", "Payroll"]),
+        ]
+        for later, extra_ents, about in retain_cases:
+            ents = base + extra_ents
+            s_batch = {
+                "entities": ents,
+                "points": [
+                    {"content": intro, "quote": intro, "about_entities": ["Basic", "SSO"]},
+                    {"content": later, "quote": later, "about_entities": about},
+                ],
+                "events": [],
+                "relations": [],
+                "operators": [],
+            }
+            for turns in ([intro, later], None):
+                assert _edges(dispatch_connections(s_batch, source_turns=turns)) == {
+                    ("Basic", "SSO")
+                }, (later, turns)
+                seen_r: list[str] = []
+                out_r = dispatch_connections(
+                    s_batch, source_turns=turns,
+                    escalate=lambda i, _p, _o, s=seen_r: (s.append(i), "none")[1],
+                )
+                assert _edges(out_r) == {("Basic", "SSO")} and "part_of:SSO" not in seen_r, (
+                    later, turns, seen_r
+                )
+            complete_list = {
+                "entities": ents,
+                "points": s_batch["points"],
+                "events": [],
+                "relations": [{"src": "Basic", "dst": "SSO", "predicate": "hasPart"}],
+            }
+            for edus in (None, [{"text": intro}, {"text": later}]):
+                grounded, receipt = _ground_model_containment_proposals(
+                    complete_list, edus=edus
+                )
+                assert receipt["containment_kept"] == 1 and receipt["containment_refused"] == 0
+                assert grounded["relations"] == [
+                    {"src": "Basic", "dst": "SSO", "predicate": "hasPart"}
+                ]
+
+        abstain_cases = [
+            ("It does not include that as standard for Alice.", [_seg("Alice")], ["Alice"]),
+            ("It does not include that currently by default for Alice.", [_seg("Alice")], ["Alice"]),
+            ("It does not include that on weekends for Alice.", [_seg("Alice")], ["Alice"]),
+            ("It does not include that out of the box for Alice.", [_seg("Alice")], ["Alice"]),
+            ("It is not included for the US, and most definitely not the UK.", [_seg("UK")], ["UK"]),
+            ("It is not included for the US, and almost certainly not the UK.", [_seg("UK")], ["UK"]),
+            ("It is not included for the US, and very likely not the UK.", [_seg("UK")], ["UK"]),
+            ("It is not included for the US, and no longer the UK.", [_seg("UK")], ["UK"]),
+            ("It is not included for the US, and never the UK.", [_seg("UK")], ["UK"]),
+            ("It is not included for the Republic of Korea, the Netherlands, and Canada.", [_seg("Netherlands")], ["Netherlands"]),
+        ]
+        for qual, extra_ents, about in abstain_cases:
+            ents = base + extra_ents
+            batch = {
+                "entities": ents,
+                "points": [
+                    {"content": intro, "quote": intro, "about_entities": ["Basic", "SSO"]},
+                    {"content": qual, "quote": qual, "about_entities": about},
+                ],
+                "events": [],
+                "relations": [],
+                "operators": [],
+            }
+            for turns in ([intro, qual], None):
+                assert _edges(dispatch_connections(batch, source_turns=turns)) == set(), (
+                    qual, turns
+                )
+                seen: list[str] = []
+                out = dispatch_connections(
+                    batch, source_turns=turns,
+                    escalate=lambda _i, p, _o, s=seen: (s.append(p), "Basic")[1],
+                )
+                assert _edges(out) == set() and seen == [], (qual, turns, seen)
+            complete_list = {
+                "entities": ents,
+                "points": batch["points"],
+                "events": [],
+                "relations": [{"src": "Basic", "dst": "SSO", "predicate": "hasPart"}],
+            }
+            for edus in (None, [{"text": intro}, {"text": qual}]):
+                grounded, receipt = _ground_model_containment_proposals(
+                    complete_list, edus=edus
+                )
+                assert receipt["containment_kept"] == 0 and receipt["containment_refused"] == 1
+                assert grounded["relations"] == []
+
     def test_r11_3_five_word_acknowledgment_preserves_retraction_attribution(self) -> None:
         from tortoise.extractor_v2 import _ground_model_containment_proposals
 

@@ -2309,9 +2309,10 @@ _NON_ADV_LY: frozenset[str] = frozenset({
     "apply", "comply", "imply", "multiply", "rely", "reply", "supply",
     "assembly", "family", "anomaly", "ally", "rally", "tally", "bully", "belly", "jelly", "folly",
 })
-_QUAL_PRE_MODS: frozenset[str] = _OPT_QUAL_LEAD | frozenset(
-    {"also", "even", "only", "just", "too", "still", "likewise", "indeed", "including"}
-)
+_QUAL_PRE_MODS: frozenset[str] = _OPT_QUAL_LEAD | frozenset({
+    "also", "even", "only", "just", "too", "still", "likewise", "indeed", "including",
+    "most", "very", "almost", "quite",
+})
 _NP_COORDINATORS: frozenset[str] = frozenset({"and", "or", "nor", "plus"})
 _COORD_PUNCT_TRANS = str.maketrans({",": " and ", "&": " and ", "+": " and ", "/": " or "})
 
@@ -2495,18 +2496,7 @@ def _is_followup_continuation(
                 if _anchor_boundary(norm_clause, pos, pos + len(key)):
                     matched_any = True
                     before = _raw_token_seq(norm_clause[:pos].translate(_COORD_PUNCT_TRANS))
-
-                    def _is_coord_neg(idx: int, _b: Sequence[str] = before) -> bool:
-                        if _b[idx] != "not":
-                            return False
-                        p = idx - 1
-                        while p >= 0 and (_b[p] in _QUAL_PRE_MODS or _is_ly_adverb(_b[p])):
-                            p -= 1
-                        return p >= 0 and _b[p] in _NP_COORDINATORS
-
                     k = len(before) - 1
-                    while k >= 0 and (before[k] in _QUAL_PRE_MODS or _is_ly_adverb(before[k]) or _is_coord_neg(k)):
-                        k -= 1
                     seen_coord = False
                     while k >= 0 and before[k] not in _QUALIFYING_PREPS:
                         if before[k] in _NP_COORDINATORS:
@@ -2518,13 +2508,14 @@ def _is_followup_continuation(
                         if k >= 1 and tuple(before[k - 1 : k + 1]) in (("let", "alone"), ("much", "less")):
                             seen_coord, k = True, k - 2
                             continue
-                        if seen_coord and (
-                            before[k] not in _NP_COORD_STOP or _is_ly_adverb(before[k]) or _is_coord_neg(k)
-                        ):
-                            k -= 1
-                            continue
-                        break
+                        if before[k] in _PP_BOUNDARY_STOPS or before[k] in extra_cues:
+                            break
+                        k -= 1
                     if k < 0 or before[k] not in _QUALIFYING_PREPS:
+                        return False
+                    if not seen_coord and not all(
+                        t in _QUAL_PRE_MODS or _is_ly_adverb(t) for t in before[k + 1 :]
+                    ):
                         return False
                     if _prep_embedded_in_sibling_object(before, k, extra_cues):
                         return False
@@ -2954,27 +2945,44 @@ _CLAUSE_PRED_STOPS: frozenset[str] = frozenset({
     "discontinued", "canceled", "cancelled", "retracted", "withdrawn",
     "but", "if", "when", "unless", "while", "because", "since",
 })
-_OBJ_ADVERBS: frozenset[str] = frozenset(
-    {"anymore", "only", "still", "yet", "now", "here", "there", "ever", "also", "even", "just"}
+_OBJ_ADVERBS: frozenset[str] = frozenset({
+    "anymore", "only", "still", "yet", "now", "here", "there", "ever", "also", "even",
+    "just", "today", "tomorrow", "often", "very", "most",
+})
+_ADV_BIGRAMS: frozenset[tuple[str, str]] = frozenset({
+    ("by", "default"), ("any", "longer"), ("no", "longer"), ("any", "more"),
+    ("no", "more"), ("at", "all"), ("right", "now"), ("as", "standard"), ("so", "far"),
+})
+_PP_BOUNDARY_STOPS: frozenset[str] = (
+    _CLAUSE_PRED_STOPS | (_ACTIVE_TRANS_VERBS - {"including"})
+    | frozenset({
+        "apply", "applies", "comply", "imply", "multiply", "rely", "reply", "supply",
+        "has", "have", "had", "belong", "belongs", "requires", "require", "required",
+        "costs", "cost", "charges", "charge", "charged", "pays", "pay", "paid", "buys",
+        "buy", "bought", "needs", "need", "sold", "billed", "priced", "uses", "use",
+        "works", "work", "runs", "run", "i", "we", "he", "she", "it", "they", "who",
+        "which", "what", "where", "how", "there", "then", "from", "with", "by", "into",
+        "unlike", "instead", "rather", "though", "although", "whereas", "cannot", "as",
+    })
 )
-_ADV_BIGRAMS: frozenset[tuple[str, str]] = frozenset(
-    {("by", "default"), ("any", "longer"), ("no", "longer"), ("at", "all"), ("right", "now"), ("as", "standard")}
-)
-_AFTER_DEMON_ANAPHOR: frozenset[str] = (
-    _OBJ_ADVERBS | _QUALIFYING_PREPS | _FOLLOWUP_PREPS | _FOLLOWUP_NEGATIONS
-    | frozenset({"any", "longer", "today", "tomorrow", "right"})
-)
-_NP_COORD_STOP: frozenset[str] = (
-    (_STOPWORDS | _FOLLOWUP_SIGNAL_WORDS | _FOLLOWUP_NEGATIONS | _FOLLOWUP_OBLIGATION_CUES
-     | _ACTIVE_TRANS_VERBS | _FAST_STOP_WORDS)
-    - (_QUAL_PRE_MODS | _NP_COORDINATORS | _GENERIC_PART_NOUNS | {"us", "them", "you", "me"})
-)
+
+
+def _consume_adverbs(seq: Sequence[str], idx: int) -> int:
+    n = len(seq)
+    while idx < n:
+        if seq[idx] in _OBJ_ADVERBS or _is_ly_adverb(seq[idx]):
+            idx += 1
+        elif idx + 1 < n and (seq[idx], seq[idx + 1]) in _ADV_BIGRAMS:
+            idx += 2
+        else:
+            break
+    return idx
 
 
 def _prep_embedded_in_sibling_object(
     before: Sequence[str], k: int, extra_cues: Sequence[str] | frozenset[str] = ()
 ) -> bool:
-    """True when qualifying prep ``before[k]`` belongs to an explicit sibling object (R14-1/R15)."""
+    """True when qualifying prep ``before[k]`` belongs to an explicit sibling object (R14–R16)."""
     if before[k] == "to" and k > 0 and (
         before[k - 1] in {"belong", "belongs"} or before[k - 1] in extra_cues
         or any(_cue_prefix_match(before[k - 1], c) for c in extra_cues)
@@ -2996,24 +3004,20 @@ def _prep_embedded_in_sibling_object(
             is_verb = True
         if not is_verb:
             continue
-        between, m = before[j + 1 : k], 0
-        while m < len(between):
-            if between[m] in _OBJ_ADVERBS or _is_ly_adverb(between[m]):
-                m += 1
-            elif m + 1 < len(between) and (between[m], between[m + 1]) in _ADV_BIGRAMS:
-                m += 2
-            else:
-                break
+        between = before[j + 1 : k]
+        m = _consume_adverbs(between, 0)
         if m >= len(between) or between[m] in _NP_COORDINATORS:
             continue
         if between[m] in {"it", "them"}:
             return False
-        return not (
-            between[m] in {"this", "that", "these", "those"} and (
-                m + 1 >= len(between) or between[m + 1] in _AFTER_DEMON_ANAPHOR
-                or _is_ly_adverb(between[m + 1])
+        if between[m] in {"this", "that", "these", "those"}:
+            tail = _consume_adverbs(between, m + 1)
+            return not (
+                tail >= len(between)
+                or between[tail] in (_QUALIFYING_PREPS | _FOLLOWUP_PREPS | {"without"})
+                or between[tail : tail + 2] == ["out", "of"]
             )
-        )
+        return True
     return False
 _TRANSPARENT_BLOCK_TOKENS: frozenset[str] = (
     _FAST_VERB_CUES | frozenset({"has", "have"}) | _FAST_STOP_WORDS
