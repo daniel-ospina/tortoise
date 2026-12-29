@@ -6962,10 +6962,11 @@ def run_partial_gap_fill(model, narrative: str, embed_list: dict, *,
                             stats=stats, seam="s4")
     # The shared parser unwraps a balanced object out of a torn envelope,
     # which is a prefix of the review, not a complete one (#17701). A rung-3
-    # repair is content-preserving and IS complete.
+    # repair is content-preserving, but it does not repair a torn tail.
     repaired_head = (int((stats.get("recovery") or {}).get("repair") or 0)
                      > repair_before_head)
-    torn = not repaired_head and not head_model.whole_object(head)
+    torn = not head_model.whole_object(head) and (
+        not repaired_head or head_model.torn_tail())
     if torn:
         stats["partial"] = True
         stats.setdefault("recovery", {}).pop("s4_out_tokens", None)
@@ -7074,62 +7075,12 @@ class _GapCorrection:
             raise ValueError(f"Invalid JSON number: {value}")
 
         raw = (self.replies[-1] or "").strip()
-        for text in (raw, _sanitize_control_chars(raw)):
-            fence = re.search(r"```(?:json)?\s*(.*?)```", text, re.S)
-            body = fence[1].strip() if fence else text
-            start = body.find("{")
-            if start < 0:
-                continue
-            # Prefix prose may carry balanced brackets (`Here is the review
-            # [final]:`); an UNCLOSED bracket means the object sits inside a
-            # torn outer array/object and is only a prefix of the reply.
-            stack: list[str] = []
-            in_str = esc = False
-            for c in body[:start]:
-                if in_str:
-                    if esc:
-                        esc = False
-                    elif c == "\\":
-                        esc = True
-                    elif c == '"':
-                        in_str = False
-                    continue
-                if c == '"':
-                    in_str = True
-                elif c in "[{":
-                    stack.append(c)
-                elif c in "]}" and stack:
-                    stack.pop()
-            if stack:
-                continue
-            depth = 0
-            in_str = esc = False
-            end = None
-            for i in range(start, len(body)):
-                c = body[i]
-                if in_str:
-                    if esc:
-                        esc = False
-                    elif c == "\\":
-                        esc = True
-                    elif c == '"':
-                        in_str = False
-                    continue
-                if c == '"':
-                    in_str = True
-                elif c == "{":
-                    depth += 1
-                elif c == "}":
-                    depth -= 1
-                    if depth == 0:
-                        end = i + 1
-                        break
-            if end is None:
+        for body, start, end, prefix_torn in _gap_object_spans(raw):
+            if start < 0 or prefix_torn or end is None:
                 continue
             # A tail starting with JSON punctuation is a torn continuation
             # (`, {"content": "...`); ordinary prose after the object is fine.
-            tail = body[end:].strip()
-            if tail[:1] in (",", ":", "{", "}", "]"):
+            if body[end:].strip()[:1] in (",", ":", "{", "}", "]"):
                 continue
             try:
                 decoded = json.loads(body[start:end], parse_constant=reject_constant)
@@ -7138,6 +7089,76 @@ class _GapCorrection:
             except ValueError:
                 continue
         return False
+
+    def torn_tail(self) -> bool:
+        """A rung-3 repair closes a cut object; it never excuses a torn
+        continuation or an unwrapped envelope after it (#17701)."""
+        raw = (self.replies[-1] or "").strip()
+        for body, start, end, prefix_torn in _gap_object_spans(raw):
+            if start < 0:
+                continue
+            if prefix_torn:
+                return True
+            if end is not None and body[end:].strip()[:1] in (",", ":", "{", "}", "]"):
+                return True
+        return False
+
+
+def _gap_object_spans(reply: str) -> list[tuple[str, int, int | None, bool]]:
+    """Raw and sanitized replies: first `{`, its balanced end (None if cut),
+    and whether brackets before it are unclosed (#17701)."""
+    spans = []
+    for text in (reply, _sanitize_control_chars(reply)):
+        fence = re.search(r"```(?:json)?\s*(.*?)```", text, re.S)
+        body = fence[1].strip() if fence else text
+        start = body.find("{")
+        if start < 0:
+            spans.append((body, start, None, False))
+            continue
+        # Prefix prose may carry balanced brackets (`Here is the review
+        # [final]:`); an UNCLOSED bracket means the object sits inside a
+        # torn outer array/object and is only a prefix of the reply.
+        stack: list[str] = []
+        in_str = esc = False
+        for c in body[:start]:
+            if in_str:
+                if esc:
+                    esc = False
+                elif c == "\\":
+                    esc = True
+                elif c == '"':
+                    in_str = False
+                continue
+            if c == '"':
+                in_str = True
+            elif c in "[{":
+                stack.append(c)
+            elif c in "]}" and stack:
+                stack.pop()
+        depth = 0
+        in_str = esc = False
+        end = None
+        for i in range(start, len(body)):
+            c = body[i]
+            if in_str:
+                if esc:
+                    esc = False
+                elif c == "\\":
+                    esc = True
+                elif c == '"':
+                    in_str = False
+                continue
+            if c == '"':
+                in_str = True
+            elif c == "{":
+                depth += 1
+            elif c == "}":
+                depth -= 1
+                if depth == 0:
+                    end = i + 1
+                    break
+        spans.append((body, start, end, bool(stack)))
+    return spans
 
 
 def _gap_json_equal(left, right) -> bool:
@@ -7251,7 +7272,8 @@ def _gap_review_extends(correction: _GapCorrection, retry: dict, head: dict, bas
                         edus: list[dict] | None, sdk, proposal: _GapProposal | None,
                         repaired: bool = False) -> bool:
     """A closed copy of the prefix or an S2 echo cannot resolve a torn tail."""
-    whole = repaired or correction.whole_object(retry)
+    whole = (correction.whole_object(retry)
+             or (repaired and not correction.torn_tail()))
     if isinstance(retry, dict) and retry.get("type") == "json_object":
         retry.pop("type")
     # A junk key the partial prefix already carried is the head's defect, not
@@ -7307,13 +7329,41 @@ def _gap_review_extends(correction: _GapCorrection, retry: dict, head: dict, bas
         return False
 
     # Validate each new operator against the entire graph before projection.
-    # A defect in an unchanged prefix operator belongs to the first response.
+    # A defect in an unchanged prefix operator belongs to the first response;
+    # a malformed added edge cannot hide behind admission pruning.
     added_ops = _section_list(grounded, "operators")[len(_section_list(head, "operators")):]
     grounded = {**grounded, "operators": added_ops}
     if grounded.get("operators"):
-        declared = set(_gap_operators(batch, {}, _norm).values())
-        declared |= _gap_effective_edges(set(_gap_operators(prefix, {}, _norm).values()))
-        if not _gap_operators_supported(base, grounded, declared, _norm):
+        declared_raw = set()
+        folded = {}
+        for source in (base, prefix, batch):
+            for section in ("points", "events"):
+                for row in _section_list(source, section):
+                    if not isinstance(row, dict) or not row.get("content"):
+                        continue
+                    text = str(row["content"]).strip()
+                    key = _norm(text)
+                    if not key:
+                        continue
+                    declared_raw.add(key)
+                    for alias in (_norm(text[:_MAX_CONTENT]),
+                                  _norm(_write_span(text, _MAX_CONTENT))):
+                        if alias:
+                            folded.setdefault(alias, key)
+
+        def endpoint(ref):
+            text = str(ref or "").strip()
+            raw = _norm(text)
+            if raw in declared_raw:
+                return raw
+            return (folded.get(raw)
+                    or folded.get(_norm(text[:_MAX_CONTENT]))
+                    or folded.get(_norm(_write_span(text, _MAX_CONTENT)))
+                    or raw)
+
+        declared = set(_gap_operators(batch, {}, endpoint).values())
+        declared |= _gap_effective_edges(set(_gap_operators(prefix, {}, endpoint).values()))
+        if not _gap_operators_supported(base, grounded, declared, endpoint):
             correction.stats["partial_retry_error"] = "gap_fill_shape_error"
             return False
 
@@ -7353,7 +7403,7 @@ def _gap_review_extends(correction: _GapCorrection, retry: dict, head: dict, bas
     return _gap_entity_admitted(entities, existing, edus, sdk)
 
 
-def _gap_operators(union, turns, resolve):
+def _gap_operators(union, turns, resolve) -> dict:
     return {_merge_key("operators", op): _gap_operator_identity(op, turns, resolve)
             for op in _section_list(union, "operators") if isinstance(op, dict)}
 

@@ -8640,6 +8640,46 @@ def test_gap_retry_accepts_a_repaired_completion(gap_model):
         _GAP_BASE, _GAP_HEAD, _GAP_TAIL}
 
 
+def test_gap_retry_recovers_a_torn_tail_after_a_repaired_head(gap_model):
+    from tortoise.extractor_v2 import extract_session_v2
+
+    extra = "Consent must be recorded before the session starts."
+    conv = [{"role": "user", "content": " ".join((
+        _GAP_BASE, _GAP_HEAD, extra, _GAP_TAIL))}]
+
+    def row(text):
+        return {"content": text, "pointKind": "statement", "quote": text}
+
+    first = ('{"points": [' + json.dumps(row(_GAP_HEAD)) + json.dumps(row(extra))
+             + ']}, {"points": [' + json.dumps(row(_GAP_TAIL)))
+    model = gap_model(_gap_points(_GAP_HEAD, extra, _GAP_TAIL), first=first)
+    out = extract_session_v2(model, conv)
+    assert len(model.caps) == 2
+    assert out["error_census"] == {}
+    assert out["stats"]["partial_gap_fill"]["partial_retry"] == "recovered"
+    assert {p["content"] for p in out["embed_list"]["points"]} == {
+        _GAP_BASE, _GAP_HEAD, extra, _GAP_TAIL}
+
+
+def test_gap_retry_resolves_a_write_span_operator_endpoint(gap_model):
+    from tortoise.extractor_v2 import _write_span, extract_session_v2
+
+    detail = ("Only when the agent remembers the consent boundary can support "
+              * 25).strip()
+    conv = [{"role": "user", "content": " ".join((
+        _GAP_BASE, _GAP_HEAD, _GAP_TAIL, detail))}]
+    review = {"points": [
+        {"content": _GAP_HEAD, "pointKind": "statement", "quote": _GAP_HEAD},
+        {"content": _GAP_TAIL, "pointKind": "statement", "quote": _GAP_TAIL},
+        {"content": detail, "pointKind": "statement", "quote": detail}],
+        "operators": [{"src": _write_span(detail, 1000), "dst": _GAP_HEAD,
+                       "op_type": "IMPL"}]}
+    out = extract_session_v2(gap_model(json.dumps(review)), conv)
+    assert out["error_census"] == {}
+    assert out["stats"]["partial_gap_fill"]["partial_retry"] == "recovered"
+    assert len(out["embed_list"]["operators"]) == 1
+
+
 def test_gap_retry_does_not_rejudge_a_prefix_operator(gap_model):
     from tortoise.extractor_v2 import extract_session_v2
 
