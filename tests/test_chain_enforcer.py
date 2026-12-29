@@ -603,10 +603,12 @@ class TestEnforcerFixtures:
         conv = [{"role": "user", "content": _GROUNDED_STORY}]
         out = v2.extract_session_v2(MockModel(resp), conv)
         chain_notes = out["chain_notes"]
-        # enforcer note (warned) + model note present, backstop NOT duplicated:
-        assert any(n["action"] == "warned" for n in chain_notes)
-        assert any(n["action"] == "repaired" for n in chain_notes)  # model's own
-        assert len(chain_notes) == 2  # enforcer warn + model note, no backstop dup
+        # The backstop can supply a warning even if the enforcer drops its own.
+        warnings = [n for n in out["chain_enforcer"]["notes"] if n["action"] == "warned"]
+        assert len(warnings) == 1
+        assert warnings[0] in chain_notes
+        assert s2_body["chain_notes"][0] in chain_notes
+        assert len(chain_notes) == 2
         assert out["chain_enforcer"]["stats"]["warned"] == 1
 
     def test_orchestrator_rewire_no_backstop_notes(self, monkeypatch):
