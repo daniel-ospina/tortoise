@@ -12,12 +12,23 @@ DECLARE
   v_res jsonb;
   v_rt  text;
   v_at  text;
+  v_def text;
 BEGIN
   PERFORM tests.assert(
     has_function_privilege('service_role', v_sig, 'EXECUTE')
     AND NOT has_function_privilege('anon', v_sig, 'EXECUTE')
     AND NOT has_function_privilege('authenticated', v_sig, 'EXECUTE'),
     '17700: redeem_oauth_code remains service_role-only');
+  PERFORM tests.assert(
+    (SELECT p.prosecdef FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+      WHERE n.nspname = 'public' AND p.proname = 'redeem_oauth_code'),
+    '17700: redeem_oauth_code is SECURITY DEFINER');
+  SELECT pg_get_functiondef(p.oid) INTO v_def
+    FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+   WHERE n.nspname = 'public' AND p.proname = 'redeem_oauth_code';
+  PERFORM tests.assert(
+    v_def LIKE '%SET search_path TO ''''%' OR v_def LIKE '%SET search_path = ''''%',
+    '17700: redeem_oauth_code pins an empty search_path');
 
   INSERT INTO public.organizations (id, name, graph_name)
   VALUES ('org-17700', 'Org 17700', 'org_17700')

@@ -33,7 +33,12 @@
 #            FORWARD PREFIX RENAME (git status R*) of a base-tree migration is
 #            allowed ONLY when ALL of the following hold:
 #              * BOTH endpoints are PROVABLY UNAPPLIED — absent from the remote
-#                applied set queried via the Supabase Management API;
+#                applied set queried via the Supabase Management API — OR the
+#                old version is APPLIED and this is a duplicate-prefix peer
+#                repair: another base-tree migration sharing old_ver remains
+#                byte-identical at old_ver in HEAD (the applied sibling; the
+#                drift gate's "keep the file prod already has" side) while the
+#                duplicate peer moves forward (#9698);
 #              * the destination is a STRICT renumber (new version != old
 #                version) to a real migration file the CLI can pick up
 #                (basename ^[0-9]+_.*\.sql$);
@@ -68,13 +73,15 @@
 #            and that version is the base tree's source, the rename is still
 #            exempt — the same lag, and the same class of harm, on the source
 #            side. That is why the exemption is scoped to PREFIX RENAMES with
-#            both endpoints unapplied: the residual exposure needs all three to
-#            coincide. Fail-closed: without a token the remote set
-#            cannot be verified, so the strict block stands (fork PRs keep
-#            today's behavior). Non-rename statuses — edits (M/T) and deletions
-#            (D) — carry no destination version, so they have no such bound and
-#            are NEVER exempt (#2240 scope (c)+(a), never (b)); neither is a
-#            change to an APPLIED version (#1001).
+#            both endpoints unapplied — or the narrow duplicate-prefix peer
+#            repair above, which still keeps an unchanged base-tree file at the
+#            applied version: the residual exposure needs all three to coincide.
+#            Fail-closed: without a token the remote set cannot be verified, so
+#            the strict block stands (fork PRs keep today's behavior).
+#            Non-rename statuses — edits (M/T) and deletions (D) — carry no
+#            destination version, so they have no such bound and are NEVER
+#            exempt (#2240 scope (c)+(a), never (b)); nor is an added file at an
+#            applied version, or a rename of a unique applied migration (#1001).
 #
 # The check logic lives in this SHARED script (not inline YAML) so the
 # hermetic pytest suite exercises the shipped logic, not a Python copy.
@@ -265,6 +272,7 @@ if [ -n "$VIOLATIONS" ] || [ -n "$ADDED" ]; then
   # undermine. Fail-closed: the remote set is only reachable with a token;
   # without one (fork PRs) the strict block below stands.
   EXEMPT_RENAMES=""
+  EXEMPT_DUP_RENAMES=""
   if [ -n "${DRIFT_TOKEN:-}${SUPABASE_ACCESS_TOKEN:-}" ]; then
     API_URL="${DRIFT_API_URL:-https://api.supabase.com}"
     PROJECT_REF="${DRIFT_PROJECT_REF:-ybetwichurajbfswfeqa}"
@@ -324,7 +332,8 @@ if [ -n "$VIOLATIONS" ] || [ -n "$ADDED" ]; then
       # admits ONLY a git-detected PREFIX RENAME (R*) whose destination is a
       # STRICT renumber to a real .sql migration sorting strictly AFTER every
       # version in the BASE TREE and after $REMOTE_MAX, with BOTH endpoints
-      # unapplied:
+      # unapplied — plus the #9698 duplicate-prefix peer repair below (applied
+      # old version, unchanged sibling left at old_ver in HEAD):
       #
       #   * The BASE-TREE bound is CONTENT-INDEPENDENT: the destination must
       #     sort strictly after every version the BASE TREE has carried, so a
@@ -460,8 +469,13 @@ $line"
                && [[ "$new_ver" > "$REMOTE_MAX" ]] \
                && [[ "$new_ver" > "$BASE_VERSION_MAX" ]] \
                && { [ "$old_unapplied" = 1 ] || has_unchanged_duplicate_peer "$old_ver" "$old_path"; }; then
-              EXEMPT_RENAMES="$EXEMPT_RENAMES
+              if [ "$old_unapplied" = 1 ]; then
+                EXEMPT_RENAMES="$EXEMPT_RENAMES
 $line"
+              else
+                EXEMPT_DUP_RENAMES="$EXEMPT_DUP_RENAMES
+$line"
+              fi
               continue
             fi
           fi
@@ -487,6 +501,10 @@ EOF
   if [ -n "$EXEMPT_RENAMES" ]; then
     echo "::notice::Append-only exception (#1235/#2240): change to a provably-unapplied migration version allowed (this version has no row in supabase_migrations.schema_migrations):"
     printf '%s\n' "$EXEMPT_RENAMES" | sed '/^$/d' | sed 's/^/  /'
+  fi
+  if [ -n "$EXEMPT_DUP_RENAMES" ]; then
+    echo "::notice::Append-only exception (#9698 duplicate-prefix peer repair): forward rename of the duplicate peer allowed while an unchanged base-tree sibling still owns the applied version:"
+    printf '%s\n' "$EXEMPT_DUP_RENAMES" | sed '/^$/d' | sed 's/^/  /'
   fi
 fi
 
