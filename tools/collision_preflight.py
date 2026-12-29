@@ -3827,8 +3827,16 @@ class StaleHolder:
                 raise ValueError("checkout directory changed")
             return result
 
+        # Git's child status commands inherit command configuration, not the parent flags.
         rc, out, errout, timed_out = read(
-            "status", "--porcelain", "--untracked-files=normal", "--ignore-submodules=none"
+            "-c",
+            "status.showUntrackedFiles=normal",
+            "-c",
+            "diff.ignoreSubmodules=none",
+            "status",
+            "--porcelain",
+            "--untracked-files=normal",
+            "--ignore-submodules=none",
         )
         if rc != 0:
             why = "timeout" if timed_out else f"exit {rc}"

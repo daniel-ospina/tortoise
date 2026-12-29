@@ -6489,6 +6489,12 @@ class CollisionPreflightTest(unittest.TestCase):
         return wt, branch, tip, scan
 
     def test_targeted_merge_blocks_ignored_submodule_work(self):
+        self._check_submodule_work(hide_untracked=False)
+
+    def test_targeted_merge_blocks_submodule_local_hidden_untracked_work(self):
+        self._check_submodule_work(hide_untracked=True)
+
+    def _check_submodule_work(self, *, hide_untracked: bool):
         source = self.tmp / "source"
         _git(self.repo, "clone", "-q", str(self.repo), str(source))
         _git(self.repo, "-c", "protocol.file.allow=always", "submodule", "add", str(source), "dep")
@@ -6497,6 +6503,8 @@ class CollisionPreflightTest(unittest.TestCase):
         wt, _, _, scan = self._targeted_merge_scan()
         _git(wt, "-c", "protocol.file.allow=always", "submodule", "update", "--init")
         dep = wt / "dep"
+        if hide_untracked:
+            _git(dep, "config", "--local", "status.showUntrackedFiles", "no")
         scan(0)
 
         (dep / "seed.txt").write_text("modified")
@@ -6905,6 +6913,9 @@ class CollisionPreflightTest(unittest.TestCase):
             if cwd == str(wt) and ("status" in cmd or "HEAD" in cmd):
                 observed.update({"status", "symbolic-ref", "rev-parse"}.intersection(cmd))
                 self.assertIn(f"--work-tree={wt}", cmd)
+                if "status" in cmd:
+                    # The inherited config would otherwise mask removal of the parent flag.
+                    self.assertIn("--untracked-files=normal", cmd)
                 bound = next(arg.split("=", 1)[1] for arg in cmd if arg.startswith("--git-dir="))
                 if platform.startswith("linux"):
                     self.assertTrue(admin.samefile(bound))
