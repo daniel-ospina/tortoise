@@ -871,53 +871,68 @@ _QUANTITY = r"[+-]?\d+(?:\.\d+)?"
 _DURATION_UNIT = r"(?:ms|us|ns|s|sec|seconds?|minutes?|hours?|days?|weeks?|months?|years?)"
 _RATE_UNIT = r"(?:%|/\s*\d+)"
 _READING_UNIT = rf"(?:{_RATE_UNIT}|{_DURATION_UNIT})"
+_COMPARISON = (
+    r"(?:[<>]=?|[≤≥]|\b(?:under|over|above|below|(?:no )?(?:less|more|greater|fewer) than|"
+    r"at (?:least|most))\b)"
+)
+_READING_PREDICATE = re.compile(
+    r"\b(?:hit|reached|measured|exceeded|averaged|totaled|(?:rose|fell|dropped|grew) to)"
+    rf"\s*(?:{_COMPARISON}\s*)?{_QUANTITY}\s*{_READING_UNIT}(?=\s|$)"
+)
 _INDICATOR_READING = re.compile(
     rf"(?:^|(?<![<>])[=:]\s*){_QUANTITY}(?:\s*{_READING_UNIT})?$"
     rf"|\s{_QUANTITY}\s*{_RATE_UNIT}$"
-    rf"|\b(?:hit|reached|measured|(?:rose|fell|dropped|grew)\s+to)\s+"
-    rf"{_QUANTITY}\s*{_READING_UNIT}(?=\s|$)"
 )
 _TRAILING_DURATION = re.compile(rf"(?<!\w){_QUANTITY}\s*{_DURATION_UNIT}$")
-_THRESHOLD = re.compile(
-    r"(?P<label>.*?)\s*(?:[<>]=?|[≤≥]|\b(?:under|over|above|below|"
-    r"(?:no )?(?:less|more) than|greater than|at (?:least|most))\b)\s*"
-    rf"{_QUANTITY}\s*{_READING_UNIT}$"
+_THRESHOLD = re.compile(rf"{_COMPARISON}\s*{_QUANTITY}\s*{_READING_UNIT}$")
+_OBSERVATION_PREFIX = re.compile(
+    r"\b(?:observed|measured|recorded|reported|saw|see|noted|found|logged|showed)(?: at)? $"
 )
+_DEFINITION_SUFFIX = re.compile(r" as (?:\w+ )*(?:metric|indicator|kpi)\b")
 _WINDOW_QUALIFIER = re.compile(
     r"\b(?:with|by|for|per|every|at|of|in|over|under|within|after|before|since|"
-    r"between|above|below|than)\b|[<>]=?|[≤≥]"
+    r"between|above|below|than)\b"
 )
 
 
 def _indicator_shape(norm: str, index: RawSourceIndex) -> str | None:
-    threshold = _THRESHOLD.fullmatch(norm)
+    if _READING_PREDICATE.search(norm):
+        return "reading"
+    # Match the whole comparison before inspecting its subject (including "no").
+    threshold = _THRESHOLD.search(norm)
     if threshold:
-        return "window" if any(c.isalpha() for c in threshold["label"]) else "reading"
+        subject = norm[:threshold.start()].strip()
+        if not any(c.isalpha() for c in subject):
+            return "reading"
+        return "window"
     if _INDICATOR_READING.search(norm):
         return "reading"
     duration = _TRAILING_DURATION.search(norm)
     if not duration:
         return None
     label = norm[:duration.start()].strip()
-    if not label or label in {"last", "past", "next"}:
+    if not label or re.fullmatch(r"(?:the )?(?:last|past|next)", label):
         return "reading"
 
     mention = rf"(?<!\w){re.escape(norm)}(?!\w)"
-    if re.search(rf"{mention} as (?:an? |(?:our|the) )?(?:\w+ )*(?:metric|indicator)\b",
-                 index["doc"]):
-        return "window"
-
     qualifiers = list(_WINDOW_QUALIFIER.finditer(label))
     if qualifiers and qualifiers[-1].end() == len(label):
         return "window" if qualifiers[-1].start() else "reading"
-    if any(q.group() in {"with", "by", "between"} for q in qualifiers):
-        if re.search(rf"\b(?:observed|measured|recorded|reported) {mention}", index["doc"]):
-            return "reading"
-        return None
+    grouped = any(q.group() in {"with", "by", "between"} for q in qualifiers)
+    # An observation cannot disqualify a separate definition of the same name.
+    observed = False
+    for match in re.finditer(mention, index["doc"]):
+        if grouped and _OBSERVATION_PREFIX.search(index["doc"], 0, match.start()):
+            observed = True
+            continue
+        if _DEFINITION_SUFFIX.match(index["doc"], match.end()):
+            return "window"
+    if grouped:
+        return "reading" if observed else None
 
     # Ground an omitted qualifier to the same mention.
     if norm not in index["doc"] and re.search(
-            rf"\b{re.escape(label)} (?:{_WINDOW_QUALIFIER.pattern}) {re.escape(duration.group())}\b",
+            rf"\b{re.escape(label)} (?:{_WINDOW_QUALIFIER.pattern}|{_COMPARISON}) {re.escape(duration.group())}\b",
             index["doc"]):
         return "window"
     return "reading"
