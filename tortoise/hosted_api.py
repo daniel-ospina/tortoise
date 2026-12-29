@@ -5179,9 +5179,10 @@ async def _run_capture_bounded(slot, fn, /, *args, attempt=None, **kwargs):
     caller awaits: cancelling the awaiting task (client disconnect, request
     timeout) marks the loop-side future done immediately, so a callback
     attached there would release the slot while the worker is still parked and
-    the cap would silently exceed itself. A submit failure disarms a callable
-    that was already queued, so it cannot later run untracked; if the callable
-    had already started, the guard keeps the slot worker-bound until it settles.
+    the cap would silently exceed itself. The guard holds the queued callable
+    until submission returns; a submit failure refuses it, so a worker that
+    already picked it up exits without running extraction and this request
+    stays the last owner of the capacity.
 
     A cancellation is handled a level up, at the endpoint: it must cover the
     WHOLE attempt (this worker await, then the post-extraction audit/abuse
