@@ -6,7 +6,12 @@ import pytest
 from tortoise import record_lexical, search_engine
 from tortoise import s2_decision_seam as seam
 from tortoise.embeddings import EmbeddingModel
-from tortoise.ep_visibility import VisibilityFrame, bind_request_ep_visibility, ep_visibility_scope
+from tortoise.ep_visibility import (
+    VisibilityExtras,
+    VisibilityFrame,
+    bind_request_ep_visibility,
+    ep_visibility_scope,
+)
 
 _QUERY = "ZirconAnchor"
 _LONG = "ordinary\n   background " * 50
@@ -321,6 +326,32 @@ def test_nonempty_item_space_required(cold_search, resident, known):
         hits = sdk.search_knowledge(_QUERY, limit=10)
     assert [hit["id"] for hit in hits] == ["target"]
     assert hits[0].get("quote") == ("PRIVATE" if known else None)
+
+
+@pytest.mark.parametrize("policy", [VisibilityExtras, VisibilityFrame])
+def test_malformed_space_cannot_grant_raw_access(policy):
+    grants = policy(raw_source_allowed_spaces=frozenset({"here", ""}))
+    assert grants.raw_allowed("here")
+    assert not grants.raw_allowed("")
+    assert not grants.raw_allowed(["here"])
+
+
+@pytest.mark.parametrize("query", [_QUERY, None], ids=["text", "kind-only"])
+def test_malformed_space_preserves_scoped_page(sdk_factory, monkeypatch, query):
+    from contextlib import closing
+
+    monkeypatch.setattr(EmbeddingModel, "get", staticmethod(lambda *a, **kw: None))
+    monkeypatch.setenv(seam.SEARCH_RELEVANCE_FILTER_ENV, "0")
+    with closing(sdk_factory()) as sdk:
+        malformed = sdk._create_point("statement", f"{_QUERY} first", space_id="here", quote="PRIVATE")["id"]
+        neighbor = sdk._create_point("statement", f"{_QUERY} second", space_id="here", quote="Visible")["id"]
+        sdk.update_knowledge(malformed, space_id=["here"])
+        frame = VisibilityFrame(visible_ids=frozenset({malformed, neighbor}),
+                                raw_source_allowed_spaces=frozenset({"here"}))
+        with ep_visibility_scope(frame):
+            hits = sdk.search_knowledge(query, kind="statement")
+        assert {hit["id"]: hit.get("quote") for hit in hits} == {malformed: None, neighbor: "Visible"}
+        assert "PRIVATE" not in repr(hits)
 
 
 @pytest.fixture(scope="module")
