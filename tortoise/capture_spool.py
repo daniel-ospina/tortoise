@@ -1167,6 +1167,11 @@ def _meta_destination(meta: object) -> dict | None:
     return None
 
 
+def _same_spool_route(before: dict, after: dict) -> bool:
+    return (_meta_destination(before) == _meta_destination(after)
+            and before.get("credential_fingerprint") == after.get("credential_fingerprint"))
+
+
 def destination_key(destination: dict | None) -> tuple[str, str | None, str | None] | None:
     d = normalize_destination(destination)
     if d is None:
@@ -4238,12 +4243,15 @@ def write_spool_entry(
     # a body this leg would clear on too.
     if (prior or {}).get(UNRECORDED_OUTCOME_KEY) == UNRECORDED_OUTCOME_VALUE:
         meta[UNRECORDED_OUTCOME_KEY] = UNRECORDED_OUTCOME_VALUE
-    # #17470: a Python re-snapshot can race the next backlog read. Carry
-    # Pi's local-only handoff across growth just as the extension does.
+    # A path follows the session. A receipt only covers the posted window
+    # and route, including the credential and org assertion outside the key.
     if prior and prior.get("harness") == meta["harness"] == "pi":
-        for field in ("transcript_path", "backlog_receipt", "backlog_key"):
-            if field in prior:
-                meta[field] = prior[field]
+        if "transcript_path" in prior:
+            meta["transcript_path"] = prior["transcript_path"]
+        if prior.get("capture_key") == meta["capture_key"] and _same_spool_route(prior, meta):
+            for field in ("backlog_receipt", "backlog_key"):
+                if field in prior:
+                    meta[field] = prior[field]
     # Set-only-when-present, FIRST-WRITER-WINS, and — unlike `model` below,
     # which is never carried forward — carried forward across snapshots. The
     # `prior` lane wins when both are set, so a later snapshot can only FILL IN
@@ -7132,6 +7140,7 @@ def _flush_one(root: Path, meta: dict, sid: str, summary: FlushSummary, post: Po
         fresh = read_spool_meta(root, sid)
         if (fresh is not None
                 and content_digest(fresh_turns) == posted_digest
+                and _same_spool_route(meta, fresh)
                 # #7708: normalised on BOTH sides, like the skip clause — the
                 # wire carried the NORMALISED lane (`posted_lane`), so a raw
                 # stored falsy/foreign value could never equal it and the CAS

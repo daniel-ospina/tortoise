@@ -147,7 +147,7 @@ def _walk_codex_records(path: Path, *, role_key: str, pi_capture: bool = False) 
     turns: list[dict] = []
     try:
         raw = path.read_text(encoding="utf-8")
-        lines = raw.split("\n") if pi_capture else raw.splitlines()
+        lines = raw.split("\n") if role_key == "pi" else raw.splitlines()
     except (OSError, UnicodeDecodeError) as e:
         raise ValueError(f"cannot read session file {path}: {e}") from e
     for lineno, line in enumerate(lines, 1):

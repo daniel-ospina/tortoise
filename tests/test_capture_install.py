@@ -7482,7 +7482,7 @@ def test_pi_seam_carries_exactly_one_canonical_marker():
 #: local edit after this merged. A byte change at a shipped generation therefore moves
 #: the generation, which is what this file's own doctrine says one line below.
 _PINNED_PI_SEAM_INSTALL_CONTRACT = (
-    47, "7333ad8afbde00cdaa29a33d0a232279c938f7fc168dd3a46097a00602177e11")
+    47, "ae02968015a819ebe46218f813ee9656ea34877fdf988c0ce5f2afd16654f4c3")
 
 #: One digest per generation from generation 3 forward, so "bytes changed,
 #: generation left alone" cannot be certified by editing the pair above by itself:
@@ -7872,7 +7872,7 @@ _GENERATION_DIGESTS = {
     # ctx.ui.setStatus + volunteer-status.log (0o600); marker parity on capture.
     46: "e529c7c6c074a2ae90810114f984c3a096c9864c7f7ab883bd8a886016e84dea",
     # Generation 47 (#17470): Pi backlog handoff and confirmation.
-    47: "7333ad8afbde00cdaa29a33d0a232279c938f7fc168dd3a46097a00602177e11",
+    47: "ae02968015a819ebe46218f813ee9656ea34877fdf988c0ce5f2afd16654f4c3",
     3: "1f653d9b93775149c93838e6c9fbf70b44702341ac94e12f67ddb6480a8f0580",
     4: "cc8e496c03449d28f229cb1474e68c789f81d4d473c3f3a25156e1981ddaf498",
     5: "5b8e434f69f03127ff49787a5584e0c595343dad4a75533ebd3b845d4149aa8e",

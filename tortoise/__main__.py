@@ -14118,12 +14118,19 @@ def _reconcile_pi_backlog(root=None) -> None:
                 continue
             filing = _pi_filing(meta)
             receipt = filing["backlog_receipt"]
+            # Older writers carried receipts across snapshot changes. Rebuild
+            # the key from the actual destination and the claimed digest,
+            # then verify the turn log against that digest before pricing.
+            dest = _pi_backlog_destination(meta)
+            digest = meta.get("content_digest")
+            if (not dest or not digest
+                    or filing.get("backlog_key") != spool._key_for_digest(sid, digest, dest)):
+                continue
             if capture_backlog.pi_receipt_absorbed(filing):
                 continue
             if records is None:
                 records = {r.get("session_id"): r for r in capture_backlog.sessions()}
             prior = records.get(sid, {})
-            dest = _pi_backlog_destination(meta)
             if prior.get("destination") and prior["destination"] != dest:
                 continue
             if prior.get("status") != capture_backlog.STATUS_PROCESSED:
@@ -14995,7 +15002,7 @@ def _cmd_sessions_import(args) -> int:
     # completed import.
     from tortoise.capture_spool import outcome_unrecorded
 
-    if expected and outcome_unrecorded(result):
+    if harness == "pi" and (outcome_unrecorded(result) or result.get("status") == "accepted"):
         # Hosted intake may only have queued the Pi replay. A receipt now
         # would prevent any retry if the queued extraction fails.
         print("Pi import accepted, extraction outcome still unknown.", file=_sys.stderr)
@@ -15097,6 +15104,17 @@ def _cmd_sessions_import(args) -> int:
             session_id=session_id, harness=harness, file_path=file_path,
             turns=turns, reason=_reason)
         return 0
+    if harness == "pi":
+        from tortoise.session_confirm import session_extracted
+
+        # A replay may only confirm storage after a queued attempt. Keep
+        # the legacy ID-only explicit-import response contract, but never
+        # retire a backlog item or a replay without extraction evidence.
+        if (not session_extracted(result) and result.get("confirmed") != "filed"
+                and (_capture_mode == "replayed" or "extracted" in result
+                     or getattr(args, "_suppress_backlog_offer", False))):
+            print("Pi turns stored, extraction still unconfirmed.", file=_sys.stderr)
+            return 0
     receipt.parent.mkdir(parents=True, exist_ok=True)
     receipt.write_text(_json.dumps({
         "session_id": result.get("session_id", session_id),
