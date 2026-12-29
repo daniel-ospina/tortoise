@@ -98,7 +98,7 @@ Returned statuses:
 - `eligible` — preview passed; run again with `execute=True`.
 - `recovered` / `succeeded` — extraction completed now / the session was already captured.
 - `busy` — a live capture, queued intake item or extraction phase owns the session (an in-flight same-session 409 is mapped here). Let it finish; investigate a stranded phase before retrying. A parked `failed` intake row is not treated as busy.
-- `failed` — the attempt ran but receipt, readback, provenance or journal checks did not confirm it. Check the worker outcome and journal before another preview. Do not reset capture status or remove stored turns to force a retry. A repeat after a journal failure returns `succeeded` and clears an error owned by this session, but it does not re-emit the missing journal record — repair the journal before relying on a rebuild.
+- `failed` — the attempt ran but receipt, readback, provenance or journal checks did not confirm it. Check the worker outcome and journal before another preview. Do not reset capture status or remove stored turns to force a retry.
 - `missing`, `unscoped`, `incomplete`, `invalid_reference` — verify ownership, the graph Session, the contiguous turn range across Record and graph, and the identifier format. A record-read failure is reported as `incomplete`. The job requires the Session's end index even if every raw turn lives in Record.
 - `derived` — existing extracted work (including a partial commit) is present. Use the regular saved-backlog flow for deliberate deferrals.
 - `ineligible`, `unconfirmed`, `disabled` — the session is not a stored server-fault failure, the server-fault confirmation is missing, or extraction is disabled/unavailable. Verify the original request intent and policy before retrying.
