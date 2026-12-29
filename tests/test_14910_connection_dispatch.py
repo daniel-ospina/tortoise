@@ -10415,6 +10415,18 @@ class TestLeanRebuildInvariants17248:
                 frozenset(),
                 True,
             ),
+            (
+                "It is available for Alice, not " + " or ".join(["has it for Canada"] * 4800) + ".",
+                ["Alice", "Canada"],
+                frozenset(),
+                True,
+            ),
+            (
+                "It is available for Alice, not " + " or ".join(["has this for Canada"] * 2400) + ".",
+                ["Alice", "Canada"],
+                frozenset(),
+                True,
+            ),
         ]
         for q, ents, sibs, want in cases:
             t0 = time.process_time()

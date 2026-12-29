@@ -2985,7 +2985,7 @@ def _prep_embedded_in_sibling_object(before: Sequence[str], k: int, extra_cues: 
         if not is_base_v and last_oblig_dep > j:
             continue
         if cached_m == -2:
-            verbs[:] = verbs[: idx + 1] + keep[::-1]
+            verbs[idx + 1 :] = keep[::-1]
             return False
         m = cached_m if cached_m >= 0 else _consume_adverbs(before, j + 1, k)
         if m >= k:
@@ -2994,10 +2994,10 @@ def _prep_embedded_in_sibling_object(before: Sequence[str], k: int, extra_cues: 
         if before[m] in _NP_COORDINATORS:
             continue
         if before[m] in {"it", "them"} or (before[m] in {"this", "that", "these", "those"} and (tail := _consume_adverbs(before, m + 1, k)) < k and (before[tail] in _DEMON_PRONOUN_FOLLOWERS or (tail + 1 < k and before[tail] == "out" and before[tail + 1] == "of"))):
-            verbs[:] = keep[::-1] if is_base_v else [*verbs[:idx], (j, False, -2), *keep[::-1]]
+            verbs[0 if is_base_v else idx :] = keep[::-1] if is_base_v else [(j, False, -2), *keep[::-1]]
             return False
         if before[m] in {"this", "that", "these", "those"} and tail >= k:
-            verbs[:] = [(j, True, m), *keep[::-1]] if is_base_v else [*verbs[:idx], (j, False, m), *keep[::-1]]
+            verbs[0 if is_base_v else idx :] = [(j, is_base_v, m), *keep[::-1]]
             return False
         return True
     verbs[:] = keep[::-1]
