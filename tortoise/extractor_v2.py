@@ -6028,7 +6028,6 @@ def search_graph(sdk, embed_list: dict, story: str, *,
     _failed_queries = sum(coverage["failed"].values())
     if (_completed_queries >= _EMPTY_PRIOR_GUARD_MIN_QUERIES
             and _failed_queries == 0
-            and not failed_keys
             and not results["entities"]
             and not results["points"]
             and not results["events"]
@@ -26715,8 +26714,6 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
     _held_bare, _held_keyed = _split_resolution_holds(
         _split_input, _res_kind_map_obj, _unresolved_fold_holds,
     )
-    for _ep_k, _ep_r in _empty_prior_goal_holds.items():
-        _held_keyed.setdefault(_ep_k, _ep_r)
     _dedup_adj_stats: dict = {}
     _dedup_adj_model = (
         model if dedup_adjudicator is None and _is_real_adjudicator_model(model)

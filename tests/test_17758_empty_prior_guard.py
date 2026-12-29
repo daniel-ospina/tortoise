@@ -120,10 +120,43 @@ def test_search_graph_skips_guard_below_query_threshold(monkeypatch):
     assert not search.get("empty_on_nonempty_graph")
 
 
-def test_graph_has_existing_spine_goals_returns_none_without_get_proj():
-    """Mocks without `_get_proj` return None (never false-trigger)."""
+def test_graph_has_existing_spine_goals_returns_none_without_get_proj(monkeypatch):
+    """Mocks without `_get_proj` return None (never false-trigger), filtered
+    total and rows fallbacks both return True, and probe exceptions fail open
+    to None."""
     assert v2._graph_has_existing_spine_goals(object()) is None
     assert v2._graph_has_existing_spine_goals(SimpleNamespace(_tortoise_fts_query=lambda *a, **k: [])) is None
+
+    sdk = _EmptySearchSDK()
+    monkeypatch.setattr(entity_reads, "list_layer", lambda *_a, **_k: ([], 1))
+    assert v2._graph_has_existing_spine_goals(sdk) is True
+    monkeypatch.setattr(entity_reads, "list_layer", lambda *_a, **_k: ([{"id": "o1"}], None))
+    assert v2._graph_has_existing_spine_goals(sdk) is True
+
+    def _boom(*_a, **_k):
+        raise RuntimeError("proj down")
+
+    monkeypatch.setattr(entity_reads, "list_layer", _boom)
+    assert v2._graph_has_existing_spine_goals(sdk) is None
+
+
+def test_search_graph_exact_ten_query_boundary(monkeypatch):
+    """Inclusive threshold: exactly 10 completed empty queries triggers the
+    guard; 9 does not."""
+    sdk = _EmptySearchSDK()
+    monkeypatch.setattr(v2, "_is_searchable_backend", lambda _m, _s: True)
+    monkeypatch.setattr(
+        entity_reads, "list_layer",
+        _fake_list_layer([{"id": "obj_goal_1", "name": "Existing Goal", "kind": "core:goal"}], []),
+    )
+
+    s9 = v2.search_graph(sdk, _twelve_query_embed_list(), "", max_queries=9)
+    assert sum(s9["query_coverage"]["ran"].values()) == 9
+    assert not s9.get("empty_on_nonempty_graph"), s9
+
+    s10 = v2.search_graph(sdk, _twelve_query_embed_list(), "", max_queries=10)
+    assert sum(s10["query_coverage"]["ran"].values()) == 10
+    assert s10.get("empty_on_nonempty_graph") is True, s10
 
 
 def test_execute_embed_holds_core_goal_strips_refs_and_keeps_homonym():
@@ -213,6 +246,7 @@ def test_execute_embed_holds_core_goal_strips_refs_and_keeps_homonym():
     assert any("S3 empty-on-nonempty (#17758)" in w for w in res["warnings"])
     assert res["stats"]["held_entity_operators_dropped"] == 1
     assert len(payload["operators"]) == 1
+    assert payload["operators"][0]["op_type"] == "IMPL"
 
     p1 = next(p for p in payload["points"] if p["content"].startswith("Grow Revenue"))
     assert "Grow Revenue" not in (p1.get("about_entities") or [])
@@ -232,6 +266,13 @@ def test_execute_embed_holds_core_goal_strips_refs_and_keeps_homonym():
     ), p2_obj_slots
     l1, _ = cs.validate_payload_dict(payload)
     assert l1.ok, l1.errors
+
+    # Healthy-search control: without `empty_on_nonempty_graph`, `core:goal` emits normally.
+    healthy_search = {k: v for k, v in search.items() if k != "empty_on_nonempty_graph"}
+    res_ctrl = v2.execute_embed(embed, healthy_search, session_id="s-17758-healthy")
+    ctrl_emitted = [(e["name"], e["kind"]) for e in res_ctrl["payload"]["entities"]]
+    assert ("Grow Revenue", "core:goal") in ctrl_emitted
+    assert all(h.get("content") != "Grow Revenue" for h in res_ctrl["held"])
 
 
 def test_search_graph_ignores_failed_queries_and_failed_entity_fold(monkeypatch):
@@ -295,6 +336,29 @@ def test_search_graph_ignores_failed_queries_and_failed_entity_fold(monkeypatch)
     assert res_fold["entities"] == []
     assert not res_fold.get("empty_on_nonempty_graph"), res_fold
 
+    # Arms C/D/E: zero failures, >=10 completed queries, single raw hit in
+    # `entities`, `points`, or `events` independently suppresses the guard.
+    monkeypatch.setattr(v2, "_current_entity_priors", lambda *_a, **_k: {})
+    for target_type, row in (
+        ("object", {"id": "obj_hit_1", "name": "Topic 1", "content": "Topic 1", "kind": "core:goal"}),
+        ("point", {"id": "pt_hit_1", "content": "Durable fact number 1 happened"}),
+        ("event", {"id": "ev_hit_1", "content": "Event 1"}),
+    ):
+        seen = {"hit": False}
+
+        def _single_hit(_q, entity_type="point", _t=target_type, _row=row, _seen=seen, **_k):
+            if entity_type == _t and not _seen["hit"]:
+                _seen["hit"] = True
+                return [_row]
+            return []
+
+        sdk_hit = _EmptySearchSDK()
+        sdk_hit._tortoise_fts_query = _single_hit
+        res_hit = v2.search_graph(sdk_hit, _twelve_query_embed_list(), "Strategy review", max_queries=40)
+        assert sum(res_hit["query_coverage"]["ran"].values()) >= v2._EMPTY_PRIOR_GUARD_MIN_QUERIES, res_hit
+        assert sum(res_hit["query_coverage"]["failed"].values()) == 0, res_hit
+        assert not res_hit.get("empty_on_nonempty_graph"), (target_type, res_hit)
+
 
 def test_extract_session_v2_persists_empty_prior_goal_hold(monkeypatch):
     """End-to-end `extract_session_v2`: populates `resolution_held`, bumps
@@ -331,6 +395,8 @@ def test_extract_session_v2_persists_empty_prior_goal_hold(monkeypatch):
         "entities": [
             {"name": "Double ARR", "kind": "core:goal"},
             {"name": "Bare Goal", "kind": "goal"},
+            {"name": "Launch", "kind": "core:goal"},
+            {"name": "Launch", "kind": "core:project"},
             {"name": "Acme", "kind": "core:organisation"},
         ],
         "events": [],
@@ -339,7 +405,7 @@ def test_extract_session_v2_persists_empty_prior_goal_hold(monkeypatch):
                 "id": "p1",
                 "content": "Double ARR is driven by Acme.",
                 "kind": "statement",
-                "about_entities": ["Double ARR", "Bare Goal", "Acme"],
+                "about_entities": ["Double ARR", "Bare Goal", "Launch", "Acme"],
             }
         ],
         "operators": [],
@@ -367,7 +433,7 @@ def test_extract_session_v2_persists_empty_prior_goal_hold(monkeypatch):
         sdk=sdk,
         session_id="s-17758-e2e",
     )
-    assert out["error_census"].get("entity_identity_held", 0) >= 1
+    assert out["error_census"].get("entity_identity_held", 0) == 1
     assert any(
         h.get("name") == "Double ARR"
         and h.get("kind") == "core:goal"
@@ -380,13 +446,47 @@ def test_extract_session_v2_persists_empty_prior_goal_hold(monkeypatch):
         and h.get("reason") == v2.HOLD_DISAMBIGUATION_FAILED
         for h in out["resolution_held"]
     ), out["resolution_held"]
-    assert persisted_calls and any(
-        h.get("name") == "Double ARR" for h in persisted_calls[0]
-    )
-    assert out["stats"]["held_persisted"] >= 2
+    assert any(
+        h.get("name") == "Launch"
+        and h.get("kind") == "core:goal"
+        and h.get("reason") == v2.HOLD_DISAMBIGUATION_FAILED
+        for h in out["resolution_held"]
+    ), out["resolution_held"]
+    assert persisted_calls
+    persisted = persisted_calls[0]
+    assert {v2._norm(h.get("name") or "") for h in persisted} == {
+        "double arr", "bare goal", "launch",
+    }, persisted
+    for h in persisted:
+        assert h.get("candidate_id") is None, h
+        assert h.get("vetoes") == [], h
+        assert entity_hold.hold_identity(h)[1] == [], h
+    assert out["stats"]["held_persisted"] == 3
+    assert any("S3 empty-on-nonempty (#17758)" in w for w in out["warnings"])
     emitted = [(e["name"], e["kind"]) for e in out["payload"]["entities"]]
     assert ("Double ARR", "core:goal") not in emitted
     assert ("Bare Goal", "goal") not in emitted
+    assert ("Bare Goal", "core:goal") not in emitted
+    assert ("Launch", "core:goal") not in emitted
+    assert ("Launch", "core:Project") in emitted
     assert ("Acme", "core:other") in emitted
     l1, _ = cs.validate_payload_dict(out["payload"])
     assert l1.ok, l1.errors
+
+    # Healthy-search control: omitting `empty_on_nonempty_graph` emits `core:goal` normally.
+    healthy_out = {k: v for k, v in search_out.items() if k != "empty_on_nonempty_graph"}
+    monkeypatch.setattr(v2, "search_graph", lambda *_a, **_k: healthy_out)
+    persisted_calls.clear()
+    out_ctrl = v2.extract_session_v2(
+        _DummyModel(),
+        [
+            {"role": "user", "content": "We want to Double ARR at Acme."},
+            {"role": "assistant", "content": "Noted."},
+        ],
+        sdk=sdk,
+        session_id="s-17758-healthy-e2e",
+    )
+    ctrl_emitted = [(e["name"], e["kind"]) for e in out_ctrl["payload"]["entities"]]
+    assert ("Double ARR", "core:goal") in ctrl_emitted
+    assert not out_ctrl.get("resolution_held")
+    assert not persisted_calls
