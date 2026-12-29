@@ -30,6 +30,7 @@ import pytest  # noqa: I001
 import yaml
 
 from tests._legacy_mechanisms import legacy_nand_operator
+from tortoise.mcp_auth import HTTP_ALLOWED
 from tortoise.sdk import TortoiseSDK
 from tortoise.tool_registry import RETIRED_TOOL_REGISTRY, TOOL_REGISTRY
 from tests._embedded import skip_if_no_falkor
@@ -59,7 +60,7 @@ KNOWN_STALE_TOOL_NAMES: dict[str, set[str]] = {}
 # A `tortoise_` token followed by at least one name character. The bare
 # `tortoise_*` wildcard used in prose does not match (the `*` is not a name
 # character), which is what keeps the sweep from flagging the wildcard itself.
-_TOOL_TOKEN = re.compile(r"\btortoise_[a-z_]+")
+_TOOL_TOKEN = re.compile(r"\btortoise_[a-z0-9_]+")
 
 
 def _tool_mentions(text):
@@ -174,6 +175,45 @@ def test_1652_served_frontmatter_is_lint_clean():
                 seen.add(m.group(1))
 
 
+# Only a line-leading label immediately before a single bare tool can opt
+# that occurrence into stdio. Headings, other calls and grants stay hosted.
+_LOCAL_CALL = re.compile(
+    r"^[ \t]*(?:[-*] +|> +)?(?:\*\*)?"
+    r"(?:stdio(?:/operator[- ]surface)?|operator[- ]surface|self-hosted)[- ]only:"
+    r"(?:\*\*)? +(?:(?:call|use) +)?`?" + _TOOL_TOKEN.pattern,
+    re.IGNORECASE | re.MULTILINE,
+)
+
+
+def _unadvertised_tools(text: str, live: set[str]) -> set[str]:
+    """#15832 — every name must exist, and hosted instructions require HTTP access."""
+    grants = set(_GRANT_TOKEN.findall(text))
+    unknown = (set(_tool_mentions(text)) | grants) - live
+    hosted = set(_tool_mentions(_LOCAL_CALL.sub("", text))) | grants
+    return unknown | (hosted - HTTP_ALLOWED)
+
+
+def test_15832_only_explicit_local_calls_can_use_stdio_tools():
+    # MCP v2 currently has no stdio-only core tool. Model one without changing the registry.
+    tool = "tortoise_local_example"
+    live = {d.name for d in TOOL_REGISTRY} | {tool}
+    note = f"> **stdio/operator-surface only:** Call `{tool}()`."
+
+    for label in ("stdio-only", "operator surface only", "self-hosted only"):
+        assert not _unadvertised_tools(f"{label}: use {tool}()", live)
+    assert not _unadvertised_tools(f"Instructions\n{note}", live)
+    assert _unadvertised_tools("stdio-only: tortoise_unknown2()", live) == {"tortoise_unknown2"}
+
+    for instruction in (
+        f"Hosted: call {tool}()",
+        f"allowed-tools: mcp__tortoise__{tool}",
+        f"## Self-hosted only\nCall {tool}()",
+        f"{note}\n> Hosted: call {tool}()",
+        f"{note} Hosted: call {tool}()",
+    ):
+        assert _unadvertised_tools(instruction, live) == {tool}, instruction
+
+
 def test_1652_served_skills_name_only_advertised_tools():
     """The durable half of indicator 1: every `tortoise_*` tool a served skill
     tells an agent to call must be in the ADVERTISED surface. A client invokes
@@ -187,25 +227,21 @@ def test_1652_served_skills_name_only_advertised_tools():
     stale: dict[str, set[str]] = {}
     for name in _served_skill_dirs():
         text = _read(os.path.join(SERVED, name, "SKILL.md"))
-        found = {t for t in _tool_mentions(text) if t not in live}
-        # The `allowed-tools:` grants are a DIFFERENT spelling of the same claim
-        # (`mcp__<server>__<tool>`) and the bare pattern above cannot see them —
-        # see `_GRANT_TOKEN`. Both halves feed the same exact ratchet, so a
-        # retired name re-appearing in either form reds this test.
-        found |= {t for t in _GRANT_TOKEN.findall(text) if t not in live}
+        found = _unadvertised_tools(text, live)
         if found:
             stale[name] = found
     assert stale == KNOWN_STALE_TOOL_NAMES, (
         "the served skills' non-advertised tool names changed.\n"
         f"  found: {stale}\n"
         f"  pinned: {KNOWN_STALE_TOOL_NAMES}\n"
-        f"  advertised: {len(live)} tools, retired: {sorted(retired)}\n"
+        f"  HTTP: {len(HTTP_ALLOWED)}, registered: {len(live)} tools, retired: {sorted(retired)}\n"
         "A fix (or an added stale name) must update KNOWN_STALE_TOOL_NAMES — "
         "the map shrinks by default, so a row is never added for this repo's own "
         "text; the ONE declared exception is a sha-pinned external mirror, whose "
         "row must name the file, the destination and the upstream issue carrying "
         "the fix (see `config/served-skills-upstream.yml` for the mirror set — the rows "
-        "this map once carried for them were the `#15762` re-cut's to shrink out).")
+        "this map once carried for them were the `#15762` re-cut's to shrink out)."
+    )
 
 
 # ── #15852: the ingest door, and the provenance door that does not exist ────
