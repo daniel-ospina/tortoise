@@ -95545,7 +95545,8 @@ class TortoiseSDK:
         g = self._get_proj().g
         source = "MATCH (s:Source {url:$url})<-[:extractedFrom]-(p:Point) "
         projection = (
-            "WHERE q.id <> p.id AND NOT coalesce(q.is_operator, false) "
+            "WHERE q.id <> p.id AND NOT coalesce(p.is_operator, false) "
+            "AND NOT coalesce(q.is_operator, false) "
             "RETURN p.id, p.status, p.outdated, p.isClosed, p.pipelineSlot, "
             "p.ep_alpha, p.ep_beta, p.posterior_alpha, p.posterior_beta, "
             "q.id, q.status, q.outdated, q.isClosed, q.pipelineSlot"

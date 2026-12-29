@@ -515,6 +515,19 @@ class TestOperationalSourceReliability:
         # The prior still never folds the dissent in.
         assert _alpha(sdk, a) == pytest.approx(TIER_PRIORS["T3"][0])
 
+    def test_source_dissent_ignores_operator_only_provenance(self, sdk):
+        url = "https://operator.example"
+        _source(sdk, url)
+        a = sdk._create_point("statement", "claim A", status="live")["id"]
+        b = sdk._create_point("statement", "claim B", status="live")["id"]
+        op = sdk._create_operator("NAND", b, [a])["id"]
+        sdk._get_proj()._link_source(op, url)
+
+        replacement = sdk._create_point("statement", "claim C", status="live")["id"]
+        sdk._invalidate_point(b, corrected_by_id=replacement)
+
+        assert sdk._source_dissent_report(url)["support_count"] == 0
+
     @pytest.mark.parametrize("ending", [{"isClosed": True}, {"pipelineSlot": "terminal"}])
     def test_source_dissent_direct_nand_position_resolution(self, sdk, ending):
         winner, loser = "https://direct-win.example", "https://direct-lose.example"
