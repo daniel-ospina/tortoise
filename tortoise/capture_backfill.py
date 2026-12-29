@@ -76,6 +76,9 @@ def _provenance_ok(api, proj, sid):
     rows = proj.g.query(
         "MATCH (e:Event {eventId:$eid}) "
         "WHERE e.sessionId = $sid AND e.eventKind = 'sessionCaptured' "
+        # `WITH e` carries the predicate into the next clause: without it the
+        # canonical instance drops the filter and the Source match is unscoped.
+        "WITH e "
         "MATCH (src:Source {url:'session:' + $sid})-[:references]->(e) "
         "RETURN count(DISTINCT e), count(DISTINCT src)",
         params={"eid": api._session_capture_event_id(sid), "sid": sid}).result_set
