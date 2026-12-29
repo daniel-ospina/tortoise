@@ -2066,6 +2066,27 @@ class TestAtomicKindPairPreflight:
         assert sorted(lane.set_records()) == records_before
         assert lane.set_records(cs.MEMBER_RETIRED) == []
 
+    def test_product_has_part_accepts_components_interfaces_and_workflows(self, lane):
+        suite = lane.product("Suite")
+        component = lane.sdk.create_entity(
+            "object", "Auth", objectKind="product-strategy:component")["node"]["id"]
+        interface = lane.sdk.create_entity(
+            "object", "Auth API", objectKind="product-strategy:interface")["node"]["id"]
+        workflow = lane.sdk.create_entity(
+            "object", "CI", objectKind="core:workflow")["node"]["id"]
+        market = lane.market("SMB")
+
+        accepted = lane.write(
+            operation="add", word="hasPart", source=suite,
+            members=[component, interface, workflow])
+        assert accepted["ok"], accepted
+        assert sorted(lane.members(suite)) == sorted([component, interface, workflow])
+
+        refused = lane.write(
+            operation="add", word="hasPart", source=suite, members=[market])
+        assert not refused["ok"], refused
+        assert cs.REFUSAL_KIND_PAIR in _receipt(refused), refused
+
     def test_product_bundles_accept_multiple_suites_and_shared_features(self, lane):
         suite_a = lane.product("Suite A")
         suite_b = lane.product("Suite B")

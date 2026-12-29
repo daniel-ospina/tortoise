@@ -40,6 +40,15 @@ from tortoise.relation_write import RELATION_OPERATOR, apply_relation_edges
 from tortoise.sdk import TortoiseSDK
 
 
+def _on_fold(**props):
+    """Only update_point unfolds this second layer after a dedup hit.
+
+    A top-level or singly nested pointKind now selects the lookup itself
+    (#17669). Migration fixtures need to change kind after selecting a holder.
+    """
+    return {"props": {"props": props}}
+
+
 def _set_evidence(sdk: TortoiseSDK, node_id: str, alpha: float, beta: float) -> None:
     sdk._get_proj().g.query(
         "MATCH (n {id:$id}) SET n.ep_alpha=$al, n.ep_beta=$be, n.baseline_set=true",
@@ -2213,7 +2222,7 @@ def test_serves_direction_descriptor_parity_and_capture_provenance(sdk_factory, 
             "points": [
                 {"ref": "a", "content": "one"},
                 {"ref": "b", "content": "old", "key": "K"},
-                {"content": "old", "pointKind": "observation"},
+                {"content": "old", **_on_fold(pointKind="observation")},
                 {"ref": "c", "content": "new", "kind": "observation", "key": "K"},
             ],
             "connections": [
@@ -2278,6 +2287,14 @@ def test_serves_direction_descriptor_parity_and_capture_provenance(sdk_factory, 
     # intervening content/key folds) normalize via the writer's own pipeline.
     r8_f1_cases = [
         (
+            "override_lookup",
+            [
+                {"ref": "a", "content": "one"},
+                {"ref": "b", "kind": "observation", "content": "old", "key": "K"},
+                {"ref": "c", "content": "new", "key": "K", "props": {"pointKind": "observation"}},
+            ],
+        ),
+        (
             "top_mint",
             [
                 {"ref": "a", "content": "one"},
@@ -2298,7 +2315,7 @@ def test_serves_direction_descriptor_parity_and_capture_provenance(sdk_factory, 
             [
                 {"ref": "a", "content": "one"},
                 {"ref": "b", "content": "old", "key": "K"},
-                {"content": "old", "point_kind": "observation"},
+                {"content": "old", **_on_fold(point_kind="observation")},
                 {"ref": "c", "content": "new", "key": "K", "kind": "observation"},
             ],
         ),
@@ -2307,7 +2324,7 @@ def test_serves_direction_descriptor_parity_and_capture_provenance(sdk_factory, 
             [
                 {"ref": "a", "content": "one"},
                 {"ref": "b", "content": "old", "key": "K"},
-                {"content": "other", "key": "K", "point_kind": "observation"},
+                {"content": "other", "key": "K", **_on_fold(point_kind="observation")},
                 {"ref": "c", "content": "new", "key": "K", "kind": "observation"},
             ],
         ),
@@ -2344,8 +2361,9 @@ def test_serves_direction_descriptor_parity_and_capture_provenance(sdk_factory, 
             [
                 {"ref": "a", "content": "one"},
                 {"ref": "b", "kind": "observation", "content": "old", "key": "K"},
-                {"ref": "x", "content": "second", "key": "K", "pointKind": "observation"},
-                {"kind": "observation", "content": "old", "pointKind": "statement"},
+                {"ref": "x", "content": "second", "key": "K"},
+                {"content": "second", **_on_fold(pointKind="observation")},
+                {"kind": "observation", "content": "old", **_on_fold(pointKind="statement")},
                 {"ref": "c", "kind": "observation", "content": "new", "key": "K"},
             ],
             True,
@@ -2355,7 +2373,8 @@ def test_serves_direction_descriptor_parity_and_capture_provenance(sdk_factory, 
             [
                 {"ref": "a", "content": "one"},
                 {"ref": "b", "kind": "observation", "content": "old", "key": "K"},
-                {"ref": "x", "content": "second", "key": "K", "pointKind": "observation"},
+                {"ref": "x", "content": "second", "key": "K"},
+                {"content": "second", **_on_fold(pointKind="observation")},
                 {"ref": "c", "kind": "observation", "content": "new", "key": "K"},
             ],
             False,
@@ -2365,8 +2384,9 @@ def test_serves_direction_descriptor_parity_and_capture_provenance(sdk_factory, 
             [
                 {"ref": "a", "content": "one"},
                 {"ref": "b", "kind": "observation", "content": "same"},
-                {"ref": "x", "content": "same", "pointKind": "observation"},
-                {"kind": "observation", "content": "same", "pointKind": "statement"},
+                {"ref": "x", "content": "same"},
+                {"content": "same", **_on_fold(pointKind="observation")},
+                {"kind": "observation", "content": "same", **_on_fold(pointKind="statement")},
                 {"ref": "c", "kind": "observation", "content": "same"},
             ],
             True,
@@ -2604,7 +2624,7 @@ def test_r9f1_surviving_content_holder_and_hash_tiering(sdk_factory):
         bundle = {
             "points": [
                 {"ref": "a", "content": "one"},
-                {"kind": "observation", "content": "same", "pointKind": "statement"},
+                {"kind": "observation", "content": "same", **_on_fold(pointKind="statement")},
                 {"ref": "c", "kind": "observation", "content": "same"},
             ],
             "connections": [
@@ -2674,7 +2694,7 @@ def test_r9f1_surviving_content_holder_and_hash_tiering(sdk_factory):
         post_mig_conflict = {
             "points": [
                 {"ref": "a", "content": "one"},
-                {"kind": "observation", "content": "same-tier", "pointKind": "statement"},
+                {"kind": "observation", "content": "same-tier", **_on_fold(pointKind="statement")},
                 {"ref": "c", "kind": "observation", "content": "same-tier"},
             ],
             "connections": [
@@ -2715,7 +2735,7 @@ def test_r9f2_discovery_order_independence(sdk_factory, b_id, y_id, winner_id, l
 
         pts = [
             {"ref": "a", "content": "one"},
-            {"kind": "statement", "content": "migrate-me", "pointKind": "observation"},
+            {"kind": "statement", "content": "migrate-me", **_on_fold(pointKind="observation")},
             {"ref": "c", "kind": "observation", "content": "new", "key": "K"},
         ]
         conflict_bundle = {
@@ -2821,7 +2841,7 @@ def test_r9_monotonic_ulid_and_custom_id_order(sdk_factory):
         pts = [
             {"ref": "a", "content": "one"},
             {"ref": "m", "kind": "observation", "content": "fresh-obs", "key": "K"},
-            {"kind": "statement", "content": "move-custom", "pointKind": "observation"},
+            {"kind": "statement", "content": "move-custom", **_on_fold(pointKind="observation")},
             {"ref": "c", "kind": "observation", "content": "lookup-k", "key": "K"},
         ]
         conflict_bundle = {
@@ -2874,7 +2894,7 @@ def test_r10f1_reserved_mint_id_survives_clock_advance(sdk_factory, monkeypatch)
         pts = [
             {"ref": "a", "content": "one"},
             {"ref": "m", "kind": "observation", "content": "fresh-obs", "key": "K"},
-            {"kind": "statement", "content": "move-existing", "pointKind": "observation"},
+            {"kind": "statement", "content": "move-existing", **_on_fold(pointKind="observation")},
             {"ref": "c", "kind": "observation", "content": "lookup-k", "key": "K"},
         ]
         conflict_bundle = {
@@ -3731,7 +3751,7 @@ def test_r12f3_paraphrase_window_survives_kind_migration(sdk_factory):
         bundle = {
             "points": [
                 {"ref": "a", "kind": "observation", "content": "anchor"},
-                {"content": "noise1", "pointKind": "observation"},
+                {"content": "noise1", **_on_fold(pointKind="observation")},
                 {
                     "ref": "c",
                     "content": "The 31,000 pound cash buffer is committed to March supplier payments.",
@@ -4191,7 +4211,7 @@ def test_r13f4_paraphrase_replay_sorts_null_updated_at_first(sdk_factory):
         bundle = {
             "points": [
                 {"ref": "a", "kind": "observation", "content": "anchor"},
-                {"content": "noise1", "pointKind": "observation"},
+                {"content": "noise1", **_on_fold(pointKind="observation")},
                 {
                     "ref": "c",
                     "content": "The 31,000 pound cash buffer is committed to March supplier payments.",
