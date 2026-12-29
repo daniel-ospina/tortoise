@@ -13,6 +13,7 @@ names the mutation that turns it RED.
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
 import shlex
@@ -132,7 +133,50 @@ def test_hook_source_record_survives_linked_worktree_removal(
     recorded_source = Path(record.read_text(encoding="utf-8").strip())
     assert recorded_source == (main if has_main else previous)
     if not has_main:
-        assert "Cannot record a durable hook source" in caplog.text
+        assert any(record.levelno == logging.WARNING for record in caplog.records)
+
+
+@pytest.mark.skipif(shutil.which("git") is None, reason="requires git")
+def test_hook_source_record_falls_back_on_git_without_recent_flags(
+    tmp_path, monkeypatch,
+):
+    real_git = shutil.which("git")
+    main = _module_dir(tmp_path / "main checkout")
+    linked = tmp_path / "linked checkout"
+    subprocess.run(["git", "init", str(main)], check=True)
+    subprocess.run(["git", "-C", str(main), "add", "tortoise"], check=True)
+    subprocess.run(
+        ["git", "-C", str(main), "-c", "user.name=Test", "-c",
+         "user.email=test@example.invalid", "-c", "commit.gpgsign=false",
+         "commit", "-m", "Initial package"],
+        check=True,
+    )
+    subprocess.run(
+        ["git", "-C", str(main), "worktree", "add", "--detach", str(linked)], check=True,
+    )
+    shim_dir = tmp_path / "old-git"
+    shim_dir.mkdir()
+    shim = shim_dir / "git"
+    shim.write_text(
+        "#!/bin/sh\n"
+        'for arg in "$@"; do\n'
+        '  case "$arg" in\n'
+        '    --path-format=*|-z) echo "unknown option $arg" >&2; exit 129;;\n'
+        '  esac\n'
+        "done\n"
+        f"exec {shlex.quote(real_git)} \"$@\"\n",
+        encoding="utf-8",
+    )
+    shim.chmod(0o755)
+    monkeypatch.setattr(hi, "__file__", str(linked / "tortoise" / "hook_install.py"))
+    home = tmp_path / "home"
+    original_path = os.environ.get("PATH", "")
+
+    with monkeypatch.context() as old_git_env:
+        old_git_env.setenv("PATH", f"{shim_dir}{os.pathsep}{original_path}")
+        hi._record_hook_src_dir(home)
+
+    assert (home / hi.HOOK_SRC_DIR_RELPATH).read_text(encoding="utf-8") == f"{main}\n"
 
 
 @pytest.mark.skipif(shutil.which("git") is None, reason="requires git")

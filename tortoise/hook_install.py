@@ -421,6 +421,35 @@ def _record_hook_src_dir(home: Path | None = None) -> None:
         pass
 
 
+def _git_run(
+    git: list[str], args: list[str], env: dict[str, str],
+) -> subprocess.CompletedProcess[bytes] | None:
+    """Run a short best-effort Git command; None when it cannot complete."""
+    try:
+        return subprocess.run(
+            [*git, *args], env=env, capture_output=True, timeout=3,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+
+def _git_absolute_path(
+    git: list[str], option: str, env: dict[str, str], base: Path,
+) -> Path | None:
+    """Resolve a rev-parse path option, with a pre-Git-2.31 fallback."""
+    result = _git_run(git, ["rev-parse", "--path-format=absolute", option], env)
+    if result is None or result.returncode != 0:
+        # `--path-format` needs Git 2.31; the relative form works on older Git.
+        result = _git_run(git, ["rev-parse", option], env)
+        if result is None or result.returncode != 0:
+            return None
+    output = result.stdout.removesuffix(b"\n")
+    if not output:
+        return None
+    path = Path(os.fsdecode(output))
+    return path if path.is_absolute() else base / path
+
+
 def _main_hook_checkout(source: Path) -> Path | None:
     """Find the main checkout of a source with a Git indirection file."""
     env = os.environ.copy()
@@ -430,27 +459,30 @@ def _main_hook_checkout(source: Path) -> Path | None:
     ):
         env.pop(key, None)
     git = ["git", "-C", str(source)]
-    try:
-        git_dir_output = subprocess.run(
-            [*git, "rev-parse", "--absolute-git-dir"],
-            env=env, capture_output=True, check=True, timeout=3,
-        ).stdout
-        git_dir = Path(os.fsdecode(git_dir_output.removesuffix(b"\n")))
-        if not git_dir.is_absolute():
-            return None
-        # Standalone checkouts can also use a .git file, for example after
-        # git init --separate-git-dir. Their package stays at the source.
-        if not (git_dir / "commondir").is_file():
-            return source
-        output = subprocess.run(
-            [*git, "worktree", "list", "--porcelain", "-z"],
-            env=env, capture_output=True, check=True, timeout=3,
-        ).stdout
-    except (OSError, subprocess.SubprocessError):
+    git_dir_result = _git_run(git, ["rev-parse", "--absolute-git-dir"], env)
+    if git_dir_result is None or git_dir_result.returncode != 0:
         return None
+    git_dir = Path(os.fsdecode(git_dir_result.stdout.removesuffix(b"\n")))
+    if not git_dir.is_absolute():
+        return None
+    # Standalone checkouts can also use a .git file, for example after
+    # git init --separate-git-dir. Their package stays at the source.
+    if not (git_dir / "commondir").is_file():
+        return source
+    # `-z` needs Git 2.36; the line-oriented porcelain form is the portable
+    # fallback, and only loses paths that themselves contain a newline.
+    worktrees = _git_run(git, ["worktree", "list", "--porcelain", "-z"], env)
+    nul_separated = worktrees is not None and worktrees.returncode == 0
+    if not nul_separated:
+        worktrees = _git_run(git, ["worktree", "list", "--porcelain"], env)
+    if worktrees is None or worktrees.returncode != 0:
+        return None
+    if nul_separated:
+        first = worktrees.stdout.split(b"\0\0", 1)[0].split(b"\0")
+    else:
+        first = worktrees.stdout.split(b"\n\n", 1)[0].split(b"\n")
     # Git lists the main worktree first. A bare repository has a first record
-    # too, but no main checkout. NUL delimiters preserve paths with whitespace.
-    first = output.split(b"\0\0", 1)[0].split(b"\0")
+    # too, but no main checkout.
     if not first[0].startswith(b"worktree ") or b"bare" in first[1:]:
         return None
     main = Path(os.fsdecode(first[0][len(b"worktree "):]))
@@ -458,44 +490,31 @@ def _main_hook_checkout(source: Path) -> Path | None:
         return None
     # Separate Git metadata can make the first entry name the metadata
     # directory or its parent. Read the main checkout's Git configuration.
-    try:
-        common = subprocess.run(
-            [*git, "rev-parse", "--path-format=absolute", "--git-common-dir"],
-            env=env, capture_output=True, check=True, timeout=3,
-        ).stdout
-        common_dir = Path(os.fsdecode(common.removesuffix(b"\n")))
-        configured = subprocess.run(
-            ["git", "--git-dir", str(common_dir), "config", "--show-scope",
-             "--path", "--get", "core.worktree"],
-            env={**env, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"},
-            capture_output=True, timeout=3,
-        )
-        if configured.returncode not in (0, 1):
-            return None
-        scope, _, path = configured.stdout.removesuffix(b"\n").partition(b"\t")
-        if scope in (b"local", b"worktree") and path:
-            main = (common_dir / os.fsdecode(path)).resolve()
-        # Verify the candidate is an actual checkout root of this repository,
-        # not a separate Git metadata dir (for example `git init
-        # --separate-git-dir metadata checkout` with no `core.worktree`, which
-        # `worktree list` reports without `bare`) that happens to contain
-        # package-shaped files.
-        main_resolved = main.resolve()
-        main_top_out = subprocess.run(
-            ["git", "-C", str(main_resolved), "rev-parse",
-             "--path-format=absolute", "--show-toplevel"],
-            env=env, capture_output=True, check=True, timeout=3,
-        ).stdout
-        main_common_out = subprocess.run(
-            ["git", "-C", str(main_resolved), "rev-parse",
-             "--path-format=absolute", "--git-common-dir"],
-            env=env, capture_output=True, check=True, timeout=3,
-        ).stdout
-        main_top = Path(os.fsdecode(main_top_out.removesuffix(b"\n"))).resolve()
-        main_common = Path(os.fsdecode(main_common_out.removesuffix(b"\n"))).resolve()
-        if main_top != main_resolved or main_common != common_dir.resolve():
-            return None
-    except (OSError, subprocess.SubprocessError):
+    common_dir = _git_absolute_path(git, "--git-common-dir", env, source)
+    if common_dir is None:
+        return None
+    configured = _git_run(
+        ["git", "--git-dir", str(common_dir)],
+        ["config", "--show-scope", "--path", "--get", "core.worktree"],
+        {**env, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"},
+    )
+    if configured is None or configured.returncode not in (0, 1):
+        return None
+    scope, _, path = configured.stdout.removesuffix(b"\n").partition(b"\t")
+    if scope in (b"local", b"worktree") and path:
+        main = (common_dir / os.fsdecode(path)).resolve()
+    # Verify the candidate is an actual checkout root of this repository,
+    # not a separate Git metadata dir (for example `git init
+    # --separate-git-dir metadata checkout` with no `core.worktree`, which
+    # `worktree list` reports without `bare`) that happens to contain
+    # package-shaped files.
+    main_resolved = main.resolve()
+    main_git = ["git", "-C", str(main_resolved)]
+    main_top = _git_absolute_path(main_git, "--show-toplevel", env, main_resolved)
+    main_common = _git_absolute_path(main_git, "--git-common-dir", env, main_resolved)
+    if (main_top is None or main_common is None
+            or main_top.resolve() != main_resolved
+            or main_common.resolve() != common_dir.resolve()):
         return None
     if main_resolved != source and (main_resolved / "tortoise" / "__init__.py").is_file():
         return main_resolved
