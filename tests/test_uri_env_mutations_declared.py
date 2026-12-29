@@ -99,8 +99,10 @@ and the `empty-uri-default-ok:` marker.
 from __future__ import annotations
 
 import ast
+import io
 import re
 import sys
+import tokenize
 import warnings
 from pathlib import Path
 
@@ -1149,8 +1151,12 @@ DELIBERATE_URI_MUTATIONS: dict[str, list[str]] = {
     # `_FakeProj`, whose `db` only RECORDS calls, so no server is contacted; the
     # function-scoped `monkeypatch` restores the URI at teardown, so no lane can
     # leak into a later module. DELIBERATE_URI.
-    "test_projection.py": [r'monkeypatch\.setenv\(\s*"TORTOISE_DB_URI"',
-                           r'monkeypatch\.delenv\(\s*"TORTOISE_DB_URI"'],
+    "test_projection.py": [
+        r'monkeypatch\.setenv\(\s*"TORTOISE_DB_URI",\s*_live_utils\.docker_uri\('
+        r'"(?:tortoise_test_matrix|test_proj125_ab12cd34|test_proj125_cafebabe)"\)\)$',
+        r'monkeypatch\.setenv\("TORTOISE_DB_URI", "docker://\[::1/x"\)$',
+        r'monkeypatch\.delenv\(\s*"TORTOISE_DB_URI"',
+    ],
     # #8939/#8870: the lane-gate unit pins for the version-anchor live file. The
     # setenv is DELIBERATE_URI — a CONFIGURED docker URI is the test input, and
     # the assertion is that `_live_uri()` uses it AS-IS instead of probing a
@@ -2194,6 +2200,61 @@ def _scanned_modules():
         yield _scan_key(f), f.read_text(encoding="utf-8")
 
 
+def _literal_string(node: ast.expr) -> str | None:
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return node.value
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+        parts = (node.left, node.right)
+    elif isinstance(node, ast.JoinedStr):
+        parts = node.values
+    elif (
+        isinstance(node, ast.FormattedValue)
+        and node.conversion in (-1, ord("s"))
+        and node.format_spec is None
+    ):
+        return _literal_string(node.value)
+    else:
+        return None
+    strings = []
+    for part in parts:
+        value = _literal_string(part)
+        if value is None:
+            return None
+        strings.append(value)
+    return "".join(strings)
+
+
+def _positional_args(args):
+    for arg in args:
+        if isinstance(arg, ast.Starred) and isinstance(arg.value, (ast.Tuple, ast.List)):
+            yield from _positional_args(arg.value.elts)
+        else:
+            yield arg
+
+
+def _literal_items(node):
+    if isinstance(node, ast.Dict):
+        for key, value in zip(node.keys, node.values, strict=True):
+            if key is None:
+                yield from _literal_items(value)
+            else:
+                yield _literal_string(key), value
+
+
+def _mutation_name(call: ast.Call) -> str | None:
+    first = next(_positional_args(call.args), None)
+    if first is not None:
+        return _literal_string(first)
+    for kw in call.keywords:
+        if kw.arg == "name":
+            return _literal_string(kw.value)
+        if kw.arg is None:
+            name = dict(_literal_items(kw.value)).get("name")
+            if name is not None:
+                return _literal_string(name)
+    return None
+
+
 def _module_mutation_sites(key: str, src: str):
     """Collect both kinds of sites in source order, including calls on the same line."""
     sites = []
@@ -2206,14 +2267,11 @@ def _module_mutation_sites(key: str, src: str):
             and node.func.value.id == "monkeypatch"
         ):
             continue
-        name = (
-            node.args[0]
-            if node.args
-            else next((kw.value for kw in node.keywords if kw.arg == "name"), None)
-        )
-        if isinstance(name, ast.Constant) and name.value == "TORTOISE_DB_URI":
+        if _mutation_name(node) == "TORTOISE_DB_URI":
             call = ast.get_source_segment(src, node)
             assert call is not None
+            tokens = tokenize.generate_tokens(io.StringIO(call).readline)
+            call = tokenize.untokenize(t for t in tokens if t.type != tokenize.COMMENT)
             sites.append((node.lineno, node.col_offset, call))
 
     for m in _MUTATION_RE.finditer(src):
@@ -2248,7 +2306,9 @@ def _is_declared(fname: str, line: str) -> bool:
     keeps bare keys honest; `test_declaration_path_rejects_undeclared` pins that
     a same-named subdirectory module is NOT authorized."""
     declared = DELIBERATE_URI_MUTATIONS.get(fname)
-    return bool(declared) and any(re.search(p, line) for p in declared)
+    # Only direct environ mutations need substring matching (e.g. _os.environ).
+    match = re.match if line.startswith(("monkeypatch", "(")) else re.search
+    return bool(declared) and any(match(p, line) for p in declared)
 
 
 def test_uri_env_mutations_declared():
@@ -2302,7 +2362,30 @@ def test_landing_rejects_undeclared_uri_mutation(tmp_path):
     module.unlink()
     wrapped = 'monkeypatch.setenv(\n    "TORTOISE_DB_URI",\n    "redis://other")'
     projection = "test_17570_update_knowledge_projection_sync.py"
+    embedded = """monkeypatch.setenv("TORTOISE_DB_URI", 'monkeypatch.delenv("TORTOISE_DB_URI")')"""
     for path, call in (
+        (
+            "test_audit.py",
+            'monkeypatch.setenv(  # monkeypatch.delenv("TORTOISE_DB_URI")\n'
+            '    "TORTOISE_DB_URI",\n    "redis://other")',
+        ),
+        ("test_audit.py", embedded),
+        ("test_projection.py", embedded),
+        (
+            projection,
+            """monkeypatch.setenv("TORTOISE_DB_URI", 'monkeypatch.setenv("TORTOISE_DB_URI", "redis://:pw@example.com:6379")')""",
+        ),
+        ("test_audit.py", 'monkeypatch.setenv(f"TORTOISE_DB_URI", "other")'),
+        ("test_audit.py", """monkeypatch.setenv(f"{'TORTOISE_DB_URI'}", "other")"""),
+        ("test_audit.py", 'monkeypatch.setenv("TORTOISE_" + "DB_URI", "other")'),
+        ("test_audit.py", 'monkeypatch.setenv(*(), name="TORTOISE_DB_URI", value="other")'),
+        ("test_audit.py", 'monkeypatch.setenv(*("TORTOISE_DB_URI",), value="other")'),
+        ("test_audit.py", 'monkeypatch.setenv(*["TORTOISE_DB_URI", "other"])'),
+        ("test_audit.py", 'monkeypatch.setenv(**{"name": "TORTOISE_DB_URI", "value": "other"})'),
+        (
+            "test_audit.py",
+            'monkeypatch.setenv(**{**{"name": "TORTOISE_DB_URI"}, "value": "other"})',
+        ),
         (projection, 'monkeypatch.setenv(\n    "TORTOISE_DB_URI", "redis://other")'),
         (projection, wrapped),
         ("test_audit.py", wrapped),
@@ -2326,6 +2409,15 @@ def test_landing_rejects_undeclared_uri_mutation(tmp_path):
         assert rejected.returncode == 1, (path, call, rejected)
         assert f"{path}:1:" in rejected.stdout + rejected.stderr
         target.unlink()
+
+    # A comment between arguments must not obscure a reviewed call either.
+    audit = tmp_path / "tests/test_audit.py"
+    audit.write_text(
+        'monkeypatch.setenv("TORTOISE_DB_URI",  # "redis://other"\n'
+        '    f"docker://:{secret}@127.0.0.1:1/tortoise")'
+    )
+    clean = check()
+    assert clean.returncode == 0, clean.stdout + clean.stderr
 
 
 def test_uri_mutations_declared_files_exist():
