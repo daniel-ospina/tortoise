@@ -24157,10 +24157,11 @@ class TortoiseSDK:
         (`rebuild_all` pass-2b). Adding them therefore changes nothing for the
         journal route and is what makes the record route agree with it.
 
-        ⚠️ NO `direction`/`confidence`/`weight`/`label`/`batch_id`: these edges
-        carry no relationship properties (§9.6 — the verbs take no value
-        parameter). Emitting `direction` here would be an invention the fold
-        would then SET on the rebuilt edge.
+        ⚠️ NO `direction`/`confidence`/`weight`/`label`: these edges carry no
+        relationship properties (§9.6 — the verbs take no value parameter).
+        Emitting `direction` here would be an invention the fold would then SET
+        on the rebuilt edge. `batch_id` is carried only when the mint allocated
+        it, as the recovery identity for the worker's own edge.
 
         Emission is on EVERY successful write, not created-only, exactly as
         `create_direct_edge` does: the replay MERGE is idempotent, and a

@@ -3389,25 +3389,34 @@ def _recover_fold_stage(
     from .allowance_gate import has_cache_fold_denial
     from .projection import _replay_write_scope
     from .projection.entities import _point_source_refs
+    from .source_identity import resolve_source_key
 
     record = _record_point_props(sdk, [sid, fid])
     survivor = record.get(sid, {})
     marker = record.get(fid, {})
     if marker.get("dedup_reviewed") == "merge" and marker.get("dedup_target_id") == sid:
         fold["recovered"] = True
+    proj = sdk._get_proj()
     refs = survivor.get("extractedFromAll")
-    if not set(reads) <= set(_point_source_refs(refs)):
+    # Property refs keep the caller's raw spelling; reads are keyed by the
+    # stored Source url. Both sides resolve to one identity, as in _fold_provenance.
+    resolved_refs = {
+        resolve_source_key(proj.g, url) for url in _point_source_refs(refs)
+    }
+    if not set(reads) <= resolved_refs:
         if fold.get("recovered"):
             raise RuntimeError("committed fold evidence unavailable")
         return
     fold["evidence_recovered"] = True
     transit = survivor.get("sourceVersionTransit")
-    versions = dict(transit or ())
+    versions = {
+        resolve_source_key(proj.g, url): version
+        for url, version in (transit or ())
+    }
     if any(versions.get(url) != version for url, version in reads.items()):
         raise RuntimeError("recorded fold versions changed")
     if has_cache_fold_denial():
         raise RuntimeError("fold projection pending")
-    proj = sdk._get_proj()
     edges, _, complete = _fold_provenance(proj, sid)
     if not complete or not set(reads) <= set(edges.values()):
         with _replay_write_scope():
@@ -3816,11 +3825,15 @@ def run_retrospective_reconciliation(
                     # Both SDK writes commit to the record before projection.
                     # A lost response can leave the graph one step behind.
                     from .projection.entities import _point_source_refs
+                    from .source_identity import resolve_source_key
 
                     record = _record_point_props(sdk, [sid, fid])
                     survivor_record = record.get(sid, {})
                     current = set(_fold_provenance(proj, sid)[0].values())
-                    current.update(_point_source_refs(survivor_record.get("extractedFromAll")))
+                    current.update(
+                        resolve_source_key(proj.g, url)
+                        for url in _point_source_refs(survivor_record.get("extractedFromAll"))
+                    )
                     fold["sources_attached"] = sorted(
                         current.intersection(required.values()) - set(kept_edges.values())
                     )

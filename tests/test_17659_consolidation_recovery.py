@@ -543,6 +543,47 @@ def test_fold_response_lost_before_projection(tmp_path, monkeypatch, event_type)
         assert len(worker._point_source_urls(sdk._get_proj(), fold["survivor_id"])) == 2
 
 
+@pytest.mark.parametrize("event_type", ["PointAdded", "PointRevised"])
+def test_fold_recovery_resolves_variant_source_refs(tmp_path, monkeypatch, event_type):
+    def seed(sdk):
+        for url, variant, kind in [
+            ("https://github.test/1", "https://github.test/1?utm_source=x", "github_issue"),
+            ("https://meeting.test/2", "https://meeting.test/2?utm_medium=y", "meeting_transcript"),
+        ]:
+            sdk.register_source(url, kind)
+            sdk.create_entity(
+                "point", "Kestrel queue depth limit is 100 messages per minute.",
+                pointKind="statement", confidence=0.5, extractedFrom=variant,
+                props={"dedup": False},
+            )
+
+    with _open(tmp_path) as sdk:
+        seed(sdk)
+        emit = sdk._emit_event
+        committed = []
+
+        def interrupt(event, *args, **kwargs):
+            result = emit(event, *args, **kwargs)
+            if event == event_type and result:
+                committed.append(event)
+                raise RuntimeError("lost fold response")
+            return result
+
+        with monkeypatch.context() as patch:
+            patch.setattr(sdk, "_emit_event", interrupt)
+            first = worker.run_retrospective_reconciliation(sdk)
+        assert committed == [event_type]
+        assert first["status"] == "incomplete" and first["proposals_written"] == 1
+        assert first["duplicates_folded"] == int(event_type == "PointRevised")
+    with _open(tmp_path) as sdk:
+        retry = worker.run_retrospective_reconciliation(sdk)
+        assert retry["status"] == "complete"
+        assert retry["duplicates_folded"] == retry["proposals_written"] == int(
+            event_type == "PointAdded")
+        assert len(_events(sdk, "PointAdded")) == 3
+        assert len(_events(sdk, "PointRevised")) == 1
+
+
 def test_sibling_targets_are_not_a_bridge(tmp_path):
     with _open(tmp_path) as sdk:
         a, b = _seed(sdk, "serves")
