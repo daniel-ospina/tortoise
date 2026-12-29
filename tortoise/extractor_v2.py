@@ -7024,12 +7024,47 @@ class _GapCorrection:
         return reply
 
     def whole_object(self, parsed):
+        """The reply must be ONE complete object, not an object unwrapped from
+        a torn envelope (#17701). Accept the shared parser's own tolerances —
+        a fenced block, prose, sanitized control characters."""
         raw = (self.replies[-1] or "").strip()
-        fence = re.fullmatch(r"```(?:json)?\s*(.*?)```", raw, re.S)
-        try:
-            return json.loads(fence[1] if fence else raw) == parsed
-        except ValueError:
-            return False
+        for text in (raw, _sanitize_control_chars(raw)):
+            fence = re.search(r"```(?:json)?\s*(.*?)```", text, re.S)
+            body = fence[1].strip() if fence else text
+            start = body.find("{")
+            if start < 0 or "[" in body[:start]:
+                continue
+            depth = 0
+            in_str = esc = False
+            end = None
+            for i in range(start, len(body)):
+                c = body[i]
+                if in_str:
+                    if esc:
+                        esc = False
+                    elif c == "\\":
+                        esc = True
+                    elif c == '"':
+                        in_str = False
+                    continue
+                if c == '"':
+                    in_str = True
+                elif c == "{":
+                    depth += 1
+                elif c == "}":
+                    depth -= 1
+                    if depth == 0:
+                        end = i + 1
+                        break
+            # A trailing `{` is a torn continuation, not prose.
+            if end is None or "{" in body[end:]:
+                continue
+            try:
+                if json.loads(body[start:end]) == parsed:
+                    return True
+            except ValueError:
+                continue
+        return False
 
 
 def _gap_json_equal(left, right) -> bool:
@@ -7049,13 +7084,22 @@ def _gap_review_extends(correction: _GapCorrection, retry: dict, head: dict, bas
     whole = correction.whole_object(retry)
     if isinstance(retry, dict) and retry.get("type") == "json_object":
         retry.pop("type")
+    # A junk key the partial prefix already carried is the head's defect, not
+    # the retry's; the merge drops and censuses it once.
+    inherited = {key for key in head if key not in _OUTPUT_SCHEMA
+                 and key not in _MERGE_KEPT_EXTRA_SECTIONS}
+    unexpected = [key for key in _unknown_delta_sections(retry)
+                  if key not in inherited]
     if (not whole or not _validate_output_shape(retry)[0]
-            or _s4_malformed_sections(retry) or _unknown_delta_sections(retry)
+            or _s4_malformed_sections(retry) or unexpected
             or any(not row[key].strip() for section in ("points", "entities", "events")
                    for row in _section_list(retry, section) for key in _OUTPUT_SCHEMA[section])):
         correction.stats["partial_retry_error"] = "gap_fill_shape_error"
         return False
-    for section, items in head.items():
+    for section in _GAP_REVIEW_SECTIONS:
+        items = head.get(section)
+        if items is None:
+            continue
         if (not isinstance(items, list)
                 or not _gap_json_equal(items, _section_list(retry, section)[:len(items)])):
             return False
@@ -7086,7 +7130,7 @@ def _gap_review_extends(correction: _GapCorrection, retry: dict, head: dict, bas
                  for p in merged["points"] if p.get("content")}
 
     def identities(batch):
-        return {_gap_identity(section, row, turns) for section in _CANDIDATE_SECTIONS
+        return {_gap_identity(section, row, turns) for section in _GAP_REVIEW_SECTIONS
                 for row in _section_list(batch, section) if isinstance(row, dict)}
 
     original = identities(base)
@@ -23339,6 +23383,11 @@ def _run_vet_pass(embed_list: dict, narrative: str, *, arbiter=None,
 #: The sections that CARRY candidates — what "did this batch produce anything?"
 #: means (see :func:`_batch_has_candidates`).
 _CANDIDATE_SECTIONS = ("entities", "events", "points", "operators")
+
+#: Every section the gap-review union carries; the prefix preserve check asks
+#: only these, so a stray junk key in the partial head cannot reject a retry.
+_GAP_REVIEW_SECTIONS = (*_CANDIDATE_SECTIONS, "relations", "chain_notes",
+                        "link_before_create", "retractions", "mentions")
 
 
 def _batch_has_candidates(embed_list: object) -> bool:

@@ -8514,6 +8514,48 @@ def ineffective_gap_retry(request, gap_model):
     return _gap_edge_retry(gap_model, request.param), turns
 
 
+def test_gap_retry_accepts_a_prose_wrapped_completion(gap_model):
+    from tortoise.extractor_v2 import extract_session_v2
+
+    wrapped = f"Here is the completed review:\n```json\n{_GAP_FULL}\n```\nLet me know."
+    out = extract_session_v2(gap_model(wrapped), _GAP_CONV)
+    assert out["error_census"] == {}
+    assert out["errors"] == []
+    assert out["stats"]["partial_gap_fill"]["partial_retry"] == "recovered"
+    assert {p["content"] for p in out["embed_list"]["points"]} == {
+        _GAP_BASE, _GAP_HEAD, _GAP_TAIL}
+
+
+def test_gap_retry_ignores_a_junk_key_in_the_partial_prefix(gap_model):
+    from tortoise.extractor_v2 import extract_session_v2
+
+    head = json.loads(_gap_points(_GAP_HEAD))
+    head["note"] = "model commentary"
+    cut = json.dumps(head)[:-1] + ', {"content":"cut'
+    out = extract_session_v2(gap_model(_GAP_FULL, first=cut), _GAP_CONV)
+    assert out["error_census"] == {}
+    assert out["stats"]["partial_gap_fill"]["partial_retry"] == "recovered"
+    assert {p["content"] for p in out["embed_list"]["points"]} == {
+        _GAP_BASE, _GAP_HEAD, _GAP_TAIL}
+
+
+@pytest.mark.parametrize("extra", [
+    {"relations": [{"src": "Nobody Inc", "dst": "Nobody Else",
+                    "predicate": "bogus"}]},
+    {"retractions": [{"content": _GAP_TAIL}]},
+    {"chain_notes": [{"chain": "", "finding": "", "action": ""}]},
+], ids=["relation", "retraction", "chain-note"])
+def test_gap_retry_needs_an_effective_claim_addition(gap_model, extra):
+    """An S5-droppable channel alone cannot prove the truncated tail returned."""
+    from tortoise.extractor_v2 import extract_session_v2
+
+    review = {**json.loads(_gap_points(_GAP_HEAD)), **extra}
+    out = extract_session_v2(gap_model(json.dumps(review)), _GAP_CONV)
+    assert out["stats"]["partial_gap_fill"]["partial_retry"] == "incomplete"
+    assert out["error_census"]["partial_parse"] == 1
+    assert {p["content"] for p in out["embed_list"]["points"]} == {_GAP_BASE, _GAP_HEAD}
+
+
 def test_gap_retry_accepts_a_grounded_entity(gap_model):
     from tortoise.extractor_v2 import extract_session_v2
 
