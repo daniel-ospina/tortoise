@@ -7037,7 +7037,10 @@ def _ground_gap_fill_additions(added: dict, edus: list[dict] | None, *,
 def _merge_key(section: str, item: dict) -> tuple:
     """E4 identity key for embed-list reconciliation (S2 ∪ S4)."""
     if section == "entities":
-        return ("entity", _norm(item.get("name")), _norm_kind(item.get("kind")))
+        from tortoise.subject_binding import _normalize_kind
+
+        # A bare-kind collision here would hide competing packs from slot recovery.
+        return ("entity", _norm(item.get("name")), _normalize_kind(item.get("kind") or ""))
     if section in ("events", "points"):
         return (section, _norm(item.get("content")))
     if section == "operators":
@@ -9427,19 +9430,19 @@ def _content_id(prefix: str, content: str) -> str:
     return f"{prefix}_{content_hash(content)[:62]}"
 
 
-def _slot_entity_index(entities: Iterable[tuple[str, str]]) -> dict[tuple[str, str], set[str]]:
-    """Keep the binder's namespace-aware kinds behind each Layer-1 slot key."""
+def _slot_entity_index(entities: Iterable[tuple[str, str]]) -> dict[str, set[str]]:
+    """Collect every competing classification for the name the binder resolves."""
     from tortoise.subject_binding import _normalize_kind
 
-    index: dict[tuple[str, str], set[str]] = {}
+    index: dict[str, set[str]] = {}
     for name, kind in entities:
-        index.setdefault((name, _norm_kind(kind)), set()).add(_normalize_kind(kind))
+        index.setdefault(name, set()).add(_normalize_kind(kind))
     return index
 
 
 def _clean_slots(raw, warnings: list[str], ctx: str,
                  master: dict | None = None, *,
-                 entity_keys: dict[tuple[str, str], set[str]] | None = None) -> dict | None:
+                 entity_keys: dict[str, set[str]] | None = None) -> dict | None:
     """Sanitize LLM-emitted participant slots (#1418) into the Layer-1
     shape {subject/object/event: [{name, kind, confidence}]}.
 
@@ -9548,7 +9551,7 @@ def _clean_slots(raw, warnings: list[str], ctx: str,
         for ref in out["subject"]:
             name, kind = ref["name"], ref["kind"]
             normalized = _normalize_kind(kind)
-            if (normalized not in entity_keys.get((name, _norm_kind(kind)), ())
+            if (entity_keys.get(name) != {normalized}
                     or entity_route(kind, installed_namespaces=installed) != "object"):
                 subjects.append(ref)
                 continue
@@ -18648,7 +18651,8 @@ def execute_embed(embed_list: dict, search: dict, *, session_id: str,
     # the emitted-entity key set — participant slots (subject/object) must
     # resolve against it (#1418, fail-closed; the write path binds emitted
     # entities only)
-    emitted_entity_keys = _slot_entity_index((e["name"], e["kind"]) for e in payload_entities)
+    emitted_entity_keys = {(e["name"], _norm_kind(e["kind"])) for e in payload_entities}
+    slot_kinds = _slot_entity_index((e["name"], e["kind"]) for e in payload_entities)
     # #2552 mint-before-wire guard: an operator endpoint that names an
     # EMITTED ENTITY is forbidden by the OPERATOR REFERENCING hard rule, so it
     # must never be materialized as a claim Point (see `_mint_endpoint`).
@@ -18853,7 +18857,7 @@ def execute_embed(embed_list: dict, search: dict, *, session_id: str,
             "source_ref": "session.md",
         }
         ev_slots = _clean_slots(ev.get("slots"), warnings,
-                                f"event '{content[:60]}'", master, entity_keys=emitted_entity_keys)
+                                f"event '{content[:60]}'", master, entity_keys=slot_kinds)
         ev_slots = _resolve_slot_refs(ev_slots, emitted_entity_keys, warnings,
                                       f"event '{content[:60]}'")
         if ev_slots:
@@ -19618,7 +19622,7 @@ def execute_embed(embed_list: dict, search: dict, *, session_id: str,
             pt_entry["tier"] = "A"
             tier_a_points += 1
         pt_slots = _clean_slots(p.get("slots"), warnings,
-                                f"point '{content[:60]}'", master, entity_keys=emitted_entity_keys)
+                                f"point '{content[:60]}'", master, entity_keys=slot_kinds)
         pt_slots = _resolve_slot_refs(pt_slots, emitted_entity_keys, warnings,
                                       f"point '{content[:60]}'")
         if pt_slots:

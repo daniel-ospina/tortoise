@@ -917,6 +917,52 @@ class TestCaptureSeam:
         monkeypatch.setenv("TORTOISE_SESSION_LLM_MOCK", "1")
         monkeypatch.setattr(sdk_mod, "_V2SessionMock", _SlotsMock)
 
+    @pytest.mark.parametrize(("actor", "other", "same_bare_kind"), [
+        ("dev:issue", "pm:issue", True),
+        ("core:workflow", "product-strategy:workflow", True),
+        ("core:workflow", "core:tool", False),
+    ])
+    @pytest.mark.parametrize("actor_first", [True, False])
+    @pytest.mark.parametrize("role", ["subject", "object"])
+    def test_ambiguous_actor_capture_and_probe(
+            self, journal_sdk, monkeypatch, actor, other, same_bare_kind, actor_first, role):
+        """Only an explicit slot can bind, and only its actual target gets credit."""
+        from tools import operating_model_probe as probe
+
+        sdk, jpath = journal_sdk
+        name = "Acme Corp"
+        kinds = (actor, other) if actor_first else (other, actor)
+        entities = [{"name": name, "kind": kind, "lifecycle": "created"} for kind in kinds]
+        ref = {"name": name, "kind": actor, "confidence": 0.9}
+        content = "Acme Corp will ship the plan"
+        point = {"content": content, "pointKind": "statement", "slots": {role: [ref]}}
+        emission = {**_SLOTS_PAYLOAD, "entities": entities, "points": [point]}
+        monkeypatch.setattr("tortoise.sdk._V2SessionMock", _make_slots_mock(emission))
+        result = sdk._capture_session(CONV, session_id="ambiguous-actor")
+        assert result["ok"], result
+        graph = sdk._get_proj().g
+        [[pid]] = graph.query("MATCH (p:Point {content:$c}) RETURN p.id",
+                              params={"c": content}).result_set
+        assert not _edge(sdk, pid)
+        edges = graph.query("MATCH (:Point {id:$p})-[:aboutObject]->(o:Object) "
+                            "RETURN o.objectKind", params={"p": pid}).result_set
+        # An explicit Object slot can bind only when the target survived
+        # the kind-conflict hold and its stored namespace matches the slot.
+        binds = role == "object" and same_bare_kind and not actor_first
+        assert edges == ([[actor]] if binds else [])
+        if role == "subject":
+            assert any(e["type"] == "EntityBindingRefused" and e["reason"] == "kind_not_subject"
+                       for e in _journal(jpath))
+
+        candidates = [(content, "statement"), (name, actor), (name, other)]
+        rows = [{"id": i, "lane": "A", "text": text, "kind": kind}
+                for i, (text, kind) in enumerate(candidates)]
+        score = probe.score(rows, emission, 0.45, menu={k: k for k in ("statement", *kinds)})
+        assert all(item["kind_match"] for item in score["items"]), score["items"]
+        assert [item["linked"] for item in score["items"]] == [
+            bool(edges), [actor] in edges, [other] in edges]
+        assert bool(score["unbound_refs"]) is not bool(edges)
+
     def test_capture_binds_subject_and_routes_kind_to_subject(self, journal_sdk):
         """(1) Fails if the capture seam drops the slots (no aboutSubject
         edge), or if the subject-kind entity is minted as an Object. (2)
