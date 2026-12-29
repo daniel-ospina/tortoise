@@ -35,7 +35,8 @@ MODELS = ("deepseek-v4.1-flash", "qwen4-35b-a3b", "qwen3-32b")
 #: its shipped production default, for the whole screen and echoed on each row:
 #: an ambient flag must never be what separates one arm from another. The local
 #: Stage-1 NLI backend knobs (TORTOISE_S3_DISPATCH_STAGE1_BACKEND/_MODEL/
-#: _ONNX_PATH) resolve per machine and are deliberately not pinned.
+#: _ONNX_PATH) resolve per machine and are deliberately not pinned; its
+#: confidence bands are product defaults and are pinned below.
 PINNED_ENV = {
     "TORTOISE_EXTRACTOR_PROMPT": "",
     "TORTOISE_EXTRACTOR_MAX_TOKENS": "",
@@ -54,6 +55,9 @@ PINNED_ENV = {
     "TORTOISE_S3_DISPATCH_JEV": "0",
     "TORTOISE_S3_DISPATCH_ESCALATE": "1",
     "TORTOISE_S3_DISPATCH_STAGE1": "1",
+    "TORTOISE_S3_DISPATCH_STAGE1_AUTO_PASS_MIN": "0.86",
+    "TORTOISE_S3_DISPATCH_STAGE1_PROPOSE_MIN": "0.80",
+    "TORTOISE_S3_DISPATCH_STAGE1_MARGIN": "0.15",
     "TORTOISE_JSON_MODE": "1",
     "TORTOISE_S4_EMBED_JSON": "",
     "TORTOISE_SESSION_LLM_MOCK": "",
@@ -109,9 +113,11 @@ def _charge(provider, model, usage, served=None):
     substituted = served is not None and not decisions._served_is_version_of(model, served)
     prompt = usage.get("prompt_tokens", usage.get("input_tokens"))
     output = usage.get("completion_tokens", usage.get("output_tokens"))
-    details = usage.get("prompt_tokens_details") or {}
-    hit = usage.get("prompt_cache_hit_tokens",
-                    details.get("cached_tokens", 0) if isinstance(details, dict) else None)
+    details = usage.get("prompt_tokens_details")
+    details = details if isinstance(details, dict) else {}
+    hit = usage.get("prompt_cache_hit_tokens")
+    if hit is None:
+        hit = details.get("cached_tokens", 0)
     reported = decisions._finite(usage.get("cost", usage.get("cost_usd")))
     row = dict(provider=provider, model=model, served=served, prompt=prompt, output=output,
                cached=hit, usd=None, source="unknown")
@@ -134,7 +140,14 @@ def _charge(provider, model, usage, served=None):
 
 
 def _run(case, arm, model, provider):
-    """Run one isolated case. Patch scope is process-wide, so never parallelize in-process."""
+    """Run one isolated case. Patch scope is process-wide, so never parallelize in-process.
+
+    The screen compares explicit single-model routes, so every arm -- including
+    the incumbent control -- routes the S3 escalate rung to the same paired
+    model object instead of the ambient reader model (TORTOISE_ASK_MODEL /
+    TORTOISE_S3_ESCALATE_MODEL). That keeps the route matched and its spend in
+    the charge rows; ``escalate_model`` on the row names it.
+    """
     charges = []
     model._paired_eval = True
 
@@ -207,6 +220,9 @@ def _run(case, arm, model, provider):
                             and not decisions._served_is_version_of(x["model"], x["served"])})
     return dict(trace, calls=charges, cost_usd=total, rate_book=RATE_TABLE_VERSION,
                 env=dict(env), served_mismatches=substitutions,
+                escalate_model=dict(route="paired_eval_model",
+                                    provider=getattr(model, "provider", None),
+                                    model=getattr(model, "id", None)),
                 elapsed_s=time.monotonic() - started)
 
 

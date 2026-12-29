@@ -32,6 +32,9 @@ EXPECTED_PINNED_ENV = {
     "TORTOISE_S3_DISPATCH_JEV": "0",
     "TORTOISE_S3_DISPATCH_ESCALATE": "1",
     "TORTOISE_S3_DISPATCH_STAGE1": "1",
+    "TORTOISE_S3_DISPATCH_STAGE1_AUTO_PASS_MIN": "0.86",
+    "TORTOISE_S3_DISPATCH_STAGE1_PROPOSE_MIN": "0.80",
+    "TORTOISE_S3_DISPATCH_STAGE1_MARGIN": "0.15",
     "TORTOISE_JSON_MODE": "1",
     "TORTOISE_S4_EMBED_JSON": "",
     "TORTOISE_SESSION_LLM_MOCK": "",
@@ -221,6 +224,9 @@ def test_ambient_switches_cannot_move_an_arm(monkeypatch):
     monkeypatch.setenv("TORTOISE_STATE_VALUE_VERBATIM", "0")
     monkeypatch.setenv("TORTOISE_S3_DISPATCH_ESCALATE", "0")
     monkeypatch.setenv("TORTOISE_S3_DISPATCH_STAGE1", "0")
+    monkeypatch.setenv("TORTOISE_S3_DISPATCH_STAGE1_AUTO_PASS_MIN", "0.5")
+    monkeypatch.setenv("TORTOISE_S3_DISPATCH_STAGE1_PROPOSE_MIN", "0.4")
+    monkeypatch.setenv("TORTOISE_S3_DISPATCH_STAGE1_MARGIN", "0.01")
     monkeypatch.setenv("TORTOISE_JSON_MODE", "0")
     monkeypatch.setenv("TORTOISE_OPENROUTER_ZDR", "1")
     monkeypatch.setenv("TORTOISE_SESSION_LLM_MOCK", "1")
@@ -246,6 +252,59 @@ def test_ambient_switches_cannot_move_an_arm(monkeypatch):
     assert seen == EXPECTED_PINNED_ENV
     assert row["env"]["TORTOISE_EXTRACTOR_EXPERIMENT"] == "option_a"
     assert {key: row["env"][key] for key in EXPECTED_PINNED_ENV} == EXPECTED_PINNED_ENV
+
+
+def test_escalate_rung_uses_the_paired_model_for_every_arm(monkeypatch):
+    import tortoise.llm_choice as llm_choice
+
+    text = "Retry 12."
+    case = {"id": "escalate", "input_tokens": 3,
+            "conversation": [{"role": "user", "content": text}],
+            "protected": {"retry": ["points", {"content": text}]},
+            "forbidden": {}, "bad_merges": []}
+    monkeypatch.setattr(v2, "_default_kind_classifier", lambda *a, **kw: object())
+    monkeypatch.setenv("TORTOISE_VALUE_GATE", "0")
+    captured = []
+
+    def fake_as_escalate(model=None, **kw):
+        captured.append(model)
+
+        def escalate(*_a, **_k):
+            return None
+
+        escalate.confirms_on_write = True
+        escalate.confirm_write = None
+        return escalate
+
+    monkeypatch.setattr(llm_choice, "as_escalate", fake_as_escalate)
+
+    def respond(payload, **kw):
+        answers = {key: {"type": q["type"], "choice": "mechanical", "score": 3, "noul": .99}
+                   for key, q in payload["questions"].items()}
+        return {"answers": answers, "usage": {"input_tokens": 60},
+                "model": "pplx-decider-flash-v1.3"}
+
+    monkeypatch.setattr(seam, "_http_post", respond)
+    for arm in pair.ARMS:
+        model = EXTRACTION_EVAL_MODELS["deepseek-v4.1-flash"]()
+        captured.clear()
+
+        def complete(*, system, user, model=model, **kwargs):
+            model.last_prompt_tokens = 100
+            model.last_completion_tokens = 10
+            model.usage_sink(provider=model.provider, model_id=model.id,
+                             usage={"prompt_tokens": 100, "completion_tokens": 10})
+            if "GRAPH MAPPER" in system:
+                return json.dumps({"entities": [{"name": "Retry", "kind": "core:concept"}],
+                                   "points": [{"content": text, "quote": text,
+                                                "pointKind": "statement"}]})
+            return "{}"
+
+        monkeypatch.setattr(model, "complete", complete)
+        row = pair._run(case, arm, model, "perplexity")
+        assert captured and all(seen is model for seen in captured)
+        assert row["escalate_model"] == {"route": "paired_eval_model",
+                                         "provider": model.provider, "model": model.id}
 
 
 def test_transient_retry_and_recovered_truncation_keep_a_measured_row(monkeypatch):
@@ -317,6 +376,11 @@ def test_served_version_echo_keeps_its_price_and_a_different_model_does_not(monk
     sibling = pair._charge("deepseek-direct-peak", "deepseek-flash", flash,
                            served="deepseek-flash-lite")
     assert sibling["served"] == "deepseek-flash-lite" and sibling["usd"] is None
+    null_cache = pair._charge("deepseek-direct-peak", "deepseek-flash",
+                              {**flash, "prompt_cache_hit_tokens": None,
+                               "prompt_tokens_details": {"cached_tokens": 0}},
+                              served="deepseek-flash")
+    assert null_cache["cached"] == 0 and null_cache["usd"] == "0.000042"
 
     # Perplexity cost injection follows the same rule and never overwrites a
     # charge the provider itself reported.
