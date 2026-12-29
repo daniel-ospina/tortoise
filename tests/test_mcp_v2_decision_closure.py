@@ -117,3 +117,10 @@ def test_decision_readings_follow_verified_close_only(seeded, monkeypatch):
     assert sorted(readings()) == sorted([[opt, end] for opt in options])
     assert conclude(ended_at=end)["ended_at"] == end
     assert sorted(readings()) == sorted([[opt, end] for opt in options])
+    # Equivalent ISO spellings are retries. A different instant cannot
+    # replace the timestamp of an already recorded set of readings.
+    assert "error" not in conclude(ended_at=end.replace("+00:00", "Z"))
+    conflict = conclude(ended_at=start)
+    assert conflict["code"] == "invalid_arguments" and conflict["ended_at"] == end
+    assert sdk.get_entity(decision)["endedAt"] == end
+    assert sorted(readings()) == sorted([[opt, end] for opt in options])

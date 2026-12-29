@@ -1254,7 +1254,7 @@ def conclude_decision(decision_id: str = "", option_id: str | None = None,
         if ended_at:
             from datetime import datetime
             try:
-                datetime.fromisoformat(str(ended_at).replace("Z", "+00:00"))
+                requested_end = datetime.fromisoformat(str(ended_at).replace("Z", "+00:00"))
             except Exception:
                 return _err("conclude_decision: ended_at must be an ISO-8601 instant")
         # A record-backed miss can be a nonempty residency envelope.
@@ -1280,6 +1280,13 @@ def conclude_decision(decision_id: str = "", option_id: str | None = None,
         record = sdk._truth_store_participation(decision_id) or {}
         prior.update((src, "selectedIn") for src in record.get("selected", ()))
         prior.update((src, "consideredIn") for src in record.get("members", ()))
+        # Readings are append-only. Replaying a selection must not move the
+        # conclusion away from the instant those readings record.
+        replay = bool(prior_ended and any(rel == "selectedIn" for _, rel in prior))
+        if (ended_at and replay
+                and datetime.fromisoformat(str(prior_ended).replace("Z", "+00:00")) != requested_end):
+            return _err("conclude_decision: ended_at conflicts with the recorded conclusion",
+                        "invalid_arguments", ended_at=prior_ended)
         from tortoise.sdk import _deferred_decision_close
 
         token = _deferred_decision_close.set((id(sdk), decision_id))
@@ -1297,7 +1304,7 @@ def conclude_decision(decision_id: str = "", option_id: str | None = None,
                     raise RuntimeError(str(last.get("error")))
                 if not isinstance(last, dict) or last.get("created") is not True:
                     raise RuntimeError(f"conclude_decision: unknown option {opt!r}")
-            if ended_at:
+            if ended_at and not replay:
                 upd = m._safe(m._quota_gated(
                     sdk.update_knowledge, "points", truth_carried=True),
                     decision_id, endedAt=ended_at)
@@ -1308,8 +1315,7 @@ def conclude_decision(decision_id: str = "", option_id: str | None = None,
             if _is_safe_error(got):
                 raise RuntimeError(str(got.get("error")))
             if not persisted_ended or (ended_at and
-                    datetime.fromisoformat(str(persisted_ended).replace("Z", "+00:00"))
-                    != datetime.fromisoformat(str(ended_at).replace("Z", "+00:00"))):
+                    datetime.fromisoformat(str(persisted_ended).replace("Z", "+00:00")) != requested_end):
                 raise RuntimeError("endedAt did not persist")
         except Exception:
             # Roll back only edges this call created, through the journaled writer.
