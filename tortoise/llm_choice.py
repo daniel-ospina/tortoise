@@ -1464,15 +1464,15 @@ def confirm_batch(
             shape = iid.split(":", 1)[0]
             if shape in _CHOICE_SHAPES and _normalise(matched) != _ESCAPE_LABEL:
                 confirmable_proposed[iid] = matched
-                if getattr(gate, "is_cancelled", False):
-                    _note_confirm_outcome(None, meta, matched, None, False, False)
-                    out[iid] = (None, meta)
-                    continue
                 if budget_stopped:
                     out[iid] = (None, {"budget_exhausted": True,
                                        "stage1_proposed": matched,
                                        "stage2_confirmed": False,
                                        "confirm_held": True})
+                    continue
+                if getattr(gate, "is_cancelled", False):
+                    _note_confirm_outcome(None, meta, matched, None, False, False)
+                    out[iid] = (None, meta)
                     continue
                 confirmed = confirm(text, labels, matched, model=model,
                                     stats=stats, meta=meta, item_id=iid,
@@ -1501,16 +1501,16 @@ def confirm_batch(
         return _finalize_batch_out()
     if len(work) < BATCH_VERIFY_MIN:
         for iid, text, labels, matched in work:
-            if getattr(gate, "is_cancelled", False):
-                meta = {}
-                _note_confirm_outcome(None, meta, matched, None, False, False)
-                out[iid] = (None, meta)
-                continue
             if budget_stopped:
                 out[iid] = (None, {"budget_exhausted": True,
                                    "stage1_proposed": matched,
                                    "stage2_confirmed": False,
                                    "confirm_held": True})
+                continue
+            if getattr(gate, "is_cancelled", False):
+                meta = {}
+                _note_confirm_outcome(None, meta, matched, None, False, False)
+                out[iid] = (None, meta)
                 continue
             meta = {}
             confirmed = confirm(text, labels, matched, model=model,
@@ -1541,12 +1541,6 @@ def confirm_batch(
             max_tokens=BATCH_CONFIRM_MAX_TOKENS, stats=stats,
             counter="confirm_calls", meta=call_meta)
         total_calls += int(call_meta.get("model_calls") or 0)
-        if getattr(gate, "is_cancelled", False):
-            for iid, _text, _labels, matched in chunk:
-                meta = {}
-                _note_confirm_outcome(None, meta, matched, None, False, False)
-                out[iid] = (None, meta)
-            continue
         if call_meta.get("budget_exhausted"):
             budget_stopped = True
             for iid, _text, _labels, matched in chunk:
@@ -1556,19 +1550,25 @@ def confirm_batch(
                                    "stage2_confirmed": False,
                                    "confirm_held": True})
             continue
+        if getattr(gate, "is_cancelled", False):
+            for iid, _text, _labels, matched in chunk:
+                meta = {}
+                _note_confirm_outcome(None, meta, matched, None, False, False)
+                out[iid] = (None, meta)
+            continue
         entries = _parse_batch_json(reply) if reply is not None else None
         if entries is None:
             for iid, text, labels, matched in chunk:
-                if getattr(gate, "is_cancelled", False):
-                    meta = {}
-                    _note_confirm_outcome(None, meta, matched, None, False, False)
-                    out[iid] = (None, meta)
-                    continue
                 if budget_stopped:
                     out[iid] = (None, {"budget_exhausted": True,
                                        "stage1_proposed": matched,
                                        "stage2_confirmed": False,
                                        "confirm_held": True})
+                    continue
+                if getattr(gate, "is_cancelled", False):
+                    meta = {}
+                    _note_confirm_outcome(None, meta, matched, None, False, False)
+                    out[iid] = (None, meta)
                     continue
                 meta = {}
                 confirmed = confirm(text, labels, matched, model=model,
@@ -1582,14 +1582,14 @@ def confirm_batch(
         chunk_accepted: list[tuple[str, str, str, bool, bool]] = []
         chunk_fallback: dict[str, tuple[str | None, dict]] = {}
         for pos, (iid, text, labels, matched) in enumerate(chunk):
-            if getattr(gate, "is_cancelled", False):
-                break
             if budget_stopped:
                 chunk_fallback[iid] = (None, {"budget_exhausted": True,
                                               "stage1_proposed": matched,
                                               "stage2_confirmed": False,
                                               "confirm_held": True})
                 continue
+            if getattr(gate, "is_cancelled", False):
+                break
             entry = entries.get(f"P{pos + 1}")
             if entry is None:
                 meta = {}
@@ -1803,11 +1803,11 @@ def ask_batch(
             out[iid] = (None, {})
             continue
         if not _is_nli_question(labels, iid):
-            if getattr(gate, "is_cancelled", False):
-                out[iid] = (None, {})
-                continue
             if budget_stopped:
                 out[iid] = (None, {"budget_exhausted": True})
+                continue
+            if getattr(gate, "is_cancelled", False):
+                out[iid] = (None, {})
                 continue
             meta: dict = {}
             answer = ask(text, labels, model=model, stats=stats, item_id=iid,
@@ -1827,11 +1827,11 @@ def ask_batch(
         return _finalize_ask_out()
     if len(work) < BATCH_VERIFY_MIN:
         for iid, text, labels in work:
-            if getattr(gate, "is_cancelled", False):
-                out[iid] = (None, {})
-                continue
             if budget_stopped:
                 out[iid] = (None, {"budget_exhausted": True})
+                continue
+            if getattr(gate, "is_cancelled", False):
+                out[iid] = (None, {})
                 continue
             meta = {}
             answer = ask(text, labels, model=model, stats=stats, item_id=iid,
@@ -1865,11 +1865,6 @@ def ask_batch(
             max_tokens=BATCH_ANSWER_MAX_TOKENS, stats=stats,
             counter="calls", meta=call_meta)
         total_calls += int(call_meta.get("model_calls") or 0)
-        if getattr(gate, "is_cancelled", False):
-            for iid, text, labels in chunk:
-                stage1[iid] = (None, {})
-                chunk_info[iid] = (iid, text, labels)
-            continue
         if call_meta.get("budget_exhausted"):
             budget_stopped = True
             for iid, text, labels in chunk:
@@ -1877,15 +1872,20 @@ def ask_batch(
                                       "error": call_meta.get("error")})
                 chunk_info[iid] = (iid, text, labels)
             continue
+        if getattr(gate, "is_cancelled", False):
+            for iid, text, labels in chunk:
+                stage1[iid] = (None, {})
+                chunk_info[iid] = (iid, text, labels)
+            continue
         entries = _parse_batch_json(reply) if reply is not None else None
         if entries is None:
             for iid, text, labels in chunk:
-                if getattr(gate, "is_cancelled", False):
-                    out[iid] = (None, {})
-                    continue
                 if budget_stopped:
                     stage1[iid] = (None, {"budget_exhausted": True})
                     chunk_info[iid] = (iid, text, labels)
+                    continue
+                if getattr(gate, "is_cancelled", False):
+                    out[iid] = (None, {})
                     continue
                 meta = {}
                 answer = ask(text, labels, model=model, stats=stats, item_id=iid,
@@ -1901,12 +1901,12 @@ def ask_batch(
                     budget_stopped = True
             continue
         for pos, (iid, text, labels) in enumerate(chunk):
-            if getattr(gate, "is_cancelled", False):
-                stage1[iid] = (None, {})
-                chunk_info[iid] = (iid, text, labels)
-                continue
             if budget_stopped:
                 stage1[iid] = (None, {"budget_exhausted": True})
+                chunk_info[iid] = (iid, text, labels)
+                continue
+            if getattr(gate, "is_cancelled", False):
+                stage1[iid] = (None, {})
                 chunk_info[iid] = (iid, text, labels)
                 continue
             entry = entries.get(f"P{pos + 1}")
@@ -1944,23 +1944,23 @@ def ask_batch(
             confirmable_proposed[iid] = answer
             to_confirm.append((iid, text, labels, answer))
     confirm_out: dict[str, tuple[str | None, dict]] = {}
-    if to_confirm and getattr(gate, "is_cancelled", False):
-        for iid, _text, _labels, answer in to_confirm:
-            confirm_out[iid] = (None, {"stage1_proposed": answer,
-                                       "stage2_confirmed": False,
-                                       "confirm_held": True})
-    elif to_confirm and not budget_stopped:
-        confirm_out = confirm_batch(
-            to_confirm, model=model, stats=stats, _confirm_budget=gate,
-            _record_outcomes=False,
-        )
-        total_calls += int(getattr(confirm_out, "model_calls", 0) or 0)
-    elif budget_stopped:
+    if to_confirm and budget_stopped:
         for iid, _text, _labels, answer in to_confirm:
             confirm_out[iid] = (None, {"budget_exhausted": True,
                                        "stage1_proposed": answer,
                                        "stage2_confirmed": False,
                                        "confirm_held": True})
+    elif to_confirm and getattr(gate, "is_cancelled", False):
+        for iid, _text, _labels, answer in to_confirm:
+            confirm_out[iid] = (None, {"stage1_proposed": answer,
+                                       "stage2_confirmed": False,
+                                       "confirm_held": True})
+    elif to_confirm:
+        confirm_out = confirm_batch(
+            to_confirm, model=model, stats=stats, _confirm_budget=gate,
+            _record_outcomes=False,
+        )
+        total_calls += int(getattr(confirm_out, "model_calls", 0) or 0)
     for iid, (answer, meta) in stage1.items():
         if iid in confirm_out:
             confirmed, cmeta = confirm_out[iid]

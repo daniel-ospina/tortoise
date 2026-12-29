@@ -718,37 +718,71 @@ class TestBatchedMultiPairVerification:
         )
         assert s2.get("confirm_held") == 16 and s2.get("confirm_overrides") == 16
 
-        # 3. Real-thread cancellation immediately after TimeoutError exhaustion before finalization.
-        entered = threading.Event()
-        release = threading.Event()
-        s3: dict = {}
-        out_box: list[dict] = []
-        err_box: list[BaseException] = []
+        # 3. Real-thread cancellation after budget_exhausted_calls is recorded (before finalization).
+        def _run_cancel_after_exhaustion(fn_factory, model, items, *, check_outcomes: bool) -> tuple[dict, dict]:
+            recorded = threading.Event()
+            release = threading.Event()
+            out_box: list[dict] = []
+            err_box: list[BaseException] = []
 
-        class _CancelAfterTimeoutModel:
-            def complete(self, *, system: str, user: str, max_tokens: int) -> str:
-                entered.set()
-                assert release.wait(timeout=5.0)
-                raise TimeoutError("confirm budget exhausted before cancel")
+            class _SyncOnExhaustStats(dict):
+                def __setitem__(self, key: str, value: object) -> None:
+                    super().__setitem__(key, value)
+                    if key == "budget_exhausted_calls":
+                        recorded.set()
+                        assert release.wait(timeout=5.0)
 
-        with llm_choice.confirm_budget_gate(lambda: True):
-            fn = llm_choice.bind_confirm_budget_context(
-                lambda: llm_choice.confirm_batch(items16, model=_CancelAfterTimeoutModel(), stats=s3)
-            )
+            sync_stats = _SyncOnExhaustStats()
+            with llm_choice.confirm_budget_gate(lambda: True):
+                fn = llm_choice.bind_confirm_budget_context(
+                    lambda: fn_factory(items, model=model, stats=sync_stats)
+                )
 
-            def _worker() -> None:
-                try:
-                    out_box.append(fn())
-                except BaseException as exc:  # pragma: no cover
-                    err_box.append(exc)
+                def _worker() -> None:
+                    try:
+                        out_box.append(fn())
+                    except BaseException as exc:  # pragma: no cover
+                        err_box.append(exc)
 
-            t = threading.Thread(target=_worker)
-            t.start()
-            assert entered.wait(timeout=5.0)
-        release.set()
-        t.join(timeout=5.0)
-        assert not t.is_alive() and not err_box and len(out_box) == 1
-        assert len(out_box[0]) == 16 and all(
-            a is None and m.get("confirm_held") is True for a, m in out_box[0].values()
+                t = threading.Thread(target=_worker)
+                t.start()
+                assert recorded.wait(timeout=5.0)
+            release.set()
+            t.join(timeout=5.0)
+            assert not t.is_alive() and not err_box and len(out_box) == 1
+            res = out_box[0]
+            assert len(res) == 16
+            assert sync_stats.get("budget_exhausted_calls") == 1
+            if check_outcomes:
+                assert all(
+                    a is None
+                    and m.get("confirm_held") is True
+                    and m.get("budget_exhausted") is True
+                    for a, m in res.values()
+                )
+                assert sync_stats.get("confirm_held") == 16
+                assert sync_stats.get("confirm_overrides") == 16
+            else:
+                assert all(
+                    a is None and m.get("budget_exhausted") is True
+                    for a, m in res.values()
+                )
+            return res, sync_stats
+
+        _run_cancel_after_exhaustion(
+            llm_choice.confirm_batch, _TimeoutConfirmModel(), items16, check_outcomes=True
         )
-        assert s3.get("confirm_held") == 16 and s3.get("confirm_overrides") == 16
+
+        # 4. Nested ask_batch Stage-2 timeout + cancel-after-exhaustion.
+        _run_cancel_after_exhaustion(
+            llm_choice.ask_batch, _TimeoutConfirmModel(), ask16, check_outcomes=True
+        )
+
+        # 5. ask_batch Stage-1 timeout + cancel-after-exhaustion.
+        class _Stage1TimeoutModel:
+            def complete(self, *, system: str, user: str, max_tokens: int) -> str:
+                raise TimeoutError("stage1 budget exhausted")
+
+        _run_cancel_after_exhaustion(
+            llm_choice.ask_batch, _Stage1TimeoutModel(), ask16, check_outcomes=False
+        )

@@ -2530,11 +2530,14 @@ def _is_followup_continuation(
             while pos >= 0:
                 if _anchor_boundary(norm_clause, pos, pos + len(key)):
                     matched_any = True
-                    before = _raw_token_seq(norm_clause[:pos])
+                    prefix_raw = norm_clause[:pos]
+                    before = _raw_token_seq(
+                        prefix_raw.replace("&", " and ").replace("/", " or ")
+                    )
                     k = len(before) - 1
                     while k >= 0 and before[k] in _OPT_QUAL_LEAD:
                         k -= 1
-                    seen_coord = norm_clause[:pos].rstrip().endswith(",")
+                    seen_coord = prefix_raw.rstrip().endswith(",")
                     while k >= 0 and before[k] not in _QUALIFYING_PREPS:
                         if before[k] in {"and", "or", "nor"}:
                             seen_coord = True
@@ -2999,10 +3002,13 @@ def _quote_anchor_disclosable(
 
 
 _NP_COORD_STOP: frozenset[str] = (
-    (_STOPWORDS - (_OPT_QUAL_DETS | {"and", "or"}))
-    | _FOLLOWUP_SIGNAL_WORDS | _FOLLOWUP_NEGATIONS | _FOLLOWUP_OBLIGATION_CUES
-    | _FAST_VERB_CUES | _FAST_STOP_WORDS
-    | frozenset({"excludes", "exclude", "lacks", "lack", "omits", "omit", "drops", "drop", "removes", "remove", "without"})
+    (
+        _STOPWORDS
+        | _FOLLOWUP_SIGNAL_WORDS | _FOLLOWUP_NEGATIONS | _FOLLOWUP_OBLIGATION_CUES
+        | _FAST_VERB_CUES | _FAST_STOP_WORDS
+        | frozenset({"excludes", "exclude", "lacks", "lack", "omits", "omit", "drops", "drop", "removes", "remove", "without"})
+    )
+    - (_OPT_QUAL_LEAD | {"and", "or", "nor"})
 )
 _TRANSPARENT_BLOCK_TOKENS: frozenset[str] = (
     _FAST_VERB_CUES | frozenset({"has", "have"}) | _FAST_STOP_WORDS
