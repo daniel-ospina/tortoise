@@ -324,6 +324,40 @@ class TestAuditLoggerMockPostgres:
         assert logger._fallback_path.exists()
         logger.close()
 
+    def test_replay_binds_detail(self, monkeypatch, tmp_path):
+        """JSONL replay binds detail into the INSERT; legacy records land NULL.
+
+        The Postgres-gated class skips when TEST_AUDIT_DB_URI is unset, which
+        CI never sets, so this guards the replay binding without a server.
+        """
+        logger, conn = self._logger_with_fake_pg(monkeypatch, tmp_path)
+        event = {
+            "id": ulid(), "org_id": "org-1", "actor_user_id": "user-2",
+            "operation": "queued", "resource_type": "team", "resource_id": "team-3",
+            "ip_address": "192.0.2.4", "user_agent": "pytest",
+            "detail": json.dumps({"provider": "oidc", "nested": [1, None, "Zoë"]}),
+            "created_at": "2026-12-29T00:00:00+00:00",
+        }
+        legacy = {k: v for k, v in event.items() if k != "detail"}
+        legacy["id"] = ulid()
+        legacy["operation"] = "legacy"
+        logger._write_fallback(event)
+        logger._write_fallback(legacy)
+
+        logger._replay_fallback()
+
+        inserts = [
+            (sql, params) for sql, params in conn.cursor_obj.executed
+            if sql.strip().upper().startswith("INSERT")
+        ]
+        assert len(inserts) == 2
+        (sql, params), (_legacy_sql, legacy_params) = inserts
+        assert "%(detail)s::jsonb" in sql
+        assert params["detail"] == event["detail"]
+        assert legacy_params["detail"] is None
+        assert logger._fallback_file().read_text() == ""
+        logger.close()
+
     def test_noop_when_no_dsn_and_no_psycopg2(self, tmp_path, monkeypatch):
         """Without DSN, works JSONL-only."""
         monkeypatch.delenv("TORTOISE_AUDIT_DSN", raising=False)
