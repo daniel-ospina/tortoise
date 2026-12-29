@@ -41,7 +41,8 @@ def test_routes_and_cache_prices(monkeypatch):
                                   completion_tokens=10**6, cache_hit_tokens=500_000)
         assert usd == price and entry["verified_on"] == "2026-12-29"
     assert pair._charge("perplexity", "pplx-decider-flash-v1.3", {"input_tokens": 1})["usd"] == "1E-8"
-    assert pair._charge("openrouter", "qwen/qwen3-32b", {})["usd"] is None
+    assert pair._charge("openrouter", "qwen/qwen3-32b", {
+        "prompt_tokens": 10, "completion_tokens": 1})["usd"] is None
 
 
 def test_perplexity_attribution_and_rejection():
@@ -67,18 +68,44 @@ def test_perplexity_attribution_and_rejection():
             [("id", "x", ["a", "b"])], provider=spec,
             transport=lambda payload, answers=answers: {"answers": answers})
         assert not assigned and (stats["schema_rejects"] or stats["unavailable"])
+    # A valid answer beside an unrequested key must fail closed, not bind.
+    assigned, stats = seam.classify_tail(
+        [("id", "x", ["a", "b"])], provider=spec,
+        transport=lambda payload: {"answers": {
+            "kind_c0": {"type": "choice", "choice": "a"},
+            "kind_c1": {"type": "choice", "choice": "a"}}})
+    assert not assigned and stats["unavailable"] == 1
+    assert "answer keys differ" in (stats["unavailable_reason"] or "")
 
 
 def test_identity_can_only_propose_and_holds_on_failure(monkeypatch):
     monkeypatch.setenv("TORTOISE_EXTRACTOR_EXPERIMENT", "option_bc")
     monkeypatch.setenv(seam.PROVIDER_ENV, "perplexity")
     search = {"entities": [{"id": "one", "name": "Blue", "kind": "core:plan"}]}
-    for label in ("candidate_0", "invented", "hold"):
-        monkeypatch.setattr(seam, "_http_post", lambda *a, label=label, **kw: {
-            "answers": {"kind_c0": {"type": "choice", "choice": label}}})
+    offered = []
+    choice = {"label": "candidate_0"}
+
+    def respond(payload, **_kw):
+        question, = payload["questions"].values()
+        offered.append(sorted(question["criteria"]))
+        return {"answers": {"kind_c0": {"type": "choice", "choice": choice["label"]}}}
+
+    monkeypatch.setattr(seam, "_http_post", respond)
+    # A closed-choice proposal still goes through the verified resolver path.
+    result = v2.resolve_entities([{"name": "Red", "kind": "core:plan"}], search,
+                                 model=object())
+    assert result["map"]["Red"]["id"] == "one" and not result["held"]
+    # A hard veto on the proposed target holds it; nothing is created.
+    result = v2.resolve_entities([{"name": "Red", "kind": "core:plan"}], search,
+                                 model=object(), facts={"one": {"retired": True}})
+    assert [h["reason"] for h in result["held"]] == ["vetoed"]
+    assert not result["map"] and not result["new"]
+    for label in ("invented", "hold"):
+        choice["label"] = label
         result = v2.resolve_entities([{"name": "Red", "kind": "core:plan"}], search,
-                                     model=object(), facts={"one": {"retired": True}})
+                                     model=object())
         assert result["held"] and not result["map"] and not result["new"]
+    assert offered == [["candidate_0", "hold", "new"]] * 4
 
 
 def test_three_arms_keep_mechanical_turn_and_only_repair_gaps(monkeypatch):
@@ -124,6 +151,7 @@ def test_three_arms_keep_mechanical_turn_and_only_repair_gaps(monkeypatch):
         assert sum("GRAPH MAPPER" in s for s in seen) == 1
         assert any("STORY SUMMARIZER" in s for s in seen) == (arm == "option_a")
         assert any("GAP REVIEWER" in s for s in seen) == (arm == "option_a")
+        assert row["classify_enabled"] == (arm == "option_bc")
         if arm == "option_bc":
             assert row["shadow"]["labels"] == {"0": "mechanical"}
         else:
