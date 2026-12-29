@@ -1506,12 +1506,19 @@ def source_row(key, tier, text, url=None):
 
 
 @pytest.mark.parametrize("sibling", [False, True], ids=["single", "shared-url"])
-def test_bm25_source_tier_before_scoring(monkeypatch, search_sdk, sibling):
+@pytest.mark.parametrize("eligibility", ["kind", "concept"], ids=["kind", "concept-id"])
+def test_bm25_source_tier_before_scoring(monkeypatch, search_sdk, sibling, eligibility):
     from tortoise import bm25
 
     monkeypatch.setenv("TORTOISE_BM25_LEXICAL", "1")
     monkeypatch.setenv("TORTOISE_RECORD_TEXT_LEG", "0")
-    wanted = source_row("wanted", "T1", "Ridge maple forest", "shared")
+    tier = "T1" if eligibility == "kind" else "T2"
+    wanted = source_row("wanted", tier, "Ridge maple forest", "shared")
+    if eligibility == "concept":
+        # Eligible by kindConceptId alone; the requested kind is T1.
+        wanted["kindConceptId"] = "custom"
+        monkeypatch.setattr(
+            search_sdk, "_resolve_filter_kind_concept_ids", lambda *a, **kw: ["custom"])
     rows = [wanted]
     if sibling:
         rows.append(source_row("other", "T0", "Ridge ridge ridge", "shared"))
@@ -1533,7 +1540,7 @@ def test_bm25_source_tier_before_scoring(monkeypatch, search_sdk, sibling):
     )
     assert ranked == rank("ridge", [("wanted", wanted["title"])])
     assert [(h["id"], h["content"], h["point_kind"]) for h in hits] == [
-        ("shared", wanted["title"], "T1")
+        ("shared", wanted["title"], tier)
     ]
 
 
