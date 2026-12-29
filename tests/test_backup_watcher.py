@@ -452,6 +452,25 @@ def _watcher(storage, ch, *, grace_min=0, orgs=("team_a",), now_fn=None,
     )
 
 
+def test_watcher_tracks_current_rss_across_peaks_and_missing_samples(monkeypatch, caplog, tmp_path):
+    watcher = _watcher(MemoryStorage(), _Channels())
+    status = tmp_path / "status"
+    monkeypatch.setattr("tortoise.backup_watcher._PROCESS_STATUS", status)
+    watcher._check_memory()  # No procfs.
+    for sample in (
+        "VmHWM: 90000 kB\n",
+        "VmHWM: 90000 kB\nVmRSS: 10000 kB\n",
+        "VmHWM: 190000 kB\nVmRSS: 10000 kB\n",
+        "VmHWM: 190000 kB\nVmRSS: 75536 kB\n",
+        "VmHWM: 190000 kB\nVmRSS: 10000 kB\n",
+    ):
+        status.write_text(sample, encoding="utf-8")
+        watcher._check_memory()
+    alerts = [msg for msg in caplog.messages if "RSS growth" in msg]
+    assert len(alerts) == 1
+    assert "64.0" in alerts[0]
+
+
 def test_watcher_opens_stale_incident_and_resolves():
     ch = _Channels()
     storage = MemoryStorage()

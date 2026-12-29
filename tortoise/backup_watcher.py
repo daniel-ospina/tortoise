@@ -28,11 +28,11 @@ from __future__ import annotations
 import json
 import logging
 import math
-import resource
 import threading
 import time  # noqa: F401
 from collections.abc import Mapping, MappingView
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any, Callable  # noqa: UP035
 
 from .alert_store import AlertStore, CloseCooldown, ResolveOutcome
@@ -48,6 +48,7 @@ from .incident_kinds import (
 )
 
 logger = logging.getLogger(__name__)
+_PROCESS_STATUS = Path("/proc/self/status")
 
 HEARTBEAT_KEY = "ops/watcher-heartbeat.json"
 SIMULATE_PREFIX = "ops/simulate/"
@@ -2222,19 +2223,22 @@ class BackupWatcher:
             )
 
     def _check_memory(self) -> None:
-        """Process-RSS trend guard: if RSS grows beyond 50 MB over baseline,
-        log loudly (the daemon restart policy is handled by the watchdog)."""
+        """Compare current process RSS against the first valid Linux sample."""
         try:
-            rss = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
-            if self._rss_baseline is None:
-                self._rss_baseline = rss
-            elif rss - self._rss_baseline > 50_000:  # KB
-                logger.error(
-                    "watcher RSS growth %.1f MB above baseline — investigate",
-                    (rss - self._rss_baseline) / 1024.0,
-                )
-        except Exception:
-            pass
+            # VmHWM and ru_maxrss stay high even after a transient burst is freed.
+            lines = _PROCESS_STATUS.read_text(encoding="utf-8", errors="replace").splitlines()
+            rss = next(int(line.split()[1]) for line in lines if line.startswith("VmRSS:"))
+        except (OSError, StopIteration, IndexError, ValueError):
+            logger.debug("Current process RSS unavailable", exc_info=True)
+            return
+        if self._rss_baseline is None:
+            self._rss_baseline = rss
+        elif rss - self._rss_baseline > 50_000:  # KiB
+            logger.error(
+                "watcher RSS growth %.1f MiB above baseline — current process RSS %.1f MiB",
+                (rss - self._rss_baseline) / 1024.0,
+                rss / 1024.0,
+            )
 
 
 class WatcherThread:
