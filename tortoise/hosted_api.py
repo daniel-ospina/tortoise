@@ -49742,12 +49742,15 @@ def _export_portable_payload_sync(
             with suppress(Exception):
                 sdk.close()
 
+    from tortoise.ep_visibility import resolve_visible_ids
+
     return serialize_export(
         snapshot,
         fmt=fmt,
         live_only=live_only,
         exclude_episodic=exclude_episodic,
         redact=True,
+        visible_ids=resolve_visible_ids(),
     )
 
 

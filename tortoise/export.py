@@ -962,6 +962,7 @@ def serialize_export(
                 live_only=live_only,
                 exclude_episodic=exclude_episodic,
                 redact=redact,
+                visible_ids=vis,
             )
         stats = {
             "node_count": len(normalized["nodes"]),

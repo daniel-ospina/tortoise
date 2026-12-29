@@ -26,7 +26,7 @@ from __future__ import annotations
 import json
 import math
 import re
-from collections.abc import Iterable, Mapping
+from collections.abc import Collection, Iterable, Mapping
 from typing import Any
 from urllib.parse import quote, urlsplit
 
@@ -800,19 +800,43 @@ def _strip_episodic_session_provenance(
                     )
 
 
+def _strip_scoped_export_props(
+    props: Mapping[str, Any],
+    visible_ids: Collection[str] | None,
+) -> dict[str, Any]:
+    from tortoise.ep_visibility import strip_internal_ep_props
+
+    cleaned = strip_internal_ep_props(dict(props), visible_ids=visible_ids)
+    for key, val in list(cleaned.items()):
+        if isinstance(val, Mapping):
+            cleaned[key] = _strip_scoped_export_props(val, visible_ids)
+        elif isinstance(val, list) and any(isinstance(x, Mapping) for x in val):
+            cleaned[key] = [
+                _strip_scoped_export_props(x, visible_ids)
+                if isinstance(x, Mapping) else x
+                for x in val
+            ]
+    return cleaned
+
+
 def normalize_snapshot(
     snapshot: Mapping[str, Any],
     *,
     live_only: bool = False,
     exclude_episodic: bool = False,
     redact: bool = True,
+    visible_ids: Collection[str] | None = None,
 ) -> dict[str, Any]:
     """Normalize a ``dump_graph`` / ``export_snapshot_from_record`` snapshot.
 
     Strips internal caches, applies ``live_only`` and ``exclude_episodic``
     filters, redacts secrets by default, and enforces deterministic ordering
-    with zero dangling edges.
+    with zero dangling edges. Under an active visibility scope entity fields
+    and canonical binding metadata are filtered through the one shared seam.
     """
+    from tortoise.ep_visibility import resolve_visible_ids
+
+    vis = resolve_visible_ids(visible_ids)
     redaction_counts: dict[str, int] = {}
     raw_nodes = list(snapshot.get("nodes") or ())
     raw_edges = list(snapshot.get("edges") or ())
@@ -855,6 +879,7 @@ def normalize_snapshot(
                 cleaned_props[ks] = val
 
         cleaned_props = _normalize_props_for_node(cleaned_props)
+        cleaned_props = _strip_scoped_export_props(cleaned_props, vis)
         if exclude_episodic:
             _strip_episodic_session_provenance(
                 cleaned_props,
@@ -898,6 +923,7 @@ def normalize_snapshot(
             )
             if val is not None:
                 cleaned_e_props[ks] = val
+        cleaned_e_props = _strip_scoped_export_props(cleaned_e_props, vis)
         if exclude_episodic:
             _strip_episodic_session_provenance(
                 cleaned_e_props,
