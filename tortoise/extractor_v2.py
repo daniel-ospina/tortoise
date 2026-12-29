@@ -24460,6 +24460,12 @@ def _ground_model_containment_proposals(
     return complete_list, receipt
 
 
+def _o11_enabled() -> bool:
+    """Opt-in switch for the bounded O11 executive delta extractor (#16175)."""
+    from .extractor_o11 import o11_enabled
+    return o11_enabled()
+
+
 def extract_session_v2(model, conversation: list[dict], *, sdk=None,
                        session_id: str | None = None,
                        chunk_size: int | None = None,
@@ -24696,6 +24702,65 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
                 "chain_enforcer": {"notes": [], "stats": {
                     "items_checked": 0, "violations": 0,
                     "rewired": 0, "warned": 0}}}
+
+    if _o11_enabled():
+        from .extractor_o11 import run_o11_extract
+        o11_out = run_o11_extract(model, conversation)
+        return {
+            "session_id": session_id,
+            "story_arc": "",
+            "embed_list": {
+                "entities": o11_out["entities"],
+                "events": o11_out["events"],
+                "points": o11_out["points"],
+                "relations": o11_out["relations"],
+            },
+            "search": {"mode": resolve_backend_mode(), "degraded": False, "reason": "o11_opt_in"},
+            "payload": None,
+            "chain_notes": [],
+            "link_before_create": [],
+            "supersessions": [],
+            "relations": o11_out["relations"],
+            "relation_grounding": {
+                "applied": False, "containment_proposals": 0,
+                "containment_kept": 0, "containment_refused": 0,
+                "refused": [], "warnings": [],
+            },
+            "warnings": [],
+            "minted_kinds": [],
+            "stats": {
+                "llm": llm_stats,
+                "recovery": recovery_stats,
+                "renarrate": {"fired": False, "skipped_reason": "o11_mode"},
+                "extract_mode": extract_mode,
+                "document_pieces": 0,
+                "document_pieces_failed": 0,
+                "o11": {"enabled": True, **o11_out["stats"]},
+            },
+            "errors": errors,
+            "error_census": error_census,
+            "classify_later": {
+                "enabled": False,
+                "s2": {},
+                "union": {},
+                "restamp_overrides": 0,
+                "slot_rekeys": 0,
+            },
+            "vet": {"enabled": False, "s2": {}, "union": {}},
+            "identity": _identity_report(
+                {"mode": resolve_backend_mode(), "degraded": False, "reason": "o11_opt_in"},
+                {},
+            ),
+            "chain_enforcer": {
+                "notes": [],
+                "stats": {
+                    "items_checked": 0,
+                    "violations": 0,
+                    "rewired": 0,
+                    "warned": 0,
+                },
+            },
+        }
 
     t0 = time.time()
     # ── S1 + S2 + S2.2 (mentions, VET) — ONE arm ───────────────────────────
