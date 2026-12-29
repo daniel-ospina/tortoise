@@ -13428,6 +13428,9 @@ LIMIT 1
 
 
 _TURN_PROBE_INTERVAL = 0.25
+# Meter cleanup rolls back/releases its savepoint after the read; a tiny
+# statement_timeout there could abort the caller's transaction (#12781).
+_TURN_METER_MIN_TIMEOUT_MS = 100
 
 
 def _tighten_turn_timeout(cursor: Any, remaining_ms: int) -> str:
@@ -13449,7 +13452,7 @@ def _prepare_turn_meter(cursor: Any, deadline: float) -> bool:
     """Inside the meter savepoint, yield to waiters and cap the optional read."""
     def bound_step() -> bool:
         budget = int(min(_TURN_PROBE_INTERVAL, deadline - time.monotonic()) * 1000)
-        if budget <= 0:
+        if budget < _TURN_METER_MIN_TIMEOUT_MS:
             return False
         _tighten_turn_timeout(cursor, budget)
         return True

@@ -1643,6 +1643,30 @@ def test_recovery_meter_restores_caller_timeout(monkeypatch, record_schema, stal
 
 
 @pytestmark_live
+def test_recovery_meter_leaves_tiny_budget_transaction_usable(
+        monkeypatch, record_schema):
+    """A near-expired recovery budget must not bound the meter's savepoint cleanup."""
+    import time
+
+    from tortoise import record_projection
+
+    psycopg2 = pytest.importorskip("psycopg2")
+    with _graph(monkeypatch, record_schema) as live:
+        dsn = os.environ[rw.RECORD_DSN_ENV]
+        with contextlib.closing(psycopg2.connect(dsn)) as conn:
+            cur = record_projection.scope_connection(conn, live.org)
+            cur.execute("SET LOCAL statement_timeout = '5s'")
+            measured = rw._measure_written_bytes(
+                conn, org_id=live.org, graph_id=live.graph, first_seq=1, n_records=1,
+                position=True, recovery_deadline=time.monotonic() + 0.005)
+            assert measured is None
+            cur.execute("SHOW statement_timeout")
+            assert cur.fetchone() == ("5s",)
+            cur.execute("SELECT 1")
+            assert cur.fetchone() == (1,)
+
+
+@pytestmark_live
 @pytest.mark.parametrize("timeout_ms", [800, 9000])
 def test_first_singleton_retry_respects_both_timeouts(monkeypatch, record_schema, timeout_ms):
     """#17162 — measure the server setting on the actual first retry."""
