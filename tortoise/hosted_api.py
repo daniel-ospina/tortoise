@@ -5298,11 +5298,22 @@ async def _run_capture_bounded(slot, fn, /, *args, attempt=None, **kwargs):
             async def _watch_armed(fut=cfut, att=attempt):
                 try:
                     return await asyncio.wrap_future(fut)
-                except BaseException as exc:
-                    if (isinstance(exc, asyncio.CancelledError)
-                            or fut.cancelled()):
+                except asyncio.CancelledError:
+                    # The WATCHER was cancelled (loop teardown), not the
+                    # future: its pool thread may still be extracting. Only a
+                    # concurrent future cancelled in the PENDING state proves
+                    # nothing ran — the same proof `Future.cancel()` gives in
+                    # the CancelledError arm below. Returning normally keeps
+                    # the watcher's own teardown from marking the attempt
+                    # cancelled and writing a retryable marker over a session
+                    # that did extract.
+                    if fut.cancelled() or fut.cancel():
                         att.mark_cancelled_before_execution()
-                    raise
+                    return None
+                except BaseException:
+                    # The interruption that escaped the handoff already owns
+                    # the attempt's exception.
+                    return None
 
             attempt.bind_task(
                 asyncio.get_running_loop().create_task(_watch_armed()),
