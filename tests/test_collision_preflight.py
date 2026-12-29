@@ -6600,19 +6600,28 @@ class CollisionPreflightTest(unittest.TestCase):
         def swap(cmd, cwd, *args, **kwargs):
             if cwd != str(wt) or "status" not in cmd:
                 return run(cmd, cwd, *args, **kwargs)
-            swaps.append(cmd)
             saved = admin.rename(admin.with_name("saved"))
             try:
                 admin.symlink_to(clean, target_is_directory=True)
-                return run(cmd, cwd, *args, **kwargs)
+                result = run(cmd, cwd, *args, **kwargs)
+                swaps.append(result[1].strip())
+                return result
             finally:
                 admin.unlink(missing_ok=True)
                 saved.rename(admin)
 
-        if sys.platform.startswith("linux"):
-            with self.subTest(case="temporary admin redirect"), mock.patch.object(cp, "_run", swap):
+        platforms = ["linux"] if sys.platform.startswith("linux") else []
+        if hasattr(os, "fchdir"):
+            platforms.extend(["darwin", "freebsd"])
+        for platform in platforms:
+            with (
+                self.subTest(case="temporary admin redirect", platform=platform),
+                mock.patch.object(sys, "platform", platform),
+                mock.patch.object(cp, "_run", swap),
+            ):
+                swaps.clear()
                 scan(1)
-                self.assertTrue(swaps)
+                self.assertEqual(set(swaps), {"MM seed.txt"})
                 check_staged()
 
         with self.subTest(case="duplicate registration"):
@@ -6848,6 +6857,20 @@ class CollisionPreflightTest(unittest.TestCase):
         *_, scan = self._targeted_merge_scan(lambda wt: (wt / "seed.txt").write_text("modified"))
         scan(1)
 
+    def test_targeted_merge_blocks_without_stable_directory_binding(self):
+        cp = _tool_module()
+        wt, _, _, scan = self._targeted_merge_scan()
+        with (
+            mock.patch.object(sys, "platform", "darwin"),
+            mock.patch.object(os, "fchdir", create=True),
+            mock.patch.object(cp, "_run", wraps=cp._run) as run,
+        ):
+            del os.fchdir
+            scan(1)
+        for call in run.call_args_list:
+            if call.args[1] == str(wt):
+                self.assertTrue({"status", "symbolic-ref", "rev-parse"}.isdisjoint(call.args[0]))
+
     def test_targeted_merge_only_clears_the_same_idle_checkout(self):
         cp = _tool_module()
         wt, branch, tip, scan = self._targeted_merge_scan()
@@ -6861,18 +6884,28 @@ class CollisionPreflightTest(unittest.TestCase):
                 observed.update({"status", "symbolic-ref", "rev-parse"}.intersection(cmd))
                 self.assertIn(f"--work-tree={wt}", cmd)
                 bound = next(arg.split("=", 1)[1] for arg in cmd if arg.startswith("--git-dir="))
-                self.assertTrue(admin.samefile(bound))
+                if platform.startswith("linux"):
+                    self.assertTrue(admin.samefile(bound))
+                else:
+                    self.assertEqual(bound, ".")
+                    self.assertTrue(os.path.samestat(admin.stat(), os.fstat(kwargs["cwd_fd"])))
             return run(cmd, cwd, *args, **kwargs)
 
-        with mock.patch.object(cp, "_run", check_binding):
-            hits = scan(0)
-        self.assertEqual(observed, {"status", "symbolic-ref", "rev-parse"})
-        for hit in (
-            hits[cp.SURFACE_LOCAL_BRANCHES][f"refs/heads/{branch}"],
-            hits[cp.SURFACE_WORKTREES][label],
-        ):
-            self.assertEqual(hit.strength, "weak")
-            self.assertIn("contained in the MERGED PR #4242", hit.detail)
+        for platform in dict.fromkeys([sys.platform, "darwin"]):
+            with (
+                self.subTest(platform=platform),
+                mock.patch.object(sys, "platform", platform),
+                mock.patch.object(cp, "_run", check_binding),
+            ):
+                observed.clear()
+                hits = scan(0)
+                self.assertEqual(observed, {"status", "symbolic-ref", "rev-parse"})
+                for hit in (
+                    hits[cp.SURFACE_LOCAL_BRANCHES][f"refs/heads/{branch}"],
+                    hits[cp.SURFACE_WORKTREES][label],
+                ):
+                    self.assertEqual(hit.strength, "weak")
+                    self.assertIn("contained in the MERGED PR #4242", hit.detail)
 
         self.assertEqual(scan(1, [str(wt)])[cp.SURFACE_WORKTREES][label].strength, "strong")
         with mock.patch.object(cp.StaleHolder, "_census_complete", return_value="unknown cwd"):

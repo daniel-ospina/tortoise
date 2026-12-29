@@ -1317,6 +1317,7 @@ def _run(
     env: dict | None = None,
     *,
     pass_fds: tuple[int, ...] = (),
+    cwd_fd: int | None = None,
 ):
     """Run a command and capture output. Never raises for non-zero exit;
     returns (rc, stdout, stderr, timed_out).
@@ -1335,10 +1336,22 @@ def _run(
     handle, and the stderr sentence names the cause so the surface note, not a
     traceback, is what the operator reads.
     """
+    preexec_fn = None
+    if cwd_fd is not None:
+        if cwd_fd not in pass_fds:
+            pass_fds = (*pass_fds, cwd_fd)
+
+        def enter_directory():
+            os.fchdir(cwd_fd)
+            os.close(cwd_fd)
+
+        preexec_fn = enter_directory
+
     try:
         proc = subprocess.run(
             cmd,
-            cwd=cwd,
+            cwd=cwd if cwd_fd is None else None,
+            preexec_fn=preexec_fn,
             capture_output=True,
             text=True,
             timeout=timeout,
@@ -1350,16 +1363,16 @@ def _run(
         return 127, "", f"{cmd[0]}: command not found", False
     except subprocess.TimeoutExpired:
         return 124, "", f"timeout after {timeout:g}s", True
-    except OSError as exc:  # pragma: no cover - defensive
+    except (OSError, subprocess.SubprocessError) as exc:  # includes failed preexec_fn
         return 126, "", f"{cmd[0]}: {exc}", False
     except ValueError:  # UnicodeDecodeError under `text=True` (#8881)
         # ⛔ NOT `errors="replace"`. A replacement character produces a
         # plausible-looking ref/slug that then answers the caller (the wrong-slug
         # path #8881 measured). Refuse the read instead of guessing at it.
         return (
-            126, "",
-            f"{cmd[0]}: output not decodable as text "
-            "— the read is refused, not guessed (#8881)",
+            126,
+            "",
+            f"{cmd[0]}: output not decodable as text — the read is refused, not guessed (#8881)",
             False,
         )
 
@@ -3792,20 +3805,24 @@ class StaleHolder:
     def _read_checkout(
         self, path: str, real: str, expected: tuple[str, str] | None, stack: contextlib.ExitStack
     ) -> tuple[bool, str, bool]:
+        linux = sys.platform.startswith("linux")
+        if not linux and not hasattr(os, "fchdir"):
+            raise ValueError("stable directory binding unavailable")
         registration = self._registered_checkout(path, real, stack)
         if registration is None:
             return True, "worktree changed or unreadable (git rev-parse)", True
         directory, fd = registration
         identity = os.fstat(fd)
-        # On Linux never fall back to a mutable pathname if procfs is unavailable.
-        bound = f"/proc/self/fd/{fd}" if sys.platform.startswith("linux") else directory
+        # A temporary redirect can escape both pathname checks around a Git read.
+        bound = f"/proc/self/fd/{fd}" if linux else "."
+        cwd_fd = None if linux else fd
         git = [self.git_bin, f"--git-dir={bound}", f"--work-tree={real}"]
         env = _checkout_env()
 
         def read(*args: str):
             if not os.path.samestat(identity, os.lstat(directory)):
                 raise ValueError("checkout directory changed")
-            result = _run([*git, *args], path, self.timeout, env=env, pass_fds=(fd,))
+            result = _run([*git, *args], path, self.timeout, env=env, pass_fds=(fd,), cwd_fd=cwd_fd)
             if not os.path.samestat(identity, os.lstat(directory)):
                 raise ValueError("checkout directory changed")
             return result
