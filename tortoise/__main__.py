@@ -12025,6 +12025,7 @@ def _spool_transcript(args, api_url: str | None = None,
     ``rc != 0`` means nothing usable was spooled (and the reason is on stderr).
     """
     import sys as _sys  # noqa: I001
+    import time as _time
     from pathlib import Path
     from tortoise.capture_spool import (
         Snapshot,
@@ -12080,6 +12081,7 @@ def _spool_transcript(args, api_url: str | None = None,
     # same class as the spool-ROOT bug), so the guard below was unreachable and
     # the CLI exited 1 with a traceback and no record. The read classifies it:
     # ENOENT is "not found", every other failure is a recorded loss.
+    _transcript_observed_at_ns = _time.time_ns()
     try:
         text = transcript_path.read_text(encoding="utf-8")
     except FileNotFoundError:
@@ -12208,8 +12210,6 @@ def _spool_transcript(args, api_url: str | None = None,
     machine_id = sanitize_attribution_field(derive_machine_id(), max_length=256) or ""
     model = sanitize_attribution_field(getattr(args, "model", None), max_length=128) or None
 
-    import time as _time
-
     root = spool_dir()
     written = write_spool_entry(root, Snapshot(
         session_id=session_id,
@@ -12259,6 +12259,7 @@ def _spool_transcript(args, api_url: str | None = None,
                 session_id,
                 _cur_key,
                 already_filed=_entry_is_filed(_meta),
+                observed_at_ns=_transcript_observed_at_ns,
             )
     return {
         "rc": 0,
@@ -13877,7 +13878,10 @@ def _record_capture_error(harness: str, detail: str,
     slot split is what keeps both facts on disk.  The slot comes from the ONE
     derivation (:func:`hook_install.breadcrumb_file`).
     """
+    import contextlib
     import json as _json
+    import os as _os
+    import threading as _threading
     import time
     try:
         # INSIDE the guard on purpose: the derivation is FALLIBLE by contract
@@ -13888,8 +13892,7 @@ def _record_capture_error(harness: str, detail: str,
     except (OSError, RuntimeError):
         return
     try:
-        from tortoise.hook_install import KIND_CAPTURE_FAILURE
-        path.parent.mkdir(parents=True, exist_ok=True)
+        from tortoise.hook_install import KIND_CAPTURE_FAILURE, breadcrumb_lock
         payload = {
             "harness": harness,
             "detail": detail,
@@ -13904,8 +13907,18 @@ def _record_capture_error(harness: str, detail: str,
         }
         if phase is not None:
             payload["phase"] = phase
-        path.write_text(_json.dumps(payload, indent=2), encoding="utf-8")
-    except OSError:
+            payload["recorded_at_ns"] = time.time_ns()
+        with breadcrumb_lock(harness):
+            tmp = path.with_name(
+                f".{path.name}.{_os.getpid()}.{_threading.get_ident()}.tmp"
+            )
+            try:
+                tmp.write_text(_json.dumps(payload, indent=2), encoding="utf-8")
+                _os.replace(tmp, path)
+            except OSError:
+                with contextlib.suppress(OSError):
+                    tmp.unlink()
+    except (OSError, RuntimeError):
         pass
 
 
@@ -13915,58 +13928,112 @@ def _mark_transcript_failure_recovered(
     capture_key: str,
     *,
     already_filed: bool,
+    observed_at_ns: int | None = None,
 ) -> None:
     """Bind a recovered spool snapshot to a matching transcript-phase failure.
 
     A drain of an OLDER snapshot for the same session must not erase a newer
     transcript-read/parse failure breadcrumb. Once a later valid snapshot lands
     in the spool, either unlink (if that exact snapshot is already filed) or
-    stamp ``recovered_capture_key`` so only draining that key clears it.
+    stamp ``recovered_capture_key`` so only draining that key clears it. All
+    checks and mutations run under :func:`hook_install.breadcrumb_lock`.
     """
     import contextlib
     import json as _json
     import os as _os
+    import threading as _threading
     if not harness or not session_id or not capture_key:
         return
     try:
         path = _capture_error_file(harness)
+        if not path.exists():
+            return
     except (OSError, RuntimeError):
         return
     try:
-        from tortoise.hook_install import KIND_CAPTURE_FAILURE
-        record = _json.loads(path.read_text(encoding="utf-8"))
-        if not isinstance(record, dict):
-            return
-        if record.get("kind") != KIND_CAPTURE_FAILURE:
-            return
-        if record.get("phase") != "transcript":
-            return
-        if record.get("session_id") != session_id:
-            return
-        if already_filed:
-            with contextlib.suppress(OSError):
-                path.unlink()
-            return
-        record["recovered_capture_key"] = capture_key
-        tmp = path.with_name(f".{path.name}.{_os.getpid()}.tmp")
-        try:
-            tmp.write_text(_json.dumps(record, indent=2), encoding="utf-8")
-            _os.replace(tmp, path)
-        except OSError:
-            with contextlib.suppress(OSError):
-                tmp.unlink()
-    except (OSError, ValueError):
+        from tortoise.hook_install import KIND_CAPTURE_FAILURE, breadcrumb_lock
+        with breadcrumb_lock(harness):
+            record = _json.loads(path.read_text(encoding="utf-8"))
+            if not isinstance(record, dict):
+                return
+            if record.get("kind") != KIND_CAPTURE_FAILURE:
+                return
+            if record.get("phase") != "transcript":
+                return
+            if record.get("session_id") != session_id:
+                return
+            rec_ns = record.get("recorded_at_ns")
+            if (
+                observed_at_ns is not None
+                and isinstance(rec_ns, int)
+                and not isinstance(rec_ns, bool)
+                and rec_ns > observed_at_ns
+            ):
+                return
+            if already_filed:
+                with contextlib.suppress(OSError):
+                    path.unlink()
+                return
+            record["recovered_capture_key"] = capture_key
+            tmp = path.with_name(
+                f".{path.name}.{_os.getpid()}.{_threading.get_ident()}.tmp"
+            )
+            try:
+                tmp.write_text(_json.dumps(record, indent=2), encoding="utf-8")
+                _os.replace(tmp, path)
+            except OSError:
+                with contextlib.suppress(OSError):
+                    tmp.unlink()
+    except (OSError, RuntimeError, ValueError):
         return
 
 
-def _clear_capture_error(harness: str) -> None:
-    """Remove the failure breadcrumb after a 2xx receipt lands."""
+def _clear_capture_error(
+    harness: str,
+    session_id: str | None = None,
+    *,
+    observed_at_ns: int | None = None,
+) -> None:
+    """Remove the failure breadcrumb after a 2xx receipt lands.
+
+    A ``phase="transcript"`` breadcrumb is preserved unless the successful
+    operation matches the failing ``session_id`` and did not observe a
+    snapshot older than the breadcrumb's ``recorded_at_ns``.
+    """
     import contextlib
+    import json as _json
     # RuntimeError as well as OSError: the derivation raises it for
     # `$HOME=~`/`~/x` (see `_record_capture_error`), and clearing a breadcrumb
     # that was never writable is not a reason to fail a successful import.
-    with contextlib.suppress(OSError, RuntimeError):
-        _capture_error_file(harness).unlink()
+    try:
+        path = _capture_error_file(harness)
+        if not path.exists():
+            return
+        from tortoise.hook_install import breadcrumb_lock
+        with breadcrumb_lock(harness):
+            try:
+                raw = path.read_text(encoding="utf-8")
+            except FileNotFoundError:
+                return
+            try:
+                record = _json.loads(raw)
+            except ValueError:
+                record = None
+            if isinstance(record, dict) and record.get("phase") == "transcript":
+                if not session_id or record.get("session_id") != session_id:
+                    return
+                rec_ns = record.get("recorded_at_ns")
+                if (
+                    observed_at_ns is not None
+                    and isinstance(rec_ns, int)
+                    and not isinstance(rec_ns, bool)
+                    and rec_ns > observed_at_ns
+                ):
+                    return
+            with contextlib.suppress(OSError):
+                path.unlink()
+    except (OSError, RuntimeError):
+        return
 
 
 # ── The saved-backlog offer and its action (#4197) ─────────────────────────
@@ -14811,6 +14878,7 @@ def _cmd_sessions_import(args) -> int:
         _record_capture_error(harness, f"session file not found: {args.file}")
         return 1
     expected = getattr(args, "_backlog_digest", None)
+    _import_read_at_ns = time.time_ns()
     try:
         if harness == "pi":
             from tortoise.session_import.parsers import _walk_codex_records
@@ -15468,7 +15536,9 @@ def _cmd_sessions_import(args) -> int:
         _CAPTURE_NO_PROVIDER_MODE,
         SESSION_DEFERRED_LANE,
     )
-    _clear_capture_error(harness)
+    _clear_capture_error(
+        harness, session_id=session_id, observed_at_ns=_import_read_at_ns
+    )
     from tortoise.capture_spool import outcome_unrecorded
     if outcome_unrecorded(result):
         print("import deferred: outcome not recorded yet — the turns are STORED; "

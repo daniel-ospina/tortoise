@@ -74,11 +74,21 @@ import stat
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unicodedata
+from collections.abc import Iterator
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Literal
+
+try:
+    import fcntl as _fcntl
+except ImportError:  # pragma: no cover - non-POSIX fallback
+    _fcntl = None
+
+_BREADCRUMB_THREAD_LOCKS_GUARD = threading.Lock()
+_BREADCRUMB_THREAD_LOCKS: dict[str, threading.Lock] = {}
 
 #: The marker token.  A canonical marker is a column-0 comment line of the
 #: form ``# tortoise-hook-version: <int>`` (shell) or
@@ -257,6 +267,38 @@ def breadcrumb_file(harness: str, kind: str) -> Path:
     reader cannot disagree about which of the two slots a kind occupies.
     """
     return local_state_dir("capture-errors") / breadcrumb_name(harness, kind)
+
+
+@contextlib.contextmanager
+def breadcrumb_lock(harness: str) -> Iterator[None]:
+    """Serialize capture-failure breadcrumb updates for one harness.
+
+    Combines an in-process per-path ``threading.Lock`` with POSIX
+    ``fcntl.flock`` on a dot-prefixed lockfile beside ``<harness>.json`` (never
+    ``.json``, so ``*.json`` breadcrumb globs ignore it). Both threads inside
+    one process and concurrent hook/drain subprocesses therefore serialize
+    record, recovery-stamp, and clear decisions around the live file.
+    """
+    lock_path = local_state_dir("capture-errors") / f".{harness}.lock"
+    lock_key = os.path.abspath(str(lock_path))
+    with _BREADCRUMB_THREAD_LOCKS_GUARD:
+        tlock = _BREADCRUMB_THREAD_LOCKS.get(lock_key)
+        if tlock is None:
+            tlock = threading.Lock()
+            _BREADCRUMB_THREAD_LOCKS[lock_key] = tlock
+    with tlock:
+        lock_path.parent.mkdir(parents=True, exist_ok=True)
+        fd = os.open(str(lock_path), os.O_CREAT | os.O_RDWR, 0o600)
+        try:
+            if _fcntl is not None:
+                _fcntl.flock(fd, _fcntl.LOCK_EX)
+            yield
+        finally:
+            if _fcntl is not None:
+                with contextlib.suppress(OSError):
+                    _fcntl.flock(fd, _fcntl.LOCK_UN)
+            with contextlib.suppress(OSError):
+                os.close(fd)
 
 
 #: Substrings that identify a hook body as Tortoise's. Deliberately specific

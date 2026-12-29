@@ -6970,49 +6970,56 @@ def _clear_breadcrumb_for(
     try:
         import json
 
-        from tortoise.hook_install import KIND_CAPTURE_FAILURE, breadcrumb_file
+        from tortoise.hook_install import (
+            KIND_CAPTURE_FAILURE,
+            breadcrumb_file,
+            breadcrumb_lock,
+        )
 
         # The WRITER's derivation, not a second one: under an empty or absent
         # override both resolve under ``$HOME``, so a breadcrumb the writer
         # placed is the one this clears (``local_state_dir`` owns the rule, and
         # ``breadcrumb_file`` owns which of the two slots this kind occupies).
         path = breadcrumb_file(harness, KIND_CAPTURE_FAILURE)
-        try:
-            record = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
+        if not path.exists():
             return
-        if not isinstance(record, dict):
-            return
-        if record.get("kind") != KIND_CAPTURE_FAILURE:
-            return
-        recorded_id = record.get("session_id")
-        if recorded_id and session_id and recorded_id != session_id:
-            # A DIFFERENT session's failure — still current, must survive.
-            return
-        if not recorded_id:
-            # The shipped codex/cursor hooks write a `capture-failure` record
-            # WITHOUT a session id, and are not a legacy shape — so treating it
-            # as clearable lets ANY filing erase a still-current failure for a
-            # different session, which is what this function promises not to do.
-            # Their records also hold no identity to match on, so the safe
-            # direction is to leave them: a stale breadcrumb is a cosmetic
-            # wart, a wrongly-erased one is lost evidence.
-            return
-        if record.get("phase") == "transcript":
-            # A transcript-read/parse failure can sit on disk alongside an OLDER
-            # valid snapshot for the same session. Only clear it once the exact
-            # recovered snapshot stamped by `_spool_transcript` has been posted.
-            recovered_key = record.get("recovered_capture_key")
-            if not (
-                isinstance(recovered_key, str)
-                and recovered_key
-                and isinstance(posted_key, str)
-                and posted_key
-                and recovered_key == posted_key
-            ):
+        with breadcrumb_lock(harness):
+            try:
+                record = json.loads(path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
                 return
-        with contextlib.suppress(OSError):
-            path.unlink()
+            if not isinstance(record, dict):
+                return
+            if record.get("kind") != KIND_CAPTURE_FAILURE:
+                return
+            recorded_id = record.get("session_id")
+            if recorded_id and session_id and recorded_id != session_id:
+                # A DIFFERENT session's failure — still current, must survive.
+                return
+            if not recorded_id:
+                # The shipped codex/cursor hooks write a `capture-failure` record
+                # WITHOUT a session id, and are not a legacy shape — so treating it
+                # as clearable lets ANY filing erase a still-current failure for a
+                # different session, which is what this function promises not to do.
+                # Their records also hold no identity to match on, so the safe
+                # direction is to leave them: a stale breadcrumb is a cosmetic
+                # wart, a wrongly-erased one is lost evidence.
+                return
+            if record.get("phase") == "transcript":
+                # A transcript-read/parse failure can sit on disk alongside an OLDER
+                # valid snapshot for the same session. Only clear it once the exact
+                # recovered snapshot stamped by `_spool_transcript` has been posted.
+                recovered_key = record.get("recovered_capture_key")
+                if not (
+                    isinstance(recovered_key, str)
+                    and recovered_key
+                    and isinstance(posted_key, str)
+                    and posted_key
+                    and recovered_key == posted_key
+                ):
+                    return
+            with contextlib.suppress(OSError):
+                path.unlink()
     except Exception:
         # Never let breadcrumb housekeeping affect a successful filing.
         return

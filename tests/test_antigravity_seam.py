@@ -2599,6 +2599,8 @@ def test_spool_transcript_desktop_alias_and_plain_fallback_and_value_error(
     from tortoise.capture_spool import read_discards, read_spool_turns
 
     spool_root = tmp_path / "spool"
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.delenv("TORTOISE_IMPORT_RECEIPT_DIR", raising=False)
     monkeypatch.setenv("TORTOISE_CAPTURE_SPOOL_DIR", str(spool_root))
     monkeypatch.setattr(cli, "_project_routing_for_capture", lambda: None)
 
@@ -2759,6 +2761,7 @@ def test_older_snapshot_drain_preserves_newer_transcript_failure_breadcrumb(
 
     home, spool_root, nohup_log, env = _make_real_stop_env(tmp_path)
     monkeypatch.setenv("HOME", str(home))
+    monkeypatch.delenv("TORTOISE_IMPORT_RECEIPT_DIR", raising=False)
     crumb_path = home / ".tortoise" / "capture-errors" / "antigravity.json"
     transcript = tmp_path / "transcript.jsonl"
     conv_id = "conv-rec-1"
@@ -2837,6 +2840,7 @@ def test_rebroken_transcript_before_drain_preserves_breadcrumb(
 
     home, spool_root, nohup_log, env = _make_real_stop_env(tmp_path)
     monkeypatch.setenv("HOME", str(home))
+    monkeypatch.delenv("TORTOISE_IMPORT_RECEIPT_DIR", raising=False)
     crumb_path = home / ".tortoise" / "capture-errors" / "antigravity.json"
     transcript = tmp_path / "transcript.jsonl"
     conv_id = "conv-rec-2"
@@ -2890,6 +2894,7 @@ def test_stop_hook_without_conversation_id_derives_matching_breadcrumb_id(
 
     home, spool_root, nohup_log, env = _make_real_stop_env(tmp_path)
     monkeypatch.setenv("HOME", str(home))
+    monkeypatch.delenv("TORTOISE_IMPORT_RECEIPT_DIR", raising=False)
     crumb_path = home / ".tortoise" / "capture-errors" / "antigravity.json"
     transcript = tmp_path / "no-conv-id.jsonl"
     payload = json.dumps({"transcriptPath": str(transcript)})
@@ -2925,3 +2930,161 @@ def test_stop_hook_without_conversation_id_derives_matching_breadcrumb_id(
     assert s.filed == 1
     assert not crumb_path.exists(), (
         "recovered no-conversationId session drain must clear its breadcrumb")
+
+
+def test_breadcrumb_lock_serializes_concurrent_drain_and_new_failure(
+        tmp_path, monkeypatch):
+    """#17757 Codex R3 P1: concurrent drain clearing and fresh transcript
+    failure recording must serialize under `breadcrumb_lock` so the drain can
+    never delete a newer failure, and stale `observed_at_ns` recovery calls
+    must leave newer failures untouched."""
+    import threading
+
+    import tortoise.__main__ as cli
+    import tortoise.capture_spool as spool
+    import tortoise.hook_install as hi
+
+    home = tmp_path / "home"
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.delenv("TORTOISE_IMPORT_RECEIPT_DIR", raising=False)
+    crumb_path = hi.breadcrumb_file("antigravity", hi.KIND_CAPTURE_FAILURE)
+
+    # (a) Drain paused after `exists()` before acquiring lock: writer records
+    # a fresh failure without `recovered_capture_key`; drain re-reads inside
+    # the lock and preserves it.
+    cli._record_capture_error(
+        "antigravity", "old failure", session_id="conv-race", phase="transcript"
+    )
+    cli._mark_transcript_failure_recovered(
+        "antigravity", "conv-race", "key-old", already_filed=False
+    )
+    orig_lock = hi.breadcrumb_lock
+    injected = {"done": False}
+
+    import contextlib
+
+    @contextlib.contextmanager
+    def _interleave_before_lock(harness: str):
+        if not injected["done"]:
+            injected["done"] = True
+            cli._record_capture_error(
+                harness, "newer failure before lock",
+                session_id="conv-race", phase="transcript",
+            )
+        with orig_lock(harness):
+            yield
+
+    monkeypatch.setattr(hi, "breadcrumb_lock", _interleave_before_lock)
+    spool._clear_breadcrumb_for("antigravity", "conv-race", posted_key="key-old")
+    monkeypatch.setattr(hi, "breadcrumb_lock", orig_lock)
+    assert crumb_path.is_file()
+    after_a = json.loads(crumb_path.read_text(encoding="utf-8"))
+    assert after_a["detail"] == "newer failure before lock"
+    assert "recovered_capture_key" not in after_a
+
+    # (b) Drain paused inside `breadcrumb_lock` after reading a matching
+    # recovered breadcrumb: worker thread recording a fresh failure must BLOCK
+    # until the drain unlinks and exits the lock, so the fresh failure survives.
+    cli._mark_transcript_failure_recovered(
+        "antigravity", "conv-race", "key-match", already_filed=False
+    )
+    read_done = threading.Event()
+    release_drain = threading.Event()
+    orig_read_text = Path.read_text
+
+    def _paused_read(self: Path, *args, **kwargs):
+        data = orig_read_text(self, *args, **kwargs)
+        if (
+            self == crumb_path
+            and threading.current_thread().name == "drain-thread"
+            and not read_done.is_set()
+        ):
+            read_done.set()
+            assert release_drain.wait(timeout=10.0)
+        return data
+
+    monkeypatch.setattr(Path, "read_text", _paused_read)
+    drain_t = threading.Thread(
+        name="drain-thread",
+        target=spool._clear_breadcrumb_for,
+        args=("antigravity", "conv-race"),
+        kwargs={"posted_key": "key-match"},
+    )
+    drain_t.start()
+    assert read_done.wait(timeout=5.0)
+
+    writer_t = threading.Thread(
+        name="writer-thread",
+        target=lambda: cli._record_capture_error(
+            "antigravity", "newer failure during drain",
+            session_id="conv-race", phase="transcript",
+        ),
+    )
+    writer_t.start()
+    # Give writer a moment to contend on breadcrumb_lock; it must stay blocked.
+    time.sleep(0.15)
+    assert writer_t.is_alive(), "writer bypassed breadcrumb_lock while drain held it"
+    release_drain.set()
+    drain_t.join(timeout=5.0)
+    writer_t.join(timeout=5.0)
+    assert not drain_t.is_alive() and not writer_t.is_alive()
+    monkeypatch.setattr(Path, "read_text", orig_read_text)
+    assert crumb_path.is_file(), "concurrent drain erased newer transcript failure"
+    after_b = json.loads(crumb_path.read_text(encoding="utf-8"))
+    assert after_b["detail"] == "newer failure during drain"
+    assert "recovered_capture_key" not in after_b
+
+    # (c) Monotonic `observed_at_ns` guard on `_mark_transcript_failure_recovered`
+    # leaves newer failures untouched for both `already_filed=True` and `False`.
+    older_ns = after_b["recorded_at_ns"] - 1
+    cli._mark_transcript_failure_recovered(
+        "antigravity", "conv-race", "key-stale",
+        already_filed=True, observed_at_ns=older_ns,
+    )
+    assert crumb_path.is_file()
+    cli._mark_transcript_failure_recovered(
+        "antigravity", "conv-race", "key-stale",
+        already_filed=False, observed_at_ns=older_ns,
+    )
+    after_c = json.loads(crumb_path.read_text(encoding="utf-8"))
+    assert "recovered_capture_key" not in after_c
+
+
+def test_clear_capture_error_preserves_unrelated_transcript_failure(
+        tmp_path, monkeypatch):
+    """#17757 Codex R3 P2: an unrelated `sessions import` success must not
+    clear a live `phase="transcript"` failure breadcrumb for another session or
+    for a newer failure of the same session."""
+    import tortoise.__main__ as cli
+    import tortoise.hook_install as hi
+
+    home = tmp_path / "home"
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.delenv("TORTOISE_IMPORT_RECEIPT_DIR", raising=False)
+    crumb_path = hi.breadcrumb_file("antigravity", hi.KIND_CAPTURE_FAILURE)
+
+    cli._record_capture_error(
+        "antigravity", "session A parse failed",
+        session_id="conv-a", phase="transcript",
+    )
+    rec = json.loads(crumb_path.read_text(encoding="utf-8"))
+    older_ns = rec["recorded_at_ns"] - 1
+    newer_ns = rec["recorded_at_ns"] + 1
+
+    # Different session, no session, or older observation must preserve it.
+    cli._clear_capture_error(
+        "antigravity", session_id="conv-b", observed_at_ns=newer_ns
+    )
+    assert crumb_path.is_file()
+    cli._clear_capture_error("antigravity")
+    assert crumb_path.is_file()
+    cli._clear_capture_error(
+        "antigravity", session_id="conv-a", observed_at_ns=older_ns
+    )
+    assert crumb_path.is_file()
+
+    # Matching session observed at/after the failure clears it.
+    cli._clear_capture_error(
+        "antigravity", session_id="conv-a", observed_at_ns=newer_ns
+    )
+    assert not crumb_path.exists()
