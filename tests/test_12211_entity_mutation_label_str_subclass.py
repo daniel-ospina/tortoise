@@ -19,11 +19,14 @@ from __future__ import annotations
 import os
 import re
 import sys
+from pathlib import Path
+from unittest.mock import Mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import pytest
 
+from tortoise.entity_resolver import _repoint_entity_edges
 from tortoise.projection import (
     FalkorProjection,
     _canonical_entity_label,
@@ -35,6 +38,7 @@ from tortoise.projection import (
     journal_object_surviving_keys,
 )
 from tortoise.sdk import TortoiseSDK
+from tortoise.session_link import emit_entity_linked, link_entity, unlink_entity
 
 _REC = "EntityMutated"
 
@@ -62,7 +66,9 @@ class _CaptureGraph:
         if "RETURN count(n)" in cypher:
             # Only the canonical :Event statement matches; a pre-fix query
             # interpolating ``n:harmless`` matches nothing, exposing the bug.
-            return _Result([[1 if "n:Event" in cypher else 0]])
+            matched = 1 if "n:Event" in cypher else 0
+            # Event updates also count rows that accepted the full state.
+            return _Result([[matched, matched] if "sum(" in cypher else [matched]])
         return _Result([])
 
 
@@ -106,7 +112,7 @@ def test_subclass_label_emits_canonical_label_on_every_fold_path():
     labels = {m for q in graph.queries
               for m in re.findall(r"\bn:([A-Za-z_][A-Za-z0-9_]*)", q)}
     assert labels == {"Event"}, graph.queries
-    state_queries = [q for q in graph.queries if "SET n += $s" in q]
+    state_queries = [q for q in graph.queries if " SET " in q]
     assert state_queries, graph.queries
     assert any("DETACH DELETE n" in q for q in graph.queries), graph.queries
 
@@ -291,3 +297,99 @@ def test_projection_fold_sites_canonicalize_subclass_labels(sdk):
         "MATCH (:Point {id:$sid})-[:aboutObject]->(:Object {id:$tid}) "
         "RETURN count(*)", sid=pid, tid=oid,
     )[0][0] == 1
+
+
+class _ContentOnly(_LieLabel):
+    """Membership must inspect the base string, even before interpolation."""
+
+    def __hash__(self):
+        raise AssertionError("hashed caller's string")
+
+    def __eq__(self, other):
+        raise AssertionError("compared caller's string")
+
+
+def test_repoint_uses_base_content_for_both_statements():
+    graph = _CaptureGraph()
+    edge = {
+        "direction": "out", "rel_type": _ContentOnly("related"),
+        "peer_label": _ContentOnly("Event"), "peer_id": "ev",
+        "peer_id_prop": _ContentOnly("eventId"),
+    }
+    assert _repoint_entity_edges(
+        graph, _ContentOnly("Subject"), "old", "new", [edge]) == 1
+    assert len(graph.queries) == 2
+    for query in graph.queries:
+        assert ":Subject " in query and ":related]" in query
+        assert ":Event {eventId:" in query
+    graph.queries.clear()
+    assert _repoint_entity_edges(graph, "Point", "old", "new", [edge]) == 0
+    for field in ("rel_type", "peer_label", "peer_id_prop"):
+        for invalid in (_LieLabel("Unknown"), []):
+            assert _repoint_entity_edges(
+                graph, "Object", "old", "new", [{**edge, field: invalid}]) == 0
+    assert not graph.queries
+
+
+def test_entity_link_uses_base_content_for_queries_and_journal():
+    proj, sdk = Mock(), Mock()
+    proj.g.query.side_effect = [_Result([[n]]) for n in (0, 1, 1)]
+    triple = dict(edge_type="aboutObject", source_label="Session", target_label="Object")
+    fields = {key: _ContentOnly(value) for key, value in triple.items()}
+    args = dict(source_id="session", target_id="obj", **fields)
+    assert link_entity(proj, sdk=sdk, **args) == 1
+    assert unlink_entity(proj, sdk=sdk, **args) == 1
+    emit_entity_linked(sdk, **args)  # The binder can journal without link_entity.
+    assert proj.g.query.call_count == 3
+    for call in proj.g.query.call_args_list:
+        query = call.args[0]
+        assert all(token in query for token in (":Session ", ":aboutObject]", ":Object "))
+    # JSON round trips erase subclasses, so also inspect the pre-serialization record.
+    assert sdk._emit_event.call_count == 3
+    for call in sdk._emit_event.call_args_list:
+        for field, value in triple.items():
+            assert type(call.kwargs[field]) is str
+            assert call.kwargs[field] == value
+    with pytest.raises(ValueError, match="combination"):
+        emit_entity_linked(sdk, **{**args, "source_label": _LieLabel("Subject")})
+    assert sdk._emit_event.call_count == 3
+
+
+def test_subclass_link_merge_and_unlink_replay(sdk):
+    """#17229 — live links, both merge folds and JSONL replay agree on endpoints."""
+    proj = sdk._get_proj()
+    events = str(Path(sdk._event_log_path).parent)
+    pid = sdk.create_entity("point", "Link source")["node"]["id"]
+    old = sdk.create_entity("object", "Original target")["node"]["id"]
+    new = sdk.create_entity("object", "Surviving target")["node"]["id"]
+    args = dict(source_label=_LieLabel("Point"), source_id=pid, target_id=old,
+                edge_type=_LieLabel("aboutObject"), target_label=_LieLabel("Object"))
+
+    def targets():
+        return _rows(
+            proj, "MATCH (:Point {id:$pid})-[r:aboutObject]->(o:Object) "
+            "RETURN o.id, r.confidence", pid=pid)
+
+    assert link_entity(proj, sdk=sdk, confidence=0.75, **args) == 1
+    assert link_entity(proj, sdk=sdk, **args) == 0
+    assert targets() == [[old, 0.75]]
+    proj.rebuild_all(events, confirm_destructive=True)
+    assert targets() == [[old, 0.75]]
+
+    receipt = {
+        "merged_label": _LieLabel("Object"), "merged_id": old, "survivor_id": new,
+        "repointed_edges": [{
+            "direction": "in", "rel_type": _LieLabel("aboutObject"),
+            "peer_label": _LieLabel("Point"), "peer_id": pid,
+            "peer_id_prop": _LieLabel("id"), "edge_props": {"confidence": 0.75},
+        }],
+    }
+    assert proj._fold_entity_merged(receipt) == 1
+    assert targets() == [[new, 0.75]]
+    assert proj._fold_entity_merge_reversed(receipt) == 1
+    assert targets() == [[old, 0.75]]
+
+    assert unlink_entity(proj, sdk=sdk, **args) == 1
+    assert targets() == []
+    proj.rebuild_all(events, confirm_destructive=True)
+    assert targets() == []
