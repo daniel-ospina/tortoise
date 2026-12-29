@@ -9,12 +9,14 @@ import hashlib
 import json
 import os
 import traceback
+from datetime import datetime
 from pathlib import Path  # noqa: F401
 from unittest import mock
 
 import pytest
 
 from tortoise.audit_events import AuditLogger, _HAS_PSYCOPG2
+from tortoise.ids import ulid
 
 
 @pytest.fixture
@@ -22,7 +24,8 @@ def audit_logger(tmp_path, monkeypatch):
     """AuditLogger with temp fallback dir."""
     fallback_dir = tmp_path / ".tortoise"
     fallback_dir.mkdir(parents=True, exist_ok=True)
-    logger = AuditLogger(dsn=None)  # Force JSONL-only
+    monkeypatch.delenv("TORTOISE_AUDIT_DSN", raising=False)
+    logger = AuditLogger()
     logger._fallback_dir = fallback_dir
     logger._fallback_path = fallback_dir / "audit_fallback.jsonl"
     return logger
@@ -369,6 +372,84 @@ class TestAuditLoggerPostgres:
         # Verify by appending another and checking no fallback was needed
         fb = pg_logger._fallback_file()
         assert not fb.exists() or fb.read_text().strip() == ""
+
+    @pytest.mark.parametrize("detail", [
+        pytest.param({"provider": "oidc"}, id="object"),
+        pytest.param({"changes": [{"old": None, "new": [True, 42]}]}, id="nested"),
+        pytest.param(None, id="sql-null"),
+        pytest.param({"name": "Zoë 東京 🐢"}, id="unicode"),
+        pytest.param({}, id="empty-object"),
+    ])
+    def test_replay_detail(self, audit_logger, pg_logger, detail):
+        queued_id, live_id = ulid(), ulid()
+        audit_logger.append("org", None, "queued", detail=detail, event_id=queued_id)
+        pg_logger.append("org", None, "live", detail=detail, event_id=live_id)
+
+        with pg_logger._conn.cursor() as cur:
+            cur.execute(
+                "SELECT id, detail, detail IS NULL FROM audit_events WHERE id IN %s",
+                ((queued_id, live_id),),
+            )
+            rows = {key: (value, is_null) for key, value, is_null in cur.fetchall()}
+        assert rows[live_id] == (detail, detail is None)
+        assert rows[queued_id] == rows[live_id]
+        assert audit_logger._fallback_file().read_text() == ""
+
+    def test_replay_without_detail_key(self, audit_logger, pg_logger):
+        audit_logger.append("org", None, "legacy")
+        fallback = audit_logger._fallback_file()
+        event = json.loads(fallback.read_text())
+        del event["detail"]
+        fallback.write_text(json.dumps(event) + "\n")
+
+        pg_logger.append("org", None, "recovered")
+        with pg_logger._conn.cursor() as cur:
+            cur.execute("SELECT detail IS NULL FROM audit_events WHERE id = %s", (event["id"],))
+            assert cur.fetchone() == (True,)
+        assert fallback.read_text() == ""
+
+    def test_replay_after_refusals(self, pg_logger, clean_libpq_env, monkeypatch):
+        expected = {}
+        for mode in ("missing", "disable", "allow", "prefer", "redirect"):
+            with monkeypatch.context() as env, mock.patch("psycopg2.connect") as connect:
+                dsn = "postgresql://db.example.com/audit"
+                if mode == "redirect":
+                    dsn = "postgresql://localhost/audit"
+                    env.setenv("PGHOSTADDR", "203.0.113.9")
+                elif mode != "missing":
+                    dsn += f"?sslmode={mode}"
+                refused = AuditLogger(dsn=dsn)
+                for i in range(3):
+                    event_id = ulid()
+                    detail = {"mode": mode, "attempt": i}
+                    refused.append(
+                        "org-1", "user-2", f"op-{mode}-{i}", event_id=event_id,
+                        resource_type="team", resource_id="team-3",
+                        ip_address="192.0.2.4", user_agent="pytest", detail=detail,
+                    )
+                    expected[event_id] = detail
+                connect.assert_not_called()
+
+        fallback = pg_logger._fallback_file()
+        queued = [json.loads(line) for line in fallback.read_text().splitlines()]
+        assert {e["id"]: json.loads(e["detail"]) for e in queued} == expected
+
+        pg_logger.append("org-1", None, "recovered")
+        with pg_logger._conn.cursor() as cur:
+            cur.execute(
+                "SELECT id, org_id, actor_user_id, operation, resource_type, resource_id, "
+                "ip_address, user_agent, detail, created_at FROM audit_events WHERE id IN %s",
+                (tuple(expected),),
+            )
+            rows = {row[0]: row[1:] for row in cur.fetchall()}
+        assert rows.keys() == expected.keys()
+        for event in queued:
+            assert rows[event["id"]] == (
+                event["org_id"], event["actor_user_id"], event["operation"],
+                event["resource_type"], event["resource_id"], event["ip_address"],
+                event["user_agent"], expected[event["id"]], datetime.fromisoformat(event["created_at"]),
+            )
+        assert fallback.read_text() == ""
 
     def test_non_uuid_actor_lands_with_text_value(self, pg_logger):
         """E2E-9 (#771): non-UUID actor round-trips through a real Postgres.

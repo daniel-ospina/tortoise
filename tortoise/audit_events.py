@@ -210,6 +210,16 @@ CREATE TABLE IF NOT EXISTS audit_events (
 );
 """
 
+_INSERT_EVENT = """INSERT INTO audit_events
+(id, org_id, actor_user_id, operation,
+ resource_type, resource_id, ip_address,
+ user_agent, detail, created_at)
+VALUES (%(id)s, %(org_id)s, %(actor_user_id)s,
+        %(operation)s, %(resource_type)s,
+        %(resource_id)s, %(ip_address)s,
+        %(user_agent)s, %(detail)s::jsonb, %(created_at)s)
+ON CONFLICT (id) DO NOTHING"""
+
 
 class AuditLogger:
     """Append-only audit event logger with optional Postgres backend.
@@ -474,18 +484,7 @@ class AuditLogger:
 
         try:
             with self._conn.cursor() as cur:
-                cur.execute(
-                    """INSERT INTO audit_events
-                       (id, org_id, actor_user_id, operation,
-                        resource_type, resource_id, ip_address,
-                        user_agent, detail, created_at)
-                       VALUES (%(id)s, %(org_id)s, %(actor_user_id)s,
-                               %(operation)s, %(resource_type)s,
-                               %(resource_id)s, %(ip_address)s,
-                               %(user_agent)s, %(detail)s::jsonb, %(created_at)s)
-                       ON CONFLICT (id) DO NOTHING""",
-                    event,
-                )
+                cur.execute(_INSERT_EVENT, event)
             return True
         except Exception as e:
             _logger.warning("AuditLogger: Postgres INSERT failed: %s", e)
@@ -603,18 +602,8 @@ class AuditLogger:
             for event in events:
                 try:
                     with self._conn.cursor() as cur:
-                        cur.execute(
-                            """INSERT INTO audit_events
-                               (id, org_id, actor_user_id, operation,
-                                resource_type, resource_id, ip_address,
-                                user_agent, created_at)
-                               VALUES (%(id)s, %(org_id)s, %(actor_user_id)s,
-                                       %(operation)s, %(resource_type)s,
-                                       %(resource_id)s, %(ip_address)s,
-                                       %(user_agent)s, %(created_at)s)
-                               ON CONFLICT (id) DO NOTHING""",
-                            event,
-                        )
+                        # Older fallback records may predate the optional detail field.
+                        cur.execute(_INSERT_EVENT, {"detail": None, **event})
                 except Exception as e:
                     _logger.warning("AuditLogger: replay insert failed: %s", e)
                     failed.append(event)
