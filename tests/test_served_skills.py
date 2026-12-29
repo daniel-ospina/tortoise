@@ -59,7 +59,9 @@ KNOWN_STALE_TOOL_NAMES: dict[str, set[str]] = {}
 
 # Markdown underscores can flank a tool, but internal underscores separate
 # name components. A wildcard or an infix in foo_tortoise_bar is not a call.
-_TOOL_TOKEN = re.compile(r"(?<![A-Za-z0-9_])(_*)(tortoise_[a-z0-9_]*[a-z0-9][a-z0-9_]*)")
+_TOOL_TOKEN = re.compile(
+    r"(?<![A-Za-z0-9_])(_*)(tortoise_[A-Za-z0-9_-]*[A-Za-z0-9][A-Za-z0-9_-]*(?:\.[A-Za-z0-9_-]+)*)"
+)
 
 # A hyphen in a server alias can look like a bare-name boundary. Exclude
 # all namespaces from prose and grade only Tortoise grants. A single
@@ -213,6 +215,7 @@ def test_15832_only_explicit_local_calls_can_use_stdio_tools():
         "Hosted: call _tortoise_search_",
         "Hosted: call ___tortoise_search()___",
         "Hosted: call ___tortoise_search___",
+        "Use tortoise_search.",
         "allowed-tools: mcp__tortoise__tortoise_search",
         "Use mcp__tortoise__tortoise_search.",
         "allowed-tools: mcp__plugin_premise-labs_tortoise__tortoise_search",
@@ -246,6 +249,12 @@ def test_15832_emphasis_preserves_local_scope(marker):
         ("Hosted: call `tortoise_search__unknown()`", "tortoise_search__unknown"),
         ("Hosted: call `tortoise_search_`", "tortoise_search_"),
         ("Hosted: call _tortoise_search___", "tortoise_search__"),
+        ("tortoise_searchV2()", "tortoise_searchV2"),
+        ("tortoise_search-old()", "tortoise_search-old"),
+        ("tortoise_search.v2()", "tortoise_search.v2"),
+        ("_tortoise_searchV2_", "tortoise_searchV2"),
+        ("__tortoise_search-old__", "tortoise_search-old"),
+        ("___tortoise_search.v2___", "tortoise_search.v2"),
         ("mcp__tortoise__tortoise_search-old", "tortoise_search-old"),
         ("mcp__tortoise__tortoise_searchV2", "tortoise_searchV2"),
         ("mcp__tortoise__tortoise_search.v2", "tortoise_search.v2"),
