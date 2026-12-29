@@ -34,8 +34,14 @@ grant select, insert, update, delete on public.org_credit_caps to service_role;
 create table if not exists public.credit_capture_receipts (
     org_id text references public.organizations(id) on delete cascade,
     attempt uuid not null,
+    allowance_start timestamptz not null,
+    tokens_in bigint not null,
+    tokens_out bigint not null,
+    calls integer not null,
+    cost_usd double precision not null,
     primary key(org_id,attempt)
 );
+create index if not exists credit_capture_month on public.credit_capture_receipts(org_id, allowance_start);
 alter table public.credit_capture_receipts enable row level security;
 revoke all on public.credit_capture_receipts from public, anon, authenticated, service_role;
 grant select, insert on public.credit_capture_receipts to service_role;
@@ -94,14 +100,29 @@ begin
     return true;
 end $$;
 
+-- Annual plan invoices still own the full cost row. The customer allowance
+-- renews on each monthly anniversary within that invoice interval.
+create or replace function public.credit_month_usage(p_org text, p_start timestamptz)
+returns jsonb language sql stable security invoker set search_path = '' as $$
+    select jsonb_build_object(
+        'measured', count(*) > 0,
+        'unmeasured_reason', case when count(*)=0 then 'absent' end,
+        'capture_tokens_in', coalesce(sum(tokens_in),0),
+        'capture_tokens_out', coalesce(sum(tokens_out),0),
+        'capture_calls', coalesce(sum(calls),0),
+        'capture_cost_usd', coalesce(sum(cost_usd),0))
+    from public.credit_capture_receipts where org_id=p_org and allowance_start=p_start
+$$;
+
 -- Workload and settlement share a transaction. Bill only the marginal excess
 -- of THIS increment, never back-bill usage from before arming or a prior stop.
 -- Floor cumulative 3/2 microdollars per token, carrying halves within a period.
 create or replace function public.credit_meter_capture(p_org text, p_period timestamptz, p_end timestamptz,
-    p_calls integer, p_input bigint, p_output bigint, p_cost double precision, p_included bigint, p_attempt uuid)
+    p_calls integer, p_input bigint, p_output bigint, p_cost double precision, p_included bigint, p_attempt uuid,
+    p_month timestamptz default null)
 returns bigint language plpgsql security invoker set search_path = '' as $$
 declare
-    window_key text := to_char(p_period at time zone 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"+00:00"');
+    window_key text := to_char(coalesce(p_month,p_period) at time zone 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"+00:00"');
     total bigint;
     charge bigint;
     s jsonb;
@@ -112,12 +133,22 @@ begin
         raise exception 'invalid token count';
     end if;
     perform pg_advisory_xact_lock(hashtextextended(p_org,14245));
-    insert into public.credit_capture_receipts values(p_org,p_attempt) on conflict do nothing;
+    if p_month is not null and (p_month < p_period or p_month >= p_end) then
+        raise exception 'allowance window outside subscription';
+    end if;
+    insert into public.credit_capture_receipts
+        values(p_org,p_attempt,coalesce(p_month,p_period),p_input,p_output,p_calls,p_cost)
+        on conflict do nothing;
     if not found then return 0; end if;
     perform public.metering_increment_capture_cost(p_org,p_period::timestamptz,p_end,
         p_calls,p_input,p_output,p_cost);
-    select capture_tokens_in+capture_tokens_out into strict total from public.metering_records
-        where org_id=p_org and period_start=p_period::timestamptz;
+    if p_month is null then
+        select capture_tokens_in+capture_tokens_out into strict total from public.metering_records
+            where org_id=p_org and period_start=p_period;
+    else
+        select sum(tokens_in+tokens_out) into total from public.credit_capture_receipts
+            where org_id=p_org and allowance_start=p_month;
+    end if;
     charge := greatest(0,total-p_included)*3/2 - greatest(0,total-p_input-p_output-p_included)*3/2;
     if charge=0 then return 0; end if;
     s := public.credit_summary(p_org,window_key,'capture_extraction');
@@ -140,9 +171,11 @@ end $$;
 
 revoke all on function public.credit_summary(text,text,text),
     public.credit_post(text,text,bigint,text,text,text,text,bigint,jsonb),
-    public.credit_meter_capture(text,timestamptz,timestamptz,integer,bigint,bigint,double precision,bigint,uuid)
+    public.credit_month_usage(text,timestamptz),
+    public.credit_meter_capture(text,timestamptz,timestamptz,integer,bigint,bigint,double precision,bigint,uuid,timestamptz)
     from public, anon, authenticated;
 grant execute on function public.credit_summary(text,text,text),
     public.credit_post(text,text,bigint,text,text,text,text,bigint,jsonb),
-    public.credit_meter_capture(text,timestamptz,timestamptz,integer,bigint,bigint,double precision,bigint,uuid)
+    public.credit_month_usage(text,timestamptz),
+    public.credit_meter_capture(text,timestamptz,timestamptz,integer,bigint,bigint,double precision,bigint,uuid,timestamptz)
     to service_role;

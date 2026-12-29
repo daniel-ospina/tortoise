@@ -274,3 +274,36 @@ def test_paid_document_can_cross_allowance(monkeypatch, wallet):
     limits = dict(tier="solo", _extraction_token_allowance=2500000)
     wallet.post(org, "comped_internal", 1500, "grant", "test")
     assert document_budget.remaining_document_tokens(org, limits) == 1001
+
+
+def test_annual_invoice_months_share_anchor(monkeypatch):
+    from datetime import UTC, datetime
+
+    start = datetime(2027, 1, 31, 14, tzinfo=UTC)
+    annual = metering.MeteringPeriod(start, start.replace(year=2028))
+    feb = datetime(2027, 2, 28, 14, tzinfo=UTC)
+    march = datetime(2027, 3, 31, 14, tzinfo=UTC)
+    assert metering._allowance_month(annual, feb) == metering.MeteringPeriod(feb, march)
+    assert metering._allowance_month(annual, march).start == march
+    assert metering._allowance_month(annual, annual.end).end == annual.end
+    leap = metering.MeteringPeriod(feb, feb.replace(year=2028, day=29))
+    assert metering._allowance_month(leap, feb.replace(year=2028)) == metering.MeteringPeriod(
+        feb.replace(year=2028, month=1), leap.end
+    )
+
+    cp = Mock()
+    cp.rpc_value.return_value = dict(measured=True, capture_tokens_in=3, capture_tokens_out=2)
+    monkeypatch.setenv("TORTOISE_ARM_PAID_EXTRACTION_CAP", "1")
+    monkeypatch.setattr(metering, "_supabase_mode", lambda: True)
+    monkeypatch.setattr(metering, "_current_period", lambda _: annual)
+    monkeypatch.setattr(sb, "get_control_plane", lambda: cp)
+    monkeypatch.setattr(credit, "paid_allowance", lambda _: 2500000)
+    org = str(uuid4())
+    usage = metering.get_capture_usage(org)
+    assert usage["capture_tokens_total"] == 5
+    metering._record_capture_usage_locked(
+        org, annual, "", calls=1, cost_usd=0, tokens_in=2, tokens_out=2, pending=[]
+    )
+    assert cp.rpc.call_args.args[1]["p_month"] == usage["period_start"]
+    assert cp.rpc.call_args.args[1]["p_period"] == annual.start_iso
+    assert cp.rpc.call_args.args[1]["p_end"] == annual.end_iso

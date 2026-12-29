@@ -37,5 +37,16 @@ begin
     assert public.credit_post(tenant,'stripe_topup',12,'topup','test');
     assert not public.credit_post(tenant,'overage_debit',-1,'more','test',period,dim,3);
     assert public.credit_summary(tenant,'2027-01-01',dim)='{"balance":10,"spent":0,"cap":10}'::jsonb;
+    -- Annual invoice, monthly allowance. No spend in month two until
+    -- its own included tokens have been consumed. The annual meter stays whole.
+    assert public.credit_meter_capture(tenant,'2027-01-31','2028-01-31',1,2,0,0,2,
+        gen_random_uuid(),'2027-01-31')=0;
+    assert public.credit_meter_capture(tenant,'2027-01-31','2028-01-31',1,2,0,0,2,
+        gen_random_uuid(),'2027-02-28')=0;
+    assert public.credit_meter_capture(tenant,'2027-01-31','2028-01-31',1,1,0,0,2,
+        gen_random_uuid(),'2027-02-28')=1;
+    assert (public.credit_month_usage(tenant,'2027-02-28')->>'capture_tokens_in')::bigint=3;
+    assert (select capture_tokens_in from public.metering_records
+        where org_id=tenant and period_start='2027-01-31')=5;
 end $$;
 rollback;
