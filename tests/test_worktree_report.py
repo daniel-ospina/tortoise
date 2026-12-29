@@ -162,6 +162,61 @@ def test_identical_commands_can_meet_at_a_barrier(wt: Path) -> None:
     assert tool(wt, "check").returncode == 0
 
 
+def test_force_init_preserves_the_new_identical_runs_result(wt: Path) -> None:
+    cmd = (
+        "if mkdir first 2>/dev/null; then "
+        "until test -f finish; do sleep 0.01; done; echo older; exit 1; "
+        "else echo newer; fi"
+    )
+    with ThreadPoolExecutor() as pool:
+        older = pool.submit(tool, wt, "run", "--timeout", "10", "--cmd", cmd)
+        try:
+            deadline = time.monotonic() + 5
+            while not (wt / "first").exists():
+                assert time.monotonic() < deadline, "older command did not start"
+                time.sleep(0.01)
+            assert tool(wt, "init", "--force").returncode == 0
+            assert tool(wt, "run", "--cmd", cmd).returncode == 0
+            (newer,) = state_of(wt)["suites"]
+        finally:
+            (wt / "finish").touch()
+        assert older.result(timeout=5).returncode == 1
+
+    assert state_of(wt)["suites"] == [newer]
+    assert newer["exit"] == 0
+    assert (wt / newer["log"]).read_text() == "newer\n"
+    assert tool(wt, "check").returncode == 0
+
+
+def test_git_does_not_block_another_writer(wt: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.syspath_prepend(str(REPO_ROOT))
+    from tools import worktree_report as report
+
+    lock_path = (wt / STATE_REL).with_suffix(".lock")
+    lock_path.parent.mkdir(exist_ok=True)
+    git = report._git
+
+    def acquire_lock() -> None:
+        with lock_path.open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+    with ThreadPoolExecutor() as pool:
+
+        def paused_git(path: Path, *args: str) -> str | None:
+            # Hold each Git call until a second thread has taken the writer lock.
+            pool.submit(acquire_lock).result(timeout=5)
+            return git(path, *args)
+
+        monkeypatch.setattr(report, "_git", paused_git)
+        for args in (
+            ["init"],
+            ["note", "--not-done", "pending"],
+            ["run", "--cmd", GREEN],
+            ["write"],
+        ):
+            assert report.main([*args, "--worktree", str(wt)]) == 0
+
+
 def test_state_update_locks_before_reading_and_replaces_snapshot(wt: Path) -> None:
     assert tool(wt, "init").returncode == 0
     path = wt / STATE_REL
@@ -291,15 +346,15 @@ def test_a_gap_in_the_numbering_does_not_clobber_an_earlier_suite_log(wt: Path) 
     `suite-log-hash-mismatch`. Honest evidence was reported INVALID by the instrument,
     and the merge path refuses on that verdict (agent-infra#2977).
 
-    Non-vacuity: on the pre-fix tool the fourth `run` takes n=3, both assertions below
-    fail, and so does the check — the shape is reproduced, not narrated.
+    Vary the command prefix so distinct log slugs cannot mask a duplicate number
+    by forcing a retry during exclusive log creation.
     """
     assert tool(wt, "init").returncode == 0
     # ⛔ DISTINCT COMMANDS, one per suite: three runs of the SAME verbatim command are a
     # re-run, which #4157 makes supersede the row it replaces (`superseded_suites`), so they
     # would not build the numbering gap this case is about.
     for name in ("one", "two", "three"):
-        assert tool(wt, "run", "--cmd", f"{GREEN}; echo {name}", "--name", name).returncode == 0
+        assert tool(wt, "run", "--cmd", f"echo {name}; {GREEN}", "--name", name).returncode == 0
 
     # Drop the middle ENTRY but keep its log: exactly what a lost suite leaves behind.
     state = state_of(wt)
@@ -307,14 +362,13 @@ def test_a_gap_in_the_numbering_does_not_clobber_an_earlier_suite_log(wt: Path) 
     put_state(wt, state)
     assert (wt / dropped["log"]).exists()
 
-    assert tool(wt, "run", "--cmd", f"{GREEN}; echo four", "--name", "four").returncode == 0
+    assert tool(wt, "run", "--cmd", f"echo four; {GREEN}", "--name", "four").returncode == 0
 
     suites = state_of(wt)["suites"]
     numbers = [suite["n"] for suite in suites]
-    assert len(set(numbers)) == len(numbers), f"duplicate suite number(s): {numbers}"
+    assert numbers == [1, 3, 4]
     logs = [suite["log"] for suite in suites]
     assert len(set(logs)) == len(logs), f"two suites share one log file: {logs}"
-    assert suites[-1]["n"] > max(suite["n"] for suite in suites[:-1]), numbers
 
     check = tool(wt, "check")
     assert check.returncode == 0, check.stdout
