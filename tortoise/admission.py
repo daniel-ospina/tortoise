@@ -877,9 +877,13 @@ _COMPARISON = (
     r"at (?:least|most))\b)"
 )
 _READING_PREDICATE = re.compile(
-    r"\b(?:hit|reached|measured|exceeded|averaged|totaled|(?:rose|fell|dropped|grew) to|"
-    r"(?:peaked|came in|measured|landed|settled|spiked|clocked|closed|averaged|stood|"
-    r"sat|ran|dropped|rose|fell|capped|held|topped out|bottomed out|"
+    r"\b(?:hit|reached|measured|exceeded|averaged|totaled|"
+    r"(?:rose|fell|dropped|grew|increased|decreased|climbed|jumped|spiked|plunged|"
+    r"surged|dipped|slipped|shrank|expanded|widened|narrowed|moved|shifted|accelerated|"
+    r"slowed|improved|degraded|worsened|lengthened|shortened|changed|varied|fluctuated|"
+    r"went (?:up|down)) (?:to|by)\b|"
+    r"(?:peaked|came in|measured|landed|settled|spiked|clocked|averaged|stood|"
+    r"sat|ran|rose|fell|topped out|bottomed out|"
     r"stabilized|remained|hovered|plateaued|stayed|leveled off|dipped|surged|"
     r"bounced|flatlined|climbed|jumped|plunged|slipped|drifted|floated) at\b)"
     rf"\s*(?:{_COMPARISON}\s*)?{_QUANTITY}\s*{_READING_UNIT}(?=\s|$)"
@@ -909,7 +913,7 @@ def _indicator_shape(norm: str, index: RawSourceIndex) -> str | None:
     threshold = _THRESHOLD.search(norm)
     if threshold:
         subject = norm[:threshold.start()].strip()
-        if not any(c.isalpha() for c in subject):
+        if not any(c.isalpha() for c in subject) or re.search(r"\b(?:to|by)$", subject):
             return "reading"
         return "window"
     if _INDICATOR_READING.search(norm):
@@ -926,20 +930,19 @@ def _indicator_shape(norm: str, index: RawSourceIndex) -> str | None:
     trailing = qualifiers[-1] if qualifiers and qualifiers[-1].end() == len(label) else None
     if trailing and not trailing.start():
         return "reading"
-    trailing_at = trailing is not None and trailing.group() == "at"
-    if trailing and not trailing_at:
+    trailing_value = trailing is not None and trailing.group() in {"at", "by"}
+    if trailing and not trailing_value:
         return "window"
     grouped = any(q.group() in {"with", "by", "between"} for q in qualifiers)
     # An observation cannot disqualify a separate definition of the same name.
     observed = False
     for match in re.finditer(mention, index["doc"]):
-        if (grouped or trailing_at) and _OBSERVATION_PREFIX.search(index["doc"], 0, match.start()):
+        if (grouped or trailing_value) and _OBSERVATION_PREFIX.search(index["doc"], 0, match.start()):
             observed = True
-            if not trailing_at:
-                continue
+            continue
         if _DEFINITION_SUFFIX.match(index["doc"], match.end()):
             return "window"
-    if trailing_at:
+    if trailing_value:
         if observed or re.fullmatch(_SUB_MINUTE_UNIT, duration["unit"]):
             return "reading"
         return "window"
