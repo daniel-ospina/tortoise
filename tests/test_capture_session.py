@@ -8317,12 +8317,14 @@ _GAP_UNGROUNDED = _gap_points(_GAP_HEAD, "An invented detail.")
 class _CutGapReview:
     model_id = "scripted-gap-review"
 
-    def __init__(self, retry, *, first=_GAP_CUT, length_calls=(), partial_s2=False, s2=None):
+    def __init__(self, retry, *, first=_GAP_CUT, length_calls=(), length_reply=_GAP_FULL,
+                 partial_s2=False, s2=None):
         self.s2 = s2
         self.first = first
         self.requests = []
         self.retry = retry
         self.length_calls = length_calls
+        self.length_reply = length_reply
         self.partial_s2 = partial_s2
         self.caps = []
 
@@ -8337,7 +8339,7 @@ class _CutGapReview:
             self.last_completion_tokens = 20 * len(self.caps)
             if len(self.caps) in self.length_calls:
                 self.last_finish_reason = "length"
-                return _GAP_FULL  # even balanced JSON is incomplete on length
+                return self.length_reply  # even balanced JSON is incomplete on length
             if len(self.caps) == 1:
                 return self.first
             reply = (self.retry[len(self.caps) - 2] if isinstance(self.retry, tuple)
@@ -8841,6 +8843,579 @@ def test_gap_retry_rejects_boolean_in_place_of_turn_number(gap_model):
     base, prefix = out["embed_list"]["points"]
     assert base["content"] == _GAP_BASE and prefix["content"] == _GAP_HEAD
     assert type(prefix["source_turn_id"]) is int and prefix["source_turn_id"] == 1
+
+
+@pytest.mark.parametrize("duplicate", ["quote", "boolean", "unchanged"])
+def test_hosted_gap_retry_preserves_merged_prefix_winner(consent_client, monkeypatch, gap_model, duplicate):
+    from tortoise.embeddings import EmbeddingModel
+
+    EmbeddingModel.warm_up()
+    review = json.loads(_GAP_FULL)
+    prefix, tail = review["points"]
+    prefix["source_turn_id"] = 1
+    first = json.dumps({"points": [prefix]})[:-2] + ', {"content":"cut'
+    echo = dict(prefix)
+    if duplicate == "quote":
+        echo["quote"] = _GAP_BASE
+    if duplicate == "boolean":
+        echo["source_turn_id"] = True
+    review["points"].append(echo)
+    model = gap_model(json.dumps(review), first=first, s2=_gap_points(_GAP_BASE, _GAP_HEAD))
+    monkeypatch.setattr("tortoise.sdk._V2SessionMock", lambda: model)
+    response = consent_client.post(
+        "/v1/sessions", json={"conversation": _GAP_TURNS, "session_id": "gap-winner"})
+    assert response.status_code == 200, response.text
+    receipt = response.json()
+    recovered = duplicate == "unchanged"
+    assert receipt["status"] == ("ok" if recovered else "partial")
+    assert receipt["stats"].get("recovery", {}).get("s4_out_tokens") == (40 if recovered else None)
+    rows = _graph().g.query(
+        "MATCH (s:Session {id:'gap-winner'})-[:CONTAINS]->(p:Point) "
+        "WHERE p.id IN $ids RETURN s.capture_ok, p.content, p.source_turn_id",
+        {"ids": [p["id"] for p in receipt["points"]]}).result_set
+    expected = [[recovered, _GAP_BASE, 0], [recovered, _GAP_HEAD, 1]]
+    if recovered:
+        expected.append([True, tail["content"], 1])
+    assert sorted(rows) == sorted(expected)
+
+
+_GAP_LONG = "The release agreement requires " + "ongoing verification of " * 42
+
+
+@pytest.mark.parametrize("existing", ["s2", "prefix"])
+def test_hosted_gap_retry_suffix_fold_is_not_recovery(consent_client, monkeypatch, gap_model, existing):
+    from tortoise.embeddings import EmbeddingModel
+
+    EmbeddingModel.warm_up()
+    uk, us = _GAP_LONG + "the UK rollout.", _GAP_LONG + "the US rollout."
+    base, head = (uk, _GAP_HEAD) if existing == "s2" else (_GAP_BASE, uk)
+    turns = [{"role": "user", "content": text} for text in (base, head, us)]
+    model = gap_model(_gap_points(head, us), first=_gap_points(head)[:-2] + ', {"content":"cut',
+                      s2=_gap_points(base))
+    monkeypatch.setattr("tortoise.sdk._V2SessionMock", lambda: model)
+    response = consent_client.post(
+        "/v1/sessions", json={"conversation": turns, "session_id": "gap-fold"})
+    assert response.status_code == 200, response.text
+    receipt = response.json()
+    assert receipt["status"] == "partial"
+    assert receipt["stats"]["partial_gap_fill"]["partial_retry"] == "incomplete"
+    assert "s4_out_tokens" not in receipt["stats"].get("recovery", {})
+    rows = _graph().g.query(
+        "MATCH (s:Session {id:'gap-fold'})-[:CONTAINS]->(p:Point) "
+        "WHERE p.id IN $ids RETURN s.capture_ok, p.content",
+        {"ids": [p["id"] for p in receipt["points"]]}).result_set
+    assert sorted(rows) == sorted([[False, text[:1000].strip()] for text in (base, head)])
+
+
+@pytest.mark.parametrize("case", ["demoted", "self", "duplicate", "new-edge"])
+def test_gap_retry_suffix_fold_uses_admitted_points_and_edges(gap_model, case):
+    from tortoise.extractor_v2 import extract_session_v2
+
+    uk, us = _GAP_LONG + "the UK rollout.", _GAP_LONG + "the US rollout."
+    turns = [{"role": "user", "content": text} for text in (uk, _GAP_HEAD, us)]
+    base = json.loads(_gap_points(uk))
+    retry = json.loads(_gap_points(_GAP_HEAD, us))
+    if case == "demoted":
+        base["points"][0]["quote"] = "Completely different source quote with several unrelated words."
+    else:
+        if case == "duplicate":
+            base["operators"] = [{"src": uk, "dst": _GAP_HEAD, "op_type": "IMPL"}]
+        retry["operators"] = [{"src": us, "dst": uk if case == "self" else _GAP_HEAD,
+                               "op_type": "IMPL"}]
+    out = extract_session_v2(gap_model(json.dumps(retry), s2=json.dumps(base)), turns)
+    recovered = case in ("demoted", "new-edge")
+    assert out["stats"]["partial_gap_fill"]["partial_retry"] == ("recovered" if recovered else "incomplete")
+    expected = {} if recovered else {"partial_parse": 1}
+    if case == "self":
+        expected["gap_fill_shape_error"] = 1
+    assert out["error_census"] == expected
+    assert sorted(p["source_turn_id"] for p in out["payload"]["points"]) == (
+        [1, 2] if case == "demoted" else [0, 1])
+    assert len(out["payload"]["operators"]) == int(case in ("duplicate", "new-edge"))
+
+
+@pytest.mark.parametrize("addition", ["retraction", "edge", "retry-edge"])
+def test_gap_retry_suffix_fold_keeps_independent_additions(gap_model, addition):
+    from tortoise.extractor_v2 import extract_session_v2
+
+    uk, us = _GAP_LONG + "the UK rollout.", _GAP_LONG + "the US rollout."
+    turns = [{"role": "user", "content": text} for text in (uk, _GAP_HEAD, us, _GAP_TAIL)]
+    if addition == "retraction":
+        base = _gap_points(uk)
+        retry = {**json.loads(_gap_points(_GAP_HEAD, us)), "retractions": [{"content": _GAP_TAIL}]}
+    else:
+        s2 = json.loads(_gap_points(uk, us))
+        s2["points"][0]["quote"] = "An unrelated quote absent from the source."
+        retry = json.loads(_gap_operator(src=us))
+        if addition == "edge":
+            s2["operators"] = [{"src": uk, "dst": _GAP_HEAD, "op_type": "IMPL"}]
+        else:
+            retry["operators"].append({"src": uk, "dst": _GAP_HEAD, "op_type": "NAND"})
+        base = json.dumps(s2)
+    out = extract_session_v2(gap_model(json.dumps(retry), s2=base), turns)
+    if addition == "retraction":
+        assert out["error_census"] == {"partial_parse": 1}
+        assert not out["embed_list"].get("retractions")
+        return
+    assert out["stats"]["partial_gap_fill"]["partial_retry"] == "recovered"
+    assert out["error_census"] == {}
+    assert [op["op_type"] for op in out["payload"]["operators"]] == ["IMPL"]
+
+
+@pytest.mark.parametrize("case", ["echo-only", "echo-and-edge", "folded-mitigation"])
+def test_gap_retry_credits_only_a_new_edge_after_suffix_fold(gap_model, case):
+    from tortoise.extractor_v2 import extract_session_v2
+
+    uk, us = _GAP_LONG + "the UK rollout.", _GAP_LONG + "the US rollout."
+    turns = [{"role": "user", "content": text} for text in (uk, _GAP_HEAD, us)]
+    base = json.loads(_gap_points(uk, us))
+    target = {"src": uk, "dst": _GAP_HEAD}
+    retry = json.loads(_gap_operator(src=us))
+    if case == "folded-mitigation":
+        # S5 drops the self-loop before it can imply an IMPL.
+        base["operators"] = [{"src": uk, "dst": us, "op_type": "MITIGATES", "target": target}]
+    else:
+        base["points"][0]["quote"] = "An unrelated quote absent from the source."
+        base["operators"] = [{**target, "op_type": "IMPL"}]
+        retry["points"].append(json.loads(_gap_points(uk))["points"][0])
+        if case == "echo-only":
+            del retry["operators"]
+    out = extract_session_v2(gap_model(json.dumps(retry), s2=json.dumps(base)), turns)
+    claims = {p["id"]: p["content"] for p in out["payload"]["points"]}
+    edges = {(claims[op["src"]], claims[op["dst"]], op["op_type"]) for op in out["payload"]["operators"]}
+    expected = ({"partial_parse": 1}, set()) if case == "echo-only" else (
+        {}, {(us[:1000].strip(), _GAP_HEAD, "IMPL")})
+    assert (out["error_census"], edges) == expected
+
+
+@pytest.mark.parametrize("endpoint", ["point", "event", "absent"])
+def test_gap_retry_suffix_fold_resolves_refused_reference(gap_model, monkeypatch, endpoint):
+    from tortoise.extractor_v2 import extract_session_v2
+
+    monkeypatch.setenv("TORTOISE_STATE_VALUE_VERBATIM", "1")
+    shared = "The cache TTL is 20 minutes for " + "ongoing verification of " * 42
+    uk, us = shared + "the UK rollout.", shared + "the US rollout."
+    quote = "The cache TTL is 20 hours"
+    turns = [{"role": "user", "content": text} for text in (quote, _GAP_HEAD, us, uk)]
+    base = json.loads(_gap_points(uk, us) if endpoint == "point" else _gap_points(uk))
+    base["points"][0]["quote"] = quote
+    if endpoint == "event":
+        base["events"] = [{"content": uk, "quote": uk, "eventKind": "decision"}]
+    out = extract_session_v2(gap_model(_gap_operator(src=uk), s2=json.dumps(base)), turns)
+    if endpoint == "absent":
+        assert out["error_census"] == {"partial_parse": 1}
+        assert not out["payload"]["operators"]
+    else:
+        assert out["error_census"] == {}
+        assert [op["op_type"] for op in out["payload"]["operators"]] == ["IMPL"]
+
+
+@pytest.mark.parametrize("enforced", [True, False])
+def test_gap_retry_suffix_fold_skips_refused_value(gap_model, monkeypatch, enforced):
+    from tortoise.extractor_v2 import extract_session_v2
+
+    monkeypatch.setenv("TORTOISE_STATE_VALUE_VERBATIM", "1" if enforced else "0")
+    shared = "The cache TTL is 20 minutes for " + "ongoing verification of " * 42
+    uk, us = shared + "the UK rollout.", shared + "the US rollout."
+    quote = "The cache TTL is 20 hours"
+    turns = [{"role": "user", "content": text} for text in (quote, _GAP_HEAD, us)]
+    base = json.loads(_gap_points(uk))
+    base["points"][0]["quote"] = quote
+    model = gap_model(_gap_points(_GAP_HEAD, us), s2=json.dumps(base))
+    out = extract_session_v2(model, turns)
+    assert out["stats"]["partial_gap_fill"]["partial_retry"] == ("recovered" if enforced else "incomplete")
+    assert out["error_census"] == ({} if enforced else {"partial_parse": 1})
+    assert sorted(p["source_turn_id"] for p in out["payload"]["points"]) == ([1, 2] if enforced else [0, 1])
+
+
+def test_gap_retry_pruning_cannot_erase_a_previously_admitted_edge(gap_model):
+    from tortoise.extractor_v2 import extract_session_v2
+
+    left, right = "Our p95 SLO is 20 ms.", "Our p99 SLO is 80 ms."
+    turns = [{"role": "user", "content": text} for text in (left, right, _GAP_BUILD)]
+    edge = {"src": left, "dst": right, "op_type": "IMPL"}
+    base = json.loads(_gap_points(left))
+    base["operators"] = [{**edge, "target_edge": {"src": _GAP_BUILD, "dst": right}}]
+    retry = json.loads(_gap_points(right, _GAP_BUILD))
+    retry["operators"] = [edge]
+    model = gap_model(json.dumps(retry), first=_gap_points(right)[:-2] + ', {"content":"cut',
+                      s2=json.dumps(base))
+    out = extract_session_v2(model, turns)
+    assert out["error_census"] == {"partial_parse": 1}
+    assert "s4_out_tokens" not in out["stats"].get("recovery", {})
+    assert [op["op_type"] for op in out["payload"]["operators"]] == ["IMPL"]
+    assert [p["content"] for p in out["embed_list"]["points"]] == [left, right]
+
+
+@pytest.mark.parametrize("pruned", [True, False])
+def test_gap_retry_mitigation_requires_a_surviving_bridge(gap_model, pruned):
+    from tortoise.extractor_v2 import extract_session_v2
+
+    left, right = "Our p95 SLO is 20 ms.", "Our p99 SLO is 80 ms."
+    turns = [{"role": "user", "content": text} for text in (left, right, _GAP_BUILD)]
+    edge = {"src": left, "dst": right, "op_type": "coherence"}
+    base = json.loads(_gap_points(left))
+    base["operators"] = [
+        {**edge, "target_edge": {"src": _GAP_BUILD, "dst": right}},
+        {"src": right, "dst": right, "op_type": "MITIGATES", "target": edge},
+    ]
+    retry = json.loads(_gap_points(right, _GAP_BUILD) if pruned else _gap_points(right))
+    retry["operators"] = [{"src": right, "dst": left, "op_type": "MITIGATES", "target": edge}]
+    model = gap_model(json.dumps(retry), first=_gap_points(right)[:-2] + ', {"content":"cut',
+                      s2=json.dumps(base))
+    out = extract_session_v2(model, turns)
+    assert out["error_census"] == ({"partial_parse": 1, "gap_fill_shape_error": 1} if pruned else {})
+    assert [op["op_type"] for op in out["payload"]["operators"]] == (
+        ["coherence"] if pruned else ["coherence", "MITIGATES"])
+
+
+@pytest.mark.parametrize("classification", ["explicit", "core", "pack", "grounded"])
+def test_gap_retry_cannot_credit_an_edge_pruned_with_an_entity(gap_model, classification):
+    from tests.test_extractor_v2 import _stub_classifier
+    from tortoise.extractor_v2 import extract_session_v2
+
+    name = "the ticket fix" if classification == "pack" else "the launch plan"
+    kind = "core:plan" if classification == "explicit" else "unclassified"
+    turns = [*_GAP_TURNS, {"role": "user", "content": _GAP_BUILD}]
+    if classification == "grounded":
+        turns.append({"role": "user", "content": "We discussed the launch plan."})
+    base = json.loads(_gap_points(_GAP_BASE, _GAP_BUILD))
+    base["points"][1]["quote"] = "An unrelated quote absent from the source."
+    base["entities"] = [{"name": name, "kind": kind}]
+    base["operators"] = json.loads(_gap_operator(
+        target_edge={"src": _GAP_BUILD, "dst": _GAP_HEAD}))["operators"]
+    retry = _gap_operator(target_edge={"src": name, "dst": _GAP_HEAD})
+    classifier = None if classification == "explicit" else _stub_classifier()
+    out = extract_session_v2(gap_model(retry, s2=json.dumps(base)), turns, kind_classifier=classifier)
+    recovered = classification == "grounded"
+    assert out["error_census"] == ({} if recovered else {"partial_parse": 1})
+    assert out["stats"]["recovery"].get("s4_out_tokens") == (40 if recovered else None)
+    assert [op["op_type"] for op in out["payload"]["operators"]] == (["IMPL"] if recovered else [])
+
+
+@pytest.mark.parametrize("route", [True, False])
+def test_gap_retry_respects_carried_mention_holds(gap_model, monkeypatch, route):
+    from tortoise.extractor_v2 import extract_session_v2
+
+    monkeypatch.setenv("TORTOISE_REFERENTIALITY", "1" if route else "0")
+    turns = [*_GAP_TURNS, {"role": "user", "content": "We discussed it today."},
+             {"role": "user", "content": _GAP_BUILD}]
+    base = json.loads(_gap_points(_GAP_BASE, _GAP_BUILD))
+    base["points"][0]["about_entities"] = ["it"]
+    base["points"][1]["quote"] = "An unrelated quote absent from the source."
+    base["entities"] = [{"name": "it", "kind": "core:plan"}]
+    base["operators"] = json.loads(_gap_operator(
+        target_edge={"src": _GAP_BUILD, "dst": _GAP_HEAD}))["operators"]
+    retry = _gap_operator(target_edge={"src": "it", "dst": _GAP_HEAD})
+    out = extract_session_v2(gap_model(retry, s2=json.dumps(base)), turns)
+    assert out["error_census"] == ({"partial_parse": 1} if route else {})
+    assert out["stats"]["recovery"].get("s4_out_tokens") == (None if route else 40)
+    assert [op["op_type"] for op in out["payload"]["operators"]] == ([] if route else ["IMPL"])
+
+
+@pytest.mark.parametrize("kind", ["core:plan", "unclassified"])
+def test_gap_retry_late_kind_keeps_independent_admitted_writes(gap_model, monkeypatch, kind):
+    from tests.test_extractor_v2 import _stub_classifier
+    from tortoise.extractor_v2 import extract_session_v2
+
+    turns = [*_GAP_TURNS, {"role": "user", "content": "We discussed the ticket fix."}]
+    base = json.loads(_gap_points(_GAP_BASE))
+    base["entities"] = [{"name": "the ticket fix", "kind": "unclassified"}]
+    retry = json.loads(_gap_operator())
+    retry["points"].extend(json.loads(_gap_points(_GAP_TAIL))["points"])
+    retry["points"][-1]["about_entities"] = ["the ticket fix", "the launch plan"]
+    retry["entities"] = [{"name": "the launch plan", "kind": kind}]
+    classifier = _stub_classifier()
+    classify = classifier.classify_items
+    seen = []
+
+    def observe(items):
+        seen.extend(item["text"] for item in items)
+        return classify(items)
+
+    monkeypatch.setattr(classifier, "classify_items", observe)
+    out = extract_session_v2(gap_model(json.dumps(retry), s2=json.dumps(base)), turns,
+                             kind_classifier=classifier)
+    assert out["error_census"] == {}
+    assert "the launch plan" not in seen
+    assert {p["content"] for p in out["embed_list"]["points"]} == {_GAP_BASE, _GAP_HEAD, _GAP_TAIL}
+    tail = next(p for p in out["embed_list"]["points"] if p["content"] == _GAP_TAIL)
+    assert tail["about_entities"] == ["the ticket fix"]
+    assert [op["op_type"] for op in out["payload"]["operators"]] == ["IMPL"]
+    assert [(e["name"], e["kind"]) for e in out["payload"]["entities"]] == [("the ticket fix", "dev:issue")]
+
+
+@pytest.mark.parametrize("carrier", ["s2", "prefix", "nullable-relations"])
+def test_gap_retry_refused_name_cannot_leave_dangling_references(gap_model, carrier):
+    from tests.test_extractor_v2 import _stub_classifier
+    from tortoise.commit_schema import validate_payload_dict
+    from tortoise.extractor_v2 import extract_session_v2
+
+    base = json.loads(_gap_points(_GAP_BASE))
+    retry = json.loads(_gap_operator())
+    if carrier == "nullable-relations":
+        retry["relations"] = None
+    else:
+        (base if carrier == "s2" else retry)["points"][0]["about_entities"] = ["the launch plan"]
+    first = json.dumps({"points": retry["points"]})[:-2] + ', {"content":"cut'
+    retry["points"].extend(json.loads(_gap_points(_GAP_TAIL))["points"])
+    retry["entities"] = [{"name": "the launch plan", "kind": "unclassified"}]
+    out = extract_session_v2(gap_model(json.dumps(retry), first=first, s2=json.dumps(base)),
+                             _GAP_TURNS, kind_classifier=_stub_classifier())
+    assert out["error_census"] == {}
+    assert len(out["payload"]["points"]) == 3
+    assert not out["payload"]["entities"]
+    result, _ = validate_payload_dict(out["payload"])
+    assert result.ok, result.errors
+
+
+def test_gap_retry_held_edge_cannot_certify_the_preview(gap_model):
+    from tests.test_extractor_v2 import _stub_classifier
+    from tortoise.extractor_v2 import extract_session_v2
+
+    name = "the launch plan"
+    retry = json.loads(_gap_operator(target_edge={"src": name, "dst": _GAP_HEAD}))
+    retry["entities"] = [{"name": name, "kind": "unclassified"}]
+    out = extract_session_v2(gap_model(json.dumps(retry)), _GAP_TURNS, kind_classifier=_stub_classifier())
+    assert out["error_census"] == {"partial_parse": 1}
+    assert not out["payload"]["operators"]
+    assert not out["payload"]["entities"]
+
+
+def test_gap_retry_folded_edge_can_carry_an_independent_grounded_entity(gap_model):
+    from tests.test_extractor_v2 import _stub_classifier
+    from tortoise.extractor_v2 import extract_session_v2
+
+    uk, us = _GAP_LONG + "the UK rollout.", _GAP_LONG + "the US rollout."
+    turns = [{"role": "user", "content": text} for text in (uk, _GAP_HEAD, us, "We discussed the ticket fix.")]
+    base = json.loads(_gap_points(uk, us))
+    base["operators"] = json.loads(_gap_operator(src=uk))["operators"]
+    retry = json.loads(_gap_operator(src=us))
+    retry["entities"] = [{"name": name, "kind": "unclassified"}
+                         for name in ("the ticket fix", "the launch plan")]
+    out = extract_session_v2(gap_model(json.dumps(retry), s2=json.dumps(base)), turns,
+                             kind_classifier=_stub_classifier())
+    assert out["error_census"] == {}
+    assert [(e["name"], e["kind"]) for e in out["payload"]["entities"]] == [("the ticket fix", "dev:issue")]
+
+
+def test_gap_retry_suffix_fold_cannot_replace_a_previously_admitted_point(gap_model, monkeypatch):
+    from tortoise.extractor_v2 import extract_session_v2
+
+    monkeypatch.setenv("TORTOISE_STATE_VALUE_VERBATIM", "1")
+    shared = "The cache TTL is 20 minutes for " + "ongoing verification of " * 42
+    uk, us = shared + "the UK rollout.", shared + "the US rollout."
+    quote = "The cache TTL is 20 hours"
+    turns = [{"role": "user", "content": text} for text in (uk, _GAP_HEAD, us, quote)]
+    retry = json.loads(_gap_points(_GAP_HEAD, uk, us))
+    retry["points"][1]["quote"] = quote
+    out = extract_session_v2(gap_model(json.dumps(retry), s2=_gap_points(uk)), turns)
+    assert out["error_census"] == {"partial_parse": 1}
+    assert "s4_out_tokens" not in out["stats"].get("recovery", {})
+    assert sorted(p["source_turn_id"] for p in out["payload"]["points"]) == [0, 1]
+
+
+@pytest.mark.parametrize("ref", ["full", "capped", "event"])
+def test_gap_retry_suffix_fold_resolves_hard_cut_before_number_safe_span(gap_model, ref):
+    from tortoise.extractor_v2 import extract_session_v2
+
+    # At 1,000 characters the reference hits the later Point ending in 2.
+    # Its number-safe write span instead folds into the earlier Point.
+    stem = "ongoing verification of " * 41 + "the invoice is "
+    capped, earlier, full = stem + "2", stem.strip(), stem + "200 dollars."
+    assert full[:1000] == capped
+    if ref == "event":
+        turns = [{"role": "user", "content": t} for t in (earlier, full, _GAP_HEAD)]
+        base = json.loads(_gap_points(full, earlier))
+        base["events"] = [{"content": full, "quote": full, "eventKind": "decision"}]
+        retry = _gap_operator(src=earlier, dst=full)
+        out = extract_session_v2(gap_model(retry, s2=json.dumps(base)), turns)
+        assert out["error_census"] == {}
+        edge, = out["payload"]["operators"]
+        assert edge["op_type"] == "IMPL"
+        assert edge["src"].startswith("pt_") and edge["dst"].startswith("ev_")
+        return
+    turns = [{"role": "user", "content": t} for t in (earlier + " " + _GAP_HEAD, capped, full)]
+    base = json.loads(_gap_points(capped, earlier, full))
+    base["operators"] = [{"src": full if ref == "full" else capped, "dst": _GAP_HEAD,
+                          "op_type": "NAND"}]
+    retry = _gap_operator("NAND", src=_GAP_HEAD, dst=full)
+    out = extract_session_v2(gap_model(retry, s2=json.dumps(base)), turns)
+    assert out["stats"]["partial_gap_fill"]["partial_retry"] == "incomplete"
+    assert out["error_census"] == {"partial_parse": 1}
+    assert [op["op_type"] for op in out["payload"]["operators"]] == ["NAND"]
+
+
+@pytest.mark.parametrize("op", [
+    {"op_type": "BOGUS", "src": _GAP_BASE, "dst": _GAP_HEAD},
+    {"op_type": "IMPL", "src": _GAP_BASE, "dst": "absent"},
+    {"op_type": "MITIGATES", "src": _GAP_BASE, "dst": _GAP_HEAD},
+    {"op_type": "MITIGATES", "src": _GAP_BASE, "dst": _GAP_HEAD,
+     "target_edge": {"src": _GAP_HEAD, "dst": _GAP_TAIL, "op_type": "coherence"}},
+], ids=["unknown", "missing-claim", "missing-target", "missing-bridge"])
+def test_gap_retry_pruning_cannot_hide_malformed_edges(gap_model, op):
+    from tortoise.extractor_v2 import extract_session_v2
+
+    base = json.loads(_gap_points(_GAP_BASE))
+    base["points"][0]["quote"] = "A completely unrelated quote absent from the source."
+    retry = {**json.loads(_GAP_FULL), "operators": [op]}
+    out = extract_session_v2(gap_model(json.dumps(retry), s2=json.dumps(base)), _GAP_CONV)
+    assert out["error_census"] == {"partial_parse": 1, "gap_fill_shape_error": 1}
+    assert [p["content"] for p in out["payload"]["points"]] == [_GAP_HEAD]
+
+
+@pytest.mark.parametrize("conflict", [False, True])
+def test_gap_retry_folded_event_cannot_rescue_a_pruned_edge(gap_model, conflict):
+    from tortoise.extractor_v2 import extract_session_v2
+
+    uk, us = _GAP_LONG + "the UK rollout.", _GAP_LONG + "the US rollout."
+    turns = [{"role": "user", "content": text} for text in (_GAP_BASE, _GAP_HEAD, uk, us)]
+    base = json.loads(_gap_points(_GAP_BASE))
+    base["points"][0]["quote"] = "An unrelated quote absent from the source."
+    base["events"] = [{"content": uk, "quote": uk, "eventKind": "decision"}]
+    if conflict:
+        base["operators"] = json.loads(_gap_operator())["operators"]
+    retry = json.loads(_gap_operator("NAND"))
+    retry["events"] = [{"content": us, "quote": us, "eventKind": "decision"}]
+    out = extract_session_v2(gap_model(json.dumps(retry), s2=json.dumps(base)), turns)
+    expected = {"partial_parse": 1}
+    if conflict:
+        expected["gap_fill_shape_error"] = 1
+    assert out["error_census"] == expected
+    assert len(out["payload"]["events"]) == 1
+    assert not out["payload"]["operators"]
+
+
+@pytest.mark.parametrize("target", ["self", "other"])
+def test_gap_retry_unresolved_write_span_cannot_supply_an_endpoint(gap_model, target):
+    from tortoise.extractor_v2 import extract_session_v2
+
+    long = _GAP_LONG + "the UK rollout."
+    shifted = long.replace("The release", "The  release")
+    turns = [{"role": "user", "content": t} for t in (long, _GAP_HEAD)]
+    retry = _gap_operator(src=long if target == "self" else _GAP_HEAD, dst=shifted)
+    out = extract_session_v2(gap_model(retry, s2=_gap_points(long)), turns)
+    assert out["error_census"] == {"partial_parse": 1, "gap_fill_shape_error": 1}
+    assert not out["payload"]["operators"]
+
+
+@pytest.mark.parametrize("existing", [False, True])
+def test_gap_retry_ordinary_edge_ignores_refused_target_metadata(gap_model, monkeypatch, existing):
+    from tortoise.extractor_v2 import extract_session_v2
+
+    monkeypatch.setenv("TORTOISE_STATE_VALUE_VERBATIM", "1")
+    text, quote = "The cache TTL is 20 minutes.", "The cache TTL is 20 hours."
+    base = json.loads(_gap_points(_GAP_BASE, text))
+    base["points"][1]["quote"] = quote
+    turns = [*_GAP_TURNS, {"role": "user", "content": quote}]
+    extra = {"target_edge": {"src": text, "dst": _GAP_HEAD}}
+    if existing:
+        base["operators"] = json.loads(_gap_operator(**extra))["operators"]
+    model = gap_model(_gap_operator() if existing else _gap_operator(**extra), s2=json.dumps(base))
+    out = extract_session_v2(model, turns)
+    assert out["error_census"] == ({"partial_parse": 1} if existing else {})
+    assert [op["op_type"] for op in out["payload"]["operators"]] == ["IMPL"]
+
+
+def test_gap_retry_write_alias_cannot_supply_an_absent_claim(gap_model, monkeypatch):
+    from tortoise.extractor_v2 import extract_session_v2
+
+    monkeypatch.setenv("TORTOISE_STATE_VALUE_VERBATIM", "1")
+    text, quote = "The cache TTL is configurable.", "The cache TTL is 20 minutes."
+    alias = f"{text} — {quote}"
+    base = json.loads(_gap_points(text))
+    base["points"][0]["quote"] = quote
+    base["entities"] = [{"name": alias, "kind": "core:plan"}]
+    turns = [{"role": "user", "content": t} for t in (text, quote, _GAP_HEAD)]
+    out = extract_session_v2(gap_model(_gap_operator(src=alias), s2=json.dumps(base)), turns)
+    assert out["error_census"] == {"partial_parse": 1, "gap_fill_shape_error": 1}
+    assert not out["payload"]["operators"]
+
+
+@pytest.mark.parametrize("constant", ["NaN", "Infinity", "-Infinity"])
+def test_gap_retry_rejects_non_json_constant(gap_model, constant):
+    from tortoise.extractor_v2 import extract_session_v2
+
+    retry = _GAP_FULL[:-3] + ', "confidence":' + constant + "}]}"
+    out = extract_session_v2(gap_model(retry), _GAP_TURNS)
+    assert out["error_census"] == {"partial_parse": 1, "gap_fill_shape_error": 1}
+    assert "s4_out_tokens" not in out["stats"].get("recovery", {})
+    assert [p["content"] for p in out["embed_list"]["points"]] == [_GAP_BASE, _GAP_HEAD]
+
+
+@pytest.mark.parametrize(("status", "failure"), [(402, "fatal_402_billing"), (401, "fatal_401_auth")])
+def test_gap_retry_preserves_escalation_failure(gap_model, status, failure):
+    from tests.test_extractor_reliability import _HTTPError
+    from tools.longmem_eval.report import _outcome_extraction_health
+    from tortoise.extractor_v2 import extract_session_v2
+
+    model = gap_model(("unused", _HTTPError(status)), length_calls=(2,))
+    out = extract_session_v2(model, _GAP_CONV)
+    assert model.caps == [16000, 16000, 32000]
+    assert out["error_census"] == {"partial_parse": 1, failure: 1}
+    assert len(out["errors"]) == 2
+    assert out["stats"]["recovery"]["escalated_abort"] == 1
+    assert "s4_out_tokens" not in out["stats"]["recovery"]
+    gap = out["stats"]["partial_gap_fill"]
+    assert (gap["llm"]["attempts"], gap["llm"]["retries"]) == (3, 1)
+    assert [p["content"] for p in out["embed_list"]["points"]] == [_GAP_BASE, _GAP_HEAD]
+    if status == 402:
+        assert _outcome_extraction_health({"error_classes": out["error_census"]}) == "degraded"
+
+
+def test_gap_retry_escalation_abort_preserves_collapse(gap_model):
+    from tortoise.extractor_v2 import extract_session_v2
+
+    model = gap_model(("unused", TimeoutError(), TimeoutError()), length_calls=(2,), length_reply="")
+    out = extract_session_v2(model, _GAP_CONV)
+    assert model.caps == [16000, 16000, 32000, 32000]
+    assert out["error_census"] == {"partial_parse": 1, "reasoning_collapse": 1, "transient_timeout": 1}
+    assert len(out["errors"]) == 3
+
+
+@pytest.mark.parametrize("original", ["decision", "unclassified"])
+def test_gap_retry_rejected_preview_counts_only_selected_terminals(gap_model, monkeypatch, original):
+    from tests.test_extractor_v2 import _stub_classifier
+    from tortoise.extractor_v2 import extract_session_v2
+
+    text = "We decided to publish the release on Friday."
+    event = {"content": text, "quote": text}
+    entity = {"name": "the launch plan"}
+    s2 = {"entities": [{**entity, "kind": "core:plan"}],
+          "events": [{**event, "eventKind": original}]}
+    retry = {**json.loads(_gap_points(_GAP_HEAD)),
+             "entities": [{**entity, "kind": "unclassified"}],
+             "events": [{**event, "eventKind": "unclassified"}]}
+    turns = [{"role": "user", "content": text},
+             {"role": "user", "content": _GAP_HEAD + " We discussed the launch plan."}]
+    model = gap_model(json.dumps(retry), s2=json.dumps(s2))
+    classifier = _stub_classifier()
+    classify = classifier.classify_items
+    calls = []
+
+    def observe(items):
+        result = classify(items)
+        calls.append(len(items))
+        if len(calls) == 1:
+            result["stats"]["llm"] = {"attempts": 2, "retries": 1}
+        return result
+
+    monkeypatch.setattr(classifier, "classify_items", observe)
+    out = extract_session_v2(model, turns, kind_classifier=classifier)
+    assert out["stats"]["partial_gap_fill"]["partial_retry"] == "incomplete"
+    assert calls[0] == 2
+    assert out["stats"]["llm"]["retries"] == 2  # gap correction and classifier retry
+    # Both unions shared a classifier call. Only the selected assignments
+    # contribute terminal errors, even when the preview was unresolved.
+    assert out["classify_later"]["s2"]["items"] == calls[0]
+    assert out["classify_later"]["s2"]["unclassified"] == 1
+    expected = {"partial_parse": 1}
+    if original == "unclassified":
+        expected["unclassified_terminal"] = 1
+    assert out["error_census"] == expected
+    assert [e["kind"] for e in out["payload"]["entities"]] == ["core:plan"]
+    if original == "decision":
+        assert out["payload"]["events"][0]["eventKind"] == original
 
 
 @pytest.mark.parametrize("case", ["assigned", "absent", "untyped"])

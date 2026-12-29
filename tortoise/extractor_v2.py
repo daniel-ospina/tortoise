@@ -6894,6 +6894,20 @@ class _GapProposal:
 
     review: dict | None = None
     entities: list[dict] = _dc_field(default_factory=list)
+    write_check: dict | None = None
+    absent_names: set[str] = _dc_field(default_factory=set)
+
+    def strip_absent_references(self, union: dict) -> None:
+        """An S2 or prefix carrier may also name an entity refused on retry."""
+        if not self.absent_names:
+            return
+        live = {_norm(e.get("name")) for e in _section_list(union, "entities") if isinstance(e, dict)}
+        held = {name for name in self.absent_names if _norm(name) not in live}
+        if held:
+            for section, strip in (("points", _strip_carriers), ("events", _strip_carriers),
+                                   ("operators", _prune_held_operators), ("relations", _prune_held_relations)):
+                if isinstance(union.get(section), list):
+                    union[section], _ = strip(union[section], held)
 
 
 def run_partial_gap_fill(model, narrative: str, embed_list: dict, *,
@@ -7002,7 +7016,7 @@ def run_partial_gap_fill(model, narrative: str, embed_list: dict, *,
                 and stats.get("finish_reason") in (None, "stop")
                 and _gap_review_extends(correction_model, retry, head, embed_list,
                                         edus, sdk, proposal)):
-            if proposal and proposal.entities:
+            if proposal and (proposal.entities or proposal.write_check is not None):
                 proposal.review = retry
                 stats["partial_retry"] = "pending"
                 return head
@@ -7055,6 +7069,9 @@ class _GapCorrection:
         """The reply must be ONE complete object, not an object unwrapped from
         a torn envelope (#17701). Accept the shared parser's own tolerances —
         a fenced block, prose, sanitized control characters."""
+        def reject_constant(value):
+            raise ValueError(f"Invalid JSON number: {value}")
+
         raw = (self.replies[-1] or "").strip()
         for text in (raw, _sanitize_control_chars(raw)):
             fence = re.search(r"```(?:json)?\s*(.*?)```", text, re.S)
@@ -7114,7 +7131,8 @@ class _GapCorrection:
             if tail[:1] in (",", ":", "{", "}", "]"):
                 continue
             try:
-                if json.loads(body[start:end]) == parsed:
+                decoded = json.loads(body[start:end], parse_constant=reject_constant)
+                if _gap_json_equal(decoded, parsed):
                     return True
             except ValueError:
                 continue
@@ -7130,6 +7148,102 @@ def _gap_json_equal(left, right) -> bool:
         return (isinstance(right, dict) and left.keys() == right.keys()
                 and all(_gap_json_equal(value, right[key]) for key, value in left.items()))
     return isinstance(left, bool) == isinstance(right, bool) and left == right
+
+
+def _gap_endpoint(ref, refs):
+    # S5 tries the raw cap before the number-safe span (#10997).
+    text = str(ref or "").strip()
+    return (refs.get(_norm(text)) or refs.get(_norm(text[:_MAX_CONTENT]))
+            or refs.get(_norm(_write_span(text, _MAX_CONTENT))))
+
+
+def _gap_kind_universe(sdk):
+    from tortoise.admission import declared_kind_universe
+    from tortoise.pack_state import graph_installed_namespaces
+
+    active = graph_installed_namespaces(sdk) if sdk is not None else None
+    return declared_kind_universe(active=active)
+
+
+def _gap_stripped_names(batch, claims, edus, universe):
+    """Admission holds demoted names unless a surviving row materialises them."""
+    from tortoise.admission import admission_test
+    from tortoise.vet_gate import _referenced_entity_names
+
+    entities = admission_test({"entities": batch["entities"]}, edus=edus, universe=universe)
+    if not entities["demoted"]:
+        return set()
+    referenced = _referenced_entity_names(
+        {**batch, "points": claims["admitted_points"], "events": claims["admitted_events"]}, set())
+    live = {str(row.get("name") or "").strip().casefold() for row in entities["admitted"]}
+    live.update(row["name"].casefold() for row in entities["demoted"]
+                if row["verdict"] == "not_declared" and _norm(row["name"]) in referenced)
+    return {row["name"] for row in entities["demoted"] if row["name"].casefold() not in live}
+
+
+def _gap_write_claims(batch, edus, universe):
+    """Preview the admitted claims and their in-batch endpoint identities."""
+    from tortoise.admission import admission_test
+
+    # Admission needs the merged operators and decision Events to distinguish
+    # standalone minutiae. A clean claim-only batch can have applied=False.
+    claims = admission_test(
+        {k: batch[k] for k in ("points", "events", "operators") if k in batch},
+        edus=edus, transcript_in_prompt=bool(_render_source_transcript(edus)))
+    if claims["stats"]["abstained"]:
+        return {}, {}, {}
+    blocked = {row["_full_content"] for row in claims["demoted"]}
+    if universe is not None and batch.get("entities") and batch.get("operators"):
+        blocked.update(_gap_stripped_names(batch, claims, edus, universe))
+    refused = set()
+    points, refs, written = [], {}, {}
+    for point in claims["admitted_points"]:
+        # E4 keys the full text. S5 folds the write span, after #10360's
+        # value retention. A refused value cannot reserve a future key.
+        raw = str(point.get("content", "")).strip()
+        source = str(point.get("quote") or "").strip()
+        content = _mention_ref(point)
+        quote = _write_span(source, _MAX_QUOTE)
+        judge = (_state_value_verbatim_enforced()
+                 and not _write_span_is_hard_cut(raw, _MAX_CONTENT)
+                 and not _write_span_is_hard_cut(source, _MAX_QUOTE))
+        before = _norm(content)
+        if judge:
+            content = _retain_dropped_state_value(content, quote, warnings=[], armed=True)
+        key = _norm(content)
+        if not key or key in refs:
+            continue
+        if judge and _refuse_rewritten_value(content, quote, warnings=[], armed=True):
+            refused.add(_norm(raw))
+            continue
+        points.append(point)
+        refs[key] = ("points", key)
+        written[_merge_key("points", point)] = refs[key]
+        refs.setdefault(before, refs[key])
+    # Events use the hard cap and fold independently. A Point still takes
+    # precedence when both can resolve the same operator reference.
+    events = {}
+    for event in claims["admitted_events"]:
+        raw = str(event.get("content", "")).strip()
+        key = _norm(raw[:_MAX_CONTENT])
+        if key not in events:
+            events[key] = event
+            written[_merge_key("events", event)] = ("events", key)
+            refs.setdefault(key, ("events", key))
+    # Admission prunes all held references. A value refusal only prevents
+    # minting an unresolved endpoint the writer actually consumes.
+    def uses_refused_value(op):
+        endpoints = [op.get("src"), op.get("dst")]
+        if str(op.get("op_type")).upper() == "MITIGATES":
+            _, left, right, _ = _parse_mitigates_target(op)
+            endpoints.extend((left, right))
+        return any(_norm(ref) in refused and not _gap_endpoint(ref, refs) for ref in endpoints)
+
+    operators, _ = _prune_held_operators(batch.get("operators"), blocked)
+    if refused:
+        operators = [op for op in operators if not uses_refused_value(op)]
+    surviving = {"points": points, "events": list(events.values()), "operators": operators}
+    return surviving, refs, written
 
 
 def _gap_review_extends(correction: _GapCorrection, retry: dict, head: dict, base: dict,
@@ -7171,82 +7285,120 @@ def _gap_review_extends(correction: _GapCorrection, retry: dict, head: dict, bas
             "missing_quote_additions": report["missing_quote"],
         }
         return False
-    # Use the same quote-anchored turn order as S5 (#909, #2552). Resolve
-    # turns only for reviews where a NAND can change direction.
-    turns = {}
-    if any(str(op.get("op_type")).upper() == "NAND" for batch in (base, grounded)
-           for op in _section_list(batch, "operators") if isinstance(op, dict)):
-        # An echoed claim can carry a different quote. Resolve only the
-        # copy whose quote survives the real S2/review union.
-        merged = merge_embed_lists({"points": _section_list(base, "points")},
-                                   {"points": _section_list(grounded, "points")})
-        turns = {_norm(p["content"]): _resolve_source_turn(p, edus, warnings=[])
-                 for p in merged["points"] if p.get("content")}
+    # A trailing duplicate can replace an intact leading row on an S2
+    # collision. Compare the actual E4 winners for the preserved identities.
+    prefix = merge_embed_lists(base, head)
+    batch = merge_embed_lists(base, grounded)
 
-    def identities(batch):
-        return {_gap_identity(section, row, turns) for section in _GAP_REVIEW_SECTIONS
-                for row in _section_list(batch, section) if isinstance(row, dict)}
+    def winners(union, section, keys):
+        return [row for row in _section_list(union, section)
+                if isinstance(row, dict) and _merge_key(section, row) in keys]
 
-    original = identities(base)
-    previous = _gap_effective_edges(original | identities(head))
-    reviewed = original | identities(grounded)
-    # Prefix operators ride through verbatim: a defect S5 drops is the head's,
-    # not the retry's.
-    added_ops = _section_list(grounded, "operators")[
-        len(_section_list(head, "operators")):]
-    if not _gap_operators_supported(base,
-                                    {**grounded, "operators": added_ops},
-                                    reviewed | previous):
-        correction.stats["partial_retry_error"] = "gap_fill_shape_error"
+    for section in _GAP_REVIEW_SECTIONS:
+        items = _section_list(head, section)
+        if items and len(_section_list(grounded, section)) > len(items):
+            keys = {_merge_key(section, row) for row in items if isinstance(row, dict)}
+            if not _gap_json_equal(winners(prefix, section, keys), winners(batch, section, keys)):
+                return False
+
+    if not edus:
         return False
-    additions = _gap_effective_edges(reviewed) - previous
-    if not additions or not edus:
-        return False
-    if any(key[0] != "entity" for key in additions):
-        # A verbatim build log can still be standalone minutiae. Admission
-        # needs the merged operators and decision Events for its exceptions.
-        from tortoise.admission import admission_test
 
-        batch = merge_embed_lists(base, grounded)
-        claims = admission_test(
-            {k: batch[k] for k in ("points", "events", "operators") if k in batch},
-            edus=edus, transcript_in_prompt=bool(_render_source_transcript(edus)))
-        # A clean claim-only batch has applied=False (no entities to
-        # change). An unreadable catalog, however, records an abstention.
-        if not claims["stats"]["abstained"]:
-            # Prune before deriving implied edges, as the write path does.
-            blocked = {row["_full_content"] for row in claims["demoted"]}
-            operators, _ = _prune_held_operators(batch.get("operators"), blocked)
-            surviving = {"points": claims["admitted_points"],
-                         "events": claims["admitted_events"], "operators": operators}
-            if _gap_effective_edges(identities(surviving)) & additions:
-                return True
+    # Validate each new operator against the entire graph before projection.
+    # A defect in an unchanged prefix operator belongs to the first response.
+    added_ops = _section_list(grounded, "operators")[len(_section_list(head, "operators")):]
+    grounded = {**grounded, "operators": added_ops}
+    if grounded.get("operators"):
+        declared = set(_gap_operators(batch, {}, _norm).values())
+        declared |= _gap_effective_edges(set(_gap_operators(prefix, {}, _norm).values()))
+        if not _gap_operators_supported(base, grounded, declared, _norm):
+            correction.stats["partial_retry_error"] = "gap_fill_shape_error"
+            return False
 
+    # Late classification can make admission strip an entity and every
+    # operator naming it. Evaluate both unions with the selected kinds.
+    defer = bool(proposal is not None and grounded.get("operators")
+                 and (_collect_classify_items(prefix) or _collect_classify_items(batch)))
+    if defer:
+        proposal.write_check = grounded
+    elif any(grounded.get(k) for k in ("points", "events", "operators")):
+        result = _gap_written_extension(prefix, batch, base, grounded, edus, sdk, correction.stats)
+        if result is not None:
+            return result
+
+    prefix_keys = {_merge_key("entities", row) for row in _section_list(prefix, "entities")}
     entities = [row for row in _section_list(grounded, "entities")
-                if _merge_key("entities", row) in additions]
+                if _merge_key("entities", row) not in prefix_keys]
     if not entities:
-        return False
+        return defer
     if proposal is not None:
         # #1695 can retype either side of the comparison in place after
         # the union. Let it run, but never pass an invented name to it.
         from tortoise.admission import build_raw_source_index, verify_entity_in_source
 
         index = build_raw_source_index(edus)
-        if not all(verify_entity_in_source(e["name"], index)[0] for e in entities):
-            return False
-        proposal.entities = entities
+        absent = [e for e in entities if not verify_entity_in_source(e["name"], index)[0]]
+        if absent:
+            if not defer:
+                return False
+            # Keep the refusal out of the classifier, but let independent
+            # writes and other grounded entities establish recovery.
+            proposal.absent_names = {e["name"] for e in absent}
+            retry["entities"] = [e for e in retry["entities"] if e not in absent]
+        proposal.entities = [e for e in entities if e not in absent]
         return True
     existing = _section_list(base, "entities") + _section_list(head, "entities")
     return _gap_entity_admitted(entities, existing, edus, sdk)
 
 
+def _gap_operators(union, turns, resolve):
+    return {_merge_key("operators", op): _gap_operator_identity(op, turns, resolve)
+            for op in _section_list(union, "operators") if isinstance(op, dict)}
+
+
+def _gap_written_extension(prefix, batch, base, grounded, edus, sdk, stats) -> bool | None:
+    """True for a new write, False for invalid edges, None to check entities."""
+    universe = _gap_kind_universe(sdk) if grounded.get("operators") and batch.get("entities") else None
+
+    def project(union):
+        # The union pass prunes edges naming a held mention before admission.
+        live, refs, written = _gap_write_claims(route_mentions(union), edus, universe)
+
+        def endpoint(ref):
+            return _gap_endpoint(ref, refs)
+
+        # S5 orders NAND by the quote of each surviving Point (#909, #2552).
+        turns = {}
+        if any(str(op.get("op_type")).upper() == "NAND" for op in _section_list(live, "operators")):
+            turns = {written[_merge_key("points", p)]: _resolve_source_turn(p, edus, warnings=[])
+                     for p in _section_list(live, "points") if p.get("content")}
+        return written, _gap_operators(live, turns, endpoint), endpoint
+
+    # A new declaration must itself yield a new write. A corrected echo
+    # can revive an old edge, or displace one through a folded reference.
+    prefix_keys = {_merge_key(section, row) for section in _CANDIDATE_SECTIONS
+                   for row in _section_list(prefix, section) if isinstance(row, dict)}
+    original, prior, _ = project(prefix)
+    written, reviewed, endpoint = project(batch)
+    previous = _gap_effective_edges(set(prior.values()))
+    current = set(reviewed.values())
+    if not _gap_operators_supported(base, grounded, current | previous, endpoint, reviewed):
+        stats["partial_retry_error"] = "gap_fill_shape_error"
+        return False
+    new_ops = {op for key, op in reviewed.items() if key not in prefix_keys}
+    if _gap_effective_edges(current, candidates=new_ops) - previous:
+        return True
+    prior_claims = set(original.values())
+    if any(key not in prefix_keys and value not in prior_claims for key, value in written.items()):
+        return True
+    return None
+
+
 def _gap_entity_admitted(entities: list[dict], existing: list[dict], edus, sdk) -> bool:
     """An entity alone needs positive admission under the graph's pack set (#15710)."""
-    from tortoise.admission import admit_entities, declared_kind_universe
-    from tortoise.pack_state import graph_installed_namespaces
+    from tortoise.admission import admit_entities
 
-    active = graph_installed_namespaces(sdk) if sdk is not None else None
-    universe = declared_kind_universe(active=active)
+    universe = _gap_kind_universe(sdk)
 
     def admitted(rows):
         # Kind hygiene can reclassify either side (e.g. a code symbol).
@@ -7258,30 +7410,31 @@ def _gap_entity_admitted(entities: list[dict], existing: list[dict], edus, sdk) 
     return bool(admitted(entities) - admitted(existing))
 
 
-def _gap_identity(section: str, row: dict, turns: dict) -> tuple:
+def _gap_operator_identity(row: dict, turns: dict, endpoint) -> tuple:
     """Only MITIGATES uses target metadata. Ordinary edges emit a directed triple."""
-    if section != "operators":
-        return _merge_key(section, row)
-    src, dst = _norm(row.get("src")), _norm(row.get("dst"))
+    src, dst = endpoint(row.get("src")), endpoint(row.get("dst"))
     kind = str(row.get("op_type")).upper()
     if kind == "NAND":
         src, dst = _canonicalize_nand_direction(src, dst, turns) or (src, dst)
     if kind == "MITIGATES":
         mechanism, left, right, refusal = _parse_mitigates_target(row)
         if refusal:
-            return _merge_key(section, row)
-        return "mitigation", src, dst, _norm(left), _norm(right), (mechanism or "").upper()
+            return _merge_key("operators", row)
+        return "mitigation", src, dst, endpoint(left), endpoint(right), (mechanism or "").upper()
     return "op", src, dst, kind
 
 
-def _gap_effective_edges(keys: set[tuple]) -> set[tuple]:
+def _gap_effective_edges(keys: set[tuple], *, candidates: set[tuple] | None = None) -> set[tuple]:
     """Resolve each batch independently using S5's default and implied IMPL."""
     effective = set()
-    for key in keys:
+    for key in keys if candidates is None else candidates:
         if key[0] != "mitigation":
             effective.add(key)
             continue
-        _, src, _dst, left, right, mechanism = key
+        _, src, dst, left, right, mechanism = key
+        # S5 drops a folded self-loop before it can imply any support.
+        if src == dst or left == right:
+            continue
         if not mechanism:
             mechanism = "COHERENCE" if ("op", left, right, "COHERENCE") in keys else "IMPL"
         if mechanism == "IMPL" and not any(
@@ -7293,15 +7446,19 @@ def _gap_effective_edges(keys: set[tuple]) -> set[tuple]:
     return effective
 
 
-def _gap_operators_supported(base: dict, added: dict, identities: set[tuple]) -> bool:
+def _gap_operators_supported(base: dict, added: dict, identities: set[tuple], endpoint, kept_ops=None) -> bool:
     """Only an operator between claims in the review or S2 can prove recovery."""
     operators = _section_list(added, "operators")
     if not operators:
         return True
-    claims = {_norm(row["content"]) for batch in (base, added)
+    claims = {endpoint(row["content"]) for batch in (base, added)
               for section in ("points", "events") for row in _section_list(batch, section)
               if isinstance(row, dict) and row.get("content")}
     claims.discard("")
+    claims.discard(None)
+    # Prior edges can veto a conflict, but only an edge that survives in
+    # this batch can supply the bridge S5 needs for a mitigation.
+    available = identities if kept_ops is None else set(kept_ops.values())
 
     def linked(src, dst):
         return src in claims and dst in claims and src != dst
@@ -7314,8 +7471,10 @@ def _gap_operators_supported(base: dict, added: dict, identities: set[tuple]) ->
                    or ("op", dst, src, other) in identities for other in incompatible)
 
     for op in operators:
+        if kept_ops is not None and _merge_key("operators", op) not in kept_ops:
+            continue
         kind = op["op_type"].upper()
-        src, dst = _norm(op["src"]), _norm(op["dst"])
+        src, dst = endpoint(op["src"]), endpoint(op["dst"])
         if not linked(src, dst):
             return False
         if kind in ("IMPL", "NAND", "COHERENCE"):
@@ -7325,12 +7484,12 @@ def _gap_operators_supported(base: dict, added: dict, identities: set[tuple]) ->
         if kind != "MITIGATES":
             return False
         mechanism, src, dst, refusal = _parse_mitigates_target(op)
-        src, dst = _norm(src), _norm(dst)
+        src, dst = endpoint(src), endpoint(dst)
         if refusal or not linked(src, dst) or conflicts(src, dst, mechanism):
             return False
         # S5 may materialize an absent IMPL, but cannot invent coherence.
         carried = {kind for kind in ("IMPL", "COHERENCE")
-                   if ("op", src, dst, kind) in identities}
+                   if ("op", src, dst, kind) in available}
         if not carried:
             carried.add("IMPL")
         if mechanism and mechanism.upper() not in carried:
@@ -24562,18 +24721,31 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
         recovered = False
         try:
             preview = merge_embed_lists(embed_list, proposal.review)
+            proposal.strip_absent_references(preview)
             prefix = merge_embed_lists(embed_list, added)
             proposed_assignments = {}
             if not _document_budget_halted(model):
                 s2_assignments, proposed_assignments = classify_s2(prefix, preview)
-            rows = _section_list(preview, "entities")
-            pending_ids = {id(row) for row in proposal.entities}
-            copies = [dict(row) for row in rows]
-            _apply_classify_kinds({"entities": copies}, proposed_assignments)
-            candidates, existing = [], []
-            for row, typed in zip(rows, copies, strict=True):
-                (candidates if id(row) in pending_ids else existing).append(typed)
-            recovered = _gap_entity_admitted(candidates, existing, edus, sdk)
+
+            def typed_copy(union, assignments):
+                copy = dict(union)
+                for section, _, _ in _CLASSIFY_SECTIONS:
+                    copy[section] = [dict(row) for row in _section_list(union, section)]
+                return _apply_classify_kinds(copy, assignments)
+
+            typed = typed_copy(preview, proposed_assignments)
+            result = None
+            if proposal.write_check is not None:
+                result = _gap_written_extension(
+                    typed_copy(prefix, s2_assignments), typed, embed_list,
+                    proposal.write_check, edus, sdk, gap_stage_stats)
+            if result is None and proposal.entities:
+                pending_ids = {id(row) for row in proposal.entities}
+                candidates, existing = [], []
+                for row, classified in zip(_section_list(preview, "entities"), typed["entities"], strict=True):
+                    (candidates if id(row) in pending_ids else existing).append(classified)
+                result = _gap_entity_admitted(candidates, existing, edus, sdk)
+            recovered = bool(result)
         except Exception as exc:
             from tortoise.document_budget import DocumentBudgetStopped
             if isinstance(exc, DocumentBudgetStopped):
@@ -24720,6 +24892,8 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
                 # batch as it arrived, not against the union it becomes.
                 replaced_by_section = _gap_fill_collisions(embed_list, added)
                 embed_list = merge_embed_lists(embed_list, added)
+                if gap_stage_stats.get("partial_retry") == "recovered":
+                    proposal.strip_absent_references(embed_list)
                 merge_accounting = _s4_merge_stats(
                     _base_before, added, embed_list)
                 # #2335 WI-1b's full-rescue episode: S2 produced NOTHING
@@ -24810,7 +24984,12 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
         errors.append("gap-fill output partial — truncated tail "
                       "dropped (gap unclosed)")
         _bump_census_class(error_census, "partial_parse")
-        if failure := gap_stage_stats.get("partial_retry_error"):
+        failures = [gap_stage_stats.get("partial_retry_error")]
+        # The length ladder can return a retained prefix after the escalated
+        # call raised. Its independent failure still belongs in the census.
+        if gap_stage_stats.get("recovery", {}).get("escalated_abort"):
+            failures.append(gap_stage_stats.get("last_class"))
+        for failure in dict.fromkeys(filter(None, failures)):
             if failure == "gap_fill_sourcing_error":
                 gap_fill_stats["sourcing_check_error"] = True
             errors.append(f"gap-fill failed: {failure} — kept complete prefix")
