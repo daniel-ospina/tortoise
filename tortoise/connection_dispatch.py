@@ -2372,9 +2372,11 @@ def _has_intervening_predicate(
             had_det = had_det or seg[p] in _OPT_QUAL_DETS
             p += 1
         rest = seg[p:]
-        if len(rest) >= 2 and rest[0] not in cap_words:
-            is_verb = rest[0].endswith(("s", "ed")) and not rest[0].endswith(("ss", "us", "is", "ous", "ics"))
-            if rest[1] in cap_words or rest[1] in _OPT_QUAL_DETS or (had_mod and not had_det and is_verb):
+        if len(rest) >= 2 and rest[0] not in cap_words and not ("not" in seg[:p] and not rest[0].endswith("ing")):
+            is_verb = rest[0].endswith(("s", "ed", "ing")) and not rest[0].endswith(("ss", "us", "is", "ous", "ics"))
+            if (is_verb and (rest[1] in cap_words or rest[1] in _OPT_QUAL_DETS or (had_mod and not had_det))) or (
+                before and before[0] == "they" and (rest[1] in cap_words or rest[1] in _OPT_QUAL_DETS)
+            ):
                 return True
     return False
 
@@ -2929,8 +2931,8 @@ _CLAUSE_PRED_STOPS: frozenset[str] = frozenset({
     "but", "if", "when", "unless", "while", "because", "since",
 })
 _OBJ_ADVERBS: frozenset[str] = frozenset({
-    "anymore", "only", "still", "yet", "now", "here", "there", "ever", "also", "even",
-    "just", "today", "tomorrow", "often", "very", "most", "soon", "already", "always", "never",
+    "anymore", "only", "still", "yet", "now", "here", "there", "ever", "also", "even", "just", "today", "tomorrow", "tonight", "yesterday",
+    "later", "earlier", "either", "instead", "otherwise", "too", "again", "often", "very", "most", "soon", "already", "always", "never",
 })
 _ADV_BIGRAMS: frozenset[tuple[str, str]] = frozenset({
     ("by", "default"), ("any", "longer"), ("no", "longer"), ("any", "more"),
@@ -2940,8 +2942,8 @@ _DEMON_PRONOUN_FOLLOWERS: frozenset[str] = (
     _QUALIFYING_PREPS | _FOLLOWUP_PREPS
     | frozenset({"without", "until", "since", "while", "when", "unless", "if", "as", "this", "that", "these", "those"})
 )
-_TIME_DETS: frozenset[str] = frozenset({"this", "next", "last", "every", "each", "all"})
-_TIME_MODS: frozenset[str] = frozenset({"fiscal", "calendar", "coming", "upcoming", "following", "billing", "business", "working", "early", "late", "mid", "full", "whole", "entire"})
+_TIME_DETS: frozenset[str] = frozenset({"this", "that", "these", "those", "next", "last", "every", "each", "all"})
+_TIME_MODS: frozenset[str] = frozenset({"fiscal", "calendar", "coming", "upcoming", "following", "billing", "business", "working", "early", "late", "mid", "full", "whole", "entire", "past", "current", "previous", "prior"})
 _TIME_UNITS: frozenset[str] = frozenset({
     "day", "days", "week", "weeks", "month", "months", "quarter", "quarters", "year", "years", "time", "cycle", "cycles", "sprint", "sprints", "release", "releases", "season", "seasons", "half", "term", "period",
     "weekday", "weekdays", "weekend", "weekends", "morning", "mornings", "afternoon", "afternoons", "evening", "evenings", "night", "nights", "noon", "midnight",

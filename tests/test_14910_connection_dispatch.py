@@ -9893,6 +9893,15 @@ class TestLeanRebuildInvariants17248:
             ("It is not included for Alice and not small businesses or Canada.", [_seg("Alice"), _seg("Canada")], ["Alice", "Canada"]),
             ("It is not included for Alice and not enterprise customers or Canada.", [_seg("Alice"), _seg("Canada")], ["Alice", "Canada"]),
             ("It is available for Alice, not small businesses or Canada.", [_seg("Alice"), _seg("Canada")], ["Alice", "Canada"]),
+            ("It is available for Alice, not western Europe or Canada.", [_seg("Alice"), _seg("Canada")], ["Alice", "Canada"]),
+            ("It is available for Alice, only western Europe or Canada.", [_seg("Alice"), _seg("Canada")], ["Alice", "Canada"]),
+            ("It is available for Alice and no longer western Europe or Canada.", [_seg("Alice"), _seg("Canada")], ["Alice", "Canada"]),
+            ("It does not include that tonight for the UK.", [_seg("UK")], ["UK"]),
+            ("It does not include that later this week for the UK.", [_seg("UK")], ["UK"]),
+            ("It does not include that this week either for the UK.", [_seg("UK")], ["UK"]),
+            ("It does not ship these days for the UK.", [_seg("UK")], ["UK"]),
+            ("It does not ship that Friday morning for the UK.", [_seg("UK")], ["UK"]),
+            ("It does not include that this past week for the UK.", [_seg("UK")], ["UK"]),
         ]
         for qual, extra_ents, about in abstain_cases:
             ents = base + extra_ents
@@ -9935,6 +9944,10 @@ class TestLeanRebuildInvariants17248:
             ("It does not include that no code editor for the UK.", [_seg("UK")], ["UK"]),
             ("It is for Alice and no longer handles Billing and Payroll.", [_seg("Alice"), _feat("Payroll")], ["Alice", "Payroll"]),
             ("it is for alice and no longer replaces billing and payroll.", [_seg("Alice"), _feat("Payroll")], ["Alice", "Payroll"]),
+            ("It does not include that later report for the UK.", [_seg("UK")], ["UK"]),
+            ("It does not ship these tools for the UK.", [_seg("UK")], ["UK"]),
+            ("It is available for Alice, not replacing Billing or Payroll.", [_seg("Alice"), _feat("Payroll")], ["Alice", "Payroll"]),
+            ("They are for Alice and no longer replace Billing and Payroll.", [_seg("Alice"), _feat("Payroll")], ["Alice", "Payroll"]),
         ]
         for later, extra_ents, about in retain_cases:
             ents = base + extra_ents
