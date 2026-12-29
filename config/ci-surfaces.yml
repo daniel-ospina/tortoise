@@ -4894,6 +4894,9 @@ surfaces:
   # it. Same reasoning as `test_13665_sentry_init_off_loop.py` above.
   - test_14592_read_parity.py
   - test_mcp_selfcheck.py
+  - test_mcp_v2_browse.py
+  - test_mcp_v2_decision_closure.py
+  - test_mcp_v2_surface.py
   - test_recall_neighborhood.py
   # #14552: the store's per-id vector answer, beside the write-gate and retirement suites it
   # completes (test_13826_write_gate.py, test_13629_entity_vector_retire.py). Registered `core`
