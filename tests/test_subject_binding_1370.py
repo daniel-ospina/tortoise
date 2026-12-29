@@ -1523,6 +1523,102 @@ class TestAuditCli:
         assert rep["unbound_fraction"] is None
 
 
+@pytest.mark.parametrize("metric, reading", [
+    ("Customers inactive for 30 days", False),
+    ("Revenue per 30 days", False),
+    ("Retention at 30 days", False),
+    ("30-day rolling active users", False),
+    ("Latency 240 ms", True),
+    ("Churn hit 4.2% in Q3", True),
+])
+def test_capture_keeps_indicator_windows_and_demotes_readings(metric, reading, sdk, monkeypatch):
+    """A grounded window keeps its typed topic even when also mentioned loosely."""
+    import tortoise.sdk as sdk_mod
+
+    text = f"We observed {metric}." if reading else f"We adopted {metric} as our primary metric."
+    entity = {"name": metric, "kind": "core:indicator"}
+    event = {"content": text, "quote": text, "eventKind": "occurrence",
+             "about_entities": [metric], "slots": {"object": [{**entity, "confidence": 0.94}]}}
+    monkeypatch.setenv("TORTOISE_SESSION_LLM_MOCK", "1")
+    monkeypatch.setattr(sdk_mod, "_V2SessionMock", _make_slots_mock({
+        "entities": [entity], "events": [event], "points": [], "operators": [],
+    }))
+    result = sdk._capture_session([{"role": "user", "content": text}], session_id="s-metric")
+    assert result["ok"], result
+    rows = sdk._get_proj().g.query(
+        "MATCH (n:Object {name:$name}) OPTIONAL MATCH (:Event)-[r:aboutObject]->(n) "
+        "RETURN n.objectKind, r.confidence", params={"name": metric}).result_set
+    if reading:
+        assert not rows
+        assert any(m["name"] == metric and m["verdict"] in {"claim_shaped_entity", "standalone_minutiae"}
+                   for m in result["admission"]["demoted"])
+    else:
+        assert list(map(tuple, rows)) == [("core:indicator", 0.94)]
+
+
+def test_hosted_event_slot_refuses_redirected_kind(journal_sdk):
+    """The repo slug lands as a Project, so its original person kind cannot bind."""
+    from tortoise import hosted_api
+    from tortoise.commit_schema import CommitEvent
+
+    sdk, journal = journal_sdk
+    _, eid, payload, plan = _hosted_event_payload_and_plan("s-repo")
+    payload.points.clear()
+    plan.reconcile.points.clear()
+    entity = payload.entities[0]
+    entity.name, entity.kind = "acme/repo", "core:naturalPerson"
+    payload.events[0] = CommitEvent(
+        id=eid, eventKind="decision", source_ref="session.md",
+        content="We agreed to freeze the schema",
+        slots={"object": [{"name": entity.name, "kind": entity.kind, "confidence": 0.9}]})
+    hosted_api._execute_commit_writes(sdk, payload, plan)
+    graph = sdk._get_proj().g
+    assert graph.query("MATCH (n:Object {name:'acme/repo'}) RETURN n.objectKind").result_set == [
+        ["core:Project"]]
+    assert not graph.query("MATCH (:Event {id:$id})-[r:aboutObject]->() RETURN r",
+                           params={"id": eid}).result_set
+    assert [r["reason"] for r in _journal(journal)
+            if r["type"] == "EntityBindingRefused" and r["source_id"] == eid] == ["kind_mismatch"]
+
+
+def test_record_only_event_links_only_visible_live_targets_without_cache(journal_sdk, monkeypatch):
+    """A name hit alone cannot authorize a link. Only the live record may be journaled."""
+    from unittest.mock import Mock
+
+    from tortoise import session_link
+    from tortoise.allowance_gate import CacheFoldDenial, cache_fold_denial_scope
+    from tortoise.ep_visibility import ep_visibility_scope
+    from tortoise.subject_binding import bind_event_slots
+
+    sdk, journal = journal_sdk
+    records = {
+        "live": {}, "hidden": {}, "alias": {"resolved_from": "old"},
+        "closed": {"isClosed": True}, "terminal": {"pipelineSlot": "terminal"},
+    }
+    monkeypatch.setattr(sdk, "_lookup_entity_id_by_name_in_record", lambda label, name: name)
+    monkeypatch.setattr(sdk, "_lookup_nodes_by_label_in_record", lambda ids, labels: {
+        ("Object", tid): {"objectKind": "plan", **records[tid]} for tid in ids if tid in records})
+    slots = {
+        "object": [{"name": name, "kind": "plan", "confidence": 0.9}
+                   for name in [*records, "absent"]] + [None],
+        "subject": [{"name": "live", "kind": "plan", "confidence": 0.9}],
+    }
+    denial = CacheFoldDenial(dimension="derived_layer", used=200, limit=100,
+                             allowance=100, estimated=False, detail="over cap")
+    projection, link = Mock(), Mock()
+    monkeypatch.setattr(session_link, "link_entity", link)
+    with cache_fold_denial_scope(denial), ep_visibility_scope(set(records) - {"hidden"}):
+        bind_event_slots(projection, sdk, event_id="ev_record", slots=slots, from_record=True)
+    link.assert_not_called()
+    projection.g.query.assert_not_called()
+    entries = _journal(journal)
+    assert [r["target_id"] for r in entries if r["type"] == "EntityLinked"] == ["live"]
+    assert {(r["source_id"], r["name"], r["reason"]) for r in entries
+            if r["type"] == "EntityBindingRefused"} == {
+        ("ev_record", name, "unresolved") for name in ("hidden", "absent", "alias", "closed", "terminal")
+    } | {("ev_record", "", "malformed_entry"), ("ev_record", "live", "kind_not_subject")}
+
+
 @pytest.mark.parametrize("path", ["capture", "record_only", "hosted"])
 def test_event_slots_bind_only_confident_topics(path, journal_sdk, monkeypatch):
     """(1) Fail on absent or speculative edges, including a live Event target.
@@ -1590,7 +1686,9 @@ def test_event_slots_bind_only_confident_topics(path, journal_sdk, monkeypatch):
         denial = CacheFoldDenial(dimension="derived_layer", used=200, limit=100,
                                  allowance=100, estimated=False, detail="over cap")
         with cache_fold_denial_scope(denial) if path == "record_only" else nullcontext():
-            sdk._extract_session_v2(CONV, "s-topics", "2026-01-01T00:00:00Z")
+            _, receipt = sdk._extract_session_v2(CONV, "s-topics", "2026-01-01T00:00:00Z")
+        assert {link["rel"] for link in receipt["write_links"] if link["src_id"] == "ev_topics"} == {
+            "aboutObject", "aboutSubject"}
 
     proj = sdk._get_proj()
 

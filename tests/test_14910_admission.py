@@ -845,14 +845,20 @@ def test_admission_demotes_session_placeholders_and_indicator_readings():
         "p95 latency 4.2 s": "core:indicator",
         "delivery time = 2 days": "core:indicator",
         "conversion at 12.5%": "core:indicator",
+        "Response time 2 days": "core:indicator",
+        "Churn hit 4.2% in Q3": "core:indicator",
     }
     real = {
         "User Research": "core:team", "Atlas background worker": "core:role",
         "conversion rate": "core:indicator", "p95 latency": "core:indicator",
         "Q4 conversion rate": "core:indicator",
         "Retention at 30 days": "core:indicator",
+        "Last 30 days": "core:indicator",
         "Tickets older than 24 hours": "core:indicator",
         "Orders shipped within 2 days": "core:indicator",
+        "Revenue per 30 days": "core:indicator",
+        "Customers inactive for 30 days": "core:indicator",
+        "Discount 25%": "core:target", "Background Worker": "core:Project",
         "Swarm": "core:product", "the team": "core:team", "the owner": "core:role",
     }
     batch = {"entities": [{"name": n, "kind": k} for n, k in (noise | real).items()]}
@@ -862,6 +868,7 @@ def test_admission_demotes_session_placeholders_and_indicator_readings():
     edus = [{"role": "user", "text": "We tracked " + ", ".join(noise | real)}]
     result = admit_entities(batch, edus=edus, source="session:topics")
     assert {e["name"] for e in result["entities"]} == set(real)
+    assert result["stats"]["session_placeholder"] == 7
     assert {e["name"] for e in result["demoted"] if e["source"] == "session:topics"} == set(noise)
     assert result["admitted_events"] == [reading]
     mention = next(e for e in result["demoted"] if e["name"] == reading["content"])
@@ -876,17 +883,20 @@ def test_slot_only_mentions_retain_evidence_for_the_matching_entity():
     name = "conversion rate = 12.5%"
     quote = f"We measured {name} yesterday"
     ref = {"name": name, "kind": "indicator", "confidence": 0.9}
+    subject = {"name": "the user", "kind": "core:naturalPerson"}
     event = {"id": "ev_reading", "content": "Conversion was measured", "quote": quote,
-             "slots": {"object": [ref]}}
+             "slots": {"object": [ref], "subject": [{**subject, "confidence": 0.9}]}}
     batch = {
-        "entities": [{"name": name, "kind": "core:indicator"}],
+        "entities": [{"name": name, "kind": "core:indicator"}, subject],
         "points": [{"content": "Unrelated", "slots": {
-            "object": [{**ref, "kind": "dev:indicator"}], "event": [ref]}}],
+            "object": [{**ref, "kind": "dev:indicator"}, {**ref, "name": "other"}],
+            "event": [ref]}}],
         "events": [deepcopy(event)],
     }
-    result = admit_entities(batch, edus=_raw(quote), source="session:topics")
+    result = admit_entities(batch, edus=_raw(quote, "the user"), source="session:topics")
     assert result["admitted_events"] == [event]
-    mention, = result["demoted"]
-    assert mention["quote"] == quote
-    assert mention["supports"] == [
-        {"section": "events", "content": event["content"], "point_id": event["id"]}]
+    assert {m["name"] for m in result["demoted"]} == {name, "the user"}
+    for mention in result["demoted"]:
+        assert mention["quote"] == quote
+        assert mention["supports"] == [
+            {"section": "events", "content": event["content"], "point_id": event["id"]}]

@@ -865,19 +865,21 @@ _SESSION_PLACEHOLDERS = frozenset({
     "the user", "the main session", "parent agent", "background worker", "swarm",
 })
 
-# A metric definition can include numbers ("p95 latency", "Q4 conversion").
-# Require a standalone reading, an explicit assignment or a trailing quantity
-# with a unit before treating the name as a reading.
+# A duration can define the metric's window. Require positive evidence of a
+# reading: a value alone, an assignment, a measurement predicate, or a
+# value directly following a metric label ("p95 latency 4.2 s").
 _QUANTITY = r"[+-]?\d+(?:\.\d+)?"
 _DURATION_UNIT = r"(?:ms|us|ns|s|sec|seconds?|minutes?|hours?|days?)"
-_READING_UNIT = rf"(?:%|{_DURATION_UNIT}|/\s*\d+)"
-_INDICATOR_WINDOW = re.compile(
-    rf"\b(?:at|within|than|over|under|after|before|in|last|past)\s+{_QUANTITY}\s*{_DURATION_UNIT}$",
-    re.IGNORECASE,
-)
+_RATE_UNIT = r"(?:%|/\s*\d+)"
+_READING_UNIT = rf"(?:{_RATE_UNIT}|{_DURATION_UNIT})"
 _INDICATOR_READING = re.compile(
     rf"(?:^|[=:]\s*){_QUANTITY}(?:\s*{_READING_UNIT})?$"
-    rf"|\s{_QUANTITY}\s*{_READING_UNIT}$", re.IGNORECASE,
+    rf"|\s{_QUANTITY}\s*{_RATE_UNIT}$"
+    rf"|\b(?:hit|reached|measured|(?:rose|fell|dropped|grew)\s+to)\s+"
+    rf"{_QUANTITY}\s*{_READING_UNIT}(?=\s|$)"
+    rf"|\b(?:latency|time|duration|delay|age|uptime|downtime|lag|p\d+)\s+"
+    rf"{_QUANTITY}\s*{_DURATION_UNIT}$",
+    re.IGNORECASE,
 )
 
 
@@ -1877,8 +1879,7 @@ def admission_test(
             if not _is_pack_kind and (
                     is_claim_shaped_entity_name(name)
                     or (_local_kind == "indicator"
-                        and _INDICATOR_READING.search(str(name).strip())
-                        and not _INDICATOR_WINDOW.search(str(name).strip()))):
+                        and _INDICATOR_READING.search(str(name).strip()))):
                 demoted_entities.append((entity, CLAIM_SHAPED_ENTITY,
                                          "claim-shaped entity name"))
                 stats["claim_shaped_entity"] += 1

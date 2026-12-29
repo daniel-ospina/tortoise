@@ -555,6 +555,20 @@ def test_event_slot_connectivity_preserves_pack_namespace(slot_kind, linked):
     assert bool(result["unbound_refs"]) is not linked
 
 
+def test_event_object_slot_cannot_bind_the_pre_redirect_kind():
+    content = "We agreed to freeze the schema"
+    entity = {"name": "acme/repo", "kind": "core:naturalPerson"}
+    result = probe.score([_row(1, "B", content, "`core:decision`")], {
+        "entities": [entity],
+        "events": [{"content": content, "eventKind": "decision",
+                    "slots": {"object": [{**entity, "confidence": 0.9}]}}],
+    }, 0.45, menu=MENU)
+    item, = result["items"]
+    assert item["bucket"] == "event" and item["linked"] is False
+    refusal, = result["unbound_refs"]
+    assert "acme/repo" in refusal and "kind_mismatch" in refusal
+
+
 def test_a_reference_the_writer_refuses_is_not_connectivity():
     """A reference must be the one the WRITE PATH creates, or it is not an edge.
 
@@ -1316,13 +1330,15 @@ def test_the_population_the_credit_path_reads_is_the_one_the_writer_writes():
 
     # A resolved Object topic connects the Event.
     ev_row = _row(3, "A", "the freeze was approved", "`core:decision`")
-    ev = probe.score([ev_row], {
+    freeze_row = _row(4, "A", "Freeze", "`core:target`")
+    ev = probe.score([ev_row, freeze_row], {
         "entities": [{"name": "Freeze", "kind": "core:target"}],
         "events": [{"content": "the freeze was approved", "eventKind": "core:decision",
                     "about_entities": ["Freeze"]},
                    {"content": "another claim entirely", "eventKind": "core:decision",
                     "about_entities": ["Ghost gate"]}]}, 0.45, menu=MENU)
     assert ev["items"][0]["linked"] is True, ev["items"][0]
+    assert ev["items"][1]["bucket"] == "entity" and ev["items"][1]["linked"] is True
     assert not any("Freeze" in x for x in ev["unbound_refs"]), ev
     # …and the unresolvable one is a SESSION refusal, not also an unbound ref
     assert ev["dangling_entity_refs"] == ["Ghost gate"], ev
