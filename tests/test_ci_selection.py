@@ -17280,10 +17280,10 @@ def _load_python_ci() -> dict:
     return yaml.safe_load(wf_path.read_text())
 
 
-def _effective_step_env(wf: dict, job_id: str, step: dict) -> dict:
+def _effective_step_env(wf: dict, job_id: str, step: dict, carried: dict | None = None) -> dict:
     """The env a STEP actually sees, as GitHub Actions composes it.
 
-    Workflow -> `jobs.<id>.env` -> `jobs.<id>.steps[*].env`, each scope
+    Workflow -> `jobs.<id>.env` -> carried GITHUB_ENV -> `jobs.<id>.steps[*].env`, each scope
     overriding the one above (`docs.github.com` -> "Store information in
     variables": "The scope of a custom variable set by this method is limited to
     the element in which it is defined"). A test that reads only
@@ -17293,7 +17293,7 @@ def _effective_step_env(wf: dict, job_id: str, step: dict) -> dict:
     """
     return {
         key: str(value)
-        for scope in (wf, wf["jobs"][job_id], step)
+        for scope in (wf, wf["jobs"][job_id], {"env": carried}, step)
         for key, value in (scope.get("env") or {}).items()
     }
 
@@ -18782,6 +18782,60 @@ def _cross_family_restore_keys(step: dict) -> list:
             if rk and not (rk == own_root or rk.startswith(own_root))]
 
 
+def _github_env_updates(path: Path) -> dict[str, str]:
+    updates = {}
+    lines = iter(path.read_text().splitlines())
+    for line in lines:
+        if not line:
+            continue
+        key, sep, value = line.partition("=")
+        if "<<" in key:
+            key, delimiter = line.split("<<", 1)
+            assert delimiter
+            body = []
+            for part in lines:
+                if part == delimiter:
+                    break
+                body.append(part)
+            else:
+                pytest.fail(f"Unterminated GITHUB_ENV value for {key}")
+            value = "\n".join(body)
+        else:
+            assert sep, line
+        assert key and key != "PATH", line
+        updates[key] = value
+    return updates
+
+
+def _trace_invokes_uv(line: str) -> bool:
+    command = re.sub(r"^_+XTRACE__ ", "", line)
+    args = shlex.split(command)
+    while args and (re.match(r"^\w+=", args[0]) or args[0] in {"builtin", "exec"}):
+        args.pop(0)
+    if args and args[0] == "command":
+        args.pop(0)
+        while args and args[0].startswith("-"):
+            if "v" in args[0].lower():
+                return False
+            args.pop(0)
+    if not args:
+        return False
+    executable = Path(args[0]).name
+    if executable == "env":
+        for option, value in itertools.pairwise(args[1:]):
+            if option in {"-S", "--split-string"} and _trace_invokes_uv(value):
+                return True
+        return any(Path(arg).name == "uv" for arg in args[1:])
+    # A new shell does not inherit the parent's xtrace or command-not-found hook.
+    if executable in {"sh", "bash", "dash"}:
+        for option, payload in itertools.pairwise(args[1:]):
+            if not option.startswith("-"):
+                break
+            if "c" in option:
+                return _trace_invokes_uv(payload)
+    return executable == "uv"
+
+
 def _check_fast_shard_cache(wf: dict, tmp_path: Path) -> None:
     """Run the cache steps and their consumers with a non-installing toolchain."""
     stub_bin = tmp_path / "bin"
@@ -18834,12 +18888,45 @@ with open({str(log)!r}, "a") as calls:
     )
     env.chmod(0o755)
 
-    def run_step(index: int, step: dict) -> None:
+    job = wf["jobs"]["test"]
+    expressions = {
+        "matrix.files": "test_smoke", "matrix.half": "a", "matrix.watchdog_minutes": "5",
+        "github.event_name": "push", "github.workspace": str(tmp_path),
+        "needs.changes.outputs.full": "false",
+    }
+
+    def run_step(index: int, step: dict, carried: dict, *, tracing=False) -> dict:
+        condition = str(step.get("if", "")).strip()
+        if condition.startswith("${{") and condition.endswith("}}"):
+            condition = condition[3:-2].strip()
+        if condition not in {"", "success()", "always()", "!cancelled()", "always() && !cancelled()"}:
+            return {}
+
+        def setting(key):
+            return (step.get(key) or job.get("defaults", {}).get("run", {}).get(key)
+                    or wf.get("defaults", {}).get("run", {}).get(key))
+
+        shell = setting("shell")
+        assert shell in (None, "bash"), f"Unsupported shell: {shell}"
+        flags = ["--noprofile", "--norc", "-eo", "pipefail"] if shell else ["-e"]
+        wd = Path(setting("working-directory") or ".")
+        step_cwd = (tmp_path / wd).resolve()
+        assert not wd.is_absolute() and step_cwd.is_relative_to(tmp_path), wd
+        step_cwd.mkdir(parents=True, exist_ok=True)
+        effective = _effective_step_env(wf, "test", step, carried)
+        assert "PATH" not in effective, "Unsupported PATH override"
+
+        def expand(match):
+            key = match[1].strip()
+            if re.fullmatch(r"env\.\w+", key):
+                return effective.get(key[4:], "")
+            assert key in expressions, f"Unsupported expression: {key}"
+            return expressions[key]
+
         step_info.write_text(json.dumps({"step_idx": index, "step_name": step.get("name")}))
-        # A nonempty shard exercises both consumers. End the heartbeat subshell
-        # immediately and keep command -p and qualified uv paths on the stubs.
-        script = re.sub(r"\$\{\{.*?\}\}", "1", step["run"])
+        script = re.sub(r"\$\{\{(.*?)\}\}", expand, step["run"], flags=re.S)
         script = re.sub(r"""(?<![^\s'"])[^\s"'=]*/uv(?=['"]?\s+['"]?(?:sync|cache|-))""", "uv", script)
+        script = re.sub(r"""(?<![^\s'"])[^\s"'=]*/env(?=['"]?\s)""", "env", script)
         prelude = (
             'date() { echo 0; }\n'
             'awk() { :; }\n'
@@ -18848,26 +18935,43 @@ with open({str(log)!r}, "a") as calls:
             'builtin command "$@"; }\n'
             f'command_not_found_handle() {{ : > {shlex.quote(str(missing))}; return 127; }}\n'
         )
-        result = subprocess.run(
-            ["/bin/bash", "-e", "-c", prelude + script],
-            cwd=tmp_path, capture_output=True, text=True, timeout=10,
-            env={
-                "HOME": str(tmp_path), "RUNNER_TEMP": str(tmp_path),
-                "PYTEST_LOG": str(tmp_path / "pytest.log"),
-                "PYTEST_STEP_WALL": str(tmp_path / "wall"),
-                "GITHUB_OUTPUT": str(tmp_path / "output"),
-                **_effective_step_env(wf, "test", step),
-                "PATH": f"{stub_bin}:/usr/bin:/bin" if uv.exists() else str(stub_bin),
-            },
-        )
-        assert result.returncode == 0, (index, step.get("name"), result.returncode, result.stderr)
+        env_file = tmp_path / f"env-{index}"
+        path_file = tmp_path / f"path-{index}"
+        env_file.write_text("")
+        path_file.write_text("")
+        environment = {
+            "HOME": str(tmp_path), "RUNNER_TEMP": str(tmp_path),
+            "GITHUB_OUTPUT": str(tmp_path / "output"),
+            **effective,
+            "GITHUB_ENV": str(env_file), "GITHUB_PATH": str(path_file),
+            "PATH": str(stub_bin) if tracing else f"{stub_bin}:/usr/bin:/bin",
+        }
+        with tempfile.TemporaryFile(mode="w+") as trace:
+            if tracing:
+                environment["BASH_XTRACEFD"] = str(trace.fileno())
+                prelude += "PS4='__XTRACE__ '\nset -x\n"
+            result = subprocess.run(
+                ["/bin/bash", *flags, "-c", prelude + script],
+                cwd=step_cwd, capture_output=True, text=True, timeout=10,
+                env=environment, pass_fds=(trace.fileno(),) if tracing else (),
+            )
+            assert result.returncode == 0, (index, step.get("name"), result.returncode, result.stderr)
+            if tracing:
+                trace.seek(0)
+                assert not any(_trace_invokes_uv(line) for line in trace), "Missing uv invoked"
+        assert not path_file.read_text(), "Unsupported GITHUB_PATH write"
+        return _github_env_updates(env_file)
 
-    steps = wf["jobs"]["test"]["steps"]
+    steps = job["steps"]
     starts = {}
+    carried_env = {}
+    before = {}
     for index, step in enumerate(steps):
         script = step.get("run", "")
-        if "uv" in script or "--emit-manifest" in script or re.search(r"(?:^|\s)pytest(?:\s|$)", script):
-            run_step(index, step)
+        if (any(token in script for token in ("uv", "--emit-manifest", "GITHUB_ENV", "GITHUB_PATH"))
+                or re.search(r"(?:^|\s)pytest(?:\s|$)", script)):
+            before[index] = carried_env.copy()
+            carried_env.update(run_step(index, step, carried_env))
             for marker in ("collected", "tested"):
                 if (tmp_path / marker).exists():
                     starts.setdefault(marker, index)
@@ -18875,7 +18979,7 @@ with open({str(log)!r}, "a") as calls:
     prune_idx = _assert_fast_shard_cache(calls, starts)
     uv.unlink()
     missing.unlink(missing_ok=True)
-    run_step(prune_idx, steps[prune_idx])
+    run_step(prune_idx, steps[prune_idx], before[prune_idx], tracing=True)
     assert not missing.exists(), "Missing uv must be skipped without attempting to invoke it"
 
 
@@ -18994,6 +19098,63 @@ def _assert_fast_shard_cache(calls: list[dict], starts: dict[str, int]) -> int:
 def test_fast_shards_reclaim_uv_cache_before_pytest(tmp_path):
     """#17695: a post-suite prune leaves tmp_path competing with stale wheels."""
     _check_fast_shard_cache(_load_python_ci(), tmp_path)
+
+
+@pytest.mark.parametrize(("mutation", "error"), [
+    ("path", "PATH override"),
+    ("shell", "Unsupported shell"),
+    ("skip-install", "Expected a sync"),
+    ("expression", "Unsupported expression"),
+    ("pipefail", "prune"),
+    ("cwd", "Cache or config mismatch"),
+    ("UV_CACHE_DIR=/b", "Cache or config mismatch"),
+    ("UV_CONFIG_FILE=./other.toml", "Cache or config mismatch"),
+    ("/usr/bin/env uv cache prune", "Missing uv"),
+    ("/bin/sh -c 'uv cache prune'", "Missing uv"),
+    ("/bin/bash -c 'uv cache prune'", "Missing uv"),
+    ("env -S 'uv cache prune'", "Missing uv"),
+    ("github-path", "GITHUB_PATH"),
+    ("UV_LOCK_TIMEOUT=11", None),
+    ("step-wins", None),
+])
+def test_fast_shard_cache_step_execution(tmp_path, mutation, error):
+    sync = {"run": "uv sync --frozen"}
+    between = {"run": ""}
+    prune = {"name": "prune", "if": "always() && !cancelled()",
+             "run": "if command -pv uv; then UV_LOCK_TIMEOUT=10 uv cache prune; fi"}
+    job = {"env": {"UV_CACHE_DIR": ".cache/uv"}, "steps": [
+        sync, between, prune, {"run": "python3 tools/skip-guard.py --emit-manifest"},
+        {"run": "python -m pytest tests/"},
+    ]}
+    wf = {"jobs": {"test": job}}
+    if mutation == "path":
+        prune["env"] = {"PATH": "/missing"}
+    elif mutation == "shell":
+        prune["shell"] = "python"
+    elif mutation == "skip-install":
+        sync["if"] = "${{ false }}"
+    elif mutation == "expression":
+        prune["run"] = 'if [[ "${{ false }}" == 1 ]]; then ' + prune["run"] + "; fi"
+    elif mutation == "pipefail":
+        job["defaults"] = {"run": {"shell": "bash"}}
+        prune["run"] = "false | true\n" + prune["run"]
+    elif mutation == "cwd":
+        prune["working-directory"] = "tools"
+    elif error == "Missing uv":
+        prune["run"] = prune["run"].removesuffix("fi") + f"else {mutation} 2>/dev/null || true; fi"
+    elif mutation == "github-path":
+        between["run"] = 'echo /other >> "$GITHUB_PATH"'
+    elif mutation == "step-wins":
+        between["run"] = 'echo "UV_CACHE_DIR<<EOF\n/b\nEOF" >> "$GITHUB_ENV"'
+        prune["env"] = {"UV_CACHE_DIR": ".cache/uv"}
+    else:
+        between["run"] = f'echo {mutation} >> "$GITHUB_ENV"'
+
+    if error:
+        with pytest.raises(AssertionError, match=error):
+            _check_fast_shard_cache(wf, tmp_path)
+    else:
+        _check_fast_shard_cache(wf, tmp_path)
 
 
 def test_fast_shard_prune_requires_a_command_in_the_setup_window(tmp_path):
