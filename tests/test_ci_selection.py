@@ -18780,26 +18780,60 @@ def _cross_family_restore_keys(step: dict) -> list:
             if rk and not (rk == own_root or rk.startswith(own_root))]
 
 
+def _fast_shard_commands(script: str):
+    from tools.embed_switch_gate import _shell_code_lines, _shell_structure
+
+    def without_assignments(words: list[str]) -> list[str]:
+        for index, word in enumerate(words):
+            if not re.match(r"^[A-Za-z_][A-Za-z_0-9]*=", word):
+                return words[index:]
+        return []
+
+    # Locate separators outside quotes, escapes and heredocs, but give shlex
+    # the original words so a quoted executable like "echo" stays argv[0].
+    stack = ()
+    pending = ""
+    for line in _shell_code_lines(script):
+        structure, stack = _shell_structure(line, stack)
+        start = 0
+        for boundary in re.finditer(r"&&|\|\||;|\||$", structure):
+            statement = pending + line[start:boundary.start()]
+            if stack and boundary.start() == len(structure):
+                pending = statement + "\n"
+                break
+            pending = ""
+            start = boundary.end()
+            # The watchdog duration is one argument after Actions expands it.
+            words = shlex.split(re.sub(r"\$\{\{.*?\}\}", "EXPR", statement))
+            argv = without_assignments(words)
+            if argv[:1] == ["env"]:
+                argv = without_assignments(argv[1:])
+            if argv:
+                yield argv
+
+
 def _assert_fast_shard_prune_order(steps: list[dict]) -> None:
-    def step_running(command: str) -> int:
+    commands = [
+        (index, argv)
+        for index, step in enumerate(steps)
+        for argv in _fast_shard_commands(step.get("run", ""))
+    ]
+
+    def step_running(command: str, *, exact: bool = False) -> int:
         expected = command.split()
-        for index, step in enumerate(steps):
-            for _, statement in iter_shell_commands(step.get("run", "")):
-                # The watchdog duration is one argument after Actions expands it.
-                argv = re.sub(r"\$\{\{.*?\}\}", "EXPR", statement).split()
-                while argv and re.match(r"^[A-Za-z_][A-Za-z_0-9]*=", argv[0]):
-                    argv.pop(0)
+        for index, argv in commands:
+            if command == "python -m pytest":
                 # Both pytest invocations run under timeout and stdbuf.
                 if argv[:4] == ["timeout", "-s", "INT", "-k"]:
                     argv = argv[6:]
                 if argv[:2] == ["stdbuf", "-oL"]:
                     argv = argv[2:]
-                if argv[:len(expected)] == expected:
-                    return index
+            if (argv if exact else argv[:len(expected)]) == expected:
+                return index
         pytest.fail(f"Missing fast shard command: {command}")
 
     sync = step_running("uv sync --frozen")
-    prune = step_running("uv cache prune")
+    prune = step_running("uv cache prune", exact=True)
     collect = step_running("python3 tools/skip-guard.py --emit-manifest")
     run = step_running("python -m pytest")
     assert sync < prune < min(collect, run), "Prune after sync and before collection and pytest"
@@ -18816,6 +18850,11 @@ def test_fast_shard_prune_requires_a_command_in_the_setup_window():
     collect = {"run": "python3 tools/skip-guard.py --emit-manifest"}
     run = {"run": "python -m pytest tests/"}
     _assert_fast_shard_prune_order([sync, prune, collect, run])
+    for valid in (
+        "env UV_LOCK_TIMEOUT=10 uv cache prune",
+        'OTHER=1 env UV_LOCK_TIMEOUT=10 "uv" cache prune # reclaim space',
+    ):
+        _assert_fast_shard_prune_order([sync, {"run": valid}, collect, run])
     for separator in ("\n", "&&", "||", ";", "|"):
         joined = {"run": f"check {separator} OTHER=1 {prune['run']}"}
         _assert_fast_shard_prune_order([sync, joined, collect, run])
@@ -18824,6 +18863,12 @@ def test_fast_shard_prune_requires_a_command_in_the_setup_window():
         '"uv cache prune"',
         'echo "uv cache prune"',
         "UV_LOCK_TIMEOUT=10 echo uv cache prune",
+        'UV_LOCK_TIMEOUT=10 "echo" uv cache prune',
+        "UV_LOCK_TIMEOUT=10 uv cache prune --help",
+        r"echo x \; uv cache prune",
+        'echo ";" uv cache prune',
+        "cat <<EOF\nuv cache prune\nEOF",
+        'echo "start\nuv cache prune\nend"',
     ):
         with pytest.raises(pytest.fail.Exception, match="Missing fast shard command: uv cache prune"):
             _assert_fast_shard_prune_order([sync, {"run": decoy}, collect, run])
