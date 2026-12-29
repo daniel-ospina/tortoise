@@ -1651,6 +1651,64 @@ def test_17669_r2_hashless_override_is_not_masked_by_positional_hash(sdk):
         sdk._ingest({"points": [{"content": "Berry", "pointKind": "observation"}]})
 
 
+@pytest.mark.parametrize("flag", [True, None, False])
+def test_17669_r3_operator_mint_only_reserves_a_plain_point_key(sdk, flag):
+    sdk._create_point("observation", "Berry", id="dead", status="retracted")
+    bundle = {"points": [
+        {"id": "op", "kind": "observation", "content": "Apple", "key": "K",
+         "is_operator": flag, "op_type": "IMPL"},
+        {"content": "Berry", "pointKind": "observation", "key": "K"},
+    ]}
+    if flag is False:
+        result = sdk._ingest(bundle, promotion_policy="auto")
+        assert result["ids"]["points"] == ["op", "op"]
+    else:
+        with pytest.raises(BundleValidationError, match=r"points\[1\].*terminal point 'dead'"):
+            sdk._ingest(bundle, promotion_policy="auto")
+        assert not _points_with_key(sdk, "K")
+    assert not sdk._get_point("dead").get("batch_id")
+
+
+def test_17669_r3_terminal_operator_mint_does_not_reserve_content(sdk):
+    result = sdk._ingest({"points": [
+        {"id": "op", "kind": "observation", "content": "Apple", "status": "retracted",
+         "props": {"is_operator": True, "op_type": "IMPL"}},
+        {"id": "plain", "content": "Apple", "pointKind": "observation"},
+    ]}, promotion_policy="auto")
+    assert result["ids"]["points"] == ["op", "plain"]
+
+
+@pytest.mark.parametrize("by_key", [True, False])
+def test_17669_r3_content_move_exposes_hashless_terminal(sdk, by_key):
+    sdk._create_point("observation", "Apple", id="live", key="K")
+    sdk._create_point("observation", "Apple", id="dead", status="retracted", dedup=False)
+    sdk._get_proj().g.query("MATCH (n:Point {id:'dead'}) SET n.content_hash = NULL")
+    first = {"kind": "observation", "content": "Move" if by_key else "Apple",
+             "props": {"props": {"content": "Peach"}}}
+    if by_key:
+        first["key"] = "K"
+    with pytest.raises(BundleValidationError, match=r"points\[1\].*terminal point 'dead'"):
+        sdk._ingest({"points": [
+            first,
+            {"content": "Apple", "pointKind": "observation"},
+        ]}, promotion_policy="auto")
+    assert sdk._get_point("live")["content"] == "Apple"
+    assert not sdk._get_proj().g.query(
+        "MATCH (n:Point) WHERE n.batch_id IS NOT NULL RETURN n.id").result_set
+
+
+def test_17669_r3_adoption_of_nested_key_on_keyless_holder(sdk):
+    sdk._create_point("observation", "Apple", id="live")
+    sdk._create_point("observation", "Berry", id="dead", status="retracted")
+    result = sdk._ingest({"points": [
+        {"kind": "observation", "content": "Apple", "props": {"props": {"key": "K"}}},
+        {"content": "Berry", "pointKind": "observation", "key": "K"},
+    ]}, promotion_policy="auto")
+    assert result["ids"]["points"] == ["live", "live"]
+    assert _points_with_key(sdk, "K", "observation") == ["live"]
+    assert not sdk._get_point("dead").get("batch_id")
+
+
 @pytest.mark.parametrize("outdated", [False, True])
 def test_17669_alias_fold_does_not_reserve_a_key_the_holder_rejects(sdk, outdated):
     alias = "Retry ceiling for external requests stays under half a minute"

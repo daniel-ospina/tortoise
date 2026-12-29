@@ -12244,6 +12244,11 @@ def _point_dedup_kind(kind: str, stored_kind: object) -> str | None:
     return lookup
 
 
+def _plain_point(flag: object, op_type: object) -> bool:
+    """Mirror _dedup_match_clauses for ordinary points and legacy rows."""
+    return flag is False or (flag is None and op_type is None)
+
+
 class _PointKeyReplay:
     """Per-item decisions from the ordered point replay used by terminal validation."""
 
@@ -49645,6 +49650,13 @@ class TortoiseSDK:
             _no_exact_match = _mints and (
                 j in key_replay.changed_content or (pkind, _content_id) not in minted_content)
             _mints_here = _no_exact_match and j not in key_replay.content_fold_keys
+            if _mints_here:
+                # A new operator cannot hold a dedup identity for later items.
+                # The mint defaults an absent flag to False, preserving explicit null.
+                declared, flag = _item_prop_at_depth(pitem, "is_operator", 1)
+                _, op_type = _item_prop_at_depth(pitem, "op_type", 1)
+                if not _plain_point(flag if declared else False, op_type):
+                    continue
             _key_writes_here = False
             if (_has_pkey and mkind is not None
                     and key_replay.content_fold_keys.get(j, True)):
@@ -50385,10 +50397,6 @@ class TortoiseSDK:
                 if str(_rst or "").strip().lower() in _TERMINAL_STATUSES or bool(_rout):
                     terminal_point_ids.add(_pid)
 
-        def _plain_point(flag: object, op_type: object) -> bool:
-            # Same predicate as _dedup_match_clauses, including legacy rows.
-            return flag is False or (flag is None and op_type is None)
-
         operator_fields: dict[tuple[str, Any], tuple[Any, Any]] = {}
         non_op_sibling_rows: list[tuple[Any, ...]] = []
         terminal_rows: set[tuple[str, int]] = set()
@@ -50512,17 +50520,24 @@ class TortoiseSDK:
             new_sk: str | None,
             new_ch: str | None,
             new_has_hash: bool,
+            *,
+            key_supplied: bool = False,
         ) -> None:
             prev = node_state.get(token)
             if prev is not None:
-                old_kind, old_sk, old_ch, _old_hh = prev
-                # Normal adoption is already simulated by the terminal guard.
-                # A key leaving its old scope invalidates that snapshot.
-                if old_kind != new_kind or (old_sk and old_sk != new_sk):
+                old_kind, old_sk, old_ch, old_hh = prev
+                # The guard already models adoption of a lookup key across
+                # duplicate holders. A key supplied only to update_point is
+                # invisible to that check and must come from replay.
+                key_moved = old_kind != new_kind or (
+                    old_sk != new_sk and (old_sk is not None or not key_supplied)
+                )
+                if key_moved or old_ch != new_ch or old_hh != new_has_hash:
                     if old_kind is not None and old_ch is not None:
                         changed_content.add((old_kind, old_ch))
                     if new_kind is not None and new_ch is not None:
                         changed_content.add((new_kind, new_ch))
+                if key_moved:
                     if old_kind is not None and old_sk:
                         moved_keys.add((old_kind, _key_seek_term(old_sk)))
                     # A fold can adopt a key and change kind in one update.
@@ -50805,7 +50820,8 @@ class TortoiseSDK:
                         or new_has_hash != cur_has_hash
                     ):
                         _set_node_state(
-                            target_tok, new_kind, new_sk, new_ch, new_has_hash
+                            target_tok, new_kind, new_sk, new_ch, new_has_hash,
+                            key_supplied=_has_k,
                         )
                     para = node_paraphrase.get(target_tok)
                     if para is not None:
@@ -51648,7 +51664,7 @@ class TortoiseSDK:
                     or any(isinstance(layer, dict) and ("is_operator" in layer or "op_type" in layer)
                            for layer in (p_item, nested, update))
                     or (isinstance(update, dict) and any(
-                        k in update for k in ("key", "pointKind", *kind_alias_spellings())))
+                        k in update for k in ("key", "content", "pointKind", *kind_alias_spellings())))
                 ):
                     replay_through = len(points) - 1
                     break
