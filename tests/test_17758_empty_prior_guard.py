@@ -259,6 +259,24 @@ def test_search_graph_ignores_failed_queries_and_failed_entity_fold(monkeypatch)
     assert res_flaky["queries_run"] >= 10
     assert not res_flaky.get("empty_on_nonempty_graph"), res_flaky
 
+    # Arm A2: >=10 empty successes with ONE late query failure (call 11).
+    # Removing `and _failed_queries == 0` / `and not failed_keys` must RED here.
+    calls_partial = {"n": 0}
+
+    def _one_late_failure(*_args, **_kwargs):
+        calls_partial["n"] += 1
+        if calls_partial["n"] == 11:
+            raise RuntimeError("single late query failure")
+        return []
+
+    sdk_partial = _EmptySearchSDK()
+    sdk_partial._tortoise_fts_query = _one_late_failure
+    res_partial = v2.search_graph(sdk_partial, _twelve_query_embed_list(), "Strategy review", max_queries=40)
+    assert sum(res_partial["query_coverage"]["ran"].values()) >= v2._EMPTY_PRIOR_GUARD_MIN_QUERIES, res_partial
+    assert sum(res_partial["query_coverage"]["failed"].values()) == 1, res_partial
+    assert len(res_partial["query_results"]["failed"]) == 1, res_partial
+    assert not res_partial.get("empty_on_nonempty_graph"), res_partial
+
     # Arm B: 12 completed queries where raw `results["entities"]` was non-empty
     # and `_current_entity_priors` raised leaving folded `entities == []`.
     sdk_fold = _EmptySearchSDK()
