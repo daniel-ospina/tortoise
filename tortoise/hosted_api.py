@@ -5247,17 +5247,14 @@ async def _run_capture_bounded(slot, fn, /, *args, attempt=None, **kwargs):
             # A raise inside submit() proves nothing about the queued work
             # item, so its outcome is refusal and submit() is not called again.
             _handoff_done = True
-    if _interrupted is not None:
-        # #17748 review P2: an ARMED worker is guaranteed to run extraction,
-        # so the slot must be handed off BEFORE the interruption escapes. Left
-        # unbound, the completion boundary reads `never_ran` on a worker that
-        # is about to extract and marks the session retryable — the repost
-        # then extracts a second time.
-        if slot is not None and _submitted:
-            slot.hand_off()
-            slot.mark_worker_bound()
-            slot.hold_until(cfut)
-            cfut.add_done_callback(slot.worker_done)
+    # #17748 review P2: an ARMED worker is guaranteed to run extraction, so an
+    # interruption must NOT short-circuit the handoff below. The slot has to be
+    # bound (left unbound, the completion boundary reads `never_ran` on a worker
+    # that is about to extract and marks the session retryable), and the
+    # worker-deadline watchdog has to be armed (else a stalled extraction pins
+    # the slot for the life of the process). Only a REFUSED submission has
+    # nothing to hand off.
+    if _interrupted is not None and not _submitted:
         raise _interrupted
     # #16893 review P1: True when `_expire_slot` CANCELLED a still-queued future
     # (its worker never started). `asyncio.wrap_future` surfaces that as a
@@ -5312,6 +5309,26 @@ async def _run_capture_bounded(slot, fn, /, *args, attempt=None, **kwargs):
                         _lp.call_soon_threadsafe(_h.cancel)
 
             cfut.add_done_callback(_cancel_deadline_handle)
+    if _interrupted is not None:
+        # The await below never happens, so keep the attempt's completion
+        # boundary open until the armed worker settles: a queued future
+        # cancelled before its worker starts must still be recorded the way
+        # the CancelledError arm below records it, or the boundary reads
+        # `clear` for a session nothing ever extracted.
+        if attempt is not None:
+            async def _watch_armed(fut=cfut, att=attempt):
+                try:
+                    return await asyncio.wrap_future(fut)
+                except BaseException as exc:
+                    if (isinstance(exc, asyncio.CancelledError)
+                            or fut.cancelled()):
+                        att.mark_cancelled_before_execution()
+                    raise
+
+            attempt.bind_task(
+                asyncio.get_running_loop().create_task(_watch_armed()),
+                role="task")
+        raise _interrupted
     try:
         return await asyncio.wrap_future(cfut)
     except asyncio.CancelledError:
