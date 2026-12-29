@@ -244,8 +244,11 @@ def test_16614_record_lexical_rpc_dispatch_parity_and_fail_closed_fallback(
     monkeypatch.setattr(record_serve, "open_record", lambda *a, **k: happy_conn)
     monkeypatch.setattr(record_projection, "scope_connection", lambda conn, org_id: conn.cursor_obj)
     assert rl.text_search(scope, "point", "dhow charter", 5) == [("p1", 0.75)]
-    assert len(happy_conn.cursor_obj.executed) == 1
-    assert "record_lexical_search_point" in happy_conn.cursor_obj.executed[0][0]
+    exact, expanded = happy_conn.cursor_obj.executed
+    assert "record_lexical_search_point" in exact[0]
+    assert expanded[0] == exact[0]
+    assert exact[1][2] is None
+    assert set(expanded[1][2]) == {"dhow", "charter"}
     assert happy_conn.rollbacks == 0
 
     # 2b. Invariant 5: 42883 UndefinedFunction on our RPC rolls back, re-scopes, and falls back
