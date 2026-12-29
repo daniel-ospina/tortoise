@@ -14022,7 +14022,8 @@ def _deferral_reason(body) -> str | None:
 
 def _record_backlog_deferral(*, session_id: str, harness: str | None,
                              file_path, turns, reason: str,
-                             estimate=None, destination=None, turn_digest=None, import_key=None) -> bool:
+                             estimate=None, destination=None, turn_digest=None,
+                             import_key=None, import_source=None) -> bool:
     """Record ONE deferral in the saved-backlog ledger.
 
     The single writer for every deferral site, so the probe filter and the
@@ -14059,7 +14060,7 @@ def _record_backlog_deferral(*, session_id: str, harness: str | None,
         with lock:
             return capture_backlog.record_not_processed(
                 session_id=session_id, harness=harness, destination=destination, turn_digest=turn_digest,
-                import_key=import_key,
+                import_key=import_key, import_source=import_source,
                 file=str(file_path) if file_path else None,
                 turns=turn_count, estimate=estimate, reason=reason,
                 recorded_at=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()))
@@ -14145,7 +14146,7 @@ def _reconcile_pi_backlog(root=None) -> None:
                 if prior_key and prior_key != key:
                     continue
                 if not prior_key and not capture_backlog.legacy_pi_matches(
-                        prior, (Path(path), meta.get("turns_count"))):
+                        prior, (Path(path), meta.get("import_turns", meta.get("turns_count")))):
                     continue
             if prior.get("status") != capture_backlog.STATUS_PROCESSED:
                 if receipt.get("confirmed") == "filed" or _import_completed(sid, key):
@@ -14805,9 +14806,12 @@ def _cmd_sessions_import(args) -> int:
         pi_dests = [dest]
         digest = content_digest(turns)
         pi_key = capture_backlog.pi_import_key(session_id, dest, digest)
-        pi_scope = {"destination": dest, "turn_digest": digest, "import_key": pi_key}
+        # Legacy rows identify the source by its original count. The digest
+        # and price still describe only the window actually uploaded.
+        pi_source = (file_path.absolute(), parsed_total)
+        pi_scope = {"destination": dest, "turn_digest": digest, "import_key": pi_key,
+                    "import_source": pi_source}
         pi_keys.add(pi_key)
-        pi_source = (file_path.absolute(), len(turns))
         # Pi lets the first credential adopt an org-less filing captured
         # before configuration. Its key cannot match another bound credential.
         if not dest.get("org_id"):
@@ -14821,9 +14825,9 @@ def _cmd_sessions_import(args) -> int:
         spool_dest = _pi_backlog_destination(meta)
         deferred = (isinstance(meta.get("backlog_receipt"), dict)
                     and _deferral_reason(_pi_filing(meta)["backlog_receipt"]))
-        spool_pending = (spool_dest and meta.get("content_digest") == digest
-                         and capture_backlog.pi_import_key(session_id, spool_dest, digest) in pi_keys
-                         and (outcome_unrecorded(meta) or deferred))
+        spool_matches = (spool_dest and meta.get("content_digest") == digest
+                         and capture_backlog.pi_import_key(session_id, spool_dest, digest) in pi_keys)
+        spool_pending = spool_matches and (outcome_unrecorded(meta) or deferred)
         record = capture_backlog.pi_record(session_id)
         spool_turns = None
         if (isinstance(meta.get("backlog_receipt"), dict)
@@ -14831,6 +14835,15 @@ def _cmd_sessions_import(args) -> int:
             spool_turns = read_spool_turns(spool_dir(), session_id)
             if spool_turns and content_digest(spool_turns) != meta.get("content_digest"):
                 spool_turns = None
+        # A successful extraction can cover an earlier prefix. A moved
+        # file must reproduce the exact window for --process to accept it.
+        pi_path_keys = pi_keys.copy()
+        # Compare against the source observed BEFORE the POST. A newer
+        # retry may move the file and complete pickup while we wait.
+        pi_spool_path = _pi_transcript(meta) if spool_matches else None
+        pi_prior_source = (pi_spool_path, meta.get("import_turns"))
+        pi_offer_path = (record.get("file") if capture_backlog.pi_record_key(record) in pi_path_keys
+                         else pi_spool_path)
         for candidate in pi_dests:
             covered = capture_backlog.pi_covered_key(session_id, record, candidate, turns)
             if covered:
@@ -14868,6 +14881,7 @@ def _cmd_sessions_import(args) -> int:
             print(f"Could not record pending Pi extraction: {exc}", file=_sys.stderr)
             return 1
         if message:
+            _refresh_pi_path(spool_dir())
             print(message, file=_sys.stderr)
         return 0
 
@@ -14882,6 +14896,20 @@ def _cmd_sessions_import(args) -> int:
             return True
         _reconcile_pi_backlog(root)
         return capture_backlog.pi_receipt_absorbed(filing)
+
+    def _refresh_pi_path(root) -> None:
+        # If the drain hasn't filed yet, there is no ledger path to update.
+        if spool_matches:
+            from tortoise.capture_spool import _refresh_pi_source
+
+            with contextlib.suppress(OSError):
+                _refresh_pi_source(root, meta, str(file_path.absolute()), parsed_total)
+        # Pick up a filed receipt first. An unrelated parked receipt need
+        # not be absorbed to refresh an exact match in the ledger.
+        _collect_pi_filing(root)
+        with contextlib.suppress(OSError):
+            capture_backlog.refresh_pi_path(session_id, pi_path_keys, file_path.absolute(),
+                                            observed_path=pi_offer_path)
 
     def _defer_import(reason: str) -> int:
         if pi_key and not _collect_pi_filing(spool_dir()):
@@ -14992,6 +15020,8 @@ def _cmd_sessions_import(args) -> int:
                 session_id=session_id,
                 turns=spool_turns,
                 import_transcript_path=str(file_path.absolute()) if pi_key else None,
+                import_turns=parsed_total if pi_key else None,
+                import_prior_source=pi_prior_source if pi_key else None,
                 source=file_path.stem,
                 machine_id=sanitize_attribution_field(
                     derive_machine_id(), max_length=256) or "",
@@ -15014,7 +15044,7 @@ def _cmd_sessions_import(args) -> int:
             already_filed = bool(meta.get("filed_key")) and \
                 meta.get("filed_key") == meta.get("capture_key")
             if pi_key and already_filed:
-                capture_backlog.refresh_pi_path(session_id, pi_keys, file_path.absolute())
+                _refresh_pi_path(root)
             if _terminal_marker(meta) is not None:
                 # #7708: a previous permanent refusal is terminal and the entry
                 # is KEPT but never retried, so telling the operator to run a

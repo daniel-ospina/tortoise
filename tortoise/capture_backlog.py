@@ -375,7 +375,8 @@ def record_not_processed(*, session_id: str, harness: str | None = None,
                          file: str | None = None, turns: int = 0,
                          estimate: int | None = 0, reason: str | None = None,
                          destination: dict | None = None, turn_digest: str | None = None,
-                         import_key: str | None = None, recorded_at: str | None = None) -> bool:
+                         import_key: str | None = None, import_source: tuple[Path, int] | None = None,
+                         recorded_at: str | None = None) -> bool:
     """Record that ``session_id`` was captured STORE-ONLY — never extracted.
 
     Called on a store-only receipt, including a Pi receipt picked up from
@@ -401,7 +402,8 @@ def record_not_processed(*, session_id: str, harness: str | None = None,
             key = pi_record_key(existing)
             if key and key != import_key:
                 return False
-            if not key and file and not legacy_pi_matches(existing, (Path(file).absolute(), turns)):
+            if not key and file and not legacy_pi_matches(
+                    existing, import_source or (Path(file).absolute(), turns)):
                 return False
         # Never attach a new project's transcript to an older frozen route.
         frozen = (existing or {}).get("destination")
@@ -452,10 +454,8 @@ def pi_record(session_id: str) -> dict:
 def legacy_pi_matches(record: dict, source: tuple[Path, int]) -> bool:
     # Before scoped receipts, the transcript path and turn count were the
     # only local evidence of which Pi upload a ledger entry represented.
-    if not record.get("file"):
-        return True
     path, count = source
-    return (Path(record["file"]).absolute() == path
+    return ((not record.get("file") or Path(record["file"]).absolute() == path)
             and (not record.get("turns") or record["turns"] == count))
 
 
@@ -509,12 +509,14 @@ def pi_covered_key(session_id: str, record: dict, destination: dict,
     return key
 
 
-def refresh_pi_path(session_id: str, import_keys: set[str], transcript: Path) -> None:
+def refresh_pi_path(session_id: str, import_keys: set[str], transcript: Path,
+                    *, observed_path: str | None) -> None:
     """An absorbed filing will not be drained again to recover a moved file."""
     with pi_receipt_lock():
         record = pi_record(session_id)
         if (record.get("status") == STATUS_NOT_PROCESSED
                 and pi_record_key(record) in import_keys
+                and record.get("file") == observed_path
                 and record.get("file") != str(transcript)):
             _write_json(_existing_path(session_id), {**record, "file": str(transcript)})
 

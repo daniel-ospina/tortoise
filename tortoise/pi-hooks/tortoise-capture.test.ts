@@ -12354,3 +12354,19 @@ test("#17470 a confirmation read cannot settle a different snapshot", async () =
   assert.equal(readSpoolEntry(dir, sid)?.turns_count, SPOOL_TURNS.length + 1);
   assert.equal(readSpoolEntry(dir, sid)?.backlog_receipt, undefined);
 });
+
+test("#17470 Pi counts and evicts the manual source with its filing", async () => {
+  const dir = tmpSpool();
+  const sid = "moved";
+  writeSpoolEntry(dir, snapshot(sid));
+  const before = spoolEntryBytes(dir, sid);
+  const source = join(dir, "entries", `${entryKey(sid)}.pi-source.json`);
+  writeFileSync(source, JSON.stringify({ transcript_path: join(dir, "moved.jsonl") }));
+  assert.equal(spoolEntryBytes(dir, sid), before + statSync(source).size);
+  const body = { extraction_mode: "no-provider" };
+  await flushSpool(TEST_CFG, { dir, fetchImpl: recordingServer(body).fetchImpl });
+  assert.deepEqual(readSpoolEntry(dir, sid)?.backlog_receipt, body);
+  assert.ok(existsSync(source));
+  pruneSpool(dir, null, { maxEntries: 1, maxTotalBytes: 1, maxEntryBytes: 1 << 20 });
+  assert.equal(existsSync(source), false);
+});

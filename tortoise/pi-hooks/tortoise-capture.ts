@@ -2714,6 +2714,11 @@ function metaPathFor(dir: string, sessionId: string): string {
 function logPathFor(dir: string, sessionId: string): string {
   return join(entriesDir(dir), `${entryKey(sessionId)}.turns.jsonl`);
 }
+// Python may move an import source while either leg is filing. The
+// source override belongs to this entry for accounting and eviction.
+function piSourcePathFor(dir: string, sessionId: string): string {
+  return join(entriesDir(dir), `${entryKey(sessionId)}.pi-source.json`);
+}
 function discardPath(dir: string): string {
   return join(dir, "discarded.jsonl");
 }
@@ -3149,6 +3154,7 @@ function unreadableEntryBytes(dir: string, stems: string[]): number {
   for (const stem of stems) {
     total += fileSize(join(root, `${stem}.meta.json`));
     total += fileSize(join(root, `${stem}.turns.jsonl`));
+    total += fileSize(join(root, `${stem}.pi-source.json`));
   }
   return total;
 }
@@ -3156,7 +3162,7 @@ function unreadableEntryBytes(dir: string, stems: string[]): number {
 /** Size on disk of one spool entry (meta + turn log). */
 export function spoolEntryBytes(dir: string, sessionId: string): number {
   let total = 0;
-  for (const path of [metaPathFor(dir, sessionId), logPathFor(dir, sessionId)]) {
+  for (const path of [metaPathFor(dir, sessionId), logPathFor(dir, sessionId), piSourcePathFor(dir, sessionId)]) {
     try {
       total += statSync(path).size;
     } catch {
@@ -3674,7 +3680,7 @@ export function recordRefusal(
 }
 
 function removeEntryFiles(dir: string, sessionId: string): void {
-  for (const path of [metaPathFor(dir, sessionId), logPathFor(dir, sessionId)]) {
+  for (const path of [metaPathFor(dir, sessionId), logPathFor(dir, sessionId), piSourcePathFor(dir, sessionId)]) {
     try {
       unlinkSync(path);
     } catch {

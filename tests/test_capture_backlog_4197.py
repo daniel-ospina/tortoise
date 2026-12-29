@@ -2999,3 +2999,247 @@ def test_pi_moved_filed_transcript_requires_matching_scope(places, monkeypatch):
         assert main.main(["sessions", "import", "--harness", "pi", "--file", str(moved),
                           "--session-id", snap.session_id]) == 1
     assert backlog.summary()["not_processed"][0]["file"] == str(original)
+
+
+@pytest.mark.parametrize("outcome", ["extracted", "store-only", "timeout", "dedup"])
+def test_pi_explicit_window_preserves_legacy_offer(places, monkeypatch, outcome):
+    from urllib.error import URLError
+
+    from tortoise import capture_spool as spool
+
+    home, _ = places
+    sid = "legacy-window"
+    path = _transcript(home, turns=500)
+    assert backlog.record_not_processed(session_id=sid, harness="pi", file=str(path),
+                                        turns=500, estimate=1500, reason="no-provider")
+    original, = backlog.sessions()
+    command = ["sessions", "import", "--harness", "pi", "--file", str(path), "--session-id", sid]
+    if outcome == "dedup":
+        # An older parked retry can have identical final turns. Prepending
+        # a turn changes the source count without changing the upload.
+        with mock.patch("urllib.request.urlopen", side_effect=URLError("timeout")):
+            assert main.main(command) == 1
+        path.write_text(path.read_text().splitlines()[1] + "\n" + path.read_text())
+    else:
+        _transcript(home, turns=501)
+    parked = outcome in ("timeout", "dedup")
+    body = (_extracted_body if outcome == "extracted" else _store_only_body)(sid, 500)
+    posted = []
+
+    def upload(payload):
+        posted.append(payload)
+        if parked:
+            raise URLError("timeout")
+        return body
+
+    with mock.patch("urllib.request.urlopen", _posting(upload)[0]):
+        assert main.main(command) == int(parked)
+    assert len(posted) == 1
+    assert len(posted[0]["conversation"]) == 500
+    first = 0 if outcome == "dedup" else 1
+    assert posted[0]["conversation"][0]["content"] == f"saved turn {first} with content"
+    if parked:
+        monkeypatch.setattr(main, "_session_post", lambda *_: lambda p: spool.PostOutcome(
+            ok=True, status=200, body=body))
+        assert main.main(["session", "drain"]) == 0
+        assert spool.read_spool_meta(spool.spool_dir(), sid)["backlog_receipt"]
+    assert backlog.sessions() == [original]
+    if outcome == "extracted":
+        # A matching explicit import must still retire the legacy offer.
+        _transcript(home, turns=500)
+        urlopen, sent = _posting(lambda p: body)
+        with mock.patch("urllib.request.urlopen", urlopen):
+            assert main.main(command) == 0
+        assert len(sent) == 1
+        assert backlog.sessions()[0]["status"] == backlog.STATUS_PROCESSED
+
+
+def test_pi_moved_retry_serializes_with_drain(places, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+    from urllib.error import URLError
+
+    from tortoise import capture_spool as spool
+
+    home, _ = places
+    root, snap, path = _pi_spool(home, monkeypatch, None)
+    moved = path.rename(home / "moved.jsonl")
+    writing, resume, filed = Event(), Event(), Event()
+    write = spool._atomic_write
+    filings = []
+
+    def pause_move(target, text):
+        if "moved.jsonl" in text and "filed_key" not in text:
+            writing.set()
+            assert resume.wait(10)
+        write(target, text)
+        if target == spool._meta_path(root, snap.session_id) and "filed_key" in text:
+            filed.set()
+
+    def post(payload):
+        filings.append(payload)
+        return spool.PostOutcome(ok=True, status=200, body=_store_only_body(snap.session_id))
+
+    monkeypatch.setattr(main, "_session_post", lambda *_: post)
+    with mock.patch.object(spool, "_atomic_write", pause_move), \
+            mock.patch("urllib.request.urlopen", side_effect=URLError("timeout")), ThreadPoolExecutor(2) as pool:
+        retry = pool.submit(main.main, ["sessions", "import", "--harness", "pi",
+                                        "--file", str(moved), "--session-id", snap.session_id])
+        try:
+            assert writing.wait(10)
+            drain = pool.submit(main.main, ["session", "drain"])
+            # The drain has committed its receipt while the move is paused.
+            assert filed.wait(10)
+        finally:
+            resume.set()
+        assert retry.result(timeout=10) == 1
+        assert drain.result(timeout=10) == 0
+    meta = spool.read_spool_meta(root, snap.session_id)
+    assert meta.get("filed_key") == meta["capture_key"]
+    assert meta["backlog_receipt"]["extraction_mode"] == "no-provider"
+    assert meta["transcript_path"] == str(moved)
+    assert backlog.summary()["not_processed"][0]["file"] == str(moved)
+    assert main.main(["session", "drain"]) == 0
+    assert len(filings) == 1
+
+
+@pytest.mark.parametrize("result", [
+    {"status": "accepted", "extraction_outcome": "unknown"},
+    {"extraction_mode": "replayed", "extracted": 0},
+], ids=["queued", "replayed"])
+@pytest.mark.parametrize("stage", ["ledger", "filed", "undelivered"])
+def test_pi_moved_unconfirmed_retry_stays_processable(places, monkeypatch, result, stage):
+    from tortoise import capture_spool as spool
+
+    home, _ = places
+    receipt = None if stage == "undelivered" else {"extraction_mode": "no-provider"}
+    root, snap, path = _pi_spool(home, monkeypatch, receipt)
+    if stage == "ledger":
+        assert main.main(["sessions", "backlog"]) == 0
+    moved = path.rename(home / "moved.jsonl")
+
+    def pending(payload):
+        if stage == "undelivered":
+            # Backoff changes while the import is in flight. The source
+            # and the window are unchanged, so the move still applies.
+            def unavailable(_):
+                return spool.PostOutcome(ok=False, status=503)
+
+            spool.flush_spool(root, unavailable, now=1, only_session_id=snap.session_id,
+                              destination_resolver=lambda *_: unavailable)
+            assert spool.read_spool_meta(root, snap.session_id)["attempts"] == 1
+        return {"session_id": snap.session_id, **result}
+
+    with mock.patch("urllib.request.urlopen", _posting(pending)[0]):
+        assert main.main(["sessions", "import", "--harness", "pi", "--file", str(moved),
+                          "--session-id", snap.session_id]) == 0
+    if stage == "undelivered":
+        assert not backlog.sessions()
+        monkeypatch.setattr(main, "_session_post", lambda *_: lambda p: spool.PostOutcome(
+            ok=True, status=200, body=_store_only_body(snap.session_id)))
+        assert main.main(["session", "drain"]) == 0
+    urlopen, posted = _posting(lambda p: _extracted_body(snap.session_id))
+    with mock.patch("urllib.request.urlopen", urlopen):
+        rc = main.main(["sessions", "backlog", "--process"])
+    assert (rc, len(posted)) == (0, 1)
+    assert posted[0]["conversation"] == snap.turns
+
+
+def test_pi_unconfirmed_growth_keeps_exact_transcript(places, monkeypatch):
+    home, _ = places
+    _, snap, path = _pi_spool(home, monkeypatch, {"extraction_mode": "no-provider"})
+    assert main.main(["sessions", "backlog"]) == 0
+    longer = _transcript(home, "longer.jsonl", turns=5)
+    queued = {"session_id": snap.session_id, "status": "accepted", "extraction_outcome": "unknown"}
+    with mock.patch("urllib.request.urlopen", _posting(lambda p: queued)[0]):
+        assert main.main(["sessions", "import", "--harness", "pi", "--file", str(longer),
+                          "--session-id", snap.session_id]) == 0
+    assert backlog.summary()["not_processed"][0]["file"] == str(path)
+
+
+def test_pi_moved_queued_retry_with_other_parked_filing(places, monkeypatch):
+    from urllib.error import URLError
+
+    from tortoise import capture_spool as spool
+
+    home, _ = places
+    _, snap, path = _pi_spool(home, monkeypatch, {"extraction_mode": "no-provider"})
+    cmd = ["sessions", "import", "--harness", "pi", "--session-id", snap.session_id, "--file"]
+    other = _transcript(home, "other.jsonl", turns=3)
+    with mock.patch("urllib.request.urlopen", side_effect=URLError("timeout")):
+        assert main.main([*cmd, str(other)]) == 1
+    monkeypatch.setattr(main, "_session_post", lambda *_: lambda p: spool.PostOutcome(
+        ok=True, status=200, body=_store_only_body(snap.session_id, 3)))
+    assert main.main(["session", "drain"]) == 0
+    moved = path.rename(home / "moved.jsonl")
+    queued = {"session_id": snap.session_id, "status": "accepted", "extraction_outcome": "unknown"}
+    with mock.patch("urllib.request.urlopen", _posting(lambda p: queued)[0]):
+        assert main.main([*cmd, str(moved)]) == 0
+    urlopen, posted = _posting(lambda p: _extracted_body(snap.session_id))
+    with mock.patch("urllib.request.urlopen", urlopen):
+        rc = main.main(["sessions", "backlog", "--process"])
+    assert (rc, len(posted)) == (0, 1)
+    assert posted[0]["conversation"] == snap.turns
+
+
+def test_pi_source_update_belongs_to_one_snapshot(places, monkeypatch):
+    from tortoise import capture_spool as spool
+
+    home, _ = places
+    root, snap, path = _pi_spool(home, monkeypatch, None)
+    sid = snap.session_id
+    original = spool.read_spool_meta(root, sid)
+    size = spool._entry_bytes(root, sid)
+    snap.import_transcript_path = str(path.rename(home / "moved.jsonl"))
+    spool.write_spool_entry(root, snap)
+    source = spool._pi_source_path(root, sid)
+    assert spool._entry_bytes(root, sid) == size + source.stat().st_size
+    # A slower retry that observed the old path cannot undo a newer move.
+    spool._refresh_pi_source(root, original, str(home / "stale.jsonl"), 4)
+    assert spool.read_spool_meta(root, sid)["transcript_path"] == snap.import_transcript_path
+    # A later live snapshot owns its own location, even for identical turns.
+    spool._write_meta(root, {**original, "updated_at": "2026-01-01T00:00:00Z"})
+    assert spool.read_spool_meta(root, sid)["transcript_path"] == str(path)
+    spool.remove_spool_entry(root, sid)
+    assert not source.exists()
+
+
+@pytest.mark.parametrize("timeout, empty", [(False, False), (True, False), (True, True)],
+                         ids=["queued", "timeout", "first-timeout"])
+def test_pi_delayed_retry_preserves_newer_move(places, monkeypatch, timeout, empty):
+    from urllib.error import URLError
+
+    from tortoise import capture_spool as spool
+
+    home, _ = places
+    root, snap, original = _pi_spool(home, monkeypatch, None)
+    sid = snap.session_id
+    if empty:
+        spool.remove_spool_entry(root, sid)
+    moved = original.rename(home / "moved.jsonl")
+    newer = home / "newer.jsonl"
+    cmd = ["sessions", "import", "--harness", "pi", "--session-id", sid, "--file"]
+    queued = {"session_id": sid, "status": "accepted", "extraction_outcome": "unknown"}
+    monkeypatch.setattr(main, "_session_post", lambda *_: lambda p: spool.PostOutcome(
+        ok=True, status=200, body=_store_only_body(sid)))
+
+    def move_again(payload):
+        moved.rename(newer)
+        response = URLError("timeout") if empty else _posting(lambda p: queued)[0]
+        with mock.patch("urllib.request.urlopen", side_effect=response):
+            assert main.main([*cmd, str(newer)]) == int(empty)
+        if timeout:
+            raise URLError("timeout")
+        assert main.main(["session", "drain"]) == 0
+        return queued
+
+    with mock.patch("urllib.request.urlopen", _posting(move_again)[0]):
+        assert main.main([*cmd, str(moved)]) == int(timeout)
+    if timeout:
+        assert main.main(["session", "drain"]) == 0
+    assert spool.read_spool_meta(root, sid)["transcript_path"] == str(newer)
+    assert backlog.pi_record(sid)["file"] == str(newer)
+    urlopen, posted = _posting(lambda p: _extracted_body(sid))
+    with mock.patch("urllib.request.urlopen", urlopen):
+        assert main.main(["sessions", "backlog", "--process"]) == 0
+    assert len(posted) == 1
