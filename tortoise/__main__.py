@@ -13871,6 +13871,74 @@ def _hook_run_json(harness: str, layout, root) -> dict | None:
     return out
 
 
+_TRANSCRIPT_OBSERVED_MAX_SESSIONS = 64
+
+
+def _transcript_observed_file(crumb_path: Path, harness: str) -> Path:
+    """Dot-prefixed per-harness sidecar holding latest successful transcript
+    ``observed_at_ns`` per session (invisible to ``*.json`` breadcrumb globs)."""
+    return crumb_path.parent / f".{harness}.observed"
+
+
+def _read_transcript_ok_ns_locked(
+    crumb_path: Path,
+    harness: str,
+    session_id: str,
+) -> int | None:
+    """Read a session's latest successful transcript timestamp under lock."""
+    import json as _json
+    obs_path = _transcript_observed_file(crumb_path, harness)
+    try:
+        data = _json.loads(obs_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    val = data.get(session_id)
+    if isinstance(val, int) and not isinstance(val, bool):
+        return val
+    return None
+
+
+def _record_transcript_ok_ns_locked(
+    crumb_path: Path,
+    harness: str,
+    session_id: str,
+    observed_at_ns: int,
+) -> None:
+    """Atomically advance a session's successful transcript watermark under lock."""
+    import contextlib
+    import json as _json
+    import os as _os
+    import threading as _threading
+    obs_path = _transcript_observed_file(crumb_path, harness)
+    try:
+        raw = _json.loads(obs_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        raw = {}
+    cleaned: dict[str, int] = {}
+    if isinstance(raw, dict):
+        for k, v in raw.items():
+            if isinstance(k, str) and isinstance(v, int) and not isinstance(v, bool):
+                cleaned[k] = v
+    prev = cleaned.get(session_id)
+    if prev is None or observed_at_ns > prev:
+        cleaned[session_id] = observed_at_ns
+    if len(cleaned) > _TRANSCRIPT_OBSERVED_MAX_SESSIONS:
+        newest = sorted(cleaned.items(), key=lambda kv: kv[1], reverse=True)
+        cleaned = dict(newest[:_TRANSCRIPT_OBSERVED_MAX_SESSIONS])
+    obs_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = obs_path.with_name(
+        f".{obs_path.name}.{_os.getpid()}.{_threading.get_ident()}.tmp"
+    )
+    try:
+        tmp.write_text(_json.dumps(cleaned, sort_keys=True), encoding="utf-8")
+        _os.replace(tmp, obs_path)
+    except OSError:
+        with contextlib.suppress(OSError):
+            tmp.unlink()
+
+
 def _record_capture_error(harness: str, detail: str,
                           session_id: str | None = None,
                           *, phase: str | None = None,
@@ -13935,6 +14003,10 @@ def _record_capture_error(harness: str, detail: str,
                     and existing_ns > incoming_ns
                 ):
                     return
+            if phase == "transcript" and isinstance(session_id, str) and session_id:
+                ok_ns = _read_transcript_ok_ns_locked(path, harness, session_id)
+                if ok_ns is not None and ok_ns > incoming_ns:
+                    return
             tmp = path.with_name(
                 f".{path.name}.{_os.getpid()}.{_threading.get_ident()}.tmp"
             )
@@ -13975,15 +14047,22 @@ def _mark_transcript_failure_recovered(
     import threading as _threading
     if not harness or not session_id or not capture_key:
         return
+    has_obs_ns = isinstance(observed_at_ns, int) and not isinstance(observed_at_ns, bool)
     try:
         path = _capture_error_file(harness)
-        if not path.exists():
+        if not path.exists() and not has_obs_ns:
             return
     except (OSError, RuntimeError):
         return
     try:
         from tortoise.hook_install import KIND_CAPTURE_FAILURE, breadcrumb_lock
         with breadcrumb_lock(harness):
+            if has_obs_ns:
+                _record_transcript_ok_ns_locked(
+                    path, harness, session_id, observed_at_ns
+                )
+            if not path.exists():
+                return
             record = _json.loads(path.read_text(encoding="utf-8"))
             if not isinstance(record, dict):
                 return

@@ -3310,3 +3310,80 @@ def test_spool_transcript_forwards_observed_at_ns_on_parse_failure(
     crumb = json.loads(crumb_path.read_text(encoding="utf-8"))
     assert crumb["session_id"] == "newer", crumb
     assert crumb["detail"] == "newer failure", crumb
+
+
+def test_delayed_parse_failure_cannot_resurrect_after_newer_successful_spool(
+        tmp_path, monkeypatch):
+    """#17757 Codex R6 P2: when no breadcrumb exists yet, a newer successful
+    spool records a per-session `observed_at_ns` watermark in
+    `.{harness}.observed` so a delayed parse failure for the same session
+    cannot resurrect a stale warning — while later genuine failures for that
+    session and older failures for a different session still record."""
+    from types import SimpleNamespace
+
+    import tortoise.__main__ as cli
+    import tortoise.capture_spool as spool
+    import tortoise.hook_install as hi
+    import tortoise.session_import as si
+
+    home = tmp_path / "home"
+    spool_root = tmp_path / "spool"
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.delenv("TORTOISE_IMPORT_RECEIPT_DIR", raising=False)
+    monkeypatch.setenv("TORTOISE_CAPTURE_SPOOL_DIR", str(spool_root))
+    monkeypatch.setattr(cli, "_project_routing_for_capture", lambda: None)
+    crumb_path = hi.breadcrumb_file("antigravity", hi.KIND_CAPTURE_FAILURE)
+
+    transcript = tmp_path / "recover-no-crumb.jsonl"
+    transcript.write_text("{malformed\n", encoding="utf-8")
+    real_parse = si.parse_transcript
+    other_session_old_ns = time.time_ns()
+
+    def _succeed_then_fail_old(path: str, harness: str) -> list[dict]:
+        time.sleep(0.01)
+        transcript.write_text(_antigravity_turns(("OK", "yes")), encoding="utf-8")
+        monkeypatch.setattr(si, "parse_transcript", real_parse)
+        try:
+            assert cli._cmd_session_spool(SimpleNamespace(
+                file=str(transcript), harness="antigravity", session_id="a", model=None
+            )) == 0
+        finally:
+            monkeypatch.setattr(si, "parse_transcript", _succeed_then_fail_old)
+        raise ValueError("old")
+
+    monkeypatch.setattr(si, "parse_transcript", _succeed_then_fail_old)
+    assert cli._cmd_session_spool(SimpleNamespace(
+        file=str(transcript), harness="antigravity", session_id="a", model=None
+    )) == 0
+    assert not crumb_path.exists(), (
+        "delayed failure resurrected a breadcrumb after a newer successful spool")
+
+    # Sidecar must not match `*.json` breadcrumb globs.
+    assert list(crumb_path.parent.glob("*.json")) == []
+
+    # Draining the repaired snapshot files cleanly with no lingering warning.
+    s = spool.flush_spool(
+        spool_root,
+        lambda _p: spool.PostOutcome(ok=True, status=200, body={"extracted": 1}),
+        now=time.time() * 1000.0 + 1_000_000.0,
+    )
+    assert s.filed == 1 and not crumb_path.exists()
+
+    # Cross-session isolation: an older failure for session "b" is NOT suppressed.
+    cli._record_capture_error(
+        "antigravity", "session b old failure",
+        session_id="b", phase="transcript", observed_at_ns=other_session_old_ns,
+    )
+    assert crumb_path.is_file()
+    b_crumb = json.loads(crumb_path.read_text(encoding="utf-8"))
+    assert b_crumb["session_id"] == "b", b_crumb
+
+    # Later genuine failure for session "a" still records.
+    time.sleep(0.01)
+    cli._record_capture_error(
+        "antigravity", "session a later failure",
+        session_id="a", phase="transcript",
+    )
+    a_crumb = json.loads(crumb_path.read_text(encoding="utf-8"))
+    assert a_crumb["session_id"] == "a", a_crumb
+    assert a_crumb["detail"] == "session a later failure", a_crumb
