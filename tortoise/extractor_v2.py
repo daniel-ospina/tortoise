@@ -6942,12 +6942,16 @@ def run_partial_gap_fill(model, narrative: str, embed_list: dict, *,
             "and any durable rule that generalises a claim — each with a verbatim "
             "source quote. Emit nothing when there is no gap.")
     cap = _stage_cap(_S2_S4_MAX_TOKENS)
+    repair_before_head = int((stats.get("recovery") or {}).get("repair") or 0)
     head_model = _GapCorrection(model, stats)
     head = _complete_parsed(head_model, system, user, max_tokens=cap,
                             stats=stats, seam="s4")
     # The shared parser unwraps a balanced object out of a torn envelope,
-    # which is a prefix of the review, not a complete one (#17701).
-    torn = not head_model.whole_object(head)
+    # which is a prefix of the review, not a complete one (#17701). A rung-3
+    # repair is content-preserving and IS complete.
+    repaired_head = (int((stats.get("recovery") or {}).get("repair") or 0)
+                     > repair_before_head)
+    torn = not repaired_head and not head_model.whole_object(head)
     if torn:
         stats["partial"] = True
         stats.setdefault("recovery", {}).pop("s4_out_tokens", None)
@@ -24512,6 +24516,7 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
     s2_classify_warnings: list[str] = []
     s2_assignments: dict = {}
     s2_classify_keys: list[set[str]] = []
+    s2_unclassified: int | None = None
 
     def classify_s2(*batches):
         """Classify shared items once. Only an untyped survivor gets its assignment."""
@@ -24581,20 +24586,21 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
         if recovered:
             added = proposal.review
             s2_assignments = proposed_assignments
-            # Keep usage for the whole pass. Stats describe the selected
-            # preview, not rejected prefix-only rows.
-            s2_classify_stats, s2_classify_warnings = _classify_union_stats(
-                s2_classify_stats, s2_assignments, s2_classify_warnings,
-                prefix_keys - preview_keys)
             gap_stage_stats["partial_retry"] = "recovered"
         else:
             gap_stage_stats["partial_retry"] = "incomplete"
             gap_stage_stats["partial"] = True
             gap_stage_stats["recovery"].pop("s4_out_tokens", None)
-            # The rejected preview never enters the union or payload.
-            s2_classify_stats, s2_classify_warnings = _classify_union_stats(
-                s2_classify_stats, s2_assignments, s2_classify_warnings,
-                preview_keys - prefix_keys)
+        # One classification pass covered both unions: its stats stay whole and
+        # consistent. The terminal census counts only the selected batch, and a
+        # dropped row's warning is not this run's warning.
+        dropped = (prefix_keys - preview_keys if recovered
+                   else preview_keys - prefix_keys)
+        s2_classify_warnings = [
+            w for w in s2_classify_warnings
+            if not any(w.startswith(f"{k}:") for k in dropped)]
+        s2_unclassified = sum(
+            a.get("kind") == UNCLASSIFIED for a in s2_assignments.values())
         _bump_classify_census(error_census, s2_classify_stats)
 
     if added is not None:
@@ -26187,8 +26193,12 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
         # union_classify_stats is non-empty ONLY when the union pass ran
         # (collected items) — gate the fallback on that, not on the count
         union_u = union_classify_stats.get("unclassified") or 0
-        terminal = (union_u if union_classify_stats
-                    else (s2_classify_stats.get("unclassified") or 0))
+        if union_classify_stats:
+            terminal = union_u
+        elif s2_unclassified is not None:
+            terminal = s2_unclassified
+        else:
+            terminal = s2_classify_stats.get("unclassified") or 0
         if terminal:
             error_census["unclassified_terminal"] = \
                 error_census.get("unclassified_terminal", 0) + terminal
@@ -26962,48 +26972,6 @@ def _bump_census_class(error_census: dict[str, int], cls: str) -> None:
     A/B thresholds (parse-census equality computes on the class
     INTERSECTION, per the plan)."""
     error_census[cls] = error_census.get(cls, 0) + 1
-
-
-def _classify_union_stats(stats: dict, assignments: dict, warnings: list[str],
-                          dropped_keys: set[str]) -> tuple[dict, list[str]]:
-    """Recount classifier stats for the selected batch (#17701 review)."""
-    if not stats:
-        return stats, warnings
-    out = dict(stats)
-    modes: dict[str, int] = {}
-    unclassified = 0
-    for row in assignments.values():
-        if not isinstance(row, dict):
-            continue
-        mode = str(row.get("mode") or "")
-        modes[mode] = modes.get(mode, 0) + 1
-        if row.get("kind") == UNCLASSIFIED:
-            unclassified += 1
-    out["items"] = len(assignments)
-    out["unclassified"] = unclassified
-    out["below_floor"] = unclassified
-    out["assigned_knn"] = modes.get("knn", 0)
-    out["assigned_rerank"] = modes.get("rerank", 0)
-    out["assigned_llm"] = modes.get("llm", 0) + modes.get("seam", 0)
-    out["assigned_seam"] = modes.get("seam", 0)
-    kept: list[str] = []
-    dropped_embed = dropped_classify = dropped_closed = 0
-    for warning in warnings:
-        owner = next((k for k in dropped_keys if warning.startswith(f"{k}:")), None)
-        if owner is None:
-            kept.append(warning)
-        elif "embed failed" in warning:
-            dropped_embed += 1
-        elif "adjudicator picked" in warning or "tail decider returned" in warning:
-            dropped_closed += 1
-        elif any(tag in warning for tag in ("retrieval failed", "no candidate kinds",
-                                            "near-miss rerank failed")):
-            dropped_classify += 1
-    out["embedding_errors"] = max(0, int(out.get("embedding_errors") or 0) - dropped_embed)
-    out["classify_errors"] = max(0, int(out.get("classify_errors") or 0) - dropped_classify)
-    out["closed_vocab_rejects"] = max(
-        0, int(out.get("closed_vocab_rejects") or 0) - dropped_closed)
-    return out, kept
 
 
 def _bump_classify_census(error_census: dict[str, int], stats: dict) -> None:

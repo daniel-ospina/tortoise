@@ -8613,16 +8613,17 @@ def test_gap_retry_ignores_a_junk_key_in_the_partial_prefix(gap_model):
         _GAP_BASE, _GAP_HEAD, _GAP_TAIL}
 
 
-def test_gap_retry_accepts_a_completion_after_a_repaired_head(gap_model):
+def test_gap_retry_treats_a_repaired_head_as_complete(gap_model):
     from tortoise.extractor_v2 import extract_session_v2
 
-    out = extract_session_v2(
-        gap_model(_GAP_FULL, first=_gap_points(_GAP_HEAD)[:-1]), _GAP_CONV)
+    model = gap_model(_GAP_FULL, first=_gap_points(_GAP_HEAD)[:-1])
+    out = extract_session_v2(model, _GAP_CONV)
+    assert len(model.caps) == 1
     assert out["error_census"] == {}
     assert out["errors"] == []
-    assert out["stats"]["partial_gap_fill"]["partial_retry"] == "recovered"
+    assert "partial_retry" not in out["stats"]["partial_gap_fill"]
     assert {p["content"] for p in out["embed_list"]["points"]} == {
-        _GAP_BASE, _GAP_HEAD, _GAP_TAIL}
+        _GAP_BASE, _GAP_HEAD}
 
 
 def test_gap_retry_does_not_rejudge_a_prefix_operator(gap_model):
