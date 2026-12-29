@@ -742,7 +742,7 @@ _DUMP_PAGE_SIZE = 1000
 #: re-measuring the engine first.
 #:
 #: The blast radius of the old form is NOT "no backup on v6": ``dump_graph``
-#: reconciles edge endpoints by id (#3895), so a graph whose nodes are all edge
+#: collects endpoints from each edge row (#3895), so a graph whose nodes are all edge
 #: endpoints dumped COMPLETE even pre-fix (measured on 60002: 3 nodes / 2 edges).
 #: It is a graph containing an ISOLATED node that could not be dumped — the node
 #: is absent from the (empty) first page and no edge pulls it back, so the totality
@@ -756,7 +756,8 @@ _DUMP_NODE_PAGE_QUERY = (
 )
 _DUMP_EDGE_PAGE_QUERY = (
     "MATCH (a)-[r]->(b) WHERE id(r) >= $cursor "
-    "RETURN id(a), id(b), type(r), properties(r), id(r) "
+    "RETURN id(a), id(b), type(r), properties(r), id(r), "
+    "labels(a), properties(a), labels(b), properties(b) "
     "ORDER BY id(r) LIMIT $batch"
 )
 #: One row (an aggregate) — RESULTSET_SIZE cannot truncate it (#4233).
@@ -805,6 +806,8 @@ def _paged_rows(g, query: str, key_index: int, *, batch: int | None = None):
             yield row
         if len(rows) < batch:
             return
+        # Release endpoint properties and embeddings before fetching another page.
+        del rows, row
 
 
 def _independent_counts(g) -> tuple[int, int]:
@@ -881,7 +884,7 @@ def dump_graph(g, graph_name: str | None = None) -> dict:
     2. **Read-window race.** The endpoint is real content CREATED between
        the node read and the edge read (two separate queries — each is its
        own transaction). Dropping it would be user-data loss, so such
-       endpoints are RECONCILED: re-read by ``id()`` and appended to the
+       endpoints are collected from the same row as the edge and appended to the
        node list before edges are filtered. This also makes the export
        robust to a truncated node result-set (an endpoint absent from the
        node snapshot is recovered rather than lost).
@@ -931,12 +934,12 @@ _VOLATILE_NODE_PROPS = {
 }
 
 
-def _node_fingerprint(node: dict) -> str:
-    props = node["props"]
+def _node_identity_fingerprint(labels, props) -> str:
+    props = props or {}
     identity = {k: props[k] for k in ("id", "eventId", "url") if props.get(k)}
     if not identity:
         identity = {k: v for k, v in props.items() if k not in _VOLATILE_NODE_PROPS}
-    payload = json.dumps([sorted(node["labels"]), identity], sort_keys=True)
+    payload = json.dumps([sorted(labels or []), identity], sort_keys=True)
     return hashlib.sha256(payload.encode()).hexdigest()
 
 
@@ -947,21 +950,23 @@ def _verify_endpoints(g, index) -> None:
         expected = dict(batch)
         for row in g.query(_ENDPOINT_QUERY, params={"ids": list(expected)}).result_set:
             node = _dump_node(*row)
-            if _node_fingerprint(node) != expected.pop(node["dump_id"], None):
+            fp = _node_identity_fingerprint(node["labels"], node["props"])
+            if fp != expected.pop(node["dump_id"], None):
                 raise BackupIncompleteError("concurrent node ID reuse detected during graph dump")
         if _first_live_node_id(g, set(expected)) is not None:
-            raise BackupIncompleteError("incomplete endpoint identity read during graph dump")
+            raise BackupIncompleteError(
+                "incomplete endpoint identity read: node is LIVE but was not returned"
+            )
 
 
 def _read_graph(g, graph_name, index, emit_node, emit_edge, *, directory=None) -> dict:
     """Share reconciliation and completeness checks across both dump sinks."""
     from tortoise.hosted_api import _is_export_skip_node
 
-    # Only the current query page lives in Python. NULL denotes an endpoint
-    # awaiting reconciliation, 0 a skipped marker, and 1 an exported node.
+    # Index skipped markers too: their IDs can be reused for content.
     index.execute(
-        "CREATE TABLE ids (id INTEGER PRIMARY KEY, included INTEGER, "
-        "referenced INTEGER DEFAULT 0, fp TEXT)"
+        "CREATE TABLE ids (id INTEGER PRIMARY KEY, included INTEGER NOT NULL, "
+        "referenced INTEGER DEFAULT 0, fp TEXT NOT NULL)"
     )
     index.execute("CREATE TABLE edges (src INTEGER, dst INTEGER, body TEXT)")
     node_count = excluded = read_edges = edge_count = 0
@@ -971,9 +976,8 @@ def _read_graph(g, graph_name, index, emit_node, emit_edge, *, directory=None) -
         node = _dump_node(internal_id, labels, props)
         include = not _is_export_skip_node(node["labels"], node["props"])
         index.execute(
-            "INSERT INTO ids(id, included, fp) VALUES (?, ?, ?) "
-            "ON CONFLICT(id) DO UPDATE SET included = excluded.included, fp = excluded.fp",
-            (node["dump_id"], include, _node_fingerprint(node) if include else None),
+            "INSERT INTO ids(id, included, fp) VALUES (?, ?, ?)",
+            (node["dump_id"], include, _node_identity_fingerprint(labels, props)),
         )
         if include:
             emit_node(node)
@@ -1015,12 +1019,23 @@ def _read_graph(g, graph_name, index, emit_node, emit_edge, *, directory=None) -
     for internal_id, labels, props in node_rows:
         _collect(internal_id, labels, props)
 
-    for src, dst, rtype, props, _rid in _paged_rows(g, _DUMP_EDGE_PAGE_QUERY, 4):
+    def _bind_endpoint(endpoint_id, labels, props) -> None:
+        # A later lookup can see the original node again after two ID reuses.
+        stored = index.execute("SELECT fp FROM ids WHERE id = ?", (endpoint_id,)).fetchone()
+        if stored is None:
+            _collect(endpoint_id, labels, props)
+        elif _node_identity_fingerprint(labels, props) != stored[0]:
+            raise BackupIncompleteError("concurrent node ID reuse detected during edge read")
+        index.execute("UPDATE ids SET referenced = 1 WHERE id = ?", (endpoint_id,))
+
+    for row in _paged_rows(g, _DUMP_EDGE_PAGE_QUERY, 4):
+        if len(row) != 9:
+            raise BackupIncompleteError("incomplete endpoint identity during edge read")
+        src, dst, rtype, props, _rid, a_labels, a_props, b_labels, b_props = row
         s, d = int(src), int(dst)
-        index.executemany(
-            "INSERT INTO ids(id, referenced) VALUES (?, 1) ON CONFLICT(id) DO UPDATE SET referenced = 1",
-            [(s,), (d,)],
-        )
+        _bind_endpoint(s, a_labels, a_props)
+        _bind_endpoint(d, b_labels, b_props)
+        del row, a_props, b_props
         index.execute(
             "INSERT INTO edges VALUES (?, ?, ?)",
             (s, d, json.dumps([str(rtype), dict(props or {})])),
@@ -1029,48 +1044,8 @@ def _read_graph(g, graph_name, index, emit_node, emit_edge, *, directory=None) -
         if directory and read_edges % _DUMP_PAGE_SIZE == 0:
             _check_space(directory)
 
-    # Finish the edge read before reconciling, including endpoints created
-    # during later pages. Never build a graph-sized set of missing IDs.
-    cursor = 0
-    while chunk := [
-        row[0]
-        for row in index.execute(
-            "SELECT id FROM ids WHERE id >= ? AND included IS NULL ORDER BY id LIMIT ?",
-            (cursor, _EMBED_BATCH),
-        )
-    ]:
-        cursor = chunk[-1] + 1
-        unresolved = set(chunk)
-        for internal_id, labels, props in g.query(
-            _ENDPOINT_QUERY,
-            params={"ids": chunk},
-        ).result_set:
-            if int(internal_id) in unresolved:
-                _collect(internal_id, labels, props)
-                unresolved.remove(int(internal_id))
-
-        # Still unresolved AFTER a reconcile that asked for them by id. Two
-        # readings, and they must not be conflated:
-        #   * the node is LIVE but the read did not return it (a truncated
-        #     node result-set, or a failed/truncated reconcile) — the export
-        #     is TORN and dropping the edge would silently lose real data
-        #     in an artifact that then restores "green";
-        #   * the node is GONE (deleted between the two reads) — its edge is
-        #     stale, so dropping it is faithful to the live graph.
-        # Probe for existence to tell them apart. A probe is ONE row, so it
-        # cannot itself be truncated; a probe error propagates: never classify
-        # an edge on a read we could not complete.
-        live = _first_live_node_id(g, unresolved)
-        if live is not None:
-            raise ValueError(
-                f"dump_graph({graph_name}): node id {live} is LIVE but was not "
-                "returned by the node/reconcile read — refusing to write a "
-                "dump that silently drops the edge(s) incident to it. Re-run "
-                "the backup (a torn read must never look green)."
-            )
-
     _verify_endpoints(g, index)
-    dropped_skipped = dropped_stale = 0
+    dropped_skipped = 0
     for s, d, body, src_ok, dst_ok in index.execute(
         "SELECT e.src, e.dst, e.body, a.included, b.included FROM edges e "
         "JOIN ids a ON a.id = e.src JOIN ids b ON b.id = e.dst ORDER BY e.rowid"
@@ -1081,24 +1056,20 @@ def _read_graph(g, graph_name, index, emit_node, emit_edge, *, directory=None) -
             edge_count += 1
             if directory and edge_count % _DUMP_PAGE_SIZE == 0:
                 _check_space(directory)
-        elif src_ok == 0 or dst_ok == 0:
-            dropped_skipped += 1
         else:
-            dropped_stale += 1
-    if edge_count + dropped_skipped + dropped_stale != read_edges:
+            dropped_skipped += 1
+    if edge_count + dropped_skipped != read_edges:
         raise ValueError("Incomplete graph backup edge index")
-    if dropped_skipped or dropped_stale:
+    if dropped_skipped:
         # Non-silent: the drop is logged AND persisted in the dump/manifest
         # (the manifest is plaintext, the dump is encrypted — an operator
         # must be able to audit this without the backup key).
         logger.warning(
             "dump_graph(%s): dropped %d edge(s) incident to export-skipped "
-            "bookkeeping nodes and %d stale edge(s) whose endpoint was "
-            "confirmed absent (deleted mid-read) — dump stays internally "
+            "bookkeeping nodes — dump stays internally "
             "consistent (node_count=%d, edge_count=%d)",
             graph_name,
             dropped_skipped,
-            dropped_stale,
             node_count,
             edge_count,
         )
@@ -1121,10 +1092,10 @@ def _read_graph(g, graph_name, index, emit_node, emit_edge, *, directory=None) -
         # Why not ``not nodes`` (the obvious reading of "refuse the empty dump"):
         # the edge page is unconditional and its endpoints are reconciled, so a
         # node-page-skipped read CAN be complete (probe empty; a writer then
-        # creates A, B and A→B; the reconcile returns both — that dump must be
+        # creates A, B and A→B; the edge row supplies both — that dump must be
         # written, #9226 review P3). But the SAME recovery is partial when an
         # ISOLATED node appears beside the edge's endpoints: A and B come back
-        # through the reconcile and C does not, so `not nodes` would emit a
+        # with the edge and C does not, so `not nodes` would emit a
         # 2-node dump for a 3-node graph, silently. Comparing against the END
         # count closes the CREATE-ONLY race: complete → no refusal, empty or
         # partial → refuse.
@@ -1136,7 +1107,7 @@ def _read_graph(g, graph_name, index, emit_node, emit_edge, *, directory=None) -
         # second full node read — and it is the same accepted limitation as the
         # ``min(start, end)`` bound on the guard below, so it is named rather than
         # paid for. (2) It compares against the END count with no ``min(start,
-        # end)``, so a node created after the reconcile still refuses a dump the
+        # end)``, so a node created after the edge read still refuses a dump the
         # ordinary path would accept: stricter than the guard below, chosen
         # because in THIS branch every node is a creation and the two cannot be
         # told apart. ``nodes`` and ``source_count_end[0]`` are the same
@@ -1193,7 +1164,7 @@ def _read_graph(g, graph_name, index, emit_node, emit_edge, *, directory=None) -
         # Audit trail for the exclusions (never silent).
         "excluded_node_count": excluded,
         "skipped_edge_count": dropped_skipped,
-        "unresolved_edge_count": dropped_stale,
+        "unresolved_edge_count": 0,
         # #3902: the event-log counter, read OUTSIDE the node set above.
         **event_meta,
     }

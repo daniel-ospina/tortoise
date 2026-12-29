@@ -231,8 +231,6 @@ class _GeneratedGraph:
         elif query == hb._NODE_EXISTS_QUERY:
             rows = [[0]]
         elif query in (hb._DUMP_NODE_PAGE_QUERY, hb._DUMP_EDGE_PAGE_QUERY):
-            # The previous page can still be live as the next query begins.
-            assert self.property.live <= 1002
             start, batch = params["cursor"], params["batch"]
             assert 0 < batch <= 1000
             nodes = query == hb._DUMP_NODE_PAGE_QUERY
@@ -241,7 +239,20 @@ class _GeneratedGraph:
             if nodes:
                 rows = [[i, ["Point"], {"id": self.property(i)}] for i in ids]
             else:
-                rows = [[i, i + 1, "IMPL", {"value": self.property(i)}, i] for i in ids]
+                rows = [
+                    [
+                        i,
+                        i + 1,
+                        "IMPL",
+                        {"value": self.property(i)},
+                        i,
+                        ["Point"],
+                        {"id": self.property(i)},
+                        ["Point"],
+                        {"id": self.property(i + 1)},
+                    ]
+                    for i in ids
+                ]
         elif "id(n) IN $ids" in query:
             assert len(params["ids"]) <= hb._EMBED_BATCH
             rows = [[i, ["Point"], {"id": str(i)}] for i in params["ids"]]
@@ -272,7 +283,14 @@ def test_large_graph_streams_through_verified_storage(tmp_path, monkeypatch):
             assert not key.endswith("dump.enc")
             super().upload(key, data, content_type)
 
-    graph = _GeneratedGraph(250_001)
+    class StreamingGraph(_GeneratedGraph):
+        def query(self, query, params=None):
+            # The streaming sink must release each page before fetching the next.
+            if query in (hb._DUMP_NODE_PAGE_QUERY, hb._DUMP_EDGE_PAGE_QUERY):
+                assert self.property.live <= 2
+            return super().query(query, params)
+
+    graph = StreamingGraph(250_001)
     monkeypatch.setattr(hb, "_stamp_backup_latest", lambda *args: None)
     monkeypatch.setattr(hb, "_BACKUP_CHUNK_SIZE", 65536)
     store = DiskStore()
@@ -337,8 +355,10 @@ def test_reused_endpoint_refuses_publication(field):
             result = super().query(query, params)
             if query == hb._DUMP_NODE_PAGE_QUERY:
                 result.result_set[0][2] = {field: "A"}
+            elif query == hb._DUMP_EDGE_PAGE_QUERY:
+                result.result_set[0][6] = {field: "A"}
             elif "id(n) IN $ids" in query:
-                # The edge now belongs to C -> B, using A's old internal ID.
+                # A was replaced after the edge page.
                 assert params["ids"] == [0, 1]
                 result.result_set[0][2] = {field: "C"}
             return result
@@ -346,6 +366,48 @@ def test_reused_endpoint_refuses_publication(field):
     store = hb.MemoryStorage()
     with pytest.raises(hb.BackupIncompleteError, match="concurrent node ID reuse"):
         hb.create_backup(SimpleNamespace(g=Reused(10)), None, store, org_id="reuse", key=_KEY)
+    assert not store.list("")
+
+
+@pytest.mark.parametrize("recreated", [False, True], ids=["deleted", "original-restored"])
+@pytest.mark.parametrize("endpoint", [0, 1], ids=["source", "destination"])
+def test_transient_endpoint_reuse_refuses_publication(endpoint, recreated):
+    class Transient(_GeneratedGraph):
+        def query(self, query, params=None):
+            if "id(n) = $id" in query:
+                return SimpleNamespace(result_set=[[0]])
+            result = super().query(query, params)
+            if query == hb._DUMP_EDGE_PAGE_QUERY:
+                # C owns the ID only during the edge read. By the next query
+                # C and its edge are gone, possibly replaced by the original node.
+                result.result_set[0][6 + 2 * endpoint] = {"id": "C"}
+                self.edges = 0
+            elif query == hb._ENDPOINT_QUERY and not recreated:
+                result.result_set.pop(endpoint)
+            return result
+
+    store = hb.MemoryStorage()
+    with pytest.raises(
+        hb.BackupIncompleteError, match="concurrent node ID reuse detected during edge read"
+    ):
+        hb.create_backup(SimpleNamespace(g=Transient(10)), None, store, org_id="race", key=_KEY)
+    assert not store.list("")
+
+
+@pytest.mark.parametrize("short", [False, True], ids=["skipped-marker-reused", "missing-columns"])
+def test_invalid_edge_identity_refuses_publication(short):
+    class Invalid(_GeneratedGraph):
+        def query(self, query, params=None):
+            result = super().query(query, params)
+            if query == hb._DUMP_NODE_PAGE_QUERY and not short:
+                result.result_set[0][1] = ["EpMeta"]
+            elif query == hb._DUMP_EDGE_PAGE_QUERY and short:
+                del result.result_set[0][5:]
+            return result
+
+    store = hb.MemoryStorage()
+    with pytest.raises(hb.BackupIncompleteError, match="during edge read"):
+        hb.create_backup(SimpleNamespace(g=Invalid(10)), None, store, org_id="invalid", key=_KEY)
     assert not store.list("")
 
 
@@ -374,6 +436,8 @@ def test_endpoint_check_tolerates_telemetry_but_refuses_a_truncated_read():
             result = super().query(query, params)
             if query == hb._DUMP_NODE_PAGE_QUERY:
                 result.result_set[0][2] = {"name": "A", "accessCount": 1}
+            elif query == hb._DUMP_EDGE_PAGE_QUERY:
+                result.result_set[0][6] = {"name": "A", "accessCount": 2}
             elif "id(n) IN $ids" in query:
                 result.result_set[0][2] = {"name": "A", "accessCount": 2, "embedding": [0.5]}
                 result.result_set[1][2]["content"] = "revised"
