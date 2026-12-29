@@ -692,7 +692,7 @@ def main():
             from tortoise.sdk import TortoiseSDK
             sdk = TortoiseSDK()
             llm = None if args.no_llm else args.model
-            result = sdk.index_sources_from_directory(
+            result = sdk._index_sources_from_directory(
                 str(dir_path), file_type="agent_session",
                 extract_metadata=True, llm_model=llm)
             print(json.dumps(result, indent=2))

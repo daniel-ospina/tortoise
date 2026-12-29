@@ -731,18 +731,19 @@ def test_local_http_roundtrip_lands_in_team_graph(local_db, monkeypatch):
         # and left this roundtrip red on `main` for a wave it never covered. The
         # live door is asserted, and the write below goes through THAT door, so the
         # roundtrip exercises what a caller is actually granted.
-        assert "tortoise_create_entity" in names
-        assert "tortoise_create_point" not in names, (
-            "a retired name must not be advertised: a grant-based client builds "
+        assert "tortoise_admin_tool" in names
+        assert "tortoise_create_entity" not in names, (
+            "a removed name must not be advertised: a grant-based client builds "
             "its tool grant from tools/list")
-        assert len(tools) > 5
+        assert len(tools) >= 8
 
         # write → lands in org_{org_id}
         r = c.post("/mcp", json={
             "jsonrpc": "2.0", "id": 3, "method": "tools/call",
-            "params": {"name": "tortoise_create_entity",
-                       "arguments": {"type": "point", "name": "roundtrip",
-                                     "props": {"pointKind": "observation"}}},
+            "params": {"name": "tortoise_admin_tool",
+                       "arguments": {"name": "create_entity", "arguments": {
+                           "type": "point", "name": "roundtrip",
+                           "props": {"pointKind": "observation"}}}},
         }, headers=headers)
         body = _parse_sse_json(r)
         assert not body["result"]["isError"], body

@@ -123,7 +123,7 @@ class TestLifecycleAbsorption:
             )
             self._seed_messages(sdk)
             assert _msg_edges(proj) > 0
-            res = sdk.approve_merge(b, action="merge")
+            res = sdk._approve_merge(b, action="merge")
             assert res["candidate_id"] == b
             # The merge cycle re-derived the surviving belief: a converged
             # pass runs without stale-seed crashes.

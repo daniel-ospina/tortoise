@@ -31,7 +31,7 @@ def _seed_inbox(sdk):
         session_id="deployment",
         source_turns=["Deployment plan revised."],
     )
-    sdk.approve_merge(entity("Design notes"), action="merge", target_id=entity("Design note"))
+    sdk._approve_merge(entity("Design notes"), action="merge", target_id=entity("Design note"))
     old = entity("Original milestones")
     new = entity("Revised milestones")
     proj = sdk._get_proj()

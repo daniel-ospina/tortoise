@@ -22,17 +22,17 @@ New reference specifications should be added to `docs/reference/`.
 | **Canonical Ontology** | [`docs/ONTOLOGY.md`](../ONTOLOGY.md) | Entity types (`Point`, `Source`, `Subject`, `Object`, `Event`), unified SKOS taxonomy, epistemic operators, and edge predicates. |
 | **Expansion Packs Guide & Manifest Schema** | [`docs/EXPANSION_PACKS.md`](../EXPANSION_PACKS.md) | SKOS `ontology.concepts` manifest format, behavior hooks, pipelines, values, guards, constraints, and portable W3C SKOS export. |
 | **Registry Graph Schema** | [`docs/registry-graph-schema.md`](../registry-graph-schema.md) | Account layer vs. in-graph Subjects, `Graph` entity, scoped `APIKey`, and quota schema. |
-| **Ingest Contract** | [`docs/INGEST_CONTRACT.md`](../INGEST_CONTRACT.md) | Structured bundle ingest contract for `POST /v1/graphs/{graph_id}/ingest`, `sdk.write_knowledge_batch`, and `tortoise_ingest_knowledge`. |
+| **Ingest Contract** | [`docs/INGEST_CONTRACT.md`](../INGEST_CONTRACT.md) | Structured bundle ingest contract for `POST /v1/graphs/{graph_id}/ingest`, `sdk.write_knowledge_batch`, and `tortoise_ingest`. |
 | **Capacity & Limits** | [`docs/capacity.md`](../capacity.md) | Write concurrency by deployment mode, rate limits, `max_graph_nodes` plan caps, latency targets, and storage footprint. |
 
 ## MCP & Public SDK Surface Manifests
 
 | Surface Artifact | Path | Summary |
 |---|---|---|
-| **Curated MCP + SDK Surface** | [`docs/product/mcp-sdk-surface.md`](../product/mcp-sdk-surface.md) | Rendered from `config/surface-manifest.yml`: all 29 active MCP tools, 41 public SDK methods (including SDK-only bulk delete/retract), and recorded `response_fields` entries. |
+| **Curated MCP + SDK Surface** | [`docs/product/mcp-sdk-surface.md`](../product/mcp-sdk-surface.md) | Rendered from `config/surface-manifest.yml`: the 8 active MCP core tools (plus deferred toolsets), 36 public SDK methods (37 approved entries), and recorded `response_fields` entries. |
 | **Canonical MCP Tool List** | [`docs/product/canonical-mcp-tools.md`](../product/canonical-mcp-tools.md) | Approved target MCP surface, read/write separation, and approval metadata. |
 | **Beta SDK Surface** | [`docs/product/beta-sdk-surface.md`](../product/beta-sdk-surface.md) | Target SDK memory and multi-tenant graph management surface. |
-| **Canonical SDK Method Inventory** | [`docs/product/canonical-sdk-methods.md`](../product/canonical-sdk-methods.md) | Full inventory of the 41 public `TortoiseSDK` methods (bulk delete/retract are SDK-only, not MCP). |
+| **Canonical SDK Method Inventory** | [`docs/product/canonical-sdk-methods.md`](../product/canonical-sdk-methods.md) | Full inventory of the 36 public `TortoiseSDK` methods (37 approved entries including the entry point). |
 | **Declared SDK Public Surface** | [`docs/product/sdk-surface-declaration.md`](../product/sdk-surface-declaration.md) | AST-derived public method set reconciled against runtime reflection (`tools/sdk_surface.py`). |
 | **Bridge Table** | [`docs/product/bridge-table.md`](../product/bridge-table.md) | Generated mapping of tools to target destinations (`tools/bridge_table.py`). |
 | **MCP Rename Table** | [`docs/product/mcp-rename-table.md`](../product/mcp-rename-table.md) | Caller mapping table for consolidated MCP tools (`tools/mcp_rename_table.py`). |

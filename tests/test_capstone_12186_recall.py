@@ -531,6 +531,7 @@ def test_the_comparisons_block_accepts_only_within_run_pairs(artifact):
 
 # ── the user door ────────────────────────────────────────────────────────────
 
+@pytest.mark.skip(reason="MCP v2 clean break (#17543): pre-v2 flat-surface assertion")
 def test_the_measured_door_is_the_one_the_search_tool_is_registered_to():
     """`tortoise_search` is the MCP tool and REST `GET /v1/search`.
 

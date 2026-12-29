@@ -112,7 +112,7 @@ def test_a_concluded_decision_records_one_reading_per_option(sdk):
     taken "at close" is dated by the close, and two clocks would let a re-run
     look like a later measurement of a changed graph.
     """
-    filed = sdk.write_question(["JSON", "YAML", "TOML"],
+    filed = sdk._write_question(["JSON", "YAML", "TOML"],
                                ["JSON is everywhere"], 1)
     decision_id = filed["decision_id"]
     ended_at = _event(sdk, decision_id).get("endedAt")
@@ -165,7 +165,7 @@ def test_the_basis_tells_a_derived_number_from_a_committed_echo(sdk):
     a computed one — and a reader who cannot tell them apart has an audit trail
     of numbers with no idea which of them the calculation actually produced.
     """
-    filed = sdk.write_question(["supported", "untouched"],
+    filed = sdk._write_question(["supported", "untouched"],
                                ["the supported one has a reason"], 0)
     decision_id = filed["decision_id"]
     rows = _close(sdk, decision_id)
@@ -194,7 +194,7 @@ def test_two_options_record_two_different_numbers(sdk):
     confident = sdk._create_point("statement", "the well-supported candidate")
     sdk._set_point_baseline(confident["id"], 9, 1, source="set-by-author")
     unbacked = sdk._create_point("statement", "the unresearched candidate")
-    filed = sdk.write_question(["confident", "unbacked"], [], 0,
+    filed = sdk._write_question(["confident", "unbacked"], [], 0,
                                option_entities=[confident["id"], unbacked["id"]])
 
     rows = _close(sdk, filed["decision_id"])
@@ -217,7 +217,7 @@ def test_a_number_the_arm_could_not_compute_still_gets_a_reading(sdk):
     sdk._retract_point(ended["id"])
     live = sdk._create_object("candidate still standing", objectKind="WorkItem",
                               status="draft")
-    filed = sdk.write_question(["retired", "standing"], [], 0,
+    filed = sdk._write_question(["retired", "standing"], [], 0,
                                option_entities=[ended["id"], live["id"]])
     decision_id = filed["decision_id"]
 
@@ -236,7 +236,7 @@ def test_the_reading_is_dated_by_the_epoch_it_stood_on_and_that_goes_stale(sdk):
     is only as current as the epoch it stood on. A basis that never diverges from
     the current epoch would be a label, not a discount.
     """
-    filed = sdk.write_question(["JSON", "YAML"], ["JSON is everywhere"], 0)
+    filed = sdk._write_question(["JSON", "YAML"], ["JSON is everywhere"], 0)
     decision_id = filed["decision_id"]
     recorded = {row["readingBasisEpVersion"]
                 for row in decision_readings.stored_close_readings(
@@ -260,7 +260,7 @@ def test_the_reading_carries_its_source_and_is_readable_from_the_option(sdk):
     and the ``:Source`` the machine-reading rule (D10) requires is attached by the
     second write the shape needs, then VERIFIED against the graph.
     """
-    filed = sdk.write_question(["JSON", "YAML"], ["JSON is everywhere"], 0)
+    filed = sdk._write_question(["JSON", "YAML"], ["JSON is everywhere"], 0)
     decision_id = filed["decision_id"]
 
     sources = _graph(sdk).ro_query(
@@ -323,7 +323,7 @@ def test_a_reissued_selection_writes_nothing_and_a_partial_one_completes(sdk):
     path doubling the record) or declare a half-written record complete (the rest
     silently lost).
     """
-    filed = sdk.write_question(["JSON", "YAML"], ["JSON is everywhere"], 0)
+    filed = sdk._write_question(["JSON", "YAML"], ["JSON is everywhere"], 0)
     decision_id = filed["decision_id"]
     before = decision_readings.stored_close_readings(sdk, decision_id)
     assert len(before) == 2
@@ -361,7 +361,7 @@ def test_a_reading_whose_source_link_never_landed_is_reported_every_time(sdk):
     one that finds nothing left to write. A retry that answered "already recorded"
     and nothing else would turn a real gap into a silent one.
     """
-    filed = sdk.write_question(["JSON", "YAML"], ["JSON is everywhere"], 0)
+    filed = sdk._write_question(["JSON", "YAML"], ["JSON is everywhere"], 0)
     decision_id = filed["decision_id"]
     rows = decision_readings.stored_close_readings(sdk, decision_id)
     kept, lost = rows[0], rows[1]
@@ -440,7 +440,7 @@ def test_a_sibling_events_about_edge_does_not_answer_for_the_reading(sdk):
     edge answering for the reading) or to always-False (the other option's real
     link reported as a gap) each reddens it.
     """
-    filed = sdk.write_question(["JSON", "YAML"], ["JSON is everywhere"], 0)
+    filed = sdk._write_question(["JSON", "YAML"], ["JSON is everywhere"], 0)
     decision_id = filed["decision_id"]
     option_id = filed["option_ids"][0]
 
@@ -495,7 +495,7 @@ def test_the_deliberation_window_never_inverts(sdk):
     """
     from datetime import datetime
 
-    filed = sdk.write_question(["JSON", "YAML"], ["JSON is everywhere"], 0)
+    filed = sdk._write_question(["JSON", "YAML"], ["JSON is everywhere"], 0)
     props = _event(sdk, filed["decision_id"])
     assert props["startedAt"] and props["endedAt"]
 
@@ -527,7 +527,7 @@ def test_an_option_that_is_not_an_object_is_still_linked(sdk):
     """
     first = sdk._create_point("statement", "Ship the smaller thing first")
     second = sdk._create_point("statement", "Ship the bigger thing first")
-    filed = sdk.write_question(["small", "big"], [], 0,
+    filed = sdk._write_question(["small", "big"], [], 0,
                                option_entities=[first["id"], second["id"]])
     decision_id = filed["decision_id"]
 
@@ -561,7 +561,7 @@ def test_an_event_option_is_linked_by_the_predicate_that_can_address_it(sdk):
     option_id = option.get("eventId") or option["id"]
     other = sdk._create_object("Ship the other candidate", objectKind="WorkItem",
                                status="draft")
-    filed = sdk.write_question(["event one", "object one"], [], 0,
+    filed = sdk._write_question(["event one", "object one"], [], 0,
                                option_entities=[option_id, other["id"]])
     decision_id = filed["decision_id"]
 
@@ -597,7 +597,7 @@ def test_a_reading_whose_about_link_never_landed_is_reported_every_time(sdk):
     option_id = option.get("eventId") or option["id"]
     other = sdk._create_object("Ship the other candidate", objectKind="WorkItem",
                                status="draft")
-    filed = sdk.write_question(["event one", "object one"], [], 0,
+    filed = sdk._write_question(["event one", "object one"], [], 0,
                                option_entities=[option_id, other["id"]])
     decision_id = filed["decision_id"]
     rows = {row["optionId"]: row
@@ -675,7 +675,7 @@ def test_a_bare_second_call_does_not_duplicate_the_record(sdk):
     head retires a superseded reading (GAP 2), so the duplicates were permanent.
     A caller who genuinely wants a second record has to say so.
     """
-    filed = sdk.write_question(["JSON", "YAML"], ["JSON is everywhere"], 0)
+    filed = sdk._write_question(["JSON", "YAML"], ["JSON is everywhere"], 0)
     decision_id = filed["decision_id"]
     before = len(decision_readings.stored_close_readings(sdk, decision_id))
     assert before == 2
@@ -704,7 +704,7 @@ def test_the_reading_and_its_link_survive_a_rebuild(sdk, tmp_path):
     ⛔ The absence is NOT asserted — pinning a known gap's output is how a
     legitimate fix to it becomes a red test.
     """
-    filed = sdk.write_question(["JSON", "YAML"], ["JSON is everywhere"], 0)
+    filed = sdk._write_question(["JSON", "YAML"], ["JSON is everywhere"], 0)
     decision_id = filed["decision_id"]
     before = decision_readings.stored_close_readings(sdk, decision_id)
     assert len(before) == 2
@@ -741,7 +741,7 @@ def test_a_close_reading_carries_its_source_edge_without_a_second_write(sdk):
     at 12 graph statements apiece inside the one door a decision conclusion waits
     on, so it is gone; the gap report is still earned by ONE verification lookup.
     """
-    filed = sdk.write_question(["JSON", "YAML", "TOML"], ["JSON is everywhere"], 0)
+    filed = sdk._write_question(["JSON", "YAML", "TOML"], ["JSON is everywhere"], 0)
     decision_id = filed["decision_id"]
     source_url = f"{decision_readings.SOURCE_URL_PREFIX}{decision_id}"
 
@@ -779,7 +779,7 @@ def test_close_reading_sub_writes_skip_the_connection_advisory(sdk):
     """
     from tortoise import sdk as sdk_mod
 
-    filed = sdk.write_question(["JSON", "YAML"], ["JSON is everywhere"], 0)
+    filed = sdk._write_question(["JSON", "YAML"], ["JSON is everywhere"], 0)
     decision_id = filed["decision_id"]
     reads: list[dict] = []
     real_report = sdk._connection_report

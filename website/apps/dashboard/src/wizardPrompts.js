@@ -179,11 +179,11 @@ export function antigravityLocalSetupText(key, mode) {
 
 // #5439 / #15764: EVERY harness (grant-based and local-config alike) verifies
 // and files its first memory through the ADVERTISED tools in `tools/list`:
-// `tortoise_graph_overview(section="health")` and
-// `tortoise_create_entity(type="point", name="my first memory")`. Retired aliases
+// `tortoise_read_tool(name="graph_overview", arguments={"section": "summary"})` and
+// `tortoise_admin_tool(name="create_entity", arguments={"type": "point", "name": "my first memory"})`. Retired aliases
 // (`tortoise_health`, `tortoise_create_point`) are stripped from `tools/list` by
 // `_RetiredToolTransform` and no longer appear in served onboarding prompts.
-export const ADVERTISED_VERIFY_FILE_STEP_TEXT = `Call tortoise_graph_overview(section="health") to verify the connection, then tortoise_create_entity(type="point", name="my first memory") to file my first memory.\nDocs: https://premiselabs.co/tortoise/docs`
+export const ADVERTISED_VERIFY_FILE_STEP_TEXT = `Call tortoise_read_tool(name="graph_overview", arguments={"section": "summary"}) to verify the connection, then tortoise_admin_tool(name="create_entity", arguments={"type": "point", "name": "my first memory"}) to file my first memory.\nDocs: https://premiselabs.co/tortoise/docs`
 
 // #2827 / #5439 / #15764: shared verify/file step-2 body for all harnesses.
 export const WIZARD_STEP2_TEXT = ADVERTISED_VERIFY_FILE_STEP_TEXT
@@ -197,14 +197,14 @@ export const verifyFileStepText = (harness) => (
 )
 
 // Shared OAuth verify prompt (#16016 / #16778 / #16779 / #16780): confirms the
-// exact Organization via `tortoise_graph_overview(section="graphs")` before
+// exact Organization via `tortoise_read_tool(name="graph_overview", arguments={"section": "graphs"})` before
 // running health + filing the first memory, so multi-org users cannot authorize
 // the wrong Organization and silently file into the wrong graph.
 export function verifyWithOrgPrompt(orgId) {
   const expected = typeof orgId === 'string' && /^[0-9a-f]{26}$/.test(orgId)
     ? `Look for an exact match for org_${orgId} or team_${orgId}. If neither appears, stop without writing and ask me to check which Organization I signed into.`
     : 'Otherwise, before writing anything, ask me to confirm that the result belongs to the Organization I chose for setup.'
-  return `First call tortoise_graph_overview(section="graphs") in this signed-in session. If the call fails, stop without writing. ${expected}\nOnly after confirming the Organization, follow these steps. Stop if the health check fails.\n${WIZARD_STEP2_TEXT}`
+  return `First call tortoise_read_tool(name="graph_overview", arguments={"section": "graphs"}) in this signed-in session. If the call fails, stop without writing. ${expected}\nOnly after confirming the Organization, follow these steps. Stop if the health check fails.\n${WIZARD_STEP2_TEXT}`
 }
 
 // ── #15609: the Claude Code PLUGIN route, alongside the OAuth fallback ────
@@ -412,7 +412,7 @@ export const DECIDE_PROMPT_SEED = `Let's seed Tortoise with the distilled contex
 
 Inspect our repo's durable documentation first: architecture docs, recorded decisions (ADRs), roadmap, product specs, and recent handoffs. Skip raw old chat logs and ephemeral scratch files.
 
-Summarize what you found, ask me if anything is outdated or out of scope, then store the durable business context, active decisions, and open constraints in Tortoise with tortoise_ingest_knowledge, one document per call.`
+Summarize what you found, ask me if anything is outdated or out of scope, then store the durable business context, active decisions, and open constraints in Tortoise with tortoise_ingest, one document per call.`
 
 export const DECIDE_PROMPT_OPTIONS = Object.freeze([
   { id: 'product', label: 'What should we prioritize in the next two weeks?', text: DECIDE_PROMPT },

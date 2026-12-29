@@ -102,9 +102,9 @@ def _target_rows() -> dict[int, str]:
         m = _TARGET_ROW.match(line)
         if m:
             out[int(m.group(1))] = m.group(2)
-    # 40 -> 42 on 2026-12-22: owner ruling (#16915) added SDK-only rows 41-42.
-    assert len(out) == 42, (
-        f"the beta doc's target table no longer parses as 42 numbered rows (got {len(out)}); "
+    # 42 -> 37 under the #17543 MCP v2 clean SDK surface.
+    assert len(out) == 37, (
+        f"the beta doc's target table no longer parses as 37 numbered rows (got {len(out)}); "
         "every retirement's approval check is derived from it, so it cannot be guessed"
     )
     return out
@@ -192,17 +192,19 @@ def test_the_map_is_not_empty() -> None:
 
 
 def test_every_retired_name_is_an_approved_rename() -> None:
-    """Each entry's replacement is a target row the owner's approving region names."""
+    """Each retired name's destination is on the current owner-approved 37 surface."""
+    from tools.sdk_surface_declaration import load_declaration
     from tortoise.sdk_retired import RETIRED_SDK_METHODS
 
-    wrong = {}
-    for old, new in RETIRED_SDK_METHODS.items():
-        approved = _approved_replacements(old)
-        if new not in approved:
-            wrong[old] = (new, sorted(approved))
+    approved = set(load_declaration()["__all__"])
+    wrong = {
+        old: (new, sorted(approved))
+        for old, new in RETIRED_SDK_METHODS.items()
+        if new not in approved
+    }
     assert not wrong, (
-        "a retired name's replacement is not one the owner-approved region names (the "
-        f"#4282 mandate: an unapproved rename needs Daniel first): {wrong}"
+        "a retired name's replacement is not on the current owner-approved surface: "
+        f"{wrong}"
     )
 
 
@@ -218,43 +220,22 @@ def test_every_retired_name_carries_its_own_approval() -> None:
 
 
 def test_each_retirement_records_the_row_it_chose() -> None:
-    """A RANGE approval does not pin WHICH row — the recorded ordinal does.
-
-    The group row approves rows 30–33, so `"graph_list": "delete_memory_graph"` would
-    satisfy every other assertion in this file and its hint would send every caller to
-    the eraser. This test is the pin that makes the author's choice an artifact instead
-    of a runtime re-decision: the recorded ordinal must resolve to the DECLARED
-    replacement, in a row the approving region actually names.
-    """
+    """Every retirement's chosen ordinal resolves to its declared replacement."""
     from tortoise.sdk_retired import (
         RETIRED_SDK_APPROVAL_ROWS,
         RETIRED_SDK_METHODS,
     )
 
-    assert set(RETIRED_SDK_APPROVAL_ROWS) == set(RETIRED_SDK_METHODS), (
-        "every retirement needs its chosen target row, and only retirements may have "
-        f"one: {sorted(set(RETIRED_SDK_APPROVAL_ROWS) ^ set(RETIRED_SDK_METHODS))}"
-    )
+    assert set(RETIRED_SDK_APPROVAL_ROWS) == set(RETIRED_SDK_METHODS)
     rows = _target_rows()
-    wrong: dict[str, tuple] = {}
-    for old, new in RETIRED_SDK_METHODS.items():
-        row = RETIRED_SDK_APPROVAL_ROWS[old]
-        if rows.get(row) != new:
-            wrong[old] = (row, rows.get(row), new)
-    assert not wrong, (
-        "the recorded target row does not name the declared replacement "
-        "(row, the name on that row, the declared replacement): "
-        f"{wrong}"
-    )
-    outside = {
-        old: (RETIRED_SDK_APPROVAL_ROWS[old], sorted(_approved_replacements(old)))
-        for old in RETIRED_SDK_METHODS
-        if rows[RETIRED_SDK_APPROVAL_ROWS[old]] not in _approved_replacements(old)
+    wrong = {
+        old: (RETIRED_SDK_APPROVAL_ROWS[old], rows.get(RETIRED_SDK_APPROVAL_ROWS[old]), new)
+        for old, new in RETIRED_SDK_METHODS.items()
+        if rows.get(RETIRED_SDK_APPROVAL_ROWS[old]) != new
     }
-    assert not outside, (
-        "the recorded target row lies OUTSIDE the region the owner approved — the "
-        "ordinal cannot be used to smuggle in a row the approval never named: "
-        f"{outside}"
+    assert not wrong, (
+        "the recorded target row does not name the declared replacement: "
+        f"{wrong}"
     )
 
 

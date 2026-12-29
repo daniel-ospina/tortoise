@@ -293,23 +293,30 @@ def test_get_org_auto_inject_fails_closed_on_non_drift_error_under_memo(monkeypa
 
 
 def _run_choices(monkeypatch, body, *, mode="http", org=ORG):
-    """Exercise the registered worker, including its real timeout boundary."""
+    """Exercise the registered v2 write-lane tool, including its timeout boundary."""
     import asyncio
 
     tool = next(t for t in mcp_server.mcp._local_provider._components.values()
-                if getattr(t, "name", None) == "tortoise_choices")
-    monkeypatch.setattr(tool, "fn", body)
+                if getattr(t, "name", None) == "tortoise_admin_tool")
+
+    def _body(name: str = "manage_choices", arguments: dict | None = None,
+              graph: str | None = None):
+        return body()
+
+    monkeypatch.setattr(tool, "fn", _body)
 
     async def run():
         transport = mcp_auth._transport_mode.set(mode)
         tenant = mcp_auth._current_org_id.set(org)
         try:
-            return await tool.run({})
+            return await tool.run({"name": "manage_choices", "arguments": {}})
         finally:
             mcp_auth._current_org_id.reset(tenant)
             mcp_auth._transport_mode.reset(transport)
 
-    return asyncio.run(run()).structured_content
+    res = asyncio.run(run())
+    sc = getattr(res, "structured_content", res)
+    return sc
 
 
 def test_byte_meter_does_not_block_either_same_org_write(monkeypatch):

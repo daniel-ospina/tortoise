@@ -1566,7 +1566,7 @@ class Verdict:
     server_code: dict | None = None
     #: Why `server_code` is `None`, in the fixable form the AX rule requires
     #: (#10183) — e.g. a key carrying no graph data scope (`graphs:read` is enough:
-    #: `tortoise_health` is `risk="read"`). Empty when the stamp was measured.
+    #: `tortoise_discover_tools` is `risk="read"`). Empty when the stamp was measured.
     server_code_reason: str = ""
 
     @property
@@ -5587,26 +5587,15 @@ def probe(*, project_dir: Path | None = None, url: str | None = None,
         **(_server_code_fields(_read_server_code[0])))
 
 
-#: The tool whose payload IS the #9494 stamp. `tortoise_health` is the tool an
-#: agent (and the issue's own acceptance criteria) call first, so asking it is the
-#: cheapest question that can be answered about the PROCESS rather than the
-#: endpoint.
-#:
-#: ⛔ ITS RISK CLASS IS `read`, NOT `admin` — verified in `tool_registry.py`
-#: (`risk="read"`, `writes=False`), so `_enforce_mcp_tool_scope` needs only a graph
-#: data scope (`graphs:read`, which `graphs:write` also satisfies). The first cut of
-#: this comment claimed `admin`/`graphs:write` and the consequence was a remedy that
-#: told a read-only operator to over-provision — a wrong fixable third part is
-#: worse than none, because it is actionable and wrong (#10183).
-_SERVER_CODE_TOOL = "tortoise_health"
+#: The serving process stamps every successful tool reply (#9494). Discover
+#: one v2 tool instead of executing a graph-wide structure check just to read
+#: metadata. Discovery needs only graphs:read, which graphs:write also satisfies.
+_SERVER_CODE_TOOL = "tortoise_discover_tools"
 
 #: The scope the stamp needs, named in the remedy. Read-only is enough.
 _SERVER_CODE_SCOPE = "graphs:read"
 
-#: Bounded so a status command cannot hang on a slow health probe. The tool's own
-#: budget is larger (it probes the graph); this bound exists so `mcp-status` fails
-#: as an abstention instead of hanging when the server is wedged — which is one of
-#: the states this command is run to diagnose.
+#: If the server is wedged, mcp-status must report an unmeasured stamp promptly.
 _SERVER_CODE_TIMEOUT_S = 20.0
 
 
@@ -5633,8 +5622,7 @@ def _stamp_from_payload(payload: object) -> dict | None:
 
     `tortoise_health`'s payload carries `server_code` (#9538) and since #9494 every
     successful tool reply carries the same object in `_meta.tortoise.server_code`.
-    Both are read, payload first: a server that predates the `_meta` arm still
-    answers the payload.
+    The caller checks metadata first and also accepts a stamp in the payload.
 
     All three branches apply the SAME test (a dict carrying ``stale``), because this
     function serves UNKNOWN-SHAPED older servers — the branch that trusted a bare
@@ -5725,9 +5713,12 @@ async def _server_code_from(client) -> dict | str | None:
     command must not be able to green a server it never asked.
     """
     try:
-        result = await client.call_tool(_SERVER_CODE_TOOL, {},
-                                        timeout=_SERVER_CODE_TIMEOUT_S,
-                                        raise_on_error=False)
+        result = await client.call_tool(
+            _SERVER_CODE_TOOL,
+            {"query": "graph_overview"},
+            timeout=_SERVER_CODE_TIMEOUT_S,
+            raise_on_error=False,
+        )
     except Exception as exc:
         # ⛔ THE TIMEOUT ARRIVES AS `MCPError`, NOT AS `TimeoutError` — measured
         # against a real client with `timeout=0.15` on a sleeping tool: fastmcp

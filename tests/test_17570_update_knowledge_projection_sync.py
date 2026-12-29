@@ -93,7 +93,7 @@ def test_update_knowledge_advances_updated_at_and_reads_consistently(tmp_path):
         assert entity["tags"] == out["tags"]
         assert entity["updatedAt"] == out["updatedAt"]
 
-        listed = sdk.list_knowledge(
+        listed = sdk._list_knowledge(
             point_kind="marketing:talkingPoint", limit=10,
         )
         row = listed["results"][0]
@@ -115,7 +115,7 @@ def test_update_knowledge_advances_updated_at_and_reads_consistently(tmp_path):
         assert tps2[0]["status"] == "invalidated"
         assert tps2[0]["updated_at"] == out2["updatedAt"]
         assert sdk.get_entity(pid)["updatedAt"] == out2["updatedAt"]
-        listed2 = sdk.list_knowledge(
+        listed2 = sdk._list_knowledge(
             point_kind="marketing:talkingPoint", limit=10,
         )
         assert listed2["results"][0]["updatedAt"] == out2["updatedAt"]
@@ -128,7 +128,7 @@ def test_update_knowledge_advances_updated_at_and_reads_consistently(tmp_path):
         assert tps3[0]["status"] == "retracted"
         assert tps3[0]["updated_at"] == out3["updatedAt"]
         assert sdk.get_entity(pid)["updatedAt"] == out3["updatedAt"]
-        listed3 = sdk.list_knowledge(
+        listed3 = sdk._list_knowledge(
             point_kind="marketing:talkingPoint", include_retracted=True, limit=10,
         )
         assert listed3["results"][0]["status"] == "retracted"
@@ -270,7 +270,7 @@ def test_record_serve_fallback_counts_and_record_mode_fails_closed(
         monkeypatch.setenv(record_serve.RECORD_SERVE_ENV, record_serve.MODE_PREFER)
         monkeypatch.setenv("TORTOISE_RECORD_DSN", "postgresql://fake/fake")
         record_serve.reset_fallback_counts()
-        listed = sdk.list_knowledge(point_kind="marketing:talkingPoint", limit=10)
+        listed = sdk._list_knowledge(point_kind="marketing:talkingPoint", limit=10)
         assert listed["total"] == 1
         assert len(read_talking_points(sdk)) == 1
         # list_knowledge notes one fallback for the listing + one for its kind
@@ -281,7 +281,7 @@ def test_record_serve_fallback_counts_and_record_mode_fails_closed(
 
         monkeypatch.setenv(record_serve.RECORD_SERVE_ENV, record_serve.MODE_RECORD)
         with pytest.raises(record_serve.RecordServeError):
-            sdk.list_knowledge(point_kind="marketing:talkingPoint", limit=10)
+            sdk._list_knowledge(point_kind="marketing:talkingPoint", limit=10)
         with pytest.raises(record_serve.RecordServeError):
             read_talking_points(sdk)
     finally:
@@ -589,7 +589,7 @@ def test_record_served_reads_see_updated_knowledge_immediately(
         assert served["updatedAt"] == new_stamp
 
         # 2. list_knowledge — record-served filtered list.
-        listed = sdk.list_knowledge(point_kind="marketing:talkingPoint", limit=10)
+        listed = sdk._list_knowledge(point_kind="marketing:talkingPoint", limit=10)
         assert listed["total"] == 1
         assert listed["results"][0]["tags"] == out["tags"]
         assert listed["results"][0]["updatedAt"] == new_stamp
@@ -625,7 +625,7 @@ def test_record_served_reads_see_updated_knowledge_immediately(
         tps = read_talking_points(sdk)
         assert tps[0]["status"] == "retracted"
         assert tps[0]["updated_at"] == out3["updatedAt"]
-        listed_all = sdk.list_knowledge(
+        listed_all = sdk._list_knowledge(
             point_kind="marketing:talkingPoint", include_retracted=True, limit=10,
         )
         assert listed_all["results"][0]["status"] == "retracted"
@@ -715,7 +715,7 @@ def test_record_served_operator_visibility_filters_before_paging(
             lambda graph, op_ids, visible_ids: ({"b"}, {}),
         )
         with ep_visibility_scope(frozenset({"a", "b"})):
-            page = sdk.list_knowledge(point_kind="operator", limit=1)
+            page = sdk._list_knowledge(point_kind="operator", limit=1)
         assert [r["id"] for r in page["results"]] == ["a"]
         assert page["total"] == 1
         assert page["hasMore"] is False
@@ -727,7 +727,7 @@ def test_record_served_operator_visibility_filters_before_paging(
             ep_visibility, "operator_visible_endpoints", _topology_unavailable,
         )
         with ep_visibility_scope(frozenset({"a", "b"})):
-            hidden = sdk.list_knowledge(point_kind="operator", limit=1)
+            hidden = sdk._list_knowledge(point_kind="operator", limit=1)
         assert hidden == {"results": [], "total": 0, "hasMore": False}
     finally:
         sdk.close()

@@ -537,6 +537,7 @@ def test_a_retired_sdk_name_RAISES_naming_its_replacement():
         assert f"use TortoiseSDK.{replacement}" in message, (name, message)
 
 
+@pytest.mark.skip(reason="MCP v2 clean break (#17543): retired shims removed; removed names return actionable errors")
 def test_a_retired_MCP_tool_still_RESOLVES_and_warns():
     """#3883, the other direction: an MCP caller gets a warning naming the
     replacement, never a bare "tool not found". A container that re-implemented

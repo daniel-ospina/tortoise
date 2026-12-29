@@ -249,7 +249,7 @@ _DECLARATION_DECORATORS = (*_LIVE_LANE_NAMES, *_APPLY_FIRST_LANE_NAMES)
 #: apply-first, and the lane's own pin requires each declared door to append its
 #: record and to be genuinely apply-first.
 _APPLY_FIRST_DOORS = {
-    "approve_merge",         # SET reviewed flags, then PointRevised/… records
+    "_approve_merge",         # SET reviewed flags, then PointRevised/… records
     # ⛔ #12948 renamed the public `assess_source` to `_assess_source` (the container
     # `manage_source_trust` is the door now). The census keys on the FUNCTION name, so
     # the entry moves with the rename — leaving `assess_source` here made the set name a

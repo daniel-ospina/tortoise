@@ -120,13 +120,8 @@ def _create_test_points(sdk):
     )
     # Feature -(addresses)-> CustomerSegment
     op_addresses = sdk._create_operator(
-        "IMPL", feature["id"], [customer_seg["id"]],
+        "IMPL", feature["id"], [customer_seg["id"]], label="addresses",
     )
-    # Label the addresses operator so traversal_path can find it
-    try:  # noqa: SIM105
-        sdk._update_point(op_addresses["id"], {"label": "addresses"})
-    except Exception:
-        pass
 
     ids = {
         "jtbd": jtbd["id"],
@@ -173,20 +168,19 @@ class TestCrossEntitySearch:
         """tortoise_search with entity_type='event' returns list."""
         from tortoise.mcp_server import tortoise_search
         result = tortoise_search("test", entity_type="event", limit=5)
-        assert isinstance(result, list) or isinstance(result.get("error"), str)
+        assert isinstance(result["results"], list), result
 
     def test_search_subjects_returns_list(self):
         """tortoise_search with entity_type='subject' returns list."""
         from tortoise.mcp_server import tortoise_search
         result = tortoise_search("test", entity_type="subject", limit=5)
-        assert isinstance(result, list) or isinstance(result.get("error"), str)
+        assert isinstance(result["results"], list), result
 
     def test_search_event_has_expected_fields(self):
         """Event search results include eventId and eventKind when available."""
         from tortoise.mcp_server import tortoise_search
         result = tortoise_search(entity_type="event", limit=5)
-        if isinstance(result, list) and result:
-            entry = result[0]
+        for entry in result["results"]:
             # Event results come from the batch query — check they have sensible shape
             assert isinstance(entry, dict)
             assert "id" in entry or "error" in entry
@@ -195,8 +189,7 @@ class TestCrossEntitySearch:
         """Subject search results include subjectKind when available."""
         from tortoise.mcp_server import tortoise_search
         result = tortoise_search(entity_type="subject", limit=5)
-        if isinstance(result, list) and result:
-            entry = result[0]
+        for entry in result["results"]:
             assert isinstance(entry, dict)
             assert "id" in entry or "error" in entry
 
@@ -204,7 +197,7 @@ class TestCrossEntitySearch:
         """Omitting entity_type defaults to 'point'."""
         from tortoise.mcp_server import tortoise_search
         result = tortoise_search("test", limit=5)
-        assert isinstance(result, list) or isinstance(result.get("error"), str)
+        assert isinstance(result["results"], list), result
 
     def test_entity_type_validation(self):
         """Invalid entity_type raises ValueError."""
@@ -651,12 +644,15 @@ class TestMCPSurface:
                 relationship_filter=f"addresses:{ids['customer_seg']}",
                 limit=10,
             )
-            assert isinstance(result, list) or isinstance(result.get("error"), str)
-            if isinstance(result, list) and result:
-                found_ids = {r["id"] for r in result}
-                assert ids["feature"] in found_ids, (
-                    f"Expected feature {ids['feature']} in results, got {found_ids}"
-                )
+            assert isinstance(result["results"], list), result
+            found_ids = {r["id"] for r in result["results"]}
+            assert ids["feature"] in found_ids, found_ids
+            unrelated = tortoise_search(
+                kind="product-strategy:feature",
+                relationship_filter=f"addresses:{ids['jtbd']}",
+                limit=10,
+            )
+            assert unrelated["results"] == [], unrelated
         finally:
             _cleanup_sdk(sdk_obj, *ids.values())
             for oid in op_ids:
@@ -694,7 +690,7 @@ class TestMCPSurface:
                 traversal_path="Product→Feature",
                 limit=10,
             )
-            assert isinstance(result, list) or isinstance(result.get("error"), str)
+            assert isinstance(result["results"], list), result
         finally:
             _cleanup_sdk(sdk_obj, *ids.values())
             for oid in op_ids:
@@ -719,7 +715,7 @@ class TestMCPSurface:
                 traversal_path="Feature→CustomerSegment",
                 limit=10,
             )
-            assert isinstance(result, list) or isinstance(result.get("error"), str)
+            assert isinstance(result["results"], list), result
         finally:
             _cleanup_sdk(sdk_obj, *ids.values())
             for oid in op_ids:
@@ -768,7 +764,7 @@ class TestMCPSurface:
                 traversal_path="Feature→CustomerSegment",
                 limit=10,
             )
-            assert isinstance(result, list) or isinstance(result.get("error"), str)
+            assert isinstance(result["results"], list), result
         finally:
             _cleanup_sdk(sdk_obj, *ids.values())
             for oid in op_ids:

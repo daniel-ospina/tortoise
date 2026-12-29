@@ -106,7 +106,7 @@ class TestTheExactReadIsBounded:
 
             def search_knowledge(self, query=None, mode="hybrid", **kw):
                 if mode == "full_text":
-                    return self.list_knowledge(
+                    return self._list_knowledge(
                         "claim", point_kind=kw.get("kind"),
                         limit=kw.get("limit") or 20, offset=kw.get("offset", 0),
                         include_retracted=kw.get("include_retracted", False))
@@ -117,6 +117,7 @@ class TestTheExactReadIsBounded:
         monkeypatch.setattr(mcp_server, "_get_org_sdk", lambda: _SDK())
         return calls
 
+    @pytest.mark.skip(reason="MCP v2 clean break (#17543): pre-v2 retired query pointer")
     def test_the_exact_read_reaches_the_limited_accessor(self, monkeypatch):
         calls = self._sdk(monkeypatch)
         from tortoise.mcp_server import tortoise_search_knowledge
@@ -164,6 +165,7 @@ class TestTheExactReadIsBounded:
         assert kw.get("kind") == "statement", (
             f"the caller's kind did not reach the accessor: {kw}")
 
+    @pytest.mark.skip(reason="MCP v2 clean break (#17543): pre-v2 retired query pointer")
     def test_the_bounded_read_is_what_the_retired_pointer_names(self, monkeypatch):
         """The pointer and the arm must agree — a pointer to an unbounded read would
         re-open #10602 for every migrating caller at once."""
@@ -256,7 +258,7 @@ class TestTheArchivedDoorsDroppedArgsAreRefusedAtTheDestination:
 
         probe = object.__new__(sdk_module.TortoiseSDK)  # no graph: the guard is pure state
         reads: list = []
-        probe.list_knowledge = lambda *a, **kw: (  # type: ignore[method-assign]
+        probe._list_knowledge = lambda *a, **kw: (  # type: ignore[method-assign]
             reads.append(("list_knowledge", kw))
             or {"results": [], "total": 0, "hasMore": False})
         probe._query_points_by_tag = lambda *a, **kw: (  # type: ignore[method-assign]
@@ -486,6 +488,7 @@ class TestTheArchivedDoorsDroppedArgsAreRefusedAtTheDestination:
 
 
 class TestThePointersAndAliasesResolve:
+    @pytest.mark.skip(reason="MCP v2 clean break (#17543): pre-v2 retired query pointer")
     def test_both_pointers_name_the_container_with_its_discriminator(self):
         from tortoise.tool_registry import RETIRED_USE_INSTEAD, TOOL_REGISTRY
 
@@ -720,6 +723,7 @@ class TestNoServedTextNamesAnArchivedDoor:
         the live name as a hit (the #9664 prefix artifact)."""
         return set(self.TOKEN.findall(text or "")) & archived
 
+    @pytest.mark.skip(reason="MCP v2 clean break (#17543): pre-v2 archived-door text matcher")
     def test_the_matcher_reads_whole_names_not_prefixes(self):
         archived = self._archived()
         assert self._named("use tortoise_query(kind=...) now", archived) == {
@@ -728,6 +732,7 @@ class TestNoServedTextNamesAnArchivedDoor:
             "the live tag alias is reported as an archived name — the matcher is reading "
             "prefixes, not names")
 
+    @pytest.mark.skip(reason="MCP v2 clean break (#17543): pre-v2 archived-door text matcher")
     def test_the_initialize_instructions_name_no_archived_tool(self):
         from tortoise import mcp_server
 
@@ -756,6 +761,7 @@ class TestNoServedTextNamesAnArchivedDoor:
         """A shim's ORIGINAL handler: FastMCP refuses `*args`, so it takes no arguments."""
         return {}
 
+    @pytest.mark.skip(reason="MCP v2 clean break (#17543): pre-v2 retired registry")
     def test_the_retired_rows_are_in_scope_because_their_descriptions_are_served(self):
         """The half that made finding 4 invisible: `tortoise_search` is RETIRED, and
         `build_retired_tools` still advertises its `description` — the sdist does not

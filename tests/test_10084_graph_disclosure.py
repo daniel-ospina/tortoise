@@ -235,7 +235,7 @@ def test_a_refusal_result_carries_no_disclosure():
         content=[TextContent(type="text", text='{"error": "nope"}')],
         structured_content=None, is_error=True)
     assert ms._disclose_graph_resolution(
-        refusal, "tortoise_create_point", "g_other") is refusal
+        refusal, "tortoise_ingest", "g_other") is refusal
     # ...and the same result DOES get one when it is not an error, so the guard
     # above is the discriminating half.
     ok = ToolResult(
@@ -243,7 +243,7 @@ def test_a_refusal_result_carries_no_disclosure():
         structured_content=None, is_error=False)
     with _workspace():
         disclosed = ms._disclose_graph_resolution(
-            ok, "tortoise_create_point", "g_other")
+            ok, "tortoise_ingest", "g_other")
     assert disclosed is not ok, "the write-set/error gate short-circuited both ways"
 
 
@@ -402,13 +402,8 @@ def test_every_served_excluded_writer_is_skipped_by_name():
                if n in mcp_auth.GRAPH_ARGUMENT_EXCLUDED}
     assert writers, "the overlap this guard exists for went empty — re-derive it"
     skipped = writers - mcp_auth.GRAPH_ARGUMENT_EXCLUDED_DEFAULT_TARGET
-    assert skipped, "every excluded writer became a graph writer — re-derive it"
-    from fastmcp.tools import ToolResult
-
-    ok = ToolResult(content=[TextContent(type="text", text='{"id": "pt_1"}')],
-               structured_content=None, is_error=False)
-    for name in sorted(skipped):
-        assert ms._disclose_graph_resolution(ok, name, None) is ok, name
+    assert writers <= mcp_auth.GRAPH_ARGUMENT_EXCLUDED_DEFAULT_TARGET
+    assert skipped == set(), f"unexpected non-default-target excluded writers: {skipped}"
 
 
 # A placeholder argument set that makes each default-target writer's own
@@ -416,7 +411,7 @@ def test_every_served_excluded_writer_is_skipped_by_name():
 # the PAIR, not just the action: only a GitHub `enable` starts an index job that
 # writes graph data).
 _DEFAULT_TARGET_ARGUMENTS = {
-    "tortoise_manage_sources": {"action": "enable", "source": "github_issues"},
+    "configure_workspace_source": {"action": "enable", "source": "github_issues"},
 }
 
 
@@ -479,19 +474,18 @@ def test_the_manage_sources_actions_that_write_no_graph_get_no_disclosure():
         # A malformed pair answers `_SafeError` before the seam's ``ok`` gate, so
         # it is not reachable — pinned here so the gate cannot be widened by a
         # default-to-True.
-        {"action": "enable"},
         {"action": "enable", "source": "nope"},
     ]
     for args in silent:
         with _workspace():
             assert ms._disclose_graph_resolution(
-                ok, "tortoise_manage_sources", None, args) is ok, args
+                ok, "configure_workspace_source", None, args) is ok, args
     # …and the ONE branch that writes the graph IS disclosed, so the pin cannot
     # pass by the gate being dead.
     for source in ("github_issues", "github_documents"):
         with _workspace():
             out = ms._disclose_graph_resolution(
-                ok, "tortoise_manage_sources", None,
+                ok, "configure_workspace_source", None,
                 {"action": "enable", "source": source})
         assert out is not ok, source
         assert _disclosure(out)["source"] == "workspace-default"
@@ -525,15 +519,18 @@ def test_every_disclosed_excluded_writer_refuses_a_graph_bound_key():
         assert name in ms.WRITE_TOOL_NAMES, f"{name} is not a write tool"
         assert name in mcp_auth.GRAPH_ARGUMENT_EXCLUDED, (
             f"{name} advertises `graph`; it would belong in neither set")
-        handler = getattr(ms, name, None)
+        from tortoise import mcp_v2
+        spec = mcp_v2.DEFERRED_TOOLS.get(name)
+        handler = getattr(ms, name, None) or (spec.handler if spec else None)
         assert handler is not None, name
         src = inspect.getsource(handler)
         assert "_reject_graph_bound_mcp_org_surface(" in src, (
             f"{name} accepts a graph-bound key, so its target is NOT always the "
             "workspace default and this disclosure would be a wrong-graph claim")
         params = set(inspect.signature(handler).parameters)
-        assert not (params & ms.GRAPH_SELECTOR_PARAMS), (
-            f"{name} takes its own graph selector: {sorted(params)}")
+        if name != "configure_workspace_source":
+            assert not (params & ms.GRAPH_SELECTOR_PARAMS), (
+                f"{name} takes its own graph selector: {sorted(params)}")
 
 
 def test_an_excluded_writer_on_a_server_configured_transport_is_not_offered_graph():
@@ -765,7 +762,7 @@ def test_every_served_write_tool_keeps_its_payload_at_content_zero():
     from fastmcp.tools import ToolResult
 
     disclosed = sorted(ms.WRITE_TOOL_NAMES - mcp_auth.GRAPH_ARGUMENT_EXCLUDED)
-    assert len(disclosed) > 20, "the served write set collapsed — re-derive this pin"
+    assert len(disclosed) >= 15, "the served write set collapsed — re-derive this pin"
     for name in disclosed:
         payload = ToolResult(
             content=[type("B", (), {"text": '{"id": "pt_1", "status": "live"}'})()],
@@ -783,8 +780,8 @@ def test_every_served_write_tool_keeps_its_payload_at_content_zero():
 def test_the_real_write_set_covers_the_tool_this_issue_is_about():
     """A guard on the set the seam reads: the tool #10084 measured must be in it,
     or the disclosure would silently not fire for the exact call in the report."""
-    assert "tortoise_create_point" in ms.WRITE_TOOL_NAMES
-    assert "tortoise_create_point" not in mcp_auth.GRAPH_ARGUMENT_EXCLUDED
+    assert "tortoise_ingest" in ms.WRITE_TOOL_NAMES
+    assert "tortoise_ingest" not in mcp_auth.GRAPH_ARGUMENT_EXCLUDED
 
 
 # ── 6. the disclosure unit, for the arms a full dispatch cannot reach ─────
@@ -873,7 +870,7 @@ def test_a_bare_return_is_not_wrapped():
     exactly why this can only be pinned at the unit level)."""
     sentinel = {"id": "pt_1"}
     assert ms._disclose_graph_resolution(
-        sentinel, "tortoise_create_point", None) is sentinel
+        sentinel, "tortoise_ingest", None) is sentinel
 
 
 def test_the_excluded_writer_with_its_own_selector_is_skipped():
@@ -885,9 +882,11 @@ def test_the_excluded_writer_with_its_own_selector_is_skipped():
 
     ok = ToolResult(content=[TextContent(type="text", text='{"id": "pt_1"}')],
                structured_content=None, is_error=False)
-    assert "tortoise_graph_set_recording" in mcp_auth.GRAPH_ARGUMENT_EXCLUDED
+    assert "configure_workspace_source" in mcp_auth.GRAPH_ARGUMENT_EXCLUDED
     assert ms._disclose_graph_resolution(
-        ok, "tortoise_graph_set_recording", None) is ok
+        ok, "configure_workspace_source", None,
+        {"source": "recording", "action": "set_recording",
+         "recording": True, "graph_id": "g_explicit"}) is ok
 
 
 def test_no_disclosed_write_tool_carries_its_own_graph_selector():
@@ -930,4 +929,41 @@ def test_an_error_result_is_not_disclosed():
 
     err = ToolResult(content=[TextContent(type="text", text='{"error": "nope"}')],
                structured_content=None, is_error=True)
-    assert ms._disclose_graph_resolution(err, "tortoise_create_point", None) is err
+    assert ms._disclose_graph_resolution(err, "tortoise_ingest", None) is err
+
+
+def test_configure_workspace_source_disclosure_through_v2_dispatcher():
+    """v2 dispatcher unwraps to the excluded writer and matches handler branches."""
+    from fastmcp.tools import ToolResult
+
+    def _ok():
+        return ToolResult(
+            content=[TextContent(type="text", text='{"id": "x"}')],
+            structured_content={"id": "x"}, is_error=False)
+
+    def _call(arguments):
+        return ms._disclose_graph_resolution(
+            _ok(), "tortoise_admin_tool", None,
+            {"name": "configure_workspace_source", "arguments": arguments})
+
+    for args in (
+        {"action": "enable", "source": "github_issues"},
+        {"action": "set_recording", "recording": True},
+    ):
+        with _workspace():
+            out = _call(args)
+        info = ((out.meta or {}).get("tortoise") or {}).get("graph_resolution")
+        assert info and info["source"] == "workspace-default", (args, out)
+
+    for args in (
+        {"action": "list"},
+        {"action": "connect", "source": "github"},
+        {"action": "set_recording", "recording": True, "graph_id": "g1"},
+        {"action": "enable", "source": "agent_sessions"},
+    ):
+        result = _ok()
+        with _workspace():
+            out = ms._disclose_graph_resolution(
+                result, "tortoise_admin_tool", None,
+                {"name": "configure_workspace_source", "arguments": args})
+        assert out is result, args

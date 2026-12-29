@@ -208,7 +208,7 @@ def test_12047_fa_approve_merge_survives_alias_reregistration(sdk_env):
     sdk, _, _ = sdk_env
     acme_id = sdk.create_entity("subject", "Acme Holdings", props={"subjectKind": "org"})["node"]["id"]
     team_id = sdk.create_entity("subject", "the team", props={"subjectKind": "org"})["node"]["id"]
-    merged = sdk.approve_merge(team_id, action="merge", target_id=acme_id)
+    merged = sdk._approve_merge(team_id, action="merge", target_id=acme_id)
     assert merged["survived_id"] == acme_id
 
     api = EventAPI(sdk._get_event_log(), initiated_by="user", projection=sdk._get_proj())
