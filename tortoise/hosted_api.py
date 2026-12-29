@@ -26618,7 +26618,13 @@ async def create_batch(body: BatchRequest,
         from tortoise.supabase_control import is_supabase_enabled
 
         try:
-            offload = _cp_offload if is_supabase_enabled() else _graph_offload
+            # NOT a ternary: `test_read_routes_loop_responsiveness`'s #3718 pin
+            # resolves the `offload` alias per assignment and an IfExp is not a
+            # seam callee, so a conditional expression reads as a non-seam body.
+            if is_supabase_enabled():  # noqa: SIM108
+                offload = _cp_offload
+            else:
+                offload = _graph_offload
             starter = included_tokens is not None and carried.get("_extraction_is_monthly") is False
             usage = await offload(
                 lambda: _usage_reader(org_id, lifetime=starter,

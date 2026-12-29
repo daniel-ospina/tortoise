@@ -914,6 +914,7 @@ def extraction_overage_available(org_id: str) -> bool:
 
 def _arm_extraction(limits: dict, tier: str) -> None:
     """Keep the document budget available independently of capture rollout."""
+    from tortoise.env_truthy import env_flag
     from tortoise.pricing import extraction_limits
 
     plan = extraction_limits(tier)
@@ -921,7 +922,7 @@ def _arm_extraction(limits: dict, tier: str) -> None:
     limits["_extraction_token_allowance"] = plan["max_extraction_tokens"]
     limits["_extraction_is_monthly"] = monthly
     if monthly and (
-        os.environ.get("TORTOISE_ARM_PAID_EXTRACTION_CAP", "0") != "1"
+        not env_flag("TORTOISE_ARM_PAID_EXTRACTION_CAP", False)
         or extraction_overage_available(limits["org_id"])
     ):
         return
