@@ -22027,6 +22027,25 @@ class TortoiseSDK:
             "properties": props,
         }]
 
+    def _journal_live_state(self) -> bool | None:
+        """Tri-state: True journal live, False frozen/absent, None unmeasured.
+
+        A deployment with no usable record scope (no DSN, malformed DSN, or no
+        tenant) has no cut-over question to ask: the record door refuses before
+        a socket, so the journal stays the live record (True).
+        """
+        if not getattr(self, "_event_log_path", None):
+            return False
+        scope = self._pg_record_scope()
+        if scope is None:
+            return True
+        from .record_writer import record_cut_over_state
+
+        cut_over = record_cut_over_state(tenant=scope)
+        if cut_over is None:
+            return None
+        return cut_over is False
+
     def _journal_is_live_record(self) -> bool:
         """Whether this deployment still appends to the JSONL journal for its tenant.
 
@@ -22035,24 +22054,7 @@ class TortoiseSDK:
         An unmeasured cut-over question fails closed (not live): the write path's
         fail-open answer is for the append, never for a reader.
         """
-        if not getattr(self, "_event_log_path", None):
-            return False
-        from . import record_writer
-
-        try:
-            dsn = record_writer.record_dsn()
-        except Exception:  # noqa: BLE001, RUF100
-            # A malformed record DSN is an unmeasured cut-over question.
-            return False
-        if dsn is None:
-            # No record deployment configured: the journal is the record.
-            return True
-        scope = self._pg_record_scope()
-        if scope is None:
-            # Record configured but no usable tenant to ask about — unmeasured.
-            return False
-        cut_over = record_writer.record_cut_over_state(tenant=scope)
-        return cut_over is False
+        return self._journal_live_state() is True
 
     def _has_edge_in_record(self, src_id: str, tgt_id: str, edge_type: str, *, force: bool = False) -> bool:
         """Return True if ``(src_id)-[:edge_type]->(tgt_id)`` exists in the truth store (#16385)."""
@@ -23814,7 +23816,7 @@ class TortoiseSDK:
         self, proj, label_src: str, label_tgt: str, rel_type: str,
         source_id: str, target_id: str,
     ) -> str | None:
-        """Read-only read of a direct edge's creation batch, cache then record then journal."""
+        """Read-only read of a direct edge's creation batch: journal, cache, then record."""
         if self._journal_is_live_record():
             # While the journal is still appended it outranks both a lagging
             # cache and a lagging PostgreSQL projection. A frozen cut-over

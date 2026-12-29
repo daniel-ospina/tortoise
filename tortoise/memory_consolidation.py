@@ -699,7 +699,11 @@ def _creation_store(sdk: Any, *, operator: str = "", batch: str = "") -> str | N
             )
             if cur.fetchone():
                 return "pg"
-    if not sdk._journal_is_live_record():
+    state = sdk._journal_live_state()
+    if state is None:
+        # Unmeasured is not absence: the effect may be in the journal.
+        raise RuntimeError("record cut-over state unmeasured")
+    if not state:
         # A frozen cut-over journal prefix is a historical view, not the record.
         return None
     for line in sdk._iter_journal_lines():
@@ -927,7 +931,10 @@ def _direct_record_committed(
                 receipt["committed"] = True
             raise RuntimeError("direct record projection pending")
         return False if store == "pg" else None
-    return _direct_journal_found(sdk, src, dst, rel, batch) if sdk._journal_is_live_record() else None
+    state = sdk._journal_live_state()
+    if state is None:
+        raise RuntimeError("record cut-over state unmeasured")
+    return _direct_journal_found(sdk, src, dst, rel, batch) if state else None
 
 
 def _direct_ready(sdk: Any, data: dict[str, Any], receipt: dict[str, Any]) -> None:

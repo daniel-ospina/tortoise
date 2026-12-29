@@ -1635,8 +1635,8 @@ def test_cut_over_ignores_frozen_journal_for_direct_batch(tmp_path, monkeypatch)
         assert rows and rows[0][0] is None
 
 
-@pytest.mark.parametrize("unmeasured", ["unarmed", "connect"])
-def test_cut_over_reader_fails_closed_when_unmeasured(tmp_path, monkeypatch, unmeasured):
+@pytest.mark.parametrize("mode", ["unarmed_flag", "unreachable"])
+def test_cut_over_reader_ignores_frozen_journal(tmp_path, monkeypatch, mode):
     from tortoise import record_writer
     from tortoise.projection import _replay_write_scope
 
@@ -1654,7 +1654,7 @@ def test_cut_over_reader_fails_closed_when_unmeasured(tmp_path, monkeypatch, unm
                 "MATCH (:Object {id:$a})-[r:IMPL]->(:Object {id:$b}) SET r.batch_id = NULL",
                 params={"a": a, "b": b},
             )
-        if unmeasured == "unarmed":
+        if mode == "unarmed_flag":
             monkeypatch.delenv("TORTOISE_RECORD_ALLOCATE", raising=False)
         else:
             def unreachable(_dsn):
@@ -1662,9 +1662,59 @@ def test_cut_over_reader_fails_closed_when_unmeasured(tmp_path, monkeypatch, unm
 
             monkeypatch.setattr(record_writer, "_default_connect", unreachable)
         assert sdk._journal_is_live_record() is False
-        if unmeasured == "unarmed":
-            # With the record reachable the frozen batch is not consulted;
-            # with it unreachable the fallback read raises rather than falling
-            # back to the frozen journal prefix.
+        if mode == "unarmed_flag":
+            # The active cursor decides, not this process's write-side flag.
             assert sdk._direct_edge_creation_batch(
                 sdk._get_proj(), "Object", "Object", "IMPL", a, b) is None
+
+
+@pytest.mark.parametrize("dsn", ["invalid", "postgresql://stub/test"])
+def test_journal_stays_live_without_a_record_scope(tmp_path, monkeypatch, dsn):
+    monkeypatch.setenv("TORTOISE_RECORD_DSN", dsn)
+    with _open(tmp_path) as sdk:
+        assert sdk._journal_is_live_record() is True
+
+
+def test_unmeasured_cut_over_read_keeps_link_pending(tmp_path, monkeypatch):
+    import os
+    from uuid import uuid4
+
+    from tests.test_9078_record_written_by_production_path import (
+        _app_role_dsn,
+        _ensure_record_schema,
+        _record_db,
+        _seed_tenant,
+    )
+    from tortoise import record_writer
+
+    with _open(tmp_path) as sdk:
+        a, b = _seed(sdk, "addresses")
+        sdk.link_entities("addresses", a, b, batch_id="attempt-unmeasured")
+        tenant = str(uuid4()), str(uuid4())
+        with closing(_record_db()) as conn:
+            with conn.cursor() as cur:
+                cur.execute("SELECT to_regclass('public.journal_event')")
+                if cur.fetchone()[0] is None:
+                    _ensure_record_schema(conn)
+            _seed_tenant(conn, tenant)
+        monkeypatch.setenv(
+            "TORTOISE_RECORD_DSN",
+            _app_role_dsn(os.environ["TEST_RECORD_DB_URI"]))
+        monkeypatch.setenv("TORTOISE_RECORD_ALLOCATE", "0")
+        sdk._bind_record_tenant(*tenant)
+        monkeypatch.setattr(record_writer, "record_cut_over_state", lambda **_kw: None)
+        data = {
+            "relation": "addresses", "from_id": a, "to_id": b, "label": "Object",
+            "attempt": "attempt-unmeasured", "edge_type": "IMPL",
+            "direct": {"batch_id": "attempt-unmeasured"},
+        }
+        receipt = {"committed": False, "cited": False, "citations_completed": 0,
+                   "recovered": False}
+        assert sdk._journal_is_live_record() is False
+        with pytest.raises(RuntimeError, match="unmeasured"):
+            worker._direct_record_committed(sdk, data, receipt)
+        with pytest.raises(RuntimeError, match="unmeasured"):
+            worker._direct_ready(sdk, data, receipt)
+        with pytest.raises(RuntimeError, match="unmeasured"):
+            worker._intent_absent(sdk, data)
+        assert receipt["committed"] is False and not receipt.get("discard")
