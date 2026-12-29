@@ -26637,12 +26637,6 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
                         "vetoes": [],
                     })
                     _existing_hold_keys.add(_ep_key)
-        if _empty_prior_goal_holds:
-            resolution_warnings.append(
-                f"S3 empty-on-nonempty (#17758): held {len(_empty_prior_goal_holds)} "
-                "new core:goal entity mention(s) because "
-                f"{(search or {}).get('queries_run', 0)} prior-search queries "
-                "returned 0 hits while existing core:goal objects exist")
     # One census bump for the run, on BOTH arms: the resolver's own holds and the
     # spellings the D-1 fold withheld land in the same population, and a per-arm
     # bump double-counted a run that had both.

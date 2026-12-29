@@ -171,6 +171,8 @@ def test_execute_embed_holds_core_goal_strips_refs_and_keeps_homonym():
     assert v2._spine_goal_hold_kind("core:goal", canon) == "core:goal"
     assert v2._spine_goal_hold_kind("goal", canon) == "goal"
     assert v2._spine_goal_hold_kind("other:goal", canon) is None
+    assert v2._spine_goal_hold_kind("", canon) is None
+    assert v2._spine_goal_hold_kind("   ", canon) is None
 
     search = {
         "mode": "hosted",
@@ -394,6 +396,7 @@ def test_extract_session_v2_persists_empty_prior_goal_hold(monkeypatch):
     complete = {
         "entities": [
             {"name": "Double ARR", "kind": "core:goal"},
+            {"name": "Double ARR", "kind": "core:goal"},
             {"name": "Bare Goal", "kind": "goal"},
             {"name": "Launch", "kind": "core:goal"},
             {"name": "Launch", "kind": "core:project"},
@@ -454,6 +457,7 @@ def test_extract_session_v2_persists_empty_prior_goal_hold(monkeypatch):
     ), out["resolution_held"]
     assert persisted_calls
     persisted = persisted_calls[0]
+    assert len(persisted) == 3, persisted
     assert {v2._norm(h.get("name") or "") for h in persisted} == {
         "double arr", "bare goal", "launch",
     }, persisted
@@ -462,7 +466,9 @@ def test_extract_session_v2_persists_empty_prior_goal_hold(monkeypatch):
         assert h.get("vetoes") == [], h
         assert entity_hold.hold_identity(h)[1] == [], h
     assert out["stats"]["held_persisted"] == 3
-    assert any("S3 empty-on-nonempty (#17758)" in w for w in out["warnings"])
+    assert (
+        sum(1 for w in out["warnings"] if "S3 empty-on-nonempty (#17758)" in w) == 1
+    ), out["warnings"]
     emitted = [(e["name"], e["kind"]) for e in out["payload"]["entities"]]
     assert ("Double ARR", "core:goal") not in emitted
     assert ("Bare Goal", "goal") not in emitted
