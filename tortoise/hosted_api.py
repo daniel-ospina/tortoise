@@ -4950,26 +4950,38 @@ def _arm_capture_slot_deadline(slot: _CaptureSlot, task: asyncio.Task) -> None:
 
 
 class _CaptureDispatchGuard:
-    """Gate a submitted capture callable against a submit failure that queued it.
+    """Gate a submitted capture callable until its submission has succeeded.
 
     CPython's ``ThreadPoolExecutor.submit`` enqueues the work item BEFORE
     ``_adjust_thread_count`` can raise (see ``_run_with_close``), so a raised
-    submit does not prove the callable never runs. Whichever side reaches this
-    lock first decides: either a worker starts the callable (and owns the slot
-    through settlement), or the failed submit disarms the queued item so its
-    later pickup is a no-op instead of untracked extraction.
+    submit does not prove the callable never runs. A worker that picks up the
+    wrapper before ``submit`` returns therefore waits on this gate: the
+    successful submission arms it, while a failed submission refuses it and
+    the worker exits without running extraction. The extractor can never start
+    from a submission that raised, so no untracked result or capacity is left
+    behind on that path.
     """
 
     def __init__(self, slot):
         self._lock = threading.Lock()
         self._slot = slot
-        self._state = "queued"  # queued -> started -> done | refused
+        self._state = "queued"  # queued -> armed -> running -> done | refused
+        self._gate = threading.Event()
+
+    def arm(self) -> None:
+        """Submission returned normally: let the queued worker run."""
+        with self._lock:
+            if self._state != "queued":
+                return
+            self._state = "armed"
+            self._gate.set()
 
     def __call__(self, fn, args, kwargs):
+        self._gate.wait()
         with self._lock:
             if self._state == "refused":
                 return None
-            self._state = "started"
+            self._state = "running"
             if self._slot is not None:
                 self._slot.mark_worker_bound()
                 self._slot.reserve_hold()
@@ -4980,16 +4992,17 @@ class _CaptureDispatchGuard:
                 self._slot.release_hold()
                 self._slot.worker_done()
             with self._lock:
-                if self._state == "started":
+                if self._state == "running":
                     self._state = "done"
 
     def refuse(self) -> bool:
         """Disarm a queued callable; True when it is guaranteed never to run."""
         with self._lock:
-            if self._state == "queued":
-                self._state = "refused"
-                return True
-            return False
+            if self._state != "queued":
+                return False
+            self._state = "refused"
+            self._gate.set()
+            return True
 
 
 async def _run_capture_bounded(slot, fn, /, *args, attempt=None, **kwargs):
@@ -5021,19 +5034,14 @@ async def _run_capture_bounded(slot, fn, /, *args, attempt=None, **kwargs):
     except BaseException:
         # #16804: a synchronous submit failure (shut-down / broken pool) must
         # not leak the reserved capacity — the caller's own teardown is not
-        # guaranteed to run when the failure escapes before any await.
+        # guaranteed to run when the failure escapes before any await. The
+        # gate keeps any already-queued worker from starting extraction, so
+        # this request is the last owner of the capacity.
+        guard.refuse()
         if slot is not None:
-            if guard.refuse():
-                # The queued item was disarmed: no worker will run it, so this
-                # is the last owner of the capacity.
-                slot.worker_done()
-            else:
-                # A worker already started the callable; the guard marked the
-                # slot worker-bound and releases it when the call settles.
-                slot.hand_off()
-        else:
-            guard.refuse()
+            slot.worker_done()
         raise
+    guard.arm()
     # #16893 review P1: True when `_expire_slot` CANCELLED a still-queued future
     # (its worker never started). `asyncio.wrap_future` surfaces that as a
     # `CancelledError` (`BaseException`), which would crash the inline MCP capture
