@@ -119,11 +119,13 @@ WHAT IT DOES NOT DO
   repaired exactly as the writer repairs it, while a caller that passes no master
   leaves that kind unrepaired and scores the slot unbound (UNDER-count, and the
   `unbound_refs` label says "does not resolve" rather than the false "names no
-  emitted entity"); an ENTITY's `unclassified`/out-of-vocabulary kind is repaired
-  by `execute_embed` to `_ENTITY_FALLBACK` and that arm is NOT modelled, so a slot
-  naming the repaired kind scores unbound (under-count) while one naming the
-  emitted kind is credited where the graph would have the repaired one
-  (over-count); the binder's THRESHOLDS are its module defaults
+  emitted entity"); with a master list, a RECOGNIZED entity-kind case variant is
+  canonicalized to the declared spelling before identities, labels, sibling
+  conflicts and guards (as `execute_embed` does), while an ENTITY's
+  out-of-vocabulary kind is repaired by `execute_embed` to `_ENTITY_FALLBACK` and
+  that arm is NOT modelled, so a slot naming the repaired kind scores unbound
+  (under-count) while one naming the emitted kind is credited where the graph
+  would have the repaired one (over-count); the binder's THRESHOLDS are its module defaults
   (`decide_binding`), so a deployment with `TORTOISE_SUBJECT_TAU_*` set moves the
   writer's boundary and not this one; the binder also resolves its target against
   the STORE (`_resolve_target`) and only edges a `created_here` point, neither of
@@ -528,12 +530,12 @@ def _entity_payload_kind(item: dict) -> str:
     `objectKind`/`subjectKind` here would key a stored-row shape differently from the
     writer (round-4 review).
 
-    ⛔ And the SPELLING is kept: `is_subject_kind` is a RAW comparison
-    (`kind_layers.declares_subject` rejects a case variant by design), and both write
-    doors call it on this payload kind (`sdk.py`: `is_subject_kind(_payload_entity_kind(e))`).
-    Lower-casing it first — which `_bare_kind` does — answered `True` for `Core:Team`
-    where the writer answers `False`, so the probe suppressed an edge the topic channel
-    DOES create and disclosed a reason that was false (round-6 review P2).
+    ⛔ And the SPELLING is kept here: `is_subject_kind` is a RAW comparison
+    (`kind_layers.declares_subject` rejects a case variant by design). A recognized
+    variant is resolved to its DECLARED spelling by `_canonical_entity_kinds` when
+    the caller supplies the master list, exactly as `execute_embed` resolves it
+    before the writer computes labels, sibling conflicts and guards; lower-casing
+    here instead would invent a spelling the writer never uses.
     """
     kind = item.get("kind")
     if not str(kind or "").strip():
@@ -561,6 +563,37 @@ def _entity_slot_key(item: dict) -> tuple[str, str]:
     from tortoise.extractor_v2 import _slot_identity
 
     return _slot_identity(_item_name(item), _entity_payload_kind(item))
+
+
+def _canonical_entity_kinds(embed_list: dict, master: dict | None) -> dict:
+    """Resolve recognized entity-kind spellings as `execute_embed` does (#5202).
+
+    The extractor repairs a recognized case variant to the master's declared
+    spelling before Layer 1 and the SDK's label/conflict check, so a slot, a
+    sibling declaration and a guard all see `core:naturalPerson` where the model
+    emitted `core:naturalperson`. `_ObjectKindCanon.resolve` keys the full spelling,
+    so a namespace boundary is preserved, and an unrecognized spelling is left
+    untouched (the out-of-vocabulary repair is the stated residual).
+    """
+    if not master:
+        return embed_list
+    from tortoise.extractor_v2 import _object_kind_canonical
+
+    entities = embed_list.get("entities")
+    if not isinstance(entities, list):
+        return embed_list
+    canon = _object_kind_canonical(master)
+    out: list = []
+    changed = False
+    for item in entities:
+        if isinstance(item, dict):
+            kind = _entity_payload_kind(item)
+            resolved = canon.resolve(kind)
+            if resolved is not None and resolved != kind:
+                item = {**item, "kind": resolved}
+                changed = True
+        out.append(item)
+    return {**embed_list, "entities": out} if changed else embed_list
 
 
 def _payload_entities(items: list[dict], *, for_slots: bool = False) -> list[dict]:
@@ -1709,6 +1742,7 @@ def score(rows: list[dict], embed_list: dict, threshold: float, *,
     if menu is None:
         menu = _default_menu()
     index = oracle.kind_index(menu)
+    embed_list = _canonical_entity_kinds(embed_list, master)
     # ⛔ the ONE population: nameless entities are dropped and duplicates collapse on
     # `(name, kind)`, so `entity_names` here is the set the writer's Layer 1 sees.
     entity_items = _payload_items(embed_list, "entity", "entities")

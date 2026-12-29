@@ -1050,8 +1050,34 @@ class TestCaptureSeam:
             "MATCH (o:Object {name:$name}) RETURN o.objectKind", params={"name": name})
         assert stored.result_set == [[kind if person_first else "core:Project"]]
 
+    @pytest.mark.parametrize(("subject_kind", "canonical_subject", "object_kind"), [
+        ("core:naturalperson", "core:naturalPerson", "core:tool"),
+        ("core:naturalperson", "core:naturalPerson", "core:workflow"),
+        ("core:TEAM", "core:team", "core:workflow"),
+        ("core:team", "core:team", "core:workflow"),
+    ])
+    def test_case_corrected_subject_kind_capture_and_probe(
+            self, journal_sdk, monkeypatch, subject_kind, canonical_subject, object_kind):
+        """A recognized case variant is canonicalized before labels, conflicts and guards.
+
+        (1) Fails if the probe classifies the raw variant as an Object and holds both
+        sibling declarations, or if capture fails to bind the explicit Object slot.
+        (2) The fixture emits both declarations for a repo-slug name, covering the
+        three reported failing spellings and the already-canonical control.
+        """
+        name = "sample/repo"
+        emitted = [(name, subject_kind), (name, object_kind)]
+        slots = {"object": [{"name": name, "kind": object_kind, "confidence": 0.93}]}
+        self._check_actor(journal_sdk, monkeypatch, emitted, "object", object_kind,
+                          object_kind, slots=slots,
+                          row_kinds=[(name, canonical_subject), (name, object_kind)])
+        sdk, _ = journal_sdk
+        stored = sdk._get_proj().g.query(
+            "MATCH (o:Object {name:$name}) RETURN o.objectKind", params={"name": name})
+        assert stored.result_set == [[object_kind]]
+
     def _check_actor(self, journal_sdk, monkeypatch, emitted, role, actor, expected, *,
-                     slots=None):
+                     slots=None, row_kinds=None):
         from tools import operating_model_probe as probe
         from tortoise.extractor_v2 import build_master_list
 
@@ -1079,7 +1105,8 @@ class TestCaptureSeam:
             assert any(e["type"] == "EntityBindingRefused" and e["reason"] == "kind_not_subject"
                        for e in _journal(jpath))
 
-        candidates = [(content, "statement"), *emitted[:2]]
+        row_entities = row_kinds if row_kinds is not None else emitted[:2]
+        candidates = [(content, "statement"), *row_entities]
         rows = [{"id": i, "lane": "A", "text": text, "kind": kind}
                 for i, (text, kind) in enumerate(candidates)]
         score = probe.score(rows, emission, 0.45, menu={k: k for _, k in candidates},
@@ -1087,7 +1114,7 @@ class TestCaptureSeam:
         assert all(item["kind_match"] for item in score["items"]), score["items"]
         bound = {kind.removeprefix("core:") for kind, _ in edges}
         assert [item["linked"] for item in score["items"]] == [
-            bool(edges), *(kind.removeprefix("core:") in bound for _, kind in emitted[:2])]
+            bool(edges), *(kind.removeprefix("core:") in bound for _, kind in row_entities)]
         assert bool(score["unbound_refs"]) is not bool(edges)
 
     def test_capture_binds_subject_and_routes_kind_to_subject(self, journal_sdk):
