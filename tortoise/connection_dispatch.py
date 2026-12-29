@@ -2335,14 +2335,15 @@ def _is_structural_verb(tok: str, *, allow_base: bool, allow_ed: bool, only_ing:
 def _has_intervening_predicate(
     raw_clause: str, before: Sequence[str], prep_idx: int, last_coord_end: int, *,
     target_is_sibling_part: bool = False, sibling_norms: frozenset[str] = frozenset(),
-    non_sibling_norms: frozenset[str] = frozenset(), in_ent: frozenset[int] = frozenset(),
+    non_sibling_norms: frozenset[str] = frozenset(), in_ent: set[int] | frozenset[int] = frozenset(),
+    cap_words: frozenset[str] | None = None, scan_from: int = 0, km_cache: dict[int, bool] | None = None,
 ) -> bool:
     """True when an intervening coordinated conjunct carries an unrecognized predicate (R18-2)."""
-    if set(before[:prep_idx]) & (
-        _FOLLOWUP_NEGATIONS | _FAST_STOP_WORDS | _FOLLOWUP_OBLIGATION_CUES | _DEPENDENCY_MODIFIERS
-    ):
+    pre = set(before[:prep_idx])
+    if pre & (_FOLLOWUP_NEGATIONS | _FAST_STOP_WORDS | _FOLLOWUP_OBLIGATION_CUES | _DEPENDENCY_MODIFIERS):
         return False
-    segs, cur, i, cur_start = [], [], prep_idx + 1, prep_idx + 1
+    incr = scan_from > prep_idx + 1
+    segs, cur, i, cur_start = [], [], (scan_from if incr else prep_idx + 1), (scan_from if incr else prep_idx + 1)
     while i < last_coord_end:
         if i not in in_ent and before[i] in _NP_COORDINATORS:
             step = 1
@@ -2357,19 +2358,21 @@ def _has_intervening_predicate(
         segs.append((cur_start, cur))
         cur, i, cur_start = [], i + step, i + step
     segs.append((cur_start, cur))
-    if len(segs) < 2:
+    kind_mismatch = False
+    if target_is_sibling_part and km_cache is not None and prep_idx in km_cache:
+        kind_mismatch = km_cache[prep_idx]
+    elif target_is_sibling_part and not incr:
+        seg0_norm = " ".join(segs[0][1])
+        kind_mismatch = any(_contains_anchor(seg0_norm, on) for on in non_sibling_norms) and not any(_contains_anchor(seg0_norm, sn) for sn in sibling_norms)
+        if km_cache is not None:
+            km_cache[prep_idx] = kind_mismatch
+    check_segs = segs if incr else segs[1:]
+    if not check_segs:
         return False
-    cap_words = {w.casefold() for w in _UNICODE_WORD_RE.findall(raw_clause) if any(c.isupper() for c in w)}
-    has_pre_sig = bool(set(before[:prep_idx]) & _FOLLOWUP_SIGNAL_WORDS)
-    allow_base = bool(before) and before[0] == "they"
-    allow_ed = bool(set(before[:prep_idx]) & {"was", "were"})
-    seg0_norm = " ".join(segs[0][1])
-    kind_mismatch = (
-        target_is_sibling_part
-        and any(_contains_anchor(seg0_norm, on) for on in non_sibling_norms)
-        and not any(_contains_anchor(seg0_norm, sn) for sn in sibling_norms)
-    )
-    for seg_start, seg in segs[1:]:
+    if cap_words is None:
+        cap_words = frozenset(w.casefold() for w in _UNICODE_WORD_RE.findall(raw_clause) if any(c.isupper() for c in w))
+    has_pre_sig, allow_base, allow_ed = bool(pre & _FOLLOWUP_SIGNAL_WORDS), bool(before) and before[0] == "they", bool(pre & {"was", "were"})
+    for seg_start, seg in check_segs:
         p = had_det = had_mod = 0
         while p < len(seg) and (seg[p] in _QUAL_COORD_MODS or _is_ly_adverb(seg[p])):
             had_det = had_det or seg[p] in _OPT_QUAL_DETS
@@ -2455,18 +2458,12 @@ def _is_followup_continuation(
     sibling_part_names: frozenset[str] = frozenset(),
 ) -> bool:
     """True ONLY when an unanchored follow-up turn structurally depends on the prior turn.
-
-    With ``for_disclosure=True`` (default), EVERY sentence in the turn must be
-    structurally dependent before the turn may enter a Stage-3 prompt (#14910).
-    With ``for_disclosure=False`` (fast-path abstention only, never disclosure),
-    a dependent opening sentence suffices to hold the deterministic fast-path.
-    """
+    ``for_disclosure=True`` requires every sentence; ``False`` (abstention only) needs the opener."""
     raw = str(turn or "").strip()
     if not raw or (for_disclosure and any(n and _contains_anchor(raw, n) for n in other_entities)):
         return False
     low = _normalize_width_and_fold(raw).replace("\u2019", "'").strip()
-    has_digit = any(ch.isdigit() for ch in low)
-    non_empty_sents = [(sc, sd) for sc, sd in _split_sentences(raw) if sc.strip()]
+    has_digit, non_empty_sents = any(ch.isdigit() for ch in low), [(sc, sd) for sc, sd in _split_sentences(raw) if sc.strip()]
     if not non_empty_sents:
         return False
 
@@ -2511,11 +2508,23 @@ def _is_followup_continuation(
                 pos = norm_clause.find(key, pos + 1)
             if not matched_any:
                 return False
-        outer = [(p, e, n) for p, e, n in spans if not any(s <= p and e <= t and (t - s) > (e - p) for s, t, _ in spans)]
-        tok_at = {o: len(_raw_token_seq(norm_clause[:o].translate(_COORD_PUNCT_TRANS))) for o in {x for p, e, _ in outer for x in (p, e)}}
-        for pos, _end, name in outer:
-            before = _raw_token_seq(norm_clause[:pos].translate(_COORD_PUNCT_TRANS))
-            in_ent = frozenset(t for s, e, _ in outer if e <= pos for t in range(tok_at[s], tok_at[e]))
+        if not spans:
+            return True
+        spans.sort(key=lambda x: (x[0], -x[1]))
+        merged: list[tuple[int, int, bool]] = []
+        for p, e, n in spans:
+            sib = _fold(n) in sibling_folds
+            if merged and p < merged[-1][1]:
+                ms, me, msib = merged[-1]
+                if e > me or (p == ms and e == me):
+                    merged[-1] = (ms, max(me, e), msib or sib)
+            else:
+                merged.append((p, e, sib))
+        before, in_ent = [], set()
+        prev_off, cap_words, verified_preps, km_cache = 0, None, set(), {}
+        prev_prep = prev_coord = prev_sib_coord = -1
+        for pos, end, is_sib in merged:
+            before.extend(_raw_token_seq(norm_clause[prev_off:pos].translate(_COORD_PUNCT_TRANS)))
             k = len(before) - 1
             while k >= 0 and k not in in_ent and (before[k] in _QUAL_COORD_MODS or _is_ly_adverb(before[k])):
                 k -= 1
@@ -2524,11 +2533,15 @@ def _is_followup_continuation(
             if k not in in_ent and before[k] in _QUALIFYING_PREPS:
                 if not all(t in _QUAL_PRE_MODS or _is_ly_adverb(t) for t in before[k + 1 :]):
                     return False
+                prev_prep = prev_coord = prev_sib_coord = -1
             else:
                 last_coord_idx, k = k, _step_coord(before, k)
                 if k < -1 or any(t in in_ent for t in range(k + 1, last_coord_idx + 1)):
                     return False
                 while k >= 0 and (k in in_ent or before[k] not in _QUALIFYING_PREPS):
+                    if k == prev_coord:
+                        k = prev_prep
+                        break
                     if k not in in_ent:
                         nk = _step_coord(before, k)
                         if nk >= -1 and not any(t in in_ent for t in range(nk + 1, k + 1)):
@@ -2539,54 +2552,47 @@ def _is_followup_continuation(
                     k -= 1
                 if k < 0 or k in in_ent or before[k] not in _QUALIFYING_PREPS:
                     return False
-                if _has_intervening_predicate(raw_clause, before, k, last_coord_idx, target_is_sibling_part=(_fold(name) in sibling_folds), sibling_norms=sibling_norms, non_sibling_norms=non_sibling_norms, in_ent=in_ent):
+                if cap_words is None:
+                    cap_words = frozenset(w.casefold() for w in _UNICODE_WORD_RE.findall(raw_clause) if any(c.isupper() for c in w))
+                base = (prev_sib_coord if is_sib else prev_coord) if k == prev_prep else -1
+                scan_from = base + 1 if base >= 0 else 0
+                if scan_from <= last_coord_idx and _has_intervening_predicate(raw_clause, before, k, last_coord_idx, target_is_sibling_part=is_sib, sibling_norms=sibling_norms, non_sibling_norms=non_sibling_norms, in_ent=in_ent, cap_words=cap_words, scan_from=scan_from, km_cache=km_cache):
                     return False
-            if _prep_embedded_in_sibling_object(before, k, extra_cues):
+                prev_sib_coord = last_coord_idx if is_sib else (-1 if k != prev_prep else prev_sib_coord)
+                prev_prep, prev_coord = k, last_coord_idx
+            if k not in verified_preps and _prep_embedded_in_sibling_object(before, k, extra_cues):
                 return False
+            verified_preps.add(k)
+            tok_s, prev_off = len(before), end
+            before.extend(_raw_token_seq(norm_clause[pos:end].translate(_COORD_PUNCT_TRANS)))
+            in_ent.update(range(tok_s, len(before)))
         return True
 
-    def _is_bare_anaphor_retraction(
-        rem_raw: str, rem_low: str, stoks: Sequence[str], oblig_hits: set[str], pos_ok: bool
-    ) -> bool:
+    def _is_bare_anaphor_retraction(rem_raw: str, rem_low: str, stoks: Sequence[str], oblig_hits: set[str], pos_ok: bool) -> bool:
         if not (pos_ok and _starts_with_opener(rem_low, _BARE_ANAPHOR_OPENERS)):
             return False
         has_cue = any(t in _FOLLOWUP_SIGNAL_WORDS or any(_cue_prefix_match(t, c) for c in extra_cues) for t in stoks)
-        has_neg = any(t in _FOLLOWUP_NEGATIONS for t in stoks)
-        has_non_neg_stop = any(t in (_FAST_STOP_WORDS - _FOLLOWUP_NEGATIONS) for t in stoks)
+        has_neg, has_non_neg_stop = any(t in _FOLLOWUP_NEGATIONS for t in stoks), any(t in (_FAST_STOP_WORDS - _FOLLOWUP_NEGATIONS) for t in stoks)
         has_dep_oblig = (bool(set(stoks) & _DEPENDENCY_MODIFIERS) or "$" in rem_raw) and (bool(oblig_hits) or any(t in _ELLIPTICAL_FOLLOWUP_STARTS for t in stoks))
         return (_followup_has_signal(rem_raw, extra_cues, exact_cues=False) or (has_neg and has_cue) or has_non_neg_stop or has_dep_oblig) and _other_entities_are_qualifying_only(rem_raw)
 
-    def _parse_recognized_colon(
-        chunk: str, clow: str, m_col: re.Match[str], *, exact_cues: bool
-    ) -> tuple[str, str, list[str]] | None:
+    def _parse_recognized_colon(chunk: str, clow: str, m_col: re.Match[str], *, exact_cues: bool) -> tuple[str, str, list[str]] | None:
         if clow[:m_col.start()].strip() not in {"correction", "update", "note"}:
             return None
         body = clow[m_col.end():].strip()
         if not body or _has_colon_like(body):
             return None
-        words = _UNICODE_WORD_RE.findall(body.translate(_APOSTROPHES))
-        if not words or words[0] not in _CORRECTION_ANAPHOR_WORDS:
+        if not (words := _UNICODE_WORD_RE.findall(body.translate(_APOSTROPHES))) or words[0] not in _CORRECTION_ANAPHOR_WORDS:
             return None
         body_toks = _raw_token_seq(body)
-        has_sig = "$" in body or any(
-            t in _FOLLOWUP_SIGNAL_WORDS or t in _FOLLOWUP_NEGATIONS or t in _FOLLOWUP_OBLIGATION_CUES
-            or (t in extra_cues if exact_cues else any(_cue_prefix_match(t, c) for c in extra_cues))
-            for t in body_toks
-        )
-        if not has_sig:
+        if not ("$" in body or any(t in _FOLLOWUP_SIGNAL_WORDS or t in _FOLLOWUP_NEGATIONS or t in _FOLLOWUP_OBLIGATION_CUES or (t in extra_cues if exact_cues else any(_cue_prefix_match(t, c) for c in extra_cues)) for t in body_toks)):
             return None
         m_col_raw = _COLON_LIKE_RE.search(chunk)
         return (chunk[m_col_raw.end():].strip() if m_col_raw is not None else body), body, body_toks
 
-    def _starts_with_structural_abstain(
-        rem_raw: str, rem_low: str, stoks: Sequence[str], oblig_hits: set[str], pos_ok: bool
-    ) -> bool:
+    def _starts_with_structural_abstain(rem_raw: str, rem_low: str, stoks: Sequence[str], oblig_hits: set[str], pos_ok: bool) -> bool:
         rem_s = rem_raw.strip()
-        return (
-            (pos_ok and _has_conditional_remainder(rem_raw, rem_low)[0])
-            or (bool(rem_s) and rem_s[0].isalpha() and bool(oblig_hits) and bool(stoks) and stoks[0] in _ELLIPTICAL_FOLLOWUP_STARTS)
-            or _is_bare_anaphor_retraction(rem_raw, rem_low, stoks, oblig_hits, pos_ok)
-        )
+        return (pos_ok and _has_conditional_remainder(rem_raw, rem_low)[0]) or (bool(rem_s) and rem_s[0].isalpha() and bool(oblig_hits) and bool(stoks) and stoks[0] in _ELLIPTICAL_FOLLOWUP_STARTS) or _is_bare_anaphor_retraction(rem_raw, rem_low, stoks, oblig_hits, pos_ok)
 
     def _sent_abstains(s_idx: int, chunk: str, delim: str) -> bool:
         clow = _normalize_width_and_fold(chunk).replace("\u2019", "'").strip()
@@ -2613,13 +2619,7 @@ def _is_followup_continuation(
         oblig_hits = {t for t in stoks if t in _FOLLOWUP_OBLIGATION_CUES}
         if _starts_with_structural_abstain(rem_raw, rem_low, stoks, oblig_hits, pos_ok):
             return True
-        tail_match = (
-            (_strip_sent_punct(rem_low) in _BARE_FRAGMENT_PHRASES and pos_ok)
-            or (pos_ok and not sent_has_digit and not _has_question_mark(delim) and 1 <= len(stoks) <= 2 and _sentence_is_contested(rem_raw, delim))
-            or (bool(chunk_s) and chunk_s[0].isalpha() and bool(oblig_hits)
-                and bool((mod_hits := set(stoks) & _DEPENDENCY_MODIFIERS) and (oblig_hits - mod_hits))
-                and _followup_words_allowed(rem_raw, _FOLLOWUP_FINANCIAL_ALLOWED, (), allow_digits=True, exact_cues=False))
-        )
+        tail_match = (_strip_sent_punct(rem_low) in _BARE_FRAGMENT_PHRASES and pos_ok) or (pos_ok and not sent_has_digit and not _has_question_mark(delim) and 1 <= len(stoks) <= 2 and _sentence_is_contested(rem_raw, delim)) or (bool(chunk_s) and chunk_s[0].isalpha() and bool(oblig_hits) and bool((mod_hits := set(stoks) & _DEPENDENCY_MODIFIERS) and (oblig_hits - mod_hits)) and _followup_words_allowed(rem_raw, _FOLLOWUP_FINANCIAL_ALLOWED, (), allow_digits=True, exact_cues=False))
         return tail_match and not any(name and _contains_anchor(chunk, name) for name in other_entities)
 
     def _sent_disclosable(s_idx: int, chunk: str, delim: str) -> bool:

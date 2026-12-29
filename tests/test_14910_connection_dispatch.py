@@ -10260,6 +10260,11 @@ class TestLeanRebuildInvariants17248:
             ("They are available for Reporting and no longer process QA and Ops or Payroll.", [_feat("Reporting"), _feat("process QA and Ops"), _feat("Ops"), _feat("Payroll")], ["Reporting", "process QA and Ops", "Payroll"]),
             ("It is available for Alice, not Software as a Service or Canada.", [_seg("Alice"), _seg("Software as a Service"), _seg("Service"), _seg("Canada")], ["Alice", "Software as a Service", "Canada"]),
             ("It is available for Alice, not managing Directors in Finance or Canada.", [_seg("Alice"), _seg("managing Directors in Finance"), _seg("Finance"), _seg("Canada")], ["Alice", "managing Directors in Finance", "Canada"]),
+            ("It is available for New York City, not Canada.", [_seg("New York"), _seg("Canada")], ["New York", "Canada"]),
+            ("It is available for New York City, not Canada.", [_seg("New York"), _seg("York City"), _seg("Canada")], ["New York", "York City", "Canada"]),
+            ("It is available for New York City, not Canada.", [_seg("New York"), _seg("York City"), _seg("New York City"), _seg("Canada")], ["New York", "York City", "New York City", "Canada"]),
+            ("It is available for North New York City, not Canada.", [_seg("North New"), _seg("New York"), _seg("York City"), _seg("Canada")], ["North New", "New York", "York City", "Canada"]),
+            ("It is available for Alice, not managing Directors and Officers or Canada.", [_seg("Alice"), _seg("managing Directors"), _seg("Directors and Officers"), _seg("Canada")], ["Alice", "managing Directors", "Directors and Officers", "Canada"]),
         ]
         for qual, extra_ents, about in abstain_cases:
             ents = base + extra_ents
@@ -10311,6 +10316,8 @@ class TestLeanRebuildInvariants17248:
             ("It is available for Alice and no longer processes Billing and Payroll.", [_seg("Alice"), _feat("Payroll")], ["Alice", "Payroll"]),
             ("It is available for Alice, not managing Directors and Officers or Canada, not replacing Officers.", [_seg("Alice"), _seg("managing Directors and Officers"), _seg("Officers"), _seg("Canada")], ["Alice", "managing Directors and Officers", "Officers", "Canada"]),
             ("It is available for Alice, not managing Directors and Officers or Canada while Officers remain separate.", [_seg("Alice"), _seg("managing Directors and Officers"), _seg("Officers"), _seg("Canada")], ["Alice", "managing Directors and Officers", "Officers", "Canada"]),
+            ("It is available for New York City, not Canada while York City remains separate.", [_seg("New York"), _seg("York City"), _seg("Canada")], ["New York", "York City", "Canada"]),
+            ("It is available for Alice Bob, not Canada.", [_seg("Alice"), _seg("Bob"), _seg("Canada")], ["Alice", "Bob", "Canada"]),
         ]
         for later, extra_ents, about in retain_cases:
             ents = base + extra_ents
@@ -10350,6 +10357,46 @@ class TestLeanRebuildInvariants17248:
                 assert grounded["relations"] == [
                     {"src": "Basic", "dst": "SSO", "predicate": "hasPart"}
                 ]
+
+    def test_r29_repeated_mentions_linear_scaling(self) -> None:
+        import time
+
+        from tortoise.connection_dispatch import _is_followup_continuation
+
+        cases = [
+            (
+                "It is available for Alice, not replacing " + " or ".join(["Canada"] * 1200) + ".",
+                ["Alice", "Canada"],
+                frozenset(),
+                False,
+            ),
+            (
+                "It is available for Alice, not " + " or ".join(["Canada"] * 1200) + ".",
+                ["Alice", "Canada"],
+                frozenset(),
+                True,
+            ),
+            (
+                "It is available for Alice, not " + " or ".join(["Canada", "Payroll"] * 600) + ".",
+                ["Alice", "Canada", "Payroll"],
+                frozenset({"Payroll"}),
+                True,
+            ),
+            (
+                "They are available for Alice, not " + " or ".join(["Canada", "Payroll"] * 200) + " and no longer manage Billing or Payroll.",
+                ["Alice", "Canada", "Payroll"],
+                frozenset({"Payroll"}),
+                False,
+            ),
+        ]
+        for q, ents, sibs, want in cases:
+            t0 = time.process_time()
+            got = _is_followup_continuation(
+                q, ents, for_disclosure=False, sibling_part_names=sibs
+            )
+            dt = time.process_time() - t0
+            assert got is want, (q[:80], got, want)
+            assert dt < 0.5, (q[:80], dt)
 
     def test_r11_3_five_word_acknowledgment_preserves_retraction_attribution(self) -> None:
         from tortoise.extractor_v2 import _ground_model_containment_proposals
