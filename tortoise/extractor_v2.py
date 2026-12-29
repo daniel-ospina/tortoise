@@ -6895,6 +6895,8 @@ def run_partial_gap_fill(model, narrative: str, embed_list: dict, *,
                          core_only: bool | None = None,
                          master: dict | None = None,
                          edus: list[dict] | None = None,
+                         sdk=None,
+                         pending_entities: list[dict] | None = None,
                          review_generalisation: bool = False) -> dict:
     """``S2.2b-ADD`` — emit the candidates the batch is missing.
 
@@ -6960,8 +6962,9 @@ def run_partial_gap_fill(model, narrative: str, embed_list: dict, *,
                                  stats=stats, seam="s4")
         if (not stats.get("partial") and not stats["recovery"].get("repair")
                 and stats.get("finish_reason") in (None, "stop")
-                and _gap_review_extends(correction_model, retry, head, embed_list, edus)):
-            stats["partial_retry"] = "recovered"
+                and _gap_review_extends(correction_model, retry, head, embed_list,
+                                        edus, sdk, pending_entities)):
+            stats["partial_retry"] = "pending" if pending_entities else "recovered"
             return retry
     except Exception as exc:
         from tortoise.document_budget import DocumentBudgetStopped
@@ -7015,7 +7018,7 @@ class _GapCorrection:
 
 
 def _gap_review_extends(correction: _GapCorrection, retry: dict, head: dict, base: dict,
-                        edus: list[dict] | None) -> bool:
+                        edus: list[dict] | None, sdk, pending_entities: list[dict] | None) -> bool:
     """A closed copy of the prefix or an S2 echo cannot resolve a torn tail."""
     if (not correction.whole_object(retry) or not _validate_output_shape(retry)[0]
             or _s4_malformed_sections(retry) or _unknown_delta_sections(retry)
@@ -7027,10 +7030,6 @@ def _gap_review_extends(correction: _GapCorrection, retry: dict, head: dict, bas
         if (not isinstance(items, list)
                 or _section_list(retry, section)[:len(items)] != items):
             return False
-
-    def identities(batch):
-        return {_merge_key(section, row) for section in _CANDIDATE_SECTIONS
-                for row in _section_list(batch, section) if isinstance(row, dict)}
 
     grounded, report = _ground_gap_fill_additions(
         retry, edus, transcript_in_prompt=bool(_render_source_transcript(edus)))
@@ -7045,13 +7044,103 @@ def _gap_review_extends(correction: _GapCorrection, retry: dict, head: dict, bas
             "missing_quote_additions": report["missing_quote"],
         }
         return False
-    if not _gap_operators_supported(base, grounded):
+    # Use the same quote-anchored turn order as S5 (#909, #2552). Resolve
+    # turns only for reviews where a NAND can change direction.
+    turns = {}
+    if any(str(op.get("op_type")).upper() == "NAND" for batch in (base, grounded)
+           for op in _section_list(batch, "operators") if isinstance(op, dict)):
+        # An echoed claim can carry a different quote. Resolve only the
+        # copy whose quote survives the real S2/review union.
+        merged = merge_embed_lists({"points": _section_list(base, "points")},
+                                   {"points": _section_list(grounded, "points")})
+        turns = {_norm(p["content"]): _resolve_source_turn(p, edus, warnings=[])
+                 for p in merged["points"] if p.get("content")}
+
+    def identities(batch):
+        return {_gap_identity(section, row, turns) for section in _CANDIDATE_SECTIONS
+                for row in _section_list(batch, section) if isinstance(row, dict)}
+
+    original = identities(base)
+    previous = _gap_effective_edges(original | identities(head))
+    reviewed = original | identities(grounded)
+    if not _gap_operators_supported(base, grounded, reviewed | previous):
         correction.stats["partial_retry_error"] = "gap_fill_shape_error"
         return False
-    return bool(identities(grounded) - identities(head) - identities(base))
+    additions = _gap_effective_edges(reviewed) - previous
+    if any(key[0] != "entity" for key in additions):
+        return True
+    if not additions or not edus:
+        return False
+
+    entities = [row for row in grounded["entities"] if _merge_key("entities", row) in additions]
+    if pending_entities is not None:
+        # #1695 can retype either side of the comparison in place after
+        # the union. Let it run, but never pass an invented name to it.
+        from tortoise.admission import build_raw_source_index, verify_entity_in_source
+
+        index = build_raw_source_index(edus)
+        if not all(verify_entity_in_source(e["name"], index)[0] for e in entities):
+            return False
+        pending_entities.extend(entities)
+        return True
+    existing = _section_list(base, "entities") + _section_list(head, "entities")
+    return _gap_entity_admitted(entities, existing, edus, sdk)
 
 
-def _gap_operators_supported(base: dict, added: dict) -> bool:
+def _gap_entity_admitted(entities: list[dict], existing: list[dict], edus, sdk) -> bool:
+    """An entity alone needs positive admission under the graph's pack set (#15710)."""
+    from tortoise.admission import admit_entities, declared_kind_universe
+    from tortoise.pack_state import graph_installed_namespaces
+
+    active = graph_installed_namespaces(sdk) if sdk is not None else None
+    universe = declared_kind_universe(active=active)
+
+    def admitted(rows):
+        # Kind hygiene can reclassify either side (e.g. a code symbol).
+        result = admit_entities({"entities": rows}, edus=edus, universe=universe)
+        if result["stats"]["abstained"]:
+            return set()
+        return {_merge_key("entities", row) for row in result["entities"]}
+
+    return bool(admitted(entities) - admitted(existing))
+
+
+def _gap_identity(section: str, row: dict, turns: dict) -> tuple:
+    """Only MITIGATES uses target metadata. Ordinary edges emit a directed triple."""
+    if section != "operators":
+        return _merge_key(section, row)
+    src, dst = _norm(row.get("src")), _norm(row.get("dst"))
+    kind = str(row.get("op_type")).upper()
+    if kind == "NAND":
+        src, dst = _canonicalize_nand_direction(src, dst, turns) or (src, dst)
+    if kind == "MITIGATES":
+        mechanism, left, right, refusal = _parse_mitigates_target(row)
+        if refusal:
+            return _merge_key(section, row)
+        return "mitigation", src, dst, _norm(left), _norm(right), (mechanism or "").upper()
+    return "op", src, dst, kind
+
+
+def _gap_effective_edges(keys: set[tuple]) -> set[tuple]:
+    """Resolve each batch independently using S5's default and implied IMPL."""
+    effective = set()
+    for key in keys:
+        if key[0] != "mitigation":
+            effective.add(key)
+            continue
+        _, src, _dst, left, right, mechanism = key
+        if not mechanism:
+            mechanism = "COHERENCE" if ("op", left, right, "COHERENCE") in keys else "IMPL"
+        if mechanism == "IMPL" and not any(
+                ("op", left, right, kind) in keys for kind in ("NAND", "COHERENCE")):
+            effective.add(("op", left, right, "IMPL"))
+        # The writer uses the source as the reason and the target triple
+        # as the edge. The outer destination is validated but never written.
+        effective.add(("mitigation", src, left, right, mechanism))
+    return effective
+
+
+def _gap_operators_supported(base: dict, added: dict, identities: set[tuple]) -> bool:
     """Only an operator between claims in the review or S2 can prove recovery."""
     operators = _section_list(added, "operators")
     if not operators:
@@ -7064,29 +7153,34 @@ def _gap_operators_supported(base: dict, added: dict) -> bool:
     def linked(src, dst):
         return src in claims and dst in claims and src != dst
 
+    def conflicts(src, dst, kind):
+        # The writer rejects support/dependency alongside an attack on
+        # either orientation of the same pair, even on tied turns (#12067).
+        incompatible = ("IMPL", "COHERENCE") if kind == "NAND" else ("NAND",)
+        return any(("op", src, dst, other) in identities
+                   or ("op", dst, src, other) in identities for other in incompatible)
+
     for op in operators:
         kind = op["op_type"].upper()
-        if not linked(_norm(op["src"]), _norm(op["dst"])):
+        src, dst = _norm(op["src"]), _norm(op["dst"])
+        if not linked(src, dst):
             return False
         if kind in ("IMPL", "NAND", "COHERENCE"):
+            if conflicts(src, dst, kind):
+                return False
             continue
         if kind != "MITIGATES":
             return False
         mechanism, src, dst, refusal = _parse_mitigates_target(op)
         src, dst = _norm(src), _norm(dst)
-        if refusal or not linked(src, dst):
+        if refusal or not linked(src, dst) or conflicts(src, dst, mechanism):
             return False
-        # S5 may materialize an absent IMPL, but cannot invent coherence
-        # or contradict the mechanism already declared on this pair.
-        carried = {str(edge.get("op_type")).upper() for batch in (base, added)
-                   for edge in _section_list(batch, "operators") if isinstance(edge, dict)
-                   and _norm(edge.get("src")) == src and _norm(edge.get("dst")) == dst}
-        carried.intersection_update(("IMPL", "NAND", "COHERENCE"))
+        # S5 may materialize an absent IMPL, but cannot invent coherence.
+        carried = {kind for kind in ("IMPL", "COHERENCE")
+                   if ("op", src, dst, kind) in identities}
         if not carried:
             carried.add("IMPL")
         if mechanism and mechanism.upper() not in carried:
-            return False
-        if not carried.intersection(("IMPL", "COHERENCE")):
             return False
     return True
 
@@ -24204,6 +24298,7 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
     # `stats["llm"]` — the A/B cost gate — under-reported the armed arm's cost
     # on exactly the sessions where the stage misbehaved.
     gap_stage_stats: dict = {}
+    pending_gap_entities: list[dict] = []
     # E4 union accounting (`stats["s4_merge"]` — the receipt's key, kept for
     # `capstone_run.e4_receipt` and `tools/longmem_eval`): now filled from the
     # gap-fill merge instead of the retired S4 pass.
@@ -24246,19 +24341,9 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
                                          session_date=session_date,
                                          core_only=classify_later,
                                          master=master, edus=edus,
+                                         sdk=sdk,
+                                         pending_entities=pending_gap_entities if classify_later else None,
                                          review_generalisation=True)
-            if "partial_retry" in gap_stage_stats:
-                gap_fill_stats["partial_retry"] = gap_stage_stats["partial_retry"]
-                gap_fill_stats.update(gap_stage_stats.get("retry_refusals", {}))
-            if gap_stage_stats.get("partial"):
-                errors.append("gap-fill output partial — truncated tail "
-                              "dropped (gap unclosed)")
-                _bump_census_class(error_census, "partial_parse")
-                if failure := gap_stage_stats.get("partial_retry_error"):
-                    if failure == "gap_fill_sourcing_error":
-                        gap_fill_stats["sourcing_check_error"] = True
-                    errors.append(f"gap-fill failed: {failure} — kept complete prefix")
-                    _bump_census_class(error_census, failure)
             # ⛔ MALFORMED ≠ EMPTY (review round 4, P1). This stage is the
             # SAME shape of code as S4 — same `_complete_parsed` (which
             # returns parsed JSON unvalidated), same embed-list consumer —
@@ -24440,7 +24525,6 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
         # relocated successor) so the cost rows / capture observation /
         # longmem-eval readers keep reading the same telemetry key.
         _rollup_llm(llm_stats, gap_stage_stats, "s4")
-        _rollup_recovery(recovery_stats, gap_stage_stats)
         gap_fill_stats["llm"] = {
             "attempts": gap_stage_stats.get("attempts", 0),
             "retries": gap_stage_stats.get("retries", 0),
@@ -24475,6 +24559,36 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
             if not isinstance(e, DocumentBudgetStopped):
                 errors.append(f"classify(S2) failed: {type(e).__name__}: {e}")
                 _bump_census_class(error_census, "classify_error")
+
+    # Finalize the gap receipt after #1695. E4 keeps rows by reference, so
+    # only surviving additions with an admitted, distinct final kind count.
+    if pending_gap_entities:
+        pending_ids = {id(row) for row in pending_gap_entities}
+        entities = _section_list(embed_list, "entities")
+        candidates = [row for row in entities if id(row) in pending_ids]
+        existing = [row for row in entities if id(row) not in pending_ids]
+        try:
+            recovered = _gap_entity_admitted(candidates, existing, edus, sdk)
+        except Exception:
+            recovered = False
+            gap_stage_stats["partial_retry_error"] = "gap_fill_sourcing_error"
+        gap_stage_stats["partial_retry"] = "recovered" if recovered else "incomplete"
+        if not recovered:
+            gap_stage_stats["partial"] = True
+            gap_stage_stats["recovery"].pop("s4_out_tokens", None)
+    if "partial_retry" in gap_stage_stats:
+        gap_fill_stats["partial_retry"] = gap_stage_stats["partial_retry"]
+        gap_fill_stats.update(gap_stage_stats.get("retry_refusals", {}))
+    if gap_stage_stats.get("partial"):
+        errors.append("gap-fill output partial — truncated tail "
+                      "dropped (gap unclosed)")
+        _bump_census_class(error_census, "partial_parse")
+        if failure := gap_stage_stats.get("partial_retry_error"):
+            if failure == "gap_fill_sourcing_error":
+                gap_fill_stats["sourcing_check_error"] = True
+            errors.append(f"gap-fill failed: {failure} — kept complete prefix")
+            _bump_census_class(error_census, failure)
+    _rollup_recovery(recovery_stats, gap_stage_stats)
 
     # ── S3: search the graph (real backend, graceful degradation) ──────────
     search = search_graph(sdk, embed_list, story, session_id=session_id)

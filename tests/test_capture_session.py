@@ -8315,7 +8315,10 @@ _GAP_UNGROUNDED = _gap_points(_GAP_HEAD, "An invented detail.")
 
 
 class _CutGapReview:
-    def __init__(self, retry, *, first=_GAP_CUT, length_calls=(), partial_s2=False):
+    model_id = "scripted-gap-review"
+
+    def __init__(self, retry, *, first=_GAP_CUT, length_calls=(), partial_s2=False, s2=None):
+        self.s2 = s2
         self.first = first
         self.requests = []
         self.retry = retry
@@ -8343,7 +8346,7 @@ class _CutGapReview:
                 raise reply
             return reply
         if "GRAPH MAPPER" in system:
-            base = _gap_points(_GAP_BASE)
+            base = self.s2 or _gap_points(_GAP_BASE)
             return base[:-2] + ', {"content":"cut' if self.partial_s2 else base
         return "{}"
 
@@ -8462,6 +8465,214 @@ def test_gap_retry_accepts_an_operator_between_existing_claims(gap_model):
     assert out["errors"] == []
     assert out["stats"]["partial_gap_fill"]["added_by_section"] == {"points": 1, "operators": 1}
     assert out["embed_list"]["operators"][0]["dst"] == _GAP_HEAD
+
+
+_GAP_TURNS = [{"role": "user", "content": _GAP_BASE},
+              {"role": "user", "content": _GAP_HEAD + " " + _GAP_TAIL}]
+
+
+def _gap_edge_retry(gap_model, case):
+    kind = "IMPL" if case == "duplicate-impl" else "NAND"
+    edge = {"src": _GAP_BASE, "dst": _GAP_HEAD, "op_type": kind}
+    review = {"operators": [edge], **json.loads(_gap_points(_GAP_HEAD))}
+    cut = json.dumps(review)[:-2] + ', {"content":"cut'
+    if case == "duplicate-impl":
+        review["operators"].append({**edge, "target_edge": {}})
+    elif case in ("duplicate-nand", "direct-impl"):
+        review["operators"].append({"src": _GAP_HEAD, "dst": _GAP_BASE,
+                                    "op_type": "NAND" if case == "duplicate-nand" else "IMPL"})
+    else:
+        # S5 reverses the NAND on successive turns. Even on a tie the
+        # writer refuses support and attack on the same pair (#12067).
+        review["operators"].append({
+            **edge, "op_type": "MITIGATES", "strength": 0.3,
+            "target_edge": {"src": _GAP_HEAD, "dst": _GAP_BASE, "op_type": "IMPL"}})
+    return gap_model(json.dumps(review), first=cut)
+
+
+@pytest.fixture(params=["ungrounded-entity", "duplicate-impl", "reversed-nand", "tied-nand", "direct-impl"])
+def ineffective_gap_retry(request, gap_model):
+    """A complete prefix followed by a retry that contributes nothing to S5."""
+    if request.param == "ungrounded-entity":
+        entity = {"name": "Completely Absent Industries", "kind": "core:organization"}
+        retry = {**json.loads(_gap_points(_GAP_HEAD)), "entities": [entity]}
+        return gap_model(json.dumps(retry)), _GAP_TURNS
+    turns = _GAP_CONV if request.param == "tied-nand" else _GAP_TURNS
+    return _gap_edge_retry(gap_model, request.param), turns
+
+
+def test_gap_retry_accepts_a_grounded_entity(gap_model):
+    from tortoise.extractor_v2 import extract_session_v2
+
+    entity = {"name": "Northwind Industries", "kind": "core:organization"}
+    retry = {**json.loads(_gap_points(_GAP_HEAD)), "entities": [entity]}
+    turns = [*_GAP_TURNS, {"role": "user", "content": "Northwind Industries owns the release."}]
+    out = extract_session_v2(gap_model(json.dumps(retry)), turns)
+    assert out["stats"]["partial_gap_fill"]["partial_retry"] == "recovered"
+    assert out["error_census"] == {}
+    assert [e["name"] for e in out["embed_list"]["entities"]] == [entity["name"]]
+
+
+@pytest.mark.parametrize("case", ["assigned", "absent", "untyped"])
+def test_gap_retry_waits_for_pack_entity_classification(gap_model, case):
+    from tests.test_extractor_v2 import _stub_classifier
+    from tortoise.extractor_v2 import extract_session_v2
+
+    name = "Northwind Industries" if case == "untyped" else "the ticket fix"
+    entity = {"name": name, "kind": "unclassified"}
+    retry = {**json.loads(_gap_points(_GAP_HEAD)), "entities": [entity]}
+    turns = list(_GAP_TURNS)
+    if case != "absent":
+        turns.append({"role": "user", "content": f"We discussed {name}."})
+    model = gap_model(json.dumps(retry))
+    out = extract_session_v2(model, turns, kind_classifier=_stub_classifier())
+    assert len(model.caps) == 2
+    gap = out["stats"]["partial_gap_fill"]
+    if case == "assigned":
+        assert gap["partial_retry"] == "recovered"
+        assert out["error_census"] == {}
+        assert [(e["name"], e["kind"]) for e in out["payload"]["entities"]] == [(name, "dev:issue")]
+    else:
+        assert gap["partial_retry"] == "incomplete"
+        assert "s4_out_tokens" not in out["stats"].get("recovery", {})
+        if case == "absent":
+            assert out["error_census"] == {"partial_parse": 1}
+            assert not out["payload"]["entities"]
+            assert "entities" not in gap["added_by_section"]
+        else:
+            assert out["error_census"] == {"partial_parse": 1, "unclassified_terminal": 1}
+
+
+@pytest.mark.parametrize("prefix_typed", [True, False])
+@pytest.mark.parametrize(("name", "kind", "other"), [
+    ("the launch plan", "core:plan", "unclassified"),
+    ("foo_bar()", "dev:code", "core:goal"),
+], ids=["classified", "admitted"])
+def test_gap_retry_compares_both_final_entity_kinds(gap_model, prefix_typed, name, kind, other):
+    from tests.test_extractor_v2 import _stub_classifier
+    from tortoise.extractor_v2 import extract_session_v2
+
+    entities = [{"name": name, "kind": value} for value in (kind, other)]
+    if not prefix_typed:
+        entities.reverse()
+    review = {"entities": entities[:1], **json.loads(_gap_points(_GAP_HEAD))}
+    cut = json.dumps(review)[:-2] + ', {"content":"cut'
+    model = gap_model(json.dumps({**review, "entities": entities}), first=cut)
+    turns = [*_GAP_TURNS, {"role": "user", "content": f"We discussed {name}."}]
+    classifier = _stub_classifier() if other == "unclassified" else None
+    out = extract_session_v2(model, turns, kind_classifier=classifier)
+    assert out["stats"]["partial_gap_fill"]["partial_retry"] == "incomplete"
+    assert out["error_census"] == {"partial_parse": 1}
+    assert "s4_out_tokens" not in out["stats"].get("recovery", {})
+    assert [(e["name"], e["kind"]) for e in out["payload"]["entities"]] == [(name, kind)]
+
+
+def test_gap_retry_respects_s2_implied_support(gap_model):
+    from tortoise.extractor_v2 import extract_session_v2
+
+    target = {"src": _GAP_BASE, "dst": _GAP_HEAD}
+    base = json.loads(_gap_points(_GAP_BASE, _GAP_HEAD))
+    base["operators"] = [{"src": _GAP_HEAD, "dst": _GAP_BASE, "op_type": "MITIGATES", "target": target}]
+
+    review = json.loads(_gap_points(_GAP_TAIL))
+    cut = json.dumps(review)[:-2] + ', {"content":"cut'
+    review["operators"] = [{**target, "op_type": "NAND"}]
+    model = gap_model(json.dumps(review), first=cut, s2=json.dumps(base))
+    out = extract_session_v2(model, _GAP_TURNS)
+    assert out["stats"]["partial_gap_fill"]["partial_retry"] == "incomplete"
+    assert out["error_census"]["partial_parse"] == 1
+    assert "s4_out_tokens" not in out["stats"].get("recovery", {})
+    assert sorted(op["op_type"] for op in out["payload"]["operators"]) == ["IMPL", "MITIGATES"]
+
+
+@pytest.mark.parametrize("explicit", ["target", "mitigation", "outer-dst"])
+def test_gap_retry_implicit_impl_is_already_present(gap_model, explicit):
+    from tortoise.extractor_v2 import extract_session_v2
+
+    target = {"src": _GAP_BASE, "dst": _GAP_HEAD}
+    mitigation = {"src": _GAP_TAIL, "dst": _GAP_BASE, "op_type": "MITIGATES", "target": target}
+    review = {"operators": [mitigation], **json.loads(_GAP_FULL)}
+    cut = json.dumps(review)[:-2] + ', {"content":"cut'
+    impl = {**target, "op_type": "IMPL"}
+    review["operators"].append({
+        "target": impl,
+        "mitigation": {**mitigation, "target": impl},
+        "outer-dst": {**mitigation, "dst": _GAP_HEAD},
+    }[explicit])
+    out = extract_session_v2(gap_model(json.dumps(review), first=cut), _GAP_TURNS)
+    assert out["stats"]["partial_gap_fill"]["partial_retry"] == "incomplete"
+    assert out["error_census"] == {"partial_parse": 1}
+    assert sorted(op["op_type"] for op in out["payload"]["operators"]) == ["IMPL", "MITIGATES"]
+
+
+@pytest.mark.parametrize(("tied", "echo"), [(True, False), (False, False), (False, True), (True, True)],
+                         ids=["tied", "successive", "repeated-point", "repeated-tied"])
+def test_gap_retry_compares_effective_nand_direction(gap_model, tied, echo):
+    from tortoise.extractor_v2 import extract_session_v2
+
+    model = _gap_edge_retry(gap_model, "duplicate-nand")
+    turns = _GAP_CONV if tied else _GAP_TURNS
+    if echo:
+        # An echo cannot move the prefix claim to another turn.
+        if tied:
+            turns = [*turns, {"role": "user", "content": "Release needs consent."}]
+        review = json.loads(model.retry)
+        review["points"].append({**review["points"][0], "quote": turns[1 if tied else 0]["content"]})
+        model.retry = json.dumps(review)
+    out = extract_session_v2(model, turns)
+    assert out["stats"]["partial_gap_fill"]["partial_retry"] == ("recovered" if tied else "incomplete")
+    assert out["error_census"] == ({} if tied else {"partial_parse": 1})
+    claims = {p["id"]: p["content"] for p in out["payload"]["points"]}
+    pairs = [(claims[op["src"]], claims[op["dst"]]) for op in out["payload"]["operators"]
+             if op["op_type"] == "NAND"]
+    assert pairs == ([(_GAP_BASE, _GAP_HEAD), (_GAP_HEAD, _GAP_BASE)] if tied else [(_GAP_HEAD, _GAP_BASE)])
+
+
+def test_hosted_gap_retry_ineffective_addition(consent_client, monkeypatch, ineffective_gap_retry):
+    from tortoise.embeddings import EmbeddingModel
+
+    EmbeddingModel.warm_up()
+    model, turns = ineffective_gap_retry
+    monkeypatch.setattr("tortoise.sdk._V2SessionMock", lambda: model)
+    response = consent_client.post(
+        "/v1/sessions", json={"conversation": turns, "session_id": "gap-ineffective"})
+    assert response.status_code == 200, response.text
+    receipt = response.json()
+    assert len(model.caps) == 2
+    assert receipt["status"] == "partial"
+    assert receipt["errors"]
+    assert receipt["stats"]["partial_gap_fill"]["partial_retry"] == "incomplete"
+    assert "s4_out_tokens" not in receipt["stats"].get("recovery", {})
+    assert receipt["extracted"] == 2
+    rows = _graph().g.query(
+        "MATCH (s:Session {id:'gap-ineffective'})-[:CONTAINS]->(p:Point) "
+        "WHERE p.id IN $ids RETURN s.capture_ok, p.content",
+        {"ids": [p["id"] for p in receipt["points"]]}).result_set
+    assert sorted(rows) == sorted([[False, text] for text in (_GAP_BASE, _GAP_HEAD)])
+
+
+def test_longmem_gap_retry_ineffective_addition(tmp_path, ineffective_gap_retry):
+    from tools.longmem_eval.judge import MockJudge
+    from tools.longmem_eval.reader import MockReader
+    from tools.longmem_eval.run import run_evaluation
+
+    model, turns = ineffective_gap_retry
+    question = {
+        "question_id": "gap-ineffective", "question_type": "single-session-user",
+        "question": "What does release require?", "answer": "a consent check",
+        "question_date": "2025-06-15", "haystack_dates": ["2025-06-14"],
+        "haystack_session_ids": ["s0"], "answer_session_ids": ["s0"],
+        "haystack_sessions": [[*turns[:-1], {**turns[-1], "has_answer": True}]],
+    }
+    (outcome,), report = run_evaluation(
+        [question], reader=MockReader(), judge=MockJudge(), ks=(5,), top_k=5,
+        split="s", work_dir=str(tmp_path), ingest_mode="v2", extractor_model=model)
+    assert len(model.caps) == 2
+    assert outcome["valid"] is False
+    assert outcome["error_classes"]["partial_parse"] == 1
+    assert report["integrity"]["valid"] is False
+    assert report["integrity"]["n_failed"] == 0
+    assert report["integrity"]["error_census"]["partial_parse"] == 1
 
 
 def test_gap_retry_preserves_escaped_metadata_in_a_complete_prefix(gap_model):
