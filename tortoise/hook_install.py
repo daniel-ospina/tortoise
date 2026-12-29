@@ -64,14 +64,17 @@ import contextlib
 import errno
 import hashlib
 import json
+import logging
 import math
 import os
 import re
 import shlex
 import shutil
 import stat
+import subprocess
 import sys
 import tempfile
+import time
 import unicodedata
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -381,7 +384,8 @@ def _record_hook_src_dir(home: Path | None = None) -> None:
     """Record this package's module dir for the installed hooks to resolve.
 
     The module dir is the directory that CONTAINS the ``tortoise`` package —
-    the repo root for a checkout, ``site-packages`` for a wheel install.  A
+    the main checkout for a linked worktree, the repo root for a standalone
+    checkout, or ``site-packages`` for a wheel install. A
     hook accepts a candidate only when ``<candidate>/tortoise`` exists, so this
     record is what keeps an installed hook from falling through to its silent
     no-op (#4314).
@@ -392,8 +396,19 @@ def _record_hook_src_dir(home: Path | None = None) -> None:
     """
     base = _hook_src_dir_base(home)
     target = base / HOOK_SRC_DIR_RELPATH
-    text = str(Path(__file__).resolve().parent.parent) + "\n"
     try:
+        source = Path(__file__).resolve().parent.parent
+        if (source / ".git").is_file():
+            main = _main_hook_checkout(source)
+            if main is None:
+                logging.getLogger(__name__).warning(
+                    "Cannot record a durable hook source from %s. "
+                    "Run the hook installer from a stable Tortoise installation "
+                    "to refresh %s.", source, target,
+                )
+                return
+            source = main
+        text = str(source) + "\n"
         if target.is_file() and target.read_text(encoding="utf-8") == text:
             return
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -405,6 +420,148 @@ def _record_hook_src_dir(home: Path | None = None) -> None:
         # `tortoise install` / `hooks upgrade` tracebacked AFTER the hooks
         # were written (#3999, #4314).
         pass
+
+
+def _git_run(
+    git: list[str], args: list[str], env: dict[str, str],
+    deadline: float | None = None,
+) -> subprocess.CompletedProcess[bytes] | None:
+    """Run a short best-effort Git command; None when it cannot complete."""
+    timeout = 3.0 if deadline is None else min(3.0, deadline - time.monotonic())
+    if timeout <= 0:
+        return None
+    try:
+        return subprocess.run(
+            [*git, *args], env=env, capture_output=True, timeout=timeout,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+
+def _git_absolute_path(
+    git: list[str], option: str, env: dict[str, str], base: Path,
+    deadline: float,
+) -> Path | None:
+    """Resolve a rev-parse path option, joined against the command's cwd.
+
+    `--path-format=absolute` needs Git 2.31, and older `rev-parse` does not
+    reject an unknown option: it echoes it and exits 0, which would parse as a
+    bogus path. The portable relative form is resolved against `base` instead.
+    """
+    result = _git_run(git, ["rev-parse", option], env, deadline)
+    if result is None or result.returncode != 0:
+        return None
+    output = result.stdout.removesuffix(b"\n")
+    if not output:
+        return None
+    path = Path(os.fsdecode(output))
+    return path if path.is_absolute() else base / path
+
+
+def _main_hook_checkout(source: Path) -> Path | None:
+    """Find the main checkout of a source with a Git indirection file."""
+    env = os.environ.copy()
+    for key in (
+        "GIT_DIR", "GIT_COMMON_DIR", "GIT_WORK_TREE", "GIT_CONFIG",
+        "GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS",
+    ):
+        env.pop(key, None)
+    git = ["git", "-C", str(source)]
+    # One budget bounds the whole lookup, but it must tolerate a slow-but-working
+    # Git: the happy path runs ~8 short commands and the portable fallbacks ~13.
+    deadline = time.monotonic() + 10.0
+    git_dir_result = _git_run(
+        git, ["rev-parse", "--absolute-git-dir"], env, deadline,
+    )
+    if git_dir_result is None or git_dir_result.returncode != 0:
+        return None
+    git_dir = Path(os.fsdecode(git_dir_result.stdout.removesuffix(b"\n")))
+    if not git_dir.is_absolute():
+        return None
+    # Standalone checkouts can also use a .git file, for example after
+    # git init --separate-git-dir. Their package stays at the source.
+    if not (git_dir / "commondir").is_file():
+        return source
+    # `-z` needs Git 2.36; the line-oriented porcelain form is the portable
+    # fallback, and only loses paths that themselves contain a newline.
+    worktrees = _git_run(
+        git, ["worktree", "list", "--porcelain", "-z"], env, deadline,
+    )
+    nul_separated = worktrees is not None and worktrees.returncode == 0
+    if not nul_separated:
+        worktrees = _git_run(
+            git, ["worktree", "list", "--porcelain"], env, deadline,
+        )
+    if worktrees is None or worktrees.returncode != 0:
+        return None
+    if nul_separated:
+        first = worktrees.stdout.split(b"\0\0", 1)[0].split(b"\0")
+    else:
+        first = worktrees.stdout.split(b"\n\n", 1)[0].split(b"\n")
+    # Git lists the main worktree first. A bare repository has a first record
+    # too, but no main checkout.
+    if not first[0].startswith(b"worktree ") or b"bare" in first[1:]:
+        return None
+    main = Path(os.fsdecode(first[0][len(b"worktree "):]))
+    if not main.is_absolute():
+        return None
+    # Separate Git metadata can make the first entry name the metadata
+    # directory or its parent. Read the main checkout's Git configuration.
+    common_dir = _git_absolute_path(
+        git, "--git-common-dir", env, source, deadline,
+    )
+    if common_dir is None:
+        return None
+    # Read repository config explicitly: Git older than 2.32 ignores
+    # GIT_CONFIG_GLOBAL, so disabling scopes through the environment would
+    # let a user's global core.worktree select a disposable worktree.
+    path = b""
+    for scope in ("--worktree", "--local"):
+        configured = _git_run(
+            ["git", "--git-dir", str(common_dir)],
+            ["config", scope, "--path", "--get", "core.worktree"],
+            env, deadline,
+        )
+        if configured is None:
+            return None
+        # `--worktree` fails when extensions.worktreeConfig is disabled and
+        # there are multiple worktrees; that only means there is no per-
+        # worktree override to read.
+        if scope == "--local" and configured.returncode not in (0, 1):
+            return None
+        if configured.returncode == 0:
+            path = configured.stdout.removesuffix(b"\n")
+            if path:
+                break
+    if path:
+        main = (common_dir / os.fsdecode(path)).resolve()
+    # Verify the candidate is an actual checkout root of this repository,
+    # not a separate Git metadata dir (for example `git init
+    # --separate-git-dir metadata checkout` with no `core.worktree`, which
+    # `worktree list` reports without `bare`) that happens to contain
+    # package-shaped files.
+    main_resolved = main.resolve()
+    main_git = ["git", "-C", str(main_resolved)]
+    main_top = _git_absolute_path(
+        main_git, "--show-toplevel", env, main_resolved, deadline,
+    )
+    main_common = _git_absolute_path(
+        main_git, "--git-common-dir", env, main_resolved, deadline,
+    )
+    main_git_dir = _git_absolute_path(
+        main_git, "--absolute-git-dir", env, main_resolved, deadline,
+    )
+    # The main worktree's own git dir IS the common dir; a linked worktree's
+    # lives under <common>/worktrees/, so this also rejects a `core.worktree`
+    # that points at another disposable linked worktree.
+    if (main_top is None or main_common is None or main_git_dir is None
+            or main_top.resolve() != main_resolved
+            or main_common.resolve() != common_dir.resolve()
+            or main_git_dir.resolve() != common_dir.resolve()):
+        return None
+    if main_resolved != source and (main_resolved / "tortoise" / "__init__.py").is_file():
+        return main_resolved
+    return None
 
 
 def _record_hook_src_dir_best_effort(home: Path | None = None) -> None:

@@ -3527,6 +3527,7 @@ def searcher(
     timeout_ms: int | None = None,
     graph_population: Callable[[str], int | None] | None = None,
     graph_vector_ids: Callable[[str, int], Sequence[str] | None] | None = None,
+    source_hits: dict[str, dict] | None = None,
 ) -> DenseSearcher | None:
     """A dense searcher bound to this request's tenant, or ``None`` when unarmed.
 
@@ -3795,6 +3796,7 @@ def searcher(
                                  record_dsn=record_dsn,
                                  excluded_statuses=excluded_statuses,
                                  **({"unresolved_ids": unresolved} if check_fold else {}),
+                                 **({"source_hits": source_hits} if source_hits is not None else {}),
                                  # The read's budget, captured HERE (on the
                                  # request's thread, at construction) rather
                                  # than passed per call — see (#11691).
@@ -3913,6 +3915,7 @@ def knn_statement(
     where: Sequence[str] | None = None,
     key_params: Sequence[Any] = (),
     halfvec: bool | None = None,
+    physical_sources: bool = False,
 ) -> tuple[str, tuple[Any, ...]] | None:
     """The kNN SELECT this module runs, as ``(sql, params)`` — ONE definition.
 
@@ -3953,6 +3956,15 @@ def knn_statement(
         f"AND {' AND '.join(where)} "
     )
     recency = _recency_sql(recency_columns)
+    # Keep the nomination and its physical snapshot on one read. In the
+    # halfvec plan both projections must carry the same Source columns.
+    detail = ""
+    if physical_sources and table == "source":
+        from .record_lexical import _HIT_FIELDS
+
+        id_column = "node_key"
+        detail = ", t.url, " + ", ".join(
+            col for field, col in _HIT_FIELDS[entity_type].items() if field != "id")
     if halfvec is None:
         halfvec = halfvec_enabled()
     if halfvec:
@@ -3967,9 +3979,9 @@ def knn_statement(
             "AND public.vector_norm(q.vec) BETWEEN 1e-18 AND 1e18 "
             "THEN t.embedding_vec <=> q.vec "
             "ELSE public.l2_normalize(t.embedding_vec) <=> public.l2_normalize(q.vec) "
-            "END AS distance, t.recency "
+            f"END AS distance, t.recency{detail} "
             "FROM (SELECT %s::public.vector AS vec) AS q CROSS JOIN ("
-            f"SELECT t.{id_column}, t.embedding_vec, {recency} AS recency "
+            f"SELECT t.{id_column}, t.embedding_vec, {recency} AS recency{detail} "
             f"{source}"
             "ORDER BY (public.record_embedding_halfvec(t.embedding_vec)::public.halfvec(384)) "
             "<=> (public.record_embedding_halfvec(%s::public.vector(384))::public.halfvec(384)) "
@@ -3980,7 +3992,7 @@ def knn_statement(
     else:
         sql = (
             f"SELECT t.{id_column}, (t.embedding_vec <=> %s::public.vector) AS distance, "
-            f"{recency} AS recency {source}"
+            f"{recency} AS recency{detail} {source}"
             "ORDER BY t.embedding_vec <=> %s::public.vector LIMIT %s"
         )
         params = (literal, scope.org_id, scope.graph_id, *key_params,
@@ -3998,6 +4010,7 @@ def vector_search(
     excluded_statuses: tuple | None = None,
     timeout_ms: int | None = None,
     unresolved_ids: set[str] | None = None,
+    source_hits: dict[str, dict] | None = None,
 ) -> list[tuple[str, float, Any]] | None:
     """The kNN read — bounded per STATEMENT, tenant-scoped, shortfall asserted.
 
@@ -4155,7 +4168,7 @@ def vector_search(
                 _count_params_tail = _pref[1]
             statement = knn_statement(entity_type, scope, vec, limit,
                                       where=where, key_params=key_params,
-                                      halfvec=halfvec)
+                                      halfvec=halfvec, physical_sources=source_hits is not None)
             if statement is None:          # unreachable: both were checked above
                 return []
             sql, params = statement
@@ -4189,6 +4202,12 @@ def vector_search(
                         f"(limit {int(limit)}, hnsw.iterative_scan="
                         f"{HNSW_ITERATIVE_SCAN}) — a SHORT answer, not a small "
                         "corpus")
+            if source_hits is not None and table == "source":
+                from .record_lexical import _hit_properties
+
+                for node_id, _, _, url, *values in rows:
+                    props = _hit_properties(entity_type, (node_id, *values))
+                    source_hits[node_id] = dict(props, url=url)
             return _parse_knn_rows(rows)
 
         try:

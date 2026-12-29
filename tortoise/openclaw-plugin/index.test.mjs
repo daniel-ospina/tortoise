@@ -17,6 +17,7 @@ import register, {
   captureRecords,
   createContinuity,
   createDedupe,
+  installInertBreadcrumbPath,
   isCaptureEnabled,
   readConfig,
   reflexPayload,
@@ -77,6 +78,21 @@ test("stateDir honours OPENCLAW_STATE_DIR (the documented override)", () => {
   assert.equal(spoolDir({}, "/home/u"), "/home/u/.openclaw/tortoise/turns");
 });
 
+test("install-inert breadcrumb slot mirrors hook_install (#4314/#8959)", () => {
+  assert.equal(
+    installInertBreadcrumbPath({}, "/home/u"),
+    "/home/u/.tortoise/capture-errors/openclaw-install.json",
+  );
+  assert.equal(
+    installInertBreadcrumbPath({ TORTOISE_IMPORT_RECEIPT_DIR: "/var/x/receipts" }, "/home/u"),
+    "/var/x/capture-errors/openclaw-install.json",
+  );
+  assert.equal(
+    installInertBreadcrumbPath({ TORTOISE_IMPORT_RECEIPT_DIR: "/var/x/receipts/." }, "/home/u"),
+    "/var/x/capture-errors/openclaw-install.json",
+  );
+});
+
 test("spoolFile: ONE file per session, filesystem-safe and collision-proof", () => {
   const a = spoolFile("agent:main:main", null, {}, "/home/u");
   const b = spoolFile("agent/other main", null, {}, "/home/u");
@@ -131,23 +147,70 @@ test("createContinuity: the last block per session, '' when none", () => {
 
 test("runCommand: pipes the reflex contract; a failing command yields ''", async () => {
   const dir = mkdtempSync(join(tmpdir(), "tortoise-oc-"));
-  const capture = join(dir, "stdin.json");
-  const good = join(dir, "good.sh");
-  writeFileSync(good, `#!/bin/sh\ncat > ${capture}\nprintf 'block'\n`);
-  chmodSync(good, 0o755);
-  assert.equal(await runCommand(good, "hello", 2000), "block");
-  assert.deepEqual(JSON.parse(readFileSync(capture, "utf8")), {
-    window: [{ role: "user", content: "hello" }],
-    session_id: null,
-    prior_context: null,
-  });
+  const prevReceipt = process.env.TORTOISE_IMPORT_RECEIPT_DIR;
+  process.env.TORTOISE_IMPORT_RECEIPT_DIR = join(dir, "receipts");
+  try {
+    const capture = join(dir, "stdin.json");
+    const good = join(dir, "good.sh");
+    writeFileSync(good, `#!/bin/sh\ncat > ${capture}\nprintf 'block'\n`);
+    chmodSync(good, 0o755);
+    assert.equal(await runCommand(good, "hello", 2000), "block");
+    assert.deepEqual(JSON.parse(readFileSync(capture, "utf8")), {
+      window: [{ role: "user", content: "hello" }],
+      session_id: null,
+      prior_context: null,
+    });
 
-  const bad = join(dir, "bad.sh");
-  writeFileSync(bad, "#!/bin/sh\nexit 3\n");
-  chmodSync(bad, 0o755);
-  assert.equal(await runCommand(bad, "hello", 2000), "");
+    const bad = join(dir, "bad.sh");
+    writeFileSync(bad, "#!/bin/sh\nexit 3\n");
+    chmodSync(bad, 0o755);
+    assert.equal(await runCommand(bad, "hello", 2000), "");
 
-  assert.equal(await runCommand(join(dir, "missing.sh"), "hello", 2000), "");
+    assert.equal(await runCommand(join(dir, "missing.sh"), "hello", 2000), "");
+  } finally {
+    if (prevReceipt === undefined) delete process.env.TORTOISE_IMPORT_RECEIPT_DIR;
+    else process.env.TORTOISE_IMPORT_RECEIPT_DIR = prevReceipt;
+  }
+});
+
+test("local reflex timeout/failure leaves an install-inert breadcrumb (#4314/#8959)", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "tortoise-oc-crumb-"));
+  const prevReceipt = process.env.TORTOISE_IMPORT_RECEIPT_DIR;
+  process.env.TORTOISE_IMPORT_RECEIPT_DIR = join(dir, "import-receipts");
+  try {
+    const slow = join(dir, "slow.sh");
+    writeFileSync(slow, "#!/bin/sh\nexec sleep 5\n");
+    chmodSync(slow, 0o755);
+    const api = fakeApi({ command: slow, timeoutMs: 50 });
+    register(api);
+    assert.equal(
+      await api.hooks.get("before_prompt_build")({ prompt: "hi" }, { trigger: "user", sessionKey: "timeout-s" }),
+      undefined,
+    );
+    const crumb = join(dir, "capture-errors", "openclaw-install.json");
+    let record = JSON.parse(readFileSync(crumb, "utf8"));
+    assert.equal(record.kind, "install-inert");
+    assert.equal(record.harness, "openclaw");
+    assert.match(record.detail, /timed out after 50 ms/);
+    assert.match(record.recorded_at, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/);
+
+    const bad = join(dir, "bad.sh");
+    writeFileSync(bad, "#!/bin/sh\necho 'connection timed out' >&2\nexit 3\n");
+    chmodSync(bad, 0o755);
+    const api2 = fakeApi({ command: bad, timeoutMs: 1000 });
+    register(api2);
+    assert.equal(
+      await api2.hooks.get("before_prompt_build")({ prompt: "hi" }, { trigger: "user", sessionKey: "fail-s" }),
+      undefined,
+    );
+    record = JSON.parse(readFileSync(crumb, "utf8"));
+    assert.match(record.detail, /failed/);
+    assert.match(record.detail, /3/);
+    assert.doesNotMatch(record.detail, /timed out/);
+  } finally {
+    if (prevReceipt === undefined) delete process.env.TORTOISE_IMPORT_RECEIPT_DIR;
+    else process.env.TORTOISE_IMPORT_RECEIPT_DIR = prevReceipt;
+  }
 });
 
 test("register: injects the reflex block as prependContext", async () => {
@@ -183,10 +246,18 @@ test("register: non-user turns and empty prompts inject nothing", async () => {
 });
 
 test("register: a broken reflex is fail-open — the turn still proceeds", async () => {
-  const api = fakeApi({ command: "/nonexistent/tortoise", timeoutMs: 50 });
-  register(api);
-  const hook = api.hooks.get("before_prompt_build");
-  assert.equal(await hook({ prompt: "hi" }, { trigger: "user", sessionKey: "s" }), undefined);
+  const dir = mkdtempSync(join(tmpdir(), "tortoise-oc-broken-"));
+  const prevReceipt = process.env.TORTOISE_IMPORT_RECEIPT_DIR;
+  process.env.TORTOISE_IMPORT_RECEIPT_DIR = join(dir, "receipts");
+  try {
+    const api = fakeApi({ command: "/nonexistent/tortoise", timeoutMs: 50 });
+    register(api);
+    const hook = api.hooks.get("before_prompt_build");
+    assert.equal(await hook({ prompt: "hi" }, { trigger: "user", sessionKey: "s" }), undefined);
+  } finally {
+    if (prevReceipt === undefined) delete process.env.TORTOISE_IMPORT_RECEIPT_DIR;
+    else process.env.TORTOISE_IMPORT_RECEIPT_DIR = prevReceipt;
+  }
 });
 
 test("register: llm_output appends each session to its OWN spool file", async () => {

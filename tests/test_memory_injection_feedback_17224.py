@@ -1450,3 +1450,86 @@ def test_live_parent_session_correlation_correlates_per_turn_captures(
             cur.execute("DELETE FROM public.graphs WHERE org_id=%s", (org_id,))
         admin.close()
 
+
+
+@pytest.mark.skipif(not HAS_RECORD_DB,
+                    reason="TEST_RECORD_DB_URI not set — no Postgres")
+def test_live_pending_selectors_skip_uncaptured_and_blank_narrative_sessions(
+        live_schema):
+    """Pending selection must only return sessions with a joinable captured
+    transcript; a session with no capture, a blank narrative, or only an empty
+    Session row must not occupy the bounded LIMIT window (#17224)."""
+    admin = _record_admin()
+    app = _app_conn()
+    org_id, graph_id = _seed_tenant(admin, "pendingevid")
+    direct = f"direct-{uuid.uuid4().hex[:10]}"
+    blank = f"blank-{uuid.uuid4().hex[:10]}"
+    ws_blank = f"ws-{uuid.uuid4().hex[:10]}"
+    uncaptured = f"uncaptured-{uuid.uuid4().hex[:10]}"
+    turns_only = f"turns-{uuid.uuid4().hex[:10]}"
+    raw_parent = f"raw-{uuid.uuid4().hex[:10]}"
+    child = f"child-{uuid.uuid4().hex[:10]}"
+    try:
+        with app.cursor() as cur:
+            cur.execute("SELECT set_config('app.current_org_id', %s, true)", (org_id,))
+        for sid in (direct, blank, ws_blank, uncaptured, turns_only, raw_parent):
+            ev_id = mf.write_injection_event(
+                app, org_id=org_id, graph_id=graph_id, surface="turn_recall",
+                surfaced_ids=["point/pt_x"], session_id=sid, turn_index=1,
+                strategy="balanced", latency_ms=10)
+            assert ev_id is not None
+        app.commit()
+        with admin.cursor() as cur:
+            cur.execute(
+                "INSERT INTO public.session_narrative "
+                "(org_id, graph_id, session_id, narrative, turn_count) VALUES "
+                "(%s, %s, %s, '[assistant] direct transcript', 1), "
+                "(%s, %s, %s, '   ', 1), "
+                "(%s, %s, %s, E' \\n\\t', 1), "
+                "(%s, %s, %s, '[user] child prompt\n[assistant] child reply', 2)",
+                (org_id, graph_id, direct,
+                 org_id, graph_id, blank,
+                 org_id, graph_id, ws_blank,
+                 org_id, graph_id, child))
+            cur.execute(
+                "INSERT INTO public.node_identity "
+                "(org_id, graph_id, node_label, node_key) VALUES "
+                "(%s, %s, 'Session', %s), "
+                "(%s, %s, 'Session', %s), "
+                "(%s, %s, 'Point', %s)",
+                (org_id, graph_id, child,
+                 org_id, graph_id, uncaptured,
+                 org_id, graph_id, f"{turns_only}_t0"))
+            cur.execute(
+                "INSERT INTO public.session "
+                "(org_id, graph_id, node_key, node_label, id, created_at, harness, props) VALUES "
+                "(%s, %s, %s, 'Session', %s, '2026-12-27T00:00:00+00:00', 'antigravity', %s::jsonb), "
+                "(%s, %s, %s, 'Session', %s, '2026-12-27T00:00:00+00:00', 'pi', '{}'::jsonb)",
+                (org_id, graph_id, child, child,
+                 json.dumps({"source": f"t3-antigravity-{raw_parent}"}),
+                 org_id, graph_id, uncaptured, uncaptured))
+            cur.execute(
+                "INSERT INTO public.point "
+                "(org_id, graph_id, node_key, id, content, is_episodic, status) "
+                "VALUES (%s, %s, %s, %s, '[user] turn-only transcript', true, 'live')",
+                (org_id, graph_id, f"{turns_only}_t0", f"{turns_only}_t0"))
+        with app.cursor() as cur:
+            cur.execute("SELECT set_config('app.current_org_id', %s, true)", (org_id,))
+        for selector in (mf._pending_tier1_session_ids, mf._pending_tier2_session_ids):
+            sids = selector(
+                app, org_id=org_id, graph_id=graph_id, since_days=7, limit=25)
+            assert direct in sids
+            assert turns_only in sids
+            assert raw_parent in sids
+            assert blank not in sids
+            assert ws_blank not in sids
+            assert uncaptured not in sids
+        app.rollback()
+    finally:
+        with contextlib.suppress(Exception):
+            app.rollback()
+        with contextlib.suppress(Exception):
+            app.close()
+        with admin.cursor() as cur:
+            cur.execute("DELETE FROM public.graphs WHERE org_id=%s", (org_id,))
+        admin.close()
