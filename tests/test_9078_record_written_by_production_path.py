@@ -72,6 +72,7 @@ import sys
 import time
 import tomllib
 import uuid
+from collections import Counter
 from pathlib import Path
 from urllib.parse import parse_qs, quote, urlencode, urlsplit, urlunsplit
 
@@ -750,14 +751,28 @@ def wiring():
     """The wiring gate, loaded by path (it is a tool, not an installed module).
 
     Session-scoped: `check()` imports the SDK (the fold's registry lives behind
-    `tortoise/__init__.py`) and the tool memoises it, so the import is paid once.
+    `tortoise/__init__.py`) and Python caches that import, so it is paid once.
+    The `ast.parse` calls made by this one `check()` are recorded for the
+    repeated-analysis regression leg (#17750).
     """
     path = REPO_ROOT / "tools" / "record_wiring_check.py"
     spec = importlib.util.spec_from_file_location("record_wiring_check", path)
     assert spec and spec.loader, f"cannot load {path}"
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    code, report = module.check()
+    calls: list[str] = []
+    real_parse = module.ast.parse
+
+    def counting_parse(source, filename="<unknown>", *args, **kwargs):
+        calls.append(str(filename))
+        return real_parse(source, filename, *args, **kwargs)
+
+    module.ast.parse = counting_parse
+    try:
+        code, report = module.check()
+    finally:
+        module.ast.parse = real_parse
+    module._parse_calls = calls
     return module, code, report
 
 
@@ -995,6 +1010,143 @@ def test_the_declared_gap_is_pinned_and_a_stale_one_fails_the_gate(wiring,
     code, stale_report = check.check()
     assert code == 1, f"a stale exemption was accepted as {stale_report['verdict']}"
     assert any("STALE" in gap for gap in stale_report["gaps"]), stale_report["gaps"]
+
+
+def test_the_wiring_gate_parses_each_package_module_once_per_check(wiring):
+    """One `check()` runs four module rules over 414 files (#17750).
+
+    At base each rule re-read and re-parsed every package module, so one
+    `check()` parsed the tree four times and four checks in the required
+    `test-record-postgres` invocation consumed ~190 s of its 12-minute budget.
+    The shared scan must parse each module once; only the dedicated record-door
+    rules (which read `record_writer.py` directly) and the chokepoint rule (which
+    reads `live_write.py` directly) may add direct reads.
+    """
+    module, code, report = wiring
+    assert (code, report["verdict"]) == (0, "WIRED"), report
+    counts = Counter(module._parse_calls)
+    allowed = {"tortoise/record_writer.py": 3, "tortoise/live_write.py": 2}
+    for path in module._iter_package_modules():
+        rel = path.relative_to(REPO_ROOT).as_posix()
+        assert counts.get(rel, 0) <= allowed.get(rel, 1), (
+            f"{rel}: parsed {counts.get(rel, 0)} times in one check() — repeated "
+            "AST analysis (#17750)")
+    for rel in ("tortoise/sdk.py", "tortoise/hosted_api.py"):
+        assert counts.get(rel) == 1, (
+            f"{rel}: expected one parse per check(), got {counts.get(rel)}")
+
+
+def test_check_reports_each_scan_rule_from_one_package_pass(
+        wiring, tmp_path, monkeypatch):
+    """Every per-module rule's findings must flow through `check()` (#17750).
+
+    Deleting any slice-extend branch of the shared scan must turn this red, not
+    leave the real tree's `WIRED` leg green.
+    """
+    module, _, _ = wiring
+    pkg = tmp_path / "tortoise"
+    pkg.mkdir()
+    (pkg / "bad_position.py").write_text(
+        'from . import record_writer\n'
+        'def f(rec):\n'
+        '    record_writer.write_records([rec], org_id="o", graph_id="g")\n',
+        encoding="utf-8")
+    (pkg / "bad_ordinal.py").write_text(
+        'from . import record_writer\n'
+        'def f(rec):\n'
+        '    record_writer.write_live_record(rec)\n',
+        encoding="utf-8")
+    (pkg / "bad_skip.py").write_text(
+        'from . import record_writer\n'
+        'def f(rec, seq):\n'
+        '    record_writer.write_live_record(rec, seq=seq)\n',
+        encoding="utf-8")
+    monkeypatch.setattr(module, "PACKAGE", pkg)
+    monkeypatch.setattr(module, "REPO_ROOT", tmp_path)
+    code, report = module.check()
+    assert (code, report["verdict"]) == (1, "NOT WIRED"), report
+    problems = "\n".join(report["position_problems"])
+    assert "tortoise/bad_position.py:" in problems, problems
+    assert "write_records(…)" in problems, problems
+    assert "tortoise/bad_ordinal.py:" in problems, problems
+    assert "without `seq=`" in problems, problems
+    assert "tortoise/bad_skip.py:" in problems, problems
+    assert "without `journal_skipped=`" in problems, problems
+    callers = {caller["module"] for caller in report["production_callers"]}
+    assert {
+        "tortoise/bad_position.py",
+        "tortoise/bad_ordinal.py",
+        "tortoise/bad_skip.py",
+    } <= callers, callers
+
+
+def test_check_rereads_the_tree_and_resets_the_scan_scope(
+        wiring, tmp_path, monkeypatch):
+    """No cross-call scan cache and no leaked temp scope into direct calls.
+
+    A valid temp package is WIRED; mutating its door in place flips the next
+    `check()` to NOT WIRED, and mutating the copied chokepoint's cutover decision
+    flips it through the chokepoint prepend. After the temp-package check and
+    monkeypatch undo, a direct rule call must read the real tree, not the temp
+    scope (#17750).
+    """
+    module, _, _ = wiring
+    pkg = tmp_path / "tortoise"
+    pkg.mkdir()
+    for name in ("record_writer.py", "live_write.py"):
+        (pkg / name).write_text(
+            (REPO_ROOT / "tortoise" / name).read_text(encoding="utf-8"),
+            encoding="utf-8")
+    door = pkg / "temp_door.py"
+    good = (
+        "from . import record_writer\n\n"
+        "def door(record, seq, journal_skipped):\n"
+        "    return record_writer.write_live_record(\n"
+        "        record, seq=seq, journal_skipped=journal_skipped)\n")
+    door.write_text(good, encoding="utf-8")
+    with monkeypatch.context() as scope:
+        scope.setattr(module, "PACKAGE", pkg)
+        scope.setattr(module, "REPO_ROOT", tmp_path)
+        code, report = module.check()
+        assert (code, report["verdict"]) == (0, "WIRED"), report
+        door.write_text(
+            good.replace(", journal_skipped=journal_skipped", ""),
+            encoding="utf-8")
+        code, report = module.check()
+        assert (code, report["verdict"]) == (1, "NOT WIRED"), report
+        assert any("journal_skipped" in p for p in report["position_problems"]), (
+            report["position_problems"])
+        door.write_text(good, encoding="utf-8")
+        live = pkg / "live_write.py"
+        source = live.read_text(encoding="utf-8")
+        old = "    journal_skipped = _record_owns_position(durable=durable, tenant=tenant)"
+        assert old in source
+        live.write_text(source.replace(old, "    journal_skipped = False", 1),
+                        encoding="utf-8")
+        code, report = module.check()
+        assert (code, report["verdict"]) == (1, "NOT WIRED"), report
+        assert any("record_owns_position" in p
+                   for p in report["position_problems"]), report["position_problems"]
+    callers, parse_problems = module.find_production_callers()
+    assert parse_problems == [], parse_problems
+    modules = {caller["module"] for caller in callers}
+    assert "tortoise/sdk.py" in modules, modules
+    assert "tortoise/temp_door.py" not in modules, modules
+
+
+def test_check_reports_an_unparseable_package_module_as_cannot_answer(
+        wiring, tmp_path, monkeypatch):
+    """The shared scan must not swallow a parse failure (#17750)."""
+    module, _, _ = wiring
+    pkg = tmp_path / "tortoise"
+    pkg.mkdir()
+    (pkg / "broken.py").write_text("def broken(:\n", encoding="utf-8")
+    monkeypatch.setattr(module, "PACKAGE", pkg)
+    monkeypatch.setattr(module, "REPO_ROOT", tmp_path)
+    code, report = module.check()
+    assert (code, report["verdict"]) == (2, "CANNOT ANSWER"), report
+    assert any("tortoise/broken.py" in p and "could not be parsed" in p
+               for p in report["parse_problems"]), report["parse_problems"]
 
 
 # ════════════════════════════════════════════════════════════════════════════
