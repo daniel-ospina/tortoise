@@ -2267,8 +2267,8 @@ def _module_mutation_sites(key: str, src: str):
             continue
         recv = node.func.value
         if not (
-            (isinstance(recv, ast.Name) and recv.id == "monkeypatch")
-            or (isinstance(recv, ast.Attribute) and recv.attr == "monkeypatch")
+            (isinstance(recv, ast.Name) and recv.id.endswith("monkeypatch"))
+            or (isinstance(recv, ast.Attribute) and recv.attr.endswith("monkeypatch"))
         ):
             continue
         if _mutation_name(node) == "TORTOISE_DB_URI":
@@ -2355,27 +2355,30 @@ def _landing_check(tmp_path):
     return check
 
 
-def test_landing_rejects_attribute_setenv(tmp_path):
+def test_landing_rejects_monkeypatch_setenv(tmp_path):
     check = _landing_check(tmp_path)
     audit = tmp_path / "tests/test_audit.py"
-    for call in (
-        'self.monkeypatch.setenv("TORTOISE_DB_URI", "other")',
-        """self.monkeypatch.setenv("TORTOISE_DB_URI", 'monkeypatch.delenv("TORTOISE_DB_URI")')""",
-        'self.monkeypatch.setenv(  # monkeypatch.delenv("TORTOISE_DB_URI")\n'
-        '    "TORTOISE_DB_URI", "other")',
-    ):
-        audit.write_text(call)
-        rejected = check()
-        assert rejected.returncode == 1, (call, rejected)
-        assert "test_audit.py:1:" in rejected.stdout + rejected.stderr
+    for receiver in ("self.monkeypatch", "local_monkeypatch", "self.local_monkeypatch"):
+        for call in (
+            f'{receiver}.setenv("TORTOISE_DB_URI", "other")',
+            f"""{receiver}.setenv("TORTOISE_DB_URI", 'monkeypatch.delenv("TORTOISE_DB_URI")')""",
+            f'{receiver}.setenv(  # monkeypatch.delenv("TORTOISE_DB_URI")\n'
+            '    "TORTOISE_DB_URI", "other")',
+        ):
+            audit.write_text(call)
+            rejected = check()
+            assert rejected.returncode == 1, (call, rejected)
+            assert "test_audit.py:1:" in rejected.stdout + rejected.stderr
 
 
-def test_landing_rejects_attribute_delenv(tmp_path):
+def test_landing_rejects_monkeypatch_delenv(tmp_path):
     check = _landing_check(tmp_path)
-    (tmp_path / "tests/test_new.py").write_text('self.monkeypatch.delenv("TORTOISE_DB_URI")')
-    rejected = check()
-    assert rejected.returncode == 1, rejected
-    assert "test_new.py:1:" in rejected.stdout + rejected.stderr
+    module = tmp_path / "tests/test_new.py"
+    for receiver in ("self.monkeypatch", "local_monkeypatch", "self.local_monkeypatch"):
+        module.write_text(f'{receiver}.delenv("TORTOISE_DB_URI")')
+        rejected = check()
+        assert rejected.returncode == 1, (receiver, rejected)
+        assert "test_new.py:1:" in rejected.stdout + rejected.stderr
 
 
 def test_landing_rejects_undeclared_uri_mutation(tmp_path):
