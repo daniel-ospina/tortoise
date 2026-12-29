@@ -10361,7 +10361,10 @@ class TestLeanRebuildInvariants17248:
     def test_r29_repeated_mentions_linear_scaling(self) -> None:
         import time
 
-        from tortoise.connection_dispatch import _is_followup_continuation
+        from tortoise.connection_dispatch import (
+            _is_followup_continuation,
+            _prep_embedded_in_sibling_object,
+        )
 
         cases = [
             (
@@ -10388,6 +10391,30 @@ class TestLeanRebuildInvariants17248:
                 frozenset({"Payroll"}),
                 False,
             ),
+            (
+                "It is available for Alice, not " + " or ".join(["for Canada"] * 1200) + ".",
+                ["Alice", "Canada"],
+                frozenset(),
+                True,
+            ),
+            (
+                "It is available " + " or ".join(["for Alice, not Canada"] * 600) + ".",
+                ["Alice", "Canada"],
+                frozenset(),
+                True,
+            ),
+            (
+                "It includes it for Alice, not " + " or ".join(["for Canada"] * 1200) + ".",
+                ["Alice", "Canada"],
+                frozenset(),
+                True,
+            ),
+            (
+                "It is available, has it for Alice, not " + " or ".join(["for Canada"] * 1200) + ".",
+                ["Alice", "Canada"],
+                frozenset(),
+                True,
+            ),
         ]
         for q, ents, sibs, want in cases:
             t0 = time.process_time()
@@ -10397,6 +10424,12 @@ class TestLeanRebuildInvariants17248:
             dt = time.process_time() - t0
             assert got is want, (q[:80], got, want)
             assert dt < 0.5, (q[:80], dt)
+        before = ["it", "includes", "foo", "and", "has", "it", "for", "alice", "and", "separately", "for", "canada"]
+        state = [0, -1, [], False, False, False]
+        for k, want_emb in ((6, False), (10, True)):
+            got_stateless = _prep_embedded_in_sibling_object(before, k)
+            got_stateful = _prep_embedded_in_sibling_object(before, k, state=state)
+            assert got_stateless is want_emb and got_stateful is want_emb, (k, got_stateless, got_stateful)
 
     def test_r11_3_five_word_acknowledgment_preserves_retraction_attribution(self) -> None:
         from tortoise.extractor_v2 import _ground_model_containment_proposals

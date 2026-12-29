@@ -2334,13 +2334,16 @@ def _is_structural_verb(tok: str, *, allow_base: bool, allow_ed: bool, only_ing:
 
 def _has_intervening_predicate(
     raw_clause: str, before: Sequence[str], prep_idx: int, last_coord_end: int, *,
-    target_is_sibling_part: bool = False, sibling_norms: frozenset[str] = frozenset(),
-    non_sibling_norms: frozenset[str] = frozenset(), in_ent: set[int] | frozenset[int] = frozenset(),
-    cap_words: frozenset[str] | None = None, scan_from: int = 0, km_cache: dict[int, bool] | None = None,
+    target_is_sibling_part: bool = False, sibling_norms: frozenset[str] = frozenset(), non_sibling_norms: frozenset[str] = frozenset(),
+    in_ent: set[int] | frozenset[int] = frozenset(), cap_words: frozenset[str] | None = None, scan_from: int = 0, km_cache: dict[int, bool] | None = None, pre_flags: tuple[bool, bool, bool] | None = None,
 ) -> bool:
     """True when an intervening coordinated conjunct carries an unrecognized predicate (R18-2)."""
-    pre = set(before[:prep_idx])
-    if pre & (_FOLLOWUP_NEGATIONS | _FAST_STOP_WORDS | _FOLLOWUP_OBLIGATION_CUES | _DEPENDENCY_MODIFIERS):
+    if pre_flags is not None:
+        pre_stop, has_pre_sig, allow_ed = pre_flags
+    else:
+        pre = set(before[:prep_idx])
+        pre_stop, has_pre_sig, allow_ed = bool(pre & _PRE_STOP_WORDS), bool(pre & _FOLLOWUP_SIGNAL_WORDS), bool(pre & {"was", "were"})
+    if pre_stop:
         return False
     incr = scan_from > prep_idx + 1
     segs, cur, i, cur_start = [], [], (scan_from if incr else prep_idx + 1), (scan_from if incr else prep_idx + 1)
@@ -2371,7 +2374,7 @@ def _has_intervening_predicate(
         return False
     if cap_words is None:
         cap_words = frozenset(w.casefold() for w in _UNICODE_WORD_RE.findall(raw_clause) if any(c.isupper() for c in w))
-    has_pre_sig, allow_base, allow_ed = bool(pre & _FOLLOWUP_SIGNAL_WORDS), bool(before) and before[0] == "they", bool(pre & {"was", "were"})
+    allow_base = bool(before) and before[0] == "they"
     for seg_start, seg in check_segs:
         p = had_det = had_mod = 0
         while p < len(seg) and (seg[p] in _QUAL_COORD_MODS or _is_ly_adverb(seg[p])):
@@ -2450,6 +2453,7 @@ _FOLLOWUP_OBLIGATION_CUES: frozenset[str] = frozenset({"pay", "pays", "paid", "p
 _ELLIPTICAL_FOLLOWUP_STARTS: frozenset[str] = frozenset({"requires", "require", "required", "costs", "cost", "charges", "charge", "charged", "needs", "need", "sold", "billed", "priced", "must"})
 _DEPENDENCY_MODIFIERS: frozenset[str] = frozenset({"extra", "additional", "separately", "separate", "add-on", "addon", "upgrade", "upgrades", "upgraded", "upgrading"})
 _FOLLOWUP_FINANCIAL_ALLOWED: frozenset[str] = _FOLLOWUP_ALLOWED_TOKENS | _FOLLOWUP_OBLIGATION_CUES | _DEPENDENCY_MODIFIERS | frozenset({"customer", "customers", "user", "users", "team", "teams", "client", "clients", "tier", "tiers", "account", "accounts", "seat", "seats"})
+_PRE_STOP_WORDS: frozenset[str] = _FOLLOWUP_NEGATIONS | _FAST_STOP_WORDS | _FOLLOWUP_OBLIGATION_CUES | _DEPENDENCY_MODIFIERS
 
 
 def _is_followup_continuation(
@@ -2473,9 +2477,7 @@ def _is_followup_continuation(
                 after_low = low_s[len(adv):].lstrip(" ,;:-—–")
                 if not _strip_sent_punct(after_low):
                     return "", "", True
-                if _normalize_width_and_fold(raw_s[:len(adv)]) != adv:
-                    return raw_s, low_s, False
-                return raw_s[len(adv):].lstrip(" ,;:-—–"), after_low, False
+                return (raw_s, low_s, False) if _normalize_width_and_fold(raw_s[:len(adv)]) != adv else (raw_s[len(adv):].lstrip(" ,;:-—–"), after_low, False)
         return raw_s, low_s, False
 
     def _has_conditional_remainder(raw_s: str, low_s: str) -> tuple[bool, str, str]:
@@ -2484,8 +2486,7 @@ def _is_followup_continuation(
                 after_low = low_s[len(op):].lstrip(" ,;:-—–")
                 if not _strip_sent_punct(after_low):
                     return False, "", ""
-                after_raw = raw_s[len(op):].lstrip(" ,;:-—–") if _normalize_width_and_fold(raw_s[:len(op)]) == op else after_low
-                return True, after_raw, after_low
+                return True, (raw_s[len(op):].lstrip(" ,;:-—–") if _normalize_width_and_fold(raw_s[:len(op)]) == op else after_low), after_low
         return False, "", ""
 
     def _other_entities_are_qualifying_only(raw_clause: str) -> bool:
@@ -2520,8 +2521,8 @@ def _is_followup_continuation(
                     merged[-1] = (ms, max(me, e), msib or sib)
             else:
                 merged.append((p, e, sib))
-        before, in_ent = [], set()
-        prev_off, cap_words, verified_preps, km_cache = 0, None, set(), {}
+        before, in_ent, prep_state = [], set(), [0, -1, [], False, False, False]
+        prev_off, cap_words, checked_prep, km_cache = 0, None, -1, {}
         prev_prep = prev_coord = prev_sib_coord = -1
         for pos, end, is_sib in merged:
             before.extend(_raw_token_seq(norm_clause[prev_off:pos].translate(_COORD_PUNCT_TRANS)))
@@ -2530,6 +2531,7 @@ def _is_followup_continuation(
                 k -= 1
             if k < 0:
                 return False
+            last_coord_idx = -1
             if k not in in_ent and before[k] in _QUALIFYING_PREPS:
                 if not all(t in _QUAL_PRE_MODS or _is_ly_adverb(t) for t in before[k + 1 :]):
                     return False
@@ -2552,17 +2554,18 @@ def _is_followup_continuation(
                     k -= 1
                 if k < 0 or k in in_ent or before[k] not in _QUALIFYING_PREPS:
                     return False
+            if k != checked_prep and _prep_embedded_in_sibling_object(before, k, extra_cues, prep_state):
+                return False
+            checked_prep = k
+            if last_coord_idx >= 0:
                 if cap_words is None:
                     cap_words = frozenset(w.casefold() for w in _UNICODE_WORD_RE.findall(raw_clause) if any(c.isupper() for c in w))
                 base = (prev_sib_coord if is_sib else prev_coord) if k == prev_prep else -1
                 scan_from = base + 1 if base >= 0 else 0
-                if scan_from <= last_coord_idx and _has_intervening_predicate(raw_clause, before, k, last_coord_idx, target_is_sibling_part=is_sib, sibling_norms=sibling_norms, non_sibling_norms=non_sibling_norms, in_ent=in_ent, cap_words=cap_words, scan_from=scan_from, km_cache=km_cache):
+                if scan_from <= last_coord_idx and _has_intervening_predicate(raw_clause, before, k, last_coord_idx, target_is_sibling_part=is_sib, sibling_norms=sibling_norms, non_sibling_norms=non_sibling_norms, in_ent=in_ent, cap_words=cap_words, scan_from=scan_from, km_cache=km_cache, pre_flags=(prep_state[3], prep_state[4], prep_state[5])):
                     return False
                 prev_sib_coord = last_coord_idx if is_sib else (-1 if k != prev_prep else prev_sib_coord)
                 prev_prep, prev_coord = k, last_coord_idx
-            if k not in verified_preps and _prep_embedded_in_sibling_object(before, k, extra_cues):
-                return False
-            verified_preps.add(k)
             tok_s, prev_off = len(before), end
             before.extend(_raw_token_seq(norm_clause[pos:end].translate(_COORD_PUNCT_TRANS)))
             in_ent.update(range(tok_s, len(before)))
@@ -2571,16 +2574,14 @@ def _is_followup_continuation(
     def _is_bare_anaphor_retraction(rem_raw: str, rem_low: str, stoks: Sequence[str], oblig_hits: set[str], pos_ok: bool) -> bool:
         if not (pos_ok and _starts_with_opener(rem_low, _BARE_ANAPHOR_OPENERS)):
             return False
-        has_cue = any(t in _FOLLOWUP_SIGNAL_WORDS or any(_cue_prefix_match(t, c) for c in extra_cues) for t in stoks)
-        has_neg, has_non_neg_stop = any(t in _FOLLOWUP_NEGATIONS for t in stoks), any(t in (_FAST_STOP_WORDS - _FOLLOWUP_NEGATIONS) for t in stoks)
+        has_cue, has_neg, has_non_neg_stop = any(t in _FOLLOWUP_SIGNAL_WORDS or any(_cue_prefix_match(t, c) for c in extra_cues) for t in stoks), any(t in _FOLLOWUP_NEGATIONS for t in stoks), any(t in (_FAST_STOP_WORDS - _FOLLOWUP_NEGATIONS) for t in stoks)
         has_dep_oblig = (bool(set(stoks) & _DEPENDENCY_MODIFIERS) or "$" in rem_raw) and (bool(oblig_hits) or any(t in _ELLIPTICAL_FOLLOWUP_STARTS for t in stoks))
         return (_followup_has_signal(rem_raw, extra_cues, exact_cues=False) or (has_neg and has_cue) or has_non_neg_stop or has_dep_oblig) and _other_entities_are_qualifying_only(rem_raw)
 
     def _parse_recognized_colon(chunk: str, clow: str, m_col: re.Match[str], *, exact_cues: bool) -> tuple[str, str, list[str]] | None:
         if clow[:m_col.start()].strip() not in {"correction", "update", "note"}:
             return None
-        body = clow[m_col.end():].strip()
-        if not body or _has_colon_like(body):
+        if not (body := clow[m_col.end():].strip()) or _has_colon_like(body):
             return None
         if not (words := _UNICODE_WORD_RE.findall(body.translate(_APOSTROPHES))) or words[0] not in _CORRECTION_ANAPHOR_WORDS:
             return None
@@ -2916,11 +2917,7 @@ def _quote_anchor_disclosable(
         checked_turns.add(raw_turn)
         if any(ep and _contains_anchor(raw_turn, ep) for ep in endpoint_names):
             continue
-        ok = (
-            turn_disclosable_cache.get(raw_turn)
-            if turn_disclosable_cache is not None
-            else None
-        )
+        ok = turn_disclosable_cache.get(raw_turn) if turn_disclosable_cache is not None else None
         if ok is None:
             ok = _is_followup_continuation(raw_turn, other_names, extra_cues, for_disclosure=True)
             if turn_disclosable_cache is not None:
@@ -2943,8 +2940,8 @@ _TIME_UNITS: frozenset[str] = _WEEKDAYS | _DAYPARTS | frozenset({"day", "days", 
 _PP_BOUNDARY_STOPS: frozenset[str] = _CLAUSE_PRED_STOPS | (_ACTIVE_TRANS_VERBS - {"including"}) | frozenset({"apply", "applies", "comply", "imply", "multiply", "rely", "reply", "supply", "has", "have", "had", "belong", "belongs", "requires", "require", "required", "costs", "cost", "charges", "charge", "charged", "pays", "pay", "paid", "buys", "buy", "bought", "needs", "need", "sold", "billed", "priced", "uses", "use", "works", "work", "runs", "run", "i", "we", "he", "she", "it", "they", "who", "which", "what", "where", "how", "there", "then", "from", "with", "by", "into", "unlike", "instead", "rather", "though", "although", "whereas", "cannot", "as"})
 
 
-def _consume_adverbs(seq: Sequence[str], idx: int) -> int:
-    n = len(seq)
+def _consume_adverbs(seq: Sequence[str], idx: int, end: int | None = None) -> int:
+    n = len(seq) if end is None else end
     while idx < n:
         if seq[idx] in _OBJ_ADVERBS or _is_ly_adverb(seq[idx]):
             idx += 1
@@ -2963,50 +2960,49 @@ def _consume_adverbs(seq: Sequence[str], idx: int) -> int:
     return idx
 
 
-def _prep_embedded_in_sibling_object(
-    before: Sequence[str], k: int, extra_cues: Sequence[str] | frozenset[str] = ()
-) -> bool:
+def _prep_embedded_in_sibling_object(before: Sequence[str], k: int, extra_cues: Sequence[str] | frozenset[str] = (), state: list[Any] | None = None) -> bool:
     """True when qualifying prep ``before[k]`` belongs to an explicit sibling object (R14–R16)."""
-    if before[k] == "to" and k > 0 and (
-        before[k - 1] in {"belong", "belongs"} or before[k - 1] in extra_cues
-        or any(_cue_prefix_match(before[k - 1], c) for c in extra_cues)
-    ):
+    if before[k] == "to" and k > 0 and (before[k - 1] in {"belong", "belongs"} or before[k - 1] in extra_cues or any(_cue_prefix_match(before[k - 1], c) for c in extra_cues)):
         return True
-    for j in range(k - 1, -1, -1):
-        tok = before[j]
+    state = state if state is not None else [0, -1, [], False, False, False]
+    p_scan, last_oblig_dep, verbs, pre_stop, pre_sig, pre_ed = state
+    while p_scan < k:
+        tok = before[p_scan]
+        pre_stop, pre_sig, pre_ed = pre_stop or tok in _PRE_STOP_WORDS, pre_sig or tok in _FOLLOWUP_SIGNAL_WORDS, pre_ed or tok in {"was", "were"}
+        if tok in _FOLLOWUP_OBLIGATION_CUES or tok in _DEPENDENCY_MODIFIERS:
+            last_oblig_dep = p_scan
         if tok in _CLAUSE_PRED_STOPS:
-            return False
-        is_verb = tok in _ACTIVE_TRANS_VERBS or (
-            not tok.endswith(("ed", "en"))
-            and (tok in extra_cues or any(_cue_prefix_match(tok, c) for c in extra_cues))
-        )
-        if tok.endswith("ing") and j > 0 and before[j - 1] in _NP_COORDINATORS:
-            is_verb = False
-        if tok in {"has", "have", "had"} and not (
-            set(before[j + 1 : k]) & (_FOLLOWUP_OBLIGATION_CUES | _DEPENDENCY_MODIFIERS)
-        ):
-            is_verb = True
-        if not is_verb:
+            verbs.clear()
+        else:
+            is_v = (not (tok.endswith("ing") and p_scan > 0 and before[p_scan - 1] in _NP_COORDINATORS)) and (tok in _ACTIVE_TRANS_VERBS or (not tok.endswith(("ed", "en")) and (tok in extra_cues or any(_cue_prefix_match(tok, c) for c in extra_cues))))
+            if is_v or tok in {"has", "have", "had"}:
+                verbs.append((p_scan, is_v, -1))
+        p_scan += 1
+    state[0], state[1], state[3], state[4], state[5] = p_scan, last_oblig_dep, pre_stop, pre_sig, pre_ed
+    keep: list[tuple[int, bool, int]] = []
+    for idx in range(len(verbs) - 1, -1, -1):
+        j, is_base_v, cached_m = verbs[idx]
+        if not is_base_v and last_oblig_dep > j:
             continue
-        between = before[j + 1 : k]
-        m = _consume_adverbs(between, 0)
-        if m >= len(between) or between[m] in _NP_COORDINATORS:
-            continue
-        if between[m] in {"it", "them"}:
+        if cached_m == -2:
+            verbs[:] = verbs[: idx + 1] + keep[::-1]
             return False
-        if between[m] in {"this", "that", "these", "those"}:
-            tail = _consume_adverbs(between, m + 1)
-            return not (
-                tail >= len(between)
-                or between[tail] in _DEMON_PRONOUN_FOLLOWERS
-                or between[tail : tail + 2] == ["out", "of"]
-            )
+        m = cached_m if cached_m >= 0 else _consume_adverbs(before, j + 1, k)
+        if m >= k:
+            keep.append((j, is_base_v, -1))
+            continue
+        if before[m] in _NP_COORDINATORS:
+            continue
+        if before[m] in {"it", "them"} or (before[m] in {"this", "that", "these", "those"} and (tail := _consume_adverbs(before, m + 1, k)) < k and (before[tail] in _DEMON_PRONOUN_FOLLOWERS or (tail + 1 < k and before[tail] == "out" and before[tail + 1] == "of"))):
+            verbs[:] = keep[::-1] if is_base_v else [*verbs[:idx], (j, False, -2), *keep[::-1]]
+            return False
+        if before[m] in {"this", "that", "these", "those"} and tail >= k:
+            verbs[:] = [(j, True, m), *keep[::-1]] if is_base_v else [*verbs[:idx], (j, False, m), *keep[::-1]]
+            return False
         return True
+    verbs[:] = keep[::-1]
     return False
-_TRANSPARENT_BLOCK_TOKENS: frozenset[str] = (
-    _FAST_VERB_CUES | frozenset({"has", "have"}) | _FAST_STOP_WORDS
-    | _FOLLOWUP_OBLIGATION_CUES | _FOLLOWUP_SIGNAL_WORDS | _FOLLOWUP_NEGATIONS
-)
+_TRANSPARENT_BLOCK_TOKENS: frozenset[str] = _FAST_VERB_CUES | frozenset({"has", "have"}) | _FAST_STOP_WORDS | _FOLLOWUP_OBLIGATION_CUES | _FOLLOWUP_SIGNAL_WORDS | _FOLLOWUP_NEGATIONS
 
 
 def _resets_followup_attribution(
