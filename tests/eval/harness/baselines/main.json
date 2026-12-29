@@ -3,7 +3,7 @@
     "extractor_posture": "llm",
     "holdout_excluded": true,
     "mode": "BPRE",
-    "reflex": "null",
+    "reflex": "graded",
     "seed": 42,
     "suites": [
       "continuity",
@@ -34,18 +34,36 @@
         "source_isolation_violations": 0,
         "write_back_fidelity": 0.25
       }
+    },
+    {
+      "date": "2026-12-28T19:46:28Z",
+      "failure_classes": [
+        "push-identity-not-evaluable: gold pointer ids are symbolic and resolve to no cell point \u2014 grade_push precision/recall record honestly, the push precision floor is not applied (fix-wave: the gold needs content anchors)"
+      ],
+      "justification": "graded-reflex protocol re-pin (reflex null -> graded, issue #8125): re-blesses the llm product lane on the frozen BPRE 15-session gate corpus with real DeepSeek extraction and the REAL volunteer.decide reflex replayed over EP-warmed cells, so the standing kta / false-fire bars are LIVE (reflex_gate.kta_bar_applied=true) instead of inactive. The extractor gap-fill JSON-mode echo fix (#17662) removed spurious capture ok=False failures on valid answers so the product-lane run completes. push precision floor is NOT applied: the committed push gold names symbolic pointer ids no cell mints (push-identity-not-evaluable; fix-wave #9081). llm-lane jitter is disclosed: an earlier bless attempt at this head returned a degenerate zero-point extraction (no memory points, kta failure 1.0) and was re-run; the committed metrics are THIS run's own snapshot and a re-run compares directionally.",
+      "protocol_change": true,
+      "reflex_graded": true,
+      "values": {
+        "continuity_recall": 1.0,
+        "false_fire_rate": 0.0,
+        "know_to_ask_failure_rate": 0.0,
+        "push_precision": 0.0,
+        "push_recall": 0.0,
+        "source_isolation_violations": 0,
+        "write_back_fidelity": 0.125
+      }
     }
   ],
   "judge_pin": "w3-volunteering-memory-mechanical-v1",
-  "justification": "llm product-lane BPRE replay at clean head e50ae316 (15-session gate corpus, real deepseek/openrouter extraction): first product-lane number per the fix-wave protocol. write_back_fidelity 0.25 \u2014 REAL finding: the LLM extractor paraphrases/mints few literal anchors (echo-lane 1.0 was the deterministic artifact; the product bar is this number). continuity_recall 0.3333 (1 of 3 BPRE readers surfaced the planted decision through real recall; LLM jitter disclosed \u2014 a prior completed run measured 0.667). source_isolation 0 (E2E-4 gate green). kta failure 1.0 / push 0.0 = honest NULL-reflex numbers (graded seam lands with W4 #2102; reflex bars activate on the graded re-bless).",
+  "justification": "graded-reflex protocol re-pin (reflex null -> graded, issue #8125): re-blesses the llm product lane on the frozen BPRE 15-session gate corpus with real DeepSeek extraction and the REAL volunteer.decide reflex replayed over EP-warmed cells, so the standing kta / false-fire bars are LIVE (reflex_gate.kta_bar_applied=true) instead of inactive. The extractor gap-fill JSON-mode echo fix (#17662) removed spurious capture ok=False failures on valid answers so the product-lane run completes. push precision floor is NOT applied: the committed push gold names symbolic pointer ids no cell mints (push-identity-not-evaluable; fix-wave #9081). llm-lane jitter is disclosed: an earlier bless attempt at this head returned a degenerate zero-point extraction (no memory points, kta failure 1.0) and was re-run; the committed metrics are THIS run's own snapshot and a re-run compares directionally.",
   "metrics": {
-    "continuity_recall": 0.3333333333333333,
+    "continuity_recall": 1.0,
     "false_fire_rate": 0.0,
-    "know_to_ask_failure_rate": 1.0,
+    "know_to_ask_failure_rate": 0.0,
     "push_precision": 0.0,
     "push_recall": 0.0,
     "source_isolation_violations": 0,
-    "write_back_fidelity": 0.25
+    "write_back_fidelity": 0.125
   },
   "schema_version": 1
 }

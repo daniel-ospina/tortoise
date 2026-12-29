@@ -128,12 +128,14 @@ jobs:
           # statement, so the step died with "IndentationError: unexpected indent"
           # on every weekly run and the artifact steps below were skipped
           # (#3400 / CI-audit F8). No embedded python in this file.
+          set -euo pipefail
           RUN_ID=$(python3 tools/ci_timing.py --pick-run --repo "$GITHUB_REPOSITORY")
           echo "run_id=$RUN_ID" >> "$GITHUB_OUTPUT"
           if [ -n "$RUN_ID" ]; then
             echo "sampled run: $RUN_ID"
           else
-            echo "::warning::no completed push-to-main python-ci run found in the last 10"
+            echo "::error::no eligible completed push-to-main python-ci run found within tools/ci_timing.py::pick_run's bounded search window (see stderr warning above for scanned count or API error) — refusing to exit green with an empty run_id"
+            exit 1
           fi
 
       - name: Download pytest log artifacts from sampled run

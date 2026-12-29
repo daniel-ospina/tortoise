@@ -23796,8 +23796,11 @@ class FalkorProjection(
         token = _PRODUCTION_WIPE_CONFIRMATION.set(allow_production_graph)
         try:
             with _replay_write_scope():
-                self.g.query("MATCH (n) DETACH DELETE n",
-                             confirm_destructive=True)
+                if isinstance(self.g, _GuardedGraph):
+                    self.g.query("MATCH (n) DETACH DELETE n",
+                                 confirm_destructive=True)
+                else:
+                    self.g.query("MATCH (n) DETACH DELETE n")
         finally:
             _PRODUCTION_WIPE_CONFIRMATION.reset(token)
 

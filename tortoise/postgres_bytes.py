@@ -103,7 +103,7 @@ from __future__ import annotations
 
 import json
 import logging
-from collections.abc import Iterable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -359,6 +359,7 @@ def measure_written_rows(
     org_id: str,
     graph_id: str,
     seqs: Sequence[int] | Iterable[int],
+    prepare: Callable[[Any], bool] | None = None,
 ) -> WrittenRows | None:
     """Read the stored bytes of the rows just written. TOTAL — never raises.
 
@@ -432,6 +433,9 @@ def measure_written_rows(
 
     ``seqs`` is a sequence of journal positions — one indexed read per segment,
     not one per record.
+
+    In a transaction, ``prepare`` may tighten the read's timeout or decline
+    the read. Its changes are local to the meter savepoint.
     """
     try:
         positions = [int(s) for s in seqs]
@@ -447,8 +451,10 @@ def measure_written_rows(
             _meter_statement(
                 cur, f"SAVEPOINT {_METER_SAVEPOINT}", why="opening the meter's savepoint")
             try:
-                measured = _read_written_rows(
-                    cur, org_id=org_id, graph_id=graph_id, positions=positions)
+                measured = None
+                if prepare is None or prepare(cur):
+                    measured = _read_written_rows(
+                        cur, org_id=org_id, graph_id=graph_id, positions=positions)
             except Exception:
                 # Undo ONLY the failed read, so the caller's transaction is
                 # usable and its rows — inserted BEFORE this savepoint — commit.
@@ -459,6 +465,10 @@ def measure_written_rows(
                     cur, f"RELEASE SAVEPOINT {_METER_SAVEPOINT}",
                     why="after the rollback")
                 raise
+            if prepare is not None:
+                _meter_statement(
+                    cur, f"ROLLBACK TO SAVEPOINT {_METER_SAVEPOINT}",
+                    why="restoring the caller's timeout after the read")
             _meter_statement(
                 cur, f"RELEASE SAVEPOINT {_METER_SAVEPOINT}",
                 why="after a successful meter read")
