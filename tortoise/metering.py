@@ -2120,8 +2120,11 @@ def _record_capture_usage_locked(org_id: str, period: MeteringPeriod,
             cp = get_control_plane()
             included = paid_allowance(org_id) if paid_cap_armed() else None
             if included is not None:
-                # One id per provider attempt (including a real re-extraction).
-                # A transport retry reuses the same RPC body.
+                # One id per metering call (including a real re-extraction).
+                # The receipt dedupes only a replay that reuses this same id:
+                # `ControlPlane.rpc` posts once and never retries, and no call
+                # site retries `record_capture_usage`, so nothing replays it
+                # today — a durable retry must thread a stable id in here.
                 cp.rpc("credit_meter_capture", {
                     "p_org": org_id, "p_period": period.start_iso,
                     "p_end": period.end_iso, "p_calls": calls,

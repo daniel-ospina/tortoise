@@ -229,12 +229,20 @@ def test_storage_deferred_import_records_the_backlog_and_writes_no_receipt(
 
 
 
-def test_a_queued_202_defers_without_a_receipt_or_priced_entry(places, tmp_path):
+@pytest.mark.parametrize(("harness", "expected", "transcript_fn"), [
+    # The Pi leg returns inside `_pending_pi_import` before the shared guard.
+    ("pi", "Pi import accepted, extraction outcome still unknown.", _transcript),
+    # Only a non-Pi leg reaches the `outcome_unrecorded` guard, so a Pi-only
+    # row left that guard unexercised (deleting it kept the suite green).
+    ("claude-desktop", "outcome not recorded yet", _claude_transcript),
+])
+def test_a_queued_202_defers_without_a_receipt_or_priced_entry(
+        places, tmp_path, capsys, harness, expected, transcript_fn):
     """P1: a 202 acceptance is not an imported receipt. Minting one would make
     every later re-import skip the POST, while the queue may still drain into a
     credit-paused store with no extraction."""
     _, receipts = places
-    transcript = _transcript(tmp_path)
+    transcript = transcript_fn(tmp_path)
     queued = {
         "session_id": "imp_queued", "turns": 4, "extracted": 0, "points": [],
         "extraction_mode": None, "errors": [], "warnings": [],
@@ -243,9 +251,11 @@ def test_a_queued_202_defers_without_a_receipt_or_priced_entry(places, tmp_path)
     with mock.patch("urllib.request.urlopen",
                     _posting(lambda payload: queued)[0]):
         rc = main._cmd_sessions_import(main.argparse.Namespace(
-            file=str(transcript), harness="pi", session_id="imp_queued"))
+            file=str(transcript), harness=harness, session_id="imp_queued"))
 
     assert rc == 0
+    assert expected in capsys.readouterr().err, \
+        "the honest state must be surfaced on both legs, not silently dropped"
     assert not (receipts / "imp_queued.json").exists(), \
         "a queued 202 must not write an import receipt"
     assert backlog.sessions() == [], \
