@@ -1350,7 +1350,16 @@ class FakeControlPlane:
         if grant is not None and not p.get("p_burn"):
             code_caps = ap.actions_from_oauth_scope(mint_scope)
             if code_caps:
-                grant_caps = ap.normalize_actions(grant.get("capabilities") or [])
+                # `_normalize_agent_actions` FILTERS an unknown element out of the
+                # stored jsonb array (`WHERE elem = ANY(v_order)`) instead of raising,
+                # so the mirror must not raise where SQL clamps.
+                raw_caps = grant.get("capabilities")
+                known_caps = (
+                    [c for c in raw_caps
+                     if isinstance(c, str) and c in ap.ACTION_SET]
+                    if isinstance(raw_caps, list) else []
+                )
+                grant_caps = ap.normalize_actions(known_caps)
                 if not code_caps.issubset(grant_caps):
                     clamped = [a for a in ap.ACTIONS
                                if a in code_caps and a in grant_caps]

@@ -159,10 +159,22 @@ def _git_sha(repo: Path) -> str:
 # remedy does when it corrects the file's self-referencing header.
 
 
-def _stub_curl(versions: list[str], http_code: int = 201) -> Path:
-    """Write a stub curl returning the fixture remote version list."""
+def _stub_curl(
+    versions: list[str],
+    http_code: int = 201,
+    names: dict[str, str] | None = None,
+) -> Path:
+    r"""Write a stub curl returning the fixture remote migration rows.
+
+    `names` carries the recorded `schema_migrations.name` per version (the CLI's
+    parse of `^<version>_<name>\.sql$`); an unlisted version records an EMPTY
+    name, the shape a row written by older tooling has.
+    """
     stub = FIXTURES / "stub-curl-append.sh"
-    rows = "".join(f'{{"version":"{v}"}},' for v in versions).rstrip(",")
+    rows = "".join(
+        '{{"version":"{}","name":"{}"}},'.format(v, (names or {}).get(v, ""))
+        for v in versions
+    ).rstrip(",")
     body = f"[{rows}]"
     stub.write_text(
         "#!/usr/bin/env bash\n"
@@ -178,8 +190,9 @@ def _run_script_with_token(
     base_sha: str,
     versions: list[str],
     extra_env: dict[str, str] | None = None,
+    names: dict[str, str] | None = None,
 ) -> subprocess.CompletedProcess:
-    stub = _stub_curl(versions)
+    stub = _stub_curl(versions, names=names)
     env = dict(os.environ)
     env["DRIFT_REPO"] = str(repo)
     env["DRIFT_BASE_SHA"] = base_sha
@@ -275,12 +288,17 @@ def test_diff_applied_duplicate_prefix_peer_rename_allowed():
     # already in prod's applied set, the drift-gate remedy keeps the applied
     # sibling at old_ver and forward-renames the duplicate peer. The old version
     # is applied, so the both-endpoints-unapplied exemption alone refuses it.
+    # prod's row NAMES the sibling it ran (`20260813000099_a.sql`), so the
+    # exemption can tell the applied file from the never-applied duplicate.
     d = _make_repo(["20260813000099_a.sql", "20260813000099_b.sql"])
     base = _git_sha(d)
     (d / MIG / "20260813000099_b.sql").rename(d / MIG / "20260813100100_b.sql")
     _git(d, "add", "-A")
     _git(d, "commit", "-q", "-m", "rename duplicate peer")
-    r = _run_script_with_token("diff", d, base, versions=["20260813000099"])
+    r = _run_script_with_token(
+        "diff", d, base, versions=["20260813000099"],
+        names={"20260813000099": "a"},
+    )
     assert r.returncode == 0, r.stdout
     assert "exception" in r.stdout.lower(), r.stdout
     # The peer path is an APPLIED version: its notice must not claim the version
@@ -303,7 +321,10 @@ def test_diff_applied_duplicate_prefix_peer_rename_blocked_for_bad_destinations(
         (d / MIG / "20260813000099_b.sql").rename(d / MIG / dest)
         _git(d, "add", "-A")
         _git(d, "commit", "-q", "-m", f"duplicate peer rename: {name}")
-        r = _run_script_with_token("diff", d, base, versions=["20260813000099"])
+        r = _run_script_with_token(
+            "diff", d, base, versions=["20260813000099"],
+            names={"20260813000099": "a"},
+        )
         assert r.returncode == 1, f"{name}: {r.stdout}"
 
     d = _make_repo(["20260813000099_a.sql", "20260813000099_b.sql"])
@@ -312,7 +333,60 @@ def test_diff_applied_duplicate_prefix_peer_rename_blocked_for_bad_destinations(
     _git(d, "add", "-A")
     _git(d, "commit", "-q", "-m", "duplicate peer rename: applied destination")
     r = _run_script_with_token(
-        "diff", d, base, versions=["20260813000099", "20260813100100"]
+        "diff", d, base, versions=["20260813000099", "20260813100100"],
+        names={"20260813000099": "a", "20260813100100": "b"},
+    )
+    assert r.returncode == 1, r.stdout
+
+
+def test_diff_applied_duplicate_prefix_applied_sibling_rename_blocked():
+    # The mirror image of the deadlock repair: prod ran `_b`, so renaming `_b`
+    # forward leaves the NEVER-APPLIED `_a` owning an applied version (skipped by
+    # every already-migrated env) and re-runs the applied DDL at the destination.
+    # The exemption must not admit it (#1001).
+    d = _make_repo(["20260813000099_a.sql", "20260813000099_b.sql"])
+    base = _git_sha(d)
+    (d / MIG / "20260813000099_b.sql").rename(d / MIG / "20260813100100_b.sql")
+    _git(d, "add", "-A")
+    _git(d, "commit", "-q", "-m", "rename the APPLIED sibling forward")
+    r = _run_script_with_token(
+        "diff", d, base, versions=["20260813000099"],
+        names={"20260813000099": "b"},
+    )
+    assert r.returncode == 1, r.stdout
+    assert "20260813000099_b.sql" in r.stdout or "20260813100100_b.sql" in r.stdout
+
+
+def test_diff_applied_duplicate_prefix_unnamed_row_grants_no_exemption():
+    # A row with no recorded name cannot identify which sibling prod ran, so the
+    # exemption fails closed rather than guessing (either guess can drop a
+    # migration or re-run an applied one).
+    d = _make_repo(["20260813000099_a.sql", "20260813000099_b.sql"])
+    base = _git_sha(d)
+    (d / MIG / "20260813000099_b.sql").rename(d / MIG / "20260813100100_b.sql")
+    _git(d, "add", "-A")
+    _git(d, "commit", "-q", "-m", "rename with an unnamed applied row")
+    r = _run_script_with_token("diff", d, base, versions=["20260813000099"])
+    assert r.returncode == 1, r.stdout
+
+
+def test_diff_applied_duplicate_prefix_nested_sibling_grants_no_exemption():
+    # The Supabase CLI applies the TOP-LEVEL `supabase/migrations/*.sql` files
+    # only, so a nested file that shares the prefix (even one matching the
+    # recorded name byte-for-byte) is not the applied migration and cannot own
+    # the applied version.
+    d = _make_repo(["20260813000099_a.sql"])
+    (d / MIG / "sub").mkdir(parents=True)
+    (d / MIG / "sub" / "20260813000099_a.sql").write_text("-- nested\n")
+    _git(d, "add", "-A")
+    _git(d, "commit", "-q", "-m", "nested sibling")
+    base = _git_sha(d)
+    (d / MIG / "20260813000099_a.sql").rename(d / MIG / "20260813100100_a.sql")
+    _git(d, "add", "-A")
+    _git(d, "commit", "-q", "-m", "rename with only a nested sibling left")
+    r = _run_script_with_token(
+        "diff", d, base, versions=["20260813000099"],
+        names={"20260813000099": "a"},
     )
     assert r.returncode == 1, r.stdout
 
@@ -326,7 +400,10 @@ def test_diff_applied_duplicate_prefix_non_sql_sibling_grants_no_exemption():
     (d / MIG / "20260813000099_a.sql").rename(d / MIG / "20260813100100_a.sql")
     _git(d, "add", "-A")
     _git(d, "commit", "-q", "-m", "rename on non-sql sibling")
-    r = _run_script_with_token("diff", d, base, versions=["20260813000099"])
+    r = _run_script_with_token(
+        "diff", d, base, versions=["20260813000099"],
+        names={"20260813000099": "notes"},
+    )
     assert r.returncode == 1, r.stdout
     assert "20260813100100_a.sql" in r.stdout, r.stdout
 

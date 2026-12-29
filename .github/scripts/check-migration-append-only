@@ -38,7 +38,12 @@
 #                repair: another base-tree migration sharing old_ver remains
 #                byte-identical at old_ver in HEAD (the applied sibling; the
 #                drift gate's "keep the file prod already has" side) while the
-#                duplicate peer moves forward (#9698);
+#                duplicate peer moves forward (#9698). That surviving sibling
+#                must be the migration prod ACTUALLY ran: schema_migrations.name
+#                for old_ver must be non-empty and name it
+#                (`<old_ver>_<name>.sql`), and it must sit in the same
+#                supabase/migrations directory as the renamed file — the CLI
+#                applies top-level files only. An unnamed row fails closed;
 #              * the destination is a STRICT renumber (new version != old
 #                version) to a real migration file the CLI can pick up
 #                (basename ^[0-9]+_.*\.sql$);
@@ -278,7 +283,7 @@ if [ -n "$VIOLATIONS" ] || [ -n "$ADDED" ]; then
     PROJECT_REF="${DRIFT_PROJECT_REF:-ybetwichurajbfswfeqa}"
     CURL="${DRIFT_CURL:-curl}"
     TOKEN="${DRIFT_TOKEN:-$SUPABASE_ACCESS_TOKEN}"
-    QUERY='{"query":"SELECT version FROM supabase_migrations.schema_migrations ORDER BY version"}'
+    QUERY='{"query":"SELECT version, name FROM supabase_migrations.schema_migrations ORDER BY version"}'
     API_RESPONSE="$("$CURL" -s -w '\n%{http_code}' -X POST \
       "$API_URL/v1/projects/$PROJECT_REF/database/query" \
       -H "Authorization: Bearer $TOKEN" \
@@ -312,6 +317,15 @@ if [ -n "$VIOLATIONS" ] || [ -n "$ADDED" ]; then
         # multi-element applied set explicitly.
         REMOTE_APPLIED="$(printf '%s' "$API_BODY" \
           | jq -r '.[] | .version | tostring | gsub("\\s";"")' 2>/dev/null \
+          | sort -u)"
+        # version → the migration NAME the CLI parsed out of the file it applied
+        # (`^([0-9]+)_(.*)\.sql$` → Version, Name). Only the duplicate-prefix peer
+        # exemption reads it, and it is the ONLY thing that can tell which of two
+        # same-prefix siblings prod actually ran. Absent/null name stays EMPTY (the
+        # row still counts as applied); it just cannot identify a sibling.
+        REMOTE_NAMES="$(printf '%s' "$API_BODY" \
+          | jq -r '.[] | ((.version | tostring | gsub("\\s";"")) + "\t"
+              + ((.name // "") | tostring | gsub("[\\t\\n\\r]";" ")))' 2>/dev/null \
           | sort -u)"
         if [ -n "$REMOTE_APPLIED" ]; then
           REMOTE_OK=1
@@ -393,14 +407,30 @@ if [ -n "$VIOLATIONS" ] || [ -n "$ADDED" ]; then
       # surviving owner must be a .sql migration the CLI can apply: a non-.sql
       # sibling sharing the prefix is not a definition of that version, and
       # exempting on it would drop the applied version's migration from the tree.
+      # It must also be the migration prod ACTUALLY applied — the recorded
+      # schema_migrations.name for old_ver names it (`<old_ver>_<name>.sql`).
+      # Without that identity check the exemption is a coin flip: renaming the
+      # applied sibling forward while the never-applied duplicate keeps old_ver
+      # skips old_ver on every already-migrated env (so the survivor's DDL never
+      # runs anywhere) and re-runs the applied DDL at the destination (#1001).
+      # An unidentifiable row (null/empty name) fails closed: no exemption.
       PEER_OWNER="" # surviving sibling's path, set when the repair is allowed
+      remote_name_for() { # version
+        printf '%s\n' "$REMOTE_NAMES" \
+          | awk -F'\t' -v v="$1" '$1==v{print $2; exit}'
+      }
       has_unchanged_duplicate_peer() { # old_ver old_path
-        local ov="$1" oldp="$2" bp base sha_base sha_head
+        local ov="$1" oldp="$2" bp base sha_base sha_head rec
+        rec="$(remote_name_for "$ov")"
+        [ -n "$rec" ] || return 1
         while IFS= read -r bp; do
           [ -n "$bp" ] && [ "$bp" != "$oldp" ] || continue
+          # The CLI applies the TOP-LEVEL supabase/migrations/*.sql files only, so
+          # a nested file sharing the prefix is not a definition of that version.
+          [ "$(dirname "$bp")" = "$(dirname "$oldp")" ] || continue
           base="$(basename "$bp")"
           grep -qE '^[0-9]+_.*\.sql$' <<<"$base" || continue
-          [ "${base%%_*}" = "$ov" ] || continue
+          [ "$base" = "${ov}_${rec}.sql" ] || continue
           sha_base="$(git -C "$REPO" rev-parse --verify --quiet "$DIFF_BASE:$bp" 2>/dev/null || true)"
           sha_head="$(git -C "$REPO" rev-parse --verify --quiet "HEAD:$bp" 2>/dev/null || true)"
           if [ -n "$sha_base" ] && [ "$sha_base" = "$sha_head" ]; then

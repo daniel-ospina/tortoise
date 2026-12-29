@@ -4016,8 +4016,9 @@ def test_api_key_patch_rollback_preserves_concurrent_label_and_last_used_at(
 def test_oauth_patch_partial_token_failure_rolls_back_grant_and_access_token(
     env, monkeypatch,
 ):
-    """If oauth_refresh_tokens PATCH fails mid-way, OAuth PATCH must roll back
-    both oauth_access_tokens and agent_grants and emit zero audit records."""
+    """If the oauth_access_tokens PATCH fails after the oauth_refresh_tokens
+    writes were staged, OAuth PATCH must roll back both oauth_access_tokens and
+    agent_grants and emit zero audit records."""
     api_tc, _, cp, _ = env
     access_tok = _access_token_fixture("p")
     _seed_oauth_token(cp, user_id=ADMIN_A, token=access_tok,
