@@ -57898,7 +57898,7 @@ class TortoiseSDK:
             if should_close:
                 try:
                     self.close()
-                except Exception:  # noqa: BLE001 — fail-safe background teardown
+                except Exception:  # fail-safe background teardown
                     _logger.debug(
                         "deferred TortoiseSDK.close() failed", exc_info=True
                     )
