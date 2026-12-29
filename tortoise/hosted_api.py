@@ -25409,6 +25409,7 @@ async def org_info(org: dict = Depends(get_current_org_session_ungated)):  # noq
     # reads several ledgers in sequence.
     from tortoise.metering import (
         get_ask_usage,
+        get_capture_usage,
         get_current_usage,
         get_embedding_usage,
         get_retrieval_usage,
@@ -25434,7 +25435,6 @@ async def org_info(org: dict = Depends(get_current_org_session_ungated)):  # noq
         # #17106: ingest-token usage — unreadable is None; an absent cumulative
         # ledger row is a real zero (allowance_gate.absent_is_zero). The period
         # travels with the reading so an empty renewal keeps its month label.
-        from tortoise.metering import get_capture_usage
         tokens = capture_period = None
         try:
             capture_usage = get_capture_usage(
