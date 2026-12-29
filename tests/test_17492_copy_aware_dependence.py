@@ -11,7 +11,6 @@ from __future__ import annotations
 import contextlib
 import os
 import sys
-import tempfile
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -40,9 +39,8 @@ def _pin_env(monkeypatch):
 
 
 @pytest.fixture
-def sdk():
-    td = tempfile.mkdtemp(prefix="tt_17492_")
-    s = TortoiseSDK(os.path.join(td, "test.db"))
+def sdk(tmp_path):
+    s = TortoiseSDK(str(tmp_path / "test.db"))
     try:
         yield s
     finally:
@@ -507,7 +505,8 @@ class TestOperationalSourceReliability:
         assert lose["resolved_count"] == 1
         assert lose["dissent_rate"] == 1.0
         assert lose["calibration"]["sample_count"] == 1
-        assert lose["calibration"]["brier_score"] is not None
+        assert lose["events"][0]["confidence"] == pytest.approx(2 / 3)
+        assert lose["calibration"]["brier_score"] == pytest.approx(4 / 9)
         assert lose["calibration_ready"] is False
         assert win["support_count"] == 1
         assert win["dissent_count"] == 0
@@ -516,6 +515,34 @@ class TestOperationalSourceReliability:
         # The prior still never folds the dissent in.
         assert _alpha(sdk, a) == pytest.approx(TIER_PRIORS["T3"][0])
 
+    @pytest.mark.parametrize("ending", [{"isClosed": True}, {"pipelineSlot": "terminal"}])
+    def test_source_dissent_direct_nand_position_resolution(self, sdk, ending):
+        winner, loser = "https://direct-win.example", "https://direct-lose.example"
+        _source(sdk, winner, tier="T3")
+        _source(sdk, loser, tier="T3")
+        a = sdk._create_point("statement", "claim A", status="live", extractedFrom=winner)["id"]
+        b = sdk._create_point("statement", "claim B", status="live", extractedFrom=loser)["id"]
+        sdk.link_entities("NAND", b, a)
+        _inherit(sdk)
+        sdk._get_proj().g.query(
+            "MATCH (p:Point {id:$id}) SET p.posterior_alpha=9.0, p.posterior_beta=1.0",
+            params={"id": a},
+        )
+        assert sdk._source_dissent_report(loser)["resolved_count"] == 0
+
+        sdk.update_knowledge(b, **ending)
+        lose = sdk._source_dissent_report(loser)
+        win = sdk._source_dissent_report(winner)
+        assert lose["dissent_count"] == 1
+        assert win["support_count"] == 1
+        assert win["events"][0]["confidence"] == pytest.approx(0.9)
+        assert win["calibration"]["brier_score"] == pytest.approx(0.01)
+
+        # A second representation of the same contradiction is still one outcome.
+        sdk._create_operator("NAND", b, [a])
+        assert sdk._source_dissent_report(loser)["resolved_count"] == 1
+        sdk.update_knowledge(a, **ending)
+        assert sdk._source_dissent_report(loser)["resolved_count"] == 0
 
 
 class TestReviewRegressions:

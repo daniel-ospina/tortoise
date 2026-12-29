@@ -95543,30 +95543,55 @@ class TortoiseSDK:
         """
         from tortoise.source_credibility import source_dissent
         g = self._get_proj().g
+        source = "MATCH (s:Source {url:$url})<-[:extractedFrom]-(p:Point) "
+        projection = (
+            "WHERE q.id <> p.id AND NOT coalesce(q.is_operator, false) "
+            "RETURN p.id, p.status, p.outdated, p.isClosed, p.pipelineSlot, "
+            "p.ep_alpha, p.ep_beta, p.posterior_alpha, p.posterior_beta, "
+            "q.id, q.status, q.outdated, q.isClosed, q.pipelineSlot"
+        )
+        # UNION counts a pair only once if stored in both representations.
         rows = g.ro_query(
-            "MATCH (s:Source {url:$url})<-[:extractedFrom]-(p:Point) "
-            "MATCH (op:Point {is_operator: true, op_type: 'NAND'})-[:NAND]->(p) "
+            source + "MATCH (op:Point {is_operator: true, op_type: 'NAND'})-[:NAND]->(p) "
             "MATCH (op)-[:NAND]->(q:Point) "
-            "WHERE q.id <> p.id "
-            "RETURN DISTINCT p.id, p.status, coalesce(p.outdated, false), "
-            "coalesce(p.posterior_alpha, p.ep_alpha, 1.0), "
-            "coalesce(p.posterior_beta, p.ep_beta, 1.0), "
-            "q.id, q.status, coalesce(q.outdated, false)",
+            + projection
+            + " UNION "
+            + source
+            + "MATCH (p)-[:NAND]-(q:Point) "
+            + projection,
             params={"url": url},
         ).result_set
         events: list[dict] = []
-        seen_pairs: set[tuple[str, str]] = set()
-        for (pid, pstatus, p_outdated, pa, pb, qid, qstatus, q_outdated) in rows:
-            pair = (str(pid), str(qid))
-            if pair in seen_pairs:
-                continue
-            seen_pairs.add(pair)
-            p_term = is_terminal_status(pstatus, bool(p_outdated))
-            q_term = is_terminal_status(qstatus, bool(q_outdated))
+        for (
+            pid,
+            pstatus,
+            p_outdated,
+            p_closed,
+            p_slot,
+            ep_a,
+            ep_b,
+            post_a,
+            post_b,
+            qid,
+            qstatus,
+            q_outdated,
+            q_closed,
+            q_slot,
+        ) in rows:
+            p_term = is_terminal_status(
+                pstatus, bool(p_outdated), is_closed=p_closed, stage_slot=p_slot
+            )
+            q_term = is_terminal_status(
+                qstatus, bool(q_outdated), is_closed=q_closed, stage_slot=q_slot
+            )
             if p_term == q_term:
                 continue  # unresolved (or both dead) — not a track-record outcome
+            # Terminal decay resets the posterior to Beta(1, 1), but preserves ep_*.
+            pa = ep_a if p_term or post_a is None else post_a
+            pb = ep_b if p_term or post_b is None else post_b
             try:
-                conf = float(pa) / (float(pa) + float(pb)) if (float(pa) + float(pb)) > 0 else None
+                alpha, beta = float(pa), float(pb)
+                conf = alpha / (alpha + beta) if alpha + beta > 0 else None
             except (TypeError, ValueError):
                 conf = None
             events.append({
