@@ -2218,43 +2218,29 @@ def _has_unaccounted_non_ascii_words(chunk: str, allowed_names: Sequence[object]
     return any(not ch.isascii() and unicodedata.category(ch)[0] in ("L", "N") for ch in norm)
 
 
-_CONDITIONAL_OPENERS: tuple[str, ...] = (
-    "only if", "only on", "only when", "only for",
-    "unless", "except",
-)
-_DISCOURSE_ADVERBS: tuple[str, ...] = (
-    "however", "actually", "wait",
-    "nevermind", "never mind", "scratch that", "disregard",
-)
+_CONDITIONAL_OPENERS: tuple[str, ...] = ("only if", "only on", "only when", "only for", "unless", "except")
+_DISCOURSE_ADVERBS: tuple[str, ...] = ("however", "actually", "wait", "nevermind", "never mind", "scratch that", "disregard")
 _CONTINUATION_OPENERS: tuple[str, ...] = _CONDITIONAL_OPENERS + _DISCOURSE_ADVERBS
 _BARE_ANAPHOR_OPENERS: tuple[str, ...] = (
-    "it", "it's", "its", "that", "that's", "this is", "they", "they're",
-    "no, it", "no, that", "no, it's", "no, that's",
-    "is it", "does it", "was it",
-    "not", "no longer", "does not", "do not",
+    "it", "it's", "its", "that", "that's", "this is", "they", "they're", "no, it", "no, that",
+    "no, it's", "no, that's", "is it", "does it", "was it", "not", "no longer", "does not", "do not",
 )
 _BARE_FRAGMENT_PHRASES: frozenset[str] = frozenset({
-    "usually", "maybe", "perhaps", "probably", "possibly", "sometimes",
-    "rarely", "nope", "really", "nevermind", "never mind", "not really",
-    "not anymore", "no longer", "not true", "not included", "not supported",
-    "not available", "only if upgraded", "if purchased separately", "if you upgrade",
+    "usually", "maybe", "perhaps", "probably", "possibly", "sometimes", "rarely", "nope", "really",
+    "nevermind", "never mind", "not really", "not anymore", "no longer", "not true", "not included",
+    "not supported", "not available", "only if upgraded", "if purchased separately", "if you upgrade",
 })
-_CORRECTION_ANAPHOR_WORDS: frozenset[str] = frozenset({
-    "that", "it", "this", "no", "never", "not",
-    "scratch", "disregard", "withdrawn", "retracted",
-})
-_MULTICLAUSE_COORD_RE = re.compile(
-    r",\s*(?:and|but|while|whereas|although|though)\b", re.IGNORECASE
+_CORRECTION_ANAPHOR_WORDS: frozenset[str] = frozenset(
+    {"that", "it", "this", "no", "never", "not", "scratch", "disregard", "withdrawn", "retracted"}
 )
+_MULTICLAUSE_COORD_RE = re.compile(r",\s*(?:and|but|while|whereas|although|though)\b", re.IGNORECASE)
 
 
 def _starts_with_opener(text: str, openers: tuple[str, ...]) -> bool:
-    for op in openers:
-        if text.startswith(op) and (
-            len(text) == len(op) or not text[len(op)].isalnum()
-        ):
-            return True
-    return False
+    return any(
+        text.startswith(op) and (len(text) == len(op) or not text[len(op)].isalnum())
+        for op in openers
+    )
 
 
 def _sentence_is_contested(chunk: str, delim: str) -> bool:
@@ -2262,46 +2248,29 @@ def _sentence_is_contested(chunk: str, delim: str) -> bool:
     if _has_framed_quote(chunk) or _has_question_mark(delim) or _has_question_mark(chunk) or "$" in chunk:
         return True
     clow = _normalize_width_and_fold(chunk).replace("\u2019", "'").strip()
-    if (_starts_with_opener(clow, _CONTINUATION_OPENERS)
-            or clow.strip(" .!?") in _BARE_FRAGMENT_PHRASES):
+    if _starts_with_opener(clow, _CONTINUATION_OPENERS) or clow.strip(" .!?") in _BARE_FRAGMENT_PHRASES:
         return True
     stoks = _raw_token_seq(chunk)
-    return any(
-        t in _FAST_STOP_WORDS and not (t == "roadmap" and len(stoks) == 1)
-        for t in stoks
-    )
+    return any(t in _FAST_STOP_WORDS and not (t == "roadmap" and len(stoks) == 1) for t in stoks)
 
 
 def _text_is_contested(text: str) -> bool:
-    return any(
-        _sentence_is_contested(sc, sd)
-        for sc, sd in _split_sentences(text)
-        if sc.strip()
-    )
+    return any(_sentence_is_contested(sc, sd) for sc, sd in _split_sentences(text) if sc.strip())
 
 
 _FOLLOWUP_SIGNAL_WORDS: frozenset[str] = (
-    _FAST_VERB_CUES
-    | _FAST_PREP_SINGLE
-    | _GENERIC_PART_NOUNS
+    _FAST_VERB_CUES | _FAST_PREP_SINGLE | _GENERIC_PART_NOUNS
     | (_FAST_STOP_WORDS - {"not", "no", "never", "cannot", "without", "neither", "nor"})
     | frozenset({
-        "included", "contained", "part", "member",
-        "true", "right", "correct", "available", "supported", "longer",
-        "mistake", "apply",
+        "included", "contained", "part", "member", "true", "right", "correct",
+        "available", "supported", "longer", "mistake", "apply",
     })
 )
-_FOLLOWUP_NEGATIONS: frozenset[str] = frozenset({
-    "not", "no", "never", "cannot", "without", "neither", "nor",
-})
+_FOLLOWUP_NEGATIONS: frozenset[str] = frozenset({"not", "no", "never", "cannot", "without", "neither", "nor"})
 _FOLLOWUP_ALLOWED_TOKENS: frozenset[str] = (
-    _FOLLOWUP_SIGNAL_WORDS
-    | _FOLLOWUP_NEGATIONS
+    _FOLLOWUP_SIGNAL_WORDS | _FOLLOWUP_NEGATIONS
     | frozenset(op for op in _BARE_ANAPHOR_OPENERS if " " not in op)
-    | frozenset({
-        "correction", "update", "note", "scratch", "disregard", "nevermind",
-        "case", "default", "plan", "only",
-    })
+    | frozenset({"correction", "update", "note", "scratch", "disregard", "nevermind", "case", "default", "plan", "only"})
 )
 
 
@@ -2332,16 +2301,17 @@ def _cue_prefix_match(tok: str, cue: str) -> bool:
 
 
 _UNICODE_WORD_RE = re.compile(r"[^\W_]+(?:['-][^\W_]+)*", re.UNICODE)
-_FOLLOWUP_PREPS: frozenset[str] = frozenset(
-    {"to", "for", "from", "with", "by", "at", "on", "in", "of", "into"}
-)
-_QUALIFYING_PREPS: frozenset[str] = frozenset(
-    {"for", "to", "in", "on", "under", "at", "during", "after", "before", "outside", "except"}
-)
-_OPT_QUAL_DETS: frozenset[str] = frozenset(
-    {"the", "a", "an", "this", "that", "these", "those", "my", "our", "your", "its", "their"}
-)
+_FOLLOWUP_PREPS: frozenset[str] = frozenset({"to", "for", "from", "with", "by", "at", "on", "in", "of", "into"})
+_QUALIFYING_PREPS: frozenset[str] = frozenset({"for", "to", "in", "on", "under", "at", "during", "after", "before", "outside", "except"})
+_OPT_QUAL_DETS: frozenset[str] = frozenset({"the", "a", "an", "this", "that", "these", "those", "my", "our", "your", "its", "their"})
 _OPT_QUAL_LEAD: frozenset[str] = _OPT_QUAL_DETS | frozenset({"either", "neither", "both", "all"})
+_QUAL_PRE_MODS: frozenset[str] = _OPT_QUAL_LEAD | frozenset({
+    "also", "even", "only", "just", "too", "still", "likewise", "indeed", "including",
+    "especially", "particularly", "specifically", "additionally", "notably", "mainly",
+    "mostly", "primarily", "solely", "exclusively", "similarly", "furthermore", "moreover",
+    "certainly", "probably", "typically", "generally",
+})
+_NP_COORDINATORS: frozenset[str] = frozenset({"and", "or", "nor", "plus"})
 _COORD_PUNCT_TRANS = str.maketrans({",": " and ", "&": " and ", "+": " and ", "/": " or "})
 
 
@@ -2435,38 +2405,24 @@ def _followup_has_signal(
 
 
 _FOLLOWUP_OBLIGATION_CUES: frozenset[str] = frozenset({
-    "pay", "pays", "paid", "paying",
-    "buy", "buys", "bought", "buying",
-    "purchase", "purchases", "purchased", "purchasing",
-    "subscribe", "subscribes", "subscribed", "subscription", "subscriptions",
-    "upgrade", "upgrades", "upgraded", "upgrading",
-    "fee", "fees", "cost", "costs", "charge", "charges", "charged",
-    "license", "licenses", "licensed",
-    "add-on", "addon", "extra", "separately",
-    "require", "requires", "required", "must",
+    "pay", "pays", "paid", "paying", "buy", "buys", "bought", "buying", "purchase", "purchases",
+    "purchased", "purchasing", "subscribe", "subscribes", "subscribed", "subscription",
+    "subscriptions", "upgrade", "upgrades", "upgraded", "upgrading", "fee", "fees", "cost",
+    "costs", "charge", "charges", "charged", "license", "licenses", "licensed", "add-on", "addon",
+    "extra", "separately", "require", "requires", "required", "must",
 })
-
-
 _ELLIPTICAL_FOLLOWUP_STARTS: frozenset[str] = frozenset({
-    "requires", "require", "required",
-    "costs", "cost",
-    "charges", "charge", "charged",
-    "needs", "need",
-    "sold", "billed", "priced", "must",
+    "requires", "require", "required", "costs", "cost", "charges", "charge", "charged",
+    "needs", "need", "sold", "billed", "priced", "must",
 })
 _DEPENDENCY_MODIFIERS: frozenset[str] = frozenset({
-    "extra", "additional", "separately", "separate",
-    "add-on", "addon",
+    "extra", "additional", "separately", "separate", "add-on", "addon",
     "upgrade", "upgrades", "upgraded", "upgrading",
 })
 _FOLLOWUP_FINANCIAL_ALLOWED: frozenset[str] = (
-    _FOLLOWUP_ALLOWED_TOKENS
-    | _FOLLOWUP_OBLIGATION_CUES
-    | _DEPENDENCY_MODIFIERS
-    | frozenset({
+    _FOLLOWUP_ALLOWED_TOKENS | _FOLLOWUP_OBLIGATION_CUES | _DEPENDENCY_MODIFIERS | frozenset({
         "customer", "customers", "user", "users", "team", "teams",
-        "client", "clients", "tier", "tiers", "account", "accounts",
-        "seat", "seats",
+        "client", "clients", "tier", "tiers", "account", "accounts", "seat", "seats",
     })
 )
 
@@ -2535,13 +2491,17 @@ def _is_followup_continuation(
                     matched_any = True
                     before = _raw_token_seq(norm_clause[:pos].translate(_COORD_PUNCT_TRANS))
                     k = len(before) - 1
-                    while k >= 0 and before[k] in _OPT_QUAL_LEAD:
+                    while k >= 0 and before[k] in _QUAL_PRE_MODS:
                         k -= 1
                     seen_coord = False
                     while k >= 0 and before[k] not in _QUALIFYING_PREPS:
-                        if before[k] in {"and", "or", "nor"}:
+                        if before[k] in _NP_COORDINATORS:
                             seen_coord = True
                             k -= 1
+                            continue
+                        if k >= 2 and before[k - 2 : k + 1] == ["as", "well", "as"]:
+                            seen_coord = True
+                            k -= 3
                             continue
                         if seen_coord and before[k] not in _NP_COORD_STOP:
                             k -= 1
@@ -2549,10 +2509,7 @@ def _is_followup_continuation(
                         break
                     if k < 0 or before[k] not in _QUALIFYING_PREPS:
                         return False
-                    if before[k] == "to" and k > 0 and (
-                        before[k - 1] in {"belong", "belongs"} or before[k - 1] in extra_cues
-                        or any(_cue_prefix_match(before[k - 1], c) for c in extra_cues)
-                    ):
+                    if _prep_embedded_in_sibling_object(before, k, extra_cues):
                         return False
                 pos = norm_clause.find(key, pos + 1)
             if not matched_any:
@@ -2827,15 +2784,8 @@ def _prepare_source_turns(
                 contested = True
             sents.append((chunk, delim, sc_norm, stoks))
         prepared.append(_PreparedTurn(
-            raw_turn=raw_turn,
-            turn=turn,
-            norm_turn=norm_turn,
-            raw_norm_turn=raw_norm_turn,
-            encoded_len=encoded_len,
-            sentence_keys=frozenset(keys),
-            sentences=tuple(sents),
-            is_contested=contested,
-            has_turn_anaphora=has_anaph,
+            raw_turn, turn, norm_turn, raw_norm_turn, encoded_len,
+            frozenset(keys), tuple(sents), contested, has_anaph,
         ))
     return prepared
 
@@ -2952,14 +2902,9 @@ def _relevant_turns_for(
 
 
 def _quote_anchor_disclosable(
-    quote_text: str,
-    endpoint_names: Sequence[str],
-    other_names: Sequence[str],
-    prepared_turns: Sequence[_PreparedTurn] | None,
-    anchor_turn_cache: dict[str, frozenset[int]],
-    extra_cues: Sequence[str] | frozenset[str] = (),
-    *,
-    turn_disclosable_cache: dict[str, bool] | None = None,
+    quote_text: str, endpoint_names: Sequence[str], other_names: Sequence[str],
+    prepared_turns: Sequence[_PreparedTurn] | None, anchor_turn_cache: dict[str, frozenset[int]],
+    extra_cues: Sequence[str] | frozenset[str] = (), *, turn_disclosable_cache: dict[str, bool] | None = None,
 ) -> bool:
     """True when ``quote_text`` may safely anchor into ``source_turns``.
 
@@ -2985,31 +2930,85 @@ def _quote_anchor_disclosable(
         checked_turns.add(raw_turn)
         if any(ep and _contains_anchor(raw_turn, ep) for ep in endpoint_names):
             continue
-        if turn_disclosable_cache is not None:
-            ok = turn_disclosable_cache.get(raw_turn)
-            if ok is None:
-                ok = _is_followup_continuation(
-                    raw_turn, other_names, extra_cues, for_disclosure=True
-                )
+        ok = (
+            turn_disclosable_cache.get(raw_turn)
+            if turn_disclosable_cache is not None
+            else None
+        )
+        if ok is None:
+            ok = _is_followup_continuation(raw_turn, other_names, extra_cues, for_disclosure=True)
+            if turn_disclosable_cache is not None:
                 turn_disclosable_cache[raw_turn] = ok
-        else:
-            ok = _is_followup_continuation(
-                raw_turn, other_names, extra_cues, for_disclosure=True
-            )
         if not ok:
             return False
     return True
 
 
+_ACTIVE_TRANS_VERBS: frozenset[str] = _FAST_VERB_CUES | frozenset({
+    "exclude", "excludes", "excluding", "lack", "lacks", "lacking", "omit", "omits", "omitting",
+    "drop", "drops", "dropping", "remove", "removes", "removing", "missing", "without",
+    "grant", "grants", "granting", "support", "supports", "supporting", "including",
+    "offering", "providing", "bundling", "containing", "delivering", "shipping",
+})
+_CLAUSE_PRED_STOPS: frozenset[str] = frozenset({
+    "is", "are", "was", "were", "be", "been", "do", "does", "did", "will", "would", "can",
+    "could", "should", "may", "might", "must", "included", "contained", "bundled", "offered",
+    "provided", "delivered", "embedded", "shipped", "excluded", "omitted", "dropped", "removed",
+    "used", "applied", "available", "supported", "retired", "deprecated", "disabled",
+    "discontinued", "canceled", "cancelled", "retracted", "withdrawn",
+    "but", "if", "when", "unless", "while", "because", "since",
+})
+_OBJ_ADVERBS: frozenset[str] = frozenset({
+    "anymore", "only", "still", "yet", "now", "here", "there", "ever", "separately",
+    "directly", "locally", "globally", "automatically", "also", "even", "just",
+})
+_PURE_ANAPHORS: frozenset[str] = frozenset({"it", "this", "that", "them", "these", "those"})
 _NP_COORD_STOP: frozenset[str] = (
-    (
-        _STOPWORDS
-        | _FOLLOWUP_SIGNAL_WORDS | _FOLLOWUP_NEGATIONS | _FOLLOWUP_OBLIGATION_CUES
-        | _FAST_VERB_CUES | _FAST_STOP_WORDS
-        | frozenset({"excludes", "exclude", "lacks", "lack", "omits", "omit", "drops", "drop", "removes", "remove", "without"})
-    )
-    - (_OPT_QUAL_LEAD | _GENERIC_PART_NOUNS | {"and", "or", "nor", "us", "them", "you", "me"})
+    (_STOPWORDS | _FOLLOWUP_SIGNAL_WORDS | _FOLLOWUP_NEGATIONS | _FOLLOWUP_OBLIGATION_CUES
+     | _ACTIVE_TRANS_VERBS | _FAST_STOP_WORDS)
+    - (_QUAL_PRE_MODS | _NP_COORDINATORS | _GENERIC_PART_NOUNS | {"us", "them", "you", "me"})
 )
+
+
+def _prep_embedded_in_sibling_object(
+    before: Sequence[str], k: int, extra_cues: Sequence[str] | frozenset[str] = ()
+) -> bool:
+    """True when qualifying prep ``before[k]`` belongs to an explicit sibling object (R14-1)."""
+    if before[k] == "to" and k > 0 and (
+        before[k - 1] in {"belong", "belongs"} or before[k - 1] in extra_cues
+        or any(_cue_prefix_match(before[k - 1], c) for c in extra_cues)
+    ):
+        return True
+    for j in range(k - 1, -1, -1):
+        tok = before[j]
+        if tok in _CLAUSE_PRED_STOPS:
+            return False
+        is_verb = tok in _ACTIVE_TRANS_VERBS or (
+            not tok.endswith(("ed", "en"))
+            and (tok in extra_cues or any(_cue_prefix_match(tok, c) for c in extra_cues))
+        )
+        if tok.endswith("ing") and j > 0 and before[j - 1] in _NP_COORDINATORS:
+            is_verb = False
+        if tok in {"has", "have", "had"} and not (
+            set(before[j + 1 : k]) & (_FOLLOWUP_OBLIGATION_CUES | _DEPENDENCY_MODIFIERS)
+        ):
+            is_verb = True
+        if not is_verb:
+            continue
+        between = before[j + 1 : k]
+        m = 0
+        while m < len(between) and between[m] in _OBJ_ADVERBS:
+            m += 1
+        if m >= len(between) or between[m : m + 2] == ["by", "default"]:
+            continue
+        if between[m] in _PURE_ANAPHORS and (
+            m + 1 >= len(between) or between[m + 1] in _OBJ_ADVERBS
+            or between[m + 1] in _QUALIFYING_PREPS
+            or between[m + 1 : m + 3] == ["by", "default"]
+        ):
+            continue
+        return True
+    return False
 _TRANSPARENT_BLOCK_TOKENS: frozenset[str] = (
     _FAST_VERB_CUES | frozenset({"has", "have"}) | _FAST_STOP_WORDS
     | _FOLLOWUP_OBLIGATION_CUES | _FOLLOWUP_SIGNAL_WORDS | _FOLLOWUP_NEGATIONS
