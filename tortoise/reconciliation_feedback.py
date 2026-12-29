@@ -34,17 +34,20 @@ def actor(org):
     return str(org.get("actor_user_id") or org.get("key_id") or org["org_id"])
 
 
-def suppressed(sdk):
+def suppressed(sdk, actor_id):
     rows = (
         sdk._get_proj()
         .g.ro_query(
-            "MATCH (f:ReconciliationFeedback) WHERE f.hidden = true AND f.undone IS NULL "
-            "AND (f.untilAt IS NULL OR f.untilAt > $now) RETURN f.kind, f.itemId",
-            params={"now": datetime.now(UTC).isoformat()},
+            "MATCH (f:ReconciliationFeedback) WHERE f.actor=$actor AND f.hidden = true AND f.undone IS NULL "
+            "AND (f.untilAt IS NULL OR f.untilAt > $now) RETURN f.kind, f.itemId, f.feedbackId, f.verdict, f.snapshot",
+            params={"now": datetime.now(UTC).isoformat(), "actor": actor_id},
         )
         .result_set
     )
-    return {(kind, item) for kind, item in rows}
+    return {
+        (kind, item): (fid, verdict, json.loads(raw)["pair_ids"])
+        for kind, item, fid, verdict, raw in rows
+    }
 
 
 @contextmanager
@@ -117,7 +120,7 @@ def snapshot(item):
     }
 
 
-def record(sdk, org, item, verdict, *, receipt=None, hide=False, undo_id=None):
+def record(sdk, org, item, verdict, *, receipt=None, hide=False, undo_id=None, restored_key=None):
     """Persist one graph-scoped label. Undo appends a second label atomically."""
     data = item if "features" in item else snapshot(item)
     fid = str(uuid4())
@@ -135,8 +138,34 @@ def record(sdk, org, item, verdict, *, receipt=None, hide=False, undo_id=None):
         "receipt": json.dumps(receipt) if receipt is not None else None,
         "undo": undo_id,
     }
+    # Bind legacy restore to the exact graph transition. The workspace writer
+    # has already authorized and performed it, possibly for another reviewer.
+    # Client-supplied undo IDs still require the original actor and receipt.
+    key = None
+    if data["kind"] == "contested" and verdict == "accept":
+        from .probabilistic_supersession import _resolve_node
+
+        node = _resolve_node(sdk._get_proj(), data["pair_ids"][0])
+        stamp = node[2].get("supersessionUpdatedAt") if node else None
+        if stamp:
+            key = json.dumps([verdict, *data["pair_ids"], stamp])
+    elif (
+        data["kind"] == "drift"
+        and verdict in ("dismiss", "snooze")
+        and receipt
+        and receipt.get("at")
+    ):
+        key = json.dumps([verdict, data["pair_ids"][0], receipt["at"]])
+    params["episode"] = key
     prefix = ""
-    if undo_id:
+    if restored_key:
+        params["restored"] = restored_key
+        prefix = (
+            "MATCH (p:ReconciliationFeedback {episode:$restored, feedbackId:$undo}) "
+            "WHERE p.undone IS NULL AND p.itemId=$item AND p.kind=$kind "
+            "SET p.undone=$fid REMOVE p.claim WITH p "
+        )
+    elif undo_id:
         prefix = (
             "MATCH (p:ReconciliationFeedback {feedbackId:$undo}) "
             "WHERE p.undone IS NULL AND p.actor=$actor AND p.itemId=$item AND p.kind=$kind "
@@ -146,7 +175,7 @@ def record(sdk, org, item, verdict, *, receipt=None, hide=False, undo_id=None):
         sdk._get_proj().g,
         prefix + "CREATE (f:ReconciliationFeedback {feedbackId:$fid, itemId:$item, "
         "kind:$kind, verdict:$verdict, snapshot:$snapshot, actor:$actor, createdAt:$at, "
-        "hidden:$hidden, untilAt:$until, receipt:$receipt, undoOf:$undo}) RETURN f.feedbackId",
+        "hidden:$hidden, untilAt:$until, receipt:$receipt, undoOf:$undo, episode:$episode}) RETURN f.feedbackId",
         params,
     ).result_set
     if not rows:
@@ -176,7 +205,7 @@ def _clarify_label(row):
 
 def _legacy_labels(op, res, rid):
     """Legacy doors still produce training examples, including partial batches."""
-    if op.startswith("sense_making.supersession_"):
+    if op in ("sense_making.supersession_approve", "sense_making.supersession_reject"):
         yield (
             {
                 "kind": "contested",
@@ -290,12 +319,33 @@ def check_accepted_link(sdk, context, visibility):
             raise ValueError("This connection has changed since acceptance")
 
 
+def _record_restore(sdk, org, item, verdict):
+    """A restore without a matching human decision is never a training negative."""
+    labels = []
+    for key in item.get("_restored_keys", ()):
+        rows = (
+            sdk._get_proj()
+            .g.ro_query(
+                "MATCH (f:ReconciliationFeedback {episode:$key}) WHERE f.undone IS NULL "
+                "RETURN f.feedbackId, f.snapshot LIMIT 2",
+                params={"key": key},
+            )
+            .result_set
+        )
+        if len(rows) == 1:
+            fid, raw = rows[0]
+            labels.append(record(sdk, org, json.loads(raw), "undo", undo_id=fid, restored_key=key))
+    return labels or [record(sdk, org, item, verdict)]
+
+
 def track(sdk, org, op, result, rid, context):
     """Called on the graph worker, before closing the SDK, after successful writes."""
     labels = []
     if context:
         item, verdict, receipt = context.item, context.verdict, context.receipt
         hide, undo_id = context.hide, context.undo_id
+        if verdict in ("restore", "unsnooze"):
+            return _record_restore(sdk, org, item, verdict)
         if "accepted_ids" in result and item["id"] not in result["accepted_ids"]:
             raise ValueError("This suggestion could not be applied. Refresh the inbox.")
         if verdict == "merge":

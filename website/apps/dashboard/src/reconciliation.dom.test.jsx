@@ -195,3 +195,11 @@ test('a second decision keeps the first undo action available', async () => {
   expect(onVerdict).toHaveBeenLastCalledWith(expect.objectContaining({ undo_id: 'item-held' }))
   expect(screen.getByRole('button', { name: 'Restore' })).toBeTruthy()
 })
+
+test('a deferred item can be restored after a reload', async () => {
+  const saved = { id: 'held-back', title: 'Review this change', kind: 'contested', verdict: 'dismiss', undoId: 'saved' }
+  const api = { getReconciliationInbox: vi.fn(async () => ({ items: [], total_open: 0, deferred: [saved] })) }
+  const { onVerdict } = show([], { api })
+  fireEvent.click(await screen.findByRole('button', { name: 'Restore' }))
+  expect(onVerdict).toHaveBeenCalledWith(expect.objectContaining({ id: 'held-back', verdict: 'undo', undo_id: 'saved' }))
+})

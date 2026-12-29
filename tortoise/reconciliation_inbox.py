@@ -436,6 +436,7 @@ def list_inbox(
     promotion_policy,
     write_authority_policy,
     graph_id,
+    actor_id,
     limit=5,
     kind=None,
     item_id=None,
@@ -444,7 +445,7 @@ def list_inbox(
     from .reconciliation_feedback import suppressed
 
     proj = sdk._get_proj()
-    hidden = suppressed(sdk)
+    hidden = suppressed(sdk, actor_id)
     # A verdict must re-read the target under the current caller's scope.
     # Avoid scoring links or reading unrelated queues for that single-item lookup.
     wanted = kind if item_id is not None else None
@@ -472,15 +473,31 @@ def list_inbox(
             c for c in _suggestions(sdk, visibility) if frozenset(c["pair_ids"]) not in pending
         )
     visible = []
+    deferred = []
+    seen = set()
     for card in cards:
         if item_id is not None and card["id"] != item_id:
             continue
-        if (card["kind"], card["id"]) in hidden:
+        key = (card["kind"], card["id"])
+        if key in seen:
             continue
         pair = card["pair_ids"]
         refs = pair[1:] if card.get("clarify_kind") == "entity_hold" else pair
         if all(_is_id_admitted(p, visibility=visibility) for p in refs):
-            visible.append(card)
+            seen.add(key)
+            if key in hidden and hidden[key][2] == pair:
+                fid, verdict, _ = hidden[key]
+                deferred.append(
+                    {
+                        "id": card["id"],
+                        "kind": card["kind"],
+                        "title": card["title"],
+                        "verdict": verdict,
+                        "undoId": fid,
+                    }
+                )
+            else:
+                visible.append(card)
     counts = Counter(c["kind"] for c in visible)
     selected = [c for c in visible if not kind or c["kind"] == kind]
     selected.sort(key=lambda c: (-c["voi_score"], -c["impact"], c["id"]))
@@ -491,6 +508,7 @@ def list_inbox(
     return {
         "items": items,
         "total_open": len(selected),
+        "deferred": deferred,
         "counts": dict(counts),
         "count": len(items),
     }

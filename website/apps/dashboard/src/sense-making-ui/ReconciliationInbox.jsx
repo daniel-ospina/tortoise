@@ -229,6 +229,9 @@ export function ReconciliationInbox({ api, onVerdict, onWriteback, syncBusy, syn
   }
 
   const items = queue?.items || []
+  const available = [...receipts, ...(queue?.deferred || []).filter(
+    (saved) => !receipts.some((entry) => entry.undoId === saved.undoId),
+  )]
   return (
     <section className="sm-reconcile" aria-label="Reconciliation inbox">
       <div className="sm-card-header">
@@ -255,7 +258,7 @@ export function ReconciliationInbox({ api, onVerdict, onWriteback, syncBusy, syn
           </button>
         ))}
       </div>
-      {receipts.map((receipt) => (
+      {available.map((receipt) => (
         <div key={receipt.undoId} className="sm-banner" role="status">
           <span>{labels[receipt.verdict]} · {receipt.title}</span>
           <button

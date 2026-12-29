@@ -13,11 +13,12 @@ from tortoise.reconciliation_inbox import list_inbox
 from tortoise.sdk import TortoiseSDK
 
 
-def inbox(sdk, visibility=None, **kwargs):
+def inbox(sdk, visibility=None, actor_id="test", **kwargs):
     return list_inbox(
         sdk,
         visibility=visibility,
         graph_id="demo",
+        actor_id=actor_id,
         capabilities={"can_write": True},
         promotion_policy=SimpleNamespace(can_promote=lambda p: p != "b"),
         write_authority_policy=None,
@@ -185,6 +186,9 @@ def test_feedback_suppression_before_cap_and_undo(workspace):
     [item] = inbox(workspace, kind="contested")["items"]
     result = record(workspace, org, item, "snooze", receipt={"id": item["id"]}, hide=True)
     assert "contested" not in inbox(workspace)["counts"]
+    assert inbox(workspace)["deferred"][0]["undoId"] == result["feedback_id"]
+    assert inbox(workspace, actor_id="other")["deferred"] == []
+    assert inbox(workspace, actor_id="other")["counts"]["contested"] == 1
     assert inbox(workspace)["count"] == 5
     record(workspace, org, item, "undo", undo_id=result["feedback_id"])
     assert inbox(workspace, kind="contested")["items"] == [item]
@@ -249,3 +253,9 @@ def test_held_candidate_independence_is_pair_specific(workspace):
     a, b = card["candidates"]
     assert a["source"]["independence"] is None
     assert b["source"]["independence"] == "Shared source or identical copy"
+
+
+def test_multi_label_history_counted_once(workspace):
+    _graph_query(workspace._get_proj().g, "MATCH (n:Object {id:'merged'}) SET n:Subject")
+    page = inbox(workspace, kind="unmerge")
+    assert page["counts"]["unmerge"] == len(page["items"]) == 1

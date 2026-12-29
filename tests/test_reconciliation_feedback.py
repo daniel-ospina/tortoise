@@ -141,6 +141,18 @@ def test_pending_contest_after_undo(rest_env, action, monkeypatch):
             assert sdk._get_proj().g.ro_query(
                 "MATCH (f:ReconciliationFeedback) RETURN f.verdict"
             ).result_set == [["accept"]]
+            restored = client.post(f"/v1/sense-making/supersessions/{old}/restore", json={})
+            assert restored.status_code == 200, restored.text
+            rows = (
+                sdk._get_proj()
+                .g.ro_query(
+                    "MATCH (a:ReconciliationFeedback {verdict:'accept'}), (b:ReconciliationFeedback) "
+                    "WHERE b.undoOf=a.feedbackId AND a.undone=b.feedbackId RETURN b.verdict,b.snapshot"
+                )
+                .result_set
+            )
+            assert len(rows) == 1 and rows[0][0] == "undo"
+            assert json.loads(rows[0][1])["pair_ids"] == [old, new]
             return
         res = submit(client, item, action)
         assert not pending(client, "contested")

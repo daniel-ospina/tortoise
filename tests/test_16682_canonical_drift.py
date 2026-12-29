@@ -1278,10 +1278,13 @@ def test_drift_actions_and_existing_sync_log_original_signal(drift_env, monkeypa
         for action in ("snooze", "restore", "dismiss", "restore"):
             response = client.post(f"/v1/sense-making/drift/{eid}/{action}", json={})
             assert response.status_code == 200, response.text
+        for snoozed in (True, False):
+            response = client.post(f"/v1/sense-making/drift/{eid}/snooze", json={"snoozed": snoozed})
+            assert response.status_code == 200, response.text
         rows = sdk._get_proj().g.ro_query(
-            "MATCH (f:ReconciliationFeedback) WHERE f.verdict <> 'undo' RETURN f.snapshot"
+            "MATCH (f:ReconciliationFeedback) WHERE f.undone IS NOT NULL RETURN f.snapshot"
         ).result_set
-        assert len(rows) == 6
+        assert len(rows) == 5
         for (raw,) in rows:
             label = json.loads(raw)
             assert label["pair_ids"] == item["pair_ids"]

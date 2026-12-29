@@ -35,6 +35,9 @@ looks up the proposal again. It derives the pair and features from graph data.
 When a response includes `undo_id`, send it with the same item ID and kind
 and `verdict="undo"`. The receipt is scoped to the graph and actor. Changed
 records can invalidate a receipt. Refresh the queue to check the latest state.
+Queue-only decisions hide a suggestion for the acting reviewer. The inbox
+returns that reviewer's deferred receipts while the same proposal remains
+visible to them, so reloading the dashboard preserves the restore action.
 
 Sync continues to use the existing authorized drift writeback route. A dry run
 does not confirm an external change. The official value changes only on
@@ -47,6 +50,9 @@ Each successful verdict appends a label to the graph's `ReconciliationFeedback`
 collection and to `audit_events.detail.reconciliation` for the workspace.
 The audit array contains a label per successful item, including partial batches.
 Use `feedback_id` to deduplicate and `undo_of` to exclude reversed labels.
+History and drift restores link to the decision for the matching pair or
+entity and action timestamp. A restore with no matching human action remains
+a restore and carries no positive or negative training judgment.
 Separate deferred judgments and sync requests from positive and negative
 matching examples. The audit labels contain identifiers and numeric features.
 Verbatim text and private inverse state stay out of the training payload.

@@ -8,6 +8,7 @@ self-host serving (#15905) can reuse the router cleanly.
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import threading
 from collections.abc import Callable, Mapping
@@ -4466,6 +4467,15 @@ async def post_restore_supersession(
                     detail="Only the active superseded transition can be restored as active",
                 ) from exc
             raise
+        successor = res.get("previous_successor_id")
+        pair = [canonical_old, successor] if successor else [canonical_old]
+        stamp = old_props.get("supersessionUpdatedAt")
+        snapshot = {
+            "id": canonical_old, "kind": "contested", "pair_ids": pair,
+            "confidence": old_props.get("supersessionConfidence"),
+            "_restored_keys": [json.dumps(["accept", *pair, stamp])] if successor and stamp else [],
+        }
+        request.state.verdict_context = VerdictContext(snapshot, "restore")
         ws_url = build_workspace_url(
             "entity",
             canonical_old,
@@ -5549,7 +5559,7 @@ async def post_drift_snooze(
         from .canonical_drift import set_drift_snooze
 
         proj = sdk._get_proj()
-        canonical_id, _ = _resolve_admitted_entity(
+        canonical_id, (_, previous) = _resolve_admitted_entity(
             proj.g, visibility, entity_id, label="Drift item"
         )
         item_caps = _drift_item_capabilities(scoped_org, capabilities, canonical_id)
@@ -5564,6 +5574,10 @@ async def post_drift_snooze(
             visibility=visibility,
         )
         if not getattr(request.state, "verdict_context", None):
+            snapshot["_restored_keys"] = [
+                json.dumps([action, canonical_id, previous[prop]])
+                for action, prop in [("snooze", "driftSnoozedAt")] if previous.get(prop)
+            ]
             request.state.verdict_context = VerdictContext(snapshot, res["action"])
         ws_url = build_workspace_url(
             "entity",
@@ -5656,7 +5670,7 @@ async def post_drift_restore(
         from .canonical_drift import restore_drift
 
         proj = sdk._get_proj()
-        canonical_id, _ = _resolve_admitted_entity(
+        canonical_id, (_, previous) = _resolve_admitted_entity(
             proj.g, visibility, entity_id, label="Drift item"
         )
         item_caps = _drift_item_capabilities(scoped_org, capabilities, canonical_id)
@@ -5682,6 +5696,10 @@ async def post_drift_restore(
             visibility=visibility,
         )
         if not getattr(request.state, "verdict_context", None):
+            snapshot["_restored_keys"] = [
+                json.dumps([action, canonical_id, previous[prop]])
+                for action, prop in [("snooze", "driftSnoozedAt"), ("dismiss", "driftDismissedAt")] if previous.get(prop)
+            ]
             request.state.verdict_context = VerdictContext(snapshot, res["action"])
         ws_url = build_workspace_url(
             "entity",
@@ -5724,11 +5742,12 @@ class ReconciliationVerdict(BaseModel):
 
 
 def _inbox(sdk, access, kind, limit, item_id=None):
+    from .reconciliation_feedback import actor
     from .reconciliation_inbox import list_inbox
 
     scoped, caps, visibility = access
     return list_inbox(
-        sdk, visibility=visibility, capabilities=caps,
+        sdk, visibility=visibility, capabilities=caps, actor_id=actor(scoped),
         promotion_policy=_resolve_promotion_authority(scoped),
         write_authority_policy=_resolve_write_authority(scoped),
         graph_id=scoped.get("graph_id"), limit=limit, kind=kind, item_id=item_id,
