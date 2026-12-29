@@ -310,6 +310,36 @@ print(platform.python_version())' 2>/dev/null || true)"
 # cover: the module dir did not resolve, so the Python helper is unreachable.
 # A hook that captures nothing must leave EVIDENCE, never silence (#4314).
 # Best-effort: a breadcrumb write can never break the exit-0 contract.
+# The ONE derivation of a breadcrumb path in this script: `_record_breadcrumb`
+# writes it and `_worker` snapshots it before invoking the CLI so the generic
+# fallback never clobbers a richer record the CLI just wrote (#17757 review).
+_breadcrumb_path_for() { # <harness> <kind> -> path on stdout (nothing for an unknown kind)
+  local harness="$1" kind="${2:-install-inert}"
+  local receipt_dir crumb_dir
+  receipt_dir="${TORTOISE_IMPORT_RECEIPT_DIR:-${HOME:-/nonexistent}/.tortoise/import-receipts}"
+  # Normalize to pathlib's `.parent` semantics (#4373 review). Python's
+  # `Path(x).parent` DROPS trailing slashes before taking the parent; `${x%/*}`
+  # does not — so `…/import-receipts/` made the shell write
+  # `…/import-receipts/capture-errors/` while `session verify` read
+  # `…/capture-errors/`, leaving the breadcrumb invisible and an INERT install
+  # reading PROVEN. That is the exact false-PROVEN this seam exists to remove.
+  while [ "${receipt_dir%/}" != "$receipt_dir" ] && [ "$receipt_dir" != "/" ]; do
+    receipt_dir="${receipt_dir%/}"
+  done
+  case "$receipt_dir" in
+    */*) crumb_dir="${receipt_dir%/*}/capture-errors" ;;
+    *) crumb_dir="capture-errors" ;;
+  esac
+  # #5838: `capture-failure` keeps the historical ``<harness>.json``;
+  # `install-inert` takes ``<harness>-install.json``. Decided from the KIND,
+  # which is the one input both the writer and `session verify` agree on.
+  case "$kind" in
+    capture-failure) printf '%s/%s.json\n' "$crumb_dir" "$harness" ;;
+    install-inert) printf '%s/%s-install.json\n' "$crumb_dir" "$harness" ;;
+    *) return 0 ;;
+  esac
+}
+
 _record_breadcrumb() {
   # PURE SHELL, no python3: this is also the evidence path for the "resolved a
   # module dir but found no interpreter" branch, which is reached BECAUSE
@@ -330,21 +360,12 @@ _record_breadcrumb() {
   # #5838: the kind ALSO decides the SLOT (see below), and this is the ONE
   # place the filename is derived in this script.
   local harness="$1" detail="$2" kind="${3:-install-inert}"
-  local receipt_dir crumb_dir stamp
-  receipt_dir="${TORTOISE_IMPORT_RECEIPT_DIR:-${HOME:-/nonexistent}/.tortoise/import-receipts}"
-  # Normalize to pathlib's `.parent` semantics (#4373 review). Python's
-  # `Path(x).parent` DROPS trailing slashes before taking the parent; `${x%/*}`
-  # does not — so `…/import-receipts/` made the shell write
-  # `…/import-receipts/capture-errors/` while `session verify` read
-  # `…/capture-errors/`, leaving the breadcrumb invisible and an INERT install
-  # reading PROVEN. That is the exact false-PROVEN this seam exists to remove.
-  while [ "${receipt_dir%/}" != "$receipt_dir" ] && [ "$receipt_dir" != "/" ]; do
-    receipt_dir="${receipt_dir%/}"
-  done
-  case "$receipt_dir" in
-    */*) crumb_dir="${receipt_dir%/*}/capture-errors" ;;
-    *) crumb_dir="capture-errors" ;;
-  esac
+  local crumb_path stamp
+  crumb_path="$(_breadcrumb_path_for "$harness" "$kind")"
+  # An unrecognised kind writes NOTHING.  The old `*)` arm fell back to the
+  # capture slot — the one carrying a live quota/network refusal, i.e. exactly
+  # the collision #5838 exists to remove — and it did so silently.
+  [ -n "$crumb_path" ] || return 0
   stamp="$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || true)"
   # JSON-escape the detail. A capture error is arbitrary server text and DOES
   # contain double quotes (the 504 body is ``{"detail":"…"}``), and #4848
@@ -354,33 +375,26 @@ _record_breadcrumb() {
   # #4848 review: the escape itself now lives in ONE shared helper inside the
   # guard block (`_tortoise_json_escape`), so this seam and its siblings cannot
   # drift into "escaped here, raw a file over".
-  local esc esc_harness
+  local esc esc_harness esc_sid sid_field=""
   esc="$(_tortoise_json_escape "$detail")"
   esc_harness="$(_tortoise_json_escape "$harness")"
-  mkdir -p "$crumb_dir" 2>/dev/null || true
-  # #5838: `capture-failure` keeps the historical ``<harness>.json``;
-  # `install-inert` takes ``<harness>-install.json``. Decided from the KIND,
-  # which is the one input both the writer and `session verify` agree on.
-  # An unrecognised kind writes NOTHING.  The `*)` arm used to fall back to the
-  # capture slot — the one carrying a live quota/network refusal, i.e. exactly
-  # the collision #5838 exists to remove — and it did so silently.  `kind`
-  # defaults to `install-inert` (``${3:-install-inert}``), so the 2-argument
-  # callers above still take the install slot; this arm is reachable only by a
-  # genuinely new kind, which must be given a slot deliberately.
-  local crumb_file
-  case "$kind" in
-    capture-failure) crumb_file="$harness.json" ;;
-    install-inert) crumb_file="$harness-install.json" ;;
-    *) return 0 ;;
-  esac
+  # `_clear_breadcrumb_for` keeps an id-less capture-failure record (#4799), so a
+  # shell-written one would sit stale forever once the session recovers. Carry
+  # the conversation id when the payload supplied one so the record stays
+  # identity-matchable.
+  if [ "$kind" = "capture-failure" ] && [ -n "${CONVERSATION_ID:-}" ]; then
+    esc_sid="$(_tortoise_json_escape "$CONVERSATION_ID")"
+    sid_field=", \"session_id\": \"$esc_sid\""
+  fi
+  mkdir -p "${crumb_path%/*}" 2>/dev/null || true
   # #5919: redirect the WHOLE write block. Bash opens redirections left to
   # right and reports a failed open of the STDOUT target BEFORE a trailing
   # `2>/dev/null` takes effect, so an unwritable target dir leaked the shell's
   # own error onto the worker's stderr. A block's stderr is established first.
   {
-    printf '{\n  "harness": "%s",\n  "detail": "%s",\n  "recorded_at": "%s",\n  "kind": "%s"\n}\n' \
-      "$esc_harness" "$esc" "$stamp" "$kind" \
-      > "$crumb_dir/$crumb_file"
+    printf '{\n  "harness": "%s",\n  "detail": "%s",\n  "recorded_at": "%s",\n  "kind": "%s"%s\n}\n' \
+      "$esc_harness" "$esc" "$stamp" "$kind" "$sid_field" \
+      > "$crumb_path"
   } 2>/dev/null || true
 }
 
@@ -578,9 +592,20 @@ print(s(d.get("conversationId")))
       [ -n "$CONVERSATION_ID" ] && ARGS+=(--session-id "$CONVERSATION_ID")
       ;;
   esac
+  # The CLI records its OWN, richer `capture-failure` breadcrumb (session_id,
+  # phase, recorded_at_ns) on an unusable transcript. Snapshot the slot before
+  # invoking it so the generic fallback below never overwrites a record the CLI
+  # just wrote — it writes only when the CLI left the slot untouched.
+  _CRUMB_PATH="$(_breadcrumb_path_for antigravity capture-failure)"
+  _CRUMB_BEFORE=""
+  [ -n "$_CRUMB_PATH" ] && [ -f "$_CRUMB_PATH" ] && _CRUMB_BEFORE="$(cat "$_CRUMB_PATH" 2>/dev/null || true)"
   if [ -n "$TORTOISE_BIN" ]; then
     if ! _CAPTURE_ERR="$("$TORTOISE_BIN" "${ARGS[@]}" 2>&1)"; then
-      _record_breadcrumb antigravity "capture failed: ${_CAPTURE_ERR:-no output}" capture-failure
+      _CRUMB_AFTER=""
+      [ -n "$_CRUMB_PATH" ] && [ -f "$_CRUMB_PATH" ] && _CRUMB_AFTER="$(cat "$_CRUMB_PATH" 2>/dev/null || true)"
+      if [ "$_CRUMB_AFTER" = "$_CRUMB_BEFORE" ]; then
+        _record_breadcrumb antigravity "capture failed: ${_CAPTURE_ERR:-no output}" capture-failure
+      fi
     fi
   else
     # The resolved module dir travels via ENV and is prepended INSIDE ``-c`` —
@@ -590,7 +615,11 @@ print(s(d.get("conversationId")))
     if ! _CAPTURE_ERR="$("$PYTHON_BIN" -c \
       'import sys; sys.path[:] = [p for p in sys.path if p not in ("", ".")]; sys.path.insert(0, sys.argv[1]); from tortoise.__main__ import main; raise SystemExit(main(sys.argv[2:]))' \
       "$TORTOISE_MODULE" "${ARGS[@]}" 2>&1)"; then
-      _record_breadcrumb antigravity "capture failed: ${_CAPTURE_ERR:-no output}" capture-failure
+      _CRUMB_AFTER=""
+      [ -n "$_CRUMB_PATH" ] && [ -f "$_CRUMB_PATH" ] && _CRUMB_AFTER="$(cat "$_CRUMB_PATH" 2>/dev/null || true)"
+      if [ "$_CRUMB_AFTER" = "$_CRUMB_BEFORE" ]; then
+        _record_breadcrumb antigravity "capture failed: ${_CAPTURE_ERR:-no output}" capture-failure
+      fi
     fi
   fi
   exit 0

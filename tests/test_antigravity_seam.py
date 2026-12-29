@@ -2513,6 +2513,9 @@ def test_growing_antigravity_transcript_spools_under_one_id_with_and_without_con
         read_spool_turns,
     )
 
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.delenv("TORTOISE_IMPORT_RECEIPT_DIR", raising=False)
+
     # Case 1: explicit conversationId; Case 2: absent conversationId (path-anchored)
     for case_name, conv_id in (("with-id", "conv-grow-1"), ("without-id", None)):
         spool_root = tmp_path / f"spool-{case_name}"
@@ -2742,6 +2745,52 @@ def _wait_for_nohup_count(log: Path, count: int, timeout: float = 20.0) -> None:
         f"expected {count} NOHUP-DONE entries in {log}, got: "
         f"{log.read_text(encoding='utf-8') if log.is_file() else '<missing>'}"
     )
+
+
+def test_verify_probe_transcript_failure_keeps_the_cli_keyed_breadcrumb(tmp_path):
+    """#17757 review: on the synthetic `verify-*` path the hook runs
+    `session capture`, which exits non-zero on an unusable transcript after
+    writing its own keyed `phase="transcript"` breadcrumb. The shell fallback
+    must not overwrite that richer record with an id-less generic one."""
+    home, _spool_root, nohup_log, env = _make_real_stop_env(tmp_path)
+    env["TORTOISE_CAPTURE"] = "1"
+    env["TORTOISE_API_KEY"] = "tt_test"
+    env["TORTOISE_API_URL"] = "http://127.0.0.1:9"
+    bad_transcript = tmp_path / "transcript.jsonl"
+    bad_transcript.write_text("{not valid json\njust garbage\n", encoding="utf-8")
+
+    proc = subprocess.run(
+        ["/bin/bash", str(STOP_HOOK)],
+        input=_stop_payload(bad_transcript, conversation_id="verify-1"),
+        text=True, capture_output=True, env=env, timeout=30,
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert json.loads(proc.stdout) == {"decision": "allow"}
+    _wait_for_nohup_count(nohup_log, 1)
+
+    crumb_path = home / ".tortoise" / "capture-errors" / "antigravity.json"
+    crumb = json.loads(crumb_path.read_text(encoding="utf-8"))
+    assert crumb["session_id"] == "verify-1", crumb
+    assert crumb["phase"] == "transcript", crumb
+    assert "recorded_at_ns" in crumb, crumb
+
+    # When the CLI fails before writing its own record (no resolvable config),
+    # the shell fallback must still carry the conversation identity so a later
+    # successful capture for this session can clear it (#4799 identity match).
+    home2, _spool2, nohup_log2, env2 = _make_real_stop_env(tmp_path / "case2")
+    env2["TORTOISE_CAPTURE"] = "1"
+    proc2 = subprocess.run(
+        ["/bin/bash", str(STOP_HOOK)],
+        input=_stop_payload(bad_transcript, conversation_id="verify-2"),
+        text=True, capture_output=True, env=env2, timeout=30,
+    )
+    assert proc2.returncode == 0, proc2.stderr
+    _wait_for_nohup_count(nohup_log2, 1)
+    crumb2 = json.loads(
+        (home2 / ".tortoise" / "capture-errors" / "antigravity.json")
+        .read_text(encoding="utf-8"))
+    assert crumb2["kind"] == "capture-failure", crumb2
+    assert crumb2["session_id"] == "verify-2", crumb2
 
 
 def _antigravity_turns(*pairs: tuple[str, str]) -> str:
@@ -3090,13 +3139,16 @@ def test_clear_capture_error_preserves_unrelated_transcript_failure(
     assert not crumb_path.exists()
 
 
-def test_cross_harness_drain_respects_antigravity_default_idle_window(tmp_path):
+def test_cross_harness_drain_respects_antigravity_default_idle_window(
+        tmp_path, monkeypatch):
     """#17757 Codex R4 P1: an untargeted drain that names NO explicit window
     (e.g. Claude SessionStart) must still respect Antigravity's per-entry 900s
     idle window, while targeted drains and settled entries (>=900s) still file
     immediately."""
     from datetime import datetime
 
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.delenv("TORTOISE_IMPORT_RECEIPT_DIR", raising=False)
     from tortoise.capture_spool import (
         PostOutcome,
         Snapshot,
