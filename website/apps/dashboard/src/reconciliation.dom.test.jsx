@@ -119,13 +119,17 @@ test('cards retain verbatim evidence, flag copies, restrict links and support ke
 test('ambiguous matches require an explicit choice and show evidence for that target', async () => {
   const { onVerdict } = show([card('held', {
     candidates: [
-      { id: 'one', name: 'Group A' },
+      { id: 'one', name: 'Group A', source: { independence: 'Shared origin' } },
       { id: 'two', name: 'Group B', source: { value: 'Group B', quote: 'B evidence' } },
     ],
   })])
   const merge = await screen.findByRole('button', { name: 'Merge' })
   expect(merge.disabled).toBe(true)
+  expect(screen.queryByText('Shared origin')).toBeNull()
+  fireEvent.change(screen.getByRole('combobox'), { target: { value: 'one' } })
+  expect(screen.getAllByText('Shared origin')).toHaveLength(2)
   fireEvent.change(screen.getByRole('combobox'), { target: { value: 'two' } })
+  expect(screen.queryByText('Shared origin')).toBeNull()
   expect(screen.getByText('B evidence')).toBeTruthy()
   fireEvent.click(merge)
   expect(onVerdict).toHaveBeenCalledWith({ id: 'item-held', kind: 'held', verdict: 'merge', target_id: 'two' })

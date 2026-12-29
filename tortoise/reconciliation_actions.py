@@ -129,16 +129,100 @@ def _undo_separation(sdk, item_id, receipt, visibility, authorize):
             params={"cid": item_id},
         )
         raise
+    _reopen_hold(g, item_id)
+
+
+def _reopen_hold(g, item_id):
     reopened = _graph_query(
         g,
         "MATCH (c:ConsolidationClarify {id:$cid}) WHERE c.status='undoing' "
         "SET c.status='open', c.updatedAt=$now "
         "REMOVE c.resolvedAction, c.resolvedEntityId, c.resolvedAt, c.resolutionGuardJson, "
-        "c.acceptedBy, c.snoozedUntil RETURN count(c)",
+        "c.acceptedBy, c.snoozedUntil, c.undoFeedbackId, c.undoCleanup RETURN count(c)",
         params={"cid": item_id, "now": datetime.now(UTC).isoformat()},
     ).result_set
     if not reopened or reopened[0][0] != 1:
         raise ValueError(_STALE)
+
+
+def reverse_hold_merge(sdk, context, merge, visibility):
+    """Undo only a freshly minted mention. Explicit Unmerge remains a rejection."""
+    proj = sdk._get_proj()
+    receipt = context.inverse
+    created = receipt["entity_id"]
+    target = receipt["target_id"]
+    item_id = context.item["id"]
+    item = _load_visible_clarify_item(proj, item_id, visibility=visibility)
+    if (
+        item["kind"] != "entity_hold"
+        or not merge
+        or merge.get("hold_item_id") != item_id
+        or merge.get("merged_id") != created
+        or merge.get("survivor_id") != target
+    ):
+        raise ValueError(_STALE)
+    params = {
+        "cid": item_id,
+        "target": target,
+        "at": receipt["resolved_at"],
+        "fid": context.undo_id,
+    }
+    hold = (
+        "MATCH (c:ConsolidationClarify {id:$cid}) "
+        "WHERE c.resolvedAction='merge' AND c.resolvedEntityId=$target "
+        "AND c.resolvedAt=$at AND c.updatedAt=$at "
+    )
+    pending = proj.g.ro_query(
+        hold + "AND c.status='undoing' AND c.undoFeedbackId=$fid RETURN c.undoCleanup",
+        params=params,
+    ).result_set
+    if pending:
+        cleanup = json.loads(pending[0][0])
+    else:
+        if (
+            not receipt["created_digest"]
+            or _created_digest(sdk, created) != receipt["created_digest"]
+        ):
+            raise ValueError(_STALE)
+        prior = _guards(_entity_row(sdk, target))
+        claimed = _graph_query(
+            proj.g,
+            hold + "AND c.status='accepted' SET c.status='undoing' RETURN count(c)",
+            params=params,
+        ).result_set
+        if not claimed or claimed[0][0] != 1:
+            raise ValueError(_STALE)
+        try:
+            sdk._reverse_entity_merge(merged_id=created, merge_id=receipt["merge_id"])
+        except Exception:
+            _graph_query(
+                proj.g,
+                hold + "AND c.status='undoing' SET c.status='accepted'",
+                params=params,
+            )
+            raise
+        # A failed journaled deletion can retry without reversing the merge
+        # twice. Pin cleanup to this receipt and both post-reversal states.
+        cleanup = {
+            "prior": prior,
+            "guarded": _guards(_entity_row(sdk, target)),
+            "digest": _created_digest(sdk, created),
+        }
+        _graph_query(
+            proj.g,
+            hold + "AND c.status='undoing' SET c.undoFeedbackId=$fid, c.undoCleanup=$cleanup",
+            params={**params, "cleanup": json.dumps(cleanup)},
+        )
+    if not cleanup["digest"] or _created_digest(sdk, created) != cleanup["digest"]:
+        raise ValueError(_STALE)
+    current = _guards(_entity_row(sdk, target))
+    if current == cleanup["guarded"]:
+        sdk.update_knowledge(target, **cleanup["prior"])
+    elif current != cleanup["prior"]:
+        raise ValueError(_STALE)
+    if not sdk.delete_knowledge(created):
+        raise ValueError(_STALE)
+    _reopen_hold(proj.g, item_id)
 
 
 def undo_local(sdk, *, item_id, verdict, receipt, visibility, authorize):

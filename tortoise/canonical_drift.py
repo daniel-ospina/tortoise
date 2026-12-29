@@ -2315,6 +2315,19 @@ def _reload_props(
     return props
 
 
+def _snapshot_drift(snapshot, canonical, binding, state):
+    if snapshot is None:
+        return
+    signals = state.get("contradicting_signals") or []
+    snapshot.update(
+        id=f"drift:{canonical}", kind="drift",
+        pair_ids=[canonical, signals[0]["id"]] if signals else [canonical],
+        reality_confidence=state.get("reality_confidence"), severity=state.get("severity"),
+        impact=state.get("importance"), signal_count=len(signals),
+        last_synced_at=binding["last_synced_at"],
+    )
+
+
 def perform_drift_writeback(
     sdk: Any,
     entity_id: str,
@@ -2346,13 +2359,7 @@ def perform_drift_writeback(
         proj, {**props, "id": canonical}, visibility=visibility, visible_ids=visible_ids, now=ref_now
     ) or {}
     signals = list(prior.get("contradicting_signals") or [])
-    if feedback_snapshot is not None:
-        feedback_snapshot.update(
-            id=f"drift:{canonical}", kind="drift",
-            pair_ids=[canonical, signals[0]["id"] if signals else binding["external_id"]],
-            reality_confidence=prior.get("reality_confidence"), severity=prior.get("severity"),
-            impact=prior.get("importance"), signal_count=len(signals),
-        )
+    _snapshot_drift(feedback_snapshot, canonical, binding, prior)
 
     request_payload: dict[str, Any] = {
         "entity_id": canonical,
@@ -2468,6 +2475,7 @@ def set_drift_snooze(
     visibility: Any = None,
     visible_ids: Sequence[str] | None = None,
     now: datetime | None = None,
+    feedback_snapshot: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Snooze drift until ``lastSyncedAt`` advances (next sync) or explicit
     un-snooze. Reversible."""
@@ -2494,6 +2502,7 @@ def set_drift_snooze(
     after = read_visible_drift_state(
         proj, {**refreshed, "id": canonical}, visibility=visibility, visible_ids=visible_ids, now=ref_now
     )
+    _snapshot_drift(feedback_snapshot, canonical, binding, after or {})
     return {
         "entity_id": canonical,
         "system_name": binding["system_name"],
@@ -2518,6 +2527,7 @@ def dismiss_drift(
     visibility: Any = None,
     visible_ids: Sequence[str] | None = None,
     now: datetime | None = None,
+    feedback_snapshot: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Dismiss the drift alert with audit metadata (reversible via
     :func:`restore_drift` for the 8-second Undo toast)."""
@@ -2543,6 +2553,7 @@ def dismiss_drift(
     after = read_visible_drift_state(
         proj, {**refreshed, "id": canonical}, visibility=visibility, visible_ids=visible_ids, now=ref_now
     )
+    _snapshot_drift(feedback_snapshot, canonical, binding, after or {})
     return {
         "entity_id": canonical,
         "system_name": binding["system_name"],
@@ -2567,6 +2578,7 @@ def restore_drift(
     visibility: Any = None,
     visible_ids: Sequence[str] | None = None,
     now: datetime | None = None,
+    feedback_snapshot: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Undo dismiss/snooze — restores the drift alert into the active queue."""
     proj = sdk._get_proj()
@@ -2588,6 +2600,7 @@ def restore_drift(
     after = read_visible_drift_state(
         proj, {**refreshed, "id": canonical}, visibility=visibility, visible_ids=visible_ids, now=ref_now
     )
+    _snapshot_drift(feedback_snapshot, canonical, binding, after or {})
     return {
         "entity_id": canonical,
         "system_name": binding["system_name"],

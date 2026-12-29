@@ -104,14 +104,23 @@ def _clarify_cards(sdk, visibility, graph_id):
         yield card
 
 
+_RECORD_LABELS = ("Object", "Subject", "Point", "Event", "Source")
+
+
+def _by_label(graph, query, **params):
+    for label in _RECORD_LABELS:
+        yield from graph.ro_query(query.replace("(n)", f"(n:{label})", 1), params=params).result_set
+
+
 def _history_cards(proj, visibility):
     # Read the merged node's current receipt only. The survivor's history
     # duplicates it and can still contain old reversals.
-    rows = proj.g.ro_query(
+    rows = _by_label(
+        proj.g,
         "MATCH (n) WHERE n.merge_receipt IS NOT NULL OR n.supersessionCandidateId IS NOT NULL "
         "RETURN coalesce(n.id,n.eventId,n.url), n.merge_receipt, "
-        "CASE WHEN n.supersessionCandidateId IS NOT NULL THEN properties(n) ELSE null END"
-    ).result_set
+        "CASE WHEN n.supersessionCandidateId IS NOT NULL THEN properties(n) ELSE null END",
+    )
     for eid, raw, props in rows:
         if not _is_id_admitted(eid, visibility=visibility):
             continue
@@ -195,7 +204,9 @@ def _suggestions(sdk, visibility):
             ids = (
                 row[0]
                 for row in sdk._get_proj()
-                .g.ro_query("MATCH (n) WHERE n:Point OR n:Source RETURN coalesce(n.id,n.url)")
+                .g.ro_query(
+                    "MATCH (n:Point) RETURN n.id AS eid UNION ALL MATCH (n:Source) RETURN coalesce(n.id,n.url) AS eid"
+                )
                 .result_set
             )
         allowed = {p for p in ids if _is_id_admitted(p, visibility=visibility)}
@@ -262,18 +273,21 @@ def _proofs(sdk, ids, visibility):
     if not ids:
         return {}, {}
     graph = sdk._get_proj().g
-    rows = graph.ro_query(
-        "MATCH (n) WHERE coalesce(n.id,n.eventId,n.url) IN $ids "
-        "OPTIONAL MATCH (n)-[:references|extractedFrom]-(src:Source) "
-        "WITH n, CASE WHEN n:Source THEN n ELSE src END AS s "
-        "RETURN coalesce(n.id,n.eventId,n.url), coalesce(n.content,n.name,n.title), "
-        "n.quote, coalesce(s.id,s.url), coalesce(s.title,s.name,s.sourceKind), "
-        "s.url, s.sourceDate, s.credibilityTier, s.contentHash, "
-        "{origin_event_id:s.originEventId, origin_source_url:s.originSourceUrl, "
-        "message_id:s.messageId, canonical_url:s.canonicalUrl, speaker:coalesce(s.speaker,n.speaker)} "
-        "ORDER BY s.sourceDate DESC, s.id, s.url",
-        params={"ids": list(ids)},
-    ).result_set
+    rows = list(
+        _by_label(
+            graph,
+            "MATCH (n) WHERE coalesce(n.id,n.eventId,n.url) IN $ids "
+            "OPTIONAL MATCH (n)-[:references|extractedFrom]-(src:Source) "
+            "WITH n, CASE WHEN n:Source THEN n ELSE src END AS s "
+            "RETURN coalesce(n.id,n.eventId,n.url), coalesce(n.content,n.name,n.title), "
+            "n.quote, coalesce(s.id,s.url), coalesce(s.title,s.name,s.sourceKind), "
+            "s.url, s.sourceDate, s.credibilityTier, s.contentHash, "
+            "{origin_event_id:s.originEventId, origin_source_url:s.originSourceUrl, "
+            "message_id:s.messageId, canonical_url:s.canonicalUrl, speaker:coalesce(s.speaker,n.speaker)} "
+            "ORDER BY s.sourceDate DESC, s.id, s.url",
+            ids=list(ids),
+        )
+    )
     # The quote belongs to the node, not necessarily its newest citation.
     # Multiple distinct sources (including hidden ones) make attribution ambiguous.
     citations = defaultdict(set)
@@ -308,12 +322,13 @@ def _proofs(sdk, ids, visibility):
                         span_hashes=hashes.get(url, ()), derivation_component=components.get(url)
                     )
     affected = defaultdict(set)
-    rows = graph.ro_query(
+    rows = _by_label(
+        graph,
         "MATCH (n)-[:supports|IMPL|NAND|dependsOn|aboutObject|aboutSubject]-(m) "
         "WHERE coalesce(n.id,n.eventId,n.url) IN $ids "
         "RETURN DISTINCT coalesce(n.id,n.eventId,n.url), coalesce(m.id,m.eventId,m.url)",
-        params={"ids": list(ids)},
-    ).result_set
+        ids=list(ids),
+    )
     for eid, other in rows:
         if _is_id_admitted(other, visibility=visibility):
             affected[eid].add(other)
@@ -382,11 +397,16 @@ def _decorate(
             for candidate in card["candidates"]:
                 source = _side(proofs.get(candidate["id"], {}), "Existing record")
                 source["value"] = source["value"] or candidate["name"]
+                source["independence"] = _dependence(first, proofs.get(candidate["id"], {}))
                 candidate["source"] = source
                 candidate["workspace_url"] = build_workspace_url(
                     "entity", candidate["id"], graph_id=graph_id, hosted=True
                 )
-            right = card["candidates"][0]["source"] if targets else _side({}, "New record")
+            if len(targets) == 1:
+                right = card["candidates"][0]["source"]
+                left["independence"] = right["independence"]
+            else:
+                right = _side({}, "Select a record" if targets else "New record")
         if card["kind"] == "drift":
             official = card["official_state"]
             signal = card.pop("_signal")
@@ -402,7 +422,7 @@ def _decorate(
                 tier=right["tier"] or signal.get("credibility_tier"),
                 sourceDate=right["sourceDate"] or signal.get("observed_at"),
             )
-        else:
+        elif not held:
             left["independence"] = right["independence"] = _dependence(first, second)
         peers = {peer for p in targets for peer in affected.get(p, ())}
         card.update(left=left, right=right, affected_count=len(peers.difference(pair)))

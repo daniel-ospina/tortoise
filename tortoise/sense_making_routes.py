@@ -5335,9 +5335,15 @@ async def post_unmerge_entity(
             from .reconciliation_actions import capture_unmerge, unmerge_receipt
             before = capture_unmerge(sdk, pre_receipt)
         try:
-            rev = sdk._reverse_entity_merge(
-                merged_id=reverse_target, merge_id=merge_id
-            )
+            if context and context.undo_id and context.inverse.get("resolved_at"):
+                from .reconciliation_actions import reverse_hold_merge
+
+                reverse_hold_merge(sdk, context, pre_receipt, visibility)
+                return {}, 2, "entity_hold", context.item["id"], {"action": "undo_merge"}
+            else:
+                rev = sdk._reverse_entity_merge(
+                    merged_id=reverse_target, merge_id=merge_id
+                )
         except ValueError as exc:
             msg = str(exc)
             if "already reversed" in msg or "no longer merged" in msg:
@@ -5541,14 +5547,18 @@ async def post_drift_snooze(
             proj.g, visibility, entity_id, label="Drift item"
         )
         item_caps = _drift_item_capabilities(scoped_org, capabilities, canonical_id)
+        snapshot = {}
         res = set_drift_snooze(
             sdk,
             canonical_id,
+            feedback_snapshot=snapshot,
             snoozed=snoozed,
             actor_id=scoped_org.get("actor_user_id"),
             reason=req.reason if req else None,
             visibility=visibility,
         )
+        if not getattr(request.state, "verdict_context", None):
+            request.state.verdict_context = VerdictContext(snapshot, res["action"])
         ws_url = build_workspace_url(
             "entity",
             canonical_id,
@@ -5591,13 +5601,17 @@ async def post_drift_dismiss(
             proj.g, visibility, entity_id, label="Drift item"
         )
         item_caps = _drift_item_capabilities(scoped_org, capabilities, canonical_id)
+        snapshot = {}
         res = dismiss_drift(
             sdk,
             canonical_id,
+            feedback_snapshot=snapshot,
             actor_id=scoped_org.get("actor_user_id"),
             reason=req.reason if req else None,
             visibility=visibility,
         )
+        if not getattr(request.state, "verdict_context", None):
+            request.state.verdict_context = VerdictContext(snapshot, res["action"])
         ws_url = build_workspace_url(
             "entity",
             canonical_id,
@@ -5652,13 +5666,17 @@ async def post_drift_restore(
                     or (stamp == "driftSnoozedAt" and props.get("driftDismissedAt"))
                     or (stamp == "driftDismissedAt" and props.get("driftSnoozedAt"))):
                 raise HTTPException(409, "Drift has changed since this decision")
+        snapshot = {}
         res = restore_drift(
             sdk,
             canonical_id,
+            feedback_snapshot=snapshot,
             actor_id=scoped_org.get("actor_user_id"),
             reason=req.reason if req else None,
             visibility=visibility,
         )
+        if not getattr(request.state, "verdict_context", None):
+            request.state.verdict_context = VerdictContext(snapshot, res["action"])
         ws_url = build_workspace_url(
             "entity",
             canonical_id,
@@ -5777,6 +5795,8 @@ async def post_reconciliation_feedback(
         if receipt.get("queue_only"):
             return await _run_write(request, scoped, queue_only, op=op)
         if original == "merge":
+            if receipt.get("resolved_at"):
+                await _authorize_workspace_access(org, "delete", op, graph_id=gid)
             return await post_unmerge_entity(
                 receipt["entity_id"], req=EntityUnmergeRequest(merge_id=receipt["merge_id"]), **common
             )

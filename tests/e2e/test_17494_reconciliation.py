@@ -110,6 +110,7 @@ def test_inbox_resolutions_and_feedback(browser: Browser, e2e_server: dict, monk
 
         act(choose("Held Entities"), "Merge")
         act(inbox, "Undo merge")
+        expect(cards).to_have_count(1)
         graph = sdk._get_proj().g
         aliases = graph.ro_query(
             "MATCH (n:Object {id:$id}) RETURN n.aliases", params={"id": candidate}

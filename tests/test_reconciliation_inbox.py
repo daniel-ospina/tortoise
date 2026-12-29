@@ -229,3 +229,23 @@ def test_ambiguous_quote_not_attributed_to_newer_citation(workspace):
     [card] = inbox(workspace, kind="contradiction")["items"]
     assert card["left"]["url"] == "https://later.example"
     assert card["left"]["quote"] is None
+
+
+def test_held_candidate_independence_is_pair_specific(workspace):
+    from tortoise.reconciliation_inbox import _decorate
+
+    card = dict(
+        kind="held",
+        clarify_kind="entity_hold",
+        pair_ids=["hold", "c", "b"],
+        _anchor="a",
+        _quote="Yes",
+        mention="Example",
+        candidates=[{"id": "c", "name": "C"}, {"id": "b", "name": "B"}],
+        capabilities={},
+    )
+    _decorate([card], workspace, None, {}, None, None, "demo")
+    assert card["left"]["independence"] is None and card["right"]["independence"] is None
+    a, b = card["candidates"]
+    assert a["source"]["independence"] is None
+    assert b["source"]["independence"] == "Shared source or identical copy"

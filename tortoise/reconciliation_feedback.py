@@ -176,19 +176,7 @@ def _clarify_label(row):
 
 def _legacy_labels(op, res, rid):
     """Legacy doors still produce training examples, including partial batches."""
-    if op.startswith("sense_making.drift_"):
-        verdict = res["action"]
-        yield (
-            {
-                "kind": "drift",
-                "id": f"drift:{rid}",
-                "pair_ids": [rid, res["external_id"]],
-                "reality_confidence": res.get("reality_confidence"),
-                "signal_count": (res.get("writeback") or {}).get("signal_count", 0),
-            },
-            ("sync" if verdict == "writeback" else verdict),
-        )
-    elif op.startswith("sense_making.supersession_"):
+    if op.startswith("sense_making.supersession_"):
         yield (
             {
                 "kind": "contested",
@@ -196,7 +184,7 @@ def _legacy_labels(op, res, rid):
                 "pair_ids": [rid, res.get("new_id")],
                 "confidence": res.get("confidence"),
             },
-            op.removeprefix("sense_making.supersession_"),
+            "accept" if op.endswith("_approve") else "reject",
         )
     elif op == "sense_making.entity_unmerge":
         yield (
@@ -316,6 +304,14 @@ def track(sdk, org, op, result, rid, context):
                 "merge_id": out["merge_id"],
                 "entity_id": out.get("merged_id") or out["candidate_id"],
             }
+            if out.get("merged_id") and out.get("item_id"):
+                from .reconciliation_actions import _created_digest
+
+                receipt.update(
+                    target_id=out["target_id"],
+                    resolved_at=out["resolved_at"],
+                    created_digest=_created_digest(sdk, out["merged_id"]),
+                )
             if out.get("target_id"):
                 item = {
                     **item,

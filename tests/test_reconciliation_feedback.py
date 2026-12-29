@@ -64,6 +64,14 @@ def test_held_resolution_and_undo(rest_env, monkeypatch, verdict):
         assert audits[0]["features"]["confidence"] == 0.5
         assert "private" not in json.dumps(audits)
         assert "Invoice" not in json.dumps(audits)
+        if verdict == "merge":
+            with monkeypatch.context() as patch:
+                patch.setattr(type(sdk), "delete_knowledge", lambda self, eid: False)
+                failed = client.post(
+                    URL + "/feedback",
+                    json={"id": hold, "kind": "held", "verdict": "undo", "undo_id": res["undo_id"]},
+                )
+                assert failed.status_code == 422, failed.text
         submit(client, item, "undo", undo_id=res["undo_id"])
         assert [row["verdict"] for row in audits] == [verdict, "undo"]
         assert audits[-1]["undo_of"] == audits[0]["feedback_id"]
@@ -84,13 +92,23 @@ def test_held_resolution_and_undo(rest_env, monkeypatch, verdict):
         )
         assert len(rows) == 2
         assert all(json.loads(data)["pair_ids"] == [hold, target] for _, data in rows)
-        if verdict != "merge":
-            assert pending(client, "held")
+        assert pending(client, "held")
+        if verdict == "merge":
+            assert sdk._get_proj().g.ro_query(
+                "MATCH (n:Object {name:'Invoice Cores'}) RETURN count(n)"
+            ).result_set == [[0]]
+            assert (
+                not sdk._get_proj()
+                .g.ro_query(
+                    "MATCH (n:Object {id:$id}) RETURN n.never_merge_with", params={"id": target}
+                )
+                .result_set[0][0]
+            )
     finally:
         sdk.close()
 
 
-@pytest.mark.parametrize("action", ["keep_contested", "accept", "reject"])
+@pytest.mark.parametrize("action", ["keep_contested", "accept", "reject", "approve"])
 def test_pending_contest_after_undo(rest_env, action, monkeypatch):
     from tortoise.projection_eviction import _graph_query
 
@@ -110,6 +128,16 @@ def test_pending_contest_after_undo(rest_env, action, monkeypatch):
             params={"a": old, "b": new},
         )
         (item,) = pending(client, "contested")
+        if action == "approve":
+            response = client.post(
+                f"/v1/sense-making/supersessions/{item['transition_id']}/approve",
+                json={"old_id": old, "new_id": new},
+            )
+            assert response.status_code == 200, response.text
+            assert sdk._get_proj().g.ro_query(
+                "MATCH (f:ReconciliationFeedback) RETURN f.verdict"
+            ).result_set == [["accept"]]
+            return
         res = submit(client, item, action)
         assert not pending(client, "contested")
         with monkeypatch.context() as patch:

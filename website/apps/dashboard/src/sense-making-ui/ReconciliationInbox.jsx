@@ -91,6 +91,7 @@ function Comparison({ item, onAction, disabled }) {
   const right = multiple
     ? chosen?.source || { label: 'Possible match', value: chosen?.name || 'Select a record to compare' }
     : item.right
+  const left = multiple ? { ...item.left, independence: right.independence } : item.left
   const impactUrl = safeExternalUrl(multiple ? chosen?.workspace_url : item.workspace_url)
   const isDrift = kind === 'drift'
   const primary = item.clarify_kind === 'entity_hold' && !candidates.length
@@ -107,7 +108,7 @@ function Comparison({ item, onAction, disabled }) {
       {item.relation === 'IMPL' && <p>Proposed connection — the first statement supports the second.</p>}
       {kind === 'contradiction' && <p>Accept to confirm that these sources disagree.</p>}
       <div className="sm-reconcile-pair">
-        <Source source={item.left} fallback="Source A" officialState={item.official_state}>
+        <Source source={left} fallback="Source A" officialState={item.official_state}>
           {isDrift && <strong>Official state</strong>}
           {isDrift && <span className="sm-dim">{formatLastSyncedAgo(item.last_synced_at)}</span>}
         </Source>

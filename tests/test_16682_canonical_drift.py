@@ -1275,6 +1275,17 @@ def test_drift_actions_and_existing_sync_log_original_signal(drift_env, monkeypa
             assert not pending(client, "drift")
             submit(client, item, "undo", undo_id=res["undo_id"])
             assert pending(client, "drift")
+        for action in ("snooze", "restore", "dismiss", "restore"):
+            response = client.post(f"/v1/sense-making/drift/{eid}/{action}", json={})
+            assert response.status_code == 200, response.text
+        rows = sdk._get_proj().g.ro_query(
+            "MATCH (f:ReconciliationFeedback) WHERE f.verdict <> 'undo' RETURN f.snapshot"
+        ).result_set
+        assert len(rows) == 6
+        for (raw,) in rows:
+            label = json.loads(raw)
+            assert label["pair_ids"] == item["pair_ids"]
+            assert label["features"]["signal_count"] == 1
         sync = client.post(f"/v1/sense-making/drift/{eid}/writeback", json={})
         assert sync.status_code == 200, sync.text
         assert sync.json()["writeback"]["dry_run"]
