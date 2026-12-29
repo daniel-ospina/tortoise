@@ -2263,8 +2263,12 @@ def _module_mutation_sites(key: str, src: str):
             isinstance(node, ast.Call)
             and isinstance(node.func, ast.Attribute)
             and node.func.attr in {"setenv", "delenv"}
-            and isinstance(node.func.value, ast.Name)
-            and node.func.value.id == "monkeypatch"
+        ):
+            continue
+        recv = node.func.value
+        if not (
+            (isinstance(recv, ast.Name) and recv.id == "monkeypatch")
+            or (isinstance(recv, ast.Attribute) and recv.attr == "monkeypatch")
         ):
             continue
         if _mutation_name(node) == "TORTOISE_DB_URI":
@@ -2272,7 +2276,7 @@ def _module_mutation_sites(key: str, src: str):
             assert call is not None
             tokens = tokenize.generate_tokens(io.StringIO(call).readline)
             call = tokenize.untokenize(t for t in tokens if t.type != tokenize.COMMENT)
-            sites.append((node.lineno, node.col_offset, call))
+            sites.append((node.lineno, node.col_offset, call, False))
 
     for m in _MUTATION_RE.finditer(src):
         line = src.count("\n", 0, m.start()) + 1
@@ -2280,9 +2284,10 @@ def _module_mutation_sites(key: str, src: str):
         end = src.find("\n", m.end())
         # AST columns count UTF-8 bytes.
         column = len(src[start : m.start()].encode())
-        sites.append((line, column, src[start : end if end >= 0 else None].strip()))
+        site = src[start : end if end >= 0 else None].strip()
+        sites.append((line, column, site, True))
 
-    return [(key, line, site) for line, _, site in sorted(sites)]
+    return [(key, line, site, direct) for line, _, site, direct in sorted(sites)]
 
 
 def _uri_mutation_sites():
@@ -2291,7 +2296,7 @@ def _uri_mutation_sites():
         yield from _module_mutation_sites(key, src)
 
 
-def _is_declared(fname: str, line: str) -> bool:
+def _is_declared(fname: str, line: str, *, direct_environ: bool = False) -> bool:
     """The declaration-guard matching logic (factored for pinning): a
     mutation line is declared when the file's DELIBERATE_URI_MUTATIONS
     entry exists and at least one declared regex matches the line.
@@ -2307,7 +2312,7 @@ def _is_declared(fname: str, line: str) -> bool:
     a same-named subdirectory module is NOT authorized."""
     declared = DELIBERATE_URI_MUTATIONS.get(fname)
     # Only direct environ mutations need substring matching (e.g. _os.environ).
-    match = re.match if line.startswith(("monkeypatch", "(")) else re.search
+    match = re.search if direct_environ else re.match
     return bool(declared) and any(match(p, line) for p in declared)
 
 
@@ -2317,8 +2322,8 @@ def test_uri_env_mutations_declared():
     a docker half silently constructs embedded and passes green (the #942
     vacuity vector). A NEW mutation in a migrated file reds until triaged."""
     undeclared = []
-    for fname, lineno, line in _uri_mutation_sites():
-        if not _is_declared(fname, line):
+    for fname, lineno, line, direct in _uri_mutation_sites():
+        if not _is_declared(fname, line, direct_environ=direct):
             undeclared.append(f"{fname}:{lineno}: {line}")
     if undeclared:
         raise AssertionError(
@@ -2328,7 +2333,7 @@ def test_uri_env_mutations_declared():
         )
 
 
-def test_landing_rejects_undeclared_uri_mutation(tmp_path):
+def _landing_check(tmp_path):
     """Exercise the required test-isolation job in a checkout without dependencies."""
     import os
     import shutil
@@ -2347,6 +2352,34 @@ def test_landing_rejects_undeclared_uri_mutation(tmp_path):
             ["bash", script], cwd=tmp_path, env=env, capture_output=True, text=True
         )
 
+    return check
+
+
+def test_landing_rejects_attribute_setenv(tmp_path):
+    check = _landing_check(tmp_path)
+    audit = tmp_path / "tests/test_audit.py"
+    for call in (
+        'self.monkeypatch.setenv("TORTOISE_DB_URI", "other")',
+        """self.monkeypatch.setenv("TORTOISE_DB_URI", 'monkeypatch.delenv("TORTOISE_DB_URI")')""",
+        'self.monkeypatch.setenv(  # monkeypatch.delenv("TORTOISE_DB_URI")\n'
+        '    "TORTOISE_DB_URI", "other")',
+    ):
+        audit.write_text(call)
+        rejected = check()
+        assert rejected.returncode == 1, (call, rejected)
+        assert "test_audit.py:1:" in rejected.stdout + rejected.stderr
+
+
+def test_landing_rejects_attribute_delenv(tmp_path):
+    check = _landing_check(tmp_path)
+    (tmp_path / "tests/test_new.py").write_text('self.monkeypatch.delenv("TORTOISE_DB_URI")')
+    rejected = check()
+    assert rejected.returncode == 1, rejected
+    assert "test_new.py:1:" in rejected.stdout + rejected.stderr
+
+
+def test_landing_rejects_undeclared_uri_mutation(tmp_path):
+    check = _landing_check(tmp_path)
     nested = tmp_path / "tests/nested"
     nested.mkdir()
     module = nested / "test_new.py"
@@ -4025,7 +4058,8 @@ def test_declaration_regex_census_surface():
         '_os.environ["TORTOISE_DB_URI"] = _uri',
     ]
     for form in forms:
-        assert _module_mutation_sites("test_new.py", form) == [("test_new.py", 1, form)]
+        direct = not form.startswith("monkeypatch")
+        assert _module_mutation_sites("test_new.py", form) == [("test_new.py", 1, form, direct)]
     # …and it must NOT census a READ. `os.environ[...] == value` is a
     # comparison, not an assignment: before the `(?!=)` lookahead the
     # assignment arm matched its first `=`, so every test that pins the URI
