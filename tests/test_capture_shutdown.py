@@ -3539,7 +3539,6 @@ def test_failed_extraction_submission_cannot_execute_queued_work(
             finally:
                 release.set()
                 await _wait_event(settled)
-                gate.set()
             async with asyncio.timeout(30):
                 while _key_held(sid):
                     await asyncio.sleep(0.02)
