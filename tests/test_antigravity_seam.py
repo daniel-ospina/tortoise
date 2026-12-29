@@ -3091,10 +3091,10 @@ def test_clear_capture_error_preserves_unrelated_transcript_failure(
 
 
 def test_cross_harness_drain_respects_antigravity_default_idle_window(tmp_path):
-    """#17757 Codex R4 P1: an untargeted drain from another harness (e.g.
-    Claude SessionStart with `min_idle_seconds=0`) must still respect
-    Antigravity's per-entry 900s idle window, while targeted drains and
-    settled entries (>=900s) still file immediately."""
+    """#17757 Codex R4 P1: an untargeted drain that names NO explicit window
+    (e.g. Claude SessionStart) must still respect Antigravity's per-entry 900s
+    idle window, while targeted drains and settled entries (>=900s) still file
+    immediately."""
     from datetime import datetime
 
     from tortoise.capture_spool import (
@@ -3123,7 +3123,7 @@ def test_cross_harness_drain_respects_antigravity_default_idle_window(tmp_path):
         posts.append(payload)
         return PostOutcome(ok=True, status=200, body={"extracted": 1})
 
-    # Untargeted Claude drain (min_idle_seconds=0.0) holds active Antigravity entry.
+    # Untargeted drain with no explicit window holds active Antigravity entry.
     s_held = flush_spool(
         root, _ok_post, now=updated_ms + 60_000.0, exclude_session_id="claude-live"
     )

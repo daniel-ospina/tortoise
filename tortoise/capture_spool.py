@@ -3201,11 +3201,13 @@ def clear_terminal_failure(root: Path, session_id: str, *,
     return True
 
 
-def reset_terminal_entries(root: Path) -> int:
+def reset_terminal_entries(root: Path, *, cleared_ids: list[str] | None = None) -> int:
     """Clear every terminal marker on the spool; return how many were cleared.
 
     The enumeration is `list_spool_metas`, so the reset sees exactly the entries
     the drain sees (a corrupt entry is recorded, not skipped silently).
+    ``cleared_ids`` optionally collects the ids whose marker was actually
+    cleared, so a retry pass can bypass the idle floor for ONLY those entries.
     """
     metas, _discards = list_spool_metas(root)
     cleared = 0
@@ -3214,6 +3216,8 @@ def reset_terminal_entries(root: Path) -> int:
         if isinstance(session_id, str) and session_id \
                 and clear_terminal_failure(root, session_id):
             cleared += 1
+            if cleared_ids is not None:
+                cleared_ids.append(session_id)
     return cleared
 
 
@@ -6507,7 +6511,8 @@ def _normalise_min_idle_seconds(value: float) -> float:
 
 def _is_idle_held(meta: dict, *, now_ms: float,
                   only_session_id: str | None,
-                  min_idle_seconds: float | None) -> bool:
+                  min_idle_seconds: float | None,
+                  bypass_idle: bool = False) -> bool:
     """True when an untargeted drain should wait for a session to settle.
 
     ``min_idle_seconds is None`` means the caller named no explicit window, so
@@ -6520,7 +6525,7 @@ def _is_idle_held(meta: dict, *, now_ms: float,
     unparseable, or far-future (>60s skew) timestamps so corrupt metadata can
     never strand an entry.
     """
-    if only_session_id:
+    if only_session_id or bypass_idle:
         return False
     if min_idle_seconds is None:
         threshold_s = HARNESS_DEFAULT_MIN_IDLE_SECONDS.get(
@@ -6553,6 +6558,7 @@ def flush_spool(
     only_session_id: str | None = None,
     exclude_session_id: str | None = None,
     min_idle_seconds: float | None = None,
+    bypass_idle_session_ids: set[str] | None = None,
     bounds: Bounds = DEFAULT_BOUNDS,
     claim_ttl_s: float | None = None,
     sleep: Callable[[float], None] | None = None,
@@ -6697,6 +6703,7 @@ def flush_spool(
             only_session_id=only_session_id,
             exclude_session_id=exclude_session_id,
             min_idle_seconds=min_idle_seconds,
+            bypass_idle_session_ids=bypass_idle_session_ids,
             bounds=bounds, claim=claim,
             sleep=time.sleep if sleep is None else sleep,
             destination_resolver=destination_resolver)
@@ -6715,6 +6722,7 @@ def _flush_claimed(
     only_session_id: str | None,
     exclude_session_id: str | None,
     min_idle_seconds: float | None = None,
+    bypass_idle_session_ids: set[str] | None = None,
     bounds: Bounds,
     claim,
     sleep: Callable[[float], None],
@@ -6741,7 +6749,8 @@ def _flush_claimed(
                 return False
             return not _is_idle_held(
                 meta, now_ms=now_ms, only_session_id=only_session_id,
-                min_idle_seconds=min_idle_seconds)
+                min_idle_seconds=min_idle_seconds,
+                bypass_idle=bool(bypass_idle_session_ids and sid in bypass_idle_session_ids))
 
         # Only entries that would actually be attempted may be counted as held
         # for a missing destination/credential. Already-filed, terminal, probe,
@@ -6849,7 +6858,8 @@ def _flush_claimed(
             _flush_one(root, meta, sid, summary, batch_post or post, now_ms,
                        only_session_id, exclude_session_id, bounds,
                        batch_destination=batch_destination,
-                       min_idle_seconds=min_idle_seconds)
+                       min_idle_seconds=min_idle_seconds,
+                       bypass_idle=bool(bypass_idle_session_ids and sid in bypass_idle_session_ids))
         except Exception as exc:
             # A per-entry bug must never WEDGE the drain — one bad entry used to
             # make `flush_spool` raise for every later opportunity, forever.
@@ -7082,7 +7092,8 @@ def _flush_one(root: Path, meta: dict, sid: str, summary: FlushSummary, post: Po
                now_ms: float, only_session_id: str | None,
                exclude_session_id: str | None, bounds: Bounds,
                *, batch_destination: dict | None = None,
-               min_idle_seconds: float | None = None) -> None:
+               min_idle_seconds: float | None = None,
+               bypass_idle: bool = False) -> None:
     """Attempt ONE spool entry. Extracted so `flush_spool` can guard every entry."""
     if only_session_id and sid != only_session_id:
         return
@@ -7143,7 +7154,8 @@ def _flush_one(root: Path, meta: dict, sid: str, summary: FlushSummary, post: Po
         summary.skipped += 1
         return
     if _is_idle_held(meta, now_ms=now_ms, only_session_id=only_session_id,
-                     min_idle_seconds=min_idle_seconds):
+                     min_idle_seconds=min_idle_seconds,
+                     bypass_idle=bypass_idle):
         summary.held_back += 1
         summary.idle_held += 1
         return

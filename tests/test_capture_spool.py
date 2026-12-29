@@ -6648,7 +6648,8 @@ def test_cli_drain_retry_terminal_and_explicit_zero_bypass_antigravity_idle_floo
     """#17757 review: the idle floor must not be a silent, un-overridable hold.
 
     A plain drain reports the idle hold; `--retry-terminal` keeps its documented
-    "retry it now" contract by bypassing the harness default; an explicit
+    "retry it now" contract for the entries whose terminal marker it cleared,
+    while still holding a fresh live Antigravity session; an explicit
     `--min-idle-seconds 0` disables the floor too.
     """
     from tortoise import __main__ as cli
@@ -6669,7 +6670,12 @@ def test_cli_drain_retry_terminal_and_explicit_zero_bypass_antigravity_idle_floo
             credential_fingerprint=fp,
         )
 
-    write_spool_entry(tmp_path, _ag_snapshot("17757-ag-held"))
+    write_spool_entry(tmp_path, _ag_snapshot("17757-ag-terminal"))
+    flush_spool(tmp_path, lambda p: PostOutcome(ok=False, status=422, detail="bad"),
+                only_session_id="17757-ag-terminal")
+    assert read_spool_meta(tmp_path, "17757-ag-terminal").get("terminal_failure")
+    write_spool_entry(tmp_path, _ag_snapshot("17757-ag-fresh"))
+
     server = _Server()
     monkeypatch.setattr("tortoise.capture_spool.spool_dir", lambda: tmp_path)
     monkeypatch.setattr(cli, "_resolve_config_path",
@@ -6679,11 +6685,13 @@ def test_cli_drain_retry_terminal_and_explicit_zero_bypass_antigravity_idle_floo
     assert cli.main(["session", "drain"]) == 0
     err = capsys.readouterr().err
     assert "held back 1 (1 idle-debounced)" in err, err
+    assert "terminal 1" in err, err
     assert server.sessions == {}
 
     assert cli.main(["session", "drain", "--retry-terminal"]) == 0
-    assert "17757-ag-held" in server.sessions
+    assert "17757-ag-terminal" in server.sessions
+    assert "17757-ag-fresh" not in server.sessions, (
+        "--retry-terminal bypassed the idle floor for a fresh non-terminal session")
 
-    write_spool_entry(tmp_path, _ag_snapshot("17757-ag-zero"))
     assert cli.main(["session", "drain", "--min-idle-seconds", "0"]) == 0
-    assert "17757-ag-zero" in server.sessions
+    assert "17757-ag-fresh" in server.sessions

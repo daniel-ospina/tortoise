@@ -12988,11 +12988,14 @@ def _cmd_session_drain(api_key: str | None, api_url: str | None,
         return 0
 
     root = spool_dir()
+    retry_ids: set[str] = set()
     if retry_terminal:
         # #7708 follow-up: the ONE supported exit from `terminal_failure`. The
         # entry is KEPT either way — this only removes the "do not retry" mark
         # and re-arms the window so THIS drain attempts it.
-        cleared = reset_terminal_entries(root)
+        cleared_list: list[str] = []
+        cleared = reset_terminal_entries(root, cleared_ids=cleared_list)
+        retry_ids = set(cleared_list)
         print(f"spool drain: cleared terminal state on {cleared} "
               f"entr{'y' if cleared == 1 else 'ies'} — retrying",
               file=_sys.stderr)
@@ -13022,17 +13025,14 @@ def _cmd_session_drain(api_key: str | None, api_url: str | None,
             _dest_cache[key] = post_fn
         return post_fn
 
-    # `--retry-terminal` promises to retry NOW (#17757 review): with no explicit
-    # `--min-idle-seconds` the harness default would otherwise hold a fresh
-    # entry for another 900s and silently file nothing. An explicit window
-    # still wins (including 0, which disables the floor).
-    effective_min_idle = min_idle_seconds
-    if retry_terminal and effective_min_idle is None:
-        effective_min_idle = 0.0
+    # `--retry-terminal` promises to retry NOW (#17757 review), but ONLY the
+    # entries whose terminal marker it cleared may bypass the idle floor: a
+    # live Antigravity session must still be held by its 900s window.
     summary = flush_spool(
         root, _session_post(api_key or "", api_url or ""),
         exclude_session_id=exclude_session_id,
-        min_idle_seconds=effective_min_idle,
+        min_idle_seconds=min_idle_seconds,
+        bypass_idle_session_ids=retry_ids or None,
         destination_resolver=_destination_resolver)
     # #14350 (D1): the two states that are NOT a failure of any entry, printed
     # even when nothing else happened — a pass that refused to run, and a pass the
