@@ -9144,6 +9144,39 @@ def test_incremental_old_receipt_cannot_roll_back_newer_turns(sdk, change):
     assert [text for (text,) in rows] == ["[user] " + t["content"] for t in revised]
 
 
+def test_incremental_replay_returns_carry_the_hosted_fold_keys(sdk):
+    """A checkpoint replay return carries the #17698 hosted receipt keys.
+
+    The hosted cache-fold denial arm and the deferred-lane arm read
+    `session_merged` and `session_recorded` on every writer return. A reduced
+    replay return raises `KeyError: 'session_merged'` on a delayed replay under
+    the denial (#16215 x #17698).
+    """
+    import tortoise.extraction_checkpoint as checkpoint
+    from tortoise.sdk import _write_session_and_turns
+
+    first = [{"role": "user", "content": "Each crate holds 24 jars."}]
+    grown = [*first, {"role": "user", "content": "Each crate now holds 28 jars."}]
+    assert sdk._capture_session(first, session_id="fold-keys")["ok"]
+    assert sdk._capture_session(grown, session_id="fold-keys")["ok"]
+
+    work = checkpoint.Work(sdk, "fold-keys", 0)
+    token = checkpoint._active.set(work)
+    try:
+        work.plan(first, True, "v2")
+        assert work.obsolete
+        result = _write_session_and_turns(
+            sdk._get_proj(), sdk, "fold-keys", first,
+            now="2026-12-29T00:00:00+00:00")
+        assert result["session_recorded"] is False
+        assert result["session_merged"] is False
+        assert result["prior_turns_held"] is None
+        assert result["turn_texts"] == []
+    finally:
+        checkpoint._active.reset(token)
+        work.store.close()
+
+
 @pytest.mark.parametrize("shift", [0, 1])
 def test_incremental_larger_success_retires_failed_subset(sdk, shift):
     from tortoise.extraction_checkpoint import Work

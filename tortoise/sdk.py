@@ -5643,7 +5643,15 @@ def _write_session_and_turns(
         if work.obsolete:
             # A receipt for an older delivery is not permission to roll back
             # the live session or to relink a stale turn to its new occupant.
-            return {"turn_texts": [], "redacted_total": 0}
+            # The replay returns carry the full writer shape: #17698's
+            # cache-fold and deferral arms read `session_merged` and
+            # `session_recorded` on every return from this writer.
+            return {"turn_count": 0, "turn_ids": [], "new_turn_ids": [],
+                    "prior_turns_held": None, "turn_texts": [],
+                    "redaction_counts": [], "redacted_total": 0,
+                    "session_record": session_record, "session_recorded": False,
+                    "session_merged": False, "merge_params": merge_params,
+                    "cache_fold": None}
         work.delivery = _checkpoint.delivery_key(session_record, turns)
         if (work.identical and work.data.get("delivery") == work.delivery
                 and not _write_hook_active and not prior_read_failed
@@ -5655,9 +5663,11 @@ def _write_session_and_turns(
                 "RETURN t.id, t.content", params={"sid": session_id}).result_set
             if len(saved) == turn_count and dict(saved) == dict(zip(turn_ids, turn_texts, strict=True)):
                 return {"turn_count": turn_count, "turn_ids": turn_ids,
-                        "new_turn_ids": [], "turn_texts": turn_texts,
+                        "new_turn_ids": [], "prior_turns_held": None,
+                        "turn_texts": turn_texts,
                         "redaction_counts": counts, "redacted_total": sum(counts.values()),
-                        "session_record": session_record, "merge_params": merge_params,
+                        "session_record": session_record, "session_recorded": False,
+                        "session_merged": False, "merge_params": merge_params,
                         "cache_fold": None}
     # The same confirmed carrier must restore a retryable Session even if
     # the worker stops before the next append. NULL means legacy success.
