@@ -26604,6 +26604,7 @@ async def create_batch(body: BatchRequest,
     starter = False
     used_tokens = 0
     usage_measured = True
+    overage_usd_per_million = _batch_ingest.OVERAGE_USD_PER_MILLION_TOKENS
     try:
         from tortoise.allowance_gate import ALLOWANCE_KEYS as _AK
 
