@@ -3988,6 +3988,145 @@ def test_interrupted_handoff_keeps_an_armed_worker_out_of_never_ran(
     assert baseline == ha._CAPTURE_IN_FLIGHT, "capacity was not returned"
 
 
+def _interrupted_handoff_probe(monkeypatch):
+    """A single-worker pool whose worker the handoff is interrupted after.
+
+    Returns the pieces every interrupted-handoff regression needs: the pool
+    with its occupier parked on `occupier_gate`, the guard instances the
+    production code built, and the `fired` flag the interruption latched.
+    """
+    import concurrent.futures
+
+    class Interrupt(BaseException):
+        pass
+
+    pool = concurrent.futures.ThreadPoolExecutor(max_workers=1)
+    occupier_gate = threading.Event()
+    occupier = pool.submit(occupier_gate.wait, 30)
+    fired = {"v": False}
+    guards: list = []
+    original_submit = ha._submit_off_loop
+    real_guard = ha._CaptureDispatchGuard
+
+    class GuardProbe(real_guard):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            guards.append(self)
+            real_release = self.release
+
+            def release(*a, **kw):
+                out = real_release(*a, **kw)
+                if not fired["v"]:
+                    fired["v"] = True
+                    raise Interrupt("synthetic signal interruption")
+                return out
+
+            self.release = release
+
+    monkeypatch.setattr(
+        ha, "_submit_off_loop",
+        lambda executor, fn, *a, **kw: original_submit(pool, fn, *a, **kw))
+    monkeypatch.setattr(ha, "_CaptureDispatchGuard", GuardProbe)
+
+    def cleanup(*, cancel_futures=False):
+        occupier_gate.set()
+        for guard in guards:
+            with contextlib.suppress(Exception):
+                guard.release(armed=False)
+            with contextlib.suppress(Exception):
+                threading.Event.set(guard._gate)
+        pool.shutdown(wait=True, cancel_futures=cancel_futures)
+        with contextlib.suppress(Exception):
+            occupier.result(timeout=5)
+
+    return Interrupt, pool, fired, cleanup
+
+
+def test_interrupted_handoff_arms_the_worker_deadline(monkeypatch):
+    """#17748 review P2: the interrupted handoff must still arm the
+    worker-deadline watchdog — a hung extraction otherwise pins a capture slot
+    for the life of the process (#16804/#16893)."""
+    Interrupt, _pool, fired, cleanup = _interrupted_handoff_probe(monkeypatch)
+    blocker = threading.Event()
+    monkeypatch.setattr(ha, "_capture_worker_deadline_s", lambda: 0.2)
+
+    slot = ha._CaptureSlot()
+    with ha._CAPTURE_IN_FLIGHT_LOCK:
+        ha._CAPTURE_IN_FLIGHT += 1
+    baseline = ha._CAPTURE_IN_FLIGHT - 1
+
+    def hang():
+        blocker.wait(30)
+
+    async def main():
+        with pytest.raises(Interrupt):
+            await ha._run_capture_bounded(slot, hang)
+        assert fired["v"], "the interruption never fired"
+        assert slot.worker_bound() is True, (
+            "an armed worker left the slot unbound")
+        # let the deadline elapse on the OWNING loop (the interruption closed
+        # the coroutine, not the loop, so the watchdog handle is still live)
+        until = time.monotonic() + 5.0
+        while time.monotonic() < until and baseline != ha._CAPTURE_IN_FLIGHT:
+            await asyncio.sleep(0.02)
+        # Asserted BEFORE teardown: releasing the parked worker would return
+        # the capacity by itself and hide an unarmed watchdog.
+        assert baseline == ha._CAPTURE_IN_FLIGHT, (
+            "a hung extraction after an interrupted handoff pinned the slot")
+
+    try:
+        asyncio.run(main())
+    finally:
+        blocker.set()
+        cleanup()
+
+
+def test_interrupted_handoff_keeps_the_armed_future_in_the_boundary(
+        monkeypatch):
+    """#17748 review P2: an interruption that escapes the handoff must still
+    bind the armed future to the attempt — a queued future cancelled before its
+    worker starts otherwise settles the attempt as `clear` instead of
+    cancelled, leaving `capture_ok` NULL for a session nothing extracted."""
+    Interrupt, pool, fired, cleanup = _interrupted_handoff_probe(monkeypatch)
+
+    slot = ha._CaptureSlot()
+    with ha._CAPTURE_IN_FLIGHT_LOCK:
+        ha._CAPTURE_IN_FLIGHT += 1
+    baseline = ha._CAPTURE_IN_FLIGHT - 1
+
+    async def main():
+        loop = asyncio.get_running_loop()
+        attempt = ha._CaptureAttempt(
+            loop, slot, None, "s-17748-interrupted-attempt", {},
+            transport_state={ha._WAIT_BOUND_REFUSED_STATE: True})
+        with pytest.raises(Interrupt):
+            await ha._run_capture_bounded(
+                slot, lambda: None, attempt=attempt)
+        assert fired["v"], "the interruption never fired"
+        assert attempt._cancelled_before_execution is False
+        # the wrapper is still queued behind the occupier: cancel it pre-start
+        pool.shutdown(wait=False, cancel_futures=True)
+        until = time.monotonic() + 5.0
+        while time.monotonic() < until and not attempt.cancelled:
+            await asyncio.sleep(0.02)
+        return attempt
+
+    try:
+        attempt = asyncio.run(main())
+    finally:
+        cleanup()
+
+    assert attempt._cancelled_before_execution is True, (
+        "a future cancelled before its worker started was not recorded")
+    assert attempt.cancelled is True, (
+        "the attempt boundary did not see the cancelled armed future")
+
+    until = time.monotonic() + 5.0
+    while time.monotonic() < until and baseline != ha._CAPTURE_IN_FLIGHT:
+        time.sleep(0.02)
+    assert baseline == ha._CAPTURE_IN_FLIGHT, "capacity was not returned"
+
+
 @pytest.mark.parametrize("leg", ["session", "event", "source"])
 def test_interrupted_record_write_closes_the_attempt(client, monkeypatch, leg):
     """#17748 review P2: a `BaseException` escaping a record leg closes the
