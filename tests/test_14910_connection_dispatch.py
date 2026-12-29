@@ -10246,6 +10246,10 @@ class TestLeanRebuildInvariants17248:
             ("It is available for Alice, not forthcoming Analytics or Payroll.", [_seg("Alice"), _feat("Payroll")], ["Alice", "Payroll"]),
             ("They are available for Reporting and no longer legacy Analytics or Payroll.", [_feat("Payroll")], ["Payroll"]),
             ("They are available for Alice, only legacy Analytics or Payroll.", [_seg("Alice"), _feat("Payroll")], ["Alice", "Payroll"]),
+            ("It is available for Reporting and no longer process QA or Payroll.", [_feat("Reporting"), _feat("process QA"), _feat("Payroll")], ["Reporting", "process QA", "Payroll"]),
+            ("It is available for Reporting and no longer process QA or Payroll.", [_feat("Reporting"), _feat("Payroll")], ["Reporting", "Payroll"]),
+            ("They are available for Reporting and no longer process QA or Payroll.", [_feat("Reporting"), _feat("process QA"), _feat("Payroll")], ["Reporting", "process QA", "Payroll"]),
+            ("It is available for Alice, not managing Directors or Canada.", [_seg("Alice"), _seg("managing Directors"), _seg("Canada")], ["Alice", "managing Directors", "Canada"]),
         ]
         for qual, extra_ents, about in abstain_cases:
             ents = base + extra_ents
@@ -10294,6 +10298,7 @@ class TestLeanRebuildInvariants17248:
             ("It is available for Alice, not handling Billing software or Payroll.", [_seg("Alice"), _feat("Payroll")], ["Alice", "Payroll"]),
             ("It was available for Alice and automated Billing software and Payroll.", [_seg("Alice"), _feat("Payroll")], ["Alice", "Payroll"]),
             ("They are available for Alice and manage Billing, not Payroll.", [_seg("Alice"), _feat("Payroll")], ["Alice", "Payroll"]),
+            ("It is available for Alice and no longer processes Billing and Payroll.", [_seg("Alice"), _feat("Payroll")], ["Alice", "Payroll"]),
         ]
         for later, extra_ents, about in retain_cases:
             ents = base + extra_ents

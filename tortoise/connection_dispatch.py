@@ -2317,7 +2317,7 @@ def _is_pred_verb(tok: str, *, allow_base: bool, allow_ed: bool, only_ing: bool)
         return tok[:-3] in _ACTIVE_PRED_VERB_STEMS or tok[:-3] + "e" in _ACTIVE_PRED_VERB_STEMS
     if only_ing:
         return False
-    if tok.endswith("s") and _base_verb_stem(tok) in _ACTIVE_PRED_VERB_STEMS:
+    if tok.endswith("s") and (stem := _base_verb_stem(tok)) != tok and stem in _ACTIVE_PRED_VERB_STEMS:
         return True
     if allow_base and tok in _ACTIVE_PRED_VERB_STEMS:
         return True
@@ -2335,7 +2335,7 @@ def _is_structural_verb(tok: str, *, allow_base: bool, allow_ed: bool, only_ing:
 def _has_intervening_predicate(
     raw_clause: str, before: Sequence[str], prep_idx: int, last_coord_end: int, *,
     target_is_sibling_part: bool = False, sibling_norms: frozenset[str] = frozenset(),
-    non_sibling_norms: frozenset[str] = frozenset(),
+    non_sibling_norms: frozenset[str] = frozenset(), hit_tok_strs: frozenset[str] = frozenset(),
 ) -> bool:
     """True when an intervening coordinated conjunct carries an unrecognized predicate (R18-2)."""
     if set(before[:prep_idx]) & (
@@ -2377,6 +2377,9 @@ def _has_intervening_predicate(
             p += 1
         rest = seg[p:]
         if had_det or len(rest) < 2 or rest[0] in cap_words:
+            continue
+        rest_str = " ".join(rest)
+        if hit_tok_strs and any(rest_str == en or rest_str.startswith(en + " ") for en in hit_tok_strs):
             continue
         only_ing = "not" in seg[:p]
         has_obj = rest[1] in _OPT_QUAL_DETS or rest[1] in cap_words
@@ -2499,6 +2502,7 @@ def _is_followup_continuation(
         sibling_folds = {_fold(sn) for sn in sibling_part_names} if sibling_part_names else set()
         sibling_norms = frozenset(k for sn in sibling_part_names if (k := _norm_anchor_key(sn))) if sibling_part_names else frozenset()
         non_sibling_norms = frozenset(k for n in other_entities if n and _fold(n) not in sibling_folds and (k := _norm_anchor_key(n))) if sibling_part_names else frozenset()
+        hit_tok_strs = frozenset(s for n in other_hits if (s := " ".join(_raw_token_seq(_norm_ws_fold(n).translate(_COORD_PUNCT_TRANS)))))
         for name in other_hits:
             key = _norm_anchor_key(name)
             if not key:
@@ -2531,11 +2535,7 @@ def _is_followup_continuation(
                             k -= 1
                         if k < 0 or before[k] not in _QUALIFYING_PREPS:
                             return False
-                        if _has_intervening_predicate(
-                            raw_clause, before, k, last_coord_idx,
-                            target_is_sibling_part=(_fold(name) in sibling_folds),
-                            sibling_norms=sibling_norms, non_sibling_norms=non_sibling_norms,
-                        ):
+                        if _has_intervening_predicate(raw_clause, before, k, last_coord_idx, target_is_sibling_part=(_fold(name) in sibling_folds), sibling_norms=sibling_norms, non_sibling_norms=non_sibling_norms, hit_tok_strs=hit_tok_strs):
                             return False
                     if _prep_embedded_in_sibling_object(before, k, extra_cues):
                         return False
