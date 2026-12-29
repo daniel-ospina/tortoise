@@ -52748,8 +52748,14 @@ class TortoiseSDK:
         violated_indices = {v["index"] for v in violations if v.get("section") == "entities"}
         parameters = {
             "subject": {"subjectKind", "intent"},
-            "object": {"objectKind", "intent"},
-            "event": {"eventKind"},
+            "object": {"objectKind", "intent", "_server_id"},
+            "event": {
+                "eventKind",
+                "is_episodic",
+                "_server_id",
+                "_provenance_source_url",
+                "_provenance_source_kind",
+            },
             "document": {"documentKind"},
         }
         for i, item in enumerate(bundle.get("entities") or []):
