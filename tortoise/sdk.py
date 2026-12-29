@@ -9762,6 +9762,8 @@ _current_actor_user_id: ContextVar[str | None] = ContextVar(
     "_current_actor_user_id", default=None)
 _INGEST_RESERVED_POINT_ID: ContextVar[str | None] = ContextVar(
     "_ingest_reserved_point_id", default=None)
+_INGEST_RECORD_SEEDS: ContextVar[dict[str, set[str]] | None] = ContextVar(
+    "_ingest_record_seeds", default=None)
 
 
 def _recorded_by_envelope() -> dict | None:
@@ -12218,6 +12220,9 @@ def _record_paraphrase_seed_ids(
     sdk: TortoiseSDK, content: str, limit: int, exclude_id: str | None = None,
 ) -> list[str]:
     """Supplement the recency window for unscoped authored writes and replay."""
+    validated = _INGEST_RECORD_SEEDS.get()
+    if validated is not None and content in validated:
+        return sorted(validated[content])
     try:
         from tortoise.dedup_service import record_claim_seed_ids
 
@@ -50313,13 +50318,30 @@ class TortoiseSDK:
         # earlier folds to them too. Only the requesting text gets the extra
         # candidates. Tenant-wide search cannot be used under a caller filter.
         seeds_by_content: dict[str, set[str]] = {}
-        if _scope_vis is None:
+        record_backed = False
+        if _scope_vis is None and paraphrase_kinds:
+            from .dedup_service import _record_claim_seed_target, record_claim_seed_ids
+
             for p in parsed_points:
                 text = p["content"]
                 if (p["folds"] and p["explicit_id"] is None and p["has_content"]
                         and text.strip() and text not in seeds_by_content):
-                    seeds_by_content[text] = set(
-                        _record_paraphrase_seed_ids(self, text, paraphrase_cap))
+                    try:
+                        if not seeds_by_content:
+                            record_backed = _record_claim_seed_target(self, strict=True) is not None
+                        seeds_by_content[text] = set(record_claim_seed_ids(
+                            self, content=text, limit=paraphrase_cap, strict=True))
+                    except Exception:
+                        if violations is None:
+                            raise
+                        violations.append({
+                            "section": "points", "index": p["idx"],
+                            "message": f"ingest: points[{p['idx']}] record seed lookup failed",
+                        })
+                        return {}
+            validated = _INGEST_RECORD_SEEDS.get()
+            if record_backed and validated is not None:
+                validated.update(seeds_by_content)
         loaded_pids = sorted({
             r[1]
             for r in (*hash_rows, *fallback_rows, *key_rows, *paraphrase_rows)
@@ -50332,7 +50354,7 @@ class TortoiseSDK:
                 "n.status, n.aliases, n.updatedAt, n.outdated, n.is_operator, n.op_type, "
                 "n.credibility, n.baseline_set, n.baseline_system_default, "
                 "n.baseline_source, n.tags, n.externalCoordinate, n.connectorId, n.orgId, n.graphId, "
-                f"n.aliasSources, {_terminal_expression('n')} AS term",
+                "n.aliasSources, coalesce(n.isClosed, false) <> false, n.pipelineSlot",
                 params={"ids": loaded_pids},
             ).result_set
             if loaded_pids
@@ -50426,6 +50448,7 @@ class TortoiseSDK:
         operator_fields: dict[tuple[str, Any], tuple[Any, Any]] = {}
         non_op_sibling_rows: list[tuple[Any, ...]] = []
         terminal_rows: set[tuple[str, int]] = set()
+        terminal_ids: set[str] = set()
         for _r in (*hash_rows, *fallback_rows, *key_rows, *paraphrase_rows):
             _note_physical_row(_r)
         for _r in sibling_rows:
@@ -50434,8 +50457,13 @@ class TortoiseSDK:
                 _s_nid = int(_r[0])
                 _s_pid = _r[1]
                 point_alias_sources[_s_nid] = _r[21]
-                if _r[22]:
+                if is_terminal_status(
+                    _r[6] if isinstance(_r[6], str) else None,
+                    _r[9] is not None and _r[9] is not False,
+                    is_closed=_r[22], stage_slot=_r[23],
+                ):
                     terminal_rows.add(("graph", _s_nid))
+                    terminal_ids.add(_s_pid)
                 _prev_m = point_primary_meta_nid.get(_s_pid)
                 if _prev_m is None or _s_nid < _prev_m:
                     point_primary_meta_nid[_s_pid] = _s_nid
@@ -50634,6 +50662,7 @@ class TortoiseSDK:
             ]
             _set_node_state(tok, norm_kind, norm_sk, g_ch, g_has_hash)
 
+        prior_writes: set[str] = set()
         for p in parsed_points:
             idx = p["idx"]
             sim = p["sim"]
@@ -50654,6 +50683,7 @@ class TortoiseSDK:
                 tok: tuple[str, Any],
                 *,
                 by_content: bool = False,
+                paraphrase: bool = False,
                 _idx: int = idx,
                 _sim: dict = sim,
                 _has_k: bool = has_key,
@@ -50661,6 +50691,19 @@ class TortoiseSDK:
                 _cred_label: str | None = p["cred_word_label"],
             ) -> None:
                 resolved = node_resolved[tok]
+                # Exact and key guards already check their selected row.
+                # A paraphrase must check it too, and the ID-wide stamp
+                # reaches every sibling regardless of which row won.
+                if (violations is not None and tok[0] == "graph"
+                        and (paraphrase or tok not in terminal_rows)
+                        and isinstance(resolved[1], str)
+                        and (_scope_vis is None or _scope_id_visible(resolved[1], _scope_vis))
+                        and resolved[1] in terminal_ids):
+                    violations.append({
+                        "section": "points", "index": _idx,
+                        "message": f"ingest: points[{_idx}] would stamp terminal point "
+                                   f"{resolved[1]!r} via a dedup hit",
+                    })
                 targets = (
                     list(tokens_by_id.get(resolved[1], (tok,)))
                     if resolved[0] == "id" and isinstance(resolved[1], str)
@@ -50869,6 +50912,7 @@ class TortoiseSDK:
                     _key_replay.moved_key_hits[idx] = token is not None
                 if token is not None:
                     _apply_fold_update(token)
+                    prior_writes.add(node_paraphrase[token][4])
                     if isinstance(ref, str) and ref and ref in names:
                         out[ref] = node_resolved[token]
                     continue
@@ -50888,6 +50932,7 @@ class TortoiseSDK:
                         frozenset(node_state[t][1] for t in tier if node_state[t][1]),
                     )
 
+            paraphrase_hit = False
             if (
                 token is None
                 and folds
@@ -50899,6 +50944,10 @@ class TortoiseSDK:
                 recent = []
                 supplemental = []
                 seed_ids = seeds_by_content.get(content)
+                if record_backed:
+                    # Earlier writes are absent from the pre-bundle record.
+                    # Use their current simulated aliases, keys and content.
+                    seed_ids = prior_writes.union(seed_ids or ())
                 for cand_tok, para in node_paraphrase.items():
                     if para[0] is None:
                         continue
@@ -50971,9 +51020,10 @@ class TortoiseSDK:
                                 hit_tok = cand_tok_by_id.get(decision.prior_id)
                                 if hit_tok is not None:
                                     token = hit_tok
+                                    paraphrase_hit = True
 
             if token is not None:
-                _apply_fold_update(token, by_content=True)
+                _apply_fold_update(token, by_content=True, paraphrase=paraphrase_hit)
             else:
                 token = ("mint", str(idx))
                 if explicit_id is not None:
@@ -51051,6 +51101,7 @@ class TortoiseSDK:
                 eligible_kind = mkind if _plain_point(*operator_fields[token]) else None
                 _set_node_state(token, eligible_kind, stored_key_mint, ch, True)
 
+            prior_writes.add(node_paraphrase[token][4])
             if isinstance(ref, str) and ref and ref in names:
                 out[ref] = node_resolved[token]
 
@@ -51714,6 +51765,12 @@ class TortoiseSDK:
 
         ops = [(i, c) for i, c in enumerate(bundle.get("connections") or [])
                if isinstance(c, dict) and "operator" in c]
+        # Even a lone paraphrase can resolve to an ID with a terminal sibling.
+        if points:
+            from .record_writer import record_dsn
+
+            if record_dsn():
+                replay_through = len(points) - 1
         if not ops and replay_through < 0:
             return {}
         # #8623: the label arm of the conflict predicate is DIRECT-edge-scoped,
@@ -52462,11 +52519,16 @@ class TortoiseSDK:
         # the A2 failure contract upgrades this to BundleValidationError with
         # ALL violations (.violations, .as_dict()).
         reserved_point_ids: dict[int, str] = {}
-        violations = self._validate_bundle(
-            bundle,
-            promotion_policy=promotion_policy,
-            _reserved_point_ids=reserved_point_ids,
-        )
+        record_seeds: dict[str, set[str]] = {}
+        seed_token = _INGEST_RECORD_SEEDS.set(record_seeds)
+        try:
+            violations = self._validate_bundle(
+                bundle,
+                promotion_policy=promotion_policy,
+                _reserved_point_ids=reserved_point_ids,
+            )
+        finally:
+            _INGEST_RECORD_SEEDS.reset(seed_token)
         if violations:
             # A2 failure contract: BundleValidationError carries ALL
             # violations (str() = first message for back-compat parity);
@@ -52867,9 +52929,15 @@ class TortoiseSDK:
             )
             _res_pid = reserved_point_ids.get(i)
             _res_tok = _INGEST_RESERVED_POINT_ID.set(_res_pid)
+            # Use the same record snapshot plus earlier landings as replay.
+            # A fresh search after each commit can change the winning alias.
+            seed_token = _INGEST_RECORD_SEEDS.set(
+                {content: record_seeds[content].union(ids["points"])}
+                if content in record_seeds else None)
             try:
                 point = self._create_point(kind, content, dedup=True, **write_item)
             finally:
+                _INGEST_RECORD_SEEDS.reset(seed_token)
                 _INGEST_RESERVED_POINT_ID.reset(_res_tok)
                 if _btok is not None:
                     _ep._QUESTION_EVIDENCE_WRITER.reset(_btok)

@@ -589,7 +589,8 @@ def test_concurrent_record_writers_mint_one_point_across_processes(
         sdk_b.close()
 
 
-def test_17669_record_seeded_alias_outside_window_rejects_terminal_fold(tmp_path, monkeypatch):
+@pytest.fixture
+def record_alias_sdk(tmp_path, monkeypatch):
     from tests.test_9078_record_written_by_production_path import (
         _app_role_dsn,
         _ensure_record_schema,
@@ -597,7 +598,6 @@ def test_17669_record_seeded_alias_outside_window_rejects_terminal_fold(tmp_path
         _record_db,
         _seed_tenant,
     )
-    from tortoise.exceptions import BundleValidationError
 
     tenant = _new_tenant()
     with contextlib.closing(_record_db()) as admin:
@@ -608,28 +608,111 @@ def test_17669_record_seeded_alias_outside_window_rejects_terminal_fold(tmp_path
                       event_log_path=str(tmp_path / "alias.jsonl"))
     sdk._record_tenant = tenant
     try:
-        alias = "Orchard harvest scheduling"
-        sdk._create_point("observation", "Orchard harvest scheduling starts in September",
-                          id="old", key="held", aliases=[alias])
-        sdk._create_point("observation", "Berry", id="dead", status="retracted")
         cap = svc.CLAIM_CANDIDATE_BUDGET * 8
-        g = sdk._get_proj().g
-        g.query("UNWIND range(1, $count) AS i CREATE (:Point {id:'n'+tostring(i), "
-                "pointKind:'observation', content:'noise'+tostring(i), updatedAt:'9999-01-01'})",
-                params={"count": cap})
-        assert "old" not in {r["id"] for r in sdk._claim_candidate_rows("observation")}
-        assert "old" in svc.record_claim_seed_ids(sdk, content=alias, limit=cap)
-        assert sdk._resolve_authored_paraphrase(alias, "observation").prior_id == "old"
-        # The alias holder keeps its original key. The next lookup misses
-        # the requested key and would stamp the terminal content match.
-        with pytest.raises(BundleValidationError, match=r"points\[1\].*terminal point 'dead'"):
-            sdk._ingest({"points": [
-                {"content": alias, "pointKind": "observation", "key": "fresh"},
-                {"kind": "observation", "content": "Berry", "key": "fresh"},
-            ]}, promotion_policy="auto")
-        assert not g.query("MATCH (n:Point) WHERE n.batch_id IS NOT NULL RETURN n.id").result_set
+        sdk._get_proj().g.query(
+            "UNWIND range(1, $count) AS i CREATE (:Point {id:'n'+tostring(i), "
+            "pointKind:'observation', content:'noise'+tostring(i), updatedAt:'9999-01-01'})",
+            params={"count": cap})
+        yield sdk
     finally:
         sdk.close()
+
+
+_ALIAS = "Orchard harvest scheduling"
+_PRIOR = {"id": "old", "kind": "observation", "content": _ALIAS + " starts in September",
+          "key": "held", "aliases": [_ALIAS]}
+
+
+@pytest.mark.parametrize("source", ["stored", "bundle", "transient", "fts"])
+def test_17669_record_seeded_alias_outside_window_rejects_terminal_fold(
+        record_alias_sdk, source, monkeypatch):
+    from tortoise import record_lexical
+    from tortoise.exceptions import BundleValidationError
+
+    sdk = record_alias_sdk
+    g = sdk._get_proj().g
+    sdk._create_point("observation", "Berry", id="dead", status="retracted")
+    points = [
+        {"content": _ALIAS, "pointKind": "observation", "key": "fresh"},
+        {"kind": "observation", "content": "Berry", "key": "fresh"},
+    ]
+    if source == "bundle":
+        points.insert(0, dict(_PRIOR))
+    else:
+        sdk._create_point(**_PRIOR)
+        assert "old" not in {r["id"] for r in sdk._claim_candidate_rows("observation")}
+        assert "old" in svc.record_claim_seed_ids(sdk, content=_ALIAS, limit=120)
+        assert sdk._resolve_authored_paraphrase(_ALIAS, "observation").prior_id == "old"
+    if source in ("transient", "fts"):
+        module, name = ((svc, "record_claim_seed_ids") if source == "transient"
+                        else (record_lexical, "text_search"))
+        original = getattr(module, name)
+        failed = False
+
+        def fail_once(*args, **kwargs):
+            nonlocal failed
+            if not failed:
+                failed = True
+                raise TimeoutError("record search timed out")
+            return original(*args, **kwargs)
+
+        monkeypatch.setattr(module, name, fail_once)
+        match = "record.*seed"
+    else:
+        match = rf"points\[{len(points) - 1}\].*terminal point 'dead'"
+    with pytest.raises(BundleValidationError, match=match):
+        sdk._ingest({"points": points}, promotion_policy="auto")
+    assert not g.query("MATCH (n:Point) WHERE n.batch_id IS NOT NULL RETURN n.id").result_set
+    if source == "bundle":
+        assert not g.query("MATCH (n:Point {id:'old'}) RETURN n.id").result_set
+
+
+@pytest.mark.parametrize("ending", ["sibling", "outdated", "isClosed", "pipelineSlot"])
+def test_17669_r5_record_alias_cannot_stamp_a_terminal_sibling(record_alias_sdk, ending):
+    from tortoise.exceptions import BundleValidationError
+
+    sdk = record_alias_sdk
+    sdk._create_point(**_PRIOR)
+    g = sdk._get_proj().g
+    g.query("MATCH (n:Point {id:'old'}) SET n.updatedAt='1998', n.aliases=NULL")
+    g.query("CREATE (:Point {id:'old', pointKind:'observation', updatedAt:'2000', "
+            "status:$status, content:'nothing'}), "
+            "(:Point {id:'old', pointKind:'observation', updatedAt:'2001', "
+            "content:'Garden', aliases:[$alias], outdated:$outdated, "
+            "isClosed:$closed, pipelineSlot:$slot})",
+            params={"alias": _ALIAS, "status": "retracted" if ending == "sibling" else "live",
+                    "outdated": ending == "outdated", "closed": ending == "isClosed",
+                    "slot": "terminal" if ending == "pipelineSlot" else "active"})
+    assert sdk._resolve_authored_paraphrase(_ALIAS, "observation").prior_id == "old"
+    with pytest.raises(BundleValidationError, match=r"terminal.*'old'"):
+        sdk._ingest({"points": [
+            {"content": _ALIAS, "pointKind": "observation", "key": "fresh"},
+        ]}, promotion_policy="auto")
+    assert g.query("MATCH (n:Point {id:'old'}) RETURN n.batch_id").result_set == [[None]] * 3
+
+
+@pytest.mark.parametrize("update", [False, True])
+def test_17669_r5_reuses_validated_seeds_with_earlier_alias_writes(record_alias_sdk, monkeypatch, update):
+    sdk = record_alias_sdk
+    alias = "New lighthouse maintenance schedule"
+    first = {**_PRIOR, "aliases": [alias]}
+    if update:
+        sdk._create_point(**_PRIOR)
+        first.pop("id")
+    calls = []
+    original = svc.record_claim_seed_ids
+
+    def lookup(*args, **kwargs):
+        calls.append(kwargs["content"])
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(svc, "record_claim_seed_ids", lookup)
+    result = sdk._ingest({"points": [
+        first, {"content": alias, "pointKind": "observation", "key": "fresh"},
+    ]}, promotion_policy="auto")
+    assert result["ids"]["points"] == ["old", "old"]
+    assert calls.count(alias) == 1
+    assert sdk._get_point("old")["key"] == "held"
 
 
 def test_record_lane_key_and_content_writers_fold_to_one_row(
