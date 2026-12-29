@@ -73,6 +73,7 @@ import json
 import threading
 import time
 from collections import OrderedDict
+from dataclasses import dataclass
 from urllib.parse import unquote, urlparse
 
 import httpcore
@@ -147,7 +148,12 @@ IN_FLIGHT_WAIT_S = 2.0
 class CimdError(Exception):
     """A CIMD fetch or validation refusal. Never caches, always fail-closed."""
 
-    stage = "validation"
+
+@dataclass
+class _Resolution:
+    """Per-call diagnostic state, independent of the exception a step raises."""
+
+    stage: str = "metadata"
 
 
 def cimd_enabled() -> bool:
@@ -742,9 +748,14 @@ def validate_document(client_id: str, document: dict,
     }
 
 
-def resolve_client_metadata(client_id: str, *, supported_scopes: set[str],
-                            supported_grants: set[str],
-                            default_scope: str) -> dict:
+def resolve_client_metadata(
+    client_id: str,
+    *,
+    supported_scopes: set[str],
+    supported_grants: set[str],
+    default_scope: str,
+    _resolution: _Resolution | None = None,
+) -> dict:
     """Full CIMD resolution: validate → cache → bounded fetch → validate.
 
     A cached hit skips EVERY bound (the rate limit, the in-flight cap and the
@@ -760,7 +771,11 @@ def resolve_client_metadata(client_id: str, *, supported_scopes: set[str],
     (``FETCH_BUDGET_S``). The last two exist because count alone does not bound
     the product, and this function is the one place every door passes through.
     """
+    if _resolution is None:
+        _resolution = _Resolution()
+    _resolution.stage = "validation"
     client_id = validate_client_id_url(client_id)
+    _resolution.stage = "metadata"
     cached = _cache_get(client_id)
     if cached is not None:
         return cached
@@ -769,7 +784,7 @@ def resolve_client_metadata(client_id: str, *, supported_scopes: set[str],
     # would release the NEW semaphore — raising "released too many times" out of
     # the finally and masking the real result, while leaking a permit here.
     sem = _IN_FLIGHT
-    stage = "fetch"
+    _resolution.stage = "fetch"
     acquired = sem.acquire(timeout=IN_FLIGHT_WAIT_S)
     try:
         if not acquired:
@@ -784,7 +799,7 @@ def resolve_client_metadata(client_id: str, *, supported_scopes: set[str],
             document = fetch_client_metadata(client_id)
         finally:
             _budget_settle(time.monotonic() - started, reserved_window)
-        stage = "validation"
+        _resolution.stage = "validation"
         record = validate_document(
             client_id, document,
             supported_scopes=supported_scopes,
@@ -792,9 +807,6 @@ def resolve_client_metadata(client_id: str, *, supported_scopes: set[str],
             default_scope=default_scope)
         _cache_put(client_id, record)
         return record
-    except CimdError as exc:
-        exc.stage = stage
-        raise
     finally:
         if acquired:
             sem.release()

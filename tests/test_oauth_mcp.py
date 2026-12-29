@@ -20,8 +20,10 @@ import asyncio
 import base64
 import copy
 import hashlib
+import json
 import math
 import os
+import re
 import secrets
 import tempfile
 import threading
@@ -44,6 +46,7 @@ from tests._http_fixtures import patched_tortoise_sdk
 from tests._verdict import require_answered, verdict_async_client, verdict_client
 from tests.fake_control_plane import FakeControlPlane  # noqa: E402, RUF100
 from tortoise import hosted_api as _ha_mod  # noqa: E402, RUF100
+from tortoise.cimd import CimdError
 from tortoise.hosted_api import (  # noqa: E402, F401, I001, RUF100
     RateLimitMiddleware,
     app,
@@ -3240,9 +3243,20 @@ class TestCimdClientIdentity:
         assert "claude.ai" in r.text
         assert "Totally Not Claude" not in r.text
 
-    @pytest.mark.parametrize("stage", ["fetch", "validation", "provision"])
+    @pytest.mark.parametrize(
+        ("stage", "error"),
+        [
+            ("metadata", RuntimeError),
+            ("fetch", CimdError),
+            ("fetch", RuntimeError),
+            ("validation", CimdError),
+            ("validation", TypeError),
+            ("provision", RuntimeError),
+            ("provision", CimdError),
+        ],
+    )
     def test_unresolvable_document_is_an_oauth_error_not_a_5xx(
-        self, api_client, monkeypatch, caplog, stage
+        self, api_client, monkeypatch, caplog, cimd_document, stage, error
     ):
         from tortoise import cimd, oauth
 
@@ -3251,36 +3265,96 @@ class TestCimdClientIdentity:
             tc.app_state["request_id"] = "req-17461"
         client_id = CIMD_CLIENT_ID + "?token=private-url-value"
 
-        def fetch(url):
-            if stage == "fetch":
-                raise cimd.CimdError("private-fetch-value")
-            return _cimd_document(
-                client_id="private-document-value" if stage == "validation" else url
-            )
+        def fail(*args, **kwargs):
+            raise error("private-failure-value")
 
-        def fail_insert(*args):
-            raise RuntimeError("private-database-value")
+        if stage == "metadata":
+            monkeypatch.setattr(cimd, "resolve_client_metadata", fail)
+        elif stage == "fetch":
+            monkeypatch.setattr(cimd, "fetch_client_metadata", fail)
+        else:
+            cimd_document["client_id"] = client_id
+            if stage == "provision":
+                monkeypatch.setattr(oauth, "_persist_cimd_client", fail)
+            elif error is TypeError:
+                cimd_document["grant_types"] = [{}]
+            else:
+                cimd_document["client_id"] = "private-document-value"
 
-        monkeypatch.setattr(cimd, "fetch_client_metadata", fetch)
-        monkeypatch.setattr(oauth, "_persist_cimd_client", fail_insert)
         _, challenge = _pkce()
         params = dict(_authorize_params(challenge), client_id=client_id)
-        response = tc.get("/oauth/authorize", params=params)
+        response = tc.get("/oauth/authorize", params=params, headers={"X-Request-ID": "private-id"})
         assert response.status_code == 400
         assert response.content == (
             b'{"error":"invalid_request","error_description":"Unknown or revoked client_id."}'
         )
         (event,) = [r for r in caplog.records if r.name == "tortoise.oauth"]
         assert event.stage == stage
-        assert event.error_class == ("RuntimeError" if stage == "provision" else "CimdError")
+        assert event.error_class == error.__name__
         assert event.event == "oauth.cimd_refused"
         if stage == "provision":
-            assert event.request_id
+            assert re.fullmatch(r"[A-Za-z0-9_-]{1,64}", event.request_id)
         else:
             assert event.request_id == "req-17461"
         assert event.client_id_sha256 == hashlib.sha256(client_id.encode()).hexdigest()
-        assert event.exc_info is None
+        assert json.loads(event.getMessage()) == {
+            key: getattr(event, key)
+            for key in ("event", "stage", "error_class", "request_id", "client_id_sha256")
+        }
+        assert event.exc_info is event.exc_text is event.stack_info is None
         assert "private-" not in repr(vars(event))
+        assert CIMD_CLIENT_ID not in repr(vars(event))
+
+    @pytest.mark.parametrize("invalid", ["private:id", "x" * 65, 123])
+    def test_request_id_is_replaced_and_outer_context_restored(self, invalid):
+        from tortoise.oauth import _request_id
+
+        async def exercise():
+            _request_id.set("outer")
+            request = Request({"type": "http", "headers": [], "state": {"request_id": invalid}})
+            async with asynccontextmanager(_ha_mod._oauth_request_id)(request):
+                assert re.fullmatch(r"[A-Za-z0-9_-]{1,64}", _request_id.get())
+                assert _request_id.get() == request.state.request_id
+            assert _request_id.get() == "outer"
+
+        asyncio.run(exercise())
+
+    @pytest.mark.parametrize(
+        ("method", "path"),
+        [("GET", "/oauth/consent/preview"), ("POST", "/oauth/consent"), ("POST", "/oauth/token")],
+    )
+    def test_oauth_route_binds_request_id(self, api_client, monkeypatch, method, path):
+        from tortoise.oauth import _request_id
+
+        tc, _ = api_client
+        tc.app_state["request_id"] = "server-id"
+        seen = []
+
+        def unavailable():
+            seen.append(_request_id.get())
+            return None, False
+
+        monkeypatch.setattr(_ha_mod, "_oauth_control_plane", unavailable)
+        assert tc.request(method, path, json={}).status_code == 503
+        assert seen == ["server-id"]
+
+    def test_refusal_survives_invalid_unicode_and_logging_failure(
+        self, api_client, monkeypatch, caplog
+    ):
+        from tortoise import cimd, oauth
+
+        _, cp = api_client
+        client_id = CIMD_CLIENT_ID + "\ud800"
+
+        def fail(*args, **kwargs):
+            raise RuntimeError("private-failure-value")
+
+        monkeypatch.setattr(cimd, "resolve_client_metadata", fail)
+        assert oauth.resolve_client(cp, client_id) is None
+        (event,) = [r for r in caplog.records if r.name == "tortoise.oauth"]
+        assert event.client_id_sha256 == hashlib.sha256((CIMD_CLIENT_ID + "?").encode()).hexdigest()
+        monkeypatch.setattr(oauth.logger, "warning", fail)
+        assert oauth.resolve_client(cp, CIMD_CLIENT_ID) is None
 
     def test_disabled_cimd_falls_back_to_unknown_client(
             self, api_client, monkeypatch, cimd_document):

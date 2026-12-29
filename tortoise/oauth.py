@@ -1035,14 +1035,16 @@ def resolve_client(cp, client_id: str) -> dict | None:
     from tortoise import cimd
     if not cimd.is_cimd_client_id(client_id) or not cimd.cimd_enabled():
         return None
-    stage = "metadata"
+    resolution = cimd._Resolution()
     try:
         record = cimd.resolve_client_metadata(
             client_id,
             supported_scopes=set(SCOPES_ACCEPTED),
             supported_grants=set(SUPPORTED_GRANTS),
-            default_scope=" ".join(SCOPES_SUPPORTED))
-        stage = "provision"
+            default_scope=" ".join(SCOPES_SUPPORTED),
+            _resolution=resolution,
+        )
+        resolution.stage = "provision"
         _persist_cimd_client(cp, record)
     except Exception as exc:
         # Deliberately broad: a refused/blocked fetch — or a control-plane
@@ -1050,12 +1052,10 @@ def resolve_client(cp, client_id: str) -> dict | None:
         # a distinguishable error (no SSRF oracle, no 5xx).
         # URLs and exception text can both contain credentials.
         with contextlib.suppress(Exception):
-            if stage == "metadata" and isinstance(exc, cimd.CimdError):
-                stage = exc.stage
             digest = hashlib.sha256(client_id.encode("utf-8", "replace")).hexdigest()
             fields = {
                 "event": "oauth.cimd_refused",
-                "stage": stage,
+                "stage": resolution.stage,
                 "error_class": type(exc).__name__,
                 "request_id": _request_id.get(),
                 "client_id_sha256": digest,
