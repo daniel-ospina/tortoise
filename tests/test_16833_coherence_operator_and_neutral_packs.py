@@ -5098,8 +5098,20 @@ def _check_alias_refusal(
 
 
 @pytest.mark.parametrize("label", ["Object", "Subject"])
-@pytest.mark.parametrize("fields", [{"id": None}, {"id": "explicit"}, {"props": {"id": "nested"}}])
-def test_entity_id_refused_before_distinct_mint_on_retry(sdk_factory, label, fields):
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"id": None},
+        {"id": "explicit"},
+        {"props": {"id": "nested"}},
+        {"credibility": 1},
+        {"ep_alpha": 1},
+        {"sourcePath": "/etc/passwd"},
+        {"props": {"credibility": 1}},
+        {"props": {"props": {"ep_alpha": 1}}},
+    ],
+)
+def test_entity_props_refused_before_distinct_mint_on_retry(sdk_factory, label, fields):
     from tortoise.exceptions import BundleValidationError
 
     sdk = sdk_factory()
@@ -5117,13 +5129,62 @@ def test_entity_id_refused_before_distinct_mint_on_retry(sdk_factory, label, fie
                 ("entities", len(items) - 1)
             ]
             for _ in range(2):
-                with pytest.raises(BundleValidationError, match="'id' is server-managed") as exc:
+                with pytest.raises(BundleValidationError) as exc:
                     sdk._ingest(bundle)
+                if "id" in fields or "id" in fields.get("props", {}):
+                    assert "'id' is server-managed" in str(exc.value)
                 assert isinstance(exc.value, ValueError)
                 assert exc.value.violations == violations
                 assert g.query(
                     f"MATCH (n:{label}) RETURN n.name, n.canonical_name, n.aliases, n.id"
                 ).result_set == [["Tooling", None, ["hammer"], None]]
+    finally:
+        sdk.close()
+
+
+def test_entity_sanitizer_stops_at_writer_depth(sdk_factory):
+    sdk = sdk_factory()
+    try:
+        nested = {"props": {"props": {"credibility": 1}}}
+        entities = [
+            {"type": "object", "name": "Sledge", "props": nested},
+            {"type": "subject", "name": "Mallet", "props": nested},
+            {"type": "document", "name": "Manual", "documentKind": "guide", **nested},
+        ]
+        assert sdk._validate_bundle({"entities": entities}) == []
+    finally:
+        sdk.close()
+
+
+@pytest.mark.parametrize("label", ["Object", "Subject"])
+@pytest.mark.parametrize("stored", [0, 1])
+def test_bundle_aliases_on_registered_entities_are_predicted(sdk_factory, label, stored):
+    from tortoise.exceptions import BundleValidationError
+
+    sdk = sdk_factory()
+    try:
+        g = sdk._get_proj().g
+        aliases = ["hammer"] if stored else []
+        g.query(
+            f"CREATE (:{label} {{id:'s', name:'Sledge', aliases:$aliases}}), "
+            f"(:{label} {{id:'m', name:'Mallet', aliases:[]}})",
+            params={"aliases": aliases},
+        )
+        entities = [
+            {"type": label.lower(), "name": "Sledge", "aliases": ["hammer"]},
+            {"type": label.lower(), "name": "Mallet", "aliases": ["hammer"]},
+            {"type": label.lower(), "name": "hammer"},
+        ]
+        with pytest.raises(BundleValidationError) as exc:
+            sdk._ingest({"entities": entities})
+        message = str(exc.value)
+        assert f"{stored} stored, {2 - stored} from earlier declarations in this bundle" in message
+        assert (
+            "already hold" not in message and "committed" not in message and "retire" not in message
+        )
+        assert g.query(
+            f"MATCH (n:{label}) RETURN n.name, n.aliases ORDER BY n.name"
+        ).result_set == [["Mallet", []], ["Sledge", aliases]]
     finally:
         sdk.close()
 

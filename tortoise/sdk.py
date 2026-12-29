@@ -52056,6 +52056,41 @@ class TortoiseSDK:
                     ent_stored_name.setdefault(tok, cname)
                     _index_canonical(ent_label, tok, cname, ccanon)
 
+            def _lookup_holders(
+                name, folded, legacy, by_name, by_canon, by_fold_canon, alias_owners
+            ):
+                adopt_matches = set()
+                if folded:
+                    for key in (name, folded, legacy):
+                        if key:
+                            adopt_matches.update(by_fold_canon.get((key, folded), ()))
+                adopt_matches.update(by_name.get(name, ()))
+                adopt_matches.update(by_canon.get(name, ()))
+                if folded:
+                    adopt_matches.update(by_name.get(folded, ()))
+                    adopt_matches.update(by_canon.get(folded, ()))
+                # Aliases participate in ambiguity checks but cannot authorize adoption.
+                holders = adopt_matches.copy()
+                if folded:
+                    for _owner_phys in alias_owners.get(folded, ()):
+                        _ltok = ent_phys_lookup_tok.get(_owner_phys)
+                        if _ltok is not None:
+                            holders.add(_ltok)
+                return adopt_matches, holders
+
+            def _snapshot(index):
+                return {
+                    label: {key: tokens.copy() for key, tokens in buckets.items()}
+                    for label, buckets in index.items()
+                }
+
+            # Replay can add a matching alias or canonical key to an existing entity.
+            if violations is not None:
+                initial_by_name = _snapshot(ent_by_name)
+                initial_by_canon = _snapshot(ent_by_canon)
+                initial_by_fold_canon = _snapshot(ent_by_fold_canon)
+                initial_by_alias = _snapshot(ent_alias_owners)
+
             for pe in parsed_entities:
                 ent_idx = pe["idx"]
                 ref = pe["ref"]
@@ -52104,25 +52139,9 @@ class TortoiseSDK:
                     if isinstance(_ref, str) and _ref and _ref in names:
                         out[_ref] = mint_tok
 
-                fold_hits = set()
-                if folded:
-                    for key in (name, folded, legacy):
-                        if key:
-                            fold_hits.update(by_fold_canon.get((key, folded), ()))
-                adopt_matches = set(fold_hits)
-                adopt_matches.update(by_name.get(name, ()))
-                adopt_matches.update(by_canon.get(name, ()))
-                if folded:
-                    adopt_matches.update(by_name.get(folded, ()))
-                    adopt_matches.update(by_canon.get(folded, ()))
-                # Aliases participate in ambiguity checks but cannot authorize adoption.
-                holders = adopt_matches.copy()
-                if folded:
-                    for _owner_phys in alias_owners.get(folded, ()):
-                        _ltok = ent_phys_lookup_tok.get(_owner_phys)
-                        if _ltok is not None:
-                            holders.add(_ltok)
-
+                adopt_matches, holders = _lookup_holders(
+                    name, folded, legacy, by_name, by_canon, by_fold_canon, alias_owners
+                )
                 if len(holders) == 1:
                     hit_tok = next(iter(holders))
                     if ent_token_resolved.get(hit_tok, hit_tok)[0] == "idless":
@@ -52203,12 +52222,22 @@ class TortoiseSDK:
                 elif len(holders) == 0:
                     _mint_fresh_entity()
                 elif violations is not None:
-                    minted_count = sum(h[0] == "entity_mint" for h in holders)
-                    if minted_count:
+                    _, initial_holders = _lookup_holders(
+                        name,
+                        folded,
+                        legacy,
+                        initial_by_name[ent_label],
+                        initial_by_canon[ent_label],
+                        initial_by_fold_canon[ent_label],
+                        initial_by_alias[ent_label],
+                    )
+                    stored_count = len(initial_holders & holders)
+                    bundle_count = len(holders) - stored_count
+                    if bundle_count:
                         detail = (
                             f"which would match {len(holders)} LIVE entities "
-                            f"({len(holders) - minted_count} stored, "
-                            f"{minted_count} from earlier declarations in this bundle). "
+                            f"({stored_count} stored, "
+                            f"{bundle_count} from earlier declarations in this bundle). "
                             "Use distinct names or aliases to remove the ambiguity."
                         )
                     else:
@@ -52699,7 +52728,7 @@ class TortoiseSDK:
         self._check_endpoints(bundle, violations, effective_routes,
                               key_replay=key_replay)
         self._check_selected_in_targets(bundle, violations)
-        # Both checks see pre-existing ambiguity. Only replay sees earlier mints.
+        # Both checks see pre-existing ambiguity. Only replay sees earlier declarations.
         reported_ambiguities = {
             (v["section"], v["index"]) for v in violations if "LIVE entities" in v["message"]
         }
@@ -52711,7 +52740,44 @@ class TortoiseSDK:
         )
         self._check_pair_mechanisms(bundle, violations, point_landings)
         self._check_gated_status(bundle, promotion_policy, violations)
+        self._check_entity_sanitizer_props(bundle, violations)
         return violations
+
+    def _check_entity_sanitizer_props(self, bundle: dict, violations: list[dict]) -> None:
+        """Catch entity writer refusals before any earlier bundle items commit."""
+        violated_indices = {v["index"] for v in violations if v.get("section") == "entities"}
+        parameters = {
+            "subject": {"subjectKind", "intent"},
+            "object": {"objectKind", "intent"},
+            "event": {"eventKind"},
+            "document": {"documentKind"},
+        }
+        for i, item in enumerate(bundle.get("entities") or []):
+            if i in violated_indices or not isinstance(item, dict):
+                continue
+            etype = _type_text(item.get("type"))
+            if etype not in _ENTITY_ITEM_LABELS:
+                continue
+            excluded = {"ref", "type", "name"} | parameters[etype]
+            write_props = {k: v for k, v in _raw_items(item) if k not in excluded}
+            for _ in range(_ENTITY_ITEM_FLATTEN_DEPTH.get(etype, 1)):
+                _coerce_props(write_props)
+            if etype == "event":
+                # create_entity extracts these links after both folds.
+                for key in ("aboutSubject", "aboutObject", "aboutPoint", "aboutDocument"):
+                    write_props.pop(key, None)
+            try:
+                _sanitize_props(
+                    write_props, reject_id=True, reject_belief_props=True, status_lands=False
+                )
+            except ValueError as exc:
+                violations.append(
+                    {
+                        "section": "entities",
+                        "index": i,
+                        "message": f"ingest: entities[{i}] {exc}",
+                    }
+                )
 
     def _check_pair_mechanisms(self, bundle: dict, violations: list[dict],
                                point_landings: dict[str, tuple[str, str]]) -> None:
