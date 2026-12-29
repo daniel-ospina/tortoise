@@ -4738,6 +4738,29 @@ def test_r14f3_resolved_from_cycles_match_writer_pass2_endpoint(sdk_factory):
         sdk_pair.close()
 
 
+@pytest.mark.parametrize("canonical", ["hammer", "HAMMER", "Hammer", "the hammer"])
+def test_stored_canonical_fold_keeps_bundle_connections_distinct(sdk_factory, canonical):
+    sdk = sdk_factory()
+    try:
+        sdk._get_proj().g.query(
+            "CREATE (:Object {name:'Tooling', aliases:['hammer'], canonical_name:$canonical})",
+            params={"canonical": canonical},
+        )
+        bundle = _r13_entity_conflict_bundle(
+            [
+                {"ref": "b", "type": "object", "name": "hammer", "canonical_name": "other name"},
+                {"ref": "c", "type": "object", "name": "other name"},
+            ],
+            to_a="b",
+            to_b="c",
+        )
+        assert sdk._validate_bundle(bundle) == []
+        result = sdk._ingest(bundle)
+        assert (result["created"]["connections"], result["deduped"]["connections"]) == (2, 0)
+    finally:
+        sdk.close()
+
+
 def test_r14f4_alias_only_idless_holder_mints_with_explicit_canonical_name(sdk_factory):
     """PR #17128 R14-F4: alias-only id-less holder is not adopted and new mint keeps canonical_name."""
     from tortoise.exceptions import BundleValidationError
