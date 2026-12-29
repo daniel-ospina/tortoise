@@ -89,7 +89,7 @@ export function parseMapHash(rawHash) {
   let owner = null
   let lifecycle = null
   let drawer = null
-  let workView = null
+  let view = null
   let workGroupBy = null
   let altitudeRedirectSpine = false
 
@@ -139,8 +139,8 @@ export function parseMapHash(rawHash) {
       const decoded = safeDecodeQueryParam(rawParams.view)
       if (!decoded) return null
       const lowerView = decoded.toLowerCase()
-      if (VALID_WORK_VIEWS.has(lowerView)) {
-        workView = lowerView
+      if (VALID_WORK_VIEWS.has(lowerView) || lowerView === 'reconciliation') {
+        view = lowerView
       }
     }
     if (typeof rawParams.group_by === 'string' && rawParams.group_by !== '') {
@@ -155,7 +155,7 @@ export function parseMapHash(rawHash) {
 
   const queryFields = { graphId, product, segment, owner, lifecycle, drawer }
   if (orgId) queryFields.orgId = orgId
-  if (workView) queryFields.view = workView
+  if (view && VALID_WORK_VIEWS.has(view)) queryFields.view = view
   if (workGroupBy) queryFields.groupBy = workGroupBy
 
   if (segments.length === 1) {
@@ -167,6 +167,9 @@ export function parseMapHash(rawHash) {
 
   const effectiveKind = altitudeRedirectSpine ? 'spine' : normalizedKind
 
+  if (effectiveKind === 'data-model' && view === 'reconciliation' && segments.length === 2 && !drawer) {
+    queryFields.view = view
+  }
   if (segments.length === 2) {
     if (!OPTIONAL_ID_KINDS.has(effectiveKind)) return null
     return { kind: effectiveKind, id: null, ...queryFields }
@@ -229,6 +232,9 @@ export function buildMapHash({
     if (VALID_DRAWERS.has(cleanDrawer)) {
       queryParts.push(`drawer=${encodeURIComponent(cleanDrawer)}`)
     }
+  }
+  if (safeKind === 'data-model' && view === 'reconciliation' && !cleanId && !drawer) {
+    queryParts.push('view=reconciliation')
   }
   if (safeKind === 'work') {
     if (typeof view === 'string' && view.trim().toLowerCase() === 'timeline') {

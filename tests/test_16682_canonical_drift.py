@@ -1252,3 +1252,40 @@ def test_eval_track4_canonical_system_registry_is_provider_agnostic():
     assert binding is not None
     assert binding["external_id"] == "X-1"
     assert binding["system_name"] == "External Tracker"
+
+
+def test_drift_actions_and_existing_sync_log_original_signal(drift_env, monkeypatch):
+    import json
+
+    from tests.test_reconciliation_feedback import pending, submit
+
+    client, _, seed, _ = drift_env
+    sdk = seed()
+    try:
+        eid = _create_canonical(sdk, "Writeback Target", system="External Tracker", external_id="GH-700")["id"]
+        _attach_source_signal(
+            sdk, eid, slug="wb-signal", text="Account said the deal slipped", tier="T1", observed_at=_days_ago(1)
+        )
+        monkeypatch.setattr(
+            sm_routes, "_resolve_write_authority", lambda _: _ScopedWritebackPolicy({eid})
+        )
+        (item,) = pending(client, "drift")
+        for action in ("snooze", "dismiss"):
+            res = submit(client, item, action)
+            assert not pending(client, "drift")
+            submit(client, item, "undo", undo_id=res["undo_id"])
+            assert pending(client, "drift")
+        sync = client.post(f"/v1/sense-making/drift/{eid}/writeback", json={})
+        assert sync.status_code == 200, sync.text
+        assert sync.json()["writeback"]["dry_run"]
+        assert "undo_id" not in sync.json()
+        (row,) = (
+            sdk._get_proj()
+            .g.ro_query("MATCH (f:ReconciliationFeedback {verdict:'sync'}) RETURN f.snapshot")
+            .result_set
+        )
+        snapshot = json.loads(row[0])
+        assert snapshot["pair_ids"] == item["pair_ids"]
+        assert snapshot["features"]["signal_count"] == 1
+    finally:
+        sdk.close()
