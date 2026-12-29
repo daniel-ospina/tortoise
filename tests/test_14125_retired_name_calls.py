@@ -82,6 +82,13 @@ _INTENTIONAL: dict[tuple[str, str], str] = {
         "`assert not hasattr(TortoiseSDK, \"index_sessions\")` — the same shape: "
         "the test exists to prove the public name did not come back."
     ),
+    (
+        "tests/test_review_connections.py",
+        'sdk [str "review_link_candidates"]',
+    ): (
+        "#17543 checks that hasattr returns false for the retired public name "
+        "while the private review helper remains callable."
+    ),
     # ⛔ NO ROW FOR `tests/test_15761_ingest_knowledge.py`. This branch used to carry one
     # (`sdk.mine_knowledge_from_session`), and it went STALE on the merge that took current
     # `main`: `#15871`/`#14125` deliberately RESHAPED that assertion to
