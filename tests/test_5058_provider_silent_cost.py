@@ -629,3 +629,63 @@ def test_western_zero_retention_lanes_are_priced_from_the_table(
         {"by_stage": llm["by_stage"]})
     assert priced is True
     assert repriced == pytest.approx(llm["cost_usd"], abs=1e-9)
+
+
+def test_every_registered_extractor_adapter_default_model_resolves_in_pricing_map(
+    monkeypatch,
+):
+    from tortoise import model_adapters
+
+    adapter_classes = [
+        model_adapters.OpenRouterModel,
+        *model_adapters.OpenRouterModel.__subclasses__(),
+    ]
+    for adapter_class in adapter_classes:
+        assert adapter_class.provider in model_adapters._PROVIDER_KEY_ENV, (
+            adapter_class.__name__, adapter_class.provider
+        )
+
+    monkeypatch.delenv("TORTOISE_FIREWORKS_MODEL", raising=False)
+    monkeypatch.delenv("TORTOISE_TOGETHER_MODEL", raising=False)
+
+    for provider in model_adapters._PROVIDER_KEY_ENV:
+        adapter = model_adapters._build_single(
+            provider,
+            "deepseek/deepseek-v4-flash",
+            max_tokens=None,
+            temperature=0.0,
+            suppress_reasoning=True,
+        )
+        route = (adapter.provider, adapter.id)
+        assert adapter.provider == provider, (provider, route)
+        usage = dict(prompt_tokens=1000, completion_tokens=100, cache_hit_tokens=500)
+
+        assert token_rates.lookup_rate(*route) is not None, route
+        usd, entry = token_rates.price_tokens(*route, **usage)
+        assert entry is not None, route
+        assert usd is not None and usd > 0.0, route
+
+        llm = _rollup(dict(cost_usd=None, provider=adapter.provider, model=adapter.id, **usage))
+        assert llm["cost_usd"] is not None and llm["cost_usd"] > 0.0, route
+        assert llm["calls_without_cost"] == 0, route
+        assert llm["cost_source"] == "table", route
+        assert llm["cost_complete"] is True, route
+
+
+def test_session_llm_default_models_for_extractor_providers_resolve_in_pricing_map():
+    from tortoise import model_adapters, sdk
+
+    # Legacy session fallbacks (openai:gpt-4o-mini and gemini:gemini-2.0-flash)
+    # are intentionally outside the extractor provider registry.
+    for provider in model_adapters._PROVIDER_KEY_ENV:
+        norm = token_rates.normalize_provider(provider)
+        assert norm in sdk._SESSION_LLM_DEFAULT_MODELS, (provider, norm)
+        model_id = sdk._SESSION_LLM_DEFAULT_MODELS[norm]
+        route = (norm, model_id)
+
+        assert token_rates.lookup_rate(*route) is not None, route
+        usd, entry = token_rates.price_tokens(
+            *route, prompt_tokens=1000, completion_tokens=100, cache_hit_tokens=0
+        )
+        assert entry is not None, route
+        assert usd is not None and usd > 0.0, route

@@ -579,6 +579,8 @@ def loop_expansion_pass(proj: Any, query: str, facets: list[LoopFacet], *,
       ``expanded_ids`` — the second pass's ranked point ids, None when no
                          pass ran (no additive vocabulary / failure / empty
                          result).
+      ``expansion_terms`` — the bounded terms sent with a successful query,
+                            so scoped callers can validate each match.
       ``iterations``   — 1 iff an extra retrieval pass actually ran, else 0
                          (the §8 iteration census).
     """
@@ -634,6 +636,7 @@ def loop_expansion_pass(proj: Any, query: str, facets: list[LoopFacet], *,
                 "reason": "empty_results"}
     return {"facet_keys": [f.key for f in facets],
             "expanded_ids": [pid for pid, _s in expanded],
+            "expansion_terms": aliases,
             "iterations": 1,
             "reason": "ok"}
 

@@ -185,7 +185,7 @@ from .live import is_default_direction  # #7852 "does not differentiate" default
 from .entity_identity import (  # #3633 route-then-refuse identity resolution
     ADDRESSING_SOURCE, UnaddressableEntityName, all_name_holder_ids,
     ambiguous_holder_ids as _ambiguous_holder_ids, attachment_target_ids,
-    entity_create_lock, name_key_space_same_entity,
+    entity_create_lock, name_key_space_same_entity, name_space_row_ok,
     resolve_document_target_id, resolve_entity_id_same_entity)
 from .live import _terminal_expression  # #3142 shared Cypher terminal predicate (POSITIVE direction)
 from .live import is_terminal_status  # #2498 shared terminal predicate (Python mirror)
@@ -6966,6 +6966,19 @@ def _composite_write_scope():
 
 
 _PRECOMPUTE_UNSET = object()
+
+#: Per-call record-dedup guard state for ``_create_point`` (#9879).
+#:
+#: The wrapper opens the stack inside the process-local claim lock and closes it
+#: after ``_create_point_locked`` returns. A Postgres session advisory lock
+#: acquired lazily inside the dedup branch is held across the resolve, the
+#: PointAdded record commit (``outcome.commit_early``, before the cache fold)
+#: and the cache fold, then released when the wrapper closes the stack. A
+#: ContextVar (not an SDK attribute) because one TortoiseSDK is shared by
+#: concurrent writers (#5612).
+_POINT_DEDUP_RECORD_SCOPE: contextvars.ContextVar[dict | None] = (
+    contextvars.ContextVar("tortoise_point_dedup_record_scope", default=None)
+)
 
 
 def _entity_door_props(kind_key: str, name: str, props: dict) -> dict:
@@ -16856,39 +16869,103 @@ _ROW_VECTOR_PROPS = (
 )
 
 
-def _filter_scoped_entity_search_ids(graph, label, ids, query, visible_ids):
+def _eligibility_failed(label, trunc, status_trace):
+    if trunc is not None:
+        trunc["incomplete"] = True
+    if status_trace is not None:
+        from .search_engine import _trace_entry
+
+        status_trace.append(_trace_entry(
+            "point_eligibility" if label == "Point" else "entity_eligibility",
+            ran=False, degraded=True, reason="query_failed", count=0))
+
+
+def _scoped_search_rows(graph, statement, ids, timeout_ms):
+    try:
+        result = graph.ro_query(statement, params={"ids": ids}, timeout=timeout_ms)
+    except TypeError as exc:
+        # Older graph doubles only accept statement and params. Never retry
+        # an actual query failure without its deadline.
+        if "unexpected keyword argument 'timeout'" not in str(exc):
+            raise
+        result = graph.ro_query(statement, params={"ids": ids})
+    return result.result_set
+
+
+def _filter_scoped_entity_search_ids(
+    graph, label, ids, query, visible_ids, *, timeout_ms=None,
+    load_cold_props=None, trunc=None, status_trace=None,
+    expansion_terms=None, keep_numeric=False, visible_quotes=None,
+):
     """Drop entity hits whose only match was a hidden-source alias (#17495).
 
-    Entity FTS indexes ``name`` + ``_aliasText``. Under an active caller scope a
-    query that matches only a private alias must not surface the shared entity
-    (an existence side-channel). Keep a hit when any query token matches the
-    caller-visible name/canonical/aliases, or when the query did not match the
-    alias mirror at all (e.g. a vector/structural leg). Fail closed when the
-    entity's props cannot be read.
+    A query token found only in private aliases must not surface the shared
+    entity. Grade resident and record-only hits against the same visible
+    spelling and raw alias tokens. Only a successful graph read can establish
+    absence and permit a bounded record lookup (#17671).
     """
     import re as _re
 
-    from .entity_visibility import filter_scoped_entity_payload
-    from .ep_visibility import is_id_visible
+    from .entity_visibility import cold_search_props_readable, filter_scoped_entity_payload
+    from .ep_visibility import is_id_visible, strip_raw_source_fields
+    from .search_engine import VECTOR_LEG_BUDGET_MS
 
     query_text = str(query or "").casefold()
     tokens = [t for t in _re.findall(r"[^\W_]+", query_text, flags=_re.UNICODE) if t]
-    visible = visible_ids if isinstance(visible_ids, frozenset) else frozenset(visible_ids)
-    clean_ids = [str(i) for i in ids if isinstance(i, str) and i and i in visible]
+    visible = frozenset(visible_ids) if visible_ids is not None else None
+    clean_ids = [i for i in ids if isinstance(i, str) and i and is_id_visible(i, visible)]
     if not clean_ids:
         return []
-    try:
-        rows = graph.ro_query(
-            f"MATCH (n:{label}) WHERE n.id IN $ids RETURN n.id, properties(n)",
-            params={"ids": clean_ids},
-        ).result_set
-    except Exception:
-        return []
+    # A row limit must never turn a resident into a cold hit authorised by
+    # older record properties. A single aggregate proves which IDs are absent.
     by_id: dict[str, dict] = {}
-    for row in rows or ():
-        if len(row) >= 2 and isinstance(row[0], str) and isinstance(row[1], dict):
-            by_id[row[0]] = dict(row[1])
-    def _search_terms(text: str) -> set[str] | None:
+    try:
+        rows = _scoped_search_rows(
+            graph, f"MATCH (n:{label}) WHERE n.id IN $ids RETURN collect([n.id, properties(n)])",
+            clean_ids, timeout_ms or VECTOR_LEG_BUDGET_MS,
+        )
+        [[residents]] = rows
+        if not isinstance(residents, list):
+            raise ValueError("Incomplete resident lookup")
+        for eid, props in residents:
+            if not isinstance(eid, str) or not isinstance(props, dict) or not props:
+                raise ValueError("Invalid resident properties")
+            by_id[eid] = props
+    except Exception:
+        _eligibility_failed(label, trunc, status_trace)
+        return []
+
+    verification_failed = False
+    record_quote_permissions = {}
+    missing = [eid for eid in clean_ids if eid not in by_id]
+    if missing and load_cold_props is not None:
+        cold = load_cold_props(missing)
+        for eid in missing:
+            props = cold.get(eid)
+            if not cold_search_props_readable(label, props, require_sources=visible is not None):
+                verification_failed = True
+                continue
+            # A record-only operator has no graph endpoints for the caller's
+            # visibility check. Its own ID cannot establish their visibility.
+            if visible is not None and label == "Point" and (
+                    props.get("is_operator") or props.get("op_type") is not None):
+                continue
+            if label == "Point" and props.get("_record_quote_allowed") is not None:
+                # Only the record SELECT can supply this verdict. Never
+                # trust a similarly named property on a resident node.
+                record_quote_permissions[eid] = props["_record_quote_allowed"] is True
+            by_id[eid] = props
+
+    def _numeric_literals(text: str) -> set[str]:
+        # Keep PostgreSQL simple's numeric spellings separate from sparse
+        # alternatives. Neither "Box 1 item 23" nor a path or host proves
+        # "1.23". A split or inferred identifier cannot prove a literal.
+        words = _re.findall(
+            r"(?:[+-](?=\d)|(?<![^\W_])(?<![./+-]))"
+            r"(?:\d+(?:\.\d+)+(?:e[+-]?\d+)?(?!\d)|\d+e[+-]?\d+|[^\W_]+(?![^\W_]))(?![./]\w)", text)
+        return {word for word in words if any(c.isdigit() for c in word)}
+
+    def _search_terms(text: str, *, expansion=None) -> set[str] | None:
         terms = {
             t.casefold()
             for t in _re.findall(r"[^\W_]+", text, flags=_re.UNICODE)
@@ -16900,19 +16977,38 @@ def _filter_scoped_entity_search_ids(graph, label, ids, query, visible_ids):
             terms.update(
                 str(t).casefold() for t in (_oq or ()) if t
             )
+            if expansion:
+                # Expansion has its own term budget and identifier rules.
+                # Validate exactly the alternatives the second pass sent.
+                emitted, _ = _or_query_terms(
+                    query, keep_numeric=keep_numeric, expansion_terms=expansion)
+                terms.update(term.casefold() for term in emitted)
         except Exception:
             return None
         return terms
 
-    expanded_query = _search_terms(query_text)
+    expanded_query = _search_terms(query_text, expansion=expansion_terms) if query else set()
+    literals = _numeric_literals(query_text)
     if expanded_query is None:
         # Tokenization failure must fail closed, not degrade to regex-only
         # comparison (which misses hidden identifier composites) (#17495).
+        _eligibility_failed(label, trunc, status_trace)
         return []
     out: list[str] = []
     for eid in clean_ids:
         props = by_id.get(eid)
         if props is None or not is_id_visible(eid, visible):
+            continue
+        quote = props.get("quote") if label == "Point" else None
+        raw_allowed = record_quote_permissions.get(eid)
+        if quote and raw_allowed is None:
+            raw_allowed = "quote" in strip_raw_source_fields(props)
+        if quote and raw_allowed and visible_quotes is not None:
+            visible_quotes[eid] = quote
+        # Kind-only enumeration still needs the per-Point quote decision.
+        # It has no lexical match to verify against the alias sources.
+        if not query:
+            out.append(eid)
             continue
         filtered = filter_scoped_entity_payload(
             props, visible_ids=visible, entity=True)
@@ -16922,6 +17018,8 @@ def _filter_scoped_entity_search_ids(graph, label, ids, query, visible_ids):
             props.get("canonical_name") or "",
             props.get("content") or "",
             props.get("title") or "",
+            (props.get("search_keys") or "") if label == "Point" else "",
+            quote if raw_allowed and quote else "",
             *(aliases if isinstance(aliases, list) else []),
         )).casefold()
         raw_aliases = props.get("aliases")
@@ -16929,9 +17027,12 @@ def _filter_scoped_entity_search_ids(graph, label, ids, query, visible_ids):
             str(x) for x in (
                 props.get("_aliasText") or "",
                 raw_aliases if isinstance(raw_aliases, list) else (raw_aliases or ""),
+                quote if not raw_allowed and quote else "",
             )
         ).casefold()
         q_raw = query_text.strip()
+        if literals and (literals & _numeric_literals(full_alias_text)) - _numeric_literals(visible_text):
+            continue
         if not tokens:
             # A punctuation/symbol-only query carries no token to compare:
             # surface only when it plainly matches a visible spelling, else
@@ -16942,11 +17043,28 @@ def _filter_scoped_entity_search_ids(graph, label, ids, query, visible_ids):
         visible_tokens = _search_terms(visible_text)
         full_tokens = _search_terms(full_alias_text)
         if visible_tokens is None or full_tokens is None:
+            verification_failed = True
             continue
         hidden_tokens = full_tokens - visible_tokens
+        if expanded_query & full_tokens & visible_tokens:
+            # Query tokenization can turn "Sprint 2024" into "sprint2024".
+            # Visible prose cannot vouch for a private indexed identifier.
+            try:
+                from .sparse import tokenize_sparse_query
+
+                indexed_aliases = tokenize_sparse_query(
+                    full_alias_text, keep_numeric=True, space_separated_identifiers=False)
+                indexed_visible = tokenize_sparse_query(
+                    visible_text, keep_numeric=True, space_separated_identifiers=False)
+                hidden_tokens.update(set(indexed_aliases) - set(indexed_visible))
+            except Exception:
+                verification_failed = True
+                continue
         if any(t in hidden_tokens for t in expanded_query):
             continue
         out.append(eid)
+    if verification_failed:
+        _eligibility_failed(label, trunc, status_trace)
     return out
 
 
@@ -18010,6 +18128,19 @@ def _query_point_dedup_hit(
     if use_savepoint:
         cur.execute(f"RELEASE SAVEPOINT {savepoint}")
     return row[0] if row and isinstance(row[0], str) else None
+
+
+class _RecordDedupOutcome:
+    """What the Postgres record dedup resolve found while holding the lock."""
+
+    __slots__ = ("begin_tx", "commit_early", "hit_id", "snapshot")
+
+    def __init__(self, *, hit_id: str | None = None,
+                 snapshot: dict | None = None) -> None:
+        self.hit_id = hit_id
+        self.snapshot = snapshot
+        self.begin_tx: object = None
+        self.commit_early: object = None
 
 
 #: #17492 AD-3 derivation-neighborhood walk bounds (per cited-URL set).
@@ -22385,6 +22516,313 @@ class TortoiseSDK:
                 out.append({"type": e["type"], "from": e["from"], "to": e["to"]})
         return out
 
+    @staticmethod
+    def _record_dedup_lock_keys(org_id: str, graph_id: str, point_kind: str, *,
+                                content_hash: str, key: str | None = None,
+                                explicit_id: str | None = None) -> list[int]:
+        """The Postgres advisory-lock keys for one exact-dedup write (#9879).
+
+        One key per identity the write can resolve on: its content hash (always),
+        its ASCII-trimmed ``key`` when supplied (both scoped by ``point_kind``),
+        and a caller-named ``id`` (an ``address:`` key scoped by org+graph
+        only, because public.point's primary key is kind-independent). A key
+        write and a content write of the same claim therefore share the content
+        key instead of racing on different locks. The keys are 64-bit blake2b
+        digests sorted ascending, so every writer acquires a shared set in the
+        same total order and two writers cannot deadlock on each other.
+        """
+        import hashlib
+
+        identities = [f"content:{content_hash}"]
+        if isinstance(key, str) and key.strip():
+            identities.append(f"key:{_key_seek_term(key)}")
+        if isinstance(explicit_id, str) and explicit_id:
+            identities.append(f"address:{explicit_id}")
+        keys: set[int] = set()
+        for ident in identities:
+            raw = (f"{org_id}\x00{graph_id}\x00{ident}"
+                   if ident.startswith("address:")
+                   else f"{org_id}\x00{graph_id}\x00{point_kind}\x00{ident}")
+            digest = hashlib.blake2b(raw.encode(), digest_size=8).digest()
+            keys.add(int.from_bytes(digest, "big", signed=True))
+        return sorted(keys)
+
+    @contextlib.contextmanager
+    def _locked_record_dedup(self, *, point_kind: str, content: str,
+                             key: str | None = None,
+                             explicit_id: str | None = None,
+                             lock_kinds: tuple[str, ...] | None = None):
+        """Hold Postgres session advisory locks and resolve the record dedup hit.
+
+        #9879: the in-process ``claim_write_locks`` serialises writers in one
+        process, but the Postgres record is authoritative across processes.
+        This opens ONE pooled connection, sets the tenant scope, takes a sorted
+        set of SESSION-level advisory locks (``pg_advisory_lock``) for the
+        write's identities (covering both positional and stored/effective
+        kinds when they differ, matching the local lock set), and resolves the
+        authoritative dedup hit (``record_point_dedup_hit`` RPC, plus an
+        explicit-id lookup when the caller named an id) under those locks.
+
+        On a create the caller invokes ``outcome.begin_tx()`` before its record
+        writes and ``outcome.commit_early()`` right after the PointAdded record
+        is written — committing the record BEFORE the cache fold (preserving
+        §17.1's outbox ordering) and exiting the borrowed-transaction context so
+        any LATER fold records use normal committed-before-fold connections.
+        The session advisory locks stay held through the fold and release in
+        the finally when the wrapper closes this context. A dedup-hit fold does
+        not open a borrowed transaction at all: its own record writes commit
+        normally, while the locks stay held via this connection.
+
+        On BOTH hit and miss the locks stay held through the fold (an
+        explicit-id caller can discard a content hit and mint at its id, which
+        must still be serialised).
+
+        Why an advisory lock rather than a UNIQUE index on ``public.point``:
+        ``dedup=False`` is a declared behaviour that mints a second Point with
+        identical content, and the record carries no dedup-claimed marker to
+        scope a partial index with — a table-wide content/key uniqueness
+        constraint would break that contract. The lock makes the resolve+create
+        atomic for every dedup=True writer without changing the schema.
+
+        A guard connection that cannot be opened/scoped degrades to the
+        process-local lock only (warned, never silent): the record write itself
+        is fail-soft, and a record outage must not turn every point create into
+        a refusal. Once the connection is up, errors acquiring the lock or
+        resolving the hit PROPAGATE (fail-closed) instead of minting unguarded.
+
+        Residual: because the create's record writes borrow this transaction, a
+        retryable Postgres error surfaces as ``_RetryableAnalyticTxError`` (the
+        analytic-tx contract) rather than being retried inside
+        ``write_live_record``; the caller sees the failed write.
+        """
+        scope = self._pg_record_scope()
+        if scope is None:
+            yield None
+            return
+        org_id, graph_id = scope
+        from . import record_projection, record_serve, record_writer
+
+        conn = None
+        cur = None
+        guard_ctx = None
+        hooks: list | None = None
+        locked: list[int] = []
+        closed = False
+        tx_open = False
+        commit_failed = False
+        outcome = _RecordDedupOutcome()
+        content_hash = _content_hash(content)
+        keys: set[int] = set()
+        for lock_kind in (lock_kinds or (point_kind,)):
+            keys.update(self._record_dedup_lock_keys(
+                org_id, graph_id, lock_kind,
+                content_hash=content_hash,
+                key=key, explicit_id=explicit_id,
+            ))
+        keys = sorted(keys)
+
+        def _begin_tx() -> None:
+            """Enter the borrowed-tx context for a create's record writes."""
+            nonlocal guard_ctx, hooks, tx_open
+            if guard_ctx is not None or conn is None or closed:
+                return
+            guard_ctx = record_writer._use_analytic_tx_conn(
+                conn, org_id, graph_id)
+            hooks = guard_ctx.__enter__()
+            tx_open = True
+
+        def _flush_record_commit() -> None:
+            """Commit the borrowed tx (if open), exit it, and run its hooks."""
+            nonlocal tx_open, guard_ctx, commit_failed
+            if conn is None or closed or not tx_open:
+                return
+            try:
+                conn.commit()
+            except BaseException:
+                commit_failed = True
+                raise
+            tx_open = False
+            if guard_ctx is not None:
+                ctx = guard_ctx
+                guard_ctx = None
+                with contextlib.suppress(Exception):
+                    ctx.__exit__(None, None, None)
+            if hooks:
+                done = list(hooks)
+                hooks.clear()
+                for hook in done:
+                    with contextlib.suppress(Exception):
+                        hook()
+
+        def _unlock_and_close() -> None:
+            nonlocal conn, cur, guard_ctx, closed
+            if guard_ctx is not None:
+                with contextlib.suppress(Exception):
+                    guard_ctx.__exit__(None, None, None)
+                guard_ctx = None
+            if cur is not None:
+                with contextlib.suppress(Exception):
+                    cur.close()
+                cur = None
+            if conn is not None:
+                unlocked = True
+                if locked:
+                    try:
+                        conn.rollback()
+                        ucur = conn.cursor()
+                        try:
+                            for lock_key in reversed(locked):
+                                ucur.execute(
+                                    "SELECT pg_advisory_unlock(%s)",
+                                    (lock_key,))
+                                row = ucur.fetchone()
+                                if not row or row[0] is not True:
+                                    unlocked = False
+                            conn.commit()
+                        finally:
+                            with contextlib.suppress(Exception):
+                                ucur.close()
+                    except Exception:
+                        unlocked = False
+                if unlocked:
+                    with contextlib.suppress(Exception):
+                        conn.close()
+                else:
+                    _logger.warning(
+                        "create_point: could not release a record dedup "
+                        "advisory lock cleanly — discarding the connection "
+                        "(#9879)")
+                    with contextlib.suppress(Exception):
+                        record_writer.discard_connection(conn)
+                conn = None
+            closed = True
+
+        try:
+            try:
+                conn = record_serve.open_record()
+                cur = record_projection.scope_connection(conn, org_id)
+            except Exception as exc:  # noqa: BLE001, RUF100 — degraded lane
+                _logger.warning(
+                    "create_point: record dedup guard unavailable (%s: %s) — "
+                    "falling back to the process-local claim lock; a concurrent "
+                    "cross-process identical write may mint a second Point "
+                    "(#9879)",
+                    type(exc).__name__, exc,
+                )
+                if cur is not None:
+                    with contextlib.suppress(Exception):
+                        cur.close()
+                    cur = None
+                if conn is not None:
+                    with contextlib.suppress(Exception):
+                        conn.rollback()
+                    with contextlib.suppress(Exception):
+                        conn.close()
+                    conn = None
+                closed = True
+                yield outcome
+                return
+
+            # Lock/query errors are fail-closed: do NOT degrade to an unguarded
+            # mint while the record is reachable (finding 3 on PR #17646).
+            for lock_key in keys:
+                cur.execute("SELECT pg_advisory_lock(%s)", (lock_key,))
+                locked.append(lock_key)
+            hit_key = None
+            if explicit_id is not None:
+                # A caller-named id is an ADDRESS and public.point's primary
+                # key is (org_id, graph_id, node_key): an occupied id is either
+                # a fold onto the same claim or a conflict, never a second
+                # row. Query by address alone so a differing kind/operator/
+                # content is refused instead of being treated as absent and
+                # overwritten (#17646 review P1).
+                cur.execute(
+                    "SELECT node_key, content, point_kind, is_operator, "
+                    "op_type FROM public.point "
+                    "WHERE org_id = %s AND graph_id = %s AND node_key = %s "
+                    "LIMIT 1",
+                    (org_id, graph_id, explicit_id),
+                )
+                id_row = cur.fetchone()
+                if id_row:
+                    _id_key, row_content, row_kind, row_is_op, row_op_type = id_row
+                    # Match the dedup predicate: a hybrid Point with explicit
+                    # is_operator=false and a non-null op_type still resolves
+                    # as a Point; true/NULL is_operator or a legacy op_type row
+                    # is an operator conflict.
+                    row_is_operator = (
+                        row_is_op not in (None, False)
+                        or (row_op_type is not None and row_is_op is not False)
+                    )
+                    if (row_is_operator
+                            or row_kind != point_kind
+                            or row_content != content):
+                        raise ValueError(
+                            f"create_point: id={explicit_id!r} already exists in record "
+                            "with different content or kind"
+                        )
+                    hit_key = _id_key
+            if hit_key is None:
+                hit_key = _query_point_dedup_hit(
+                    conn, cur,
+                    org_id=org_id, graph_id=graph_id,
+                    point_kind=point_kind, content=content,
+                    key=(key if isinstance(key, str) and key.strip() else None),
+                    key_only=False,
+                )
+            snapshot = None
+            if hit_key is not None:
+                # Fail closed like the lock/query path: a snapshot read fault
+                # must not degrade the reservation into an unguarded mint or
+                # skip the cache-repair arm (#17646 review P2).
+                snap = record_serve.read_node(
+                    conn, org_id=org_id, graph_id=graph_id,
+                    label="Point", key=hit_key,
+                )
+                if isinstance(snap, dict):
+                    snapshot = dict(snap)
+                    snapshot.setdefault("id", hit_key)
+            outcome = _RecordDedupOutcome(
+                hit_id=hit_key if isinstance(hit_key, str) else None,
+                snapshot=snapshot,
+            )
+
+            # End the resolve read transaction (SESSION advisory locks stay
+            # held). A create path begins a fresh borrowed tx on this same
+            # connection for its record writes.
+            conn.commit()
+            outcome.begin_tx = _begin_tx
+            outcome.commit_early = _flush_record_commit
+            yield outcome
+            # Success no-op when commit_early already ran; if a create never
+            # committed early (e.g. no record write), commit any open tx here.
+            _flush_record_commit()
+        except BaseException:
+            if conn is not None:
+                if commit_failed:
+                    with contextlib.suppress(Exception):
+                        conn.rollback()
+                elif hooks:
+                    # A record write applied before the failure: commit it so
+                    # the journal line and record row agree (the same posture
+                    # the shared door had when it committed before the fold).
+                    try:
+                        conn.commit()
+                        done = list(hooks)
+                        hooks.clear()
+                        for hook in done:
+                            with contextlib.suppress(Exception):
+                                hook()
+                    except Exception:
+                        with contextlib.suppress(Exception):
+                            conn.rollback()
+                else:
+                    with contextlib.suppress(Exception):
+                        conn.rollback()
+            raise
+        finally:
+            _unlock_and_close()
+
     def _resolve_record_dedup_hit(
         self,
         content: str,
@@ -24456,9 +24894,14 @@ class TortoiseSDK:
         """Resolve all live ``:Subject`` / ``:Object`` ids matching *name* in the truth store (#16385, #17300)."""
         if label not in ("Subject", "Object") or not isinstance(name, str) or not name.strip():
             return []
-        from .entity_resolver import normalize_entity_name
+        from .entity_resolver import (
+            _pre_17487_fold,
+            _stored_or_name_fold,
+            normalize_entity_name,
+        )
 
         folded = normalize_entity_name(name)
+        legacy = _pre_17487_fold(name)
         dead_set = _SUBJECT_TERMINAL_STATUSES if label == "Subject" else _OBJECT_TERMINAL_STATUSES
         pg_scope = self._pg_record_scope()
         if pg_scope is not None:
@@ -24468,14 +24911,30 @@ class TortoiseSDK:
                     conn, cur, label=label, graph_id=graph_id, name=name,
                     folded=folded, org_id=org_id,
                 )
+                if folded and legacy and legacy != folded:
+                    # #17487: a pre-#17487 row stores its old-fold key; ask for
+                    # it too so a variant of the row's CURRENT fold still finds it
+                    # (the row filter below rejects anything that is not this
+                    # entity).
+                    rows = list(rows) + list(_query_entity_rows_by_name(
+                        conn, cur, label=label, graph_id=graph_id, name=name,
+                        folded=legacy, org_id=org_id,
+                    ))
             live_ids: list[str] = []
             for nkey, _nm, props_val in rows:
                 props_d = props_val if isinstance(props_val, dict) else {}
                 st = props_d.get("status")
                 if isinstance(st, str) and st in dead_set:
                     continue
-                if isinstance(nkey, str) and nkey:
-                    live_ids.append(nkey)
+                if not (isinstance(nkey, str) and nkey):
+                    continue
+                if (_nm != name
+                        and _stored_or_name_fold(
+                            _nm, props_d.get("canonical_name")) != folded):
+                    continue
+                if nkey in live_ids:
+                    continue
+                live_ids.append(nkey)
             return live_ids
 
         if not self._has_unprojected_jsonl_writes():
@@ -24530,7 +24989,7 @@ class TortoiseSDK:
             cn = info.get("canonical_name") or (
                 normalize_entity_name(nm) if isinstance(nm, str) and nm else None
             )
-            if nm == name or (folded and cn == folded):
+            if nm == name or (folded and _stored_or_name_fold(nm, cn) == folded):
                 matches.append(nid)
         return matches
 
@@ -26251,29 +26710,40 @@ class TortoiseSDK:
         ⛔ WHY THIS WRAPPER EXISTS (#15700 review P2). `_create_point` resolves a
         dedup hit and then CREATES — a check-then-create window with no lock
         around it, so two writers on one claim could both miss and both mint a
-        Point for the same fact (#9879). `dedup_service.claim_write_lock` is the
+        Point for the same fact (#9879). `dedup_service.claim_write_locks` is the
         striped lock that closes it, and it was exported and unit-tested but
         wired into NOTHING: an inert enforcer, the same category-A shape as a
         guard whose verdict is never read. This wrapper is the wiring.
 
-        ⛔ The KEY IS THE CLAIM'S IDENTITY, never the content string: the id when
-        the caller named one (an id is the address, and two writes to one address
-        must serialize), else the caller's `key`, else `_content_hash` — the same
-        `(pointKind, identity)` pair `_resolve_dedup_hit` resolves on, so the two
-        concurrent writers that #9879 describes land on the same stripe.
+        ⛔ The LOCK SET IS THE UNION of every identity the claim can resolve
+        on, never one string chosen between them: the content hash (always),
+        the caller's `key` when supplied, and a caller-named `id` (an address:
+        two writes to one address must serialize across kinds too, because
+        public.point's primary key is (org, graph, node_key), so address
+        identities are kind-independent). When props pointKind differs from the
+        positional kind, both kind scopes are locked (the graph lookup resolves
+        by positional kind, the record guard by the stored kind, #9819). The
+        stripes are acquired in sorted order, so a key write and a content
+        write of the same claim share a stripe and the two concurrent writers
+        #9879 describes serialize.
 
         ⛔ It wraps RATHER THAN REINDENTS the body: the body is ~2,000 lines and
         re-indenting it would bury a three-line concurrency fix in an unreviewable
         diff. The rename keeps every caller and every `self._create_point(...)`
         spelling unchanged.
 
-        Scope, stated rather than overstated: this serialises writers in THIS
-        process (see `claim_write_lock`). Across processes the backstop is the
-        identity itself — a content-addressed id makes a duplicate impossible to
-        create — and the caller's idempotent MERGE. A distributed lock is not
-        claimed.
+        Scope, stated rather than overstated: the process-local lock serialises
+        writers in THIS process on every identity of the claim (content hash,
+        key, explicit id). Across processes on the Postgres record lane,
+        `_locked_record_dedup` adds Postgres session advisory locks for the same
+        identities and resolves the authoritative dedup hit under them before
+        minting; the PointAdded record commits before the cache fold and the
+        locks release after the fold.
+        An embedded (`db_path`) engine is single-process by construction; a
+        record outage degrades the cross-process guard to the local lock with a
+        WARNING (the record write itself is fail-soft and counted there).
         """
-        from .dedup_service import claim_write_lock
+        from .dedup_service import claim_write_locks_scoped
 
         _folds = bool(props.get("dedup", True)) and kind not in _JOURNAL_KINDS
         if not _folds or not isinstance(content, str):
@@ -26286,8 +26756,19 @@ class TortoiseSDK:
                 kind, content, is_episodic=is_episodic,
                 credibility=credibility, claim_class=claim_class,
                 _defer_mark_dirty=_defer_mark_dirty, **props)
-        _identity = str(
-            props.get("id") or props.get("key") or _content_hash(content))
+        _nested_props = props.get("props")
+        _nested_props = _nested_props if isinstance(_nested_props, dict) else {}
+        _raw_key = props.get("key", _nested_props.get("key"))
+        _raw_id = props.get("id", _nested_props.get("id"))
+        _kind_probe = dict(_nested_props)
+        _kind_probe.update(props)
+        normalize_kind_aliases(_kind_probe)
+        _effective_kind = _kind_probe.get("pointKind") or kind
+        _lock_identities = [str(_content_hash(content))]
+        if isinstance(_raw_key, str) and _raw_key.strip():
+            _lock_identities.append(str(_key_seek_term(_raw_key)))
+        if _raw_id is not None:
+            _lock_identities.append(f"address:{_raw_id}")
         _pre_resolved_tags: tuple[dict, list[dict]] | None = None
         _raw_tags = props.get("tags")
         if _raw_tags is None and isinstance(props.get("props"), dict):
@@ -26308,7 +26789,7 @@ class TortoiseSDK:
             )
         # #16804: a Point's truth-vector encode is UNBOUNDED by design (#5004)
         # and can wait on the embedder/write-lane for seconds; compute it
-        # BEFORE taking `claim_write_lock` so the check-then-create critical
+        # BEFORE taking `claim_write_locks` so the check-then-create critical
         # section is never held across that slow I/O.
         _pre_embedding: object = _PRECOMPUTE_UNSET
         if "embedding" not in props:
@@ -26320,21 +26801,47 @@ class TortoiseSDK:
                     self._get_proj().required_embedding_dim)
             except Exception:
                 pass  # Graceful — embedding is optional
-        with claim_write_lock(
-                str(getattr(self, "_graph_name", "") or ""), kind, _identity):
-            if _pre_resolved_tags is not None:
-                return self._create_point_locked(
-                    kind, content, is_episodic=is_episodic,
-                    credibility=credibility, claim_class=claim_class,
-                    _pre_resolved_tags=_pre_resolved_tags,
-                    _precomputed_embedding=_pre_embedding,
-                    _defer_mark_dirty=_defer_mark_dirty,
-                    **props)
-            return self._create_point_locked(
-                kind, content, is_episodic=is_episodic,
-                credibility=credibility, claim_class=claim_class,
-                _precomputed_embedding=_pre_embedding,
-                _defer_mark_dirty=_defer_mark_dirty, **props)
+        # Lock BOTH kinds when props pointKind differs from the positional
+        # kind: graph dedup resolves by positional kind (#9819) while the
+        # record guard resolves by the stored/effective kind, so a write on
+        # either identity must serialize with its peers. Address and kind
+        # scopes acquire ONE globally sorted stripe set so writers cannot
+        # cycle across groups.
+        _graph_lock_key = str(getattr(self, "_graph_name", "") or "")
+        _address_identities = tuple(
+            i for i in _lock_identities if i.startswith("address:"))
+        _claim_identities = tuple(
+            i for i in _lock_identities if not i.startswith("address:"))
+        _claim_scopes: list[tuple[str, tuple[str, ...]]] = []
+        if _address_identities:
+            _claim_scopes.append(
+                (str(_effective_kind), _address_identities))
+        for _lock_kind in sorted({str(kind), str(_effective_kind)}):
+            _claim_scopes.append((_lock_kind, _claim_identities))
+        with claim_write_locks_scoped(_graph_lock_key, _claim_scopes):
+            _record_scope_state = {
+                "stack": contextlib.ExitStack(),
+                "record_hit": None,
+            }
+            _record_scope_token = _POINT_DEDUP_RECORD_SCOPE.set(
+                _record_scope_state)
+            try:
+                with _record_scope_state["stack"]:
+                    if _pre_resolved_tags is not None:
+                        return self._create_point_locked(
+                            kind, content, is_episodic=is_episodic,
+                            credibility=credibility, claim_class=claim_class,
+                            _pre_resolved_tags=_pre_resolved_tags,
+                            _precomputed_embedding=_pre_embedding,
+                            _defer_mark_dirty=_defer_mark_dirty,
+                            **props)
+                    return self._create_point_locked(
+                        kind, content, is_episodic=is_episodic,
+                        credibility=credibility, claim_class=claim_class,
+                        _precomputed_embedding=_pre_embedding,
+                        _defer_mark_dirty=_defer_mark_dirty, **props)
+            finally:
+                _POINT_DEDUP_RECORD_SCOPE.reset(_record_scope_token)
 
     def _create_point_locked(self, kind: str, content: str, *,
                              is_episodic: bool | None = None,
@@ -26489,6 +26996,7 @@ class TortoiseSDK:
         if any(_ka in props for _ka in kind_alias_spellings()):
             props = dict(props)
             normalize_kind_aliases(props)
+        _effective_kind = props.get("pointKind") or kind
         # #9964: NOW the effective kind is final — the positional `kind`, then
         # the props passthrough (which WINS over it, #5475/#9287), then the
         # nested MCP `props={…}` flatten. Report the layer disagreement from
@@ -26789,7 +27297,7 @@ class TortoiseSDK:
                 _rec_kind = _repaired_snapshot.get("pointKind") or _repaired_snapshot.get("kind")
                 if (
                     (_rec_content is not None and _rec_content != content)
-                    or (_rec_kind is not None and _rec_kind != kind)
+                    or (_rec_kind is not None and _rec_kind != _effective_kind)
                 ):
                     raise ValueError(
                         f"create_point: id={explicit_id!r} already exists in record "
@@ -26883,6 +27391,7 @@ class TortoiseSDK:
         _nested_claim_class = props.pop(_claim_class.PROP, None)
         _claim_class_value = _claim_class.validate(
             claim_class if claim_class is not None else _nested_claim_class)
+        _record_guard: _RecordDedupOutcome | None = None
         if dedup and not _repaired_from_record:
             # P1 #49: dedup by content_hash + pointKind (NOT context, which is
             # no longer written). The A10 hash-less content+kind fallback now
@@ -26904,6 +27413,50 @@ class TortoiseSDK:
             existing_id, _key_hits = self._resolve_dedup_hit(
                 content, pointKind=kind,
                 key=_supplied_key if _has_key else None)
+            # Apply the #15700 explicit-id override BEFORE the record guard
+            # decision: a graph content hit the caller will discard (explicit id
+            # + implicit dedup) is still a mint at that id and must be guarded
+            # and serialised across processes (#17646 review finding 1).
+            if (explicit_id is not None and existing_id != explicit_id
+                    and not _dedup_asked):
+                existing_id = None
+            # #9879 — the graph read above is the fast path; on a miss, resolve
+            # the authoritative Postgres record under a cross-process advisory
+            # lock and keep that lock held until this create returns (released by
+            # the `_create_point` wrapper's ExitStack). A concurrent identical
+            # writer therefore blocks, then sees the row this write committed
+            # instead of reading absent and minting a second Point.
+            _record_survivor_snapshot: dict | None = None
+            _rec_state = _POINT_DEDUP_RECORD_SCOPE.get()
+            if (
+                not existing_id
+                and not _repaired_from_record
+                and _rec_state is not None
+                and _rec_state.get("stack") is not None
+            ):
+                _guard = _rec_state["stack"].enter_context(
+                    self._locked_record_dedup(
+                        point_kind=_effective_kind, content=content,
+                        key=_supplied_key if _has_key else None,
+                        explicit_id=explicit_id,
+                        lock_kinds=tuple(sorted(
+                            {str(kind), str(_effective_kind)}))))
+                if _guard is not None and _guard.hit_id:
+                    if (explicit_id is not None
+                            and _guard.hit_id != explicit_id
+                            and not _dedup_asked):
+                        # The explicit-id override discards this record hit;
+                        # mint at the caller's id under the still-held lock.
+                        pass
+                    elif _guard.snapshot is not None:
+                        # A surviving record hit routes into the record->cache
+                        # repair arm so a cache miss is healed under this lock.
+                        _repaired_from_record = True
+                        _repaired_snapshot = _guard.snapshot
+                    else:
+                        existing_id = _guard.hit_id
+                    _record_survivor_snapshot = _guard.snapshot
+                _record_guard = _guard
             # ⛔ #15700 — A CALLER-SUPPLIED `id` IS AN ADDRESS, and the DEFAULT
             # dedup does not outrank it. An IMPLICIT fold here RETURNS a different
             # node than the caller named: the reply's id is the survivor's, the
@@ -26922,6 +27475,9 @@ class TortoiseSDK:
             # contract, and a blanket rule here broke all six of its rows.
             # Folding onto the node that ALREADY carries the caller's own id is
             # untouched either way, which is what keeps a re-run idempotent.
+            # Re-apply after the record hit: an explicit-id caller can also
+            # discard a record content hit and mint at its id — under the lock,
+            # which is now held through this create.
             if (explicit_id is not None and existing_id != explicit_id
                     and not _dedup_asked):
                 existing_id = None
@@ -26966,7 +27522,8 @@ class TortoiseSDK:
             # TestEquivalence::test_batch_equals_naive`). An id-bearing re-write is
             # the idempotency case, and the exact leg above already serves it.
             if (
-                (not existing_id or (_has_key and not _key_hits))
+                not _repaired_from_record
+                and (not existing_id or (_has_key and not _key_hits))
                 and (
                     _ep.get_ep_write_hook() is not None
                     or _ep._QUESTION_EVIDENCE_WRITER.get() is not None
@@ -26978,7 +27535,7 @@ class TortoiseSDK:
             ):
                 _rec_hit = self._resolve_record_dedup_hit(
                     content,
-                    pointKind=kind,
+                    pointKind=_effective_kind,
                     key=_supplied_key if _has_key else None,
                     key_only=bool(existing_id),
                 )
@@ -27176,8 +27733,13 @@ class TortoiseSDK:
                     # capped — the "publish without a guaranteed consumer" edge the
                     # sibling `else:` arm below closes for the bare/refused hit.
                     _discard_published_cache_fold_denial()
+                    _survivor = self._get_point(pid)
+                    if not _survivor.get("id") and _record_survivor_snapshot:
+                        _survivor = {**_record_survivor_snapshot, **_survivor}
+                    if not _survivor.get("id"):
+                        _survivor = {**_survivor, "id": pid}
                     return _with_end_receipt({
-                        **self._get_point(pid),
+                        **_survivor,
                         **_dedup_fields,
                         **_merge_advisories(
                             self._temporal_not_applied_advisory(pid),
@@ -27680,8 +28242,13 @@ class TortoiseSDK:
                 # `_update_point` does not merge its transient disclosure keys
                 # into `_revision_applied` — the container discloses at top level
                 # and a tenant prop (even one valued like a disclosure) stays.
+                _survivor = self._get_point(pid)
+                if not _survivor.get("id") and _record_survivor_snapshot:
+                    _survivor = {**_record_survivor_snapshot, **_survivor}
+                if not _survivor.get("id"):
+                    _survivor = {**_survivor, "id": pid}
                 return _with_end_receipt(
-                    {**self._get_point(pid), **_revision_applied,
+                    {**_survivor, **_revision_applied,
                      **_dedup_fields,
                      # `_merge_advisories`, never a second `**` splat: BOTH the
                      # kind↔layer note and the #10368 refusal ride the one
@@ -27776,7 +28343,7 @@ class TortoiseSDK:
             pid = ulid()
 
         if _precomputed_embedding is not _PRECOMPUTE_UNSET:
-            # #16804: precomputed by `_create_point` BEFORE `claim_write_lock`.
+            # #16804: precomputed by `_create_point` BEFORE `claim_write_locks`.
             embedding = _precomputed_embedding
         else:
             # Compute embedding (Phase 1A, #7698) — stored as Point property.
@@ -28112,6 +28679,12 @@ class TortoiseSDK:
         _cp_tags_for_sync = tags
         _cp_committed_skos: list[dict] = []
         if not _repaired_from_record:
+            if _record_guard is not None and callable(_record_guard.begin_tx):
+                # The PointAdded/SKOS record writes borrow the guard's
+                # connection; commit_early below commits them before the cache
+                # fold and exits the borrowed context so any later fold records
+                # use normal committed-before-fold connections.
+                _record_guard.begin_tx()
             if isinstance(tags, (list, tuple)):
                 if _pre_resolved_tags is not None:
                     _cp_concept_map, _cp_skos_events = _pre_resolved_tags
@@ -28133,6 +28706,13 @@ class TortoiseSDK:
             if _record_committed is False:
                 from .live_write import raise_write_not_landed
                 raise_write_not_landed(pid, getattr(proj, "graph_name", None), _ws)
+            if _record_guard is not None and callable(_record_guard.commit_early):
+                # Commit the PointAdded record BEFORE the cache fold (the §17.1
+                # outbox ordering) while the session advisory locks stay held
+                # until the wrapper closes the guard after the fold (#17646
+                # review findings 2): the record row is authoritative first,
+                # and the cache never leads it.
+                _record_guard.commit_early()
             if _record_committed is True:
                 _pt_report = _ep._QUESTION_EVIDENCE_WRITER.get()
                 if _pt_report is not None and pid:
@@ -31878,9 +32458,17 @@ class TortoiseSDK:
                                 _space_params = {**_space_params, "exact": _n}
                             _oid_rows = (proj.g.query(
                                 f"MATCH (o:Object) WHERE {_space} "
-                                "RETURN o.id",
+                                "RETURN o.id, o.name, o.canonical_name, o.aliases",
                                 params=_space_params).result_set
                                 if _space else [])
+                            if _space:
+                                _oid_rows = [
+                                    [_row[0]] for _row in _oid_rows or ()
+                                    if _row and name_space_row_ok(
+                                        _row[1] if len(_row) > 1 else None,
+                                        _row[2] if len(_row) > 2 else None,
+                                        _row[3] if len(_row) > 3 else None,
+                                        _n)]
                             # ⛔ #12244: the MERGE-COLLAPSE half, on top of the
                             # writer's SPELLING space above. `apply_entity_merge`
                             # is non-destructive, so a merged pair is ONE entity
@@ -31948,12 +32536,24 @@ class TortoiseSDK:
                                 # over the SAME widened key space, or an
                                 # id-less holder reached by the folded spelling
                                 # would still lose its edge (#12120 about-anchor site).
-                                proj.g.query(
-                                    f"MATCH (p:Point {{id:$pid}}), (o:Object) "
-                                    f"WHERE ({_space}) "
+                                _idless_rows = proj.g.query(
+                                    f"MATCH (o:Object) WHERE ({_space}) "
                                     "AND (o.id IS NULL OR o.id = '') "
-                                    "MERGE (p)-[:aboutObject]->(o)",
-                                    params={"pid": pid, **_space_params})
+                                    "RETURN ID(o), o.name, o.canonical_name, o.aliases",
+                                    params=_space_params).result_set
+                                _idless_nids = [
+                                    _row[0] for _row in _idless_rows or ()
+                                    if _row and name_space_row_ok(
+                                        _row[1] if len(_row) > 1 else None,
+                                        _row[2] if len(_row) > 2 else None,
+                                        _row[3] if len(_row) > 3 else None,
+                                        _n)]
+                                if _idless_nids:
+                                    proj.g.query(
+                                        "MATCH (p:Point {id:$pid}), (o:Object) "
+                                        "WHERE ID(o) IN $nids "
+                                        "MERGE (p)-[:aboutObject]->(o)",
+                                        params={"pid": pid, "nids": _idless_nids})
                 if not is_document:
                     link_session_point(proj, session_id, pid, sdk=self)
                 # #1370: write-time, confidence-gated, fail-closed subject
@@ -40419,8 +41019,22 @@ class TortoiseSDK:
             _space, _space_params = name_key_space_same_entity("o", topic, graph=proj.g, labels=("Object",))
             if not _space:  # pragma: no cover - the resolver refuses a blank
                 return []
-            entity_predicate = (
-                f"({_space}) AND {_terminal_excluded('o.status')}")
+            _cand_rows = proj.g.ro_query(
+                f"MATCH (o:Object) WHERE ({_space}) "
+                f"AND {_terminal_excluded('o.status')} "
+                "RETURN ID(o), o.name, o.canonical_name, o.aliases",
+                params=_space_params).result_set
+            _allowed_oids = [
+                _r[0] for _r in _cand_rows or ()
+                if _r and name_space_row_ok(
+                    _r[1] if len(_r) > 1 else None,
+                    _r[2] if len(_r) > 2 else None,
+                    _r[3] if len(_r) > 3 else None,
+                    topic)]
+            if not _allowed_oids:
+                return []
+            entity_predicate = "ID(o) IN $_bt_oids"
+            _space_params = {"_bt_oids": _allowed_oids}
         else:
             entity_predicate = "o.id = $oid"
             _space_params = {}
@@ -49394,7 +50008,10 @@ class TortoiseSDK:
             resolve_claim,
             retrieve_claim_candidates,
         )
-        from tortoise.entity_resolver import normalize_entity_name
+        from tortoise.entity_resolver import (
+            _stored_or_name_fold,
+            normalize_entity_name,
+        )
         from tortoise.ids import normalize_tag_name, now_iso
 
         local_refs = self._bundle_local_refs(bundle)
@@ -50703,7 +51320,9 @@ class TortoiseSDK:
                         if isinstance(cname, str) and cname:
                             by_name.setdefault(cname, set()).add(tok)
                         if isinstance(ccanon, str) and ccanon:
-                            by_canon.setdefault(ccanon, set()).add(tok)
+                            by_canon.setdefault(
+                                _stored_or_name_fold(cname, ccanon),
+                                set()).add(tok)
                         if isinstance(caliases, (list, tuple)):
                             for _a in caliases:
                                 if isinstance(_a, str):
@@ -50747,7 +51366,9 @@ class TortoiseSDK:
                             if isinstance(cname, str) and cname:
                                 by_name.setdefault(cname, set()).add(tok)
                             if isinstance(ccanon, str) and ccanon:
-                                by_canon.setdefault(ccanon, set()).add(tok)
+                                by_canon.setdefault(
+                                    _stored_or_name_fold(cname, ccanon),
+                                    set()).add(tok)
                             if isinstance(caliases, (list, tuple)):
                                 for _a in caliases:
                                     if isinstance(_a, str):
@@ -50763,7 +51384,9 @@ class TortoiseSDK:
                             if isinstance(cname, str) and cname:
                                 by_name.setdefault(cname, set()).add(tok)
                             if isinstance(ccanon, str) and ccanon:
-                                by_canon.setdefault(ccanon, set()).add(tok)
+                                by_canon.setdefault(
+                                    _stored_or_name_fold(cname, ccanon),
+                                    set()).add(tok)
                             if isinstance(caliases, (list, tuple)):
                                 for _a in caliases:
                                     if isinstance(_a, str):
@@ -57493,11 +58116,18 @@ class TortoiseSDK:
                     else "toLower(coalesce(s.name, '')) = toLower($a) "
                          "OR toLower(coalesce(s.canonical_name, '')) = toLower($a)"
                 )
-                _name_rows = proj.g.ro_query(
-                    f"MATCH (s:Subject) WHERE {_name_where} "
-                    "RETURN s.id, properties(s), s.status",
-                    params={"a": author, **_ns_params},
-                ).result_set
+                _name_rows = [
+                    r for r in proj.g.ro_query(
+                        f"MATCH (s:Subject) WHERE {_name_where} "
+                        "RETURN s.id, properties(s), s.status",
+                        params={"a": author, **_ns_params},
+                    ).result_set
+                    if r and name_space_row_ok(
+                        (r[1] or {}).get("name"),
+                        (r[1] or {}).get("canonical_name"),
+                        (r[1] or {}).get("aliases"),
+                        author, case_insensitive=True)
+                ]
                 _vis_live = []
                 for r in _name_rows:
                     if not is_id_visible(r[0], _vis):
@@ -69991,6 +70621,7 @@ class TortoiseSDK:
         # display. None means a resident was seen but failed the filters.
         # A genuine miss alone permits use of the cold snapshot.
         text_named_rows: dict[str, dict | None] = {}
+        unreadable_named: set[str] = set()
         if named_entity:
             from .live import is_position_ended
             from .search_engine import _status_vocab_for
@@ -70004,7 +70635,7 @@ class TortoiseSDK:
                              and not is_position_ended(is_closed=closed, stage_slot=slot))))
 
             def eligible_record(props):
-                return props is not None and eligible_entity(
+                return isinstance(props, dict) and eligible_entity(
                     props.get(kind_field), props.get("status"),
                     props.get("isClosed"), props.get("pipelineSlot"),
                     props.get(kcid_field))
@@ -70043,6 +70674,11 @@ class TortoiseSDK:
                     # A stale candidate cannot suppress graph fallback or
                     # dilute a real hit's reciprocal rank before fusion.
                     observed = read_named([key for key, _ in rows], timeout_ms)
+                    # Non-mappings fail before the scoped alias check. Only
+                    # the request thread can tell which misses were visible.
+                    unreadable_named.update(
+                        key for key, _ in rows if key not in observed and not isinstance(_text_props.get(key), dict)
+                    )
                     accepted = [(key, score) for key, score in rows
                                 if (observed[key] is not None if key in observed
                                     else eligible_record(_text_props.get(key)))]
@@ -70126,6 +70762,11 @@ class TortoiseSDK:
         _hit_props: dict[str, dict] = {}
         if (entity_type == "point" or _record_entities) and status_trace is not None:
             for entry in status_trace[_chain_start:]:
+                # Consume only a completed record leg. A discarded worker
+                # may still be running after the retrieval deadline.
+                if (named_entity and entry.get(VECTOR_MECHANISM_KEY) == MECHANISM_PGVECTOR
+                        and getattr(_pg_vector, "incomplete_eligibility", False) is True):
+                    _eligibility_failed(label, _trunc, status_trace)
                 if entry.get("reason") == "record_text":
                     _hit_props = _text_props
                     named_rows = text_named_rows
@@ -70133,13 +70774,19 @@ class TortoiseSDK:
                 # zero before graph fallback. It still limits exactness.
                 if (named_entity and entry.get("provenance") == "record_lexical"
                         and entry.get("reason") in ("record_text", "empty_results")):
+                    if unreadable_named:
+                        from .ep_visibility import is_id_visible, resolve_visible_ids
+
+                        visible = resolve_visible_ids()
+                        if any(is_id_visible(key, visible) for key in unreadable_named):
+                            _eligibility_failed(label, _trunc, status_trace)
                     # Each window has its own SQL LIMIT. A partial
                     # window plus another partial window proves nothing
                     # about saturation. Use the record kinds, before any
                     # resident changes. Fusion checks the final leg too.
                     nominated = len(_text_props)
                     wanted = (sum(_matches_kind_filter(props.get(kind_field), props.get(kcid_field))
-                                  for props in _text_props.values())
+                                  for props in _text_props.values() if isinstance(props, dict))
                               if _has_kind_filter else nominated)
                     _trunc["incomplete"] |= max(wanted, nominated - wanted) >= str_limit
                 if (entity_type == "point" and entry.get(VECTOR_MECHANISM_KEY) == MECHANISM_PGVECTOR
@@ -70697,7 +71344,8 @@ class TortoiseSDK:
         if (entity_key_expansion and entity_type == "point"
                 and (raw_results.get("fts") or _eek_dense_ok)):
             _eek_aliases = self._entity_key_alias_harvest(
-                query, keep_numeric=keep_numeric)
+                query, keep_numeric=keep_numeric, timeout_ms=_leg_budget_ms,
+                trunc=_trunc, status_trace=status_trace)
             if _eek_aliases and _eek_dense_ok:
                 expanded_vec = self._entity_key_dense_pass(
                     _dense_query, raw_results["vector"],
@@ -70862,9 +71510,31 @@ class TortoiseSDK:
         # (keyword-only, no-embeddings) arm is bracketed identically.
         _mark_read_stage(STAGE_RETRIEVAL)
 
+        def load_cold_props(ids):
+            nonlocal _hit_props
+            missing = [pid for pid in ids if pid not in _hit_props]
+            if missing:
+                from .record_lexical import _read_hit_props
+
+                try:
+                    _hit_props |= _read_hit_props(
+                        entity_type, missing, carried=getattr(self, "_record_tenant", None),
+                        timeout_ms=_leg_budget_ms)
+                except Exception:
+                    _logger.warning("Could not read nonresident %s hits", entity_type, exc_info=True)
+                if (named_entity or _record_entities or _record_points) and any(
+                        pid not in _hit_props for pid in missing):
+                    _trunc["incomplete"] = True
+                    if status_trace is not None:
+                        status_trace.append(_trace_entry(
+                            "point_content" if _record_points else "entity_content",
+                            ran=False, degraded=True, reason="query_failed", count=0))
+            return _hit_props
+
         # 5. Apply caller visibility filter BEFORE recency, rerank, valid-time,
         #    and `[:limit]` truncation across ALL entity types (#16596): hidden
         #    candidates must neither survive hydration nor consume page slots.
+        from .ep_visibility import current_visibility_frame
         from .ep_visibility import (
             is_id_visible as _is_id_visible,
         )
@@ -70874,9 +71544,47 @@ class TortoiseSDK:
         from .ep_visibility import (
             resolve_visible_ids as _resolve_visible_ids,
         )
+
         _vis_ids = _resolve_visible_ids()
+        # Only return the exact quote whose visibility was verified for
+        # this Point, even when a different field supplied the match.
+        # Raw grants can be narrower than an unrestricted set of item IDs.
+        frame = current_visibility_frame()
+        _visible_quotes = {} if entity_type == "point" and frame and not frame.allow_raw_sources else None
+        _check_visibility = _vis_ids is not None or _visible_quotes is not None
+
+        def scoped_point_ids(ids, *, expansion_terms=None):
+            ids = [pid for pid in ids if _is_id_visible(pid, _vis_ids)]
+            if not ids:
+                return []
+            try:
+                rows = _scoped_search_rows(
+                    graph,
+                    "MATCH (n:Point) "
+                    "WHERE n.id IN $ids "
+                    "  AND (n.is_operator = true OR n.op_type IS NOT NULL) "
+                    "RETURN n.id",
+                    ids, _leg_budget_ms,
+                )
+                operators = [str(r[0]) for r in (rows or ()) if r and r[0]]
+                if operators and _vis_ids is not None:
+                    hidden, _ = _operator_visible_endpoints(graph, operators, _vis_ids)
+                    ids = [pid for pid in ids if pid not in hidden]
+            except Exception:
+                _eligibility_failed("Point", _trunc, status_trace)
+                return []
+            if not ids or (not query and _visible_quotes is None):
+                return ids
+            return _filter_scoped_entity_search_ids(
+                graph, "Point", ids, query, _vis_ids,
+                timeout_ms=_leg_budget_ms, trunc=_trunc, status_trace=status_trace,
+                load_cold_props=load_cold_props if _record_points else None,
+                expansion_terms=expansion_terms, keep_numeric=keep_numeric,
+                visible_quotes=_visible_quotes,
+            )
+
         result_ids = list(fused.keys())
-        if _vis_ids is not None and result_ids:
+        if _check_visibility and result_ids:
             if entity_type == "event":
                 _unresolved = [
                     cid for cid in result_ids
@@ -70941,46 +71649,13 @@ class TortoiseSDK:
                     except Exception:
                         result_ids = []
             elif entity_type == "point":
-                result_ids = [
-                    cid for cid in result_ids
-                    if _is_id_visible(cid, _vis_ids)
-                ]
-                if result_ids:
-                    try:
-                        _op_rows = graph.ro_query(
-                            "MATCH (n:Point) "
-                            "WHERE n.id IN $ids "
-                            "  AND (n.is_operator = true OR n.op_type IS NOT NULL) "
-                            "RETURN n.id",
-                            params={"ids": result_ids},
-                        ).result_set
-                        _cand_ops = [
-                            str(r[0]) for r in (_op_rows or ()) if r and r[0]
-                        ]
-                        if _cand_ops:
-                            _ops_hidden, _ = _operator_visible_endpoints(
-                                graph, _cand_ops, _vis_ids,
-                            )
-                            if _ops_hidden:
-                                result_ids = [
-                                    cid for cid in result_ids
-                                    if cid not in _ops_hidden
-                                ]
-                    except Exception:
-                        result_ids = []
-                if result_ids and query:
-                    result_ids = _filter_scoped_entity_search_ids(
-                        graph, "Point", result_ids, query, _vis_ids,
-                    )
-            elif entity_type in ("object", "subject"):
-                result_ids = [
-                    cid for cid in result_ids
-                    if _is_id_visible(cid, _vis_ids)
-                ]
-                if result_ids and query:
-                    result_ids = _filter_scoped_entity_search_ids(
-                        graph, graph_label, result_ids, query, _vis_ids,
-                    )
+                result_ids = scoped_point_ids(result_ids)
+            elif named_entity and query:
+                result_ids = _filter_scoped_entity_search_ids(
+                    graph, graph_label, result_ids, query, _vis_ids,
+                    timeout_ms=_leg_budget_ms, trunc=_trunc, status_trace=status_trace,
+                    load_cold_props=load_cold_props,
+                )
             else:
                 result_ids = [
                     cid for cid in result_ids
@@ -71073,24 +71748,6 @@ class TortoiseSDK:
                     and (claim_class is None or _claim_class.normalize(marker) == claim_class)
                     and not turn_echo(pid, point_kind, text))
 
-        def load_cold_props(ids):
-            nonlocal _hit_props
-            missing = [pid for pid in ids if pid not in _hit_props]
-            if missing:
-                from .record_lexical import _read_hit_props
-
-                try:
-                    _hit_props |= _read_hit_props(
-                        entity_type, missing, carried=getattr(self, "_record_tenant", None),
-                        timeout_ms=_leg_budget_ms)
-                except Exception:
-                    _logger.warning("Could not read nonresident %s hits", entity_type, exc_info=True)
-                if (named_entity or _record_entities) and any(pid not in _hit_props for pid in missing):
-                    _trunc["incomplete"] = True
-                    if status_trace is not None:
-                        status_trace.append(_trace_entry(
-                            "entity_content", ran=False, degraded=True, reason="query_failed", count=0))
-
         def eligible_cold_points(ids):
             load_cold_props(ids)
             allowed = []
@@ -71098,7 +71755,7 @@ class TortoiseSDK:
             for pid in ids:
                 props = _hit_props.get(pid)
                 if props is None:
-                    unresolved = True
+                    # load_cold_props already reported the missing record.
                     continue
                 status = props.get("status")
                 terminal = is_terminal_status(
@@ -72375,10 +73032,12 @@ class TortoiseSDK:
                                 leg_trace=_cl_exp_trace,
                                 timeout_ms=_leg_budget_ms,
                             )
-                            _exp_ids = [
-                                pid for pid in (_exp.get("expanded_ids") or [])
-                                if _vis_ids is None or _is_id_visible(pid, _vis_ids)
-                            ]
+                            _exp_ids = _exp.get("expanded_ids") or []
+                            if _check_visibility and _exp_ids:
+                                # A second search can reintroduce a rejected
+                                # alias, including one matching an added term.
+                                _exp_ids = scoped_point_ids(
+                                    _exp_ids, expansion_terms=_exp["expansion_terms"])
                             _pool_set = {h["id"] for h in _pool_hits}
                             _new_ids = [pid for pid in _exp_ids if pid not in _pool_set]
                             _added_hits: list[dict] = []
@@ -73310,7 +73969,8 @@ class TortoiseSDK:
                 # #8658: the Point's verbatim provenance when the fetch found
                 # it — absent keys ⇒ the dataclass defaults ⇒ ``to_dict`` emits
                 # nothing, so an unprovenanced hit is byte-identical.
-                quote=pt.get("quote", ""),
+                quote=(pt.get("quote", "") if _visible_quotes is None
+                       or pt.get("quote") == _visible_quotes.get(pid) else ""),
                 source_turn_id=pt.get("source_turn_id"),
                 span_start=pt.get("span_start"),
                 span_end=pt.get("span_end"),
@@ -73671,6 +74331,9 @@ class TortoiseSDK:
         query: str,
         *,
         keep_numeric: bool = False,
+        timeout_ms: int | None = None,
+        trunc: dict | None = None,
+        status_trace: list[dict] | None = None,
     ) -> list[str] | None:
         """C2 (#2518) steps 1-2: the ONE harvest both expansion legs consume.
 
@@ -73745,7 +74408,7 @@ class TortoiseSDK:
         if _harvest_vis is not None:
             _allowed_anchors = set(_filter_scoped_entity_search_ids(
                 proj.g, "Object", [pid for pid, _s in anchor_rows], query,
-                _harvest_vis,
+                _harvest_vis, timeout_ms=timeout_ms, trunc=trunc, status_trace=status_trace,
             ))
             anchor_rows = [
                 (pid, score) for pid, score in anchor_rows
@@ -84559,6 +85222,7 @@ class TortoiseSDK:
         from .entity_identity import (
             _collapse_resolved_holders,
             name_key_space_same_entity,
+            name_space_row_ok,
         )
         from .projection import _writable_id
 
@@ -84880,10 +85544,14 @@ class TortoiseSDK:
                 rows = proj.g.ro_query(
                     f"MATCH (s:Subject) WHERE ({s_space}) "
                     f"AND {subj_live} "
-                    "RETURN s.id LIMIT 1",
+                    "RETURN s.id, s.name, s.canonical_name, s.aliases",
                     params=s_params,
                 ).result_set
-                if rows:
+                if any(r and name_space_row_ok(
+                        r[1] if len(r) > 1 else None,
+                        r[2] if len(r) > 2 else None,
+                        r[3] if len(r) > 3 else None,
+                        entry) for r in rows or ()):
                     continue
             # B4: folded/alias live :Object
             o_space, o_params = name_key_space_same_entity("o", entry, graph=proj.g, labels=("Object",))
@@ -84891,9 +85559,16 @@ class TortoiseSDK:
                 rows = proj.g.ro_query(
                     f"MATCH (o:Object) WHERE ({o_space}) "
                     f"AND {obj_live} "
-                    "RETURN o.id",
+                    "RETURN o.id, o.name, o.canonical_name, o.aliases, ID(o)",
                     params=o_params,
                 ).result_set
+                rows = [
+                    r for r in rows or ()
+                    if r and name_space_row_ok(
+                        r[1] if len(r) > 1 else None,
+                        r[2] if len(r) > 2 else None,
+                        r[3] if len(r) > 3 else None,
+                        entry)]
                 holder_ids = [r[0] if r else None for r in rows]
                 for oid in _collapse_live_ids("Object", holder_ids):
                     _add_obj(oid)
@@ -84901,8 +85576,10 @@ class TortoiseSDK:
                     if any(not (isinstance(h, str) and h)
                            for h in holder_ids):
                         idless_object_probes.append((
-                            f"({o_space}) AND {obj_live}",
-                            o_params))
+                            f"({o_space}) AND {obj_live} "
+                            "AND ID(o) IN $ok_nids",
+                            {**o_params, "ok_nids": [
+                                r[4] for r in rows if len(r) > 4]}))
                     continue
             # Step D — unresolved: do nothing (never mint, never raise).
         return resolved, idless_object_probes, record_targets

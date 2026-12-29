@@ -30,7 +30,7 @@ from __future__ import annotations
 import hashlib
 import logging
 from collections.abc import Iterable, Mapping
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 logger = logging.getLogger("tortoise.agent_permissions")
@@ -441,10 +441,12 @@ def default_consent_actions(*, restricted: bool = False) -> dict[str, bool]:
 
 
 def agent_id_for(*, kind: str, org_id: str, user_id: str,
-                 credential_id: str) -> str:
-    """Deterministic opaque id for a connected agent credential."""
-    raw = f"{kind}:{org_id}:{user_id}:{credential_id}"
-    return "agt_" + hashlib.sha256(raw.encode("utf-8")).hexdigest()[:24]
+                 subject_id: str) -> str:
+    """Deterministic opaque id for a connected agent (public DB IDs only)."""
+    fingerprint_input = f"{kind}:{org_id}:{user_id}:{subject_id}"
+    return "agt_" + hashlib.sha256(
+        fingerprint_input.encode("utf-8"), usedforsecurity=False,
+    ).hexdigest()[:24]
 
 
 # ── Control-plane helpers (Supabase seam; drift-safe) ─────────────────────
@@ -453,13 +455,20 @@ class IncompletePaginationError(RuntimeError):
     """Raised when a paginated control-plane walk does not reach completion."""
 
 
+_AGENT_DRIFT_PG_CODES = frozenset({"42703", "42P01", "PGRST204", "PGRST205"})
+
+
 def _schema_drift(exc: Exception) -> bool:
     if isinstance(exc, IncompletePaginationError):
         return False
-    from tortoise.supabase_control import _is_schema_drift_error
-    return (_is_schema_drift_error(exc)
-            or getattr(exc, "pg_code", None) in ("42P01", "PGRST205")
-            or "PGRST205" in str(exc))
+    pg_code = getattr(exc, "pg_code", None)
+    if pg_code is not None:
+        return pg_code in _AGENT_DRIFT_PG_CODES
+    from tortoise.supabase_control import _PGRST_CODE_RE, _is_schema_drift_error
+    found_pgrst = _PGRST_CODE_RE.findall(str(exc))
+    if found_pgrst:
+        return any(code in _AGENT_DRIFT_PG_CODES for code in found_pgrst)
+    return _is_schema_drift_error(exc)
 
 
 def _safe_query(cp, table: str, **kwargs: Any) -> list[dict]:
@@ -771,6 +780,9 @@ def bind_space_items(cp, org: dict, caps: dict) -> None:
 
     Graph reads need an explicit ID set in addition to the SQL Space filter.
     Keep item IDs on the request principal, never in the persisted grant.
+    Pushes the selected Space filter to PostgreSQL via bounded ``query_by_ids``
+    chunks and propagates :class:`IncompletePaginationError` (fail closed)
+    instead of silently discarding truncated walks.
     """
     selected = org["agent_graph_scope"].get("spaces")
     if not selected:
@@ -780,17 +792,19 @@ def bind_space_items(cp, org: dict, caps: dict) -> None:
         namespace = caps["graph_namespaces"].get(gid)
         if not namespace:
             continue
-        try:
-            rows, complete = cp.query_all(
-                "org_item_scopes", select=["item_id", "scope_id"], cursor="item_id",
-                filters=[("org_id", "eq", org["org_id"]), ("graph_namespace", "eq", namespace)])
-        except Exception as exc:
-            if _schema_drift(exc):
-                continue
-            raise
-        if complete:
-            items[gid] = {row["item_id"]: row["scope_id"] for row in rows
-                          if row.get("scope_id") in spaces and row.get("item_id")}
+        space_ids = sorted(spaces)
+        if not space_ids:
+            items[gid] = {}
+            continue
+        rows = _safe_query_by_ids(
+            cp, "org_item_scopes", "scope_id", space_ids,
+            select=["item_id", "scope_id"],
+            filters=[("org_id", "eq", org["org_id"]),
+                     ("graph_namespace", "eq", namespace)],
+            cursor="item_id",
+        )
+        items[gid] = {row["item_id"]: row["scope_id"] for row in rows
+                      if row.get("scope_id") in spaces and row.get("item_id")}
     org["agent_space_items"] = items
 
 
@@ -907,11 +921,19 @@ def upsert_agent_grant(
     label: str = "",
     status: str = "active",
     now: str | None = None,
+    preserve_label_on_update: bool = False,
 ) -> dict:
     """Create or update a connected-agent grant row. Returns the row shape."""
     normalized_caps = list(normalize_actions(capabilities))
     normalized_scope = normalize_graph_scope(graph_scope)
+    existing = cp.query("agent_grants", select=["agent_id", "updated_at", "label"],
+                        filters=[("agent_id", "eq", agent_id)])
     stamp = now or _utcnow()
+    if existing and existing[0].get("updated_at") == stamp:
+        # Guarantee a strictly distinct OCC version stamp even when two updates
+        # fall within the same clock tick.
+        parsed_stamp = _parse_ts(stamp) or datetime.now(UTC)
+        stamp = (parsed_stamp + timedelta(microseconds=1)).isoformat()
     row = {
         "agent_id": agent_id,
         "org_id": org_id,
@@ -926,12 +948,18 @@ def upsert_agent_grant(
         "updated_at": stamp,
         "revoked_at": stamp if status == "revoked" else None,
     }
-    existing = _safe_query(cp, "agent_grants",
-                           filters=[("agent_id", "eq", agent_id)])
     if existing:
-        _safe_patch(cp, "agent_grants",
-                    filters=[("agent_id", "eq", agent_id)],
-                    values=row)
+        patch_body = dict(row)
+        if preserve_label_on_update:
+            patch_body.pop("label", None)
+            row["label"] = existing[0].get("label") or row["label"]
+        patched = cp.query("agent_grants", method="PATCH",
+                           select=["agent_id"],
+                           filters=[("agent_id", "eq", agent_id)],
+                           json_body=patch_body)
+        if not patched:
+            raise RuntimeError(
+                f"agent_grants PATCH matched 0 rows for {agent_id!r}")
     else:
         row["created_at"] = stamp
         row["last_used_at"] = None
@@ -1078,14 +1106,14 @@ def apply_api_key_agent_ceiling(
             return None
         agent_id = grant.get("agent_id") or agent_id_for(
             kind="api_key", org_id=org_id, user_id=user_id,
-            credential_id=key_id or "")
+            subject_id=key_id or "")
     else:
         paused = False
         agent_actions = key_actions
         agent_scope = key_scope
         agent_id = agent_id_for(
             kind="api_key", org_id=org_id, user_id=user_id,
-            credential_id=key_id or "")
+            subject_id=key_id or "")
     effective = (frozenset() if paused
                  else intersect_actions(caps["actions"], agent_actions))
     eff_scope = effective_graph_scope(
@@ -1147,7 +1175,7 @@ def carry_api_key_grant(cp, *, org_id: str, old_key_id: str,
         return None
     new_agent_id = agent_id_for(
         kind="api_key", org_id=org_id,
-        user_id=grant.get("user_id") or "", credential_id=new_key_id)
+        user_id=grant.get("user_id") or "", subject_id=new_key_id)
     caps = list(normalize_actions(grant.get("capabilities") or []))
     scope = normalize_graph_scope(grant.get("graph_scope"))
     stamp = _utcnow()
@@ -1338,7 +1366,11 @@ def _oauth_agent_entries(
             select=["id", "client_id", "user_id", "org_id", "scope",
                     "expires_at", "revoked_at", "created_at"],
             filters=token_filters)
-    refresh_rows = _safe_query_all(
+    # `oauth_refresh_tokens` was created in the same migration (0016) as
+    # `oauth_access_tokens`; never swallow read errors (including PGRST204 /
+    # HTTP 400) as schema drift, or a refresh-token outage would look like zero
+    # refresh tokens during listing or mutation preflight.
+    refresh_rows = _query_all(
         cp, "oauth_refresh_tokens",
         select=["id", "client_id", "user_id", "org_id", "scope",
                 "expires_at", "revoked_at", "created_at"],
@@ -1385,7 +1417,7 @@ def _oauth_agent_entries(
         if not grp["live"] and status != "paused" and not include_inactive:
             continue
         agent_id = (grant or {}).get("agent_id") or agent_id_for(
-            kind="oauth", org_id=oid, user_id=user_id, credential_id=cid)
+            kind="oauth", org_id=oid, user_id=user_id, subject_id=cid)
         if target_agent_id is not None and agent_id != target_agent_id:
             continue
         kept.append((oid, cid, grp, grant, status, agent_id))
@@ -1480,7 +1512,7 @@ def _api_key_agent_entries(
                 continue
         agent_id = (grant or {}).get("agent_id") or agent_id_for(
             kind="api_key", org_id=oid, user_id=user_id,
-            credential_id=key_id)
+            subject_id=key_id)
         if target_agent_id is not None and agent_id != target_agent_id:
             continue
         kept.append((row, key_id, oid, grant, status, agent_id))

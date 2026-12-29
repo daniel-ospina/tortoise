@@ -1468,8 +1468,9 @@ def _identity_match(result: dict, query: str | None) -> bool:
     """Is this row the entity the query names — under the identity ladder's fold?
 
     ``entity_resolver.normalize_entity_name`` is the ONE stored-name fold
-    (#12047: NFKC → casefold → drop a leading article → non-word runs to
-    space), i.e. the fold an exact identity match uses. Using it here means
+    (#12047, tightened in #17487: NFKC → casefold → drop a leading article →
+    benign separators to space, identity-bearing punctuation kept), i.e. the fold
+    an exact identity match uses. Using it here means
     the ranker's "these are the same name" agrees with the matcher's, instead
     of introducing a second fold that would drift.
 

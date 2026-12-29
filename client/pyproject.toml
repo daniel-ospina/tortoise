@@ -64,6 +64,7 @@ dependencies = [
 
 [project.scripts]
 tortoise-client = "tortoise_client.cli:main"
+tortoise-mcp-bridge = "tortoise.mcp_bridge:main"
 
 [tool.setuptools]
 packages = ["tortoise", "tortoise_client"]

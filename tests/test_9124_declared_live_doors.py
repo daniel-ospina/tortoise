@@ -5037,7 +5037,9 @@ _PROVEN_READS: set[tuple[str, str]] = {
     # census test but leaves the flip gate permanently unproven. ⛔ The verb is
     # `ro_query`, which this entry PINS — the read used the graph-creating `query` until
     # #15520's de-conflicted head, and it is §17.1's own subject that a READ must not
-    # reach the write handle.
+    # reach the write handle. TWO `ro_query` reads since #17487: the
+    # `name_key_space_same_entity` candidate filter for the unaddressable id-less
+    # holder, then the chain read; both are MATCH…RETURN, no write arm.
     ("tortoise/sdk.py", "TortoiseSDK._belief_timeline"),
     # #15700 Rung 2 — the CLAIM-candidate window an authored write folds onto.
     # Its ONLY handle reach is one `ro_query` (the vendor's READ verb):
@@ -5121,11 +5123,10 @@ _PROVEN_READ_STATEMENTS: dict[tuple[str, str], tuple[str, ...]] = {
     # back into a literal is the #2901 defect class the shared predicate exists to stop, so
     # the CODE is not the thing to change here; the systemic resolver work is #9387.
     ("tortoise/sdk.py", "TortoiseSDK._hydrate_dirty_roots"): ("query",),
-    # ONE `ro_query`, resolving to the selectedIn/`aboutObject` chain read that
-    # serves the belief timeline (#15147 S7). Measured with the module's own
-    # enumerator on this head: `writes == [(29977, 'ro_query', '<unresolved>', 0)]`,
-    # `_is_unresolved_only` True.
-    ("tortoise/sdk.py", "TortoiseSDK._belief_timeline"): ("ro_query",),
+    # TWO `ro_query` reads (#15147 S7, #17487): the `name_key_space_same_entity`
+    # candidate filter for the unaddressable id-less holder, then the
+    # selectedIn/`aboutObject` chain read. Both are MATCH…RETURN, no write arm.
+    ("tortoise/sdk.py", "TortoiseSDK._belief_timeline"): ("ro_query", "ro_query"),
     # ONE, and it is the claim-candidate window's only handle reach (#15700
     # Rung 2). The verb is `ro_query` for the same reason `_belief_timeline`'s
     # is: a READ must not reach the write handle (§17.1's own subject).

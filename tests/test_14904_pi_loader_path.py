@@ -407,7 +407,17 @@ def test_the_builtin_project_layer_is_an_ABSTENTION_not_a_green(
 def test_a_plain_pi_install_after_the_fix_classifies_from_the_builtin_layer(
         project, tmp_path, monkeypatch):
     """GREEN after the fix: the file it wrote IS the file the loader reads."""
+    import os
+    import sys
+
     _home_without_extension(tmp_path, monkeypatch)
+    bin_dir = tmp_path / "bridge-bin"
+    bin_dir.mkdir()
+    bridge = bin_dir / "tortoise-mcp-bridge"
+    bridge.write_text(f"#!{sys.executable}\n", encoding="utf-8")
+    bridge.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}")
+
     harness_onboard.write_config("pi", project, scope="auto")
     verdict = mcp_selfcheck.classify("pi", project_dir=project)
     assert verdict.status == mcp_selfcheck.RESOLVES_UNPROBED, verdict.line()
@@ -419,7 +429,17 @@ def test_a_plain_pi_install_after_the_fix_classifies_from_the_builtin_layer(
 def test_a_fleet_box_still_resolves_through_the_extension(project, tmp_path,
                                                           monkeypatch):
     """The fleet's own shape is unchanged: extension layer, `mcp-client`, tiered."""
+    import os
+    import sys
+
     _home_with_extension(tmp_path, monkeypatch)
+    bin_dir = tmp_path / "bridge-bin"
+    bin_dir.mkdir()
+    bridge = bin_dir / "tortoise-mcp-bridge"
+    bridge.write_text(f"#!{sys.executable}\n", encoding="utf-8")
+    bridge.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}")
+
     harness_onboard.write_config("pi", project, scope="auto")
     verdict = mcp_selfcheck.classify("pi", project_dir=project)
     assert verdict.loader == "mcp-client"

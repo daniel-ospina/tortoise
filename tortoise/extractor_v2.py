@@ -5054,7 +5054,10 @@ def _exact_entity_prior_rows(sdk, entity_type: str, query: str, *,
     limit_i = int(limit)
     if limit_i <= 0:
         return []
-    from tortoise.entity_identity import name_key_space_same_entity
+    from tortoise.entity_identity import (
+        name_key_space_same_entity,
+        name_space_row_ok,
+    )
     from tortoise.entity_resolver import normalize_entity_name
 
     folded = normalize_entity_name(query) or ""
@@ -5135,18 +5138,27 @@ def _exact_entity_prior_rows(sdk, entity_type: str, query: str, *,
     kind_prop = "objectKind" if label == "Object" else "subjectKind"
     cypher = (
         f"MATCH (n:{label}) WHERE ({where}) AND n.id IS NOT NULL "
-        f"RETURN n.id, n.name, n.{kind_prop} LIMIT $limit"
+        f"RETURN n.id, n.name, n.{kind_prop}, n.canonical_name, n.aliases"
     )
     try:
-        rows = graph.ro_query(
-            cypher, params={**params, "limit": limit_i}).result_set
+        rows = graph.ro_query(cypher, params=params).result_set
     except Exception:  # noqa: BLE001, RUF100 — fall back to the fuzzy leg
         return []
     for row in rows or ():
-        if row and len(row) >= 3:
+        if not row:
+            continue
+        if not name_space_row_ok(
+                row[1] if len(row) > 1 else None,
+                row[3] if len(row) > 3 else None,
+                row[4] if len(row) > 4 else None,
+                query):
+            continue
+        if len(row) >= 3:
             _add(row[0], row[1], row[2])
-        elif row and row[0]:
+        elif row[0]:
             _add(row[0], query, None)
+        if len(out) >= limit_i:
+            break
     return out[:limit_i]
 
 #: How many ``resolved_from`` hops the batched guard follows before it gives up on
@@ -9644,7 +9656,7 @@ def _find_existing_entity(
     real-rename stamp; ``projection/entities.py``: Objects ON CREATE at
     ``:5094``). It differs from ``_norm``
     exactly where the measured variant classes live: it drops a leading article
-    and folds every punctuation run to a space, so ``the plan-doc``,
+    and folds benign separators to a space, so ``the plan-doc``,
     ``The Plan Doc`` and ``the plan doc`` share one key.
 
     ⛔ It is EQUALITY, never a similarity score — no threshold, no second
@@ -9653,18 +9665,20 @@ def _find_existing_entity(
     non-injective key is for, and a leading ``#`` is NOT one of them: the fold
     already absorbs it (``#12295`` and ``12295`` both fold to ``12295``, so that
     class travels the ordinary ``E`` key — see
-    ``entity_blocking.py``'s `key_of` note). ⛔ The NON-injective classes are
-    both real, and only ONE of them is held by an ambiguity rule: a path
-    BASENAME never decides on THIS path at all (this caller does not pass
-    ``complete=True``, and ``attach_matches`` refuses a basename candidate on
-    anything less than a complete population with exactly one carrier), while the
-    ``E`` FOLD is non-injective, DOES attach alone, and is the class this rung
-    newly binds — ``C++``, ``C#`` and ``C`` all fold to ``c``, so a capture window
-    holding exactly one of them binds the other (measured:
-    ``_find_existing_entity([{"id": "obj-csharp", "name": "C#", "kind": "core:other"}],
-    "C++", "core:other")`` returns ``("obj-csharp", "folded")``; pinned at
-    ``tests/test_12295_entity_blocking.py`` and declared as invariant 3 in
-    ``entity_blocking.py``). Do NOT read this rung as safe-except-basenames.
+    ``entity_blocking.py``'s `key_of` note). ⛔ A path BASENAME is a
+    non-injective key and it never decides on THIS path at all (this caller does
+    not pass ``complete=True``, and ``attach_matches`` refuses a basename
+    candidate on anything less than a complete population with exactly one
+    carrier). ⛔ ``#17487`` tightened the fold so it no longer collapses
+    identity-bearing punctuation (``C++`` / ``C#`` / ``C``, ``.NET`` / ``NET``,
+    ``50%`` / ``50`` are now distinct keys), so the folded rung can no longer
+    bind ``C++`` to a lone ``C#`` carrier. The fold still equates benign spelling
+    variance and still attaches alone (`#11901`/`#12295`); only the subset
+    ``_spelling_equivalence_key`` also folds collapses to one canonical survivor
+    (other fold-equal spellings stay ``ambiguous``/``tied_with``). A row/alias
+    written by the pre-#17487 fold still stores the old key until a backfill
+    runs; the graph paths read a stale ``canonical_name`` from the current fold of
+    the row's name and a merge rewrites it.
     ``name`` is never rewritten; the key is derived for the comparison
     and discarded.
     """

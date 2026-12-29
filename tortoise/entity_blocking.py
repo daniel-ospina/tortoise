@@ -70,16 +70,16 @@ Zep/Graphiti (`graphiti_core/utils/maintenance/dedup_helpers.py`, read at
    only key EQUALITY attaches (:func:`attach_matches`), which is why no second
    similarity constant appears here (`#2730` refused one; the semantic rung
    reuses ``embeddings.DEFAULT_THRESHOLD``).
-3. **A non-injective key never attaches alone — and the FOLD is exempt, by
-   declaration.** A path basename
+3. **A non-injective key never attaches alone — a path basename is one; the ``E``
+   fold attaches alone by decision (#12047/#12295).** A path basename
    (``lib/config.py``) is carried by every file of that name, so it is marked
    :data:`AMBIGUOUS_KEYS` and attaches **only when exactly one live candidate
    carries it AND the population is known complete** — the same "bare-form
    fallback ONLY when unambiguous" discipline ``_find_existing_entity`` already
-   applies to kinds. ⛔ **The ``E`` fold is non-injective too, and it DOES attach
-   alone.** The NON-INJECTIVITY is ``#12047``'s and is inherited (``key_of`` IS
-   the stored ``canonical_name`` key); the ATTACH is CREATED here, by the folded
-   rung this PR adds to ``extractor_v2._find_by_folded_key``. On ``origin/main`` the ladder is five rungs —
+   applies to kinds. ⛔ **The ``E`` fold DOES attach alone (`#11901`/`#12295`), so
+   identity-bearing punctuation must stay in the key.** The folded rung this module
+   adds to ``extractor_v2._find_by_folded_key`` binds on :func:`key_of` equality:
+   on ``origin/main`` the ladder is five rungs —
    ``named_exact``, ``named_bare``, ``aliased_exact``, ``aliased_bare`` and the
    kind-agnostic ``aliased_any`` (#12296 D-1) — and the distinction that matters is
    WHAT each compares: the NAME rungs are ``_norm``-keyed (whitespace collapse +
@@ -87,20 +87,27 @@ Zep/Graphiti (`graphiti_core/utils/maintenance/dedup_helpers.py`, read at
    RECORDED in that row's ``aliases[]``. Neither can bind an arbitrary folded
    variant, so ``_find_existing_entity([{"id": "o1", "name": "C#", "kind": "core:other"}],
    "C++", "core:other")`` returns ``(None, "none")`` there: ``C++`` carries no alias
-   record, and this PR's folded rung is what newly attaches it. :func:`key_of` collapses punctuation, so
-   ``C++``, ``C#`` and ``C``
-   all fold to ``c`` (likewise ``.NET``/``NET``, ``50%``/``50``), and a capture
-   window holding exactly one of them binds the other —
-   ``_find_existing_entity([{"id": "o1", "name": "C#", "kind": "core:other"}], "C++",
-   "core:other")`` returns ``o1`` by the ``folded`` rung. Only ONE collider need be present, so the basename arm's
-   "exactly one carries it" test cannot see it. That is a DECLARED RESIDUAL, the
-   third beside ``space-to-hyphen`` and ``basename-only``: the dedupe scan reports
-   such a pair as ``exact``/``auto_mergeable`` so a reviewer meets it there, and
-   the fold is not tightened here (it is the stored ``canonical_name`` key, and a
-   tightening is a decision with its own measured cost). ⚠️ **No production caller passes ``complete=True`` today**:
+   record, and this PR's folded rung is what newly attaches it. ⛔ **``#17487``
+   tightened the fold so that it no longer collapses identity-bearing
+   punctuation**: ``C++``, ``C#`` and ``C`` fold to ``c++``/``c#``/``c`` (likewise
+   ``.NET``/``NET``, ``50%``/``50``, ``A-``/``A``), and ``_find_existing_entity``
+   no longer binds ``C++`` to a lone ``C#`` carrier. The fold is STILL
+   non-injective over benign spelling variance (case, articles, benign separators,
+   a leading ``#``), and those fold-equal spellings still attach alone — only the
+   subset ``_spelling_equivalence_key`` also folds is collapsed onto one canonical
+   survivor by ``_mutually_equivalent_spellings``; other fold-equal spellings
+   (``#12295``/``12295``, a path ``/``, an internal ``.``) stay visible as
+   ``ambiguous``/``tied_with``. ⚠️ **Legacy stored keys residual:** a row/alias
+   written before #17487 still stores the old-fold key (``C++`` stored as ``c``);
+   the graph scan/resolver/solver paths read a stale ``canonical_name`` from the
+   row's current name fold (:func:`tortoise.entity_resolver._stored_or_name_fold`),
+   and a merge rewrites a stale key — but a legacy ``aliases`` entry is not
+   rewritten until a backfill runs, so such an alias can still match its old key.
+   ⚠️ **No production caller passes ``complete=True`` today**:
    the only non-test caller is ``extractor_v2._find_by_folded_key``, whose
    population is a capped capture window, so a basename never decides there and
-   the rule is currently held for a complete-population caller. ⚠️ A bare ``#`` reference is NOT in this class:
+   the rule is currently held for a complete-population caller. ⚠️ A bare ``#`` reference is NOT a
+   distinct identity class:
    ``normalize_entity_name`` folds ``#12295`` to ``12295``, so it travels the
    ordinary ``E`` key and attaches on equality like any other fold. It was the
    documented reason for a ``H`` key namespace that this module does not have.
@@ -127,6 +134,7 @@ import re
 from tortoise.entity_resolver import (
     ENTITY_LABELS,
     MIN_BLOCK_CHARS,
+    _stored_or_name_fold,
     block_key,
     normalize_entity_name,
 )
@@ -167,9 +175,9 @@ SHINGLE = "S"
 
 #: Keys whose value does not name exactly one entity. See module docstring, 3.
 #: ⚠️ There is no separate ``#``-dropped key, and that is a MEASURED decision:
-#: ``normalize_entity_name`` folds every non-word run, so ``#12295`` already folds
-#: to ``12295`` on the ``E`` key — the `#`-dropped class is bound by the fold
-#: itself, not by a second namespace. (`#11901`'s harness fold
+#: ``normalize_entity_name`` drops a LEADING ``#`` before a word token, so
+#: ``#12295`` already folds to ``12295`` on the ``E`` key — the `#`-dropped class is
+#: bound by the fold itself, not by a second namespace. (`#11901`'s harness fold
 #: ``_fold_punct`` scrubbed ``[-_./]`` only, which is why that class measured
 #: 0 % there and is expected to move here.)
 AMBIGUOUS_KEYS = frozenset({BASENAME})
@@ -186,6 +194,11 @@ def key_of(name: object) -> str:
     already the exact rung of the dedupe ladder (`#12047`). A second fold here
     would be a second source of truth for one value — the defect `#2730` §6.7
     and the ontology's synonyms rule both refuse.
+
+    ``#17487`` tightened the fold it delegates to: identity-bearing punctuation
+    stays in the key (``C++`` / ``C#`` / ``C``, ``.NET`` / ``NET``, ``50%`` /
+    ``50`` are distinct keys), while benign spelling variance (case, articles,
+    separators, a leading ``#``) still folds.
     """
     return normalize_entity_name(name)
 
@@ -560,8 +573,11 @@ def attach_matches(mention: object, candidates, *,
             continue
         cand_name = cand.get("name")
         # A row may carry its STORED fold (`canonical_name`, or `folded` from the
-        # scan); prefer it over re-folding the name — one value, one key.
+        # scan); prefer it over re-folding the name — one value, one key — except
+        # that a stored key written by the pre-#17487 fold (`C++` stored as `c`)
+        # is read with the name's current fold (#17487).
         stored = cand.get("folded") or cand.get("canonical_name")
+        stored = _stored_or_name_fold(cand_name, stored) if stored else None
         have = set(attach_keys(cand_name,
                                key=str(stored) if stored else None))
         strong = {k for k in want & have

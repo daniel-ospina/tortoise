@@ -1360,13 +1360,18 @@ def _count_mcp_wait_bound_breach_once() -> None:
 #: read-back can be offered for it here.
 #:
 #: ⛔ ``idempotent=True`` is a SEQUENTIAL claim, and the rule must not silently
-#: promote it to "re-send now". For the two members driven by a content fold that
-#: claim rests on a CHECK-THEN-WRITE with no uniqueness constraint behind it —
+#: promote it to "re-send now". For the two members driven by a content fold —
 #: ``create_point`` (`_resolve_dedup_hit(...)` then a separate `ulid()` + CREATE)
-#: and ``checkpoint`` (`_content_exists` then `create_point`). So a retry that
-#: lands while the ABANDONED first write is still running is not a repeat — both
-#: can read absent, and both create. The other two members do not share that
-#: mechanism and are not covered by this caveat: ``create_source`` converges in ONE
+#: and ``checkpoint`` (`_content_exists` then `create_point`) — the write is now
+#: ATOMIC (#9879): `dedup_service.claim_write_locks` serialises every identity
+#: in-process and on the Postgres record lane a session advisory lock + record
+#: dedup resolve spans the resolve and the PointAdded record commit (plus the
+#: cache fold), so an overlapping retry folds onto the committed Point instead
+#: of minting a second. The rule prose stays
+#: conservative because it is the shipped wire contract for the whole write set
+#: (and an in-flight attempt's outcome is still not reported to the caller; see
+#: #13173). The other two members do not share that mechanism and are not
+#: covered by this caveat: ``create_source`` converges in ONE
 #: conditional statement, `_upsert_source`'s `MERGE (s:Source {id: $id})`
 #: (`projection/entities.py:6534`; that function's own note there is "pin d").
 #: ⛔ ``onboarding_demo_create`` is NOT one of them, though its seed is
@@ -1374,13 +1379,14 @@ def _count_mcp_wait_bound_breach_once() -> None:
 #: (`_update_onboarding_state(org_id, demo_created=True)`), `demo_created` is an
 #: OPERATIONAL key, and the CAS leg has no value-unchanged short-circuit — so
 #: every repeat re-stores the state and advances `state_version`. That is a real
-#: write, and it is why that tool is not declared idempotent. Measured on the
-#: embedded lane: two in-process
-#: concurrent `create_point(..., dedup=True)` calls minted two nodes with the
-#: identical `content_hash` in 14 of 20 rounds, while the sequential control
-#: converged on one id. That is the absent fourth precondition of #5064, tracked
-#: as #9879 — not something this seam can fix, and exactly why this rule names the
-#: condition under which its promise holds instead of asserting it outright.
+#: write, and it is why that tool is not declared idempotent. Historically two
+#: in-process concurrent `create_point(..., dedup=True)` calls minted two nodes
+#: with the identical `content_hash` in 14 of 20 rounds (the then-absent fourth
+#: precondition of #5064); #9879 has since made the point write atomic on both
+#: the embedded and record lanes (see above), but the rule keeps its conservative
+#: overlap caveat because an in-flight attempt's outcome is still not reported
+#: to the caller (#13173) and `checkpoint`'s own content pre-read is not a
+#: uniqueness guard. The promise is therefore bounded rather than asserted.
 #:
 #: A per-tool verify recipe is left to
 #: #10849's remaining half (making ``create_operator`` adopt on endpoint-set +
@@ -2427,12 +2433,15 @@ def _enforce_mcp_tool_scope_checked(name: str) -> None:
                 f"({_action}).")
     if scopes is None or legacy:
         if entry is not None:
-            _agent_delete_ok = (
-                _agent_caps is not None
-                and _action == "delete"
-                and "delete" in set(_agent_caps)
+            _delete_ok = (
+                _action == "delete"
+                and (
+                    (_agent_caps is not None and "delete" in set(_agent_caps))
+                    or (_agent_caps is None
+                        and getattr(policy, "delete_mode", None) not in (None, "none"))
+                )
             )
-            if entry.writes and policy.write_mode == "none" and not _agent_delete_ok:
+            if entry.writes and policy.write_mode == "none" and not _delete_ok:
                 raise AuthorizationError(
                     f"{_mcp_auth._REFUSAL_AUTHZ_POLICY_WRITE_LEAD}{name}.")
             if not entry.writes and policy.read_mode == "none":
@@ -2456,15 +2465,25 @@ def _enforce_mcp_tool_scope_checked(name: str) -> None:
             and _action == "delete"
             and "delete" in set(_agent_caps)
         )
-        if "graphs:write" not in have and not _agent_delete_ok:
+        _key_delete_ok = (
+            _agent_caps is None
+            and _action == "delete"
+            and "graphs:delete_content" in have
+        )
+        _delete_ok = _agent_delete_ok or _key_delete_ok
+        if "graphs:write" not in have and not _delete_ok:
             raise AuthorizationError(
                 f"{_mcp_auth._REFUSAL_AUTHZ_WRITE_SCOPE_LEAD}{name}.")
-        if policy.write_mode == "none" and not _agent_delete_ok:
+        if policy.write_mode == "none" and not _delete_ok:
+            raise AuthorizationError(
+                f"{_mcp_auth._REFUSAL_AUTHZ_POLICY_WRITE_LEAD}{name}.")
+        if _key_delete_ok and getattr(policy, "delete_mode", None) == "none":
             raise AuthorizationError(
                 f"{_mcp_auth._REFUSAL_AUTHZ_POLICY_WRITE_LEAD}{name}.")
         if (_mcp_auth._current_cred_bound_graph_id.get() is None
                 and _mcp_auth._current_read_scope_asymmetric.get()
-                and not _mcp_auth._current_write_scope_explicit.get()):
+                and not _mcp_auth._current_write_scope_explicit.get()
+                and "graphs:write" in have):
             # Mirror of the REST `_require_scope` malformed-row refusal (#17317):
             # an unbound write + asymmetric read scope must never write.
             raise AuthorizationError(

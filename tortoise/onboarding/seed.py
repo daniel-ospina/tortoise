@@ -39,6 +39,7 @@ from ..entity_identity import (
     AmbiguousEntityName,
     display_holder_ids,
     name_key_space_same_entity,
+    name_space_row_ok,
     record_non_folded,
 )
 
@@ -244,10 +245,15 @@ def find_subject_by_name(handle: Any, name: str) -> dict[str, Any] | None:
     for row in rows:
         raw = row[0]
         if isinstance(raw, dict):
-            props.append(dict(raw))
+            _props = dict(raw)
         else:
             existing = getattr(raw, "properties", None)
-            props.append(dict(existing) if isinstance(existing, dict) else {})
+            _props = dict(existing) if isinstance(existing, dict) else {}
+        if not name_space_row_ok(
+                _props.get("name"), _props.get("canonical_name"),
+                _props.get("aliases"), name):
+            continue
+        props.append(_props)
     # ⛔ Collapse merged-away carriers BEFORE the 1-vs-2 decision (#12120): one
     # entity reached through two rows (a non-destructive merge) is ONE holder,
     # which is the answer `create_subject_anchor` gives. Without it a re-seed of an org

@@ -218,7 +218,20 @@ _PEER_ADDRESS_PROPS: dict[str, tuple[str, ...]] = {
 }
 _VALID_PEER_ID_PROPS = frozenset({"id", "eventId", "url"})
 
+#: The pre-#17487 fold's non-word split, kept ONLY by
+#: :func:`_pre_17487_fold` to recognise a stored ``canonical_name`` that an older
+#: release wrote with the lossy fold (#17487).
 _NON_ALNUM = re.compile(r"[^\w]+", re.UNICODE)
+
+#: Benign spelling separators — punctuation that carries NO identity and folds
+#: to a space. This is the complement of the identity-bearing set (#17487):
+#: ``+``, ``#``, ``%``, ``$``, ``*``, ``=``, ``~``, ``^``, a leading ``.`` and an
+#: edge ``-``/``+`` stay in the key so ``C++`` / ``C#`` / ``C``, ``.NET`` /
+#: ``NET``, ``A-`` / ``A`` and ``50%`` / ``50`` cannot collide.
+_BENIGN_SEPARATORS = frozenset("_\\/,;:|&'\"()[]{}<>@!?")
+#: Hyphens/dashes: a separator BETWEEN tokens (``a-b`` == ``a b``), preserved at
+#: an edge beside a word char so ``A-`` differs from ``A``.
+_DASHES = frozenset("-\u2013\u2014\u2212")
 
 #: A leading article at a WORD boundary (space or the underscore that stands for
 #: internal whitespace) — never a bare prefix, so `a-b`/`the-owner` keep their
@@ -264,23 +277,41 @@ def normalize_entity_name(name: object) -> str:
     ``entity_identity._NAME_PROPERTIES`` already treats as an addressable name
     key, and the slot the #783 plan §4.1 names for exactly this purpose).
 
-    The fold is: NFKC → casefold → drop a leading article → replace every
-    non-word run with a space → collapse whitespace. It is deliberately
-    conservative. It does NOT strip legal suffixes or honorifics, and it does NOT
-    expand initials: the #2730 brief (§6.7) requires those to read the per-kind
-    surface forms from ``ontology.kindDefs.<kind>.synonyms`` rather than carry a
-    competing list here — a second source of truth for one value is the defect
-    that decision refuses.
+    The fold is: NFKC → casefold → drop a leading article → fold benign
+    separators to a space → collapse whitespace, **preserving identity-bearing
+    punctuation**. It is deliberately conservative. It does NOT strip legal
+    suffixes or honorifics, and it does NOT expand initials: the #2730 brief
+    (§6.7) requires those to read the per-kind surface forms from
+    ``ontology.kindDefs.<kind>.synonyms`` rather than carry a competing list here
+    — a second source of truth for one value is the defect that decision refuses.
 
-    An input that folds to nothing (``"the"``, ``"..."``) returns its casefolded
-    punctuation-collapsed form instead of ``""``, so an empty key can never match
-    every entity in the graph.
+    ⛔ IDENTITY-BEARING PUNCTUATION IS KEPT (#17487). The pre-#17487 fold replaced
+    every non-word RUN with a space, so ``C++``, ``C#`` and ``C`` all folded to
+    ``c`` (likewise ``.NET``/``NET``, ``50%``/``50``, ``A-``/``A``) — a capture
+    holding one collider bound the other, and the dedupe scan reported the pair as
+    ``exact``/``auto_mergeable``. Only :data:`_BENIGN_SEPARATORS`, the dashes
+    between tokens, a period AFTER a word char (``node.js``, ``Inc.``), and a
+    LEADING ``#`` before a word token (the ``#12295`` reference class, DROPPED
+    rather than spaced) are folded away; every other non-word character stays in
+    the key. Benign spelling variants (``plan-doc`` /
+    ``plan doc`` / ``the plan doc``, ``daniel-ospina/agent-infra`` /
+    ``daniel ospina agent infra``, ``#12295`` / ``12295``) still fold together.
+
+    A name with no word characters at all (``"..."``, ``"!!!"``, ``"#"``) keeps
+    its whitespace-collapsed casefolded form instead of folding to ``""`` — so an
+    empty key can never match every entity in the graph — and the fold never
+    collapses two different symbol-only names (:func:`key_of` / the tests pin
+    ``"#"``, ``"###"`` and ``"#!!!"`` stay distinct). Whitespace-only input is
+    the only empty result.
     """
     raw = "" if name is None else str(name)
     # `.strip()` first: the article anchor is `^`, so a padded name ("  The Owner")
     # would otherwise keep its article and fold differently from the same name
-    # written unpadded.
-    folded = unicodedata.normalize("NFKC", raw).casefold().strip()
+    # written unpadded. Typographic apostrophes fold to ASCII first (#16812), so
+    # they land in the same benign-separator branch as `'` instead of surviving as
+    # an identity-bearing symbol.
+    folded = unicodedata.normalize(
+        "NFKC", raw.translate(_SPELLING_APOSTROPHES)).casefold().strip()
     # ⛔ THE ARTICLE IS A WORD, NOT A PREFIX (#12047 round-4 finding 5). The fold
     # used to split on every punctuation run and then drop a leading
     # ``the``/``an``/``a`` TOKEN — so ``normalize("a-b")`` was ``"b"``, a
@@ -294,14 +325,112 @@ def normalize_entity_name(name: object) -> str:
         stripped = _LEADING_ARTICLE.sub("", folded, count=1)
         if stripped == folded:
             break
+        # The article lookahead does not consume its separating space; strip it
+        # so a following leading `#` is still seen as leading ("the #12295").
+        folded = stripped.strip()
+    # A LEADING `#` marks a numeric reference (`#12295` == `12295`, the #11901
+    # hash-dropped class) and is identity-free ONLY when a word token follows it —
+    # a bare `#` / `###` / `#!!!` keeps its symbol so the key is never empty.
+    pre_hash = folded
+    if folded.startswith("#"):
+        after_hash = folded.lstrip("#")
+        if after_hash and (after_hash[0].isalnum() or after_hash[0] == "_"):
+            folded = after_hash
+    out: list[str] = []
+    last = len(folded) - 1
+    for index, char in enumerate(folded):
+        if char.isspace() or char in _BENIGN_SEPARATORS:
+            out.append(" ")
+        elif char in _DASHES:
+            at_edge = index == 0 or index == last
+            beside_word = (
+                (index > 0 and folded[index - 1].isalnum())
+                or (index < last and folded[index + 1].isalnum())
+            )
+            out.append(char if (at_edge and beside_word) else " ")
+        elif char == ".":
+            # A period AFTER a word char is a separator or an abbreviation period
+            # (`node.js`, `Acme, Inc.`); a leading dot (`.NET`) is identity.
+            after_word = index > 0 and (folded[index - 1].isalnum()
+                                        or folded[index - 1] == "_")
+            out.append(" " if after_word else char)
+        else:
+            out.append(char)
+    out_text = _WHITESPACE.sub(" ", "".join(out)).strip()
+    if out_text and any(ch.isalnum() or ch == "_" for ch in out_text):
+        return out_text
+    if out_text:
+        # Symbol-only output (no word char): keep the original symbol-only
+        # surface (whitespace-collapsed) so `#!!!` and `#` stay distinct and
+        # nothing reduces to a bare separator.
+        return _WHITESPACE.sub(" ", pre_hash).strip() or out_text
+    # Everything folded away (whitespace-only input). Keep a stable, non-empty
+    # key rather than a value that would collide with every other such name.
+    return " ".join(t for t in re.split(r"\s+", folded.strip()) if t) or folded.strip()
+
+
+def _pre_17487_fold(name: object) -> str:
+    """The pre-#17487 fold, used ONLY to recognise a stale stored ``canonical_name``.
+
+    An older release wrote ``canonical_name`` with :func:`normalize_entity_name` as
+    it was before #17487 — every non-word run became a space, so ``C++`` was stored
+    as ``c``. Re-folding ``c`` cannot recover the destroyed punctuation, so a row
+    whose stored key equals THIS fold of its name is read with the current fold of
+    its name (:func:`_stored_or_name_fold`). Never a comparison key.
+    """
+    raw = "" if name is None else str(name)
+    folded = unicodedata.normalize("NFKC", raw).casefold().strip()
+    while True:
+        stripped = _LEADING_ARTICLE.sub("", folded, count=1)
+        if stripped == folded:
+            break
         folded = stripped
     tokens = [t for t in _NON_ALNUM.split(folded.replace("_", " ")) if t]
     out = " ".join(tokens)
     if out:
         return out
-    # Everything was punctuation. Keep a stable, non-empty key rather than a
-    # value that would collide with every other punctuation-only name.
     return " ".join(t for t in re.split(r"\s+", folded.strip()) if t) or folded.strip()
+
+
+def _is_stale_canonical_name(name: object, canonical: object) -> bool:
+    """Was ``canonical`` written by the pre-#17487 fold of ``name`` (#17487)?
+
+    True only when the STORED key equals :func:`_pre_17487_fold` of the name AND
+    the current fold differs — i.e. the stored key lost identity-bearing
+    punctuation the current fold keeps (``C++`` stored as ``c``). A stored key
+    that already equals the current fold is never stale; a caller-supplied key
+    that is not the legacy value is not stale either.
+    """
+    if not canonical:
+        return False
+    canon = str(canonical)
+    current = normalize_entity_name(name)
+    if canon == current:
+        return False
+    return canon == _pre_17487_fold(name)
+
+
+def _stored_or_name_fold(name: object, canonical: object) -> str:
+    """Comparison key for a stored ``:Object``/``:Subject`` row (#17487).
+
+    * no stored key → the name's fold;
+    * the stored key already IS the current fold → return it unchanged (the fold
+      is not idempotent for an article+separator name, so re-folding ``"a b"``
+      would drop the article again and read ``"a-b"`` as ``"b"`` — ``#12047``);
+    * the stored key is the pre-#17487 fold → the name's current fold (the lossy
+      fold destroyed identity-bearing punctuation: ``C++`` stored as ``c``);
+    * otherwise a caller-supplied key → folded (the pre-#12047 shape is repaired
+      by re-folding, as before).
+    """
+    current = normalize_entity_name(name)
+    canon = "" if canonical is None else str(canonical)
+    if not canon:
+        return current
+    if canon == current:
+        return canon
+    if _is_stale_canonical_name(name, canon):
+        return current
+    return normalize_entity_name(canon)
 
 
 def _spelling_equivalence_key(name: object) -> str:
@@ -330,9 +459,10 @@ def _mutually_equivalent_spellings(a: dict, b: dict) -> bool:
     Distinguishes a 3+ spelling cluster (``plan_doc`` / ``plan-doc`` /
     ``the plan doc`` — where tied targets are themselves duplicates of one
     entity) from genuinely competing entities (fuzzy/semantic rivals such as
-    ``Acme Hardware`` vs ``Acme Software``, destructive fold collisions like
-    ``C++`` vs ``C#``, conflicting declared kinds, or pairs a reviewer already
-    rejected).
+    ``Acme Hardware`` vs ``Acme Software``, conflicting declared kinds, carriers
+    whose equal folds are spelled with separators the spelling key distinguishes,
+    or pairs a reviewer already rejected). ``C++`` / ``C#`` / ``C`` no longer
+    reach this check: ``#17487`` tightened the fold so they have distinct keys.
     """
     if a["id"] == b["id"]:
         return True
@@ -581,7 +711,7 @@ def _read_entities(
             continue
         if not _entity_visible(node_id, vis):
             continue
-        folded = normalize_entity_name(canonical or name)
+        folded = _stored_or_name_fold(name, canonical)
         probe = {
             "id": str(node_id),
             "externalIds": raw_external_ids,
@@ -860,9 +990,9 @@ def entity_candidates(graph, *, limit: int | None = 50,
         #: (up to ~12: ``E``, ``B``, ``P``, one ``T`` per token, 8 ``S`` bands), and
         #: a pair's ROW is identical in every one of them — `fuzzy_sim`, `sem_sim`,
         #: `kind_mismatch` and the survivor/candidate assignment are pure functions
-        #: of the pair. ``settled`` stays per block so a candidate that collides
-        #: with TWO genuinely distinct carriers (e.g. the ``E``-fold residual
-        #: ``C++`` / ``C#`` / ``C``) still sees both carriers across blocks and
+        #: of the pair. ``settled`` stays per block so a candidate that ties
+        #: with TWO genuinely distinct carriers (e.g. two kind-conflicting rows
+        #: sharing a folded name) still sees both carriers across blocks and
         #: surfaces as ``ambiguous`` / ``tied_with`` rather than silently merging
         #: (#2730 §6.7). Meanwhile, the ``best`` reduction below collapses tied
         #: survivors that are *mutually equivalent spelling variants* of ONE entity
@@ -1035,9 +1165,9 @@ def entity_candidates(graph, *, limit: int | None = 50,
             # #16607) onto their canonical survivor (oldest createdAt, then id),
             # while preserving `ambiguous` / `tied_with` whenever two tied
             # survivors are genuinely distinct entities (fuzzy/semantic rivals,
-            # destructive fold collisions such as C++/C#/C, two distinct external
-            # targets linked only through a multi-handle candidate, conflicting
-            # declared kinds, or previously rejected pairs).
+            # two distinct external targets linked only through a multi-handle
+            # candidate, conflicting declared kinds, or previously rejected
+            # pairs).
             clusters: list[list[dict]] = []
             for p in tied_rows:
                 p_ent = by_id.get(p["existing_id"])
@@ -1131,7 +1261,8 @@ def follow_resolved_from(graph, label: str, node_id: str) -> str:
 
 
 def find_live_holder(
-    graph, label: str, folded: str, *, visible_ids: object = None,
+    graph, label: str, folded: str, *, legacy: str | None = None,
+    visible_ids: object = None,
 ) -> list[tuple[str, str]]:
     """Live ``label`` entities matching ``folded`` — as ``(id, rung)`` pairs.
 
@@ -1139,6 +1270,13 @@ def find_live_holder(
     ``canonical_name`` and ``"alias"`` when it was recorded by an approved merge
     (``aliases[]``). Both resolve deterministically; the caller reports which
     rung fired.
+
+    ``legacy`` is the pre-#17487 fold spelling of the name being resolved. When
+    supplied, the query also matches a stored ``canonical_name`` equal to it and
+    post-filters every hit against the row's CURRENT fold
+    (:func:`_stored_or_name_fold`), so a legacy row is found for its current-fold
+    variant and never for a different entity (``C`` must not match a legacy
+    ``C++`` stored as ``c``).
 
     ⛔ A merged-away carrier is followed to its survivor **before**
     de-duplication (review F8). The candidate keeps its own ``canonical_name``
@@ -1160,26 +1298,22 @@ def find_live_holder(
     if vis is not None and len(vis) == 0:
         return []
     try:
-        if vis is None:
-            rows = graph.query(
-                f"MATCH (n:{label}) "
-                "WHERE n.id IS NOT NULL "
-                f"AND {_terminal_entity_predicate(label)} "
-                "AND (n.canonical_name = $k OR "
-                "     (typeof(n.aliases) = 'List' AND $k IN n.aliases)) "
-                "RETURN n.id, (n.canonical_name = $k)",
-                params={"k": folded},
-            ).result_set
-        else:
-            rows = graph.query(
-                f"MATCH (n:{label}) "
-                "WHERE n.id IS NOT NULL "
-                f"AND {_terminal_entity_predicate(label)} "
-                "AND (n.canonical_name = $k OR "
-                "     (typeof(n.aliases) = 'List' AND $k IN n.aliases)) "
-                "RETURN n.id, (n.canonical_name = $k), n.aliases, n.aliasSources",
-                params={"k": folded},
-            ).result_set
+        legacy_clause = "n.canonical_name = $l OR " if legacy else ""
+        params: dict = {"k": folded}
+        if legacy:
+            params["l"] = legacy
+        rows = graph.query(
+            f"MATCH (n:{label}) "
+            "WHERE n.id IS NOT NULL "
+            f"AND {_terminal_entity_predicate(label)} "
+            "AND (n.canonical_name = $k OR "
+            f"     {legacy_clause}"
+            "     (typeof(n.aliases) = 'List' AND $k IN n.aliases)) "
+            "RETURN n.id, n.name, n.canonical_name, "
+            "       (typeof(n.aliases) = 'List' AND $k IN n.aliases), "
+            "       n.aliases, n.aliasSources",
+            params=params,
+        ).result_set
     except Exception as exc:
         raise EntityScanUnavailable(
             f"entity resolution could not read :{label} — refusing to guess "
@@ -1187,8 +1321,20 @@ def find_live_holder(
     out: list[tuple[str, str]] = []
     seen: set[str] = set()
     for row in rows:
-        node_id, is_canonical = row[0], row[1]
+        node_id = row[0] if row else None
+        node_name = row[1] if row and len(row) > 1 else None
+        node_canonical = row[2] if row and len(row) > 2 else None
+        alias_hit = row[3] if row and len(row) > 3 else False
+        aliases = row[4] if row and len(row) > 4 else None
+        alias_sources = row[5] if row and len(row) > 5 else None
         if not node_id or not _entity_visible(node_id, vis):
+            continue
+        # #17487: the legacy key matched only because the old fold destroyed
+        # identity-bearing punctuation (`C++` stored as `c`). The row's CURRENT
+        # fold is the truth, so a request for `C` is not this row and a request
+        # for `c++` is (the `legacy` arm above is what finds it).
+        exact = _stored_or_name_fold(node_name, node_canonical) == folded
+        if not exact and not alias_hit:
             continue
         resolved = follow_resolved_from(graph, label, str(node_id))
         if resolved in seen:
@@ -1196,9 +1342,7 @@ def find_live_holder(
         if vis is not None:
             if not _entity_visible(resolved, vis):
                 continue
-            if not is_canonical:
-                aliases = row[2] if len(row) > 2 else None
-                alias_sources = row[3] if len(row) > 3 else None
+            if not exact:
                 source_map = alias_source_map(alias_sources)
                 matched = [
                     a for a in (aliases if isinstance(aliases, (list, tuple)) else [])
@@ -1212,9 +1356,8 @@ def find_live_holder(
                 ):
                     continue
         seen.add(resolved)
-        out.append((resolved, "exact" if is_canonical else "alias"))
+        out.append((resolved, "exact" if exact else "alias"))
     return out
-
 
 def resolve_entity_name(graph, label: str, name: str, *,
                         include_semantic: bool = False,
@@ -1262,11 +1405,10 @@ def resolve_entity_name(graph, label: str, name: str, *,
                     "similarity": 1.0, "requires_review": True,
                     "candidates": [ent["id"] for ent in ext_matches]}
 
-    holders = (
-        find_live_holder(graph, label, folded)
-        if vis is None
-        else find_live_holder(graph, label, folded, visible_ids=vis)
-    )
+    holders = find_live_holder(
+        graph, label, folded,
+        legacy=_pre_17487_fold(name),
+        visible_ids=vis)
     if len(holders) == 1:
         entity_id, rung = holders[0]
         return {"name": name, "folded": folded, "label": label,
@@ -2018,7 +2160,7 @@ def apply_entity_merge(sdk, candidate_id: str, survivor_id: str, *,
             f"never-merge guard refuses merging {candidate_id!r} into "
             f"{survivor_id!r} — a reviewer recorded these as distinct "
             "(Keep Separate / Unmerge)")
-    folded = normalize_entity_name(candidate_canonical or candidate_name)
+    folded = _stored_or_name_fold(candidate_name, candidate_canonical)
     # The candidate's own aliases travel with it: a group that already folded
     # `the team` into THIS node keeps that spelling after the node itself is
     # folded, so `entity_verdict`'s alias escape (and the by-name resolver's
@@ -2280,11 +2422,13 @@ def apply_entity_merge(sdk, candidate_id: str, survivor_id: str, *,
     if len(history) > _MAX_MERGE_HISTORY:
         history = history[-_MAX_MERGE_HISTORY:]
 
-    # The survivor's folded key is only FILLED, never rewritten: a caller may
-    # have supplied its own `canonical_name` (`_with_folded_entity_name`
-    # setdefaults), and a merge has no business overwriting what the caller
-    # wrote. Its absence is the only case this write repairs.
-    if not survivor_canonical:
+    # The survivor's folded key is only FILLED or REPAIRED when stale: a caller
+    # may have supplied its own `canonical_name` (`_with_folded_entity_name`
+    # setdefaults), and a merge has no business overwriting that. But a key left
+    # by the pre-#17487 lossy fold (`C++` stored as `c`) is not a caller
+    # spelling — repair it so the collision is not preserved forever (#17487).
+    if not survivor_canonical or _is_stale_canonical_name(
+            survivor_name, survivor_canonical):
         sdk.update_knowledge(survivor_id,
                           canonical_name=normalize_entity_name(survivor_name))
     survivor_props: dict = {
@@ -2319,20 +2463,22 @@ def apply_entity_merge(sdk, candidate_id: str, survivor_id: str, *,
         _repoint_entity_edges(
             graph, candidate_label, candidate_id, survivor_id,
             repointed_edges, reverse=False)
-    # ⛔ The candidate's `canonical_name` is only FILLED, never rewritten — the
-    # same rule as the survivor arm above. A caller-supplied value is a real
+    # ⛔ The candidate's `canonical_name` is only FILLED or REPAIRED when stale —
+    # the same rule as the survivor arm above. A caller-supplied value is a real
     # addressable spelling (`_with_folded_entity_name` setdefaults, and
     # `find_live_holder` states that "the candidate keeps its own
-    # canonical_name (its surface form is evidence)"); overwriting it with the
+    # canonical_name (its surface form is evidence)"); overwriting that with the
     # fold deletes a key `resolve_entity_id(name_props=...)` answered for, which
-    # is exactly what a NON-destructive merge must not do.
+    # is exactly what a NON-destructive merge must not do. A stale pre-#17487 key
+    # is not a caller spelling and IS rewritten (#17487).
     _candidate_props: dict = {
         "resolved_from": survivor_id,
         "dedup_reviewed": "merge",
         "reviewed": True,
         _MERGE_RECEIPT_PROP: _encode_json_scalar(receipt),
     }
-    if not candidate_canonical:
+    if not candidate_canonical or _is_stale_canonical_name(
+            candidate_name, candidate_canonical):
         _candidate_props["canonical_name"] = folded
     # ⛔ Path-shortening runs BEFORE the candidate is retired, and the order is
     # load-bearing: `update_entity` is a heavy call (per-node sanitize + money/

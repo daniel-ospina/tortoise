@@ -746,6 +746,39 @@ class TestThe12120NameKeySpaceHelper:
         finally:
             sdk.close()
 
+    def test_a_stale_canonical_collider_is_dropped_by_the_row_filter(
+            self, sdk_factory):
+        """#17487: the clause alone matches a stale canonical; the reader filter
+        drops the different entity in both directions."""
+        from tortoise.entity_identity import (
+            name_key_space_same_entity,
+            name_space_row_ok,
+        )
+
+        sdk = sdk_factory()
+        try:
+            g = sdk._get_proj().g
+            g.query(
+                "CREATE (a:Object {id:'legacy-cpp', name:'C++', "
+                "canonical_name:'c', objectKind:'other', status:'live'}) "
+                "CREATE (b:Object {id:'c-lang', name:'C', "
+                "canonical_name:'c', objectKind:'other', status:'live'})")
+
+            def holders(name):
+                clause, params = name_key_space_same_entity("o", name)
+                rows = g.query(
+                    f"MATCH (o:Object) WHERE {clause} "
+                    "RETURN o.name, o.canonical_name, o.aliases",
+                    params=params).result_set
+                return sorted(
+                    r[0] for r in rows
+                    if r and name_space_row_ok(r[0], r[1], r[2], name))
+
+            assert holders("C") == ["C"]
+            assert holders("c++") == ["C++"]
+        finally:
+            sdk.close()
+
 
 class TestThe12244ANonStringHolderIsNotAnswered:
     """A NON-STRING holder id is not answered, so it cannot name a STRING TWIN.
