@@ -876,6 +876,7 @@ _COMPARISON = (
     r"at (?:least|most))\b)"
 )
 _TRAILING_DURATION = re.compile(rf"(?<!\w){_QUANTITY}\s*{_DURATION_UNIT}$")
+_TRAILING_RATE = re.compile(rf"(?<!\w){_QUANTITY}\s*{_RATE_UNIT}$")
 _WINDOW_QUALIFIER = re.compile(
     r"\b(?:with|by|for|per|every|at|of|in|over|under|within|after|before|since|"
     r"between|above|below|than)\b"
@@ -893,20 +894,13 @@ def _is_indicator_reading(norm: str, index: RawSourceIndex) -> bool:
     ):
         return True
 
-    for match in re.finditer(rf"(?<!\w){_QUANTITY}\s*{_RATE_UNIT}(?!\w)", norm):
-        prefix = norm[: match.start()].strip()
-        suffix = norm[match.end() :].strip()
-        if (
-            any(c.isalpha() for c in prefix)
-            and not re.search(rf"{_COMPARISON}$", prefix)
-            and (
-                not suffix
-                or re.match(
-                    r"^(?:in|on|during|since|after|before|yesterday|today|this|last)\b",
-                    suffix,
-                )
-            )
-        ):
+    # Match trailing rate/ratio readings only; embedded numeric qualifiers in
+    # compound KPI names (e.g. "24/7 on-call coverage") and mid-string
+    # temporal tails are outside this syntactic gate.
+    rate = _TRAILING_RATE.search(norm)
+    if rate:
+        prefix = norm[: rate.start()].strip()
+        if any(c.isalpha() for c in prefix) and not re.search(rf"{_COMPARISON}$", prefix):
             return True
 
     duration = _TRAILING_DURATION.search(norm)

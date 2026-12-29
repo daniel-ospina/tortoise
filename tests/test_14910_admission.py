@@ -853,7 +853,7 @@ def test_admission_demotes_session_placeholders_and_indicator_readings():
         "Last 7 days": "core:indicator", "Past 24 hours": "core:indicator",
         "30 days": "core:indicator", "MTTR 2 hours": "core:indicator",
         "Median wait 45 seconds": "core:indicator",
-        "Churn hit 4.2% in Q3": "core:indicator",
+        "Churn hit 4.2%": "core:indicator",
     }
     real = {
         "User Research": "core:team", "Atlas background worker": "core:role",
