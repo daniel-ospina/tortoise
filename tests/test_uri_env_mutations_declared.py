@@ -141,9 +141,11 @@ DELIBERATE_URI_MUTATIONS: dict[str, list[str]] = {
     # `via="path"`). DELIBERATE_URI intent: the fake IS the subject, so a real URI
     # would defeat the assertion rather than exercise anything; `monkeypatch`-scoped,
     # so no lane state leaks.
+    # Doctor also clears the ambient URI so its offline bare-graph check
+    # exercises the explicit --db input and fails if it attempts a probe.
     "test_15138_graph_topology.py": [
         r'monkeypatch\.setenv\(\s*"TORTOISE_DB_URI",\s*"redis://localhost:6379/0"',
-        r'monkeypatch\.delenv\(\s*"TORTOISE_DB_URI"',
+        r'^monkeypatch\.delenv\("TORTOISE_DB_URI", raising=False\)$',
     ],
 
     # #14919: the two TestClient FIXTURES force the embedded lane — the delenv IS the
@@ -2039,33 +2041,30 @@ DELIBERATE_URI_MUTATIONS: dict[str, list[str]] = {
         r'monkeypatch\.delenv\(\s*"TORTOISE_DB_URI"',
         r'monkeypatch\.setenv\(\s*"TORTOISE_DB_URI",\s*"bolt://user:pw@host:6379"\)',
     ],
-    # #17645 (main-red triage while the guard is touched here):
-    # `test_15138_graph_topology.py:1496` forces the embedded lane so the doctor
-    # probe cannot dial an ambient URI (DELIBERATE_EMBEDDED_LANE, monkeypatch-scoped).
-    # `test_17200_structural_tests_relationship.py:505` forces embedded for a
-    # tmp_path store (DELIBERATE_EMBEDDED_LANE, monkeypatch-scoped).
-    # `test_17317_asymmetric_enforcement.py` (331, 1331, 1742) forces embedded for
-    # tmp_path registry DBs (DELIBERATE_EMBEDDED_LANE, monkeypatch-scoped).
-    # `test_17486_messy_files_and_transcripts.py:363` forces embedded for the
-    # TestClient fixture's tmp store (DELIBERATE_EMBEDDED_LANE, monkeypatch-scoped).
-    # `test_17570_update_knowledge_projection_sync.py` (1325, 1329) sets URI
-    # values to compare mutation-clock scope canonicalization (DELIBERATE_URI).
-    # `test_extractor_v4_s4_stage_claims.py:101` forces embedded for the in-memory
-    # extractor fixture (DELIBERATE_EMBEDDED_LANE, monkeypatch-scoped).
+    # DELIBERATE_EMBEDDED_LANE: keep the cache-denial graph and its journal
+    # together in tmp_path while validating mixed batch writes.
     "test_17200_structural_tests_relationship.py": [
-        r'monkeypatch\.delenv\(\s*"TORTOISE_DB_URI"',
+        r'^monkeypatch\.delenv\("TORTOISE_DB_URI", raising=False\)$',
     ],
+    # DELIBERATE_EMBEDDED_LANE: The MCP client and both REST and MCP key checks must see
+    # the default graph in their own temporary registries.
     "test_17317_asymmetric_enforcement.py": [
-        r'monkeypatch\.delenv\(\s*"TORTOISE_DB_URI"',
+        r'^monkeypatch\.delenv\("TORTOISE_DB_URI", raising=False\)$',
     ],
+    # DELIBERATE_EMBEDDED_LANE: The upload TestClient pairs a fake control plane with a
+    # temporary upload.db.
     "test_17486_messy_files_and_transcripts.py": [
-        r'monkeypatch\.delenv\(\s*"TORTOISE_DB_URI"',
+        r'^monkeypatch\.delenv\("TORTOISE_DB_URI", raising=False\)$',
     ],
+    # DELIBERATE_URI: Compare the mutation clock for a URI path and an explicit graph name
+    # with different host casing.
     "test_17570_update_knowledge_projection_sync.py": [
         r'monkeypatch\.setenv\(\s*$',
     ],
+    # DELIBERATE_EMBEDDED_LANE: The source-quote check clears both remote endpoints while
+    # running the mock extractor locally.
     "test_extractor_v4_s4_stage_claims.py": [
-        r'monkeypatch\.delenv\(\s*"TORTOISE_DB_URI"',
+        r'^monkeypatch\.delenv\("TORTOISE_DB_URI", raising=False\)$',
     ],
 }
 
@@ -2200,11 +2199,20 @@ def _exempt_stems() -> frozenset[str]:
     test_markers/test_derived_names and conftest's TORTOISE_TEST_NO_REDIRECT
     export). Normalized to stems so the DOCUMENTED carve-out exemption
     actually fires (#2084 exemption decision — see the module docstring)."""
-    from tests._embedded import TEST_NO_REDIRECT_STEMS
+    # The required test-isolation job has only Python's standard library.
+    # Read the same literal without importing pytest and the SDK. Unpacking
+    # requires exactly one definition, so a missing registry fails the job.
+    tree = ast.parse((_TESTS_ROOT / "_embedded.py").read_text(encoding="utf-8"))
+    (registry,) = [
+        node.value
+        for node in tree.body
+        if isinstance(node, ast.AnnAssign)
+        and isinstance(node.target, ast.Name)
+        and node.target.id == "TEST_NO_REDIRECT_STEMS"
+    ]
     return frozenset(
-        name[:-3] if name.endswith(".py") else name
-        for name in _EXEMPT_FROM_ENV_MUTATION_GUARD) | frozenset(
-            TEST_NO_REDIRECT_STEMS)
+        name.removesuffix(".py") for name in _EXEMPT_FROM_ENV_MUTATION_GUARD
+    ) | frozenset(ast.literal_eval(registry))
 
 
 def _exempt_paths() -> frozenset[Path]:
@@ -2312,10 +2320,43 @@ def test_uri_env_mutations_declared():
     for fname, lineno, line in _uri_mutation_sites():
         if not _is_declared(fname, line):
             undeclared.append(f"{fname}:{lineno}: {line}")
-    assert not undeclared, (
-        "undeclared TORTOISE_DB_URI mutation(s) — triage into "
-        "DELIBERATE_URI_MUTATIONS (DELIBERATE_URI or "
-        "DELIBERATE_EMBEDDED_LANE):\n" + "\n".join(undeclared))
+    if undeclared:
+        raise AssertionError(
+            "undeclared TORTOISE_DB_URI mutation(s) — triage into "
+            "DELIBERATE_URI_MUTATIONS (DELIBERATE_URI or "
+            "DELIBERATE_EMBEDDED_LANE):\n" + "\n".join(undeclared)
+        )
+
+
+def test_landing_rejects_undeclared_uri_mutation(tmp_path):
+    """Exercise the required test-isolation job in a checkout without dependencies."""
+    import os
+    import shutil
+    import subprocess
+
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    subprocess.run(["git", "init", "-q"], cwd=tmp_path, env=env, check=True)
+    script = ".ci-checks/check-test-isolation.sh"
+    for rel in (script, "tests/_embedded.py", f"tests/{Path(__file__).name}"):
+        target = tmp_path / rel
+        target.parent.mkdir(exist_ok=True)
+        shutil.copyfile(_REPO_ROOT / rel, target)
+
+    def check():
+        return subprocess.run(
+            ["bash", script], cwd=tmp_path, env=env, capture_output=True, text=True
+        )
+
+    nested = tmp_path / "tests/nested"
+    nested.mkdir()
+    module = nested / "test_new.py"
+    module.write_text('monkeypatch.delenv("OTHER_KEY", raising=False)\n')
+    clean = check()
+    assert clean.returncode == 0, clean.stdout + clean.stderr
+    module.write_text('monkeypatch.delenv("TORTOISE_DB_URI", raising=False)\n')
+    rejected = check()
+    assert rejected.returncode != 0
+    assert "nested/test_new.py:1:" in rejected.stdout + rejected.stderr
 
 
 def test_uri_mutations_declared_files_exist():
@@ -4663,3 +4704,7 @@ def test_empty_default_uri_census_is_registered_on_every_surface_it_covers():
         f"{len(blind)} census-covered file(s) do NOT run {guard} on a change "
         "to them — the census would be blind to a dead-default read it covers "
         "(#3094):\n  " + "\n  ".join(blind))
+
+
+if __name__ == "__main__":
+    test_uri_env_mutations_declared()
