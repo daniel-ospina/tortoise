@@ -8833,6 +8833,42 @@ def test_gap_retry_pruned_conflict_cannot_veto_a_valid_addition(
     assert [op["op_type"] for op in out["payload"]["operators"]] == ["IMPL"]
 
 
+def test_gap_retry_pruned_mitigation_cannot_veto_a_valid_addition(gap_model):
+    from tortoise.extractor_v2 import extract_session_v2
+
+    retry = json.loads(_gap_points(_GAP_HEAD, _GAP_TAIL))
+    retry["operators"] = [{
+        "src": _GAP_BASE, "dst": "Ghost Absent Corp", "op_type": "MITIGATES",
+        "target_edge": {"src": _GAP_BASE, "dst": _GAP_HEAD, "op_type": "coherence"},
+    }]
+    retry["entities"] = [{"name": "Ghost Absent Corp", "kind": "unclassified"}]
+    out = extract_session_v2(gap_model(json.dumps(retry)), _GAP_CONV)
+    assert out["stats"]["partial_gap_fill"]["partial_retry"] == "recovered"
+    assert out["error_census"] == {}
+    assert {p["content"] for p in out["embed_list"]["points"]} == {
+        _GAP_BASE, _GAP_HEAD, _GAP_TAIL}
+    assert not out["payload"]["operators"]
+
+
+def test_gap_retry_strips_absent_references_from_s2_without_classify_later(gap_model):
+    from tortoise.commit_schema import validate_payload_dict
+    from tortoise.extractor_v2 import extract_session_v2
+
+    base = json.loads(_gap_points(_GAP_BASE))
+    base["points"][0]["about_entities"] = ["the launch plan"]
+    retry = json.loads(_gap_points(_GAP_HEAD, _GAP_TAIL))
+    retry["entities"] = [{"name": "the launch plan", "kind": "unclassified"}]
+    out = extract_session_v2(gap_model(json.dumps(retry), s2=json.dumps(base)), _GAP_CONV)
+    assert out["stats"]["partial_gap_fill"]["partial_retry"] == "recovered"
+    assert out["error_census"] == {}
+    assert all(e.get("name") != "the launch plan"
+               for e in out["embed_list"].get("entities") or [])
+    result, _ = validate_payload_dict(out["payload"])
+    assert result.ok, result.errors
+    assert all("the launch plan" not in (p.get("about_entities") or [])
+               for p in out["payload"].get("points") or [])
+
+
 def test_gap_retry_accepts_a_grounded_entity(gap_model):
     from tortoise.extractor_v2 import extract_session_v2
 
@@ -9417,9 +9453,7 @@ def test_gap_retry_suffix_fold_resolves_hard_cut_before_number_safe_span(gap_mod
     {"op_type": "BOGUS", "src": _GAP_BASE, "dst": _GAP_HEAD},
     {"op_type": "IMPL", "src": _GAP_BASE, "dst": "absent"},
     {"op_type": "MITIGATES", "src": _GAP_BASE, "dst": _GAP_HEAD},
-    {"op_type": "MITIGATES", "src": _GAP_BASE, "dst": _GAP_HEAD,
-     "target_edge": {"src": _GAP_HEAD, "dst": _GAP_TAIL, "op_type": "coherence"}},
-], ids=["unknown", "missing-claim", "missing-target", "missing-bridge"])
+], ids=["unknown", "missing-claim", "missing-target"])
 def test_gap_retry_pruning_cannot_hide_malformed_edges(gap_model, op):
     from tortoise.extractor_v2 import extract_session_v2
 

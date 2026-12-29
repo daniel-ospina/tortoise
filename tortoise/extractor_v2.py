@@ -7423,6 +7423,7 @@ def _gap_review_extends(correction: _GapCorrection, retry: dict, head: dict, bas
         if result is not None:
             if result and proposal is None and absent_names:
                 _gap_strip_absent_from(retry, absent_names)
+                _gap_strip_absent_from(base, absent_names)
             return result
 
     prefix_keys = {_merge_key("entities", row) for row in _section_list(prefix, "entities")}
@@ -7440,6 +7441,7 @@ def _gap_review_extends(correction: _GapCorrection, retry: dict, head: dict, bas
         return False
     if absent_names:
         _gap_strip_absent_from(retry, absent_names)
+        _gap_strip_absent_from(base, absent_names)
     return True
 
 
@@ -7617,25 +7619,21 @@ def _gap_operators_supported(base: dict, added: dict, identities: set[tuple], en
                    or ("op", dst, src, other) in identities for other in incompatible)
 
     for op in operators:
-        kept = kept_ops is None or _merge_key("operators", op) in kept_ops
-        kind = op["op_type"].upper()
-        if not kept and kind != "MITIGATES":
+        if kept_ops is not None and _merge_key("operators", op) not in kept_ops:
             continue
-        if kept:
-            src, dst = endpoint(op["src"]), endpoint(op["dst"])
-            if not linked(src, dst):
+        kind = op["op_type"].upper()
+        src, dst = endpoint(op["src"]), endpoint(op["dst"])
+        if not linked(src, dst):
+            return False
+        if kind in ("IMPL", "NAND", "COHERENCE"):
+            if conflicts(src, dst, kind):
                 return False
-            if kind in ("IMPL", "NAND", "COHERENCE"):
-                if conflicts(src, dst, kind):
-                    return False
-                continue
-            if kind != "MITIGATES":
-                return False
+            continue
+        if kind != "MITIGATES":
+            return False
         mechanism, src, dst, refusal = _parse_mitigates_target(op)
         src, dst = endpoint(src), endpoint(dst)
-        if refusal or not linked(src, dst):
-            return False
-        if kept and conflicts(src, dst, mechanism):
+        if refusal or not linked(src, dst) or conflicts(src, dst, mechanism):
             return False
         # S5 may materialize an absent IMPL, but cannot invent coherence.
         carried = {kind for kind in ("IMPL", "COHERENCE")
