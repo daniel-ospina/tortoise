@@ -3192,6 +3192,8 @@ class TestParticipantSlots:
         assert "Check directed endpoint pairs" in guidance
         assert "omit workflow -> serves -> product" in guidance
         assert "managedBy requires a Subject" in guidance
+        assert "Never reverse" in guidance
+        assert "Always reverse" not in guidance
 
     def test_s2_and_s4_templates_teach_slots(self):
         for tmpl in (v2.S2_TMPL, v2.S4_TMPL):

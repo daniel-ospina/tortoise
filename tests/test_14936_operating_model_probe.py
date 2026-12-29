@@ -692,6 +692,16 @@ def test_a_reference_the_writer_refuses_is_not_connectivity():
     assert "Ghost gate" in probe.render("narrative", refused, "synthetic")
 
 
+def test_refused_slot_reports_corrected_spelling_without_changing_emission():
+    entity = {"name": "Acme Corp", "kind": "core:workflow"}
+    ref = dict(entity, confidence=0.2)
+    point = {"content": "Acme Corp will ship the plan", "slots": {"object": [ref]}}
+    emission = {"entities": [entity, dict(entity, name="Acme CORP")], "points": [point]}
+    result = probe.score([], emission, 0.45, menu=MENU)
+    assert result["unbound_refs"] == ["Acme CORP [core:workflow] (confidence does not bind)"]
+    assert ref["name"] == "Acme Corp"
+
+
 def test_event_slot_resolution_uses_bare_kind_without_crediting_an_edge():
     ref = {"name": "Retention", "kind": "product-strategy:workflow", "confidence": 0.9}
     event = {"content": "retention is ninety days", "eventKind": "core:decision",

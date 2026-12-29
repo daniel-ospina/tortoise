@@ -471,7 +471,9 @@ def _bound_slot_keys(item: dict, bucket: str,
                 unbound.append(f"{tag} (kind is not a Subject kind)")
                 continue
             identity, normalized = _slot_identity(name, kind)
-            if normalized not in emitted.get(name, ()):
+            # _clean_slots already required an exact kind for recovered actors.
+            # Explicit references need only the bare kind until the binder runs.
+            if not any(_bare_kind(k) == _bare_kind(kind) for k in emitted.get(name, ())):
                 unbound.append(f"{name} [{normalized}] (slot does not resolve against emitted entities)")
                 continue
             # The binder resolves by label and name, then compares the stored kind.
@@ -579,6 +581,21 @@ def _payload_entities(items: list[dict], *, for_slots: bool = False) -> list[dic
         else:
             entities.setdefault((name, _normalize_kind(kind)), item)
     return list(entities.values())
+
+
+def _reconcile_slot_names(embed_list: dict, slot_entities: list[dict]) -> dict:
+    """Vet participant spellings against the corrected entities, leaving other refs exact."""
+    from tortoise.vet_gate import apply_vet
+
+    carriers = {key: _as_dicts(embed_list.get(key), mapping_ok=False)
+                for key in ("points", "events")}
+    # Vet only slots so the probe still sees the original topic and relation endpoints.
+    slots = {key: [{"slots": item.get("slots")} for item in items]
+             for key, items in carriers.items()}
+    vetted, _ = apply_vet({"entities": slot_entities, **slots}, {})
+    return {**embed_list, **{
+        key: [{**item, **refs} for item, refs in zip(items, vetted[key], strict=True)]
+        for key, items in carriers.items()}}
 
 
 def _payload_items(embed_list: dict, label: str, key: str) -> list[dict]:
@@ -1692,7 +1709,6 @@ def score(rows: list[dict], embed_list: dict, threshold: float, *,
     if menu is None:
         menu = _default_menu()
     index = oracle.kind_index(menu)
-    candidates = _candidates(embed_list)
     # ⛔ the ONE population: nameless entities are dropped and duplicates collapse on
     # `(name, kind)`, so `entity_names` here is the set the writer's Layer 1 sees.
     entity_items = _payload_items(embed_list, "entity", "entities")
@@ -1708,6 +1724,8 @@ def score(rows: list[dict], embed_list: dict, threshold: float, *,
 
     slot_entities = _payload_entities(
         _as_dicts(embed_list.get("entities") or [], mapping_ok=False), for_slots=True)
+    embed_list = _reconcile_slot_names(embed_list, slot_entities)
+    candidates = _candidates(embed_list)
     emitted_slot_keys = _slot_entity_index(
         (_item_name(e), _entity_payload_kind(e)) for e in slot_entities)
     # ⛔ The entities whose kind is a §5 SUBJECT kind. The writer routes their edge

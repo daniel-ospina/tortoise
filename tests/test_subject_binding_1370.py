@@ -942,6 +942,38 @@ class TestCaptureSeam:
         self._check_actor(journal_sdk, monkeypatch, emitted, role, actor,
                           actor if binds else None)
 
+    @pytest.fixture(params=["default", "deferred"])
+    def classification_mode(self, request, monkeypatch):
+        if request.param == "deferred":
+            monkeypatch.setenv("TORTOISE_CLASSIFY_LATER", "1")
+        else:
+            monkeypatch.delenv("TORTOISE_CLASSIFY_LATER", raising=False)
+
+    @pytest.mark.usefixtures("classification_mode")
+    @pytest.mark.parametrize("reverse,slot_on_first", [(False, True), (True, True), (True, False)])
+    @pytest.mark.parametrize("variant", ["Acme-Corp", "Acme–Corp", "Acme—Corp", "Acme/Corp"])
+    def test_explicit_slot_uses_stored_namespace(
+            self, journal_sdk, monkeypatch, variant, reverse, slot_on_first):
+        """The exact reference can come from a different namespace than the final write."""
+        pack = "product-strategy:workflow"
+        emitted = [("Acme Corp", "core:workflow"), (variant, pack)]
+        if reverse:
+            emitted.reverse()
+        name, kind = (emitted[0][0], emitted[-1][1]) if slot_on_first else ("Acme Corp", pack)
+        slots = {"object": [{"name": name, "kind": kind, "confidence": 0.93}]}
+        self._check_actor(journal_sdk, monkeypatch, emitted, "object", kind,
+                          kind if slot_on_first else None, slots=slots)
+
+    @pytest.mark.usefixtures("classification_mode")
+    @pytest.mark.parametrize("variant", ["Acme CORP", "Acme  Corp"])
+    def test_corrected_slot_keeps_explicit_confidence(
+            self, journal_sdk, monkeypatch, variant):
+        kind = "core:workflow"
+        emitted = [("Acme Corp", kind), (variant, kind)]
+        slots = {"object": [{"name": "Acme Corp", "kind": kind, "confidence": 0.83}],
+                 "subject": [{"name": variant, "kind": kind, "confidence": 0.97}]}
+        self._check_actor(journal_sdk, monkeypatch, emitted, "object", kind, kind, slots=slots)
+
     @pytest.mark.parametrize("actor", ["core:workflow", "product-strategy:workflow"])
     @pytest.mark.parametrize("first,last", [
         ("core:workflow", "workflow"),
@@ -955,19 +987,15 @@ class TestCaptureSeam:
         self._check_actor(journal_sdk, monkeypatch, emitted, "object", actor,
                           pack if actor == pack else None)
 
-    @pytest.mark.parametrize("deferred", [False, True])
+    @pytest.mark.usefixtures("classification_mode")
     @pytest.mark.parametrize("reverse", [False, True])
     @pytest.mark.parametrize("variant", [
         "Acme Corp", "Acme-Corp", "Acme–Corp", "Acme—Corp", "Acme−Corp",
         "Acme_Corp", "Acme/Corp", "Acme CORP", "Acme  Corp",
     ])
     def test_explicit_object_confidence_across_spellings(
-            self, journal_sdk, monkeypatch, variant, reverse, deferred):
+            self, journal_sdk, monkeypatch, variant, reverse):
         """An actor alias cannot raise an explicit Object above the binding threshold."""
-        if deferred:
-            monkeypatch.setenv("TORTOISE_CLASSIFY_LATER", "1")
-        else:
-            monkeypatch.delenv("TORTOISE_CLASSIFY_LATER", raising=False)
         kind = "core:workflow"
         emitted = [("Acme Corp", kind), (variant, kind)]
         if reverse:
@@ -1009,6 +1037,7 @@ class TestCaptureSeam:
     def _check_actor(self, journal_sdk, monkeypatch, emitted, role, actor, expected, *,
                      slots=None):
         from tools import operating_model_probe as probe
+        from tortoise.extractor_v2 import build_master_list
 
         sdk, jpath = journal_sdk
         entities = [{"name": name, "kind": kind, "lifecycle": "created"}
@@ -1025,11 +1054,11 @@ class TestCaptureSeam:
         [[pid]] = graph.query("MATCH (p:Point {content:$c}) RETURN p.id",
                               params={"c": content}).result_set
         assert not _edge(sdk, pid)
-        edges = graph.query("MATCH (:Point {id:$p})-[:aboutObject]->(o:Object) "
-                            "RETURN o.objectKind", params={"p": pid}).result_set
+        edges = graph.query("MATCH (:Point {id:$p})-[r:aboutObject]->(o:Object) "
+                            "RETURN o.objectKind, r.confidence", params={"p": pid}).result_set
         # An explicit Object slot can bind only when the target survived
         # the kind-conflict hold and its stored namespace matches the slot.
-        assert edges == ([[expected]] if expected else [])
+        assert edges == ([[expected, point["slots"]["object"][0]["confidence"]]] if expected else [])
         if role == "subject":
             assert any(e["type"] == "EntityBindingRefused" and e["reason"] == "kind_not_subject"
                        for e in _journal(jpath))
@@ -1037,9 +1066,10 @@ class TestCaptureSeam:
         candidates = [(content, "statement"), *emitted[:2]]
         rows = [{"id": i, "lane": "A", "text": text, "kind": kind}
                 for i, (text, kind) in enumerate(candidates)]
-        score = probe.score(rows, emission, 0.45, menu={k: k for _, k in candidates})
+        score = probe.score(rows, emission, 0.45, menu={k: k for _, k in candidates},
+                            master=build_master_list())
         assert all(item["kind_match"] for item in score["items"]), score["items"]
-        bound = {kind.removeprefix("core:") for [kind] in edges}
+        bound = {kind.removeprefix("core:") for kind, _ in edges}
         assert [item["linked"] for item in score["items"]] == [
             bool(edges), *(kind.removeprefix("core:") in bound for _, kind in emitted[:2])]
         assert bool(score["unbound_refs"]) is not bool(edges)
