@@ -1097,34 +1097,55 @@ _ANTIGRAVITY_TYPE_ROLES = {
 _ANTIGRAVITY_SCAFFOLD_RE = re.compile(
     r"<\s*(ADDITIONAL_METADATA|USER_SETTINGS_CHANGE|t3_code_instructions)\s*>.*?</\s*\1\s*>",
     re.IGNORECASE | re.DOTALL)
-_ANTIGRAVITY_USER_REQUEST_ANCHORED_RE = re.compile(
-    r"^\s*<\s*USER_REQUEST\s*>\s*([\s\S]*?)\s*</\s*USER_REQUEST\s*>\s*$",
-    re.IGNORECASE)
 _ANTIGRAVITY_USER_REQUEST_BODY_RE = re.compile(
     r"<\s*USER_REQUEST\s*>\s*([\s\S]*?)\s*</\s*USER_REQUEST\s*>",
     re.IGNORECASE)
+
+
+def _strip_antigravity_scaffold(text: str) -> str:
+    """Drop known scaffold blocks that sit outside a ``<USER_REQUEST>`` body.
+
+    A user prompt may mention a scaffold tag name itself; stripping inside the
+    request envelope would delete the user's words. A request nested inside a
+    scaffold block is the client's decoy, so stripping that block still drops
+    it.
+    """
+    blocks = list(_ANTIGRAVITY_SCAFFOLD_RE.finditer(text))
+    if not blocks:
+        return text
+    requests = [
+        m for m in _ANTIGRAVITY_USER_REQUEST_BODY_RE.finditer(text)
+        if not any(b.start() <= m.start() and m.end() <= b.end()
+                   for b in blocks)
+    ]
+    pieces: list[str] = []
+    pos = 0
+    for block in blocks:
+        if any(r.start() <= block.start() and block.end() <= r.end()
+               for r in requests):
+            continue
+        pieces.append(text[pos:block.start()])
+        pos = block.end()
+    pieces.append(text[pos:])
+    return "".join(pieces)
 
 
 def _unwrap_antigravity_user_request(text: str) -> str:
     """Return the user's prompt with Antigravity's envelope stripped.
 
     Order is the behaviour:
-      * known scaffold blocks are stripped first, so a ``<USER_REQUEST>``
-        inside them cannot be mistaken for the prompt;
-      * the ANCHORED match then reduces the common case — one envelope around
-        the whole text — to its body. When the whole text is not a single
-        envelope, a literal ``<USER_REQUEST>`` the user typed inside plain
-        prose must survive, so the fallback only extracts bodies when a
-        complete ``<USER_REQUEST>…</USER_REQUEST>`` pair actually exists.
+      * scaffold blocks outside any request are stripped first, so a
+        ``<USER_REQUEST>`` inside one cannot be mistaken for the prompt;
+      * one or more complete ``<USER_REQUEST>…</USER_REQUEST>`` pairs then
+        contribute their bodies, joined in order — adjacent envelopes stay
+        separate instead of leaking tags into the body;
+      * a literal ``<USER_REQUEST>`` the user typed inside plain prose has no
+        complete pair and must survive.
     """
-    text = _ANTIGRAVITY_SCAFFOLD_RE.sub("", text)
-    anchored = _ANTIGRAVITY_USER_REQUEST_ANCHORED_RE.match(text)
-    if anchored:
-        return anchored.group(1).strip()
-    if "<USER_REQUEST>" in text.upper():
-        bodies = _ANTIGRAVITY_USER_REQUEST_BODY_RE.findall(text)
-        if bodies:
-            return "\n\n".join(b.strip() for b in bodies if b.strip()).strip()
+    text = _strip_antigravity_scaffold(text)
+    bodies = _ANTIGRAVITY_USER_REQUEST_BODY_RE.findall(text)
+    if bodies:
+        return "\n\n".join(b.strip() for b in bodies if b.strip()).strip()
     return text.strip()
 
 

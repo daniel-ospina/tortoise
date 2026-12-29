@@ -6134,7 +6134,11 @@ def _upgrade_layout(harness: str, root: Path) -> HarnessLayout:
         return layout
     # Only generations 1–3 predate turn recall. A later or unknown install
     # may have deliberately removed it. Keep the registry immutable.
-    start = layout.hooks_root(root) / "tortoise-session-start.sh"
+    start_spec = next((spec for spec in layout.scripts
+                       if spec.event == "SessionStart"), None)
+    if start_spec is None:
+        return layout
+    start = layout.hooks_root(root) / start_spec.name
     if read_hook_version(start) not in (1, 2, 3):
         return layout
     # Write the turn script before replacing the legacy marker so an
