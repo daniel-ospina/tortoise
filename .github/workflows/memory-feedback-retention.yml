@@ -41,7 +41,12 @@ concurrency:
 
 jobs:
   purge:
-    runs-on: ubuntu-latest
+    # Supabase direct host (db.<ref>.supabase.co:5432) is IPv6-only, and
+    # GitHub-hosted Azure ubuntu-latest lacks outbound IPv6 (runs 51898533115,
+    # 52058512692, 52226464786 all failed with Network is unreachable). This
+    # workflow is schedule/workflow_dispatch-only (no fork-PR surface), matching
+    # record-backup.yml (#11193).
+    runs-on: [self-hosted, self-hosted-x64]
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4

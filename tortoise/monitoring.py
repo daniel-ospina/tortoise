@@ -10574,9 +10574,63 @@ def _telemetry_text(value: Any) -> str:
     return str(value)
 
 
+_TELEMETRY_CMD_NOPERM_LOCK = threading.Lock()
+_TELEMETRY_CMD_NOPERM: set[str] = set()
+
+
+def reset_telemetry_stream_acl_state_for_tests() -> None:
+    with _TELEMETRY_CMD_NOPERM_LOCK:
+        _TELEMETRY_CMD_NOPERM.clear()
+
+
+def _is_redis_noperm_error(exc: BaseException) -> bool:
+    cls = getattr(getattr(sys.modules.get("redis"), "exceptions", None),
+                  "NoPermissionError", None)
+    if cls is not None and isinstance(exc, cls):
+        return True
+    msg = str(exc).lower()
+    return (type(exc).__name__ == "NoPermissionError"
+            or "noperm" in msg or "no permissions to run" in msg)
+
+
+def _telemetry_cmd_is_denied(cmd: str) -> bool:
+    with _TELEMETRY_CMD_NOPERM_LOCK:
+        return cmd.lower() in _TELEMETRY_CMD_NOPERM
+
+
+def _latch_telemetry_cmd_noperm(cmd: str, exc: BaseException) -> None:
+    cmd = cmd.lower()
+    with _TELEMETRY_CMD_NOPERM_LOCK:
+        first = cmd not in _TELEMETRY_CMD_NOPERM
+        _TELEMETRY_CMD_NOPERM.add(cmd)
+    if first:
+        message = " ".join(str(exc).split())
+        logger.warning(
+            "telemetry stream policy: %s denied by Redis/FalkorDB ACL (%s). "
+            "Skipping %s for this process. Grant +%s and the required key "
+            "permissions on the FalkorDB/Redis user ACL, then restart to resume.",
+            cmd, message, cmd, cmd)
+
+
+class _TelemetryCommandDenied(Exception):
+    """A telemetry command was denied by Redis ACL or already latched."""
+
+
+def _execute_telemetry_command(client: Any, cmd: str, *args: Any) -> Any:
+    if _telemetry_cmd_is_denied(cmd):
+        raise _TelemetryCommandDenied
+    try:
+        return client.execute_command(cmd, *args)
+    except Exception as exc:
+        if not _is_redis_noperm_error(exc):
+            raise
+        _latch_telemetry_cmd_noperm(cmd, exc)
+        raise _TelemetryCommandDenied from exc
+
+
 def _telemetry_ttl(client: Any, key: str) -> int:
     """Redis TTL with 0 preserved (under 1s remaining is an existing expiry)."""
-    raw = client.execute_command("TTL", key)
+    raw = _execute_telemetry_command(client, "TTL", key)
     if raw is None:
         return -1
     try:
@@ -10601,8 +10655,8 @@ def _scan_telemetry_stream_keys(client: Any, *,
     seen: set[str] = set()
     cursor: Any = "0"
     for _ in range(TELEMETRY_STREAM_MAX_SCAN_STEPS):
-        reply = client.execute_command(
-            "SCAN", cursor, "MATCH", TELEMETRY_STREAM_PATTERN, "COUNT", count)
+        reply = _execute_telemetry_command(
+            client, "SCAN", cursor, "MATCH", TELEMETRY_STREAM_PATTERN, "COUNT", count)
         if not isinstance(reply, (list, tuple)) or len(reply) != 2:
             raise RuntimeError(
                 "SCAN returned an unexpected reply shape for telemetry streams")
@@ -10642,32 +10696,47 @@ def trim_telemetry_streams(
              if orphan_ttl_s is not None else telemetry_stream_orphan_ttl_s())
     ttl_s = max(ttl_s, math.ceil(telemetry_stream_sweep_interval_s()))
     summary = {"streams": 0, "trimmed": 0, "entries_removed": 0,
-               "orphans_expired": 0, "retained": 0, "errors": 0}
-    for key in _scan_telemetry_stream_keys(client, count=scan_count):
+               "orphans_expired": 0, "retained": 0, "errors": 0,
+               "noperm_skipped": 0}
+    try:
+        keys = _scan_telemetry_stream_keys(client, count=scan_count)
+    except _TelemetryCommandDenied:
+        summary["noperm_skipped"] += 1
+        return summary
+
+    for key in keys:
         graph = _telemetry_stream_graph(key)
         if graph is None:
             continue
         summary["streams"] += 1
         try:
             key_type = _telemetry_text(
-                client.execute_command("TYPE", key) or "")
+                _execute_telemetry_command(client, "TYPE", key) or "")
             if key_type not in ("stream", "none"):
                 summary["retained"] += 1
                 continue
             if key_type == "none":
                 continue
-            removed = int(client.execute_command(
-                "XTRIM", key, "MAXLEN", "~", cap) or 0)
-            summary["trimmed"] += 1
-            summary["entries_removed"] += max(0, removed)
-            if int(client.execute_command("EXISTS", graph) or 0):
-                if _telemetry_ttl(client, key) >= 0:
-                    client.execute_command("PERSIST", key)
-                continue
+            try:
+                removed = int(_execute_telemetry_command(
+                    client, "XTRIM", key, "MAXLEN", "~", cap) or 0)
+            except _TelemetryCommandDenied:
+                summary["noperm_skipped"] += 1
+            else:
+                summary["trimmed"] += 1
+                summary["entries_removed"] += max(0, removed)
+
+            graph_exists = int(
+                _execute_telemetry_command(client, "EXISTS", graph) or 0)
             ttl = _telemetry_ttl(client, key)
-            if ttl == -1 and int(
-                    client.execute_command("EXPIRE", key, ttl_s) or 0):
+            if graph_exists:
+                if ttl >= 0:
+                    _execute_telemetry_command(client, "PERSIST", key)
+            elif ttl == -1 and int(
+                    _execute_telemetry_command(client, "EXPIRE", key, ttl_s) or 0):
                 summary["orphans_expired"] += 1
+        except _TelemetryCommandDenied:
+            summary["noperm_skipped"] += 1
         except Exception:
             summary["errors"] += 1
             logger.warning("telemetry stream policy failed for %s", key,

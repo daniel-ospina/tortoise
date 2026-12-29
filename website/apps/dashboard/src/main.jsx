@@ -14963,6 +14963,7 @@ function claimIntentInFlight() {
             graphsStatus={graphsStatus}
             onRetryGraphs={() => loadGraphs(currentOrgId || orgIdRef.current || team.org_id || team.id || '')}
             initialRoute={mapRoute}
+            onOpenPacks={loadGraphPacks}
             onNavigateHash={(nextHash) => {
               const parsed = parseMapHash(nextHash)
               if (parsed) setMapRoute(parsed)

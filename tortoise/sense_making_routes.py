@@ -8,6 +8,7 @@ self-host serving (#15905) can reuse the router cleanly.
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import threading
 from collections.abc import Callable, Mapping
@@ -38,6 +39,7 @@ from .read_stages import (
 )
 from .read_stages import mark as _mark_read_stage
 from .read_stages import note_exception as _note_read_exception
+from .reconciliation_feedback import VerdictContext, claim_undo
 from .relation_candidates import legal_relation_candidates, suggest_relation
 from .relation_guards import canonical_predicate, declared_write_plan
 from .relation_write import (
@@ -1152,7 +1154,29 @@ async def _run_write[T](
             nonlocal started
             started = True
             try:
-                res, nodes_written, rtype, rid, detail = fn(sdk)
+                with claim_undo(sdk, scoped_org, getattr(request.state, "verdict_context", None)):
+                    res, nodes_written, rtype, rid, detail = fn(sdk)
+                    context = getattr(request.state, "verdict_context", None)
+                    if context or op.startswith(("sense_making.drift_", "sense_making.supersession_",
+                                                 "sense_making.clarify_", "sense_making.entity_hold_",
+                                                 "sense_making.entity_unmerge")):
+                        from .reconciliation_feedback import track
+
+                        labels = track(sdk, scoped_org, op, res, rid, context)
+                        if not context and op == "sense_making.clarify_batch_accept":
+                            from .reconciliation_feedback import record
+                            accepted = set(res["accepted_ids"])
+                            for applied in res["results"]:
+                                if applied["id"] not in accepted:
+                                    continue
+                                row = request.state.batch_labels[applied["id"]]
+                                verdict = "merge" if row["kind"] == "held" else "accept"
+                                if verdict == "merge":
+                                    merged = applied["result"]
+                                    row["pair_ids"] = [merged["candidate_id"], merged["target_id"]]
+                                labels.append(record(sdk, scoped_org, row, verdict))
+                        if labels:
+                            detail = {**(detail or {}), "reconciliation": labels}
                 status = _projection_status(sdk=sdk, org=scoped_org)
                 if isinstance(res, dict):
                     res["projection_status"] = status
@@ -2550,6 +2574,19 @@ async def post_relations_unlink(
         src_lbl = next((lbl for lbl in allowed_layer_order if lbl in from_lbls), None)
         tgt_lbl = next((lbl for lbl in allowed_layer_order if lbl in to_lbls), None)
 
+        context = getattr(request.state, "verdict_context", None)
+        reopen_item = context and context.inverse and context.inverse.get("clarify")
+        if reopen_item:
+            from .reconciliation_feedback import check_accepted_link
+            check_accepted_link(sdk, context, visibility)
+
+        def reopen(removed):
+            if reopen_item:
+                from .reconciliation_actions import reopen_accepted
+                if not removed:
+                    raise HTTPException(409, "The accepted link no longer exists")
+                reopen_accepted(sdk, context.item["id"], visibility=visibility)
+
         def _ep_matches(aid_s: str, agid: Any, canon: str, gid: int | None) -> bool:
             if aid_s != canon:
                 return False
@@ -2623,6 +2660,7 @@ async def post_relations_unlink(
                     f"Operator {op_id!r} ({pred}) does not link {canon_from!r} -> {canon_to!r}"
                 )
             deleted = 1 if bool(sdk._delete(op_id)) else 0
+            reopen(deleted)
             return (
                 {
                     "unlinked": deleted > 0,
@@ -2646,6 +2684,7 @@ async def post_relations_unlink(
             src_gid=from_gid,
             tgt_gid=to_gid,
         )
+        reopen(removed)
         return (
             {
                 "unlinked": removed > 0,
@@ -4237,6 +4276,11 @@ async def post_approve_supersession(
             if not _admit_node(visibility, target_new):
                 raise SenseMakingNotFoundError(f"Entity not found: {transition_id!r}")
         item_caps = _require_promote_capability(scoped_org, capabilities, canonical_old)
+        from .reconciliation_actions import capture_contest, contest_receipt
+
+        context = getattr(request.state, "verdict_context", None)
+        if context:
+            before = capture_contest(sdk, canonical_old, context.item["new_id"], visibility=visibility)
         try:
             res = approve_and_lock_in_supersession(
                 sdk,
@@ -4260,6 +4304,8 @@ async def post_approve_supersession(
                     detail="The requested successor is not the current supersession candidate",
                 ) from exc
             raise
+        if context:
+            context.receipt = contest_receipt(sdk, before, res)
         ws_url = build_workspace_url(
             "entity",
             canonical_old,
@@ -4319,6 +4365,11 @@ async def post_reject_supersession(
         ):
             raise SenseMakingNotFoundError(f"Entity not found: {transition_id!r}")
         item_caps = _require_promote_capability(scoped_org, capabilities, canonical_old)
+        from .reconciliation_actions import capture_contest, contest_receipt
+
+        context = getattr(request.state, "verdict_context", None)
+        if context:
+            before = capture_contest(sdk, canonical_old, context.item["new_id"], visibility=visibility)
         try:
             res = reject_supersession_challenge(
                 sdk,
@@ -4334,6 +4385,8 @@ async def post_reject_supersession(
                     detail="Only a pending supersession challenge can be rejected",
                 ) from exc
             raise
+        if context:
+            context.receipt = contest_receipt(sdk, before, res)
         ws_url = build_workspace_url(
             "entity",
             canonical_old,
@@ -4414,6 +4467,15 @@ async def post_restore_supersession(
                     detail="Only the active superseded transition can be restored as active",
                 ) from exc
             raise
+        successor = res.get("previous_successor_id")
+        pair = [canonical_old, successor] if successor else [canonical_old]
+        stamp = old_props.get("supersessionUpdatedAt")
+        snapshot = {
+            "id": canonical_old, "kind": "contested", "pair_ids": pair,
+            "confidence": old_props.get("supersessionConfidence"),
+            "_restored_keys": [json.dumps(["accept", *pair, stamp])] if successor and stamp else [],
+        }
+        request.state.verdict_context = VerdictContext(snapshot, "restore")
         ws_url = build_workspace_url(
             "entity",
             canonical_old,
@@ -4575,6 +4637,8 @@ async def post_clarify_batch_accept(
         ]
 
         def _authorize_candidate(it: Mapping[str, Any]) -> None:
+            if context and _clarify_label(it)["pair_ids"] != context.item["pair_ids"]:
+                raise HTTPException(409, "The proposal has changed. Refresh the inbox.")
             if it.get("kind") in ("merge_entities", "entity_hold"):
                 gate_ids: list[str] = []
                 for eid in it.get("entity_ids") or ():
@@ -4708,7 +4772,20 @@ async def post_clarify_batch_accept(
                             _require_promote_capability(
                                 scoped_org, capabilities, peer_id)
 
+        context = getattr(request.state, "verdict_context", None)
+        if context:
+            from .reconciliation_feedback import _clarify_label, check_link_absent
+            if len(target_items) != 1 or _clarify_label(target_items[0])["pair_ids"] != context.item["pair_ids"]:
+                raise HTTPException(409, "The proposal has changed. Refresh the inbox.")
+            check_link_absent(sdk, context.item)
+            if context.verdict == "merge":
+                from .reconciliation_actions import proposal_guards
+
+                context.receipt = {"before": proposal_guards(sdk, context.item["pair_ids"])}
         target_ids = [it["id"] for it in target_items]
+        if not getattr(request.state, "verdict_context", None):
+            from .reconciliation_feedback import _clarify_label
+            request.state.batch_labels = {it["id"]: _clarify_label(it) for it in target_items}
         if target_ids:
             res = batch_accept_clarify_items(
                 sdk,
@@ -4963,6 +5040,9 @@ async def post_entity_hold_merge(
         # Authorize the LIVE resolved target BEFORE any mutation (the resolver
         # hops a retired candidate to its survivor and then adds the alias +
         # marks the hold accepted in one pass).
+        if not getattr(request.state, "verdict_context", None):
+            from .reconciliation_feedback import _clarify_label
+            request.state.verdict_context = VerdictContext(_clarify_label(item), "merge")
         res = resolve_entity_hold_merge(
             sdk,
             item_id,
@@ -5039,6 +5119,14 @@ async def post_entity_hold_keep_separate(
                         "installed_namespaces": sorted(approved or ()),
                     },
                 )
+        from .reconciliation_actions import capture_separation, separation_receipt
+
+        context = getattr(request.state, "verdict_context", None)
+        if not getattr(request.state, "verdict_context", None):
+            from .reconciliation_feedback import _clarify_label
+            request.state.verdict_context = VerdictContext(_clarify_label(item), "keep_separate")
+        if context:
+            before = capture_separation(sdk, item_id, visibility=visibility)
         res = resolve_entity_hold_keep_separate(
             sdk,
             item_id,
@@ -5047,6 +5135,8 @@ async def post_entity_hold_keep_separate(
             authorize=lambda eid: _require_promote_capability(
                 scoped_org, capabilities, eid),
         )
+        if context:
+            context.receipt = separation_receipt(sdk, before, res)
         return (
             {**res, "capabilities": capabilities},
             2 + len(res.get("guarded_pairs") or []),
@@ -5254,10 +5344,22 @@ async def post_unmerge_entity(
                 _require_promote_capability(
                     scoped_org, capabilities, peer_id
                 )
+        context = getattr(request.state, "verdict_context", None)
+        if context and context.verdict == "unmerge":
+            from .reconciliation_actions import capture_unmerge, unmerge_receipt
+            before = capture_unmerge(sdk, pre_receipt)
         try:
-            rev = sdk._reverse_entity_merge(
-                merged_id=reverse_target, merge_id=merge_id
-            )
+            if context and context.undo_id:
+                if not context.inverse.get("resolved_at"):
+                    raise ValueError("This merge has no proposal snapshot")
+                from .reconciliation_actions import reverse_proposal_merge
+
+                reverse_proposal_merge(sdk, context, pre_receipt, visibility)
+                return {}, 2, "clarify", context.item["id"], {"action": "undo_merge"}
+            else:
+                rev = sdk._reverse_entity_merge(
+                    merged_id=reverse_target, merge_id=merge_id
+                )
         except ValueError as exc:
             msg = str(exc)
             if "already reversed" in msg or "no longer merged" in msg:
@@ -5265,6 +5367,8 @@ async def post_unmerge_entity(
             if "No recorded merge provenance" in msg or "no longer exists" in msg:
                 raise HTTPException(status_code=404, detail=msg) from exc
             raise HTTPException(status_code=422, detail=msg) from exc
+        if context and context.verdict == "unmerge":
+            context.receipt = unmerge_receipt(sdk, before, rev)
         guard = {**rev["never_merge_guard"], "actor_id": scoped_org.get("actor_user_id")}
         stored_guards = guard.get("never_merge_with")
         if isinstance(stored_guards, Mapping):
@@ -5400,13 +5504,16 @@ async def post_drift_writeback(
                     "entity_id": canonical_id,
                 },
             )
+        snapshot = {}
         res = perform_drift_writeback(
             sdk,
             canonical_id,
+            feedback_snapshot=snapshot,
             actor_id=scoped_org.get("actor_user_id"),
             reason=req.reason if req else None,
             visibility=visibility,
         )
+        request.state.verdict_context = VerdictContext(snapshot, "sync")
         ws_url = build_workspace_url(
             "entity",
             canonical_id,
@@ -5452,18 +5559,26 @@ async def post_drift_snooze(
         from .canonical_drift import set_drift_snooze
 
         proj = sdk._get_proj()
-        canonical_id, _ = _resolve_admitted_entity(
+        canonical_id, (_, previous) = _resolve_admitted_entity(
             proj.g, visibility, entity_id, label="Drift item"
         )
         item_caps = _drift_item_capabilities(scoped_org, capabilities, canonical_id)
+        snapshot = {}
         res = set_drift_snooze(
             sdk,
             canonical_id,
+            feedback_snapshot=snapshot,
             snoozed=snoozed,
             actor_id=scoped_org.get("actor_user_id"),
             reason=req.reason if req else None,
             visibility=visibility,
         )
+        if not getattr(request.state, "verdict_context", None):
+            snapshot["_restored_keys"] = [
+                json.dumps([action, canonical_id, previous[prop]])
+                for action, prop in [("snooze", "driftSnoozedAt")] if previous.get(prop)
+            ]
+            request.state.verdict_context = VerdictContext(snapshot, res["action"])
         ws_url = build_workspace_url(
             "entity",
             canonical_id,
@@ -5506,13 +5621,17 @@ async def post_drift_dismiss(
             proj.g, visibility, entity_id, label="Drift item"
         )
         item_caps = _drift_item_capabilities(scoped_org, capabilities, canonical_id)
+        snapshot = {}
         res = dismiss_drift(
             sdk,
             canonical_id,
+            feedback_snapshot=snapshot,
             actor_id=scoped_org.get("actor_user_id"),
             reason=req.reason if req else None,
             visibility=visibility,
         )
+        if not getattr(request.state, "verdict_context", None):
+            request.state.verdict_context = VerdictContext(snapshot, res["action"])
         ws_url = build_workspace_url(
             "entity",
             canonical_id,
@@ -5551,17 +5670,37 @@ async def post_drift_restore(
         from .canonical_drift import restore_drift
 
         proj = sdk._get_proj()
-        canonical_id, _ = _resolve_admitted_entity(
+        canonical_id, (_, previous) = _resolve_admitted_entity(
             proj.g, visibility, entity_id, label="Drift item"
         )
         item_caps = _drift_item_capabilities(scoped_org, capabilities, canonical_id)
+        context = getattr(request.state, "verdict_context", None)
+        if context and context.undo_id:
+            from .canonical_drift import _require_binding, _resolve_visibility_scope
+
+            vis, ids = _resolve_visibility_scope(visibility, None)
+            _, _, props, binding = _require_binding(proj, canonical_id, visibility=vis, vis_set=ids)
+            stamp = "driftSnoozedAt" if context.drift_action == "snooze" else "driftDismissedAt"
+            if (not context.drift_at or props.get(stamp) != context.drift_at
+                    or binding["last_synced_at"] != context.last_synced_at
+                    or (stamp == "driftSnoozedAt" and props.get("driftDismissedAt"))
+                    or (stamp == "driftDismissedAt" and props.get("driftSnoozedAt"))):
+                raise HTTPException(409, "Drift has changed since this decision")
+        snapshot = {}
         res = restore_drift(
             sdk,
             canonical_id,
+            feedback_snapshot=snapshot,
             actor_id=scoped_org.get("actor_user_id"),
             reason=req.reason if req else None,
             visibility=visibility,
         )
+        if not getattr(request.state, "verdict_context", None):
+            snapshot["_restored_keys"] = [
+                json.dumps([action, canonical_id, previous[prop]])
+                for action, prop in [("snooze", "driftSnoozedAt"), ("dismiss", "driftDismissedAt")] if previous.get(prop)
+            ]
+            request.state.verdict_context = VerdictContext(snapshot, res["action"])
         ws_url = build_workspace_url(
             "entity",
             canonical_id,
@@ -5587,3 +5726,192 @@ __all__ = [
     "_resolve_write_authority",
     "router",
 ]
+
+
+InboxKind = Literal["held", "unmerge", "contradiction", "drift", "contested", "link", "clarify"]
+
+
+class ReconciliationVerdict(BaseModel):
+    id: str = Field(min_length=1, max_length=1024)
+    kind: InboxKind
+    verdict: Literal["merge", "keep_separate", "accept", "reject", "keep_contested",
+                     "dismiss", "snooze", "unmerge", "undo"]
+    target_id: str | None = None
+    undo_id: str | None = None
+    graph_id: str | None = None
+
+
+def _inbox(sdk, access, kind, limit, item_id=None):
+    from .reconciliation_feedback import actor
+    from .reconciliation_inbox import list_inbox
+
+    scoped, caps, visibility = access
+    return list_inbox(
+        sdk, visibility=visibility, capabilities=caps, actor_id=actor(scoped),
+        promotion_policy=_resolve_promotion_authority(scoped),
+        write_authority_policy=_resolve_write_authority(scoped),
+        graph_id=scoped.get("graph_id"), limit=limit, kind=kind, item_id=item_id,
+    )
+
+
+@router.get("/reconciliation/inbox")
+async def get_reconciliation_inbox(
+    kind: InboxKind | None = None,
+    limit: int = Query(default=5, ge=1, le=200),
+    show_all: bool = Query(default=False),
+    graph_id: str | None = Query(default=None),
+    org: dict = Depends(_session_org_dep),  # noqa: B008
+):
+    op = "sense_making.reconciliation_inbox"
+    access = await _authorize_workspace_access(org, "read", op, graph_id=graph_id)
+    result = await _run_read(
+        access[0], lambda sdk: _inbox(sdk, access, kind, None if show_all else limit), op=op
+    )
+    return {**result, "capabilities": access[1]}
+
+
+class ReconciliationAcknowledgement(BaseModel):
+    """Keep private writer payloads out of the unified verdict response."""
+
+    undo_id: str | None = None
+    projection_status: dict[str, Any] | None = None
+
+
+@router.post("/reconciliation/feedback", response_model=ReconciliationAcknowledgement,
+             response_model_exclude_none=True)
+async def post_reconciliation_feedback(
+    req: ReconciliationVerdict,
+    request: Request,
+    graph_id: str | None = Query(default=None),
+    org: dict = Depends(_session_org_dep),  # noqa: B008
+):
+    """Resolve a visible proposal through its original policy-enforcing writer."""
+    from .reconciliation_feedback import read_receipt
+
+    op = "sense_making.reconciliation_feedback"
+    gid = req.graph_id or graph_id
+    access = await _authorize_workspace_access(org, "write", op, graph_id=gid)
+    scoped, caps, visibility = access
+    common = dict(request=request, graph_id=gid, org=org)
+    action = req.verdict
+
+    def queue_only(sdk):
+        return {"action": action}, 0, "reconciliation", req.id, {"action": action}
+
+    if action == "undo":
+        if not req.undo_id:
+            raise HTTPException(422, "Missing undo receipt")
+
+        def visible_receipt(sdk):
+            from .memory_consolidation import _is_id_admitted
+
+            receipt, item, original = read_receipt(sdk, scoped, req)
+            promote = original in ("accept", "reject", "keep_contested")
+            if promote or receipt.get("queue_only"):
+                for eid in item["pair_ids"]:
+                    if not _is_id_admitted(eid, visibility=visibility):
+                        raise SenseMakingNotFoundError("Item no longer available")
+                    if promote:
+                        _require_promote_capability(scoped, caps, eid)
+            return receipt, item, original
+
+        receipt, item, original = await _run_read(scoped, visible_receipt, op=op)
+        request.state.verdict_context = VerdictContext(item, action, undo_id=req.undo_id, inverse=receipt)
+        if receipt.get("queue_only"):
+            return await _run_write(request, scoped, queue_only, op=op)
+        if original == "merge":
+            if "created_digest" in receipt:
+                await _authorize_workspace_access(org, "delete", op, graph_id=gid)
+            return await post_unmerge_entity(
+                receipt["entity_id"], req=EntityUnmergeRequest(merge_id=receipt["merge_id"]), **common
+            )
+        if req.kind == "drift":
+            context = request.state.verdict_context
+            context.drift_at = receipt["at"]
+            context.drift_action = original
+            context.last_synced_at = receipt["last_synced_at"]
+            return await post_drift_restore(item["pair_ids"][0], **common)
+        if original == "accept" and req.kind in ("link", "contradiction"):
+            a, b = item["pair_ids"]
+            return await post_relations_unlink(
+                RelationUnlinkRequest(from_id=a, to_id=b, predicate=receipt["predicate"],
+                                      operator_id=receipt["operator_id"]), **common
+            )
+        if receipt.get("dismissed"):
+            original = "dismiss"
+        if original == "keep_separate":
+            await _authorize_workspace_access(org, "delete", op, graph_id=gid)
+
+        def undo(sdk):
+            from .reconciliation_actions import restore_contest, undo_local
+
+            def authorize(eid):
+                return _require_promote_capability(scoped, caps, eid)
+
+            if original == "unmerge":
+                from .reconciliation_actions import redo_merge
+                res = redo_merge(sdk, receipt, visibility=visibility, authorize=authorize)
+            elif req.kind == "contested" and original in ("accept", "reject"):
+                res = restore_contest(sdk, receipt, visibility=visibility, authorize=authorize,
+                                      actor_id=scoped.get("actor_user_id"))
+            else:
+                res = undo_local(sdk, item_id=req.id, verdict=original, receipt=receipt,
+                                 visibility=visibility, authorize=authorize)
+            return res, 1, "reconciliation", req.id, {"action": "undo"}
+
+        return await _run_write(request, scoped, undo, op=op)
+
+    def find(sdk):
+        for card in _inbox(sdk, access, req.kind, 1, req.id)["items"]:
+            if card["id"] == req.id:
+                return card
+        raise SenseMakingNotFoundError("This item is no longer in the inbox")
+
+    item = await _run_read(scoped, find, op=op)
+    if action not in ("snooze", "dismiss") and not item["capabilities"].get("can_promote"):
+        raise HTTPException(403, "You do not have permission to resolve this item")
+    request.state.verdict_context = VerdictContext(item, action)
+    if action in ("snooze", "dismiss"):
+        if req.kind == "drift":
+            route = post_drift_snooze if action == "snooze" else post_drift_dismiss
+            return await route(item["entity_id"], **common)
+        if item.get("item_id"):
+            route = post_clarify_snooze if action == "snooze" else post_clarify_dismiss
+            return await route(req.id, **common)
+    elif req.kind == "unmerge" and action == "unmerge":
+        return await post_unmerge_entity(
+            item["entity_id"], req=EntityUnmergeRequest(merge_id=item["merge_id"]), **common
+        )
+    elif req.kind == "held" and action in ("merge", "keep_separate"):
+        if (action == "merge" and item["clarify_kind"] == "merge_entities"
+                and req.target_id != item["pair_ids"][1]):
+            raise HTTPException(409, "The proposed survivor changed. Refresh the inbox.")
+        if item["clarify_kind"] == "entity_hold":
+            if action == "merge":
+                return await post_entity_hold_merge(
+                    req.id, req=EntityHoldMergeRequest(target_id=req.target_id), **common
+                )
+            return await post_entity_hold_keep_separate(req.id, **common)
+        if action == "keep_separate":
+            return await post_clarify_dismiss(req.id, **common)
+    elif req.kind == "contested" and action in ("accept", "reject"):
+        route = post_approve_supersession if action == "accept" else post_reject_supersession
+        return await route(
+            item["transition_id"], req=SupersessionActionRequest(old_id=item["entity_id"],
+                                                                new_id=item["new_id"]), **common
+        )
+    elif req.kind == "link" and action == "accept" and not item.get("item_id"):
+        return await post_relations_link(
+            RelationLinkRequest(from_id=item["from_id"], to_id=item["to_id"],
+                                predicate=item["relation"], operator=True), **common
+        )
+    if (action == "merge" and req.kind == "held") or (
+        action == "accept" and req.kind in ("link", "contradiction", "clarify")
+    ):
+        return await post_clarify_batch_accept(
+            req=ClarifyBatchAcceptRequest(item_ids=[req.id]), **common
+        )
+    if action in ("snooze", "dismiss") or (action == "keep_contested" and req.kind == "contested"):
+        request.state.verdict_context = VerdictContext(item, action, {"queue_only": True}, hide=True)
+        return await _run_write(request, scoped, queue_only, op=op)
+    raise HTTPException(422, "That action is not available for this item")
