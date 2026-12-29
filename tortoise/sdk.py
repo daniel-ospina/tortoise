@@ -22040,7 +22040,7 @@ class TortoiseSDK:
             return True
         from .record_writer import record_owns_position
 
-        return not record_owns_position(tenant=scope)
+        return not record_owns_position(tenant=scope, consult_breaker=False)
 
     def _has_edge_in_record(self, src_id: str, tgt_id: str, edge_type: str, *, force: bool = False) -> bool:
         """Return True if ``(src_id)-[:edge_type]->(tgt_id)`` exists in the truth store (#16385)."""
@@ -23803,6 +23803,13 @@ class TortoiseSDK:
         source_id: str, target_id: str,
     ) -> str | None:
         """Read-only read of a direct edge's creation batch, cache then record then journal."""
+        if self._journal_is_live_record():
+            # While the journal is still appended it outranks both a lagging
+            # cache and a lagging PostgreSQL projection. A frozen cut-over
+            # prefix is a historical view and must never be consulted here.
+            seen, batch = self._journal_direct_batch(source_id, target_id, rel_type)
+            if seen:
+                return batch
         existing = proj.g.ro_query(
             f"MATCH (a:{label_src} {{id:$src}})-[r:{rel_type}]->(b:{label_tgt} {{id:$tgt}}) "
             "RETURN r.batch_id LIMIT 1",
@@ -23826,7 +23833,7 @@ class TortoiseSDK:
                 row = cur.fetchone()
             if row and row[0]:
                 return str(row[0])
-        return self._journal_direct_batch(source_id, target_id, rel_type)
+        return None
 
     def _probe_owned_by_cycle(self, proj, sources: list[dict], targets: list[dict]) -> bool:
         """Read-only cycle probe for ``ownedBy`` edges (#16385)."""
@@ -52508,8 +52515,9 @@ class TortoiseSDK:
                    reverse=True)
         return items[:limit]
 
-    def _journal_direct_batch(self, src: str, dst: str, rel: str) -> str | None:
-        """The creation batch carried by the journal's live direct edge, if any."""
+    def _journal_direct_batch(self, src: str, dst: str, rel: str) -> tuple[bool, str | None]:
+        """The journal's live direct-edge batch, and whether it mentions the pair."""
+        seen = False
         batch = None
         for line in self._iter_journal_lines():
             if b"DirectEdge" not in line:
@@ -52520,12 +52528,13 @@ class TortoiseSDK:
                 continue
             if (event.get("src"), event.get("tgt"), event.get("edge_type")) != (src, dst, rel):
                 continue
+            seen = True
             etype = event.get("type")
             if etype == "DirectEdgeDeleted":
                 batch = None
             elif etype == "DirectEdgeCreated" and event.get("batch_id"):
                 batch = str(event["batch_id"])
-        return batch
+        return seen, batch
 
     @_declares_live_write_lane("create_direct_edge")
     @_cache_fold_disclosing

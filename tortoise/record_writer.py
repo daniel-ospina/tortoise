@@ -3803,9 +3803,15 @@ def _warn_owns_position_unmeasured(exc: BaseException) -> None:
 
 
 def record_owns_position(*, tenant: tuple[str, str] | None = None,
-                         durable: bool = True) -> bool:
+                         durable: bool = True,
+                         consult_breaker: bool = True) -> bool:
     """Does the RECORD own this write's ordinal — i.e. must the caller NOT
     append to the journal? (#14002, `#12894`'s target architecture)
+
+    ``consult_breaker=False`` is for a READER asking where a past write lives:
+    the 60 s connect breaker is a write-side cost bound and cannot answer it
+    (:func:`_live_write_verdict`), and inheriting it would report a cut-over
+    graph as still appending to the journal.
 
     THE DEFECT THIS CLOSES. While BOTH allocators exist they must agree, and
     they CANNOT under concurrency: the journal is ordered by **append** (the SDK
@@ -3894,7 +3900,7 @@ def record_owns_position(*, tenant: tuple[str, str] | None = None,
     if not record_live_allocate():
         return False
     refusal, resolved, _detail = _live_write_verdict(
-        durable=durable, tenant=tenant)
+        durable=durable, tenant=tenant, consult_breaker=consult_breaker)
     if refusal is not None or resolved is None:
         # Nothing to measure: the write is refused before a socket anyway (or the
         # breaker is open), so the append must stay — the line is the durable copy

@@ -1529,3 +1529,66 @@ def test_lost_effect_read_still_reports_committed_write(tmp_path, monkeypatch, k
         retry = worker.batch_accept_clarify_items(sdk)
         assert retry["status"] == "complete" and retry["proposals_written"] == 0
         assert _citations(sdk) == _effect(sdk, kind, a, b)
+
+
+def test_lost_effect_read_with_lagging_pg_keeps_committed_write(tmp_path, monkeypatch):
+    from tortoise import record_projection
+    from tortoise.projection import _GuardedGraph
+
+    with _open(tmp_path) as sdk:
+        a, b = _claims(sdk)
+        _queue(sdk, "refutes", a, b)
+        tenant = _enable_pg(sdk, monkeypatch)
+        replay = record_projection.replay
+
+        def fail(events, *args, **kwargs):
+            if any(e["type"] == "OperatorAdded" for e in events):
+                raise RuntimeError("projection interrupted")
+            return replay(events, *args, **kwargs)
+
+        real = _GuardedGraph.ro_query
+
+        def flaky(self, cypher, *args, **kwargs):
+            if "OPTIONAL MATCH (op)-[r:IMPL|NAND]->(n)" in cypher:
+                raise RuntimeError("lost effect-read response")
+            return real(self, cypher, *args, **kwargs)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(record_projection, "replay", fail)
+            patch.setattr(_GuardedGraph, "ro_query", flaky)
+            first = worker.batch_accept_clarify_items(sdk)
+        assert first["status"] == "incomplete"
+        assert first["proposals_written"] == 1 and first["proposals_cited"] == 0
+        assert first["receipts"][0]["committed"]
+        _replay_pg(sdk, tenant)
+    with _open(tmp_path) as sdk:
+        sdk._bind_record_tenant(*tenant)
+        retry = worker.batch_accept_clarify_items(sdk)
+        assert retry["status"] == "complete"
+        assert _citations(sdk) == _effect(sdk, "refutes", a, b)
+
+
+def test_cut_over_ignores_frozen_journal_for_direct_batch(tmp_path, monkeypatch):
+    from tortoise.projection import _replay_write_scope
+
+    with _open(tmp_path) as sdk:
+        a, b = _seed(sdk, "addresses")
+        sdk.link_entities("addresses", a, b, batch_id="pre-cutover-batch")
+        tenant = _enable_pg(sdk, monkeypatch, allocate=True)
+        with sdk._scoped_pg_record(tenant[0]) as (conn, cur):
+            cur.execute(
+                "UPDATE public.relation SET batch_id=NULL "
+                "WHERE rel_type='IMPL' AND src_key=%s AND tgt_key=%s", (a, b))
+            conn.commit()
+        with _replay_write_scope():
+            sdk._get_proj().g.query(
+                "MATCH (:Object {id:$a})-[r:IMPL]->(:Object {id:$b}) SET r.batch_id = NULL",
+                params={"a": a, "b": b},
+            )
+        assert sdk._journal_is_live_record() is False
+        sdk.link_entities("addresses", a, b)
+        rows = sdk._get_proj().g.ro_query(
+            "MATCH (:Object {id:$a})-[r:IMPL]->(:Object {id:$b}) RETURN r.batch_id",
+            params={"a": a, "b": b},
+        ).result_set
+        assert rows and rows[0][0] is None

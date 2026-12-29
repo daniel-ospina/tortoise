@@ -699,6 +699,9 @@ def _creation_store(sdk: Any, *, operator: str = "", batch: str = "") -> str | N
             )
             if cur.fetchone():
                 return "pg"
+    if not sdk._journal_is_live_record():
+        # A frozen cut-over journal prefix is a historical view, not the record.
+        return None
     for line in sdk._iter_journal_lines():
         if kind.encode() in line:
             try:
@@ -791,7 +794,7 @@ def _operator_record_matches(sdk: Any, oid: str, mechanism: str, inputs: list[st
     from .live import is_terminal_status
 
     if sdk._pg_record_scope() is not None:
-        if sdk._event_log_path and _journal_point_removed(sdk, oid):
+        if sdk._journal_is_live_record() and _journal_point_removed(sdk, oid):
             # A deletion can commit to the journal while its PG projection lags;
             # the newer durable event outranks the stale row.
             return False
@@ -812,6 +815,19 @@ def _operator_record_matches(sdk: Any, oid: str, mechanism: str, inputs: list[st
         props.get("status"), props.get("outdated", False),
         is_closed=props.get("isClosed"), stage_slot=props.get("pipelineSlot"),
     ))
+
+
+def _operator_journal_pending(sdk: Any, oid: str) -> bool:
+    """A journaled operator whose PostgreSQL projection has not converged yet."""
+    if not sdk._journal_is_live_record():
+        return False
+    from .live import is_terminal_status
+
+    journal_point = sdk._journal_truth_snapshot()["typed_nodes"].get(("Point", oid))
+    return isinstance(journal_point, dict) and not is_terminal_status(
+        journal_point.get("status"), journal_point.get("outdated", False),
+        is_closed=journal_point.get("isClosed"),
+        stage_slot=journal_point.get("pipelineSlot"))
 
 
 def _operator_ready(sdk: Any, point: dict[str, Any], receipt: dict[str, Any]) -> None:
@@ -837,22 +853,17 @@ def _operator_ready(sdk: Any, point: dict[str, Any], receipt: dict[str, Any]) ->
     except Exception as exc:
         # A lost projection read must not turn a record-committed operator into
         # a zero-write failure.
-        if record_configured and _operator_record_matches(sdk, oid, mechanism, inputs):
+        if record_configured and (
+            _operator_record_matches(sdk, oid, mechanism, inputs)
+            or (sdk._pg_record_scope() is not None and _operator_journal_pending(sdk, oid))
+        ):
             receipt["committed"] = True
         raise RuntimeError("operator projection unreadable") from exc
     if record_configured:
         if not _operator_record_matches(sdk, oid, mechanism, inputs):
             # The append can succeed before the PostgreSQL projection fails.
             # Keep its citation obligation until replay converges.
-            from .live import is_terminal_status
-
-            journal_point = sdk._journal_truth_snapshot()["typed_nodes"].get(("Point", oid))
-            if (sdk._pg_record_scope() and sdk._event_log_path
-                    and isinstance(journal_point, dict)
-                    and not is_terminal_status(
-                        journal_point.get("status"), journal_point.get("outdated", False),
-                        is_closed=journal_point.get("isClosed"),
-                        stage_slot=journal_point.get("pipelineSlot"))):
+            if sdk._pg_record_scope() is not None and _operator_journal_pending(sdk, oid):
                 receipt["committed"] = True
                 raise RuntimeError("operator record projection pending")
             return
@@ -903,7 +914,7 @@ def _direct_record_committed(
                     return False
                 # A deletion can commit to the journal while its PG projection lags.
                 return not (
-                    sdk._event_log_path
+                    sdk._journal_is_live_record()
                     and _direct_journal_found(sdk, src, dst, rel, batch) is False
                 )
         store = _creation_store(sdk, batch=batch)
@@ -916,7 +927,7 @@ def _direct_record_committed(
                 receipt["committed"] = True
             raise RuntimeError("direct record projection pending")
         return False if store == "pg" else None
-    return _direct_journal_found(sdk, src, dst, rel, batch)
+    return _direct_journal_found(sdk, src, dst, rel, batch) if sdk._journal_is_live_record() else None
 
 
 def _direct_ready(sdk: Any, data: dict[str, Any], receipt: dict[str, Any]) -> None:
