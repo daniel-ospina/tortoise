@@ -18944,6 +18944,17 @@ with open({str(log)!r}, "a") as calls:
         script = re.sub(r"\$\{\{(.*?)\}\}", expand, step["run"], flags=re.S)
         script = re.sub(r"""(?<![^\s'"])[^\s"'=]*/uv(?=['"]?\s+['"]?(?:sync|cache|-))""", "uv", script)
         script = re.sub(r"""(?<![^\s'"])[^\s"'=]*/env(?=['"]?\s)""", "env", script)
+        # Never launch a host pytest. Route the project's explicit entry points
+        # through the same recording stubs as bare commands.
+        def pytest_stub(match):
+            path = Path(match[0])
+            assert path.parent == Path(".venv/bin"), f"Unsupported pytest path: {path}"
+            return str(stub_bin / path.name)
+
+        script = re.sub(
+            r"""(?<![^\s'"])[^\s'"]*/(?:pytest|python3?(?=['"]?\s+-m\s+pytest\b))(?=['"]?(?:\s|$))""",
+            pytest_stub, script,
+        )
         prelude = (
             'date() { echo 0; }\n'
             'awk() { :; }\n'
@@ -18986,7 +18997,7 @@ with open({str(log)!r}, "a") as calls:
     for index, step in enumerate(steps):
         script = step.get("run", "")
         if (any(token in script for token in ("uv", "--emit-manifest", "GITHUB_ENV", "GITHUB_PATH"))
-                or re.search(r"(?:^|\s)pytest(?:\s|$)", script)):
+                or re.search(r"""(?:^|[\s/'"])pytest(?=['"]?(?:\s|$))""", script)):
             before[index] = carried_env.copy()
             carried_env.update(run_step(index, step, carried_env))
             for marker in ("collected", "tested"):
@@ -19115,6 +19126,24 @@ def _assert_fast_shard_cache(calls: list[dict], starts: dict[str, int]) -> int:
 def test_fast_shards_reclaim_uv_cache_before_pytest(tmp_path):
     """#17695: a post-suite prune leaves tmp_path competing with stale wheels."""
     _check_fast_shard_cache(_load_python_ci(), tmp_path)
+
+
+@pytest.mark.parametrize("command", [
+    "pytest", ".venv/bin/pytest", "./.venv/bin/pytest",
+    ".venv/bin/python -m pytest", ".venv/bin/python3 -m pytest",
+    "/usr/local/bin/pytest",
+])
+def test_fast_shard_rejects_early_pr_pytest(tmp_path, command):
+    wf = _load_python_ci()
+    steps = wf["jobs"]["test"]["steps"]
+    prune = next(i for i, step in enumerate(steps) if "uv cache prune" in step.get("run", ""))
+    steps.insert(prune, {
+        "if": "${{ github.event_name == 'pull_request' }}",
+        "run": f"{command} tests/test_ci_selection.py",
+    })
+    error = "Unsupported pytest path" if command.startswith("/") else "Prune before collection and pytest"
+    with pytest.raises(AssertionError, match=error):
+        _check_fast_shard_cache(wf, tmp_path)
 
 
 @pytest.mark.parametrize(("mutation", "error"), [
