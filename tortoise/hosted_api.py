@@ -1448,6 +1448,7 @@ class _CaptureAttempt:
         self._logged = False
         self._transport_state = transport_state
         self._missed_dispatch = False
+        self._cancelled_before_execution = False
         self._handed_off = False
         self._request_context = contextvars.copy_context()
         self._transition_hold = False
@@ -1474,6 +1475,16 @@ class _CaptureAttempt:
             self.raised = True
             if self.exception is None:
                 self.exception = exc
+
+    def mark_cancelled_before_execution(self) -> None:
+        """The extraction future was cancelled before its worker started.
+
+        ``worker_bound()`` only says the future owns capacity; it is set while
+        the call can still sit queued. A concurrent future cancelled in that
+        state never ran, so no extractor could have written partial work.
+        """
+        with self.lock:
+            self._cancelled_before_execution = True
 
     # ── status writes ────────────────────────────────────────────────────
     def submit_status(self, executor, fn, *args, **kwargs):
@@ -1571,11 +1582,13 @@ class _CaptureAttempt:
             need_cleanup = attempted and not finalized
             cancelled = self.cancelled
             # A 504 alone says nothing about extraction. Once all producers
-            # have stopped, an unbound slot proves no worker could have
-            # written partial results. Only then is this safe to retry.
+            # have stopped, an unbound slot OR a future cancelled before its
+            # worker started proves no worker could have written partial
+            # results. Only then is this safe to retry.
+            never_ran = self._cancelled_before_execution or (
+                self.slot is not None and not self.slot.worker_bound())
             self._missed_dispatch = (
-                need_cleanup and self.transport_refused()
-                and self.slot is not None and not self.slot.worker_bound())
+                need_cleanup and self.transport_refused() and never_ran)
             kind = "abandon" if cancelled or self._missed_dispatch else "clear"
             lane = self.state.get("lane") or _capture_lane()
             immediate = not pending_status and not need_cleanup
@@ -4936,7 +4949,7 @@ def _arm_capture_slot_deadline(slot: _CaptureSlot, task: asyncio.Task) -> None:
     task.add_done_callback(lambda _t, _h=handle: _h.cancel())
 
 
-async def _run_capture_bounded(slot, fn, /, *args, **kwargs):
+async def _run_capture_bounded(slot, fn, /, *args, attempt=None, **kwargs):
     """Run one capture extraction on the capture pool, owning ``slot``.
 
     The work runs off the event loop on the capture pool, with the caller's
@@ -5019,6 +5032,12 @@ async def _run_capture_bounded(slot, fn, /, *args, **kwargs):
     try:
         return await asyncio.wrap_future(cfut)
     except asyncio.CancelledError:
+        # An accepted future cancelled before its worker started never ran an
+        # extractor. `Future.cancel()` returns True only in that PENDING state
+        # (False once a worker thread owns it), so this is the confirmed proof
+        # the attempt may record separately from capacity ownership.
+        if attempt is not None and (cfut.cancelled() or cfut.cancel()):
+            attempt.mark_cancelled_before_execution()
         # #16893 review P1: a deadline eviction of a QUEUED future is a timeout,
         # not a cancellation of the capture. Keep a REAL external cancellation
         # (this task is being cancelled) as `CancelledError` so the endpoint's
@@ -33523,7 +33542,7 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
                 # event loop, and never on the shared default pool either.
                 extracted, meta = await _run_capture_bounded(
                     slot, sdk._extract_session_llm,
-                    extraction, session_id, now)
+                    extraction, session_id, now, attempt=attempt)
             except TimeoutError:
                 # A deadline-aborted attempt is ABANDONED, not a raise-shaped
                 # NULL (#16899 review P1): after the deferred ACK a NULL
@@ -33652,7 +33671,8 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
                     attempt=attempt)
                 extracted, meta = await _run_capture_bounded(
                     slot, sdk._extract_session_v2,
-                    extraction, session_id, now, master=tenant_master)
+                    extraction, session_id, now, master=tenant_master,
+                    attempt=attempt)
             except TimeoutError:
                 # A deadline-aborted attempt is ABANDONED, not a raise-shaped
                 # NULL (#16899 review P1): after the deferred ACK a NULL
