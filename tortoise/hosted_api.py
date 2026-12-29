@@ -25431,16 +25431,22 @@ async def org_info(org: dict = Depends(get_current_org_session_ungated)):  # noq
             logging.getLogger("tortoise.api").warning(
                 "org_info graph storage usage unavailable (fail-soft): %s",
                 oid, exc_info=True)
-        # Read the same measured/absent/fault distinction as authorization.
-        from tortoise.allowance_gate import _extraction_tokens
+        # #17106: ingest-token usage — unreadable is None; an absent cumulative
+        # ledger row is a real zero (allowance_gate.absent_is_zero). The period
+        # travels with the reading so an empty renewal keeps its month label.
+        from tortoise.metering import get_capture_usage
         tokens = capture_period = None
         try:
-            reading = _extraction_tokens(
-                oid, lifetime=org.get("tier", "free") in ("free", "anon"),
-                keep_absent_period=True)
-            if reading is not None and math.isfinite(reading.used) and reading.used >= 0:
-                tokens = int(reading.used)
-                capture_period = reading.period_label
+            capture_usage = get_capture_usage(
+                oid, lifetime=org.get("tier", "free") in ("free", "anon"))
+            capture_period = capture_usage.get("period")
+            if capture_usage.get("measured"):
+                raw_tokens = capture_usage.get("capture_tokens_total")
+                if (type(raw_tokens) in (int, float)
+                        and math.isfinite(raw_tokens) and raw_tokens >= 0):
+                    tokens = int(raw_tokens)
+            elif capture_usage.get("unmeasured_reason") == "absent":
+                tokens = 0
         except Exception:
             _logger.warning("org_info extraction usage unavailable", exc_info=True)
         return (get_current_usage(oid), get_ask_usage(oid),

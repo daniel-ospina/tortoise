@@ -138,6 +138,19 @@ def _remaining(org_id: str, cap: object, *, lifetime: bool = False,
             reading = _extraction_tokens(org_id)
     except Exception:
         return 0
+    if reading is ABSENT:
+        return cap
+    if reading is None:
+        return 0
+    used = getattr(reading, "used", None)
+    if (
+        isinstance(used, bool)
+        or not isinstance(used, (int, float))
+        or not math.isfinite(used)
+        or used < 0
+    ):
+        return 0
+    return max(0, cap - math.ceil(used))
 
 
 class DocumentBudget:
