@@ -906,6 +906,8 @@ def _is_indicator_reading(norm: str, index: RawSourceIndex) -> bool:
         return True
     if _WINDOW_QUALIFIER.search(label) or re.search(_COMPARISON, label):
         return False
+    if re.search(r"\b(?:target|slo|sla)\b", label):
+        return False
     # Ground an omitted qualifier to the same mention.
     return not (
         norm not in index["doc"]
@@ -1908,18 +1910,6 @@ def admission_test(
                                              "generic session participant"))
                     stats["session_placeholder"] += 1
                     continue
-            # Check the label of a durable duration target, excluding its
-            # optional copula and value ("p95 latency SLO is 250 ms").
-            if (
-                not _is_pack_kind
-                and _local_kind == "indicator"
-                and _DURABLE_SUBJECT_RE.search(_norm_grounding_text(name))
-            ):
-                name = re.sub(
-                    rf"(?i)(\b(?:target|slo|sla))(?:\s+is)?\s+{_QUANTITY}\s*{_DURATION_UNIT}$",
-                    r"\1",
-                    name,
-                )
             if not _is_pack_kind and (
                 is_claim_shaped_entity_name(name)
                 or (

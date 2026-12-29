@@ -1612,6 +1612,10 @@ class TestAuditCli:
                 "Median wait 45 seconds",
                 "Response time 2 days",
                 "MTTR 2 hours",
+                "Latency spiked 2 seconds",
+                "p95 latency SLO is 250 ms",
+                "The user said SLA is 250 ms",
+                "We agreed target is 250 ms",
                 "Average end to end request latency 240 ms",
             )
         ],
@@ -1619,7 +1623,7 @@ class TestAuditCli:
             (name, "We observed {}.", False)
             for name in (
                 "p95 latency",
-                "p95 latency SLO is 250 ms",
+                "p95 latency SLO 250 ms",
                 "p95 latency target 250 ms",
                 "Customers with discount >= 25%",
                 "Error rate under 1%",
@@ -1676,6 +1680,32 @@ def test_capture_keeps_indicator_windows_and_demotes_readings(
                    for m in result["admission"]["demoted"])
     else:
         assert list(map(tuple, rows)) == [("core:indicator", 0.94)]
+
+
+@pytest.mark.parametrize("kind", ["core:target", "core:plan"])
+@pytest.mark.parametrize("name", ["The user said SLA is 250 ms", "p95 latency SLO is 250 ms"])
+def test_non_indicator_duration_clauses_are_demoted(kind, name):
+    from tortoise.admission import admit_entities
+
+    result = admit_entities(
+        {"entities": [{"name": name, "kind": kind}]},
+        edus=[{"role": "user", "text": name}],
+        source="session:s-metric",
+    )
+    assert not result["entities"]
+    assert result["demoted"][0]["verdict"] == "claim_shaped_entity"
+
+
+def test_percentage_target_is_not_an_indicator_reading():
+    from tortoise.admission import admit_entities
+
+    target = {"name": "Discount 25%", "kind": "core:target"}
+    result = admit_entities(
+        {"entities": [target]},
+        edus=[{"role": "user", "text": "We agreed on Discount 25%."}],
+        source="session:s-metric",
+    )
+    assert result["entities"] == [target]
 
 
 @pytest.mark.parametrize("path", ["hosted", "local"])
