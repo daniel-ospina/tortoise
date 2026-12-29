@@ -978,6 +978,15 @@ console.log("the ARTICLE PAGE wires the author byline + Person schema (#1383 —
     }
   };
 
+  const coverUrl = "https://cdn.example.com/cover.jpg?a=1&b=2";
+  const withCover = await render({ cover_image_url: coverUrl });
+  assert(
+    withCover.html.includes('<img class="cover-img" src="https://cdn.example.com/cover.jpg?a=1&amp;b=2" alt="" fetchpriority="high">'),
+    "the article exposes its decorative cover for early loading and escapes the image URL",
+  );
+  const rejectedCover = await render({ cover_image_url: "javascript:alert(1)" });
+  assert(!rejectedCover.html.includes('class="cover-img"'), "unsafe cover URLs do not render an image");
+
   const withImage = await render({});
   assertEq(withImage.status, 200, "the article page renders");
   assert(

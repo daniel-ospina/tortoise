@@ -2231,6 +2231,8 @@ console.log("no rendered blog page names the retired host (#11765)");
     "og:url names the canonical host");
   assert(article.includes(`<img class="byline-avatar" src="${SITE_URL}/blog/author-daniel-ospina.jpg"`),
     "the STORED avatar renders on the canonical host, path preserved (no data migration)");
+  assert(article.includes(`<img class="cover-img" src="${SITE_URL}/assets/og-tortoise.jpg"`),
+    "the visible article cover uses the normalised URL too");
   assert(article.includes(`<meta property="og:image" content="${SITE_URL}/assets/og-tortoise.jpg">`),
     "a cover stored on the retired host renders normalised in og:image");
   assert(article.includes(`"image":"${SITE_URL}/assets/og-tortoise.jpg"`),
