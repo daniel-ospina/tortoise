@@ -2067,7 +2067,7 @@ _MUTATION_RE = re.compile(
     # save/restore PAIR for every `setdefault` changes what that guard
     # DEMANDS rather than narrowing a census (#13190).
     r'|os\.environ\.setdefault\(\s*["\']TORTOISE_DB_URI["\']'
-    r'|del\s+os\.environ\[["\']TORTOISE_DB_URI["\']]'
+    r'|del\s+_?os\.environ\[["\']TORTOISE_DB_URI["\']]'
 )
 
 # ── Restoration guard (#2084) ─────────────────────────────────────────────
@@ -2255,10 +2255,50 @@ def _mutation_name(call: ast.Call) -> str | None:
     return None
 
 
+def _without_comments(source: str) -> str:
+    if "#" not in source:
+        return source
+    tokens = tokenize.generate_tokens(io.StringIO(source).readline)
+    return tokenize.untokenize(t for t in tokens if t.type != tokenize.COMMENT).strip()
+
+
+def _direct_environ_sites(src: str, node: ast.AST):
+    if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+        if node.func.attr not in {"pop", "setdefault"}:
+            return
+        targets = (node.func,)
+    elif isinstance(node, (ast.Assign, ast.Delete)):
+        targets = node.targets
+    else:
+        return
+
+    for target in targets:
+        if not isinstance(target, (ast.Attribute, ast.Subscript)):
+            continue
+        receiver = target.value
+        if not (isinstance(receiver, ast.Attribute) and receiver.attr == "environ"):
+            continue
+        # Start at the target even in a chained assignment. A call ends at
+        # its own closing parenthesis, before any sibling expression.
+        span = target if isinstance(node, ast.Delete) else node
+        if isinstance(node, ast.Assign) and target is not node.targets[0]:
+            span = ast.copy_location(ast.Expr(value=target), node)
+            span.lineno, span.col_offset = target.lineno, target.col_offset
+        site = ast.get_source_segment(src, span)
+        assert site is not None
+        site = _without_comments(site)
+        if isinstance(node, ast.Delete):
+            site = "del " + site
+        if _MUTATION_RE.match(site.removeprefix("_")):
+            yield target.lineno, target.col_offset, site, True
+
+
 def _module_mutation_sites(key: str, src: str):
     """Collect both kinds of sites in source order, including calls on the same line."""
     sites = []
     for node in ast.walk(ast.parse(src, filename=key)):
+        if isinstance(node, (ast.Assign, ast.Delete, ast.Call)):
+            sites.extend(_direct_environ_sites(src, node))
         if not (
             isinstance(node, ast.Call)
             and isinstance(node.func, ast.Attribute)
@@ -2274,18 +2314,7 @@ def _module_mutation_sites(key: str, src: str):
         if _mutation_name(node) == "TORTOISE_DB_URI":
             call = ast.get_source_segment(src, node)
             assert call is not None
-            tokens = tokenize.generate_tokens(io.StringIO(call).readline)
-            call = tokenize.untokenize(t for t in tokens if t.type != tokenize.COMMENT)
-            sites.append((node.lineno, node.col_offset, call, False))
-
-    for m in _MUTATION_RE.finditer(src):
-        line = src.count("\n", 0, m.start()) + 1
-        start = src.rfind("\n", 0, m.start()) + 1
-        end = src.find("\n", m.end())
-        # AST columns count UTF-8 bytes.
-        column = len(src[start : m.start()].encode())
-        site = src[start : end if end >= 0 else None].strip()
-        sites.append((line, column, site, True))
+            sites.append((node.lineno, node.col_offset, _without_comments(call), False))
 
     return [(key, line, site, direct) for line, _, site, direct in sorted(sites)]
 
@@ -2310,10 +2339,18 @@ def _is_declared(fname: str, line: str, *, direct_environ: bool = False) -> bool
     same-named file in any directory. `test_declaration_keys_are_unambiguous`
     keeps bare keys honest; `test_declaration_path_rejects_undeclared` pins that
     a same-named subdirectory module is NOT authorized."""
-    declared = DELIBERATE_URI_MUTATIONS.get(fname)
-    # Only direct environ mutations need substring matching (e.g. _os.environ).
-    match = re.search if direct_environ else re.match
-    return bool(declared) and any(match(p, line) for p in declared)
+    declared = DELIBERATE_URI_MUTATIONS.get(fname, ())
+    if not direct_environ:
+        return any(re.match(p, line) for p in declared)
+
+    line = _without_comments(line.strip())
+    # The only receiver alias is _os. Never search in arguments or siblings.
+    canonical = re.sub(r"^(del\s+)?_os\.", r"\1os.", line)
+    return any(
+        (match := re.match(p, candidate)) and "environ" in match.group()
+        for candidate in {line, canonical}
+        for p in declared
+    )
 
 
 def test_uri_env_mutations_declared():
@@ -2353,6 +2390,40 @@ def _landing_check(tmp_path):
         )
 
     return check
+
+
+def test_landing_direct_environ_declarations(tmp_path):
+    check = _landing_check(tmp_path)
+    audit = tmp_path / "tests/test_audit.py"
+    allowed = 'monkeypatch.delenv("TORTOISE_DB_URI")'
+    pop = 'os.environ.pop("TORTOISE_DB_URI", None)'
+    multiline = 'os.environ.pop(\n    "TORTOISE_DB_URI", None)'
+    for source in (
+        f"{multiline}  # {allowed}",
+        multiline,
+        f"{pop}  # {allowed}",
+        f"""os.environ.pop("TORTOISE_DB_URI", '{allowed}')""",
+        f"{allowed}; {pop}",
+    ):
+        audit.write_text(source)
+        rejected = check()
+        assert rejected.returncode == 1, (source, rejected)
+        assert "test_audit.py:1:" in rejected.stdout + rejected.stderr
+
+    audit.unlink()
+    (tmp_path / "tests/test_hnsw_vector_index.py").write_text(f"_{pop}")
+    clean = check()
+    assert clean.returncode == 0, clean.stdout + clean.stderr
+
+
+def test_direct_environ_site_excludes_unrelated_source():
+    pop = 'os.environ.pop(\n    "TORTOISE_DB_URI", None)'
+    source = f'prefix(); {pop}; suffix()  # monkeypatch.delenv("TORTOISE_DB_URI")'
+    assert _module_mutation_sites("test_audit.py", source) == [("test_audit.py", 1, pop, True)]
+    annotated = 'os.environ.pop(  # ignored\n    "TORTOISE_DB_URI", "# literal")'
+    [(key, _, site, direct)] = _module_mutation_sites("test_audit.py", annotated)
+    assert "# ignored" not in site and "# literal" in site
+    assert not _is_declared(key, annotated, direct_environ=direct)
 
 
 def test_landing_rejects_monkeypatch_setenv(tmp_path):
@@ -4056,8 +4127,7 @@ def test_declaration_regex_census_surface():
         'monkeypatch.setenv(\n    "TORTOISE_DB_URI",\n    uri,\n)',
         'os.environ["TORTOISE_DB_URI"] = _uri',
         'del os.environ["TORTOISE_DB_URI"]',
-        # _os alias: the declaration regex matches it via substring
-        # (os.environ appears inside _os.environ) — pin that too.
+        'del _os.environ["TORTOISE_DB_URI"]',
         '_os.environ["TORTOISE_DB_URI"] = _uri',
     ]
     for form in forms:
