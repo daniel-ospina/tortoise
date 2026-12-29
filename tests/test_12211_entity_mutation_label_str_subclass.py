@@ -112,8 +112,8 @@ def test_subclass_label_emits_canonical_label_on_every_fold_path():
     labels = {m for q in graph.queries
               for m in re.findall(r"\bn:([A-Za-z_][A-Za-z0-9_]*)", q)}
     assert labels == {"Event"}, graph.queries
-    state_queries = [q for q in graph.queries if " SET " in q]
-    assert state_queries, graph.queries
+    assert any("SET n.status =" in q and "RETURN count(n)" in q
+               for q in graph.queries), graph.queries
     assert any("DETACH DELETE n" in q for q in graph.queries), graph.queries
 
 
