@@ -123,6 +123,7 @@ from pathlib import Path
 from typing import Any, NamedTuple
 
 REPORT_NAME = "WORKTREE-REPORT.md"
+TMP_PREFIX = ".worktree-report.tmp."
 STATE_DIR = ".worktree-report"
 STATE_NAME = "state.json"
 LOGS_DIR = "logs"
@@ -235,7 +236,11 @@ def files_changed(wt: Path, base: str) -> list[tuple[str, str]]:
 
 
 def _is_own_artifact(path: str) -> bool:
-    return path in (REPORT_NAME, STATE_DIR) or path.startswith(f"{STATE_DIR}/")
+    return (
+        path in (REPORT_NAME, STATE_DIR)
+        or path.startswith(f"{STATE_DIR}/")
+        or Path(path).name.startswith(TMP_PREFIX)
+    )
 
 
 
@@ -319,7 +324,7 @@ def _state_lock(wt: Path) -> Iterator[None]:
 
 def _atomic_write(path: Path, text: str) -> None:
     with tempfile.NamedTemporaryFile(
-        mode="w", encoding="utf-8", dir=path.parent, delete=False
+        mode="w", encoding="utf-8", prefix=TMP_PREFIX, dir=path.parent, delete=False
     ) as f:
         tmp = Path(f.name)
         try:

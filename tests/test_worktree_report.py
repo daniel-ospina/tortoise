@@ -23,6 +23,7 @@ import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from threading import Event
 
 import pytest
 
@@ -556,6 +557,44 @@ def test_the_tools_own_artifacts_are_not_listed_as_lane_changes(wt: Path) -> Non
     assert "a.txt" not in files_section, "a.txt is unmodified against the base"
     assert REPORT_NAME not in files_section, "the report must not list itself"
     assert ".worktree-report" not in files_section, "its own state is not a lane change"
+
+
+def test_overlapping_publication_omits_temporary_files(
+    wt: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.syspath_prepend(str(REPO_ROOT))
+    from tools import worktree_report as report
+
+    assert tool(wt, "init").returncode == 0
+    replace = report.os.replace
+    files_changed = report.files_changed
+    publishing, collected = Event(), Event()
+    markdown = wt / REPORT_NAME
+
+    def pause_replace(src: Path, dst: Path) -> None:
+        if dst == markdown and not publishing.is_set():
+            publishing.set()
+            assert collected.wait(timeout=5)
+        replace(src, dst)
+
+    def collect(path: Path, base: str) -> list[tuple[str, str]]:
+        rows = files_changed(path, base)
+        collected.set()
+        return rows
+
+    monkeypatch.setattr(report.os, "replace", pause_replace)
+    args = ["write", "--worktree", str(wt)]
+    with ThreadPoolExecutor() as pool:
+        first = pool.submit(report.main, args)
+        assert publishing.wait(timeout=5)
+        (wt / "real.py").touch()
+        monkeypatch.setattr(report, "files_changed", collect)
+        assert report.main(args) == 0
+        assert first.result(timeout=5) == 0
+
+    files = markdown.read_text().split("## Files changed")[1].split("## Suites run")[0]
+    assert "real.py" in files
+    assert files.count("??") == 1, files
 
 
 def test_notes_render_in_the_could_not_do_section(wt: Path) -> None:
