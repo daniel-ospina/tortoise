@@ -14001,6 +14001,8 @@ def _deferral_reason(body) -> str | None:
       how the drain silently dropped the sessions this backfill exists to
       recover.
     * store-only modes (keyless, extraction disabled, or processing paused);
+    * the storage-deferred mode (#17656) — graph writes deferred at the
+      ``graph_storage`` hard stop, retry when storage is available;
     * a DEGRADED 2xx (see :func:`_degraded_extraction`).
     """
     from tortoise.sdk import (
@@ -14010,6 +14012,7 @@ def _deferral_reason(body) -> str | None:
         _CAPTURE_KEYLESS_UPGRADE_REFUSED_WARNING,
         _CAPTURE_NO_PROVIDER_MODE,
         _CAPTURE_PAUSED_REPLAY_WARNING,
+        SESSION_DEFERRED_LANE,
     )
 
     if not isinstance(body, dict):
@@ -14023,7 +14026,8 @@ def _deferral_reason(body) -> str | None:
     if _CAPTURE_KEYLESS_UPGRADE_REFUSED_WARNING in _warns:
         return "upgrade refused: no provider key"
     _mode = body.get("extraction_mode")
-    if _mode in (_CAPTURE_NO_PROVIDER_MODE, _CAPTURE_EXTRACTION_DISABLED_MODE):
+    if _mode in (_CAPTURE_NO_PROVIDER_MODE, _CAPTURE_EXTRACTION_DISABLED_MODE,
+                 SESSION_DEFERRED_LANE):
         return _mode
     return _degraded_extraction(body)
 
@@ -15307,6 +15311,7 @@ def _cmd_sessions_import(args) -> int:
         _CAPTURE_EXTRACTOR_LANE_PAUSED,
         _CAPTURE_KEYLESS_UPGRADE_REFUSED_WARNING,
         _CAPTURE_NO_PROVIDER_MODE,
+        SESSION_DEFERRED_LANE,
     )
     _clear_capture_error(harness)
     _capture_mode = result.get("extraction_mode")
@@ -15352,9 +15357,14 @@ def _cmd_sessions_import(args) -> int:
         _keyless = (
             _capture_mode == _CAPTURE_NO_PROVIDER_MODE
             or _CAPTURE_KEYLESS_UPGRADE_REFUSED_WARNING in _warns)
+        _storage_deferred = _capture_mode == SESSION_DEFERRED_LANE
         if _reason == _CAPTURE_EXTRACTOR_LANE_PAUSED:
             _why = "processing is paused"
             _remedy = "Re-run this import when processing is available."
+        elif _storage_deferred:
+            _why = ("extraction deferred because graph storage is over its "
+                    "hard stop")
+            _remedy = "re-run this import once graph storage is available."
         elif _setting_off and _keyless:
             _why = ("no LLM provider key, and extraction into memory is "
                     "turned OFF for this team (capture_extract)")

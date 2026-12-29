@@ -131,8 +131,11 @@ SESSION_EXTRACTION_PHASES: tuple[str, ...] = ("queued", "extracting")
 #: "stored, and known not to have been processed" — the honest reading of the
 #: `stored` member with `outcome_known` true. The lane names are the ones
 #: `_CAPTURE_EXTRACTOR_LANES_RETRYABLE` carries (hosted_api), declared here so
-#: this module stays dependency-free.
-SESSION_STORE_ONLY_LANES: tuple[str, ...] = ("none", "disabled", "processing-paused")
+#: this module stays dependency-free. A storage deferral also ran no extractor,
+#: including when the deployment uses M2 (#17656).
+SESSION_DEFERRED_LANE = "deferred"
+SESSION_STORE_ONLY_LANES: tuple[str, ...] = (
+    "none", "disabled", "processing-paused", SESSION_DEFERRED_LANE)
 
 
 def session_extraction_status(
