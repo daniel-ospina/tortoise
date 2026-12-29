@@ -1280,3 +1280,92 @@ def test_pending_nand_consumes_one_attempt(tmp_path):
         assert worker.run_retrospective_reconciliation(sdk)["status"] == "complete"
         assert len(_events(sdk, "OperatorAdded")) == 1
         assert _citations(sdk) == _effect(sdk, "refutes", a, b)
+
+
+def test_repeated_addresses_link_preserves_pending_citation(tmp_path, monkeypatch):
+    with _open(tmp_path) as sdk:
+        a, b = _seed(sdk, "addresses")
+        _queue(sdk, "addresses", a, b)
+        with monkeypatch.context() as patch:
+            patch.setattr(worker, "_cite_agent_source", lambda *args, **kwargs: None)
+            assert worker.batch_accept_clarify_items(sdk)["status"] == "incomplete"
+        sdk.link_entities("addresses", a, b)
+        appended = len(_events(sdk, "DirectEdgeCreated"))
+    with _open(tmp_path) as sdk:
+        retry = worker.batch_accept_clarify_items(sdk)
+        assert retry["status"] == "complete" and retry["proposals_written"] == 0
+        assert len(_events(sdk, "DirectEdgeCreated")) == appended
+        assert _citations(sdk) == _effect(sdk, "addresses", a, b)
+
+
+def test_pg_deleted_structural_record_projection_lags(tmp_path, monkeypatch):
+    from tortoise import record_projection
+
+    with _open(tmp_path) as sdk:
+        a, b = _seed(sdk, "aboutObject")
+        _queue(sdk, "aboutObject", a, b)
+        tenant = _enable_pg(sdk, monkeypatch)
+        with monkeypatch.context() as patch:
+            patch.setattr(worker, "_cite_agent_source", lambda *args, **kwargs: None)
+            assert worker.batch_accept_clarify_items(sdk)["status"] == "incomplete"
+        assert sdk._has_edge_in_record(a, b, "aboutObject", force=True)
+        replay = record_projection.replay
+
+        def fail(events, *args, **kwargs):
+            if any(e["type"] == "DirectEdgeDeleted" for e in events):
+                raise RuntimeError("projection interrupted")
+            return replay(events, *args, **kwargs)
+
+        emit = sdk._emit_event
+
+        def crash(event, *args, **kwargs):
+            result = emit(event, *args, **kwargs)
+            if event == "DirectEdgeDeleted":
+                raise SystemExit
+            return result
+
+        with monkeypatch.context() as patch:
+            patch.setattr(record_projection, "replay", fail)
+            patch.setattr(sdk, "_emit_event", crash)
+            with pytest.raises(SystemExit):
+                sdk._delete_structural_edge(
+                    a, b, "aboutObject", src_label="Point", tgt_label="Object")
+        assert _events(sdk, "DirectEdgeDeleted")
+        assert sdk._has_edge_in_record(a, b, "aboutObject", force=True)
+    with _open(tmp_path) as sdk:
+        sdk._bind_record_tenant(*tenant)
+        retry = worker.batch_accept_clarify_items(sdk)
+        assert retry["skipped_ids"] == ["approval"]
+        assert not _citations(sdk)
+
+
+def test_pg_deleted_operator_projection_lags(tmp_path, monkeypatch):
+    from tortoise import record_projection
+
+    with _open(tmp_path) as sdk:
+        a, b = _claims(sdk)
+        _queue(sdk, "refutes", a, b)
+        tenant = _enable_pg(sdk, monkeypatch)
+        with monkeypatch.context() as patch:
+            patch.setattr(worker, "_cite_agent_source", lambda *args, **kwargs: None)
+            assert worker.batch_accept_clarify_items(sdk)["status"] == "incomplete"
+        oid = _events(sdk, "OperatorAdded")[0]["point"]["id"]
+        replay = record_projection.replay
+
+        def fail(events, *args, **kwargs):
+            if any(e["type"] == "EntityMutated" and e.get("op") == "delete" for e in events):
+                raise RuntimeError("projection interrupted")
+            return replay(events, *args, **kwargs)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(record_projection, "replay", fail)
+            sdk.delete_knowledge(oid)
+        assert oid in sdk._lookup_nodes_in_record([oid], labels=("Point",))
+        assert not sdk._get_proj().g.ro_query(
+            "MATCH (n:Point {id:$id}) RETURN n.id", params={"id": oid}).result_set
+    with _open(tmp_path) as sdk:
+        sdk._bind_record_tenant(*tenant)
+        retry = worker.batch_accept_clarify_items(sdk)
+        assert retry["skipped_ids"] == ["approval"] and not _citations(sdk)
+        assert not sdk._get_proj().g.ro_query(
+            "MATCH (n:Point {id:$id}) RETURN n.id", params={"id": oid}).result_set

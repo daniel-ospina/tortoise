@@ -708,11 +708,69 @@ def _creation_store(sdk: Any, *, operator: str = "", batch: str = "") -> str | N
     return None
 
 
+def _journal_point_removed(sdk: Any, oid: str) -> bool:
+    """Whether the journal's newest lifecycle record for *oid* is a removal."""
+    removed = False
+    needle = oid.encode()
+    for line in sdk._iter_journal_lines():
+        if needle not in line:
+            continue
+        try:
+            event = json.loads(line)
+        except Exception:
+            continue
+        etype = event.get("type")
+        if etype in ("PointAdded", "OperatorAdded", "PointPromoted", "OperatorPromoted"):
+            point = event.get("point")
+            if isinstance(point, dict) and point.get("id") == oid:
+                removed = False
+        elif etype == "EntityMutated" and event.get("id") == oid:
+            if (event.get("op") == "delete" and event.get("cache_tier") != "record_only"
+                    and (event.get("label") or event.get("entity_label")) in (None, "Point")):
+                removed = True
+        elif etype in ("PointRetracted", "PointSuperseded", "PointInvalidated"):
+            if event.get("id") == oid:
+                removed = True
+        elif etype == "PointsMerged":
+            point = event.get("point")
+            ids = point.get("merge_ids") if isinstance(point, dict) else None
+            if ids is None:
+                ids = event.get("merge_ids")
+            if isinstance(ids, str):
+                ids = [ids]
+            if isinstance(ids, (list, tuple, set)) and oid in ids:
+                removed = True
+    return removed
+
+
+def _direct_journal_found(sdk: Any, src: str, dst: str, rel: str, batch: str) -> bool | None:
+    """The journal's verdict for one direct-edge attempt, tombstones included."""
+    found = None
+    seen_attempt = False
+    for line in sdk._iter_journal_lines():
+        if b"DirectEdge" not in line:
+            continue
+        event = json.loads(line)
+        if (event.get("src"), event.get("tgt"), event.get("edge_type")) == (src, dst, rel):
+            # A tombstone predating this creation leaves the record empty.
+            # A deletion of this attempt must never be repaired as a failed append.
+            if event.get("type") == "DirectEdgeDeleted" and not seen_attempt:
+                found = None
+            else:
+                found = event.get("type") == "DirectEdgeCreated" and event.get("batch_id") == batch
+                seen_attempt |= found
+    return found
+
+
 def _operator_record_matches(sdk: Any, oid: str, mechanism: str, inputs: list[str]) -> bool:
     """A subscription GraphEvent can precede a refused append. Read the current record."""
     from .live import is_terminal_status
 
     if sdk._pg_record_scope() is not None:
+        if sdk._event_log_path and _journal_point_removed(sdk, oid):
+            # A deletion can commit to the journal while its PG projection lags;
+            # the newer durable event outranks the stale row.
+            return False
         record = sdk._lookup_nodes_in_record([oid], labels=("Point",))
         props = record[oid][1] if oid in record else {}
         slots = sdk._committed_operator_inputs_batch(
@@ -754,8 +812,15 @@ def _operator_ready(sdk: Any, point: dict[str, Any], receipt: dict[str, Any]) ->
         if not _operator_record_matches(sdk, oid, mechanism, inputs):
             # The append can succeed before the PostgreSQL projection fails.
             # Keep its citation obligation until replay converges.
+            from .live import is_terminal_status
+
+            journal_point = sdk._journal_truth_snapshot()["typed_nodes"].get(("Point", oid))
             if (sdk._pg_record_scope() and sdk._event_log_path
-                    and ("Point", oid) in sdk._journal_truth_snapshot()["typed_nodes"]):
+                    and isinstance(journal_point, dict)
+                    and not is_terminal_status(
+                        journal_point.get("status"), journal_point.get("outdated", False),
+                        is_closed=journal_point.get("isClosed"),
+                        stage_slot=journal_point.get("pipelineSlot"))):
                 receipt["committed"] = True
                 raise RuntimeError("operator record projection pending")
             return
@@ -802,29 +867,24 @@ def _direct_record_committed(
             )
             row = cur.fetchone()
             if row:
-                return bool(row[0] == batch)
+                if not bool(row[0] == batch):
+                    return False
+                # A deletion can commit to the journal while its PG projection lags.
+                return not (
+                    sdk._event_log_path
+                    and _direct_journal_found(sdk, src, dst, rel, batch) is False
+                )
         store = _creation_store(sdk, batch=batch)
         if store == "journal":
+            # A deletion of this attempt outranks its journaled creation.
+            if _direct_journal_found(sdk, src, dst, rel, batch) is False:
+                return False
             # Replay still owes the creation. Neither re-emit nor discard it.
             if receipt is not None:
                 receipt["committed"] = True
             raise RuntimeError("direct record projection pending")
         return False if store == "pg" else None
-    found = None
-    seen_attempt = False
-    for line in sdk._iter_journal_lines():
-        if b"DirectEdge" not in line:
-            continue
-        event = json.loads(line)
-        if (event.get("src"), event.get("tgt"), event.get("edge_type")) == (src, dst, rel):
-            # A tombstone predating this creation leaves the record empty.
-            # A deletion of this attempt must never be repaired as a failed append.
-            if event.get("type") == "DirectEdgeDeleted" and not seen_attempt:
-                found = None
-            else:
-                found = event.get("type") == "DirectEdgeCreated" and event.get("batch_id") == batch
-                seen_attempt |= found
-    return found
+    return _direct_journal_found(sdk, src, dst, rel, batch)
 
 
 def _direct_ready(sdk: Any, data: dict[str, Any], receipt: dict[str, Any]) -> None:

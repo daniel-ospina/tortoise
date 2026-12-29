@@ -52708,6 +52708,17 @@ class TortoiseSDK:
             checkpoint = None
         if checkpoint and not created:
             raise ValueError("existing direct edge")
+        if not created and batch_id is None:
+            # A repeat of an existing worker-minted edge must carry its creation
+            # batch: the journal match is keyed on it, so a batchless re-emit
+            # would erase the pending citation.
+            existing = proj.g.ro_query(
+                f"MATCH (a:{label_src} {{id:$src}})-[r:{rel_type}]->(b:{label_tgt} {{id:$tgt}}) "
+                "RETURN r.batch_id LIMIT 1",
+                params={"src": source_id, "tgt": target_id},
+            ).result_set
+            if existing and existing[0][0]:
+                batch_id = str(existing[0][0])
         attrs = {"direction": direction}
         if confidence is not None:
             attrs["confidence"] = float(confidence)
