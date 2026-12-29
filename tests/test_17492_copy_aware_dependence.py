@@ -526,7 +526,63 @@ class TestOperationalSourceReliability:
         replacement = sdk._create_point("statement", "claim C", status="live")["id"]
         sdk._invalidate_point(b, corrected_by_id=replacement)
 
-        assert sdk._source_dissent_report(url)["support_count"] == 0
+        report = sdk._source_dissent_report(url)
+        assert report["support_count"] == 0
+        assert report["dissent_count"] == 0
+        assert report["resolved_count"] == 0
+
+    def test_source_dissent_ignores_op_type_only_operator(self, sdk):
+        winner, loser = "https://hybrid-win.example", "https://hybrid-lose.example"
+        _source(sdk, winner, tier="T3")
+        _source(sdk, loser, tier="T3")
+        a = sdk._create_point(
+            "statement", "claim A", status="live", extractedFrom=winner)["id"]
+        b = sdk._create_point("statement", "claim B", status="live", extractedFrom=loser)["id"]
+        op = sdk._create_operator("NAND", b, [a])["id"]
+        sdk.update_knowledge(op, is_operator=False)  # op_type NAND remains
+        replacement = sdk._create_point(
+            "statement", "claim C", status="live", extractedFrom=winner)["id"]
+        sdk._invalidate_point(b, corrected_by_id=replacement)
+
+        lose = sdk._source_dissent_report(loser)
+        assert lose["dissent_count"] == 1
+        assert lose["events"][0]["counterpart_id"] == a
+        assert sdk._source_dissent_report(winner)["support_count"] == 1
+
+    def test_source_dissent_position_ending_keeps_intact_posterior(self, sdk):
+        winner, loser = "https://pos-win.example", "https://pos-lose.example"
+        _source(sdk, winner, tier="T3")
+        _source(sdk, loser, tier="T3")
+        a = sdk._create_point(
+            "statement", "claim A", status="live", extractedFrom=winner)["id"]
+        b = sdk._create_point(
+            "statement", "claim B", status="live", extractedFrom=loser)["id"]
+        sdk.link_entities("NAND", b, a)
+        _inherit(sdk)
+        sdk._get_proj().g.query(
+            "MATCH (p:Point {id:$id}) SET p.posterior_alpha=4.0, p.posterior_beta=1.0",
+            params={"id": b},
+        )
+        sdk.update_knowledge(b, isClosed=True)
+
+        lose = sdk._source_dissent_report(loser)
+        assert lose["dissent_count"] == 1
+        assert lose["events"][0]["confidence"] == pytest.approx(0.8)
+
+    def test_source_dissent_direct_nand_non_point_counterpart(self, sdk):
+        url = "https://object-win.example"
+        _source(sdk, url, tier="T3")
+        a = sdk._create_point(
+            "statement", "claim A", status="live", extractedFrom=url)["id"]
+        obj = sdk._create_object("Thing", {"name": "thing-17492"})["id"]
+        sdk.link_entities("NAND", a, obj)
+        _inherit(sdk)
+        sdk.update_knowledge(obj, isClosed=True)
+
+        report = sdk._source_dissent_report(url)
+        assert report["support_count"] == 1
+        assert report["events"][0]["counterpart_id"] == obj
+        assert report["events"][0]["confidence"] == pytest.approx(2 / 3)
 
     @pytest.mark.parametrize("ending", [{"isClosed": True}, {"pipelineSlot": "terminal"}])
     def test_source_dissent_direct_nand_position_resolution(self, sdk, ending):

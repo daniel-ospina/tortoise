@@ -95534,31 +95534,40 @@ class TortoiseSDK:
         """Per-Source dissent counters from resolved contradictions (#17492).
 
         A NAND pair involving one of this Source's claims is RESOLVED when
-        exactly one side is terminal (superseded/deprecated/retracted/outdated
-        via ``is_terminal_status``). The Source whose claim lost accrues a
-        dissent event; the winner accrues support. Unresolved pairs (both live
-        or both terminal) are skipped. The pure aggregation lives in
-        ``source_credibility.source_dissent`` and is INSPECTION data only — it
-        never enters ``aggregate_prior`` (contradiction stays EP's domain).
+        exactly one side is terminal — on the lifecycle word
+        (superseded/deprecated/retracted/outdated) or the position axis
+        (``isClosed`` / terminal ``pipelineSlot``) via ``ending_axes``. Both
+        operator-mediated and direct NAND edges count, across the epistemic
+        labels, and an operator-shaped node is never treated as a claim. The
+        Source whose claim lost accrues a dissent event; the winner accrues
+        support. Unresolved pairs (both live or both terminal) are skipped.
+        The pure aggregation lives in ``source_credibility.source_dissent`` and
+        is INSPECTION data only — it never enters ``aggregate_prior``
+        (contradiction stays EP's domain).
         """
         from tortoise.source_credibility import source_dissent
         g = self._get_proj().g
         source = "MATCH (s:Source {url:$url})<-[:extractedFrom]-(p:Point) "
         projection = (
-            "WHERE q.id <> p.id AND NOT coalesce(p.is_operator, false) "
-            "AND NOT coalesce(q.is_operator, false) "
+            "WHERE q.id <> p.id "
+            f"AND {epistemic_disjunction('q')} "
+            "AND (p.is_operator IS NULL OR p.is_operator = false) "
+            "AND p.op_type IS NULL "
+            "AND (q.is_operator IS NULL OR q.is_operator = false) "
+            "AND q.op_type IS NULL "
             "RETURN p.id, p.status, p.outdated, p.isClosed, p.pipelineSlot, "
             "p.ep_alpha, p.ep_beta, p.posterior_alpha, p.posterior_beta, "
             "q.id, q.status, q.outdated, q.isClosed, q.pipelineSlot"
         )
         # UNION counts a pair only once if stored in both representations.
         rows = g.ro_query(
-            source + "MATCH (op:Point {is_operator: true, op_type: 'NAND'})-[:NAND]->(p) "
-            "MATCH (op)-[:NAND]->(q:Point) "
+            source + "MATCH (op:Point)-[:NAND]->(p) "
+            "WHERE (op.is_operator = true OR op.op_type IS NOT NULL) "
+            "MATCH (op)-[:NAND]->(q) "
             + projection
             + " UNION "
             + source
-            + "MATCH (p)-[:NAND]-(q:Point) "
+            + "MATCH (p)-[:NAND]-(q) "
             + projection,
             params={"url": url},
         ).result_set
@@ -95579,17 +95588,25 @@ class TortoiseSDK:
             q_closed,
             q_slot,
         ) in rows:
-            p_term = is_terminal_status(
+            p_axes = ending_axes(
                 pstatus, bool(p_outdated), is_closed=p_closed, stage_slot=p_slot
             )
-            q_term = is_terminal_status(
+            q_axes = ending_axes(
                 qstatus, bool(q_outdated), is_closed=q_closed, stage_slot=q_slot
             )
+            p_term = bool(p_axes)
+            q_term = bool(q_axes)
             if p_term == q_term:
                 continue  # unresolved (or both dead) — not a track-record outcome
-            # Terminal decay resets the posterior to Beta(1, 1), but preserves ep_*.
-            pa = ep_a if p_term or post_a is None else post_a
-            pb = ep_b if p_term or post_b is None else post_b
+            # A lifecycle-word ending rides decay_clause, which resets the
+            # posterior to Beta(1, 1) and preserves ep_* (the pre-decay belief).
+            # A position-axis ending does not decay, so an intact posterior is
+            # still the belief; a missing posterior pair falls back to ep_*.
+            word_ended = "status" in p_axes or "outdated" in p_axes
+            if word_ended or post_a is None or post_b is None:
+                pa, pb = ep_a, ep_b
+            else:
+                pa, pb = post_a, post_b
             try:
                 alpha, beta = float(pa), float(pb)
                 conf = alpha / (alpha + beta) if alpha + beta > 0 else None
