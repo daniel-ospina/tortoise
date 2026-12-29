@@ -71436,7 +71436,10 @@ class TortoiseSDK:
                 leg_trace=status_trace,
                 keep_numeric=keep_numeric,
                 meter=False,
-                **({"physical_sources": True, "source_window_out": bm25_window} if _source_family else {}),
+                physical_sources=_source_family,
+                source_window_out=bm25_window if _source_family else None,
+                source_kinds=expanded_kinds,
+                source_kind_concept_ids=_filter_kcids,
             )
 
         from .ep_visibility import is_id_visible as _is_id_visible

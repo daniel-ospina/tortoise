@@ -1505,6 +1505,38 @@ def source_row(key, tier, text, url=None):
     return dict(id=key, url=url or key, sourceKind=tier, title=text, _searchText=text)
 
 
+@pytest.mark.parametrize("sibling", [False, True], ids=["single", "shared-url"])
+def test_bm25_source_tier_before_scoring(monkeypatch, search_sdk, sibling):
+    from tortoise import bm25
+
+    monkeypatch.setenv("TORTOISE_BM25_LEXICAL", "1")
+    monkeypatch.setenv("TORTOISE_RECORD_TEXT_LEG", "0")
+    wanted = source_row("wanted", "T1", "Ridge maple forest", "shared")
+    rows = [wanted]
+    if sibling:
+        rows.append(source_row("other", "T0", "Ridge ridge ridge", "shared"))
+    graph = search_sdk._get_proj().g
+    graph._query("UNWIND $rows AS row CREATE (s:Source) SET s=row", {"rows": rows})
+    search_sdk._mark_cache_skipped_write()
+
+    ranked = []
+    rank = bm25.bm25_rank
+
+    def capture(*args, **kwargs):
+        result = rank(*args, **kwargs)
+        ranked.extend(result)
+        return result
+
+    monkeypatch.setattr(bm25, "bm25_rank", capture)
+    hits = search_sdk._tortoise_fts_query(
+        "ridge", entity_type="source", kind="T1", limit=1, _lexical_only=True
+    )
+    assert ranked == rank("ridge", [("wanted", wanted["title"])])
+    assert [(h["id"], h["content"], h["point_kind"]) for h in hits] == [
+        ("shared", wanted["title"], "T1")
+    ]
+
+
 @pytest.mark.parametrize("pool_size", [2, None], ids=["small", "default"])
 def test_promoted_source_survives_full_bm25_window(monkeypatch, source_store, pool_size):
     from tortoise.retrieval import DEFAULT_POOL_SIZE
