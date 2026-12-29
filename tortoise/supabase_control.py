@@ -4169,7 +4169,7 @@ def connector_list_by_sync_eligible(cp) -> list[dict]:
     return rows
 
 
-# ── Connector sync job queue (migration 20261229040000, #2639) ──────────────
+# ── Connector sync job queue (migration 20261229050000, #2639) ──────────────
 #
 # Durable Postgres lease queue for the connector sync engine (AD-1: SELECT ...
 # FOR UPDATE SKIP LOCKED — no Temporal / Inngest / Redis). Every RPC is

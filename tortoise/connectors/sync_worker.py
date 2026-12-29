@@ -6,7 +6,7 @@ The connector control plane already had a ``connectors`` row (cursor, sync
 status, encrypted credential) and a CRUD surface, but **no durable scheduler**:
 ``connector_list_by_sync_eligible`` had no product caller. AD-1 decided the
 substrate: a Postgres queue claimed with ``SELECT ... FOR UPDATE SKIP LOCKED``
-(migration ``20261229040000_connector_sync_jobs.sql``) — no Temporal, Inngest
+(migration ``20261229050000_connector_sync_jobs.sql``) — no Temporal, Inngest
 or Redis operational tax. This module is the Python half of that decision:
 
 * enqueue scoped sync work (scheduled sweep, webhook trigger, manual replay),
