@@ -3271,3 +3271,42 @@ def test_clear_capture_error_handles_invalid_utf8_breadcrumb(
 
     cli._clear_capture_error("antigravity", session_id="a")
     assert not crumb_path.exists()
+
+
+def test_spool_transcript_forwards_observed_at_ns_on_parse_failure(
+        tmp_path, monkeypatch):
+    """#17757 Codex R5 P1: a delayed transcript parse failure for session A
+    must forward `_transcript_observed_at_ns` into `_record_capture_error` so a
+    newer failure published for session B while A was parsing survives."""
+    from types import SimpleNamespace
+
+    import tortoise.__main__ as cli
+    import tortoise.hook_install as hi
+    import tortoise.session_import as si
+
+    home = tmp_path / "home"
+    spool_root = tmp_path / "spool"
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.delenv("TORTOISE_IMPORT_RECEIPT_DIR", raising=False)
+    monkeypatch.setenv("TORTOISE_CAPTURE_SPOOL_DIR", str(spool_root))
+    monkeypatch.setattr(cli, "_project_routing_for_capture", lambda: None)
+    crumb_path = hi.breadcrumb_file("antigravity", hi.KIND_CAPTURE_FAILURE)
+
+    transcript = tmp_path / "older.jsonl"
+    transcript.write_text("{placeholder\n", encoding="utf-8")
+
+    def _delayed_parse_fail(_path: str, _harness: str) -> list[dict]:
+        time.sleep(0.01)
+        cli._record_capture_error(
+            "antigravity", "newer failure",
+            session_id="newer", phase="transcript",
+        )
+        raise ValueError("older parse failed")
+
+    monkeypatch.setattr(si, "parse_transcript", _delayed_parse_fail)
+    assert cli._cmd_session_spool(SimpleNamespace(
+        file=str(transcript), harness="antigravity", session_id="older", model=None
+    )) == 0
+    crumb = json.loads(crumb_path.read_text(encoding="utf-8"))
+    assert crumb["session_id"] == "newer", crumb
+    assert crumb["detail"] == "newer failure", crumb

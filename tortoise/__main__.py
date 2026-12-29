@@ -12092,6 +12092,7 @@ def _spool_transcript(args, api_url: str | None = None,
                 f"transcript file not found: {args.file}",
                 session_id=session_id,
                 phase="transcript",
+                observed_at_ns=_transcript_observed_at_ns,
             )
         return {"rc": 1}
     except (OSError, UnicodeDecodeError) as exc:
@@ -12112,6 +12113,7 @@ def _spool_transcript(args, api_url: str | None = None,
                 f"transcript unreadable: {args.file} ({exc})",
                 session_id=session_id,
                 phase="transcript",
+                observed_at_ns=_transcript_observed_at_ns,
             )
         return {"rc": 1}
 
@@ -12126,6 +12128,7 @@ def _spool_transcript(args, api_url: str | None = None,
                 f"parse failed: {exc}",
                 session_id=session_id,
                 phase="transcript",
+                observed_at_ns=_transcript_observed_at_ns,
             )
             return {"rc": 1}
     if not turns:
@@ -12139,6 +12142,7 @@ def _spool_transcript(args, api_url: str | None = None,
                 f"no conversation turns parsed from {transcript_path.name}",
                 session_id=session_id,
                 phase="transcript",
+                observed_at_ns=_transcript_observed_at_ns,
             )
         return {"rc": 1}
 
@@ -12175,6 +12179,7 @@ def _spool_transcript(args, api_url: str | None = None,
                 f"no conversation turns parsed from {transcript_path.name}",
                 session_id=session_id,
                 phase="transcript",
+                observed_at_ns=_transcript_observed_at_ns,
             )
         return {"rc": 1}
     turns, dropped = window_turns(turns)
