@@ -4813,6 +4813,25 @@ def test_stale_canonical_key_bundle_connections(
     )
 
 
+@pytest.mark.parametrize("holder", ["idless", "registered", "resolved_from"])
+@pytest.mark.parametrize(
+    "stored, canonical, declared, second_name",
+    [
+        ("List++", "list", "The A List++", "list++"),
+        ("C++", "c", "the the C++", "c++"),
+        ("C++", "c", "c++", "the the C++"),
+    ],
+)
+def test_stale_key_requires_declarations_own_legacy_fold(
+    sdk_factory, holder, stored, canonical, declared, second_name
+):
+    # Only id-less adoption upgrades the key for a later declaration.
+    conflict = holder == "idless" and declared == "c++"
+    _check_canonical_connections(
+        sdk_factory, holder, stored, canonical, [], declared, second_name, conflict
+    )
+
+
 def _check_canonical_connections(
     sdk_factory, holder, stored, canonical, aliases, declared, second_name, conflict, label="Object"
 ):

@@ -187,6 +187,7 @@ class TestNormalizeEntityName:
             ("a hammer", "A.Hammer", True),
             ("a hammer", "A/Hammer", True),
             ("a hammer", "A—Hammer", True),
+            ("A-Hammer", "A-Hammer", True),
             ("HAMMER", "hammer", False),
             ("Hammer", "hammer", False),
             ("the hammer", "hammer", False),
@@ -208,6 +209,14 @@ class TestNormalizeEntityName:
             params={"id": entity_id},
         ).result_set
         assert rows == ([["Tooling", canonical]] if adopted else [[declared, "other name"]])
+
+    def test_alias_cannot_supply_a_missing_legacy_key_for_adoption(self, sdk_factory):
+        g = sdk_factory()._get_proj().g
+        g.query("CREATE (:Object {name:'C++', canonical_name:'c', aliases:['c++']})")
+        resolve_or_mint(g, "Object", "the the C++")
+        assert g.query(
+            "MATCH (o:Object {name:'C++'}) RETURN o.id, o.canonical_name"
+        ).result_set == [[None, "c"]]
 
     def test_an_idless_legacy_row_is_adopted_by_a_variant_of_its_current_fold(
             self, sdk_factory):

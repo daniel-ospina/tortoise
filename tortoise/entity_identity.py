@@ -64,7 +64,6 @@ from tortoise.entity_resolver import (
     _pre_17487_fold,
     _stored_or_name_fold,
     normalize_entity_name,
-    stored_canonical_lookup_key,
 )
 from tortoise.live import _terminal_excluded
 
@@ -321,10 +320,12 @@ def _adopt_idless_holder(g, label: str, name: str, node_id: str, *, name_props: 
     iid, stored_name, canonical, _ = matches[0]
     # An alias counts for ambiguity but cannot by itself adopt an id-less row.
     name_match = stored_name == name or (bool(folded) and stored_name == folded)
-    canon_key = stored_canonical_lookup_key(stored_name, canonical)
-    canonical_match = bool(canon_key) and (
-        canon_key == name or (bool(folded) and canon_key == folded)
-    )
+    if _is_stale_canonical_name(stored_name, canonical):
+        canonical_match = (
+            bool(legacy) and canonical == legacy and normalize_entity_name(stored_name) == folded
+        )
+    else:
+        canonical_match = bool(canonical) and canonical in (name, folded)
     if not (name_match or canonical_match):
         return
     canonical_set = (
