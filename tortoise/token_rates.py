@@ -23,7 +23,7 @@ page/table), ``verified_on`` (the ISO date it was checked) and ``estimated``
 found is **unpriced**, and unpriced is a DECLARED UNKNOWN — never a ``$0``
 (see ``price_tokens``).
 
-PRICING MAP (USD per 1M tokens; verified 2026-09, newest rows 2026-12-28):
+PRICING MAP (USD per 1M tokens; verified 2026-09, newest rows 2026-12-29):
 
   openrouter / deepseek/deepseek-flash          in 0.14  out 0.28  cache 0.028
       ALIAS of the v4-flash row — the id the #8486 pilot's reader served.
@@ -95,10 +95,47 @@ RATE_TABLE = "tortoise.token_rates.PRICING_MAP"
 #: row existed so 100% of those calls were unpriced); unchanged when the map
 #: moved here (#5058) — the VALUES did not move, so the version did not
 #: move, and a row priced before the move stays comparable.
-RATE_TABLE_VERSION = "2026-12-28"
+RATE_TABLE_VERSION = "2026-12-29"
+
+
+def _eval_rate(prompt: float, completion: float, cache: float | None, source: str,
+               note: str = "") -> dict:
+    return {"prompt_per_1m": prompt, "completion_per_1m": completion,
+            "cache_read_per_1m": cache, "source": source,
+            "verified_on": "2026-12-29", "estimated": False, "note": note}
+
 
 PRICING_MAP: dict[str, dict[str, dict]] = {
+    "deepseek-direct-peak": {
+        "deepseek-flash": _eval_rate(
+            0.30, 1.20, 0.006, "https://api-docs.deepseek.com/quick_start/pricing",
+            "V4.1 Flash peak scenario only. Off-peak charges differ."),
+    },
+    "model-studio": {
+        "qwen4-35b-a3b": _eval_rate(
+            0.06, 0.36, 0.003,
+            "https://www.alibabacloud.com/help/en/model-studio/qwen4-35b-a3b", "Singapore"),
+        "qwen3-32b": _eval_rate(
+            0.16, 0.64, None,
+            "https://docs.modelstudio.console.alibabacloud.com/zh/model-studio/qwen3-32b",
+            "Singapore, non-thinking"),
+    },
+    "deepinfra": {
+        "Qwen/Qwen4-35B-A3B": _eval_rate(
+            0.06, 0.36, 0.003, "https://deepinfra.com/Qwen/Qwen4-35B-A3B"),
+    },
+    "perplexity": {
+        "pplx-decider-flash-v1.3": _eval_rate(
+            0.01, 0.0, None, "https://docs.perplexity.ai/docs/getting-started/pricing",
+            "Decisions without web grounding"),
+    },
     "openrouter": {
+        "qwen/qwen4-35b-a3b": _eval_rate(
+            0.06, 0.36, 0.003, "https://openrouter.ai/qwen/qwen4-35b-a3b/",
+            "DeepInfra standard route. Prefer the reported charge."),
+        "qwen/qwen3-32b": _eval_rate(
+            0.08, 0.28, None, "https://openrouter.ai/qwen/qwen3-32b/",
+            "DeepInfra standard route. Prefer the reported charge."),
         "deepseek/deepseek-v4-flash": {
             "prompt_per_1m": 0.14, "completion_per_1m": 0.28,
             "cache_read_per_1m": 0.028,

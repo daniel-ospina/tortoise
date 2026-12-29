@@ -221,6 +221,7 @@ MIN_QUESTION_TOKENS = 3_000
 
 PROVIDER_ALIASES: dict[str, str] = {
     "typesafe": "typesafe",
+    "pplx-decider-flash-v1.3": "perplexity",
     "jev": "typesafe",
     "jev-latest": "typesafe",
     "hindsight": "hindsight",
@@ -268,6 +269,12 @@ def _cloudflare_base_url() -> str:
 def _provider_defaults() -> dict[str, Provider]:
     """The built-in provider table, env-dependent entries resolved per call."""
     return {
+        # https://docs.perplexity.ai/docs/decisions/decisions (2026-12-29)
+        "perplexity": Provider(
+            name="perplexity", model="pplx-decider-flash-v1.3",
+            base_url="https://api.perplexity.ai", path="/v1/decisions",
+            wire="systemone", key_envs=("PERPLEXITY_API_KEY",),
+        ),
         "typesafe": Provider(
             name="typesafe", model=MODEL, base_url="https://api.typesafe.ai",
             wire="systemone", path="/v1/systemone",
@@ -925,6 +932,16 @@ def _build_request(spec: Provider, state: Sequence[Mapping],
     place of ``state``; OpenAI additionally names each question in a list and
     uses ``predicate``/``choices``/``levels``.
     """
+    # #10176: isolate extractor decisions and name the actual path. Keep the
+    # historic TypeSafe control intact outside the experiment.
+    if (spec.wire == "systemone" and state and state[-1].get("id") == "c0"
+            and (spec.name == "perplexity" or _experiment_decisions())):
+        questions = {
+            key: {**q, "instructions": q["instructions"].replace(
+                "element id=c0", f"element `items[{len(state)-1}].text`")}
+            for key, q in questions.items()
+        }
+        return {"model": spec.model, "state": {"items": list(state)}, "questions": questions}
     if spec.wire == "openai":
         return {
             "model": spec.model,
@@ -1028,6 +1045,15 @@ def _parse_response(spec: Provider, raw: Any,
     answers_raw = raw.get("answers")
     if not isinstance(answers_raw, Mapping):
         raise Unavailable("response has no answers map")
+    if spec.name == "perplexity":
+        if questions is not None and set(answers_raw) != set(questions):
+            raise Unavailable("decision answer keys differ from the requested elements")
+        tokens = _finite(usage.get("input_tokens"))
+        if tokens is not None and tokens >= 0 and tokens.is_integer():
+            from .token_rates import lookup_rate
+            rate = lookup_rate(spec.name, spec.model)
+            if rate:
+                usage["cost_usd"] = tokens * rate["prompt_per_1m"] / 1_000_000
     return answers_raw, usage, served
 
 
@@ -1258,6 +1284,10 @@ def _answers_are_identical_across_chunk(answers: Mapping, size: int) -> bool:
     return len(keeps) == 1 and len(atomics) == 1
 
 
+def _experiment_decisions() -> bool:
+    return os.environ.get("TORTOISE_EXTRACTOR_EXPERIMENT", "").strip().lower() == "option_bc"
+
+
 def _step(batch_size: Any, *, provider: Provider | str | None = None,
           questions_per_item: int = 1) -> int:
     """The batch size actually sent, floored at 1 and **clamped to
@@ -1286,6 +1316,8 @@ def _step(batch_size: Any, *, provider: Provider | str | None = None,
     except ValueError:
         spec = None
     if spec is not None:
+        if spec.name == "perplexity" or _experiment_decisions():
+            return 1
         per = max(1, int(questions_per_item or 1))
         step = min(step, max(1, spec.max_questions // per))
     return step
@@ -1841,6 +1873,16 @@ def classify_tail(
                 stats["schema_rejects"].append(exc.question)
                 continue
     return assignments, stats
+
+
+def _shadow_salience(edus: Sequence[Mapping]) -> dict:
+    """Observe a turn without granting the model any ability to filter input."""
+    rows = [(str(e["index"]), e["text"], ["mechanical", "substantive"]) for e in edus]
+    labels, stats = classify_tail(
+        rows, _dispatch_questions={key: "Does this turn contain only mechanical CI or retry "
+                                   "chatter, or any substantive information?"
+                                   for key, _, _ in rows})
+    return {"labels": labels, "stats": stats}
 
 
 def classify_decider(

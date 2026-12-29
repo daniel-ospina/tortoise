@@ -628,9 +628,56 @@ class DeepSeekDirectModel(OpenRouterModel):
         return data["choices"][0]["message"]["content"]
 
 
+class _PeakFlash(DeepSeekDirectModel):
+    # Separate scenario so #14348's unsettled production rate set stays intact.
+    provider = "deepseek-direct-peak"
+
+
+class _ModelStudio(OpenRouterModel):
+    provider = "model-studio"
+    key_env = "DASHSCOPE_API_KEY"
+    _sends_openrouter_provider = False
+
+    def __init__(self, model_id: str):
+        super().__init__(model_id)
+        workspace = os.environ.get("DASHSCOPE_WORKSPACE_ID", "")
+        if not workspace or not all(c in "abcdefghijklmnopqrstuvwxyz0123456789-" for c in workspace):
+            raise ValueError("Expected a Singapore DASHSCOPE_WORKSPACE_ID")
+        self.base_url = (f"https://{workspace}.ap-southeast-1.maas.aliyuncs.com"
+                         "/compatible-mode/v1/chat/completions")
+
+    def _apply_reasoning_suppression(self, body: dict) -> None:
+        body["enable_thinking"] = False
+
+
+class _DeepInfra(OpenRouterModel):
+    # Ordinary directly hosted inference uses default zero retention.
+    provider = "deepinfra"
+    key_env = "DEEPINFRA_API_KEY"
+    base_url = "https://api.deepinfra.com/v1/openai/chat/completions"
+    _sends_openrouter_provider = False
+
+    def _apply_reasoning_suppression(self, body: dict) -> None:
+        body["chat_template_kwargs"] = {"enable_thinking": False}
+
+
+# Explicit single routes only. A fallback would confound a paired model comparison.
+EXTRACTION_EVAL_MODELS = {
+    "deepseek-v4.1-flash": lambda: _PeakFlash("deepseek-flash"),
+    "qwen4-35b-a3b": lambda: _ModelStudio("qwen4-35b-a3b"),
+    "qwen3-32b": lambda: _ModelStudio("qwen3-32b"),
+    "qwen4-35b-a3b-deepinfra": lambda: _DeepInfra("Qwen/Qwen4-35B-A3B"),
+    "qwen4-35b-a3b-openrouter": lambda: OpenRouterModel(
+        "qwen/qwen4-35b-a3b", disable_reasoning=True),
+    "qwen3-32b-openrouter": lambda: OpenRouterModel(
+        "qwen/qwen3-32b", disable_reasoning=True),
+}
+
+
 # Pre-configured models (eval registry — kept name-stable: tests/model_adapters
 # re-exports this; the eval harness and tools reference the names).
 MODELS = {
+    **EXTRACTION_EVAL_MODELS,
     'deepseek-flash': lambda: OpenRouterModel('deepseek/deepseek-v4-flash', max_tokens=None, temperature=0.0),
     # Pilot #1549 (50-Q run, 2026-08-25) + #1790: the direct API id is the
     # NON-reasoning flash variant. api.deepseek.com's ``deepseek-v4-flash``

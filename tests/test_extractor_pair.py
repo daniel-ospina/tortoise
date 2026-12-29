@@ -1,0 +1,188 @@
+"""Synthetic transport and payload controls for the extractor development screen."""
+from __future__ import annotations
+
+import json
+
+import pytest
+
+from tools import extractor_pair as pair
+from tortoise import extractor_v2 as v2
+from tortoise import s2_decision_seam as seam
+from tortoise.model_adapters import EXTRACTION_EVAL_MODELS
+from tortoise.token_rates import price_tokens
+
+
+def test_routes_and_cache_prices(monkeypatch):
+    monkeypatch.setenv("DASHSCOPE_WORKSPACE_ID", "ws-test")
+    studio = "ws-test.ap-southeast-1.maas.aliyuncs.com"
+    for key, (host, wire, price) in {
+        "deepseek-v4.1-flash": ("api.deepseek.com", "deepseek-flash", 1.353),
+        "qwen4-35b-a3b": (studio, "qwen4-35b-a3b", .3915),
+        "qwen3-32b": (studio, "qwen3-32b", .80),
+        "qwen4-35b-a3b-deepinfra": ("api.deepinfra.com", "Qwen/Qwen4-35B-A3B", .3915),
+        "qwen4-35b-a3b-openrouter": ("openrouter.ai", "qwen/qwen4-35b-a3b", .3915),
+        "qwen3-32b-openrouter": ("openrouter.ai", "qwen/qwen3-32b", .36),
+    }.items():
+        model = EXTRACTION_EVAL_MODELS[key]()
+        from unittest.mock import Mock
+        response = Mock()
+        response.json.return_value = {"model": wire, "choices": [{"message": {"content": "ok"}}]}
+        post = Mock(return_value=response)
+        monkeypatch.setattr(model._session, "post", post)
+        assert model.complete(system="ping", user="ping") == "ok"
+        assert post.call_args.args[0].startswith(f"https://{host}/")
+        body = post.call_args.kwargs["json"]
+        assert body["model"] == wire
+        if host == studio:
+            assert body["enable_thinking"] is False
+        if host != "openrouter.ai":
+            assert "provider" not in body
+        usd, entry = price_tokens(model.provider, wire, prompt_tokens=10**6,
+                                  completion_tokens=10**6, cache_hit_tokens=500_000)
+        assert usd == price and entry["verified_on"] == "2026-12-29"
+    assert pair._charge("perplexity", "pplx-decider-flash-v1.3", {"input_tokens": 1})["usd"] == "1E-8"
+    assert pair._charge("openrouter", "qwen/qwen3-32b", {})["usd"] is None
+
+
+def test_perplexity_attribution_and_rejection():
+    spec = seam.resolve_provider("pplx-decider-flash-v1.3")
+    assert seam._provider_url(spec) == "https://api.perplexity.ai/v1/decisions"
+
+    def respond(payload):
+        state = payload["state"]["items"]
+        assert len(state) == 2
+        assert all("`items[1].text`" in q["instructions"] for q in payload["questions"].values())
+        return {"answers": {"keep_c0": {"type": "noul", "noul": .99 if state[1]["text"] == "x" else False},
+                            "atomic_c0": {"type": "score", "score": 3}},
+                "usage": {"input_tokens": 600}}
+
+    verdicts, stats = seam.vet_verdicts([{"id": t, "text": t} for t in "xy"],
+                                        provider=spec, transport=respond)
+    assert [(v["id"], v["outcome"]) for v in verdicts] == [("x", "KEEP")]
+    assert stats["cost_usd"] == pytest.approx(.000012)
+    assert "y" in stats["degraded"]
+    for answers in ({"kind_c0": {"type": "choice", "choice": "invented"}},
+                    {"kind_c1": {"type": "choice", "choice": "a"}}):
+        assigned, stats = seam.classify_tail(
+            [("id", "x", ["a", "b"])], provider=spec,
+            transport=lambda payload, answers=answers: {"answers": answers})
+        assert not assigned and (stats["schema_rejects"] or stats["unavailable"])
+
+
+def test_identity_can_only_propose_and_holds_on_failure(monkeypatch):
+    monkeypatch.setenv("TORTOISE_EXTRACTOR_EXPERIMENT", "option_bc")
+    monkeypatch.setenv(seam.PROVIDER_ENV, "perplexity")
+    search = {"entities": [{"id": "one", "name": "Blue", "kind": "core:plan"}]}
+    for label in ("candidate_0", "invented", "hold"):
+        monkeypatch.setattr(seam, "_http_post", lambda *a, label=label, **kw: {
+            "answers": {"kind_c0": {"type": "choice", "choice": label}}})
+        result = v2.resolve_entities([{"name": "Red", "kind": "core:plan"}], search,
+                                     model=object(), facts={"one": {"retired": True}})
+        assert result["held"] and not result["map"] and not result["new"]
+
+
+def test_three_arms_keep_mechanical_turn_and_only_repair_gaps(monkeypatch):
+    text = "Retry 12."
+    case = {"id": "smoke", "input_tokens": 3, "conversation": [{"role": "user", "content": text}],
+            "protected": {"retry": ["points", {"content": text}]},
+            "forbidden": {"wrong": ["points", {"content": "Retry 13."}]}, "bad_merges": []}
+    monkeypatch.setattr(v2, "_default_kind_classifier", lambda *a, **kw: object())
+    monkeypatch.setenv("TORTOISE_VALUE_GATE", "0")
+    monkeypatch.delenv("TORTOISE_EXTRACTOR_EXPERIMENT", raising=False)
+    assert not v2._s3_dispatch_jev_enabled() and not v2._s2_seam_armed()
+
+    def respond(payload, **kwargs):
+        answers = {key: {"type": q["type"], "choice": "mechanical", "score": 3, "noul": .99}
+                   for key, q in payload["questions"].items()}
+        return {"answers": answers, "usage": {"input_tokens": 60}}
+
+    monkeypatch.setattr(seam, "_http_post", respond)
+    for arm in pair.ARMS:
+        model = EXTRACTION_EVAL_MODELS["deepseek-v4.1-flash"]()
+        seen = []
+
+        def complete(*, system, user, seen=seen, model=model, **kwargs):
+            seen.append(system)
+            model.last_prompt_tokens = 100
+            model.last_completion_tokens = 10
+            model.usage_sink(provider=model.provider, model_id=model.id,
+                             usage={"prompt_tokens": 100, "completion_tokens": 10})
+            if "STORY SUMMARIZER" in system:
+                return text
+            if "GRAPH MAPPER" in system:
+                assert text in user
+                return json.dumps({"points": [{"content": text, "quote": text,
+                                                "pointKind": "statement"}]})
+            return "{}"
+
+        monkeypatch.setattr(model, "complete", complete)
+        row = pair._run(case, arm, model, "perplexity")
+        assert not row["errors"], row
+        assert not row["missed_protected"] and not row["false_positives"]
+        assert row["cost_usd"] and row["by_stage"]["s2"]
+        assert row["amplification"] == row["total_tokens"] / 3
+        assert sum("GRAPH MAPPER" in s for s in seen) == 1
+        assert any("STORY SUMMARIZER" in s for s in seen) == (arm == "option_a")
+        assert any("GAP REVIEWER" in s for s in seen) == (arm == "option_a")
+        if arm == "option_bc":
+            assert row["shadow"]["labels"] == {"0": "mechanical"}
+        else:
+            assert row["shadow"] is None
+
+
+def test_grounded_document_repair_and_negative_controls(monkeypatch):
+    monkeypatch.setenv("TORTOISE_EXTRACTOR_EXPERIMENT", "option_b")
+    monkeypatch.setenv("TORTOISE_VALUE_GATE", "0")
+    text = "Every annual renewal requires written approval from two voting directors."
+    false = "Renewals require only one vote."
+    calls = []
+
+    class Model:
+        def complete(self, *, system, user, max_tokens=None):
+            if "GRAPH MAPPER" in system:
+                calls.append("map")
+                return "{}"
+            calls.append("repair")
+            assert "GAP REVIEWER" in system and text in system
+            return json.dumps({"points": [
+                {"pointKind": "statement", "content": value, "quote": value}
+                for value in (text, false)]})
+
+    result = v2.extract_session_v2(Model(), [{"role": "user", "content": text}],
+                                   extract_mode="document")
+    assert not result["errors"] and calls == ["map", "repair"]
+    case = {"protected": {"approval": ["points", {"content": text}]},
+            "forbidden": {"fabrication": ["points", {"content": false}]},
+            "bad_merges": [["Red", "one"]]}
+    row = pair._diagnose(case, result)
+    assert not row["missed_protected"] and not row["false_positives"]
+    result["payload"]["points"] = [{"content": false}]
+    result["resolution"] = [{"name": "Red", "resolves_to": "one"}]
+    row = pair._diagnose(case, result)
+    assert row["missed_protected"] == ["approval"]
+    assert row["false_positives"] == ["fabrication"] and row["bad_merges"] == [["Red", "one"]]
+
+
+def test_bc_uses_closed_nli_and_identity_without_bypassing_confirmation(monkeypatch):
+    monkeypatch.setenv("TORTOISE_EXTRACTOR_EXPERIMENT", "option_bc")
+    monkeypatch.setenv(seam.PROVIDER_ENV, "perplexity")
+    monkeypatch.setattr(seam, "is_available", lambda: True)
+
+    def respond(payload, **kw):
+        key, = payload["questions"]
+        criteria = payload["questions"][key]["criteria"]
+        answer = "replacement" if key == "rel_c0" else "candidate_1"
+        assert answer in criteria and "new" not in criteria
+        return {"answers": {key: {"type": "choice", "choice": answer}}}
+
+    monkeypatch.setattr(seam, "_http_post", respond)
+    decider, armed, _ = v2._arm_s3_decider()
+    assert armed and not decider.confirms_on_write
+    answers, _ = decider([("x", "A: One. B: Now two.",
+                           ["neutral", "entailment", "contradiction", "replacement"])])
+    assert answers == {"x": "replacement"}
+    search = {"entities": [{"id": "one", "name": "Blue", "kind": "dev:person"},
+                           {"id": "two", "name": "Blue", "kind": "ops:person"}]}
+    result = v2.resolve_entities([{"name": "Blue", "kind": "core:person"}],
+                                 search, model=object())
+    assert result["map"]["Blue"]["id"] == "two"
