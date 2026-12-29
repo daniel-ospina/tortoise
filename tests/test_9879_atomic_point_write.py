@@ -589,6 +589,49 @@ def test_concurrent_record_writers_mint_one_point_across_processes(
         sdk_b.close()
 
 
+def test_17669_record_seeded_alias_outside_window_rejects_terminal_fold(tmp_path, monkeypatch):
+    from tests.test_9078_record_written_by_production_path import (
+        _app_role_dsn,
+        _ensure_record_schema,
+        _new_tenant,
+        _record_db,
+        _seed_tenant,
+    )
+    from tortoise.exceptions import BundleValidationError
+
+    tenant = _new_tenant()
+    with contextlib.closing(_record_db()) as admin:
+        _ensure_record_schema(admin)
+        _seed_tenant(admin, tenant)
+    monkeypatch.setenv("TORTOISE_RECORD_DSN", _app_role_dsn(os.environ["TEST_RECORD_DB_URI"]))
+    sdk = TortoiseSDK(db_path=str(tmp_path / "alias.db"),
+                      event_log_path=str(tmp_path / "alias.jsonl"))
+    sdk._record_tenant = tenant
+    try:
+        alias = "Orchard harvest scheduling"
+        sdk._create_point("observation", "Orchard harvest scheduling starts in September",
+                          id="old", key="held", aliases=[alias])
+        sdk._create_point("observation", "Berry", id="dead", status="retracted")
+        cap = svc.CLAIM_CANDIDATE_BUDGET * 8
+        g = sdk._get_proj().g
+        g.query("UNWIND range(1, $count) AS i CREATE (:Point {id:'n'+tostring(i), "
+                "pointKind:'observation', content:'noise'+tostring(i), updatedAt:'9999-01-01'})",
+                params={"count": cap})
+        assert "old" not in {r["id"] for r in sdk._claim_candidate_rows("observation")}
+        assert "old" in svc.record_claim_seed_ids(sdk, content=alias, limit=cap)
+        assert sdk._resolve_authored_paraphrase(alias, "observation").prior_id == "old"
+        # The alias holder keeps its original key. The next lookup misses
+        # the requested key and would stamp the terminal content match.
+        with pytest.raises(BundleValidationError, match=r"points\[1\].*terminal point 'dead'"):
+            sdk._ingest({"points": [
+                {"content": alias, "pointKind": "observation", "key": "fresh"},
+                {"kind": "observation", "content": "Berry", "key": "fresh"},
+            ]}, promotion_policy="auto")
+        assert not g.query("MATCH (n:Point) WHERE n.batch_id IS NOT NULL RETURN n.id").result_set
+    finally:
+        sdk.close()
+
+
 def test_record_lane_key_and_content_writers_fold_to_one_row(
         tmp_path, monkeypatch):
     """The record advisory-lock set covers key + content identities."""

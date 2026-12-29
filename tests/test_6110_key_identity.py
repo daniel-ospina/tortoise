@@ -1679,12 +1679,14 @@ def test_17669_r3_terminal_operator_mint_does_not_reserve_content(sdk):
 
 
 @pytest.mark.parametrize("by_key", [True, False])
-def test_17669_r3_content_move_exposes_hashless_terminal(sdk, by_key):
+@pytest.mark.parametrize("props", [{"content": "Peach"}, {"props": {"content": "Peach"}}],
+                         ids=["single", "double"])
+def test_17669_r3_content_move_exposes_hashless_terminal(sdk, by_key, props):
     sdk._create_point("observation", "Apple", id="live", key="K")
     sdk._create_point("observation", "Apple", id="dead", status="retracted", dedup=False)
     sdk._get_proj().g.query("MATCH (n:Point {id:'dead'}) SET n.content_hash = NULL")
     first = {"kind": "observation", "content": "Move" if by_key else "Apple",
-             "props": {"props": {"content": "Peach"}}}
+             "props": props}
     if by_key:
         first["key"] = "K"
     with pytest.raises(BundleValidationError, match=r"points\[1\].*terminal point 'dead'"):
@@ -1804,6 +1806,78 @@ def test_17669_scoped_replay_cannot_fold_on_an_unprovenanced_alias(sdk):
         sdk._ingest({"points": [{**retry, "status": "retracted"}, retry]},
                     promotion_policy="auto")
     assert sdk._get_proj().g.query("MATCH (n:Point) RETURN n.id").result_set == [[holder["id"]]]
+
+
+def test_17669_r4_replay_hydrates_record_seeds_only_for_the_requesting_text(sdk, monkeypatch):
+    from tortoise import dedup_service
+    from tortoise.ep_visibility import ep_visibility_scope
+
+    first, second = "Orchard harvest scheduling", "The lighthouse needs repairs"
+    g = sdk._get_proj().g
+    # A legacy duplicate ID must select the same eligible row in both paths.
+    g.query("CREATE (:Point {id:'old', pointKind:'observation', updatedAt:'1999-01-01', "
+            "content:'Earlier notes', aliases:['Budget forecast']})")
+    g.query("CREATE (:Point {id:'old', pointKind:'observation', updatedAt:'2001-01-01', "
+            "content:'Old notes', aliases:[$first, $second]})",
+            params={"first": first, "second": second})
+    g.query("UNWIND range(1, $count) AS i CREATE (:Point {id:'n'+tostring(i), "
+            "pointKind:'observation', content:'noise'+tostring(i), updatedAt:'2020-01-01'})",
+            params={"count": dedup_service.CLAIM_CANDIDATE_BUDGET * 8})
+    calls = []
+
+    def seeds(_sdk, *, content, **kwargs):
+        calls.append(content)
+        return ["old"] if content == second else []
+
+    monkeypatch.setattr(dedup_service, "record_claim_seed_ids", seeds)
+    bundle = {"points": [
+        {"ref": "a", "kind": "observation", "content": first},
+        {"ref": "b", "kind": "observation", "content": second},
+    ]}
+    resolved = sdk._bundle_endpoint_identities(bundle, {"a", "b"})
+    assert resolved["a"][0] == "mint"
+    assert resolved["b"] == ("id", "old")
+    decision = sdk._resolve_authored_paraphrase(second, "observation")
+    assert decision is not None and decision.prior_id == "old"
+    calls.clear()
+    with ep_visibility_scope(frozenset({"n1"})):
+        scoped = sdk._bundle_endpoint_identities(bundle, {"a", "b"})
+    assert not calls
+    assert scoped["b"][0] == "mint"
+
+
+def test_17669_r4_record_seed_uses_the_newest_plain_legacy_statement(sdk, monkeypatch):
+    from tortoise import dedup_service
+
+    alias = "The lighthouse needs repairs"
+    g = sdk._get_proj().g
+    g.query("CREATE (:Point {id:'old', content:'Legacy notes', updatedAt:'2001-01-01', "
+            "aliases:[$alias]}), (:Point {id:'old', content:'Operator', is_operator:true, "
+            "updatedAt:'2002-01-01'}), (:Point {id:'old', content:'Unrelated', "
+            "pointKind:['x'], updatedAt:'2003-01-01'})", params={"alias": alias})
+    monkeypatch.setattr(dedup_service, "record_claim_seed_ids", lambda *a, **kw: ["old"])
+    bundle = {"points": [{"ref": "a", "content": alias}]}
+    assert not sdk._claim_candidate_rows("statement")
+    assert sdk._resolve_authored_paraphrase(alias, "statement").prior_id == "old"
+    assert sdk._bundle_endpoint_identities(bundle, {"a"})["a"] == ("id", "old")
+
+    # The writer stringifies a nonempty legacy value before alias matching.
+    g.query("CREATE (:Point {id:'old', content:42, updatedAt:'2004-01-01'})")
+    assert sdk._resolve_authored_paraphrase(alias, "statement") is None
+    assert sdk._bundle_endpoint_identities(bundle, {"a"})["a"][0] == "mint"
+
+
+def test_17669_r4_record_seed_cannot_restore_a_converted_operator(sdk, monkeypatch):
+    from tortoise import dedup_service
+
+    alias = "The lighthouse needs repairs"
+    sdk._create_point("observation", "Harbor notes", id="old", aliases=[alias])
+    monkeypatch.setattr(dedup_service, "record_claim_seed_ids", lambda *a, **kw: ["old"])
+    bundle = {"points": [
+        {"kind": "observation", "content": "Harbor notes", "is_operator": True},
+        {"ref": "a", "pointKind": "observation", "content": alias},
+    ]}
+    assert sdk._bundle_endpoint_identities(bundle, {"a"})["a"][0] == "mint"
 
 
 def test_17669_visible_alias_survives_a_full_window_of_hidden_points(sdk):

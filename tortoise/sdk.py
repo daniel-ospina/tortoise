@@ -12214,6 +12214,21 @@ def _same_point_owner(existing: Mapping, incoming: Mapping) -> bool:
     )
 
 
+def _record_paraphrase_seed_ids(
+    sdk: TortoiseSDK, content: str, limit: int, exclude_id: str | None = None,
+) -> list[str]:
+    """Supplement the recency window for unscoped authored writes and replay."""
+    try:
+        from tortoise.dedup_service import record_claim_seed_ids
+
+        return record_claim_seed_ids(
+            sdk, content=str(content), limit=limit,
+            exclude_ids=(exclude_id,) if exclude_id else (),
+        )
+    except Exception:  # noqa: BLE001, RUF100 — seeding is additive
+        return []
+
+
 def _claim_candidate_aliases(
     pid: str, aliases: Any, alias_sources: Any, visible_ids: frozenset[str] | None,
 ) -> list[str]:
@@ -50294,11 +50309,22 @@ class TortoiseSDK:
                     params=paraphrase_params,
                 ).result_set
             )
+        # Hydrate record hits with the other physical rows so replay applies
+        # earlier folds to them too. Only the requesting text gets the extra
+        # candidates. Tenant-wide search cannot be used under a caller filter.
+        seeds_by_content: dict[str, set[str]] = {}
+        if _scope_vis is None:
+            for p in parsed_points:
+                text = p["content"]
+                if (p["folds"] and p["explicit_id"] is None and p["has_content"]
+                        and text.strip() and text not in seeds_by_content):
+                    seeds_by_content[text] = set(
+                        _record_paraphrase_seed_ids(self, text, paraphrase_cap))
         loaded_pids = sorted({
             r[1]
             for r in (*hash_rows, *fallback_rows, *key_rows, *paraphrase_rows)
             if isinstance(r[1], str)
-        })
+        } | {pid for ids in seeds_by_content.values() for pid in ids})
         sibling_rows = (
             proj.g.query(
                 "MATCH (n:Point) WHERE n.id IN $ids "
@@ -50595,7 +50621,7 @@ class TortoiseSDK:
             id_ord = _cypher_order_key(pid)
             nid_ord = (0, int(internal_nid))
             node_paraphrase[tok] = [
-                raw_content if isinstance(raw_content, str) else None,
+                raw_content,
                 str(raw_status or "").strip().lower(),
                 raw_aliases,
                 _cypher_order_key(raw_updated_at),
@@ -50604,6 +50630,7 @@ class TortoiseSDK:
                 id_ord,
                 nid_ord,
                 point_alias_sources.get(int(internal_nid)),
+                g_kind,
             ]
             _set_node_state(tok, norm_kind, norm_sk, g_ch, g_has_hash)
 
@@ -50826,14 +50853,13 @@ class TortoiseSDK:
                     para = node_paraphrase.get(target_tok)
                     if para is not None:
                         if "content" in upd_base:
-                            if isinstance(upd_base["content"], str):
-                                para[0] = upd_base["content"]
-                            elif upd_base["content"] is None:
-                                para[0] = None
+                            para[0] = upd_base["content"]
                         if "aliases" in upd_base:
                             para[2] = upd_base["aliases"]
                         if "aliasSources" in upd_base:
                             para[8] = upd_base["aliasSources"]
+                        if "pointKind" in upd_base:
+                            para[9] = upd_base["pointKind"]
                         para[3] = _cypher_order_key(f"{_replay_now}~{_idx:012d}")
 
             token: tuple[str, Any] | None = None
@@ -50870,25 +50896,33 @@ class TortoiseSDK:
                 and content.strip()
                 and (_scope_vis is None or _scope_vis)
             ):
-                scored_cands: list[
-                    tuple[
-                        tuple[tuple[Any, ...], tuple[Any, ...], tuple[int, int]],
-                        tuple[str, Any],
-                        list[Any],
-                    ]
-                ] = []
+                recent = []
+                supplemental = []
+                seed_ids = seeds_by_content.get(content)
                 for cand_tok, para in node_paraphrase.items():
-                    if node_state[cand_tok][0] != pkind or para[0] is None:
+                    if para[0] is None:
                         continue
                     # Exact probes and earlier writes also feed this window.
                     if _scope_vis is not None and not _scope_id_visible(para[4], _scope_vis):
                         continue
-                    scored_cands.append(((para[3], para[6], para[7]), cand_tok, para))
-                if scored_cands:
-                    scored_cands.sort(key=lambda entry: entry[0], reverse=True)
+                    row_kind = node_state[cand_tok][0]
+                    entry = ((para[3], para[6], para[7]), cand_tok, para)
+                    if row_kind == pkind:
+                        recent.append(entry)
+                    # Record hydration defaults a missing kind to statement.
+                    # Use the raw value: replay also maps non-string kinds to None.
+                    if (seed_ids and para[4] in seed_ids and str(para[9] or "statement") == pkind
+                            and _plain_point(*operator_fields.get(cand_tok, (False, None)))):
+                        supplemental.append(entry)
+                if recent or supplemental:
+                    recent.sort(key=lambda entry: entry[0], reverse=True)
+                    del recent[paraphrase_cap:]
+                    supplemental.sort(key=lambda entry: entry[0], reverse=True)
                     cand_rows: list[dict[str, Any]] = []
                     cand_tok_by_id: dict[str, tuple[str, Any]] = {}
-                    for _, cand_tok, para in scored_cands[:paraphrase_cap]:
+                    for rank, (_, cand_tok, para) in enumerate(recent + supplemental):
+                        if rank >= len(recent) and para[4] in cand_tok_by_id:
+                            continue
                         (
                             raw_c,
                             st_low,
@@ -50899,12 +50933,13 @@ class TortoiseSDK:
                             _id_ord,
                             _nid_ord,
                             alias_sources,
+                            _raw_kind,
                         ) = para
                         if not raw_c or not cand_id or st_low in _TERMINAL_STATUSES:
                             continue
                         row_dict: dict[str, Any] = {
                             "id": cand_id,
-                            "content": raw_c,
+                            "content": str(raw_c),
                             "content_hash": str(node_state[cand_tok][2] or ""),
                             "kind": "statement",
                         }
@@ -51010,6 +51045,7 @@ class TortoiseSDK:
                     _cypher_order_key(cand_id),
                     (1, idx),
                     sim.get("aliasSources"),
+                    sim.get("pointKind", mkind),
                 ]
                 operator_fields[token] = (sim.get("is_operator", False), sim.get("op_type"))
                 eligible_kind = mkind if _plain_point(*operator_fields[token]) else None
@@ -51661,6 +51697,7 @@ class TortoiseSDK:
                 if p_idx + 1 < len(points) and (
                     (key is None and _item_prop_at_depth(p_item, "key", 1)[0])
                     or _item_stored_point_kind(p_item) != kind
+                    or (isinstance(nested, dict) and "content" in nested)
                     or any(isinstance(layer, dict) and ("is_operator" in layer or "op_type" in layer)
                            for layer in (p_item, nested, update))
                     or (isinstance(update, dict) and any(
@@ -64526,17 +64563,7 @@ class TortoiseSDK:
         # visible candidates from the bounded seed window before graph hydration.
         if content and _vis is None:
             seen_ids = {row["id"] for row in out}
-            try:
-                from tortoise.dedup_service import record_claim_seed_ids
-
-                seed_ids = record_claim_seed_ids(
-                    self,
-                    content=str(content),
-                    limit=cap,
-                    exclude_ids=(exclude_id,) if exclude_id else (),
-                )
-            except Exception:  # noqa: BLE001, RUF100 — seeding is additive
-                seed_ids = []
+            seed_ids = _record_paraphrase_seed_ids(self, content, cap, exclude_id)
             missing = [i for i in seed_ids if i and i not in seen_ids]
             if missing:
                 for pid, c, content_hash, status, aliases, pkind in self._claim_rows_by_ids(missing):
@@ -64572,7 +64599,8 @@ class TortoiseSDK:
             "AND (n.is_operator IS NULL OR n.is_operator = false) "
             "AND (n.op_type IS NULL OR n.is_operator = false) "
             "AND n.content IS NOT NULL "
-            "RETURN n.id, n.content, n.content_hash, n.status, n.aliases, n.pointKind",
+            "RETURN n.id, n.content, n.content_hash, n.status, n.aliases, n.pointKind "
+            "ORDER BY n.updatedAt DESC, n.id DESC, ID(n) DESC",
             params={"ids": wanted},
         ).result_set)
 
