@@ -161,6 +161,11 @@ LITERAL_POOL_JOBS = frozenset({
     # `workflow_dispatch`-only, so no `pull_request` event reaches it and no fork
     # PR code runs on the pool; pinned so the set cannot change silently.
     ("record-backup.yml", "record-backup"),
+    # #17224: the 180-day feedback retention purge uses TORTOISE_RECORD_BACKUP_DSN
+    # targeting the same IPv6-only Supabase direct host; GitHub-hosted ubuntu-latest
+    # has no outbound IPv6 (runs 51898533115, 52058512692, 52226464786).
+    # `schedule`/`workflow_dispatch`-only, so no `pull_request` event reaches it.
+    ("memory-feedback-retention.yml", "purge"),
 })
 
 #: Each guarded job's PRE-EXISTING predicate, by a substring that must survive — the
