@@ -32046,6 +32046,7 @@ class TortoiseSDK:
         model_override: object = None,
         token_budget: int | None = None,
         on_usage=None,
+        narrative_sink: list[str] | None = None,
     ) -> tuple[list[dict], dict]:
         """v2 LLM extraction over a conversation (#1350) — the 5-stage
         pipeline for hosted/self-hosted capture, replacing the M2 two-stage
@@ -32415,6 +32416,11 @@ class TortoiseSDK:
                 "relation_grounding": out.get("relation_grounding") or {},
             }
         payload = out.get("payload") or {}
+        # The commit payload truncates S1 at 4,000 characters. Check the full
+        # text before releasing it to hosted capture, including the omitted tail.
+        story = None
+        if narrative_sink is not None and extract_mode == "session":
+            story = out.get("story_arc", payload.get("story_arc"))
         # Check the complete extraction before writing any of its entities
         # or points. A model can produce sensitive text absent from the input.
         proposed_points = payload.get("points") or []
@@ -32426,6 +32432,8 @@ class TortoiseSDK:
                 k: v for k, v in payload.items()
                 if k != "points" and v is not None and v != "" and v != [] and v != {}
             }
+            if isinstance(story, str) and story.strip() and story != payload.get("story_arc"):
+                _non_point["session_narrative"] = story
             if _non_point:
                 _ep.check_ep_write(
                     _json.dumps(_non_point, ensure_ascii=False, sort_keys=True, default=str)
@@ -34045,6 +34053,8 @@ class TortoiseSDK:
                 warnings.append(
                     f"{type(_fp_exc).__name__}: document fingerprint not "
                     "recorded — the next identical ingest will re-extract")
+        if narrative_sink is not None and isinstance(story, str) and story.strip():
+            narrative_sink.append(story)
         return extracted, meta
 
     @_declares_apply_first_write_lane("_materialize_session_source")
