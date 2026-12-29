@@ -8514,10 +8514,13 @@ def ineffective_gap_retry(request, gap_model):
     return _gap_edge_retry(gap_model, request.param), turns
 
 
-def test_gap_retry_accepts_a_prose_wrapped_completion(gap_model):
+@pytest.mark.parametrize("wrapped", [
+    f"Here is the completed review:\n```json\n{_GAP_FULL}\n```\nLet me know.",
+    f"Here is the review [final]:\n{_GAP_FULL}\nLet me know if you need {{more}}.",
+])
+def test_gap_retry_accepts_a_prose_wrapped_completion(gap_model, wrapped):
     from tortoise.extractor_v2 import extract_session_v2
 
-    wrapped = f"Here is the completed review:\n```json\n{_GAP_FULL}\n```\nLet me know."
     out = extract_session_v2(gap_model(wrapped), _GAP_CONV)
     assert out["error_census"] == {}
     assert out["errors"] == []
@@ -8542,9 +8545,13 @@ def test_gap_retry_ignores_a_junk_key_in_the_partial_prefix(gap_model):
 @pytest.mark.parametrize("extra", [
     {"relations": [{"src": "Nobody Inc", "dst": "Nobody Else",
                     "predicate": "bogus"}]},
+    {"relations": [{"garbage": 1}]},
     {"retractions": [{"content": _GAP_TAIL}]},
     {"chain_notes": [{"chain": "", "finding": "", "action": ""}]},
-], ids=["relation", "retraction", "chain-note"])
+    {"link_before_create": [{"searched_for": "x", "found": True}]},
+    {"mentions": [{"surface": "it", "claim_ref": "absent claim"}]},
+], ids=["relation", "malformed-relation", "retraction", "chain-note", "inert-lbc",
+        "unresolved-mention"])
 def test_gap_retry_needs_an_effective_claim_addition(gap_model, extra):
     """An S5-droppable channel alone cannot prove the truncated tail returned."""
     from tortoise.extractor_v2 import extract_session_v2
@@ -8764,7 +8771,7 @@ def test_gap_retry_waits_for_pack_entity_classification(gap_model, case):
             assert not out["payload"]["entities"]
             assert "entities" not in gap["added_by_section"]
         else:
-            assert out["error_census"] == {"partial_parse": 1, "unclassified_terminal": 1}
+            assert out["error_census"] == {"partial_parse": 1}
 
 
 @pytest.mark.parametrize("prefix_typed", [True, False])
@@ -8976,6 +8983,7 @@ def test_gap_retry_never_reopens_a_terminal_attempt(gap_model, escalated):
     assert any(e.startswith("gap-fill output partial") for e in out["errors"])
     assert {p["content"] for p in out["embed_list"]["points"]} == {_GAP_BASE, _GAP_HEAD}
     assert "s4_out_tokens" not in out["stats"].get("recovery", {})
+    assert out["stats"]["partial_gap_fill"]["partial_retry"] == "incomplete"
 
 
 @pytest.mark.parametrize("recovered", [True, False])

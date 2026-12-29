@@ -6949,6 +6949,8 @@ def run_partial_gap_fill(model, narrative: str, embed_list: dict, *,
     if (not review_generalisation or not stats.get("partial")
             or stats.get("attempts") != 1
             or stats.get("finish_reason") not in (None, "stop")):
+        if review_generalisation and stats.get("partial"):
+            stats["partial_retry"] = "incomplete"
         return head
 
     # The correction must preserve the prefix verbatim. If the prefix itself
@@ -7032,7 +7034,29 @@ class _GapCorrection:
             fence = re.search(r"```(?:json)?\s*(.*?)```", text, re.S)
             body = fence[1].strip() if fence else text
             start = body.find("{")
-            if start < 0 or "[" in body[:start]:
+            if start < 0:
+                continue
+            # Prefix prose may carry balanced brackets (`Here is the review
+            # [final]:`); an UNCLOSED bracket means the object sits inside a
+            # torn outer array/object and is only a prefix of the reply.
+            stack: list[str] = []
+            in_str = esc = False
+            for c in body[:start]:
+                if in_str:
+                    if esc:
+                        esc = False
+                    elif c == "\\":
+                        esc = True
+                    elif c == '"':
+                        in_str = False
+                    continue
+                if c == '"':
+                    in_str = True
+                elif c in "[{":
+                    stack.append(c)
+                elif c in "]}" and stack:
+                    stack.pop()
+            if stack:
                 continue
             depth = 0
             in_str = esc = False
@@ -7056,8 +7080,12 @@ class _GapCorrection:
                     if depth == 0:
                         end = i + 1
                         break
-            # A trailing `{` is a torn continuation, not prose.
-            if end is None or "{" in body[end:]:
+            if end is None:
+                continue
+            # A tail starting with JSON punctuation is a torn continuation
+            # (`, {"content": "...`); ordinary prose after the object is fine.
+            tail = body[end:].strip()
+            if tail[:1] in (",", ":", "{", "}", "]"):
                 continue
             try:
                 if json.loads(body[start:end]) == parsed:
@@ -23390,6 +23418,7 @@ _GAP_REVIEW_SECTIONS = (*_CANDIDATE_SECTIONS, "relations", "chain_notes",
                         "link_before_create", "retractions", "mentions")
 
 
+
 def _batch_has_candidates(embed_list: object) -> bool:
     """Did S2 produce any CANDIDATE?
 
@@ -24454,10 +24483,11 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
     s2_classify_stats: dict = {}
     s2_classify_warnings: list[str] = []
     s2_assignments: dict = {}
+    s2_classify_keys: list[set[str]] = []
 
     def classify_s2(*batches):
         """Classify shared items once. Only an untyped survivor gets its assignment."""
-        nonlocal s2_classify_stats, s2_classify_warnings
+        nonlocal s2_classify_stats, s2_classify_warnings, s2_classify_keys
         try:
             items = {}
             requests = []
@@ -24471,11 +24501,11 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
                     items[key] = {**item, "id": key}
                     keys[item["id"]] = key
                 requests.append(keys)
+            s2_classify_keys = [set(keys.values()) for keys in requests]
             if items:
                 out = kind_classifier.classify_items(list(items.values()))
                 s2_classify_stats = out["stats"]
                 s2_classify_warnings = out["warnings"]
-                _bump_classify_census(error_census, out["stats"])
                 # The adjudication tail's LLM spend (calls/retries/truncated)
                 # rolls into the per-session llm_stats — the A/B cost gate
                 # must see the flag-on arm's batched adjudication cost.
@@ -24485,6 +24515,7 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
                 assignments = out["assignments"]
                 return [{i: assignments[k] for i, k in keys.items() if k in assignments}
                         for keys in requests]
+            return [{} for _ in batches]
         except Exception as e:  # never block capture (P1)
             from tortoise.document_budget import DocumentBudgetStopped
             if not isinstance(e, DocumentBudgetStopped):
@@ -24512,19 +24543,26 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
             recovered = _gap_entity_admitted(candidates, existing, edus, sdk)
         except Exception:
             gap_stage_stats["partial_retry_error"] = "gap_fill_sourcing_error"
+        prefix_keys = s2_classify_keys[0] if s2_classify_keys else set()
+        preview_keys = s2_classify_keys[1] if len(s2_classify_keys) > 1 else set()
         if recovered:
             added = proposal.review
             s2_assignments = proposed_assignments
-            # Keep usage for the whole pass. A replaced, below-floor S2
-            # item is no longer a terminal in the recovered batch.
-            if s2_classify_stats.get("unclassified"):
-                s2_classify_stats["unclassified"] = sum(
-                    a.get("kind") == UNCLASSIFIED for a in s2_assignments.values())
+            # Keep usage for the whole pass. Stats describe the selected
+            # preview, not rejected prefix-only rows.
+            s2_classify_stats, s2_classify_warnings = _classify_union_stats(
+                s2_classify_stats, s2_assignments, s2_classify_warnings,
+                prefix_keys - preview_keys)
             gap_stage_stats["partial_retry"] = "recovered"
         else:
             gap_stage_stats["partial_retry"] = "incomplete"
             gap_stage_stats["partial"] = True
             gap_stage_stats["recovery"].pop("s4_out_tokens", None)
+            # The rejected preview never enters the union or payload.
+            s2_classify_stats, s2_classify_warnings = _classify_union_stats(
+                s2_classify_stats, s2_assignments, s2_classify_warnings,
+                preview_keys - prefix_keys)
+        _bump_classify_census(error_census, s2_classify_stats)
 
     if added is not None:
         try:
@@ -24719,6 +24757,7 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
     if classify_later and embed_list and not _document_budget_halted(model):
         if proposal.review is None:
             (s2_assignments,) = classify_s2(embed_list)
+            _bump_classify_census(error_census, s2_classify_stats)
         try:
             _apply_classify_kinds(embed_list, s2_assignments)
         except Exception as e:
@@ -26890,6 +26929,48 @@ def _bump_census_class(error_census: dict[str, int], cls: str) -> None:
     A/B thresholds (parse-census equality computes on the class
     INTERSECTION, per the plan)."""
     error_census[cls] = error_census.get(cls, 0) + 1
+
+
+def _classify_union_stats(stats: dict, assignments: dict, warnings: list[str],
+                          dropped_keys: set[str]) -> tuple[dict, list[str]]:
+    """Recount classifier stats for the selected batch (#17701 review)."""
+    if not stats:
+        return stats, warnings
+    out = dict(stats)
+    modes: dict[str, int] = {}
+    unclassified = 0
+    for row in assignments.values():
+        if not isinstance(row, dict):
+            continue
+        mode = str(row.get("mode") or "")
+        modes[mode] = modes.get(mode, 0) + 1
+        if row.get("kind") == UNCLASSIFIED:
+            unclassified += 1
+    out["items"] = len(assignments)
+    out["unclassified"] = unclassified
+    out["below_floor"] = unclassified
+    out["assigned_knn"] = modes.get("knn", 0)
+    out["assigned_rerank"] = modes.get("rerank", 0)
+    out["assigned_llm"] = modes.get("llm", 0) + modes.get("seam", 0)
+    out["assigned_seam"] = modes.get("seam", 0)
+    kept: list[str] = []
+    dropped_embed = dropped_classify = dropped_closed = 0
+    for warning in warnings:
+        owner = next((k for k in dropped_keys if warning.startswith(f"{k}:")), None)
+        if owner is None:
+            kept.append(warning)
+        elif "embed failed" in warning:
+            dropped_embed += 1
+        elif "adjudicator picked" in warning or "tail decider returned" in warning:
+            dropped_closed += 1
+        elif any(tag in warning for tag in ("retrieval failed", "no candidate kinds",
+                                            "near-miss rerank failed")):
+            dropped_classify += 1
+    out["embedding_errors"] = max(0, int(out.get("embedding_errors") or 0) - dropped_embed)
+    out["classify_errors"] = max(0, int(out.get("classify_errors") or 0) - dropped_classify)
+    out["closed_vocab_rejects"] = max(
+        0, int(out.get("closed_vocab_rejects") or 0) - dropped_closed)
+    return out, kept
 
 
 def _bump_classify_census(error_census: dict[str, int], stats: dict) -> None:
