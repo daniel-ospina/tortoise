@@ -2221,18 +2221,9 @@ def _has_unaccounted_non_ascii_words(chunk: str, allowed_names: Sequence[object]
 _CONDITIONAL_OPENERS: tuple[str, ...] = ("only if", "only on", "only when", "only for", "unless", "except")
 _DISCOURSE_ADVERBS: tuple[str, ...] = ("however", "actually", "wait", "nevermind", "never mind", "scratch that", "disregard")
 _CONTINUATION_OPENERS: tuple[str, ...] = _CONDITIONAL_OPENERS + _DISCOURSE_ADVERBS
-_BARE_ANAPHOR_OPENERS: tuple[str, ...] = (
-    "it", "it's", "its", "that", "that's", "this is", "they", "they're", "no, it", "no, that",
-    "no, it's", "no, that's", "is it", "does it", "was it", "not", "no longer", "does not", "do not",
-)
-_BARE_FRAGMENT_PHRASES: frozenset[str] = frozenset({
-    "usually", "maybe", "perhaps", "probably", "possibly", "sometimes", "rarely", "nope", "really",
-    "nevermind", "never mind", "not really", "not anymore", "no longer", "not true", "not included",
-    "not supported", "not available", "only if upgraded", "if purchased separately", "if you upgrade",
-})
-_CORRECTION_ANAPHOR_WORDS: frozenset[str] = frozenset(
-    {"that", "it", "this", "no", "never", "not", "scratch", "disregard", "withdrawn", "retracted"}
-)
+_BARE_ANAPHOR_OPENERS: tuple[str, ...] = ("it", "it's", "its", "that", "that's", "this is", "they", "they're", "no, it", "no, that", "no, it's", "no, that's", "is it", "does it", "was it", "not", "no longer", "does not", "do not")
+_BARE_FRAGMENT_PHRASES: frozenset[str] = frozenset({"usually", "maybe", "perhaps", "probably", "possibly", "sometimes", "rarely", "nope", "really", "nevermind", "never mind", "not really", "not anymore", "no longer", "not true", "not included", "not supported", "not available", "only if upgraded", "if purchased separately", "if you upgrade"})
+_CORRECTION_ANAPHOR_WORDS: frozenset[str] = frozenset({"that", "it", "this", "no", "never", "not", "scratch", "disregard", "withdrawn", "retracted"})
 _MULTICLAUSE_COORD_RE = re.compile(r",\s*(?:and|but|while|whereas|although|though)\b", re.IGNORECASE)
 
 
@@ -2258,20 +2249,9 @@ def _text_is_contested(text: str) -> bool:
     return any(_sentence_is_contested(sc, sd) for sc, sd in _split_sentences(text) if sc.strip())
 
 
-_FOLLOWUP_SIGNAL_WORDS: frozenset[str] = (
-    _FAST_VERB_CUES | _FAST_PREP_SINGLE | _GENERIC_PART_NOUNS
-    | (_FAST_STOP_WORDS - {"not", "no", "never", "cannot", "without", "neither", "nor"})
-    | frozenset({
-        "included", "contained", "part", "member", "true", "right", "correct",
-        "available", "supported", "longer", "mistake", "apply",
-    })
-)
+_FOLLOWUP_SIGNAL_WORDS: frozenset[str] = _FAST_VERB_CUES | _FAST_PREP_SINGLE | _GENERIC_PART_NOUNS | (_FAST_STOP_WORDS - {"not", "no", "never", "cannot", "without", "neither", "nor"}) | frozenset({"included", "contained", "part", "member", "true", "right", "correct", "available", "supported", "longer", "mistake", "apply"})
 _FOLLOWUP_NEGATIONS: frozenset[str] = frozenset({"not", "no", "never", "cannot", "without", "neither", "nor"})
-_FOLLOWUP_ALLOWED_TOKENS: frozenset[str] = (
-    _FOLLOWUP_SIGNAL_WORDS | _FOLLOWUP_NEGATIONS
-    | frozenset(op for op in _BARE_ANAPHOR_OPENERS if " " not in op)
-    | frozenset({"correction", "update", "note", "scratch", "disregard", "nevermind", "case", "default", "plan", "only"})
-)
+_FOLLOWUP_ALLOWED_TOKENS: frozenset[str] = _FOLLOWUP_SIGNAL_WORDS | _FOLLOWUP_NEGATIONS | frozenset(op for op in _BARE_ANAPHOR_OPENERS if " " not in op) | frozenset({"correction", "update", "note", "scratch", "disregard", "nevermind", "case", "default", "plan", "only"})
 
 
 def _base_verb_stem(tok: str) -> str:
@@ -2305,14 +2285,8 @@ _FOLLOWUP_PREPS: frozenset[str] = frozenset({"to", "for", "from", "with", "by", 
 _QUALIFYING_PREPS: frozenset[str] = frozenset({"for", "to", "in", "on", "under", "at", "during", "after", "before", "outside", "except"})
 _OPT_QUAL_DETS: frozenset[str] = frozenset({"the", "a", "an", "this", "that", "these", "those", "my", "our", "your", "its", "their"})
 _OPT_QUAL_LEAD: frozenset[str] = _OPT_QUAL_DETS | frozenset({"either", "neither", "both", "all"})
-_NON_ADV_LY: frozenset[str] = frozenset({
-    "apply", "comply", "imply", "multiply", "rely", "reply", "supply",
-    "assembly", "family", "anomaly", "ally", "rally", "tally", "bully", "belly", "jelly", "folly",
-})
-_QUAL_PRE_MODS: frozenset[str] = _OPT_QUAL_LEAD | frozenset({
-    "also", "even", "only", "just", "too", "still", "likewise", "indeed", "including",
-    "most", "very", "almost", "quite",
-})
+_NON_ADV_LY: frozenset[str] = frozenset({"apply", "comply", "imply", "multiply", "rely", "reply", "supply", "assembly", "family", "anomaly", "ally", "rally", "tally", "bully", "belly", "jelly", "folly"})
+_QUAL_PRE_MODS: frozenset[str] = _OPT_QUAL_LEAD | frozenset({"also", "even", "only", "just", "too", "still", "likewise", "indeed", "including", "most", "very", "almost", "quite"})
 _NP_COORDINATORS: frozenset[str] = frozenset({"and", "or", "nor", "plus"})
 _COORD_PUNCT_TRANS = str.maketrans({",": " and ", "&": " and ", "+": " and ", "/": " or "})
 
@@ -2349,8 +2323,22 @@ def _is_pred_verb(tok: str, *, allow_base: bool, allow_ed: bool, only_ing: bool)
     return allow_ed and tok.endswith("ed") and (tok[:-2] in _PRED_VERB_STEMS or tok[:-1] in _PRED_VERB_STEMS)
 
 
+_INTRANS_PARTICIPLES: frozenset[str] = frozenset({"existing", "emerging", "remaining", "upcoming", "ongoing", "pending", "recurring", "incoming", "outgoing"})
+
+
+def _is_structural_verb(tok: str, *, allow_base: bool, allow_ed: bool, only_ing: bool) -> bool:
+    if tok.endswith("ing"):
+        return tok not in _INTRANS_PARTICIPLES
+    if only_ing:
+        return False
+    if tok.endswith("s") and not tok.endswith(("ss", "us", "is", "ous", "ics")):
+        return True
+    return (allow_ed and tok.endswith("ed")) or (allow_base and not tok.endswith(("ed", "ing")))
+
+
 def _has_intervening_predicate(
-    raw_clause: str, before: Sequence[str], prep_idx: int, last_coord_end: int
+    raw_clause: str, before: Sequence[str], prep_idx: int, last_coord_end: int, *,
+    target_is_sibling_part: bool = False, sibling_norms: frozenset[str] = frozenset(),
 ) -> bool:
     """True when an intervening coordinated conjunct carries an unrecognized predicate (R18-2)."""
     if set(before[:prep_idx]) & (
@@ -2375,16 +2363,26 @@ def _has_intervening_predicate(
     if len(segs) < 2:
         return False
     cap_words = {w.casefold() for w in _UNICODE_WORD_RE.findall(raw_clause) if any(c.isupper() for c in w)}
+    has_pre_sig = bool(set(before[:prep_idx]) & _FOLLOWUP_SIGNAL_WORDS)
     allow_base = bool(before) and before[0] == "they"
     allow_ed = bool(set(before[:prep_idx]) & {"was", "were"})
+    seg0_norm = " ".join(segs[0])
+    kind_mismatch = target_is_sibling_part and not any(_contains_anchor(seg0_norm, sn) for sn in sibling_norms)
     for seg in segs[1:]:
-        p = had_det = 0
+        p = had_det = had_mod = 0
         while p < len(seg) and (seg[p] in _QUAL_COORD_MODS or _is_ly_adverb(seg[p])):
             had_det = had_det or seg[p] in _OPT_QUAL_DETS
+            had_mod = had_mod or seg[p] in {"no", "longer", "never", "not", "still", "already", "always"} or _is_ly_adverb(seg[p])
             p += 1
         rest = seg[p:]
-        if not had_det and len(rest) >= 2 and rest[0] not in cap_words and _is_pred_verb(
-            rest[0], allow_base=allow_base, allow_ed=allow_ed, only_ing="not" in seg[:p]
+        if had_det or len(rest) < 2 or rest[0] in cap_words:
+            continue
+        only_ing = "not" in seg[:p]
+        has_obj = rest[1] in _OPT_QUAL_DETS or rest[1] in cap_words
+        if not has_obj and not (not cap_words and not has_pre_sig and not only_ing and had_mod):
+            continue
+        if _is_pred_verb(rest[0], allow_base=allow_base, allow_ed=allow_ed, only_ing=only_ing) or (
+            kind_mismatch and _is_structural_verb(rest[0], allow_base=allow_base, allow_ed=allow_ed, only_ing=only_ing)
         ):
             return True
     return False
@@ -2442,12 +2440,7 @@ def _followup_has_signal(
     return _followup_words_allowed(text, _FOLLOWUP_ALLOWED_TOKENS, extra_cues, require_allowed=False, exact_cues=exact_cues, reject_proper_nouns=reject_proper_nouns)
 
 
-_FOLLOWUP_OBLIGATION_CUES: frozenset[str] = frozenset({
-    "pay", "pays", "paid", "paying", "buy", "buys", "bought", "buying", "purchase", "purchases", "purchased", "purchasing",
-    "subscribe", "subscribes", "subscribed", "subscription", "subscriptions", "upgrade", "upgrades", "upgraded", "upgrading",
-    "fee", "fees", "cost", "costs", "charge", "charges", "charged", "license", "licenses", "licensed", "add-on", "addon",
-    "extra", "separately", "require", "requires", "required", "must",
-})
+_FOLLOWUP_OBLIGATION_CUES: frozenset[str] = frozenset({"pay", "pays", "paid", "paying", "buy", "buys", "bought", "buying", "purchase", "purchases", "purchased", "purchasing", "subscribe", "subscribes", "subscribed", "subscription", "subscriptions", "upgrade", "upgrades", "upgraded", "upgrading", "fee", "fees", "cost", "costs", "charge", "charges", "charged", "license", "licenses", "licensed", "add-on", "addon", "extra", "separately", "require", "requires", "required", "must"})
 _ELLIPTICAL_FOLLOWUP_STARTS: frozenset[str] = frozenset({"requires", "require", "required", "costs", "cost", "charges", "charge", "charged", "needs", "need", "sold", "billed", "priced", "must"})
 _DEPENDENCY_MODIFIERS: frozenset[str] = frozenset({"extra", "additional", "separately", "separate", "add-on", "addon", "upgrade", "upgrades", "upgraded", "upgrading"})
 _FOLLOWUP_FINANCIAL_ALLOWED: frozenset[str] = _FOLLOWUP_ALLOWED_TOKENS | _FOLLOWUP_OBLIGATION_CUES | _DEPENDENCY_MODIFIERS | frozenset({"customer", "customers", "user", "users", "team", "teams", "client", "clients", "tier", "tiers", "account", "accounts", "seat", "seats"})
@@ -2456,6 +2449,7 @@ _FOLLOWUP_FINANCIAL_ALLOWED: frozenset[str] = _FOLLOWUP_ALLOWED_TOKENS | _FOLLOW
 def _is_followup_continuation(
     turn: str, other_entities: Sequence[str],
     extra_cues: Sequence[str] | frozenset[str] = (), *, for_disclosure: bool = True,
+    sibling_part_names: frozenset[str] = frozenset(),
 ) -> bool:
     """True ONLY when an unanchored follow-up turn structurally depends on the prior turn.
 
@@ -2499,6 +2493,8 @@ def _is_followup_continuation(
         if not other_hits:
             return True
         norm_clause = _norm_ws_fold(raw_clause)
+        sibling_folds = {_fold(sn) for sn in sibling_part_names} if sibling_part_names else set()
+        sibling_norms = frozenset(k for sn in sibling_part_names if (k := _norm_anchor_key(sn))) if sibling_part_names else frozenset()
         for name in other_hits:
             key = _norm_anchor_key(name)
             if not key:
@@ -2531,7 +2527,10 @@ def _is_followup_continuation(
                             k -= 1
                         if k < 0 or before[k] not in _QUALIFYING_PREPS:
                             return False
-                        if _has_intervening_predicate(raw_clause, before, k, last_coord_idx):
+                        if _has_intervening_predicate(
+                            raw_clause, before, k, last_coord_idx,
+                            target_is_sibling_part=(_fold(name) in sibling_folds), sibling_norms=sibling_norms,
+                        ):
                             return False
                     if _prep_embedded_in_sibling_object(before, k, extra_cues):
                         return False
@@ -2925,39 +2924,17 @@ def _quote_anchor_disclosable(
     return True
 
 
-_ACTIVE_TRANS_VERBS: frozenset[str] = _FAST_VERB_CUES | frozenset({
-    "exclude", "excludes", "excluding", "lack", "lacks", "lacking", "omit", "omits", "omitting",
-    "drop", "drops", "dropping", "remove", "removes", "removing", "missing", "without",
-    "grant", "grants", "granting", "support", "supports", "supporting", "including",
-    "offering", "providing", "bundling", "containing", "delivering", "shipping",
-})
-_CLAUSE_PRED_STOPS: frozenset[str] = frozenset({
-    "is", "are", "was", "were", "be", "been", "do", "does", "did", "will", "would", "can", "could", "should", "may", "might", "must",
-    "included", "contained", "bundled", "offered", "provided", "delivered", "embedded", "shipped", "excluded", "omitted", "dropped", "removed",
-    "used", "applied", "available", "supported", "retired", "deprecated", "disabled", "discontinued", "canceled", "cancelled", "retracted", "withdrawn", "but", "if", "when", "unless", "while", "because", "since",
-})
-_OBJ_ADVERBS: frozenset[str] = frozenset({
-    "anymore", "only", "still", "yet", "now", "here", "there", "ever", "also", "even", "just", "today", "tomorrow", "tonight", "yesterday",
-    "later", "earlier", "either", "instead", "otherwise", "too", "again", "often", "very", "most", "soon", "already", "always", "never",
-})
+_ACTIVE_TRANS_VERBS: frozenset[str] = _FAST_VERB_CUES | frozenset({"exclude", "excludes", "excluding", "lack", "lacks", "lacking", "omit", "omits", "omitting", "drop", "drops", "dropping", "remove", "removes", "removing", "missing", "without", "grant", "grants", "granting", "support", "supports", "supporting", "including", "offering", "providing", "bundling", "containing", "delivering", "shipping"})
+_CLAUSE_PRED_STOPS: frozenset[str] = frozenset({"is", "are", "was", "were", "be", "been", "do", "does", "did", "will", "would", "can", "could", "should", "may", "might", "must", "included", "contained", "bundled", "offered", "provided", "delivered", "embedded", "shipped", "excluded", "omitted", "dropped", "removed", "used", "applied", "available", "supported", "retired", "deprecated", "disabled", "discontinued", "canceled", "cancelled", "retracted", "withdrawn", "but", "if", "when", "unless", "while", "because", "since"})
+_OBJ_ADVERBS: frozenset[str] = frozenset({"anymore", "only", "still", "yet", "now", "here", "there", "ever", "also", "even", "just", "today", "tomorrow", "tonight", "yesterday", "later", "earlier", "either", "instead", "otherwise", "too", "again", "often", "very", "most", "soon", "already", "always", "never"})
 _ADV_BIGRAMS: frozenset[tuple[str, str]] = frozenset({("by", "default"), ("any", "longer"), ("no", "longer"), ("any", "more"), ("no", "more"), ("at", "all"), ("right", "now"), ("right", "away"), ("as", "standard"), ("so", "far")})
 _DEMON_PRONOUN_FOLLOWERS: frozenset[str] = _QUALIFYING_PREPS | _FOLLOWUP_PREPS | frozenset({"without", "until", "since", "while", "when", "unless", "if", "as", "this", "that", "these", "those"})
 _TIME_DETS: frozenset[str] = frozenset({"this", "that", "these", "those", "next", "last", "every", "each", "all"})
 _TIME_MODS: frozenset[str] = frozenset({"fiscal", "calendar", "coming", "upcoming", "past", "current", "previous", "prior", "following"})
 _WEEKDAYS: frozenset[str] = frozenset({"monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"})
 _DAYPARTS: frozenset[str] = frozenset({"morning", "mornings", "afternoon", "afternoons", "evening", "evenings", "night", "nights", "noon", "midnight"})
-_TIME_UNITS: frozenset[str] = _WEEKDAYS | _DAYPARTS | frozenset({
-    "day", "days", "week", "weeks", "month", "months", "quarter", "quarters", "year", "years", "time", "weekday", "weekdays", "weekend", "weekends",
-    "spring", "summer", "fall", "autumn", "winter", "q1", "q2", "q3", "q4",
-    "january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november", "december",
-    "jan", "feb", "mar", "apr", "jun", "jul", "aug", "sep", "sept", "oct", "nov", "dec",
-})
-_PP_BOUNDARY_STOPS: frozenset[str] = _CLAUSE_PRED_STOPS | (_ACTIVE_TRANS_VERBS - {"including"}) | frozenset({
-    "apply", "applies", "comply", "imply", "multiply", "rely", "reply", "supply", "has", "have", "had", "belong", "belongs", "requires", "require", "required",
-    "costs", "cost", "charges", "charge", "charged", "pays", "pay", "paid", "buys", "buy", "bought", "needs", "need", "sold", "billed", "priced", "uses", "use",
-    "works", "work", "runs", "run", "i", "we", "he", "she", "it", "they", "who", "which", "what", "where", "how", "there", "then",
-    "from", "with", "by", "into", "unlike", "instead", "rather", "though", "although", "whereas", "cannot", "as",
-})
+_TIME_UNITS: frozenset[str] = _WEEKDAYS | _DAYPARTS | frozenset({"day", "days", "week", "weeks", "month", "months", "quarter", "quarters", "year", "years", "time", "weekday", "weekdays", "weekend", "weekends", "spring", "summer", "fall", "autumn", "winter", "q1", "q2", "q3", "q4", "january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november", "december", "jan", "feb", "mar", "apr", "jun", "jul", "aug", "sep", "sept", "oct", "nov", "dec"})
+_PP_BOUNDARY_STOPS: frozenset[str] = _CLAUSE_PRED_STOPS | (_ACTIVE_TRANS_VERBS - {"including"}) | frozenset({"apply", "applies", "comply", "imply", "multiply", "rely", "reply", "supply", "has", "have", "had", "belong", "belongs", "requires", "require", "required", "costs", "cost", "charges", "charge", "charged", "pays", "pay", "paid", "buys", "buy", "bought", "needs", "need", "sold", "billed", "priced", "uses", "use", "works", "work", "runs", "run", "i", "we", "he", "she", "it", "they", "who", "which", "what", "where", "how", "there", "then", "from", "with", "by", "into", "unlike", "instead", "rather", "though", "although", "whereas", "cannot", "as"})
 
 
 def _consume_adverbs(seq: Sequence[str], idx: int) -> int:
@@ -3045,6 +3022,7 @@ def _has_unincluded_followup_turn(
     relevant_turns: Sequence[str], prepared_turns: Sequence[_PreparedTurn] | None,
     prepared_idxs_by_raw: Mapping[str, Sequence[int]], other_names: Sequence[str],
     extra_cues: Sequence[str] | frozenset[str] = (), *, all_entity_norms: Sequence[str] | None = None,
+    sibling_part_names: frozenset[str] = frozenset(),
 ) -> bool:
     """True when a follow-up turn follows a relevant turn before a competing assertion/subject."""
     if prepared_turns is None or not relevant_turns:
@@ -3067,7 +3045,7 @@ def _has_unincluded_followup_turn(
                 if nxt_turn in relevant_set:
                     break
                 if checked_fu.setdefault(
-                    nxt_turn, _is_followup_continuation(nxt_turn, other_names, extra_cues, for_disclosure=False)
+                    nxt_turn, _is_followup_continuation(nxt_turn, other_names, extra_cues, for_disclosure=False, sibling_part_names=sibling_part_names)
                 ):
                     return True
                 if checked_reset.setdefault(
@@ -4292,6 +4270,12 @@ def containment_proposal_grounding(
             and _fold(e.get("name")) not in {part_fold, container_fold}
         ]
         same_kind = _kind_matches(container_kind, part_kind)
+        sibling_part_names = frozenset() if same_kind else frozenset(
+            str(e.get("name")) for e in entities_list
+            if isinstance(e, Mapping) and e.get("name")
+            and _fold(e.get("name")) not in {part_fold, container_fold}
+            and _kind_matches(e.get("kind"), part_kind)
+        )
         dotted_names = tuple(
             str(e.get("name"))
             for e in entities_list
@@ -4341,7 +4325,7 @@ def containment_proposal_grounding(
             }
             _, has_fu = _scan_attributed_followups(
                 g_items, g_pair_idxs, g_norms, (),
-                lambda v: _is_followup_continuation(v, other_names, for_disclosure=False),
+                lambda v: _is_followup_continuation(v, other_names, for_disclosure=False, sibling_part_names=sibling_part_names),
                 include_tagged=True,
             )
             if has_fu:
@@ -4684,6 +4668,15 @@ def _dispatch_part_of(
             # so corrections/exclusions never drop out of the chooser passage.
             cand_names_list = [str(c.get("name") or "") for c in offered_cands if c.get("name")]
             part_kind = _part.get("kind")
+            sibling_part_names = (
+                frozenset(
+                    str(e.get("name")) for e in entities
+                    if e.get("name") and _fold(e.get("name")) != _fold(_part_name)
+                    and _fold(e.get("name")) not in cand_folds and _kind_matches(e.get("kind"), part_kind)
+                )
+                if part_kind and not any(_kind_matches(c.get("container_kind"), part_kind) for c in offered_cands)
+                else frozenset()
+            )
             part_norm_dc = _norm_anchor_key(_part_name)
             cand_norms_ev = [
                 na for cn in cand_names_list
@@ -4748,7 +4741,7 @@ def _dispatch_part_of(
                 ck = (val, for_disc)
                 res = fu_item_cache.get(ck)
                 if res is None:
-                    res = _is_followup_continuation(val, other_names, for_disclosure=for_disc)
+                    res = _is_followup_continuation(val, other_names, for_disclosure=for_disc, sibling_part_names=sibling_part_names)
                     fu_item_cache[ck] = res
                 return res
 
@@ -4863,7 +4856,7 @@ def _dispatch_part_of(
                 required_quotes.append(t)
             if not undisclosable_followup and _has_unincluded_followup_turn(
                 relevant_turns, prepared_turns, prepared_idxs_by_raw, other_names,
-                all_entity_norms=all_entity_norms,
+                all_entity_norms=all_entity_norms, sibling_part_names=sibling_part_names,
             ):
                 undisclosable_followup = True
             if undisclosable_followup or (
