@@ -427,6 +427,9 @@ def test_run_o11_extract_end_to_end_hermetic():
     assert out_full["triage"] == [
         {"id": "tp1", "stage1": "contradiction", "verdict": "neutral", "reason": "stage2_confirmed"},
     ]
+    empty_triage, empty_stats = o11.triage_o11_relations([])
+    assert empty_triage == []
+    assert set(empty_stats) == set(out_full["stats"]["triage"])
 
 
 def test_extractor_v2_o11_flag_gate_leaves_default_untouched(monkeypatch):
@@ -435,39 +438,21 @@ def test_extractor_v2_o11_flag_gate_leaves_default_untouched(monkeypatch):
     assert empty_res["warnings"] == ["empty conversation — nothing extracted"]
     assert "o11" not in empty_res["stats"]
 
+    # The O11 output cannot be assembled into a committable Layer-1 payload yet;
+    # the hook refuses BEFORE any paid model call instead of reporting a clean
+    # zero-write capture.
     model = _FakeModel([json.dumps({
         "entities": [{"name": "Atlas", "kind": "product-strategy:product"}],
         "points": [{"content": "Atlas ships Friday", "pointKind": "statement", "quote": "Atlas ships Friday"}],
         "relations": [],
     })])
-    res = extractor_v2.extract_session_v2(
-        model,
-        [{"role": "user", "content": "Atlas ships Friday."}],
-        session_id="sess-o11-test",
-    )
-    assert res["session_id"] == "sess-o11-test"
-    assert res["stats"]["o11"]["enabled"] is True
-    assert res["stats"]["extract_mode"] == "session"
-    # The paid extraction call is metered on the session LLM row (disclosed as
-    # usage-less when the adapter reports no token counts), never as a free run.
-    assert res["stats"]["llm"]["calls"] == 1
-    assert res["stats"]["llm"]["calls_without_usage"] == 1
-    assert res["errors"] == [] and res["warnings"] == []
-    assert res["stats"]["document_pieces"] == 0
-    assert res["stats"]["document_pieces_failed"] == 0
-    for key in ("error_census", "classify_later", "vet", "identity", "chain_enforcer"):
-        assert key in res
-    assert len(res["embed_list"]["entities"]) == 1
-    assert len(res["embed_list"]["points"]) == 1
-    assert res["payload"] is None
-
-    failed = extractor_v2.extract_session_v2(
-        _FakeModel(["not json at all"]),
-        [{"role": "user", "content": "Atlas ships Friday."}],
-        session_id="sess-o11-failed",
-    )
-    assert len(failed["errors"]) == 1
-    assert failed["error_census"]["o11_chunk_failed"] == 1
+    with pytest.raises(RuntimeError, match="committable Layer-1 payload"):
+        extractor_v2.extract_session_v2(
+            model,
+            [{"role": "user", "content": "Atlas ships Friday."}],
+            session_id="sess-o11-test",
+        )
+    assert model.calls == []
 
 
 def test_run_o11_extract_reuses_relations_iterable_across_chunks():

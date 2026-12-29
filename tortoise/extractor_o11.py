@@ -769,7 +769,15 @@ def triage_o11_relations(
     pair is returned as ``held``.
     """
     if not pairs:
-        return [], {"provider": decider_provider, "stage1_calls": 0, "stage2_confirms": 0, "held": 0}
+        return [], {
+            "provider": decider_provider,
+            "model_served": None,
+            "stage1_calls": 0,
+            "stage1_unavailable": 0,
+            "stage1_cost_usd": 0.0,
+            "stage2_confirms": 0,
+            "held": 0,
+        }
 
     rows: list[tuple[str, str, tuple[str, ...]]] = []
     texts: dict[str, str] = {}
@@ -847,8 +855,6 @@ def triage_o11_relations(
         "model_served": stage1_stats.get("model_served"),
         "stage1_calls": int(stage1_stats.get("calls") or 0),
         "stage1_unavailable": int(stage1_stats.get("unavailable") or 0),
-        "stage1_input_tokens": int(stage1_stats.get("input_tokens") or 0),
-        "stage1_output_tokens": int(stage1_stats.get("output_tokens") or 0),
         "stage1_cost_usd": float(stage1_stats.get("cost_usd") or 0.0),
         "stage2_confirms": stage2_confirms,
         "held": held,
@@ -901,14 +907,12 @@ def run_o11_extract(
     max_claims_per_chunk: int = 15,
     facts: Mapping[str, object] | None = None,
     triage_pairs: Sequence[Mapping[str, Any]] = (),
-    complete: Callable[..., str] | None = None,
 ) -> dict[str, Any]:
     """Run opt-in bounded single-pass ``O11`` extraction with ``C2+Spine`` context."""
     source_text = _normalize_input_text(text_or_turns)
     chunks = chunk_text_bounded(source_text, max_chars=max_chars)
     system = _o11_system_prompt(max_claims_per_chunk)
     relations_seq = list(existing_relations)
-    call_complete = complete or model.complete
 
     entities_by_name: dict[str, dict[str, Any]] = {}
     for ent in existing_entities:
@@ -926,6 +930,7 @@ def run_o11_extract(
     failed_chunks = 0
     forbidden_kinds_dropped = 0
     ungrounded_dropped = 0
+    claims_truncated = 0
     warnings: list[str] = []
     errors: list[str] = []
 
@@ -941,7 +946,7 @@ def run_o11_extract(
             f"SOURCE:\n{chunk}"
         )
         try:
-            raw = call_complete(system=system, user=user)
+            raw = model.complete(system=system, user=user)
         except Exception as exc:  # noqa: BLE001, RUF100 — record failed chunk, keep prior chunks
             failed_chunks += 1
             errors.append(
@@ -969,7 +974,9 @@ def run_o11_extract(
             if ev_name and ev_name not in entities_by_name:
                 entities_by_name[ev_name] = ev
             all_events.append(ev)
-        all_points.extend(validated["points"][:max_claims_per_chunk])
+        kept_points = validated["points"][:max_claims_per_chunk]
+        claims_truncated += len(validated["points"]) - len(kept_points)
+        all_points.extend(kept_points)
         for rel in parsed.get("relations") or ():
             if isinstance(rel, Mapping):
                 raw_relations.append(dict(rel))
@@ -996,6 +1003,10 @@ def run_o11_extract(
         warnings.append(f"o11: dropped {forbidden_kinds_dropped} forbidden role-as-kind item(s)")
     if ungrounded_dropped:
         warnings.append(f"o11: dropped {ungrounded_dropped} ungrounded claim(s)")
+    if claims_truncated:
+        warnings.append(
+            f"o11: truncated {claims_truncated} claim(s) beyond "
+            f"max_claims_per_chunk={max_claims_per_chunk}")
 
     return {
         "entities": all_entities,
@@ -1012,6 +1023,7 @@ def run_o11_extract(
             "failed_chunks": failed_chunks,
             "forbidden_kinds_dropped": forbidden_kinds_dropped,
             "ungrounded_dropped": ungrounded_dropped,
+            "claims_truncated": claims_truncated,
             **rstats,
             "triage": triage_stats,
         },

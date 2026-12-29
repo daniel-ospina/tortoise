@@ -24704,93 +24704,16 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
                     "rewired": 0, "warned": 0}}}
 
     if _o11_enabled():
-        from .extractor_o11 import run_o11_extract
-        o11_stage: dict = {}
-        o11_out = run_o11_extract(
-            model, conversation,
-            complete=lambda *, system, user: _complete(
-                model, system, user, stats=o11_stage),
+        # The O11 module's output has no committable Layer-1 payload assembly
+        # yet; returning a "successful" result here would spend model calls and
+        # persist nothing (the SDK commits from ``payload``). Refuse before any
+        # paid call instead of reporting a clean zero-write capture.
+        raise RuntimeError(
+            "TORTOISE_EXTRACTOR_O11 is enabled, but the O11 path does not yet "
+            "produce a committable Layer-1 payload; refusing a paid zero-write "
+            "capture. Call extractor_o11.run_o11_extract directly, or unset "
+            "the flag."
         )
-        o11_stats = o11_out.get("stats") or {}
-        for o11_error in o11_out.get("errors") or ():
-            errors.append(str(o11_error))
-            _bump_census_class(error_census, "o11_chunk_failed")
-        o11_warnings = [str(w) for w in o11_out.get("warnings") or ()]
-        _rollup_llm(llm_stats, o11_stage, "o11_extract")
-        o11_triage = o11_stats.get("triage") or {}
-        if (int(o11_triage.get("stage1_calls") or 0)
-                or float(o11_triage.get("stage1_cost_usd") or 0.0)):
-            _rollup_llm(llm_stats, {
-                "attempts": int(o11_triage.get("stage1_calls") or 0),
-                "retries": 0,
-                "truncated": False,
-                "deadline_aborts": 0,
-                "cost": {
-                    "calls": int(o11_triage.get("stage1_calls") or 0),
-                    "prompt_tokens": int(o11_triage.get("stage1_input_tokens") or 0),
-                    "completion_tokens": int(o11_triage.get("stage1_output_tokens") or 0),
-                    "prompt_cache_hit_tokens": 0,
-                    "prompt_cache_miss_tokens": 0,
-                    "cost_usd": float(o11_triage.get("stage1_cost_usd") or 0.0),
-                    "calls_without_cost": 0,
-                    "by_route": {},
-                },
-            }, "o11_triage")
-        return {
-            "session_id": session_id,
-            "story_arc": "",
-            "embed_list": {
-                "entities": o11_out["entities"],
-                "events": o11_out["events"],
-                "points": o11_out["points"],
-                "relations": o11_out["relations"],
-            },
-            "search": {"mode": resolve_backend_mode(), "degraded": False, "reason": "o11_opt_in"},
-            "payload": None,
-            "chain_notes": [],
-            "link_before_create": [],
-            "supersessions": [],
-            "relations": o11_out["relations"],
-            "relation_grounding": {
-                "applied": False, "containment_proposals": 0,
-                "containment_kept": 0, "containment_refused": 0,
-                "refused": [], "warnings": [],
-            },
-            "warnings": o11_warnings,
-            "minted_kinds": [],
-            "stats": {
-                "llm": llm_stats,
-                "recovery": recovery_stats,
-                "renarrate": {"fired": False, "skipped_reason": "o11_mode"},
-                "extract_mode": extract_mode,
-                "document_pieces": 0,
-                "document_pieces_failed": 0,
-                "o11": {"enabled": True, **o11_stats},
-            },
-            "errors": errors,
-            "error_census": error_census,
-            "classify_later": {
-                "enabled": False,
-                "s2": {},
-                "union": {},
-                "restamp_overrides": 0,
-                "slot_rekeys": 0,
-            },
-            "vet": {"enabled": False, "s2": {}, "union": {}},
-            "identity": _identity_report(
-                {"mode": resolve_backend_mode(), "degraded": False, "reason": "o11_opt_in"},
-                {},
-            ),
-            "chain_enforcer": {
-                "notes": [],
-                "stats": {
-                    "items_checked": 0,
-                    "violations": 0,
-                    "rewired": 0,
-                    "warned": 0,
-                },
-            },
-        }
 
     t0 = time.time()
     # ── S1 + S2 + S2.2 (mentions, VET) — ONE arm ───────────────────────────
