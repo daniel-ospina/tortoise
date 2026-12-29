@@ -18787,7 +18787,7 @@ def test_fast_shards_reclaim_uv_cache_before_pytest():
     def step_running(command: str) -> int:
         for index, step in enumerate(steps):
             for line in step.get("run", "").splitlines():
-                if not line.lstrip().startswith("#") and command in line:
+                if command in _strip_shell_comments_and_quotes(line):
                     return index
         pytest.fail(f"Missing fast shard command: {command}")
 
