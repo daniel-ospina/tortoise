@@ -3937,6 +3937,8 @@ class StaleHolder:
                 raise ValueError("gitlink outside checkout")
             child = self._submodule_gitdir(sub)
             if child is None:
+                if os.path.lexists(sub) and (not os.path.isdir(sub) or os.listdir(sub)):
+                    raise ValueError("nonempty submodule without git metadata")
                 continue
             flags = os.O_RDONLY | os.O_DIRECTORY | getattr(os, "O_NOFOLLOW", 0)
             sfd = os.open(child, flags)

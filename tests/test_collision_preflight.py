@@ -6564,6 +6564,44 @@ class CollisionPreflightTest(unittest.TestCase):
         dep.mkdir()  # An uninitialized submodule is an empty directory.
         scan(0)
 
+    def test_targeted_merge_blocks_populated_submodules_without_git_metadata(self):
+        wt, dep, inner, scan = self._nested_submodule_scan()
+        for parent, sub in ((dep, inner), (wt, dep)):
+            with self.subTest(submodule=sub.name):
+                entry = sub / ".git"
+                registration = entry.read_bytes()
+                tracked = sub / "seed.txt"
+                original = tracked.read_bytes()
+                scan(0)
+                tracked.write_text("modified")
+                scan(1)
+                entry.unlink()
+                with self.subTest(state="modified without metadata"):
+                    scan(1)
+                tracked.write_bytes(original)
+                with self.subTest(state="clean without metadata"):
+                    scan(1)
+                entry.write_bytes(registration)
+                _git(parent, "submodule", "deinit", "--", sub.name)
+                self.assertEqual(list(sub.iterdir()), [])
+                scan(0)
+
+    def test_targeted_merge_rechecks_nested_registration_after_index_read(self):
+        cp = _tool_module()
+        _, _, inner, scan = self._nested_submodule_scan()
+        entry = inner / ".git"
+        run = cp._run
+
+        def change_registration(cmd, cwd, *args, **kwargs):
+            result = run(cmd, cwd, *args, **kwargs)
+            if cwd == str(inner) and "ls-files" in cmd:
+                entry.write_text(f"gitdir: {self.repo / '.git'}\n")
+            return result
+
+        scan(0)
+        with mock.patch.object(cp, "_run", change_registration):
+            scan(1)
+
     def test_targeted_merge_blocks_broken_nested_gitdir(self):
         _, dep, inner, scan = self._nested_submodule_scan()
         _git(dep, "update-index", "--assume-unchanged", "inner")
