@@ -32621,9 +32621,21 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
     # predicate every store-only decision below keys on, so the keyless and the
     # user-disabled cases can never drift apart.
     extract_enabled = _capture_extract_enabled(org, _onboard_state)
-    from tortoise.credit_ledger import check_paid_capture, paid_cap_armed
-    _credit_pause = (extract_enabled and not no_provider and paid_cap_armed()
-                     and await asyncio.to_thread(check_paid_capture, org["org_id"]))
+    from tortoise.credit_ledger import (
+        PAUSE_UNAVAILABLE,
+        check_paid_capture,
+        paid_cap_armed,
+    )
+    _credit_pause = None
+    if extract_enabled and not no_provider and paid_cap_armed():
+        try:
+            _credit_pause = await _cp_offload(
+                lambda: check_paid_capture(org["org_id"]),
+                op="capture.credit_pause")
+        except Exception:
+            # A saturated or timed-out control-plane offload is a meter-read
+            # fault, not a spending cap: store-only with its own reason.
+            _credit_pause = PAUSE_UNAVAILABLE
     credit_paused = bool(_credit_pause)
     credit_pause_reason = (_credit_pause if isinstance(_credit_pause, str)
                            else ("cap" if credit_paused else None))
@@ -33417,7 +33429,8 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
     deferred_lane = None
     if _capture_cache_denial is not None and not session_existed:
         deferred_lane = (_CAPTURE_EXTRACTOR_LANE_PAUSED if processing_pause
-                         else _store_only_lane(no_provider, extract_enabled)
+                         else _store_only_lane(no_provider, extract_enabled,
+                                               credit_paused)
                          if store_only else SESSION_DEFERRED_LANE)
     elif record_enabled and not session_existed and not store_only and _capture_lane() == "v2":
         # The opening record must survive refusal of both terminal writes.
@@ -33527,6 +33540,8 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
             _append_replay_refusal(warnings)
         elif processing_pause:
             mode = _CAPTURE_EXTRACTOR_LANE_PAUSED
+        elif credit_paused:
+            mode = "credit-paused"
         elif not extract_enabled:
             mode = _CAPTURE_EXTRACTION_DISABLED_MODE
         else:
@@ -33534,7 +33549,7 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
             warnings.append(
                 "Transcript stored. Extraction deferred by graph_storage. "
                 "Retry this session when storage is available.")
-        if not extract_enabled:
+        if not extract_enabled and not credit_paused:
             warnings.append(_CAPTURE_EXTRACTION_DISABLED_WARNING)
         if processing_pause:
             warnings.append(_processing_pause_warning(*processing_pause))
@@ -33560,6 +33575,8 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
                 "held": [], "resolution_held": [], "first_capture": False,
                 **({"processing_pause_reason": processing_pause[0]}
                    if processing_pause else {}),
+                **({"credit_pause_reason": credit_pause_reason}
+                   if credit_paused and credit_pause_reason else {}),
                 "graph": {"id": tenant[1] if tenant else None,
                           "namespace": _data_graph_name(org)},
                 "filing": _capture_filing_block(proj, session_id, [], {"mode": mode}),

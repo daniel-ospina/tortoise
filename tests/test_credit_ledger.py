@@ -344,6 +344,28 @@ def test_armed_ledger_owns_paid_overage_from_resolved_limits(monkeypatch, wallet
     assert credit.check_paid_capture(org) is None
 
 
+def test_website_seed_keeps_the_armed_ledger_allowance(monkeypatch, wallet):
+    from tortoise import document_budget, supabase_control as cp
+    from tortoise import website_seed_routes as seed
+
+    org = str(uuid4())
+    monkeypatch.setenv("TORTOISE_ARM_PAID_EXTRACTION_CAP", "1")
+    monkeypatch.setattr(cp, "is_supabase_enabled", lambda: True)
+    monkeypatch.setattr(cp, "get_control_plane", lambda: object())
+    monkeypatch.setattr(cp, "_orgs_row_fail_soft", lambda *a, **kw: {"tier": "solo"})
+    monkeypatch.setattr(
+        metering,
+        "get_capture_usage",
+        lambda _: dict(measured=True, period_start="window",
+                       capture_tokens_total=2_400_000),
+    )
+    limits = quota.resolve_org_limits(org)
+    effective = seed._effective_seed_limits(org, limits)
+    assert "max_extraction_tokens" not in effective
+    wallet.post(org, "comped_internal", 1_500_000, "grant", "test")
+    assert document_budget.remaining_document_tokens(org, effective) == 1_100_000
+
+
 def test_annual_invoice_months_share_anchor(monkeypatch):
     from datetime import UTC, datetime
 

@@ -269,14 +269,15 @@ def extraction_mode(detail: Any) -> str:
     """The receipt ``extraction_mode`` for a confirmed UNEXTRACTED capture.
 
     Reads the lane the session recorded (``session_projection``'s extractor) so
-    a confirmed credit pause stays ``credit-paused`` and an extraction-disabled
-    store stays ``extraction-disabled`` — only the keyless lane is
-    ``no-provider``.
+    a confirmed store-only lane keeps its own name; only the keyless lane (or a
+    legacy/absent extractor) is ``no-provider``.
     """
     from tortoise.sdk import (
         _CAPTURE_EXTRACTION_DISABLED_MODE,
+        _CAPTURE_EXTRACTOR_LANE_PAUSED,
         _CAPTURE_NO_PROVIDER_MODE,
     )
+    from tortoise.session_projection import SESSION_DEFERRED_LANE
 
     extractor = None
     if isinstance(detail, dict):
@@ -287,6 +288,10 @@ def extraction_mode(detail: Any) -> str:
         return "credit-paused"
     if extractor == "disabled":
         return _CAPTURE_EXTRACTION_DISABLED_MODE
+    if extractor == _CAPTURE_EXTRACTOR_LANE_PAUSED:
+        return _CAPTURE_EXTRACTOR_LANE_PAUSED
+    if extractor == SESSION_DEFERRED_LANE:
+        return SESSION_DEFERRED_LANE
     return _CAPTURE_NO_PROVIDER_MODE
 
 
