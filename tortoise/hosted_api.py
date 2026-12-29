@@ -70953,8 +70953,8 @@ async def webhooks_stripe(request: Request):
     try:
         if await asyncio.to_thread(_apply_credit_event, event):
             return JSONResponse(status_code=200, content={"ok": True})
-    except Exception as exc:
-        _logger.error("credit webhook failed: %s", _safe_log(exc))
+    except Exception:
+        _logger.error("credit webhook failed")
         return JSONResponse(status_code=500, content={"ok": False})
     org_id = data.get("client_reference_id")
     if not org_id and etype in ("customer.subscription.updated", "customer.subscription.deleted",
