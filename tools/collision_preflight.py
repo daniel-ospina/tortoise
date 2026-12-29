@@ -1050,7 +1050,9 @@ def _default_branch_names(git_bin: str, cwd: str, timeout: float) -> set[str]:
         # for the full ref so the tested helper — which drops exactly ONE
         # component, and only the remote one — does the parsing.
         [git_bin, "symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"],
-        cwd, timeout,
+        cwd,
+        timeout,
+        env=_checkout_env(),
     )
     if rc == 0 and out.strip():
         # ⛔ `rsplit("/", 1)[-1]` was WRONG here and re-opened the very hole this
@@ -1281,7 +1283,41 @@ class Surface:
 
 # ── process helpers ──────────────────────────────────────────────────────────
 
-def _run(cmd: list[str], cwd: str, timeout: float, env: dict | None = None):
+def _checkout_env() -> dict[str, str]:
+    # Git hooks can export repository-local overrides even with an explicit --git-dir.
+    env = os.environ.copy()
+    for key in (
+        "GIT_INDEX_FILE",
+        "GIT_DIR",
+        "GIT_WORK_TREE",
+        "GIT_COMMON_DIR",
+        "GIT_OBJECT_DIRECTORY",
+        "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+        "GIT_GRAFT_FILE",
+        "GIT_NAMESPACE",
+        "GIT_PREFIX",
+        "GIT_SUPER_PREFIX",
+        "GIT_CONFIG_PARAMETERS",
+        "GIT_CONFIG_COUNT",
+        "GIT_CONFIG_GLOBAL",
+        "GIT_CONFIG_SYSTEM",
+        "GIT_CONFIG_NOSYSTEM",
+        "GIT_CEILING_DIRECTORIES",
+        "GIT_DISCOVERY_ACROSS_FILESYSTEM",
+        "GIT_CONFIG",
+    ):
+        env.pop(key, None)
+    return env
+
+
+def _run(
+    cmd: list[str],
+    cwd: str,
+    timeout: float,
+    env: dict | None = None,
+    *,
+    pass_fds: tuple[int, ...] = (),
+):
     """Run a command and capture output. Never raises for non-zero exit;
     returns (rc, stdout, stderr, timed_out).
 
@@ -1301,7 +1337,13 @@ def _run(cmd: list[str], cwd: str, timeout: float, env: dict | None = None):
     """
     try:
         proc = subprocess.run(
-            cmd, cwd=cwd, capture_output=True, text=True, timeout=timeout, env=env
+            cmd,
+            cwd=cwd,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            env=env,
+            pass_fds=pass_fds,
         )
         return proc.returncode, proc.stdout, proc.stderr, False
     except FileNotFoundError:
@@ -2254,7 +2296,9 @@ def _remote_tracking_namespaces(
     try:
         rc, out, _err, timed_out = _run(
             [git_bin, "config", "--get-regexp", r"^remote\..*\.fetch$"],
-            repo, timeout,
+            repo,
+            timeout,
+            env=_checkout_env(),
         )
     except Exception:  # pragma: no cover - _run raises only on programmer error
         return None
@@ -2283,7 +2327,10 @@ def _remote_tracking_namespaces(
     # foo/bar <url>` fetches into `refs/remotes/foo/bar/*`, covered by both.)
     try:
         rc_remotes, out_remotes, _err2, timed_out2 = _run(
-            [git_bin, "remote"], repo, timeout,
+            [git_bin, "remote"],
+            repo,
+            timeout,
+            env=_checkout_env(),
         )
     except Exception:  # pragma: no cover - _run raises only on programmer error
         return None
@@ -2562,7 +2609,9 @@ def _git_refs(
     """
     rc, out, err, timed_out = _run(
         [git_bin, "for-each-ref", "--format=%(refname)%09%(objectname)", namespace],
-        repo, timeout,
+        repo,
+        timeout,
+        env=_checkout_env(),
     )
     if rc != 0:
         why = "timeout" if timed_out else f"exit {rc}"
@@ -2614,7 +2663,10 @@ def _first_parent_shas(
     become a downgrade.
     """
     rc, out, _err, _to = _run(
-        [git_bin, "rev-list", "--first-parent", "origin/main"], repo, timeout,
+        [git_bin, "rev-list", "--first-parent", "origin/main"],
+        repo,
+        timeout,
+        env=_checkout_env(),
     )
     if rc != 0:
         return None
@@ -2637,9 +2689,10 @@ def _ancestor_merged_refs(
     misreport "nothing is merged" as a measured fact.
     """
     rc, out, _err, _timed_out = _run(
-        [git_bin, "for-each-ref", "--format=%(refname)",
-         "--merged=origin/main", namespace],
-        repo, timeout,
+        [git_bin, "for-each-ref", "--format=%(refname)", "--merged=origin/main", namespace],
+        repo,
+        timeout,
+        env=_checkout_env(),
     )
     if rc != 0:
         return None
@@ -2676,9 +2729,10 @@ def _ahead_behind(
     fail-closed rule the terminal predicates above rest on.
     """
     rc, out, _err, _timed_out = _run(
-        [git_bin, "rev-list", "--count", "--left-right",
-         f"origin/main...{ref}"],
-        repo, timeout,
+        [git_bin, "rev-list", "--count", "--left-right", f"origin/main...{ref}"],
+        repo,
+        timeout,
+        env=_checkout_env(),
     )
     if rc != 0:
         return None
@@ -3443,7 +3497,10 @@ def _ref_tip_age_days(git_bin: str, repo: str, ref: str, timeout: float,
     always prints, so an empty or unparseable answer is a read failure, not an age of 0.
     """
     rc, out, _err, _timed_out = _run(
-        [git_bin, "log", "-1", "--format=%ct", ref], repo, timeout,
+        [git_bin, "log", "-1", "--format=%ct", ref],
+        repo,
+        timeout,
+        env=_checkout_env(),
     )
     if rc != 0:
         return None
@@ -3611,10 +3668,26 @@ class StaleHolder:
                     + (" …" if len(self._census_gaps) > 4 else ""))
         return ""
 
-    def _registered_checkout(self, path: str, real: str) -> str | None:
+    @staticmethod
+    def _backref(directory: str, fd: int) -> str:
+        flags = os.O_RDONLY | os.O_NONBLOCK | getattr(os, "O_NOFOLLOW", 0)
+        with os.fdopen(os.open("gitdir", flags, dir_fd=fd), "rb") as stream:
+            if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+                raise ValueError("invalid gitdir file")
+            target = os.fsdecode(stream.read()).removesuffix("\n")
+        if not target or "\n" in target or "\x00" in target:
+            raise ValueError("invalid gitdir path")
+        resolved = os.path.realpath(os.path.join(directory, target), strict=True)
+        if os.path.basename(resolved) != ".git" or not stat.S_ISREG(os.stat(resolved).st_mode):
+            raise ValueError("invalid checkout back-reference")
+        return resolved
+
+    def _registered_checkout(
+        self, path: str, real: str, stack: contextlib.ExitStack
+    ) -> tuple[str, int] | None:
         # A redirected .git can report a clean index even at the same branch and tip.
         parse = [self.git_bin, "rev-parse", "--path-format=absolute"]
-        rc, out, _, _ = _run([*parse, "--git-common-dir"], self.repo, self.timeout)
+        rc, out, _, _ = _run([*parse, "--git-common-dir"], self.repo, self.timeout, _checkout_env())
         common = out.removesuffix("\n")
         if rc != 0 or not common:
             return None
@@ -3623,7 +3696,10 @@ class StaleHolder:
         if not os.path.exists(git_entry):
             return None
         rc, out, _, _ = _run(
-            [*parse, "--show-toplevel", "--git-common-dir", "--git-dir"], path, self.timeout
+            [*parse, "--show-toplevel", "--git-common-dir", "--git-dir"],
+            path,
+            self.timeout,
+            _checkout_env(),
         )
         paths = out.splitlines()
         if rc != 0 or len(paths) != 3 or not all(paths):
@@ -3633,26 +3709,47 @@ class StaleHolder:
             return None
         real_git_dir = os.path.realpath(git_dir)
         real_git_entry = os.path.realpath(git_entry)
-        if real_git_dir == expected_common:
-            if (
-                not os.path.islink(git_entry)
-                and os.path.isdir(git_entry)
-                and real_git_entry == expected_common
-                and os.path.dirname(real_git_entry) == real
-            ):
-                return real_git_dir
-            return None
-        if not os.path.isfile(git_entry) or os.path.dirname(real_git_dir) != os.path.join(
-            expected_common, "worktrees"
-        ):
-            return None
+        flags = os.O_RDONLY | os.O_DIRECTORY | getattr(os, "O_NOFOLLOW", 0)
         try:
-            backref = os.fsdecode((Path(real_git_dir) / "gitdir").read_bytes()).removesuffix("\n")
-            resolved_backref = os.path.realpath(os.path.join(real_git_dir, backref))
+            fd = os.open(real_git_dir, flags)
+            stack.callback(os.close, fd)
+            with contextlib.suppress(FileNotFoundError):
+                if not stat.S_ISREG(os.lstat("index", dir_fd=fd).st_mode):
+                    return None
+            if real_git_dir == expected_common:
+                if (
+                    not os.path.islink(git_entry)
+                    and os.path.isdir(git_entry)
+                    and real_git_entry == expected_common
+                    and os.path.dirname(real_git_entry) == real
+                ):
+                    return real_git_dir, fd
+                return None
+            root = os.path.join(expected_common, "worktrees")
+            if (
+                not os.path.isfile(git_entry)
+                or os.path.dirname(real_git_entry) != real
+                or os.path.dirname(real_git_dir) != root
+                or self._backref(real_git_dir, fd) != real_git_entry
+            ):
+                return None
+            # A second registration can retain staged work hidden by a clean copy.
+            found = False
+            for name in os.listdir(root):
+                directory = os.path.join(root, name)
+                if directory == real_git_dir:
+                    found = True
+                    continue
+                other = os.open(directory, flags)
+                try:
+                    if self._backref(directory, other) == real_git_entry:
+                        return None
+                finally:
+                    os.close(other)
+            if found:
+                return real_git_dir, fd
         except (OSError, ValueError):
             return None
-        if resolved_backref == real_git_entry and os.path.dirname(resolved_backref) == real:
-            return real_git_dir
         return None
 
     def _owner(
@@ -3686,16 +3783,34 @@ class StaleHolder:
                      "keeps working from its new path)")
             self._owners[path] = (True, basis, True)
             return self._owners[path]
-        verified_git_dir = self._registered_checkout(path, real)
-        if verified_git_dir is None:
+        with contextlib.ExitStack() as stack:
+            try:
+                return self._read_checkout(path, real, expected, stack)
+            except (OSError, ValueError):
+                return True, "worktree changed or unreadable (git rev-parse)", True
+
+    def _read_checkout(
+        self, path: str, real: str, expected: tuple[str, str] | None, stack: contextlib.ExitStack
+    ) -> tuple[bool, str, bool]:
+        registration = self._registered_checkout(path, real, stack)
+        if registration is None:
             return True, "worktree changed or unreadable (git rev-parse)", True
-        # A temporary .git redirect must not select a different index or HEAD.
-        git = [self.git_bin, f"--git-dir={verified_git_dir}"]
-        rc, out, errout, timed_out = _run(
-            [*git, f"--work-tree={real}", "status", "--porcelain", "--untracked-files=normal"],
-            path,
-            self.timeout,
-        )
+        directory, fd = registration
+        identity = os.fstat(fd)
+        # On Linux never fall back to a mutable pathname if procfs is unavailable.
+        bound = f"/proc/self/fd/{fd}" if sys.platform.startswith("linux") else directory
+        git = [self.git_bin, f"--git-dir={bound}", f"--work-tree={real}"]
+        env = _checkout_env()
+
+        def read(*args: str):
+            if not os.path.samestat(identity, os.lstat(directory)):
+                raise ValueError("checkout directory changed")
+            result = _run([*git, *args], path, self.timeout, env=env, pass_fds=(fd,))
+            if not os.path.samestat(identity, os.lstat(directory)):
+                raise ValueError("checkout directory changed")
+            return result
+
+        rc, out, errout, timed_out = read("status", "--porcelain", "--untracked-files=normal")
         if rc != 0:
             why = "timeout" if timed_out else f"exit {rc}"
             basis = (f"`git status` in the worktree failed ({why}: "
@@ -3712,10 +3827,15 @@ class StaleHolder:
                 (["symbolic-ref", "-q", "HEAD"], ref),
                 (["rev-parse", "--verify", "HEAD"], sha),
             ):
-                rc, out, _, _ = _run([*git, *args], path, self.timeout)
+                rc, out, _, _ = read(*args)
                 if rc != 0 or out.removesuffix("\n") != value:
                     return True, f"worktree changed or unreadable (git {' '.join(args)})", True
-        if self._registered_checkout(path, real) != verified_git_dir:
+        final = self._registered_checkout(path, real, stack)
+        if (
+            final is None
+            or final[0] != directory
+            or not os.path.samestat(identity, os.fstat(final[1]))
+        ):
             return True, "worktree changed or unreadable (git rev-parse)", True
         self._owners[path] = (False, "no live pi process in the worktree and no "
                                      "uncommitted work in it", False)
@@ -3850,7 +3970,9 @@ class StaleHolder:
                 continue
             rc2, name, _err2, _to2 = _run(
                 [self.git_bin, "-C", cwd, "symbolic-ref", "--quiet", "--short", "HEAD"],
-                self.repo, self.timeout,
+                self.repo,
+                self.timeout,
+                env=_checkout_env(),
             )
             if rc2 != 0:
                 basis = (f"{base}; and a live pi process stands in the unregistered checkout "
@@ -3877,7 +3999,9 @@ class StaleHolder:
         """
         rc, out, _err, _to = _run(
             [self.git_bin, "-C", where, "rev-parse", "--git-common-dir"],
-            self.repo, self.timeout,
+            self.repo,
+            self.timeout,
+            env=_checkout_env(),
         )
         if rc != 0 or not out.strip():
             return None
@@ -3957,7 +4081,10 @@ class StaleHolder:
         moved: list[str] = []
         for attempt in range(CLAIM_READ_ATTEMPTS):
             rc, out, err, timed_out = _run(
-                [self.git_bin, "ls-remote", "origin", ref], self.repo, self.timeout,
+                [self.git_bin, "ls-remote", "origin", ref],
+                self.repo,
+                self.timeout,
+                env=_checkout_env(),
             )
             if rc != 0:
                 why = "timeout" if timed_out else f"exit {rc}"
@@ -3974,7 +4101,9 @@ class StaleHolder:
             try:
                 frc, _fout, ferr, _fto = _run(
                     [self.git_bin, "fetch", "-q", "origin", f"+{ref}:{tmp}"],
-                    self.repo, self.timeout,
+                    self.repo,
+                    self.timeout,
+                    env=_checkout_env(),
                 )
                 if frc != 0:
                     basis = (f"`{ref}` exists but its lease could not be read "
@@ -3996,7 +4125,12 @@ class StaleHolder:
                 # read never named.
                 moved.append(f"{sha[:9]} → {got[:9]}")
             finally:
-                _run([self.git_bin, "update-ref", "-d", tmp], self.repo, self.timeout)
+                _run(
+                    [self.git_bin, "update-ref", "-d", tmp],
+                    self.repo,
+                    self.timeout,
+                    env=_checkout_env(),
+                )
         self._claim = (True, (
             f"`{ref}` moved under {CLAIM_READ_ATTEMPTS} reads ({', '.join(moved)}) — its "
             "lease cannot be BOUND to the commit it names, so no lease is reported: "
@@ -4006,7 +4140,10 @@ class StaleHolder:
     def _ref_sha(self, ref: str) -> str:
         """The commit sha a (temp) ref resolves to, or `""` when it cannot be read."""
         rc, out, _err, _to = _run(
-            [self.git_bin, "rev-parse", "--verify", ref], self.repo, self.timeout,
+            [self.git_bin, "rev-parse", "--verify", ref],
+            self.repo,
+            self.timeout,
+            env=_checkout_env(),
         )
         if rc != 0:
             return ""
@@ -4030,7 +4167,10 @@ class StaleHolder:
         # by sha, so reading it through a second, untranslated decoder is not a second observation
         # of a moving ref (the CAS above is what binds this read to the enumeration).
         rc, out, _err, _to = _run_untranslated(
-            [self.git_bin, "cat-file", "commit", sha], self.repo, self.timeout,
+            [self.git_bin, "cat-file", "commit", sha],
+            self.repo,
+            self.timeout,
+            env=_checkout_env(),
         )
         if rc != 0:
             return (True, (f"`{ref}` exists but its commit {sha[:9]} could not be read — "
@@ -7452,7 +7592,7 @@ def _remote_slug(git_bin: str, path: str, timeout: float) -> str | None:
     falls through to the gh fallback. The result is validated with
     `REPO_SLUG_RE` (`_valid_slug`) because it is printed and sent to gh.
     """
-    rc, out, _err, _to = _run([git_bin, "remote", "-v"], path, timeout)
+    rc, out, _err, _to = _run([git_bin, "remote", "-v"], path, timeout, env=_checkout_env())
     if rc != 0:
         return None
     urls: list[tuple[str, str]] = []
@@ -7509,7 +7649,9 @@ def _main_worktree_root(git_bin: str, path: str, timeout: float) -> str | None:
     """
     rc, out, _err, _to = _run(
         [git_bin, "rev-parse", "--path-format=absolute", "--git-common-dir"],
-        path, timeout,
+        path,
+        timeout,
+        env=_checkout_env(),
     )
     if rc != 0 or not out.strip():
         # ⛔ `--path-format=absolute` lands in git 2.31 (2021). On an OLDER git
@@ -7522,7 +7664,8 @@ def _main_worktree_root(git_bin: str, path: str, timeout: float) -> str | None:
         # path absolute here, so the only failure left is a git that genuinely
         # cannot answer — which the caller reports as NOT clean.
         rc, out, _err, _to = _run(
-            [git_bin, "rev-parse", "--git-common-dir"], path, timeout)
+            [git_bin, "rev-parse", "--git-common-dir"], path, timeout, env=_checkout_env()
+        )
         if rc != 0 or not out.strip():
             return None
         common = Path(out.strip())
@@ -9028,7 +9171,9 @@ def run_preflight(
     if target.path is not None:
         _rc, _out, _err, _to = _run(
             [git_bin, "rev-parse", "--verify", "--quiet", "origin/main"],
-            cwd, timeout,
+            cwd,
+            timeout,
+            env=_checkout_env(),
         )
         if _rc == 0 and _out.strip():
             main_tip = _out.strip()
@@ -9073,7 +9218,7 @@ def run_preflight(
     if target.path is not None:
         try:
             rc, out, err, timed_out = _run(
-                [git_bin, "worktree", "list", "--porcelain"], cwd, timeout
+                [git_bin, "worktree", "list", "--porcelain"], cwd, timeout, env=_checkout_env()
             )
             if rc != 0:
                 why = "timeout" if timed_out else f"exit {rc}"
@@ -10665,7 +10810,9 @@ def main(argv: list[str] | None = None) -> int:
         self_worktrees.add(target.path.rstrip("/"))
         rc, out, _err, _to = _run(
             [args.git, "rev-parse", "--abbrev-ref", "HEAD"],
-            cwd_for_identity, args.timeout,
+            cwd_for_identity,
+            args.timeout,
+            env=_checkout_env(),
         )
         if rc == 0 and out.strip() and out.strip() != "HEAD":
             # `HEAD` means detached (no branch) — nothing to declare. A failure

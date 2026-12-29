@@ -70,7 +70,7 @@ import sys
 import tempfile
 import time
 import unittest
-from contextlib import chdir, redirect_stderr, suppress
+from contextlib import ExitStack, chdir, redirect_stderr, suppress
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from unittest import mock
@@ -6474,9 +6474,9 @@ class CollisionPreflightTest(unittest.TestCase):
                 return {"status": "ahead"}
             return gh_json(gh, args, cwd, timeout)
 
-        def scan(expected, owners=()):
+        def scan(expected, owners=(), *, env=None):
             with (
-                mock.patch.dict(os.environ, self.tool_env(), clear=True),
+                mock.patch.dict(os.environ, self.tool_env(env), clear=True),
                 mock.patch.object(cp.fleet_state, "DEFAULT_OUT", self.fleet_board()),
                 mock.patch.object(cp, "_gh_json", github),
                 mock.patch.object(cp.StaleHolder, "_process_cwds", return_value=(owners, "")),
@@ -6570,6 +6570,61 @@ class CollisionPreflightTest(unittest.TestCase):
 
         with mock.patch.object(cp, "_run", redirect):
             scan(1)
+
+    def test_targeted_merge_preserves_staged_index(self):
+        cp = _tool_module()
+        wt, branch, _, scan = self._targeted_merge_scan()
+        _git(self.repo, "checkout", "--ignore-other-worktrees", "-q", branch)
+        entry = wt / ".git"
+        registration = entry.read_bytes()
+        admin = Path(entry.read_text().removeprefix("gitdir: ").strip())
+        clean = self.repo / ".git"
+        seed = wt / "seed.txt"
+        original = seed.read_bytes()
+        seed.write_text("staged work")
+        _git(wt, "add", "seed.txt")
+        seed.write_bytes(original)
+
+        def check_staged():
+            status = subprocess.check_output(["git", "status", "--porcelain"], cwd=wt, text=True)
+            self.assertEqual(status.strip(), "MM seed.txt")
+
+        check_staged()
+        with self.subTest(case="inherited index"):
+            scan(1, env={"GIT_INDEX_FILE": str(clean / "index")})
+            check_staged()
+
+        run = cp._run
+        swaps = []
+
+        def swap(cmd, cwd, *args, **kwargs):
+            if cwd != str(wt) or "status" not in cmd:
+                return run(cmd, cwd, *args, **kwargs)
+            swaps.append(cmd)
+            saved = admin.rename(admin.with_name("saved"))
+            try:
+                admin.symlink_to(clean, target_is_directory=True)
+                return run(cmd, cwd, *args, **kwargs)
+            finally:
+                admin.unlink(missing_ok=True)
+                saved.rename(admin)
+
+        if sys.platform.startswith("linux"):
+            with self.subTest(case="temporary admin redirect"), mock.patch.object(cp, "_run", swap):
+                scan(1)
+                self.assertTrue(swaps)
+                check_staged()
+
+        with self.subTest(case="duplicate registration"):
+            duplicate = admin.with_name("duplicate")
+            shutil.copytree(admin, duplicate)
+            shutil.copyfile(clean / "index", duplicate / "index")
+            entry.write_text(f"gitdir: {duplicate}\n")
+            try:
+                scan(1)
+            finally:
+                entry.write_bytes(registration)
+            check_staged()
 
     def test_targeted_merge_rechecks_registration_after_reads(self):
         cp = _tool_module()
@@ -6710,15 +6765,18 @@ class CollisionPreflightTest(unittest.TestCase):
         backref.write_bytes(b"bad\x00gitdir")
         cp = _tool_module()
         stale = cp.StaleHolder("git", str(self.repo), ISSUE, 10, [])
-        with mock.patch.object(
-            cp,
-            "_run",
-            side_effect=[
-                (0, f"{common}\n", "", False),
-                (0, f"{wt}\n{common}\n{admin}\n", "", False),
-            ],
+        with (
+            mock.patch.object(
+                cp,
+                "_run",
+                side_effect=[
+                    (0, f"{common}\n", "", False),
+                    (0, f"{wt}\n{common}\n{admin}\n", "", False),
+                ],
+            ),
+            ExitStack() as stack,
         ):
-            self.assertIsNone(stale._registered_checkout(str(wt), str(wt)))
+            self.assertIsNone(stale._registered_checkout(str(wt), str(wt), stack))
         backref.write_text(os.path.relpath(entry, admin) + "\n")
         self.assertEqual(self._checkout_owner(wt, common, admin), (False, False))
         backref.write_text(f"{wt}/other\n")
@@ -6735,6 +6793,35 @@ class CollisionPreflightTest(unittest.TestCase):
         moved = common / "moved"
         admin.rename(moved)
         self.assertEqual(self._checkout_owner(wt, common, moved), (True, True))
+
+    def test_checkout_rejects_ambiguous_or_redirected_metadata(self):
+        wt, _, _, _ = self._targeted_merge_scan()
+        common = self.repo / ".git"
+        admin = Path((wt / ".git").read_text().removeprefix("gitdir: ").strip())
+        sibling = admin.with_name("sibling")
+        sibling.symlink_to(admin, target_is_directory=True)
+        self.assertEqual(self._checkout_owner(wt, common, admin), (True, True))
+        sibling.unlink()
+        sibling.mkdir()
+        for content in (None, b"", b"bad\x00path", b"missing/.git\n"):
+            with self.subTest(backref=content):
+                if content is not None:
+                    (sibling / "gitdir").write_bytes(content)
+                self.assertEqual(self._checkout_owner(wt, common, admin), (True, True))
+        (sibling / "gitdir").unlink()
+        sibling.rmdir()
+
+        for name in ("index", "gitdir"):
+            with self.subTest(symlink=name):
+                original = admin / name
+                saved = original.rename(admin / f"{name}.saved")
+                original.symlink_to(saved)
+                try:
+                    self.assertEqual(self._checkout_owner(wt, common, admin), (True, True))
+                finally:
+                    original.unlink()
+                    saved.rename(original)
+        self.assertEqual(self._checkout_owner(wt, common, admin), (False, False))
 
     def test_targeted_merge_blocks_different_branch_snapshot(self):
         cp = _tool_module()
@@ -6766,14 +6853,20 @@ class CollisionPreflightTest(unittest.TestCase):
         wt, branch, tip, scan = self._targeted_merge_scan()
         label = f"{wt} [refs/heads/{branch}]"
         admin = Path((wt / ".git").read_text().removeprefix("gitdir: ").strip()).resolve()
-        with mock.patch.object(cp, "_run", wraps=cp._run) as runs:
-            hits = scan(0)
-        for call in runs.call_args_list:
-            cmd, cwd = call.args[:2]
+        run = cp._run
+        observed = set()
+
+        def check_binding(cmd, cwd, *args, **kwargs):
             if cwd == str(wt) and ("status" in cmd or "HEAD" in cmd):
-                self.assertIn(f"--git-dir={admin}", cmd)
-                if "status" in cmd:
-                    self.assertIn(f"--work-tree={wt}", cmd)
+                observed.update({"status", "symbolic-ref", "rev-parse"}.intersection(cmd))
+                self.assertIn(f"--work-tree={wt}", cmd)
+                bound = next(arg.split("=", 1)[1] for arg in cmd if arg.startswith("--git-dir="))
+                self.assertTrue(admin.samefile(bound))
+            return run(cmd, cwd, *args, **kwargs)
+
+        with mock.patch.object(cp, "_run", check_binding):
+            hits = scan(0)
+        self.assertEqual(observed, {"status", "symbolic-ref", "rev-parse"})
         for hit in (
             hits[cp.SURFACE_LOCAL_BRANCHES][f"refs/heads/{branch}"],
             hits[cp.SURFACE_WORKTREES][label],
