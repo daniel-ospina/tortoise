@@ -881,7 +881,7 @@ _READING_PREDICATE = re.compile(
     r"(?:rose|fell|dropped|grew|increased|decreased|climbed|jumped|spiked|plunged|"
     r"surged|dipped|slipped|shrank|expanded|widened|narrowed|moved|shifted|accelerated|"
     r"slowed|improved|degraded|worsened|lengthened|shortened|changed|varied|fluctuated|"
-    r"went (?:up|down)) (?:to|by)\b|"
+    rf"went (?:up|down)) (?:(?:to|by)\b|(?={_COMPARISON}))|"
     r"(?:peaked|came in|measured|landed|settled|spiked|clocked|averaged|stood|"
     r"sat|ran|rose|fell|topped out|bottomed out|"
     r"stabilized|remained|hovered|plateaued|stayed|leveled off|dipped|surged|"
@@ -906,6 +906,19 @@ _WINDOW_QUALIFIER = re.compile(
 )
 
 
+def _indicator_mentions(norm: str, doc: str) -> tuple[bool, bool]:
+    # Only a separate mention can define a metric that was also observed.
+    mention = rf"(?<!\w){re.escape(norm)}(?!\w)"
+    observed = defined = False
+    for match in re.finditer(mention, doc):
+        if _OBSERVATION_PREFIX.search(doc, 0, match.start()):
+            observed = True
+            continue
+        if _DEFINITION_SUFFIX.match(doc, match.end()):
+            defined = True
+    return observed, defined
+
+
 def _indicator_shape(norm: str, index: RawSourceIndex) -> str | None:
     if _READING_PREDICATE.search(norm):
         return "reading"
@@ -913,9 +926,10 @@ def _indicator_shape(norm: str, index: RawSourceIndex) -> str | None:
     threshold = _THRESHOLD.search(norm)
     if threshold:
         subject = norm[:threshold.start()].strip()
-        if not any(c.isalpha() for c in subject) or re.search(r"\b(?:to|by)$", subject):
+        if not any(c.isalpha() for c in subject) or re.search(r"\b(?:to|by|at)$", subject):
             return "reading"
-        return "window"
+        observed, defined = _indicator_mentions(norm, index["doc"])
+        return "reading" if observed and not defined else "window"
     if _INDICATOR_READING.search(norm):
         return "reading"
     duration = _TRAILING_DURATION.search(norm)
@@ -925,7 +939,6 @@ def _indicator_shape(norm: str, index: RawSourceIndex) -> str | None:
     if not label or re.fullmatch(r"(?:the )?(?:last|past|next)", label):
         return "reading"
 
-    mention = rf"(?<!\w){re.escape(norm)}(?!\w)"
     qualifiers = list(_WINDOW_QUALIFIER.finditer(label))
     trailing = qualifiers[-1] if qualifiers and qualifiers[-1].end() == len(label) else None
     if trailing and not trailing.start():
@@ -934,14 +947,9 @@ def _indicator_shape(norm: str, index: RawSourceIndex) -> str | None:
     if trailing and not trailing_value:
         return "window"
     grouped = any(q.group() in {"with", "by", "between"} for q in qualifiers)
-    # An observation cannot disqualify a separate definition of the same name.
-    observed = False
-    for match in re.finditer(mention, index["doc"]):
-        if (grouped or trailing_value) and _OBSERVATION_PREFIX.search(index["doc"], 0, match.start()):
-            observed = True
-            continue
-        if _DEFINITION_SUFFIX.match(index["doc"], match.end()):
-            return "window"
+    observed, defined = _indicator_mentions(norm, index["doc"])
+    if defined:
+        return "window"
     if trailing_value:
         if observed or re.fullmatch(_SUB_MINUTE_UNIT, duration["unit"]):
             return "reading"
