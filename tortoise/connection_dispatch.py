@@ -2196,6 +2196,39 @@ def _validated_entity_spans(
     return out
 
 
+def _has_unaccounted_non_ascii_words(
+    chunk: str, allowed_names: Sequence[object]
+) -> bool:
+    """True when ``chunk`` has non-ASCII letters/digits outside ``allowed_names``."""
+    if chunk.isascii():
+        return False
+    norm = _norm_ws_fold(chunk)
+    keys = sorted(
+        {
+            k
+            for name in allowed_names
+            if name and (k := _norm_anchor_key(name)) and not k.isascii()
+        },
+        key=len,
+        reverse=True,
+    )
+    if keys:
+        chars = list(norm)
+        for key in keys:
+            klen = len(key)
+            pos = norm.find(key)
+            while pos >= 0:
+                end = pos + klen
+                if _anchor_boundary(norm, pos, end):
+                    for idx in range(pos, end):
+                        chars[idx] = " "
+                pos = norm.find(key, pos + 1)
+        norm = "".join(chars)
+    return any(
+        not ch.isascii() and unicodedata.category(ch)[0] in ("L", "N") for ch in norm
+    )
+
+
 _CONDITIONAL_OPENERS: tuple[str, ...] = (
     "only if", "only on", "only when", "only for",
     "unless", "except",
@@ -2303,21 +2336,34 @@ def _followup_words_allowed(
     allow_digits: bool = False,
     require_allowed: bool = True,
     exact_cues: bool = True,
+    reject_proper_nouns: bool = False,
+    allow_initial_cap: bool = True,
 ) -> bool:
     """True only when every non-stopword Unicode word in ``text`` is allowed."""
-    norm = _THOUSANDS_GROUP_RE.sub(
-        "", _normalize_width_and_fold(text).translate(_APOSTROPHES)
-    )
-    words = _UNICODE_WORD_RE.findall(norm)
-    if not words:
+    s = str(text or "")
+    if not s.isascii():
+        if _WIDTH_CHAR_RE.search(s):
+            s = s.translate(_WIDTH_TRANSLATE_TABLE)
+        s = unicodedata.normalize("NFC", s)
+    raw_norm = _THOUSANDS_GROUP_RE.sub("", s.translate(_APOSTROPHES))
+    raw_words = _UNICODE_WORD_RE.findall(raw_norm)
+    if not raw_words:
         return False
     saw_allowed = False
-    for raw_w in words:
+    for w_idx, raw_orig in enumerate(raw_words):
+        raw_w = raw_orig.casefold()
+        is_title = (
+            len(raw_orig) >= 2
+            and raw_orig[0].isupper()
+            and any(ch.islower() for ch in raw_orig[1:])
+        )
         for tok in _expand_contraction(raw_w):
             if tok in _STOPWORDS:
                 continue
             if allow_digits and tok.isdigit():
                 continue
+            if reject_proper_nouns and is_title and (w_idx > 0 or not allow_initial_cap):
+                return False
             cue_ok = (
                 tok in extra_cues
                 if exact_cues
@@ -2335,6 +2381,7 @@ def _followup_has_signal(
     extra_cues: Sequence[str] | frozenset[str] = (),
     *,
     exact_cues: bool = True,
+    reject_proper_nouns: bool = False,
 ) -> bool:
     toks = _raw_token_seq(text)
     if not toks:
@@ -2357,6 +2404,7 @@ def _followup_has_signal(
         extra_cues,
         require_allowed=False,
         exact_cues=exact_cues,
+        reject_proper_nouns=reject_proper_nouns,
     )
 
 
@@ -2424,7 +2472,117 @@ def _is_followup_continuation(
     if not non_empty_sents:
         return False
 
-    def _sent_is_dependent(s_idx: int, chunk: str, delim: str) -> bool:
+    def _strip_leading_adverb(raw_s: str, low_s: str) -> tuple[str, str, bool]:
+        for adv in _DISCOURSE_ADVERBS:
+            if _starts_with_opener(low_s, (adv,)):
+                after_low = low_s[len(adv):].lstrip(" ,;:-—–")
+                if not _strip_sent_punct(after_low):
+                    return "", "", True
+                if _normalize_width_and_fold(raw_s[:len(adv)]) != adv:
+                    return raw_s, low_s, False
+                return raw_s[len(adv):].lstrip(" ,;:-—–"), after_low, False
+        return raw_s, low_s, False
+
+    def _has_conditional_remainder(raw_s: str, low_s: str) -> tuple[bool, str, str]:
+        for op in _CONDITIONAL_OPENERS:
+            if _starts_with_opener(low_s, (op,)):
+                after_low = low_s[len(op):].lstrip(" ,;:-—–")
+                if not _strip_sent_punct(after_low):
+                    return False, "", ""
+                if _normalize_width_and_fold(raw_s[:len(op)]) == op:
+                    after_raw = raw_s[len(op):].lstrip(" ,;:-—–")
+                else:
+                    after_raw = after_low
+                return True, after_raw, after_low
+        return False, "", ""
+
+    def _is_bare_anaphor_retraction(
+        rem_raw: str,
+        rem_low: str,
+        stoks: Sequence[str],
+        oblig_hits: set[str],
+        pos_ok: bool,
+    ) -> bool:
+        if not (pos_ok and _starts_with_opener(rem_low, _BARE_ANAPHOR_OPENERS)):
+            return False
+        if _followup_has_signal(rem_raw, extra_cues, exact_cues=False):
+            return True
+        has_cue = any(
+            t in _FOLLOWUP_SIGNAL_WORDS
+            or any(_cue_prefix_match(t, c) for c in extra_cues)
+            for t in stoks
+        )
+        has_neg = any(t in _FOLLOWUP_NEGATIONS for t in stoks)
+        has_non_neg_stop = any(
+            t in (_FAST_STOP_WORDS - _FOLLOWUP_NEGATIONS) for t in stoks
+        )
+        has_dep_oblig = (
+            (bool(set(stoks) & _DEPENDENCY_MODIFIERS) or "$" in rem_raw)
+            and (
+                bool(oblig_hits)
+                or any(t in _ELLIPTICAL_FOLLOWUP_STARTS for t in stoks)
+            )
+        )
+        return (has_neg and has_cue) or has_non_neg_stop or has_dep_oblig
+
+    def _parse_recognized_colon(
+        chunk: str,
+        clow: str,
+        m_col: re.Match[str],
+        *,
+        exact_cues: bool,
+    ) -> tuple[str, str, list[str]] | None:
+        header = clow[:m_col.start()].strip()
+        if header not in {"correction", "update", "note"}:
+            return None
+        body = clow[m_col.end():].strip()
+        if not body or _has_colon_like(body):
+            return None
+        words = _UNICODE_WORD_RE.findall(body.translate(_APOSTROPHES))
+        if not words or words[0] not in _CORRECTION_ANAPHOR_WORDS:
+            return None
+        body_toks = _raw_token_seq(body)
+        has_signal = (
+            any(
+                t in _FOLLOWUP_SIGNAL_WORDS
+                or t in _FOLLOWUP_NEGATIONS
+                or (
+                    t in extra_cues
+                    if exact_cues
+                    else any(_cue_prefix_match(t, c) for c in extra_cues)
+                )
+                for t in body_toks
+            )
+            or "$" in body
+            or any(t in _FOLLOWUP_OBLIGATION_CUES for t in body_toks)
+        )
+        if not has_signal:
+            return None
+        m_col_raw = _COLON_LIKE_RE.search(chunk)
+        body_raw = chunk[m_col_raw.end():].strip() if m_col_raw is not None else body
+        return body_raw, body, body_toks
+
+    def _starts_with_structural_abstain(
+        rem_raw: str,
+        rem_low: str,
+        stoks: Sequence[str],
+        oblig_hits: set[str],
+        pos_ok: bool,
+    ) -> bool:
+        if pos_ok and _has_conditional_remainder(rem_raw, rem_low)[0]:
+            return True
+        rem_s = rem_raw.strip()
+        if (
+            rem_s
+            and rem_s[0].isalpha()
+            and oblig_hits
+            and stoks
+            and stoks[0] in _ELLIPTICAL_FOLLOWUP_STARTS
+        ):
+            return True
+        return _is_bare_anaphor_retraction(rem_raw, rem_low, stoks, oblig_hits, pos_ok)
+
+    def _sent_abstains(s_idx: int, chunk: str, delim: str) -> bool:
         clow = _normalize_width_and_fold(chunk).replace("\u2019", "'").strip()
         if not clow:
             return False
@@ -2432,110 +2590,104 @@ def _is_followup_continuation(
         pos_ok = s_idx == 0 or not has_digit
         m_col = _COLON_LIKE_RE.search(clow)
         if m_col is not None:
-            colon_pos = m_col.start()
-            header = clow[:colon_pos].strip()
-            if header not in {"correction", "update", "note"}:
-                if for_disclosure:
-                    return False
-                c_rem_raw = chunk.strip()
-                c_rem_low = clow
-                for adv in _DISCOURSE_ADVERBS:
-                    if _starts_with_opener(c_rem_low, (adv,)):
-                        after_low = c_rem_low[len(adv):].lstrip(" ,;:-—–")
-                        if not _strip_sent_punct(after_low):
-                            return False
-                        if _normalize_width_and_fold(c_rem_raw[:len(adv)]) != adv:
-                            return False
-                        c_rem_low = after_low
-                        c_rem_raw = c_rem_raw[len(adv):].lstrip(" ,;:-—–")
-                        break
-                if _starts_with_opener(c_rem_low, _CONDITIONAL_OPENERS) and pos_ok:
-                    for op in _CONDITIONAL_OPENERS:
-                        if _starts_with_opener(c_rem_low, (op,)):
-                            cond_rem = c_rem_low[len(op):].lstrip(" ,;:-—–")
-                            if _strip_sent_punct(cond_rem):
-                                return True
-                            break
-                c_stoks = _raw_token_seq(c_rem_raw)
-                c_s = c_rem_raw.strip()
-                c_oblig = {t for t in c_stoks if t in _FOLLOWUP_OBLIGATION_CUES}
-                return bool(
-                    c_s
-                    and c_s[0].isalpha()
-                    and c_oblig
-                    and c_stoks
-                    and c_stoks[0] in _ELLIPTICAL_FOLLOWUP_STARTS
-                )
-            body = clow[colon_pos + 1:].strip()
-            if not body or _has_colon_like(body):
-                return False
-            words = _UNICODE_WORD_RE.findall(body.translate(_APOSTROPHES))
-            if not words or words[0] not in _CORRECTION_ANAPHOR_WORDS:
-                return False
-            body_toks = _raw_token_seq(body)
-            has_signal = (
-                any(
-                    t in _FOLLOWUP_SIGNAL_WORDS
-                    or t in _FOLLOWUP_NEGATIONS
-                    or (
-                        t in extra_cues
-                        if for_disclosure
-                        else any(_cue_prefix_match(t, c) for c in extra_cues)
-                    )
-                    for t in body_toks
-                )
-                or "$" in body
-                or any(t in _FOLLOWUP_OBLIGATION_CUES for t in body_toks)
+            header = clow[:m_col.start()].strip()
+            if header in {"correction", "update", "note"}:
+                return _parse_recognized_colon(chunk, clow, m_col, exact_cues=False) is not None
+            m_col_raw = _COLON_LIKE_RE.search(chunk)
+            pre_raw = (
+                chunk[:m_col_raw.start()].strip()
+                if m_col_raw is not None
+                else chunk[:m_col.start()].strip()
             )
-            if not has_signal:
+            pre_raw, pre_low, is_bare = _strip_leading_adverb(pre_raw, header)
+            if is_bare:
                 return False
-            if not for_disclosure:
-                return True
-            if _followup_has_signal(clow, extra_cues, exact_cues=True):
+            pre_stoks = _raw_token_seq(pre_raw)
+            pre_oblig = {t for t in pre_stoks if t in _FOLLOWUP_OBLIGATION_CUES}
+            return _starts_with_structural_abstain(
+                pre_raw, pre_low, pre_stoks, pre_oblig, pos_ok
+            )
+        rem_raw, rem_low, is_bare = _strip_leading_adverb(chunk.strip(), clow)
+        if is_bare:
+            return pos_ok and not any(
+                name and _contains_anchor(chunk, name) for name in other_entities
+            )
+        stoks = _raw_token_seq(rem_raw)
+        chunk_s = rem_raw.strip()
+        oblig_hits = {t for t in stoks if t in _FOLLOWUP_OBLIGATION_CUES}
+        if _starts_with_structural_abstain(rem_raw, rem_low, stoks, oblig_hits, pos_ok):
+            return True
+        tail_match = (
+            (_strip_sent_punct(rem_low) in _BARE_FRAGMENT_PHRASES and pos_ok)
+            or (
+                pos_ok
+                and not sent_has_digit
+                and not _has_question_mark(delim)
+                and 1 <= len(stoks) <= 2
+                and _sentence_is_contested(rem_raw, delim)
+            )
+            or (
+                bool(chunk_s)
+                and chunk_s[0].isalpha()
+                and bool(oblig_hits)
+                and bool((mod_hits := set(stoks) & _DEPENDENCY_MODIFIERS) and (oblig_hits - mod_hits))
+                and _followup_words_allowed(
+                    rem_raw,
+                    _FOLLOWUP_FINANCIAL_ALLOWED,
+                    (),
+                    allow_digits=True,
+                    exact_cues=False,
+                )
+            )
+        )
+        if not tail_match:
+            return False
+        return not any(name and _contains_anchor(chunk, name) for name in other_entities)
+
+    def _sent_disclosable(s_idx: int, chunk: str, delim: str) -> bool:
+        clow = _normalize_width_and_fold(chunk).replace("\u2019", "'").strip()
+        if not clow:
+            return False
+        sent_has_digit = any(ch.isdigit() for ch in clow)
+        pos_ok = s_idx == 0 or not has_digit
+        m_col = _COLON_LIKE_RE.search(clow)
+        if m_col is not None:
+            parsed = _parse_recognized_colon(chunk, clow, m_col, exact_cues=True)
+            if parsed is None:
+                return False
+            body_raw, body, body_toks = parsed
+            if _followup_has_signal(
+                body_raw, extra_cues, exact_cues=True, reject_proper_nouns=True
+            ):
                 return True
             return (
                 ("$" in body or any(t in _FOLLOWUP_OBLIGATION_CUES for t in body_toks))
                 and _followup_words_allowed(
-                    body,
+                    body_raw,
                     _FOLLOWUP_FINANCIAL_ALLOWED,
-                    extra_cues,
+                    (),
                     allow_digits=True,
                     exact_cues=True,
+                    reject_proper_nouns=True,
                 )
             )
-        rem_raw = chunk.strip()
-        rem_low = clow
-        for adv in _DISCOURSE_ADVERBS:
-            if _starts_with_opener(rem_low, (adv,)):
-                after_low = rem_low[len(adv):].lstrip(" ,;:-—–")
-                if not _strip_sent_punct(after_low):
-                    if not for_disclosure and any(
-                        name and _contains_anchor(chunk, name) for name in other_entities
-                    ):
-                        return False
-                    return pos_ok
-                if _normalize_width_and_fold(rem_raw[:len(adv)]) != adv:
-                    return False
-                rem_low = after_low
-                rem_raw = rem_raw[len(adv):].lstrip(" ,;:-—–")
-                break
-        if _starts_with_opener(rem_low, _CONDITIONAL_OPENERS) and pos_ok:
-            cond_rem_low = rem_low
-            for op in _CONDITIONAL_OPENERS:
-                if _starts_with_opener(rem_low, (op,)):
-                    cond_rem_low = rem_low[len(op):].lstrip(" ,;:-—–")
-                    break
-            if not _strip_sent_punct(cond_rem_low):
-                return False
-            if not for_disclosure:
-                return True
-            return _followup_words_allowed(
-                cond_rem_low,
-                _FOLLOWUP_FINANCIAL_ALLOWED,
-                extra_cues,
-                allow_digits=True,
-                exact_cues=True,
+        rem_raw, rem_low, is_bare = _strip_leading_adverb(chunk.strip(), clow)
+        if is_bare:
+            return pos_ok
+        if pos_ok:
+            is_cond, cond_rem_raw, _cond_rem_low = _has_conditional_remainder(
+                rem_raw, rem_low
             )
+            if is_cond:
+                return _followup_words_allowed(
+                    cond_rem_raw,
+                    _FOLLOWUP_FINANCIAL_ALLOWED,
+                    (),
+                    allow_digits=True,
+                    exact_cues=True,
+                    reject_proper_nouns=True,
+                    allow_initial_cap=False,
+                )
         stoks = _raw_token_seq(rem_raw)
         chunk_s = rem_raw.strip()
         oblig_hits = {t for t in stoks if t in _FOLLOWUP_OBLIGATION_CUES}
@@ -2546,41 +2698,22 @@ def _is_followup_continuation(
             and stoks
             and stoks[0] in _ELLIPTICAL_FOLLOWUP_STARTS
         ):
-            if not for_disclosure:
-                return True
             return _followup_words_allowed(
                 rem_raw,
                 _FOLLOWUP_FINANCIAL_ALLOWED,
-                extra_cues,
+                (),
                 allow_digits=True,
                 exact_cues=True,
+                reject_proper_nouns=True,
             )
-        if not for_disclosure and any(
-            name and _contains_anchor(chunk, name) for name in other_entities
+        if (
+            _starts_with_opener(rem_low, _BARE_ANAPHOR_OPENERS)
+            and pos_ok
+            and _followup_has_signal(
+                rem_raw, extra_cues, exact_cues=True, reject_proper_nouns=True
+            )
         ):
-            return False
-        if _starts_with_opener(rem_low, _BARE_ANAPHOR_OPENERS) and pos_ok:
-            if _followup_has_signal(rem_low, extra_cues, exact_cues=for_disclosure):
-                return True
-            if not for_disclosure:
-                has_cue = any(
-                    t in _FOLLOWUP_SIGNAL_WORDS
-                    or any(_cue_prefix_match(t, c) for c in extra_cues)
-                    for t in stoks
-                )
-                has_neg = any(t in _FOLLOWUP_NEGATIONS for t in stoks)
-                has_non_neg_stop = any(
-                    t in (_FAST_STOP_WORDS - _FOLLOWUP_NEGATIONS) for t in stoks
-                )
-                has_dep_oblig = (
-                    (bool(set(stoks) & _DEPENDENCY_MODIFIERS) or "$" in rem_raw)
-                    and (
-                        bool(oblig_hits)
-                        or any(t in _ELLIPTICAL_FOLLOWUP_STARTS for t in stoks)
-                    )
-                )
-                if (has_neg and has_cue) or has_non_neg_stop or has_dep_oblig:
-                    return True
+            return True
         if _strip_sent_punct(rem_low) in _BARE_FRAGMENT_PHRASES and pos_ok:
             return True
         if (
@@ -2590,21 +2723,22 @@ def _is_followup_continuation(
             and _sentence_is_contested(rem_raw, delim)
             and 1 <= len(stoks) <= 2
         ):
-            if not for_disclosure:
-                return True
             return _followup_words_allowed(
-                rem_raw, _FOLLOWUP_ALLOWED_TOKENS, extra_cues, exact_cues=True
+                rem_raw,
+                _FOLLOWUP_ALLOWED_TOKENS,
+                extra_cues,
+                exact_cues=True,
+                reject_proper_nouns=True,
             )
-        if not chunk_s or not chunk_s[0].isalpha():
-            return False
-        if not oblig_hits:
+        if not chunk_s or not chunk_s[0].isalpha() or not oblig_hits:
             return False
         if not _followup_words_allowed(
             rem_raw,
             _FOLLOWUP_FINANCIAL_ALLOWED,
-            extra_cues,
+            (),
             allow_digits=True,
-            exact_cues=for_disclosure,
+            exact_cues=True,
+            reject_proper_nouns=True,
         ):
             return False
         mod_hits = set(stoks) & _DEPENDENCY_MODIFIERS
@@ -2612,11 +2746,11 @@ def _is_followup_continuation(
 
     if for_disclosure:
         return all(
-            _sent_is_dependent(s_idx, sc, sd)
+            _sent_disclosable(s_idx, sc, sd)
             for s_idx, (sc, sd) in enumerate(non_empty_sents)
         )
     return any(
-        _sent_is_dependent(s_idx, sc, sd)
+        _sent_abstains(s_idx, sc, sd)
         for s_idx, (sc, sd) in enumerate(non_empty_sents)
     )
 
@@ -3399,7 +3533,12 @@ def _part_span_ends_np(
         return (not tail) or all(ch in ".;)!]" or ch.isspace() for ch in tail)
     if part_end < len(tokens):
         if part_end + 1 == len(tokens) and tokens[part_end] in _NP_END_FOLLOWERS:
-            return True
+            m_last = re.search(
+                re.escape(tokens[-1]) + r"([^\w]*)$", chunk, flags=re.IGNORECASE
+            )
+            return m_last is not None and all(
+                ch in ".;)!]" or ch.isspace() for ch in m_last.group(1).strip()
+            )
         if tokens[part_end] == "and" and other_entity_names:
             rest = list(tokens[part_end + 1:])
             if any(
@@ -3408,18 +3547,28 @@ def _part_span_ends_np(
             ):
                 return True
         if tokens[part_end] == "as":
-            if part_end + 2 == len(tokens) and tokens[part_end + 1] in _GENERIC_PART_NOUNS:
-                return True
-            if (part_end + 3 == len(tokens)
-                    and tokens[part_end + 1] in {"a", "an", "the"}
-                    and tokens[part_end + 2] in _GENERIC_PART_NOUNS):
-                return True
             tail = tokens[part_end:]
-            if (len(tail) == 5
+            tail_ok = (
+                (len(tail) == 2 and tail[1] in _GENERIC_PART_NOUNS)
+                or (
+                    len(tail) == 3
+                    and tail[1] in {"a", "an", "the"}
+                    and tail[2] in _GENERIC_PART_NOUNS
+                )
+                or (
+                    len(tail) == 5
                     and tail[:3] == ["as", "part", "of"]
                     and tail[3] in {"its", "the", "our", "their"}
-                    and tail[4] in (_GENERIC_PART_NOUNS | {"offering"})):
-                return True
+                    and tail[4] in (_GENERIC_PART_NOUNS | {"offering"})
+                )
+            )
+            if tail_ok:
+                m_last = re.search(
+                    re.escape(tokens[-1]) + r"([^\w]*)$", chunk, flags=re.IGNORECASE
+                )
+                return m_last is not None and all(
+                    ch in ".;)!]" or ch.isspace() for ch in m_last.group(1).strip()
+                )
         return False
     return False
 
@@ -3601,7 +3750,11 @@ def _states_containment(embed_list: Mapping, part: Mapping,
             ):
                 continue
             tokens = _raw_token_seq(chunk)
-            if not tokens or any(t in _FAST_STOP_WORDS for t in tokens):
+            if (
+                not tokens
+                or any(t in _FAST_STOP_WORDS for t in tokens)
+                or _has_unaccounted_non_ascii_words(chunk, (part_name, container_name))
+            ):
                 continue
             p_spans = _validated_entity_spans(chunk, tokens, part_name)
             p_spans = _filter_non_subspans(
@@ -4319,6 +4472,15 @@ def _dispatch_part_of(
                     for c in cross_cands
                     if (spans := _validated_entity_spans(chunk, stoks, c["name"]))
                 ]
+                cand_folds = {cf for cf, _ in cand_rows}
+                if _has_unaccounted_non_ascii_words(
+                    chunk,
+                    (
+                        part_name,
+                        *(c["name"] for c in cross_cands if _fold(c["name"]) in cand_folds),
+                    ),
+                ):
+                    continue
 
                 def _keep_disjoint(
                     rows: list[tuple[str, list[tuple[int, int]]]],
@@ -4544,6 +4706,14 @@ def _dispatch_part_of(
                     if non_empty_fields and all(_cached_fu(v, True) for v in non_empty_fields):
                         evidence_items.add(idx)
                     elif any(_cached_fu(v, False) for v in non_empty_fields):
+                        undisclosable_followup = True
+                elif source_turns is None and (idx - 1) in _shared:
+                    non_empty_fields = [
+                        str(v).strip()
+                        for v in (it.get("content"), it.get("quote"))
+                        if str(v or "").strip()
+                    ]
+                    if any(_cached_fu(v, False) for v in non_empty_fields):
                         undisclosable_followup = True
             downward_only_items = {
                 idx for idx in evidence_items
@@ -5232,18 +5402,17 @@ def _offered_predicate_cue_tokens(offered: Sequence[str]) -> frozenset[str]:
             if not tok.isalpha():
                 continue
             stem = ""
-            if tok.endswith(("shes", "ches", "xes", "zes", "sses")) and len(tok) >= 6:
+            if tok.endswith(("shes", "ches", "xes", "zes", "sses")) and len(tok) >= 5:
                 stem = tok[:-2]
+            elif tok.endswith("ies") and len(tok) >= 5:
+                stem = tok[:-3] + "y"
             elif (
-                (tok.endswith(("ves", "ces", "ges", "tes", "des", "res")) and len(tok) >= 6)
-                or (
-                    tok.endswith("s")
-                    and not tok.endswith(("ss", "us", "is", "as", "os", "es"))
-                    and len(tok) >= 5
-                )
+                tok.endswith("s")
+                and not tok.endswith(("ss", "us", "is", "as", "os", "oes"))
+                and len(tok) >= 4
             ):
                 stem = tok[:-1]
-            if len(stem) >= 4 and stem not in _STOPWORDS:
+            if len(stem) >= 3 and stem not in _STOPWORDS:
                 tokens.add(stem)
     return frozenset(tokens)
 
@@ -5478,7 +5647,11 @@ def _dispatch_declared(
                 ):
                     continue
                 toks = _raw_token_seq(chunk)
-                if not toks or any(t in _FAST_STOP_WORDS for t in toks):
+                if (
+                    not toks
+                    or any(t in _FAST_STOP_WORDS for t in toks)
+                    or _has_unaccounted_non_ascii_words(chunk, (src_name, dst_name))
+                ):
                     continue
                 s_spans = _validated_entity_spans(chunk, toks, src_name)
                 d_spans = _validated_entity_spans(chunk, toks, dst_name)
@@ -5577,6 +5750,14 @@ def _dispatch_declared(
                 if non_empty_fields and all(_cached_fu_decl(v, True) for v in non_empty_fields):
                     evidence_items.add(idx)
                 elif any(_cached_fu_decl(v, False) for v in non_empty_fields):
+                    undisclosable_followup = True
+            elif source_turns is None and (idx - 1) in both_items:
+                non_empty_fields = [
+                    str(v).strip()
+                    for v in (it.get("content"), it.get("quote"))
+                    if str(v or "").strip()
+                ]
+                if any(_cached_fu_decl(v, False) for v in non_empty_fields):
                     undisclosable_followup = True
         decl_anchors = [src, dst]
         decl_endpoint_names = [src, dst]

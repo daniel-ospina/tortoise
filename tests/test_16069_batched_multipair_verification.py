@@ -410,3 +410,137 @@ class TestBatchedMultiPairVerification:
             for c in stub2.calls
         )
         assert all(ans == "none" for ans, _meta in out2.values())
+
+    def test_r9_3_mid_retry_cancellation_holds_entire_batch_in_confirm_and_ask_batch(
+        self,
+    ) -> None:
+        """Cancellation while retrying a missing/invalid row holds every row in the chunk."""
+        import json
+        import threading
+
+        nli_labels = ["contradiction", "entailment", "neutral", "replacement"]
+        valid_entry = {"newer": "B", "kind": "contradiction", "label": "contradiction"}
+
+        def _run_cancel_during_retry(
+            *,
+            mode: str,
+            batch_entries: dict[str, dict],
+        ) -> tuple[dict[str, tuple[str | None, dict]], dict, list[dict]]:
+            entered_fallback = threading.Event()
+            release_fallback = threading.Event()
+            calls: list[dict] = []
+            stats: dict = {}
+
+            class _ThreadedRetryModel:
+                def complete(self, *, system: str, user: str, max_tokens: int) -> str:
+                    calls.append({"system": system, "user": user, "max_tokens": max_tokens})
+                    if mode == "ask_batch" and "Judge each pair independently" in user:
+                        return json.dumps({
+                            f"P{i}": {"label": "contradiction"} for i in range(1, 6)
+                        })
+                    if "For each pair, confirm or correct" in user:
+                        return json.dumps(batch_entries)
+                    entered_fallback.set()
+                    assert release_fallback.wait(timeout=5.0), "parent did not release fallback"
+                    return (
+                        "REASON: incompatible.\n"
+                        "NEWER: B\n"
+                        "KIND: contradiction\n"
+                        "LABEL: contradiction"
+                    )
+
+            model = _ThreadedRetryModel()
+            result_box: list[dict[str, tuple[str | None, dict]]] = []
+            err_box: list[BaseException] = []
+
+            with llm_choice.confirm_budget_gate(lambda: True):
+                if mode == "ask_batch":
+                    items = [(f"nli:{i}", f"A{i}\nB{i}", nli_labels) for i in range(1, 6)]
+                    fn = llm_choice.bind_confirm_budget_context(
+                        lambda: llm_choice.ask_batch(items, model=model, stats=stats)
+                    )
+                else:
+                    items = [
+                        (f"nli:{i}", f"A{i}\nB{i}", nli_labels, "contradiction")
+                        for i in range(1, 6)
+                    ]
+                    fn = llm_choice.bind_confirm_budget_context(
+                        lambda: llm_choice.confirm_batch(items, model=model, stats=stats)
+                    )
+
+                def _worker() -> None:
+                    try:
+                        result_box.append(fn())
+                    except BaseException as exc:  # pragma: no cover - surfaced below
+                        err_box.append(exc)
+
+                t = threading.Thread(target=_worker)
+                t.start()
+                assert entered_fallback.wait(timeout=5.0), "worker did not reach fallback"
+            # Context exited => gate is now cancelled before fallback completes.
+            release_fallback.set()
+            t.join(timeout=5.0)
+            assert not t.is_alive(), "worker thread hung"
+            assert not err_box, err_box
+            assert len(result_box) == 1
+            return result_box[0], stats, calls
+
+        # Case 1: missing P1 in confirm_batch.
+        out1, stats1, calls1 = _run_cancel_during_retry(
+            mode="confirm_batch",
+            batch_entries={f"P{i}": valid_entry for i in range(2, 6)},
+        )
+        assert len(calls1) == 2
+        assert len(out1) == 5
+        assert all(
+            ans is None
+            and meta.get("stage2_confirmed") is False
+            and meta.get("confirm_held") is True
+            for ans, meta in out1.values()
+        ), out1
+        assert stats1.get("confirm_held") == 5, stats1
+
+        # Case 2: invalid P1 label in confirm_batch.
+        entries_invalid = {f"P{i}": valid_entry for i in range(2, 6)}
+        entries_invalid["P1"] = {"newer": "B", "kind": "contradiction", "label": "bogus"}
+        out2, stats2, calls2 = _run_cancel_during_retry(
+            mode="confirm_batch",
+            batch_entries=entries_invalid,
+        )
+        assert len(calls2) == 2
+        assert all(
+            ans is None
+            and meta.get("stage2_confirmed") is False
+            and meta.get("confirm_held") is True
+            for ans, meta in out2.values()
+        ), out2
+        assert stats2.get("confirm_held") == 5, stats2
+
+        # Case 3: missing P5 (last row) in confirm_batch — P1..P4 must not commit.
+        out3, stats3, calls3 = _run_cancel_during_retry(
+            mode="confirm_batch",
+            batch_entries={f"P{i}": valid_entry for i in range(1, 5)},
+        )
+        assert len(calls3) == 2
+        assert all(
+            ans is None
+            and meta.get("stage2_confirmed") is False
+            and meta.get("confirm_held") is True
+            for ans, meta in out3.values()
+        ), out3
+        assert stats3.get("confirm_held") == 5, stats3
+        assert stats3.get("confirm_overrides") == 5, stats3
+
+        # Case 4: nested ask_batch Stage-1 proposes 5 contradictions -> Stage-2 omits P1.
+        out4, stats4, calls4 = _run_cancel_during_retry(
+            mode="ask_batch",
+            batch_entries={f"P{i}": valid_entry for i in range(2, 6)},
+        )
+        assert len(calls4) == 3
+        assert all(
+            ans is None
+            and meta.get("stage2_confirmed") is False
+            and meta.get("confirm_held") is True
+            for ans, meta in out4.values()
+        ), out4
+        assert stats4.get("confirm_held") == 5, stats4
