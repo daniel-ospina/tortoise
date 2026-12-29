@@ -75,3 +75,32 @@ grep -rn 'JEV_MODEL =' ~/.pi/agent/scripts/turn-classify.py ~/.pi/agent/scripts/
 - **The model labels; calling code does only mechanics** — pre-filter, batching, thresholds, caching, fail-closed degradation. A caller may not let the model's probability *be* the verdict.
 - **When a caller does wire it:** the request shape is pinned by the caller and verified against the live endpoint — it is deliberately NOT restated in prose. A shape copied out of prose is how the next caller gets a 400 that blames its own code; copy the working construction in the caller instead (`#7866` is the open finding on that shape).
 - The previous use in `tools/collision_preflight.py` is deliberately gone (`#8175`): the claim gate now decides mechanically from the **holder** — the fleet board's (`tools/fleet_state.py`) mechanical attribution (branch slug, worktree path, the lane's own first user message) plus that lane's own `pid_alive` — never from comment prose; there is no `COLLISION_PREFLIGHT_JEV*` seam.
+
+## Recover a stored hosted session
+
+Run this internal job **inside the hosted worker that owns the graph**, one session at a time. Admission is process-local. If several workers serve the graph, first quiesce other writers and intake drainers. Do not start a separate process against a live writer.
+
+Use the stable organization, graph and session IDs from the incident. Check that the original request intended extraction and failed because of a server fault. For an unknown outcome, verify the original request and worker logs before setting `confirmed_server_fault`. A missing Postgres status alone cannot establish this. Keep all identifiers and transcripts out of public reports.
+
+```python
+from tortoise.capture_backfill import run_job
+
+target = dict(org_id=org_id, graph_id=graph_id, session_id=session_id)
+preview = await run_job(**target, confirmed_server_fault=True)
+if preview == "eligible":
+    result = await run_job(**target, confirmed_server_fault=True, execute=True)
+```
+
+Omitting `execute` previews the candidate. Execution rechecks eligibility, recording policy, provider availability and capacity. It uses the existing v2 extractor, preserves raw turns and measures cost without another customer extraction debit. Only `recovered` confirms a new successful extraction. A repeat returns `succeeded`. A pre-existing dashboard error without an owner can be cleared by passing `legacy_error_ref` on execution **only after** correlating its exact `err_` reference with this session in the server logs; the match requires the `(ref: err_…)` text an extraction failure stores, so refusal text cannot be cleared this way. Unmatched errors stay visible.
+
+Returned statuses:
+
+- `eligible` — preview passed; run again with `execute=True`.
+- `recovered` / `succeeded` — extraction completed now / the session was already captured.
+- `busy` — a live capture, queued intake item or extraction phase owns the session (an in-flight same-session 409 is mapped here). Let it finish; investigate a stranded phase before retrying. A parked `failed` intake row is not treated as busy.
+- `failed` — the attempt ran but receipt, readback, provenance or journal checks did not confirm it. Check the worker outcome and journal before another preview. Do not reset capture status or remove stored turns to force a retry. A repeat after a journal failure returns `succeeded` and clears an error owned by this session, but it does not re-emit the missing journal record — repair the journal before relying on a rebuild.
+- `missing`, `unscoped`, `incomplete`, `invalid_reference` — verify ownership, the graph Session, the contiguous turn range across Record and graph, and the identifier format. A record-read failure is reported as `incomplete`. The job requires the Session's end index even if every raw turn lives in Record.
+- `derived` — existing extracted work (including a partial commit) is present. Use the regular saved-backlog flow for deliberate deferrals.
+- `ineligible`, `unconfirmed`, `disabled` — the session is not a stored server-fault failure, the server-fault confirmation is missing, or extraction is disabled/unavailable. Verify the original request intent and policy before retrying.
+
+A capacity, quota or other admission refusal surfaces as an HTTPException from the gate, not as a returned status.

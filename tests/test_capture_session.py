@@ -11037,3 +11037,718 @@ def test_incremental_existing_success_without_receipt(sdk, monkeypatch):
         "RETURN t.content ORDER BY t.id").result_set
     assert [text for (text,) in rows] == [f"[{t['role']}] {t['content']}" for t in CONV]
     assert len(seen) == 1
+
+def test_hosted_backfill_retries_only_stored_failures(consent_client, monkeypatch):
+    import asyncio
+
+    from tortoise import metering, quota
+    from tortoise.capture_backfill import recover_session
+
+    org = dict(_CONSENT_TEAM)
+    graph = _graph().g
+    key = "session_capture_last_error_claude"
+    original = TortoiseSDK._extract_session_v2
+    charged = []
+    write_ops = []
+    ingest = []
+    real_ingest = quota.commit_ingest_admit
+
+    def ledger(org_id, **kwargs):
+        charged.append((org_id, kwargs["tokens_in"]))
+
+    def write_op(org_id, *args, **kwargs):
+        write_ops.append(org_id)
+
+    def ingest_admit(org_id, nbytes):
+        ingest.append(org_id)
+        return real_ingest(org_id, nbytes)
+
+    def fail(*args, **kwargs):
+        return [], {"mode": "v2", "errors": ["provider failure"], "warnings": [],
+                    "stats": {"llm": {"calls": 1, "prompt_tokens": 17}}}
+
+    def succeed(*args, **kwargs):
+        points, meta = original(*args, **kwargs)
+        meta["stats"]["llm"] = {"calls": 1, "prompt_tokens": 23}
+        return points, meta
+
+    def turns():
+        return graph.query(
+            "MATCH (s:Session)-[:CONTAINS]->(p:Point {pointKind:'event'}) "
+            "RETURN s.id, p.id, p.content ORDER BY p.id").result_set
+
+    def recover(sid, **options):
+        return asyncio.run(recover_session(org, sid, **options))
+
+    analytics = []
+    journal = []
+    real_emit = TortoiseSDK._emit_event
+
+    async def record_analytics(org_id, event_name, *args, **kwargs):
+        analytics.append(event_name)
+
+    def record_emit(self, type_, *args, **kwargs):
+        if type_ == "SessionRecorded" and "capture_ok" in kwargs:
+            journal.append(kwargs["capture_ok"])
+        return real_emit(self, type_, *args, **kwargs)
+
+    monkeypatch.setattr(_ha, "_emit_analytics_off_loop", record_analytics)
+    monkeypatch.setattr(TortoiseSDK, "_emit_event", record_emit)
+    monkeypatch.setattr(metering, "record_capture_usage", ledger)
+    monkeypatch.setattr(metering, "record_write_ops", write_op)
+    monkeypatch.setattr(quota, "commit_ingest_admit", ingest_admit)
+    monkeypatch.setattr(TortoiseSDK, "_extract_session_v2", fail)
+    for sid in ("failed", "orphan"):
+        response = consent_client.post("/v1/sessions", json={
+            "conversation": _CONV, "session_id": sid, "harness": "claude"})
+        assert response.status_code == 200, response.text
+        assert response.json()["errors"]
+    graph.query("MATCH (s:Session {id:'orphan'}) SET s.capture_ok=null, s.capture_extractor=null")
+    newer = _state()[key]
+    assert newer and charged == [(org["org_id"], 17)] * 2
+    before_turns = turns()
+    assert len(before_turns) == 2 * len(_CONV)
+    monkeypatch.setattr(TortoiseSDK, "_extract_session_v2", succeed)
+    assert recover("failed") == "eligible"
+    assert recover("orphan") == "unconfirmed"
+    assert recover("orphan", confirmed_server_fault=True) == "eligible"
+    assert recover("missing", execute=True, confirmed_server_fault=True) == "missing"
+    assert _state()[key] == newer
+    assert graph.query(
+        "MATCH (s:Session) RETURN s.id, s.capture_ok, s.capture_extractor ORDER BY s.id"
+    ).result_set == [["failed", False, "v2"], ["orphan", None, None]]
+    assert not graph.query("MATCH (p:Point) WHERE p.pointKind <> 'event' RETURN p").result_set
+
+    def no_rewrite(*args, **kwargs):
+        pytest.fail("recovery must not rewrite or truncate stored turns")
+
+    def snapshot(sid):
+        return graph.query(
+            "MATCH (s:Session {id:$sid})-[:CONTAINS]->(p:Point) "
+            "WHERE p.pointKind <> 'event' RETURN s.capture_ok, count(p)",
+            params={"sid": sid}).result_set
+
+    monkeypatch.setattr(_ha, "_write_session_and_turns", no_rewrite)
+    write_ops_before = len(write_ops)
+    ingest_before = len(ingest)
+    receipt_before = _state()["session_capture_receipt_claude"]
+    analytics_before = analytics.count("capture_cost")
+    journal_before = len(journal)
+    for sid in ("failed", "orphan"):
+        assert recover(sid, execute=True, confirmed_server_fault=True) == "recovered"
+        assert _state()[key] == (newer if sid == "failed" else None)
+        before = snapshot(sid)
+        assert before and before[0][0] and before[0][1] > 0
+        assert recover(sid, execute=True, confirmed_server_fault=True) == "succeeded"
+        assert snapshot(sid) == before
+    assert charged == [(org["org_id"], 17)] * 2
+    # Recovery charges neither the customer write-op nor ingest window (#17739).
+    assert len(write_ops) == write_ops_before
+    assert len(ingest) == ingest_before
+    # Recovery keeps the original capture receipt (no harness reactivation) and
+    # still records analytics plus the terminal journal carrier. The repeat's
+    # reconcile re-asserts that carrier (idempotent, no second extraction).
+    assert _state()["session_capture_receipt_claude"] == receipt_before
+    assert analytics.count("capture_cost") >= analytics_before + 2
+    assert journal[journal_before:] == [True, True, True, True]
+    assert turns() == before_turns
+
+
+def test_backfill_respects_org_and_original_intent(consent_client, monkeypatch):
+    import asyncio
+
+    from tortoise.capture_backfill import recover_session
+
+    org = dict(_CONSENT_TEAM)
+    other = dict(org, org_id="other-recovery-team")
+    _provision_team(other["org_id"])
+    _ha._update_onboarding_state(org["org_id"], capture_extract=False)
+    response = consent_client.post("/v1/sessions", json={
+        "session_id": "saved", "conversation": _CONV, "harness": "claude"})
+    assert response.status_code == 200
+    _ha._update_onboarding_state(org["org_id"], capture_extract=True)
+
+    def recover(team):
+        return asyncio.run(recover_session(
+            team, "saved", execute=True, confirmed_server_fault=True))
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("ineligible sessions must never reach extraction")
+
+    monkeypatch.setattr(TortoiseSDK, "_extract_session_v2", unexpected)
+    assert recover(other) == "missing"
+    assert recover(org) == "ineligible"
+    assert _session_count(other["org_id"]) == 0
+    graph = _graph().g
+    for lane in ("none", "m2"):
+        graph.query("MATCH (s:Session {id:'saved'}) SET s.capture_extractor=$lane",
+                    params={"lane": lane})
+        assert recover(org) == "ineligible"
+    graph.query("MATCH (s:Session {id:'saved'}) SET s.capture_extractor='v2', "
+                "s.capture_extraction_phase='extracting'")
+    assert recover(org) == "busy"
+    graph.query("MATCH (s:Session {id:'saved'}) SET s.capture_extraction_phase=null, "
+                "s.turn_max_index=99")
+    assert recover(org) == "incomplete"
+    # An interrupted commit can have a source link before CONTAINS is attached.
+    graph.query("MATCH (s:Session {id:'saved'}) SET s.turn_max_index=s.turn_count-1 "
+                "MERGE (src:Source {url:'session:saved'}) "
+                "CREATE (:Point {id:'partial', pointKind:'statement'})-[:extractedFrom]->(src)")
+    assert recover(org) == "derived"
+
+
+def test_backfill_job_scopes_record_and_matches_legacy_reference(consent_client, monkeypatch):
+    import asyncio
+    import sqlite3
+
+    from tortoise import capture_backfill as job
+    from tortoise import record_read
+
+    oid = _CONSENT_TEAM["org_id"]
+    gid = "g_0123456789abcdef"
+    namespace = _ha._data_graph_name(_CONSENT_TEAM)
+    _ha._make_sdk(namespace="registry")._get_registry().query(
+        "CREATE (:Graph {id:$gid, org_id:$org, namespace:$ns, kind:'default', status:'active'})",
+        params={"gid": gid, "org": oid, "ns": namespace})
+    graph = _graph().g
+    graph.query("CREATE (:Session {id:'lost', turn_count:2, turn_max_index:1, harness:'pi'})")
+    key = "session_capture_last_error_pi"
+    ref = "err_0123456789ab"
+    _ha._record_capture_last_error(oid, "pi", f"failure (ref: {ref})")
+
+    async def limits(org_id):
+        assert org_id == oid
+        return {"max_points": 100000, "max_sessions": None, "tier": "free"}
+
+    def run(target=oid, **kwargs):
+        return asyncio.run(job.run_job(
+            org_id=target, graph_id=gid, session_id="lost",
+            confirmed_server_fault=True, **kwargs))
+
+    monkeypatch.setattr(_ha, "_resolve_org_limits_off_loop", limits)
+    assert run("foreign-org", execute=True) == "unscoped"
+    assert run() == "incomplete"
+    tenant = (oid, gid)
+    turns = [record_read.Turn("lost_t0", 0, "[user] We decided to use a blue theme.")]
+
+    def read(conn, *, org_id, graph_id, session_id, turn_max_index):
+        assert (org_id, graph_id, session_id, turn_max_index) == (*tenant, "lost", 1)
+        return record_read.TurnAnswer(answered=len(turns) == 2, turns=tuple(turns))
+
+    monkeypatch.setattr(_ha, "_record_tenant_for_read", lambda org: tenant)
+    monkeypatch.setattr(_ha, "_resolve_record_tenant", lambda org: tenant)
+    # Execute the actual eligibility SQL. Source identifiers and URLs differ.
+    class Cursor(sqlite3.Cursor):
+        def execute(self, query, params=()):
+            return super().execute(query.replace("%s", "?"), params)
+
+    class Record(sqlite3.Connection):
+        def cursor(self):
+            return super().cursor(Cursor)
+
+    def open_record():
+        db = sqlite3.connect(":memory:", factory=Record)
+        db.executescript("""
+            ATTACH DATABASE ':memory:' AS public;
+            CREATE TABLE public.session(org_id, graph_id, node_key, capture_ok, capture_extractor);
+            CREATE TABLE public.point(org_id, graph_id, node_key, point_kind);
+            CREATE TABLE public.relation(org_id, graph_id, src_label, src_key, rel_type, tgt_label, tgt_key);
+            CREATE TABLE public.source(org_id, graph_id, node_key, url);
+            CREATE TABLE public.event(org_id, graph_id, session_id, event_kind);
+        """)
+        db.execute("INSERT INTO public.source VALUES (?, ?, 'src_1234', 'session:lost')", tenant)
+        db.execute("INSERT INTO public.relation VALUES "
+                   "(?, ?, 'Point', 'p', 'extractedFrom', 'Source', 'src_1234')",
+                   (oid, link_graph))
+        return db
+
+    link_graph = gid
+    monkeypatch.setattr(_ha, "_open_record", open_record)
+    monkeypatch.setattr(record_read, "session_turns", read)
+    assert run() == "derived"
+    link_graph = "other-graph"
+    assert run() == "incomplete"
+    turns.append(record_read.Turn("lost_t1", 1, "[assistant] I will update the theme."))
+    assert run() == "eligible"
+    # A record row above the live id-space end is residue; it must not block.
+    turns.append(record_read.Turn("lost_t2", 2, "[user] stale residue"))
+    assert run() == "eligible"
+    turns.pop()
+    # A parked terminal intake row is not live work; a queued row still blocks.
+    graph.query("CREATE (:CaptureIntake {item_id:'i1', org_id:$oid, graph_id:$gid, "
+                "session_id:'lost', state:'failed'})", params={"oid": oid, "gid": gid})
+    assert run() == "eligible"
+    graph.query("MATCH (i:CaptureIntake {item_id:'i1'}) SET i.state='queued'")
+    assert run() == "busy"
+    graph.query("MATCH (i:CaptureIntake {item_id:'i1'}) DETACH DELETE i")
+    # Off the control plane (declared single-tenant env pair) resolution is None;
+    # the read still names the env pair and recovery must not refuse it.
+    monkeypatch.setattr(_ha, "_resolve_record_tenant", lambda org: None)
+    assert run() == "eligible"
+    monkeypatch.setattr(_ha, "_resolve_record_tenant", lambda org: tenant)
+    assert run(execute=True, legacy_error_ref=ref) == "recovered"
+    assert _state()[key] is None
+    assert run(execute=True) == "succeeded"
+    assert graph.query(
+        "MATCH (e:Event {sessionId:'lost', eventKind:'sessionCaptured'}) RETURN count(e)"
+    ).result_set == [[1]]
+
+
+def test_backfill_maps_admission_refusals_and_journal_failure(consent_client, monkeypatch):
+    import asyncio
+
+    from tortoise.capture_backfill import recover_session
+
+    org = dict(_CONSENT_TEAM)
+    graph = _graph().g
+    original = TortoiseSDK._extract_session_v2
+
+    def fail(*args, **kwargs):
+        return [], {"mode": "v2", "errors": ["provider failure"], "warnings": [],
+                    "stats": {"llm": {"calls": 1, "prompt_tokens": 17}}}
+
+    def succeed(*args, **kwargs):
+        return original(*args, **kwargs)
+
+    def recover(sid, **options):
+        return asyncio.run(recover_session(org, sid, **options))
+
+    monkeypatch.setattr(TortoiseSDK, "_extract_session_v2", fail)
+    response = consent_client.post("/v1/sessions", json={
+        "conversation": _CONV, "session_id": "gated", "harness": "claude"})
+    assert response.status_code == 200 and response.json()["errors"]
+    monkeypatch.setattr(TortoiseSDK, "_extract_session_v2", succeed)
+
+    # A same-session in-flight slot refusal maps to `busy`.
+    def in_flight(*args, **kwargs):
+        raise _ha.HTTPException(
+            status_code=409, detail=_ha._capture_session_in_flight_body())
+
+    with monkeypatch.context() as m:
+        m.setattr(_ha, "_reserve_capture_slot", in_flight)
+        assert recover("gated", execute=True, confirmed_server_fault=True) == "busy"
+
+    # The recovery admission recheck race maps to `ineligible`.
+    async def ineligible(*args, **kwargs):
+        raise _ha._RecoveryIneligible("session no longer eligible for recovery")
+
+    with monkeypatch.context() as m:
+        m.setattr(_ha, "_capture_session_impl", ineligible)
+        assert recover("gated", execute=True, confirmed_server_fault=True) == "ineligible"
+
+    # A journal emit failure after the terminal write returns `failed`, not a raise.
+    real_emit = TortoiseSDK._emit_event
+
+    def emit_fail(self, type_, *args, **kwargs):
+        if type_ == "SessionRecorded" and "capture_ok" in kwargs:
+            raise RuntimeError("journal down")
+        return real_emit(self, type_, *args, **kwargs)
+
+    with monkeypatch.context() as m:
+        m.setattr(TortoiseSDK, "_emit_event", emit_fail)
+        assert recover("gated", execute=True, confirmed_server_fault=True) == "failed"
+    assert graph.query(
+        "MATCH (s:Session {id:'gated'}) RETURN s.capture_ok").result_set == [[True]]
+    assert recover("gated", execute=True, confirmed_server_fault=True) == "succeeded"
+    # The repeat clears the error owned by this session after the failed attempt.
+    assert _state()["session_capture_last_error_claude"] is None
+
+    # A record-refused terminal emit returns False without raising -> failed.
+    monkeypatch.setattr(TortoiseSDK, "_extract_session_v2", fail)
+    response = consent_client.post("/v1/sessions", json={
+        "conversation": _CONV, "session_id": "gated2", "harness": "claude"})
+    assert response.status_code == 200 and response.json()["errors"]
+    monkeypatch.setattr(TortoiseSDK, "_extract_session_v2", succeed)
+
+    def emit_false(self, type_, *args, **kwargs):
+        if type_ == "SessionRecorded" and "capture_ok" in kwargs:
+            return False
+        return real_emit(self, type_, *args, **kwargs)
+
+    with monkeypatch.context() as m:
+        m.setattr(TortoiseSDK, "_emit_event", emit_false)
+        assert recover("gated2", execute=True, confirmed_server_fault=True) == "failed"
+    assert graph.query(
+        "MATCH (s:Session {id:'gated2'}) RETURN s.capture_ok").result_set == [[True]]
+    # A retry must not report success (or clear the owned error) while the
+    # journal still refuses the terminal carrier: the graph alone is not
+    # durability.
+    with monkeypatch.context() as m:
+        m.setattr(TortoiseSDK, "_emit_event", emit_false)
+        assert recover("gated2", execute=True, confirmed_server_fault=True) == "failed"
+    assert _state()["session_capture_last_error_claude"] is not None
+    # Once the journal takes the carrier again the retry reconciles it without
+    # a second extraction and then clears the error it owns.
+    assert recover("gated2", execute=True, confirmed_server_fault=True) == "succeeded"
+    assert _state()["session_capture_last_error_claude"] is None
+
+    # A missing provenance Event after extraction reports `failed` on both the
+    # recovery and a repeat (never `recovered` / `succeeded`).
+    monkeypatch.setattr(TortoiseSDK, "_extract_session_v2", fail)
+    response = consent_client.post("/v1/sessions", json={
+        "conversation": _CONV, "session_id": "gated3", "harness": "claude"})
+    assert response.status_code == 200 and response.json()["errors"]
+    monkeypatch.setattr(TortoiseSDK, "_extract_session_v2", succeed)
+    # Simulate a stored session whose original provenance was never minted.
+    graph.query("MATCH (e:Event {sessionId:'gated3'}) DETACH DELETE e")
+    graph.query("MATCH (s:Source {url:'session:gated3'}) DETACH DELETE s")
+    real_create = TortoiseSDK._create_event
+
+    def create_fail(self, type_, *args, **kwargs):
+        if type_ == "session_gated3":
+            raise RuntimeError("event down")
+        return real_create(self, type_, *args, **kwargs)
+
+    with monkeypatch.context() as m:
+        m.setattr(TortoiseSDK, "_create_event", create_fail)
+        assert recover("gated3", execute=True, confirmed_server_fault=True) == "failed"
+    assert graph.query(
+        "MATCH (e:Event {sessionId:'gated3', eventKind:'sessionCaptured'}) "
+        "RETURN count(e)").result_set == [[0]]
+    assert recover("gated3", execute=True, confirmed_server_fault=True) == "failed"
+
+
+def test_capture_outcome_keeps_newer_error_and_refusal_clears_owner(consent_client, monkeypatch):
+    import asyncio
+    import hashlib
+
+    org = dict(_CONSENT_TEAM)
+    org_id = org["org_id"]
+    key = "session_capture_last_error_claude"
+    owner_key = "_capture_error_owner_claude"
+    _ha._record_capture_last_error(org_id, "claude", "first failure")
+    original = TortoiseSDK._extract_session_v2
+
+    def newer_during_extraction(*args, **kwargs):
+        _ha._record_capture_last_error(org_id, "claude", "concurrent newer error")
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(TortoiseSDK, "_extract_session_v2", newer_during_extraction)
+    response = consent_client.post("/v1/sessions", json={
+        "conversation": _CONV, "session_id": "race", "harness": "claude"})
+    assert response.status_code == 200, response.text
+    assert _state()[key] == "concurrent newer error"
+
+    # A refusal overwrites the detail and drops the recovery-owned marker.
+    asyncio.run(_ha._record_capture_error_outcome(org, "race", "claude", "owned failure"))
+    owner = hashlib.sha256(
+        _ha._capture_session_key(org, "race").encode()).hexdigest()
+    assert _ha._read_onboarding_state(org_id)[owner_key] == owner
+    _ha._record_capture_last_error(org_id, "claude", "refusal text")
+    assert _ha._read_onboarding_state(org_id).get(owner_key) is None
+    assert _state()[key] == "refusal text"
+
+    # Identical sanitized text from a different owner is still a new failure.
+    owner_a = hashlib.sha256(
+        _ha._capture_session_key(org, "owner-a").encode()).hexdigest()
+    owner_b = hashlib.sha256(
+        _ha._capture_session_key(org, "owner-b").encode()).hexdigest()
+
+    def seed_owner(owner):
+        _ha._mutate_jsonb_state_cas(
+            org_id, lambda st: st.update({key: "same failure", owner_key: owner}),
+            describe="test seed")
+
+    seed_owner(owner_a)
+
+    def same_text_newer(*args, **kwargs):
+        seed_owner(owner_b)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(TortoiseSDK, "_extract_session_v2", same_text_newer)
+    response = consent_client.post("/v1/sessions", json={
+        "conversation": _CONV, "session_id": "same-text", "harness": "claude"})
+    assert response.status_code == 200, response.text
+    assert _ha._read_onboarding_state(org_id)[key] == "same failure"
+    assert _ha._read_onboarding_state(org_id)[owner_key] == owner_b
+
+    # A refusal with the same text and no owner marker is still a newer write.
+    _ha._record_capture_last_error(org_id, "claude", "same quota")
+
+    def same_refusal(*args, **kwargs):
+        _ha._record_capture_last_error(org_id, "claude", "same quota")
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(TortoiseSDK, "_extract_session_v2", same_refusal)
+    response = consent_client.post("/v1/sessions", json={
+        "conversation": _CONV, "session_id": "same-refusal", "harness": "claude"})
+    assert response.status_code == 200, response.text
+    assert _state()[key] == "same quota"
+
+
+def test_backfill_recovery_reports_integer_redaction_count(consent_client, monkeypatch):
+    import asyncio
+
+    from tortoise.capture_backfill import recover_session
+
+    org = dict(_CONSENT_TEAM)
+    graph = _graph().g
+    original = TortoiseSDK._extract_session_v2
+
+    def succeed(*args, **kwargs):
+        return original(*args, **kwargs)
+
+    # Seed a stored-but-failed session whose raw turn still carries a credential.
+    graph.query(
+        "MERGE (s:Session {id:'secret-rec'}) "
+        "SET s.capture_ok=false, s.capture_extractor='v2', s.turn_count=1, "
+        "    s.turn_max_index=0, s.harness='claude' "
+        "MERGE (p:Point {id:'secret-rec_t0'}) "
+        "SET p.pointKind='event', p.content=$content "
+        "MERGE (s)-[:CONTAINS]->(p)",
+        params={"content": "[user] key " + "AKIA" + "ABCDEFGHIJKLMNOP" + " here"})
+
+    seen = []
+    real_warning = _ha._capture_redaction_warning
+
+    def record_warning(count):
+        seen.append(count)
+        return real_warning(count)
+
+    monkeypatch.setattr(_ha, "_capture_redaction_warning", record_warning)
+    monkeypatch.setattr(TortoiseSDK, "_extract_session_v2", succeed)
+    assert asyncio.run(recover_session(
+        org, "secret-rec", execute=True, confirmed_server_fault=True)) == "recovered"
+    assert seen == [1], seen
+    assert all(type(count) is int for count in seen)
+
+
+def test_backfill_recovery_does_not_reclip_stored_turns(consent_client, monkeypatch):
+    import asyncio
+
+    from tortoise.capture_backfill import recover_session
+    from tortoise.sdk import _CAPTURE_TURN_CAP
+
+    org = dict(_CONSENT_TEAM)
+    graph = _graph().g
+    original = TortoiseSDK._extract_session_v2
+    seen = []
+
+    def capture(*args, **kwargs):
+        seen.append([dict(turn) for turn in args[1]])
+        return original(*args, **kwargs)
+
+    # A stored turn redaction markup pushed past the window cap, plus a stored
+    # body whose leading whitespace the serving inverse would strip.
+    long_body = "A" * (_CAPTURE_TURN_CAP + 3)
+    graph.query(
+        "MERGE (s:Session {id:'grown'}) "
+        "SET s.capture_ok=false, s.capture_extractor='v2', s.turn_count=2, "
+        "    s.turn_max_index=1, s.harness='claude' "
+        "MERGE (p0:Point {id:'grown_t0'}) "
+        "SET p0.pointKind='event', p0.content=$c0 "
+        "MERGE (p1:Point {id:'grown_t1'}) "
+        "SET p1.pointKind='event', p1.content=$c1 "
+        "MERGE (s)-[:CONTAINS]->(p0) MERGE (s)-[:CONTAINS]->(p1)",
+        params={"c0": "[user] " + long_body,
+                "c1": "[assistant]   lead and trail  "})
+    monkeypatch.setattr(TortoiseSDK, "_extract_session_v2", capture)
+    assert asyncio.run(recover_session(
+        org, "grown", execute=True, confirmed_server_fault=True)) == "recovered"
+    assert seen and seen[0][0]["content"] == long_body
+    assert seen[0][0]["content"].endswith("A")
+    assert seen[0][1]["content"] == "  lead and trail  "
+
+
+def test_backfill_recovery_keeps_stored_role_past_the_cap(
+        consent_client, monkeypatch):
+    import asyncio
+
+    from tortoise.capture_backfill import recover_session
+    from tortoise.sdk import _CAPTURE_TURN_CAP
+
+    org = dict(_CONSENT_TEAM)
+    graph = _graph().g
+    original = TortoiseSDK._extract_session_v2
+    seen = []
+
+    def capture(*args, **kwargs):
+        seen.append([dict(turn) for turn in args[1]])
+        return original(*args, **kwargs)
+
+    # Redaction markup grew the stored role past the window cap; recovery must
+    # re-extract the stored role whole, exactly as it keeps the stored body.
+    long_role = "r" * (_CAPTURE_TURN_CAP + 8)
+    graph.query(
+        "MERGE (s:Session {id:'longrole'}) "
+        "SET s.capture_ok=false, s.capture_extractor='v2', s.turn_count=1, "
+        "    s.turn_max_index=0, s.harness='claude' "
+        "MERGE (p:Point {id:'longrole_t0'}) "
+        "SET p.pointKind='event', p.content=$c0 "
+        "MERGE (s)-[:CONTAINS]->(p)",
+        params={"c0": "[" + long_role + "] body TAIL"})
+    monkeypatch.setattr(TortoiseSDK, "_extract_session_v2", capture)
+    assert asyncio.run(recover_session(
+        org, "longrole", execute=True, confirmed_server_fault=True)) == "recovered"
+    assert seen and seen[0][0]["role"] == long_role
+
+
+def test_backfill_recovery_runs_delete_race_sweep_and_keeps_receipt(
+        consent_client, monkeypatch):
+    import asyncio
+
+    from tortoise.capture_backfill import recover_session
+
+    org = dict(_CONSENT_TEAM)
+    graph = _graph().g
+    original = TortoiseSDK._extract_session_v2
+
+    def fail(*args, **kwargs):
+        return [], {"mode": "v2", "errors": ["provider failure"], "warnings": [],
+                    "stats": {"llm": {"calls": 1, "prompt_tokens": 17}}}
+
+    monkeypatch.setattr(TortoiseSDK, "_extract_session_v2", fail)
+    response = consent_client.post("/v1/sessions", json={
+        "conversation": _CONV, "session_id": "raced", "harness": "claude"})
+    assert response.status_code == 200 and response.json()["errors"]
+    receipt = _state()["session_capture_receipt_claude"]
+
+    def delete_after_extract(*args, **kwargs):
+        result = original(*args, **kwargs)
+        graph.query("MATCH (s:Session {id:'raced'}) DETACH DELETE s")
+        return result
+
+    monkeypatch.setattr(TortoiseSDK, "_extract_session_v2", delete_after_extract)
+    calls = []
+    real_off_loop = _ha._run_off_loop_fail_open
+
+    async def record_off_loop(fn, *args, **kwargs):
+        calls.append(getattr(fn, "__name__", ""))
+        return await real_off_loop(fn, *args, **kwargs)
+
+    monkeypatch.setattr(_ha, "_run_off_loop_fail_open", record_off_loop)
+    terminal = []
+    real_emit = TortoiseSDK._emit_event
+
+    def record_terminal(self, type_, *args, **kwargs):
+        if type_ == "SessionRecorded" and "capture_ok" in kwargs:
+            terminal.append(kwargs["capture_ok"])
+        return real_emit(self, type_, *args, **kwargs)
+
+    monkeypatch.setattr(TortoiseSDK, "_emit_event", record_terminal)
+    assert asyncio.run(recover_session(
+        org, "raced", execute=True, confirmed_server_fault=True)) == "failed"
+    assert "_sweep_orphaned_writes" in calls, calls
+    assert _state()["session_capture_receipt_claude"] == receipt
+    # The Session was deleted mid-flight: the terminal SET matched nothing, so
+    # no terminal journal carrier may follow the delete (a rebuild would
+    # re-create the deleted Session from it).
+    assert terminal == [], terminal
+    assert graph.query(
+        "MATCH (s:Session {id:'raced'}) RETURN count(s)").result_set == [[0]]
+
+
+def test_backfill_recovery_sweep_keeps_another_sessions_point(
+        consent_client, monkeypatch):
+    import asyncio
+
+    from tortoise.capture_backfill import recover_session
+
+    org = dict(_CONSENT_TEAM)
+    graph = _graph().g
+
+    def fail(*args, **kwargs):
+        return [], {"mode": "v2", "errors": ["provider failure"], "warnings": [],
+                    "stats": {"llm": {"calls": 1, "prompt_tokens": 17}}}
+
+    monkeypatch.setattr(TortoiseSDK, "_extract_session_v2", fail)
+    response = consent_client.post("/v1/sessions", json={
+        "conversation": _CONV, "session_id": "raced-b", "harness": "claude"})
+    assert response.status_code == 200 and response.json()["errors"]
+    # A Point an EARLIER session owns; the failed session's re-extraction folds
+    # onto it (dedup) rather than minting it.
+    graph.query(
+        "MERGE (p:Point {id:'shared-p'}) SET p.pointKind='statement', "
+        "    p.content='shared', p.eventId='ev_prior', p.source_session='owner-a'")
+
+    def dedup_then_delete(*args, **kwargs):
+        graph.query("MATCH (s:Session {id:'raced-b'}) DETACH DELETE s")
+        return ([{"id": "shared-p", "dedup": "content_hash_hit",
+                  "pointKind": "statement", "content": "shared"}],
+                {"mode": "v2", "errors": [], "warnings": [],
+                 "stats": {"llm": {"calls": 1, "prompt_tokens": 17}}})
+
+    monkeypatch.setattr(TortoiseSDK, "_extract_session_v2", dedup_then_delete)
+    assert asyncio.run(recover_session(
+        org, "raced-b", execute=True, confirmed_server_fault=True)) == "failed"
+    assert graph.query(
+        "MATCH (p:Point {id:'shared-p'}) RETURN count(p)").result_set == [[1]]
+
+
+def test_backfill_recovery_requires_point_provenance(
+        consent_client, monkeypatch):
+    import asyncio
+
+    from tortoise.capture_backfill import recover_session
+
+    org = dict(_CONSENT_TEAM)
+    graph = _graph().g
+    original = TortoiseSDK._extract_session_v2
+
+    def fail(*args, **kwargs):
+        return [], {"mode": "v2", "errors": ["provider failure"], "warnings": [],
+                    "stats": {"llm": {"calls": 1, "prompt_tokens": 17}}}
+
+    def succeed(*args, **kwargs):
+        return original(*args, **kwargs)
+
+    def recover(sid, **options):
+        return asyncio.run(recover_session(org, sid, **options))
+
+    monkeypatch.setattr(TortoiseSDK, "_extract_session_v2", fail)
+    response = consent_client.post("/v1/sessions", json={
+        "conversation": _CONV, "session_id": "unstamped", "harness": "claude"})
+    assert response.status_code == 200 and response.json()["errors"]
+    monkeypatch.setattr(TortoiseSDK, "_extract_session_v2", succeed)
+    error = _state()["session_capture_last_error_claude"]
+
+    # The provenance-stamp door silently does nothing: the Event and Source
+    # still exist, but the extracted Points carry no eventId/source_session.
+    with monkeypatch.context() as m:
+        m.setattr(_ha, "_stamp_capture_provenance", lambda *a, **k: True)
+        assert recover("unstamped", execute=True,
+                       confirmed_server_fault=True) == "failed"
+    assert graph.query(
+        "MATCH (:Session {id:'unstamped'})-[:CONTAINS]->(p:Point) "
+        "WHERE coalesce(p.is_episodic,false) <> true "
+        "RETURN count(p)").result_set[0][0] > 0
+    assert _state()["session_capture_last_error_claude"] == error
+
+
+def test_backfill_recovery_retry_readback_fault_reports_failed(
+        consent_client, monkeypatch):
+    import asyncio
+
+    from tortoise import capture_backfill
+    from tortoise.capture_backfill import recover_session
+
+    org = dict(_CONSENT_TEAM)
+    original = TortoiseSDK._extract_session_v2
+
+    def fail(*args, **kwargs):
+        return [], {"mode": "v2", "errors": ["provider failure"], "warnings": [],
+                    "stats": {"llm": {"calls": 1, "prompt_tokens": 17}}}
+
+    def succeed(*args, **kwargs):
+        return original(*args, **kwargs)
+
+    def recover(sid, **options):
+        return asyncio.run(recover_session(org, sid, **options))
+
+    monkeypatch.setattr(TortoiseSDK, "_extract_session_v2", fail)
+    response = consent_client.post("/v1/sessions", json={
+        "conversation": _CONV, "session_id": "readback", "harness": "claude"})
+    assert response.status_code == 200 and response.json()["errors"]
+    monkeypatch.setattr(TortoiseSDK, "_extract_session_v2", succeed)
+    assert recover("readback", execute=True,
+                   confirmed_server_fault=True) == "recovered"
+    error = _state()["session_capture_last_error_claude"]
+
+    def offline(*args, **kwargs):
+        raise RuntimeError("readback offline")
+
+    with monkeypatch.context() as m:
+        m.setattr(capture_backfill, "_provenance_ok", offline)
+        assert recover("readback", execute=True,
+                       confirmed_server_fault=True) == "failed"
+    assert _state()["session_capture_last_error_claude"] == error
