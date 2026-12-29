@@ -55,6 +55,10 @@ def test_held_resolution_and_undo(rest_env, monkeypatch, verdict):
             ],
             session_id="demo",
         )["items"][0]["id"]
+        if verdict == "snooze":
+            sdk._get_proj().g.query(
+                "MATCH (c:ConsolidationClarify {id:$cid}) REMOVE c.status", params={"cid": hold}
+            )
         (item,) = pending(client, "held")
         assert item["id"] == hold
         res = submit(client, item, verdict, pair_ids=["forged"], confidence=0.9)
@@ -304,5 +308,19 @@ def test_proposed_merge_requires_a_new_receipt(rest_env, stale):
             assert response.status_code == 200, response.text
             assert response.json()["undo_id"]
             assert json.loads(rows[0][0])["pair_ids"] == [candidate, survivor]
+            item = {"id": "merge", "kind": "held"}
+            submit(client, item, "undo", undo_id=response.json()["undo_id"])
+            assert pending(client, "held")[0]["pair_ids"] == [candidate, survivor]
+            states = (
+                sdk._get_proj()
+                .g.ro_query(
+                    "MATCH (n:Object) WHERE n.id IN $ids RETURN n.resolved_from, n.dedup_reviewed, "
+                    "n.dedup_target_id, n.dedup_rejected_targets, n.never_merge_with",
+                    params={"ids": [candidate, survivor]},
+                )
+                .result_set
+            )
+            assert states == [[None] * 5] * 2
+            assert submit(client, item, "merge", target_id=survivor)["undo_id"]
     finally:
         sdk.close()

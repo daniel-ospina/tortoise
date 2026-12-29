@@ -4768,6 +4768,10 @@ async def post_clarify_batch_accept(
             if len(target_items) != 1 or _clarify_label(target_items[0])["pair_ids"] != context.item["pair_ids"]:
                 raise HTTPException(409, "The proposal has changed. Refresh the inbox.")
             check_link_absent(sdk, context.item)
+            if context.verdict == "merge":
+                from .reconciliation_actions import proposal_guards
+
+                context.receipt = {"before": proposal_guards(sdk, context.item["pair_ids"])}
         target_ids = [it["id"] for it in target_items]
         if not getattr(request.state, "verdict_context", None):
             from .reconciliation_feedback import _clarify_label
@@ -5335,11 +5339,13 @@ async def post_unmerge_entity(
             from .reconciliation_actions import capture_unmerge, unmerge_receipt
             before = capture_unmerge(sdk, pre_receipt)
         try:
-            if context and context.undo_id and context.inverse.get("resolved_at"):
-                from .reconciliation_actions import reverse_hold_merge
+            if context and context.undo_id:
+                if not context.inverse.get("resolved_at"):
+                    raise ValueError("This merge has no proposal snapshot")
+                from .reconciliation_actions import reverse_proposal_merge
 
-                reverse_hold_merge(sdk, context, pre_receipt, visibility)
-                return {}, 2, "entity_hold", context.item["id"], {"action": "undo_merge"}
+                reverse_proposal_merge(sdk, context, pre_receipt, visibility)
+                return {}, 2, "clarify", context.item["id"], {"action": "undo_merge"}
             else:
                 rev = sdk._reverse_entity_merge(
                     merged_id=reverse_target, merge_id=merge_id
@@ -5795,7 +5801,7 @@ async def post_reconciliation_feedback(
         if receipt.get("queue_only"):
             return await _run_write(request, scoped, queue_only, op=op)
         if original == "merge":
-            if receipt.get("resolved_at"):
+            if "created_digest" in receipt:
                 await _authorize_workspace_access(org, "delete", op, graph_id=gid)
             return await post_unmerge_entity(
                 receipt["entity_id"], req=EntityUnmergeRequest(merge_id=receipt["merge_id"]), **common

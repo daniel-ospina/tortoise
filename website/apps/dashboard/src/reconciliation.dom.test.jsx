@@ -180,3 +180,18 @@ test('merge sends the survivor shown on a duplicate proposal', async () => {
   fireEvent.click(await screen.findByRole('button', { name: 'Merge' }))
   expect(onVerdict).toHaveBeenCalledWith(expect.objectContaining({ target_id: 'survivor' }))
 })
+
+test('a second decision keeps the first undo action available', async () => {
+  const onVerdict = vi.fn(async ({ id }) => ({ undo_id: id }))
+  show([card('held'), card('link')], { onVerdict })
+  const held = await screen.findByRole('article', { name: 'Review held' })
+  fireEvent.click(within(held).getByRole('button', { name: 'Snooze' }))
+  await screen.findByRole('button', { name: 'Unsnooze' })
+  const link = await screen.findByRole('article', { name: 'Review link' })
+  fireEvent.click(within(link).getByRole('button', { name: 'Dismiss' }))
+  await screen.findByRole('button', { name: 'Restore' })
+  fireEvent.click(screen.getByRole('button', { name: 'Unsnooze' }))
+  await screen.findByText('Action undone.')
+  expect(onVerdict).toHaveBeenLastCalledWith(expect.objectContaining({ undo_id: 'item-held' }))
+  expect(screen.getByRole('button', { name: 'Restore' })).toBeTruthy()
+})

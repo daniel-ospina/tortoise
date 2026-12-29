@@ -312,6 +312,23 @@ def track(sdk, org, op, result, rid, context):
                     resolved_at=out["resolved_at"],
                     created_digest=_created_digest(sdk, out["merged_id"]),
                 )
+            elif item.get("clarify_kind") == "merge_entities":
+                from .reconciliation_actions import proposal_guards
+
+                accepted_at = (
+                    sdk._get_proj()
+                    .g.ro_query(
+                        "MATCH (c:ConsolidationClarify {id:$cid}) RETURN c.updatedAt",
+                        params={"cid": item["id"]},
+                    )
+                    .result_set[0][0]
+                )
+                receipt.update(
+                    target_id=out["target_id"],
+                    resolved_at=accepted_at,
+                    before=context.receipt["before"],
+                    after=proposal_guards(sdk, item["pair_ids"]),
+                )
             if out.get("target_id"):
                 item = {
                     **item,
