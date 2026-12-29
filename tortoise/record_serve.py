@@ -2741,6 +2741,20 @@ def serve_point(*, tenant: tuple[str, str], point_id: str,
                         labels=("Point",) if props is not None else ())
 
 
+def servable_decision_event(props: Mapping[str, Any], key: str) -> bool:
+    """#16385: admit only the decision rows that already carry the live fold.
+
+    #15940 still applies to Event as a class. Never synthesize a field that an
+    older writer omitted or a later mutation explicitly cleared.
+    """
+    from .lifecycle_vocabulary import names_a_decision
+    from .live import EVENT_FOLD_DEFAULTS
+
+    return (props.get("id") == key and props.get("eventId") == key
+            and names_a_decision(props.get("eventKind"))
+            and all(props.get(k) is not None for k in EVENT_FOLD_DEFAULTS))
+
+
 def serve_entity(*, tenant: tuple[str, str], id_val: str,
                  cache_answer: Callable[[], dict[str, Any] | None] | None,
                  record_dsn: str | None = None,
@@ -2755,9 +2769,8 @@ def serve_entity(*, tenant: tuple[str, str], id_val: str,
     ⛔ THE DIFFERENCE FROM :func:`serve_point` IS THE VERDICT, NOT THE SEAM.
     A single-label read that misses has settled its whole coordinate, so the
     record's `no row` IS an absence. This read is a UNION over
-    ``ENTITY_UNION_LABELS`` while the door behind it can be handed the id of a
-    label it does not serve (`Event` — #15940, `Source` — #9710), so its
-    `no row` settles only those labels. :func:`entity_absent_wire` holds that rule; this
+    ``ENTITY_UNION_LABELS`` plus complete decision Events (#16385). Other
+    Events (#15940) and Sources (#9710) still leave coverage incomplete. :func:`entity_absent_wire` holds that rule; this
     function's job is to answer honestly and never to decide the caller's
     absence for it. ⛔ WHAT AN ARMED MISS CARRIES DIFFERS BY MODE, and the
     difference is deliberate: in ``prefer`` the read FELL BACK, so the miss is
@@ -2805,8 +2818,15 @@ def serve_entity(*, tenant: tuple[str, str], id_val: str,
     def _from_record() -> tuple[str, dict[str, Any]] | None:
         conn = opener(record_dsn)
         try:
-            return _read_entity_with_label(
+            hit = _read_entity_with_label(
                 conn, org_id=org_id, graph_id=graph_id, id_val=id_val)
+            if hit is not None:
+                return hit
+            event = read_node(conn, org_id=org_id, graph_id=graph_id,
+                              label="Event", key=id_val)
+            if event is not None and servable_decision_event(event, id_val):
+                return "Event", event
+            return None
         finally:
             with contextlib.suppress(Exception):
                 conn.close()
