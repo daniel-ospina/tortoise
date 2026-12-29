@@ -3242,7 +3242,8 @@ def test_slow_record_completion_and_repost(client, monkeypatch, case):
         return original_extract(*args, **kwargs)
 
     def reject(executor, fn, *args, **kwargs):
-        if getattr(fn, "__func__", None) is extract:
+        target = getattr(fn, "_capture_dispatch_target", fn)
+        if getattr(target, "__func__", None) is extract:
             raise RuntimeError("synthetic dispatch failure")
         return submit(executor, fn, *args, **kwargs)
 
@@ -3367,7 +3368,8 @@ def test_queued_extraction_cancel_after_refusal_emits_fault(
         return original_extract(*args, **kwargs)
 
     def observe_submit(executor, fn, *args, **kwargs):
-        if getattr(fn, "__func__", None) is extract:
+        target = getattr(fn, "_capture_dispatch_target", fn)
+        if getattr(target, "__func__", None) is extract:
             fut = submit(saturated, fn, *args, **kwargs)
             if mechanism == "watchdog":
                 deadline["s"] = 0.2
@@ -3427,6 +3429,9 @@ def test_queued_extraction_cancel_after_refusal_emits_fault(
             occupying.result(timeout=5)
 
     monkeypatch.setattr(ha, "_submit_off_loop", submit)
+    # The watchdog deadline is for the canceled first attempt only; leaving it
+    # at 200 ms would time out the successful retry's extraction.
+    deadline["s"] = 0.0
     _drain_tails()
     row, = _session_row(sid)
     assert row[1] is False, row
@@ -3435,6 +3440,132 @@ def test_queued_extraction_cancel_after_refusal_emits_fault(
     assert len(calls) == 0
     assert faults == ["capture_dispatch"]
     assert markers == [True]
+    until = time.monotonic() + 20.0
+    while time.monotonic() < until and (
+            _key_held(sid) or before != ha._CAPTURE_IN_FLIGHT):
+        time.sleep(0.02)
+    assert before == ha._CAPTURE_IN_FLIGHT
+    assert not _key_held(sid)
+
+    retry = client.post("/v1/sessions", json=payload)
+    assert retry.status_code == 200, retry.text[:300]
+    assert retry.json()["extraction_mode"] != "replayed"
+    _drain_tails()
+    assert len(calls) == 1
+    assert _session_row(sid)[0][1] is True
+
+
+def test_failed_extraction_submission_cannot_execute_queued_work(
+        client, monkeypatch):
+    """#17733 review P1: submit can raise AFTER CPython queued the work item.
+
+    A real two-worker capture pool with its first worker occupied cannot start
+    the second thread during extraction submission, and `submit()` raises after
+    queueing the callable. The queued item must be disarmed so it cannot run
+    untracked beside a retry: zero initial extractor calls, one dispatch fault,
+    retryable record, and the retry is the only extractor call.
+    """
+    import concurrent.futures
+
+    import httpx
+
+    from tortoise import hosted_errors
+    from tortoise.sdk import TortoiseSDK
+
+    sid = "s-17733-submit-queued"
+    payload = {"session_id": sid, "conversation": _CONV * 4}
+    entered, release, settled = (threading.Event() for _ in range(3))
+    gate = threading.Event()
+    calls, faults, markers = [], [], []
+    before = ha._CAPTURE_IN_FLIGHT
+    pool = concurrent.futures.ThreadPoolExecutor(max_workers=2)
+    occupying = pool.submit(gate.wait, 30)
+    adjust = pool._adjust_thread_count
+    fail_next = {"v": True}
+
+    def flaky_adjust():
+        if fail_next["v"]:
+            fail_next["v"] = False
+            raise RuntimeError("can't start new thread (simulated)")
+        return adjust()
+
+    pool._adjust_thread_count = flaky_adjust
+
+    target, name = ha, "_write_session_and_turns"
+    write = getattr(target, name)
+    original_extract = TortoiseSDK._extract_session_v2
+    wait = ha._mcp_auth.await_under_wait_bound
+    marker = ha._capture_abandoned_marker
+
+    def parked(*args, **kwargs):
+        entered.set()
+        try:
+            assert release.wait(30)
+            return write(*args, **kwargs)
+        finally:
+            settled.set()
+
+    def extract(*args, **kwargs):
+        calls.append(True)
+        return original_extract(*args, **kwargs)
+
+    def observe_marker(*args, **kwargs):
+        markers.append(settled.is_set())
+        return marker(*args, **kwargs)
+
+    async def expire_at_write(task, timeout, **kwargs):
+        await _wait_event(entered)
+        return await wait(task, 0, **kwargs)
+
+    monkeypatch.setattr(TortoiseSDK, "_extract_session_v2", extract)
+    monkeypatch.setattr(ha, "_capture_abandoned_marker", observe_marker)
+    monkeypatch.setattr(hosted_errors, "record_hosted_fault",
+                        lambda **kw: faults.append(kw["surface"]) or "ref-17733")
+
+    async def run():
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=ha.app),
+                                     base_url="http://test") as ac:
+            try:
+                with monkeypatch.context() as m:
+                    m.setattr(ha._mcp_auth, "await_under_wait_bound",
+                              expire_at_write)
+                    response = await ac.post("/v1/sessions", json=payload)
+                assert response.status_code == 504
+                assert response.json()["stage"] == "capture_write"
+                assert _key_held(sid)
+                _assert_inflight_conflict(await ac.post(
+                    "/v1/sessions", json=payload))
+                assert not markers
+            finally:
+                release.set()
+                await _wait_event(settled)
+                gate.set()
+            async with asyncio.timeout(30):
+                while _key_held(sid):
+                    await asyncio.sleep(0.02)
+
+    try:
+        with monkeypatch.context() as m:
+            _force_ack(m)
+            m.setattr(target, name, parked)
+            m.setattr(ha, "_CAPTURE_EXECUTOR", pool)
+            asyncio.run(run())
+    finally:
+        release.set()
+        gate.set()
+        pool.shutdown(wait=True, cancel_futures=True)
+        with contextlib.suppress(Exception):
+            occupying.result(timeout=5)
+
+    assert fail_next["v"] is False, "extraction submit never reached the pool"
+    assert len(calls) == 0, (
+        "a failed submission ran queued extraction work untracked")
+    row, = _session_row(sid)
+    assert row[1] is False, row
+    assert row[2] == "v2", row
+    assert row[3:] == [None, None]
+    assert markers == [True]
+    assert faults == ["capture_dispatch"]
     until = time.monotonic() + 20.0
     while time.monotonic() < until and (
             _key_held(sid) or before != ha._CAPTURE_IN_FLIGHT):
