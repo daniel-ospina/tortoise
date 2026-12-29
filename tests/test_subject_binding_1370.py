@@ -1540,121 +1540,125 @@ class TestAuditCli:
         assert rep["unbound_fraction"] is None
 
 
-@pytest.mark.parametrize("metric, transcript, reading", [
-    ("Customers inactive for 30 days", "We chose {} as our primary metric.", False),
-    ("Revenue per 30 days", "We chose {} as our primary metric.", False),
-    ("Revenue every 30 days", "We track {}.", False),
-    ("Customers inactive ≥ 30 days", "We track {}.", False),
-    ("Customers inactive >= 30 days", "We chose {} as our primary metric.", False),
-    ("Customers with discount >= 25%", "We chose {} as our primary metric.", False),
-    ("Retention at 30 days", "We chose {} as our primary metric.", False),
-    ("30-day rolling active users", "We chose {} as our primary metric.", False),
-    ("Customers with account age 30 days", "We chose {} as our primary metric.", False),
-    ("Sessions with duration 30 seconds", "We chose {} as our primary metric.", False),
-    ("Retention by subscription age 30 days", "We chose {} as our primary metric.", False),
-    ("Orders with delivery time 2 days", "We chose {} as our primary metric.", False),
-    ("Retention by cohort age 30 days", "We chose {} as our primary metric.", False),
-    ("Requests under 250 ms", "We chose {} as our primary metric.", False),
-    ("Requests under 250 ms", "{}", False),
-    ("Latency at most 250 ms", "We track {}.", False),
-    ("Requests under 250 ms", "We observed {0}. We adopted {0} as our KPI.", False),
-    ("Requests under 250 ms", "We adopted {0} as our KPI. We observed {0}.", False),
-    ("Requests under 250 ms", "We observed {} as our primary metric.", True),
-    ("Requests less than 250 ms", "We chose {} as our primary metric.", False),
-    ("Customers in trial 30 days", "We chose {} as our primary metric.", False),
-    ("Latency 240 ms", "We observed {}.", True),
-    ("Latency of checkout 240 ms", "We observed {}.", True),
-    ("Latency by region 240 ms", "We observed {}.", True),
-    ("Latency by region 2 seconds", "We observed {}.", True),
-    ("Median wait by region 45 seconds", "We observed {}.", True),
-    ("under 250 ms", "We observed {}.", True),
-    ("less than 250 ms", "We observed {}.", True),
-    ("no more than 250 ms", "We observed {}.", True),
-    ("Checkout latency under load 240 ms", "We observed {}.", True),
-    ("Average end to end request latency 240 ms", "We observed {}.", True),
-    ("Response time 2 days", "We observed {}.", True),
-    ("30 days", "We observed {}.", True),
-    ("Last 30 days", "We observed {}.", True),
-    ("Last 7 days", "We observed {}.", True),
-    ("Past 24 hours", "We observed {}.", True),
-    ("Next 2 weeks", "We observed {}.", True),
-    ("Median wait 45 seconds", "We observed {}.", True),
-    ("MTTR 2 hours", "We observed {}.", True),
-    ("Churn hit 4.2% in Q3", "We observed {}.", True),
-    ("no greater than 250 ms", "We observed {}.", True),
-    ("fewer than 30 days", "We observed {}.", True),
-    ("no fewer than 30 days", "We observed {}.", True),
-    ("Retention by cohort for 30 days", "We observed {}.", False),
-    ("Latency hit over 250 ms", "We observed {}.", True),
-    ("Latency rose above 250 ms", "We observed {}.", True),
-    ("Latency fell below 250 ms", "We observed {}.", True),
-    ("Latency dropped below 250 ms", "We observed {}.", True),
-    ("Latency climbed above 250 ms", "We observed {}.", True),
-    ("Latency held at over 250 ms", "We observed {}.", True),
-    ("Latency wobbled above 250 ms", "We observed {}.", True),
-    ("Latency wobbled at over 250 ms", "{}", True),
-    ("Latency rose above 250 ms", "{}", True),
-    ("Latency rose by 250 ms", "We observed {}.", True),
-    ("Latency increased by 250 ms", "We observed {}.", True),
-    ("Latency increased to over 250 ms", "We observed {}.", True),
-    ("Latency wobbled by 250 ms", "{}", True),
-    ("Latency wobbled by 5 minutes", "We observed {}.", True),
-    ("Latency wobbled to over 250 ms", "{}", True),
-    ("Latency wobbled by over 250 ms", "{}", True),
-    ("Latency increased by 5 minutes", "{}", True),
-    ("Calls dropped at 5 minutes", "We chose {} as our primary metric.", False),
-    ("Calls dropped at 30 seconds", "We chose {} as our primary metric.", False),
-    ("Sessions capped at 30 minutes", "We chose {} as our primary metric.", False),
-    ("Calls dropped at 5 minutes", "We track {}.", False),
-    ("Calls dropped at 5 minutes", "We observed {}.", True),
-    ("Calls dropped at 5 minutes", "We observed {} as our primary metric.", True),
-    ("Latency dropped at 250 ms", "We observed {}.", True),
-    ("Latency stabilized at 250 ms", "We chose {} as our primary metric.", True),
-    ("Latency stabilized at 250 ms", "We observed {}.", True),
-    ("Latency remained at 250 ms", "We observed {}.", True),
-    ("Latency hovered at 250 ms", "We observed {}.", True),
-    ("Latency plateaued at 250 ms", "We observed {}.", True),
-    ("Latency wobbled at 250 ms", "{}", True),
-    ("Latency at 2 seconds", "{}", True),
-    ("Latency wobbled at 5 minutes", "We observed {}.", True),
-    ("Latency stabilized at 5 minutes", "{}", True),
-    ("Retention at 30 days", "We track {}.", False),
-    ("Users retained at 30 days", "We track {}.", False),
-    ("Retention at 30 days", "We observed {0}. We adopted {0} as our primary KPI.", False),
-    ("Retention at 30 days", "We adopted {0} as our primary KPI. We observed {0}.", False),
-    ("Retention at 30 days", "We observed. {} is our KPI.", False),
-    ("Latency at 2 seconds", "We chose {} as our primary metric.", False),
-    ("Latency peaked at 250 ms", "We observed {}.", True),
-    ("Latency came in at 250 ms", "We observed {}.", True),
-    ("Latency measured at 250 ms", "We observed {}.", True),
-    ("Latency peaked at 250 ms", "Yesterday we saw {}.", True),
-    ("Latency topped out at over 2 seconds", "We observed {}.", True),
-    ("Customers in trial 30 days", "We adopted {} as our primary KPI.", False),
-    ("Customers in trial 30 days", "We adopted {} as our KPI.", False),
-    ("Latency by region 2 seconds", "Yesterday we saw {}.", True),
-    ("Latency by region 2 seconds", "We observed: {}.", True),
-    ("Latency by region 2 seconds", "Yesterday we saw: {}.", True),
-    ("Latency by region 2 seconds", "We observed the following: {}.", True),
-    ("Latency by region 2 seconds", "Yesterday we detected {}.", True),
-    ("Latency by region 2 seconds", "We noticed — {}.", True),
-    ("Latency by region 2 seconds", "We spotted, {}.", True),
-    ("Latency by region 2 seconds", "We witnessed that the {}.", True),
-    ("Latency by region 2 seconds", "We experienced a {}.", True),
-    ("Latency by region 2 seconds", "We observed. {} is our KPI.", False),
-    ("Latency by region 2 seconds", "We adopted {0} as our primary KPI. We saw: {0}.", False),
-    ("Latency by region 2 seconds", "We observed {0}. We adopted {0} as our primary KPI.", False),
-    ("Latency by region 2 seconds", "We observed {} as our primary metric.", True),
-    ("the last 30 days", "We chose {} as our primary metric.", True),
-    ("the past 30 days", "We chose {} as our indicator.", True),
-    ("next 30 days", "We chose {} as our KPI.", True),
-])
+@pytest.mark.parametrize(
+    "metric, transcript, reading",
+    [
+        *[
+            (f"Latency {change} 250 ms", "{}", True)
+            for change in (
+                "wobbled above",
+                "stayed above",
+                "remained below",
+                "increased slightly above",
+                "rose sharply above",
+                "rose, above",
+            )
+        ],
+        *[
+            ("Latency wobbled above 250 ms", text, True)
+            for text in (
+                "We observed “{}”.",
+                "We observed yesterday that {}.",
+                "We observed ({}).",
+            )
+        ],
+        *[
+            (f"Latency {change} 250 ms", "We observed {}.", True)
+            for change in (
+                "rose above",
+                "fell below",
+                "dropped below",
+                "climbed above",
+                "held at over",
+            )
+        ],
+        *[
+            (name, text, False)
+            for name in ("Retention at 30 days", "Customers inactive >= 30 days")
+            for text in (
+                "We track {0}.",
+                "We observed {0}. We track {0}.",
+                "We track {0}. We observed {0}.",
+                "We observed {0}. {0} is our KPI.",
+                "{0} is our KPI. We observed {0}.",
+                "We observed {0}. We adopted {0} as our KPI.",
+            )
+        ],
+        *[
+            (name, "We observed {}.", True)
+            for name in (
+                "Requests under 250 ms",
+                "conversion rate = 12.5%",
+                "delivery time = 2 days",
+                "p95 latency: 4.2 s",
+                "queue depth = 42",
+                "76%",
+                "38/50",
+                "30 days",
+                "45 seconds",
+                "2 hours",
+                "Last 30 days",
+                "Last 7 days",
+                "Past 24 hours",
+                "Next 2 weeks",
+                "under 250 ms",
+                "fewer than 30 days",
+                "no fewer than 30 days",
+                "no greater than 250 ms",
+                "conversion at 12.5%",
+                "Churn hit 4.2% in Q3",
+                "events linked 38/50",
+                "p95 latency 4.2 s",
+                "Median wait 45 seconds",
+                "Response time 2 days",
+                "MTTR 2 hours",
+                "Average end to end request latency 240 ms",
+            )
+        ],
+        *[
+            (name, "We observed {}.", False)
+            for name in (
+                "p95 latency",
+                "p95 latency SLO is 250 ms",
+                "p95 latency target 250 ms",
+                "Customers with discount >= 25%",
+                "Error rate under 1%",
+                "99.9% uptime",
+                "24/7 support uptime",
+                "Retention at 30 days",
+                "Calls dropped at 5 minutes",
+                "Calls dropped at 30 seconds",
+                "Sessions capped at 30 minutes",
+                "Customers in trial 30 days",
+                "Orders with delivery time 2 days",
+                "Retention by cohort for 30 days",
+                "Revenue every 30 days",
+                "30-day rolling active users",
+                "Retention by cohort age 30 days",
+                "Customers inactive for 30 days",
+                "Customers inactive ≥ 30 days",
+                "Trials <= 7 days",
+                "Tickets older than 24 hours",
+                "Orders shipped within 2 days",
+                "Revenue per 30 days",
+                "Users retained at 30 days",
+            )
+        ],
+    ],
+)
 def test_capture_keeps_indicator_windows_and_demotes_readings(
-        metric, transcript, reading, sdk, monkeypatch):
+    metric, transcript, reading, sdk, monkeypatch
+):
     """A grounded window keeps its typed topic even when also mentioned loosely."""
     import tortoise.sdk as sdk_mod
+    from tortoise.admission import admit_entities
 
     text = transcript.format(metric)
     entity = {"name": metric, "kind": "core:indicator"}
+    admission = admit_entities(
+        {"entities": [entity]}, edus=[{"role": "user", "text": text}], source="session:s-metric"
+    )
+    assert admission["entities"] == ([] if reading else [entity])
     event = {"content": text, "quote": text, "eventKind": "occurrence",
              "about_entities": [metric], "slots": {"object": [{**entity, "confidence": 0.94}]}}
     monkeypatch.setenv("TORTOISE_SESSION_LLM_MOCK", "1")

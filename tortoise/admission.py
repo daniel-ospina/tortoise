@@ -868,101 +868,52 @@ _SESSION_PLACEHOLDERS = frozenset({
 # A duration can define a metric's window or report its value. Classify the
 # syntax around the value independently of the vocabulary of metric names.
 _QUANTITY = r"[+-]?\d+(?:\.\d+)?"
-_SUB_MINUTE_UNIT = r"(?:ms|us|ns|s|sec|seconds?)"
-_DURATION_UNIT = rf"(?:{_SUB_MINUTE_UNIT}|minutes?|hours?|days?|weeks?|months?|years?)"
+_DURATION_UNIT = r"(?:ms|us|ns|s|sec|seconds?|minutes?|hours?|days?|weeks?|months?|years?)"
 _RATE_UNIT = r"(?:%|/\s*\d+)"
 _READING_UNIT = rf"(?:{_RATE_UNIT}|{_DURATION_UNIT})"
 _COMPARISON = (
     r"(?:[<>]=?|[≤≥]|\b(?:under|over|above|below|(?:no )?(?:less|more|greater|fewer) than|"
     r"at (?:least|most))\b)"
 )
-_READING_PREDICATE = re.compile(
-    r"\b(?:hit|reached|measured|exceeded|averaged|totaled|"
-    r"(?:rose|fell|dropped|grew|increased|decreased|climbed|jumped|spiked|plunged|"
-    r"surged|dipped|slipped|shrank|expanded|widened|narrowed|moved|shifted|accelerated|"
-    r"slowed|improved|degraded|worsened|lengthened|shortened|changed|varied|fluctuated|"
-    rf"went (?:up|down)) (?:(?:to|by)\b|(?={_COMPARISON}))|"
-    r"(?:peaked|came in|measured|landed|settled|spiked|clocked|averaged|stood|"
-    r"sat|ran|rose|fell|topped out|bottomed out|"
-    r"stabilized|remained|hovered|plateaued|stayed|leveled off|dipped|surged|"
-    r"bounced|flatlined|climbed|jumped|plunged|slipped|drifted|floated) at\b)"
-    rf"\s*(?:{_COMPARISON}\s*)?{_QUANTITY}\s*{_READING_UNIT}(?=\s|$)"
-)
-_INDICATOR_READING = re.compile(
-    rf"(?:^|(?<![<>])[=:]\s*){_QUANTITY}(?:\s*{_READING_UNIT})?$"
-    rf"|\s{_QUANTITY}\s*{_RATE_UNIT}$"
-)
-_TRAILING_DURATION = re.compile(rf"(?<!\w){_QUANTITY}\s*(?P<unit>{_DURATION_UNIT})$")
-_THRESHOLD = re.compile(rf"{_COMPARISON}\s*{_QUANTITY}\s*{_READING_UNIT}$")
-_OBSERVATION_PREFIX = re.compile(
-    r"\b(?:observed|measured|recorded|reported|saw|see|noted|found|logged|showed|"
-    r"detected|noticed|spotted|witnessed|experienced)\b"
-    r"(?: at)?(?: that)?(?: (?:the following|an?|the))?(?: ?[:,\-] ?| )$"
-)
-_DEFINITION_SUFFIX = re.compile(r" as (?:\w+ )*(?:metric|indicator|kpi)\b")
+_TRAILING_DURATION = re.compile(rf"(?<!\w){_QUANTITY}\s*{_DURATION_UNIT}$")
 _WINDOW_QUALIFIER = re.compile(
     r"\b(?:with|by|for|per|every|at|of|in|over|under|within|after|before|since|"
     r"between|above|below|than)\b"
 )
 
 
-def _indicator_mentions(norm: str, doc: str) -> tuple[bool, bool]:
-    # Only a separate mention can define a metric that was also observed.
-    mention = rf"(?<!\w){re.escape(norm)}(?!\w)"
-    observed = defined = False
-    for match in re.finditer(mention, doc):
-        if _OBSERVATION_PREFIX.search(doc, 0, match.start()):
-            observed = True
-            continue
-        if _DEFINITION_SUFFIX.match(doc, match.end()):
-            defined = True
-    return observed, defined
+def _is_indicator_reading(norm: str, index: RawSourceIndex) -> bool:
+    if re.search(rf"(?<![<>])[=:]\s*{_QUANTITY}(?:\s*{_READING_UNIT})?$", norm):
+        return True
+    if re.fullmatch(
+        rf"{_QUANTITY}(?:\s*{_READING_UNIT})?"
+        rf"|(?:the )?(?:last|past|next)\s+{_QUANTITY}\s+{_DURATION_UNIT}"
+        rf"|{_COMPARISON}\s*{_QUANTITY}\s*{_READING_UNIT}",
+        norm,
+    ):
+        return True
 
+    for match in re.finditer(rf"(?<!\w){_QUANTITY}\s*{_RATE_UNIT}(?!\w)", norm):
+        prefix = norm[: match.start()].strip()
+        if any(c.isalpha() for c in prefix) and not re.search(rf"{_COMPARISON}$", prefix):
+            return True
 
-def _indicator_shape(norm: str, index: RawSourceIndex) -> str | None:
-    if _READING_PREDICATE.search(norm):
-        return "reading"
-    # Match the whole comparison before inspecting its subject (including "no").
-    threshold = _THRESHOLD.search(norm)
-    if threshold:
-        subject = norm[:threshold.start()].strip()
-        if not any(c.isalpha() for c in subject) or re.search(r"\b(?:to|by|at)$", subject):
-            return "reading"
-        observed, defined = _indicator_mentions(norm, index["doc"])
-        return "reading" if observed and not defined else "window"
-    if _INDICATOR_READING.search(norm):
-        return "reading"
     duration = _TRAILING_DURATION.search(norm)
     if not duration:
-        return None
-    label = norm[:duration.start()].strip()
-    if not label or re.fullmatch(r"(?:the )?(?:last|past|next)", label):
-        return "reading"
-
-    qualifiers = list(_WINDOW_QUALIFIER.finditer(label))
-    trailing = qualifiers[-1] if qualifiers and qualifiers[-1].end() == len(label) else None
-    if trailing and not trailing.start():
-        return "reading"
-    trailing_value = trailing is not None and trailing.group() in {"at", "by"}
-    if trailing and not trailing_value:
-        return "window"
-    grouped = any(q.group() in {"with", "by", "between"} for q in qualifiers)
-    observed, defined = _indicator_mentions(norm, index["doc"])
-    if defined:
-        return "window"
-    if trailing_value:
-        if observed or re.fullmatch(_SUB_MINUTE_UNIT, duration["unit"]):
-            return "reading"
-        return "window"
-    if grouped:
-        return "reading" if observed else None
-
+        return False
+    label = norm[: duration.start()].strip()
+    if not label:
+        return True
+    if _WINDOW_QUALIFIER.search(label) or re.search(_COMPARISON, label):
+        return False
     # Ground an omitted qualifier to the same mention.
-    if norm not in index["doc"] and re.search(
+    return not (
+        norm not in index["doc"]
+        and re.search(
             rf"\b{re.escape(label)} (?:{_WINDOW_QUALIFIER.pattern}|{_COMPARISON}) {re.escape(duration.group())}\b",
-            index["doc"]):
-        return "window"
-    return "reading"
+            index["doc"],
+        )
+    )
 
 
 def is_claim_shaped_entity_name(name: object) -> bool:
@@ -1928,6 +1879,10 @@ def admission_test(
                 demoted_entities.append((entity, UNGROUNDED_ENTITY, reason))
                 stats["ungrounded_entity"] += 1
                 continue
+            if is_minutiae_entity(name):
+                demoted_entities.append((entity, STANDALONE_MINUTIAE, "bare operational telemetry"))
+                stats["minutiae_entity"] += 1
+                continue
             # The claim-shape gate lives inside the grounding block so the
             # documented `edus is None` back-compat contract (kind-only
             # admission) is preserved; `edus` is always supplied on the real
@@ -1944,18 +1899,6 @@ def admission_test(
             else:
                 _is_pack_kind = (_full_kind not in _core_kinds
                                  and _local_kind not in _core_kinds)
-            shape = None
-            if not _is_pack_kind and _local_kind == "indicator":
-                shape = _indicator_shape(_norm_grounding_text(name), index)
-            # A threshold like "Requests under 250 ms" carries the same unit
-            # signal as telemetry. Keep all other telemetry checks.
-            if is_minutiae_entity(name) and not (
-                    shape == "window"
-                    and _minutiae_signals(_norm_grounding_text(name)) == {"bare_metric_unit"}):
-                demoted_entities.append((entity, STANDALONE_MINUTIAE,
-                                         "bare operational telemetry"))
-                stats["minutiae_entity"] += 1
-                continue
             if (not _is_pack_kind and (source or "").startswith("session:")
                     and " ".join(str(name).casefold().split()) in _SESSION_PLACEHOLDERS):
                 from tortoise.kind_layers import declares_subject
@@ -1965,8 +1908,25 @@ def admission_test(
                                              "generic session participant"))
                     stats["session_placeholder"] += 1
                     continue
+            # Check the label of a durable duration target, excluding its
+            # optional copula and value ("p95 latency SLO is 250 ms").
+            if (
+                not _is_pack_kind
+                and _local_kind == "indicator"
+                and _DURABLE_SUBJECT_RE.search(_norm_grounding_text(name))
+            ):
+                name = re.sub(
+                    rf"(?i)(\b(?:target|slo|sla))(?:\s+is)?\s+{_QUANTITY}\s*{_DURATION_UNIT}$",
+                    r"\1",
+                    name,
+                )
             if not _is_pack_kind and (
-                    is_claim_shaped_entity_name(name) or shape == "reading"):
+                is_claim_shaped_entity_name(name)
+                or (
+                    _local_kind == "indicator"
+                    and _is_indicator_reading(_norm_grounding_text(name), index)
+                )
+            ):
                 demoted_entities.append((entity, CLAIM_SHAPED_ENTITY,
                                          "claim-shaped entity name"))
                 stats["claim_shaped_entity"] += 1
