@@ -268,3 +268,9 @@ def test_lock_and_mirror_ignored_when_sweep_disabled(monkeypatch):
     assert cfg.enabled is False
     assert cfg.lock_enabled is False
     assert cfg.mirror_enabled is False
+
+
+def test_negative_backup_byte_budget_is_rejected(monkeypatch):
+    monkeypatch.setattr(os, "environ", {**_good_env(), "BACKUP_SIZE_GUARD_MAX_BYTES": "-1"})
+    with pytest.raises(ValueError, match="BACKUP_SIZE_GUARD_MAX_BYTES"):
+        load_config()

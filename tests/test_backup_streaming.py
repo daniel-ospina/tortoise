@@ -5,6 +5,7 @@ import hashlib
 import io
 import os
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -223,8 +224,6 @@ class _GeneratedGraph:
         self.property = Property
 
     def query(self, query, params=None):
-        from types import SimpleNamespace
-
         if query == hb._COUNT_DATA_NODES_QUERY:
             rows = [[self.count]]
         elif query == hb._COUNT_ALL_EDGES_QUERY:
@@ -243,6 +242,9 @@ class _GeneratedGraph:
                 rows = [[i, ["Point"], {"id": self.property(i)}] for i in ids]
             else:
                 rows = [[i, i + 1, "IMPL", {"value": self.property(i)}, i] for i in ids]
+        elif "id(n) IN $ids" in query:
+            assert len(params["ids"]) <= hb._EMBED_BATCH
+            rows = [[i, ["Point"], {"id": str(i)}] for i in params["ids"]]
         elif "GraphEventMeta" in query:
             rows = []
         else:
@@ -253,7 +255,6 @@ class _GeneratedGraph:
 def test_large_graph_streams_through_verified_storage(tmp_path, monkeypatch):
     import gzip
     import shutil
-    from types import SimpleNamespace
 
     class DiskStore(hb.MemoryStorage):
         def upload_file(self, key, path, content_type=None):
@@ -298,8 +299,6 @@ def test_large_graph_streams_through_verified_storage(tmp_path, monkeypatch):
 
 
 def test_graph_staging_refuses_exhaustion_before_upload(monkeypatch):
-    from types import SimpleNamespace
-
     graph = _GeneratedGraph(20)
     store = hb.MemoryStorage()
     proj = SimpleNamespace(g=graph)
@@ -311,3 +310,79 @@ def test_graph_staging_refuses_exhaustion_before_upload(monkeypatch):
     with pytest.raises(hb.BackupSizeExceeded, match="disk space"):
         hb.create_backup(proj, None, store, org_id="small", key=_KEY)
     assert store.list("") == []
+
+
+@pytest.mark.parametrize("page", [hb._DUMP_NODE_PAGE_QUERY, hb._DUMP_EDGE_PAGE_QUERY])
+@pytest.mark.parametrize("second", [1, 0], ids=["duplicate", "regression"])
+def test_unordered_graph_page_refuses_publication(page, second):
+    class Unordered(_GeneratedGraph):
+        def query(self, query, params=None):
+            result = super().query(query, params)
+            if query == page:
+                column = 0 if page == hb._DUMP_NODE_PAGE_QUERY else 4
+                result.result_set[0][column] = 1
+                result.result_set[1][column] = second
+            return result
+
+    store = hb.MemoryStorage()
+    with pytest.raises(ValueError, match="ID order"):
+        hb.create_backup(SimpleNamespace(g=Unordered(20)), None, store, org_id="order", key=_KEY)
+    assert not store.list("")
+
+
+@pytest.mark.parametrize("field", ["id", "eventId", "url", "name"])
+def test_reused_endpoint_refuses_publication(field):
+    class Reused(_GeneratedGraph):
+        def query(self, query, params=None):
+            result = super().query(query, params)
+            if query == hb._DUMP_NODE_PAGE_QUERY:
+                result.result_set[0][2] = {field: "A"}
+            elif "id(n) IN $ids" in query:
+                # The edge now belongs to C -> B, using A's old internal ID.
+                assert params["ids"] == [0, 1]
+                result.result_set[0][2] = {field: "C"}
+            return result
+
+    store = hb.MemoryStorage()
+    with pytest.raises(hb.BackupIncompleteError, match="concurrent node ID reuse"):
+        hb.create_backup(SimpleNamespace(g=Reused(10)), None, store, org_id="reuse", key=_KEY)
+    assert not store.list("")
+
+
+def test_ambiguous_dump_upload_rolls_back():
+    class TimeoutStore(hb.MemoryStorage):
+        def upload_file(self, key, path, content_type=None):
+            super().upload_file(key, path, content_type)
+            assert self.download(key)
+            raise TimeoutError("lost acknowledgement")
+
+    store = TimeoutStore()
+    with pytest.raises(TimeoutError, match="lost acknowledgement"):
+        hb.create_backup(
+            SimpleNamespace(g=_GeneratedGraph(10)), None, store, org_id="late", key=_KEY
+        )
+    assert not store.list("")
+
+
+def test_endpoint_check_tolerates_telemetry_but_refuses_a_truncated_read():
+    class Changing(_GeneratedGraph):
+        truncated = False
+
+        def query(self, query, params=None):
+            if "id(n) = $id" in query:
+                return SimpleNamespace(result_set=[[1]])
+            result = super().query(query, params)
+            if query == hb._DUMP_NODE_PAGE_QUERY:
+                result.result_set[0][2] = {"name": "A", "accessCount": 1}
+            elif "id(n) IN $ids" in query:
+                result.result_set[0][2] = {"name": "A", "accessCount": 2, "embedding": [0.5]}
+                result.result_set[1][2]["content"] = "revised"
+                if self.truncated:
+                    result.result_set.pop()
+            return result
+
+    graph = Changing(10)
+    assert hb.dump_graph(graph)["edge_count"] == 1
+    graph.truncated = True
+    with pytest.raises(hb.BackupIncompleteError, match="incomplete endpoint"):
+        hb.dump_graph(graph)

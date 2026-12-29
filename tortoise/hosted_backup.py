@@ -902,6 +902,10 @@ def dump_graph(g, graph_name: str | None = None) -> dict:
     return {**meta, "nodes": nodes, "edges": edges}
 
 
+class BackupIncompleteError(ValueError):
+    """A graph read cannot safely be published."""
+
+
 class BackupSizeExceeded(RuntimeError):
     """Local staging space or the operator's byte budget was exhausted."""
 
@@ -912,13 +916,53 @@ def _check_space(directory: Path, required: int = 0) -> None:
         raise BackupSizeExceeded("insufficient temporary disk space for graph backup")
 
 
+_ENDPOINT_QUERY = "MATCH (n) WHERE id(n) IN $ids RETURN id(n), labels(n), properties(n)"
+_VOLATILE_NODE_PROPS = {
+    "embedding",
+    "updatedAt",
+    "updated_at",
+    "lastSeen",
+    "lastDreamedAt",
+    "last_used_at",
+    "accessCount",
+    "lastAccessedAt",
+    "retrievalCount",
+    "lastRetrievedAt",
+}
+
+
+def _node_fingerprint(node: dict) -> str:
+    props = node["props"]
+    identity = {k: props[k] for k in ("id", "eventId", "url") if props.get(k)}
+    if not identity:
+        identity = {k: v for k, v in props.items() if k not in _VOLATILE_NODE_PROPS}
+    payload = json.dumps([sorted(node["labels"]), identity], sort_keys=True)
+    return hashlib.sha256(payload.encode()).hexdigest()
+
+
+def _verify_endpoints(g, index) -> None:
+    # FalkorDB can reuse a deleted node's internal ID without changing counts.
+    refs = index.execute("SELECT id, fp FROM ids WHERE included = 1 AND referenced = 1 ORDER BY id")
+    while batch := refs.fetchmany(_EMBED_BATCH):
+        expected = dict(batch)
+        for row in g.query(_ENDPOINT_QUERY, params={"ids": list(expected)}).result_set:
+            node = _dump_node(*row)
+            if _node_fingerprint(node) != expected.pop(node["dump_id"], None):
+                raise BackupIncompleteError("concurrent node ID reuse detected during graph dump")
+        if _first_live_node_id(g, set(expected)) is not None:
+            raise BackupIncompleteError("incomplete endpoint identity read during graph dump")
+
+
 def _read_graph(g, graph_name, index, emit_node, emit_edge, *, directory=None) -> dict:
     """Share reconciliation and completeness checks across both dump sinks."""
     from tortoise.hosted_api import _is_export_skip_node
 
     # Only the current query page lives in Python. NULL denotes an endpoint
     # awaiting reconciliation, 0 a skipped marker, and 1 an exported node.
-    index.execute("CREATE TABLE ids (id INTEGER PRIMARY KEY, included INTEGER)")
+    index.execute(
+        "CREATE TABLE ids (id INTEGER PRIMARY KEY, included INTEGER, "
+        "referenced INTEGER DEFAULT 0, fp TEXT)"
+    )
     index.execute("CREATE TABLE edges (src INTEGER, dst INTEGER, body TEXT)")
     node_count = excluded = read_edges = edge_count = 0
 
@@ -926,7 +970,11 @@ def _read_graph(g, graph_name, index, emit_node, emit_edge, *, directory=None) -
         nonlocal node_count, excluded
         node = _dump_node(internal_id, labels, props)
         include = not _is_export_skip_node(node["labels"], node["props"])
-        index.execute("INSERT OR REPLACE INTO ids VALUES (?, ?)", (node["dump_id"], include))
+        index.execute(
+            "INSERT INTO ids(id, included, fp) VALUES (?, ?, ?) "
+            "ON CONFLICT(id) DO UPDATE SET included = excluded.included, fp = excluded.fp",
+            (node["dump_id"], include, _node_fingerprint(node) if include else None),
+        )
         if include:
             emit_node(node)
             node_count += 1
@@ -969,7 +1017,10 @@ def _read_graph(g, graph_name, index, emit_node, emit_edge, *, directory=None) -
 
     for src, dst, rtype, props, _rid in _paged_rows(g, _DUMP_EDGE_PAGE_QUERY, 4):
         s, d = int(src), int(dst)
-        index.executemany("INSERT OR IGNORE INTO ids(id) VALUES (?)", [(s,), (d,)])
+        index.executemany(
+            "INSERT INTO ids(id, referenced) VALUES (?, 1) ON CONFLICT(id) DO UPDATE SET referenced = 1",
+            [(s,), (d,)],
+        )
         index.execute(
             "INSERT INTO edges VALUES (?, ?, ?)",
             (s, d, json.dumps([str(rtype), dict(props or {})])),
@@ -991,7 +1042,7 @@ def _read_graph(g, graph_name, index, emit_node, emit_edge, *, directory=None) -
         cursor = chunk[-1] + 1
         unresolved = set(chunk)
         for internal_id, labels, props in g.query(
-            "MATCH (n) WHERE id(n) IN $ids RETURN id(n), labels(n), properties(n)",
+            _ENDPOINT_QUERY,
             params={"ids": chunk},
         ).result_set:
             if int(internal_id) in unresolved:
@@ -1018,6 +1069,7 @@ def _read_graph(g, graph_name, index, emit_node, emit_edge, *, directory=None) -
                 "the backup (a torn read must never look green)."
             )
 
+    _verify_endpoints(g, index)
     dropped_skipped = dropped_stale = 0
     for s, d, body, src_ok, dst_ok in index.execute(
         "SELECT e.src, e.dst, e.body, a.included, b.included FROM edges e "
@@ -2798,14 +2850,40 @@ def verify_bucket_lock(
     }
 
 
-def _copy_dump(storage, target, src: str, dst: str) -> str:
+def _upload_dump(storage, key: str, path: Path) -> None:
+    try:
+        storage_upload_from_path(storage, key, path)
+    except Exception:
+        # The server may have persisted the object before the response was lost.
+        with contextlib.suppress(Exception):
+            storage.delete(key)
+        raise
+
+
+def _copy_dump(
+    storage,
+    target,
+    src: str,
+    dst: str,
+    *,
+    expected_sha256: str | None = None,
+    expected_size: int | None = None,
+) -> tuple[int, str]:
     with tempfile.TemporaryDirectory() as tmp:
         path = Path(tmp) / "dump.enc"
         storage_download_to_path(storage, src, path)
         with path.open("rb") as data:
             digest = hashlib.file_digest(data, "sha256").hexdigest()
-        storage_upload_from_path(target, dst, path)
-        return digest
+        size = path.stat().st_size
+        if (expected_sha256 is not None and digest != expected_sha256) or (
+            expected_size is not None and size != expected_size
+        ):
+            raise ValueError(f"source dump mismatch for {src}")
+        if expected_sha256 is None:
+            storage_upload_from_path(target, dst, path)
+        else:
+            _upload_dump(target, dst, path)
+        return size, digest
 
 
 def mirror_backup(storage, mirror, backup_id: str) -> dict:
@@ -3086,7 +3164,7 @@ def create_backup(
         with tempfile.TemporaryDirectory() as tmp:
             directory = Path(tmp)
             dump, facts = _stage_graph(proj.g, graph_name, directory, key, max_bytes)
-            storage_upload_from_path(storage, dump_key, directory / "dump.enc")
+            _upload_dump(storage, dump_key, directory / "dump.enc")
     except sqlite3.Error as exc:
         if getattr(exc, "sqlite_errorcode", None) == sqlite3.SQLITE_FULL:
             raise BackupSizeExceeded("graph backup index exhausted temporary disk") from exc

@@ -401,6 +401,10 @@ def _load_from_env() -> BackupConfig:
 
     gh_repo = os.environ.get("GH_REPO", "").strip() or _DEFAULT_GH_REPO
 
+    max_bytes = _env_int("BACKUP_SIZE_GUARD_MAX_BYTES", 0)
+    if max_bytes < 0:
+        raise ValueError("BACKUP_SIZE_GUARD_MAX_BYTES must be non-negative")
+
     return BackupConfig(
         enabled=True,
         backup_key=backup_key,
@@ -420,7 +424,7 @@ def _load_from_env() -> BackupConfig:
         watcher_poll_seconds=_env_int("BACKUP_WATCHER_POLL_SECONDS", 600),
         driver_down_threshold_min=_env_int("BACKUP_DRIVER_DOWN_THRESHOLD_MIN", 240),
         watcher_grace_min=_env_int("BACKUP_WATCHER_GRACE_MIN", 120),
-        size_guard_max_bytes=_env_int("BACKUP_SIZE_GUARD_MAX_BYTES", 0),
+        size_guard_max_bytes=max_bytes,
         retention_hourly=_env_int("BACKUP_RETENTION_HOURLY", 24),
         retention_daily=_env_int("BACKUP_RETENTION_DAILY", 7),
         retention_weekly=_env_int("BACKUP_RETENTION_WEEKLY", 4),

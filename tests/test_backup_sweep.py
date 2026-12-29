@@ -7236,3 +7236,46 @@ def test_mid_dump_recovery_promotes_quarantine_archive_to_backups(
     assert ledger["self_key"].startswith(f"backups/{bid}/")
     assert all(o["key"].startswith(f"backups/{bid}/") for o in ledger["objects"])
     assert not any(bid in k for k in store.list(f"quarantine/{org}/default/"))
+
+
+@pytest.mark.parametrize("fault", ["short", "manifest", "bytes", "sha256", "readback", None])
+def test_quarantine_promotion_checks_original_dump(fault):
+    source = "quarantine/team/run/dump.enc"
+
+    uploads = []
+
+    class Store(MemoryStorage):
+        def upload_file(self, key, path, content_type=None):
+            uploads.append(key)
+            super().upload_file(key, path, content_type)
+
+        def download_to_file(self, key, path):
+            super().download_to_file(key, path)
+            if (fault == "short" and key == source) or (fault == "readback" and key != source):
+                os.truncate(path, len(blob) - 1)
+
+    store = Store()
+    blob = b"intact encrypted archive"
+    digest = hashlib.sha256(blob).hexdigest()
+    store.upload(source, blob)
+    manifest = {"sha256": "bad" if fault == "manifest" else digest}
+    store.upload("quarantine/team/run/manifest.json", json.dumps(manifest).encode())
+    if fault != "short":  # Pre-ledger archives still have a manifest.
+        entry = {
+            "key": source,
+            "bytes": 1 if fault == "bytes" else len(blob),
+            "sha256": "bad" if fault == "sha256" else digest,
+        }
+        store.upload("quarantine/team/run/ledger.json", json.dumps({"objects": [entry]}).encode())
+    before = {key: store.download(key) for key in store.list("")}
+    moved = backup_sweep._move_backup_prefix(
+        store, "team/run", src_prefix="quarantine", dst_prefix="backups"
+    )
+    if fault:
+        assert not moved
+        if fault != "readback":
+            assert not uploads
+        assert {key: store.download(key) for key in store.list("")} == before
+    else:
+        assert moved and not store.list("quarantine/")
+        assert store.download("backups/team/run/dump.enc") == blob

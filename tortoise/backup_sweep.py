@@ -100,7 +100,7 @@ from types import SimpleNamespace
 from typing import Any, Callable  # noqa: UP035
 
 from .backup_config import BackupConfig
-from .backup_ledger import BACKUP_OBJECT_SUFFIXES, LEDGER_SUFFIX, object_digest
+from .backup_ledger import BACKUP_OBJECT_SUFFIXES, LEDGER_SUFFIX, MANIFEST_SUFFIX, object_digest
 from .graph_storage import (
     _failed_reading,
     _is_missing_graph_reading,
@@ -1950,7 +1950,10 @@ def _move_backup_prefix(storage, backup_id: str, *,
     """
     if not backup_id:
         return False
-    copied: list[tuple[str, bytes]] = []
+    copied: dict[str, bytes] = {}
+    dump_src = f"{src_prefix}/{backup_id}/{BACKUP_OBJECT_SUFFIXES[0]}"
+    dump_dst = f"{dst_prefix}/{backup_id}/{BACKUP_OBJECT_SUFFIXES[0]}"
+    expected_size = None
     try:
         for suffix in BACKUP_OBJECT_SUFFIXES[1:]:
             src = f"{src_prefix}/{backup_id}/{suffix}"
@@ -1964,24 +1967,38 @@ def _move_backup_prefix(storage, backup_id: str, *,
                     "leaving %s in %s/", src_prefix, dst_prefix, src,
                     backup_id, src_prefix)
                 return False
-            if suffix == LEDGER_SUFFIX:
-                data = _rewrite_ledger_prefix(
-                    data, backup_id,
-                    src_prefix=src_prefix, dst_prefix=dst_prefix)
-            copied.append((suffix, data))
+            copied[suffix] = data
+        expected_sha256 = json.loads(copied[MANIFEST_SUFFIX])["sha256"]
+        if not isinstance(expected_sha256, str):
+            raise ValueError("invalid manifest dump digest")
+        if LEDGER_SUFFIX in copied:
+            data = copied[LEDGER_SUFFIX]
+            entries = json.loads(data)["objects"]
+            (dump,) = [entry for entry in entries if entry["key"] == dump_src]
+            expected_size = dump["bytes"]
+            if type(expected_size) is not int or dump["sha256"] != expected_sha256:
+                raise ValueError("invalid dump ledger entry")
+            copied[LEDGER_SUFFIX] = _rewrite_ledger_prefix(
+                data, backup_id, src_prefix=src_prefix, dst_prefix=dst_prefix
+            )
         uploaded: list[str] = []
         try:
-            dump_src = f"{src_prefix}/{backup_id}/{BACKUP_OBJECT_SUFFIXES[0]}"
-            dump_dst = f"{dst_prefix}/{backup_id}/{BACKUP_OBJECT_SUFFIXES[0]}"
-            digest = _copy_dump(storage, storage, dump_src, dump_dst)
+            size, _ = _copy_dump(
+                storage,
+                storage,
+                dump_src,
+                dump_dst,
+                expected_sha256=expected_sha256,
+                expected_size=expected_size,
+            )
             uploaded.append(dump_dst)
-            for suffix, data in copied:
+            for suffix, data in copied.items():
                 dst = f"{dst_prefix}/{backup_id}/{suffix}"
-                storage.upload(dst, data, content_type="application/json")
                 uploaded.append(dst)
-            if object_digest(storage, dump_dst)[1] != digest:
+                storage.upload(dst, data, content_type="application/json")
+            if object_digest(storage, dump_dst) != (size, expected_sha256):
                 raise ValueError(f"move read-back mismatch for {dump_dst}")
-            for suffix, data in copied:
+            for suffix, data in copied.items():
                 dst = f"{dst_prefix}/{backup_id}/{suffix}"
                 if storage.download(dst) != data:
                     raise ValueError(f"move read-back mismatch for {dst}")
