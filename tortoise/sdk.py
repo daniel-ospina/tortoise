@@ -23803,7 +23803,9 @@ class TortoiseSDK:
 
         seed_keys = {str(s) for s in seed_ids if isinstance(s, str) and s}
         seed_canonical = set()
-        for s in seed_keys:
+        # #16404: sorted, so the overlay's node map is a function of the seeds
+        # alone rather than of PYTHONHASHSEED's set order.
+        for s in sorted(seed_keys):
             _expose(s)
             ck, _lbl, _props = _lookup(s)
             if ck is not None:
@@ -23868,7 +23870,13 @@ class TortoiseSDK:
             ck, lbl, props = _lookup(oid)
             if lbl == "Point" and _is_operator_props(props):
                 op_ids_resolved.add(oid)
-        op_edges: dict[str, list[dict]] = {oid: [] for oid in op_ids_resolved}
+        # #16404: `op_ids_resolved` is a SET, and the insertion order of the
+        # dicts below reaches the EP scenario as the message-sum order — which
+        # made the hydrated ranking move with PYTHONHASHSEED while its
+        # FalkorDB-resident twin stood still. Sort at the boundary so the
+        # overlay is a function of the record alone.
+        op_edges: dict[str, list[dict]] = {
+            oid: [] for oid in sorted(op_ids_resolved)}
         op_edge_seen: set[tuple] = set()
         for r in relations:
             if r.get("rel") not in ("IMPL", "NAND"):
@@ -23890,7 +23898,8 @@ class TortoiseSDK:
                 "tgt": tgt, "idx": idx, "rel": r.get("rel"),
             })
 
-        mit_edges: dict[str, list[str]] = {oid: [] for oid in op_ids_resolved}
+        mit_edges: dict[str, list[str]] = {
+            oid: [] for oid in sorted(op_ids_resolved)}
         for r in relations:
             if r.get("rel") != "mitigated_by":
                 continue
@@ -23905,7 +23914,7 @@ class TortoiseSDK:
             _expose(tgt)
 
         operators: dict[str, dict] = {}
-        for oid in op_ids_resolved:
+        for oid in sorted(op_ids_resolved):
             ck, lbl, props = _lookup(oid)
             if not isinstance(props, dict):
                 continue

@@ -1945,15 +1945,19 @@ class TortoiseEP:
         a seeded shuffle, so the SAME decision must hand the shuffle the SAME
         input list whichever store answered: a FalkorDB scan order and a
         record-hydrated overlay order are not comparable, and summing messages
-        in two different orders moves the posterior by ~1e-8 (#16404's parity
-        arm measured exactly that on a mixed resident/overlay boundary). Every
-        element is str()-normalised because two factors from a hand-written
-        graph can carry non-comparable ids; two factors whose keys are equal
-        are byte-identical rows, so a tie is order-neutral.
+        in two different orders moved the posterior by ~4e-9 (#16404's parity
+        arm measured exactly that on a mixed resident/overlay boundary).
+
+        Every element is a type-tagged repr — the same trick `scope_key` uses
+        (see its comment) — so a mixed-type id (`1` vs `"1"`) cannot collide
+        and leave the tie to fall back on the store's own order, and two keys
+        that compare equal are the same row twice.
         """
         op_id, op_type, input_ids, weight, label, direction = factor
-        return (str(op_id), tuple(str(i) for i in input_ids), str(op_type),
-                float(weight), str(label), str(direction))
+        def tag(value):
+            return f"{type(value).__name__}:{value!r}"
+        return (tag(op_id), tuple(tag(i) for i in input_ids), tag(op_type),
+                float(weight), tag(label), tag(direction))
 
     def _prepare_factors(self, factors: list[tuple]) -> tuple[list, list]:
         """Clear disabled factors before any neighbour reads a cached message.
@@ -4635,7 +4639,7 @@ class TortoiseEP:
             regular_factors, me_factors = self._prepare_factors(factors)
             # #16404: canonical order BEFORE the seeded shuffle. The shuffle's
             # permutation has to be a function of the seed alone; when it also
-            # inherited the store's row order, the same decision ranked ~1e-8
+            # inherited the store's row order, the same decision ranked ~4e-9
             # apart on the record-hydrated arm and its FalkorDB twin — the
             # float sum moved because the message order did.
             regular_factors = sorted(regular_factors,
