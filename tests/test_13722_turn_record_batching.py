@@ -519,6 +519,25 @@ def test_slow_singleton_leaves_only_remaining_budget_for_next_insert(monkeypatch
     assert conn.executed[-1] == ("SELECT set_config('statement_timeout', %s, true)", ("9000",))
 
 
+def test_recovery_meter_declines_below_cleanup_floor(monkeypatch):
+    now = 100.0
+    monkeypatch.setattr(rp, "time", SimpleNamespace(sleep=lambda _: None, monotonic=lambda: now))
+
+    class Cursor:
+        def __init__(self):
+            self.executed = []
+
+        def execute(self, sql, params=None):
+            self.executed.append((sql, params))
+
+        def fetchone(self):
+            return ("5000",)
+
+    cur = Cursor()
+    assert rp._prepare_turn_meter(cur, now + 0.099) is False
+    assert cur.executed == []
+
+
 def test_allocation_timeout_after_singleton_keeps_allocator_failure(monkeypatch):
     from tortoise import record_allocator as ra
 
