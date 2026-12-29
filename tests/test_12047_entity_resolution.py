@@ -159,6 +159,7 @@ class TestNormalizeEntityName:
             ("hammer", None, "Hammer"),
             ("Tool", "hammer", "Hammer"),
             ("Tooling", "a hammer", "a-hammer"),
+            ("a-hammer", "a hammer", "a hammer"),
             ("Tooling", "the hammer", "the-hammer"),
         ],
     )

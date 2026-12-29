@@ -4938,6 +4938,21 @@ def test_article_key_conflicting_connections(sdk_factory, label, holder):
 
 
 @pytest.mark.parametrize("label", ["Object", "Subject"])
+def test_literal_adoption_repairs_key_before_next_declaration(sdk_factory, label):
+    _check_canonical_connections(
+        sdk_factory,
+        "idless",
+        "the the Hammer",
+        "the hammer",
+        [],
+        "the hammer",
+        "hammer",
+        True,
+        label,
+    )
+
+
+@pytest.mark.parametrize("label", ["Object", "Subject"])
 @pytest.mark.parametrize(
     "stored, canonical, declared",
     [
@@ -5025,6 +5040,24 @@ def _check_canonical_connections(
 def test_predicted_alias_ambiguity_refuses_before_writes(
     sdk_factory, label, stored, canonical, second, connections
 ):
+    _check_alias_refusal(sdk_factory, label, stored, canonical, second, connections)
+
+
+@pytest.mark.parametrize("label", ["Object", "Subject"])
+@pytest.mark.parametrize("connections", [0, 2])
+@pytest.mark.parametrize("position", [0, 1])
+@pytest.mark.parametrize("caller_id", [None, "explicit"])
+def test_caller_id_does_not_bypass_alias_validation(
+    sdk_factory, label, connections, position, caller_id
+):
+    _check_alias_refusal(
+        sdk_factory, label, "Tooling", None, "hammer", connections, position, caller_id
+    )
+
+
+def _check_alias_refusal(
+    sdk_factory, label, stored, canonical, second, connections, position=None, caller_id=None
+):
     from tortoise.exceptions import BundleValidationError
 
     sdk = sdk_factory()
@@ -5035,6 +5068,8 @@ def test_predicted_alias_ambiguity_refuses_before_writes(
             {"ref": "b", "type": label.lower(), "name": "hammer", "canonical_name": "other name"},
             {"ref": "c", "type": label.lower(), "name": second},
         ]
+        if position is not None:
+            entities[position]["id"] = caller_id
         bundle = {"entities": entities}
         if connections:
             bundle = _r13_entity_conflict_bundle(entities, to_a="b", to_b="c")

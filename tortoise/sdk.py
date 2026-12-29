@@ -51691,12 +51691,7 @@ class TortoiseSDK:
                 ref = props.pop("ref", None)
                 etype = _type_text(props.pop("type", None))
                 name = props.pop("name", None)
-                if (
-                    "id" in props
-                    or etype not in ("subject", "object")
-                    or not isinstance(name, str)
-                    or not name
-                ):
+                if etype not in ("subject", "object") or not isinstance(name, str) or not name:
                     continue
                 relayed = {}
                 try:
@@ -51735,17 +51730,19 @@ class TortoiseSDK:
                     folded_by_label.setdefault(ent_label, set()).add(folded)
                     if legacy:
                         legacy_by_label.setdefault(ent_label, set()).add(legacy)
-                parsed_entities.append({
-                    "idx": ent_idx,
-                    "ref": ref,
-                    "label": ent_label,
-                    "name": name,
-                    "folded": folded,
-                    "legacy": legacy,
-                    "write_cn": write_cn,
-                    "incoming_aliases": incoming_aliases,
-                    "is_terminal_mint": is_terminal_mint,
-                })
+                parsed_entities.append(
+                    {
+                        "idx": ent_idx,
+                        "ref": ref,
+                        "label": ent_label,
+                        "name": name,
+                        "folded": folded,
+                        "legacy": legacy,
+                        "write_cn": write_cn,
+                        "incoming_aliases": incoming_aliases,
+                        "is_terminal_mint": is_terminal_mint,
+                    }
+                )
 
             ent_by_name: dict[str, dict[str, set[tuple[str, str]]]] = {
                 "Object": {},
