@@ -83,6 +83,72 @@ class TestAuditDsnRedaction:
         assert hashlib.sha256(self._SECRET_DSN.strip().encode()).hexdigest()[:8] in rendered
 
 
+@pytest.fixture
+def clean_libpq_env(monkeypatch):
+    """Keep the developer's libpq routing settings out of mocked connections."""
+    for key in ("PGHOST", "PGHOSTADDR", "PGSERVICE", "PGSERVICEFILE"):
+        monkeypatch.delenv(key, raising=False)
+
+
+@pytest.mark.usefixtures("clean_libpq_env")
+class TestAuditPostgresTLS:
+    """#17524: enforce transport policy before handing an audit URL to libpq."""
+
+    @pytest.fixture
+    def driver(self, monkeypatch):
+        driver = mock.MagicMock()
+        monkeypatch.setattr("tortoise.audit_events.psycopg2", driver)
+        monkeypatch.setattr("tortoise.audit_events._HAS_PSYCOPG2", True)
+        return driver
+
+    @pytest.mark.parametrize("mode", [pytest.param(None, id="missing"), "disable", "allow", "prefer"])
+    def test_refusal_preserves_event(self, mode, driver, monkeypatch, tmp_path, caplog):
+        dsn = "postgresql://audit:sentinel17524@db.example.com/audit"
+        monkeypatch.setenv("TORTOISE_AUDIT_DSN", dsn + (f"?sslmode={mode}" if mode else ""))
+        monkeypatch.setenv("TORTOISE_AUDIT_FALLBACK_DIR", str(tmp_path))
+
+        AuditLogger().append("team-1", "user-1", "login")
+
+        driver.connect.assert_not_called()
+        assert "sslmode" in caplog.text
+        assert "sentinel17524" not in caplog.text
+        assert json.loads((tmp_path / "audit_fallback.jsonl").read_text())["operation"] == "login"
+
+    def test_replay_rechecks_ambient_redirect(self, driver, monkeypatch, tmp_path):
+        monkeypatch.setenv("TORTOISE_AUDIT_FALLBACK_DIR", str(tmp_path))
+        logger = AuditLogger(dsn="postgresql://localhost/audit")
+        assert logger._connect()
+        logger.close()
+        driver.connect.reset_mock()
+        fallback = tmp_path / "audit_fallback.jsonl"
+        queued = json.dumps({"id": "queued"}) + "\n"
+        fallback.write_text(queued)
+        monkeypatch.setenv("PGHOSTADDR", "203.0.113.9")
+
+        logger._replay_fallback()
+
+        driver.connect.assert_not_called()
+        assert fallback.read_text() == queued
+
+    @pytest.mark.parametrize("dsn", [
+        "postgresql://db.example.com/audit?sslmode=require",
+        "postgresql://db.example.com/audit?sslmode=verify-ca",
+        "postgres://db.example.com/audit?sslmode=verify-full",
+        "postgresql://localhost/audit",
+        "postgresql://127.0.0.1/audit?sslmode=disable",
+        "postgresql://[::1]/audit?sslmode=prefer",
+        "postgresql:///audit?host=/var/run/postgresql",
+    ])
+    def test_allowed_url_reaches_driver(self, dsn, driver):
+        assert AuditLogger(dsn=dsn)._connect()
+        driver.connect.assert_called_once_with(dsn)
+
+    def test_keyword_dsn_remains_unsupported(self, driver):
+        with pytest.raises(ValueError, match="postgresql://"):
+            AuditLogger(dsn="host=db.example.com dbname=audit sslmode=require")._connect()
+        driver.connect.assert_not_called()
+
+
 class TestAuditLoggerJSONL:
     """JSONL fallback tests (no Postgres needed)."""
 
@@ -148,6 +214,7 @@ class TestAuditLoggerJSONL:
         logger.close()
 
 
+@pytest.mark.usefixtures("clean_libpq_env")
 class TestAuditLoggerMockPostgres:
     """Tests with mocked psycopg2 to verify Postgres path is attempted."""
 

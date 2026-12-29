@@ -372,9 +372,12 @@ def test_pg_search_unavailable_declares_fallback_to_tsvector(
     assert rows == [("point_fallback", 0.5)]
     assert conn.rollbacks == 1
     assert len(opens) == 2
-    assert len(conn.cursor_obj.executed) == 2
-    assert "@@@" in conn.cursor_obj.executed[0][0]
-    assert "record_lexical_search_point" in conn.cursor_obj.executed[1][0]
+    bm25, exact, expanded = conn.cursor_obj.executed
+    assert "@@@" in bm25[0]
+    assert "record_lexical_search_point" in exact[0]
+    assert expanded[0] == exact[0]
+    assert exact[1][2] is None
+    assert set(expanded[1][2]) == {"dhow", "charter"}
     # #2952: the fallback is DECLARED, and it never claims BM25 ran.
     fallback_entries = [
         e for e in trace if e.get("reason") == rl.PG_SEARCH_UNAVAILABLE_FALLBACK

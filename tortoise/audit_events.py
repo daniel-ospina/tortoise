@@ -434,6 +434,13 @@ class AuditLogger:
             return False
 
         try:
+            from tortoise.record_writer import postgres_tls_refusal
+
+            refusal = postgres_tls_refusal(self._dsn, ambient=True)
+            if refusal is not None:
+                _logger.warning("TORTOISE_AUDIT_DSN refused: %s", refusal)
+                return False
+
             if self._conn is not None:
                 try:  # noqa: SIM105
                     self._conn.close()

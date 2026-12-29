@@ -1082,6 +1082,8 @@ def _apply_clarify_action(
         if not cand_id or not surv_id:
             raise ValueError("merge_entities payload missing candidate_id or survivor_id")
         res = sdk.approve_merge(cand_id, action="merge", target_id=surv_id)
+        if res.get("already_reviewed") or not res.get("merge_id"):
+            raise ValueError("This proposal no longer identifies a pending entity merge")
         return {"action": "merge_entities", "candidate_id": cand_id, "survivor_id": surv_id, "result": res}
 
     if kind == "spine_bridge":
@@ -1090,9 +1092,12 @@ def _apply_clarify_action(
         predicate = str(payload.get("predicate") or "addresses")
         if not from_id or not to_id:
             raise ValueError("spine_bridge payload missing from_id or to_id")
-        sdk.link_entities(predicate, from_id, to_id)
+        link = sdk.link_entities(predicate, from_id, to_id)
         _cite_agent_source(sdk, from_id, agent_source_id, edge_type="references", node_label="Object")
-        return {"action": "spine_bridge", "from_id": from_id, "to_id": to_id, "predicate": predicate}
+        result = {"action": "spine_bridge", "from_id": from_id, "to_id": to_id, "predicate": predicate}
+        if isinstance(link, dict) and link.get("is_operator"):
+            result["result"] = {"id": link["id"], "is_operator": True}
+        return result
 
     if kind == "link_claim":
         claim_id = str(payload.get("claim_id") or "")

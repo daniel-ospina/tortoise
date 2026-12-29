@@ -1326,6 +1326,34 @@ def parse_gemini(path: str | Path) -> list[dict]:
     messages: dict[str, dict] = {}
     seq = 0
 
+    def _update_content(update: dict) -> None:
+        mid = update.get("id")
+        if isinstance(mid, str) and mid in messages and "content" in update:
+            messages[mid]["content"] = update["content"]
+
+    def _apply_gemini_patch(patch: dict) -> None:
+        # Replay updateMessagesFromHistory in Gemini CLI's recording order.
+        _update_content(patch)
+        updates = patch.get("updates")
+        if isinstance(updates, list):
+            for update in updates:
+                if isinstance(update, dict):
+                    _update_content(update)
+        remove_ids = patch.get("removeIds")
+        if isinstance(remove_ids, list):
+            for mid in remove_ids:
+                if isinstance(mid, str):
+                    messages.pop(mid, None)
+        order_ids = patch.get("orderIds")
+        if isinstance(order_ids, list):
+            # Move listed messages to the end, preserving the unlisted prefix.
+            ordered = {
+                mid: messages[mid] for mid in order_ids if isinstance(mid, str) and mid in messages
+            }
+            for mid in ordered:
+                del messages[mid]
+            messages.update(ordered)
+
     def _put_message(msg: dict) -> None:
         nonlocal seq
         mtype = msg.get("type")
@@ -1371,10 +1399,7 @@ def parse_gemini(path: str | Path) -> list[dict]:
                 else:
                     messages.clear()
             elif isinstance(rec.get("$patch"), dict):
-                patch = rec["$patch"]
-                pid = patch.get("id")
-                if isinstance(pid, str) and pid in messages and "content" in patch:
-                    messages[pid]["content"] = patch["content"]
+                _apply_gemini_patch(rec["$patch"])
             elif isinstance(rec.get("$set"), dict):
                 set_obj = rec["$set"]
                 if isinstance(set_obj.get("messages"), list):
@@ -1473,6 +1498,28 @@ def _json_dict_or_empty(raw) -> dict:
     return {}
 
 
+def _opencode_part_texts(content) -> list[str]:
+    """Visible text from an OpenCode ``content`` array.
+
+    Mirrors ``Message.text`` in ``@opencode/ai``: only ``type == "text"``
+    parts count. ``reasoning`` parts are private chain-of-thought and must
+    never be imported as assistant content.
+    """
+    if isinstance(content, str):
+        text = content.strip()
+        return [text] if text else []
+    if not isinstance(content, list):
+        return []
+    out: list[str] = []
+    for part in content:
+        if not isinstance(part, dict) or part.get("type") != "text":
+            continue
+        text = part.get("text")
+        if isinstance(text, str) and text.strip():
+            out.append(text.strip())
+    return out
+
+
 def parse_opencode(path: str | Path) -> list[dict]:
     """Parse an OpenCode ``opencode.db`` SQLite session into conversation turns.
 
@@ -1535,13 +1582,16 @@ def parse_opencode(path: str | Path) -> list[dict]:
                             turns.append({"role": "user", "content": text})
                     elif mtype == "assistant":
                         mid = str(mrow["id"])
-                        part_texts = parts_by_msg.get(mid, [])
+                        # OpenCode V2 withParts appends inline content after stored rows.
+                        part_texts = parts_by_msg.get(mid, []) + _opencode_part_texts(
+                            mdata.get("content")
+                        )
                         if part_texts:
                             text = "\n".join(part_texts).strip()
                         elif isinstance(mdata.get("text"), str):
                             text = mdata["text"].strip()
                         else:
-                            text = _text_from_parts(mdata.get("content"))
+                            text = ""
                         if text:
                             turns.append({"role": "assistant", "content": text})
             else:
@@ -1575,13 +1625,15 @@ def parse_opencode(path: str | Path) -> list[dict]:
                     if role not in _KEEP_ROLES:
                         continue
                     mid = str(mrow["id"])
-                    part_texts = parts_by_msg.get(mid, [])
+                    part_texts = parts_by_msg.get(mid, []) + _opencode_part_texts(
+                        mdata.get("content")
+                    )
                     if part_texts:
                         text = "\n".join(part_texts).strip()
                     elif isinstance(mdata.get("text"), str):
                         text = mdata["text"].strip()
                     else:
-                        text = _text_from_parts(mdata.get("content"))
+                        text = ""
                     if text:
                         turns.append({"role": role, "content": text})
             return turns

@@ -18990,7 +18990,8 @@ def execute_embed(embed_list: dict, search: dict, *, session_id: str,
                 str(a) for a in (_p.get("about_entities") or [])
                 if isinstance(a, str) and a.strip()
             ]
-            if not _hc and _refuse_rewritten_value(_ct, _qt, warnings=None, armed=_vf):
+            # Only the emit pass reports the refusal to the caller.
+            if not _hc and _refuse_rewritten_value(_ct, _qt, warnings=[], armed=_vf):
                 continue
             _sk = _clean_search_keys(_p.get("search_keys"), [], f"point '{_ct[:60]}'")
             _cs = _extract_source_identity(_p)
@@ -28039,6 +28040,12 @@ def _unknown_delta_sections(added: object) -> list[str]:
         if key in ("_multi_source", "_ambiguous_event_names"):
             continue
         if key in _MERGE_KEPT_EXTRA_SECTIONS and _mention_rows_are_carried(value):
+            continue
+        if key == "type" and value == "json_object":
+            # Provider JSON-mode echo (`response_format: {"type":
+            # "json_object"}` leaking back as a top-level key): carries no
+            # content, so the merge dropping it loses nothing and it must not
+            # read as a malformed section.
             continue
         if value:
             out.append(key)

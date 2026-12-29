@@ -250,6 +250,7 @@ import contextlib
 import logging
 import math
 import os
+import threading
 import time
 from collections.abc import Callable, Iterable, Mapping
 from contextvars import ContextVar
@@ -1912,11 +1913,57 @@ def unarmed_served_counts() -> dict[tuple[str, str], int]:
     return dict(_SERVED_UNMEASURED)
 
 
+_ORG_GRAPH_STORAGE_HEADROOM: dict[str, tuple[float, float, float, float, float]] = {}
+_ORG_HEADROOM_LOCK = threading.Lock()
+
+
+def _remember_graph_storage_headroom(
+    org_id: str, allowance: float, warn_at: float, refuse_at: float, used: float,
+) -> None:
+    with _ORG_HEADROOM_LOCK:
+        _ORG_GRAPH_STORAGE_HEADROOM.pop(org_id, None)
+        _ORG_GRAPH_STORAGE_HEADROOM[org_id] = (allowance, warn_at, refuse_at, used, time.monotonic())
+        if len(_ORG_GRAPH_STORAGE_HEADROOM) > _SIGNAL_CAPACITY:
+            del _ORG_GRAPH_STORAGE_HEADROOM[next(iter(_ORG_GRAPH_STORAGE_HEADROOM))]
+
+
+def record_org_graph_storage_usage(org_id: str, used_mb: float) -> None:
+    """Refresh usage for an org whose thresholds have been evaluated."""
+    if not math.isfinite(used_mb) or used_mb < 0:
+        return
+    with _ORG_HEADROOM_LOCK:
+        entry = _ORG_GRAPH_STORAGE_HEADROOM.pop(org_id, None)
+        if entry is not None:
+            _ORG_GRAPH_STORAGE_HEADROOM[org_id] = (*entry[:3], used_mb, time.monotonic())
+
+
+def peek_org_graph_storage_headroom(org_id: str) -> tuple[float, float, float, float] | None:
+    """Read the last graph-storage thresholds and usage from process memory."""
+    if not _ORG_HEADROOM_LOCK.acquire(blocking=False):
+        return None
+    try:
+        entry = _ORG_GRAPH_STORAGE_HEADROOM.get(org_id)
+        return entry[:4] if entry is not None else None
+    finally:
+        _ORG_HEADROOM_LOCK.release()
+
+
+def _bg_eviction_in_flight(org_id: str) -> bool:
+    try:
+        from .projection_eviction import is_bg_eviction_in_flight
+
+        return is_bg_eviction_in_flight(org_id)
+    except Exception:
+        return False
+
+
 def reset_signal_state_for_tests() -> None:
     """Clear the throttle and the counters (test seam)."""
     global _PROJECTION_ATTACH_WARNING_EMITTED
     _SERVED_UNMEASURED.clear()
     _LAST_SIGNAL.clear()
+    with _ORG_HEADROOM_LOCK:
+        _ORG_GRAPH_STORAGE_HEADROOM.clear()
     # ⛔ THE ATTACH-FAILURE LATCH IS PROCESS-WIDE STATE TOO (review cycle 7, P3):
     # leaving it set makes "one warning per process" untestable — the assertion
     # would depend on whether an earlier test in the same process happened to
@@ -2855,13 +2902,18 @@ def _enforce_each_dimension(
         used = _finite_used(reading, dim, org_id)
         band = dim.cap_band
         refuse_at = _hard_stop(dim, allowance, reading)
+        warn_at = allowance * band.warn_at
+        if dim.dimension == "graph_storage":
+            _remember_graph_storage_headroom(org_id, allowance, warn_at, refuse_at, used)
         # ── #13989: MAKE ROOM BEFORE REFUSING (and re-read to prove it) ─────
         # The projection is a DERIVED cache, so being over its budget is not a
         # reason to refuse a write — it is a reason to move the coldest usage off
         # it. One bounded pass; then the gate RE-READS the meter and decides on the
         # fresh figure, so a hook that did not actually free anything cannot serves
         # the write by claiming it did.
-        if used >= refuse_at and dim.evictable_by_policy and make_room is not None:
+        if (used >= refuse_at and dim.evictable_by_policy and make_room is not None
+                and not (dim.derived_layer and truth_carried
+                         and _bg_eviction_in_flight(org_id))):
             moved_note = _make_room(
                 dim=dim, org_id=org_id, allowance=allowance,
                 refuse_at=refuse_at, used=used, make_room=make_room)
@@ -2896,7 +2948,8 @@ def _enforce_each_dimension(
                         "the write is served" if new_used < new_stop else
                         "STILL over, enforcing on the fresh figure")
                     reading, used, refuse_at = refreshed, new_used, new_stop
-        warn_at = allowance * band.warn_at
+                    if dim.dimension == "graph_storage":
+                        _remember_graph_storage_headroom(org_id, allowance, warn_at, refuse_at, used)
         if band.refuse_at != 1.0 and warn_at <= used < refuse_at:
             # AN ESTIMATE WARNS BEFORE IT REFUSES (see ``CapBand``). The write
             # still proceeds and reads are untouched.

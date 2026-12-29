@@ -330,6 +330,13 @@ export function createWorkspaceApi({
           offset,
         },
       }),
+    getReconciliationInbox: ({ kind, showAll = false } = {}) =>
+      requestJson('/reconciliation/inbox', {
+        noCache: true,
+        params: { kind, ...(showAll ? { show_all: true } : { limit: 5 }) },
+      }),
+    submitReconciliationFeedback: (body) =>
+      requestJson('/reconciliation/feedback', { method: 'POST', body }),
     approveSupersession: (transitionId, body = {}) =>
       requestJson(`/sense-making/supersessions/${encodeURIComponent(transitionId)}/approve`, {
         method: 'POST',

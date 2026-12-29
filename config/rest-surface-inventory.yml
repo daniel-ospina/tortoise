@@ -686,6 +686,12 @@ routes:
     path: /v1/relations/unlink
     class: tenant
   - method: GET
+    path: /v1/reconciliation/inbox
+    class: tenant
+  - method: POST
+    path: /v1/reconciliation/feedback
+    class: tenant
+  - method: GET
     path: /v1/sense-making/clarify
     class: tenant
   - method: POST

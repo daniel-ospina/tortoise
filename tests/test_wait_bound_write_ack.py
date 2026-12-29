@@ -37,11 +37,14 @@ from __future__ import annotations
 
 import asyncio
 import inspect
+import json
+from concurrent.futures import Future
 
 import pytest
 
 from tortoise import mcp_auth as ma
 from tortoise import mcp_server as ms
+from tortoise import monitoring
 from tortoise.mcp_auth import ERR_TIMEOUT
 
 
@@ -865,6 +868,84 @@ def test_a_wrap_envelope_tool_keeps_the_write_contract_when_the_payload_is_rehom
     assert err["data"]["committed"] == "unknown"
     assert err["data"]["retry_safe"] is True
     assert err["data"]["retry_rule"] == ms._WAIT_BOUND_RETRY_RULE_SAFE
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("name", "arguments", "delivery", "committed", "safe"), [
+    ("tortoise_create_entity", {"type": "object", "name": "late"}, "running", "unknown", False),
+    ("tortoise_link_entities", {"relation": "IMPL", "from_id": "a", "to_id": "b"},
+     "running", "unknown", False),
+    ("tortoise_link_entities", {"relation": "IMPL", "from_id": "a", "to_id": "b",
+                                "idempotency_key": "same-write"}, "cold", "unknown", True),
+    ("tortoise_register_source", {"url": "https://example.org", "sourceKind": "document"},
+     "running", "unknown", True),
+    ("tortoise_delete_knowledge", {"id": "preview"}, "running", "none", True),
+    ("tortoise_create_entity", {"type": "object", "name": "full"}, "backlog", "none", True),
+    ("tortoise_create_entity", {"type": "object", "name": "queued"}, "cancelled", "none", True),
+    ("tortoise_create_entity", {"type": "object", "name": "done"}, "no-future", "unknown", False),
+])
+async def test_interactive_lane_write_outcome(monkeypatch, name, arguments, delivery,
+                                              committed, safe):
+    """#17675: the tool response precedes completion of the abandoned worker."""
+    refused = delivery in {"backlog", "cancelled"}
+    expired = delivery != "backlog"
+    pending = Future() if delivery in {"running", "cold"} else None
+    attempts = []
+
+    async def expire(fn, *, op, pool, timeout):
+        assert pool == "write" and op == f"mcp.write.{name}"
+        attempts.append(fn)
+        raise monitoring.ControlPlaneOffloadError(
+            delivery, refused=refused, bound_expired=expired, in_flight=pending)
+
+    monkeypatch.setattr(monitoring, "run_control_plane_call", expire)
+    monkeypatch.setattr(monitoring, "reawait_control_plane_call", expire)
+    monkeypatch.setattr(ma, "_cold_setup_ran_during", lambda *a: delivery == "cold")
+    monkeypatch.setattr(ms, "_emit_mcp_tool_call_telemetry", lambda *a, **kw: None)
+
+    def outcomes():
+        return monitoring.wait_bound_outcome_counts()["by_tool"].get(name, {})
+
+    before = outcomes()
+    breaches = monitoring.wait_bound_breach_counts()["by_surface"]["mcp"]
+    token = ma._transport_mode.set("http")
+    try:
+        result = await ms.mcp.call_tool(name, arguments)
+    finally:
+        ma._transport_mode.reset(token)
+    assert result.is_error
+    payload = json.loads(_text(result))
+    assert payload == result.structured_content
+    assert payload["code"] == "graph_unavailable"
+    assert payload["retryable"] is refused
+    assert payload["committed"] == committed
+    assert payload["retry_safe"] is safe
+    transport = _error(ms._wait_bound_refusal_result(name, arguments, dispatched=not refused))
+    assert payload["retry_rule"] == transport["data"]["retry_rule"]
+    assert payload["retry_after"] == transport["data"]["retry_after"]
+    assert monitoring.wait_bound_breach_counts()["by_surface"]["mcp"] == breaches + int(expired)
+    assert outcomes() == before
+    assert attempts[1:] == ([pending] if delivery == "cold" else [])
+    if pending is not None:
+        if delivery == "cold":
+            pending.set_result(ms._SafeError({"error": "late failure"}))
+            outcome = "failed"
+        else:
+            pending.set_result({"ok": True})
+            outcome = "landed"
+        assert outcomes()[outcome] == before.get(outcome, 0) + 1
+
+
+def test_interactive_lane_completion_during_breach_accounting(monkeypatch):
+    """A future can finish after salvage was ruled out but before callback registration."""
+    pending = Future()
+    name = "tortoise_create_entity"
+    before = monitoring.wait_bound_outcome_counts()["by_tool"].get(name, {})
+    monkeypatch.setattr(ms, "_record_mcp_lane_wait_breach",
+                        lambda: pending.set_result({"ok": True}))
+    assert ms._salvage_or_track_write_timeout(pending, name) == (False, None)
+    after = monitoring.wait_bound_outcome_counts()["by_tool"][name]
+    assert after["landed"] == before.get("landed", 0) + 1
 
 
 # ── end to end through the real seam, with a real write tool name ──────────
