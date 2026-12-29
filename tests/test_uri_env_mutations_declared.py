@@ -597,8 +597,11 @@ DELIBERATE_URI_MUTATIONS: dict[str, list[str]] = {
     # teardown (no lane leak).
     "test_10180_promote_default_graph.py": [
         r'monkeypatch\.delenv\(\s*"TORTOISE_DB_URI"'],
-    "test_audit.py": [r'monkeypatch\.delenv\(\s*"TORTOISE_DB_URI"',
-                       r'monkeypatch\.setenv\(\s*$'],
+    # The audit CLI error path supplies an unreachable URI to check redaction.
+    "test_audit.py": [
+        r'monkeypatch\.delenv\(\s*"TORTOISE_DB_URI"',
+        r'^monkeypatch\.setenv\(\s*"TORTOISE_DB_URI",$',
+    ],
     "test_billing.py": [r'monkeypatch\.delenv\(\s*"TORTOISE_DB_URI"'],
     # #7983: the read ledger's default path is keyed by the STORE TARGET (URI +
     # graph name), so this test drives two different URIs and the unset case to
@@ -2059,7 +2062,8 @@ DELIBERATE_URI_MUTATIONS: dict[str, list[str]] = {
     # DELIBERATE_URI: Compare the mutation clock for a URI path and an explicit graph name
     # with different host casing.
     "test_17570_update_knowledge_projection_sync.py": [
-        r'monkeypatch\.setenv\(\s*$',
+        r'^monkeypatch\.setenv\(\s*"TORTOISE_DB_URI", "redis://:pw@Example\.COM:6379/tenant_a"\)$',
+        r'^monkeypatch\.setenv\(\s*"TORTOISE_DB_URI", "redis://:pw@example\.com:6379"\)$',
     ],
     # DELIBERATE_EMBEDDED_LANE: The source-quote check clears both remote endpoints while
     # running the mock extractor locally.
@@ -2290,7 +2294,11 @@ def _uri_mutation_sites():
     for key, src in _scanned_modules():
         for m in _MUTATION_RE.finditer(src):
             line = src.count("\n", 0, m.start()) + 1
-            yield key, line, src.split("\n")[line - 1].strip()
+            # Include the key line of a wrapped call so declarations can
+            # distinguish values even when the opening line is just setenv(.
+            start = src.rfind("\n", 0, m.start()) + 1
+            end = src.find("\n", m.end())
+            yield key, line, src[start : end if end >= 0 else None].strip()
 
 
 def _is_declared(fname: str, line: str) -> bool:
@@ -2357,6 +2365,14 @@ def test_landing_rejects_undeclared_uri_mutation(tmp_path):
     rejected = check()
     assert rejected.returncode != 0
     assert "nested/test_new.py:1:" in rejected.stdout + rejected.stderr
+
+    # An existing declaration for two wrapped values must not cover a third.
+    module.unlink()
+    projection = tmp_path / "tests/test_17570_update_knowledge_projection_sync.py"
+    projection.write_text('monkeypatch.setenv(\n    "TORTOISE_DB_URI", "redis://other")')
+    rejected = check()
+    assert rejected.returncode != 0
+    assert f"{projection.name}:1:" in rejected.stdout + rejected.stderr
 
 
 def test_uri_mutations_declared_files_exist():
@@ -3931,8 +3947,8 @@ def test_the_census_regex_carries_no_end_of_input_anchor():
     should own.
 
     DELIBERATE_URI_MUTATIONS patterns are a DIFFERENT string: `_is_declared`
-    matches them with `re.search` against ONE stripped line, where `$` does
-    mean end-of-line. Several use `\s*$` and are correct — this pin is
+    matches them against the stripped site through the key line, where
+    `$` means the end of that line. Several use `\s*$` and are correct — this pin is
     scoped to the census regex for exactly that reason.
     """
     pattern = _MUTATION_RE.pattern
