@@ -2342,44 +2342,46 @@ def _has_intervening_predicate(
         _FOLLOWUP_NEGATIONS | _FAST_STOP_WORDS | _FOLLOWUP_OBLIGATION_CUES | _DEPENDENCY_MODIFIERS
     ):
         return False
-    segs, cur, i = [], [], prep_idx + 1
+    in_ent: set[int] = set()
+    for seq in (s.split() for s in hit_tok_strs):
+        for j in range(prep_idx + 1, last_coord_end - len(seq) + 1):
+            if before[j] == seq[0] and list(before[j : j + len(seq)]) == seq:
+                in_ent.update(range(j, j + len(seq)))
+    segs, cur, i, cur_start = [], [], prep_idx + 1, prep_idx + 1
     while i < last_coord_end:
-        if before[i] in _NP_COORDINATORS:
+        if i not in in_ent and before[i] in _NP_COORDINATORS:
             step = 1
-        elif i + 2 < last_coord_end and list(before[i : i + 3]) == ["as", "well", "as"]:
+        elif i not in in_ent and i + 2 < last_coord_end and list(before[i : i + 3]) == ["as", "well", "as"]:
             step = 3
-        elif i + 1 < last_coord_end and tuple(before[i : i + 2]) in (("let", "alone"), ("much", "less")):
+        elif i not in in_ent and i + 1 < last_coord_end and tuple(before[i : i + 2]) in (("let", "alone"), ("much", "less")):
             step = 2
         else:
             cur.append(before[i])
             i += 1
             continue
-        segs.append(cur)
-        cur, i = [], i + step
-    segs.append(cur)
+        segs.append((cur_start, cur))
+        cur, i, cur_start = [], i + step, i + step
+    segs.append((cur_start, cur))
     if len(segs) < 2:
         return False
     cap_words = {w.casefold() for w in _UNICODE_WORD_RE.findall(raw_clause) if any(c.isupper() for c in w)}
     has_pre_sig = bool(set(before[:prep_idx]) & _FOLLOWUP_SIGNAL_WORDS)
     allow_base = bool(before) and before[0] == "they"
     allow_ed = bool(set(before[:prep_idx]) & {"was", "were"})
-    seg0_norm = " ".join(segs[0])
+    seg0_norm = " ".join(segs[0][1])
     kind_mismatch = (
         target_is_sibling_part
         and any(_contains_anchor(seg0_norm, on) for on in non_sibling_norms)
         and not any(_contains_anchor(seg0_norm, sn) for sn in sibling_norms)
     )
-    for seg in segs[1:]:
+    for seg_start, seg in segs[1:]:
         p = had_det = had_mod = 0
         while p < len(seg) and (seg[p] in _QUAL_COORD_MODS or _is_ly_adverb(seg[p])):
             had_det = had_det or seg[p] in _OPT_QUAL_DETS
             had_mod = had_mod or seg[p] in {"no", "longer", "never", "not", "still", "already", "always"} or _is_ly_adverb(seg[p])
             p += 1
         rest = seg[p:]
-        if had_det or len(rest) < 2 or rest[0] in cap_words:
-            continue
-        rest_str = " ".join(rest)
-        if hit_tok_strs and any(rest_str == en or rest_str.startswith(en + " ") for en in hit_tok_strs):
+        if had_det or len(rest) < 2 or rest[0] in cap_words or (seg_start + p) in in_ent:
             continue
         only_ing = "not" in seg[:p]
         has_obj = rest[1] in _OPT_QUAL_DETS or rest[1] in cap_words

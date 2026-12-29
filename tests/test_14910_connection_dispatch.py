@@ -10250,6 +10250,10 @@ class TestLeanRebuildInvariants17248:
             ("It is available for Reporting and no longer process QA or Payroll.", [_feat("Reporting"), _feat("Payroll")], ["Reporting", "Payroll"]),
             ("They are available for Reporting and no longer process QA or Payroll.", [_feat("Reporting"), _feat("process QA"), _feat("Payroll")], ["Reporting", "process QA", "Payroll"]),
             ("It is available for Alice, not managing Directors or Canada.", [_seg("Alice"), _seg("managing Directors"), _seg("Canada")], ["Alice", "managing Directors", "Canada"]),
+            ("It is available for Alice, not managing Directors and Officers or Canada.", [_seg("Alice"), _seg("managing Directors and Officers"), _seg("Canada")], ["Alice", "managing Directors and Officers", "Canada"]),
+            ("It is available for Alice, not managing Directors & Officers or Canada.", [_seg("Alice"), _seg("managing Directors & Officers"), _seg("Canada")], ["Alice", "managing Directors & Officers", "Canada"]),
+            ("It is available for Alice, not managing Directors or Officers or Canada.", [_seg("Alice"), _seg("managing Directors or Officers"), _seg("Canada")], ["Alice", "managing Directors or Officers", "Canada"]),
+            ("They are available for Reporting and no longer process QA and Ops or Payroll.", [_feat("Reporting"), _feat("process QA and Ops"), _feat("Payroll")], ["Reporting", "process QA and Ops", "Payroll"]),
         ]
         for qual, extra_ents, about in abstain_cases:
             ents = base + extra_ents
