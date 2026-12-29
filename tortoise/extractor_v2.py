@@ -6888,6 +6888,14 @@ def render_partial_gap_prompt(spans: dict, embed_list: dict, *,
     return rendered + (("\n\n" + transcript) if transcript else "")
 
 
+@dataclass
+class _GapProposal:
+    """A correction whose only evidence still needs #1695 classification."""
+
+    review: dict | None = None
+    entities: list[dict] = _dc_field(default_factory=list)
+
+
 def run_partial_gap_fill(model, narrative: str, embed_list: dict, *,
                          spans: dict | None = None,
                          stats: dict | None = None,
@@ -6896,7 +6904,7 @@ def run_partial_gap_fill(model, narrative: str, embed_list: dict, *,
                          master: dict | None = None,
                          edus: list[dict] | None = None,
                          sdk=None,
-                         pending_entities: list[dict] | None = None,
+                         proposal: _GapProposal | None = None,
                          review_generalisation: bool = False) -> dict:
     """``S2.2b-ADD`` — emit the candidates the batch is missing.
 
@@ -6945,6 +6953,9 @@ def run_partial_gap_fill(model, narrative: str, embed_list: dict, *,
 
     # The correction must preserve the prefix verbatim. If the prefix itself
     # cannot be admitted, leave its refusal to the normal sourcing gate.
+    # #17665: the provider may echo response_format on either attempt.
+    if head.get("type") == "json_object":
+        head.pop("type")
     _, prefix_report = _ground_gap_fill_additions(
         head, edus, transcript_in_prompt=bool(_render_source_transcript(edus)))
     if prefix_report.get("error") or prefix_report["dropped"]:
@@ -6963,8 +6974,12 @@ def run_partial_gap_fill(model, narrative: str, embed_list: dict, *,
         if (not stats.get("partial") and not stats["recovery"].get("repair")
                 and stats.get("finish_reason") in (None, "stop")
                 and _gap_review_extends(correction_model, retry, head, embed_list,
-                                        edus, sdk, pending_entities)):
-            stats["partial_retry"] = "pending" if pending_entities else "recovered"
+                                        edus, sdk, proposal)):
+            if proposal and proposal.entities:
+                proposal.review = retry
+                stats["partial_retry"] = "pending"
+                return head
+            stats["partial_retry"] = "recovered"
             return retry
     except Exception as exc:
         from tortoise.document_budget import DocumentBudgetStopped
@@ -7017,10 +7032,24 @@ class _GapCorrection:
             return False
 
 
+def _gap_json_equal(left, right) -> bool:
+    """JSON numbers compare by value, but booleans are distinct (RFC 6902 §4.6)."""
+    if isinstance(left, list):
+        return (isinstance(right, list) and len(left) == len(right)
+                and all(_gap_json_equal(a, b) for a, b in zip(left, right, strict=True)))
+    if isinstance(left, dict):
+        return (isinstance(right, dict) and left.keys() == right.keys()
+                and all(_gap_json_equal(value, right[key]) for key, value in left.items()))
+    return isinstance(left, bool) == isinstance(right, bool) and left == right
+
+
 def _gap_review_extends(correction: _GapCorrection, retry: dict, head: dict, base: dict,
-                        edus: list[dict] | None, sdk, pending_entities: list[dict] | None) -> bool:
+                        edus: list[dict] | None, sdk, proposal: _GapProposal | None) -> bool:
     """A closed copy of the prefix or an S2 echo cannot resolve a torn tail."""
-    if (not correction.whole_object(retry) or not _validate_output_shape(retry)[0]
+    whole = correction.whole_object(retry)
+    if isinstance(retry, dict) and retry.get("type") == "json_object":
+        retry.pop("type")
+    if (not whole or not _validate_output_shape(retry)[0]
             or _s4_malformed_sections(retry) or _unknown_delta_sections(retry)
             or any(not row[key].strip() for section in ("points", "entities", "events")
                    for row in _section_list(retry, section) for key in _OUTPUT_SCHEMA[section])):
@@ -7028,7 +7057,7 @@ def _gap_review_extends(correction: _GapCorrection, retry: dict, head: dict, bas
         return False
     for section, items in head.items():
         if (not isinstance(items, list)
-                or _section_list(retry, section)[:len(items)] != items):
+                or not _gap_json_equal(items, _section_list(retry, section)[:len(items)])):
             return False
 
     grounded, report = _ground_gap_fill_additions(
@@ -7067,13 +7096,33 @@ def _gap_review_extends(correction: _GapCorrection, retry: dict, head: dict, bas
         correction.stats["partial_retry_error"] = "gap_fill_shape_error"
         return False
     additions = _gap_effective_edges(reviewed) - previous
-    if any(key[0] != "entity" for key in additions):
-        return True
     if not additions or not edus:
         return False
+    if any(key[0] != "entity" for key in additions):
+        # A verbatim build log can still be standalone minutiae. Admission
+        # needs the merged operators and decision Events for its exceptions.
+        from tortoise.admission import admission_test
 
-    entities = [row for row in grounded["entities"] if _merge_key("entities", row) in additions]
-    if pending_entities is not None:
+        batch = merge_embed_lists(base, grounded)
+        claims = admission_test(
+            {k: batch[k] for k in ("points", "events", "operators") if k in batch},
+            edus=edus, transcript_in_prompt=bool(_render_source_transcript(edus)))
+        # A clean claim-only batch has applied=False (no entities to
+        # change). An unreadable catalog, however, records an abstention.
+        if not claims["stats"]["abstained"]:
+            # Prune before deriving implied edges, as the write path does.
+            blocked = {row["_full_content"] for row in claims["demoted"]}
+            operators, _ = _prune_held_operators(batch.get("operators"), blocked)
+            surviving = {"points": claims["admitted_points"],
+                         "events": claims["admitted_events"], "operators": operators}
+            if _gap_effective_edges(identities(surviving)) & additions:
+                return True
+
+    entities = [row for row in _section_list(grounded, "entities")
+                if _merge_key("entities", row) in additions]
+    if not entities:
+        return False
+    if proposal is not None:
         # #1695 can retype either side of the comparison in place after
         # the union. Let it run, but never pass an invented name to it.
         from tortoise.admission import build_raw_source_index, verify_entity_in_source
@@ -7081,7 +7130,7 @@ def _gap_review_extends(correction: _GapCorrection, retry: dict, head: dict, bas
         index = build_raw_source_index(edus)
         if not all(verify_entity_in_source(e["name"], index)[0] for e in entities):
             return False
-        pending_entities.extend(entities)
+        proposal.entities = entities
         return True
     existing = _section_list(base, "entities") + _section_list(head, "entities")
     return _gap_entity_admitted(entities, existing, edus, sdk)
@@ -24298,7 +24347,8 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
     # `stats["llm"]` — the A/B cost gate — under-reported the armed arm's cost
     # on exactly the sessions where the stage misbehaved.
     gap_stage_stats: dict = {}
-    pending_gap_entities: list[dict] = []
+    proposal = _GapProposal()
+    added = None
     # E4 union accounting (`stats["s4_merge"]` — the receipt's key, kept for
     # `capstone_run.e4_receipt` and `tools/longmem_eval`): now filled from the
     # gap-fill merge instead of the retired S4 pass.
@@ -24342,8 +24392,93 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
                                          core_only=classify_later,
                                          master=master, edus=edus,
                                          sdk=sdk,
-                                         pending_entities=pending_gap_entities if classify_later else None,
+                                         proposal=proposal if classify_later else None,
                                          review_generalisation=True)
+        except Exception as e:  # noqa: BLE001, RUF100 — never block capture (P1)
+            from tortoise.document_budget import DocumentBudgetStopped
+            if not isinstance(e, DocumentBudgetStopped):
+                errors.append(f"gap-fill failed: {type(e).__name__}: {e} — "
+                              "kept S2 output")
+                _bump_census(error_census, e)
+                gap_fill_stats["error"] = f"{type(e).__name__}: {e}"
+
+    s2_classify_stats: dict = {}
+    s2_classify_warnings: list[str] = []
+    s2_assignments: dict = {}
+
+    def classify_s2(*batches):
+        """Classify shared items once. Only an untyped survivor gets its assignment."""
+        nonlocal s2_classify_stats, s2_classify_warnings
+        try:
+            items = {}
+            requests = []
+            for batch in batches:
+                keys = {}
+                for item in _collect_classify_items(batch):
+                    # E4 folds case and whitespace. The encoder sees exact text.
+                    key = item["id"]
+                    if key in items and items[key] != item:
+                        key = "retry:" + key
+                    items[key] = {**item, "id": key}
+                    keys[item["id"]] = key
+                requests.append(keys)
+            if items:
+                out = kind_classifier.classify_items(list(items.values()))
+                s2_classify_stats = out["stats"]
+                s2_classify_warnings = out["warnings"]
+                _bump_classify_census(error_census, out["stats"])
+                # The adjudication tail's LLM spend (calls/retries/truncated)
+                # rolls into the per-session llm_stats — the A/B cost gate
+                # must see the flag-on arm's batched adjudication cost.
+                usage = out["stats"].get("llm")
+                if usage:
+                    _rollup_llm(llm_stats, usage, "classify")
+                assignments = out["assignments"]
+                return [{i: assignments[k] for i, k in keys.items() if k in assignments}
+                        for keys in requests]
+        except Exception as e:  # never block capture (P1)
+            from tortoise.document_budget import DocumentBudgetStopped
+            if not isinstance(e, DocumentBudgetStopped):
+                errors.append(f"classify(S2) failed: {type(e).__name__}: {e}")
+                _bump_census_class(error_census, "classify_error")
+        return [{} for _ in batches]
+
+    if proposal.review is not None:
+        # E4 can replace a claim with an explicitly typed echo. Preview both
+        # unions before committing either, applying kinds only to copies.
+        recovered = False
+        try:
+            preview = merge_embed_lists(embed_list, proposal.review)
+            prefix = merge_embed_lists(embed_list, added)
+            proposed_assignments = {}
+            if not _document_budget_halted(model):
+                s2_assignments, proposed_assignments = classify_s2(prefix, preview)
+            rows = _section_list(preview, "entities")
+            pending_ids = {id(row) for row in proposal.entities}
+            copies = [dict(row) for row in rows]
+            _apply_classify_kinds({"entities": copies}, proposed_assignments)
+            candidates, existing = [], []
+            for row, typed in zip(rows, copies, strict=True):
+                (candidates if id(row) in pending_ids else existing).append(typed)
+            recovered = _gap_entity_admitted(candidates, existing, edus, sdk)
+        except Exception:
+            gap_stage_stats["partial_retry_error"] = "gap_fill_sourcing_error"
+        if recovered:
+            added = proposal.review
+            s2_assignments = proposed_assignments
+            # Keep usage for the whole pass. A replaced, below-floor S2
+            # item is no longer a terminal in the recovered batch.
+            if s2_classify_stats.get("unclassified"):
+                s2_classify_stats["unclassified"] = sum(
+                    a.get("kind") == UNCLASSIFIED for a in s2_assignments.values())
+            gap_stage_stats["partial_retry"] = "recovered"
+        else:
+            gap_stage_stats["partial_retry"] = "incomplete"
+            gap_stage_stats["partial"] = True
+            gap_stage_stats["recovery"].pop("s4_out_tokens", None)
+
+    if added is not None:
+        try:
             # ⛔ MALFORMED ≠ EMPTY (review round 4, P1). This stage is the
             # SAME shape of code as S4 — same `_complete_parsed` (which
             # returns parsed JSON unvalidated), same embed-list consumer —
@@ -24531,51 +24666,16 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
             "completion_tokens": gap_stage_stats.get("completion_tokens", 0),
         }
 
-    # ── classify(S2) (#1695 Task 5): the first classify pass — the pack-
-    # domain items the core-only S2 emitted as "unclassified" get their
-    # kinds BEFORE S3 so the graph search + S4 see final kinds (typed refs
-    # guaranteed pre-resolution). Fail-open: never blocks capture.
-    s2_classify_stats: dict = {}
-    s2_classify_warnings: list[str] = []
-    s2_assignments: dict = {}
+    # #1695: apply the single classification pass to the chosen union.
     if classify_later and embed_list and not _document_budget_halted(model):
+        if proposal.review is None:
+            (s2_assignments,) = classify_s2(embed_list)
         try:
-            items = _collect_classify_items(embed_list)
-            if items:
-                out = kind_classifier.classify_items(items)
-                _apply_classify_kinds(embed_list, out["assignments"])
-                s2_classify_stats = out["stats"]
-                s2_classify_warnings = out["warnings"]
-                s2_assignments = out["assignments"]
-                _bump_classify_census(error_census, out["stats"])
-                # The adjudication tail's LLM spend (calls/retries/truncated)
-                # rolls into the per-session llm_stats — the A/B cost gate
-                # must see the flag-on arm's batched adjudication cost.
-                usage = out["stats"].get("llm")
-                if usage:
-                    _rollup_llm(llm_stats, usage, "classify")
-        except Exception as e:  # never block capture (P1)
-            from tortoise.document_budget import DocumentBudgetStopped
-            if not isinstance(e, DocumentBudgetStopped):
-                errors.append(f"classify(S2) failed: {type(e).__name__}: {e}")
-                _bump_census_class(error_census, "classify_error")
+            _apply_classify_kinds(embed_list, s2_assignments)
+        except Exception as e:
+            errors.append(f"classify(S2) failed: {type(e).__name__}: {e}")
+            _bump_census_class(error_census, "classify_error")
 
-    # Finalize the gap receipt after #1695. E4 keeps rows by reference, so
-    # only surviving additions with an admitted, distinct final kind count.
-    if pending_gap_entities:
-        pending_ids = {id(row) for row in pending_gap_entities}
-        entities = _section_list(embed_list, "entities")
-        candidates = [row for row in entities if id(row) in pending_ids]
-        existing = [row for row in entities if id(row) not in pending_ids]
-        try:
-            recovered = _gap_entity_admitted(candidates, existing, edus, sdk)
-        except Exception:
-            recovered = False
-            gap_stage_stats["partial_retry_error"] = "gap_fill_sourcing_error"
-        gap_stage_stats["partial_retry"] = "recovered" if recovered else "incomplete"
-        if not recovered:
-            gap_stage_stats["partial"] = True
-            gap_stage_stats["recovery"].pop("s4_out_tokens", None)
     if "partial_retry" in gap_stage_stats:
         gap_fill_stats["partial_retry"] = gap_stage_stats["partial_retry"]
         gap_fill_stats.update(gap_stage_stats.get("retry_refusals", {}))
