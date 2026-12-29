@@ -148,6 +148,16 @@ def _store_only_body(session_id: str, turns: int = 4) -> dict:
     }
 
 
+def _deferred_body(session_id: str, turns: int = 4) -> dict:
+    return {
+        "session_id": session_id, "turns": turns, "extracted": 0, "points": [],
+        "status": "partial", "extraction_mode": "deferred",
+        "warnings": ["Transcript stored. Extraction deferred by graph_storage. "
+                     "Retry this session when storage is available."],
+        "errors": [], "ok": False,
+    }
+
+
 def _extracted_body(session_id: str, turns: int = 4) -> dict:
     body = _store_only_body(session_id, turns)
     body.update({"extraction_mode": "llm:mock", "extracted": 3, "ok": True,
@@ -195,6 +205,27 @@ def test_store_only_import_records_the_backlog_and_writes_no_receipt(places,
     assert record["reason"] == "no-provider", \
         "the recorded reason is `_deferral_reason`, the same value capture/drain " \
         "write for this body — not a second spelling minted here"
+
+
+def test_storage_deferred_import_records_the_backlog_and_writes_no_receipt(
+        places, tmp_path, capsys):
+    """#17656: the host reports `extraction_mode: deferred` under the
+    graph_storage hard stop. It is the same deferral class as store-only —
+    a receipt would make every later re-import skip the POST."""
+    _, receipts = places
+    transcript = _transcript(tmp_path)
+    with mock.patch("urllib.request.urlopen",
+                    _posting(lambda payload: _deferred_body("imp_def1"))[0]):
+        rc = main._cmd_sessions_import(main.argparse.Namespace(
+            file=str(transcript), harness="pi", session_id="imp_def1"))
+
+    assert rc == 0, "a storage-deferred 2xx is a deferral, not a failure"
+    assert not receipts.exists() or not list(receipts.glob("*.json")), \
+        "a storage-deferred capture must write NO receipt"
+    records = backlog.sessions()
+    assert [r["session_id"] for r in records] == ["imp_def1"]
+    assert records[0]["reason"] == "deferred"
+    assert "graph storage" in capsys.readouterr().err
 
 
 def test_summary_reports_all_three_states_with_cost(places):
@@ -2193,6 +2224,9 @@ def test_pi_unicode_jsonl_matches_live_hook(places, monkeypatch, text):
     ({"extraction_outcome": "unknown", "errors": ["timeout"]}, None),
     ({"confirmed": "unextracted"}, None),
     ({"extraction_mode": "replayed"}, None),
+    ({"extraction_mode": "deferred"}, {"extraction_mode": "deferred"}),
+    ({"extraction_mode": "processing-paused"},
+     {"extraction_mode": "processing-paused"}),
 ])
 def test_pi_drain_receipt_matches_extension(places, monkeypatch, body, expected):
     from tortoise import capture_spool as spool
@@ -2206,6 +2240,22 @@ def test_pi_drain_receipt_matches_extension(places, monkeypatch, body, expected)
     assert meta.get("backlog_receipt") == expected
     if expected:
         assert meta["backlog_key"] == meta["filed_key"]
+
+
+def test_pi_drain_records_a_storage_deferred_backlog_entry(places, monkeypatch):
+    from tortoise import capture_spool as spool
+
+    home, _ = places
+    _, snap, _ = _pi_spool(home, monkeypatch, None)
+    monkeypatch.setattr(main, "_session_post", lambda *_: lambda payload: spool.PostOutcome(
+        ok=True, status=200, body=_deferred_body(snap.session_id)))
+    main.main(["session", "drain"])
+    meta = spool.read_spool_meta(spool.spool_dir(), snap.session_id)
+    assert meta["backlog_receipt"] == {"extraction_mode": "deferred"}
+    assert meta["backlog_key"] == meta["filed_key"]
+    main.main(["sessions", "backlog"])
+    entry, = backlog.sessions()
+    assert (entry["session_id"], entry["reason"]) == (snap.session_id, "deferred")
 
 
 @pytest.mark.parametrize("change", ["turns", "destination", "warning"])

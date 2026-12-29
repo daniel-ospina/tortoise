@@ -230,7 +230,7 @@ from .session_projection import SESSION_READ_FIELDS  # noqa: F401
 # #3520: the per-session extraction-status derivation — imported from the SAME
 # module as the projection it is a field of, so the SDK read and the hosted
 # reads cannot disagree about one session's status.
-from .session_projection import session_extraction_status
+from .session_projection import SESSION_DEFERRED_LANE, session_extraction_status
 from .retrieval import (DEFAULT_MAX_CHUNKS_PER_SESSION, DEFAULT_POOL_SIZE,
                         _safe_session_tag, is_turn_echo_row, resolve_pool_size)
 from . import monitoring
@@ -2201,7 +2201,8 @@ _CAPTURE_PAUSED_REPLAY_WARNING = (
 #: minted no claims of their own and their turn ids are deterministic, so the
 #: re-attempt converges. Shared (hosted + SDK) — see the lane constant above.
 _CAPTURE_EXTRACTOR_LANES_RETRYABLE = (
-    "v2", "none", _CAPTURE_EXTRACTOR_LANE_DISABLED, _CAPTURE_EXTRACTOR_LANE_PAUSED)
+    "v2", "none", _CAPTURE_EXTRACTOR_LANE_DISABLED, _CAPTURE_EXTRACTOR_LANE_PAUSED,
+    SESSION_DEFERRED_LANE)
 
 
 def _session_llm_provider() -> str | None:
@@ -4030,6 +4031,30 @@ def _record_turn_residue(sdk, session_id: str,
                 conn.close()
 
 
+def _prior_capture_window_count(sdk, turn_rows, existing_turn_ids) -> int | None:
+    """Count this window's stored IDs without reading vectors or the transcript."""
+    scope = sdk._pg_record_scope()
+    if scope is None:
+        return None
+    org_id, graph_id = scope
+    # Graph rescue and record rows can overlap. Probe only the missing IDs,
+    # bounded by the incoming window, before the turn upsert changes them.
+    missing = [row["id"] for row in turn_rows if row["id"] not in existing_turn_ids]
+    if not missing:
+        return len(turn_rows)
+    try:
+        with sdk._scoped_pg_record(org_id) as (_, cur):
+            cur.execute(
+                "SELECT count(*) FROM public.point "
+                "WHERE org_id = %s AND graph_id = %s AND is_episodic IS TRUE "
+                "AND node_key = ANY(%s)",
+                (org_id, graph_id, missing))
+            return len(turn_rows) - len(missing) + cur.fetchone()[0]
+    except Exception:
+        _logger.warning("Could not count prior capture turns for metering", exc_info=True)
+        return None
+
+
 def _capture_turn_id(session_id: str, index: int, turn_offset: int = 0) -> str:
     """The deterministic per-turn Point id: ``{session_id}_t{index + offset}``.
 
@@ -4147,6 +4172,16 @@ def _prior_mark_index(turn_max_index: Any, turn_count: Any) -> int:
     return -1
 
 
+class _CaptureAttributionUnavailable(RuntimeError):
+    """A resident Session's first-writer fields could not be read."""
+
+
+def _capture_record_landed(outcome: Any) -> bool:
+    """A successful but empty fold does not carry the capture (#10000)."""
+    return (getattr(outcome, "applied", False)
+            and getattr(outcome, "statements", 0) >= 1)
+
+
 @_declares_apply_first_write_lane("_write_capture_turns")
 def _write_capture_turns(
     proj,
@@ -4162,10 +4197,13 @@ def _write_capture_turns(
     prior_turn_max_index: int = -1,
     prior_graph_turns: list[tuple[str, int | None]] | None = None,
     prior_record_turns: dict[str, Any] | None = None,
+    prior_count_sink: list[int] | None = None,
     existing_turn_ids: set[str] | frozenset[str] | None = None,
     on_turn_persisted: Callable[[int, str, str], None] | None = None,
     embedding_texts: list[str] | None = None,
     cache_fold_denial: Any = None,
+    ensure_graph_session: Callable[[], None] | None = None,
+    repair_session: dict | None = None,
 ) -> int:
     """Write a capture's episodic turn stream — to the RECORD when it can hold it (#10000).
 
@@ -4471,6 +4509,8 @@ def _write_capture_turns(
     if not _record_first:
         # The record cannot hold this capture's turns: the graph is the store,
         # exactly as before #10000 (byte-identical, read-back included).
+        if ensure_graph_session is not None:
+            ensure_graph_session()
         _rows = sdk._graph_write_with_retry(
             lambda: proj.g.query(
                 _TURN_WRITE_CYPHER,
@@ -4538,6 +4578,27 @@ def _write_capture_turns(
                     sdk, session_id, [row["id"] for row in turn_rows])
             _prior_unknown = _read is None
             _prior = _read or {}
+            # Session and turn writes can be accepted independently. Meter
+            # against the same prior rows the writer actually observed.
+            if session_existed and prior_count_sink is not None:
+                # The durable turn keys witness accepted growth and shrink
+                # independently of either Session snapshot. Read them before
+                # writing this window, even if payload decoding is unavailable.
+                keys = _prior.keys()
+                if _prior_unknown:
+                    keys = _record_turn_residue(sdk, session_id, turn_offset)
+                if keys is None:
+                    answer, _ = sdk._record_turn_answer(session_id)
+                    keys = {t.turn_id for t in answer.turns} if answer is not None else None
+                if keys is not None:
+                    held = set(keys).union(existing_turn_ids or ())
+                    prior_count_sink.append(sum(row["id"] in held for row in turn_rows))
+                else:
+                    # A denied growth and a refused shrink can leave identical
+                    # Session counts. Resolve them from the actual window.
+                    count = _prior_capture_window_count(sdk, turn_rows, existing_turn_ids or ())
+                    if count is not None:
+                        prior_count_sink.append(count)
         # ── THE RECORD LANE MUST BE ABLE TO REMOVE `embeddingText` (#10523
         # review round 4, P1) ──
         # The graph lane is ABSOLUTE: `t.embeddingText = turn.et` with `et` NULL
@@ -5025,24 +5086,12 @@ def _write_capture_turns(
     # A turn reaches at least one store; there is no path in this function where
     # it reaches neither.
     if _record_first:
-        def _landed(outcome: Any) -> bool:
-            """Did the record actually store this turn?
-
-            `applied` says the plan executed; `statements` says the fold found
-            something to execute FOR THIS RECORD, which is what a refused record
-            (no usable id, no snapshot) does not. Both must hold: an armed seam
-            that folds nothing would otherwise read as "the record holds it".
-            """
-            return (outcome is not None
-                    and getattr(outcome, "applied", False)
-                    and getattr(outcome, "statements", 0) >= 1)
-
         _unrecorded = [i for i, _row in enumerate(turn_rows)
-                       if not _landed(_record_outcome.get(_row["id"]))]
+                       if not _capture_record_landed(_record_outcome.get(_row["id"]))]
         if on_turn_persisted is not None:
             _existing = existing_turn_ids or frozenset()
             for _i, _row in enumerate(turn_rows):
-                if _landed(_record_outcome.get(_row["id"])) and _row["id"] not in _existing:
+                if _capture_record_landed(_record_outcome.get(_row["id"])) and _row["id"] not in _existing:
                     on_turn_persisted(_i, _row["id"], turn_texts[_i])
         if _unrecorded:
             # ⛔ THESE TURNS' GRAPH WRITE **IS** THEIR STORE, and their rows carry the vector
@@ -5074,6 +5123,8 @@ def _write_capture_turns(
                 _rescued_rows.append(
                     _row if _row.get("emb") is not None
                     else {**_row, "emb": turn_embs[_i]})
+            if ensure_graph_session is not None:
+                ensure_graph_session()
             _fallback_rows = sdk._graph_write_with_retry(
                 lambda: proj.g.query(
                     _TURN_WRITE_CYPHER,
@@ -5195,10 +5246,31 @@ def _write_capture_turns(
     # counters): a raw graph SET on the capture path MUST emit a trailing
     # ``SessionRecorded`` under the same gate as the write, or live and replay
     # diverge. ``_fold_session_recorded`` carries the property too.
-    sdk._emit_event(
-        "SessionRecorded", id=session_id,
-        capture_redactions=redacted_total)
+    # If the opening carrier was refused, a redaction-only row would look
+    # like a completed legacy Session after cache loss. Repair it in full.
+    sdk._emit_event("SessionRecorded", capture_redactions=redacted_total,
+                    **(repair_session or {"id": session_id}))
     return redacted_total
+
+
+def _session_success_retries(sdk, session_record):
+    """Retry a refused completion without losing the first writer's fields."""
+    repair_diag = session_record.get("capture_diagnostics")
+    repair_lane = session_record.get("capture_extractor")
+    if repair_diag is not None:
+        yield {k: v for k, v in session_record.items() if k != "capture_diagnostics"}
+    if repair_lane not in ("v2", "m2") or sdk._pg_record_scope() is None:
+        return
+    # PostgreSQL can start accepting diagnostics before it accepts True.
+    # Keep the pending marker until a later promotion actually lands.
+    pending_record = {
+        k: v for k, v in session_record.items()
+        if k not in ("capture_ok", "capture_extractor", "capture_diagnostics")
+    }
+    pending_record["capture_pending_success"] = repair_lane
+    if repair_diag is not None:
+        yield {**pending_record, "capture_diagnostics": repair_diag}
+    yield pending_record
 
 
 @_declares_live_write_lane("_write_session_and_turns")
@@ -5226,6 +5298,11 @@ def _write_session_and_turns(
     on_session_merged: Callable[[dict], None] | None = None,
     on_turn_persisted: Callable[[int, str, str], None] | None = None,
     cache_fold_denial: Any = None,
+    deferred_lane: str | None = None,
+    prior_session: dict | None = None,
+    graph_resident: bool = True,
+    record_attribution: dict | None = None,
+    repair_outcome: dict | None = None,
 ) -> dict:
     """The ONE shared Session + turn store writer (#3551).
 
@@ -5285,16 +5362,9 @@ def _write_session_and_turns(
 
     ``cache_fold_denial`` (#13134) is the hosted capture door's over-cap verdict
     for the DERIVED cache, carried here as DATA because the gate ran under a copy
-    of the request's context and this write runs under another. It is forwarded
-    to `_write_capture_turns`, which owns the fold half (see there). ⛔ It does
-    NOT skip the `:Session` MERGE below, and that is a MEASURED decision rather
-    than an omission: the capture lane READS that node to decide its own
-    behaviour — `_capture_session_impl`'s `session_existed` probe is a graph probe
-    of `:Session`, and it decides whether the next capture replays or re-extracts
-    (`_extract_session_llm`'s guard). A node the lane's own control flow consumes
-    is an INPUT, not a projection, so declining it would change the next
-    capture's behaviour rather than merely lag the cache. The truth of the MERGE
-    is `SessionRecorded` (above); the READ is what keeps it written.
+    of the request's context and this write runs under another. The Session and
+    turns may stay off the graph only when their record writes land. The
+    hosted caller defers extraction and records a retryable outcome (#17656).
 
     ⛔ ``machine_id`` and ``model`` MUST keep the set-if-absent ``coalesce``
     semantics. A plain ``SET s.machine_id=$mid`` would let a re-capture from a
@@ -5314,6 +5384,18 @@ def _write_session_and_turns(
     # The canonical :Session field list. Order is load-bearing only in that it
     # is the byte-identical text the pre-refactor lanes emitted; the conditional
     # clauses mirror the #1727 harness rule and the #2600 actor rule.
+    # A denied retry can fill an absent field in the record without changing
+    # the outcome or touching the graph. Keep the timestamp and source paired.
+    attribution = record_attribution or prior_session or {}
+    capture_lane = attribution.get("capture_lane") or capture_lane
+    source = attribution.get("source") or source
+    actor_user_id = attribution.get("actor_user_id") or actor_user_id
+    machine_id = attribution.get("machine_id") or machine_id
+    model = attribution.get("model") or model
+    if attribution.get("client_captured_at") is not None:
+        client_captured_at = attribution["client_captured_at"]
+        client_captured_at_source = attribution.get("client_captured_at_source")
+    created_at = attribution.get("created_at") or now
     merge_sets = ["s.created_at=coalesce(s.created_at, $now)",
                   "s.turn_count=$tc", "s.is_episodic=true",
                   # #10000: `turn_count` is a WINDOW LENGTH (``len(turns)``), not
@@ -5338,11 +5420,11 @@ def _write_session_and_turns(
                   # cost of a live witness, and bounded to one failed statement
                   # (the MERGE precedes the turn write).
                   "s.turn_max_index=$tmi"]
-    merge_params: dict[str, Any] = {"sid": session_id, "now": now,
+    merge_params: dict[str, Any] = {"sid": session_id, "now": created_at,
                                     "tc": turn_count,
                                     "tmi": turn_offset + turn_count - 1}
     session_record: dict[str, Any] = {
-        "id": session_id, "created_at": now,
+        "id": session_id, "created_at": created_at,
         "turn_count": turn_count, "is_episodic": True,
         # #10000: the id space's LIVE end rides the SAME record as the count, so
         # a record-sourced rebuild restores the property BOTH consumers read (the
@@ -5490,14 +5572,17 @@ def _write_session_and_turns(
     prior_turn_max_index = -1
     prior_graph_turns: list[tuple[str, int | None]] = []
     prior_read_failed = False
-    if session_existed:
+    # The record can supply the outcome while the graph holds rescued turns.
+    if session_existed and graph_resident:
         try:
             _prior = proj.g.query(
                 "MATCH (s:Session {id:$sid}) "
                 "OPTIONAL MATCH (s)-[:CONTAINS]->(t:Point) "
                 "WHERE t.is_episodic = true AND t.pointKind = 'event' "
                 "AND t.id STARTS WITH $prefix "
-                "RETURN s.turn_max_index, s.turn_count, collect(t.id)",
+                "RETURN s.turn_max_index, s.turn_count, collect(t.id), "
+                "s.created_at, s.capture_lane, s.machine_id, s.model, s.source, "
+                "s.actor_user_id, s.client_captured_at, s.client_captured_at_source",
                 params={"sid": session_id,
                         "prefix": f"{session_id}_t"}).result_set
             if _prior:
@@ -5505,7 +5590,18 @@ def _write_session_and_turns(
                                                          _prior[0][1])
                 prior_graph_turns = _split_graph_turn_ids(session_id,
                                                           _prior[0][2])
-        except Exception:
+                # The live MERGE coalesces these fields. Mirror the first
+                # writer on the record too, including a graph-only opening.
+                fields = ("created_at", "capture_lane", "machine_id", "model",
+                          "source", "actor_user_id", "client_captured_at",
+                          "client_captured_at_source")
+                stored = dict(zip(fields, _prior[0][3:], strict=False))
+                if stored.get("client_captured_at") is not None:
+                    session_record.pop("client_captured_at_source", None)
+                session_record |= {k: v for k, v in stored.items() if v is not None}
+        except Exception as exc:
+            if sdk._pg_record_scope() is not None:
+                raise _CaptureAttributionUnavailable(session_id) from exc
             if _write_hook_active:
                 raise
             # Fail toward deleting NOTHING rather than toward a bad range: a
@@ -5518,6 +5614,9 @@ def _write_session_and_turns(
             prior_turn_max_index = -1
             prior_graph_turns = []
             prior_read_failed = True
+    if prior_session:
+        prior_turn_max_index = _prior_mark_index(
+            prior_session.get("turn_max_index"), prior_session.get("turn_count"))
     existing_turn_ids = {tid for tid, _ in prior_graph_turns}
     _prior_record_turns: dict[str, Any] | None = None
     if _write_hook_active and turn_ids:
@@ -5560,7 +5659,33 @@ def _write_session_and_turns(
                         "redaction_counts": counts, "redacted_total": sum(counts.values()),
                         "session_record": session_record, "merge_params": merge_params,
                         "cache_fold": None}
-    sdk._emit_event("SessionRecorded", **session_record)
+    # The same confirmed carrier must restore a retryable Session even if
+    # the worker stops before the next append. NULL means legacy success.
+    if deferred_lane is not None:
+        session_record["capture_ok"] = False
+        session_record["capture_extractor"] = deferred_lane
+    if prior_session and prior_session.get("capture_pending_success"):
+        # Confirm the completed result and retire the pending copy together.
+        session_record["capture_ok"] = True
+        session_record["capture_extractor"] = prior_session["capture_extractor"]
+        session_record["capture_pending_success"] = ""
+        if prior_session.get("capture_diagnostics") is not None:
+            session_record["capture_diagnostics"] = prior_session["capture_diagnostics"]
+    if repair_outcome is not None:
+        session_record.update(repair_outcome)
+    repair_success = session_record.get("capture_ok") is True
+    confirm_session = cache_fold_denial is not None or deferred_lane is not None or repair_success
+    session_sink = [] if confirm_session else None
+    sdk._emit_event("SessionRecorded", record_sink=session_sink, **session_record)
+    if repair_success and (not session_sink or not _capture_record_landed(session_sink[0])):
+        for retry in _session_success_retries(sdk, session_record):
+            session_sink = []
+            sdk._emit_event("SessionRecorded", record_sink=session_sink, **retry)
+            if session_sink and _capture_record_landed(session_sink[0]):
+                # If every write fails, the graph and trailing counter still
+                # need the original completion, including its diagnostic.
+                session_record = retry
+                break
     # #7405 (audit G8): the `:Session` MERGE rides the bounded write retry.
     # Before this a rebuild's per-query abort raised out of this writer BEFORE
     # the turn store below, so the capture lost the whole session — row and
@@ -5600,18 +5725,34 @@ def _write_session_and_turns(
     #     pattern — the same shape `activation_scorecard.FUNNEL_QUERY` uses), so
     #     the collection carries TURN points only and a session with none
     #     collects `[]`.
-    sdk._graph_write_with_retry(
-        lambda: proj.g.query(
-            f"MERGE (s:Session {{id:$sid}}) SET {', '.join(merge_sets)}",
-            params=merge_params,
-        ),
-        what="capture :Session MERGE",
-    )
-    if on_session_merged is not None:
-        # An OBSERVER hook, not the journal carrier (#9206: this writer appends
-        # its own `SessionRecorded` above). Both capture lanes pass it or not for
-        # their own reasons; nothing depends on it for durability.
-        on_session_merged(session_record)
+    merge_statement = f"MERGE (s:Session {{id:$sid}}) SET {', '.join(merge_sets)}"
+    session_merged = False
+
+    def merge_session() -> None:
+        nonlocal session_merged
+        if prior_session or deferred_lane is not None:
+            # Only the journal fold owns restoration of the outcome and
+            # diagnostics alongside the capture fields. Apply it once.
+            snapshot = {**(prior_session or {}), **session_record}
+            if not sdk._graph_write_with_retry(
+                    lambda: proj._fold_session_recorded(snapshot),
+                    what="capture :Session MERGE"):
+                raise RuntimeError("Could not restore the capture Session")
+        else:
+            sdk._graph_write_with_retry(
+                lambda: proj.g.query(merge_statement, params=merge_params),
+                what="capture :Session MERGE",
+            )
+        session_merged = True
+        if on_session_merged is not None:
+            on_session_merged(session_record)
+
+    # The graph turn batch MATCHes its parent. Restore it before either
+    # truth fallback if the record takes the Session but refuses the turns.
+    repair_session = session_sink is not None and (
+        not session_sink or not _capture_record_landed(session_sink[0]))
+    if cache_fold_denial is None or repair_session:
+        merge_session()
 
     # The stored text is the WRITER'S OWN definition (#4911's scrubber runs
     # there), and the vector is derived from it, so the two cannot describe
@@ -5657,16 +5798,20 @@ def _write_session_and_turns(
         turn_embs = embed_fn(texts_to_embed)
     elif turn_embs is None:
         turn_embs = [None] * len(texts_to_embed)
+    prior_counts = []
     redacted_total = _write_capture_turns(
         proj, sdk, session_id, turns, now=now, turn_embs=turn_embs,
         session_existed=session_existed, turn_offset=turn_offset,
         prior_turn_max_index=prior_turn_max_index,
         prior_graph_turns=prior_graph_turns,
         prior_record_turns=_prior_record_turns,
+        prior_count_sink=prior_counts,
         existing_turn_ids=existing_turn_ids,
         on_turn_persisted=on_turn_persisted,
         embedding_texts=embedding_texts,
         cache_fold_denial=cache_fold_denial,
+        ensure_graph_session=None if session_merged else merge_session,
+        repair_session=session_record if repair_session else None,
         texts_and_counts=(turn_texts, redaction_counts))
     new_turn_ids = (
         frozenset()
@@ -5677,10 +5822,13 @@ def _write_session_and_turns(
         "turn_count": turn_count,
         "turn_ids": turn_ids,
         "new_turn_ids": new_turn_ids,
+        "prior_turns_held": prior_counts[0] if prior_counts else None,
         "turn_texts": turn_texts,
         "redaction_counts": redaction_counts,
         "redacted_total": redacted_total,
         "session_record": session_record,
+        "session_recorded": session_sink is not None and not repair_session,
+        "session_merged": session_merged,
         "merge_params": merge_params,
         # #13134: the cache's answer for this capture, NAMED. ``None`` is the
         # ordinary capture (the fold ran); a dict is the `CacheFoldDenial` that
@@ -14001,6 +14149,20 @@ def _capture_diagnostics_stored(value) -> str | None:
     return _json.dumps(value, sort_keys=True)
 
 
+def _capture_diagnostics_versioned(raw) -> tuple[dict | None, int]:
+    """Separate the private write sequence from the served diagnostic."""
+    if not isinstance(raw, str) or not raw:
+        return None, 0
+    try:
+        parsed = _json.loads(raw)
+    except ValueError:
+        return None, 0
+    if not isinstance(parsed, dict):
+        return None, 0
+    revision = parsed.pop("_capture_revision", 0)
+    return parsed, revision if isinstance(revision, int) and revision > 0 else 0
+
+
 def _capture_diagnostics_read(raw) -> dict | None:
     """The stored JSON text back to an object — ``None`` for anything unreadable.
 
@@ -14009,13 +14171,7 @@ def _capture_diagnostics_read(raw) -> dict | None:
     ``None`` (absent) rather than a fabricated ``{}``, which is the distinction
     #15541's acceptance turns on.
     """
-    if not isinstance(raw, str) or not raw:
-        return None
-    try:
-        parsed = _json.loads(raw)
-    except (TypeError, ValueError):
-        return None
-    return parsed if isinstance(parsed, dict) else None
+    return _capture_diagnostics_versioned(raw)[0]
 
 
 def _emit_capture_observation(*, session_id: str, lane: str, mode: str,
@@ -14168,7 +14324,7 @@ def _capture_filing_block(proj, session_id, extracted, meta) -> dict:
 
     try:
         mode = (meta or {}).get("mode")
-        if mode in ("replayed", _CAPTURE_NO_PROVIDER_MODE,
+        if mode in ("replayed", SESSION_DEFERRED_LANE, _CAPTURE_NO_PROVIDER_MODE,
                     _CAPTURE_EXTRACTION_DISABLED_MODE, _CAPTURE_EXTRACTOR_LANE_PAUSED):
             return _filing.receipt_block(_filing.FilingShape(
                 session_id=session_id, measured=False,

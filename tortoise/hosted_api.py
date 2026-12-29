@@ -291,17 +291,20 @@ from tortoise.sdk import (
     _capture_diagnostics,  # #15541: the #15473 diagnostic, projected ONCE for both surfaces
     _capture_diagnostics_read,  # #15541: its persisted JSON text back to an object (None when absent)
     _capture_diagnostics_stored,  # #15541: its object as the JSON text the Session property holds
+    _capture_diagnostics_versioned,
     _capture_ep_target_ids,  # W5 Phase D (#2104): EP pass targets (minted + first-time folds)
     _capture_extraction_window,  # #6246: the shared extraction view (both lanes)
     _capture_filing_block,  # #15138: the receipt's filing-quality block, ONE home
     _capture_gate_window,  # #4897: strip synthetic markers before the empty/blank gate
     _capture_minted_ids,  # W5 Phase D (#2104): provenance-stamp gate (minted only)
+    _capture_record_landed,
     _capture_redaction_warning,  # #4911: the shared "a secret was redacted" receipt warning
     _capture_stamp_targets,  # #9350: the ids a guarded provenance stamp WOULD write
     _capture_turn_embeddings,  # #4194: batched local-embedder call for stored turn Points
     _capture_turn_id,  # #3551: the ONE offset-aware turn-id derivation
     _capture_turn_role_text,  # #4675: the inverse of the stored turn format
     _capture_turn_window,  # #1532 D1: shared stored-window truncation
+    _CaptureAttributionUnavailable,
     _drop_vector_props,  # #15444: the wire shape of a served Point row (no stored vector)
     _emit_capture_observation,  # #2335 WI-1d: observation leg (hosted lane tag)
     _journal_write_failure_warning,  # #4240 F1: the shared "a journal append failed" receipt warning
@@ -312,6 +315,7 @@ from tortoise.sdk import (
     _stamp_capture_provenance,  # #9350: the journal-first capture provenance stamp door
     _supersede_window_end,  # #5363: the ONE inverted-window predicate (pre-write check)
     _supersede_window_start_source,  # #3985: the ONE home for the stored-start predicate
+    _write_outcome_scope,
     _write_session_and_turns,  # #3551: the ONE :Session + turn store writer (shared with sdk._capture_session)
     canonical_org_graph_name,  # #13205: the ONE idempotent `org_{bare id}` composition
     validate_goal_state,  # #13110: the ONE goal-achievement guard (REST refuses before the write)
@@ -327,6 +331,7 @@ from tortoise.session_auth import (
     verify_session_jwt,
 )
 from tortoise.session_projection import (  # #5498: the ONE session projection
+    SESSION_DEFERRED_LANE,
     SESSION_DETAIL_FIELDS,
     SESSION_LIST_FIELDS,
     session_extraction_status,  # #3520: the ONE extraction-status derivation
@@ -1135,8 +1140,81 @@ def _write_capture_phase(proj, session_id: str, phase: str, at: str) -> None:
     )
 
 
+def _unstarted_m2_marker(journal, session_id, start_id):
+    """An empty, attempt-specific retry marker beside the graph's journal.
+
+    The record owns the ordinal. Never append a compensating JSONL event
+    outside the writer, even when the record is unreachable.
+    """
+    import hashlib
+
+    key = hashlib.sha256(_json.dumps([session_id, start_id]).encode()).hexdigest()
+    return journal.path.with_name(f".unstarted-m2-{key}")
+
+
+def _start_deferred_capture(proj, sdk, session_id, lane):
+    """Consume a deferral only in a worker that is about to extract."""
+    outcome = {"id": session_id, "capture_ok": False, "capture_extractor": lane}
+    # Stage the cache first. Even a lost graph acknowledgement leaves the
+    # authoritative deferral intact, with no compensating record write needed.
+    if not proj._fold_session_recorded(outcome):
+        raise RuntimeError("Could not mark the capture attempt")
+    sink = []
+    writes = []
+    # The first commit can lose its reply AND the correction can fail.
+    # A pending M2 start is still retryable until the worker confirms it.
+    start_id = os.urandom(16).hex() if lane == "m2" else ""
+    sdk._emit_event("SessionRecorded", record_sink=sink, write_sink=writes,
+                    capture_start_pending=lane == "m2", capture_start_id=start_id, **outcome)
+    if sink and _capture_record_landed(sink[0]):
+        if lane != "m2":
+            return
+        confirmed = []
+        sdk._emit_event("SessionRecorded", id=session_id, capture_start_pending=False,
+                        record_sink=confirmed)
+        if confirmed and _capture_record_landed(confirmed[0]):
+            return
+        # A lost commit reply is not a refusal. Require positive proof
+        # of this attempt before entering non-idempotent M2.
+        for _ in range(2):
+            try:
+                rows = sdk._truth_store_value_rows(session_id, labels=("Session",),
+                                                   graph_rows_empty=False)
+            except Exception:
+                _logger.warning("Could not confirm M2 start for %s", session_id, exc_info=True)
+                continue
+            current = rows.get(":Session") or {}
+            if (current.get("capture_extractor") == lane
+                    and current.get("capture_start_pending") is False
+                    and current.get("capture_start_id") == start_id):
+                return
+            break
+    # No extractor ran. A lost acknowledgement can follow a committed start
+    # even when Postgres owns the ordinal and there is no JSONL append.
+    deferred = {**outcome, "capture_extractor": SESSION_DEFERRED_LANE,
+                "capture_start_pending": False}
+    appended = bool(writes and writes[0] is not None and writes[0].appended)
+    correction = []
+    sdk._emit_event("SessionRecorded", write_sink=correction, **deferred)
+    result = correction[0] if correction else None
+    if (result is None or not _capture_record_landed(result.record)
+            or (appended and not result.appended)):
+        _logger.error("Session %s start correction was not fully persisted", session_id)
+        if start_id and sink and _capture_record_landed(sink[0]):
+            # The confirmation may have committed just before an outage.
+            # Keep proof that this worker stopped before calling M2, even
+            # if the cached Session is evicted before the next request.
+            marker = _unstarted_m2_marker(sdk._get_event_log(), session_id, start_id)
+            marker.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            marker.touch(mode=0o600, exist_ok=False)
+    proj._fold_session_recorded(deferred)
+    raise HTTPException(
+        status_code=503,
+        detail="Extraction could not start. Retry this session shortly.")
+
+
 def _run_capture_terminal_write(proj, session_id: str, ok, extractor: str,
-                                diag, sdk, diag_text, attempt,
+                                diag, sdk, attempt,
                                 work=None, journal_baseline=None) -> None:
     """Write the terminal capture outcome, then finalize and journal it (#14280).
 
@@ -1145,45 +1223,36 @@ def _run_capture_terminal_write(proj, session_id: str, ok, extractor: str,
     successful outcome and emits the diagnostic journal event exactly once; the
     attempt's completion callback observes that before deciding cleanup.
     """
-    proj.g.query(
-        "MATCH (s:Session {id:$sid}) "
-        "SET s.capture_ok=$ok, "
-        "    s.capture_extractor=$extractor, "
-        # #14232: the TERMINAL record clears the in-flight phase in
-        # the SAME statement, so there is no instant at which a
-        # session carries a terminal outcome AND a phase (a reader
-        # would have to guess which one is current). FalkorDB deletes
-        # a property SET to null, which is exactly the "in flight no
-        # longer" state — no third sentinel value to interpret.
-        "    s.capture_extraction_phase=NULL, "
-        "    s.capture_extraction_phase_at=NULL, "
-        # #15541: the diagnostic, in the SAME statement as the
-        # outcome it describes — one write, so a crash cannot
-        # leave a session whose outcome is recorded and whose
-        # diagnostic is lost. ``coalesce`` (the SDK lane's own
-        # rule) keeps a previously persisted diagnostic when THIS
-        # attempt collected none; a session that never had one
-        # stays absent, because FalkorDB deletes on ``SET null``.
-        "    s.capture_diagnostics=coalesce($diag, "
-        "s.capture_diagnostics)",
-        params={"sid": session_id, "ok": ok,
-                "extractor": extractor, "diag": diag})
-    if attempt is not None:
-        attempt.mark_finalized()
-    if diag_text is not None:
-        # #15541: the journal carrier for the property the SET above
-        # wrote. Required, not optional: a raw graph SET on the capture
-        # path with no trailing `SessionRecorded` leaves a journal-only
-        # rebuild with the field absent, mirroring the live coalesce.
-        # Emitted only when a value was collected.
-        try:
-            sdk._emit_event(
-                "SessionRecorded", id=session_id,
-                capture_diagnostics=diag_text)
-        except Exception:  # pragma: no cover - graph hiccup
-            _logger.exception(
-                "capture diagnostic journal append failed (session "
-                "%s) — a journal-only rebuild loses it", session_id)
+    try:
+        proj.g.query(
+            "MATCH (s:Session {id:$sid}) "
+            "SET s.capture_ok=$ok, "
+            "    s.capture_extractor=$extractor, "
+            # #14232: the TERMINAL record clears the in-flight phase in
+            # the SAME statement, so there is no instant at which a
+            # session carries a terminal outcome AND a phase (a reader
+            # would have to guess which one is current). FalkorDB deletes
+            # a property SET to null, which is exactly the "in flight no
+            # longer" state — no third sentinel value to interpret.
+            "    s.capture_extraction_phase=NULL, "
+            "    s.capture_extraction_phase_at=NULL, "
+            # #15541: the diagnostic, in the SAME statement as the
+            # outcome it describes — one write, so a crash cannot
+            # leave a session whose outcome is recorded and whose
+            # diagnostic is lost. ``coalesce`` (the SDK lane's own
+            # rule) keeps a previously persisted diagnostic when THIS
+            # attempt collected none; a session that never had one
+            # stays absent, because FalkorDB deletes on ``SET null``.
+            "    s.capture_diagnostics=coalesce($diag, "
+            "s.capture_diagnostics)",
+            params={"sid": session_id, "ok": ok,
+                    "extractor": extractor, "diag": diag})
+        if attempt is not None:
+            attempt.mark_finalized()
+    finally:
+        # A cache failure must still reach the caller for phase cleanup and
+        # disclosure, but cannot erase a completed extraction from the record.
+        _record_capture_outcome(sdk, session_id, ok, extractor, diag)
     # The checkpoint completion rides the same worker as the terminal write so
     # an awaiter cancellation can no longer skip it and leave a pending window
     # behind a landed success.
@@ -1194,6 +1263,82 @@ def _run_capture_terminal_write(proj, session_id: str, ok, extractor: str,
         except Exception:  # pragma: no cover - bookkeeping hiccup
             _logger.exception(
                 "capture checkpoint commit failed (session %s)", session_id)
+
+
+def _write_attempted_session(write_turns, proj, sdk, *args, **kwargs):
+    """Confirm the opening before a later turn or counter can mask its refusal."""
+    records = []
+
+    def confirm_opening(snapshot):
+        # The opening is the only emit before the Session merge. A denied
+        # capture reaches this observer only on the graph rescue path.
+        if records and _capture_record_landed(records[0]):
+            return
+        # The writer reuses this snapshot on the trailing redaction record
+        # after a rescue. Keep it in the form the record accepted.
+        if snapshot.pop("capture_diagnostics", None) is not None:
+            verdict = []
+            sdk._emit_event("SessionRecorded", record_sink=verdict, **snapshot)
+            if verdict and _capture_record_landed(verdict[0]):
+                return
+        # The record can refuse the explicit False itself. Keep the entire
+        # first-writer snapshot and the attempted lane distinct from legacy NULL.
+        retry = {k: v for k, v in snapshot.items() if k != "capture_ok"}
+        pending = []
+        sdk._emit_event("SessionRecorded", record_sink=pending,
+                        capture_pending_failure=snapshot["capture_extractor"], **retry)
+        if not pending or not _capture_record_landed(pending[0]):
+            # The live opening has already merged. Do not leave a NULL
+            # legacy success behind if the caller retries before eviction.
+            proj._fold_session_recorded(snapshot)
+            raise HTTPException(status_code=503, detail="Could not record capture. Retry shortly.")
+        snapshot.pop("capture_ok")
+        snapshot["capture_pending_failure"] = snapshot["capture_extractor"]
+
+    with _write_outcome_scope(record_sink=records):
+        return write_turns(proj, sdk, *args, on_session_merged=confirm_opening, **kwargs)
+
+
+def _record_capture_outcome(sdk, session_id, ok, extractor, diag):
+    # A rebuild must retain retry eligibility and supersede it on success.
+    # Omit absent diagnostics to mirror the live coalesce (#15541).
+    outcome = {"id": session_id, "capture_ok": ok, "capture_extractor": extractor}
+    if diag is not None:
+        outcome["capture_diagnostics"] = diag
+    try:
+        sink = []
+        sdk._emit_event("SessionRecorded", record_sink=sink, **outcome)
+        if ((ok or extractor in ("v2", "m2")) and (not sink or not _capture_record_landed(sink[0]))
+                and sdk._pg_record_scope() is not None):
+            if extractor in ("v2", "m2"):
+                # A diagnostic can be the reason the record refused the
+                # outcome. Confirm the verdict alone before eviction.
+                verdict = []
+                sdk._emit_event("SessionRecorded", record_sink=verdict, id=session_id,
+                                capture_ok=ok, capture_extractor=extractor)
+                if verdict and _capture_record_landed(verdict[0]):
+                    return
+            if ok:
+                # The record may still say the last attempt failed. Keep the
+                # completion and its diagnostic together for the next replay.
+                fallback = {"capture_pending_success": extractor}
+                if diag is not None:
+                    fallback["capture_diagnostics"] = diag
+                pending = []
+                sdk._emit_event("SessionRecorded", record_sink=pending, id=session_id, **fallback)
+                if pending and _capture_record_landed(pending[0]):
+                    return
+                if diag is not None:
+                    # The record can refuse the success flag and the
+                    # diagnostic independently. Keep proof of completion.
+                    pending_bare = []
+                    sdk._emit_event("SessionRecorded", record_sink=pending_bare,
+                                    id=session_id, capture_pending_success=extractor)
+                    if pending_bare and _capture_record_landed(pending_bare[0]):
+                        return
+            _logger.error("Session %s outcome was not recorded", session_id)
+    except Exception:  # pragma: no cover - journal hiccup
+        _logger.exception("capture outcome journal append failed (session %s)", session_id)
 
 
 async def _mark_capture_extraction_phase(proj, session_id: str, phase: str,
@@ -1577,7 +1722,10 @@ class _CaptureAttempt:
             finalized = self.finalized or bool(self.state.get("finalized"))
             need_cleanup = attempted and not finalized
             cancelled = self.cancelled
-            kind = "abandon" if cancelled else "clear"
+            # Deferred workers own their start marker. Before pickup the
+            # deferral must survive cancellation, and after pickup the worker
+            # has already recorded the lane.
+            kind = "abandon" if cancelled and not self.state.get("deferred_start") else "clear"
             lane = self.state.get("lane") or _capture_lane()
             immediate = not pending_status and not need_cleanup
             if immediate:
@@ -20872,7 +21020,9 @@ async def _capture_session_probe_off_loop(org: dict, session_id: str):
             # already answers the replay gate (no second round trip), so a
             # REPLAY of a session that has a diagnostic publishes that
             # diagnostic on its receipt instead of `null`.
-            "s.capture_diagnostics AS diag",
+            "s.capture_diagnostics AS diag, "
+            "s.created_at IS NULL AND s.turn_count IS NULL AND "
+            "s.capture_redactions IS NOT NULL AS counter_only",
             params={"sid": session_id},
         ).result_set[0]
 
@@ -21839,21 +21989,16 @@ async def create_subject(body: CreateSubjectRequest, request: Request,
     return node
 
 
-def _capture_cache_fold_disclosure(denial: Any) -> dict:
+def _capture_cache_fold_disclosure(denial: Any, *, session_merged: bool = False) -> dict:
     """#17485 — the record-only disclosure for a capture whose fold was denied.
 
-    Empty on an ordinary folded capture; on the over-cap truth-carried path it
-    names the cache verdict so both the in-budget response and the async ack
-    say the Session and its turns are record-only until a replay folds them.
+    A refused record carrier requires a graph fallback even over the cap.
     """
     if denial is None:
         return {}
     return {
         "cache_fold_denied": True,
-        # NOT "record-only": the capture's `:Session` node is MERGEd into the
-        # graph unconditionally (`_write_session_and_turns`); the denial skips
-        # the turn Points (when record-first holds) and the redaction counter.
-        "residency": "partial",
+        "residency": "partial" if session_merged else "record-only",
         "used_mb": (int(denial.used) if float(denial.used).is_integer()
                     else denial.used),
         "limit_mb": (int(denial.limit) if float(denial.limit).is_integer()
@@ -32564,6 +32709,102 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
     now = datetime.now(UTC).isoformat()
     sdk, proj, session_row = await _capture_session_probe_off_loop(
         org, session_id)
+    # A retry can beat the fold of a record-only Session. Resolve it in
+    # the same tenant before deciding attribution, replay or extraction.
+    _capture_journal = sdk._get_event_log()
+    graph_resident = bool(session_row[0])
+    # A folded counter without an opening snapshot or an outcome is not
+    # evidence of a completed legacy capture. Keep residency for disclosure.
+    if graph_resident and session_row[1] is None and session_row[5]:
+        session_row = (0, None, None, None, None)
+    # Selecting a newer outcome must not discard graph-only attribution.
+    stored_harness = session_row[3]
+    prior_session = None
+    record = None
+    # A refused first terminal fold leaves a resident Session with NULL
+    # status. Only presume legacy success after consulting the record.
+    needs_outcome = not session_row[0] or session_row[1] is not True
+    # Even a resident success can have a newer transcript in the record.
+    record_enabled = _capture_journal is not None and sdk._pg_record_scope() is not None
+    if record_enabled:
+        try:
+            rows = await asyncio.to_thread(
+                sdk._truth_store_value_rows, session_id, labels=("Session",),
+                graph_rows_empty=not session_row[0])
+            record = rows.get(":Session")
+        except Exception as exc:
+            if session_row[0] and session_row[1] is None:
+                raise HTTPException(
+                    status_code=503, detail="Could not read capture outcome. Retry shortly."
+                ) from exc
+            if needs_outcome:
+                raise
+            if (not stored_harness or body.machine_id or body.model or body.capture_lane
+                    or body.source or body.client_captured_at is not None
+                    or org.get("actor_user_id") or _current_actor_user_id.get()):
+                raise HTTPException(
+                    status_code=503, detail="Could not read capture attribution. Retry shortly."
+                ) from exc
+            _logger.warning("Could not read Session for capture metering", exc_info=True)
+    _, graph_revision = _capture_diagnostics_versioned(session_row[4])
+    record_diag = (record or {}).get("capture_diagnostics")
+    _, record_revision = _capture_diagnostics_versioned(record_diag)
+    repair_outcome = None
+    unstarted = None
+    if record and record.get("capture_ok") is False and record.get("capture_start_id"):
+        marker = _unstarted_m2_marker(_capture_journal, session_id, record["capture_start_id"])
+        if await asyncio.to_thread(marker.is_file):
+            unstarted = marker
+    if (record and record.get("capture_extractor") == "m2"
+            and (record.get("capture_start_pending") is True or unstarted)):
+        record = {**record, "capture_extractor": SESSION_DEFERRED_LANE}
+    pending_lane = (record or {}).get("capture_pending_success")
+    if pending_lane in ("v2", "m2"):
+        # Promote on resident and evicted replays alike. Only a completed
+        # graph attempt can supply the diagnostic of a pending success.
+        repair_outcome = {"capture_ok": True, "capture_extractor": pending_lane,
+                          "capture_pending_success": ""}
+        diag = record_diag
+        if session_row[1] is True and session_row[4] is not None:
+            diag = session_row[4]
+        if diag is not None:
+            repair_outcome["capture_diagnostics"] = diag
+        prior_session = {**record, **repair_outcome}
+    elif needs_outcome:
+        if record and record.get("capture_ok") is True:
+            # A denied replay can confirm the pending result in the record
+            # while the graph still holds the failed attempt.
+            prior_session = record
+        elif (record and record.get("capture_ok") is None and session_row[1] is None
+              and record.get("capture_pending_failure") in ("v2", "m2")):
+            repair_outcome = {"capture_ok": False,
+                              "capture_extractor": record["capture_pending_failure"]}
+            prior_session = {**record, **repair_outcome}
+        elif record and record.get("capture_ok") is False and (
+                session_row[1] is None or session_row[2] != record.get("capture_extractor")
+                # Either terminal write can fail. Compare the sequence
+                # embedded with the diagnostic, never the diagnostic values.
+                or (session_row[2] == "v2" and record_revision > graph_revision)
+                or (session_row[2] == "m2" and record_diag is not None and session_row[4] is None)):
+            # Only a confirmed start permits extraction. The graph can lag
+            # that commit or lead it when the start acknowledgement was lost.
+            prior_session = record
+        elif not session_row[0] and record and record.get("created_at"):
+            prior_session = record
+    if prior_session:
+        session_row = (1, prior_session.get("capture_ok"),
+                       prior_session.get("capture_extractor"),
+                       prior_session.get("harness"),
+                       prior_session.get("capture_diagnostics"))
+    elif record_enabled and session_row[1] is not None and session_row[2] in ("v2", "m2"):
+        # The resident outcome won. Repair the verdict and its diagnostic
+        # together, including unversioned diagnostics and denied replays.
+        ok, lane, diag = session_row[1], session_row[2], session_row[4]
+        if (not record or record.get("capture_ok") is not ok
+                or (diag is not None and diag != record_diag)):
+            repair_outcome = {"capture_ok": ok, "capture_extractor": lane}
+            if diag is not None and (ok or lane == "m2" or graph_revision >= record_revision):
+                repair_outcome["capture_diagnostics"] = diag
     # #5632: snapshot the LIFETIME journal-failure counter at the START of THIS
     # capture so the hosted receipt below discloses only appends that failed
     # DURING it — byte-parity with the SDK lane (``sdk.capture_session``).
@@ -32590,7 +32831,8 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
     # has not stamped, and on that fresh-session path it is the CALLER's
     # declaration, not a server observation (#3700: no credential→harness
     # binding exists), so ``capture_harness`` is RESOLVED, not OBSERVED.
-    stored_harness = session_row[3]
+    if session_existed and record and not stored_harness:
+        stored_harness = record.get("harness")
     capture_harness = _observed_capture_harness(org, body.harness,
                                                 stored_harness)
     # #2335 WI-2b (TRUE retry): capture_ok records whether the LAST attempt
@@ -32625,7 +32867,10 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
     # two contradictory claims?") is about the session, not about the request
     # that happened to re-POST it.
     prior_capture_diagnostics = _capture_diagnostics_read(session_row[4])
-    retry_failed_capture = (
+    # A storage deferral made no attempt, so even M2 may run for the first time.
+    first_extraction = (session_existed and prior_capture_ok is False
+                        and prior_capture_extractor == SESSION_DEFERRED_LANE)
+    retry_failed_capture = first_extraction or (
         session_existed and prior_capture_ok is False
         and prior_capture_extractor in _CAPTURE_EXTRACTOR_LANES_RETRYABLE
         and os.environ.get("TORTOISE_SESSION_EXTRACTOR") != "m2")
@@ -32933,15 +33178,8 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
     # the correct lifetime. The verdict is handed to the write lane as DATA
     # (`cache_fold_denial=_capture_cache_denial` below), because the fold it
     # describes runs in that submission's own context. Publishing it here would
-    # give it a second, unbounded consumer: the extraction Event, the session
-    # `:Source` and the extracted Points this request writes AFTER the record
-    # phase are separate write doors with their own truth proofs, and an
-    # inherited verdict would deny them cache writes nobody capped (projection
-    # lag on writes #13134 declares untouched) — with a worse arm available on
-    # `_create_point`, which REFUSES a point it consumes a denial for and cannot
-    # cover. `cache_fold_denial()` is consume-once, so WHICH write ate the
-    # verdict would be order-dependent. Pinned by
-    # `tests/test_13134_capture_cache_fold.py` (the door leaves no verdict).
+    # let an arbitrary later write consume the verdict. Defer the extraction
+    # chain explicitly instead (#17656).
     # ⚠️ The clear's import is guarded for the same #4051 reason as the proof
     # above: a gate that cannot be imported cannot publish either, and the gate
     # call below then raises the mapped refusal through `_carry_allowances`' own
@@ -32951,7 +33189,6 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
     except Exception:  # noqa: BLE001, RUF100 — a gate that will not import cannot publish
         clear_cache_fold_denial = None
 
-    _capture_journal = sdk._get_event_log()
     _capture_truth_carried = record_holds_turns(
         journal_configured=_capture_journal is not None,
         durable=(_capture_journal is not None
@@ -33122,10 +33359,14 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
     # on the M2 lane). The write-op/abuse meter keys on the ACTUAL write — the
     # prior stored-turn count — not on which branch ran (see the meter below).
     prior_turn_count = 0
-    if session_existed:
+    if session_existed and graph_resident:
         # Best-effort (#3892 cycle 2): this read feeds ONLY the write-op meter,
         # and it must never 500 a capture — see `_prior_stored_turn_count`.
         prior_turn_count = _prior_stored_turn_count(proj, session_id)
+    # When no turn reader can answer, keep the resident Session's own
+    # count. A refused shrink can leave a larger, stale count in Postgres.
+    if not prior_turn_count and record and isinstance(record.get("turn_count"), int):
+        prior_turn_count = record["turn_count"]
 
     # #4194: embed the whole window BEFORE the loop — the stored text of each
     # turn, exactly as the loop writes it — in ONE local-model call, using the
@@ -33200,21 +33441,50 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
 
     if work and (not session_existed or retry_failed_capture):
         await asyncio.to_thread(work.begin)
-    _capture_write = await _run_off_loop(
-        _CAPTURE_WRITE_EXECUTOR, write_turns, proj, sdk, session_id,
-        windowed, now=now, harness=capture_harness,
-        capture_lane=body.capture_lane,
-        client_captured_at=body.client_captured_at,
-        client_captured_at_source=body.client_captured_at_source,
-        source=body.source,
-        actor_user_id=_actor_uid, machine_id=body.machine_id,
-        model=body.model, session_existed=session_existed,
-        # #13134: the gate's cache-fold verdict, carried as DATA into the write
-        # lane — the fold it describes runs in THIS submission's own context, so
-        # the request's re-published verdict does not reach it.
-        cache_fold_denial=_capture_cache_denial,
-        embed_fn=lambda texts: _capture_turn_embeddings(
-            texts, proj.required_embedding_dim))
+    # Preserve prior outcomes. In particular a partial v2 attempt must
+    # never become eligible for a fresh M2 extraction.
+    deferred_lane = None
+    if _capture_cache_denial is not None and not session_existed:
+        deferred_lane = (_CAPTURE_EXTRACTOR_LANE_PAUSED if processing_pause
+                         else _store_only_lane(no_provider, extract_enabled)
+                         if store_only else SESSION_DEFERRED_LANE)
+    elif record_enabled and not session_existed and not store_only and _capture_lane() == "v2":
+        # The opening record must survive refusal of both terminal writes.
+        # Reserve NULL for legacy captures with no recorded outcome.
+        repair_outcome = {"capture_ok": False, "capture_extractor": "v2"}
+    elif first_extraction and (
+            unstarted or not record or record.get("capture_ok") is not False
+            or record.get("capture_extractor") != SESSION_DEFERRED_LANE):
+        # Restore a graph-only or locally witnessed deferral in the record
+        # before risking a lost graph acknowledgement.
+        deferred_lane = SESSION_DEFERRED_LANE
+    if record_enabled and repair_outcome and repair_outcome["capture_ok"] is False:
+        write_turns = functools.partial(_write_attempted_session, write_turns)
+    try:
+        _capture_write = await _run_off_loop(
+            _CAPTURE_WRITE_EXECUTOR, write_turns, proj, sdk, session_id,
+            windowed, now=now, harness=capture_harness,
+            capture_lane=body.capture_lane,
+            client_captured_at=body.client_captured_at,
+            client_captured_at_source=body.client_captured_at_source,
+            source=body.source,
+            actor_user_id=_actor_uid, machine_id=body.machine_id,
+            model=body.model, session_existed=session_existed,
+            # #13134: the gate's cache-fold verdict, carried as DATA into the write
+            # lane, which runs in its own context.
+            cache_fold_denial=_capture_cache_denial, deferred_lane=deferred_lane,
+            prior_session=prior_session, graph_resident=graph_resident,
+            record_attribution=record if session_existed else None,
+            repair_outcome=repair_outcome,
+            embed_fn=lambda texts: _capture_turn_embeddings(
+                texts, proj.required_embedding_dim))
+    except _CaptureAttributionUnavailable as exc:
+        raise HTTPException(
+            status_code=503, detail="Could not read capture attribution. Retry shortly."
+        ) from exc
+    if unstarted and _capture_write["session_recorded"]:
+        # Only the confirmed replacement deferral retires this proof.
+        await asyncio.to_thread(unstarted.unlink, missing_ok=True)
     if work and work.reframe:
         await _run_off_loop(
             _CAPTURE_WRITE_EXECUTOR, sdk._materialize_session_source, session_id,
@@ -33222,6 +33492,128 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
         await asyncio.to_thread(work.record_window)
     _turn_texts = _capture_write["turn_texts"]
     _capture_redactions = _capture_write["redacted_total"]
+    held = _capture_write.get("prior_turns_held")
+    if held is not None:
+        prior_turn_count = held
+
+    async def _account_capture(meta: dict, extracted: list) -> None:
+        # Log audit event — P1 #1529 (D4): a committed capture must never 500
+        # over audit bookkeeping (log-only wrap). The MCP tool path has no HTTP
+        # Request — audit/abuse degrade to the best-effort stub.
+        _audit_request = request
+        if _audit_request is None:
+            import types
+            _audit_request = types.SimpleNamespace(
+                state=types.SimpleNamespace(), client=None)
+        try:
+            await _async_audit(
+                _audit_request, org["org_id"], "session_capture",
+                resource_type="session", resource_id=session_id,
+            )
+        except Exception:
+            import logging
+            logging.getLogger("tortoise.api").exception(
+                "session capture audit write failed (non-fatal)")
+        # Count new or grown transcripts and actual extraction retries.
+        # Unchanged store-only retries must not inflate the write meter.
+        if (not session_existed or (retry_failed_capture and not store_only
+                                    and _capture_cache_denial is None)
+                or len(windowed) > prior_turn_count):
+            await _async_record_write_op(org)
+            await _emit_capture_ledger(org["org_id"], session_id, meta, capture_harness)
+            await _abuse_record_points(_audit_request, org, len(body.conversation) + len(extracted))
+
+    def _append_replay_refusal(warnings: list[str]) -> None:
+        if prior_capture_ok is False and prior_capture_extractor == "none":
+            # #3892 / #4007: the prior was a KEYLESS store — extraction has
+            # NEVER run for it. When this deployment is on the non-convergent
+            # M2 lane the re-attempt is refused, so a bare "already captured"
+            # would be a FALSE statement of this state and would hide the
+            # remedy. Disclose it, in the SAME words as sdk.capture_session.
+            warnings.append(_CAPTURE_KEYLESS_UPGRADE_REFUSED_WARNING)
+        elif (prior_capture_ok is False
+              and prior_capture_extractor == _CAPTURE_EXTRACTOR_LANE_DISABLED):
+            # #4258: the prior was an EXTRACTION-DISABLED store — a provider
+            # key may well be configured, so the keyless warning above would be
+            # a false diagnosis. Disclose the real reason + remedy under its
+            # OWN words (the m2 lane refuses the re-attempt here too).
+            warnings.append(
+                _CAPTURE_EXTRACTION_DISABLED_UPGRADE_REFUSED_WARNING)
+        elif (prior_capture_ok is False
+              and prior_capture_extractor == _CAPTURE_EXTRACTOR_LANE_PAUSED):
+            warnings.append(_CAPTURE_PAUSED_REPLAY_WARNING)
+
+    if _capture_cache_denial is not None:
+        # Event, Source and extraction depend on a resident Session and have
+        # no shared record-only transaction. Defer the whole chain before it
+        # starts, including the graph receipt and orphan sweep (#17656).
+        from tortoise.write_verb import STATUS_PARTIAL
+
+        merged = _capture_write["session_merged"]
+        replay = session_existed and not retry_failed_capture
+        deferred = not store_only and not replay
+        warnings = []
+        if no_provider:
+            mode = _CAPTURE_NO_PROVIDER_MODE
+            warnings.append(_CAPTURE_NO_PROVIDER_WARNING)
+        elif replay:
+            mode = "replayed"
+            _append_replay_refusal(warnings)
+        elif processing_pause:
+            mode = _CAPTURE_EXTRACTOR_LANE_PAUSED
+        elif not extract_enabled:
+            mode = _CAPTURE_EXTRACTION_DISABLED_MODE
+        else:
+            mode = SESSION_DEFERRED_LANE
+            warnings.append(
+                "Transcript stored. Extraction deferred by graph_storage. "
+                "Retry this session when storage is available.")
+        if not extract_enabled:
+            warnings.append(_CAPTURE_EXTRACTION_DISABLED_WARNING)
+        if processing_pause:
+            warnings.append(_processing_pause_warning(*processing_pause))
+        await _account_capture({}, [])
+        if _capture_redactions:
+            warnings.append(_capture_redaction_warning(_capture_redactions))
+        failures = sdk._journal_write_failures - _journal_failures_before
+        if failures:
+            warnings.append(_journal_write_failure_warning(failures))
+        tenant = _resolve_record_tenant(org)
+        # Partial keeps intake's staged body retryable. There is no async
+        # extraction task to acknowledge or mark as in flight.
+        return _build_write_verb(
+            source_session=session_id, source_harness=capture_harness or "unknown",
+            ingested_at=now, status=STATUS_PARTIAL if deferred else _STATUS_OK,
+            extra={
+                "session_id": session_id, "turns": len(body.conversation),
+                "extracted": 0, "surfaced": [], "extraction_mode": mode,
+                **({_CAPTURE_DIAGNOSTICS_KEY: prior_capture_diagnostics}
+                   if prior_capture_diagnostics is not None else {}),
+                "errors": [], "warnings": warnings, "diagnostics": [], "stats": {},
+                "capture_redactions": _capture_redactions,
+                "held": [], "resolution_held": [], "first_capture": False,
+                **({"processing_pause_reason": processing_pause[0]}
+                   if processing_pause else {}),
+                "graph": {"id": tenant[1] if tenant else None,
+                          "namespace": _data_graph_name(org)},
+                "filing": _capture_filing_block(proj, session_id, [], {"mode": mode}),
+                **_capture_cache_fold_disclosure(
+                    _capture_cache_denial, session_merged=graph_resident or merged),
+            })
+
+    def _capture_worker(fn, lane):
+        if not first_extraction:
+            return fn
+
+        def run(*args, **kwargs):
+            if deferred_lane is not None and not _capture_write["session_recorded"]:
+                raise HTTPException(
+                    status_code=503,
+                    detail="Extraction could not start. Retry this session shortly.")
+            _start_deferred_capture(proj, sdk, session_id, lane)
+            return fn(*args, **kwargs)
+
+        return run
 
     # ⛔ #8501 — MATCH THE SDK LANE: the mint + the session-Source
     # MATERIALIZATION run BEFORE extraction, not after it. `s.contentHash` is
@@ -33254,7 +33646,16 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
     # happen.
     _capture_mint_failed = False
     _session_source_linked = False
-    if not session_existed or (retry_failed_capture and not store_only):
+    # A store-only capture denied at the hard stop returns before the mint, so
+    # its admitted retry mints when the deterministic Event is still absent
+    # (a replay over an existing capture must not).
+    provenance_present = True
+    if session_existed and store_only:
+        provenance_present = await _run_off_loop(
+            _CAPTURE_WRITE_EXECUTOR, _capture_provenance_present, sdk, session_id)
+    if (not session_existed
+            or (retry_failed_capture and not store_only)
+            or (store_only and not provenance_present)):
         try:
             # ⛔ #10893 (SECOND cycle) — OFF THE EVENT LOOP, and this is the
             # measured leg, not a precaution. `_create_event` is a SYNCHRONOUS
@@ -33486,24 +33887,7 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
             # extraction — retry is TRUE.
             _replay_warnings = [
                 "session already captured (same session_id) — no new extraction"]
-            if prior_capture_ok is False and prior_capture_extractor == "none":
-                # #3892 / #4007: the prior was a KEYLESS store — extraction has
-                # NEVER run for it. When this deployment is on the non-convergent
-                # M2 lane the re-attempt is refused, so a bare "already captured"
-                # would be a FALSE statement of this state and would hide the
-                # remedy. Disclose it, in the SAME words as sdk.capture_session.
-                _replay_warnings.append(_CAPTURE_KEYLESS_UPGRADE_REFUSED_WARNING)
-            elif (prior_capture_ok is False
-                  and prior_capture_extractor == _CAPTURE_EXTRACTOR_LANE_DISABLED):
-                # #4258: the prior was an EXTRACTION-DISABLED store — a provider
-                # key may well be configured, so the keyless warning above would be
-                # a false diagnosis. Disclose the real reason + remedy under its
-                # OWN words (the m2 lane refuses the re-attempt here too).
-                _replay_warnings.append(
-                    _CAPTURE_EXTRACTION_DISABLED_UPGRADE_REFUSED_WARNING)
-            elif (prior_capture_ok is False
-                  and prior_capture_extractor == _CAPTURE_EXTRACTOR_LANE_PAUSED):
-                _replay_warnings.append(_CAPTURE_PAUSED_REPLAY_WARNING)
+            _append_replay_refusal(_replay_warnings)
             meta = {"errors": [], "warnings": _replay_warnings,
                     "mode": "replayed",
                     "route": None, "provider": None,
@@ -33564,7 +33948,7 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
                 # synchronous (model calls included), so it must never run on the
                 # event loop, and never on the shared default pool either.
                 extracted, meta = await _run_capture_bounded(
-                    slot, sdk._extract_session_llm,
+                    slot, _capture_worker(sdk._extract_session_llm, "m2"),
                     extraction, session_id, now)
             except TimeoutError:
                 # A deadline-aborted attempt is ABANDONED, not a raise-shaped
@@ -33693,7 +34077,7 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
                     proj, session_id, _capture_phase_view, now,
                     attempt=attempt)
                 extracted, meta = await _run_capture_bounded(
-                    slot, sdk._extract_session_v2,
+                    slot, _capture_worker(sdk._extract_session_v2, "v2"),
                     extraction, session_id, now, master=tenant_master)
             except TimeoutError:
                 # A deadline-aborted attempt is ABANDONED, not a raise-shaped
@@ -34062,91 +34446,7 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
                 extraction_warnings.append(
                     "sessionCaptured provenance stamp failed (non-fatal)")
 
-        # Log audit event — P1 #1529 (D4): a committed capture must never 500
-        # over audit bookkeeping (log-only wrap). The MCP tool path has no HTTP
-        # Request — audit/abuse degrade to the best-effort stub.
-        _audit_request = request
-        if _audit_request is None:
-            import types
-            _audit_request = types.SimpleNamespace(
-                state=types.SimpleNamespace(), client=None)
-        try:
-            await _async_audit(
-                _audit_request, org["org_id"], "session_capture",
-                resource_type="session", resource_id=session_id,
-            )
-        except Exception:
-            import logging
-            logging.getLogger("tortoise.api").exception(
-                "session capture audit write failed (non-fatal)")
-        # Metering (#681): best-effort write-op count for overage billing. A
-        # replay (session_existed) with an UNCHANGED transcript writes ZERO nodes —
-        # an idempotent re-POST must not inflate metering/abuse with phantom writes
-        # (review PR #1827). #3892: a re-capture of a GROWN transcript writes new
-        # turn Points even when the branch extracts nothing (keyless re-capture, or
-        # an M2-lane keyless retry), so the meter keys on the ACTUAL write
-        # (`prior_turn_count`), not on which branch ran — otherwise those paths are
-        # a billing/abuse blind spot. The conservative over-count for the abuse leg
-        # is the documented posture.
-        # #3892 (review cycle 1, P2): a KEYLESS re-capture of an UNCHANGED
-        # transcript writes nothing — its turn ids are deterministic, so the loop
-        # MERGEs onto the same Points — yet `retry_failed_capture` is True for it
-        # (prior lane "none"), which would meter a phantom write-op and charge the
-        # full transcript length on the abuse leg. The retry arm therefore applies
-        # only when the retry can EXTRACT (a keyed retry mints points); the
-        # grown-transcript arm still covers the keyless case that really writes.
-        if (not session_existed or (retry_failed_capture and not store_only)
-                or len(windowed) > prior_turn_count):
-            # #2335 WI-2b: a retry writes new extracted points (not a zero-node
-            # replay) — metering + abuse records fire for the re-attempt. A keyless
-            # retry is metered too: see the #3892 lead-in above.
-            await _async_record_write_op(org)
-            # #3359/#3665: one measured-cost ledger + analytics row per capture
-            # ATTEMPT that ran an extraction (successful or errored — a failed
-            # extraction that made provider calls has real spend, and the
-            # deadline/deadline_aborts disclosure depends on that row existing).
-            # A ZERO-CALL capture — the empty-transcript / keyless path — carries
-            # no extractor telemetry and emits nothing; an M2 capture DOES make
-            # provider calls, so since #3824 it emits a row carrying its call
-            # count as ``unattributed`` rather than vanishing into the same
-            # silence as a zero-call capture. Idempotent for free: this sits
-            # behind the SAME replay guard the write-op meter uses, so a
-            # zero-node re-POST writes no second row; a genuine retry (#2335
-            # WI-2b) does write a second row, which is why the report aggregates
-            # by session_id before percentiling. Best-effort — bookkeeping must
-            # never block a committed capture.
-            #
-            # #3665 (lane B7): the SAME measured cost onto the durable per-period
-            # LEDGER, beside the analytics row. #3359's analytics row is a
-            # measurement, not a ledger: nothing keyed by org+period, so a spend
-            # CEILING could only read it by scanning every capture row in the
-            # period. The ledger row is one per (org, period) — the read side
-            # `cohort_cost.enforce_cohort_cost_cap` gates on. Both writes run off
-            # the event loop (`asyncio.to_thread`): the Supabase RPC / embedded
-            # registry write and `_track_analytics_event`'s synchronous
-            # `httpx.Client` POST are blocking I/O, and this API runs a single
-            # uvicorn worker (the #2988 / #3498 class of sync-HTTP-on-the-loop
-            # bug).
-            #
-            # #3825/#3981: the ledger half raises on an unresolvable window; that
-            # raise is a SIGNAL, and ``_emit_capture_ledger`` reports the dropped
-            # increment to the operator (lane=capture_ledger) instead of leaving
-            # a silent short ledger row behind. A ledger failure is not an
-            # analytics failure and is never labelled one.
-            await _emit_capture_ledger(org["org_id"], session_id, meta,
-                                       capture_harness)
-            # #308 (R1, delta 8): capture_session creates one Point per turn plus
-            # the extracted decision/statement Points — weight by the actual
-            # count. Conservative over-count when turns dedupe is accepted (the
-            # dedup check runs inside the SDK write; recounting here would cost a
-            # second query).
-            #
-            # #14687: this expression is PAYLOAD SIZE, not a request count, so it
-            # is unbounded by construction — the per-REQUEST cap that bounds the
-            # contribution lives in ``AbuseEngine.record_point_create`` (the entry
-            # point every recorder shares, including the MCP path), not here.
-            # Do not add a second cap at this call site: two bounds would drift.
-            await _abuse_record_points(_audit_request, org, len(body.conversation) + len(extracted))
+        await _account_capture(meta, extracted)
 
         # #1727 Slice 2 (Task 12, T1-P15): entity-linking pass — Session +
         # extracted episodic Points link to subject/project entities via
@@ -35006,14 +35306,18 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
                 # uvicorn worker until now — the LAST one on this handler's tail.
                 # Off the loop on the capture pool; same statement, same params,
                 # same non-fatal arm.
-                _diag_text = _capture_diagnostics_stored(
-                    _diagnostics_collected)
+                diagnostic = _diagnostics_collected
+                if (diagnostic is not None and not _capture_ok_record
+                        and _capture_extractor_record == "v2"):
+                    diagnostic = {**diagnostic,
+                                  "_capture_revision": max(graph_revision, record_revision) + 1}
+                _diag_text = _capture_diagnostics_stored(diagnostic)
                 if attempt is not None:
                     cfut = attempt.submit_status(
                         _CAPTURE_WRITE_EXECUTOR, _run_capture_terminal_write,
                         proj, session_id, _capture_ok_record,
-                        _capture_extractor_record, _diag_text, sdk,
-                        _diag_text, attempt, work, _journal_failures_before)
+                        _capture_extractor_record, _diag_text, sdk, attempt,
+                        work, _journal_failures_before)
                     await asyncio.wrap_future(cfut)
                 else:
                     # Direct/MCP callers without an attempt keep the legacy
@@ -35022,8 +35326,8 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
                     await _run_off_loop(
                         _CAPTURE_WRITE_EXECUTOR, _run_capture_terminal_write,
                         proj, session_id, _capture_ok_record,
-                        _capture_extractor_record, _diag_text, sdk,
-                        _diag_text, None, work, _journal_failures_before)
+                        _capture_extractor_record, _diag_text, sdk, None,
+                        work, _journal_failures_before)
             except Exception as exc:  # pragma: no cover - graph hiccup
                 _terminal_written = False
                 extraction_warnings.append(
@@ -35177,11 +35481,6 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
                 **({"relation_write": _relation_write}
                    if _relation_write is not None else {}),
                 **({"write_links": _write_links} if _write_links else {}),
-                # #17485 — loud residence disclosure when the over-cap gate
-                # declined the cache fold for this capture's writes (the Session
-                # and its turns live in the record only until a replay folds
-                # them). Absent on an ordinary folded capture.
-                **_capture_cache_fold_disclosure(_capture_cache_denial),
                 # #4911: credential-shaped spans redacted from this capture's turn
                 # text before persistence — always present (0 when nothing
                 # matched), byte-parity with the SDK receipt.
@@ -35311,6 +35610,7 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
             _attempt_loop = asyncio.get_running_loop()
         except RuntimeError:
             _attempt_loop = None
+        state["deferred_start"] = first_extraction
         attempt = _CaptureAttempt(
             _attempt_loop, slot, proj, session_id, state)
         state["attempt"] = attempt
@@ -35537,8 +35837,6 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
         "diagnostics": [],
         "stats": {},
         "capture_redactions": _capture_redactions,
-        # #17485 — the async ack discloses a record-only capture too.
-        **_capture_cache_fold_disclosure(_capture_cache_denial),
         # ⛔ NO `first_capture` HERE. It is computed in the tail (the
         # `capture-disclosed` checkpoint), so an ack cannot know it — and a
         # guessed `false` would be a FALSE statement about the org's first
@@ -56700,6 +56998,19 @@ def _capture_extract_enabled(org: dict, state: dict) -> bool:
     worker; this helper is also reached ON the loop, so it may not.)
     """
     return bool(state.get("capture_extract", True))
+
+
+def _capture_provenance_present(sdk, session_id: str) -> bool:
+    """Whether the session's deterministic sessionCaptured Event exists.
+
+    A denied store-only capture returns before the mint, so its admitted retry
+    must mint even if a refused record carrier already put the Session in the
+    graph. The Event id is deterministic, so this read is its one witness.
+    """
+    rows = sdk._get_proj().g.ro_query(
+        "MATCH (e:Event {eventId:$eid}) RETURN count(e)",
+        params={"eid": _session_capture_event_id(session_id)}).result_set
+    return bool(rows and rows[0] and rows[0][0])
 
 
 def _store_only_lane(no_provider: bool, extract_enabled: bool) -> str:
