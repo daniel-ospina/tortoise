@@ -367,10 +367,34 @@ if [ -n "$VIOLATIONS" ] || [ -n "$ADDED" ]; then
       # violation. Both now read the SAME resolved base, so on the shipped CI
       # path `merge-base(DIFF_BASE, HEAD) == DIFF_BASE` holds by construction and
       # this cannot fire.
+      BASE_MIG_FILES="$(
+        git -C "$REPO" ls-tree -r --name-only "$DIFF_BASE" -- supabase/migrations/ 2>/dev/null || true
+      )"
       BASE_VERSION_MAX="$(
-        git -C "$REPO" ls-tree -r --name-only "$DIFF_BASE" -- supabase/migrations/ 2>/dev/null \
+        printf '%s\n' "$BASE_MIG_FILES" \
           | sed -nE 's#.*/([0-9]+)_.*#\1#p' | sort | tail -n1
       )"
+      # A duplicate-prefix repair whose shared version IS in the lagging applied set:
+      # the drift gate's remedy is to keep the applied sibling at old_ver and rename
+      # the duplicate peer forward, but the both-endpoints-unapplied exemption above
+      # refuses it. Without this, migration-unique-prefix (red without the rename) and
+      # this guard (red with it) deadlock (#9698). Narrowed to: an unchanged sibling
+      # still owns old_ver in HEAD; destination is a strict forward renumber to an
+      # unapplied version sorting after REMOTE_MAX and the base tree.
+      has_unchanged_duplicate_peer() { # old_ver old_path
+        local ov="$1" oldp="$2" bp base sha_base sha_head
+        while IFS= read -r bp; do
+          [ -n "$bp" ] && [ "$bp" != "$oldp" ] || continue
+          base="$(basename "$bp")"
+          [ "${base%%_*}" = "$ov" ] || continue
+          sha_base="$(git -C "$REPO" rev-parse --verify --quiet "$DIFF_BASE:$bp" 2>/dev/null || true)"
+          sha_head="$(git -C "$REPO" rev-parse --verify --quiet "HEAD:$bp" 2>/dev/null || true)"
+          if [ -n "$sha_base" ] && [ "$sha_base" = "$sha_head" ]; then
+            return 0
+          fi
+        done <<< "$(printf '%s\n' "$BASE_MIG_FILES" | grep -F "/${ov}_" || true)"
+        return 1
+      }
       KEEP=""
       while IFS= read -r line; do
         [ -z "$line" ] && continue
@@ -407,44 +431,39 @@ $line"
             ;;
         esac
         old_ver="$(basename "$old_path" | sed -nE 's#^([0-9]+)_.*#\1#p')"
-        # Both endpoints must be provably UNapplied: the old version must have no
-        # prod row (its DDL has never run), and on a rename the NEW version must
-        # not have one either — otherwise the repo gains a file at a version prod
-        # already ran with DIFFERENT content, which is the divergence this guard
-        # exists to prevent. Fail closed on a non-conforming filename too: an
-        # empty pattern would match an empty REMOTE_APPLIED line.
-        if [ -n "$old_ver" ] \
-           && ! grep -qxF "$old_ver" <<<"$REMOTE_APPLIED" \
-           && { [ -z "$new_ver" ] || ! grep -qxF "$new_ver" <<<"$REMOTE_APPLIED"; }; then
-          # An added file at an UNAPPLIED version is simply a new migration:
-          # there is no exception to announce, so drop it silently rather than
-          # reporting it as one.
-          case "$status" in A) continue;; esac
-          # FIX 2 (#6862): the destination must be a REAL migration at a
-          # DIFFERENT version. A same-version relabel (`X_a.sql` → `X_a.sql.bak`)
-          # leaves the CLI applying NOTHING at that version — the exact `D`
-          # outcome reported as a violation two branches up — and a destination
-          # the CLI cannot pick up (basename failing ^[0-9]+_.*\.sql$) means the
-          # "renumber" landed nowhere. Neither is a renumber, so neither is
-          # exempt. Only an R* line ever reaches here (A continues above).
-          if [ "$new_ver" = "$old_ver" ] \
-             || ! grep -qE '^[0-9]+_.*\.sql$' <<<"$new_base"; then
-            KEEP="$KEEP
-$line"
-            continue
+        # The NEW version must never have a prod row — otherwise the repo gains a
+        # file at a version prod already ran with DIFFERENT content, the divergence
+        # this guard exists to prevent. Fail closed on a non-conforming old name.
+        if [ -n "$old_ver" ]; then
+          old_unapplied=1
+          grep -qxF "$old_ver" <<<"$REMOTE_APPLIED" && old_unapplied=0
+          new_unapplied=1
+          if [ -n "$new_ver" ] && grep -qxF "$new_ver" <<<"$REMOTE_APPLIED"; then
+            new_unapplied=0
           fi
-          # #2240 (a) + FIX 1 (#6862): the destination must sort strictly AFTER
-          # REMOTE_MAX (newest applied version — the same ordering reference
-          # check-migration-drift uses) AND after EVERY version present in the
-          # BASE TREE, so a renumber can never land on a version the repository
-          # has already carried. A backward or equal prefix is a violation; an
-          # empty BASE_VERSION_MAX fails closed (no rename is exempt).
-          if [ -n "$BASE_VERSION_MAX" ] \
-             && [[ "$new_ver" > "$REMOTE_MAX" ]] \
-             && [[ "$new_ver" > "$BASE_VERSION_MAX" ]]; then
-            EXEMPT_RENAMES="$EXEMPT_RENAMES
+          if [ "$new_unapplied" = 1 ]; then
+            # An added file at an UNAPPLIED version is simply a new migration:
+            # there is no exception to announce, so drop it silently rather than
+            # reporting it as one. A duplicate at an APPLIED version stays a
+            # violation (it falls through to KEEP below).
+            case "$status" in A) [ "$old_unapplied" = 1 ] && continue ;; esac
+            # FIX 2 (#6862): the destination must be a REAL migration at a
+            # DIFFERENT version. A same-version relabel (`X_a.sql` → `X_a.sql.bak`)
+            # leaves the CLI applying NOTHING at that version — the exact `D`
+            # outcome reported as a violation two branches up — and a destination
+            # the CLI cannot pick up (basename failing ^[0-9]+_.*\.sql$) means the
+            # "renumber" landed nowhere. Neither is a renumber, so neither is
+            # exempt. Only an R* line ever reaches here (A continues above).
+            if [ "$new_ver" != "$old_ver" ] \
+               && grep -qE '^[0-9]+_.*\.sql$' <<<"$new_base" \
+               && [ -n "$BASE_VERSION_MAX" ] \
+               && [[ "$new_ver" > "$REMOTE_MAX" ]] \
+               && [[ "$new_ver" > "$BASE_VERSION_MAX" ]] \
+               && { [ "$old_unapplied" = 1 ] || has_unchanged_duplicate_peer "$old_ver" "$old_path"; }; then
+              EXEMPT_RENAMES="$EXEMPT_RENAMES
 $line"
-            continue
+              continue
+            fi
           fi
         fi
         KEEP="$KEEP

@@ -270,6 +270,47 @@ def test_diff_applied_rename_still_blocked_with_token():
     assert "20260813000099_a.sql" in r.stdout or "20260813100100_a.sql" in r.stdout
 
 
+def test_diff_applied_duplicate_prefix_peer_rename_allowed():
+    # #9698 deadlock repair: when two base-tree migrations share a prefix that is
+    # already in prod's applied set, the drift-gate remedy keeps the applied
+    # sibling at old_ver and forward-renames the duplicate peer. The old version
+    # is applied, so the both-endpoints-unapplied exemption alone refuses it.
+    d = _make_repo(["20260813000099_a.sql", "20260813000099_b.sql"])
+    base = _git_sha(d)
+    (d / MIG / "20260813000099_b.sql").rename(d / MIG / "20260813100100_b.sql")
+    _git(d, "add", "-A")
+    _git(d, "commit", "-q", "-m", "rename duplicate peer")
+    r = _run_script_with_token("diff", d, base, versions=["20260813000099"])
+    assert r.returncode == 0, r.stdout
+    assert "exception" in r.stdout.lower(), r.stdout
+
+
+def test_diff_applied_duplicate_prefix_peer_rename_blocked_when_no_sibling_left():
+    # Both files at the applied prefix moved away: no unchanged sibling owns
+    # old_ver in HEAD any more, so the repair is refused.
+    d = _make_repo(["20260813000099_a.sql", "20260813000099_b.sql"])
+    base = _git_sha(d)
+    (d / MIG / "20260813000099_a.sql").rename(d / MIG / "20260813100100_a.sql")
+    (d / MIG / "20260813000099_b.sql").rename(d / MIG / "20260813100200_b.sql")
+    _git(d, "add", "-A")
+    _git(d, "commit", "-q", "-m", "rename both duplicates")
+    r = _run_script_with_token("diff", d, base, versions=["20260813000099"])
+    assert r.returncode == 1, r.stdout
+
+
+def test_diff_applied_duplicate_prefix_peer_rename_blocked_when_sibling_modified():
+    # The sibling must still be byte-identical to base at old_ver; editing it in
+    # the same diff refuses the peer exemption as well as the edit itself.
+    d = _make_repo(["20260813000099_a.sql", "20260813000099_b.sql"])
+    base = _git_sha(d)
+    (d / MIG / "20260813000099_b.sql").rename(d / MIG / "20260813100100_b.sql")
+    (d / MIG / "20260813000099_a.sql").write_text("-- edited sibling\n")
+    _git(d, "add", "-A")
+    _git(d, "commit", "-q", "-m", "rename peer, edit sibling")
+    r = _run_script_with_token("diff", d, base, versions=["20260813000099"])
+    assert r.returncode == 1, r.stdout
+
+
 def test_diff_unapplied_rename_blocked_without_token():
     # No token → cannot verify remote → fail-closed strict block (fork-safe).
     d = _make_repo(["20260813000099_a.sql"])
