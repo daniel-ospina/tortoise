@@ -3240,23 +3240,47 @@ class TestCimdClientIdentity:
         assert "claude.ai" in r.text
         assert "Totally Not Claude" not in r.text
 
+    @pytest.mark.parametrize("stage", ["fetch", "validation", "provision"])
     def test_unresolvable_document_is_an_oauth_error_not_a_5xx(
-            self, api_client, monkeypatch):
-        from tortoise import cimd
+        self, api_client, monkeypatch, caplog, stage
+    ):
+        from tortoise import cimd, oauth
 
-        def _refuse(_client_id):
-            raise cimd.CimdError("refused")
-
-        monkeypatch.setattr(cimd, "fetch_client_metadata", _refuse)
         tc, _ = api_client
-        verifier, challenge = _pkce()  # noqa: RUF059
-        r = tc.get("/oauth/authorize", params={
-            "client_id": CIMD_CLIENT_ID, "redirect_uri": REDIRECT,
-            "response_type": "code", "code_challenge": challenge,
-            "code_challenge_method": "S256", "state": "st-1",
-            "scope": "mcp", "resource": ""})
-        assert r.status_code == 400, r.text
-        assert r.json()["error"] == "invalid_request"
+        if stage != "provision":
+            tc.app_state["request_id"] = "req-17461"
+        client_id = CIMD_CLIENT_ID + "?token=private-url-value"
+
+        def fetch(url):
+            if stage == "fetch":
+                raise cimd.CimdError("private-fetch-value")
+            return _cimd_document(
+                client_id="private-document-value" if stage == "validation" else url
+            )
+
+        def fail_insert(*args):
+            raise RuntimeError("private-database-value")
+
+        monkeypatch.setattr(cimd, "fetch_client_metadata", fetch)
+        monkeypatch.setattr(oauth, "_persist_cimd_client", fail_insert)
+        _, challenge = _pkce()
+        params = dict(_authorize_params(challenge), client_id=client_id)
+        response = tc.get("/oauth/authorize", params=params)
+        assert response.status_code == 400
+        assert response.content == (
+            b'{"error":"invalid_request","error_description":"Unknown or revoked client_id."}'
+        )
+        (event,) = [r for r in caplog.records if r.name == "tortoise.oauth"]
+        assert event.stage == stage
+        assert event.error_class == ("RuntimeError" if stage == "provision" else "CimdError")
+        assert event.event == "oauth.cimd_refused"
+        if stage == "provision":
+            assert event.request_id
+        else:
+            assert event.request_id == "req-17461"
+        assert event.client_id_sha256 == hashlib.sha256(client_id.encode()).hexdigest()
+        assert event.exc_info is None
+        assert "private-" not in repr(vars(event))
 
     def test_disabled_cimd_falls_back_to_unknown_client(
             self, api_client, monkeypatch, cimd_document):

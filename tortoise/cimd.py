@@ -147,6 +147,8 @@ IN_FLIGHT_WAIT_S = 2.0
 class CimdError(Exception):
     """A CIMD fetch or validation refusal. Never caches, always fail-closed."""
 
+    stage = "validation"
+
 
 def cimd_enabled() -> bool:
     """Is CIMD advertised and accepted? Default ON (#2847 indicator); the env
@@ -767,9 +769,11 @@ def resolve_client_metadata(client_id: str, *, supported_scopes: set[str],
     # would release the NEW semaphore — raising "released too many times" out of
     # the finally and masking the real result, while leaking a permit here.
     sem = _IN_FLIGHT
-    if not sem.acquire(timeout=IN_FLIGHT_WAIT_S):
-        raise CimdError("CIMD fetch concurrency limit reached.")
+    stage = "fetch"
+    acquired = sem.acquire(timeout=IN_FLIGHT_WAIT_S)
     try:
+        if not acquired:
+            raise CimdError("CIMD fetch concurrency limit reached.")
         reserved_window = _budget_reserve()
         started = time.monotonic()
         try:
@@ -780,6 +784,7 @@ def resolve_client_metadata(client_id: str, *, supported_scopes: set[str],
             document = fetch_client_metadata(client_id)
         finally:
             _budget_settle(time.monotonic() - started, reserved_window)
+        stage = "validation"
         record = validate_document(
             client_id, document,
             supported_scopes=supported_scopes,
@@ -787,5 +792,9 @@ def resolve_client_metadata(client_id: str, *, supported_scopes: set[str],
             default_scope=default_scope)
         _cache_put(client_id, record)
         return record
+    except CimdError as exc:
+        exc.stage = stage
+        raise
     finally:
-        sem.release()
+        if acquired:
+            sem.release()
