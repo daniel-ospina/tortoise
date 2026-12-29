@@ -3788,15 +3788,16 @@ def test_worker_first_submission_failure_cannot_run_extraction(
 
 
 @pytest.mark.parametrize(
-    "needle, armed",
+    "hazard, armed",
     [
-        ("_submitted = True", False),
-        ("guard.release(armed=_submitted)", True),
-        ("self._gate.set()", True),
+        ("interrupted_submit", False),
+        ("release_entry", True),
+        ("release_gate_open", True),
+        ("release_after_return", True),
     ],
 )
 def test_interrupted_submission_handoff_releases_the_worker(
-        monkeypatch, needle, armed):
+        monkeypatch, hazard, armed):
     """#17748 review P1: a signal-handler interruption in the submission
     handoff must not strand the queued worker.
 
@@ -3805,24 +3806,15 @@ def test_interrupted_submission_handoff_releases_the_worker(
     opened, or inside the gate release itself. The already-picked-up worker
     must still be released — refused unless submission was confirmed, armed
     once it was — and the capture pool must take subsequent work.
+
+    The interruption is injected at BEHAVIOR boundaries — the submit wrapper,
+    the guard's `release` entry/exit and the gate open — never by matching
+    source text, so a behavior-preserving rename or reflow keeps this green.
     """
     import concurrent.futures
-    import inspect
-    import sys
 
     class Interrupt(BaseException):
         pass
-
-    def _line_of(func, text):
-        lines, start = inspect.getsourcelines(func)
-        hits = [start + i for i, line in enumerate(lines) if text in line]
-        assert len(hits) == 1, (text, hits)
-        return hits[0]
-
-    func = (ha._CaptureDispatchGuard.release if needle == "self._gate.set()"
-            else ha._run_capture_bounded)
-    inject_line = _line_of(func, needle)
-    target_code = func.__code__
 
     pool = concurrent.futures.ThreadPoolExecutor(max_workers=1)
     occupier_gate = threading.Event()
@@ -3830,41 +3822,69 @@ def test_interrupted_submission_handoff_releases_the_worker(
     calls: list[int] = []
     fired = {"v": False}
     original_submit = ha._submit_off_loop
+    real_guard = ha._CaptureDispatchGuard
 
     def run_extraction():
         calls.append(1)
+
+    class GuardProbe(real_guard):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            if hazard == "release_entry":
+                real_release = self.release
+
+                def release(*a, **kw):
+                    if not fired["v"]:
+                        fired["v"] = True
+                        raise Interrupt("synthetic signal interruption")
+                    return real_release(*a, **kw)
+
+                self.release = release
+            elif hazard == "release_after_return":
+                real_release = self.release
+
+                def release(*a, **kw):
+                    out = real_release(*a, **kw)
+                    if not fired["v"]:
+                        fired["v"] = True
+                        raise Interrupt("synthetic signal interruption")
+                    return out
+
+                self.release = release
+            elif hazard == "release_gate_open":
+                real_set = self._gate.set
+
+                def set_gate(*a, **kw):
+                    if not fired["v"]:
+                        fired["v"] = True
+                        raise Interrupt("synthetic signal interruption")
+                    return real_set(*a, **kw)
+
+                self._gate.set = set_gate
 
     def submit(executor, fn, *args, **kwargs):
         # Release the occupied worker so the queued wrapper is picked up
         # BEFORE submit() returns — the ordering the gate exists for.
         occupier_gate.set()
-        return original_submit(pool, fn, *args, **kwargs)
-
-    monkeypatch.setattr(ha, "_submit_off_loop", submit)
-
-    def tracer(frame, event, arg):
-        if (event == "line" and not fired["v"]
-                and frame.f_code is target_code
-                and frame.f_lineno == inject_line):
+        fut = original_submit(pool, fn, *args, **kwargs)
+        if hazard == "interrupted_submit" and not fired["v"]:
             fired["v"] = True
             raise Interrupt("synthetic signal interruption")
-        return tracer
+        return fut
 
-    async def main():
-        sys.settrace(tracer)
-        try:
-            await ha._run_capture_bounded(None, run_extraction)
-        finally:
-            sys.settrace(None)
+    monkeypatch.setattr(ha, "_submit_off_loop", submit)
+    monkeypatch.setattr(ha, "_CaptureDispatchGuard", GuardProbe)
 
     try:
         with pytest.raises(Interrupt):
-            asyncio.run(main())
-        assert fired["v"], f"the interruption never landed on {needle!r}"
-        assert calls == ([1] if armed else []), calls
+            asyncio.run(ha._run_capture_bounded(None, run_extraction))
+        assert fired["v"], f"the interruption never fired for {hazard!r}"
+        # A single-worker pool reaches the sentinel only after the capture
+        # wrapper returned, so this settles the release before `calls` is read.
         sentinel = pool.submit(lambda: "sentinel")
         assert sentinel.result(timeout=10) == "sentinel", (
             "the capture pool worker stayed parked on the dispatch gate")
+        assert calls == ([1] if armed else []), calls
     finally:
         occupier_gate.set()
         pool.shutdown(wait=True, cancel_futures=False)
