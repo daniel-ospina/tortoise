@@ -14,6 +14,7 @@ import contextvars
 import re
 import threading
 import time
+import types
 
 import pytest
 
@@ -4039,14 +4040,15 @@ def _interrupted_handoff_probe(monkeypatch):
         with contextlib.suppress(Exception):
             occupier.result(timeout=5)
 
-    return Interrupt, pool, fired, cleanup
+    return Interrupt, pool, fired, cleanup, occupier_gate
 
 
 def test_interrupted_handoff_arms_the_worker_deadline(monkeypatch):
     """#17748 review P2: the interrupted handoff must still arm the
     worker-deadline watchdog — a hung extraction otherwise pins a capture slot
     for the life of the process (#16804/#16893)."""
-    Interrupt, _pool, fired, cleanup = _interrupted_handoff_probe(monkeypatch)
+    Interrupt, _pool, fired, cleanup, _gate = _interrupted_handoff_probe(
+        monkeypatch)
     blocker = threading.Event()
     monkeypatch.setattr(ha, "_capture_worker_deadline_s", lambda: 0.2)
 
@@ -4087,7 +4089,8 @@ def test_interrupted_handoff_keeps_the_armed_future_in_the_boundary(
     bind the armed future to the attempt — a queued future cancelled before its
     worker starts otherwise settles the attempt as `clear` instead of
     cancelled, leaving `capture_ok` NULL for a session nothing extracted."""
-    Interrupt, pool, fired, cleanup = _interrupted_handoff_probe(monkeypatch)
+    Interrupt, pool, fired, cleanup, _gate = _interrupted_handoff_probe(
+        monkeypatch)
 
     slot = ha._CaptureSlot()
     with ha._CAPTURE_IN_FLIGHT_LOCK:
@@ -4098,7 +4101,8 @@ def test_interrupted_handoff_keeps_the_armed_future_in_the_boundary(
         loop = asyncio.get_running_loop()
         attempt = ha._CaptureAttempt(
             loop, slot, None, "s-17748-interrupted-attempt", {},
-            transport_state={ha._WAIT_BOUND_REFUSED_STATE: True})
+            transport_state=types.SimpleNamespace(
+                **{ha._WAIT_BOUND_REFUSED_STATE: True}))
         with pytest.raises(Interrupt):
             await ha._run_capture_bounded(
                 slot, lambda: None, attempt=attempt)
@@ -4107,7 +4111,8 @@ def test_interrupted_handoff_keeps_the_armed_future_in_the_boundary(
         # the wrapper is still queued behind the occupier: cancel it pre-start
         pool.shutdown(wait=False, cancel_futures=True)
         until = time.monotonic() + 5.0
-        while time.monotonic() < until and not attempt.cancelled:
+        while (time.monotonic() < until
+               and not attempt._cancelled_before_execution):
             await asyncio.sleep(0.02)
         return attempt
 
@@ -4118,8 +4123,73 @@ def test_interrupted_handoff_keeps_the_armed_future_in_the_boundary(
 
     assert attempt._cancelled_before_execution is True, (
         "a future cancelled before its worker started was not recorded")
-    assert attempt.cancelled is True, (
-        "the attempt boundary did not see the cancelled armed future")
+    assert attempt.cancelled is False, (
+        "watcher teardown must not mark the attempt itself cancelled")
+
+    until = time.monotonic() + 5.0
+    while time.monotonic() < until and baseline != ha._CAPTURE_IN_FLIGHT:
+        time.sleep(0.02)
+    assert baseline == ha._CAPTURE_IN_FLIGHT, "capacity was not returned"
+
+
+def test_interrupted_handoff_does_not_read_a_running_worker_as_cancelled(
+        monkeypatch):
+    """#17748 review P2: cancelling the watcher must never mark a RUNNING
+    extraction as cancelled-before-execution.
+
+    Loop teardown cancels the watcher task while the armed worker is still in
+    its pool thread. `Future.cancel()` is False once a worker owns the call,
+    so that cancellation proves nothing about extraction — reading it as
+    `never_ran` writes the retryable abandoned marker (and a dispatch fault)
+    over a session whose worker is extracting right now. The normal arm below
+    the handoff uses the same proof.
+    """
+    Interrupt, _pool, fired, cleanup, occupier_gate = (
+        _interrupted_handoff_probe(monkeypatch))
+    running, release_worker = threading.Event(), threading.Event()
+
+    def extract():
+        running.set()
+        release_worker.wait(30)
+
+    slot = ha._CaptureSlot()
+    with ha._CAPTURE_IN_FLIGHT_LOCK:
+        ha._CAPTURE_IN_FLIGHT += 1
+    baseline = ha._CAPTURE_IN_FLIGHT - 1
+
+    async def main():
+        loop = asyncio.get_running_loop()
+        attempt = ha._CaptureAttempt(
+            loop, slot, None, "s-17748-running-attempt", {},
+            transport_state=types.SimpleNamespace(
+                **{ha._WAIT_BOUND_REFUSED_STATE: True}))
+        with pytest.raises(Interrupt):
+            await ha._run_capture_bounded(
+                slot, extract, attempt=attempt)
+        assert fired["v"], "the interruption never fired"
+        # let the armed worker actually START, then cancel the watcher the way
+        # loop teardown does
+        occupier_gate.set()
+        until = time.monotonic() + 5.0
+        while time.monotonic() < until and not running.is_set():
+            await asyncio.sleep(0.02)
+        assert running.is_set(), "the armed worker never started"
+        watcher, = [t for t in attempt.producer_tasks]
+        watcher.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await watcher
+        return attempt
+
+    try:
+        attempt = asyncio.run(main())
+    finally:
+        release_worker.set()
+        cleanup()
+
+    assert attempt._cancelled_before_execution is False, (
+        "a running extraction was recorded as cancelled before execution")
+    assert attempt.cancelled is False, (
+        "cancelling the watcher marked the attempt cancelled")
 
     until = time.monotonic() + 5.0
     while time.monotonic() < until and baseline != ha._CAPTURE_IN_FLIGHT:
