@@ -13,7 +13,7 @@ created: 2026-12-29
 
 # Protect extraction after slow session writes
 
-### Scope + Plan — #17733
+## Scope + Plan — #17733
 
 **Confirmed problem**. Confidence is high for two local reproductions on f5980d3f57. Cancelling a request while its record worker is running leaves the session unprotected. A transport timeout alone allows successful extraction. With a subsequent refusal to submit extraction, the late handler can return an accepted receipt (transport outcome `landed`) before deferred submission fails while cleanup leaves the session without an outcome. The falsifiers are a protected key and retryable record after the first interruption or an explicit terminal outcome after the second on unchanged main.
 
@@ -21,7 +21,7 @@ created: 2026-12-29
 
 **Complexity + domains**. Complex task spanning request cancellation, concurrent futures, session admission and deferred reporting. Internal changes only.
 
-### Integration Surface Map
+## Integration Surface Map
 
 | Surface | Verification |
 | --- | --- |
@@ -29,23 +29,23 @@ created: 2026-12-29
 | Request cancellation and retry | Cancel while a record worker is parked. Verify an overlapping POST receives 409, then release it and check retry eligibility. |
 | Compatibility | Run existing capture admission, phase ordering, actor, replay, shutdown and deadline tests. |
 
-### Research
+## Research
 
 [Reproduction, profiling, primary sources and overlap](https://github.com/daniel-ospina/tortoise/issues/17733#issuecomment-8175299211). The 23-turn external embedding experiment used three controlled delays. The 145-second production tail needs per-leg timings for attribution.
 
-### Wiring
+## Wiring
 
 All Python locators below refer to tortoise/hosted_api.py on f5980d3f57 unless specified.
 
 | Caller or consumer | Behavior |
 | --- | --- |
 | WaitBoundMiddleware, 11893–11999 and 12144–12151 | Preserve shielding and the existing request-state refusal flag. Handler outcome telemetry measures only the handler. |
-| capture_session, 31790–31829 and _capture_session_impl, 33069–33216 | Track the real session, Event and Source futures for genuine extracting REST attempts before yielding. Arm only fresh or eligible retries. Keep the key through cleanup. Record slow write timing without content or identifiers. |
-| _CaptureAttempt, 1411–1736 and _run_capture_bounded, 4934–4954 | After producer and write settlement reuse the single marker for cancellation or an unfinalized pre-worker exit on a transport-refused extraction. Emit one hosted fault for a transport-refused pre-worker failure only. Use existing cancellation logging on an ordinary cancelled request. Preserve worker-raised unknown outcomes and the ordinary unrefused raise contract. |
-| _extract_capture, 33313–33570 and completion, 35187–35385 | Reuse the attempt through queued phase, worker and report. Leave successful terminal outcomes intact. |
+| capture_session, 31790–31829 and `_capture_session_impl`, 33069–33216 | Track the real session, Event and Source futures for genuine extracting REST attempts before yielding. Arm only fresh or eligible retries. Keep the key through cleanup. Record slow write timing without content or identifiers. |
+| `_CaptureAttempt`, 1411–1736 and `_run_capture_bounded`, 4934–4954 | After producer and write settlement reuse the single marker for cancellation or an unfinalized pre-worker exit on a transport-refused extraction. Emit one hosted fault for a transport-refused pre-worker failure only. Use existing cancellation logging on an ordinary cancelled request. Preserve worker-raised unknown outcomes and the ordinary unrefused raise contract. |
+| `_extract_capture`, 33313–33570 and completion, 35187–35385 | Reuse the attempt through queued phase, worker and report. Leave successful terminal outcomes intact. |
 | Intake at 4519, gate-only at 31790, tortoise/mcp_server.py:13549, replays and store-only | Keep their existing scheduling and marker rules. No new queue or public behavior. |
 
-### Implementation steps
+## Implementation steps
 
 1. Add controlled HTTP regressions in tests/test_capture_shutdown.py. Verify the pre-fix failures and the slow success control.
 2. Associate writes with the attempt before cancellation can release the key. Check cancellation, 409 and explicit retry.
@@ -55,7 +55,7 @@ All Python locators below refer to tortoise/hosted_api.py on f5980d3f57 unless s
 
 Review added separate queue and execution controls, cancellation at all three record writes, and a raised-worker replay control. Both final reviewers found no issues.
 
-### Review Scope Contract
+## Review Scope Contract
 
 **Class:** code
 
@@ -71,7 +71,7 @@ Review added separate queue and execution controls, cancellation at all three re
 
 **Acceptance**. Every risk has its named evidence and no known regression remains on this surface.
 
-### Verification notes
+## Verification notes
 
 The [research pass](https://github.com/daniel-ospina/tortoise/issues/17733#issuecomment-8175299211) checked the issue and discussion, history, open changes and capture architecture before implementation on origin/main at f5980d3f57. No selected decision governing this gap was found. The existing Tortoise WorkItem links the issue to hosted reliability. The slot deadline in #16899 starts after the record phase. The checkpoint changes in #17724 concern work inside extraction.
 
