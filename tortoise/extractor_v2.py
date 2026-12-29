@@ -18081,12 +18081,12 @@ def _is_real_adjudicator_model(model: Any) -> bool:
         return False
     target = model._model if _is_document_budget(model) else model
     from tortoise.model_adapters import (
-        OpenRouterModel,
         RotatingModel,
         RoutingModel,
+        _ChatCompletionsModel,
     )
 
-    return isinstance(target, (OpenRouterModel, RoutingModel, RotatingModel))
+    return isinstance(target, (_ChatCompletionsModel, RoutingModel, RotatingModel))
 
 
 def _batch_adjudicate_claims(
@@ -28656,8 +28656,12 @@ def _document_arm(model, edus, *, master, session_date, piece_chars,
     """
     full_text = "\n".join(e["text"] for e in edus if e.get("text"))
     if source_chunks is not None:
-        full_text = _edus_to_text(edus)
-        pieces = [_edus_to_text(chunk) for chunk in source_chunks]
+        # Keep speaker context separate from the verbatim quote line.
+        def transcript(turns):
+            return "\n".join(f"{e['index']}: {e['role']}:\n{e['text']}" for e in turns)
+
+        full_text = transcript(edus)
+        pieces = [transcript(chunk) for chunk in source_chunks]
     elif piece_chars is not None:
         pieces = _split_document_pieces(full_text, max_chars=piece_chars)
     else:

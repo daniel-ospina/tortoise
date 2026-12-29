@@ -186,3 +186,25 @@ def test_bc_uses_closed_nli_and_identity_without_bypassing_confirmation(monkeypa
     result = v2.resolve_entities([{"name": "Blue", "kind": "core:person"}],
                                  search, model=object())
     assert result["map"]["Blue"]["id"] == "two"
+
+
+def test_experiment_receipts_and_decision_context(monkeypatch):
+    from tests.eval.write_path import runner
+
+    monkeypatch.setenv("TORTOISE_VET", "0")
+    monkeypatch.setenv("TORTOISE_VALUE_GATE", "0")
+    monkeypatch.setenv("TORTOISE_S2_DECISION_SEAM", "0")
+    monkeypatch.setenv("TORTOISE_EXTRACTOR_EXPERIMENT", "option_bc")
+    receipt = runner.extractor_arm_readback()
+    assert receipt["vet_enabled"] and not runner._validate_arm_block(receipt)
+    receipt["env"].pop("TORTOISE_EXTRACTOR_EXPERIMENT")
+    assert runner._validate_arm_block(receipt)
+    for provider in ("perplexity", "typesafe"):
+        spec = seam.resolve_provider(provider)
+        state = [{"id": "q", "text": "element id=c0"}, {"id": "c0", "text": "answer"}]
+        payload = seam._build_request(spec, state, {
+            "rel_0": {"instructions": seam.RELEVANCE_SCORE_QUESTION.format(cid="c0")}})
+        instructions = payload["questions"]["rel_0"]["instructions"]
+        assert "`items[0].text`" in instructions and "`items[1].text`" in instructions
+        assert "element id=" not in instructions and payload["state"]["items"] == state
+    assert pair._charge("typesafe", "jev-latest", {"input_tokens": 10**6})["usd"] == "0.042"

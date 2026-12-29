@@ -67,7 +67,7 @@ def _charge(provider, model, usage):
     reported = decisions._finite(usage.get("cost", usage.get("cost_usd")))
     row = dict(provider=provider, model=model, prompt=prompt, output=output, cached=hit,
                usd=None, source="unknown")
-    rate = lookup_rate(provider, model)
+    rate = lookup_rate("typesafe-eval" if provider == "typesafe" else provider, model)
     if reported is not None and reported >= 0:
         row.update(usd=str(reported), source="reported")
     elif (rate and type(prompt) is int and type(hit) is int and prompt >= hit >= 0
@@ -123,6 +123,7 @@ def _run(case, arm, model, provider):
             row["schema_reject"] = True
         return raw
 
+    # A and B use the chat model. Only B+C requests a decision provider.
     env = {"TORTOISE_EXTRACTOR_EXPERIMENT": arm, "TORTOISE_DECISION_PROVIDER": provider,
            "TORTOISE_S2_DECISION_SEAM": "0", "TORTOISE_CLASSIFY_LATER": "0",
            "TORTOISE_S3_DISPATCH_JEV": "0", "TORTOISE_S3_DISPATCH_ESCALATE": "1"}

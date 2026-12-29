@@ -124,6 +124,11 @@ PRICING_MAP: dict[str, dict[str, dict]] = {
         "Qwen/Qwen4-35B-A3B": _eval_rate(
             0.06, 0.36, 0.003, "https://deepinfra.com/Qwen/Qwen4-35B-A3B"),
     },
+    "typesafe-eval": {
+        "jev-latest": _eval_rate(
+            0.042, 0.0, None, "https://typesafe.ai/pricing",
+            "Standard global list scenario, excluding regional and temporary discounts."),
+    },
     "perplexity": {
         "pplx-decider-flash-v1.3": _eval_rate(
             0.01, 0.0, None, "https://docs.perplexity.ai/docs/getting-started/pricing",

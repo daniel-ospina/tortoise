@@ -134,6 +134,7 @@ import http.client
 import json
 import math
 import os
+import re
 import time
 import urllib.error
 import urllib.request
@@ -932,13 +933,16 @@ def _build_request(spec: Provider, state: Sequence[Mapping],
     place of ``state``; OpenAI additionally names each question in a list and
     uses ``predicate``/``choices``/``levels``.
     """
-    # #10176: isolate extractor decisions and name the actual path. Keep the
-    # historic TypeSafe control intact outside the experiment.
-    if (spec.wire == "systemone" and state and state[-1].get("id") == "c0"
-            and (spec.name == "perplexity" or _experiment_decisions())):
+    # #10176: address every referenced element, including the query or
+    # narrative preceding a candidate. Never rewrite source text or criteria.
+    if spec.wire == "systemone" and (spec.name == "perplexity" or _experiment_decisions()):
+        paths = {item["id"]: f"element `items[{i}].text`" for i, item in enumerate(state)}
+
+        def address(match):
+            return paths.get(match[1], match[0])
+
         questions = {
-            key: {**q, "instructions": q["instructions"].replace(
-                "element id=c0", f"element `items[{len(state)-1}].text`")}
+            key: {**q, "instructions": re.sub(r"element id=(\w+)", address, q["instructions"])}
             for key, q in questions.items()
         }
         return {"model": spec.model, "state": {"items": list(state)}, "questions": questions}

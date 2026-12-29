@@ -205,19 +205,13 @@ def openrouter_provider_block() -> dict:
     return block
 
 
-class OpenRouterModel:
-    """Adapter for the OpenRouter API — supports any model on the platform.
+class _ChatCompletionsModel:
+    """Shared transport for registered extractor providers and isolated eval routes."""
 
-    Keyword-only ``complete(*, system, user)`` contract (the v2 pipeline calls
-    it with keywords); ``max_tokens=None`` means UNCAPPED — the cap is omitted
-    from the request body entirely (#1468: capped adapters truncate and
-    silently lose chunks in the 5-stage extractor)."""
-    provider = "openrouter"
-    base_url = "https://openrouter.ai/api/v1/chat/completions"
-    key_env = "OPENROUTER_API_KEY"
-    # OpenRouter accepts the vendor-routing ``provider`` object (#16917);
-    # subclasses dialing their own endpoints opt out.
-    _sends_openrouter_provider = True
+    provider: str
+    base_url: str
+    key_env: str
+    _sends_openrouter_provider = False
 
     def __init__(self, model_id: str, max_tokens: int | None = None,
                  temperature: float = 0.0,
@@ -371,6 +365,21 @@ class OpenRouterModel:
         content = data['choices'][0]['message']['content']
         self.last_finish_reason = data["choices"][0].get("finish_reason")
         return content
+
+
+class OpenRouterModel(_ChatCompletionsModel):
+    """Adapter for the OpenRouter API — supports any model on the platform.
+
+    Keyword-only ``complete(*, system, user)`` contract (the v2 pipeline calls
+    it with keywords); ``max_tokens=None`` means UNCAPPED — the cap is omitted
+    from the request body entirely (#1468: capped adapters truncate and
+    silently lose chunks in the 5-stage extractor)."""
+    provider = "openrouter"
+    base_url = "https://openrouter.ai/api/v1/chat/completions"
+    key_env = "OPENROUTER_API_KEY"
+    # OpenRouter accepts the vendor-routing ``provider`` object (#16917);
+    # subclasses dialing their own endpoints opt out.
+    _sends_openrouter_provider = True
 
 
 class VeniceModel(OpenRouterModel):
@@ -633,7 +642,7 @@ class _PeakFlash(DeepSeekDirectModel):
     provider = "deepseek-direct-peak"
 
 
-class _ModelStudio(OpenRouterModel):
+class _ModelStudio(_ChatCompletionsModel):
     provider = "model-studio"
     key_env = "DASHSCOPE_API_KEY"
     _sends_openrouter_provider = False
@@ -650,7 +659,7 @@ class _ModelStudio(OpenRouterModel):
         body["enable_thinking"] = False
 
 
-class _DeepInfra(OpenRouterModel):
+class _DeepInfra(_ChatCompletionsModel):
     # Ordinary directly hosted inference uses default zero retention.
     provider = "deepinfra"
     key_env = "DEEPINFRA_API_KEY"
