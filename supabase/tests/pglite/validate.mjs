@@ -888,6 +888,21 @@ if (missingSuites.length > 0) {
   process.exit(1);
 }
 
+const listedSuites = new Set(suites);
+const unregisteredSuites = readdirSync(TESTS_DIR)
+  .filter((f) => f.endsWith('.sql') && !listedSuites.has(f))
+  .sort();
+if (unregisteredSuites.length > 0) {
+  console.error(`✗ SQL files under ${TESTS_DIR} missing from the explicit suites list:`);
+  for (const s of unregisteredSuites) console.error(`    ${s}`);
+  process.exit(1);
+}
+if (listedSuites.size !== suites.length) {
+  const duplicate = suites.find((s, i) => suites.indexOf(s) !== i);
+  console.error(`✗ Duplicate SQL suite: ${duplicate}`);
+  process.exit(1);
+}
+
 // ── #10017: the cache-tier backfill is SURGICAL, and the column defaults ──
 // The seed above carries `cache_tier` (the reserved name, which this migration
 // must remove from the tail) AND `kept` (a property it must NOT touch). Asserting
