@@ -1411,12 +1411,12 @@ def _capture_tail_failed(task, proj, session_id, state) -> None:
 class _CaptureAttempt:
     """One capture attempt's completion boundary (#14280).
 
-    Every status write (phase and terminal) is submitted through this object and
+    Every tracked write (record, phase and terminal) is submitted here and
     its CONCURRENT future is held until settlement. The attempt stays alive
     until its producer(s) can submit no more work AND those writes have
     settled; then it either finalizes (terminal outcome landed) or submits ONE
-    cleanup write (abandoned marker for cancellation, phase clear for an
-    exception / no-outcome exit) once those writers have settled (#16274: the
+    cleanup write (abandoned marker for cancellation or missed dispatch,
+    phase clear for unknown outcomes) once those writers have settled (#16274: the
     cleanup is scheduled by the last settlement callback instead of blocking
     the shared marker worker on another session's write). The slot's session
     key is held across every transition by attaching ``hold_until`` to each
@@ -1424,7 +1424,7 @@ class _CaptureAttempt:
     completes the slot.
     """
 
-    def __init__(self, loop, slot, proj, session_id, state):
+    def __init__(self, loop, slot, proj, session_id, state, *, transport_state=None):
         self.loop = loop
         self.slot = slot
         self.proj = proj
@@ -1446,6 +1446,8 @@ class _CaptureAttempt:
         self._closed = False
         self._work_done = False
         self._logged = False
+        self._transport_state = transport_state
+        self._missed_dispatch = False
         self._handed_off = False
         self._request_context = contextvars.copy_context()
         self._transition_hold = False
@@ -1551,6 +1553,11 @@ class _CaptureAttempt:
         self._maybe_schedule_finalizer()
 
     # ── final completion boundary ────────────────────────────────────────
+    def transport_refused(self) -> bool:
+        # Middleware can still refuse while the queued phase is being
+        # persisted. Read the shared state when deciding the outcome.
+        return getattr(self._transport_state, _WAIT_BOUND_REFUSED_STATE, False) is True
+
     def _maybe_schedule_finalizer(self) -> None:
         with self.lock:
             if (self._finalizer_scheduled or self.producer_open
@@ -1563,7 +1570,13 @@ class _CaptureAttempt:
             finalized = self.finalized or bool(self.state.get("finalized"))
             need_cleanup = attempted and not finalized
             cancelled = self.cancelled
-            kind = "abandon" if cancelled else "clear"
+            # A 504 alone says nothing about extraction. Once all producers
+            # have stopped, an unbound slot proves no worker could have
+            # written partial results. Only then is this safe to retry.
+            self._missed_dispatch = (
+                need_cleanup and self.transport_refused()
+                and self.slot is not None and not self.slot.worker_bound())
+            kind = "abandon" if cancelled or self._missed_dispatch else "clear"
             lane = self.state.get("lane") or _capture_lane()
             immediate = not pending_status and not need_cleanup
             if immediate:
@@ -1600,11 +1613,22 @@ class _CaptureAttempt:
             cancelled = self.cancelled
             raised = self.raised
             exc = self.exception
-            if not (cancelled or raised):
+            missed_dispatch = self._missed_dispatch and not finalized
+            if not (cancelled or raised or missed_dispatch):
                 return
             self._logged = True
         handed_off = self._handed_off
-        if cancelled and not finalized:
+        if missed_dispatch and (handed_off or cancelled or not raised):
+            # Inline exceptions already reach the endpoint's fault reporter.
+            # The provider-gate ValueError handlers also report before raising.
+            if isinstance(exc, HTTPException) and isinstance(exc.__cause__, ValueError):
+                return
+            from tortoise.hosted_errors import record_hosted_fault
+
+            record_hosted_fault(
+                surface="capture_dispatch",
+                raw="Capture stopped before extraction after transport refusal")
+        elif cancelled and not finalized:
             if handed_off:
                 _logger.warning(
                     "capture completion CANCELLED before its terminal record "
@@ -31939,10 +31963,9 @@ def _capture_lane() -> str:
 def _capture_abandoned_marker(proj, session_id: str, lane: str) -> None:
     """#3129 (reviewer P1): mark a capture attempt that was ABANDONED as failed.
 
-    Called when the request is CANCELLED anywhere inside the attempt — the
-    worker await, or the post-extraction audit/abuse awaits (client timeout,
-    disconnect, task cancel). Writes `capture_ok=false` + the lane on the
-    Session.
+    Called on cancellation or when a transport-refused capture exited
+    before dispatching extraction. Writes `capture_ok=false` and the lane
+    on the Session.
 
     Why it is needed: `capture_ok` is written only at the very END of a
     successful capture, so an abandoned attempt left the Session at
@@ -31955,7 +31978,7 @@ def _capture_abandoned_marker(proj, session_id: str, lane: str) -> None:
 
     SCOPE — the retry is closed to the CONVERGENT lanes (v2, the keyless
     "none" lane, and the setting-disabled "disabled" lane — #3892/#4258), and
-    only for IN-PROCESS cancellation:
+    only for in-process cleanup:
 
     * the TRUE-retry gate requires the prior lane to be convergent — v2, the
       keyless "none" lane, or the setting-disabled "disabled" lane
@@ -31971,7 +31994,7 @@ def _capture_abandoned_marker(proj, session_id: str, lane: str) -> None:
       (deploy/restart) executes no cleanup. Closing that needs a write-ahead
       attempt sentinel on the Session; filed as a residual (see the PR body).
 
-    Deliberately scoped to CANCELLATION, not to failures: a capture that RAISES
+    Except for a refused request that never dispatched, a capture that raises
     (`RuntimeError` → 500/503) keeps its documented NULL→legacy-replay shape
     (test_hosted_api.py::TestSessionActorStamp2600 raise-shape (ii): a re-POST
     of a raise-shaped session must not re-extract, so the Session keeps its
@@ -33087,8 +33110,73 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
             kwargs["on_turn_persisted"] = _on_turn_persisted
             return _write_session_and_turns(*args, **kwargs)
 
-    _capture_write = await _run_off_loop(
-        _CAPTURE_WRITE_EXECUTOR, write_turns, proj, sdk, session_id,
+    # #17733: the record worker can commit after its awaiter is cancelled.
+    # Arm before submitting it, but never mark an existing success on replay.
+    extracting_rest = (request is not None and not store_only
+                       and (not session_existed or retry_failed_capture))
+    attempt = None
+    if extracting_rest and state is not None:
+        attempt = _CaptureAttempt(
+            asyncio.get_running_loop(), slot, proj, session_id, state,
+            transport_state=getattr(request, "state", None))
+        state.update(attempt=attempt, attempted=True, proj=proj, lane=_capture_lane())
+
+    write_ms: dict[str, float] = {}
+
+    def _embed_turns(texts):
+        start = time.monotonic()
+        try:
+            return _capture_turn_embeddings(texts, proj.required_embedding_dim)
+        finally:
+            write_ms["embedding"] = round((time.monotonic() - start) * 1000, 1)
+
+    def _log_slow_record(pending=None):
+        if attempt is None or not attempt.transport_refused():
+            return
+
+        def log_times(_future=None):
+            _logger.warning("capture_write exceeded transport bound (ms) %s", write_ms)
+
+        if pending is None:
+            log_times()
+        else:
+            # Shutdown can cancel the abandoned handler while the writer
+            # is still filling in its execution time.
+            pending.add_done_callback(log_times)
+
+    async def _record_write(leg, fn, /, *args, **kwargs):
+        if attempt is None:
+            return await _run_off_loop(_CAPTURE_WRITE_EXECUTOR, fn, *args, **kwargs)
+        queued = time.monotonic()
+
+        def _run():
+            start = time.monotonic()
+            write_ms[leg + "_queue"] = round((start - queued) * 1000, 1)
+            try:
+                return fn(*args, **kwargs)
+            finally:
+                write_ms[leg + "_run"] = round((time.monotonic() - start) * 1000, 1)
+
+        future = None
+        try:
+            future = attempt.submit_status(_CAPTURE_WRITE_EXECUTOR, _run)
+            return await asyncio.wrap_future(future)
+        except asyncio.CancelledError:
+            _log_slow_record(future)
+            attempt.mark_cancelled()
+            attempt.finish_inline()
+            raise
+        except Exception as exc:
+            # Event and Source failures are non-fatal. Only the primary
+            # write can end the producer before the normal handoff below.
+            if leg == "session":
+                _log_slow_record()
+                attempt.mark_raised(exc)
+                attempt.finish_inline()
+            raise
+
+    _capture_write = await _record_write(
+        "session", write_turns, proj, sdk, session_id,
         windowed, now=now, harness=capture_harness,
         capture_lane=body.capture_lane,
         client_captured_at=body.client_captured_at,
@@ -33100,8 +33188,7 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
         # lane — the fold it describes runs in THIS submission's own context, so
         # the request's re-published verdict does not reach it.
         cache_fold_denial=_capture_cache_denial,
-        embed_fn=lambda texts: _capture_turn_embeddings(
-            texts, proj.required_embedding_dim))
+        embed_fn=_embed_turns)
     _turn_texts = _capture_write["turn_texts"]
     _capture_redactions = _capture_write["redacted_total"]
 
@@ -33177,8 +33264,8 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
             # nothing about WHAT is written or in what order changes, only where
             # it runs, so the #4014/#1727 byte-parity with `sdk.capture_session`
             # is untouched.
-            event = await _run_off_loop(
-                _CAPTURE_WRITE_EXECUTOR, sdk._create_event,
+            event = await _record_write(
+                "event", sdk._create_event,
                 f"session_{session_id}",
                 "sessionCaptured",
                 _server_id=_session_capture_event_id(session_id),
@@ -33210,8 +33297,8 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
             # the derivation alone measured ~0.8 s for a legal-maximum
             # 500x5,000 session and the scrub pushed that to ~7 s of CPU that
             # would otherwise block every other request on this loop.
-            await _run_off_loop(
-                _CAPTURE_WRITE_EXECUTOR, sdk._materialize_session_source,
+            await _record_write(
+                "source", sdk._materialize_session_source,
                 session_id, event_id, now, body.conversation)
             _session_source_linked = bool(event_id)
         except Exception:
@@ -33282,7 +33369,7 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
     # happened: the inline lanes finish before any reader could observe one, and
     # two extra graph round trips they cannot observe would be pure cost.
     _capture_phase_view = {"phase": "queued", "armed": False}
-    attempt = None
+    _log_slow_record()
 
     async def _extract_capture(*, detach_stages: bool = False) -> dict:  # the extraction lane
         """The post-record half of a capture: extract, then report what happened.
@@ -35184,32 +35271,15 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
     # zero-write replay (#1727) never call the model, so their tail is already
     # inside the budget and deferring them would be pure churn — and a replay
     # must not arm anything at all (#3129's guard, cited below).
-    if state is not None:
-        try:
-            _attempt_loop = asyncio.get_running_loop()
-        except RuntimeError:
-            _attempt_loop = None
+    if attempt is None and state is not None:
         attempt = _CaptureAttempt(
-            _attempt_loop, slot, proj, session_id, state)
+            asyncio.get_running_loop(), slot, proj, session_id, state)
         state["attempt"] = attempt
 
     _handed_off_attempt = False
     try:
-        if request is None or store_only or (session_existed and not retry_failed_capture):
+        if not extracting_rest:
             return await _report_capture(await _extract_capture())
-
-        # ⛔ #3129 — ARM THE ABANDONED-CAPTURE MARKER, and arm it HERE, where the
-        # attempt is KNOWN to be genuine (`not store_only` and fresh-or-retry, the
-        # same predicate the lane branches use). Hoisting this unconditionally
-        # above the branch chain would arm it for a REPLAY too, whose `finalized` is
-        # never set (`_record_session_state` is False there) — so a cancelled task
-        # would write `capture_ok=false` over an already-PROCESSED session, and the
-        # next re-POST would take the #2335 TRUE-retry and re-extract on top of it.
-        # The lane is recorded so the marker names the extractor that really ran.
-        if state is not None:
-            state["attempted"] = True
-            state["proj"] = proj
-            state["lane"] = _capture_lane()
 
         # The phase the RECORD carries while the tail runs: `queued` from here until
         # the worker picks the job up, `extracting` once it is inside the model call.
