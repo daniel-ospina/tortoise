@@ -6187,6 +6187,20 @@ def test_uv_trampoline_windows_launcher_resources_verified(
         )
         assert res.ok, res.verdict.line() if res.verdict else "no verdict"
         assert (project / "AGENTS.md").exists()
+
+        # A non-Python UV_PYTHON_PATH must abstain, not probe vacuously.
+        not_py = tmp_path / "not-python"
+        not_py.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        not_py.chmod(0o755)
+        bad = tmp_path / "uv-tramp-bad" / "tortoise-mcp-bridge.exe"
+        bad.parent.mkdir()
+        bad.write_bytes(_synthetic_pe_with_rcdata({
+            "UV_TRAMPOLINE_KIND": b"\x01",
+            "UV_PYTHON_PATH": str(not_py).encode(),
+            "UV_SCRIPT_DATA": zip_buf.getvalue(),
+        }))
+        bad.chmod(0o755)
+        assert mcp_selfcheck._embedded_exe_shebang(bad) is None
     finally:
         server.shutdown()
         server.server_close()
@@ -6370,3 +6384,30 @@ def test_unverified_python_alias_and_compile_time_syntax_error_launchers_abstain
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_overlong_or_unterminated_shebang_lines_abstain(project, tmp_path):
+    """#17674: overlong wrapper line 2 and kernel-overlong direct `#!` lines abstain."""
+    body = "from tortoise.mcp_bridge import main\nmain()\n"
+    wrapper = tmp_path / "long-wrap" / "tortoise-mcp-bridge"
+    wrapper.parent.mkdir()
+    prefix = f"'''exec' \"{sys.executable}\" \"$0\" \"$@\"".encode()
+    wrapper.write_bytes(
+        b"#!/bin/sh\n" + prefix + b" " * (4097 - len(prefix)) + b'"\n'
+        + b"' '''\n" + body.encode()
+    )
+    wrapper.chmod(0o755)
+    assert mcp_selfcheck._shebang_python(str(wrapper)) is None
+
+    long_dir = tmp_path / ("a" * 120) / ("b" * 120)
+    long_dir.mkdir(parents=True)
+    long_py = long_dir / "python"
+    long_py.symlink_to(sys.executable)
+    script = long_dir / "tortoise-mcp-bridge"
+    script.write_text(f"#!{long_py}\n{body}", encoding="utf-8")
+    script.chmod(0o755)
+    result = mcp_selfcheck._shebang_python(str(script))
+    if sys.platform == "darwin":
+        assert result is not None
+    else:
+        assert result is None

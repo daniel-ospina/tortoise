@@ -3337,7 +3337,9 @@ def _parse_pip_exec_wrapper(
     script_path: Path | None = None,
 ) -> tuple[str, tuple[str, ...], tuple[tuple[str, bool], ...]] | None:
     """Parse pip/uv's `'''exec' '<python>' [flags...] \"$0\" [\"$@\"]` line-2 wrapper."""
-    raw_line2 = second_line[:-1] if second_line.endswith(b"\n") else second_line
+    if not second_line.endswith(b"\n"):
+        return None
+    raw_line2 = second_line[:-1]
     if b"\r" in raw_line2 or b"\x00" in raw_line2:
         return None
     # ⛔ Strict UTF-8 decoding (matching the first-line `#!` parser): lossy
@@ -3862,7 +3864,8 @@ def _embedded_exe_shebang(resolved: Path) -> _ShebangLauncher | None:
                 py_cmd = py_raw.decode("utf-8")
             except UnicodeDecodeError:
                 return None
-            if not py_cmd or "\x00" in py_cmd:
+            if (not py_cmd or "\x00" in py_cmd
+                    or not _looks_like_python(py_cmd)):
                 return None
             with zipfile.ZipFile(io.BytesIO(script_data), "r") as zf:
                 payload = zip_main_payload(zf)
@@ -3928,9 +3931,11 @@ def _shebang_python(
         return None
     try:
         with resolved.open("rb") as fh:
-            first_line = fh.readline(513)
+            shebang_limit = 512 if sys.platform == "darwin" else 255
+            first_line = fh.readline(shebang_limit + 1)
             if first_line.startswith(b"#!"):
-                if len(first_line) > 512:
+                if (len(first_line) > shebang_limit
+                        or not first_line.endswith(b"\n")):
                     return None
                 second_line = fh.readline(4096)
                 remaining_budget = max(0, _MAX_EXE_MAIN_BYTES + 1 - len(first_line) - len(second_line))
