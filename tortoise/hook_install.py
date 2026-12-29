@@ -475,10 +475,30 @@ def _main_hook_checkout(source: Path) -> Path | None:
         scope, _, path = configured.stdout.removesuffix(b"\n").partition(b"\t")
         if scope in (b"local", b"worktree") and path:
             main = (common_dir / os.fsdecode(path)).resolve()
+        # Verify the candidate is an actual checkout root of this repository,
+        # not a separate Git metadata dir (for example `git init
+        # --separate-git-dir metadata checkout` with no `core.worktree`, which
+        # `worktree list` reports without `bare`) that happens to contain
+        # package-shaped files.
+        main_resolved = main.resolve()
+        main_top_out = subprocess.run(
+            ["git", "-C", str(main_resolved), "rev-parse",
+             "--path-format=absolute", "--show-toplevel"],
+            env=env, capture_output=True, check=True, timeout=3,
+        ).stdout
+        main_common_out = subprocess.run(
+            ["git", "-C", str(main_resolved), "rev-parse",
+             "--path-format=absolute", "--git-common-dir"],
+            env=env, capture_output=True, check=True, timeout=3,
+        ).stdout
+        main_top = Path(os.fsdecode(main_top_out.removesuffix(b"\n"))).resolve()
+        main_common = Path(os.fsdecode(main_common_out.removesuffix(b"\n"))).resolve()
+        if main_top != main_resolved or main_common != common_dir.resolve():
+            return None
     except (OSError, subprocess.SubprocessError):
         return None
-    if main != source and (main / "tortoise" / "__init__.py").is_file():
-        return main
+    if main_resolved != source and (main_resolved / "tortoise" / "__init__.py").is_file():
+        return main_resolved
     return None
 
 

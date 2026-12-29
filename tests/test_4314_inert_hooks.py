@@ -54,7 +54,15 @@ def _module_dir(root: Path) -> Path:
 
 @pytest.mark.skipif(shutil.which("git") is None, reason="requires git")
 @pytest.mark.parametrize(
-    "layout", ["main", "main_without_package", "bare", "separate", "separate_dotgit"],
+    "layout",
+    [
+        "main",
+        "main_without_package",
+        "bare",
+        "separate",
+        "separate_dotgit",
+        "separate_no_worktree",
+    ],
 )
 def test_hook_source_record_survives_linked_worktree_removal(
     tmp_path, monkeypatch, caplog, layout,
@@ -62,7 +70,7 @@ def test_hook_source_record_survives_linked_worktree_removal(
     main = _module_dir(tmp_path / "main\tcheckout")
     linked = tmp_path / "linked checkout"
     home = tmp_path / "home"
-    if layout in ("separate", "separate_dotgit"):
+    if layout in ("separate", "separate_dotgit", "separate_no_worktree"):
         metadata = tmp_path / "metadata"
         if layout == "separate_dotgit":
             metadata.mkdir()
@@ -70,13 +78,18 @@ def test_hook_source_record_survives_linked_worktree_removal(
         subprocess.run(
             ["git", "init", "--separate-git-dir", str(metadata), str(main)], check=True,
         )
-        git_config = ["git", "-C", str(main), "config"]
-        if layout == "separate_dotgit":
-            subprocess.run([*git_config, "extensions.worktreeConfig", "true"], check=True)
-            git_config.append("--worktree")
-        subprocess.run(
-            [*git_config, "core.worktree", os.path.relpath(main, metadata)], check=True,
-        )
+        if layout == "separate_no_worktree":
+            # Package-shaped files inside separate Git metadata without
+            # core.worktree must not be mistaken for a checkout.
+            _module_dir(metadata)
+        else:
+            git_config = ["git", "-C", str(main), "config"]
+            if layout == "separate_dotgit":
+                subprocess.run([*git_config, "extensions.worktreeConfig", "true"], check=True)
+                git_config.append("--worktree")
+            subprocess.run(
+                [*git_config, "core.worktree", os.path.relpath(main, metadata)], check=True,
+            )
     else:
         subprocess.run(["git", "init", str(main)], check=True)
     subprocess.run(["git", "-C", str(main), "add", "tortoise"], check=True)
@@ -94,10 +107,15 @@ def test_hook_source_record_survives_linked_worktree_removal(
         _module_dir(bare)
         git = ["git", "--git-dir", str(bare)]
     subprocess.run([*git, "worktree", "add", "--detach", str(linked)], check=True)
+    if layout == "separate_no_worktree":
+        subprocess.run(
+            ["git", "--git-dir", str(metadata), "config", "--unset-all", "core.worktree"],
+            check=False,
+        )
     monkeypatch.setattr(hi, "__file__", str(linked / "tortoise" / "hook_install.py"))
     record = home / hi.HOOK_SRC_DIR_RELPATH
     record.parent.mkdir(parents=True)
-    has_main = layout != "bare" and layout != "main_without_package"
+    has_main = layout not in ("bare", "main_without_package", "separate_no_worktree")
     previous = linked if has_main else _module_dir(tmp_path / "previous")
     record.write_text(f"{previous}\n", encoding="utf-8")
     if layout == "main_without_package":
