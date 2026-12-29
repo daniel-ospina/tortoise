@@ -821,7 +821,7 @@ const suites = [
   // completion, per-tenant isolation, fencing and health/lag metrics, driven
   // against the REAL SQL RPCs. NOTE: this list is EXPLICIT, not a glob — add
   // the entry in the same commit as the file.
-  '20261229040000_connector_sync_jobs.sql',  // #2639
+  '20261229060000_connector_sync_jobs.sql',  // #2639
   // #17642 (#16956) — durable memory-consolidation schedule + fenced expiring
   // per-graph claims: argument validation, graph listing/identity revalidation,
   // first-claim due, live-lease refusal, expired-lease takeover, stale-token
@@ -847,6 +847,10 @@ const suites = [
   // missing/revoked api_key or oauth token, revoked-grant non-resurrection,
   // and 1,926-char CIMD URL lookup without client_secret_hash exposure).
   '20261229040000_connected_agent_rpcs.sql',  // #17666
+  // #17700 — append-only redeem_oauth_code update clamping minted token scopes
+  // against concurrently narrowed agent_grants (and burning on zero overlap).
+  // NOTE: this list is EXPLICIT, not a glob.
+  '20261229050000_redeem_oauth_code_grant_clamp.sql',  // #17700
   // #4492 — the Postgres storage footprint + per-org analytics row growth,
   // driven against the REAL SQL functions. NOTE: this list is EXPLICIT, not a
   // glob — a suite file that is not named here never runs, and "the suite

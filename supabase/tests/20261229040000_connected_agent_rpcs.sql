@@ -108,10 +108,37 @@ BEGIN
   PERFORM tests.assert(v_aud_det->'after'->'graph_scope'->'graphs' = '{"g_a":["read","write"]}'::jsonb,
     '17666: first graph edit persists new Graph A in audit_events.detail.after');
 
+  -- Non-all first-edit initial scope: proves `p_initial_graph_scope` is
+  -- honored rather than falling back to {"mode":"all"}.
+  INSERT INTO public.api_keys (id, org_id, lookup_hash, scopes)
+  VALUES ('key-17666-sel', 'org-17666', 'hash-17666-sel', '["graphs:read","graphs:write"]'::jsonb)
+  ON CONFLICT (id) DO NOTHING;
+
+  v_res := public.patch_connected_agent_grant(
+    'agt_17666_key_sel', 'org-17666', 'usr-17666', 'api_key',
+    NULL, 'key-17666-sel', 'Selected Initial',
+    '["read","write"]'::jsonb,
+    '{"mode":"selected","graphs":{"g_next":["read","write"]}}'::jsonb,
+    'active', v_ts,
+    true, true, true, false,
+    '["read","write","delete","share_internal","share_external"]'::jsonb,
+    true, false,
+    '{"id":"aud-17666-sel","actor_user_id":"usr-17666","operation":"agent_scope_update","resource_type":"agent","resource_id":"agt_17666_key_sel","detail":{"kind":"api_key"}}'::jsonb,
+    '["read","write"]'::jsonb,
+    '{"mode":"selected","graphs":{"g_init":["read"]}}'::jsonb
+  );
+  PERFORM tests.assert(
+    v_res->'before'->'graph_scope' = '{"mode":"selected","graphs":{"g_init":["read"]}}'::jsonb,
+    '17666: first graph edit returns non-all p_initial_graph_scope in before snapshot');
+  SELECT detail INTO v_aud_det FROM public.audit_events WHERE id = 'aud-17666-sel';
+  PERFORM tests.assert(
+    v_aud_det->'before'->'graph_scope' = '{"mode":"selected","graphs":{"g_init":["read"]}}'::jsonb,
+    '17666: first graph edit persists non-all p_initial_graph_scope in audit_events.detail.before');
+
   -- Concurrent edit changes graph selection to Graph B + pauses + updates label/last_used_at
   UPDATE public.agent_grants
      SET label = 'Concurrent Label',
-         last_used_at = v_ts,
+         last_used_at = '2026-12-28T11:22:33Z'::timestamptz,
          status = 'paused',
          graph_scope = '{"mode":"selected","graphs":{"g_b":["read","write"]},"spaces":{"g_b":{"sp_2":{"actions":["read","write"],"allow_raw_sources":true}}}}'::jsonb
    WHERE agent_id = 'agt_17666_key_a';
@@ -132,7 +159,9 @@ BEGIN
   );
   PERFORM tests.assert(v_res->>'status' = 'paused', '17666: omitted status preserves concurrent pause');
   PERFORM tests.assert(v_res->>'label' = 'Concurrent Label', '17666: preserves concurrent label');
-  PERFORM tests.assert(v_res->>'last_used_at' IS NOT NULL, '17666: preserves concurrent last_used_at');
+  PERFORM tests.assert(
+    (v_res->>'last_used_at')::timestamptz = '2026-12-28T11:22:33Z'::timestamptz,
+    '17666: preserves exact concurrent last_used_at timestamp');
   PERFORM tests.assert(v_res->'graph_scope'->'graphs' = '{"g_b":["read"]}'::jsonb,
     '17666: capability-only PATCH keeps concurrent Graph B selection clamped to read');
   PERFORM tests.assert(v_res->'graph_scope'->'spaces'->'g_b'->'sp_2' = '{"actions":["read"],"allow_raw_sources":true}'::jsonb,
@@ -216,7 +245,7 @@ END $$;
 --       CIMD POST lookup, & transactional DELETE audit + idempotent retry ──
 DO $$
 DECLARE
-  v_long_cid text := 'https://agent.example.com/' || repeat('a', 1900);
+  v_long_cid text := 'https://agent.example.com/' || repeat('a', 2022);
   v_failed   boolean := false;
   v_at_scope text;
   v_rt_scope text;
@@ -225,6 +254,7 @@ DECLARE
   v_rot      jsonb;
   v_aud_cnt  integer;
 BEGIN
+  PERFORM tests.assert(length(v_long_cid) = 2048, '17666: CIMD fixture exercises full 2,048-char boundary');
   INSERT INTO public.oauth_clients (id, client_name, client_secret_hash)
   VALUES (v_long_cid, 'Long CIMD Agent', 'secret-hash-must-not-leak'),
          ('cid-revoked-17666', 'Revoked Client', 'secret-hash-2')
@@ -233,7 +263,9 @@ BEGIN
 
   v_clients := public.get_oauth_clients_by_ids(ARRAY[v_long_cid, 'cid-revoked-17666']);
   PERFORM tests.assert(jsonb_array_length(v_clients) = 1, '17666: get_oauth_clients_by_ids returns active CIMD only');
-  PERFORM tests.assert(v_clients->0->>'id' = v_long_cid, '17666: long CIMD id round-trips verbatim');
+  PERFORM tests.assert(
+    length(v_clients->0->>'id') = 2048 AND v_clients->0->>'id' = v_long_cid,
+    '17666: 2,048-char CIMD id round-trips verbatim');
   PERFORM tests.assert(NOT (v_clients->0 ? 'client_secret_hash'), '17666: client_secret_hash never returned');
 
   INSERT INTO public.oauth_access_tokens (id, token_hash, client_id, user_id, org_id, scope, expires_at)
@@ -347,4 +379,35 @@ BEGIN
     v_failed := (SQLERRM LIKE '%agent_grant_revoked%');
   END;
   PERFORM tests.assert(v_failed, '17666: revoked grant cannot be resurrected');
+
+  -- Deliberate re-authorization reactivates agent_grants before code issuance
+  -- and permits redeem_oauth_code to mint; if the active grant is narrower than
+  -- the code's scope (e.g. concurrent PATCH narrowing), minted tokens clamp to
+  -- the locked grant ceiling.
+  UPDATE public.agent_grants
+     SET status = 'active', revoked_at = NULL, capabilities = '["read"]'::jsonb
+   WHERE agent_id = 'agt_17666_oauth';
+
+  INSERT INTO public.oauth_codes (
+    code_hash, client_id, user_id, org_id, redirect_uri,
+    code_challenge, scope, expires_at
+  ) VALUES (
+    'ch-reauth-17666', v_long_cid, 'usr-17666', 'org-17666',
+    'http://127.0.0.1/cb', 'cc-reauth-17666', 'mcp:read mcp:write offline_access',
+    now() + interval '10 minutes'
+  );
+  v_rot := public.redeem_oauth_code(
+    (SELECT id FROM public.oauth_codes WHERE code_hash = 'ch-reauth-17666'),
+    'ch-reauth-17666', v_long_cid, 'usr-17666', 'org-17666',
+    'mcp:read mcp:write offline_access', 'red-reauth-17666',
+    'rt-reauth-mint', 'rth-reauth-mint', 'at-reauth-mint', 'ath-reauth-mint',
+    now(), now() + interval '1 day', now() + interval '1 hour', false
+  );
+  PERFORM tests.assert(v_rot->>'status' = 'minted', '17666: deliberate reauthorization permits redeem_oauth_code mint');
+  PERFORM tests.assert(v_rot->>'scope' = 'mcp:read offline_access',
+    '17666: redeem_oauth_code clamps minted scope to locked narrowed agent_grants');
+  SELECT scope INTO v_rt_scope FROM public.oauth_refresh_tokens WHERE id = 'rt-reauth-mint';
+  SELECT scope INTO v_at_scope FROM public.oauth_access_tokens WHERE id = 'at-reauth-mint';
+  PERFORM tests.assert(v_rt_scope = 'mcp:read offline_access' AND v_at_scope = 'mcp:read offline_access',
+    '17666: minted refresh and access rows both persist clamped scope');
 END $$;
