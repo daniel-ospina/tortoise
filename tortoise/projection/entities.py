@@ -5318,12 +5318,20 @@ class _EntityHandlers:
                 params["uid"] = uid
         # A recovery can race with deletion after updating the live Session.
         # Its terminal record may update an existing Session during replay.
-        clause = "MATCH" if ev.get("recovery_terminal") is True else "MERGE"
-        r = self.g.query(
-            f"{clause} (s:Session {{id:$sid}}) SET {', '.join(sets)} "
-            "RETURN count(s)",
-            params=params,
-        )
+        # Both clauses stay literal so the :Session writer inventory
+        # (tools/session_retrofit_audit.py) still attributes this site.
+        if ev.get("recovery_terminal") is True:
+            r = self.g.query(
+                f"MATCH (s:Session {{id:$sid}}) SET {', '.join(sets)} "
+                "RETURN count(s)",
+                params=params,
+            )
+        else:
+            r = self.g.query(
+                f"MERGE (s:Session {{id:$sid}}) SET {', '.join(sets)} "
+                "RETURN count(s)",
+                params=params,
+            )
         return int(r.result_set[0][0]) if r.result_set else 0
 
     def _link_session(self, session_id: str, point_id: str) -> None:
