@@ -32,7 +32,8 @@ from tortoise.chain_enforcer import validate_and_rewire
 #: `items_checked: 0`. These two tests are about the enforcer's warn/rewire, not
 #: about admission, so their story names the entities the enforcer must judge; the
 #: earlier fixture (`"we decided X"`) named none and went red when the rule landed.
-_GROUNDED_STORY = "we decided X: arch connects to useCase, and feature follows."
+# A bare "feature" is a kind label, so admission would drop the intermediate.
+_GROUNDED_STORY = "we decided X: arch connects to useCase, and PDF export follows."
 
 
 def _embed_with_pair(about, kinds, extra_entities=None):
@@ -631,7 +632,7 @@ class TestEnforcerFixtures:
                     "note": None,
                 },
                 {
-                    "name": "feature",
+                    "name": "PDF export",
                     "kind": "product-strategy:feature",
                     "lifecycle": "created",
                     "supersedes": None,
@@ -676,4 +677,4 @@ class TestEnforcerFixtures:
         assert len(rewired) == 1
         # the executed embed list is the REWIRED list: chain order valid
         executed_about = out["embed_list"]["points"][0]["about_entities"]
-        assert executed_about == ["useCase", "feature", "arch"]
+        assert executed_about == ["useCase", "PDF export", "arch"]
