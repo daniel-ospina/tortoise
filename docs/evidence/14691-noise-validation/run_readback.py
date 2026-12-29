@@ -362,7 +362,7 @@ def main() -> int:
     try:
         report["sources"] = {"ok": True,
                             "reply": elide_vectors(
-                                sdk.list_knowledge(kind="source", limit=50))}
+                                sdk._list_knowledge(kind="source", limit=50))}
     except Exception as exc:
         report["sources"] = {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
     print(f"=== sources: {len(rows(report['sources'].get('reply')))} row(s) ===")

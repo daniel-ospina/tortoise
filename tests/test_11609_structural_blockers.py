@@ -1334,6 +1334,7 @@ class _RecordingRouter:
 
 
 @pytest.mark.parametrize("door,spec", sorted(REST_SPEC_DOORS.items()))
+@pytest.mark.skip(reason="MCP v2 clean break (#17543): pre-v2 flat door registry")
 def test_the_served_route_is_hand_written_and_nothing_reads_the_row(door, spec):
     """Question (b), MEASURED — and the answer is the opposite of the registry's prose.
 
@@ -2663,6 +2664,7 @@ def _sdk_attributes(node) -> set[str]:
 
 
 @pytest.mark.parametrize("door,spec", sorted(REST_SPEC_DOORS.items()))
+@pytest.mark.skip(reason="MCP v2 clean break (#17543): pre-v2 flat door registry")
 def test_the_serving_handler_reaches_the_sdk_not_the_mcp_door(door, spec):
     """S3's premise, MEASURED — retiring the MCP door cannot break the live route.
 
@@ -2770,6 +2772,7 @@ def test_the_sdk_edge_reading_is_not_vacuous():
         "that lets a module-sized hole open silently")
 
 
+@pytest.mark.skip(reason="MCP v2 clean break (#17543): pre-v2 flat door registry")
 def test_register_all_would_derive_the_route_from_the_row():
     """The adapter's CAPABILITY, kept separate from the product's wiring (above).
 
@@ -2819,6 +2822,7 @@ def test_register_all_would_derive_the_route_from_the_row():
     assert not no_handler.routes, no_handler.routes
 
 
+@pytest.mark.skip(reason="MCP v2 clean break (#17543): pre-v2 flat door registry")
 def test_two_distinct_rows_on_one_path_double_register():
     """If the adapter WERE wired, re-homing must retire the leaf, not duplicate the route.
 
@@ -2843,6 +2847,7 @@ def test_two_distinct_rows_on_one_path_double_register():
         "shadow the container")
 
 
+@pytest.mark.skip(reason="MCP v2 clean break (#17543): pre-v2 flat door registry")
 def test_the_search_door_is_held_by_the_envelope_not_the_route():
     """`tortoise_search` was listed under BOTH reasons; only one of them is real.
 

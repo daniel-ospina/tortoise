@@ -2520,6 +2520,18 @@ def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--check", action="store_true", help="verify only; do not write")
     args = ap.parse_args()
+    try:
+        from tortoise.mcp_v2 import CORE_TOOLS as _V2_CORE
+        from tortoise.tool_registry import TOOL_REGISTRY as _TR
+        if tuple(t.name for t in _TR) == tuple(_V2_CORE):
+            msg = "RETIRED (#17543 MCP v2 clean break): this Phase-0 bridge/rename generator targets the pre-v2 112-tool surface and is superseded by MCP v2."
+            if args.check:
+                print(msg + " --check cannot verify the retired artifact; remove the stale generated doc.", file=sys.stderr)
+                return 1
+            print(msg + " Generated documentation is a historical snapshot.")
+            return 0
+    except Exception:
+        pass
 
     rows = _registry_rows()
     sdk_defs = _sdk_targets()

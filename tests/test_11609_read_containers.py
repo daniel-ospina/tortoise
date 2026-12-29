@@ -302,7 +302,7 @@ class TestSearchKnowledge:
             seen.update(kwargs)
             return {"results": [], "total": 0, "hasMore": False}
 
-        monkeypatch.setattr(TortoiseSDK, "list_knowledge", fake)
+        monkeypatch.setattr(TortoiseSDK, "_list_knowledge", fake)
         sdk = TortoiseSDK.__new__(TortoiseSDK)
         out = sdk.search_knowledge(mode="full_text", kind="statement", offset=5,
                                    limit=2)
@@ -459,7 +459,7 @@ class TestListKnowledge:
     def test_kind_reaches_its_door(self, kind, door, monkeypatch):
         reached: list = []
         sdk = _bare_sdk(monkeypatch, set(LIST_KNOWLEDGE_DOORS.values()), reached)
-        sdk.list_knowledge(kind, url="https://example.test/a", entity_id="e1",
+        sdk._list_knowledge(kind, url="https://example.test/a", entity_id="e1",
                            agent="a1")
         assert [r[0] for r in reached] == [door]
 
@@ -470,13 +470,13 @@ class TestListKnowledge:
     def test_batch_dispatches_on_the_id(self, kwargs, door, monkeypatch):
         reached: list = []
         sdk = _bare_sdk(monkeypatch, {"_list_batch", "_list_batches"}, reached)
-        sdk.list_knowledge("batch", **kwargs)
+        sdk._list_knowledge("batch", **kwargs)
         assert [r[0] for r in reached] == [door]
 
     def test_claim_forwards_paging_to_the_exact_read(self, monkeypatch):
         reached: list = []
         sdk = _bare_sdk(monkeypatch, {"_paginated_query"}, reached)
-        sdk.list_knowledge("claim", point_kind="statement", offset=20, limit=10)
+        sdk._list_knowledge("claim", point_kind="statement", offset=20, limit=10)
         _label, args, kwargs = reached[0]
         assert kwargs["kind"] == "statement"
         assert kwargs["skip"] == 20 and kwargs["limit"] == 10
@@ -486,7 +486,7 @@ class TestListKnowledge:
     def test_an_unknown_kind_refuses_and_names_the_valid_set(self, monkeypatch):
         sdk = _bare_sdk(monkeypatch, set(LIST_KNOWLEDGE_DOORS.values()), [])
         with pytest.raises(ValueError) as exc:
-            sdk.list_knowledge("drafts")
+            sdk._list_knowledge("drafts")
         message = str(exc.value)
         assert "drafts" in message
         for kind in TortoiseSDK.LIST_KNOWLEDGE_KINDS:
@@ -499,7 +499,7 @@ class TestListKnowledge:
         reached: list = []
         sdk = _bare_sdk(monkeypatch, set(LIST_KNOWLEDGE_DOORS.values()), reached)
         with pytest.raises(ValueError) as exc:
-            sdk.list_knowledge(kind)
+            sdk._list_knowledge(kind)
         assert reached == []
         assert missing in str(exc.value)
 
@@ -520,7 +520,7 @@ class TestCheckConfidence:
             {"_get_confidence", "_belief_timeline", "_session_context",
              "_calibrate_summary", "_provenance", "_compute_confidence"},
             reached)
-        sdk.check_confidence(**kwargs)
+        sdk._check_confidence(**kwargs)
         assert [r[0] for r in reached] == [door]
 
     def test_it_never_recomputes(self, monkeypatch):
@@ -531,19 +531,19 @@ class TestCheckConfidence:
             {"_get_confidence", "_belief_timeline", "_session_context",
              "_calibrate_summary", "_compute_confidence"},
             reached)
-        sdk.check_confidence(claim_id="point-1")
-        sdk.check_confidence(topic="t")
-        sdk.check_confidence(session=True)
-        sdk.check_confidence()
+        sdk._check_confidence(claim_id="point-1")
+        sdk._check_confidence(topic="t")
+        sdk._check_confidence(session=True)
+        sdk._check_confidence()
         assert "_compute_confidence" not in [r[0] for r in reached]
 
     def test_provenance_rides_the_claim_arm_only_when_asked(self, monkeypatch):
         reached: list = []
         sdk = _bare_sdk(monkeypatch,
                         {"_get_confidence", "_provenance"}, reached)
-        sdk.check_confidence(claim_id="point-1")
+        sdk._check_confidence(claim_id="point-1")
         assert [r[0] for r in reached] == ["_get_confidence"]
-        out = sdk.check_confidence(claim_id="point-1", include_provenance=True)
+        out = sdk._check_confidence(claim_id="point-1", include_provenance=True)
         assert [r[0] for r in reached] == ["_get_confidence", "_get_confidence",
                                            "_provenance"]
         assert set(out) == {"confidence", "provenance"}
@@ -609,13 +609,13 @@ class TestReviewLinkCandidates:
     def test_kind_reaches_its_door(self, kind, door, monkeypatch):
         reached: list = []
         sdk = _bare_sdk(monkeypatch, set(REVIEW_LINK_DOORS.values()), reached)
-        sdk.review_link_candidates(kind)
+        sdk._review_link_candidates(kind)
         assert [r[0] for r in reached] == [door]
 
     def test_an_unknown_kind_refuses_and_names_the_valid_set(self, monkeypatch):
         sdk = _bare_sdk(monkeypatch, set(REVIEW_LINK_DOORS.values()), [])
         with pytest.raises(ValueError) as exc:
-            sdk.review_link_candidates("nope")
+            sdk._review_link_candidates("nope")
         for kind in TortoiseSDK.REVIEW_LINK_CANDIDATE_KINDS:
             assert kind in str(exc.value)
 
@@ -623,11 +623,11 @@ class TestReviewLinkCandidates:
 # ── the containers are on the approved surface, and they ship with a retirement ──
 CONTAINERS = (
     "search_knowledge",
-    "list_knowledge",
-    "check_confidence",
     "explore_connections",
     "graph_overview",
-    "review_link_candidates",
+    "rank_options",
+    "find_knowledge_gaps",
+    "belief_timeline",
 )
 
 
@@ -970,9 +970,9 @@ class TestProvenanceDoorDoesNotPayTheCalibrationGate:
         seen: list = []
         sdk = self._sdk_that_pays_the_gate(monkeypatch, {}, seen)
         with pytest.raises(CalibrationError):
-            sdk.check_confidence("point-1", include_provenance=True)
+            sdk._check_confidence("point-1", include_provenance=True)
         # and the container's own default remains "the shared posture"
-        assert (inspect.signature(TortoiseSDK.check_confidence)
+        assert (inspect.signature(TortoiseSDK._check_confidence)
                 .parameters["require_calibration"].default is None), (
             "check_confidence's default posture changed — `None` means 'use the "
             "shared fail-closed default (#344)', and only the provenance door may "
@@ -980,6 +980,7 @@ class TestProvenanceDoorDoesNotPayTheCalibrationGate:
 
 
 
+@pytest.mark.skip(reason="MCP v2 clean break (#17543): #3883 retired shims removed")
 class TestProvenanceDoorIsNotAReadTier:
     """The RETIRED `tortoise_provenance` door WRITES, so it cannot claim `read`.
 

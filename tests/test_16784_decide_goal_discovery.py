@@ -672,30 +672,30 @@ async def test_hosted_discovery_model_visible_responses(sdk_factory, monkeypatch
     monkeypatch.setattr(server, "_sdk", sdk)
     try:
         ids = _seed_graph(sdk, _load_fixture()["seeds"]["seeded_org"])
-        async def dispatch(name, **args):
-            res = await server._wrapped_call_tool("tortoise_" + name, args)
+        async def dispatch(tool, **args):
+            res = await server._wrapped_call_tool("tortoise_" + tool, args)
             assert not res.is_error and "error" not in res.structured_content
             return res.structured_content
 
-        goals = await dispatch("search_knowledge", entity_type="object", kind="core:goal")
-        assert {r["id"] for r in goals["result"]} == {
+        goals = await dispatch("search", entity_type="object", kind="core:goal")
+        assert {r["id"] for r in goals["results"]} == {
             ids["parent_goal"], ids["child_goal"], ids["unrelated_goal"],
         }
-        hits = await dispatch("search_knowledge", entity_type="object", query="reliability")
-        goal = next(r for r in hits["result"] if r["point_kind"] == "core:goal")
+        hits = await dispatch("search", entity_type="object", query="reliability")
+        goal = next(r for r in hits["results"] if r["point_kind"] == "core:goal")
         assert goal["id"] == ids["child_goal"] and goal["status"] == "live"
-        entity = await dispatch("get_entity", id=goal["id"])
+        entity = await dispatch("get", id_or_url=goal["id"])
         assert entity["name"] == goal["content"]
         assert {"parent_contexts", "indicators", "nodes"}.isdisjoint(entity)
-        links = await dispatch("explore_connections", node_id=goal["id"], hops=1, include_content=True)
-        indicator = next(r for r in links["result"] if r["predicate"] == "measuredBy")
+        links = await dispatch("explore", node_id_or_query=goal["id"], hops=1, include_content=True)
+        indicator = next(r for r in links["results"] if r["predicate"] == "measuredBy")
         assert indicator["related_id"] == ids["indicator"] and indicator["direction"] == "outgoing"
-        targets = await dispatch("explore_connections", node_id=indicator["related_id"],
+        targets = await dispatch("explore", node_id_or_query=indicator["related_id"],
                                  hops=1, include_content=True)
         assert any(r["predicate"] == "hasTarget" and r["related_id"] == ids["target"]
-                   for r in targets["result"])
-        structure = await dispatch("graph_overview", section="structure")
-        assert "total" in structure and "result" not in structure
+                   for r in targets["results"])
+        structure = await dispatch("read_tool", name="graph_overview", arguments={"section": "summary"})
+        assert "total" in structure["structure"] and "result" not in structure
     finally:
         sdk.close()
         server._transport_mode.reset(token)

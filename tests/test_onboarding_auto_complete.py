@@ -425,7 +425,7 @@ class _FakeSDK:
         self.calls.append(("create_point", kind, content))
         return {"id": "p-1", "pointKind": kind, "content": content}
 
-    def write_question(self, options, evidence, choice):
+    def _write_question(self, options, evidence, choice):
         """The SDK door the handler CALLS — `#4282` row 20 renamed
         `file_decision` -> `write_question` on the SDK (the MCP tool
         `tortoise_file_decision` still answers via the retired shim).

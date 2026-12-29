@@ -69,7 +69,7 @@ class TestDe2e3:
         assert res["dedup_deferred"] >= 1, res
         assert res["dedup_wired"] == 0, res
         # The mined decision point is a flagged candidate.
-        cands = sdk.review_link_candidates("dedup", candidate_type="content")
+        cands = sdk._review_link_candidates("dedup", candidate_type="content")
         assert cands, "candidate must be surfaced"
         c = cands[0]
         assert c["method"] == "hash"
@@ -85,7 +85,7 @@ class TestDe2e3:
         d1 = _decision(sdk, status="draft")
         res = _mine(sdk, tmp=str(tmp_path))
         assert res["dedup_wired"] >= 1, res
-        cand = sdk.review_link_candidates("dedup", candidate_type="content")[0]
+        cand = sdk._review_link_candidates("dedup", candidate_type="content")[0]
         # The "alreadyDecided" operator connects the pair (operator-mediated).
         rows = sdk._get_proj().g.query(
             "MATCH (op:Point {label:'alreadyDecided'})-[r:IMPL]->(t:Point) "
@@ -107,12 +107,12 @@ class TestDe2e3:
     def test_variant_b_reject(self, sdk, tmp_path):
         d1 = _decision(sdk, status="live")  # noqa: F841
         _mine(sdk, tmp=str(tmp_path))
-        cand = sdk.review_link_candidates("dedup", candidate_type="content")[0]
-        res = sdk.approve_merge(cand["id"], action="reject")
+        cand = sdk._review_link_candidates("dedup", candidate_type="content")[0]
+        res = sdk._approve_merge(cand["id"], action="reject")
         assert res["action"] == "reject"
         assert sdk._get_point(cand["id"]).get("reviewed") is True
         assert sdk._get_point(cand["id"]).get("dedup_reviewed") == "reject"
-        remaining = sdk.review_link_candidates("dedup", candidate_type="content")
+        remaining = sdk._review_link_candidates("dedup", candidate_type="content")
         assert all(c["id"] != cand["id"] for c in remaining), (
             "rejected candidate must not be re-surfaced"
         )
@@ -122,8 +122,8 @@ class TestDe2e3:
         wires exactly ONE live→live IMPL."""
         d1 = _decision(sdk, status="live")
         _mine(sdk, tmp=str(tmp_path))
-        cand = sdk.review_link_candidates("dedup", candidate_type="content")[0]
-        res = sdk.approve_merge(cand["id"], action="merge")
+        cand = sdk._review_link_candidates("dedup", candidate_type="content")[0]
+        res = sdk._approve_merge(cand["id"], action="merge")
         assert res["wired"] is False
         assert res["deferred_to_promotion"] is True
         assert _already_decided_links(sdk, cand["id"], d1["id"]) == 0
@@ -146,16 +146,16 @@ class TestDe2e3:
         corpus.mkdir()
         (corpus / "s.md").write_text(
             "---\nsessionId: s-idem\n---\n\n" + TRANSCRIPT)
-        r1 = sdk.mine_knowledge_from_directory(str(corpus), extract_entities=False)
+        r1 = sdk._mine_knowledge_from_directory(str(corpus), extract_entities=False)
         assert r1["dedup_hits"] >= 1, r1
         # #11609 Phase 2 retired the public `list_dedup_candidates` door into the
         # `review_link_candidates` container (`kind="dedup"`), which forwards the
         # SAME `candidate_type` to the same reader — so the count below is still the
         # content queue, read through the surface the product serves.
-        before = len(sdk.review_link_candidates(
+        before = len(sdk._review_link_candidates(
             kind="dedup", candidate_type="content"))
-        r2 = sdk.mine_knowledge_from_directory(str(corpus), extract_entities=False)  # noqa: F841
-        after = len(sdk.review_link_candidates(
+        r2 = sdk._mine_knowledge_from_directory(str(corpus), extract_entities=False)  # noqa: F841
+        after = len(sdk._review_link_candidates(
             kind="dedup", candidate_type="content"))
         assert after == before, f"re-run must not add candidates ({before}→{after})"
 
@@ -306,7 +306,7 @@ class TestDe2e3ReviewFixes:
         duplicate — no candidate, no alreadyDecided self-loop."""
         res = _mine(sdk, tmp=str(tmp_path))
         assert res["dedup_hits"] == 0, res
-        assert sdk.review_link_candidates("dedup", candidate_type="content") == []
+        assert sdk._review_link_candidates("dedup", candidate_type="content") == []
         rows = sdk._get_proj().g.query(
             "MATCH (op:Point {label:'alreadyDecided'}) RETURN count(op)"
         ).result_set
@@ -340,7 +340,7 @@ class TestDe2e3ReviewFixes:
         monkeypatch.setattr(sdk, "_semantic_dedup", fake_sd)
         res = _mine(sdk, tmp=str(tmp_path))
         assert res["dedup_hits"] >= 1, res
-        cands = sdk.review_link_candidates("dedup", candidate_type="content")
+        cands = sdk._review_link_candidates("dedup", candidate_type="content")
         assert cands and cands[0]["method"] == "embedding"
         assert cands[0]["similarity"] == 0.88
         assert cands[0]["candidate_type"] == "content"
@@ -352,9 +352,9 @@ class TestDe2e3ReviewFixes:
         d1 = _decision(sdk, status="draft")
         res = _mine(sdk, tmp=str(tmp_path))
         assert res["dedup_wired"] >= 1, res
-        cand = sdk.review_link_candidates("dedup", candidate_type="content")[0]
+        cand = sdk._review_link_candidates("dedup", candidate_type="content")[0]
         assert _already_decided_links(sdk, cand["id"], d1["id"]) == 1
-        approved = sdk.approve_merge(cand["id"], action="merge")
+        approved = sdk._approve_merge(cand["id"], action="merge")
         assert approved["wired"] is True
         assert _already_decided_links(sdk, cand["id"], d1["id"]) == 1, (
             "approve must not duplicate the extraction-time wire"
@@ -368,11 +368,11 @@ class TestDe2e3ReviewFixes:
         corpus.mkdir()
         (corpus / "s.md").write_text(
             "---\nsessionId: s-idem2\n---\n\n" + TRANSCRIPT)
-        sdk.mine_knowledge_from_directory(str(corpus), extract_entities=False)
+        sdk._mine_knowledge_from_directory(str(corpus), extract_entities=False)
         log1 = sdk._get_event_log().read_all()
         rec1 = [e for e in log1 if e.get("type") == "DedupeRecorded"]
         assert rec1, "first run must record the candidate"
-        sdk.mine_knowledge_from_directory(str(corpus), extract_entities=False)
+        sdk._mine_knowledge_from_directory(str(corpus), extract_entities=False)
         log2 = sdk._get_event_log().read_all()
         rec2 = [e for e in log2 if e.get("type") == "DedupeRecorded"]
         assert len(rec2) == len(rec1), f"DedupeRecorded count grew {len(rec1)}→{len(rec2)}"
@@ -400,7 +400,7 @@ class TestDe2e3ReviewFixes:
         assert res["boundary_blocked"] == 1, res
         # The refusal is not a silent drop — the review queue still sees it.
         assert any(c["id"] == cand_id
-                   for c in sdk.review_link_candidates("dedup", candidate_type="content"))
+                   for c in sdk._review_link_candidates("dedup", candidate_type="content"))
 
     def test_5316_an_equivalent_pair_is_still_wired(self, sdk, monkeypatch):
         """Positive control: the same tier-2 hit DOES wire when the pair

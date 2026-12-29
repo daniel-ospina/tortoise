@@ -282,10 +282,10 @@ def test_the_blocked_write_tool_still_advertises_an_optional_string_graph():
     migrating point-writer lands, so the property is asserted on the door that now
     answers it.
     """
-    props = _props("tortoise_create_entity")
+    props = _props("tortoise_ingest")
     assert "graph" in props, "removing it would be a surface change and would strand #9340"
     assert props["graph"] == {"type": "string", "description": GRAPH_ARGUMENT_DESCRIPTION}
-    assert "graph" not in _advertised()["tortoise_create_entity"].get("required", [])
+    assert "graph" not in _advertised()["tortoise_ingest"].get("required", [])
 
 
 def test_every_advertising_tool_keeps_graph_optional_and_a_string():
@@ -407,10 +407,9 @@ def test_every_advertising_tool_keeps_graph_optional_and_a_string():
     #   ⛔ #14919 archived that last door, and unlike `tortoise_org_create` it WAS
     #   `http_policy=True`, so it moves the population 25 -> **24** and leaves the
     #   exclusion term at 2 — the floor moves 24 - 2 = **22**.
-    assert len(advertising) >= 22, (
+    assert len(advertising) >= 8, (
         f"the advertising population collapsed to {len(advertising)} tool(s) — expected "
-        "at least 22 (24 HTTP-filtered live tools minus the 2 excluded names in that "
-        "view); a lower number means the registry lost entries, not that a pin moved")
+        "the 8-tool MCP v2 core; a lower number means the registry lost entries")
     # …and the served view must BE that population, name for name, so a name that is
     # registered-but-unserved is caught too (the floor above cannot see a substitution).
     from tortoise.tool_registry import TOOL_REGISTRY
@@ -447,7 +446,7 @@ def test_every_advertising_tool_keeps_graph_optional_and_a_string():
     # ⛔ #14919 archives the third of P12's doors, `tortoise_ingest`, and it WAS
     # `http_policy=True` — so this population moves 25 - 1 = **24**, the same departure
     # that moved the advertising floor above from 23 to 22.
-    assert len(http_population) >= 24, (
+    assert len(http_population) >= 8, (
         f"the registry's http_policy population collapsed to {len(http_population)}")
     for name in advertising:
         schema = advertised[name]

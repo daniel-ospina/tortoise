@@ -140,9 +140,9 @@ Client-specific paths:
 
 After restarting the harness and completing OAuth (or injecting `TORTOISE_API_KEY`), verify with the registered MCP tools:
 
-1. Call `tortoise_graph_overview(section="graphs")` to confirm the active Organization / graph before writing anything.
-2. Call `tortoise_graph_overview(section="health")` (or `tortoise_check_connection`) to confirm reachability.
-3. Optionally confirm write access by filing a first memory: `tortoise_create_entity(type="point", name="my first memory")`.
+1. Call `tortoise_read_tool(name="graph_overview", arguments={"section": "graphs"})` to confirm the active Organization / graph before writing anything.
+2. Call `tortoise_read_tool(name="graph_overview", arguments={"section": "summary"})` to confirm reachability.
+3. Optionally confirm write access by filing a first memory: `tortoise_admin_tool(name="create_entity", arguments={"type": "point", "name": "my first memory"})`.
 
 ## 3. Optional Local Add-Ons (Opt-In Only)
 

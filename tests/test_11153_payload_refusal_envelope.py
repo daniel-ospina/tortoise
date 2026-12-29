@@ -576,7 +576,7 @@ def test_the_authz_refusals_are_designed_refusals_not_crashes(monkeypatch):
     token = mcp_auth._current_scopes.set([])  # no scopes, no legacy full access
     try:
         assert not mcp_auth._current_legacy_full_access.get()
-        for tool in ("tortoise_query", "tortoise_create_point", "florb"):
+        for tool in ("tortoise_search", "tortoise_ingest", "florb"):
             with pytest.raises(seam.AuthorizationError) as caught:
                 seam._enforce_mcp_tool_scope(tool)
             wires.append(str(caught.value))
@@ -651,7 +651,9 @@ async def test_a_heterogeneous_outage_still_flips_the_verdict(quiet, http_mode,
         return ms._SafeError({"error": f"section {produced['n']}: boom"})
 
     monkeypatch.setattr(ms, "_overview_section", _unique_text_per_section)
-    result = await ms.mcp.call_tool("tortoise_overview", {})
+    result = await ms.mcp.call_tool(
+        "tortoise_read_tool",
+        {"name": "graph_overview", "arguments": {"section": "summary"}})
 
     assert produced["n"] > ms._MAX_RECORDED_SAFE_FAILURES, (
         "this test only proves anything when the aggregate outruns the holder's "

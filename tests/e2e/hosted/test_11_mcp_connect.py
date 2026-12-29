@@ -68,17 +68,15 @@ def test_mcp_full_handshake_and_tool_call(api, tenant_factory):
     assert r.status == 200, f"tools/list: {r.status} {r.text()}"
     tools = _parse_sse_json(r.text()).get("result", {}).get("tools", [])
     names = {t_["name"] for t_ in tools}
-    assert "tortoise_create_entity" in names, f"tool missing: {sorted(names)[:20]}"
-    assert "tortoise_create_point" not in names, (
-        "a retired name is still advertised: `tortoise_create_point` retired "
-        "FORWARD into `tortoise_create_entity(type=\"point\")` (#11609 lane P1) "
-        "and may only answer through its #3883 shim, not through tools/list")
+    assert "tortoise_admin_tool" in names and "tortoise_get" in names, f"tool missing: {sorted(names)[:20]}"
+    assert "tortoise_create_point" not in names, "retired flat-surface name still advertised"
 
     content = f"mcp-created point (E2E-11-D) {uuid.uuid4().hex[:6]}"
     r = _mcp(api, key, "tools/call", {
-        "name": "tortoise_create_entity",
-        "arguments": {"type": "point", "name": content,
-                      "props": {"pointKind": "statement"}},
+        "name": "tortoise_admin_tool",
+        "arguments": {"name": "create_entity", "arguments": {
+            "type": "point", "name": content,
+            "props": {"pointKind": "statement"}}},
     }, rid=3)
     assert r.status == 200, f"tools/call: {r.status} {r.text()}"
     result = _parse_sse_json(r.text()).get("result", {})

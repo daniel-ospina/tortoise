@@ -240,7 +240,7 @@ test('#15763 / #16018: Step 5 starter prompts offer role and Day-1 seeding optio
     'the default Product option must preserve the owner DECIDE_PROMPT verbatim')
   const seed = DECIDE_PROMPT_OPTIONS.find((opt) => opt.id === 'seed')
   assert.ok(seed, '#16018: Step 5 must offer a Day-1 repo seeding starter prompt')
-  assert.match(seed.text, /tortoise_ingest_knowledge/,
+  assert.match(seed.text, /tortoise_ingest/,
     '#16018: the seed prompt must name the ingestion path the durable repo docs go through')
   assert.ok(DECIDE_PAYOFF_NOTE.length > 0, 'the persistent-memory payoff note must be non-empty')
   for (const opt of DECIDE_PROMPT_OPTIONS) {
@@ -441,7 +441,7 @@ test('#16778/#16779/#16780: every OAuth-FIRST leaf is key-free in Tier 1, verifi
     assert.ok(!/[–—]/.test(inc), `${leaf}: Tier 1 prompt contains no em/en dashes`)
     // Step 2: verifies exact Organization before health check / first memory.
     const verify = wizardPromptText(leaf, 2, KEY, 'included', org)
-    assert.match(verify, /tortoise_graph_overview\(section="graphs"\)/, `${leaf}: Step 2 confirms org`)
+    assert.match(verify, /tortoise_read_tool\(name="graph_overview", arguments=\{"section": "graphs"\}\)/, `${leaf}: Step 2 confirms org`)
     assert.match(verify, new RegExp(`org_${org}`), `${leaf}: Step 2 checks exact orgId`)
     // Tier 2: optional local capture honors separate-key mode & carries no em/en dashes.
     const localInc = localCaptureSetupText(leaf, KEY, 'included')

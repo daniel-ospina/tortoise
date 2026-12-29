@@ -246,7 +246,7 @@ def test_a_confirmed_merge_never_deletes_a_stored_alias(sdk_factory):
     candidate = _node_id(sdk.create_entity("object", "Acme Holdings Inc.",
                                            objectKind="core:project"))
     assert survivor and candidate
-    sdk.approve_merge(candidate, "merge")
+    sdk._approve_merge(candidate, "merge")
     assert "the team" in {a.casefold() for a in _aliases_of(sdk, survivor)}, (
         "a confirmed merge dropped a stored alias — the capture-time generic "
         "rule must not run over state the tree already accepted")
@@ -602,7 +602,7 @@ def test_a_merge_at_the_alias_cap_still_lands_the_folded_name(sdk_factory):
 
     candidate = _node_id(sdk.create_entity("object", "Acme Holdings",
                                            objectKind="core:project"))
-    sdk.approve_merge(candidate, "merge", target_id=survivor)
+    sdk._approve_merge(candidate, "merge", target_id=survivor)
 
     after = _aliases_of(sdk, survivor)
     assert len(after) <= MAX_ENTITY_ALIASES, after
@@ -630,7 +630,7 @@ def test_a_forced_entity_merge_keeps_the_merged_away_name(sdk_factory):
     phoenix = _node_id(sdk.create_entity("object", "Project Phoenix",
                                          objectKind="core:project"))
 
-    out = sdk.approve_merge(phoenix, "merge", target_id=acme)
+    out = sdk._approve_merge(phoenix, "merge", target_id=acme)
     assert out["candidate_type"] == "entity", out
     assert out["target_id"] == acme, out
     assert out["method"] == "user_forced", out
@@ -638,11 +638,11 @@ def test_a_forced_entity_merge_keeps_the_merged_away_name(sdk_factory):
         a.casefold() for a in _aliases_of(sdk, acme)}, _aliases_of(sdk, acme)
 
     with pytest.raises(ValueError):
-        sdk.approve_merge(acme, "merge", target_id=acme)
+        sdk._approve_merge(acme, "merge", target_id=acme)
     with pytest.raises(ValueError):
-        sdk.approve_merge(acme, "reject", target_id=acme)
+        sdk._approve_merge(acme, "reject", target_id=acme)
     with pytest.raises(ValueError):
-        sdk.approve_merge(acme, "merge", target_id="no-such-node")
+        sdk._approve_merge(acme, "merge", target_id="no-such-node")
 
     subject = _node_id(sdk.create_entity("subject", "Acme Team",
                                          subjectKind="core:team"))
@@ -656,7 +656,7 @@ def test_a_forced_entity_merge_keeps_the_merged_away_name(sdk_factory):
     other = _node_id(sdk.create_entity("object", "Acme Legacy II",
                                        objectKind="core:project"))
     with pytest.raises(ValueError):
-        sdk.approve_merge(other, "merge", target_id=retired)
+        sdk._approve_merge(other, "merge", target_id=retired)
 
     # …and a node redacted by the SUPERSESSION carrier alone (no `status`) is
     # terminal too: the legacy fold still produces that shape, and no read
@@ -673,9 +673,9 @@ def test_a_forced_entity_merge_keeps_the_merged_away_name(sdk_factory):
         third = _node_id(sdk.create_entity(
             "object", f"Acme Third {i}", objectKind="core:project"))
         with pytest.raises(ValueError):
-            sdk.approve_merge(third, "merge", target_id=carried)
+            sdk._approve_merge(third, "merge", target_id=carried)
     with pytest.raises(ValueError):
-        sdk.approve_merge(subject, "merge", target_id=acme)
+        sdk._approve_merge(subject, "merge", target_id=acme)
 
 
 # ── 3. user-forced POINT merge, and ZERO automatic Point aliases ─────────
@@ -694,7 +694,7 @@ def test_a_forced_point_merge_keeps_the_merged_away_claim(sdk_factory):
         "statement", "Primary datastore runs PG16"))
     assert first and second
 
-    out = sdk.approve_merge(second, "merge", target_id=first)
+    out = sdk._approve_merge(second, "merge", target_id=first)
     assert out["target_id"] == first, out
     aliases = _point_aliases(sdk, first)
     assert "Primary datastore runs PG16" in aliases, aliases
@@ -720,12 +720,12 @@ def test_a_forced_point_merge_refuses_operator_and_terminal_survivors(sdk_factor
     operator = _node_id(sdk._create_point("statement", "Some claim"))
     _set_raw(sdk, "Point", operator, is_operator=True)
     with pytest.raises(ValueError):
-        sdk.approve_merge(candidate, "merge", target_id=operator)
+        sdk._approve_merge(candidate, "merge", target_id=operator)
 
     dead = _node_id(sdk._create_point("statement", "Retracted claim"))
     _set_raw(sdk, "Point", dead, status="retracted")
     with pytest.raises(ValueError):
-        sdk.approve_merge(candidate, "merge", target_id=dead)
+        sdk._approve_merge(candidate, "merge", target_id=dead)
 
     # ⛔ THE QUEUED DOOR TOO (#15708 review): a reviewer confirming a queued
     # dedup candidate is the same act as a forced merge, so the survivor check
@@ -735,14 +735,14 @@ def test_a_forced_point_merge_refuses_operator_and_terminal_survivors(sdk_factor
     _set_raw(sdk, "Point", queued, dedup_candidate=True,
              dedup_target_id=dead)
     with pytest.raises(ValueError):
-        sdk.approve_merge(queued, "merge")
+        sdk._approve_merge(queued, "merge")
 
     # …and the check is not over-broad: a DRAFT survivor still accepts a merge
     # (a draft is not terminal — it is the ordinary birth state of an
     # un-promoted claim).
     draft = _node_id(sdk._create_point("statement", "Draft survivor"))
     _set_raw(sdk, "Point", draft, status="draft")
-    out = sdk.approve_merge(candidate, "merge", target_id=draft)
+    out = sdk._approve_merge(candidate, "merge", target_id=draft)
     assert out["target_id"] == draft, out
 
 

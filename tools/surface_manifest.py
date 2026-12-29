@@ -46,8 +46,8 @@ WHAT `check` DOES NOT PROVE — APPROVAL IS NOT MACHINE-CARRIED
 
     OVERRIDES: the frozen-snapshot-as-approval-baseline practice — a snapshot of the
     implementation cannot be the approved target; the target is read from
-    docs/product/canonical-mcp-tools.md (owner, 29 MCP tools) and from the declared SDK
-    surface in tortoise/__all__.py (owner, 42 methods; cross-checked against
+    docs/product/canonical-mcp-tools.md (owner, 8 MCP tools) and from the declared SDK
+    surface in tortoise/__all__.py (owner, 37 methods; cross-checked against
     docs/product/beta-sdk-surface.md) — never from a count beside them.
 
 THE BASELINE IS VERIFIED AGAINST THE CODE, NOT AGAINST ITSELF
@@ -326,12 +326,12 @@ _PROVENANCE_RECORD = """\
 
 
 MANIFEST_HEADER = (
-    "# OVERRIDES: the frozen-snapshot-as-approval-baseline practice — a snapshot of the implementation cannot be the approved target; the target is read from docs/product/canonical-mcp-tools.md (owner, 29 MCP tools) and from the declared SDK surface in tortoise/__all__.py (owner, 42 methods; cross-checked against docs/product/beta-sdk-surface.md) — never from a count beside them.\n"
+    "# OVERRIDES: the frozen-snapshot-as-approval-baseline practice — a snapshot of the implementation cannot be the approved target; the target is read from docs/product/canonical-mcp-tools.md (owner, 8 MCP tools) and from the declared SDK surface in tortoise/__all__.py (owner, 37 methods; cross-checked against docs/product/beta-sdk-surface.md) — never from a count beside them.\n"
     "#\n"
     "# ROW SET vs APPROVAL. The `sdk:` rows are the frozen baseline of the public SDK surface\n"
     "# as it exists today (`counts.sdk_public_methods`, derived \u2014 never typed into a comment)\n"    "# because the required `surface-guard` job compares the live class against them and is run\n"
     "# from the BASE REF's copy \u2014 the set shrinks only when #4282 Phase 2 removes a method. The\n"
-    "# APPROVAL is the per-row `approved` flag, cut from tortoise/__all__.py (42 names): a row\n"
+    "# APPROVAL is the per-row `approved` flag, cut from tortoise/__all__.py (37 names): a row\n"
     "# with `approved: false` is migration backlog, not consent. `approved` is a DERIVED row\n"
     "# key, so a re-cut over a grown surface writes `approved: false` for the new method and\n"
     "# property 12 compares two identical derived values — green by construction. What reds an\n"
@@ -368,7 +368,7 @@ MANIFEST_HEADER = (
     "# MCP; agents needing bulk delete/retract check the SDK docs). Declared SDK\n"
     "# surface grew 40 \u2192 42 (41 methods + row 1 `Tortoise(...)`), while MCP\n"
     "# tools stayed unchanged at 29. Recorded in `docs/product/beta-sdk-surface.md`\n"
-    "# rows 41-42.\n"
+    "# rows 36-37.\n"
     "#\n"
     "# RAISED 28 \u2192 29 (tools) on 2026-12-08 by #15147 S9, the batch that ADDED\n"
     "# `tortoise_rank_options` \u2014 the read-only, decision-scoped ranking. This is the SECOND\n"
@@ -1161,8 +1161,8 @@ def read_approval(path: Path | None = None) -> dict:
 
     OVERRIDES: the frozen-snapshot-as-approval-baseline practice — a snapshot of the
     implementation cannot be the approved target; the target is read from
-    docs/product/canonical-mcp-tools.md (owner, 29 MCP tools) and from the declared SDK
-    surface in tortoise/__all__.py (owner, 42 methods; cross-checked against
+    docs/product/canonical-mcp-tools.md (owner, 8 MCP tools) and from the declared SDK
+    surface in tortoise/__all__.py (owner, 37 methods; cross-checked against
     docs/product/beta-sdk-surface.md) — never from a count beside them.
 
     The manifest used to carry `approval_status: pending-owner-approval` while the
@@ -3838,9 +3838,9 @@ def cmd_render(args: argparse.Namespace) -> int:
     add("  or `handler-served` when it declares no SDK call at all.")
     add("- **`⚠ FALSE DECLARATION`** marks an entry that names an SDK method which does not exist. The")
     add("  tool still works; the declaration is wrong.")
-    add("- **`DEPRECATED`** marks an alias kept for compatibility. **Retired** names are listed at")
-    add("  the end: they are off the advertised surface, still answer, and warn the caller with the")
-    add("  replacement (#3883).")
+    add("- **`DEPRECATED`** marks an alias kept for compatibility. Removed pre-v2 names are")
+    add("  recorded in the clean-break catalogue and return an actionable TOOL REMOVED error;")
+    add("  no #3883 warning shims remain.")
     add("- **`used by`** answers *what is this for*: which eval harness, piece of tooling, skill, or")
     add("  doc references it by name — and whether agents actually call it.")
     add("- **`recomm.`** is a vocabulary of five values, and it is a **proposal**, not a verdict:")
@@ -4238,10 +4238,8 @@ def cmd_render(args: argparse.Namespace) -> int:
         # case is on the intended path, not hypothetical.
         add("reported 40 in Cursor — a cap the whole surface fits inside, so no tool is hidden by it,")
         add(f"and we pay context for all {len(tools)} of them on every turn. {_comparable_clause}")
-    add("and the pattern is not novel here: `tortoise_recall` is already one tool with four modes and")
-    add("`tortoise_get_entity` already absorbed all six fetch-by-id getters — the last,")
-    add("`tortoise_get_session`, answers as `tortoise_get_entity(id, type=\"session\")` and is retired FORWARD in")
-    add(f"this change rather than dropped. Deferring the rest keeps all {len(tools)} callable.")
+    add(f"The MCP v2 clean break already retired the pre-v2 flat surface into {len(tools)} core tools")
+    add(f"plus deferred toolsets; all {len(tools)} advertised tools remain callable.")
     add("")
     add("**The case against, which is real and not a formality.** Tortoise is genuinely broader than the")
     add("comparables — a graph memory *and* a reasoning engine with sessions, sources and mining — so some")
@@ -4254,9 +4252,8 @@ def cmd_render(args: argparse.Namespace) -> int:
     # count and the "→ N" figure above are derived from the rows, never literals — an
     # earlier hardcoded version went stale the moment 4035 repaired the declarations and
     # the `fix-declaration` bucket emptied.
-    _name_removing = [r for r in tools if r.get("recommendation") in ("kill", "merge")]
-    add(f"the {len(_name_removing)} rows above remove names where the declaration already says a name is redundant, which")
-    add("shrinks the surface without inventing a discovery mechanism.")
+    add(f"The `recomm.` column is a proposal; the implemented MCP v2 surface is the {len(tools)}-tool")
+    add("core registry plus deferred toolsets.")
     add("")
     add("**The evidence does not settle it.** The comparison is solid; the thresholds behind \"too many")
     add("tools\" are practitioner opinion, not specification — the MCP spec says nothing about tool count.")

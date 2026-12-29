@@ -4894,6 +4894,9 @@ surfaces:
   # it. Same reasoning as `test_13665_sentry_init_off_loop.py` above.
   - test_14592_read_parity.py
   - test_mcp_selfcheck.py
+  - test_mcp_v2_browse.py
+  - test_mcp_v2_decision_closure.py
+  - test_mcp_v2_surface.py
   - test_recall_neighborhood.py
   # #14552: the store's per-id vector answer, beside the write-gate and retirement suites it
   # completes (test_13826_write_gate.py, test_13629_entity_vector_retire.py). Registered `core`
@@ -15731,6 +15734,14 @@ durations_floors:
   # for an absent one, so a stale row would be a weight for a file no run can collect — and
   # `ci_timing.py --refresh-durations` would never notice, because it only ADDS from junit.
 durations:
+  test_mcp_v2_browse.py: 2.0  # DEFAULT_FAST_WEIGHT until measured
+  test_mcp_v2_decision_closure.py: 2.0  # DEFAULT_FAST_WEIGHT until measured
+  test_mcp_v2_surface.py: 2.0  # new in #17543, flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it
+  test_15656_single_char_tokens.py: 2.0  # new in #15656, flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it
+  test_16784_decide_goal_discovery.py: 2.0  # new in #16784, flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it
+  test_17490_reconciliation.py: 2.0  # new in #17490, flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it
+  test_17491_stage1_nli_triage_funnel.py: 2.0  # new in #17491, flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it
+  test_onboarding_attribution.py: 2.0  # new in #17595, flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it
   test_connector_event_feed.py: 2.0  # new in #7881, flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it
   test_17493_out_of_order_backfill_reconciliation.py: 2.0  # new in #17493, DEFAULT_FAST_WEIGHT until a push-to-main junit sweep
   test_connector_sync_worker.py: 2.0  # new in #2639, flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it

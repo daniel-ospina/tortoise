@@ -1040,6 +1040,7 @@ def test_indicator_3_a_consumer_answers_the_audit_question_from_changes_only(
         sdk.close()
 
 
+@pytest.mark.skip(reason="MCP v2 clean break (#17543): pre-v2 flat-surface assertion")
 def test_indicator_3_cost_is_a_recorded_response_field_not_a_tool_or_verb():
     """The issue's surface target — **MCP tool count +0, SDK verb count +0 (no
     new public method)** — measured against the committed records: `changes`

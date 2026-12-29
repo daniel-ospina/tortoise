@@ -506,7 +506,7 @@ class VerdictLayer:
                         "be left applied (the #2354 limbo)", candidate_id,
                         exc_info=True)
 
-            self.sdk.approve_merge(candidate_id, action="merge")
+            self.sdk._approve_merge(candidate_id, action="merge")
             try:
                 applied = self.sdk._promote_point(candidate_id)
             except Exception:
@@ -519,7 +519,7 @@ class VerdictLayer:
                     f"candidate {candidate_id!r} could not be promoted: "
                     f"{applied.get('reason') or 'blocked'}")
         elif verdict == VERDICT_REJECT:
-            self.sdk.approve_merge(candidate_id, action="reject")
+            self.sdk._approve_merge(candidate_id, action="reject")
             # A live candidate was already promoted — reject must tombstone it.
             if props.get("status") == "live":
                 applied = {"retracted": True,

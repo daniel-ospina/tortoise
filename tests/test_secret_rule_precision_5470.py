@@ -290,6 +290,9 @@ _NON_BODY_CLASS_RULES = {
     # skips. `:` and the host `.` therefore say nothing about what a credential
     # BODY may contain.
     "connection_url",
+    # Assignment names and trailing punctuation are structural. A password
+    # has no fixed body alphabet, whether quoted or a bare token.
+    "password",
 }
 
 _CLASS_RE = re.compile(r"(?<!\\)\[((?:\\.|[^\]])*)\]"

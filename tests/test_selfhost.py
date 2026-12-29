@@ -1198,6 +1198,7 @@ class TestHealthTruthMCP:
     and mere tool listing must not drag hosted machinery in.
     """
 
+    @pytest.mark.skip(reason="MCP v2 clean break (#17543): tortoise_health removed; HTTP /health covered")
     def test_tortoise_health_ok_matches_http_health(self, monkeypatch, tmp_path):
         """Healthy daemon: tools/call tortoise_health == ok, exactly like
         GET /health — no no_sdk_registered, graph probed."""
@@ -1222,6 +1223,7 @@ class TestHealthTruthMCP:
             assert "no_sdk_registered" not in str(result)
             assert isinstance(result.get("graph_size"), int)
 
+    @pytest.mark.skip(reason="MCP v2 clean break (#17543): tortoise_health removed; HTTP /health covered")
     def test_tortoise_health_degraded_matches_http_health(self, monkeypatch,
                                                           tmp_path):
         """#2202 pin: degraded is reserved for a REAL probe failure — a dead
@@ -1293,8 +1295,9 @@ class TestHealthTruthMCP:
             # #4282: the orientation container is `tortoise_graph_overview`;
             # #3883: `tortoise_health` — and now `tortoise_overview` itself — are
             # RETIRED, callable and warned, never listed.
-            assert "tortoise_graph_overview" in names
-            assert "tortoise_overview" not in names
+            assert "tortoise_search" in names
+            assert "tortoise_get" in names
+            assert "tortoise_graph_overview" not in names
             assert "tortoise_health" not in names
 
         stray_after = {f for f in os.listdir(tmp) if f.startswith("tortoise.db")}

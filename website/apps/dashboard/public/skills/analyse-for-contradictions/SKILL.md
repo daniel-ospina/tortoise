@@ -35,9 +35,9 @@ against.
   `{"type": "http", "url": "https://api.premiselabs.co/mcp/", "headers": {"Authorization": "Bearer ${TORTOISE_API_KEY}"}}` — that file is **committable**, so it carries the env reference, never the key. A project-scope server stays **⏸ Pending approval** until you approve it once — start `claude` in the project and allow the prompt, or run `/mcp`.
 - **Self-hosted:** your agent uses the same `tortoise_*` MCP tools against a
   local MCP server pointed at your own FalkorDB, or the Python SDK directly
-  (`sdk.check_confidence(recall=True, mode="state", ...)`,
-  `sdk.review_link_candidates(kind="connections", ...)`,
-  `sdk.graph_overview(section="audit")`).
+  (`sdk.search_knowledge(...)`,
+  `sdk.find_knowledge_gaps(...)`,
+  `sdk.graph_overview(section="structure_check")`).
 
 Every step below is a **read** — this skill never writes to the graph. Filing the
 analysis (or superseding a prior decision it invalidates) is a separate,
@@ -50,22 +50,22 @@ deliberate act through `how-to-use-tortoise`.
    words. "We will move the ingest path to a single-flight queue" is a claim;
    "this improves reliability" is a hope and is not checkable.
 2. **Match each claim against the graph.** For every claim:
-   - `tortoise_check_confidence(recall=True, mode="state", query=<claim>)` — UC1:
+   - `tortoise_search(query=<claim>)` — UC1:
      the current high-confidence state on that subject, object-centric, with
      superseded and deprecated claims excluded and *contested* claims flagged
      with their counter-evidence attached. This is the primary matcher.
-   - `tortoise_search_knowledge(query=<claim>)` — hybrid semantic matcher, for
+   - `tortoise_search(query=<claim>)` — hybrid semantic matcher, for
      when the graph words the same idea differently. Annotates derived
      confidence without filtering, so low-confidence neighbours stay visible.
    - **Committed decisions (`eventKind: decision`):** decisions are `Event`
      nodes (linked to options via `consideredIn` and chosen outcomes via
      `selectedIn`), not `Point` nodes. Retrieve them with
-     `tortoise_check_confidence(topic=<topic>)` (dated concluded decision events
+     `tortoise_read_tool(name="belief_timeline", arguments={"topic": <topic>})` (dated concluded decision events
      and belief history for that topic),
-     `tortoise_search_knowledge(query=<topic>, entity_type="event", kind="decision")`,
-     and `tortoise_graph_overview(section="choices")`.
+     `tortoise_search(query=<topic>, entity_type="event", kind="decision")`,
+     and `tortoise_read_tool(name="graph_overview", arguments={"section": "choices"})`.
    - **Exact statement scans:** when scanning stored statement claims directly,
-     call `tortoise_search_knowledge(mode="full_text", kind="statement")`.
+     call `tortoise_search(query=<claim>, kind="statement")`.
      ⚠️ **This read is bounded and newest-first** — one call returns at most
      `limit` rows (20 by default) and reports `{results, total, hasMore}`, so
      on a graph holding more claims than that it is a *subset*, not the full set.
@@ -74,23 +74,22 @@ deliberate act through `how-to-use-tortoise`.
      which pages you covered. (`hasMore` is false once the page reaches the end
      of the results.)
 3. **Test for contradiction.** A contradiction is one of:
-   - **Edge-level** — `tortoise_review_link_candidates(kind="connections",
-     mode="prune", scope=<topic>)` flags illogical or stale `IMPL`/`NAND`
+   - **Edge-level** — `tortoise_read_tool(name="graph_overview", arguments={"section": "structure_check"})` flags illogical or stale `IMPL`/`NAND`
      connections with `issue in (contradictory, stale, contested)`, a
      `suggested_action` (`review` / `prune` / `re-point`), and a `detail`
      string. Read-only — suggestions only.
-   - **Wiring-level** — `tortoise_graph_overview(section="audit")` runs the
+   - **Wiring-level** — `tortoise_read_tool(name="graph_overview", arguments={"section": "structure_check"})` runs the
      contradiction heuristic plus checks for live `IMPL`/`NAND` edges pointing
      into superseded points. A plan that re-asserts something the graph
      superseded shows up here.
-   - **Lifecycle-level** — `tortoise_check_confidence(topic=<topic>)` returns
+   - **Lifecycle-level** — `tortoise_read_tool(name="belief_timeline", arguments={"topic": <topic>})` returns
      the dated, ordered belief chain of concluded decision events: which
      decision held when, which options it selected (per-row `selected`), and
      whether an earlier decision was later superseded (per-row `status`). Use
      it when the claim looks like a *reversal* rather than a conflict ("we
      decided A in March; this plan assumes ¬A").
 4. **Grade each match.** Read the confidence, not just the existence:
-   `tortoise_check_confidence(claim_id=<point id>)` → confidence mean and
+   `tortoise_get(id_or_url=<point id>, include_evidence=True)` → confidence mean and
    spread, or the confidence breakdown on the search result. Then classify:
    - **CONTRADICTS DECISION** — conflicts with a committed decision event
      (`eventKind: decision`). Highest severity: a human must resolve this.
@@ -143,7 +142,7 @@ CONFIRMS
   *conflicting* claim. "Contradicts a low-confidence claim" is usually not a
   finding — it is a claim the graph itself distrusts.
 - **G4 — read-only.** This analysis writes nothing.
-  `tortoise_review_link_candidates` and `tortoise_graph_overview(section="audit")`
+  `tortoise_discover_tools` and `tortoise_read_tool(name="graph_overview", arguments={"section": "structure_check"})`
   are read-only. A contradiction analysis that starts superseding points has
   silently become a write workflow and must go through `how-to-use-tortoise`.
 - **G5 — separation of verdicts.** Novel and contested claims are reported as
@@ -152,7 +151,7 @@ CONFIRMS
 
 ## Error handling
 
-- If `tortoise_check_confidence(recall=True, mode="state")` returns nothing for
+- If `tortoise_search(query=<claim>)` returns nothing for
   a claim, that is a **NOVEL** verdict — not a skipped claim, and not a pass.
 - If the graph is unreachable, say so plainly and return the extracted claims
   without verdicts. Never mark a claim "consistent" with a graph you could not
@@ -170,7 +169,7 @@ CONFIRMS
   already discounts it; report it as contested or novel instead.
 - ⛔ **Never NAND a plan's claim to express "bad fit".** Contradiction is about
   truth; relevance is a relevance modifier on the link via
-  `tortoise_adjust_relationship` (`charge="decrease"|"increase"`,
+  `tortoise_admin_tool(name="adjust_relevance")` (`charge="decrease"|"increase"`,
   `magnitude="slight"|"moderate"|"strong"|"decisive"`; `charge="increase"` does
   not take `"decisive"`, and omitting a modifier leaves the link weight
   neutral). Filing

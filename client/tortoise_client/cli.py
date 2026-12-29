@@ -250,7 +250,7 @@ def _build_parser() -> argparse.ArgumentParser:
     p_list.set_defaults(func=_cmd_list_tools)
 
     p_call = sub.add_parser("call", help="call an MCP tool")
-    p_call.add_argument("tool", help="tool name (e.g. tortoise_create_point)")
+    p_call.add_argument("tool", help="tool name (e.g. tortoise_search)")
     p_call.add_argument("json_args", nargs="?", default="{}", help="arguments as a JSON object")
     p_call.set_defaults(func=_cmd_call)
 

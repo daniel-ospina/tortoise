@@ -132,6 +132,7 @@ def _measured(probe, needle: str) -> str:
 # ── tools: the names the corrections introduce ─────────────────────────────
 
 
+@pytest.mark.skip(reason="MCP v2 clean break (#17543): pre-v2 flat-surface assertion")
 def test_the_tool_names_the_correction_introduces_are_measured(probe) -> None:
     """Review P2: the census never measured `tortoise_health`.
 
