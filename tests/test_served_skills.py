@@ -64,9 +64,11 @@ _TOOL_TOKEN = re.compile(r"(?<![A-Za-z0-9_])(_*)(tortoise_[a-z0-9_]*[a-z0-9][a-z
 # A hyphen in a server alias can look like a bare-name boundary. Exclude
 # all namespaces from prose and grade only Tortoise grants. A single
 # underscore can join server components, while a double one starts the tool.
-_NAMESPACED_TOKEN = re.compile(r"mcp__[\w-]+__[\w-]+")
+_GRANT_NAME = r"[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*"
+_NAMESPACED_TOKEN = re.compile(rf"mcp__[\w-]+__{_GRANT_NAME}")
 _GRANT_TOKEN = re.compile(
-    r"mcp__(?:plugin_(?:(?!__)[a-z0-9_-])+_)?tortoise(?:(?!__)[-_](?:(?!__)[a-z0-9_-])+)?__([a-z0-9_]+)"
+    r"mcp__(?:plugin_(?:(?!__)[a-z0-9_-])+_)?tortoise(?:(?!__)[-_](?:(?!__)[a-z0-9_-])+)?__"
+    rf"({_GRANT_NAME})"
 )
 
 
@@ -212,6 +214,7 @@ def test_15832_only_explicit_local_calls_can_use_stdio_tools():
         "Hosted: call ___tortoise_search()___",
         "Hosted: call ___tortoise_search___",
         "allowed-tools: mcp__tortoise__tortoise_search",
+        "Use mcp__tortoise__tortoise_search.",
         "allowed-tools: mcp__plugin_premise-labs_tortoise__tortoise_search",
         "allowed-tools: mcp__tortoise-prod-us__tortoise_search",
     ],
@@ -243,6 +246,10 @@ def test_15832_emphasis_preserves_local_scope(marker):
         ("Hosted: call `tortoise_search__unknown()`", "tortoise_search__unknown"),
         ("Hosted: call `tortoise_search_`", "tortoise_search_"),
         ("Hosted: call _tortoise_search___", "tortoise_search__"),
+        ("mcp__tortoise__tortoise_search-old", "tortoise_search-old"),
+        ("mcp__tortoise__tortoise_searchV2", "tortoise_searchV2"),
+        ("mcp__tortoise__tortoise_search.v2", "tortoise_search.v2"),
+        ("mcp__tortoise__tortoise_search.tortoise_other", "tortoise_search.tortoise_other"),
         (
             "allowed-tools: mcp__tortoise__tortoise_unknown__tortoise_search",
             "tortoise_unknown__tortoise_search",
