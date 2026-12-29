@@ -18809,21 +18809,36 @@ def _fast_shard_commands(script: str):
             words = shlex.split(re.sub(r"\$\{\{.*?\}\}", "EXPR", statement))
             argv = without_assignments(words)
             if argv[:1] == ["env"]:
-                argv = without_assignments(argv[1:])
+                argv = without_assignments(argv[2:] if argv[1:2] == ["-i"] else argv[1:])
             if argv:
                 yield argv
 
 
-def _assert_fast_shard_prune_order(steps: list[dict]) -> tuple[dict, dict]:
+def _uv_subcommand(args: list[str]) -> list[str]:
+    """Skip global options and their values before the uv subcommand."""
+    options = iter(enumerate(args))
+    for index, arg in options:
+        if not arg.startswith("-"):
+            return args[index:]
+        if arg in {"--cache-dir", "--color", "--allow-insecure-host",
+                   "--directory", "--project", "--config-file"}:
+            next(options, None)
+    return []
+
+
+def _assert_fast_shard_prune_order(steps: list[dict]) -> tuple[list[dict], dict]:
     commands = [
         (index, argv)
         for index, step in enumerate(steps)
         for argv in _fast_shard_commands(step.get("run", ""))
     ]
 
-    def step_running(command: str, *, exact: bool = False) -> int:
+    def steps_running(command: str, *, exact: bool = False) -> list[int]:
         expected = command.split()
+        indices = set()
         for index, argv in commands:
+            if command == "uv sync" and argv[:1] == ["uv"]:
+                argv = ["uv", *_uv_subcommand(argv[1:])]
             if command == "python -m pytest":
                 # Both pytest invocations run under timeout and stdbuf.
                 if argv[:4] == ["timeout", "-s", "INT", "-k"]:
@@ -18831,35 +18846,46 @@ def _assert_fast_shard_prune_order(steps: list[dict]) -> tuple[dict, dict]:
                 if argv[:2] == ["stdbuf", "-oL"]:
                     argv = argv[2:]
             if (argv if exact else argv[:len(expected)]) == expected:
-                return index
-        pytest.fail(f"Missing fast shard command: {command}")
+                indices.add(index)
+        if not indices:
+            pytest.fail(f"Missing fast shard command: {command}")
+        return sorted(indices)
 
-    sync = step_running("uv sync --frozen")
-    prune = step_running("uv cache prune", exact=True)
-    collect = step_running("python3 tools/skip-guard.py --emit-manifest")
-    run = step_running("python -m pytest")
-    assert sync < prune < min(collect, run), "Prune after sync and before collection and pytest"
-    return steps[sync], steps[prune]
+    sync_indices = steps_running("uv sync")
+    [prune_index] = steps_running("uv cache prune", exact=True)
+    collect_indices = steps_running("python3 tools/skip-guard.py --emit-manifest")
+    pytest_indices = steps_running("python -m pytest")
+    assert max(sync_indices) < prune_index < min(collect_indices + pytest_indices), (
+        "Prune after sync and before collection and pytest"
+    )
+    return [steps[i] for i in sync_indices], steps[prune_index]
 
 
 def test_fast_shards_reclaim_uv_cache_before_pytest(tmp_path):
     """#17695: a post-suite prune leaves tmp_path competing with stale wheels."""
     wf = _load_python_ci()
-    sync, prune = _assert_fast_shard_prune_order(wf["jobs"]["test"]["steps"])
-    # Run both scripts so shell assignments and env wrappers reach the uv stub.
+    sync_steps, prune = _assert_fast_shard_prune_order(wf["jobs"]["test"]["steps"])
+    # Run each script so shell assignments and env wrappers reach the uv stub.
     # The install step must not install packages, repair the runner or remove files.
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     for tool in ("bash", "python3", "pip", "rm", "du", "awk"):
         (bin_dir / tool).symlink_to(shutil.which("true"))
-    for tool in ("date", "env"):
-        (bin_dir / tool).symlink_to(shutil.which(tool))
+    (bin_dir / "date").symlink_to(shutil.which("date"))
     log = tmp_path / "uv.calls"
+    # env bypasses Bash's handler, and env -i clears UV_LOG.
+    env = bin_dir / "env"
+    env.write_text(
+        '#!/bin/sh\n/usr/bin/env "$@"\n'
+        'status=$?\n'
+        f'if [ "$status" -eq 127 ]; then printf "env-127\\0" >> {shlex.quote(str(log))}; fi\n'
+        'exit "$status"\n'
+    )
+    env.chmod(0o755)
 
     def run_step(step: dict) -> list[str]:
         log.write_text("")
         step_env = _effective_step_env(wf, "test", step)
-        cache_vars = ("HOME", "XDG_CACHE_HOME", "UV_CACHE_DIR", "UV_NO_CACHE")
         # Bash runs this handler in a subshell. Record attempts even if || masks exit 127.
         handler = 'command_not_found_handle() { printf "%s\\0" "$@" >> "$UV_LOG"; return 127; }\n'
         subprocess.run(
@@ -18869,8 +18895,8 @@ def test_fast_shards_reclaim_uv_cache_before_pytest(tmp_path):
             timeout=10,
             env={
                 "HOME": str(tmp_path),
+                **step_env,
                 "PATH": str(bin_dir),
-                **{key: step_env[key] for key in cache_vars if key in step_env},
                 "UV_LOG": str(log),
             },
         )
@@ -18888,18 +18914,37 @@ def test_fast_shards_reclaim_uv_cache_before_pytest(tmp_path):
 
     def uv_call(step: dict) -> tuple[str, str, list[str]]:
         fields = run_step(step)
-        assert fields, f"No uv invocation in {step['name']}"
+        name = step.get("name", step["run"])
+        assert fields, f"No uv invocation in {name}"
         home, xdg, cache, disabled, timeout, argc, *args = fields
-        assert len(args) == int(argc), f"Expected one uv invocation in {step['name']}"
+        assert len(args) == int(argc), f"Expected one uv invocation in {name}"
         assert disabled.lower() in {"0", "false", "f", "no", "n", "off"}, "uv needs a persistent cache"
-        assert not any(arg.split("=", 1)[0] in {"--cache-dir", "--no-cache", "-n"} for arg in args)
+        options = iter(args)
+        for arg in options:
+            if arg == "--":
+                break
+            if arg.startswith("--"):
+                assert arg.split("=", 1)[0] not in {"--cache-dir", "--no-cache"}, (
+                    "uv needs a persistent cache shared with prune"
+                )
+            elif arg.startswith("-"):
+                for i, flag in enumerate(arg[1:], 1):
+                    assert flag != "n", "uv needs a persistent cache"
+                    # These uv sync options consume the rest of the bundle or the next word.
+                    if flag in "ifPCp":
+                        if i == len(arg) - 1:
+                            next(options, None)
+                        break
         # On Linux an explicit uv directory wins over the XDG and home defaults.
         root = xdg if os.path.isabs(xdg) else f"{home}/.cache"
         return cache or f"{root}/uv", timeout, args
 
-    sync_cache, _, sync_args = uv_call(sync)
-    assert sync_args[:2] == ["sync", "--frozen"]
-    assert uv_call(prune) == (sync_cache, "10", ["cache", "prune"])
+    prune_cache, timeout, prune_args = uv_call(prune)
+    assert (timeout, prune_args) == ("10", ["cache", "prune"])
+    for sync in sync_steps:
+        sync_cache, _, sync_args = uv_call(sync)
+        assert _uv_subcommand(sync_args)[:2] == ["sync", "--frozen"]
+        assert sync_cache == prune_cache, "Every uv sync must share the cache with prune"
 
     uv.unlink()
     assert run_step(prune) == [], "Missing uv must be skipped without attempting to invoke it"
@@ -18911,6 +18956,7 @@ def test_fast_shard_prune_requires_a_command_in_the_setup_window():
     collect = {"run": "python3 tools/skip-guard.py --emit-manifest"}
     run = {"run": "python -m pytest tests/"}
     _assert_fast_shard_prune_order([sync, prune, collect, run])
+    _assert_fast_shard_prune_order([sync, sync, prune, collect, run])
     for valid in (
         "env UV_LOCK_TIMEOUT=10 uv cache prune",
         'OTHER=1 env UV_LOCK_TIMEOUT=10 "uv" cache prune # reclaim space',
@@ -18935,6 +18981,7 @@ def test_fast_shard_prune_requires_a_command_in_the_setup_window():
             _assert_fast_shard_prune_order([sync, {"run": decoy}, collect, run])
     for steps in (
         [prune, sync, collect, run],
+        [sync, prune, sync, collect, run],
         [sync, collect, prune, run],
         [sync, run, prune, collect],
         [sync, collect, run, prune],
