@@ -28,6 +28,7 @@ CREATE TABLE auth.users (
   raw_app_meta_data jsonb DEFAULT '{}',
   raw_user_meta_data jsonb DEFAULT '{}'
 );
+CREATE TABLE auth.sessions (id uuid PRIMARY KEY, user_id uuid NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE);
 CREATE TABLE auth.identities (
   id uuid PRIMARY KEY,
   user_id uuid NOT NULL,

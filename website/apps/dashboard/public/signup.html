@@ -1610,15 +1610,14 @@
     // window.consentState; window.posthog is a no-op stub until consent).
     // Server-side account telemetry (tenant_provisioned etc.) is not gated
     // by the banner. Wrapped in try/catch (#527): a stub/analytics throw
-    // must never abort the signup success path. Shared by the #801
-    // server-first path and the legacy client-side fallback.
+    // must never abort the signup success path. /auth/signup rejects duplicate
+    // accounts and returns a user id on success without exposing identities.
     function pushSignupEvents(user) {
       try {
-        if (user && user.identities && user.identities.length > 0) {
-          if (window.posthog && window.consentState && window.consentState() === "granted") {
-            window.posthog.identify(user.id);
-            window.posthog.capture("user_signed_up", { provider: "email" });
-          }
+        if (typeof user?.id === "string" && user.id.trim() &&
+            window.posthog && window.consentState?.() === "granted") {
+          window.posthog.identify(user.id);
+          window.posthog.capture("user_signed_up", { provider: "email" });
         }
       } catch (analyticsErr) {
         console.warn("analytics skipped:", analyticsErr);
@@ -1969,7 +1968,6 @@
           showError((resp.data && resp.data.message) || "Something went wrong — try again.");
           return;
         }
-        if (resp.data && resp.data.user) pushSignupEvents(resp.data.user);
         try { window.setLastAuthMethod("email"); } catch (e) {}
         window.location.href = claimRedirectTarget();
       } catch (e) {
