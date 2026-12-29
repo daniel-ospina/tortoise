@@ -927,6 +927,7 @@ def _drive_capture_door(monkeypatch, tmp_path, *, session_id, request):
         db_path=str(tmp_path / f"{session_id}.db"),
         event_log_path=str(tmp_path / f"{session_id}-events.jsonl"))
     instance._bind_record_tenant(ORG, f"g-{session_id}")
+    monkeypatch.setattr(instance, "_truth_store_value_rows", lambda *a, **kw: {})
 
     async def _sdk_for(_org, **_kwargs):
         return instance
@@ -965,7 +966,7 @@ def test_both_capture_receipts_disclose_a_denied_fold_at_the_door(
         monkeypatch, tmp_path, session_id="s-17485-sync", request=None)
     assert isinstance(receipt, dict), receipt
     assert receipt.get("cache_fold_denied") is True, receipt
-    assert receipt.get("residency") == "partial", receipt
+    assert receipt.get("residency") == "record-only", receipt
 
     clear_cache_fold_denial()
     _force_ack(monkeypatch)
@@ -973,9 +974,10 @@ def test_both_capture_receipts_disclose_a_denied_fold_at_the_door(
         monkeypatch, tmp_path, session_id="s-17485-ack",
         request=SimpleNamespace(state=SimpleNamespace()))
     assert isinstance(ack, dict), ack
-    assert ack.get("status") == "accepted", ack
+    assert ack.get("status") == "partial", ack
+    assert ack["extraction_mode"] == "deferred"
     assert ack.get("cache_fold_denied") is True, ack
-    assert ack.get("residency") == "partial", ack
+    assert ack.get("residency") == "record-only", ack
 
 
 def test_the_capture_receipts_disclose_a_denied_fold():
@@ -992,7 +994,7 @@ def test_the_capture_receipts_disclose_a_denied_fold():
         estimated=True, detail="Team graph_storage working-set window exceeded")
     out = _capture_cache_fold_disclosure(denial)
     assert out["cache_fold_denied"] is True
-    assert out["residency"] == "partial"
+    assert out["residency"] == "record-only"
     assert out["used_mb"] == 122
     assert out["limit_mb"] == pytest.approx(115.5)
     assert out["cache_fold"]["dimension"] == "graph_storage"

@@ -1538,6 +1538,11 @@ def _label_order_rng(story: str | None = None):
     return random.Random(_stable_hash(story))
 
 
+def _extractor_experiment() -> str:
+    arm = os.environ.get("TORTOISE_EXTRACTOR_EXPERIMENT", "").strip().lower()
+    return arm if arm in ("option_b", "option_bc") else ""
+
+
 def _classify_later_enabled() -> bool:
     """#1695 Task 5: the call-time classify-later toggle — read at the
     single choke point (extract_session_v2 + the render dispatchers) so ALL
@@ -1582,7 +1587,8 @@ def _s3_dispatch_jev_enabled() -> bool:
     ``contradiction`` / ``replacement`` rather than writing unconfirmed
     (``#14198`` / ``#15834``).
     """
-    return is_truthy(os.environ.get("TORTOISE_S3_DISPATCH_JEV"))
+    return (_extractor_experiment() == "option_bc"
+            or is_truthy(os.environ.get("TORTOISE_S3_DISPATCH_JEV")))
 
 
 def _s3_dispatch_stage1_enabled() -> bool:
@@ -6848,6 +6854,18 @@ def _section_list(embed_list: object, section: str) -> list:
     return []
 
 
+def _repair_source(story: str, flagged: list[dict]) -> str:
+    """Keep adjacent context when clause splitting bisects a decimal or URL."""
+    windows: list[tuple[int, int]] = []
+    for gap in sorted(flagged, key=lambda g: g["start"]):
+        start, end = max(0, gap["start"] - 160), gap["end"] + 160
+        if windows and start <= windows[-1][1]:
+            previous, last = windows.pop()
+            start, end = previous, max(last, end)
+        windows.append((start, end))
+    return "\n".join(story[start:end] for start, end in windows)
+
+
 def render_partial_gap_prompt(spans: dict, embed_list: dict, *,
                               narrative: str = "",
                               edus: list[dict] | None = None,
@@ -10498,12 +10516,17 @@ def resolve_entities(entity_refs: list[dict], search: dict,
         disambiguation_ran = True
     if model is not None and existing and unmatched and not _document_budget_halted(model):
         try:
-            prompt = _resolution_prompt(
-                existing, [u["name"] for u in unmatched],
-                narrative=narrative)
-            resp = _complete(model, _RESOLUTION_SYSTEM, prompt,
-                             max_tokens=500, stats=stats)
-            parsed = _parse_json(resp)
+            closed_identity = _extractor_experiment() == "option_bc"
+            if closed_identity:
+                from .entity_resolver import _propose_identities
+                parsed = _propose_identities(unmatched, existing, narrative)
+            else:
+                prompt = _resolution_prompt(
+                    existing, [u["name"] for u in unmatched],
+                    narrative=narrative)
+                resp = _complete(model, _RESOLUTION_SYSTEM, prompt,
+                                 max_tokens=500, stats=stats)
+                parsed = _parse_json(resp)
             unmatched_names = {u["name"] for u in unmatched}
             # ⛔ A `new` answer that is a STRING is iterable, so the old loop
             # walked it CHARACTER BY CHARACTER: every character was dropped as
@@ -10539,7 +10562,7 @@ def resolve_entities(entity_refs: list[dict], search: dict,
                     continue
                 hit = next((e for e in existing
                             if e.get("id") == target
-                            or _norm(e.get("name", "")) == _norm(target)),
+                            or (not closed_identity and _norm(e.get("name", "")) == _norm(target))),
                            None)
                 if hit is None:
                     warnings.append(f"resolution {cand!r} → {target!r} does "
@@ -18058,12 +18081,12 @@ def _is_real_adjudicator_model(model: Any) -> bool:
         return False
     target = model._model if _is_document_budget(model) else model
     from tortoise.model_adapters import (
-        OpenRouterModel,
         RotatingModel,
         RoutingModel,
+        _ChatCompletionsModel,
     )
 
-    return isinstance(target, (OpenRouterModel, RoutingModel, RotatingModel))
+    return isinstance(target, (_ChatCompletionsModel, RoutingModel, RotatingModel))
 
 
 def _batch_adjudicate_claims(
@@ -23451,7 +23474,11 @@ def _ground_model_containment_proposals(
         for e in edu_list if str(e.get("text") or "").strip()
     ]
     surface: Mapping = (
-        {"points": surface_points, "events": []}
+        {
+            "entities": complete_list.get("entities") or [],
+            "points": surface_points,
+            "events": [],
+        }
         if surface_points else complete_list)
 
     entity_names: set[str] = set()
@@ -23728,7 +23755,11 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
     # #1695 Task 5: the classify-later choke point — the env toggle read
     # HERE reaches every caller (sdk/hosted_api/ingest_v2/run_v2_pipeline all
     # route through extract_session_v2); an injected classifier wins.
-    classify_later = kind_classifier is not None or _classify_later_enabled()
+    experiment = _extractor_experiment()
+    if experiment and _is_document_budget(model):
+        raise ValueError("Extractor experiments require an isolated evaluation model")
+    classify_later = (kind_classifier is not None or _classify_later_enabled()
+                      or experiment == "option_bc")
     if classify_later and kind_classifier is None:
         try:
             # #5163: gate the classifier's kind index on the graph's
@@ -23832,10 +23863,19 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
     # `_document_arm` maps length-bounded pieces straight to S2 (no S1, no
     # narrative) and returns the SAME shape, so every stage from S2.2 onward is
     # the session arm's own code — one pipeline, two entry shapes.
-    if extract_mode == "document":
+    shadow = None
+    if experiment == "option_bc":
+        from .s2_decision_seam import _shadow_salience
+        shadow = _shadow_salience(edus)
+    direct = extract_mode == "document" or bool(experiment)
+    if direct:
+        source_chunks = None
+        if extract_mode == "session":
+            source_chunks = chunk_transcript(edus, target=chunk_size, token_budget=chunk_tokens)
         arm = _document_arm(
             model, edus, master=master, session_date=session_date,
             piece_chars=piece_chars, piece_tokens=piece_tokens,
+            source_chunks=source_chunks,
             classify_later=classify_later,
             vet_enabled=vet_enabled, vet_arbiter=vet_arbiter,
             llm_stats=llm_stats, recovery_stats=recovery_stats,
@@ -23886,7 +23926,9 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
     #
     # ⛔ Placement is load-bearing: the retry sits BEFORE the classify(S2) pass,
     # so the labelling pass runs once, on the selected arm(s) — not once per arm.
-    trigger = None if extract_mode == "document" else _renarrate_trigger(
+    if experiment:
+        renarrate_stats["skipped_reason"] = "direct_mapping"
+    trigger = None if direct else _renarrate_trigger(
         arm["batch"], arm["metrics"], _renarrate_threshold(),
         s2_failed=arm.get("s2_failed", False))
     if trigger is not None:
@@ -24057,9 +24099,9 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
     # `capstone_run.e4_receipt` and `tools/longmem_eval`): now filled from the
     # gap-fill merge instead of the retired S4 pass.
     merge_accounting: dict = {}
-    if _partial_gap_fill_enabled():
+    if experiment or _partial_gap_fill_enabled():
         gap_fill_stats = {"armed": True, "fired": False}
-        if extract_mode == "document":
+        if extract_mode == "document" and not experiment:
             # #14936: document mode has no S1 narrative to review (the document
             # text is the source, not a summary of it) — recorded, not silent.
             gap_fill_stats["skipped"] = "document_mode"
@@ -24088,14 +24130,18 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
             # charged for 1–3 attempts is a false statement about the run
             # (review round 2, P1, second leg). The stage reviews BOTH gap
             # classes now, so it fires even with no uncovered span.
-            gap_fill_stats["fired"] = True
-            added = run_partial_gap_fill(model, story, embed_list,
+            gap_fill_stats["fired"] = not experiment or bool(gaps["flagged"])
+            # A long document can exceed the mapper window. Only send the
+            # uncovered source spans for repair, then verify against all EDUs.
+            repair_source = (_repair_source(story, gaps["flagged"])
+                             if experiment else story)
+            added = run_partial_gap_fill(model, repair_source, embed_list,
                                          spans=gaps,
                                          stats=gap_stage_stats,
                                          session_date=session_date,
                                          core_only=classify_later,
-                                         master=master, edus=edus,
-                                         review_generalisation=True)
+                                         master=master, edus=None if experiment else edus,
+                                         review_generalisation=not experiment)
             if gap_stage_stats.get("partial"):
                 errors.append("gap-fill output partial — truncated tail "
                               "dropped (gap unclosed)")
@@ -24158,7 +24204,7 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
             # source. Ungrounded additions are refused before the merge;
             # an operator whose endpoint was a refused claim is pruned.
             if isinstance(added, dict) and edus:
-                _transcript_in_prompt = bool(_render_source_transcript(edus))
+                _transcript_in_prompt = bool(experiment) or bool(_render_source_transcript(edus))
                 added, _ground_report = _ground_gap_fill_additions(
                     added, edus,
                     transcript_in_prompt=_transcript_in_prompt)
@@ -24643,8 +24689,8 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
             # over `_SOURCE_TRANSCRIPT_CAP` the transcript is OMITTED from the
             # prompt, so a verbatim quote cannot be expected and grounding must
             # degrade honestly instead of blocking every claim in a long session.
-            _transcript_in_prompt = bool(edus) and bool(
-                _render_source_transcript(edus))
+            _transcript_in_prompt = bool(experiment) or (bool(edus) and bool(
+                _render_source_transcript(edus)))
             _adm = admit_entities(
                 complete_list,
                 universe=declared_kind_universe(active=_installed),
@@ -25077,7 +25123,8 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
                     from tortoise.llm_choice import as_escalate
 
                     _s3_escalate = as_escalate(
-                        model=(model if _is_document_budget(model) else None),
+                        model=(model if _is_document_budget(model) or getattr(
+                            model, "_paired_eval", False) is True else None),
                         stats=_s3_escalate_stats)
                     _s3_escalate = _record_escalate_assessed(
                         _s3_escalate, _assessed_nli_pairs)
@@ -25937,6 +25984,10 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
         result.setdefault("stats", {})["resolution_held"] = len(resolution_held)
     if merge_warnings:
         result["warnings"] = merge_warnings + (result.get("warnings") or [])
+    if experiment:
+        result["stats"]["experiment"] = experiment
+        if shadow is not None:
+            result["stats"]["shadow_salience"] = shadow
     result["stats"]["elapsed_s"] = round(time.time() - t0, 1)
     result["stats"]["chunks"] = len(chunks)
     result["stats"]["failed_chunks"] = failed_chunks
@@ -28577,7 +28628,8 @@ def _arm_extract(model, edus, *, master, session_date, chunk_size,
 def _document_arm(model, edus, *, master, session_date, piece_chars,
                   classify_later, vet_enabled, vet_arbiter, llm_stats,
                   recovery_stats, errors, error_census,
-                  piece_tokens: int | None = None) -> dict:
+                  piece_tokens: int | None = None,
+                  source_chunks: list[list[dict]] | None = None) -> dict:
     """The document-mode arm: length-bounded PIECES → S2 per piece → ONE list.
 
     #14936. A document has no turns to chunk (`chunk_transcript` counts EDUs, and
@@ -28607,7 +28659,14 @@ def _document_arm(model, edus, *, master, session_date, piece_chars,
     document itself, which routinely exceeds one S4 call's context.
     """
     full_text = "\n".join(e["text"] for e in edus if e.get("text"))
-    if piece_chars is not None:
+    if source_chunks is not None:
+        # Keep speaker context separate from the verbatim quote line.
+        def transcript(turns):
+            return "\n".join(f"{e['index']}: {e['role']}:\n{e['text']}" for e in turns)
+
+        full_text = transcript(edus)
+        pieces = [transcript(chunk) for chunk in source_chunks]
+    elif piece_chars is not None:
         pieces = _split_document_pieces(full_text, max_chars=piece_chars)
     else:
         pieces = _split_document_pieces(full_text, max_tokens=piece_tokens)
@@ -28695,15 +28754,11 @@ def _document_arm(model, edus, *, master, session_date, piece_chars,
         "warnings": fold_notes + warnings_out,
         "metrics": _arm_metrics(full_text, batch, vet_s2_stats,
                                 applied_discards, s2_failed=s2_failed),
-        # No chunk was cut and no S1 call was made — the counters describe the
-        # passes that RAN. The piece population rides ``pieces`` /
-        # ``pieces_failed`` instead, so `stats["chunks"]` / `failed_chunks` are
-        # never a sum of two different units.
-        "chunks": [],
-        "failed_chunks": 0,
+        "chunks": source_chunks or [],
+        "failed_chunks": pieces_failed if source_chunks is not None else 0,
         "s2_failed": s2_failed,
-        "pieces": len(pieces),
-        "pieces_failed": pieces_failed,
+        "pieces": len(pieces) if source_chunks is None else 0,
+        "pieces_failed": pieces_failed if source_chunks is None else 0,
     }
 
 
@@ -28904,7 +28959,7 @@ def _s2_seam_armed() -> bool:
     except Exception:  # an unloadable seam can never be armed; see the docstring
         return False
 
-    return s2_decision_seam.seam_enabled()
+    return _extractor_experiment() == "option_bc" or s2_decision_seam.seam_enabled()
 
 
 def _s2_seam_arbiter(injected, *, allow_seam: bool = True):

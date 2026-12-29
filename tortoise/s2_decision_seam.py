@@ -134,7 +134,9 @@ import http.client
 import json
 import math
 import os
+import re
 import time
+import unicodedata
 import urllib.error
 import urllib.request
 from collections.abc import Callable, Mapping, Sequence
@@ -221,6 +223,7 @@ MIN_QUESTION_TOKENS = 3_000
 
 PROVIDER_ALIASES: dict[str, str] = {
     "typesafe": "typesafe",
+    "pplx-decider-flash-v1.3": "perplexity",
     "jev": "typesafe",
     "jev-latest": "typesafe",
     "hindsight": "hindsight",
@@ -268,6 +271,12 @@ def _cloudflare_base_url() -> str:
 def _provider_defaults() -> dict[str, Provider]:
     """The built-in provider table, env-dependent entries resolved per call."""
     return {
+        # https://docs.perplexity.ai/docs/decisions/decisions (2026-12-29)
+        "perplexity": Provider(
+            name="perplexity", model="pplx-decider-flash-v1.3",
+            base_url="https://api.perplexity.ai", path="/v1/decisions",
+            wire="systemone", key_envs=("PERPLEXITY_API_KEY",),
+        ),
         "typesafe": Provider(
             name="typesafe", model=MODEL, base_url="https://api.typesafe.ai",
             wire="systemone", path="/v1/systemone",
@@ -925,6 +934,19 @@ def _build_request(spec: Provider, state: Sequence[Mapping],
     place of ``state``; OpenAI additionally names each question in a list and
     uses ``predicate``/``choices``/``levels``.
     """
+    # #10176: address every referenced element, including the query or
+    # narrative preceding a candidate. Never rewrite source text or criteria.
+    if spec.wire == "systemone" and (spec.name == "perplexity" or _experiment_decisions()):
+        paths = {item["id"]: f"element `items[{i}].text`" for i, item in enumerate(state)}
+
+        def address(match):
+            return paths.get(match[1], match[0])
+
+        questions = {
+            key: {**q, "instructions": re.sub(r"element id=(\w+)", address, q["instructions"])}
+            for key, q in questions.items()
+        }
+        return {"model": spec.model, "state": {"items": list(state)}, "questions": questions}
     if spec.wire == "openai":
         return {
             "model": spec.model,
@@ -1028,6 +1050,24 @@ def _parse_response(spec: Provider, raw: Any,
     answers_raw = raw.get("answers")
     if not isinstance(answers_raw, Mapping):
         raise Unavailable("response has no answers map")
+    # Both experimental providers answer a set of questions: an unsolicited key
+    # beside a valid one must fail closed instead of being silently ignored, or
+    # a proposal the schema would have rejected binds through the other answer.
+    # Production typesafe (no experiment armed) keeps its shipped behaviour.
+    if (questions is not None and (spec.name == "perplexity" or _experiment_decisions())
+            and set(answers_raw) != set(questions)):
+        raise Unavailable("decision answer keys differ from the requested elements")
+    if spec.name == "perplexity":
+        tokens = _finite(usage.get("input_tokens"))
+        # Price the requested route only when the response does not name a
+        # different model, and never overwrite a provider-reported charge.
+        if (tokens is not None and tokens >= 0 and tokens.is_integer()
+                and "cost_usd" not in usage and "cost" not in usage
+                and (served is None or _served_is_version_of(spec.model, served))):
+            from .token_rates import lookup_rate
+            rate = lookup_rate(spec.name, spec.model)
+            if rate:
+                usage["cost_usd"] = tokens * rate["prompt_per_1m"] / 1_000_000
     return answers_raw, usage, served
 
 
@@ -1148,6 +1188,62 @@ def _next_window_budget(budget: int | None) -> int:
     return min(MAX_QUESTION_TOKENS, budget // 2)
 
 
+#: Build/version markers a provider appends to the route it was asked for.
+#: Anything else after the route id names a DIFFERENT sibling model (``lite``,
+#: ``mini``, ``pro``, ``instruct``, …) and must not be priced as the route.
+_SERVED_BUILD_TAGS = frozenset({
+    "preview", "beta", "rc", "alpha", "exp", "experimental", "snapshot",
+    "latest", "pre",
+})
+_SERVED_VERSION_TAGS = re.compile(r"v?(?:alpha|beta|rc|pre|exp|snapshot)\d*", re.IGNORECASE)
+
+
+def _served_build_tokens(suffix: str) -> bool:
+    """Whether every token of a served suffix is a build/version marker."""
+    tokens = [t for t in re.split(r"[-_./:@]+", suffix.lower()) if t]
+    if not tokens:
+        return False
+    for token in tokens:
+        if token.isdigit() or token in _SERVED_BUILD_TAGS:
+            continue
+        if _SERVED_VERSION_TAGS.fullmatch(token):
+            continue
+        return False
+    return True
+
+
+def _served_is_version_of(requested: str, served: str) -> bool:
+    """Whether ``served`` names a build of the route ``requested``.
+
+    :data:`MODEL` and the eval routes are vendor ALIASES, and
+    :func:`_record_served` already records the concrete version the alias
+    resolved to (:data:`MODEL`'s owner ruling, 2026-10-27). So an echo of
+    ``jev-1.14.0`` for ``jev-latest``, or a dated build extending the id
+    (``qwen4-35b-a3b-preview`` for ``qwen4-35b-a3b``), is the requested route
+    answering, not a substitution: pricing and attribution stay on the route.
+    A SIBLING model (``deepseek-flash-lite`` or ``qwen3-32b-instruct`` for
+    ``qwen3-32b``) is a different model even though the route id is its prefix,
+    so only a suffix made of build/version markers counts as the same route.
+    """
+    if type(requested) is not str or type(served) is not str:
+        return False
+    req, got = requested.strip().lower(), served.strip().lower()
+    if not req or not got:
+        return False
+    if got == req:
+        return True
+    for sep in ("-", "_", ".", ":", "/", "@"):
+        if got.startswith(req + sep) and _served_build_tokens(got[len(req) + 1:]):
+            return True
+    for tag in ("-latest", "/latest", ":latest", "-auto"):
+        if req.endswith(tag):
+            stem = req[: -len(tag)]
+            if ((got.startswith(stem + "-") or got.startswith(stem + "/"))
+                    and _served_build_tokens(got[len(stem) + 1:])):
+                return True
+    return False
+
+
 def _record_served(stats: dict, served: str | None) -> None:
     """Fold the concrete version that answered into ``stats["model_served"]``.
 
@@ -1258,6 +1354,10 @@ def _answers_are_identical_across_chunk(answers: Mapping, size: int) -> bool:
     return len(keeps) == 1 and len(atomics) == 1
 
 
+def _experiment_decisions() -> bool:
+    return os.environ.get("TORTOISE_EXTRACTOR_EXPERIMENT", "").strip().lower() == "option_bc"
+
+
 def _step(batch_size: Any, *, provider: Provider | str | None = None,
           questions_per_item: int = 1) -> int:
     """The batch size actually sent, floored at 1 and **clamped to
@@ -1286,6 +1386,8 @@ def _step(batch_size: Any, *, provider: Provider | str | None = None,
     except ValueError:
         spec = None
     if spec is not None:
+        if spec.name == "perplexity" or _experiment_decisions():
+            return 1
         per = max(1, int(questions_per_item or 1))
         step = min(step, max(1, spec.max_questions // per))
     return step
@@ -1843,6 +1945,16 @@ def classify_tail(
     return assignments, stats
 
 
+def _shadow_salience(edus: Sequence[Mapping]) -> dict:
+    """Observe a turn without granting the model any ability to filter input."""
+    rows = [(str(e["index"]), e["text"], ["mechanical", "substantive"]) for e in edus]
+    labels, stats = classify_tail(
+        rows, _dispatch_questions={key: "Does this turn contain only mechanical CI or retry "
+                                   "chatter, or any substantive information?"
+                                   for key, _, _ in rows})
+    return {"labels": labels, "stats": stats}
+
+
 def classify_decider(
     *,
     descriptions: Mapping[str, str] | None = None,
@@ -2215,7 +2327,7 @@ def dispatch_decider(
         from .llm_choice import (
             DECLARED_RELATION_QUESTION,
             PART_OF_QUESTION,
-            is_nli_choice,
+            is_nli_question,
         )
 
         nli_rows: list[tuple[str, str, list[str]]] = []
@@ -2225,7 +2337,7 @@ def dispatch_decider(
         # exhausted before the chosen leg reads it.
         for iid, text, offered in items:
             labels = [str(k) for k in offered]
-            if labels and is_nli_choice(labels):
+            if labels and is_nli_question(labels, iid):
                 nli_rows.append((iid, text, labels))
             else:
                 other_rows.append((iid, text, labels))
@@ -2760,6 +2872,30 @@ def search_relevance_cutoff(threshold: float | None = None) -> float:
     if not math.isfinite(val) or not (0.0 <= val <= max_level):
         return DEFAULT_RELEVANCE_CUTOFF
     return val
+
+
+def exact_relevance_passage(query: str, fields: Sequence[str]) -> str | None:
+    """Keep the whole literal in one scoring window, without joining across fields."""
+    literal = " ".join(query.split())
+    if not literal or len(literal) > ITEM_MAX:
+        return None
+    pattern = re.compile(r"(?<!\w)" + re.escape(literal) + r"(?!\w)", re.IGNORECASE)
+    for field in fields:
+        flat = " ".join(field.split())
+        pos = 0
+        while match := pattern.search(flat, pos):
+            # A rejected occurrence can overlap the next valid literal.
+            pos = match.start() + 1
+            # Python's \w omits combining marks, which also continue a word.
+            if match.start() and unicodedata.category(flat[match.start() - 1]).startswith("M"):
+                continue
+            if match.end() < len(flat) and unicodedata.category(flat[match.end()]).startswith("M"):
+                continue
+            if match.end() <= ITEM_MAX:
+                return flat[:ITEM_MAX]
+            start = min(match.start() - (ITEM_MAX - len(literal)) // 2, len(flat) - ITEM_MAX)
+            return flat[start:start + ITEM_MAX]
+    return None
 
 
 def score_relevance(

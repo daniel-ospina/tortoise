@@ -205,19 +205,13 @@ def openrouter_provider_block() -> dict:
     return block
 
 
-class OpenRouterModel:
-    """Adapter for the OpenRouter API — supports any model on the platform.
+class _ChatCompletionsModel:
+    """Shared transport for registered extractor providers and isolated eval routes."""
 
-    Keyword-only ``complete(*, system, user)`` contract (the v2 pipeline calls
-    it with keywords); ``max_tokens=None`` means UNCAPPED — the cap is omitted
-    from the request body entirely (#1468: capped adapters truncate and
-    silently lose chunks in the 5-stage extractor)."""
-    provider = "openrouter"
-    base_url = "https://openrouter.ai/api/v1/chat/completions"
-    key_env = "OPENROUTER_API_KEY"
-    # OpenRouter accepts the vendor-routing ``provider`` object (#16917);
-    # subclasses dialing their own endpoints opt out.
-    _sends_openrouter_provider = True
+    provider: str
+    base_url: str
+    key_env: str
+    _sends_openrouter_provider = False
 
     def __init__(self, model_id: str, max_tokens: int | None = None,
                  temperature: float = 0.0,
@@ -251,6 +245,10 @@ class OpenRouterModel:
         # test ``is None``, not truthiness, or a real 0.0 free call is
         # re-priced from the (possibly wrong) token basis.
         self.last_cost_usd: float | None = None
+        # The model id the provider echoed for the last response, or None when it
+        # echoed none. Kept on the adapter so an evidence reader (the paired eval
+        # runner) can tell a substituted model from the one the route requested.
+        self.last_served_model: str | None = None
         # #2185: additive usage-capture seam (no-op unless the harness sets
         # it — the eval collector binds a sink at registration).
         self.usage_sink = None
@@ -341,6 +339,8 @@ class OpenRouterModel:
         # see a silent substitution at all: the provider accepts the id and
         # serves a different model, and nothing in the response path noticed.
         _warn_on_model_substitution(self.id, data.get("model"))
+        self.last_served_model = (data.get("model")
+                                  if isinstance(data.get("model"), str) else None)
 
         # Extract usage for cost tracking
         usage = data.get('usage', {})
@@ -371,6 +371,21 @@ class OpenRouterModel:
         content = data['choices'][0]['message']['content']
         self.last_finish_reason = data["choices"][0].get("finish_reason")
         return content
+
+
+class OpenRouterModel(_ChatCompletionsModel):
+    """Adapter for the OpenRouter API — supports any model on the platform.
+
+    Keyword-only ``complete(*, system, user)`` contract (the v2 pipeline calls
+    it with keywords); ``max_tokens=None`` means UNCAPPED — the cap is omitted
+    from the request body entirely (#1468: capped adapters truncate and
+    silently lose chunks in the 5-stage extractor)."""
+    provider = "openrouter"
+    base_url = "https://openrouter.ai/api/v1/chat/completions"
+    key_env = "OPENROUTER_API_KEY"
+    # OpenRouter accepts the vendor-routing ``provider`` object (#16917);
+    # subclasses dialing their own endpoints opt out.
+    _sends_openrouter_provider = True
 
 
 class VeniceModel(OpenRouterModel):
@@ -610,6 +625,8 @@ class DeepSeekDirectModel(OpenRouterModel):
         # served-model observation must live here too — exactly why the #2185
         # usage sink below is duplicated onto this path as well.
         _warn_on_model_substitution(self.id, data.get("model"))
+        self.last_served_model = (data.get("model")
+                                  if isinstance(data.get("model"), str) else None)
         usage = data.get("usage", {})
         self.last_prompt_tokens = usage.get("prompt_tokens", 0)
         self.last_completion_tokens = usage.get("completion_tokens", 0)
@@ -628,9 +645,56 @@ class DeepSeekDirectModel(OpenRouterModel):
         return data["choices"][0]["message"]["content"]
 
 
+class _PeakFlash(DeepSeekDirectModel):
+    # Separate scenario so #14348's unsettled production rate set stays intact.
+    provider = "deepseek-direct-peak"
+
+
+class _ModelStudio(_ChatCompletionsModel):
+    provider = "model-studio"
+    key_env = "DASHSCOPE_API_KEY"
+    _sends_openrouter_provider = False
+
+    def __init__(self, model_id: str):
+        super().__init__(model_id)
+        workspace = os.environ.get("DASHSCOPE_WORKSPACE_ID", "")
+        if not workspace or not all(c in "abcdefghijklmnopqrstuvwxyz0123456789-" for c in workspace):
+            raise ValueError("Expected a Singapore DASHSCOPE_WORKSPACE_ID")
+        self.base_url = (f"https://{workspace}.ap-southeast-1.maas.aliyuncs.com"
+                         "/compatible-mode/v1/chat/completions")
+
+    def _apply_reasoning_suppression(self, body: dict) -> None:
+        body["enable_thinking"] = False
+
+
+class _DeepInfra(_ChatCompletionsModel):
+    # Ordinary directly hosted inference uses default zero retention.
+    provider = "deepinfra"
+    key_env = "DEEPINFRA_API_KEY"
+    base_url = "https://api.deepinfra.com/v1/openai/chat/completions"
+    _sends_openrouter_provider = False
+
+    def _apply_reasoning_suppression(self, body: dict) -> None:
+        body["chat_template_kwargs"] = {"enable_thinking": False}
+
+
+# Explicit single routes only. A fallback would confound a paired model comparison.
+EXTRACTION_EVAL_MODELS = {
+    "deepseek-v4.1-flash": lambda: _PeakFlash("deepseek-flash"),
+    "qwen4-35b-a3b": lambda: _ModelStudio("qwen4-35b-a3b"),
+    "qwen3-32b": lambda: _ModelStudio("qwen3-32b"),
+    "qwen4-35b-a3b-deepinfra": lambda: _DeepInfra("Qwen/Qwen4-35B-A3B"),
+    "qwen4-35b-a3b-openrouter": lambda: OpenRouterModel(
+        "qwen/qwen4-35b-a3b", disable_reasoning=True),
+    "qwen3-32b-openrouter": lambda: OpenRouterModel(
+        "qwen/qwen3-32b", disable_reasoning=True),
+}
+
+
 # Pre-configured models (eval registry — kept name-stable: tests/model_adapters
 # re-exports this; the eval harness and tools reference the names).
 MODELS = {
+    **EXTRACTION_EVAL_MODELS,
     'deepseek-flash': lambda: OpenRouterModel('deepseek/deepseek-v4-flash', max_tokens=None, temperature=0.0),
     # Pilot #1549 (50-Q run, 2026-08-25) + #1790: the direct API id is the
     # NON-reasoning flash variant. api.deepseek.com's ``deepseek-v4-flash``

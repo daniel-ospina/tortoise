@@ -105,6 +105,10 @@ _ENFORCEMENT_CONSUMERS = {"allowance_gate.py", "hosted_api.py"}
 _ENFORCEMENT_CALL_SITES = {
     ("allowance_gate.py", "_extraction_tokens"),
     ("hosted_api.py", "create_batch"),
+    # #17106 / #17109: org_info imports the reader and its nested
+    # _read_usage calls it for the billing card.
+    ("hosted_api.py", "org_info"),
+    ("hosted_api.py", "_read_usage"),
 }
 
 # ⚠️ ``hosted_api.py::create_batch`` joins the pinned set at #14219 (Track F4's
@@ -332,7 +336,7 @@ def test_the_gate_is_the_readers_only_consumer():
     not a silent one. The pin is kept, and made STRICTER than an exemption: the
     offender set must be EXACTLY ``_ENFORCEMENT_CONSUMERS`` — ``allowance_gate.py``
     and ``hosted_api.py`` (the ``#14219`` batch estimate, which reads the meter for
-    the acceptance estimate), pinned per CALL SITE as ``_ENFORCEMENT_CALL_SITES``
+    the acceptance estimate, and #17106 billing card), pinned per CALL SITE as ``_ENFORCEMENT_CALL_SITES``
     (``#14415``). A blanket exemption would stay green when a report, dashboard or
     tool added a second call site; the exact equality also reds if the gate stops
     reading the meter, which is the fail-OPEN direction (a configured dimension
@@ -830,3 +834,78 @@ def test_a_failed_read_degrades_and_never_raises(monkeypatch):
     # this reason rather than reading a broken meter as zero usage.
     assert view["measured"] is False
     assert view["unmeasured_reason"] == "read_error"
+
+
+def test_starter_budget_counts_prior_periods_and_rejects_partial_history(monkeypatch):
+    from tests.fake_control_plane import FakeControlPlane
+
+    cp = FakeControlPlane()
+    monkeypatch.setattr(metering, "_supabase_mode", lambda: True)
+    monkeypatch.setattr(metering, "_current_period", lambda _: _period())
+    monkeypatch.setattr("tortoise.supabase_control.get_control_plane", lambda: cp)
+    cp.tables["metering_records"] = [
+        {"org_id": org, "period_start": start, "capture_tokens_in": 10,
+         "capture_tokens_out": 2}
+        for org, start in [("sample", "2026-10-01T00:00:00+00:00"),
+                           ("sample", _period().start_iso),
+                           ("other", _period().start_iso)]
+    ]
+    assert metering.get_capture_usage("sample")["capture_tokens_total"] == 12
+    assert metering.get_capture_usage("sample", lifetime=True)["capture_tokens_total"] == 24
+    monkeypatch.setattr(cp, "rpc_value", lambda *a, **kw: None)
+    assert metering.get_capture_usage("sample", check_drops=True)["unmeasured_reason"] == "read_error"
+    cp.tables["metering_records"][0]["capture_tokens_in"] = None
+    assert metering.get_capture_usage("sample", lifetime=True)["unmeasured_reason"] == "read_error"
+    monkeypatch.setattr(cp, "query_all", lambda *a, **kw: ([], False))
+    assert metering.get_capture_usage("sample", lifetime=True)["unmeasured_reason"] == "read_error"
+
+
+def test_capture_drops_are_window_scoped_and_affect_partial_ledgers(monkeypatch):
+    from datetime import UTC, datetime
+
+    period = metering.MeteringPeriod(datetime(2026, 11, 1, tzinfo=UTC),
+                                     datetime(2026, 12, 1, tzinfo=UTC))
+    monkeypatch.setattr(metering, "_current_period", lambda _: period)
+    monkeypatch.setattr(metering, "_supabase_mode", lambda: False)
+    rows = []
+    monkeypatch.setattr(metering, "_reg_sdk", lambda: _fake_sdk(rows))
+    drop = {"lane": "capture_ledger", "increments": 5,
+            "drop_class": metering.DROP_CLASS_INCREMENT_WRITE_UNCONFIRMED,
+            "last_observed_at": period.start_iso}
+    monkeypatch.setattr(metering, "get_unmetered_increments", lambda _: [drop])
+
+    def read():
+        return metering.get_capture_usage("sample", check_drops=True, lifetime=True)
+
+    assert read()["unmeasured_reason"] == "unmetered_increment"
+    rows.extend([[1, 2, 3, 0.0], [1, 4, 5, 0.0]])
+    assert read()["unmeasured_reason"] == "unmetered_increment"
+    drop["lane"] = "ask_ledger"
+    assert read()["capture_tokens_total"] == 14
+    drop.update(lane="capture_ledger", last_observed_at="2026-10-31T23:59:59Z")
+    assert read()["capture_tokens_total"] == 14
+    drop["last_observed_at"] = period.end_iso
+    assert read()["capture_tokens_total"] == 14
+    drop["last_observed_at"] = None
+    assert read()["unmeasured_reason"] == "read_error"
+
+
+def test_extraction_read_fault_records_unserved_incident(monkeypatch):
+    from tests.test_operator_alert import _real_store
+    from tortoise import operator_alert
+
+    store, channels = _real_store()
+    monkeypatch.setattr(operator_alert, "alert_store", lambda: store)
+    operator_alert.reset_operator_alert_state_for_tests()
+    try:
+        metering.report_extraction_read_fault("sample", ValueError("private"))
+        assert operator_alert.join_operator_alerts() == 0
+        title, = channels.issues.values()
+        assert "sample" not in title
+        record = store.incident_record("EXTRACTION_METER_READ_FAULT", title.split()[-1])
+        assert record["detail"] == {
+            "dimension": "capture_extraction", "served": False,
+            "drop_class": "extraction_meter_read_fault", "error_type": "ValueError",
+        }
+    finally:
+        operator_alert.reset_operator_alert_state_for_tests()

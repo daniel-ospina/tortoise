@@ -99,8 +99,10 @@ async def test_scoped_search_doors_only_score_visible_cold_points(monkeypatch, c
                 mcp_server._transport_mode.reset(token)
             assert not isinstance(reply, mcp_server._SafeError), reply
             hits = reply.structured_content["result"]
-    assert sorted(scored) == ["Harbor charter", "Port charter"], scopes
+    # The scorer sees the visible matching passage, hydration keeps the body.
+    assert sorted(scored) == ["Harbor", "Harbor charter"], scopes
     assert sorted(hit["id"] for hit in hits) == ["allowed", "public-alias"]
+    assert {hit["content"] for hit in hits} == {"Harbor charter", "Port charter"}
     assert scopes and all(scope == (["space-a"], "request-graph") for scope in scopes)
     for hidden in ("wrong-space", "hidden-id", "private-alias", "Private wording", "aliasSources",
                    "Restricted verbatim text"):
@@ -481,13 +483,15 @@ def pg_search(monkeypatch, sdk_factory, pg_schema):
     monkeypatch.setenv("TORTOISE_BM25_LEXICAL", "0")
     monkeypatch.setenv("TORTOISE_RESIDENCY", "0")
     monkeypatch.setenv("TORTOISE_SEARCH_RELEVANCE_FILTER", "1")
+    monkeypatch.setenv(s2_decision_seam.PROVIDER_ENV, "typesafe")
     scored = []
 
-    def score(query, docs, **kwargs):
-        scored.extend(docs)
-        return [2.5] * len(docs), {}
+    def score(payload, **kwargs):
+        # Inspect the actual provider request after passage selection and formatting.
+        scored.extend(row["text"] for row in payload["state"][1:])
+        return {"answers": {key: {"type": "score", "score": 2.5} for key in payload["questions"]}}
 
-    monkeypatch.setattr(s2_decision_seam, "score_relevance", score)
+    monkeypatch.setattr(s2_decision_seam, "_http_post", score)
     db = pg_schema
     with closing(sdk_factory(namespace=f"test_suite_{uuid4().hex}")) as instance:
         from psycopg2.extras import Json
@@ -512,12 +516,12 @@ def pg_search(monkeypatch, sdk_factory, pg_schema):
                     cur.execute("INSERT INTO public.org_item_scopes (org_id, graph_namespace, item_id, scope_id) "
                                 "VALUES (%s, 'ns', %s, 'team')", (tenant[0], key))
 
-        def search(label, query, ids, *, allow_raw=False, vector=None, raw_spaces=None):
+        def search(label, query, ids, *, allow_raw=False, vector=None, raw_spaces=None, spaces=("team", "other")):
             scored.clear()
             trace, trunc = [], {}
             frame = ep_visibility.VisibilityFrame(
                 visible_ids=frozenset({*ids, "public"}) if ids is not None else None,
-                allowed_space_ids=frozenset({"team", "other"}), all_spaces=ids is None,
+                allowed_space_ids=frozenset(spaces), all_spaces=ids is None,
                 allow_raw_sources=allow_raw, raw_source_allowed_spaces=raw_spaces,
             )
             with ep_visibility.bind_request_ep_visibility({"graph_namespace": "ns"}, pre_resolved=frame):
@@ -542,7 +546,7 @@ def test_postgres_alias_projection_through_scoring_and_hydration(pg_search, labe
     leg = "point_eligibility" if label == "Point" else "entity_eligibility"
     hits, scored, trace, trunc = pg_search.search(label, "harbor", records)
     assert any(e["reason"] == "record_text" and e["count"] == 2 for e in trace), trace
-    assert scored == ["Port allowed"]
+    assert scored == ["Harbor" if label == "Point" else "Port allowed"]
     assert [(hit["id"], hit["content"]) for hit in hits] == [("allowed", "Port allowed")]
     assert not trunc["truncated"] and not any(e["leg"] == leg for e in trace)
 
@@ -562,7 +566,8 @@ def test_postgres_only_absent_sources_use_legacy_provenance(pg_search, label):
         records[f"bad-{i}"] = ("Other", {**props, "aliasSources": [{**entry, "sources": value}]})
     pg_search.seed(label, records)
     hits, scored, trace, trunc = pg_search.search(label, "harbor", records)
-    assert scored == ["Port"] and [hit["id"] for hit in hits] == ["legacy"]
+    assert scored == ["Harbor" if label == "Point" else "Port"]
+    assert [(hit["id"], hit["content"]) for hit in hits] == [("legacy", "Port")]
     leg = "point_eligibility" if label == "Point" else "entity_eligibility"
     assert trunc["truncated"] and any(e["leg"] == leg and e["degraded"] for e in trace)
 
@@ -584,7 +589,7 @@ def test_postgres_numeric_alias_requires_indexed_literal(pg_search, label):
     pg_search.seed(label, records)
     hits, scored, trace, trunc = pg_search.search(label, "1.23", records)
     assert any(e["reason"] == "record_text" and e["count"] == len(records) - 1 for e in trace), str(trace)
-    assert sorted(scored) == ["Authorized", "Box 1.23"]
+    assert sorted(scored) == ["1.23" if label == "Point" else "Authorized", "Box 1.23"]
     assert {hit["id"] for hit in hits} == {"literal", "authorized"}
     assert not trunc["truncated"]
 
@@ -671,8 +676,9 @@ def test_postgres_quote_requires_raw_visibility(pg_search, allow_raw):
         cur.execute("UPDATE public.point SET quote = 'Quayside' WHERE org_id = %s AND graph_id = %s", pg_search.tenant)
     hits, scored, trace, trunc = pg_search.search("Point", "quayside", records, allow_raw=allow_raw)
     assert any(e["reason"] == "record_text" and e["count"] == 2 for e in trace), trace
-    assert scored == (["Public description"] * 2 if allow_raw else [])
+    assert scored == (["Quayside"] * 2 if allow_raw else [])
     assert {hit["id"] for hit in hits} == (set(records) if allow_raw else set())
+    assert all(hit["content"] == "Public description" for hit in hits)
     assert not trunc["truncated"]
 
     hits, scored, _, _ = pg_search.search("Point", "description", records, allow_raw=allow_raw)
@@ -693,7 +699,8 @@ def test_postgres_quote_visibility_follows_each_item_space(pg_search, all_items)
     spaces = frozenset({"team"})
     ids = None if all_items else records
     hits, scored, _, trunc = pg_search.search("Point", "quayside", ids, raw_spaces=spaces)
-    assert scored == ["Port A"] and [hit["id"] for hit in hits] == ["a"]
+    assert scored == ["Quayside"]
+    assert [(hit["id"], hit["content"], hit.get("quote")) for hit in hits] == [("a", "Port A", "Quayside")]
     assert not trunc["truncated"]
     hits, _, _, _ = pg_search.search("Point", "port", ids, raw_spaces=spaces)
     assert {h["id"]: h.get("quote") for h in hits} == {"a": "Quayside", "b": None}
@@ -706,6 +713,37 @@ def test_postgres_quote_visibility_follows_each_item_space(pg_search, all_items)
             SimpleNamespace(ro_query=lambda *a, **kw: SimpleNamespace(result_set=[[[]]])),
             "Point", list(records), "quayside", frame.visible_ids, load_cold_props=lambda ids: props,
         ) == ["a"]
+
+
+@pytest.mark.parametrize("blank", ["", "   ", "\t"], ids=["empty", "spaces", "tab"])
+def test_postgres_blank_space_never_grants_quote(pg_search, blank):
+    # Public text contains both words, but only the quotes contain the exact phrase.
+    records = {"bad": ("Harbor north", {"space_id": blank}), "good": ("Harbor north", {})}
+    pg_search.seed("Point", records)
+    with pg_search.db.cursor() as cur:
+        cur.execute("INSERT INTO public.org_permission_spaces (org_id, scope_id, preset) "
+                    "VALUES (%s, %s, 'team_scoped')", (pg_search.tenant[0], blank))
+        cur.execute("UPDATE public.org_item_scopes SET scope_id = %s WHERE org_id = %s AND item_id = 'bad'",
+                    (blank, pg_search.tenant[0]))
+        cur.execute("UPDATE public.point SET quote = CASE WHEN id = 'bad' THEN 'North Harbor PRIVATE' "
+                    "ELSE 'North Harbor allowed' END WHERE org_id = %s AND graph_id = %s", pg_search.tenant)
+    spaces = frozenset({blank, "team"})
+    hits, scored, _, _ = pg_search.search("Point", "north harbor", records, spaces=spaces, raw_spaces=spaces)
+    assert sorted(scored) == ["Harbor north", "North Harbor allowed"]
+    assert {h["id"]: h.get("quote") for h in hits} == {"bad": None, "good": "North Harbor allowed"}
+
+
+def test_postgres_denied_quote_cannot_supply_matching_passage(pg_search):
+    # Both words are public, but only the denied quote has the exact phrase.
+    # The stored property is stale. The record's Space binding is authoritative.
+    records = {"p": ("Harbor north", {"space_id": "other"})}
+    pg_search.seed("Point", records)
+    with pg_search.db.cursor() as cur:
+        cur.execute("UPDATE public.point SET quote = 'North Harbor PRIVATE' WHERE org_id = %s AND graph_id = %s",
+                    pg_search.tenant)
+    hits, scored, _, _ = pg_search.search("Point", "north harbor", records, raw_spaces=frozenset({"other"}))
+    assert scored == ["Harbor north"]
+    assert [hit["id"] for hit in hits] == ["p"] and "quote" not in hits[0]
 
 
 def test_resident_quote_visibility_follows_each_item_space():
@@ -751,6 +789,33 @@ def test_kind_only_search_verifies_resident_quotes(monkeypatch, sdk_factory, all
             assert {h["id"]: h.get("quote") for h in hits} == {ids["team"]: None, ids["other"]: None}
 
 
+@pytest.mark.parametrize("query", ["Harbor", None], ids=["text", "kind-only"])
+def test_resident_space_change_withholds_unchanged_quote(monkeypatch, sdk_factory, query):
+    from tortoise.embeddings import EmbeddingModel
+
+    monkeypatch.setattr(EmbeddingModel, "get", staticmethod(lambda *a, **kw: None))
+    monkeypatch.setenv("TORTOISE_SEARCH_RELEVANCE_FILTER", "0")
+    with closing(sdk_factory()) as instance:
+        pid = instance._create_point("statement", "Harbor chart", space_id="team", quote="Pier 14")["id"]
+        frame = ep_visibility.VisibilityFrame(visible_ids=frozenset({pid}),
+                                             raw_source_allowed_spaces=frozenset({"team"}))
+        verify = sdk._filter_scoped_entity_search_ids
+        verified = {}
+
+        def move_after_verification(*args, **kwargs):
+            result = verify(*args, **kwargs)
+            verified.update(kwargs["visible_quotes"])
+            instance._get_proj().g._query(
+                "MATCH (p:Point {id: $id}) SET p.space_id = 'other'", params={"id": pid})
+            return result
+
+        monkeypatch.setattr(sdk, "_filter_scoped_entity_search_ids", move_after_verification)
+        with ep_visibility.ep_visibility_scope(frame):
+            hits = instance.search_knowledge(query, kind="statement")
+        assert verified == {pid: "Pier 14"}
+        assert [hit["id"] for hit in hits] == [pid] and "quote" not in hits[0]
+
+
 def test_postgres_authorized_search_key_survives_denied_quote(pg_search):
     records = {"key": ("Port", _aliases("Quayside", "secret")), "control": ("Port", {})}
     pg_search.seed("Point", records)
@@ -759,7 +824,8 @@ def test_postgres_authorized_search_key_survives_denied_quote(pg_search):
                     "search_keys = CASE WHEN id = 'key' THEN 'Quayside' END "
                     "WHERE org_id = %s AND graph_id = %s", pg_search.tenant)
     hits, scored, _, _ = pg_search.search("Point", "quayside", records)
-    assert scored == ["Port"] and [hit["id"] for hit in hits] == ["key"]
+    assert scored == ["Quayside"]
+    assert [(hit["id"], hit["content"]) for hit in hits] == [("key", "Port")]
     assert "quote" not in hits[0]
 
 
@@ -802,5 +868,6 @@ def test_postgres_search_key_path_does_not_prove_private_identifier(pg_search):
             cur.execute("UPDATE public.point SET search_keys = %s WHERE org_id = %s AND graph_id = %s AND id = %s",
                         (value, *pg_search.tenant, key))
     hits, scored, _, trunc = pg_search.search("Point", "err4032", keys)
-    assert scored == ["literal"] and [hit["id"] for hit in hits] == ["literal"]
+    assert scored == ["err4032"]
+    assert [(hit["id"], hit["content"]) for hit in hits] == [("literal", "literal")]
     assert not trunc["truncated"]
