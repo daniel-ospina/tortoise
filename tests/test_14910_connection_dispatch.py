@@ -6008,6 +6008,7 @@ _SCOPE_MODES = ["raw", "items", "grounding", "edu", "raw-choice", "items-choice"
     ("Not Basic, Pro.", True), ("Pro, never Basic.", True), ("Basic, not Pro.", False),
     ("No, Basic, not Pro.", False), ("Pro instead of Enterprise.", False),
     ("Pro instead of Basic.", True), ("Basic instead of Pro.", False),
+    ("Basic instead of Pro is better.", False),
     ("Only Pro.", True), ("Pro is only in beta.", False), ("Pro is only.", False),
     ("No, Pro.", True), ("No, Pro, Enterprise.", False), ("Pro, Enterprise instead.", False),
     ("Unlike Basic, Pro.", True), ("Basic, unlike Pro.", False),
@@ -6071,6 +6072,66 @@ def test_causal_tail_reaches_confirmation(mode):
 
 @pytest.mark.parametrize("mode", _SCOPE_MODES)
 @pytest.mark.parametrize("followup, contested", [
+    ("Payroll: Runs Friday. Neither SSO nor SAML nor Payroll is included.", True),
+    ("Payroll: Runs Friday. Neither the Payroll module nor SSO is included.", True),
+    ("Payroll: Runs Friday. Payroll says neither SSO nor SAML is included.", True),
+    ("Payroll says the plan does not include SSO or SAML.", True),
+    ("Payroll says the plan includes neither SSO nor SAML.", True),
+    ("Payroll confirms the plan offers neither SSO nor SAML.", True),
+    ("Payroll says our plan provides neither SSO nor SAML.", True),
+    ("Payroll says the plan excludes SSO or SAML.", True),
+    ("Payroll says the plan lacks SSO or SAML.", True),
+    ("Payroll: Runs Friday. Payroll says the plan excludes SSO or SAML.", True),
+    ("Payroll: Runs Friday. Payroll does not include SSO or SAML, and neither works here.", True),
+    ("Payroll: Runs Friday. Payroll includes neither SSO nor SAML, and neither works here.", True),
+    ("Payroll: Runs Friday. Payroll does not include SSO or SAML; neither works here.", True),
+    ("Payroll: Runs Friday. Payroll does not include SSO or SAML, and none work here.", True),
+    ("Payroll: Runs Friday. Payroll does not include SSO or SAML, and it was removed.", True),
+    ("Payroll: Runs Friday. SSO is supported on 0 plans.", True),
+    ("Payroll: Runs Friday. SSO is supported in 0 plans.", True),
+    ("Payroll: Runs Friday. SSO has 0 supported plans.", True),
+    ("SSO is supported on 0 plans.", True),
+    ("Payroll: Runs Friday. SSO is supported on 0 hosts.", True),
+    ("Payroll: Runs Friday. SSO has 0 supported hosts.", True),
+    ("SSO is currently supported on 0 hosts.", True),
+    ("SSO has 0 tiers.", True),
+    ("SSO has 0 entitlements.", True),
+    ("Pro instead of Enterprise, Basic, or Premium.", True),
+    ("Pro instead of in Enterprise, in Basic, or in Premium.", True),
+    ("Pro instead of Enterprise, Premium, Basic or Gold.", True),
+    ("Pro instead of Enterprise, Basic, Premium, or Gold.", True),
+    ("Not Enterprise, Basic, or Premium.", True),
+    ("Payroll does not include SSO or SAML.", False),
+    ("SSO has 0 bugs in the currently supported version.", False),
+    ("SSO has 0 bugs in supported releases.", False),
+    ("SSO has 0 open incidents.", False),
+    ("Basic instead of Pro is better.", False),
+    ("Basic instead of Pro, Enterprise, or Gold.", False),
+    ("Payroll does not include SSO or SAML, and neither is included in any plan.", True),
+    ("Payroll does not include SSO or SAML, and neither works here.", True),
+    ("Payroll lists neither SSO nor SAML.", True),
+    ("Payroll does not include SSO.", True),
+    ("Only in Basic, not Pro, if you pay.", True),
+    ("Only in Basic, not Pro, until Friday.", True),
+    ("Only in Basic, not Pro, unless upgraded.", True),
+    ("Only in Basic, not Pro, for annual plans.", True),
+    ("Pro instead of Enterprise, Premium or Basic.", True),
+    ("Payroll: Runs Friday. SSO is offered although it is in beta.", True),
+    ("Payroll: Runs Friday. Payroll says the plan does not include SSO or SAML.", True),
+    ("Payroll: Runs Friday. Payroll says SSO was removed.", True),
+    ("Payroll: Runs Friday. Payroll says SSO ships separately.", True),
+    ("Payroll: Runs Friday. Either Payroll services or SSO is excluded.", True),
+    ("Payroll: Runs Friday. Both Payroll services and SSO are excluded.", True),
+    ("Pro instead of the Enterprise, in Premium or on Basic.", True),
+    ("Payroll includes neither SSO nor SAML.", False),
+    ("Payroll does not include either SSO or SAML.", False),
+    ("Payroll: Runs Friday. Payroll never included SSO.", False),
+    ("Payroll: Runs Friday. Payroll still does not include SSO.", False),
+    ("Payroll: Runs Friday. Payroll currently does not include SSO.", False),
+    ("Payroll: Runs Friday. Payroll has never included SSO.", False),
+    ("Enterprise, Premium or Basic instead of Pro.", False),
+    ("No, Pro, Enterprise.", False),
+    ("Payroll: Runs Friday. SSO has 0 bugs in the supported version.", False),
     ("Payroll: Runs Friday. SSO is supported on Basic although it is in beta.", True),
     ("Payroll: Runs Friday. SSO is available on 0 plans.", True),
     ("Payroll: Runs Friday. SSO has 0 features.", True),
@@ -6262,6 +6323,2066 @@ def test_causal_tail_reaches_confirmation(mode):
     ("Payroll: Not included. SSO: Included.", False),
 ])
 def test_registered_followup_scope(mode, followup, contested):
+    _assert_registered_followup_scope(mode, followup, contested)
+
+
+@pytest.mark.parametrize("mode", _SCOPE_MODES)
+@pytest.mark.parametrize("followup", [
+    "Instead of Pro, Basic includes SSO.",
+    "Instead of Pro, Basic and Enterprise include SSO.",
+    "Unlike Enterprise, Basic and Pro include SSO.",
+])
+def test_fronted_affirmation_excluded_from_choice_context(mode, followup):
+    _assert_registered_followup_scope(mode, followup, False, endpoint_context=False)
+
+
+@pytest.mark.parametrize("mode", _SCOPE_MODES)
+@pytest.mark.parametrize("followup, contested", [
+    ("Payroll notes the tier omits SSO or SAML.", True),
+    ("Basic omits SSO.", True),
+    ("Basic may omit SSO.", True),
+    ("Basic omitted SSO.", True),
+    ("Basic is omitting SSO.", True),
+    ("Payroll: Runs Friday. SSO has 0 currently supported hosts.", True),
+    ("Payroll: Runs Friday. SSO has 0 officially supported hosts.", True),
+    ("Payroll: Runs Friday. SSO has ٠ supported hosts.", True),
+    ("Payroll: Runs Friday. Payroll does not include SSO or SAML. Neither works here.", True),
+    ("Payroll: Runs Friday. Payroll does not include SSO or SAML. Neither is included in any plan.", True),
+    ("Payroll does not include SSO or SAML. Neither works here.", True),
+    ("Payroll does not include SSO or SAML. Neither is included in any plan.", True),
+    ("Payroll does not include SSO or SAML. None work here.", True),
+    ("Payroll does not include SSO or SAML. It was removed.", True),
+    ("Payroll: Runs Friday. Payroll does not include SSO or SAML. It requires an upgrade.", True),
+    ("Instead of Pro, \"Basic includes SSO\".", True),
+    ("Instead of Pro, “Basic includes SSO”.", True),
+    ("Pro instead of Enterprise, Basic, and Premium is better.", True),
+    ("Pro instead of Enterprise, Basic, or Premium please.", True),
+    ("Pro instead of Basic is better.", True),
+    ("Pro instead of Basic, thanks.", True),
+    ("Pro instead of Basic sounds right.", True),
+    ("Pro instead of Basic is correct.", True),
+    ("Pro instead of Basic is not correct.", False),
+    ("Payroll: Runs Friday. SSO has 0 bugs across all plans.", False),
+    ("Payroll: Runs Friday. SSO is supported on Linux with 0 bugs.", False),
+    ("SSO has 0 bugs in the supported version.", False),
+    ("SSO has 1 supported version and 0 bugs.", False),
+    ("Payroll: Runs Friday. Payroll does not include SSO. Runs Friday.", False),
+    ("Payroll runs Friday.", False),
+    ("Payroll: Runs Friday. Payroll omits SSO.", False),
+    ("Payroll omits SSO.", False),
+    ("Payroll notes the tier omits SSO.", True),
+    ("SSO has zero bugs across all plans.", False),
+    ("Payroll: Runs Friday. SSO has zero bugs across all plans.", False),
+    ("Payroll does not include SSO or SAML. It runs Friday.", False),
+    ("Customers choose Pro instead of Basic is better.", False),
+    ("Pro instead of Basic is better for customers.", False),
+])
+def test_followup_correction_scope(mode, followup, contested):
+    _assert_registered_followup_scope(mode, followup, contested)
+
+
+@pytest.mark.parametrize("mode", _SCOPE_MODES)
+@pytest.mark.parametrize("followup, contested", [
+    ("Payroll: Runs Friday. Payroll does not include SSO or SAML. Actually, neither works here.", True),
+    ("Payroll: Runs Friday. Payroll does not include SSO or SAML. However, neither is supported.", True),
+    ("Payroll: Runs Friday. Payroll does not include SSO or SAML. Actually, it was removed.", True),
+    ("Payroll: Runs Friday. Payroll does not include SSO or SAML. Wait, actually, neither works here.", True),
+    ("0 active plans include SSO.", True),
+    ("SSO has 0 active plans.", True),
+    ("SSO has zero eligible plans.", True),
+    ("SSO is supported by 0 hosts.", True),
+    ("Payroll: Runs Friday. SSO is supported by 0 hosts.", True),
+    ("Payroll: Runs Friday. Zero chance SSO is included.", True),
+    ("Zero chance SSO is included.", True),
+    ("Zero chance Basic includes SSO.", True),
+    ("0% chance SSO is included.", True),
+    ("Basic has zero SSO.", True),
+    ("Instead of Pro, «Basic includes SSO».", True),
+    ("Instead of Pro, ＂Basic includes SSO＂.", True),
+    ("Instead of Pro, 「Basic includes SSO」.", True),
+    ("Instead of Pro,“Basic includes SSO”…", True),
+    ("Pro instead of Basic would be better.", True),
+    ("Pro instead of Basic is definitely better.", True),
+    ("Pro instead of Basic may be much better please.", True),
+    ("Pro instead of Basic sounds far better thanks.", True),
+    ("Payroll: Runs Friday. SSO has zero eligible plans.", True),
+    ("Payroll: Runs Friday. SSO has 0 active plans.", True),
+    ("SSO has 0 active premium enterprise plans.", True),
+    ("SSO has 0 eligible hosts that work and 0 hosts are currently supported.", True),
+    ("Payroll: Runs Friday. Payroll does not include SSO. It runs Friday.", False),
+    ("Payroll: Runs Friday. Payroll does not include SSO. Actually, it runs Friday.", False),
+    ("SSO has 0 bugs across all plans.", False),
+    ("SSO is supported on Linux with 0 bugs.", False),
+    ("SSO has 0.5 bugs across 0 open incidents.", False),
+    ("Pro instead of Basic is not better.", False),
+    ("Pro instead of Basic would never be better.", False),
+    ("Pro instead of Basic is no better.", False),
+    ("Pro instead of Basic is never better.", False),
+])
+def test_qualified_followup_scope(mode, followup, contested):
+    _assert_registered_followup_scope(mode, followup, contested)
+
+
+@pytest.mark.parametrize("part", ["Setup", "Steps"])
+def test_incidental_metric_cannot_hide_an_endpoint(part):
+    from tortoise.connection_dispatch import _fast_claim_tokens, _raw_token_seq
+
+    text = "Basic has 0 setup steps."
+    tokens = _raw_token_seq(text)
+    assert _fast_claim_tokens(text, tokens, ("Basic", "SSO")) == tokens
+    assert not _fast_claim_tokens(text, tokens, ("Basic", part))
+
+
+@pytest.mark.parametrize("detail, correction", [
+    ("Basic has 0 SSO.", True),
+    ("Basic has 0 bugs in SSO.", False),
+])
+@pytest.mark.parametrize("part", ["SSO", "Issues"])
+def test_zero_endpoint_cues_in_assessment(detail, correction, part):
+    from tortoise.connection_dispatch import (
+        _assess_containment_pair,
+        _EvidenceIndex,
+        _raw_token_seq,
+        _zero_contests,
+    )
+
+    detail = detail.replace("SSO", part)
+    batch = _containment_fixture(f"Basic includes {part}.", part, payroll=True)
+    batch["points"].append({"content": "Payroll: Runs Friday. " + detail})
+    index = _EvidenceIndex(batch, batch["entities"])
+    assert _zero_contests(detail, _raw_token_seq(detail), {"basic", part.lower()}) is correction
+    if part == "Issues":
+        assert not _zero_contests(detail, _raw_token_seq(detail))
+    # Both units name the pair. Distinguish a real correction from the independent repeated-pair hold.
+    assessment = _assess_containment_pair(index, part, "Basic")
+    assert assessment.reason == ("isolated correction" if correction else "isolated passage")
+
+
+@pytest.mark.parametrize("mode", _SCOPE_MODES)
+@pytest.mark.parametrize("followup, contested", [
+    ("Still, neither works.", True),
+    ("Well, honestly, neither works.", True),
+    ("Instead, neither is available.", True),
+    ("In fact, it is not supported.", True),
+    ("Actually, they were removed.", True),
+    ("However, those are not included.", True),
+    ("Still, both were dropped.", True),
+    ("Wait; actually, neither works.", True),
+    ("Still; neither works.", True),
+    ("Still, it runs Friday.", False),
+    ("Whenever it fails, it does not retry.", False),
+    ("Both run Friday.", False),
+    ("Actually, they run Friday.", False),
+    ("Wait; it runs Friday.", False),
+    ("0 of the plans include SSO.", True),
+    ("0 of our active plans include SSO.", True),
+    ("SSO has zero active premium private enterprise plans.", True),
+    ("SSO is supported through zero hosts.", True),
+    ("SSO is supported via 0 hosts.", True),
+    ("SSO is supported within 0 hosts.", True),
+    ("0 endpoints include SSO.", True),
+    ("SSO: 0 active hosts are currently supported.", True),
+    ("SSO has 0 incidents involving premium plans.", False),
+    ("SSO has 0 bugs reported regarding current plans.", False),
+    ("0 of the bugs affect plans.", False),
+    ("SSO has 0 downtime affecting premium plans.", False),
+    ("SSO is included with 0 setup steps.", False),
+    ("SSO has zero downtime threatening premium plans.", False),
+    ("Instead of Pro, 〝Basic includes SSO〞.", True),
+    ("Instead of Pro, 〝Basic includes SSO〟.", True),
+    ("Instead of Pro, ❝Basic includes SSO❞.", True),
+    ("Instead of Pro, ❛Basic includes SSO❜.", True),
+    ("Instead of Pro, ⹂Basic includes SSO⹂.", True),
+    ("Instead of Pro, ＇Basic includes SSO＇.", True),
+    ("Pro instead of Basic would definitely be better.", True),
+    ("Pro instead of Basic should clearly be much better.", True),
+    ("Pro instead of Basic is hardly correct.", False),
+    ("Pro instead of Basic would not be better.", False),
+    ("Pro instead of Basic would hardly be correct.", False),
+    ("Pro instead of Basic would seem better.", False),
+    ("Pro instead of Basic is supposedly better.", False),
+    ("Pro instead of Basic is barely better.", False),
+    ("Pro instead of Basic is falsely preferred.", False),
+])
+def test_scoped_correction_details(mode, followup, contested):
+    _assert_registered_followup_scope(mode, followup, contested, endpoint_context="SSO" in followup)
+
+
+@pytest.mark.parametrize("mode", _SCOPE_MODES)
+@pytest.mark.parametrize("ending, contested", [
+    ("Still, neither works.", True),
+    ("Well, honestly, neither works.", True),
+    ("Instead, neither is available.", True),
+    ("In fact, it is not supported.", True),
+    ("Actually, they were removed.", True),
+    ("However, those are not included.", True),
+    ("Still, both were dropped.", True),
+    ("Wait; actually, neither works.", True),
+    ("Still; neither works.", True),
+    ("Still, it runs Friday.", False),
+    ("Whenever it fails, it does not retry.", False),
+    ("Both run Friday.", False),
+    ("Actually, they run Friday.", False),
+    ("Wait; it runs Friday.", False),
+    ("Wait; SSO is not included.", True),
+])
+def test_outside_claim_continuation(mode, ending, contested):
+    text = "Payroll: Runs Friday. Payroll does not include SSO or SAML. " + ending
+    _assert_registered_followup_scope(mode, text, contested)
+
+
+@pytest.mark.parametrize("mode", _SCOPE_MODES)
+@pytest.mark.parametrize("detail, contested", [
+    ("0 of the plans include SSO.", True),
+    ("0 of our active plans include SSO.", True),
+    ("SSO has zero active premium private enterprise plans.", True),
+    ("SSO is supported through zero hosts.", True),
+    ("SSO is supported via 0 hosts.", True),
+    ("SSO is supported within 0 hosts.", True),
+    ("0 endpoints include SSO.", True),
+    ("SSO: 0 active hosts are currently supported.", True),
+    ("SSO has 0 incidents involving premium plans.", False),
+    ("SSO has 0 bugs reported regarding current plans.", False),
+    ("0 of the bugs affect plans.", False),
+    ("SSO has 0 downtime affecting premium plans.", False),
+    ("SSO is included with 0 setup steps.", False),
+    ("SSO has zero downtime threatening premium plans.", False),
+])
+def test_quantified_followup_after_outsider_heading(mode, detail, contested):
+    _assert_registered_followup_scope(mode, "Payroll: Runs Friday. " + detail, contested)
+
+
+@pytest.mark.parametrize("mode", _SCOPE_MODES)
+@pytest.mark.parametrize("text, proven", [
+    ("Basic includes SSO with 0 setup steps.", True),
+    ("Basic includes SSO with zero setup steps.", True),
+    ("Basic includes 0 SSO.", False),
+    ("Basic includes zero SSO.", False),
+    ("Basic includes SSO with 0 licenses.", False),
+    ("Basic includes SSO with 0 active computing plans.", False),
+    ("Basic includes SSO with 0 savings account plans.", False),
+    ("Basic includes SSO with 0 active licences.", False),
+    ("Basic includes SSO with 0 sports streaming plans.", False),
+    ("Basic includes SSO with 0 bugs.", True),
+    ("Basic includes SSO with 0 downtime.", True),
+    ("Basic includes SSO with 0 extra fees.", False),
+])
+def test_zero_in_direct_claim(mode, text, proven):
+    from tortoise.extractor_v2 import _ground_model_containment_proposals
+
+    batch = _containment_fixture(text)
+    if mode == "edu":
+        batch["relations"] = [{"src": "Basic", "dst": "SSO", "predicate": "hasPart"}]
+        _, receipt = _ground_model_containment_proposals(batch, [{"text": text}])
+        assert receipt["containment_refused"] == int(not proven)
+    elif mode == "grounding":
+        assert _grounded(batch) is proven
+    else:
+        calls = []
+
+        def choose(items):
+            calls.extend(items)
+            return {iid: NONE for iid, _, _ in items}, {}
+
+        out = dispatch_connections(batch, source_turns=[text] if mode.startswith("raw") else None,
+                                   decider=choose if mode.endswith("-choice") else None)
+        assert not out["warnings"]
+        assert (("Basic", "SSO") in _edges(out)) is proven
+        if proven:
+            assert not calls
+
+
+@pytest.mark.parametrize("reuse", [True, False])
+@pytest.mark.parametrize("detail, proven", [
+    ("0 setup steps", True), ("zero setup steps", True), ("0 plans", False),
+    ("0 savings account plans", False), ("0 active licences", False), ("0 sports streaming plans", False),
+    ("0 bugs", True), ("0 downtime", True), ("0 extra fees", False),
+    ("0 active computing plans", False), ("0 active licenses", False), ("0 provisioned features", False),
+])
+def test_incidental_counts_in_other_proof_paths(reuse, detail, proven):
+    if reuse:
+        claim = "Both Basic and Pro use the same SSO"
+        pairs = [("Basic", "product"), ("Pro", "product"), ("SSO", "feature")]
+        expected = {("Basic", "SSO"), ("Pro", "SSO")}
+    else:
+        claim = "SSO addresses Banks"
+        pairs = [("SSO", "feature"), ("Banks", "customerSegment")]
+        expected = {("SSO", "Banks")}
+    text = f"{claim} with {detail}."
+    batch = {
+        "entities": [{"name": name, "kind": "product-strategy:" + kind} for name, kind in pairs],
+        "points": [{"content": text, "about_entities": [name for name, _ in pairs]}],
+    }
+    declared = {"addresses": (("product-strategy:feature", "product-strategy:customerSegment"),)}
+    out = dispatch_connections(batch, declared={} if reuse else declared, source_turns=[text])
+    assert not out["warnings"]
+    assert _edges(out) == (expected if proven else set())
+
+
+@pytest.mark.parametrize("text, contested", [
+    ("Still, neither works", True), ("Well, honestly, no", True),
+    ("In fact, nope", True), ("Still, it runs Friday", False),
+])
+def test_prefaced_followup_before_and_after_clause_splitting(text, contested):
+    from tortoise.connection_dispatch import (
+        _followup_vetoes_fast_path,
+        _sentence_qualifies_followup,
+    )
+
+    assert _sentence_qualifies_followup(text, ".") is contested
+    assert _followup_vetoes_fast_path(text + ".", ()) is contested
+
+
+@pytest.mark.parametrize("text, accepted", [
+    ("Basic includes SSO with zero setup steps", True), ("Basic includes SSO with 0 setup steps", True),
+    ("Basic includes SSO with 0 licenses", False), ("Basic has 0 SSO", False),
+    ("Basic has 0 setup steps", True),
+    ("Basic includes 0 widgets", False), ("Basic includes SSO with 0 plans", False),
+    ("Basic does not include SSO", False),
+])
+def test_claim_count_endpoint_binding(text, accepted):
+    from tortoise.connection_dispatch import _fast_claim_tokens, _raw_token_seq
+
+    tokens = _raw_token_seq(text)
+    assert _fast_claim_tokens(text, tokens, ("Basic", "SSO")) == (tokens if accepted else [])
+
+
+@pytest.mark.parametrize("ending, expected", [
+    ("Wait; SSO is not included.", ["SSO is not included"]),
+    ("Wait; it runs Friday.", []),
+    ("Still； neither works.", ["Payroll does not include SSO or SAML; Still; neither works"]),
+    ("Still; neither works; Note: fine.", ["Payroll does not include SSO or SAML; Still; neither works", "Note: fine"]),
+    ("Still; neither works; Basic is available.",
+     ["Payroll does not include SSO or SAML; Still; neither works", "Basic is available"]),
+])
+def test_chained_correction_scope(ending, expected):
+    from tortoise.connection_dispatch import _scoped_sentences
+
+    text = "Payroll: Runs Friday. Payroll does not include SSO or SAML. " + ending
+    assert [sc for sc, _, _ in _scoped_sentences(text, {"Payroll"}, owned=("SSO", "Basic"))] == expected
+
+
+@pytest.mark.parametrize("tail, incidental", [
+    ("with 0", False), ("with 0 steps", True), ("with zero initial setup steps", False),
+    ("with 0 bugs", True), ("with 00 downtime", True), ("with ٠ setup steps", True),
+    ("with zero startup latency", True), ("with 0 setup sync steps", False),
+    ("with 0 extra fees", False), ("with 0 savings account plans", False),
+    ("with 0 active licences", False), ("with 0 plans", False), ("with 0.1 bugs", False),
+    ("with 0 more initial setup steps", False), ("for 0 steps", False), ("with 1 steps", False),
+    ("with 0 setup", False), ("with no bugs", False), ("with 01 steps", False), ("with 0 2 steps", False),
+    ("with 0 via steps", False), ("with 0 paid upgrades", False),
+])
+def test_incidental_count_tail_limits(tail, incidental):
+    from tortoise.connection_dispatch import _incidental_zero_tail
+
+    assert _incidental_zero_tail(tail.split()) is incidental
+
+
+@pytest.mark.parametrize("metric", ["downtime", "friction", "jitter", "lag", "latency", "ms", "overhead"])
+def test_mass_zero_metric_needs_a_noun_boundary(metric):
+    from tortoise.connection_dispatch import _raw_token_seq, _zero_contests
+
+    for text, expected in [(f"SSO has 0 {metric}.", False), (f"0 {metric} plans.", True)]:
+        assert _zero_contests(text, _raw_token_seq(text)) is expected
+
+
+@pytest.mark.parametrize("prep", [
+    "across", "after", "among", "at", "before", "but", "by", "for", "from", "if", "in", "of", "on",
+    "or", "over", "that", "to", "under", "via", "when", "which", "while", "with", "within", "without", "and",
+    "per", "since", "until", "during", "as", "regardless", "irrespective", "although", "though", "whereas", "despite",
+])
+def test_zero_metric_phrase_boundary(prep):
+    from tortoise.connection_dispatch import _raw_token_seq, _zero_contests
+
+    for prefix in ("", "expected ", "even ", "expected even "):
+        text = f"SSO has 0 downtime {prefix}{prep} Friday."
+        assert not _zero_contests(text, _raw_token_seq(text)), text
+
+
+@pytest.mark.parametrize("word", ["omit", "omits", "omitted", "omitting"])
+def test_omission_requires_direct_ownership(word):
+    from tortoise.connection_dispatch import _outsider_owns_sentence, _sentence_is_contested
+
+    assert _sentence_is_contested(f"Basic {word} SSO", ".")
+    assert _outsider_owns_sentence(f"Payroll {word} SSO", "payroll", {"basic", "sso"})
+    batch = _containment_fixture(payroll=True)
+    batch["points"].append({"content": f"Payroll {word} SSO."})
+    assert _grounded(batch)
+
+
+@pytest.mark.parametrize("text, valid", [
+    ("Instead of Pro, Basic includes SSO.", True),
+    ("Instead of Pro, Basic includes SSO?", False),
+    ("Instead of Pro, 'Basic includes SSO'.", False),
+    ("Instead of Pro, Basic includes SSO Lite.", False),
+    ("Instead of Pro, 'Basic includes SSO.", False),
+    ("Instead of Pro, Premium includes SSO.", False),
+    ("Instead of Pro, `Basic includes SSO`.", False),
+    ("Today, Basic includes SSO.", False),
+])
+def test_fronted_affirmation_requires_exact_assertion(text, valid):
+    from tortoise.connection_dispatch import _fronted_affirmation
+
+    assert _fronted_affirmation(text, {"pro"}, "basic", "sso") is valid
+
+
+def test_fronted_affirmation_cannot_displace_an_embedded_parent():
+    from tortoise.connection_dispatch import _fronted_affirmation
+
+    assert not _fronted_affirmation("Instead of Basic Pro, Basic includes SSO.", {"basic pro"}, "basic", "sso")
+
+
+@pytest.mark.parametrize("parent, detail, tagged, outcome, reason", [
+    ("Issues", "Payroll: Runs Friday. SSO has 0 issues.", False, "HOLD", "isolated correction"),
+    ("Basic", "Instead of Pro, Basic includes SSO.", True, "DEFER", "uncertain"),
+    ("Basic", "Instead of Payroll, Basic includes SSO.", False, "HOLD", "isolated correction"),
+    ("Basic", "Payroll omits SSO.", True, "HOLD", "isolated correction"),
+    ("Basic", "SSO is blue. Basic formerly included payroll.", False, "HOLD", "isolated passage"),
+])
+def test_followup_evidence_scope(parent, detail, tagged, outcome, reason):
+    from tortoise.connection_dispatch import _assess_containment_pair, _EvidenceIndex
+
+    batch = _containment_fixture(f"{parent} includes SSO.", payroll=True)
+    batch["entities"][0]["name"] = parent
+    batch["points"][0]["about_entities"] = [parent, "SSO"]
+    pro = {"name": "Pro", "kind": "product-strategy:product"}
+    batch["entities"].append(pro)
+    batch["points"].append({"content": detail, "about_entities": ["SSO"] if tagged else []})
+    result = _assess_containment_pair(_EvidenceIndex(batch, batch["entities"]), "SSO", parent, parents=[pro])
+    assert (result.outcome.name, result.reason) == (outcome, reason)
+
+
+@pytest.mark.parametrize("prior", [False, True])
+def test_fronted_affirmation_only_supplements_prior_raw_evidence(prior):
+    from tortoise.connection_dispatch import (
+        _assess_containment_pair,
+        _EvidenceIndex,
+        _prepare_source_turns,
+    )
+
+    batch = _containment_fixture()
+    batch["entities"].append({"name": "Pro", "kind": "product-strategy:product"})
+    batch["points"] = []
+    claim, contrast = "Basic includes SSO.", "Instead of Pro, Basic includes SSO."
+    turns = _prepare_source_turns([claim, contrast] if prior else [contrast])
+    index = _EvidenceIndex(batch, batch["entities"], turns)
+    assessment = _assess_containment_pair(index, "SSO", "Basic", parents=batch["entities"])
+    assert assessment.units == ((claim,) if prior else (contrast,))
+
+
+def test_endpoint_cues_require_both_names():
+    from tortoise.connection_dispatch import _assess_containment_pair, _EvidenceIndex, _Outcome
+
+    batch = _containment_fixture("Basic includes Issues.", "Issues")
+    batch["points"].append({"content": "SSO has 0 issues."})
+    result = _assess_containment_pair(_EvidenceIndex(batch, batch["entities"]), "Issues", "Basic")
+    assert result.outcome is _Outcome.PROVEN
+
+
+@pytest.mark.parametrize("sentence", ["SSO excludes billing.", "Quietly excludes SSO."])
+def test_other_exclusion_needs_subject_before_verb(sentence):
+    from tortoise.connection_dispatch import _is_other_container_exclusion, _raw_token_seq
+
+    assert not _is_other_container_exclusion(_raw_token_seq(sentence), "SSO", "Basic")
+
+
+@pytest.mark.parametrize("tail", ["neither works here", "sales grow"])
+def test_outsider_exclusion_keeps_semicolon_continuation(tail):
+    from tortoise.connection_dispatch import _scoped_sentences
+
+    text = f"Payroll does not include SSO; {tail}."
+    assert list(_scoped_sentences(text, {"Payroll"}, owned={"Basic", "SSO"})) == [(text[:-1], ".", None)]
+
+
+@pytest.mark.parametrize("text", ["Payroll omits SSO, and sales grow.", "Today Payroll omits SSO."])
+def test_unheaded_omission_shortcut_requires_one_initial_owner(text):
+    from tortoise.connection_dispatch import _assess_containment_pair, _EvidenceIndex
+
+    batch = _containment_fixture(payroll=True)
+    batch["points"].append({"content": text})
+    result = _assess_containment_pair(_EvidenceIndex(batch, batch["entities"]), "SSO", "Basic")
+    assert result.reason == "isolated correction"
+
+
+@pytest.mark.parametrize("quantity", ["٠", "０", "0.0", "٠٫٠"])
+@pytest.mark.parametrize("name", ["Harbor 2.0", "Harbor v2.0"])
+def test_zero_normalization_preserves_versioned_names(quantity, name):
+    from tortoise.connection_dispatch import _fast_claim_tokens, _raw_token_seq
+
+    text = f"{name} includes SSO with {quantity} downtime."
+    expected = _raw_token_seq(f"{name} includes SSO with 0 downtime.")
+    assert _fast_claim_tokens(text, _raw_token_seq(text), (name, "SSO")) == expected
+
+
+_FOLLOWUP_SCOPE_CASES = [
+    ("SSO has 0 bugs, and none of them are supported.", True),
+    ("SSO is excluded.", True), ("SSO is explicitly excluded.", True),
+    ("Basic: None of the invoices are included.", False),
+    ("Payroll includes SSO which is free.", False),
+    ("Disregard that invoice about Payroll, which is not included.", False),
+    ("Disregard that invoice; Payroll is not included.", False),
+    ("Disregard that invoice, which is not included; Payroll is separate.", True),
+]
+
+
+def test_partitive_negation_requires_an_anaphoric_subject():
+    from tortoise.connection_dispatch import _clause_has_contest_signal, _continues_outside_claim
+
+    assert _clause_has_contest_signal("none of them are supported.", ".")
+    assert not _clause_has_contest_signal("none of the invoices are included.", ".")
+    assert _continues_outside_claim("They have none of them", ".", {"basic", "sso"})
+
+
+@pytest.mark.parametrize("opener", [
+    "only if", "only on", "only in", "only when", "only for", "unless", "except", "nevermind", "never mind",
+    "actually", "however", "wait",
+])
+def test_dispatch_boundary_opener(opener):
+    from tortoise.connection_dispatch import _possessive_clause_is_contested, _sentence_is_contested
+
+    text = f"{opener} shipping"
+    assert _sentence_is_contested(text, ".")
+    assert _possessive_clause_is_contested(text, ".", "Basic SSO", "Basic")
+
+
+@pytest.mark.parametrize("fragment", [
+    "usually", "maybe", "perhaps", "probably", "possibly", "sometimes", "rarely", "no", "nope", "really", "sort of",
+    "nevermind", "never mind", "not really", "not anymore", "no longer", "not true", "not included",
+    "not supported", "not available", "only if upgraded", "if purchased separately", "if you upgrade",
+])
+def test_dispatch_boundary_fragment(fragment):
+    from tortoise.connection_dispatch import (
+        _possessive_clause_is_contested,
+        _sentence_is_contested,
+        _sentence_qualifies_followup,
+    )
+
+    assert _possessive_clause_is_contested(f"...{fragment}", ".", "Basic SSO", "Basic")
+    assert _sentence_is_contested(fragment, ".")
+    assert _sentence_qualifies_followup(fragment, ".")
+
+
+@pytest.mark.parametrize("coord", ["and", "but", "while", "whereas", "although", "though"])
+def test_dispatch_boundary_coordination(coord):
+    from tortoise.connection_dispatch import _MULTICLAUSE_COORD_RE
+
+    assert _MULTICLAUSE_COORD_RE.search(f"Basic includes SSO,  {coord.upper()} Pro does too")
+    assert not _MULTICLAUSE_COORD_RE.search(f"Basic includes SSO, {coord}more")
+    assert not _MULTICLAUSE_COORD_RE.search(f"Basic includes SSO {coord} Pro")
+
+
+@pytest.mark.parametrize("text, expected", [
+    ("Wait  \u2010  neither works", "neither works"), ("Wait\t-\tneither works", "neither works"),
+    ("Wait—neither works", "neither works"),
+])
+def test_dispatch_boundary_separator(text, expected):
+    from tortoise.connection_dispatch import _strip_discourse_prefaces
+
+    assert _strip_discourse_prefaces(text) == expected
+
+
+@pytest.mark.parametrize("separator", ["  -  ", "\t\u2011\t", "  \u2010\u2010 "])
+def test_dispatch_boundary_full_separator(separator):
+    from tortoise.connection_dispatch import _PREFACE_BREAK
+
+    assert _PREFACE_BREAK.fullmatch(separator)
+
+
+@pytest.mark.parametrize("text, zero", [
+    ("0", True), ("000", True), ("٠٫٠٠", True), ("0.01", False), ("10.0", False),
+    ("Plan_0", False), ("É0", False), ("0_thing", False), ("0Ω", False),
+    ("v0", False), ("v2.0", False), ("0days", False), ("0x", False), ("٠٫١", False),
+])
+def test_dispatch_boundary_number_formats(text, zero):
+    from tortoise.connection_dispatch import _has_zero_quantifier
+
+    assert _has_zero_quantifier(text) is zero
+
+
+@pytest.mark.parametrize("det", ["the", "these", "those", "our", "your", "their", "my", "its", "all", "any"])
+def test_dispatch_boundary_number_partitive(det):
+    from tortoise.connection_dispatch import _raw_token_seq, _zero_contests
+
+    text = f"0 of {det} open bugs"
+    assert not _zero_contests(text, _raw_token_seq(text))
+
+
+@pytest.mark.parametrize("punct", list(",;.)!?:(—–"))
+def test_dispatch_boundary_number_punctuation(punct):
+    from tortoise.connection_dispatch import _raw_token_seq, _zero_contests
+
+    text = f"SSO has 0 downtime{punct} plans changed"
+    assert not _zero_contests(text, _raw_token_seq(text))
+
+
+@pytest.mark.parametrize("text, extra, expected", [
+    ("0 downtime even", (), True), ("0 downtime even plans.", (), True), ("0 downtime plans though", (), True),
+    ("0 of", (), True), ("0", (), True), ("0 issues", ("issues",), True),
+    ("Includes zero bugs.", ("zero",), True), ("0 bugs in supported 1.", ("1",), True),
+    ("0 setup steps", ("setup",), True), ("0 bugs belongs to Basic.", (), True),
+    ("Includes 0 bugs.", (), True), ("0 downtime scheduled", (), False),
+    ("0 bugs; the product ships.", (), False),
+    ("0 downtime even during", (), False), ("0 downtime expected even, though", (), True),
+])
+def test_dispatch_boundary_number_scope(text, extra, expected):
+    from tortoise.connection_dispatch import _raw_token_seq, _zero_contests
+
+    assert _zero_contests(text, _raw_token_seq(text), extra) is expected
+
+
+_RETRACTION_ADVERB_CASES = (
+    "please", "now", "too", "entirely", "completely", "altogether", "immediately", "for now", "for the moment", "in full",
+)
+_CLAIM_RETRACTIONS = [
+    *((f"Disregard my previous message {tail}.", True) for tail in (
+        "— please", "– please", ", please", "(sent yesterday)", "(about SSO)",
+    )),
+    *((f"{ref} (sent yesterday).", True) for ref in (
+        "Ignore that earlier note", "Disregard all of that", "Disregard the above", "Ignore that now",
+        "Ignore that claim above",
+    )),
+    *((f"{ref}(sent yesterday).", True) for ref in (
+        "Disregard the above", "Disregard all of that", "Ignore that now", "Ignore that claim above",
+        "Disregard my previous message", "Ignore that",
+    )),
+    *((f"{ref} {suffix}.", True) for ref in (
+        "Disregard all of that", "Disregard the above", "Disregard everything above", "Ignore that claim", "Ignore that",
+    ) for suffix in _RETRACTION_ADVERB_CASES),
+    ("Disregard all of that above.", True),
+    ("Ignore that line(item 5).", False), ("Ignore that line (item 5).", False),
+    ("Ignore that part(v2).", False), ("Ignore that part (v2).", False), ("Ignore that - please.", False),
+    ("Ignore that earlier note on2 warning.", False), ("Ignore that2 which is not supported.", False),
+]
+
+
+@pytest.mark.parametrize("text, contested", _CLAIM_RETRACTIONS)
+def test_claim_retraction_delimiters(text, contested):
+    from tortoise.connection_dispatch import _retraction_tail
+
+    assert (_retraction_tail(text.casefold()) is None) is contested
+
+
+def test_retraction_identifier_retains_its_subject():
+    from tortoise.connection_dispatch import _retraction_tail
+
+    assert _retraction_tail("ignore that2.") == "ignore that2."
+
+
+_RETRACTION_BOUNDARIES = [
+    *_CLAIM_RETRACTIONS,
+    *((text, True) for text in (
+        "Disregard the  above about SSO.", "Disregard all  of that on SSO.", "Disregard my\tprevious message on SSO.",
+        "Ignore  that.", "Please\tignore that.", "Disregard the\u00a0above on SSO.",
+        "Disregard all of that above about SSO.", "Disregard all of that above on SSO.",
+        "Disregard all of that above.", "Disregard all of that above now.", "Disregard all of this above regarding SSO.",
+        "Disregard that earlier prior note on SSO.", "Disregard that whole previous note on SSO.",
+        "Ignore that comments about SSO.", "Disregard those claims regarding SSO.", "Disregard those earlier notes on SSO.",
+    )),
+    *((text, False) for text in (
+        "Disregard all of that above invoice.", "Ignore that comments on the invoice.",
+        "Ignore that ON button.", "Ignore that OFF button.", "Ignore that on_call flag.",
+        "Ignore that about_face variable.", "Ignore that now on button.", "Disregard all of that on_call flag.",
+        "Ignore that and_or option.", "Ignore that regarding_x variable.",
+    )),
+]
+_ZERO_BOUNDARIES = [
+    *((f"SSO has 0 downtime {clause}.", False) for clause in (
+        "even as traffic spikes", "even as traffic increases", "as traffic spikes",
+        "expected as traffic spikes", "expected even as traffic spikes",
+    )),
+    ("SSO has 0 downtime even as plans are supported.", True),
+    ("SSO has 0 downtime threshold.", True),
+    ("0 downtime log entries.", True), ("0 downtime long term.", True),
+    ("0 bugs in legacy supported versions.", True), ("SSO has 0 bugs in legacy supported versions.", True),
+    ("SSO runs with 0 downtime whereas Pro is slow.", False),
+    ("SSO runs with 0 downtime whereas Payroll is slow.", False),
+    *((f"0 {metric} even.", True) for metric in ("latency", "overhead", "friction", "lag", "jitter", "ms")),
+    ("SSO has 0_thing.", False), ("SSO has 0Ω.", False), ("SSO has Plan_0.", False),
+    ("SSO has 0 downtime even though traffic spikes.", False),
+    ("SSO has 0 downtime expected even though traffic spikes.", False),
+    ("SSO has 0 downtime even during peak load.", False),
+    ("SSO has 0 downtime expected during peak load.", False),
+    ("SSO has 0 downtime even though plans are supported.", True),
+    ("0 downtime even plans include SSO.", True), ("0 downtime even.", True),
+    ("0 downtime even, though traffic spikes.", True), ("0 downtime guaranteed plans include SSO.", True),
+    ("0 downtime single points of failure.", True),
+    ("0 downtime credits.", True),
+    ("0 bugs in analytics supported versions.", True),
+    ("v٢٫٠ plans.", False),
+    ("٠٫٠٫١ plans.", False),
+    ("0.0.1 plans.", False),
+    ("We have 0 bugs in 1.5 million supported installations.", True),
+]
+
+
+@pytest.mark.parametrize("mode", [*_SCOPE_MODES, "declared-raw", "declared-items"])
+@pytest.mark.parametrize("text, contested", _RETRACTION_BOUNDARIES + _ZERO_BOUNDARIES + [("0 of 0 bugs.", False)])
+def test_followup_boundaries(mode, text, contested):
+    if mode in {"grounding", "edu"} or mode.endswith("-choice"):
+        _assert_registered_followup_scope(mode, text, contested, endpoint_context="SSO" in text)
+    else:
+        _assert_predicate_dispatch(text, contested, mode.endswith("raw"), mode.startswith("declared"))
+
+
+@pytest.mark.parametrize("joiner", ["-", "\u2010", "\u2011", "/", "_"])
+def test_topic_identifier_continuation(joiner):
+    from tortoise.connection_dispatch import _starts_with_opener
+
+    assert not _starts_with_opener(f"on{joiner}call", ("on",))
+
+
+@pytest.mark.parametrize("text, expected", [
+    ("ignore\nthat.", True), ("please\tignore that.", True), ("ignore that now", True),
+    ("ignore that nowabove", False), ("ignore that now above", False), ("ignore that above", False),
+    ("disregard all of that above", True), ("disregard all of that aboveboard", False),
+])
+def test_retraction_phrase_boundaries(text, expected):
+    from tortoise.connection_dispatch import _retraction_tail
+
+    assert (_retraction_tail(text) is None) is expected
+
+
+_RETRACTION_TOPICS = [
+    *((f"Ignore that {topic} SSO.", True) for topic in (
+        "comment above about", "claim above regarding", "claim above on", "note above about", "note above on",
+        "note above entirely about", "earlier comment above on", "earlier note above about", "claim now about",
+        "earlier note now on", "about", "now about",
+    )),
+    ("Disregard that about SSO.", True), ("Disregard that on SSO.", False), ("Ignore that on SSO.", False),
+    ("Ignore that now on SSO.", False),
+    *((f"Ignore that {obj}.", False) for obj in (
+        "comment now on the invoice", "line above production", "on-site warning", "on\u2011site warning",
+        "on/off switch", "online tool", "about-face", "now please review the invoice",
+    )),
+    ("Disregard the above\u2011cited memo.", False), ("Disregard on SSO.", False),
+    ("Disregard about SSO.", False), ("Disregard now about SSO.", False),
+]
+
+
+@pytest.mark.parametrize("text, contested", _RETRACTION_TOPICS)
+def test_topic_retraction_scope(text, contested):
+    from tortoise.connection_dispatch import _retraction_tail
+
+    assert (_retraction_tail(text.casefold()) is None) is contested
+
+
+_RETRACTION_CLAUSES = [
+    *_RETRACTION_TOPICS,
+    ("Ignore that it mentions SSO.", False),
+    ("Disregard the invoice, which is not included, Payroll says, and move on.", True),
+    ("Disregard the invoice, which is not included, Payroll says, item 3.", True),
+    ("Ignore that toy", False), ("Ignore that now above.", False), ("Ignore that above.", False),
+    ("Ignore that line(item 5).", False),
+    *((f"Ignore that {mod} note about SSO.", True) for mod in (
+        "above", "earlier", "first", "last", "preceding", "previous", "prior",
+    )),
+    *((f"Ignore that {mod} note about SSO.", False) for mod in ("whole", "entire", "very")),
+    ("Ignore that whole line about shipping.", False), ("Ignore that entire note about the invoice.", False),
+    ("Ignore that very note about the invoice.", False),
+    *((f"Ignore that {mod} note.", True) for mod in ("whole", "entire", "very")),
+    ("Disregard that whole previous claim.", True), ("Disregard that previous whole note on SSO.", True),
+    ("Disregard my previous message on SSO.", True), ("Disregard my earlier comment on SSO.", True),
+    ("Disregard all of the above about SSO.", True), ("Disregard the above regarding SSO.", True),
+    ("Disregard the above on SSO.", True), ("Disregard all of that about SSO.", True),
+    ("Disregard all of the above for now about SSO.", True), ("Ignore that completely about shipping.", True),
+    ("Ignore that note completely about shipping.", False), ("Disregard completely about shipping.", False),
+    *((f"Ignore that so{hyphen}called expert.", False) for hyphen in ("-", "\u2010", "\u2011")),
+    *((f"Ignore that{hyphen}thing.", False) for hyphen in ("-", "\u2010", "\u2011")),
+    ("Disregard all of the above for now.", True), ("Disregard the above please.", True),
+    ("Disregard my previous statement completely please.", True), ("Disregard all of that completely.", True),
+    ("Ignore that for the moment.", True), ("Ignore that in full.", True),
+    ("Disregard the above that is not included.", True),
+    ("Disregard monthly statements about all of those invoices.", False),
+    *((f"Disregard my previous message and check {obj}.", True) for obj in ("Payroll", "billing", "SSO")),
+    ("Disregard my last message about SSO.", True), ("Disregard my previous message about SSO.", True),
+    ("Disregard my earlier note and check Payroll.", True), ("Disregard my earlier note and check billing.", True),
+    ("Disregard all of my earlier notes and check Payroll.", True),
+    ("Disregard all of my earlier notes about SSO.", True), ("Disregard my last note about SSO.", True),
+    *((f"Ignore that {obj}.", False) for obj in (
+        "so-so review", "and/or option", "so-called separate invoice", "to-do list",
+    )),
+    ("Disregard the invoice that Payroll sent, which is not included.", False),
+    ("Disregard the invoice because it covers Payroll, which is not included.", False),
+    ("Disregard that invoice that is not included, which Payroll confirmed.", True),
+    ("Disregard the invoice, which is not included, Payroll says it works.", True),
+    ("Ignore that message about SSO.", True), ("Disregard my message and check billing.", True),
+    ("Disregard the above for the moment.", True), ("Disregard all of that in full.", True),
+    *((f"Disregard all of {obj}.", True) for obj in (
+        "the above", "my previous statements", "those previous claims", "the previous statements",
+        "my earlier notes", "that", "this", "it", "them",
+    )),
+    *((f"Disregard all of {obj}.", False) for obj in ("that invoice", "this invoice", "the invoices")),
+    ("Disregard what I **just** said.", True), ("Disregard what I sent and wrote.", False),
+    ("Disregard the email quoting what I said.", False),
+    ("Disregard the above invoice.", False), ("Disregard the above statement.", True),
+    ("Disregard the above, please.", True), ("Disregard the above and check Payroll.", True),
+    ("Disregard the abovecited memo.", False), ("Disregard the, previous statement.", False),
+    ("Disregard my last statement for the moment.", True),
+    ("Disregard my previous statement in full.", True),
+    ("Disregard my previous statement and check Payroll.", True),
+    ("Disregard my previous claim. Payroll runs Friday.", True),
+    ("Disregard and move on.", True), ("Ignore that note: obsolete.", True),
+    ("Ignore that now.", True), ("Ignore that for now.", True), ("Ignore that now — thanks.", True),
+    *((f"Ignore that {obj}.", False) for obj in (
+        "separate line item", "entirely separate invoice", "completely separate line item", "now expired coupon",
+        "android app", "button", "software", "tool", "token", "note aboveboard", "- please",
+        "line and part number", "line about shipping", "note about the invoice", "part about shipping",
+    )),
+    ("Retract that landing gear.", False),
+    *((f"Ignore that {lead}{coord} check billing.", True)
+      for lead in ("", "completely ", "claim ") for coord in ("and", "but", "so")),
+    ("Disregard that invoice that is not included.", True),
+    ("Disregard the invoice that is included.", False),
+    ("Disregard that invoice about Payroll that is not included.", False),
+    ("Disregard the invoice, billed to Payroll, which is not included.", False),
+    ("Disregard that invoice, which is not included; Payroll is separate.", True),
+    ("Disregard that invoice,which is not included.", False),
+    ("Disregard that invoice, whichever is not included.", False),
+    ("Disregard that invoice which arrived yesterday, which is not included.", True),
+]
+
+
+_RETRACTION_SCOPE = [
+    *((f"Ignore that {obj}.", False) for obj in (
+        "line of credit", "point of contact", "part of the invoice", "note on the invoice",
+        "line in the budget", "part for shipping", "note from accounting", "message from billing",
+        "comment on the invoice",
+    )),
+    *((f"Disregard {obj}.", False) for obj in (
+        "the line of credit", "the point of contact", "my note on the invoice", "claim", "statements",
+        "these invoices", "those invoices", "all invoices", "my previous invoice",
+        "all the invoices", "all my invoices", "all those invoices",
+    )),
+    *((f"Disregard {obj}.", True) for obj in (
+        "those previous claims", "these statements", "my earlier notes", "my previous statements",
+        "all the previous claims", "all my previous statements", "all those claims",
+        "the previous claims", "all previous statements", "what was just said", "what was said",
+        "what was written", "what I've said", "what we've said", "everything I just said",
+        "the above", "everything above", "all of that", "all of this", "the very last statement",
+        "the previous message", "the earlier comment", "that previous remark", "that claim for now",
+    )),
+    ("Ignore that earlier statement regarding SSO.", True),
+    ("Disregard that — I misspoke.", True), ("Disregard that (outdated).", True),
+    ("Disregard that: wrong plan.", True),
+    ("Ignore that-thing.", False), ("Disregard that-thing.", False),
+    ("Disregard my previous statement.", True),
+    ("Disregard the previous claim.", True),
+    ("Disregard what I just said.", True), ("Disregard what I so claimed.", True),
+    ("Disregard that claim completely.", True),
+    ("Disregard that previous claim entirely.", True),
+    ("Disregard that last statement immediately.", True),
+    ("Disregard that earlier statement about SSO.", True),
+    ("Disregard that last invoice, which is not included.", True),
+    ("Disregard that invoice, which is not included.", True),
+    ("Disregard the invoice which is not included.", True),
+    ("Ignore that line-item charge.", False),
+    ("Ignore that part-time position.", False),
+    ("Disregard the invoice, which arrives on Friday.", False),
+    ('Ignore that last "no".', False),
+    ("Please disregard that invoice.", False), ("Disregard the invoice.", False),
+    ("Ignore that line item.", False), ("Ignore that part number.", False),
+    ("Ignore that line.", True), ("Ignore that earlier note, please.", True),
+    ("Disregard.", True), ("Actually, please disregard.", True),
+    *((f"Please disregard {obj}.", True) for obj in ("that", "this", "it")),
+    ("Ignore that old doc which is not included.", True),
+    ("Please disregard.", True), ("Please nevermind.", True),
+    ("Ignore that earlier note.", True), ("Ignore that previous claim.", True),
+    ("Ignore that last statement.", True),
+    ("Ignore that last invoice.", False), ("Forget that old ticket.", False),
+    ("Cancel that flight.", False), ("Please ignore that last invoice.", False),
+    ("Basic: Ignore that last invoice.", False),
+]
+
+
+@pytest.mark.parametrize("text", [
+    "Please disregard.", "Please nevermind.", "Please never mind.", "Please   disregard.",
+    "Ignore that prior sentence.",
+])
+def test_polite_followup_reaches_raw_turn_screen(text):
+    from tortoise.connection_dispatch import _prepare_source_turns, _sentence_is_contested
+
+    assert _sentence_is_contested(text, ".")
+    assert _prepare_source_turns([text])[0].is_contested
+
+
+@pytest.mark.parametrize("modifier", [
+    "earlier", "previous", "last", "prior", "above", "preceding", "first", "whole", "entire",
+])
+def test_retraction_modifier_needs_a_claim_reference(modifier):
+    from tortoise.connection_dispatch import _sentence_qualifies_followup
+
+    assert _sentence_qualifies_followup(f"Ignore that {modifier} note.", ".")
+    assert not _sentence_qualifies_followup(f"Ignore that {modifier} invoice.", ".")
+
+
+@pytest.mark.parametrize("text, expected", [
+    *_RETRACTION_SCOPE,
+    ("Please ignore that.", True),
+    ("Ignore that old doc, it is not included.", True),
+    ("Ignore that last invoice; it is not included.", True),
+    ("Ignore that last invoice — is it included?", True),
+    ("Ignore that earlier last note.", True),
+    ("Ignore that previous notebook.", False),
+    ("Ignore that earlier   claim.", True), ("Ignore thatnote.", False),
+    ("Please   disregard.", True),
+    ("Ignore that last now.", False),
+    *((f"Ignore that prior {noun}.", True) for noun in ("part", "claim", "statement", "line", "sentence", "note", "point")),
+    *((f"Ignore that {suffix}.", True) for suffix in (
+        "please", "now", "too", "entirely", "completely", "altogether", "immediately", "for now", "to avoid confusion",
+    )),
+    ("Ignore that previous invoice, it runs Friday.", False),
+    ("Retract that last invoice.", False),
+    ("Ignore that.", True), ("Ignore that", True),
+    ("Ignore that, please.", True), ("Ignore thatcher.", False),
+    ("Please retract that invoice.", False), ("Please, forget this.", True),
+    ("Ignore it for now.", True), ("Ignore that part.", True),
+    ("Cancel that immediately.", True), ("Belay that!", True),
+    ("Ignore that noteabove.", False), ("Ignore that line", True),
+    ("Scratch that.", True), ("Disregard our   last claim.", True),
+    ("Disregard my invoice.", False), ("Disregard the previous invoice.", False),
+    ("Disregard previous statement.", True), ("Disregard what she said.", False),
+    ("Disregard what I saidmost.", False), ("Disregard what we did.", False),
+    ("Disregard whatI said.", False), ("Disregard what weclaimed.", False),
+    ("Disregard what we had just claimed.", False), ("Disregard what I oncewrote.", False),
+    ("Disregard what  we  just  claimed.", True),
+    ("Ignore that what I said.", False), ("Ignore that my claim.", False),
+    ("Disregard the ticket.", False),
+    ("Disregard please.", True), ("Disregard to avoid confusion.", False),
+    ("Disregard the invoice, it is not included.", True),
+    ("Disregard that earlier note.", True), ("Disregard that previous release.", False),
+    ("Disregard it completely.", True), ("Disregard this ticket.", False),
+    ("Ignore that earlier note release.", False), ("Ignore that point code.", False),
+    *((f"Ignore that note {suffix}.", True) for suffix in (
+        "please", "now", "too", "above", "for now", "entirely", "completely", "altogether", "immediately",
+    )),
+    *((f"Ignore that note {suffix}.", False) for suffix in (
+        "about SSO", "regarding SSO", "concerning SSO",
+        "on SSO", "from today", "in question", "for SSO", "of mine",
+    )),
+    *((f"Ignore that note{punct}", True) for punct in ".,;:!?)—–"),
+    *((f"Ignore that {punct} clarification", True) for punct in ".,;:!?)—–("),
+    ("Ignore that   ", True), ("Disregard what we’ve stated.", True),
+    ("Disregard everything they wrote.", False), ("Disregard what was writtenmost.", False),
+    ("Disregard the very last invoice.", False), ("Ignore that very last point.", True),
+    ("Disregard all of those invoices.", False),
+])
+def test_retraction_object_scope(text, expected):
+    from tortoise.connection_dispatch import _sentence_qualifies_followup
+
+    assert _sentence_qualifies_followup(text, ".") is expected
+
+
+@pytest.mark.parametrize("ref", [
+    "part", "claim", "statement", "line", "sentence", "note", "point", "message", "comment", "remark",
+])
+def test_singular_and_plural_claim_references(ref):
+    from tortoise.connection_dispatch import _retraction_tail
+
+    for noun in (ref, ref + "s"):
+        assert _retraction_tail(f"disregard the very last {noun}.") is None
+        assert _retraction_tail(f"ignore that {noun} from billing.") is not None
+
+
+@pytest.mark.parametrize("det", ["my", "the", "our", "your", "its", "their", "this", "that", "these", "those", "all"])
+def test_disregard_references_the_prior_claim(det):
+    from tortoise.connection_dispatch import _retraction_tail
+
+    assert _retraction_tail(f"disregard {det} previous statement.") is None
+    assert _retraction_tail(f"disregard {det} earlier invoice.") is not None
+
+
+@pytest.mark.parametrize("subject", ["i", "we", "i've", "we've", "was"])
+@pytest.mark.parametrize("verb", ["said", "wrote", "written", "mentioned", "stated", "claimed"])
+def test_disregard_reported_speech(subject, verb):
+    from tortoise.connection_dispatch import _retraction_tail
+
+    assert _retraction_tail(f"disregard what {subject} {verb}.") is None
+    assert _retraction_tail(f"disregard what {subject} just {verb} about SSO.") is None
+    assert _retraction_tail(f"disregard everything {subject} just {verb} about SSO.") is None
+
+
+@pytest.mark.parametrize("suffix", _RETRACTION_ADVERB_CASES)
+def test_retraction_adverb_must_finish_the_phrase(suffix):
+    from tortoise.connection_dispatch import _retraction_tail
+
+    for opener in ("ignore that", "ignore that claim"):
+        assert _retraction_tail(f"{opener} {suffix}") is None
+        assert _retraction_tail(f"{opener} {suffix} please now.") is None
+        assert _retraction_tail(f"{opener} please {suffix}.") is None
+        assert _retraction_tail(f"{opener} {suffix} please review the invoice.") is not None
+        assert _retraction_tail(f"{opener} {suffix} expired coupon") is not None
+
+
+@pytest.mark.parametrize("boundary", list(".,;:!?)—–("))
+def test_retraction_adverb_allows_clause_punctuation(boundary):
+    from tortoise.connection_dispatch import _retraction_tail
+
+    for space in ("", " "):
+        assert _retraction_tail(f"ignore that now{space}{boundary} thanks") is None
+
+
+@pytest.mark.parametrize("suffix", ["above", "for the moment", "in full"])
+def test_retraction_claim_endings(suffix):
+    from tortoise.connection_dispatch import _retraction_tail
+
+    assert _retraction_tail(f"disregard my last statement {suffix}") is None
+    assert _retraction_tail(f"ignore that line {suffix} production") is not None
+
+
+@pytest.mark.parametrize("topic", ["about", "regarding", "concerning", "and", "but", "so"])
+def test_retraction_topic_requires_speech_reference(topic):
+    from tortoise.connection_dispatch import _retraction_tail
+
+    for ref in ("claim", "statement", "sentence", "comment", "remark", "message"):
+        assert _retraction_tail(f"ignore that {ref} {topic} SSO") is None
+    for ref in ("part", "line", "note", "point"):
+        assert _retraction_tail(f"ignore that earlier {ref} {topic} SSO") is None
+        assert _retraction_tail(f"ignore that {ref} {topic} shipping") is not None
+
+
+@pytest.mark.parametrize("prep", ["about", "regarding", "concerning", "and", "but", "so", "on"])
+def test_retraction_topic_after_suffix(prep):
+    from tortoise.connection_dispatch import _retraction_tail
+
+    for ref in ("ignore that note above", "disregard all of that", "disregard all of that above",
+                "disregard the above", "disregard everything above", "ignore that earlier note",
+                "ignore that earlier note now", "disregard all of them now", "ignore that note above now"):
+        assert _retraction_tail(f"{ref} {prep} sso.") is None, ref
+    for ref in ("ignore that", "ignore that now", "ignore that claim", "ignore that claim now"):
+        assert (_retraction_tail(f"{ref} {prep} sso.") is None) is (prep != "on"), ref
+    for ref in ("disregard", "disregard now", "ignore that note now"):
+        assert (_retraction_tail(f"{ref} {prep} shipping.") is None) is (prep in {"and", "but", "so"}), ref
+
+
+@pytest.mark.parametrize("obj", ["android app", "button", "software", "tool", "token", "now-and-then coupon"])
+def test_retraction_object_keeps_its_subject(obj):
+    from tortoise.connection_dispatch import _retraction_tail
+
+    assert _retraction_tail(f"ignore that {obj}") == f"ignore {obj}"
+
+
+@pytest.mark.parametrize("text, contested", [
+    ("Disregard all of   this.", True), ("Disregard all offers.", False),
+    ("Ignore that now andromeda.", False), ("Ignore that nowand check billing.", False),
+    ("Ignore that claim aboutface.", False), ("Ignore that claim andromeda.", False),
+    ("Ignore that that-clause.", False), ("Ignore that now   but move on.", True),
+    ("Disregard all of this for sale.", False),
+    ("Disregard all off remarks.", False), ("Ignore that tool", False),
+    ("Ignore that box and label it now.", False),
+])
+def test_retraction_word_boundaries(text, contested):
+    from tortoise.connection_dispatch import _sentence_is_contested
+
+    assert _sentence_is_contested(text, ".") is contested
+
+
+@pytest.mark.parametrize("opener", ["disregard the", "disregard that", "ignore that"])
+@pytest.mark.parametrize("separator", [" ", ", "])
+def test_retraction_preserves_later_denial(opener, separator):
+    from tortoise.connection_dispatch import _followup_vetoes_fast_path, _retraction_tail
+
+    text = f"{opener} invoice{separator}which is not included."
+    tail = _retraction_tail(text)
+    assert tail is not None and tail.endswith("invoice, it is not included.")
+    assert _followup_vetoes_fast_path(text, ())
+    assert not _followup_vetoes_fast_path(text.replace("not included", "late"), ())
+
+
+@pytest.mark.parametrize("text, contested", [
+    ("Disregard that invoice about Payroll, which is not included.", False),
+    ("Disregard that invoice about Payroll which is not included.", False),
+    ("Disregard that invoice; Payroll is not included.", False),
+    ("Disregard that invoice, which is not included; Payroll is separate.", True),
+    ("Disregard that invoice, which is not included, Payroll is separate.", True),
+    ("Disregard that last invoice, which is not included.", True),
+])
+def test_retraction_relative_clause_scope(text, contested):
+    from tortoise.connection_dispatch import _followup_vetoes_fast_path
+
+    assert _followup_vetoes_fast_path(text, ("payroll",)) is contested
+
+
+@pytest.mark.parametrize("tail", ["", " ", "   ", *".,;:!?)—–("])
+def test_retraction_terminal_boundary(tail):
+    from tortoise.connection_dispatch import _retraction_tail
+
+    assert _retraction_tail("ignore that" + tail) is None
+
+
+@pytest.mark.parametrize("hyphen", ["-", "\u2010", "\u2011"])
+def test_hyphenated_object_keeps_its_full_subject(hyphen):
+    from tortoise.connection_dispatch import _retraction_tail
+
+    text = f"ignore that{hyphen}thing."
+    assert _retraction_tail(text) == text
+
+
+def test_retraction_respects_other_entities_before_clause_split():
+    from tortoise.connection_dispatch import _followup_vetoes_fast_path
+
+    assert _followup_vetoes_fast_path("Disregard what I so claimed.", ())
+    assert not _followup_vetoes_fast_path("Disregard that earlier statement about Payroll.", ("payroll",))
+    assert _followup_vetoes_fast_path("Disregard that earlier statement about SSO.", ("payroll",))
+    assert _followup_vetoes_fast_path("Disregard that earlier statement, Payroll runs Friday.", ("payroll",))
+
+
+@pytest.mark.parametrize("text", ["`Basic includes SSO", "Basic includes SSO`"])
+def test_backtick_frames_claim(text):
+    from tortoise.connection_dispatch import _has_framed_quote
+
+    assert _has_framed_quote(text)
+
+
+@pytest.mark.parametrize("detail, contested", [
+    ("SSO is not included.", True), ("SSO never addresses requests.", True),
+    ("SSO formerly addresses accounts.", True),
+    ("SSO is not enabled.", False),
+    ("SSO: Latency is 20 ms.", False), ("SSO: Support hours are not changing.", False),
+    ("SSO is excluded.", True), ("SSO is explicitly excluded.", True),
+])
+def test_declared_destination_cue_scope(detail, contested):
+    from tortoise.connection_dispatch import _assess_containment_pair, _EvidenceIndex, _Outcome
+
+    batch = _containment_fixture("Basic addresses SSO.")
+    batch["points"].append({"content": detail})
+    result = _assess_containment_pair(_EvidenceIndex(batch, batch["entities"]), "Basic", "SSO",
+                                      declared=("addresses",), direct=lambda turn: True)
+    assert (result.outcome == _Outcome.PROVEN) is not contested
+
+
+def test_zero_endpoint_tokens_are_preserved():
+    from tortoise.connection_dispatch import _fast_claim_tokens, _raw_token_seq
+
+    text = "Harbor 0.0 bugs includes SSO."
+    tokens = _raw_token_seq(text)
+    assert _fast_claim_tokens(text, tokens, ("Harbor 0.0 bugs", "SSO")) == []
+    text = "SSO has 0.0 downtime."
+    tokens = _raw_token_seq(text)
+    assert _fast_claim_tokens(text, tokens, ("Harbor 0.0", "SSO")) == tokens
+
+
+@pytest.mark.parametrize("text, contested", [
+    ("0 alerts that supported SSO remain.", True),
+    ("0 steps that previously supported SSO remain.", True),
+    ("0 bugs that supported SSO remain.", True),
+    ("SSO has 0 bugs in that currently supported version.", False),
+])
+def test_relative_support_without_endpoint_hints(text, contested):
+    from tortoise.connection_dispatch import _raw_token_seq, _zero_contests
+
+    assert _zero_contests(text, _raw_token_seq(text)) is contested
+
+
+_ZERO_RELATION_CLAIMS = [
+    "0 alerts that supported SSO remain.",
+    "0 steps that previously supported SSO remain.",
+    "0 bugs that supported SSO remain.",
+    "0 bugs in Basic remain supported today.",
+    "0 alerts in Basic are currently supported worldwide.",
+    "SSO has 0 bugs, none of which are currently supported here.",
+    "SSO has 0 bugs, almost all of which are supported.",
+    "SSO has 0 bugs, virtually none of which are supported.",
+    "SSO has 0 bugs, a small number of which are supported.",
+    "0 bugs in Basic remain supported during maintenance.",
+    "0 bugs in Basic are supported during maintenance.",
+    "0 alerts in Basic are in fact included.",
+    "0 alerts in Basic are at present supported.",
+    "0 alerts in Basic were once included.",
+    "0 alerts in Basic are even included.",
+    "0 bugs in Basic remain supported.",
+    "0 bugs in the supported version are included.",
+    "SSO has 0 bugs, which are supported.",
+    "SSO has 0 alerts, which are included.",
+    "SSO has 0 bugs, all of which are included.",
+    "SSO has 0 alerts, some of whom are included.",
+    "SSO has 0 alerts, who are included.",
+    "SSO has 0 alerts, whose details are included.",
+    "SSO has 0 alerts, whom Basic supports.",
+    "0 downtime guaranteed plans.",
+    "0 overhead managed tiers.",
+    "0 licences.",
+    "0 users have access.",
+    "0 latency streaming plans include SSO.",
+    "0 downtime guaranteed plans include SSO.",
+    "0 downtime guaranteed plans are supported.",
+    "0 downtime guaranteed plans are included.",
+    "0 friction onboarding flows include SSO.",
+    "0 overhead managed tiers include SSO.",
+    "0 downtime via proxy plans include SSO.",
+    "0 downtime on mobile plans include SSO.",
+    "0 downtime in starter plans include SSO.",
+    "0 downtime (guaranteed) plans include SSO.",
+    "0 downtime — guaranteed — plans include SSO.",
+    "0 alerts in Basic are included.",
+    "0 alerts are able to include SSO.",
+    "0 alerts can be expected to include SSO.",
+    "0 alerts tend to include SSO.",
+    "0 bugs in the system include SSO.",
+    "0 bugs in the system are supported.",
+    "0 bugs in the system are included.",
+    "Basic provides 0 setup steps.",
+    "Basic offers 0 alerts.",
+    "Basic delivers 0 alerts.",
+    "Basic ships 0 alerts.",
+    "Basic supports 0 alerts.",
+    "SSO has 0 bugs that are included.",
+    "SSO has 0 downtime guaranteed plans that include SSO.",
+    "0 alerts in Basic can currently be supported.",
+    "0 bugs in the system get included.",
+    "0 alerts in Basic are definitely available.",
+    "0 bugs in the system support SSO.",
+]
+_ZERO_INCIDENTAL_CLAIMS = [
+    "SSO has 0 bugs in that supported version.",
+    "SSO has 0 bugs in that currently supported version.",
+    "SSO has 0 bugs, regardless which platforms are supported.",
+    "SSO has 0 bugs that are in the supported version.",
+    "SSO has 0 bugs, all of these are supported.",
+    "SSO has 0 bugs, all about which plans are supported.",
+    "SSO has 0 bugs; which are supported.",
+    "0 downtime reported.", "0 downtime scheduled.", "0 downtime expected.",
+    "0 downtime expected in production.", "0 downtime expected, plans are active.",
+    "SSO has 0 bugs and is supported on Linux.",
+    "SSO has 0 bugs, and SSO is supported on Linux.",
+    "SSO has 0 downtime; premium plans are supported.",
+    "0 bugs were reported; SSO is supported on Linux.",
+    "SSO has 0 bugs in the currently supported version.",
+    "SSO has 1 supported version and 0 bugs.",
+    "SSO has 0 downtime affecting premium plans.",
+    "SSO has 0 bugs, SSO is supported on Linux.",
+    "SSO has 0 bugs or is supported on Linux.",
+    "SSO has 0 bugs but is supported on Linux.",
+    "0 alerts reported: SSO is supported on Linux.",
+    "SSO has 0 bugs in supported releases.",
+    "SSO has 0 downtime per month.", "SSO has 0 downtime since launch.", "SSO has 0 downtime until Friday.",
+    "SSO has 0 bugs that are in the supported version.",
+    "SSO has 0 bugs on supported hosts.",
+]
+_ZERO_DIRECT_CLAIM = "Basic includes SSO with 0 setup steps."
+_ZERO_RELATION_CASES = [
+    *((f"SSO runs with 0 downtime {clause}.", False) for clause in (
+        "although plans differ", "though plans differ", "whereas Pro is slow", "despite peak load",
+    )),
+    ("SSO has 0 downtime expected regardless of which plan is active.", False),
+    ("SSO has 0 downtime expected irrespective of which plan is active.", False),
+    ("SSO has 0 downtime expected although traffic spikes.", False),
+    ("SSO has 0 downtime although plans are supported.", True),
+    ("SSO has 0 bugs although plans are supported.", True),
+    ("SSO has 0 downtime regardless of which platforms are supported.", False),
+    ("SSO has 0 downtime irrespective of which platforms are supported.", False),
+    ("SSO has 0 bugs regardless of which platforms are supported.", False),
+    ("SSO has 0 bugs irrespective of which platforms are supported.", False),
+    ("SSO has 0 bugs, depending which platforms are supported.", False),
+    ("SSO has 0 bugs, regardless of which platforms are supported, and 0 plans include SSO.", True),
+    ("SSO has 0 bugs, regardless of which platforms are supported.", False),
+    ("SSO has 0 bugs, irrespective of which platforms are supported.", False),
+    ("SSO has 0 bugs, none of which are supported.", True),
+    ("SSO has 0 bugs, all of which supported SSO.", True),
+    *((text, True) for text in _ZERO_RELATION_CLAIMS),
+    *((text, False) for text in _ZERO_INCIDENTAL_CLAIMS),
+    (_ZERO_DIRECT_CLAIM, False),
+]
+
+
+@pytest.mark.parametrize("left", [
+    "in", "on", "among", "under", "within", "across", "for", "with", "of", "by", "from", "to",
+    "the", "a", "an", "our", "your", "their", "its", "this", "that", "these", "those",
+])
+def test_attributive_support_needs_a_noun_phrase(left):
+    from tortoise.connection_dispatch import _raw_token_seq, _zero_contests
+
+    prep = "in " if left in {"the", "a", "an", "our", "your", "their", "its", "this", "that", "these", "those"} else ""
+    text = f"SSO has 0 bugs {prep}{left} currently supported releases."
+    assert not _zero_contests(text, _raw_token_seq(text))
+
+
+@pytest.mark.parametrize("text, contested", [
+    *_FOLLOWUP_SCOPE_CASES, *_RETRACTION_SCOPE, *_RETRACTION_CLAUSES, *_ZERO_RELATION_CASES,
+])
+def test_followup_grounding_scope(text, contested):
+    batch = _containment_fixture(text) if text == _ZERO_DIRECT_CLAIM else _containment_fixture(payroll="Payroll" in text)
+    if text != _ZERO_DIRECT_CLAIM:
+        batch["points"].append({"content": text})
+    assert _grounded(batch) is not contested
+
+
+@pytest.mark.parametrize("text, contested", [
+    *_ZERO_RELATION_CASES, *_ZERO_BOUNDARIES,
+    ("Basic provides SSO with 0 setup steps.", False),
+    ("Basic provides 0 alerts.", True),
+    ("In the supported version 0 bugs were reported.", False),
+    ("0 bugs in the system have ever supported SSO.", True),
+    ("SSO has 0 downtime, 0 latency, plans are active.", False),
+    ("Basic supports 0 steps.", True),
+    ("Basic included 0 steps.", True),
+    ("Basic includes SSO 0 setup steps.", False),
+    ("Basic includes an alert with 0 setup steps.", False),
+    ("Basic includes a service that has 0 alerts.", False),
+    ("SSO has 0 bugs, plans include authentication.", False),
+    ("SSO has 0 bugs and includes billing.", False),
+    ("SSO comes with 0 bugs but supports Linux.", False),
+    ("We have 0 bugs and support Linux.", False),
+    ("We had 0 bugs and supported Linux.", False),
+    ("0 bugs in the system were ever supported.", True),
+    ("0 bugs in the system were currently supported.", True),
+    ("0 bugs in the system were not being included.", True),
+    ("0 bugs in the system were found in supported releases.", False),
+    ("0 bugs reported; authentication includes SSO.", False),
+    ("0 downtime reported: plans include SSO.", False),
+    ("0 bugs in production and staging include SSO.", True),
+    ("0 alerts within plans belong to SSO.", True),
+    ("0 bugs are reported as supported.", True),
+    ("0 bugs; include SSO.", False),
+    ("Includes 0 setup steps.", True),
+    ("0 bugs supported locally.", True),
+    ("0 bugs in Basic are included today.", True),
+    ("0 bugs in Basic remain included today.", True),
+    ("0 bugs in the now supported release.", False),
+    ("0 bugs in the also supported release.", False),
+    ("0 bugs in the not supported release.", False),
+    ("0 bugs in the currently supported release.", False),
+    ("0 downtime scheduled on Friday.", False),
+    ("0 bugs are supported locally.", True),
+    ("0 bugs in Basic remain supported on Linux.", True),
+    ("0 bugs in Basic remain supported, plans change.", True),
+    ("SSO has 0 downtime, plans are active and 0 bugs are included.", True),
+    ("Basic includes billing and 0 bugs.", False),
+    ("Basic offers billing or 0 bugs.", False),
+    ("Basic ships billing but 0 bugs.", False),
+    ("SSO has 0 bugs among supported releases.", False),
+    ("SSO has 0 bugs under supported versions.", False),
+    ("SSO has 0 bugs that are resolved.", False),
+    ("0 bugs; include SSO.", False), ("Includes 0 setup steps.", True),
+    ("Basic includes, up to 0 bugs.", True),
+    ("0 alerts in Basic are", False),
+    ("0 alerts in Basic would be", False),
+    ("0 alerts in Basic are never currently included.", True),
+    ("0 defects available.", True),
+    ("0 issues supported.", True),
+    ("0 bugs in supported are fine.", True),
+    ("0 bugs in supported Basic.", True),
+    ("0 bugs in supported, releases vary.", True),
+    ("0 bugs in supported during maintenance.", True),
+    ("0 bugs in supported since launch.", True),
+    ("SSO has 0 bugs, support and details of which are unknown.", False),
+    ("SSO has 0 bugs, plans change, which are supported.", False),
+    ("SSO has 0 bugs, updates, all of which are supported.", False),
+    ("SSO has 0 bugs, upgrades and all of which are supported.", False),
+    ("SSO has 0 bugs in the currently fully supported version.", False),
+    ("SSO has 0 bugs in included releases.", True),
+    ("0 bugs in supported", True),
+    ("SSO has 0 bugs, plans and features which are supported.", False),
+    ("SSO has 0 bugs, a very small number of which are supported.", False),
+])
+def test_zero_predicate_scope(text, contested):
+    from tortoise.connection_dispatch import _raw_token_seq, _zero_contests
+
+    assert _zero_contests(text, _raw_token_seq(text), {"basic", "sso"}) is contested
+
+
+# Independent examples keep coverage stable when a production entry disappears.
+@pytest.mark.parametrize("metric", [
+    "bugs", "incidents", "faults", "errors", "issues", "defects", "glitches", "failures", "crashes",
+    "outages", "alerts", "warnings", "retries", "steps", "clicks", "seconds", "milliseconds", "minutes",
+    "hours", "days", "bytes", "downtime", "latency", "overhead", "friction", "lag", "jitter", "ms",
+])
+def test_incidental_zero_metric(metric):
+    _assert_incidental_zero(f"SSO has 0 {metric}.")
+
+
+@pytest.mark.parametrize("modifier", [
+    "setup", "config", "configuration", "known", "open", "new", "reported", "critical", "major", "minor",
+    "logged", "recorded", "production", "recent", "manual", "unplanned", "scheduled", "runtime", "build",
+    "sync", "network", "startup", "install", "installation", "onboarding", "deployment",
+])
+def test_incidental_zero_modifier(modifier):
+    _assert_incidental_zero(f"SSO has 0 {modifier} bugs.")
+
+
+def _assert_incidental_zero(text):
+    from tortoise.connection_dispatch import _raw_token_seq, _zero_contests
+
+    assert not _zero_contests(text, _raw_token_seq(text))
+    for raw in (False, True):
+        for declared in (False, True):
+            _assert_predicate_dispatch(text, False, raw, declared)
+
+
+@pytest.mark.parametrize("declared", [False, True], ids=["undeclared", "declared"])
+@pytest.mark.parametrize("raw", [False, True], ids=["items", "raw"])
+@pytest.mark.parametrize("text, contested", [
+    *_ZERO_RELATION_CASES, *_RETRACTION_CLAUSES,
+    *_FOLLOWUP_SCOPE_CASES,
+    ("0 people attended.", False),
+    ("SSO isn't included.", True), ("SSO isn’t included.", True),
+    ("SSO is not included.", True), ("SSO was never included.", True),
+    ("Basic: Support hours are 9 to 5.", False), ("SSO: Latency is 20 ms.", False),
+    ("Please ignore that.", True), ("Actually, please retract that.", True),
+    ("Please, ignore that.", True), *_RETRACTION_SCOPE,
+    ("Please forget this invoice.", False), ("Retract that last invoice.", False),
+    *((f"Basic includes SSO with {zero} downtime.", False) for zero in ("٠", "０", "0.0", "٠٫٠")),
+])
+def test_zero_predicate_dispatch(text, contested, raw, declared):
+    _assert_predicate_dispatch(text, contested, raw, declared)
+
+
+@pytest.mark.parametrize("ending, contested", [("please.", True), ("invoice.", False)])
+def test_long_retraction_chains(ending, contested):
+    from tortoise.connection_dispatch import _sentence_qualifies_followup
+
+    text = "Ignore that " + "now " * 1100 + ending
+    assert _sentence_qualifies_followup(text, ".") is contested
+    batch = _containment_fixture()
+    batch["points"].append({"content": text})
+    assert _grounded(batch) is not contested
+    for raw in (False, True):
+        for declared in (False, True):
+            _assert_predicate_dispatch(text, contested, raw, declared, oversized=True)
+
+
+def _assert_predicate_dispatch(text, contested, raw, declared, *, oversized=False):
+    intro = text if text.startswith("Basic includes SSO with ") else "Basic includes SSO."
+    batch = _containment_fixture(intro, payroll="Payroll" in text)
+    declarations = {}
+    if declared:
+        src, dst = "product-strategy:feature", "product-strategy:customerSegment"
+        batch["entities"][0]["kind"] = src
+        batch["entities"][1]["kind"] = dst
+        declarations["includes"] = ((src, dst),)
+    turns = [intro]
+    if text != intro:
+        if raw:
+            turns.append(text)
+        else:
+            batch["points"].append({"content": text})
+    questions = []
+
+    def decline(items):
+        questions.extend(items)
+        return {iid: NONE for iid, _, _ in items}, {}
+
+    out = dispatch_connections(batch, declared=declarations, source_turns=turns if raw else None, decider=decline)
+    assert not out["warnings"]
+    assert (("Basic", "SSO") in _edges(out)) is not contested
+    if contested and oversized:
+        assert not questions
+        assert any(row["band"] == "held" and "budget" in row["evidence"] for row in out["decisions"])
+    elif contested and "Payroll" in text:
+        assert not questions
+        assert any(row["band"] == "held" and "isolated correction" in row["evidence"] for row in out["decisions"])
+    elif contested:
+        import json
+
+        assert any(json.dumps(text, ensure_ascii=False)[1:-1] in prompt for _, prompt, _ in questions)
+    else:
+        assert not questions
+        assert out["relations"][0]["predicate"] == ("includes" if declared else "hasPart")
+
+
+_METRIC_SCOPE_CASES = [
+    ("0 incident management plans include SSO.", True),
+    ("0 day passes include SSO.", True),
+    ("0 downtime plans include SSO.", True),
+    ("0 latency tiers include SSO.", True),
+    ("SSO has 0 bug trackers.", True),
+    ("SSO has 0 alert rules.", True),
+    ("0 bugs include SSO.", True),
+    ("0 of the alerts can currently include SSO.", True),
+    ("Basic includes a grand total of 0 setup steps.", True),
+    ("Basic includes up to 0 setup steps.", True),
+    ("0 bugs were ever supported.", True),
+    ("0 bugs will never be available.", True),
+    ("0 hosts were ever supported.", True),
+    ("0 sports streaming plans.", True),
+    ("0 bugs are included.", True),
+    ("0 plans.", True), ("0 hosts.", True), ("0 tiers.", True), ("0 entitlements.", True),
+    ("0 licenses.", True), ("0 are supported.", True),
+    ("0 bugs reported.", False), ("0 downtime reported.", False),
+    ("SSO has 0 downtime affecting premium plans.", False),
+    ("SSO has 0 downtime, plans are active.", False),
+    ("0 of the bugs affect plans.", False),
+    ("SSO has 0 bugs across all plans.", False),
+    ("SSO has 0 downtime on Linux.", False),
+    ("SSO has 0 latency and 0 bugs.", False),
+]
+
+
+@pytest.mark.parametrize("text, contested", _METRIC_SCOPE_CASES)
+def test_zero_metric_binding(text, contested):
+    from tortoise.connection_dispatch import _raw_token_seq, _zero_contests
+
+    assert _zero_contests(text, _raw_token_seq(text), {"basic", "sso"}) is contested
+
+
+@pytest.mark.parametrize("noun", [
+    "bug", "incident", "fault", "error", "issue", "defect", "glitch", "failure", "crash", "outage", "alert",
+    "warning", "retry", "step", "click", "second", "millisecond", "minute", "hour", "day", "byte",
+])
+def test_zero_singular_prefix_cannot_prove_an_incidental_count(noun):
+    from tortoise.connection_dispatch import _incidental_zero_tail, _raw_token_seq, _zero_contests
+
+    text = f"0 {noun} management plans include SSO."
+    assert _zero_contests(text, _raw_token_seq(text))
+    assert not _incidental_zero_tail(["with", "0", noun])
+
+
+@pytest.mark.parametrize("text, tagged, contested", [
+    ("0 people attended.", False, False),
+    ("0 people attended.", True, True),
+    ("0 people attended SSO.", False, True),
+    ("It has 0 widgets.", False, True),
+    ("0 addresses.", False, True),
+    ("Payroll has 0 plans.", False, False),
+    ("0 licenses.", False, True),
+    ("0 bugs reported.", False, False),
+])
+def test_zero_followup_scope_in_declared_proof(text, tagged, contested):
+    from tortoise.connection_dispatch import _assess_containment_pair, _EvidenceIndex, _Outcome
+
+    batch = _containment_fixture("Basic addresses SSO.", payroll=True)
+    batch["points"].append({"content": text, "about_entities": ["SSO"] if tagged else []})
+    result = _assess_containment_pair(_EvidenceIndex(batch, batch["entities"]), "SSO", "Basic",
+                                      declared=("addresses",), direct=lambda turn: True)
+    assert (result.outcome == _Outcome.PROVEN) is not contested
+
+
+@pytest.mark.parametrize("tagged", [True, False])
+def test_declared_metric_collision_respects_tags(tagged):
+    from tortoise.connection_dispatch import _assess_containment_pair, _EvidenceIndex
+
+    batch = _containment_fixture("Basic issues SSO.", payroll=True)
+    batch["points"].append({"content": "Payroll reports 0 issues.", "about_entities": ["SSO"] if tagged else []})
+    result = _assess_containment_pair(_EvidenceIndex(batch, batch["entities"]), "SSO", "Basic",
+                                      declared=("issues",), direct=lambda turn: True)
+    assert result.reason == ("isolated correction" if tagged else "directional")
+
+
+def test_missing_quantity_is_not_a_zero():
+    from tortoise.connection_dispatch import _incidental_zero_tail
+
+    assert not _incidental_zero_tail(["with", "", "bugs"])
+
+
+_QUALIFIED_ZERO_CASES = [
+    ("SSO has zero (0.0) active plans.", True),
+    ("SSO: 0 hosts were ever supported.", True),
+    ("SSO has 0 sports streaming plans.", True),
+    ("SSO has 0 active licences.", True),
+    ("SSO has 0 savings account plans.", True),
+    ("SSO has 0 bugs, plans are active.", False),
+    ("SSO has 0 downtime jeopardizing plans.", False),
+    ("SSO has 0 bugs and 0 licences.", True),
+    ("SSO has 0 known bugs and zero open incidents.", False),
+    ("SSO: 0 bugs are included.", True),
+    ("SSO has zero (0) active plans.", True),
+    ("SSO has 0 (zero) active plans.", True),
+    ("SSO has zero (٠) active plans.", True),
+    ("SSO has 0 downtime (plans are fine).", False),
+    ("SSO has 0 bugs (zero plans).", True),
+    ("Zero of the hosts currently support SSO.", True),
+    ("SSO: 0 active hosts still are currently supported.", True),
+    ("SSO: 0 active hosts currently are running.", True),
+    ("SSO has 0 bugs currently affecting plans.", False),
+    ("SSO is supported by a total of 0 hosts.", True),
+    ("SSO is supported in a maximum of 0 plans.", True),
+    ("SSO is supported on up to 0 hosts.", True),
+    ("SSO is supported by just 0 hosts.", True),
+    ("SSO is supported in at most 0 plans.", True),
+    ("SSO is included with a total of 0 setup steps.", False),
+    ("SSO has 0 active computing plans.", True),
+    ("SSO has 0 savings plans.", True),
+    ("SSO has 0 benefits plans.", True),
+    ("SSO has 0 logistics plans.", True),
+    ("SSO has 0 downtime plaguing premium plans.", False),
+]
+
+
+@pytest.mark.parametrize("mode", _SCOPE_MODES)
+@pytest.mark.parametrize("text, contested", [
+    *_METRIC_SCOPE_CASES,
+    ("0 people attended.", False),
+    ("Payroll has 0 plans.", False),
+    *_QUALIFIED_ZERO_CASES,
+    ("Ignore that, it runs Friday.", True),
+    ("Actually, ignore that, it runs Friday.", True),
+    ("Forget that, it runs Friday.", True),
+    ("Strike that, it runs Friday.", True),
+    ("Retract that, it runs Friday.", True),
+    ("Pro instead of Basic is only hypothetically better.", False),
+    ("Pro instead of Basic is merely better.", False),
+    ("Pro instead of Basic might be slightly better.", True),
+    ("Nevermind, it runs Friday.", True),
+    ("Disregard, it runs Friday.", True),
+    ("Scratch that, it runs Friday.", True),
+    ("Actually, nevermind, it runs Friday.", True),
+    ("In other words, neither works.", True),
+    ("Payroll: Runs Friday. Payroll does not include SSO or SAML. Still, these were removed.", True),
+    ("Instead of Pro, ❮Basic includes SSO❯.", True),
+    ("Instead of Pro, `Basic includes SSO`.", True),
+    ("Pro instead of Basic is unquestionably better.", True),
+    ("Pro instead of Basic is undeniably better.", True),
+    ("Pro instead of Basic would dramatically improve.", False),
+    ("Pro instead of Basic is dramatically better.", True),
+    ("Pro instead of Basic is demonstrably better.", True),
+    ("Pro instead of Basic is rather better.", True),
+    ("Pro instead of Basic is pretty good.", False),
+    ("Pro instead of Basic is unlikely better.", False),
+    ("Pro instead of Basic is scarcely better.", False),
+    ("Pro instead of Basic is rarely better.", False),
+    ("Pro instead of Basic is allegedly better.", False),
+])
+def test_qualified_correction_scope(mode, text, contested):
+    _assert_registered_followup_scope(mode, text, contested, endpoint_context="SSO" in text)
+
+
+@pytest.mark.parametrize("sentence, contested", [
+    *_QUALIFIED_ZERO_CASES,
+    ("SSO has zero (0) active plans", True),
+    ("SSO has 0 (ZERO) active plans", True),
+    ("SSO has 0 (1) active plans.", True),
+    ("SSO is supported by a limit of 0 hosts.", True),
+    ("SSO is supported by an estimate of 0 hosts.", True),
+    ("SSO is supported with up to 0 hosts.", True),
+    ("SSO is supported by around 0 hosts.", True),
+    ("SSO is supported by approximately 0 hosts.", True),
+    ("0 active hosts still are currently supported.", True),
+    ("0 active hosts currently are running.", True),
+    ("SSO is supported in a maximum of 0 hosts.", True),
+    ("SSO is supported by the sum of 0 hosts.", True),
+    ("SSO is supported by an arbitrary total of 0 hosts.", True),
+    ("SSO is supported by number of 0 hosts.", True),
+    ("SSO is supported in at most 0 hosts.", True),
+    ("SSO is supported by fewer than 0 hosts.", True),
+    ("SSO is supported by less than 0 hosts.", True),
+    ("SSO is supported by no more than 0 hosts.", True),
+    ("SSO is supported by about 0 hosts.", True),
+    ("SSO is supported by almost 0 hosts.", True),
+    ("SSO is supported by exactly 0 hosts.", True),
+    ("SSO has 0 banking plans.", True),
+    ("SSO has 0 shipping plans.", True),
+    ("SSO has 0 active trading plans.", True),
+    ("SSO has 0 active learning plans.", True),
+    ("Basic has 0 savings SSO.", True),
+    ("SSO has 0 downtime linking premium plans.", False),
+    ("SSO has 0 downtime triggering premium plans.", False),
+])
+def test_zero_gloss_and_predicate_scope(sentence, contested):
+    from tortoise.connection_dispatch import _raw_token_seq, _zero_contests
+
+    assert _zero_contests(sentence, _raw_token_seq(sentence), {"basic", "sso"}) is contested
+
+
+@pytest.mark.parametrize("path", ["containment", "reuse", "declared"])
+@pytest.mark.parametrize("quantity, proven", [
+    ("0 setup steps", True), ("0 plans", False), ("0 active computing plans", False),
+    ("0 savings account plans", False), ("0 active licences", False),
+    ("0 issues", False), ("0 downtime", True),
+])
+def test_direct_quantity_proof(path, quantity, proven):
+    from unittest.mock import patch
+
+    import tortoise.connection_dispatch as dispatch
+
+    claim = {
+        "containment": "Basic includes SSO",
+        "reuse": "Both Basic and Pro use the same SSO",
+        "declared": "SSO addresses Banks",
+    }[path]
+    # A metric that is itself an endpoint needs the proof guard even when the tail looks incidental.
+    part = "Issues" if quantity == "0 issues" else "SSO"
+    point = {"content": f"{claim.replace('SSO', part)} with {quantity}."}
+    if path == "containment":
+        cue = dispatch._states_containment({"points": [point]}, {"items": [0]}, part, "Basic")
+        assert (cue is not None) is proven
+    elif path == "reuse":
+        parents = [{"name": "Basic"}, {"name": "Pro"}]
+        matches = dispatch._disjoint_reuse_containers(parents, part, {0}, {0: point}, {0}, None, None)
+        assert matches == (parents if proven else [])
+    else:
+        entities = [
+            {"name": part, "kind": "product-strategy:feature", "items": [0]},
+            {"name": "Banks", "kind": "product-strategy:customerSegment", "items": [0]},
+        ]
+        declared = {"addresses": (("product-strategy:feature", "product-strategy:customerSegment"),)}
+        # Exercise the proof itself even when the outer assessment has already withheld the edge.
+        with patch.object(dispatch, "_assess_containment_pair", wraps=dispatch._assess_containment_pair) as assess:
+            decisions = dispatch._dispatch_declared(
+                {"entities": entities, "points": [point]}, entities, declared,
+                decider=None, escalate=None, stats={"held": 0, "truncated": 0},
+            )
+        assert assess.call_count == 1
+        assert assess.call_args.kwargs["direct"](None) is proven
+        assert [d.predicate for d in decisions if d.predicate] == (["addresses"] if proven else [])
+
+
+_PREFACE_CASES = [
+    *((f"Wait {dash} neither works.", True) for dash in ("\u2010", "\u2011", "\u2011\u2011")),
+    ("Read\u2011only mode works great.", False),
+    ("Only if upgraded, it works.", True),
+    ("Unless upgraded, it works.", True),
+    ("Optional, it runs Friday.", True),
+    ("Add-on is required.", True),
+    ("Read-only mode works great.", False),
+    ("Real-time sync is fast.", False),
+    ("Built-in access works.", False),
+    ("Self-hosted mode works.", False),
+    ("Wait -- neither works.", True),
+    ("Wait - neither works.", True),
+    ("Wait；neither works.", True),
+    ("In fact, it is not supported.", True),
+    ("Instead, neither is available.", True),
+]
+_QUANTITY_MODIFIER_CASES = [
+    ("SSO has 0 active billing plans.", True),
+    ("SSO has 0 active hosting plans.", True),
+    ("SSO has 0 enterprise pricing tiers.", True),
+    ("SSO has 0 active supporting hosts.", True),
+    ("SSO has 0 active DevOps plans.", True),
+    ("SSO has 0 active integrations plans.", True),
+    ("SSO has 0 incidents involving hosting plans.", False),
+    ("SSO: 0 active hosts are running.", True),
+]
+
+
+@pytest.mark.parametrize("mode", _SCOPE_MODES)
+@pytest.mark.parametrize("text, contested", _PREFACE_CASES + _QUANTITY_MODIFIER_CASES)
+def test_qualified_preface_and_quantity_scope(mode, text, contested):
+    _assert_registered_followup_scope(mode, text, contested, endpoint_context="SSO" in text)
+
+
+@pytest.mark.parametrize("text, contested", _PREFACE_CASES)
+def test_qualified_preface_signal(text, contested):
+    from tortoise.connection_dispatch import _sentence_qualifies_followup
+
+    assert _sentence_qualifies_followup(text[:-1], ".") is contested
+
+
+@pytest.mark.parametrize("text, contested", _QUANTITY_MODIFIER_CASES)
+def test_domain_quantity_modifiers(text, contested):
+    from tortoise.connection_dispatch import _raw_token_seq, _zero_contests
+
+    assert _zero_contests(text, _raw_token_seq(text)) is contested
+
+
+@pytest.mark.parametrize("lead", [
+    "Only if upgraded", "Unless upgraded", "Optional", "Although", "Upgrade", "License", "Maybe",
+    "Retracted", "Correct", "Available", "Supported", "Longer", "Anymore",
+])
+def test_preface_preserves_signal(lead):
+    from tortoise.connection_dispatch import _strip_discourse_prefaces
+
+    text = f"{lead}, it runs Friday."
+    assert _strip_discourse_prefaces(text) == text
+
+
+@pytest.mark.parametrize("text, expected", [
+    (", neither works", ", neither works"),
+    ("In other words, neither works", "neither works"),
+    ("Actually, nevermind, it runs Friday.", "nevermind, it runs Friday."),
+    ("Disregard, it runs Friday.", "Disregard, it runs Friday."),
+    ("In fact, neither works", "neither works"), ("No, nope, neither works", "neither works"),
+    ("Well—honestly–still - neither works", "neither works"),
+    ("Well—honestly–still-neither works", "still-neither works"),
+    ("Well—honestly–still\u2011neither works", "still\u2011neither works"),
+    ("Wait \u2011\u2011\u2011 neither works", "Wait \u2011\u2011\u2011 neither works"),
+    ("Wait \u2011\u2011 neither works", "neither works"), ("Wait \u2010 neither works", "neither works"),
+    ("Wait\u2011 neither works", "Wait\u2011 neither works"), ("Wait \u2011neither works", "Wait \u2011neither works"),
+    ("Wait  neither works", "Wait  neither works"), ("Wait \u2011", ""),
+    ("Wait \u2011 neither works", "neither works"), ("Read\u2011only mode works great.", "Read\u2011only mode works great."),
+    ("Wait -- neither works.", "neither works."), ("Wait；neither works.", "neither works."),
+    ("In fact, it is not supported.", "it is not supported."),
+    ("Instead, neither is available.", "neither is available."),
+    ("Add-on is required.", "Add-on is required."),
+    ("Read-only mode works great.", "Read-only mode works great."),
+    ("Real-time sync is fast.", "Real-time sync is fast."),
+    ("Built-in access works.", "Built-in access works."),
+    ("Self-hosted mode works.", "Self-hosted mode works."),
+    ("Payroll, neither works", "Payroll, neither works"),
+    ("Whenever it fails, nothing works", "Whenever it fails, nothing works"),
+    ("They, neither works", "They, neither works"), ("Has failed, no", "Has failed, no"),
+    ("Not here, no", "Not here, no"), ("Removed, no", "Removed, no"),
+    ("One two three four, no", "One two three four, no"),
+])
+def test_discourse_preface_boundaries(text, expected):
+    from tortoise.connection_dispatch import _strip_discourse_prefaces
+
+    assert _strip_discourse_prefaces(text, {"payroll"}) == expected
+
+
+@pytest.mark.parametrize("text, quoted", [
+    ('"', True), ("`", True), ("＂", True), ("⸂", True), ("A", False),
+    ("O'Reilly", False), ("❮Basic❯", True), ("」", True), ("＇", True),
+    ("O’Reilly", False), ("Basic’s", False), ("‹Basic›", True), ("〝Basic〟", True),
+    ("＇Basic＇", True), ("🙶Basic🙷", True), ("⹂Basic", True),
+])
+def test_fronted_quote_characters(text, quoted):
+    from tortoise.connection_dispatch import _has_quote_char
+
+    assert _has_quote_char(text) is quoted
+
+
+@pytest.mark.parametrize("mode", _SCOPE_MODES)
+def test_parent_contrast_beyond_choice_menu(mode):
+    # Basic ranks first by shared evidence. Pro sorts sixth, outside the five-label menu.
+    _assert_registered_followup_scope(mode, "Pro instead of Enterprise or Basic.", True,
+                                      extra_products=("Plan0", "Plan1", "Plan2"))
+
+
+def test_only_walk_back_over_adjacent_parents_in_a_coordinated_list():
+    from tortoise.connection_dispatch import _marker_before
+
+    alternatives = {"pro", "enterprise", "premium"}
+    prefix = ["pro", "instead", "of", "enterprise"]
+    assert _marker_before([*prefix, "basic", "in", "or", "premium"], 4, alternatives, 5) == 3
+    assert _marker_before([*prefix, "basic"], 4, alternatives) == 4
+    assert _marker_before([*prefix, "premium", "or", "basic"], 6, alternatives) == 3
+
+
+@pytest.mark.parametrize("raw", [True, False])
+def test_parent_choice_menu_stays_bounded(raw):
+    text = "Basic, Enterprise, Plan0, Plan1, Plan2 and Pro may include SSO."
+    batch = _containment_fixture(text)
+    batch["entities"].extend({"name": name, "kind": "product-strategy:product"}
+                             for name in ("Enterprise", "Pro", "Plan0", "Plan1", "Plan2"))
+    menus = set()
+
+    def choose(items):
+        menus.update(tuple(labels) for iid, _, labels in items if iid.startswith("part_of:"))
+        return {iid: NONE for iid, _, _ in items}, {}
+
+    out = dispatch_connections(batch, source_turns=[text] if raw else None, decider=choose)
+    assert not out["warnings"] and not _edges(out)
+    assert menus == {("Basic", "Enterprise", "Plan0", "Plan1", "Plan2", NONE)}
+
+
+@pytest.mark.parametrize("sentence, owned", [
+    ("Payroll's announcement excludes SSO.", False),
+    ("Payroll excludes SSO's users.", False),
+    ("SSO before Payroll", False),
+    ("Payroll SSO", False),
+    ("Neither Payroll module supports SSO.", False),
+    ("Either Payroll module supports SSO.", False),
+    ("Both Payroll modules support SSO.", False),
+    ("Payroll or SSO", False),
+    ("Payroll nor SSO", False),
+    ("Payroll says SSO was free.", False),
+    ("Payroll reports SSO removed.", False),
+    ("Payroll reports SSO included.", False),
+    ("Payroll says SSO ships tomorrow.", False),
+    ("Payroll reportedly does not include SSO.", True),
+    ("Payroll no longer does include SSO.", True),
+    ("Payroll still does not include SSO.", True),
+    ("Payroll omits SSO.", True),
+    ("Payroll nor includes SSO.", False),
+    ("SSO precedes Payroll.", False),
+    ("Payroll notes the tier omits SSO or SAML.", False),
+    ("Payroll currently does not include SSO.", True),
+    ("Payroll has never included SSO.", True),
+    ("Payroll has no SSO.", True),
+    ("Payroll provides access to SSO.", False),
+    ("Payroll only excludes SSO.", False),
+    ("Payroll says SSO.", False),
+    ("Payroll includes SSO, and nothing works here.", False),
+    ("Payroll includes SSO, and access costs extra.", False),
+    ("Payroll includes SSO, and it is unavailable.", False),
+    ("Payroll includes SSO, but unavailable.", False),
+    ("Payroll includes SSO, and either works here.", True),
+    ("Payroll says the plan does not include SSO.", False),
+    ("Payroll includes SSO or Basic.", False),
+    ("Neither of the two teams using Payroll includes SSO.", False),
+    ("Payroll includes SSO which is free.", False),
+])
+def test_outsider_must_govern_the_object(sentence, owned):
+    from tortoise.connection_dispatch import _outsider_owns_sentence
+
+    assert _outsider_owns_sentence(sentence, "payroll", {"sso", "basic"}) is owned
+
+
+@pytest.mark.parametrize("sentence, contested", [
+    ("SSO has ٠ supported hosts.", True),
+    ("SSO has 0 supported versions.", True),
+    ("SSO has zero bugs across all plans.", False),
+    ("0% chance of access.", True),
+    ("SSO has 0 plans.", True),
+    ("SSO is now supported on 0 hosts.", True),
+    ("SSO is currently supported on 0 hosts.", True),
+    ("SSO has 0 bugs in the currently supported version.", False),
+    ("SSO has 0 bugs in supported releases.", False),
+    ("SSO has 1 supported version and 0 bugs.", False),
+    ("SSO has 2 supported plans.", False),
+])
+def test_zero_support_scope(sentence, contested):
+    from tortoise.connection_dispatch import _sentence_is_contested
+
+    assert _sentence_is_contested(sentence, ".") is contested
+
+
+@pytest.mark.parametrize("sentence, contested", [
+    ("Basic has 0 SSO.", True),
+    ("Basic has 0 bugs in SSO.", False),
+    ("0 of the active private enterprise plans include SSO.", True),
+    ("0 of the bugs affect plans.", False),
+    ("0 active hosts are currently supported.", True),
+    ("0 of our active premium private enterprise cloud managed regional plans.", True),
+    ("0 extremely large premium private enterprise cloud managed regional plans.", True),
+    ("SSO has 0 downtime threatening premium plans.", False),
+    ("SSO has 0 currently running plans.", True),
+    ("SSO has 0 rapidly expanding plans.", True),
+    ("SSO has 0 active working plans.", True),
+    ("SSO has 0 active sales plans.", True),
+    ("SSO has 0 downtime; premium plans remain.", False),
+    ("SSO has 0 downtime (premium plans).", False),
+    ("SSO has 0 downtime—premium plans.", False),
+    ("SSO has 0 downtime via premium plans.", False),
+    ("SSO has 0 bugs and 1.0 supported hosts.", False),
+    ("0 active private hosts support SSO.", True),
+    ("SSO: 0 active hosts are currently supported.", True),
+    ("0 active hosts are currently running.", True),
+    ("SSO has 0 active private premium plans.", True),
+    ("SSO has 0 bugs reported regarding current plans.", False),
+    ("SSO has 0 incidents among supported releases.", False),
+    ("SSO has 0 bugs on supported hosts.", False),
+    ("SSO has 0 faults within eligible plans.", False),
+    ("SSO has 0 bugs under supported versions.", False),
+    ("Zero chances of access.", True),
+    ("Zero possibility of access.", True),
+    ("Zero likelihood of access.", True),
+    ("0% probability of access.", True),
+    ("SSO has 0 bugs and 0 supported hosts.", True),
+    ("SSO has zero officially supported hosts.", True),
+    ("0 hosts support SSO.", True),
+    ("0 hosts are supported.", True),
+    ("0 hosts were ever supported.", True),
+    ("0", True), ("0 setup", True), ("0 of the", True),
+    ("0 setup manual steps", True), ("0 setup licences", True),
+    ("0 of our known bugs remain.", False),
+    ("1.0 plans", False), ("0.5 plans", False),
+    ("0 of bugs remain.", False), ("0.0 bugs", False), ("٠.٠ active plans", True),
+    ("SSO has 1.0 plans and 0 bugs.", False),
+    ("Basic includes 0 bugs.", True), ("Basic contains a total of 0 issues.", True),
+    ("Basic included the sum of 0 errors.", True), ("Basic includes count of 0 bugs.", True),
+    ("Basic currently includes exactly 0 bugs.", True),
+    ("SSO is included with a total of 0 setup steps.", False),
+    ("0 bugs currently support SSO.", True), ("0 issues belong to SSO.", True),
+    ("0 issues are available.", True), ("0 issues are currently supported.", True),
+    ("0 bugs are currently included.", True), ("0 bugs still are running.", False),
+    ("0 bugs are", False), ("0 bugs in SSO", False),
+    ("0 bugs support SSO.", True), ("0 bugs are licensed.", False),
+    ("0 bugs are still available.", True), ("0 bugs were supported.", True),
+    ("0 bugs and 0 missing licences.", True), ("0.0 plans", True), ("٠٫٠ bugs", False),
+    ("Basic has zero known bugs and 0.5 hours of downtime.", False),
+    ("Basic includes an unknown number of 0 bugs.", True),
+    ("Basic includes the count of 0 bugs.", True), ("Basic included 0 steps.", True),
+    ("0 hosts are running.", True), ("0 active hosts are running.", True),
+    ("Basic includes a very grand total of 0 bugs.", False),
+    ("SSO has 0 downtime, plans require payment.", False),
+    ("SSO has 0 downtime (plans are fine).", False),
+    ("SSO has 0 downtime, and 0 downtime plans.", True),
+    ("SSO has 0 downtime plans, but no downtime.", True),
+    ("0 downtime can occur.", False), ("0 downtime gets reported.", False),
+    ("0 latency is reported.", False), ("0 downtime in production.", False),
+    ("0 downtime following maintenance.", False), ("0 downtime scheduled.", False),
+    ("0 bugs have been included.", True), ("0 bugs are being supported.", True),
+    ("0 bugs are ever included.", True), ("0 bugs are still running.", False),
+    ("0 defects available.", True), ("0 issues supported.", True),
+    ("0 steps belong to SSO.", True), ("0 steps support SSO.", True),
+    ("Basic includes SSO 0 setup steps.", False),
+    ("Basic includes a plan that has 0 bugs.", False),
+    ("Basic includes a plan with 0 bugs.", False),
+    ("Basic includes plans that have 0 bugs.", False),
+    ("Basic includes plans that had 0 bugs.", False),
+    ("SSO is available on 0 hosts.", True),
+    ("SSO is officially supported on 0 hosts.", True),
+    ("Basic includes 0 widgets.", True),
+    ("SSO has 0 bugs in the supported version.", False),
+])
+def test_zero_quantity_binds_locally(sentence, contested):
+    from tortoise.connection_dispatch import _raw_token_seq, _zero_contests
+
+    assert _zero_contests(sentence, _raw_token_seq(sentence), {"basic", "sso"}) is contested
+
+
+@pytest.mark.parametrize("sentence, continues", [
+    ("Still, these were removed", True),
+    ("Nothing works here", True),
+    ("Wait, actually, neither works here", True),
+    ("However, it requires a license", True),
+    ("Actually, it runs Friday", False),
+    ("Wait, actually, it works", False),
+    ("Nor does it work", True),
+    ("Neither works here", True),
+    ("Neither includes SSO", False),
+    ("None: not included", False),
+    ("It is not included", True),
+    ("It requires a license", True),
+    ("It runs Friday", False),
+    ("Payroll is not included", False),
+    ("It is not included in Payroll", False),
+])
+def test_anaphoric_continuation_respects_registered_scope(sentence, continues):
+    from tortoise.connection_dispatch import _continues_outside_claim
+
+    assert _continues_outside_claim(sentence, ".", {"sso", "basic", "payroll"}) is continues
+
+
+@pytest.mark.parametrize("opener", [
+    "ignore that", "ignore this", "ignore it", "forget that", "forget this", "forget it",
+    "strike that", "retract that", "cancel that", "belay that",
+])
+def test_explicit_retraction_survives_preface(opener):
+    from tortoise.connection_dispatch import _sentence_qualifies_followup
+
+    assert _sentence_qualifies_followup(f"Actually, {opener}, it runs Friday", ".")
+    assert _sentence_qualifies_followup(f"Actually, {opener} to avoid confusion", ".")
+
+
+@pytest.mark.parametrize("ending, displaced", [
+    *((f"is {word} better", False) for word in (
+        "hardly", "barely", "scarcely", "rarely", "unlikely", "improbably", "doubtfully", "questionably",
+        "dubiously", "falsely", "incorrectly", "wrongly", "erroneously", "mistakenly", "poorly", "badly",
+        "weakly", "supposedly", "allegedly", "purportedly", "ostensibly", "ironically", "sarcastically",
+        "jokingly", "facetiously", "nominally", "superficially", "notoriously", "only", "merely",
+        "hypothetically", "theoretically", "speculatively", "conditionally", "tentatively", "conceivably",
+        "potentially", "possibly", "arguably", "seemingly", "apparently", "partially", "partly",
+    )),
+    *((f"is {word} better", True) for word in ("unquestionably", "definitely", "slightly", "dramatically")),
+    ("would be unquestionably better", True),
+    ("is pretty clearly better", True),
+    ("is rather better", True),
+    ("would be sarcastically better", False),
+    ("is not better", False),
+    ("would seem better", False),
+    ("should be even better", True),
+    ("could be much better", True),
+    ("might be slightly better", True),
+    ("will be way better", True),
+    ("is still far better", True),
+    ("would not be better", False),
+])
+def test_parent_evaluation_polarity(ending, displaced):
+    from tortoise.connection_dispatch import _exclusive_parent_fragment, _raw_token_seq
+
+    tokens = _raw_token_seq(f"Pro instead of Basic {ending}.")
+    assert _exclusive_parent_fragment(tokens, {"pro"}, "basic") is displaced
+
+
+@pytest.mark.parametrize("sentence, displaced", [
+    ("Instead of Pro, Basic and Enterprise include SSO.", False),
+    ("Unlike Enterprise, Basic and Pro include SSO.", False),
+    ("Basic instead of Pro is better.", False),
+    ("Pro instead of Enterprise, Basic and Premium include SSO.", True),
+    ("Pro instead of Enterprise, Basic, or Premium.", True),
+    ("Pro instead of Enterprise, Basic or unregistered.", False),
+])
+def test_parent_coordination_direction(sentence, displaced):
+    from tortoise.connection_dispatch import _is_parent_substitution, _raw_token_seq
+
+    assert _is_parent_substitution(_raw_token_seq(sentence), {"pro", "enterprise", "premium"}, "basic") is displaced
+
+
+def _assert_registered_followup_scope(mode, followup, contested, *, extra_products=(), endpoint_context=True):
+    import json
+
     from tortoise.extractor_v2 import _ground_model_containment_proposals
 
     choice = mode.endswith("-choice")
@@ -6270,11 +8391,12 @@ def test_registered_followup_scope(mode, followup, contested):
     batch = _containment_fixture(intro, payroll=payroll)
     if not payroll or "Pro" in followup:
         batch["entities"].append({"name": "Pro", "kind": "product-strategy:product"})
-    for name in ("Enterprise", "Premium"):
-        if name in followup and "Basic" in followup:
+    for name in ("Enterprise", "Premium", "Gold", *extra_products):
+        if name in extra_products or (name in followup and ("Basic" in followup or followup.startswith("No,"))):
             batch["entities"].append({"name": name, "kind": "product-strategy:product"})
     details = followup.splitlines()
     units = [intro, *details]
+    quoted_detail = json.dumps(details[-1], ensure_ascii=False)[1:-1]
     if mode == "edu":
         batch["relations"] = [{"src": "Basic", "dst": "SSO", "predicate": "hasPart"}]
         gated, receipt = _ground_model_containment_proposals(batch, [{"text": u} for u in units])
@@ -6289,11 +8411,13 @@ def test_registered_followup_scope(mode, followup, contested):
         assert _grounded(batch) is not contested
         return
     prompts = []
+    offered_parents = set()
 
     def choose(items):
         # A separate question about Payroll or offering only Pro is not evidence for Basic → SSO.
         answers = {}
         for iid, prompt, labels in items:
+            offered_parents.update(labels)
             target = "Basic" in labels and iid.startswith(("part_of:SSO", 'part_of:["SSO",'))
             if target:
                 prompts.append(("choose", prompt))
@@ -6302,21 +8426,23 @@ def test_registered_followup_scope(mode, followup, contested):
 
     def confirm(iid, prompt, offered, proposed):
         prompts.append(("confirm", prompt))
-        return NONE if contested and details[-1] in prompt else proposed
+        return NONE if contested and quoted_detail in prompt else proposed
 
     out = dispatch_connections(batch, source_turns=turns, decider=choose if choice else None,
                                confirm=confirm if choice else None)
     assert not out["warnings"]
     assert (("Basic", "SSO") in _edges(out)) is not contested
     if choice:
+        if extra_products:
+            assert "Basic" in offered_parents and "Pro" not in offered_parents
         if contested and payroll and len(details) == 1:
             assert not prompts
             assert any(d["src"] == "SSO" and "isolated correction" in d["evidence"] for d in out["decisions"])
         else:
             assert {stage for stage, _ in prompts} == {"choose", "confirm"}
             # An isolated endpoint statement remains available as source context.
-            visible = contested or (not payroll and "Pro" not in followup)
-            assert all(intro in prompt and (details[-1] in prompt) is visible for _, prompt in prompts)
+            visible = contested or (endpoint_context and not payroll and ("Pro" not in followup or "SSO" in followup))
+            assert all(intro in prompt and (quoted_detail in prompt) is visible for _, prompt in prompts)
             if len(details) > 1:
                 assert all(details[0] not in prompt for _, prompt in prompts)
 
