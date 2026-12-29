@@ -320,25 +320,31 @@ def _adopt_idless_holder(g, label: str, name: str, node_id: str, *, name_props: 
     iid, stored_name, canonical, _ = matches[0]
     # An alias counts for ambiguity but cannot by itself adopt an id-less row.
     name_match = stored_name == name or (bool(folded) and stored_name == folded)
-    legacy_canonical_match = (
-        bool(legacy) and canonical == legacy and normalize_entity_name(stored_name) == folded
-    )
-    direct_canonical_match = (
+    stale = _is_stale_canonical_name(stored_name, canonical)
+    direct_canonical_match = bool(canonical) and not stale and canonical in (name, folded)
+    fold_canonical_match = (
         bool(canonical)
-        and not _is_stale_canonical_name(stored_name, canonical)
-        and canonical in (name, folded)
+        and bool(folded)
+        and canonical in {k for k in (name, folded, legacy) if k}
+        and (
+            normalize_entity_name(stored_name) == folded
+            or _stored_or_name_fold(stored_name, canonical) == folded
+        )
     )
-    if not (name_match or legacy_canonical_match or direct_canonical_match):
+    canonical_match = direct_canonical_match or fold_canonical_match
+    if not (name_match or canonical_match):
         return
+    # A stale key can be the incoming literal even without a distinct legacy probe.
+    repair_key = canonical if stale else legacy
     canonical_set = (
         "    n.canonical_name = CASE WHEN n.canonical_name IS NULL "
         "OR n.canonical_name = $legacy THEN $cn ELSE n.canonical_name END"
-        if legacy else
-        "    n.canonical_name = coalesce(n.canonical_name, $cn)"
+        if repair_key
+        else "    n.canonical_name = coalesce(n.canonical_name, $cn)"
     )
     params = {"iid": iid, "id": node_id, "cn": folded}
-    if legacy:
-        params["legacy"] = legacy
+    if repair_key:
+        params["legacy"] = repair_key
     g.query(
         f"MATCH (n:{label}) WHERE ID(n) = $iid AND n.id IS NULL "
         "SET n.id = $id, "

@@ -50445,9 +50445,10 @@ class TortoiseSDK:
             retrieve_claim_candidates,
         )
         from tortoise.entity_resolver import (
+            _is_stale_canonical_name,
             _pre_17487_fold,
+            _stored_or_name_fold,
             normalize_entity_name,
-            stored_canonical_lookup_key,
         )
         from tortoise.ids import normalize_tag_name, now_iso
 
@@ -51755,7 +51756,7 @@ class TortoiseSDK:
                 "Object": {},
                 "Subject": {},
             }
-            ent_by_legacy_canon: dict[str, dict[tuple[str, str], set[tuple[str, str]]]] = {
+            ent_by_fold_canon: dict[str, dict[tuple[str, str], set[tuple[str, str]]]] = {
                 "Object": {},
                 "Subject": {},
             }
@@ -51778,14 +51779,19 @@ class TortoiseSDK:
             adoption_buckets: dict[tuple[str, str], list[set[tuple[str, str]]]] = {}
 
             def _index_canonical(label, tok, stored_name, canonical):
-                key = stored_canonical_lookup_key(stored_name, canonical)
-                if not key:
+                if not isinstance(canonical, str) or not canonical:
                     return
-                # A legacy probe is specific to the incoming spelling, even when
-                # the stored key is not stale for the row's own display name.
-                pair = (canonical, normalize_entity_name(stored_name))
-                buckets = [ent_by_legacy_canon[label].setdefault(pair, set())]
-                if key == canonical:
+                # A probe must find the literal key before either fold can qualify it.
+                folds = {
+                    normalize_entity_name(stored_name),
+                    _stored_or_name_fold(stored_name, canonical),
+                }
+                buckets = [
+                    ent_by_fold_canon[label].setdefault((canonical, eff_fold), set())
+                    for eff_fold in folds
+                    if eff_fold
+                ]
+                if not _is_stale_canonical_name(stored_name, canonical):
                     buckets.append(ent_by_canon[label].setdefault(canonical, set()))
                 for bucket in buckets:
                     bucket.add(tok)
@@ -52055,7 +52061,7 @@ class TortoiseSDK:
                 is_terminal_mint = pe["is_terminal_mint"]
                 by_name = ent_by_name[ent_label]
                 by_canon = ent_by_canon[ent_label]
-                by_legacy_canon = ent_by_legacy_canon[ent_label]
+                by_fold_canon = ent_by_fold_canon[ent_label]
                 alias_owners = ent_alias_owners[ent_label]
 
                 def _mint_fresh_entity(
@@ -52091,13 +52097,20 @@ class TortoiseSDK:
                     if isinstance(_ref, str) and _ref and _ref in names:
                         out[_ref] = mint_tok
 
-                legacy_hits = by_legacy_canon.get((legacy, folded), ()) if folded and legacy else ()
-                holders: set[tuple[str, str]] = set(legacy_hits)
-                holders.update(by_name.get(name, ()))
-                holders.update(by_canon.get(name, ()))
+                fold_hits = set()
                 if folded:
-                    holders.update(by_name.get(folded, ()))
-                    holders.update(by_canon.get(folded, ()))
+                    for key in (name, folded, legacy):
+                        if key:
+                            fold_hits.update(by_fold_canon.get((key, folded), ()))
+                adopt_matches = set(fold_hits)
+                adopt_matches.update(by_name.get(name, ()))
+                adopt_matches.update(by_canon.get(name, ()))
+                if folded:
+                    adopt_matches.update(by_name.get(folded, ()))
+                    adopt_matches.update(by_canon.get(folded, ()))
+                # Aliases participate in ambiguity checks but cannot authorize adoption.
+                holders = adopt_matches.copy()
+                if folded:
                     for _owner_phys in alias_owners.get(folded, ()):
                         _ltok = ent_phys_lookup_tok.get(_owner_phys)
                         if _ltok is not None:
@@ -52106,25 +52119,16 @@ class TortoiseSDK:
                 if len(holders) == 1:
                     hit_tok = next(iter(holders))
                     if ent_token_resolved.get(hit_tok, hit_tok)[0] == "idless":
-                        adopt_matches = (
-                            hit_tok in legacy_hits
-                            or hit_tok in by_name.get(name, ())
-                            or hit_tok in by_canon.get(name, ())
-                            or (
-                                bool(folded)
-                                and (
-                                    hit_tok in by_name.get(folded, ())
-                                    or hit_tok in by_canon.get(folded, ())
-                                )
-                            )
-                        )
-                        if not adopt_matches:
+                        if hit_tok not in adopt_matches:
                             _mint_fresh_entity()
                             continue
                         adopted_tok = ("entity_mint", f"{ent_label}:{ent_idx}")
                         ent_token_resolved[hit_tok] = adopted_tok
-                        if ent_canon_value.get(hit_tok) is None or (
-                            legacy and ent_canon_value.get(hit_tok) == legacy
+                        canonical = ent_canon_value.get(hit_tok)
+                        if (
+                            canonical is None
+                            or (legacy and canonical == legacy)
+                            or _is_stale_canonical_name(ent_stored_name[hit_tok], canonical)
                         ):
                             for bucket in adoption_buckets.pop(hit_tok, ()):
                                 bucket.discard(hit_tok)

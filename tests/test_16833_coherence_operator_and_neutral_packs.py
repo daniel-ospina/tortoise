@@ -4908,6 +4908,75 @@ def test_legacy_candidate_bundle(sdk_factory, label, holder, first, canonical, s
         sdk.close()
 
 
+@pytest.mark.parametrize("label", ["Object", "Subject"])
+@pytest.mark.parametrize("holder", ["idless", "registered", "resolved_from", "fresh"])
+def test_article_key_conflicting_connections(sdk_factory, label, holder):
+    from tortoise.exceptions import BundleValidationError
+
+    sdk = sdk_factory()
+    try:
+        if holder != "fresh":
+            _seed_canonical_holder(sdk._get_proj().g, holder, "Tooling", "the hammer", [], label)
+        bundle = _r13_entity_conflict_bundle(
+            [
+                {
+                    "ref": "b",
+                    "type": label.lower(),
+                    "name": "Tooling",
+                    "canonical_name": "the hammer",
+                },
+                {"ref": "c", "type": label.lower(), "name": "the the Hammer"},
+            ],
+            to_a="b",
+            to_b="c",
+        )
+        assert any("conflicting duplicates" in v["message"] for v in sdk._validate_bundle(bundle))
+        with pytest.raises(BundleValidationError):
+            sdk._ingest(bundle)
+    finally:
+        sdk.close()
+
+
+@pytest.mark.parametrize("label", ["Object", "Subject"])
+@pytest.mark.parametrize(
+    "stored, canonical, declared",
+    [
+        ("Tooling", "the hammer", "the the Hammer"),
+        ("Tooling", "a hammer", "The A Hammer"),
+        ("the the Hammer", "the hammer", "the hammer"),
+    ],
+)
+def test_article_key_repeated_adoption(sdk_factory, label, stored, canonical, declared):
+    sdk = sdk_factory()
+    try:
+        g = sdk._get_proj().g
+        _seed_canonical_holder(g, "idless", stored, canonical, [], label)
+        bundle = _r13_entity_conflict_bundle(
+            [
+                {
+                    "ref": "b",
+                    "type": label.lower(),
+                    "name": declared,
+                    "canonical_name": "other name",
+                },
+                {"ref": "c", "type": label.lower(), "name": declared},
+            ],
+            to_a="b",
+            to_b="c",
+        )
+        bundle["connections"][1]["mitigation"]["strength"] = 0.2
+        assert sdk._validate_bundle(bundle) == []
+        result = sdk._ingest(bundle)
+        assert (result["created"]["connections"], result["deduped"]["connections"]) == (1, 1)
+        rows = g.query(
+            f"MATCH (n:{label}) WHERE n.name IN $names RETURN n.name, n.canonical_name, n.id IS NOT NULL",
+            params={"names": [stored, declared]},
+        ).result_set
+        assert rows == [[stored, "hammer", True]]
+    finally:
+        sdk.close()
+
+
 def _check_canonical_connections(
     sdk_factory, holder, stored, canonical, aliases, declared, second_name, conflict, label="Object"
 ):
