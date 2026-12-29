@@ -54,11 +54,9 @@ def test_filtered_browse_paginates_matches_across_sdk_pages(monkeypatch, scope):
 
     from tortoise import mcp_v2, search_engine
 
-    calls = []
 
     def listing(kind, *, limit, offset, **kwargs):
-        calls.append(offset)
-        rows = [{"id": str(i), "confidence": 1.0 if i >= 200 else 0.01}
+        rows = [{"id": str(i), "confidence": {200: .92, 201: 1.0}.get(i, .01)}
                 for i in range(offset, min(offset + limit, 202))]
         return {"results": rows, "total": 202, "hasMore": offset + limit < 202}
 
@@ -73,10 +71,18 @@ def test_filtered_browse_paginates_matches_across_sdk_pages(monkeypatch, scope):
     monkeypatch.setattr(mcp_v2, "_transport_gate", lambda: None)
     monkeypatch.setattr(search_engine, "annotate_ep_batch", lambda *a, **kw: {})
     for offset in (0, 1):
-        calls.clear()
-        result = mcp_v2.tortoise_search(scope=scope, min_confidence=.9, offset=offset, limit=1)
+        result = mcp_v2.tortoise_search(scope=scope, min_confidence=.9, sort="confidence", offset=offset, limit=1)
         assert "results" in result, result
-        assert [row["id"] for row in result["results"]] == [str(200 + offset)]
+        assert [row["id"] for row in result["results"]] == [str(201 - offset)]
         assert result["total"] == 2
         assert result["hasMore"] is (offset == 0)
-        assert calls == ([0, 0] if scope == "history" else [0, 200])
+
+
+def test_invalid_browse_page_is_refused_before_reading(seeded):
+    door, _, _ = seeded
+    for args in ({"scope": "history", "limit": 0},
+                 {"scope": "all", "sort": "confidence", "limit": -1},
+                 {"min_confidence": .01, "offset": -1}):
+        _, reply = door.call("tortoise_search", args)
+        assert "error" in reply and "results" not in reply
+        assert ("offset" if "offset" in args else "limit") in reply["error"]

@@ -3846,7 +3846,6 @@ def _change_feed_state_isolation(request):
 # item level (module-level skips are refused by the live-storage collection gate).
 _V2_RETIRED_TEST_MODULES = {
     "test_11609_door_retirement": "MCP v2 clean break (#17543): pre-v2 container/forwarding contract retired",
-    "test_surface_resolution": "MCP v2 clean break (#17543): pre-v2 flat registry resolution retired",
     "test_bridge_table": "MCP v2 clean break (#17543): Phase-0 #4282 bridge table retired",
     "test_mcp_rename_table": "MCP v2 clean break (#17543): Phase-0 #4282 rename table retired",
     "test_sdk_rename_table": "MCP v2 clean break (#17543): Phase-0 #4282 SDK rename table retired",
@@ -3865,4 +3864,10 @@ def pytest_collection_modifyitems(session, config, items):
         item_path = _Path(str(item_path)).resolve()
         stem = item_path.stem
         if stem in _V2_RETIRED_TEST_MODULES and item_path.parent == tests_dir:
+            if stem == "test_11609_door_retirement" and getattr(item.cls, "__name__", None) not in {
+                "TestTheWaveIsRetiredForward", "TestThePointerIsCallableAtTheContainer",
+                "TestEveryPointerResolvesInOneHop", "TestTheDestinationPerformsTheAbsorbedOperation",
+                "TestProtectedDoorsStayLive",
+            }:
+                continue
             item.add_marker(pytest.mark.skip(reason=_V2_RETIRED_TEST_MODULES[stem]))

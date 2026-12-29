@@ -270,6 +270,10 @@ def tortoise_search(query: str | None = None,
     gate = _transport_gate()
     if gate is not None:
         return gate
+    if limit < 1:
+        return _err("tortoise_search: limit must be positive", "invalid_arguments")
+    if offset < 0:
+        return _err("tortoise_search: offset must be nonnegative", "invalid_arguments")
     sdk = _sdk()
     sort_val = order_by or sort or "relevance"
     if sort_val not in ("relevance", "confidence", "graph"):

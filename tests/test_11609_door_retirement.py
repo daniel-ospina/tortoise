@@ -169,6 +169,7 @@ import regex
 from markdown_it import MarkdownIt
 
 from tortoise import mcp_server as ms
+from tortoise.mcp_v2 import _REMOVED_MAP
 from tortoise.sdk import TortoiseSDK
 from tortoise.tool_registry import (
     RETIRED_TOOL_REGISTRY,
@@ -2287,9 +2288,9 @@ class TestTheDroppedDoorsDestinationIsMeasured:
             "the archive row does not record #14919 — the reason a name left is the "
             f"thing a future reader needs: {row.get('reason')!r}")
         from tortoise.tool_registry import TOOL_REGISTRY
-        assert "tortoise_ingest" not in {e.name for e in TOOL_REGISTRY}, (
-            "the archived door is BACK on the registry — an archive must not be a slow "
-            "leak back onto the surface")
+        # MCP v2 reuses the spelling for the SDK ingestion entrypoint.
+        entry, = (e for e in TOOL_REGISTRY if e.name == "tortoise_ingest")
+        assert entry.sdk_method == "ingest_knowledge"
 
 
 
@@ -2297,7 +2298,7 @@ class TestEveryReaderNamesTheLiveListingDoor:
     """A retirement is not done while a READER still instructs the retired spelling.
 
     #11609 lane P7 retired `tortoise_list_graphs` FORWARD into
-    `tortoise_graph_overview(section="graphs")`. The registry, the shim and the bridge
+    `tortoise_read_tool(name="graph_overview", arguments={"section":"graphs"})`. The registry, the shim and the bridge
     table all say so — but a doc is a reader too, and it is the reader a person ACTS on.
     Measured at the reviewed head (P7 review, P2): the provisioning how-to still told the
     reader to call the retired name in two places, one of them a troubleshooting row whose
@@ -2425,7 +2426,7 @@ class TestEveryReaderNamesTheLiveListingDoor:
     #:         ⛔ AND THE COUNT ABOVE WAS THE NEXT ESCAPE (#14237 r16, measured): "all FOUR" was
     #:         itself a blast radius wider than the behaviour, because R1 judges CALL FORM in
     #:         the raw source only — so `Call tortoise_list_graphs\\(x=1\\) for names. Use
-    #:         tortoise_graph_overview(...)` returned `R1 [] R2 []` (ACCEPTED) while the reader
+    #:         tortoise_read_tool(...)` returned `R1 [] R2 []` (ACCEPTED) while the reader
     #:         sees a copyable call, and `tortoise\\_list\\_graphs` — markdown's backslash
     #:         escape, the OTHER way to spell a name — was invisible to every reader: a dead
     #:         end in that spelling was ACCEPTED where the plain one reds. R1 now judges call
@@ -2467,7 +2468,7 @@ class TestEveryReaderNamesTheLiveListingDoor:
     #:         FALSE — rendering also REMOVES MARKUP, so markup INSIDE the name splits it into
     #:         raw tokens that are not retired names at all, and the whole unit was skipped
     #:         before the rendered arm could read it. Measured at the r16 head: `Call
-    #:         tortoise_list_graph*s*(x=1) for names. Use tortoise_graph_overview(...)`,
+    #:         tortoise_list_graph*s*(x=1) for names. Use tortoise_read_tool(...)`,
     #:         `…grap**hs**…` and two-code-span spellings all returned `R1 [] R2 []` while the
     #:         reader sees a copyable call — and the dead-end spelling (`The tool
     #:         tortoise_list_grap*hs* lists names.`) was ACCEPTED where the plain one is an R2
@@ -2608,7 +2609,7 @@ class TestEveryReaderNamesTheLiveListingDoor:
         for match in cls.NAME_TOKEN.finditer(text):
             token = match.group(0)
             core = token.strip("_")
-            if core in RETIRED_USE_INSTEAD:
+            if core in _REMOVED_MAP:
                 lead = len(token) - len(token.lstrip("_"))
                 yield core, match.start() + lead, match.start() + lead + len(core)
 
@@ -2886,7 +2887,7 @@ class TestEveryReaderNamesTheLiveListingDoor:
                 begin, finish = off(token.map[0]), off(token.map[1])
                 # ⛔ A FENCE'S INFO STRING IS NOT DISPLAYED (#14237 r11 review P2): it becomes a
                 # `class` attribute. `token.content` is the code a reader sees, so a fence
-                # ````tortoise_graph_overview` cannot satisfy R2 for its own body.
+                # ````tortoise_read_tool` cannot satisfy R2 for its own body.
                 body = token.content if token.type == "fence" else text[begin:finish]
                 # A fence's content and a code block's source are shown LITERALLY: no escape
                 # resolution, because a backslash inside code is a character the reader sees.
@@ -2897,7 +2898,7 @@ class TestEveryReaderNamesTheLiveListingDoor:
                     # direction: a `<script>`/`<style>` body, and a comment after a `>`, are
                     # never displayed, yet they stayed in the "visible" text and satisfied R2
                     # — measured: `<div>…<script>const door =
-                    # "tortoise_graph_overview";</script></div>` ACCEPTED a dead-end mention.
+                    # "tortoise_read_tool";</script></div>` ACCEPTED a dead-end mention.
                     # Nothing in the block counts as shown, so every mention inside it must be
                     # in R1 call form or it reds. Fail-CLOSED, and declared as a bound.
                     body = ""
@@ -3047,7 +3048,7 @@ class TestEveryReaderNamesTheLiveListingDoor:
         A pointer is prose: it can name one live door, two (`tortoise_mine_conversations`),
         or the same one twice (`tortoise_delete` preview + confirm).
         """
-        return set(cls.REPLACEMENT_NAME.findall(RETIRED_USE_INSTEAD[name]))
+        return set(cls.REPLACEMENT_NAME.findall(_REMOVED_MAP[name]))
 
     @classmethod
     def _entity_only_mentions(cls, text: str) -> list[tuple[str, int, str, int]]:
@@ -3081,7 +3082,7 @@ class TestEveryReaderNamesTheLiveListingDoor:
         ⛔ WHY A COUNT AND NOT `name in raw`, which was the first cut and was MEASURED
         insufficient: a block may carry a plain mention AND an entity-spelled CALL of the
         same door, e.g. ``The door tortoise_list_graphs is retired; use
-        tortoise_graph_overview. Also call &#116;ortoise_list_graphs(x=1).`` — `name in raw`
+        tortoise_read_tool. Also call &#116;ortoise_list_graphs(x=1).`` — `name in raw`
         is True there, so the call was skipped, and R2 passes because the block does name the
         successor. The excess count is order-independent, so neither a preceding nor a
         following plain mention can hide the entity occurrence.
@@ -3121,7 +3122,7 @@ class TestEveryReaderNamesTheLiveListingDoor:
         renders as the retired name, `name\\(x=1\\)` renders as a copyable call). Measured at
         the r15 head: `The tool tortoise\\_list\\_graphs lists names.` returned BOTH rules empty
         — ACCEPTED — while the plain spelling of the very same sentence is a dead end, and
-        `Call tortoise_list_graphs\\(x=1\\) for names. Use tortoise_graph_overview(...)`
+        `Call tortoise_list_graphs\\(x=1\\) for names. Use tortoise_read_tool(...)`
         returned both empty too, while `Call tortoise_list_graphs(x=1) …` reds R1. The escape
         is resolved by the PARSER, so the text a reader copies from is now read from the
         parser's own output (`_unit_records`'s `rendered`) instead of being approximated on
@@ -3164,7 +3165,7 @@ class TestEveryReaderNamesTheLiveListingDoor:
             # screen". THAT PREMISE WAS FALSE and the gate was the bug: rendering also
             # REMOVES MARKUP, so markup INSIDE the name splits it into raw tokens that are
             # not retired names at all — `Call tortoise_list_graph*s*(x=1) for names. Use
-            # tortoise_graph_overview(...)` and `…tortoise_list_graph``s``(x=1)…` both render
+            # tortoise_read_tool(...)` and `…tortoise_list_graph``s``(x=1)…` both render
             # as a copyable call to the retired door and both returned `R1 [] R2 []`. So the
             # RENDERED arm now runs for EVERY unit, and only `shown` stays behind the `&`
             # gate — which is exact rather than approximate, because `_decoded_source`
@@ -3186,7 +3187,7 @@ class TestEveryReaderNamesTheLiveListingDoor:
                     calls[name] = call_end if call_end >= 0 else calls.get(name, -1)
             # ⛔ A *PLAIN* NAME WHOSE CALL FORM IS SPELLED WITH AN ESCAPE OR A REFERENCE
             # (#14237 r16, measured fail-open): `Call tortoise_list_graphs\\(x=1\\) for
-            # names. Use tortoise_graph_overview(...)` returned R1 empty — the NAME is plain,
+            # names. Use tortoise_read_tool(...)` returned R1 empty — the NAME is plain,
             # so the excess count above sees nothing — while a reader sees a copyable call to
             # the retired door. R1 is "a name in call form may not appear at all", so the
             # judgement is taken from the rendered text for EVERY name, not only the ones
@@ -3392,12 +3393,12 @@ class TestEveryReaderNamesTheLiveListingDoor:
             (
                 "heading",
                 "# the MCP tool `tortoise_list_graphs` lists names\n"
-                '## `tortoise_graph_overview(section="graphs")` lists them\n',
+                '## `tortoise_read_tool(name="graph_overview", arguments={"section":"graphs"})` lists them\n',
             ),
             (
                 "list-item",
                 "- the MCP tool `tortoise_list_graphs` lists names\n"
-                '- `tortoise_graph_overview(section="graphs")` lists them\n',
+                '- `tortoise_read_tool(name="graph_overview", arguments={"section":"graphs"})` lists them\n',
             ),
         ],
         ids=["heading", "list-item"],
@@ -3426,13 +3427,13 @@ class TestEveryReaderNamesTheLiveListingDoor:
                 "pipe-less",
                 "GRAPH | the MCP tool `tortoise_list_graphs` lists names\n"
                 "--- | ---\n"
-                'GRAPH | `tortoise_graph_overview(section="graphs")` lists them\n',
+                'GRAPH | `tortoise_read_tool(name="graph_overview", arguments={"section":"graphs"})` lists them\n',
             ),
             (
                 "leading-pipe",
                 "| GRAPH | the MCP tool `tortoise_list_graphs` lists names |\n"
                 "| --- | --- |\n"
-                '| GRAPH | `tortoise_graph_overview(section="graphs")` lists them |\n',
+                '| GRAPH | `tortoise_read_tool(name="graph_overview", arguments={"section":"graphs"})` lists them |\n',
             ),
         ],
         ids=["pipe-less", "leading-pipe"],
@@ -3468,7 +3469,7 @@ class TestEveryReaderNamesTheLiveListingDoor:
         """
         text = (
             "- The door `tortoise_list_graphs` retired forward into\n"
-            '  `tortoise_graph_overview(section="graphs")`, use that.\n'
+            '  `tortoise_read_tool(name="graph_overview", arguments={"section":"graphs"})`, use that.\n'
         )
         assert len(self.blocks(text)) == 1, self.blocks(text)
         assert not self.notes_missing_replacement(text), (
@@ -3485,7 +3486,7 @@ class TestEveryReaderNamesTheLiveListingDoor:
         measuring the rule.
         """
         text = (
-            'The live door is `tortoise_graph_overview(section="graphs")`; the MCP\n'
+            'The live door is `tortoise_read_tool(name="graph_overview", arguments={"section":"graphs"})`; the MCP\n'
             "tool `tortoise_list_graphs` retired forward into it.\n"
         )
         assert not self.notes_missing_replacement(text), (
@@ -3503,7 +3504,7 @@ class TestEveryReaderNamesTheLiveListingDoor:
         fail-open closed, so it gets a row that names it.
         """
         text = (
-            '- Parent note: the live door is `tortoise_graph_overview(section="graphs")`.\n'
+            '- Parent note: the live door is `tortoise_read_tool(name="graph_overview", arguments={"section":"graphs"})`.\n'
             "\n"
             "    tortoise_list_graphs\n"
         )
@@ -3532,13 +3533,13 @@ class TestEveryReaderNamesTheLiveListingDoor:
         [
             (
                 "setext-underline",
-                'note: the MCP tool `tortoise_list_graphs` retired forward into `tortoise_graph_overview(section="graphs")`\n'
+                'note: the MCP tool `tortoise_list_graphs` retired forward into `tortoise_read_tool(name="graph_overview", arguments={"section":"graphs"})`\n'
                 "---\n"
                 "Call `tortoise_list_graphs` for names.\n",
             ),
             (
                 "blockquote",
-                'The live door is `tortoise_graph_overview(section="graphs")`.\n'
+                'The live door is `tortoise_read_tool(name="graph_overview", arguments={"section":"graphs"})`.\n'
                 "> Call `tortoise_list_graphs` for names.\n",
             ),
         ],
@@ -3606,7 +3607,7 @@ class TestEveryReaderNamesTheLiveListingDoor:
         this row can fail on today. What it can fail on is a block start that the model stops
         treating as one — measured at r9/r10, that is still the shape that fails open.
         """
-        note = "Note: `tortoise_list_graphs` retired into `tortoise_graph_overview`.\n"
+        note = "Note: `tortoise_list_graphs` retired into `tortoise_read_tool`.\n"
         text = note + mid + "Call tortoise_list_graphs for names.\n"
         assert self.notes_missing_replacement(text), (
             f"the open paragraph was NOT closed by {mid!r}, so the instruction below it "
@@ -3628,7 +3629,7 @@ class TestEveryReaderNamesTheLiveListingDoor:
         its own block (an `<ol>`, an `<h2>`, an `<hr />`), which is the oracle the class
         docstrings cite.
         """
-        note = "Note: `tortoise_list_graphs` retired into `tortoise_graph_overview`.\n"
+        note = "Note: `tortoise_list_graphs` retired into `tortoise_read_tool`.\n"
         text = note + mid + "Call tortoise_list_graphs for names.\n"
         assert len(self.blocks(text)) >= 2, self.blocks(text)
         assert self.notes_missing_replacement(text), (
@@ -3667,13 +3668,13 @@ class TestEveryReaderNamesTheLiveListingDoor:
         "text",
         [
             # #14237 r8 review P2: the replacement existed only where a reader cannot see it.
-            "<!-- the live door is `tortoise_graph_overview` -->\nCall `tortoise_list_graphs` for names.\n",
-            "[`tortoise_list_graphs`](https://example.invalid/tortoise_graph_overview)\n",
-            'Call `tortoise_list_graphs` for names. <span title="tortoise_graph_overview">i</span>\n',
+            "<!-- the live door is `tortoise_read_tool` -->\nCall `tortoise_list_graphs` for names.\n",
+            "[`tortoise_list_graphs`](https://example.invalid/tortoise_read_tool)\n",
+            'Call `tortoise_list_graphs` for names. <span title="tortoise_read_tool">i</span>\n',
             # #14237 r9 review P1: a link-REFERENCE definition is not displayed at all.
-            "[1]: https://example.invalid/tortoise_graph_overview\nCall `tortoise_list_graphs` for names.\n",
-            "See [tortoise_list_graphs][1] for names.\n\n[1]: https://example.invalid/tortoise_graph_overview\n",
-            "<!-- see > the live door is `tortoise_graph_overview` -->\nCall `tortoise_list_graphs` for names.\n",
+            "[1]: https://example.invalid/tortoise_read_tool\nCall `tortoise_list_graphs` for names.\n",
+            "See [tortoise_list_graphs][1] for names.\n\n[1]: https://example.invalid/tortoise_read_tool\n",
+            "<!-- see > the live door is `tortoise_read_tool` -->\nCall `tortoise_list_graphs` for names.\n",
         ],
         ids=[
             "html-comment",
@@ -3713,7 +3714,7 @@ class TestEveryReaderNamesTheLiveListingDoor:
         """
         text = (
             "[1]: https://example.invalid/`tortoise_list_graphs`\n\n"
-            'The live door is `tortoise_graph_overview(section="graphs")`.\n'
+            'The live door is `tortoise_read_tool(name="graph_overview", arguments={"section":"graphs"})`.\n'
         )
         assert self.notes_missing_replacement(text), (
             "a mention outside every block was treated as clean — an unplaceable mention "
@@ -3736,7 +3737,7 @@ class TestEveryReaderNamesTheLiveListingDoor:
             "| door | note |\n"
             "| --- | --- |\n"
             "| x | `tortoise_list_graphs` retired forward into a \\| b "
-            "`tortoise_graph_overview` |\n"
+            "`tortoise_read_tool` |\n"
         )
         assert not self.notes_missing_replacement(row), (
             "a correct note in a cell containing an escaped pipe was refused: "
@@ -3762,7 +3763,7 @@ class TestEveryReaderNamesTheLiveListingDoor:
         so the old `table-row` param graded nothing (it was removed, not fixed, and the property
         is unchanged).
         """
-        item_note = '- note: the live door is `tortoise_graph_overview(section="graphs")`.\n'
+        item_note = '- note: the live door is `tortoise_read_tool(name="graph_overview", arguments={"section":"graphs"})`.\n'
         instruction = "  Call tortoise_list_graphs for names.\n"
         text = item_note + mid + instruction
         assert self.notes_missing_replacement(text), (
@@ -3789,7 +3790,7 @@ class TestEveryReaderNamesTheLiveListingDoor:
             "| --- | --- | --- |\n"
             "| `GRAPH_LISTING` | call `tortoise_list_graphs` for names "
             "| (`tortoise_list_graphs` retired forward into "
-            '`tortoise_graph_overview(section="graphs")`) |\n'
+            '`tortoise_read_tool(name="graph_overview", arguments={"section":"graphs"})`) |\n'
         )
         assert not self.retired_call_forms(row), (
             "the fixture must be a BARE mention, not a call form — otherwise R1, not the "
@@ -3798,13 +3799,13 @@ class TestEveryReaderNamesTheLiveListingDoor:
         instruction = row.index("call `tortoise_list_graphs")
         cells = [body for start, end, body in self.blocks(row) if start <= instruction < end]
         assert len(cells) == 1, cells
-        assert "tortoise_graph_overview" not in cells[0], (
+        assert "tortoise_read_tool" not in cells[0], (
             "the instruction inherited the NEXT cell's replacement, so a row-unit block "
             "clears an instruction written beside a note — the round-2 fail-open"
         )
         note = row.rindex("`tortoise_list_graphs`")
         note_cell = [body for start, end, body in self.blocks(row) if start <= note < end]
-        assert len(note_cell) == 1 and "tortoise_graph_overview" in note_cell[0], (
+        assert len(note_cell) == 1 and "tortoise_read_tool" in note_cell[0], (
             "the migration note's own cell must name the replacement and must be its own block"
         )
 
@@ -3812,14 +3813,14 @@ class TestEveryReaderNamesTheLiveListingDoor:
         """A SUB-item is a unit of its own, so the parent's replacement cannot clear it.
 
         Measured fail-OPEN in the round-6 model (which joined every indented line to the
-        parent item): the parent names `tortoise_graph_overview`, the nested line is a BARE
+        parent item): the parent names `tortoise_read_tool`, the nested line is a BARE
         instruction to call `tortoise_list_graphs`, and R2 accepted it on the parent's
         word. A hard-wrapped CONTINUATION (no marker) must still join its item — that half
         is pinned by the three real notes the round-6 review measured and by
         `test_a_list_item_keeps_its_indented_continuation`.
         """
         text = (
-            '- The listing door is `tortoise_graph_overview(section="graphs")`; use it.\n'
+            '- The listing door is `tortoise_read_tool(name="graph_overview", arguments={"section":"graphs"})`; use it.\n'
             "  - Call `tortoise_list_graphs` for names.\n"
         )
         assert not self.retired_call_forms(text), (
@@ -3832,7 +3833,7 @@ class TestEveryReaderNamesTheLiveListingDoor:
         )
         continuation = (
             "- The listing door is `tortoise_list_graphs`, retired forward into\n"
-            '  `tortoise_graph_overview(section="graphs")`, which lists names.\n'
+            '  `tortoise_read_tool(name="graph_overview", arguments={"section":"graphs"})`, which lists names.\n'
         )
         assert not self.notes_missing_replacement(continuation), (
             "a hard-wrapped CONTINUATION was split off its item, so a correct note reds — "
@@ -3859,14 +3860,14 @@ class TestEveryReaderNamesTheLiveListingDoor:
         )
         assert self.notes_missing_replacement(pre_fix), (
             "the pre-fix text named a retired door as the tool to use and never named "
-            "`tortoise_graph_overview`, so R2 must reject it"
+            "`tortoise_read_tool`, so R2 must reject it"
         )
         fixed = (
-            '(`keys:manage`) or the MCP tool **`tortoise_graph_overview(section="graphs")`**\n'
+            '(`keys:manage`) or the MCP tool **`tortoise_read_tool(name="graph_overview", arguments={"section":"graphs"})`**\n'
             "(the door `tortoise_list_graphs` retired forward into it).\n"
             "\n"
             "| `GRAPH_LISTING_VIA_SESSION` | keep `graph.id` from the 201 | "
-            '`tortoise_graph_overview(section="graphs")` lists names '
+            '`tortoise_read_tool(name="graph_overview", arguments={"section":"graphs"})` lists names '
             "(`tortoise_list_graphs` retired forward into it) |\n"
         )
         assert not self.notes_missing_replacement(fixed), (
@@ -3934,7 +3935,7 @@ class TestEveryReaderNamesTheLiveListingDoor:
         "text",
         [
             "Call `tortoise_list_graphs(graph_id=x)` to read one graph.\n",
-            "Call `tortoise_list_graphs(section=...)` and then `tortoise_graph_overview`.\n",
+            "Call `tortoise_list_graphs(section=...)` and then `tortoise_read_tool`.\n",
             "Call `tortoise_list_graphs (graph_id=x)` to read one graph.\n",
             "Call `tortoise_list_graphs  (graph_id=x)` to read one graph.\n",
             # #14237 r7 review P1: one markdown delimiter between name and bracket restored
@@ -3945,9 +3946,9 @@ class TestEveryReaderNamesTheLiveListingDoor:
             "Call *`tortoise_list_graphs`*(graph_id=x) to read one graph.\n",
             "Call `tortoise_list_graphs` (graph_id=x) to read one graph.\n",
             # #14237 r10 review P2: a call wrapped in inline HTML renders as the same call.
-            "Call <code>tortoise_list_graphs</code>(graph_id=x). Door: tortoise_graph_overview.\n",
-            "Call <kbd>tortoise_list_graphs</kbd>(x). Door: tortoise_graph_overview.\n",
-            "Call `tortoise_list_graphs`<br>(x). Door: tortoise_graph_overview.\n",
+            "Call <code>tortoise_list_graphs</code>(graph_id=x). Door: tortoise_read_tool.\n",
+            "Call <kbd>tortoise_list_graphs</kbd>(x). Door: tortoise_read_tool.\n",
+            "Call `tortoise_list_graphs`<br>(x). Door: tortoise_read_tool.\n",
             "```python\ngraph = tortoise_list_graphs(graph_id='x')\n```\n",
         ],
     )
@@ -3971,10 +3972,10 @@ class TestEveryReaderNamesTheLiveListingDoor:
         An HTML block's text is now EMPTY, so every mention inside one must be a CALL or red.
         """
         for body in (
-            '<script>const d = "tortoise_graph_overview";</script>',
-            "<style>/* tortoise_graph_overview */</style>",
-            "<!-- a > b: tortoise_graph_overview -->",
-            '<img alt="a > b" src="tortoise_graph_overview.png">',
+            '<script>const d = "tortoise_read_tool";</script>',
+            "<style>/* tortoise_read_tool */</style>",
+            "<!-- a > b: tortoise_read_tool -->",
+            '<img alt="a > b" src="tortoise_read_tool.png">',
         ):
             text = f"<div>\nCall tortoise_list_graphs for names.\n{body}\n</div>\n"
             assert self.blocks(text) and all(b == "" for _s, _e, b in self.blocks(text)), (
@@ -3987,9 +3988,9 @@ class TestEveryReaderNamesTheLiveListingDoor:
     @pytest.mark.parametrize(
         "hidden",
         [
-            '<script>const d = "tortoise_graph_overview";</script>',
-            "<style>/* tortoise_graph_overview */</style>",
-            '<span style="display:none">tortoise_graph_overview</span>',
+            '<script>const d = "tortoise_read_tool";</script>',
+            "<style>/* tortoise_read_tool */</style>",
+            '<span style="display:none">tortoise_read_tool</span>',
         ],
         ids=["script", "style", "display-none"],
     )
@@ -4018,10 +4019,10 @@ class TestEveryReaderNamesTheLiveListingDoor:
             # the span, so the rest of the comment was emitted as a VISIBLE block holding BOTH the
             # mention and the replacement. Now rejected because a block containing `<` is opaque.
             "See below. <!-- a > Call tortoise_list_graphs for names. Use "
-            "tortoise_graph_overview. -->",
+            "tortoise_read_tool. -->",
             # Same fail-open through a quoted ATTRIBUTE value rather than a comment.
             '<a title="x > Call tortoise_list_graphs for names. Use '
-            'tortoise_graph_overview.">link</a>',
+            'tortoise_read_tool.">link</a>',
             # Control: the `>` is in the tag and the instruction is genuinely visible text that
             # names no successor. It reds on BOTH the old and the new code — it pins that the
             # opacity rule did not become an over-accept in the other direction.
@@ -4054,11 +4055,11 @@ class TestEveryReaderNamesTheLiveListingDoor:
         """#14237 r11 review P2 — a fence body is the CODE, not its language tag.
 
         ⛔ MEASURED: a fence body used to be the raw source slice, so
-        ```tortoise_graph_overview satisfied R2 for a dead-end mention inside the fence —
+        ```tortoise_read_tool satisfied R2 for a dead-end mention inside the fence —
         an info string becomes a `class` attribute and is never displayed. The body is the
         fence's CONTENT, which is what a reader sees.
         """
-        text = "```tortoise_graph_overview\nCall tortoise_list_graphs for names\n```\n"
+        text = "```tortoise_read_tool\nCall tortoise_list_graphs for names\n```\n"
         assert self.notes_missing_replacement(text), (
             "a fence's language tag was counted as a shown replacement"
         )
@@ -4066,10 +4067,10 @@ class TestEveryReaderNamesTheLiveListingDoor:
     @pytest.mark.parametrize(
         "cell",
         [
-            '<script>var d = "tortoise_graph_overview";</script>',
-            "<style>/* tortoise_graph_overview */</style>",
-            '<span style="display:none">tortoise_graph_overview</span>',
-            '<span title="tortoise_graph_overview">i</span>',
+            '<script>var d = "tortoise_read_tool";</script>',
+            "<style>/* tortoise_read_tool */</style>",
+            '<span style="display:none">tortoise_read_tool</span>',
+            '<span title="tortoise_read_tool">i</span>',
         ],
         ids=["script", "style", "display-none", "attribute"],
     )
@@ -4125,7 +4126,7 @@ class TestEveryReaderNamesTheLiveListingDoor:
         opacity rule (`shown = cls._inline_text(token)`) reds all five, which is why they are
         a pin on behaviour rather than a re-statement of it.
         """
-        note = "The door `tortoise_list_graphs` retired into `tortoise_graph_overview`."
+        note = "The door `tortoise_list_graphs` retired into `tortoise_read_tool`."
         assert self.notes_missing_replacement(note + "\n") == [], (
             "CONTROL: the same note with no markup must stay accepted, or this row measures "
             "nothing but the block model"
@@ -4141,10 +4142,10 @@ class TestEveryReaderNamesTheLiveListingDoor:
     @pytest.mark.parametrize(
         "hidden",
         [
-            "![tortoise_graph_overview](x.png) <br>",
-            "[x][tortoise_graph_overview] <br>\n\n[tortoise_graph_overview]: https://x.invalid",
-            '[x](https://a.invalid/(y) "tortoise_graph_overview") <b>x</b>',
-            "`<graph.id>` here. ![tortoise_graph_overview](x.png)",
+            "![tortoise_read_tool](x.png) <br>",
+            "[x][tortoise_read_tool] <br>\n\n[tortoise_read_tool]: https://x.invalid",
+            '[x](https://a.invalid/(y) "tortoise_read_tool") <b>x</b>',
+            "`<graph.id>` here. ![tortoise_read_tool](x.png)",
         ],
         ids=["image-alt", "ref-label", "link-title", "fake-tag-in-code-span"],
     )
@@ -4173,7 +4174,7 @@ class TestEveryReaderNamesTheLiveListingDoor:
         """
         text = (
             "(the door `tortoise_list_graphs` retired forward into "
-            '`tortoise_graph_overview(section="graphs")`.)\n'
+            '`tortoise_read_tool(name="graph_overview", arguments={"section":"graphs"})`.)\n'
             "```python\n"
             "graph = tortoise_list_graphs(graph_id='x')\n"
             "```\n"
@@ -4187,7 +4188,7 @@ class TestEveryReaderNamesTheLiveListingDoor:
         )
         bare = (
             "(the door `tortoise_list_graphs` retired forward into "
-            '`tortoise_graph_overview(section="graphs")`.)\n'
+            '`tortoise_read_tool(name="graph_overview", arguments={"section":"graphs"})`.)\n'
             "```\n"
             "tortoise_list_graphs\n"
             "```\n"
@@ -4196,7 +4197,7 @@ class TestEveryReaderNamesTheLiveListingDoor:
             "a bare retired name inside its own fence borrowed the note's replacement"
         )
         indented = (
-            'the MCP tool `tortoise_graph_overview(section="graphs")` lists names\n'
+            'the MCP tool `tortoise_read_tool(name="graph_overview", arguments={"section":"graphs"})` lists names\n'
             "\n"
             "    tortoise_list_graphs\n"
         )
@@ -4269,13 +4270,13 @@ class TestEveryReaderNamesTheLiveListingDoor:
         door is a correct note, so it must stay accepted: the fix may not become an
         over-block that reds the repair it asks for.
         """
-        plain = "The door `tortoise_list_graphs` retired; use `tortoise_graph_overview`.\n"
+        plain = "The door `tortoise_list_graphs` retired; use `tortoise_read_tool`.\n"
         assert self.retired_call_forms(plain) == [], self.retired_call_forms(plain)
         assert self.notes_missing_replacement(plain) == [], self.notes_missing_replacement(plain)
-        amp = "Tom &amp; Jerry: the door `tortoise_list_graphs` retired; use `tortoise_graph_overview`.\n"
+        amp = "Tom &amp; Jerry: the door `tortoise_list_graphs` retired; use `tortoise_read_tool`.\n"
         assert self.retired_call_forms(amp) == [], self.retired_call_forms(amp)
         assert self.notes_missing_replacement(amp) == [], self.notes_missing_replacement(amp)
-        repaired = "The door &#116;ortoise_list_graphs retired; use `tortoise_graph_overview`.\n"
+        repaired = "The door &#116;ortoise_list_graphs retired; use `tortoise_read_tool`.\n"
         assert self.retired_call_forms(repaired) == [], self.retired_call_forms(repaired)
         assert self.notes_missing_replacement(repaired) == [], self.notes_missing_replacement(
             repaired
@@ -4283,7 +4284,7 @@ class TestEveryReaderNamesTheLiveListingDoor:
         calls = self.retired_call_forms("Call &#116;ortoise_list_graphs(x=1).\n")
         assert len(calls) == 1, f"an entity-spelled call is reported once, not twice: {calls}"
         mixed = (
-            "The door `tortoise_list_graphs` retired; use `tortoise_graph_overview`."
+            "The door `tortoise_list_graphs` retired; use `tortoise_read_tool`."
             " Also call &#116;ortoise_list_graphs(x=1).\n"
         )
         assert self.retired_call_forms(mixed), (
@@ -4500,7 +4501,7 @@ class TestEveryReaderNamesTheLiveListingDoor:
         parser resolves `&#40;` and `\\(` to `(` — so R1's rule ("a retired name written as a
         CALL may not appear at all; no prose talks it back in") applies. It did not fire: at
         the r15 head `Call tortoise_list_graphs\\(x=1\\) for names. Use
-        tortoise_graph_overview(section="graphs") instead.` returned `R1 [] R2 []` and was
+        tortoise_read_tool(name="graph_overview", arguments={"section":"graphs"}) instead.` returned `R1 [] R2 []` and was
         ACCEPTED, while the same sentence with plain brackets reds R1. The block NAMES the
         replacement in every row on purpose: that is the exact condition under which the
         escape spelling was accepted (R2 cleared it as a note).
@@ -4509,7 +4510,7 @@ class TestEveryReaderNamesTheLiveListingDoor:
         writes that name when they want literal underscores, and it RENDERS as the door, so
         the name spelling and the bracket spelling are two halves of one property.
         """
-        replacement = 'Use tortoise_graph_overview(section="graphs") instead.'
+        replacement = 'Use tortoise_read_tool(name="graph_overview", arguments={"section":"graphs"}) instead.'
         text = f"Call {name}{bracket_open}x=1{bracket_close} for names. {replacement}\n"
         assert self.retired_call_forms(text) == ["tortoise_list_graphs:1"], (
             f"a copyable call to the retired door was accepted: {text!r} -> "
@@ -4580,7 +4581,7 @@ class TestEveryReaderNamesTheLiveListingDoor:
         """
         text = (
             "Call tortoise_list_graphs\n(x=1) for names. "
-            'Use tortoise_graph_overview(section="graphs") instead.\n'
+            'Use tortoise_read_tool(name="graph_overview", arguments={"section":"graphs"}) instead.\n'
         )
         assert self.retired_call_forms(text) == [], (
             f"a HARD-WRAPPED bracket was read as a call: {self.retired_call_forms(text)}"
@@ -4601,7 +4602,7 @@ class TestEveryReaderNamesTheLiveListingDoor:
         """
         text = (
             r"Use `tortoise_list_graphs\(x=1\)` verbatim: "
-            'tortoise_graph_overview(section="graphs").\n'
+            'tortoise_read_tool(name="graph_overview", arguments={"section":"graphs"}).\n'
         )
         assert self.retired_call_forms(text) == [], (
             "a backslash inside a CODE SPAN was resolved, inventing a call: "
@@ -4670,14 +4671,14 @@ class TestEveryReaderNamesTheLiveListingDoor:
         note in an opaque block already gets, and the trade the opacity rule has declared
         since round 1. It is pinned so the next reader learns it from a test.
         """
-        repaired = "The door &#116;ortoise_list_graphs retired; use `tortoise_graph_overview`.\n"
+        repaired = "The door &#116;ortoise_list_graphs retired; use `tortoise_read_tool`.\n"
         assert self.retired_call_forms(repaired) == [], self.retired_call_forms(repaired)
         assert self.notes_missing_replacement(repaired) == [], self.notes_missing_replacement(
             repaired
         )
         amp = (
             "Tom &amp; Jerry: the door `tortoise_list_graphs` retired; "
-            "use `tortoise_graph_overview`.\n"
+            "use `tortoise_read_tool`.\n"
         )
         assert self.retired_call_forms(amp) == [], self.retired_call_forms(amp)
         assert self.notes_missing_replacement(amp) == [], self.notes_missing_replacement(amp)
@@ -4689,7 +4690,7 @@ class TestEveryReaderNamesTheLiveListingDoor:
             f"narrowed the r11 rule instead of widening the r12 one: {hidden!r}"
         )
         # DECLARED PRICE: opaque block + a named successor is still reported.
-        priced = "Call &#116;ortoise_list_graphs(x=1). Use `tortoise_graph_overview`. <br>\n"
+        priced = "Call &#116;ortoise_list_graphs(x=1). Use `tortoise_read_tool`. <br>\n"
         assert self.retired_call_forms(priced), (
             "an opaque block now lets a named successor clear a written call — that would "
             "be the r11 fail-open returning through the entity path"
@@ -4700,7 +4701,7 @@ class TestEveryReaderNamesTheLiveListingDoor:
 
         R2 asks that the mention's block names the replacement. A block that names BOTH
         and still tells the reader to call the retired door therefore passes, e.g.
-        "Call `tortoise_list_graphs` for names; `tortoise_graph_overview` exists too".
+        "Call `tortoise_list_graphs` for names; `tortoise_read_tool` exists too".
         That is the honest bound of a structural rule: it is strictly narrower than the
         label word it replaces (which accepted a NEGATED label and any neighbouring
         clause's "retired"), and R1 still rejects the copyable spelling. It is pinned
@@ -4709,7 +4710,7 @@ class TestEveryReaderNamesTheLiveListingDoor:
         """
         text = (
             "Call `tortoise_list_graphs` for names; "
-            '`tortoise_graph_overview(section="graphs")` exists too.\n'
+            '`tortoise_read_tool(name="graph_overview", arguments={"section":"graphs"})` exists too.\n'
         )
         assert not self.notes_missing_replacement(text)
         assert not self.retired_call_forms(text)
@@ -4733,7 +4734,7 @@ class TestEveryReaderNamesTheLiveListingDoor:
         markup, so markup inside the name splits it into raw tokens that are not retired
         names at all — and the unit was then skipped before the rendered arm could read it.
         Measured at the r16 head: `Call tortoise_list_graph*s*(x=1) for names. Use
-        tortoise_graph_overview(...)` and the `` ``s`` `` spelling both returned `R1 [] R2 []`
+        tortoise_read_tool(...)` and the `` ``s`` `` spelling both returned `R1 [] R2 []`
         while the reader sees a copyable call, and the same sentence with the plain name reds
         R1. The dead-end spelling (`The tool tortoise_list_grap*hs* lists names.`) was
         ACCEPTED too, where the plain one is an R2 dead end.
@@ -4744,7 +4745,7 @@ class TestEveryReaderNamesTheLiveListingDoor:
         by `test_a_delimiter_that_does_NOT_render_as_the_name_is_accepted`, which a strip
         would red.
         """
-        replacement = 'Use tortoise_graph_overview(section="graphs") instead.'
+        replacement = 'Use tortoise_read_tool(name="graph_overview", arguments={"section":"graphs"}) instead.'
         # TWO ROWS PER SPELLING, one per rule (#14237 r17): the verdict that changes is R1's
         # for a call and R2's for a dead end, and a single row asserting both would abort on
         # the first and leave the second with no mutant that can reach it.
@@ -4776,7 +4777,7 @@ class TestEveryReaderNamesTheLiveListingDoor:
         parser's output from stripping `*`/`_`/`~` out of the source: the strip is the cheap
         approximation, and it would red both of these correct sentences.
         """
-        replacement = 'Use tortoise_graph_overview(section="graphs") instead.'
+        replacement = 'Use tortoise_read_tool(name="graph_overview", arguments={"section":"graphs"}) instead.'
         for literal in ("tortoise*_*list_graphs", "tortoise_list_~~g~~raphs"):
             text = f"Call {literal}(x=1) for names. {replacement}\n"
             assert self.retired_call_forms(text) == [], (
@@ -4808,7 +4809,7 @@ class TestEveryReaderNamesTheLiveListingDoor:
         the parametrize covers the members a writer can reach through an entity, and the
         ASCII row is the control that keeps the others from passing for the wrong reason.
         """
-        replacement = 'Use tortoise_graph_overview(section="graphs") instead.'
+        replacement = 'Use tortoise_read_tool(name="graph_overview", arguments={"section":"graphs"}) instead.'
         text = f"Call tortoise_list_graphs{space}(x=1) for names. {replacement}\n"
         assert self.retired_call_forms(text) == ["tortoise_list_graphs:1"], (
             f"a call separated by {spelling} was accepted: {text!r} -> "
@@ -4851,7 +4852,7 @@ class TestEveryReaderNamesTheLiveListingDoor:
         assert ch.isspace() and ch not in ("\n", "\r"), (
             f"{spelling} is not a separator `[^\\S\\n\\r]` holds, so this row measures nothing"
         )
-        replacement = 'Use tortoise_graph_overview(section="graphs") instead.'
+        replacement = 'Use tortoise_read_tool(name="graph_overview", arguments={"section":"graphs"}) instead.'
         text = f"Call tortoise_list_graphs{ch}(x=1) for names. {replacement}\n"
         assert self.retired_call_forms(text) == ["tortoise_list_graphs:1"], (
             f"a {spelling} separator must yield EXACTLY ONE report of the call — the shape "
@@ -4924,7 +4925,7 @@ class TestEveryReaderNamesTheLiveListingDoor:
         nothing.
         """
         reference = f"&#{codepoint};"
-        replacement = 'Use tortoise_graph_overview(section="graphs") instead.'
+        replacement = 'Use tortoise_read_tool(name="graph_overview", arguments={"section":"graphs"}) instead.'
         plain = f"Call tortoise_list_graphs(x=1) for names. {replacement}\n"
         hidden = {
             "inside-the-name": f"Call tortoise{reference}_list_graphs(x=1) for names. {replacement}\n",
@@ -5218,7 +5219,7 @@ class TestEveryReaderNamesTheLiveListingDoor:
             "pinned visible by the row above — this row would contradict it"
         )
         reference = f"&#{codepoint};"
-        replacement = 'Use tortoise_graph_overview(section="graphs") instead.'
+        replacement = 'Use tortoise_read_tool(name="graph_overview", arguments={"section":"graphs"}) instead.'
         plain = f"Call tortoise_list_graphs(x=1) for names. {replacement}\n"
         hidden = {
             "inside-the-name": f"Call tortoise{reference}_list_graphs(x=1) for names. {replacement}\n",
@@ -5270,7 +5271,7 @@ class TestEveryReaderNamesTheLiveListingDoor:
             f"U+{codepoint:04X} became Default_Ignorable — the row's premise (a control no "
             "invisible property covers) is gone"
         )
-        replacement = 'Use tortoise_graph_overview(section="graphs") instead.'
+        replacement = 'Use tortoise_read_tool(name="graph_overview", arguments={"section":"graphs"}) instead.'
         # A LITERAL control, not an entity: markdown-it's own entity handling rewrites some
         # control references, so the entity spelling would measure the parser, not the guard.
         hidden = {
@@ -5293,7 +5294,7 @@ class TestEveryReaderNamesTheLiveListingDoor:
         the other visible spaces: widening it to "all Unicode spaces" would red correct prose
         for a shape that is not the door.
         """
-        replacement = 'Use tortoise_graph_overview(section="graphs") instead.'
+        replacement = 'Use tortoise_read_tool(name="graph_overview", arguments={"section":"graphs"}) instead.'
         text = f"Call tortoise&#160;_list_graphs(x=1) for names. {replacement}\n"
         assert self.retired_call_forms(text) == [], (
             "a VISIBLE space inside the name was read as the door, which is the over-block "
@@ -5321,7 +5322,7 @@ class TestEveryReaderNamesTheLiveListingDoor:
             "U+2800 became Default_Ignorable — this residual is CLOSED: delete this row and say "
             "so in `INVISIBLE_RE`'s comment instead of leaving a stale bound"
         )
-        replacement = 'Use tortoise_graph_overview(section="graphs") instead.'
+        replacement = 'Use tortoise_read_tool(name="graph_overview", arguments={"section":"graphs"}) instead.'
         text = f"Call tortoise_list_graphs{ch}(x=1) for names. {replacement}\n"
         assert self.retired_call_forms(text) == [], (
             "the blank-glyph residual is CLOSED — delete this row and say so in "
@@ -5338,7 +5339,7 @@ class TestEveryReaderNamesTheLiveListingDoor:
         characters above are invisible to the READER, whereas a line break moves the second
         half of the name onto another line.
         """
-        replacement = 'Use tortoise_graph_overview(section="graphs") instead.'
+        replacement = 'Use tortoise_read_tool(name="graph_overview", arguments={"section":"graphs"}) instead.'
         text = f"Call tortoise_list_\ngraphs(x=1) for names. {replacement}\n"
         assert self.retired_call_forms(text) == [], (
             "the wrapped-name residual is CLOSED — delete this row and say so in the class "
@@ -5448,14 +5449,14 @@ class TestAnAvailabilityClaimMatchesTheRegistry:
         — a guard that reds on the fix is not a guard.
         """
         pre_fix = (
-            "Over hosted HTTP the `tortoise_ingest_knowledge` and "
+            "Over hosted HTTP the `tortoise_ingest` and "
             "`tortoise_mine_knowledge_from_directory` tools are stdio-only for "
             "security (#1090)."
         )
         assert self.DENIAL.search(pre_fix), (
             f"the fixture carries no denial phrase, so it grades nothing: {pre_fix}"
         )
-        assert self.served_names_in(pre_fix) == ["tortoise_ingest_knowledge"], (
+        assert self.served_names_in(pre_fix) == ["tortoise_ingest"], (
             "the pre-fix sentence must be read as denying hosted HTTP to the SERVED door — "
             "the row above is vacuous if this is empty"
         )
