@@ -47337,6 +47337,38 @@ class TortoiseSDK:
             params={"k": key, "cu": normalize_source_url(key)},
         ).result_set
 
+    def _bundle_source_addresses(self, bundle: dict) -> set[str]:
+        """Reserve Source addresses before resolving occurrence keys in either order."""
+        from .source_identity import normalize_source_url
+
+        addresses = set()
+        source_refs = {item["ref"] for item in bundle.get("sources") or []
+                       if isinstance(item, dict) and isinstance(item.get("ref"), str)}
+
+        def reserve(value, refs=()):
+            for url in value if isinstance(value, (tuple, list)) else [value]:
+                if isinstance(url, str) and url.strip() and url not in refs:
+                    addresses.update((url, normalize_source_url(url)))
+
+        for section in ("sources", "points", "entities"):
+            for item in bundle.get(section) or []:
+                if not isinstance(item, dict):
+                    continue
+                item = dict(_raw_items(item))
+                if section == "sources":
+                    reserve(item.get("url"))
+                    continue
+                depth = _item_flatten_depth(item, section)
+                if section == "entities" and _item_type_text(item) == "document":
+                    reserve(_item_prop_at_depth(item, "url", depth)[1])
+                reserve(_item_prop_at_depth(item, "extractedFrom", depth)[1],
+                        source_refs if section == "points" else ())
+        local = self._bundle_local_refs(bundle)
+        for conn in bundle.get("connections") or []:
+            if isinstance(conn, dict) and conn.get("relation") == "extractedFrom":
+                reserve(conn.get("to"), local)
+        return addresses
+
     def _bundle_landings(self, bundle, positions, promotion_policy, violations):
         """Replay physical identities in commit order. Refs name a landing,
         never a separate node, even when the first writer had no ref.
@@ -47356,6 +47388,8 @@ class TortoiseSDK:
                     keys.add(key)
         existing = {}
         if keys:
+            for address in self._bundle_source_addresses(bundle):
+                existing[address] = {"Source"}
             query = " UNION ALL ".join(
                 f"MATCH (n:{label}) WHERE n.{prop} IN $keys "
                 f"RETURN n.{prop} AS address, '{label}' AS carrier"
@@ -47363,7 +47397,9 @@ class TortoiseSDK:
             for address, carrier in proj.g.query(query, params={"keys": sorted(keys)}).result_set:
                 existing.setdefault(address, set()).add(carrier)
 
+        events = read_nodes(proj, [key for key in keys if "Event" in existing.get(key, ())])
         nodes, addresses, refs = {}, {}, {}
+        document_urls = {}
         for section in ("sources", "points", "entities"):
             for i, item in enumerate(bundle.get(section) or []):
                 if not isinstance(item, dict):
@@ -47389,6 +47425,7 @@ class TortoiseSDK:
                     label = _landing_entity_label(kind, raw, installed_namespaces=installed)
                 elif kind in ("event", "document"):
                     label = "Event" if kind == "event" else "Document"
+                    hits = []
                     key = item.get("key") or item.get("eventId")
                     if isinstance(key, str) and key:
                         # The structural writer resolves id, eventId and url
@@ -47408,12 +47445,29 @@ class TortoiseSDK:
                                 identity = ("id", hits[0][0])
                                 if not (hits[0][1] or {}).get("documentKind"):
                                     label = "Source"
+                            elif key in document_urls:
+                                identity = document_urls[key]
                             elif prior and "Source" in prior.labels:
                                 identity = ("source", normalize_source_url(key))
+                    # A keyed Document can reuse an earlier URL holder. In
+                    # reverse order a later CREATE would assign that same
+                    # address to a second node, even though both are Sources.
+                    url = _item_prop_at_depth(item, "url", _item_flatten_depth(item, section))[1]
+                    if (kind == "document" and isinstance(url, str) and url
+                            and identity not in nodes and not hits):
+                        if url in keys and url in addresses:
+                            violations.append({"section": section, "index": i,
+                                               "message": "ingest: ambiguous Document address"})
+                        document_urls[url] = identity
+                        aliases.append(url)
                 if section != "sources":
                     depth = _item_flatten_depth(item, section)
                     props = {k: _item_prop_at_depth(item, k, depth)[1] for k in
                              ("eventKind", "objectKind", "subjectKind", "pointKind", "status")}
+                    if label == "Event":
+                        if not _item_prop_at_depth(item, "eventKind", depth)[0]:
+                            props["eventKind"] = _item_prop_at_depth(item, "event_kind", depth)[1]
+                        props["is_operator"] = _item_is_operator(item, depth)
                     if section == "points" and promotion_policy == "gated":
                         props["status"] = "draft"
                 if identity not in nodes:
@@ -47422,7 +47476,9 @@ class TortoiseSDK:
                     if identity[0] == "id":
                         node_id = identity[1]
                         aliases.append(node_id)
-                        if bundle.get("choice_sets") and label not in ("Source", "Document"):
+                        if label == "Event":
+                            stored = events.get(node_id)
+                        elif bundle.get("choice_sets") and label not in ("Source", "Document"):
                             stored = read_nodes(proj, [node_id]).get(node_id)
                     nodes[identity] = stored or NodeInfo(node_id, (label,), props)
                 node = nodes[identity]
@@ -49191,7 +49247,7 @@ class TortoiseSDK:
 
     def _check_endpoints(self, bundle: dict, violations: list[dict],
                          effective_routes: list[str] | None = None, *,
-                         key_replay: _PointKeyReplay) -> None:
+                         key_replay: _PointKeyReplay, landings: dict) -> None:
         """Check 3 (endpoint half) — typed endpoints (external + bundle-local,
         cycle-2) and the direct-edge terminal-status guard (cycle-3, refined
         cycle-17/18). A connection endpoint must carry one of the four
@@ -49879,6 +49935,8 @@ class TortoiseSDK:
                     is_operator_item = _item_is_operator(
                         item, _item_flatten_depth(item, section))
                     operator_shaped = is_operator_item
+                    if elabel == "Event" and v in landings:
+                        operator_shaped = bool(landings[v].props.get("is_operator"))
                     operator_ref = None
                     tainted_by_bundle = False
                     if section == "entities" and elabel in ("Subject", "Object"):
@@ -50166,9 +50224,8 @@ class TortoiseSDK:
                     # writer mints is born terminal). Phase 2 cannot prevent
                     # that — `_check_endpoint_race` runs AFTER the entity items
                     # are written, which is why this is Phase-1-only. Only
-                    # Subject/Object are name-resolved; an Event entity item is
-                    # append-only (no name resolution) and a document is a
-                    # `:Source`.
+                    # Subject/Object are name-resolved. Keyed Events reuse
+                    # their first landing. Documents are Sources.
                     #
                     # #7925 review P1: Event is NOT exempt. `create_event` ->
                     # `create_entity(type='event')` still stores a declared
@@ -50178,8 +50235,8 @@ class TortoiseSDK:
                     # refuses a terminal endpoint — so with the widening that
                     # makes a bundle-local Event ref reachable on the direct
                     # route, an Event declaring a terminal status is the same
-                    # born-terminal mid-write raise. It has no name holder to
-                    # probe, so only the declared-value legs apply.
+                    # born-terminal mid-write raise. Read the landed status
+                    # when a key resolves to a previous Event.
                     #
                     # #7925 review P1 (bundle-wide): the by-name legs resolved
                     # ONE item — "does a node hold this name already?" plus
@@ -50214,6 +50271,13 @@ class TortoiseSDK:
                     declared = _item_effective_status(
                         item, _item_flatten_depth(item, section))
                     exists, hit, bad_status = False, None, None
+                    if elabel == "Event" and v in landings:
+                        landed = landings[v]
+                        declared = landed.props.get("status")
+                        if not _status_is_evaluable(declared):
+                            bad_status = landed.id
+                        elif landed.props.get("outdated"):
+                            hit = landed.id
                     name_merge = False
                     if elabel in ("Subject", "Object") \
                             and isinstance(name, str) and name:
@@ -52967,7 +53031,7 @@ class TortoiseSDK:
                 })
 
     def _check_selected_in_targets(self, bundle: dict,
-                                   violations: list[dict]) -> None:
+                                   violations: list[dict], local: dict) -> None:
         """#15608 — a `selectedIn` connection targets a decision :Event.
 
         Phase-1 parity with the selection door (`link_entities`): the target
@@ -52988,11 +53052,6 @@ class TortoiseSDK:
                  if isinstance(c, dict) and c.get("relation") == "selectedIn"]
         if not conns:
             return
-        local: dict[str, tuple[str, dict]] = {}
-        for section in ("sources", "points", "entities"):
-            for item in bundle.get(section) or []:
-                if isinstance(item, dict) and isinstance(item.get("ref"), str):
-                    local[item["ref"]] = (section, item)
         external: set[str] = set()
         for _i, conn in conns:
             to = conn.get("to")
@@ -53023,22 +53082,10 @@ class TortoiseSDK:
             if not isinstance(target, str) or not target:
                 continue  # shape/empty already reported by _check_connection
             if target in local:
-                section, item = local[target]
-                if section == "entities":
-                    etype = _item_type_text(item)
-                    depth = _item_flatten_depth(item, "entities")
-                    declares, event_kind = _item_prop_at_depth(
-                        item, "eventKind", depth)
-                    if not declares:
-                        declares, event_kind = _item_prop_at_depth(
-                            item, "event_kind", depth)
-                    status = _item_effective_status(item, depth)
-                    labels = ["Event"] if etype == "event" else [
-                        etype or "entity"]
-                else:
-                    labels = [section]
-                    event_kind = None
-                    status = None
+                landed = local[target]
+                labels = landed.labels
+                event_kind = landed.props.get("eventKind")
+                status = landed.props.get("status")
             else:
                 info = ext_info.get(target)
                 if info is None:
@@ -53196,8 +53243,8 @@ class TortoiseSDK:
         landings = self._bundle_landings(bundle, positions, promotion_policy, violations)
         ref_labels = self._check_refs(bundle, violations, landings)
         self._check_endpoints(bundle, violations, effective_routes,
-                              key_replay=key_replay)
-        self._check_selected_in_targets(bundle, violations)
+                              key_replay=key_replay, landings=landings)
+        self._check_selected_in_targets(bundle, violations, landings)
         violations.extend(duplicate_violations)
         planned = {}
         self._check_pair_mechanisms(bundle, violations, point_landings, planned)
@@ -60725,7 +60772,7 @@ class TortoiseSDK:
                 # the cap's bound, not the sweep's delayed clear.
                 snapshot_unusable = run_ep == 0
                 verdict, verdict_error = self._retry_cap_verdict(
-                    root, None if snapshot_unusable else run_ep)
+                    root, None if snapshot_unusable else run_ep, attempts=attempts)
                 if verdict == "retained":
                     # Another process's newer marking. Keep the root AND its
                     # attempts (so the next cap attempt is one pass away), and
@@ -60790,8 +60837,8 @@ class TortoiseSDK:
                 # stale_unresolved at once.
                 self._stale_unresolved.pop(root, None)
 
-    def _retry_cap_verdict(self, root: str,
-                           run_ep: int | None) -> tuple[str, BaseException | None]:
+    def _retry_cap_verdict(self, root: str, run_ep: int | None, *,
+                           attempts: int | None = None) -> tuple[str, BaseException | None]:
         """The GRAPH's verdict on retiring a capped root: ``retired``,
         ``retained``, ``absent`` or ``unknown`` (#9362 review), plus the
         swallowed exception for ``unknown`` (``None`` otherwise).
@@ -60824,7 +60871,7 @@ class TortoiseSDK:
                     "    n.stale_unresolved = CASE WHEN retired_now THEN true ELSE n.stale_unresolved END, "
                     "    n.ep_dirty_at = CASE WHEN retired_now THEN null ELSE n.ep_dirty_at END "
                     "RETURN retired_now AS retired_now",
-                    params={"id": root, "run_ep": run_ep, "attempts": self.retry_attempt_cap + 1},
+                    params={"id": root, "run_ep": run_ep, "attempts": attempts},
                 ).result_set)
         except Exception as exc:  # noqa: BLE001, RUF100 - fail safe, see docstring
             return "unknown", exc

@@ -685,3 +685,30 @@ def test_real_recovery_backoff_retirement_and_readback(monkeypatch):
         assert set(remaining) == {r[0] for r in persisted}
     finally:
         sdk.close()
+
+
+def test_health_keeps_actual_retirement_count_after_epoch_race(db_path, monkeypatch):
+    monkeypatch.setattr(ha, "_DREAM_RETRIES", {})
+    org = {"org_id": "race", "scopes": ["graphs:read"]}
+
+    async def reader(org):
+        return TortoiseSDK(db_path)
+
+    monkeypatch.setattr(ha, "_data_sdk_offloaded", reader)
+    sdk = TortoiseSDK(db_path)
+    try:
+        with ha._dream_scope(sdk, org["org_id"]):
+            _, root = _chain(sdk)
+            for _ in range(3):
+                sdk._register_failed_attempt({root}, run_ep=sdk._ep_epoch())
+            old = sdk._ep_epoch()
+            sdk._mark_dirty([root])
+            sdk._register_failed_attempt({root}, run_ep=old)
+            assert sdk._retry_attempts[root] == 4 and root in _graph_dirty(sdk)
+            sdk._register_failed_attempt({root}, run_ep=sdk._ep_epoch())
+            assert root not in _graph_dirty(sdk)
+    finally:
+        sdk.close()
+    assert asyncio.run(ha.dream_health(org))["region_attempts"][root] == 5
+    ha._DREAM_RETRIES.clear()
+    assert asyncio.run(ha.dream_health(org))["region_attempts"][root] == 5

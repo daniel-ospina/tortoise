@@ -553,3 +553,85 @@ def test_unreferenced_point_reserves_its_id(sdk):
                           "documentKind": "report"}],
         })
     assert not _rows(sdk, "MATCH (n) WHERE n:Point OR n:Source RETURN n")
+
+
+@pytest.mark.parametrize("origin", ["document_first", "document_last", "point", "entity", "edge"])
+def test_implicit_source_addresses_cannot_alias_event(sdk, origin):
+    url = "https://example.org/brief"
+    event = {"type": "event", "ref": "e", "name": "Pick", "eventKind": "decision", "key": url}
+    obj = {"type": "object", "ref": "o", "name": "Oak"}
+    bundle = {"entities": [event, obj],
+              "connections": [{"from": "o", "to": "e", "relation": "wasDerivedFrom"}]}
+    if origin.startswith("document"):
+        bundle["entities"].insert(0 if origin == "document_first" else 2, {
+            "type": "document", "name": "Doc", "documentKind": "report", "url": url})
+    elif origin == "entity":
+        obj["extractedFrom"] = [url]
+    else:
+        point = {"ref": "p", "content": "A sourced claim."}
+        bundle["points"] = [point]
+        if origin == "point":
+            point["extractedFrom"] = [url]
+        else:
+            bundle["connections"].append({"from": "p", "to": url, "relation": "extractedFrom"})
+    before = _count(sdk, "MATCH (n) RETURN count(n)")
+    with pytest.raises(BundleValidationError):
+        sdk.write_knowledge_batch(bundle)
+    assert _count(sdk, "MATCH (n) RETURN count(n)") == before
+
+
+@pytest.mark.parametrize("prior", ["local", "persisted", "deprecated"])
+def test_selection_checks_landed_event_before_creating_option(sdk, prior):
+    first = {"type": "event", "name": "First", "eventKind": "occurrence", "key": "same"}
+    entities = []
+    if prior == "local":
+        entities.append(first)
+    else:
+        if prior == "deprecated":
+            first["eventKind"] = "decision"
+        sdk.write_knowledge_batch({"entities": [first]})
+        if prior == "deprecated":
+            _rows(sdk, "MATCH (e:Event) SET e.status='deprecated'")
+    before = _count(sdk, "MATCH (n) RETURN count(n)")
+    entities.extend([dict(first, ref="e", name="Pick", eventKind="decision"),
+                     {"ref": "o", "type": "object", "name": "Oak"}])
+    with pytest.raises(BundleValidationError, match="selectedIn"):
+        sdk.write_knowledge_batch({"entities": entities, "connections": [
+            {"from": "o", "to": "e", "relation": "selectedIn"}]})
+    assert _count(sdk, "MATCH (n) RETURN count(n)") == before
+
+
+def test_direct_edge_checks_status_of_reused_event(sdk):
+    event = {"type": "event", "name": "First", "eventKind": "occurrence", "key": "same"}
+    sdk.write_knowledge_batch({"entities": [event]})
+    _rows(sdk, "MATCH (e:Event) SET e.status='deprecated'")
+    with pytest.raises(BundleValidationError):
+        sdk.write_knowledge_batch({
+            "entities": [dict(event, ref="e"), {"ref": "o", "type": "object", "name": "Oak"}],
+            "connections": [{"from": "o", "to": "e", "operator": "IMPL"}],
+        })
+    assert not _rows(sdk, "MATCH (n:Object) RETURN n")
+
+
+def test_selection_accepts_alias_of_existing_decision(sdk):
+    first = {"type": "event", "name": "Pick", "eventKind": "decision", "key": "same"}
+    sdk.write_knowledge_batch({"entities": [first]})
+    sdk.write_knowledge_batch({
+        "entities": [dict(first, ref="e", eventKind="occurrence"),
+                     {"ref": "o", "type": "object", "name": "Oak"}],
+        "connections": [{"from": "o", "to": "e", "relation": "selectedIn"}],
+    })
+    assert _rows(sdk, "MATCH (:Object)-[:selectedIn]->(e:Event) RETURN e.eventKind") == [["decision"]]
+
+
+def test_document_address_cannot_name_two_distinct_derivation_targets(sdk):
+    url = "https://example.org/brief"
+    with pytest.raises(BundleValidationError):
+        sdk.write_knowledge_batch({
+            "entities": [{"ref": "d", "type": "document", "name": "First",
+                          "documentKind": "report", "key": url},
+                         {"type": "document", "name": "Second", "documentKind": "report", "url": url},
+                         {"ref": "o", "type": "object", "name": "Oak"}],
+            "connections": [{"from": "o", "to": "d", "relation": "wasDerivedFrom"}],
+        })
+    assert not _rows(sdk, "MATCH (n) WHERE n:Source OR n:Object RETURN n")
