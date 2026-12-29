@@ -153,15 +153,24 @@ class TestNormalizeEntityName:
         assert rows == [[stored, None, "other name"], [declared, minted, declared]]
 
     @pytest.mark.parametrize(
-        "stored, canonical", [("Hammer", None), ("hammer", None), ("Tool", "hammer")]
+        "stored, canonical, declared",
+        [
+            ("Hammer", None, "Hammer"),
+            ("hammer", None, "Hammer"),
+            ("Tool", "hammer", "Hammer"),
+            ("Tooling", "a hammer", "a-hammer"),
+            ("Tooling", "the hammer", "the-hammer"),
+        ],
     )
-    def test_idless_name_adoption_requires_registration(self, sdk_factory, stored, canonical):
+    def test_idless_name_adoption_requires_registration(
+        self, sdk_factory, stored, canonical, declared
+    ):
         g = sdk_factory()._get_proj().g
         g.query(
             "CREATE (:Object {name:$stored, aliases:['hammer'], canonical_name:$canonical})",
             params={"stored": stored, "canonical": canonical},
         )
-        adopted, created = resolve_or_mint(g, "Object", "Hammer")
+        adopted, created = resolve_or_mint(g, "Object", declared)
         assert created is True
         assert g.query(
             "MATCH (o:Object {name:$stored}) RETURN o.id", params={"stored": stored}

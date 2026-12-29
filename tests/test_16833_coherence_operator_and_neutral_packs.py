@@ -4738,8 +4738,19 @@ def test_r14f3_resolved_from_cycles_match_writer_pass2_endpoint(sdk_factory):
         sdk_pair.close()
 
 
-@pytest.mark.parametrize("canonical", ["hammer", "HAMMER", "Hammer", "the hammer"])
-def test_stored_canonical_fold_keeps_bundle_connections_distinct(sdk_factory, canonical):
+@pytest.mark.parametrize(
+    "canonical, declared",
+    [
+        ("hammer", "hammer"),
+        ("HAMMER", "hammer"),
+        ("Hammer", "hammer"),
+        ("the hammer", "hammer"),
+        ("A-Hammer", "a hammer"),
+        ("a-hammer", "a hammer"),
+        ("the-hammer", "the hammer"),
+    ],
+)
+def test_stored_canonical_fold_keeps_bundle_connections_distinct(sdk_factory, canonical, declared):
     sdk = sdk_factory()
     try:
         sdk._get_proj().g.query(
@@ -4748,7 +4759,7 @@ def test_stored_canonical_fold_keeps_bundle_connections_distinct(sdk_factory, ca
         )
         bundle = _r13_entity_conflict_bundle(
             [
-                {"ref": "b", "type": "object", "name": "hammer", "canonical_name": "other name"},
+                {"ref": "b", "type": "object", "name": declared, "canonical_name": "other name"},
                 {"ref": "c", "type": "object", "name": "other name"},
             ],
             to_a="b",

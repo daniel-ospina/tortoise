@@ -321,14 +321,18 @@ def _adopt_idless_holder(g, label: str, name: str, node_id: str, *, name_props: 
     # Bundle validation folds stored canonical keys, but indexes display names
     # literally. A matching alias alone still only counts for ambiguity.
     name_match = stored_name == name or (folded and stored_name == folded)
-    canonical_folded = normalize_entity_name(canonical) if canonical else None
-    canonical_match = bool(
-        canonical
-        and (canonical in (name, folded, legacy) or (folded and canonical_folded == folded))
+    # Keep exact non-stale keys too: folding "a-hammer" twice loses the article.
+    canonical_match = (
+        isinstance(canonical, str)
+        and canonical
+        and (
+            (folded and _stored_or_name_fold(stored_name, canonical) in (name, folded))
+            or (
+                canonical in (name, folded) and not _is_stale_canonical_name(stored_name, canonical)
+            )
+        )
     )
     if not (name_match or canonical_match):
-        return
-    if not name_space_row_ok(stored_name, canonical, None, name):
         return
     canonical_set = (
         "    n.canonical_name = CASE WHEN n.canonical_name IS NULL "
