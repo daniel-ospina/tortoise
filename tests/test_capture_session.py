@@ -8514,6 +8514,52 @@ def ineffective_gap_retry(request, gap_model):
     return _gap_edge_retry(gap_model, request.param), turns
 
 
+def test_gap_retry_recovers_a_torn_envelope_head(gap_model):
+    from tortoise.extractor_v2 import extract_session_v2
+
+    torn = "[" + _gap_points(_GAP_HEAD) + ', {"content":"cut'
+    out = extract_session_v2(gap_model(_GAP_FULL, first=torn), _GAP_CONV)
+    assert out["errors"] == []
+    assert out["error_census"] == {}
+    assert out["stats"]["partial_gap_fill"]["partial_retry"] == "recovered"
+    assert {p["content"] for p in out["embed_list"]["points"]} == {
+        _GAP_BASE, _GAP_HEAD, _GAP_TAIL}
+
+
+def test_gap_retry_reports_incomplete_when_the_prefix_is_refused(gap_model):
+    from tortoise.extractor_v2 import extract_session_v2
+
+    point = {"content": _GAP_HEAD, "pointKind": "statement",
+             "quote": "a quote absent from the source"}
+    cut = json.dumps({"points": [point]})[:-2] + ', {"content":"Support'
+    model = gap_model(_GAP_FULL, first=cut)
+    out = extract_session_v2(model, _GAP_CONV)
+    assert len(model.caps) == 1
+    assert out["stats"]["partial_gap_fill"]["partial_retry"] == "incomplete"
+    assert out["error_census"] == {"partial_parse": 1}
+    assert {p["content"] for p in out["embed_list"]["points"]} == {_GAP_BASE}
+
+
+def test_gap_retry_preview_failure_keeps_its_own_error_class(gap_model, monkeypatch):
+    from tests.test_extractor_v2 import _stub_classifier
+    from tortoise.extractor_v2 import extract_session_v2
+
+    def boom(*args, **kwargs):
+        raise RuntimeError("graph down")
+
+    monkeypatch.setattr("tortoise.extractor_v2._gap_entity_admitted", boom)
+    entity = {"name": "the ticket fix", "kind": "unclassified"}
+    retry = {**json.loads(_gap_points(_GAP_HEAD)), "entities": [entity]}
+    turns = [*_GAP_TURNS, {"role": "user", "content": "We discussed the ticket fix."}]
+    out = extract_session_v2(gap_model(json.dumps(retry)), turns,
+                             kind_classifier=_stub_classifier())
+    gap = out["stats"]["partial_gap_fill"]
+    assert gap["partial_retry"] == "incomplete"
+    assert "sourcing_check_error" not in gap
+    assert out["error_census"] == {"partial_parse": 1, "transient_unknown": 1}
+    assert any("gap-fill failed: transient_unknown" in e for e in out["errors"])
+
+
 def test_gap_retry_follows_a_transient_head_retry(gap_model, monkeypatch):
     from tortoise.extractor_v2 import extract_session_v2
 

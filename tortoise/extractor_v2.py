@@ -6942,16 +6942,24 @@ def run_partial_gap_fill(model, narrative: str, embed_list: dict, *,
             "and any durable rule that generalises a claim — each with a verbatim "
             "source quote. Emit nothing when there is no gap.")
     cap = _stage_cap(_S2_S4_MAX_TOKENS)
-    head = _complete_parsed(model, system, user, max_tokens=cap,
+    head_model = _GapCorrection(model, stats)
+    head = _complete_parsed(head_model, system, user, max_tokens=cap,
                             stats=stats, seam="s4")
+    # The shared parser unwraps a balanced object out of a torn envelope,
+    # which is a prefix of the review, not a complete one (#17701).
+    torn = not head_model.whole_object(head)
+    if torn:
+        stats["partial"] = True
+        stats.setdefault("recovery", {}).pop("s4_out_tokens", None)
+    partial_head = bool(stats.get("partial"))
     # A schema-valid prefix bypasses the parse-error retry. Only a first
     # ordinary stop can spend that opportunity: a parse retry (llm.retries)
     # or a #2134 escalation is terminal. A transient transport retry is not.
-    if (not review_generalisation or not stats.get("partial")
+    if (not review_generalisation or not partial_head
             or (stats.get("llm") or {}).get("retries")
             or (stats.get("recovery") or {}).get("escalated")
             or stats.get("finish_reason") not in (None, "stop")):
-        if review_generalisation and stats.get("partial"):
+        if review_generalisation and partial_head:
             stats["partial_retry"] = "incomplete"
         return head
 
@@ -6967,6 +6975,9 @@ def run_partial_gap_fill(model, narrative: str, embed_list: dict, *,
     _, prefix_report = _ground_gap_fill_additions(
         head, edus, transcript_in_prompt=bool(_render_source_transcript(edus)))
     if prefix_report.get("error") or prefix_report["dropped"]:
+        stats["partial_retry"] = "incomplete"
+        stats["partial"] = True
+        stats.setdefault("recovery", {}).pop("s4_out_tokens", None)
         return head
 
     stats.pop("partial")
@@ -24548,8 +24559,13 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
             for row, typed in zip(rows, copies, strict=True):
                 (candidates if id(row) in pending_ids else existing).append(typed)
             recovered = _gap_entity_admitted(candidates, existing, edus, sdk)
-        except Exception:
-            gap_stage_stats["partial_retry_error"] = "gap_fill_sourcing_error"
+        except Exception as exc:
+            from tortoise.document_budget import DocumentBudgetStopped
+            if isinstance(exc, DocumentBudgetStopped):
+                raise
+            failure: dict[str, int] = {}
+            _bump_census(failure, exc)
+            gap_stage_stats["partial_retry_error"] = next(iter(failure))
         prefix_keys = s2_classify_keys[0] if s2_classify_keys else set()
         preview_keys = s2_classify_keys[1] if len(s2_classify_keys) > 1 else set()
         if recovered:
