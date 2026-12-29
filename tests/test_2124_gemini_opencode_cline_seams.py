@@ -650,11 +650,27 @@ def test_parse_opencode_v2_v1_selector_and_wal_safety(tmp_path):
         "INSERT INTO part VALUES ('p2', 'm2', 's1', 2, ?)",
         (json.dumps({"type": "text", "text": "V1 reply"}),),
     )
+    # V1 can store parts separately, inline, or both on the same message.
+    c1.execute(
+        "INSERT INTO part VALUES ('p3', 'm2', 's1', 3, ?)",
+        (json.dumps(reasoning),),
+    )
+    for seq, content in enumerate(([reasoning], [reasoning, visible], inline), start=3):
+        c1.execute(
+            "INSERT INTO message VALUES (?, 's1', ?, ?)",
+            (f"m{seq}", seq, json.dumps({"role": "assistant", "content": content})),
+        )
+    c1.execute(
+        "INSERT INTO part VALUES ('p4', 'm5', 's1', 4, ?)",
+        (json.dumps({"type": "text", "text": "Stored answer"}),),
+    )
     c1.commit()
     c1.close()
     assert parse_transcript(db_v1, "opencode") == [
         {"role": "user", "content": "V1 prompt"},
         {"role": "assistant", "content": "V1 reply"},
+        {"role": "assistant", "content": "visible answer"},
+        {"role": "assistant", "content": "Stored answer\nInline tail"},
     ]
 
 

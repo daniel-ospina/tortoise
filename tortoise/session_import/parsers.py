@@ -1625,13 +1625,15 @@ def parse_opencode(path: str | Path) -> list[dict]:
                     if role not in _KEEP_ROLES:
                         continue
                     mid = str(mrow["id"])
-                    part_texts = parts_by_msg.get(mid, [])
+                    part_texts = parts_by_msg.get(mid, []) + _opencode_part_texts(
+                        mdata.get("content")
+                    )
                     if part_texts:
                         text = "\n".join(part_texts).strip()
                     elif isinstance(mdata.get("text"), str):
                         text = mdata["text"].strip()
                     else:
-                        text = _text_from_parts(mdata.get("content"))
+                        text = ""
                     if text:
                         turns.append({"role": role, "content": text})
             return turns
