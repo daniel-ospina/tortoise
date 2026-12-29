@@ -1280,10 +1280,16 @@ def conclude_decision(decision_id: str = "", option_id: str | None = None,
         record = sdk._truth_store_participation(decision_id) or {}
         prior.update((src, "selectedIn") for src in record.get("selected", ()))
         prior.update((src, "consideredIn") for src in record.get("members", ()))
+        from tortoise.sdk import _deferred_decision_close
+
+        token = _deferred_decision_close.set((id(sdk), decision_id))
         selected: list[str] = []
         try:
             last = None
             for opt in canonical:
+                # The SDK can persist selectedIn and endedAt before the
+                # consideredIn repair fails. Include that option in rollback.
+                selected.append(opt)
                 last = m._safe(m._quota_gated(
                     sdk.link_entities, "points", truth_carried=True),
                     "selectedIn", opt, decision_id)
@@ -1291,7 +1297,6 @@ def conclude_decision(decision_id: str = "", option_id: str | None = None,
                     raise RuntimeError(str(last.get("error")))
                 if not isinstance(last, dict) or last.get("created") is not True:
                     raise RuntimeError(f"conclude_decision: unknown option {opt!r}")
-                selected.append(opt)
             if ended_at:
                 upd = m._safe(m._quota_gated(
                     sdk.update_knowledge, "points", truth_carried=True),
@@ -1300,7 +1305,11 @@ def conclude_decision(decision_id: str = "", option_id: str | None = None,
                     raise RuntimeError(str(upd.get("error")))
             got = _call(sdk.get_entity, decision_id) or {}
             persisted_ended = got.get("endedAt") if isinstance(got, dict) else None
-            if ended_at and not persisted_ended:
+            if _is_safe_error(got):
+                raise RuntimeError(str(got.get("error")))
+            if not persisted_ended or (ended_at and
+                    datetime.fromisoformat(str(persisted_ended).replace("Z", "+00:00"))
+                    != datetime.fromisoformat(str(ended_at).replace("Z", "+00:00"))):
                 raise RuntimeError("endedAt did not persist")
         except Exception:
             # Roll back only edges this call created, through the journaled writer.
@@ -1318,6 +1327,11 @@ def conclude_decision(decision_id: str = "", option_id: str | None = None,
                         sdk.update_knowledge, "points", truth_carried=True),
                         decision_id, endedAt=prior_ended)
             raise
+        finally:
+            _deferred_decision_close.reset(token)
+        # A skipped cache fold or nonresident decision already has a reason.
+        if last is not None and "close_readings" not in last:
+            last["close_readings"] = sdk._write_close_readings(decision_id)
         return {"decision_id": decision_id, "selected": selected,
                 "ended_at": persisted_ended,
                 "last_write": _strip_payload(last) if isinstance(last, dict) else None}

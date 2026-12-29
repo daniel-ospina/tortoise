@@ -15847,6 +15847,12 @@ _strict_durable_write_mode: contextvars.ContextVar[bool] = contextvars.ContextVa
     "_strict_durable_write_mode", default=False
 )
 
+# MCP multi-option closure verifies all selections and the final timestamp
+# before recording readings. Other decisions and direct SDK calls are unaffected.
+_deferred_decision_close: contextvars.ContextVar[tuple[int, str] | None] = contextvars.ContextVar(
+    "_deferred_decision_close", default=None
+)
+
 _deferred_graph_cache_applies: contextvars.ContextVar[list | None] = contextvars.ContextVar(
     "_deferred_graph_cache_applies", default=None
 )
@@ -34287,6 +34293,45 @@ class TortoiseSDK:
                        "which is PROSE about the mechanism, not a meaning",
     }
 
+    def _write_close_readings(self, to_id: str) -> dict:
+        """Record the final decision timestamp, preserving the best-effort audit echo."""
+        try:
+            from .decision_readings import close_readings as _close_readings
+
+            # Since #15671's review the flag's default IS this arm
+            # (`if_absent=True` is the idempotent one), so the door says so
+            # explicitly rather than leaning on a default it does not own.
+            _close = _close_readings(self, to_id, if_absent=True)
+            return {
+                "written": len(_close.get("written") or []),
+                "skipped": _close.get("skipped") or [],
+                "as_of": _close.get("as_of"),
+                "reason": _close.get("reason"),
+                "unlinked": _close.get("unlinked") or [],
+                "provenance_unlinked":
+                    _close.get("provenance_unlinked") or [],
+            }
+        except Exception as _close_exc:  # the decision stands regardless
+            _logger.warning(
+                "close readings NOT written for decision %s: %s", to_id,
+                _close_exc)
+            # ⛔ `written` is UNKNOWN, not 0: the failure can land mid-loop,
+            # and reporting zero beside a stored reading is the false
+            # negative this echo exists to avoid. The retry COMPLETES the
+            # record (presence is tested per option), so the count is never
+            # the thing the caller has to reconstruct.
+            return {
+                "written": None,
+                "error": str(_close_exc),
+                "basis": ("the selection was recorded; the close reading "
+                          "is a separate write and failed part-way — some "
+                          "readings may exist. Retry it with "
+                          "tortoise.decision_readings.close_readings(sdk, "
+                          "<decision id>), which COMPLETES the record rather "
+                          "than duplicating it (`if_absent` defaults to "
+                          "True, the idempotent arm)"),
+            }
+
     def link_entities(self, relation: str, from_id: str, to_id: str, *,
                       operator: bool | None = None,
                       direction: str | None = None,
@@ -34938,6 +34983,11 @@ class TortoiseSDK:
                 # `edge.created: False`, a supplied meaning that is a fiction
                 # (AX rule 1).
                 _supplied = self._create_edge("consideredIn", from_id, to_id)
+                if not _supplied.get("created") and _deferred_decision_close.get() == (id(self), to_id):
+                    from .live_write import raise_write_not_landed
+                    raise_write_not_landed(
+                        to_id, getattr(_proj_sel, "graph_name", None), [],
+                        operation="link_entities(consideredIn)")
                 if _supplied.get("created"):
                     _selection_echo["added_to_menu"] = {
                         "relation": "consideredIn",
@@ -34961,43 +35011,8 @@ class TortoiseSDK:
                     "unlinked": [],
                     "provenance_unlinked": [],
                 }
-            else:
-                try:
-                    from .decision_readings import close_readings as _close_readings
-
-                    # Since #15671's review the flag's default IS this arm
-                    # (`if_absent=True` is the idempotent one), so the door says so
-                    # explicitly rather than leaning on a default it does not own.
-                    _close = _close_readings(self, to_id, if_absent=True)
-                    _selection_echo["close_readings"] = {
-                        "written": len(_close.get("written") or []),
-                        "skipped": _close.get("skipped") or [],
-                        "as_of": _close.get("as_of"),
-                        "reason": _close.get("reason"),
-                        "unlinked": _close.get("unlinked") or [],
-                        "provenance_unlinked":
-                            _close.get("provenance_unlinked") or [],
-                    }
-                except Exception as _close_exc:  # the decision stands regardless
-                    _logger.warning(
-                        "close readings NOT written for decision %s: %s", to_id,
-                        _close_exc)
-                    # ⛔ `written` is UNKNOWN, not 0: the failure can land mid-loop,
-                    # and reporting zero beside a stored reading is the false
-                    # negative this echo exists to avoid. The retry COMPLETES the
-                    # record (presence is tested per option), so the count is never
-                    # the thing the caller has to reconstruct.
-                    _selection_echo["close_readings"] = {
-                        "written": None,
-                        "error": str(_close_exc),
-                        "basis": ("the selection was recorded; the close reading "
-                                  "is a separate write and failed part-way — some "
-                                  "readings may exist. Retry it with "
-                                  "tortoise.decision_readings.close_readings(sdk, "
-                                  "<decision id>), which COMPLETES the record rather "
-                                  "than duplicating it (`if_absent` defaults to "
-                                  "True, the idempotent arm)"),
-                    }
+            elif _deferred_decision_close.get() != (id(self), to_id):
+                _selection_echo["close_readings"] = self._write_close_readings(to_id)
         if _selection_echo and isinstance(_res, dict):
             _res = {**_res, **_selection_echo}
         if _inferred and isinstance(_res, dict):
