@@ -524,3 +524,44 @@ def test_embedded_pipeline_applies_deadline_clamp_and_gate(monkeypatch):
     assert out["degraded_reason"] == volunteer.DEGRADED_TIMEOUT
     assert embed_budgets == [0.1]
     assert seen and seen[0].get("_elevated_timeout_ms") == 100
+
+
+def test_embedded_no_deadline_does_not_preencode_with_capped_budget(monkeypatch):
+    """Without a deadline the embedded lane keeps its original encoding path
+    (no VOLUNTEER_QUERY_EMBED_BUDGET_S pre-encode cap)."""
+    calls: list[int] = []
+    monkeypatch.setattr(
+        volunteer, "_preencode_shared_query_vec_once",
+        lambda *a, **kw: calls.append(1),
+    )
+
+    def _tortoise_fts_query(q, *, entity_type="point", **kw):
+        return []
+
+    out = volunteer.run_volunteer_pipeline(
+        SimpleNamespace(_is_embedded=True, g=SimpleNamespace()),
+        [{"role": "user", "content": "What changed in the release plan?"}],
+        _search_fn=_tortoise_fts_query,
+    )
+    assert out["degraded_reason"] is None
+    assert calls == []
+
+
+def test_embedded_deadline_preserves_tighter_caller_timeout(monkeypatch):
+    """A caller-supplied timeout below the 50 ms deadline floor stays intact."""
+    seen: list[dict] = []
+
+    def _tortoise_fts_query(q, *, entity_type="point", **kw):
+        seen.append(dict(kw))
+        return []
+
+    monkeypatch.setattr(volunteer, "_remaining_budget_ms", lambda: 400.0)
+    monkeypatch.setattr(volunteer, "_preencode_shared_query_vec_once", lambda *a, **kw: None)
+    out = volunteer.run_volunteer_pipeline(
+        SimpleNamespace(_is_embedded=True, g=SimpleNamespace()),
+        [{"role": "user", "content": "What changed in the release plan?"}],
+        _search_fn=_tortoise_fts_query,
+        _search_kwargs={"_elevated_timeout_ms": 20},
+    )
+    assert out["degraded_reason"] is None
+    assert seen and seen[0].get("_elevated_timeout_ms") == 20

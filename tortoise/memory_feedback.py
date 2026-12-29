@@ -1125,9 +1125,13 @@ def _captured_evidence_sql(*, use_rpc: bool = True) -> str:
     ``record_child_sessions_by_parent`` RPC rather than inline
     ``props->>`` predicates: ``jsonb ->>`` is non-LEAKPROOF, so under
     ``tortoise_record_app``'s RLS the expression indexes cannot be used and a
-    per-row scan of ``public.session`` results (#17224). ``use_rpc=False`` is
-    the migration-skew fallback (RPC absent, SQLSTATE 42883).
+    per-row scan of ``public.session`` results (#17224). When the RPC is absent
+    (``use_rpc=False``, pre-migration skew) the child arm is omitted rather than
+    replacing it with a correlated scan: direct narrative/turn/session evidence
+    still selects, and child-only sessions stay pending until the migration
+    lands.
     """
+    child_arm = ""
     if use_rpc:
         child_sources = "ARRAY[" + ", ".join(
             f"'{prefix}' || e.session_id" for prefix in _PARENT_SOURCE_PREFIXES
@@ -1137,29 +1141,6 @@ def _captured_evidence_sql(*, use_rpc: bool = True) -> str:
             "          FROM public.record_child_sessions_by_parent("
             f"              e.graph_id, e.session_id, {child_sources}, 200) AS c "
             "          WHERE " + _session_transcript_sql("c.session_id") + ")"
-        )
-    else:
-        source_arms = " OR ".join(
-            f"(pg_catalog.md5(s.props->>'source') = "
-            f"pg_catalog.md5('{prefix}' || e.session_id) "
-            f"AND s.props->>'source' = '{prefix}' || e.session_id)"
-            for prefix in _PARENT_SOURCE_PREFIXES
-        )
-        child_arm = (
-            "      OR EXISTS (SELECT 1 FROM ("
-            "          SELECT s.id FROM public.session AS s "
-            "          WHERE s.org_id = e.org_id AND s.graph_id = e.graph_id "
-            "            AND ((pg_catalog.md5(s.props->>'parent_session_id') = "
-            "                  pg_catalog.md5(e.session_id) "
-            "                  AND s.props->>'parent_session_id' = e.session_id) "
-            "                 OR (pg_catalog.md5(s.props->>'source') = "
-            "                     pg_catalog.md5(e.session_id) "
-            "                     AND s.props->>'source' = e.session_id) "
-            f"                 OR {source_arms}) "
-            "          ORDER BY s.created_at ASC NULLS LAST, s.id ASC "
-            "          LIMIT 200"
-            "      ) AS s "
-            "      WHERE " + _session_transcript_sql("s.id") + ")"
         )
     return (
         "  AND ("

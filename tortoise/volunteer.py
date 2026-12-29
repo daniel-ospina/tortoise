@@ -2154,17 +2154,16 @@ def run_volunteer_pipeline(
                 object_hits = f_obj.result()
                 event_hits = f_evt.result()
         else:
-            if _is_sdk_hybrid:
-                _preencode_shared_query_vec()
             _left = _remaining_budget_ms()
+            if _is_sdk_hybrid and _left is not None:
+                _preencode_shared_query_vec()
             if _left is not None and _left < 100.0:
                 return degraded_response(DEGRADED_TIMEOUT)
             point_kwargs = dict(kwargs)
             if _left is not None:
-                point_kwargs["_elevated_timeout_ms"] = max(
-                    50,
-                    min(int(point_kwargs.get("_elevated_timeout_ms") or 500),
-                        int(_left - (_WHY_MIN_BUDGET_MS + 100.0))),
+                point_kwargs["_elevated_timeout_ms"] = min(
+                    int(point_kwargs.get("_elevated_timeout_ms") or 500),
+                    max(50, int(_left - (_WHY_MIN_BUDGET_MS + 100.0))),
                 )
             current_hits = [
                 h for h in search(
@@ -2192,10 +2191,9 @@ def run_volunteer_pipeline(
             arm_kwargs = dict(kwargs)
             arm_kwargs["leg_trace"] = arm_trace
             if _left is not None:
-                arm_kwargs["_elevated_timeout_ms"] = max(
-                    50,
-                    min(int(arm_kwargs.get("_elevated_timeout_ms") or 500),
-                        int(_left - (_WHY_MIN_BUDGET_MS + 50.0))),
+                arm_kwargs["_elevated_timeout_ms"] = min(
+                    int(arm_kwargs.get("_elevated_timeout_ms") or 500),
+                    max(50, int(_left - (_WHY_MIN_BUDGET_MS + 50.0))),
                 )
             try:
                 superseded_hits = [
@@ -2224,10 +2222,9 @@ def run_volunteer_pipeline(
             ):
                 struct_kwargs = dict(kwargs)
                 if _left is not None:
-                    struct_kwargs["_elevated_timeout_ms"] = max(
-                        50,
-                        min(int(struct_kwargs.get("_elevated_timeout_ms") or 500),
-                            int(_left - (_WHY_MIN_BUDGET_MS + 50.0))),
+                    struct_kwargs["_elevated_timeout_ms"] = min(
+                        int(struct_kwargs.get("_elevated_timeout_ms") or 500),
+                        max(50, int(_left - (_WHY_MIN_BUDGET_MS + 50.0))),
                     )
                 t_struct = time.monotonic()
                 object_hits = _run_struct_leg(
@@ -2239,10 +2236,9 @@ def run_volunteer_pipeline(
                     < _STRUCTURAL_READ_SOFT_BUDGET_MS
                 ):
                     if _left is not None:
-                        struct_kwargs["_elevated_timeout_ms"] = max(
-                            50,
-                            min(int(kwargs.get("_elevated_timeout_ms") or 500),
-                                int(_left - (_WHY_MIN_BUDGET_MS + 50.0))),
+                        struct_kwargs["_elevated_timeout_ms"] = min(
+                            int(kwargs.get("_elevated_timeout_ms") or 500),
+                            max(50, int(_left - (_WHY_MIN_BUDGET_MS + 50.0))),
                         )
                     event_hits = _run_struct_leg(
                         "event", ("decision",), 6, struct_kwargs)
