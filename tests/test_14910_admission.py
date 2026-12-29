@@ -846,14 +846,22 @@ def test_admission_demotes_session_placeholders_and_indicator_readings():
         "delivery time = 2 days": "core:indicator",
         "conversion at 12.5%": "core:indicator",
         "Response time 2 days": "core:indicator",
+        "Last 30 days": "core:indicator", "Next 2 weeks": "core:indicator",
+        "Last 7 days": "core:indicator", "Past 24 hours": "core:indicator",
+        "30 days": "core:indicator", "MTTR 2 hours": "core:indicator",
+        "Median wait 45 seconds": "core:indicator",
         "Churn hit 4.2% in Q3": "core:indicator",
     }
     real = {
         "User Research": "core:team", "Atlas background worker": "core:role",
         "conversion rate": "core:indicator", "p95 latency": "core:indicator",
         "Q4 conversion rate": "core:indicator",
+        "Requests under 250 ms": "core:indicator",
+        "Customers with account age >= 30 days": "core:indicator",
+        "Trials <= 7 days": "core:indicator",
         "Retention at 30 days": "core:indicator",
-        "Last 30 days": "core:indicator",
+        "Orders with delivery time 2 days": "core:indicator",
+        "Retention by cohort age 30 days": "core:indicator",
         "Tickets older than 24 hours": "core:indicator",
         "Orders shipped within 2 days": "core:indicator",
         "Revenue per 30 days": "core:indicator",
@@ -876,6 +884,17 @@ def test_admission_demotes_session_placeholders_and_indicator_readings():
     assert mention["supports"][0]["section"] == "events"
     document = admit_entities(batch, edus=edus, source="guide.md")
     assert "the user" in {e["name"] for e in document["entities"]}
+
+
+def test_indicator_window_qualifier_must_belong_to_the_grounded_mention():
+    """A shortened name can omit a window preposition present in its source."""
+    batch = {"entities": [{"name": name, "kind": "core:indicator"} for name in
+                          ("Retention 30 days", "MTTR 2 hours", "Last 7 days")]}
+    text = ("We track Retention at 30 days. We observed MTTR 2 hours. "
+            "We adopted Last 7 days as our primary metric.")
+    result = admit_entities(batch, edus=[{"role": "user", "text": text}], source="session:topics")
+    assert [e["name"] for e in result["entities"]] == ["Retention 30 days"]
+    assert {e["name"] for e in result["demoted"]} == {"MTTR 2 hours", "Last 7 days"}
 
 
 def test_slot_only_mentions_retain_evidence_for_the_matching_entity():

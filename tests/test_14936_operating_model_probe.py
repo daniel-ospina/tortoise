@@ -555,18 +555,30 @@ def test_event_slot_connectivity_preserves_pack_namespace(slot_kind, linked):
     assert bool(result["unbound_refs"]) is not linked
 
 
-def test_event_object_slot_cannot_bind_the_pre_redirect_kind():
+@pytest.mark.parametrize("kind, slot, loose", [
+    ("core:naturalPerson", True, False),
+    ("core:naturalPerson", False, True),
+    ("core:naturalPerson", True, True),
+    ("core:Project", False, True),
+])
+def test_event_object_slot_cannot_bind_the_pre_redirect_kind(kind, slot, loose):
     content = "We agreed to freeze the schema"
-    entity = {"name": "acme/repo", "kind": "core:naturalPerson"}
+    entity = {"name": "acme/repo", "kind": kind}
+    event = {"content": content, "eventKind": "decision"}
+    if loose:
+        event["about_entities"] = [entity["name"]]
+    if slot:
+        event["slots"] = {"object": [{**entity, "confidence": 0.9}]}
     result = probe.score([_row(1, "B", content, "`core:decision`")], {
-        "entities": [entity],
-        "events": [{"content": content, "eventKind": "decision",
-                    "slots": {"object": [{**entity, "confidence": 0.9}]}}],
+        "entities": [entity], "events": [event],
     }, 0.45, menu=MENU)
     item, = result["items"]
-    assert item["bucket"] == "event" and item["linked"] is False
-    refusal, = result["unbound_refs"]
-    assert "acme/repo" in refusal and "kind_mismatch" in refusal
+    assert item["bucket"] == "event" and item["linked"] is loose
+    if slot:
+        refusal, = result["unbound_refs"]
+        assert "acme/repo" in refusal and "kind_mismatch" in refusal
+    else:
+        assert not result["unbound_refs"]
 
 
 def test_a_reference_the_writer_refuses_is_not_connectivity():

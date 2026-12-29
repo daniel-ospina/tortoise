@@ -865,22 +865,52 @@ _SESSION_PLACEHOLDERS = frozenset({
     "the user", "the main session", "parent agent", "background worker", "swarm",
 })
 
-# A duration can define the metric's window. Require positive evidence of a
-# reading: a value alone, an assignment, a measurement predicate, or a
-# value directly following a metric label ("p95 latency 4.2 s").
+# A duration can define a metric's window or report its value. Classify the
+# syntax around the value independently of the vocabulary of metric names.
 _QUANTITY = r"[+-]?\d+(?:\.\d+)?"
-_DURATION_UNIT = r"(?:ms|us|ns|s|sec|seconds?|minutes?|hours?|days?)"
+_DURATION_UNIT = r"(?:ms|us|ns|s|sec|seconds?|minutes?|hours?|days?|weeks?|months?|years?)"
 _RATE_UNIT = r"(?:%|/\s*\d+)"
 _READING_UNIT = rf"(?:{_RATE_UNIT}|{_DURATION_UNIT})"
 _INDICATOR_READING = re.compile(
-    rf"(?:^|[=:]\s*){_QUANTITY}(?:\s*{_READING_UNIT})?$"
+    rf"(?:^|(?<![<>])[=:]\s*){_QUANTITY}(?:\s*{_READING_UNIT})?$"
     rf"|\s{_QUANTITY}\s*{_RATE_UNIT}$"
     rf"|\b(?:hit|reached|measured|(?:rose|fell|dropped|grew)\s+to)\s+"
     rf"{_QUANTITY}\s*{_READING_UNIT}(?=\s|$)"
-    rf"|\b(?:latency|time|duration|delay|age|uptime|downtime|lag|p\d+)\s+"
-    rf"{_QUANTITY}\s*{_DURATION_UNIT}$",
-    re.IGNORECASE,
 )
+_TRAILING_DURATION = re.compile(rf"(?<!\w){_QUANTITY}\s*{_DURATION_UNIT}$")
+_WINDOW_QUALIFIER = re.compile(
+    r"\b(?:with|by|for|per|at|of|in|over|under|within|after|before|since|"
+    r"between|above|below|than)\b|[<>]=?"
+)
+
+
+def _indicator_shape(norm: str, index: RawSourceIndex) -> str | None:
+    if _INDICATOR_READING.search(norm):
+        return "reading"
+    duration = _TRAILING_DURATION.search(norm)
+    if not duration:
+        return None
+    label = norm[:duration.start()].strip()
+    if not label or label in {"last", "past", "next"}:
+        return "reading"
+    # "Under 250 ms" qualifies the value. In "under load 250 ms" the
+    # preposition belongs to the label. Allow an intervening attribute for
+    # grouping/filter clauses ("by cohort age") or a named metric definition.
+    qualifiers = list(_WINDOW_QUALIFIER.finditer(label))
+    if qualifiers:
+        if qualifiers[-1].end() == len(label) or re.search(
+                rf"\b(?:adopted|defined|named) {re.escape(norm)}\b", index["doc"]):
+            return "window"
+        # A grouping clause alone cannot exempt a bare telemetry value.
+        if any(q.group() in {"with", "by", "between"} for q in qualifiers):
+            return None
+    # Phrase grounding may have dropped a preposition. Only use a qualifier
+    # from the same mention, never one elsewhere in the transcript.
+    if norm not in index["doc"] and re.search(
+            rf"\b{re.escape(label)} (?:{_WINDOW_QUALIFIER.pattern}) {re.escape(duration.group())}\b",
+            index["doc"]):
+        return "window"
+    return "reading"
 
 
 def is_claim_shaped_entity_name(name: object) -> bool:
@@ -1846,11 +1876,6 @@ def admission_test(
                 demoted_entities.append((entity, UNGROUNDED_ENTITY, reason))
                 stats["ungrounded_entity"] += 1
                 continue
-            if is_minutiae_entity(name):
-                demoted_entities.append((entity, STANDALONE_MINUTIAE,
-                                         "bare operational telemetry"))
-                stats["minutiae_entity"] += 1
-                continue
             # The claim-shape gate lives inside the grounding block so the
             # documented `edus is None` back-compat contract (kind-only
             # admission) is preserved; `edus` is always supplied on the real
@@ -1867,6 +1892,18 @@ def admission_test(
             else:
                 _is_pack_kind = (_full_kind not in _core_kinds
                                  and _local_kind not in _core_kinds)
+            shape = None
+            if not _is_pack_kind and _local_kind == "indicator":
+                shape = _indicator_shape(_norm_grounding_text(name), index)
+            # A threshold like "Requests under 250 ms" carries the same unit
+            # signal as telemetry. Keep all other telemetry checks.
+            if is_minutiae_entity(name) and not (
+                    shape == "window"
+                    and _minutiae_signals(_norm_grounding_text(name)) == {"bare_metric_unit"}):
+                demoted_entities.append((entity, STANDALONE_MINUTIAE,
+                                         "bare operational telemetry"))
+                stats["minutiae_entity"] += 1
+                continue
             if (not _is_pack_kind and (source or "").startswith("session:")
                     and " ".join(str(name).casefold().split()) in _SESSION_PLACEHOLDERS):
                 from tortoise.kind_layers import declares_subject
@@ -1877,9 +1914,7 @@ def admission_test(
                     stats["session_placeholder"] += 1
                     continue
             if not _is_pack_kind and (
-                    is_claim_shaped_entity_name(name)
-                    or (_local_kind == "indicator"
-                        and _INDICATOR_READING.search(str(name).strip()))):
+                    is_claim_shaped_entity_name(name) or shape == "reading"):
                 demoted_entities.append((entity, CLAIM_SHAPED_ENTITY,
                                          "claim-shaped entity name"))
                 stats["claim_shaped_entity"] += 1

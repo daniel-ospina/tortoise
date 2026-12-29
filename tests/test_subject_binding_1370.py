@@ -1528,7 +1528,26 @@ class TestAuditCli:
     ("Revenue per 30 days", False),
     ("Retention at 30 days", False),
     ("30-day rolling active users", False),
+    ("Customers with account age 30 days", False),
+    ("Sessions with duration 30 seconds", False),
+    ("Retention by subscription age 30 days", False),
+    ("Orders with delivery time 2 days", False),
+    ("Retention by cohort age 30 days", False),
+    ("Requests under 250 ms", False),
+    ("Customers in trial 30 days", False),
     ("Latency 240 ms", True),
+    ("Latency of checkout 240 ms", True),
+    ("Latency by region 240 ms", True),
+    ("Checkout latency under load 240 ms", True),
+    ("Average end to end request latency 240 ms", True),
+    ("Response time 2 days", True),
+    ("30 days", True),
+    ("Last 30 days", True),
+    ("Last 7 days", True),
+    ("Past 24 hours", True),
+    ("Next 2 weeks", True),
+    ("Median wait 45 seconds", True),
+    ("MTTR 2 hours", True),
     ("Churn hit 4.2% in Q3", True),
 ])
 def test_capture_keeps_indicator_windows_and_demotes_readings(metric, reading, sdk, monkeypatch):
@@ -1556,9 +1575,16 @@ def test_capture_keeps_indicator_windows_and_demotes_readings(metric, reading, s
         assert list(map(tuple, rows)) == [("core:indicator", 0.94)]
 
 
-def test_hosted_event_slot_refuses_redirected_kind(journal_sdk):
+@pytest.mark.parametrize("path", ["hosted", "local"])
+@pytest.mark.parametrize("kind, slot, loose", [
+    ("core:naturalPerson", True, False),
+    ("core:naturalPerson", False, True),
+    ("core:naturalPerson", True, True),
+    ("core:Project", False, True),
+])
+def test_hosted_event_slot_refuses_redirected_kind(path, kind, slot, loose, journal_sdk, monkeypatch):
     """The repo slug lands as a Project, so its original person kind cannot bind."""
-    from tortoise import hosted_api
+    from tortoise import extractor_v2, hosted_api
     from tortoise.commit_schema import CommitEvent
 
     sdk, journal = journal_sdk
@@ -1566,19 +1592,30 @@ def test_hosted_event_slot_refuses_redirected_kind(journal_sdk):
     payload.points.clear()
     plan.reconcile.points.clear()
     entity = payload.entities[0]
-    entity.name, entity.kind = "acme/repo", "core:naturalPerson"
+    entity.name, entity.kind = "acme/repo", kind
     payload.events[0] = CommitEvent(
         id=eid, eventKind="decision", source_ref="session.md",
         content="We agreed to freeze the schema",
-        slots={"object": [{"name": entity.name, "kind": entity.kind, "confidence": 0.9}]})
-    hosted_api._execute_commit_writes(sdk, payload, plan)
+        about_entities=[entity.name] if loose else [],
+        slots={"object": [{"name": entity.name, "kind": kind, "confidence": 0.9}]} if slot else None)
+    if path == "hosted":
+        hosted_api._execute_commit_writes(sdk, payload, plan)
+    else:
+        monkeypatch.setenv("TORTOISE_SESSION_LLM_MOCK", "1")
+        monkeypatch.setattr(extractor_v2, "extract_session_v2", lambda *a, **kw: {
+            "payload": payload.model_dump(), "warnings": [], "errors": []})
+        sdk._extract_session_v2([{"role": "user", "content": "We agreed to freeze the schema in acme/repo."}],
+                                "s-repo", "2026-01-01T00:00:00Z")
     graph = sdk._get_proj().g
     assert graph.query("MATCH (n:Object {name:'acme/repo'}) RETURN n.objectKind").result_set == [
         ["core:Project"]]
-    assert not graph.query("MATCH (:Event {id:$id})-[r:aboutObject]->() RETURN r",
-                           params={"id": eid}).result_set
+    edges = graph.query(
+        "MATCH (:Event {id:$id})-[r:aboutObject|aboutSubject]->(n) RETURN type(r), n.name, r.confidence",
+        params={"id": eid}).result_set
+    assert edges == ([["aboutObject", entity.name, None]] if loose else [])
     assert [r["reason"] for r in _journal(journal)
-            if r["type"] == "EntityBindingRefused" and r["source_id"] == eid] == ["kind_mismatch"]
+            if r["type"] == "EntityBindingRefused" and r["source_id"] == eid] == (
+                ["kind_mismatch"] if slot else [])
 
 
 def test_record_only_event_links_only_visible_live_targets_without_cache(journal_sdk, monkeypatch):
