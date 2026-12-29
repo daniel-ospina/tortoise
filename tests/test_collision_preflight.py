@@ -6591,6 +6591,50 @@ class CollisionPreflightTest(unittest.TestCase):
                 _git(parent, "update-index", "--no-assume-unchanged", sub.name)
                 scan(0)
 
+    def test_targeted_merge_checks_emulated_symlink_bytes(self):
+        (self.repo / "link").symlink_to("seed.txt")
+        _git(self.repo, "add", "link")
+        _git(self.repo, "commit", "-qm", "add symlink")
+        _git(self.repo, "config", "core.symlinks", "false")
+        wt, _, _, scan = self._targeted_merge_scan()
+        link = wt / "link"
+        self.assertFalse(link.is_symlink())
+        for tag in ("H", "h", "S", "s"):
+            with self.subTest(tag=tag):
+                _git(wt, "update-index", "--no-assume-unchanged", "link")
+                if tag in {"S", "s"}:
+                    _git(wt, "update-index", "--skip-worktree", "link")
+                if tag.islower():
+                    _git(wt, "update-index", "--assume-unchanged", "link")
+                self.assertEqual(
+                    subprocess.check_output(["git", "ls-files", "-v", "link"], cwd=wt),
+                    f"{tag} link\n".encode(),
+                )
+                scan(0)
+                link.write_bytes(b"other")
+                scan(1)
+                link.write_bytes(b"seed.txt")
+        _git(wt, "config", "core.symlinks", "true")
+        scan(1)
+
+    def test_targeted_merge_ignores_only_separate_prunable_siblings(self):
+        wt, _, _, scan = self._targeted_merge_scan()
+        other = self.tmp / "other"
+        _git(self.repo, "worktree", "add", "--detach", "-q", str(other))
+        admin = Path((other / ".git").read_text().removeprefix("gitdir: ").strip())
+        saved = other.rename(self.tmp / "saved")
+        scan(0)
+        saved.rename(other)
+        shutil.rmtree(other)
+        scan(0)
+        other.mkdir()
+        (other / ".git").symlink_to("missing")
+        scan(1)
+        for target in ("", str(other / "bad"), str(wt / ".git")):
+            with self.subTest(target=target):
+                (admin / "gitdir").write_text(target)
+                scan(1)
+
     def test_targeted_merge_verifies_flagged_types_modes_and_link_targets(self):
         (self.repo / "link").symlink_to("seed.txt")
         _git(self.repo, "add", "link")
@@ -7186,7 +7230,7 @@ class CollisionPreflightTest(unittest.TestCase):
         self.assertEqual(self._checkout_owner(wt, common, admin), (True, True))
         sibling.unlink()
         sibling.mkdir()
-        for content in (None, b"", b"bad\x00path", b"missing/.git\n"):
+        for content in (None, b"", b"bad\x00path", b"missing/bad\n", b"missing/.git/\n"):
             with self.subTest(backref=content):
                 if content is not None:
                     (sibling / "gitdir").write_bytes(content)

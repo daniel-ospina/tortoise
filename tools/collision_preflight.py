@@ -3686,7 +3686,7 @@ class StaleHolder:
         return ""
 
     @staticmethod
-    def _backref(directory: str, fd: int) -> str:
+    def _backref(directory: str, fd: int, *, sibling_of: str | None = None) -> str:
         flags = os.O_RDONLY | os.O_NONBLOCK | getattr(os, "O_NOFOLLOW", 0)
         with os.fdopen(os.open("gitdir", flags, dir_fd=fd), "rb") as stream:
             if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
@@ -3694,7 +3694,19 @@ class StaleHolder:
             target = os.fsdecode(stream.read()).removesuffix("\n")
         if not target or "\n" in target or "\x00" in target:
             raise ValueError("invalid gitdir path")
-        resolved = os.path.realpath(os.path.join(directory, target), strict=True)
+        if os.path.basename(target) != ".git":
+            raise ValueError("invalid gitdir basename")
+        joined = os.path.join(directory, target)
+        try:
+            resolved = os.path.realpath(joined, strict=True)
+        except FileNotFoundError:
+            # Git retains registrations for moved or deleted checkouts until pruning.
+            if sibling_of is None or os.path.lexists(joined):
+                raise
+            resolved = os.path.realpath(joined, strict=False)
+            if os.path.basename(resolved) != ".git" or os.path.dirname(resolved) == sibling_of:
+                raise ValueError("ambiguous missing checkout") from None
+            return resolved
         if os.path.basename(resolved) != ".git" or not stat.S_ISREG(os.stat(resolved).st_mode):
             raise ValueError("invalid checkout back-reference")
         return resolved
@@ -3759,7 +3771,7 @@ class StaleHolder:
                     continue
                 other = os.open(directory, flags)
                 try:
-                    if self._backref(directory, other) == real_git_entry:
+                    if self._backref(directory, other, sibling_of=real) == real_git_entry:
                         return None
                 finally:
                     os.close(other)
@@ -3938,6 +3950,7 @@ class StaleHolder:
         if rc or timed_out or (tags and not tags.endswith("\0")):
             raise ValueError("unreadable checkout flags")
         filemode = None
+        symlinks = None
         for record, tagged in zip(out.split("\0")[:-1], tags.split("\0")[:-1], strict=True):
             header, _, name = record.partition("\t")
             mode, oid, stage = header.split()
@@ -3961,8 +3974,26 @@ class StaleHolder:
                     if tag in {"S", "s"}:
                         continue
                     return dirty
-                if mode == "120000" and stat.S_ISLNK(info.st_mode):
-                    data = os.fsencode(os.readlink(sub))
+                if mode == "120000":
+                    if stat.S_ISLNK(info.st_mode):
+                        data = os.fsencode(os.readlink(sub))
+                    elif stat.S_ISREG(info.st_mode):
+                        if symlinks is None:
+                            rc, value, _, timed_out = read(
+                                "config", "--bool", "--default", "true", "core.symlinks"
+                            )
+                            if rc or timed_out or value.strip() not in {"true", "false"}:
+                                raise ValueError("unreadable core.symlinks")
+                            symlinks = value.strip() == "true"
+                        if symlinks:
+                            return dirty
+                        flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+                        with os.fdopen(os.open(sub, flags), "rb") as stream:
+                            if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+                                return dirty
+                            data = stream.read()
+                    else:
+                        return dirty
                     digest = hashlib.sha256 if len(oid) == 64 else hashlib.sha1
                     actual = digest(b"blob %d\0" % len(data) + data).hexdigest()
                 elif mode in {"100644", "100755"} and stat.S_ISREG(info.st_mode):
