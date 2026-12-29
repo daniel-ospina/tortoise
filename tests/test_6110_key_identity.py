@@ -1226,7 +1226,7 @@ class TestAFreeKeyIsNotAKeyThisItemWrites:
         """OVER-REJECT CONTROL for the IN-BUNDLE arm — the fold target is a
         node an EARLIER item of this bundle minted, which the graph read cannot
         see, so the key it stores has to be carried through the simulation
-        (``minted_content_keys``).
+        (``content_target_keys``).
 
         points[0] mints content ``IK-C0`` with NO key; points[1] supplies key
         ``IK-K`` and the same content, so it folds onto that node and the fold
@@ -1490,6 +1490,565 @@ class TestAFreeKeyIsNotAKeyThisItemWrites:
         assert _item_stored_key({"key": ""}) is None
 
 
+def test_17669_key_and_alias_lookup_leave_the_positional_kind_alone(sdk):
+    key = "retry-ceiling"
+    alias = "Retry ceiling for external requests stays under half a minute"
+    statement = sdk._create_point("statement", "Unrelated statement", key=key)
+    observation = sdk._create_point(
+        "observation", "We cap API retry backoff at 30 seconds", key=key, aliases=[alias])
+    by_alias = sdk._create_point("statement", alias, pointKind="observation", dedup=True)
+    assert by_alias["folded_into"] == observation["id"]
+    by_key = sdk._create_point(
+        "statement", "Reworded", key=key, props={"pointKind": "observation"}, dedup=True)
+    assert by_key["folded_into"] == observation["id"]
+    assert _points_with_key(sdk, key, "statement") == [statement["id"]]
+
+
+@pytest.mark.parametrize("by_key", [False, True])
+def test_17669_ingest_checks_the_overridden_kind_before_writing(sdk, by_key):
+    first = {"kind": "observation", "content": "Retired observation", "status": "retracted"}
+    retry = {"kind": "statement", "content": first["content"],
+             "props": {"pointKind": "observation"}}
+    if by_key:
+        first["key"] = retry["key"] = "retired"
+        retry["content"] = "Changed wording"
+    with pytest.raises(BundleValidationError, match="reuses key" if by_key else "reuses content"):
+        sdk._ingest({"points": [first, retry]}, promotion_policy="auto")
+    assert not sdk._get_proj().g.query("MATCH (n:Point) RETURN n.id").result_set
+
+    # A previously committed holder goes through the graph probe instead
+    # of the in-bundle mint record. Canonical pointKind wins over the alias.
+    sdk._create_point(**first)
+    with pytest.raises(BundleValidationError, match="terminal point"):
+        sdk._ingest({"points": [{**retry, "point_kind": "statement"}]})
+
+
+@pytest.mark.parametrize("cleared", [
+    {"pointKind": "observation", "key": None},
+    {"pointKind": "observation", "key": ""},
+    {"kind": "observation", "pointKind": None},
+], ids=["null-key", "empty-key", "null-kind"])
+def test_17669_r2_clear_rechecks_terminal_content_before_writing(sdk, cleared):
+    sdk._create_point("observation", "Apple", id="live", key="K")
+    sdk._create_point("observation", "Berry", id="dead", status="retracted")
+    with pytest.raises(BundleValidationError, match=r"points\[1\].*terminal point 'dead'"):
+        sdk._ingest({"points": [
+            {"content": "Apple", **cleared},
+            {"kind": "observation", "content": "Berry", "key": "K"},
+        ]}, promotion_policy="auto")
+    assert _points_with_key(sdk, "K") == ["live"]
+    assert not sdk._get_proj().g.query(
+        "MATCH (n:Point) WHERE n.batch_id IS NOT NULL RETURN n.id").result_set
+
+
+def test_17669_r2_migration_releases_an_alias_adopted_key(sdk):
+    alias = "Retry ceiling for external requests stays under half a minute"
+    sdk._create_point("observation", "We cap API retry backoff at 30 seconds",
+                      id="live", aliases=[alias])
+    sdk._create_point("observation", "Berry", id="dead", status="retracted")
+    with pytest.raises(BundleValidationError, match=r"points\[2\].*terminal point 'dead'"):
+        sdk._ingest({"points": [
+            {"content": alias, "pointKind": "observation", "key": "K"},
+            # Only update_point unwraps this second layer, after resolving K.
+            {"kind": "observation", "content": "Move", "key": "K",
+             "props": {"props": {"pointKind": "statement"}}},
+            {"kind": "observation", "content": "Berry", "key": "K"},
+        ]}, promotion_policy="auto")
+    assert not _points_with_key(sdk, "K")
+    assert not sdk._get_proj().g.query(
+        "MATCH (n:Point) WHERE n.batch_id IS NOT NULL RETURN n.id").result_set
+
+
+def test_17669_r2_migration_adopts_a_replacement_key_only_in_the_new_kind(sdk):
+    sdk._create_point("observation", "Apple", id="live", key="K")
+    sdk._create_point("observation", "Berry", id="dead", status="retracted")
+    with pytest.raises(BundleValidationError, match=r"points\[2\].*terminal point 'dead'"):
+        sdk._ingest({"points": [
+            {"kind": "observation", "content": "Apple", "key": None},
+            {"kind": "observation", "content": "Apple", "key": "L",
+             "props": {"props": {"pointKind": "statement"}}},
+            {"kind": "observation", "content": "Berry", "key": "L"},
+        ]}, promotion_policy="auto")
+    assert _points_with_key(sdk, "K", "observation") == ["live"]
+
+
+@pytest.mark.parametrize("visible", [True, False])
+def test_17669_r2_migrated_key_still_wins_in_its_new_kind(sdk, visible):
+    from tortoise.ep_visibility import ep_visibility_scope
+
+    sdk._create_point("observation", "Apple", id="live", key="K")
+    sdk._create_point("statement", "Berry", id="dead", status="retracted")
+    bundle = {"points": [
+        {"kind": "observation", "content": "Apple",
+         "props": {"props": {"pointKind": "statement"}}},
+        {"kind": "statement", "content": "Berry", "key": "K"},
+    ]}
+    if not visible:
+        # The update door cannot move a hidden point into the new kind.
+        with (
+            ep_visibility_scope(frozenset({"dead"})),
+            pytest.raises(BundleValidationError, match="terminal point 'dead'"),
+        ):
+            sdk._ingest(bundle, promotion_policy="auto")
+        assert _points_with_key(sdk, "K", "observation") == ["live"]
+        return
+    result = sdk._ingest(bundle, promotion_policy="auto")
+    assert result["ids"]["points"] == ["live", "live"]
+    assert _points_with_key(sdk, "K", "statement") == ["live"]
+
+
+@pytest.mark.parametrize("flag", [True, None, False])
+def test_17669_r2_operator_migration_only_keeps_plain_key_holders(sdk, flag):
+    sdk._create_point("observation", "Apple", id="live", key="K")
+    sdk._create_point("statement", "Berry", id="dead", status="retracted")
+    update = {"pointKind": "statement", "is_operator": flag, "op_type": "IMPL"}
+    bundle = {"points": [
+        {"kind": "observation", "content": "Apple", "props": {"props": update}},
+        {"kind": "statement", "content": "Berry", "key": "K"},
+    ]}
+    if flag is False:
+        result = sdk._ingest(bundle, promotion_policy="auto")
+        assert result["ids"]["points"] == ["live", "live"]
+    else:
+        with pytest.raises(BundleValidationError, match="terminal point 'dead'"):
+            sdk._ingest(bundle, promotion_policy="auto")
+        assert _points_with_key(sdk, "K", "observation") == ["live"]
+
+
+@pytest.mark.parametrize("retry_props", [{"key": "K"}, {}])
+def test_17669_r2_move_exposes_hashless_terminal(sdk, retry_props):
+    sdk._create_point("observation", "Apple", id="live", key="K")
+    sdk._create_point("observation", "Apple", id="dead", status="retracted", dedup=False)
+    sdk._get_proj().g.query("MATCH (n:Point {id:'dead'}) SET n.content_hash = NULL")
+    with pytest.raises(BundleValidationError, match=r"points\[1\].*terminal point 'dead'"):
+        sdk._ingest({"points": [
+            {"kind": "observation", "content": "Move", "key": "K",
+             "props": {"props": {"pointKind": "statement"}}},
+            {"content": "Apple", "pointKind": "observation", **retry_props},
+        ]}, promotion_policy="auto")
+    assert _points_with_key(sdk, "K", "observation") == ["live"]
+
+
+def test_17669_r2_operator_clear_exposes_hashless_terminal_without_paraphrases(sdk):
+    sdk._create_point("observation", "Apple", id="live", key="K")
+    sdk._create_point("observation", "Apple", id="dead", status="retracted", dedup=False)
+    sdk._get_proj().g.query("MATCH (n:Point {id:'dead'}) SET n.content_hash = NULL")
+    # Explicit IDs keep the alias candidate query from incidentally loading dead.
+    with pytest.raises(BundleValidationError, match=r"points\[1\].*terminal point 'dead'"):
+        sdk._ingest({"points": [
+            {"id": "first", "kind": "observation", "content": "Apple",
+             "key": None, "is_operator": True},
+            {"id": "second", "kind": "observation", "content": "Apple", "key": "K"},
+        ]}, promotion_policy="auto")
+    assert _points_with_key(sdk, "K") == ["live"]
+
+
+def test_17669_r2_hashless_override_is_not_masked_by_positional_hash(sdk):
+    sdk._create_point("statement", "Berry")
+    sdk._create_point("observation", "Berry", id="dead", status="retracted")
+    sdk._get_proj().g.query("MATCH (n:Point {id:'dead'}) SET n.content_hash = NULL")
+    with pytest.raises(BundleValidationError, match="terminal point 'dead'"):
+        sdk._ingest({"points": [{"content": "Berry", "pointKind": "observation"}]})
+
+
+@pytest.mark.parametrize("flag", [True, None, False])
+def test_17669_r3_operator_mint_only_reserves_a_plain_point_key(sdk, flag):
+    sdk._create_point("observation", "Berry", id="dead", status="retracted")
+    bundle = {"points": [
+        {"id": "op", "kind": "observation", "content": "Apple", "key": "K",
+         "is_operator": flag, "op_type": "IMPL"},
+        {"content": "Berry", "pointKind": "observation", "key": "K"},
+    ]}
+    if flag is False:
+        result = sdk._ingest(bundle, promotion_policy="auto")
+        assert result["ids"]["points"] == ["op", "op"]
+    else:
+        with pytest.raises(BundleValidationError, match=r"points\[1\].*terminal point 'dead'"):
+            sdk._ingest(bundle, promotion_policy="auto")
+        assert not _points_with_key(sdk, "K")
+    assert not sdk._get_point("dead").get("batch_id")
+
+
+def test_17669_r3_terminal_operator_mint_does_not_reserve_content(sdk):
+    result = sdk._ingest({"points": [
+        {"id": "op", "kind": "observation", "content": "Apple", "status": "retracted",
+         "props": {"is_operator": True, "op_type": "IMPL"}},
+        {"id": "plain", "content": "Apple", "pointKind": "observation"},
+    ]}, promotion_policy="auto")
+    assert result["ids"]["points"] == ["op", "plain"]
+
+
+@pytest.mark.parametrize("by_key", [True, False])
+@pytest.mark.parametrize("props", [{"content": "Peach"}, {"props": {"content": "Peach"}}],
+                         ids=["single", "double"])
+def test_17669_r3_content_move_exposes_hashless_terminal(sdk, by_key, props):
+    sdk._create_point("observation", "Apple", id="live", key="K")
+    sdk._create_point("observation", "Apple", id="dead", status="retracted", dedup=False)
+    sdk._get_proj().g.query("MATCH (n:Point {id:'dead'}) SET n.content_hash = NULL")
+    first = {"kind": "observation", "content": "Move" if by_key else "Apple",
+             "props": props}
+    if by_key:
+        first["key"] = "K"
+    with pytest.raises(BundleValidationError, match=r"points\[1\].*terminal point 'dead'"):
+        sdk._ingest({"points": [
+            first,
+            {"content": "Apple", "pointKind": "observation"},
+        ]}, promotion_policy="auto")
+    assert sdk._get_point("live")["content"] == "Apple"
+    assert not sdk._get_proj().g.query(
+        "MATCH (n:Point) WHERE n.batch_id IS NOT NULL RETURN n.id").result_set
+
+
+def test_17669_r3_adoption_of_nested_key_on_keyless_holder(sdk):
+    sdk._create_point("observation", "Apple", id="live")
+    sdk._create_point("observation", "Berry", id="dead", status="retracted")
+    result = sdk._ingest({"points": [
+        {"kind": "observation", "content": "Apple", "props": {"props": {"key": "K"}}},
+        {"content": "Berry", "pointKind": "observation", "key": "K"},
+    ]}, promotion_policy="auto")
+    assert result["ids"]["points"] == ["live", "live"]
+    assert _points_with_key(sdk, "K", "observation") == ["live"]
+    assert not sdk._get_point("dead").get("batch_id")
+
+
+@pytest.mark.parametrize("outdated", [False, True])
+def test_17669_alias_fold_does_not_reserve_a_key_the_holder_rejects(sdk, outdated):
+    alias = "Retry ceiling for external requests stays under half a minute"
+    holder = sdk._create_point("observation", "We cap API retry backoff at 30 seconds",
+                               key="old", aliases=[alias])
+    if outdated:
+        correction = sdk._create_point("observation", "The reliable API value is forty seconds.")
+        sdk._invalidate_point(holder["id"], correction["id"])
+    retired = "The strawberry harvest is delayed"
+    sdk._create_point("observation", retired, status="retracted")
+    with pytest.raises(BundleValidationError, match="terminal point"):
+        sdk._ingest({"points": [
+            {"content": alias, "props": {"pointKind": "observation"}, "key": "fresh"},
+            {"kind": "observation", "content": retired, "key": "fresh"},
+        ]}, promotion_policy="auto")
+    assert not _points_with_key(sdk, "fresh")
+
+
+def test_17669_keyless_alias_fold_does_not_hide_a_later_terminal_mint(sdk):
+    alias = "Retry ceiling for external requests stays under half a minute"
+    sdk._create_point("observation", "We cap API retry backoff at 30 seconds", aliases=[alias])
+    # An explicit ID skips paraphrase matching, so only the second item mints.
+    with pytest.raises(BundleValidationError, match="reuses content"):
+        sdk._ingest({"points": [
+            {"content": alias, "pointKind": "observation"},
+            {"kind": "observation", "content": alias, "id": "explicit", "status": "retracted"},
+            {"kind": "observation", "content": alias},
+        ]}, promotion_policy="auto")
+    assert not sdk._get_proj().g.query("MATCH (n:Point {id:'explicit'}) RETURN n.id").result_set
+
+    # Without the explicit ID, both items fold and no terminal point is born.
+    retry = {"content": alias, "pointKind": "observation"}
+    result = sdk._ingest({"points": [{**retry, "status": "retracted"}, retry]},
+                         promotion_policy="auto")
+    assert len(set(result["ids"]["points"])) == 1
+
+
+def test_17669_alias_adoption_leaves_a_later_exact_journal_mint_keyless(sdk):
+    text = "Retry ceiling for external requests stays under half a minute"
+    holder = sdk._create_point("observation", "We cap API retry backoff at 30 seconds",
+                               aliases=[text])
+    retired = "The strawberry harvest is delayed"
+    sdk._create_point("observation", retired, status="retracted")
+    result = sdk._ingest({"points": [
+        {"kind": "observation", "content": text, "key": "A"},
+        {"kind": "diary", "pointKind": "observation", "content": text},
+        {"kind": "observation", "content": text, "key": "B"},
+        {"kind": "observation", "content": retired, "key": "B"},
+    ]}, promotion_policy="auto")
+    alias, journal, exact, retry = result["ids"]["points"]
+    assert alias == holder["id"]
+    assert alias != journal == exact == retry
+
+
+@pytest.mark.parametrize("same_owner", [False, True])
+@pytest.mark.parametrize("in_bundle", [False, True])
+def test_17669_alias_key_adoption_respects_connector_ownership(sdk, same_owner, in_bundle):
+    alias = "Retry ceiling for external requests stays under half a minute"
+    owner = {"connectorId": "feed", "externalCoordinate": "doc-1"} if same_owner else {}
+    holder = {"kind": "observation", "content": "We cap API retry backoff at 30 seconds",
+              "aliases": [alias], **owner}
+    if not in_bundle:
+        holder = sdk._create_point(**holder)
+    retired = "The strawberry harvest is delayed"
+    sdk._create_point("observation", retired, status="retracted")
+    bundle = {"points": [
+        *([holder] if in_bundle else []),
+        {"content": alias, "props": {"pointKind": "observation"}, "key": "fresh",
+         "sourceUrl": "https://example.com", **owner},
+        {"kind": "observation", "content": retired, "key": "fresh"},
+    ]}
+    if same_owner:
+        result = sdk._ingest(bundle, promotion_policy="auto")
+        ids = result["ids"]["points"]
+        assert ids[-2] == ids[-1] == (ids[0] if in_bundle else holder["id"])
+    else:
+        with pytest.raises(BundleValidationError, match="terminal point"):
+            sdk._ingest(bundle, promotion_policy="auto")
+        assert not _points_with_key(sdk, "fresh")
+
+
+def test_17669_scoped_replay_cannot_fold_on_an_unprovenanced_alias(sdk):
+    from tortoise.ep_visibility import ep_visibility_scope
+
+    alias = "Retry ceiling for external requests stays under half a minute"
+    holder = sdk._create_point("observation", "We cap API retry backoff at 30 seconds",
+                               aliases=[alias])
+    retry = {"content": alias, "pointKind": "observation"}
+    with (
+        ep_visibility_scope(frozenset({holder["id"]})),
+        pytest.raises(BundleValidationError, match="reuses content"),
+    ):
+        sdk._ingest({"points": [{**retry, "status": "retracted"}, retry]},
+                    promotion_policy="auto")
+    assert sdk._get_proj().g.query("MATCH (n:Point) RETURN n.id").result_set == [[holder["id"]]]
+
+
+def test_17669_r4_replay_hydrates_record_seeds_only_for_the_requesting_text(sdk, monkeypatch):
+    from tortoise import dedup_service
+    from tortoise.ep_visibility import ep_visibility_scope
+
+    first, second = "Orchard harvest scheduling", "The lighthouse needs repairs"
+    g = sdk._get_proj().g
+    # A legacy duplicate ID must select the same eligible row in both paths.
+    g.query("CREATE (:Point {id:'old', pointKind:'observation', updatedAt:'1999-01-01', "
+            "content:'Earlier notes', aliases:['Budget forecast']})")
+    g.query("CREATE (:Point {id:'old', pointKind:'observation', updatedAt:'2001-01-01', "
+            "content:'Old notes', aliases:[$first, $second]})",
+            params={"first": first, "second": second})
+    g.query("UNWIND range(1, $count) AS i CREATE (:Point {id:'n'+tostring(i), "
+            "pointKind:'observation', content:'noise'+tostring(i), updatedAt:'2020-01-01'})",
+            params={"count": dedup_service.CLAIM_CANDIDATE_BUDGET * 8})
+    calls = []
+
+    def seeds(_sdk, *, content, **kwargs):
+        calls.append(content)
+        return ["old"] if content == second else []
+
+    monkeypatch.setattr(dedup_service, "record_claim_seed_ids", seeds)
+    bundle = {"points": [
+        {"ref": "a", "kind": "observation", "content": first},
+        {"ref": "b", "kind": "observation", "content": second},
+    ]}
+    resolved = sdk._bundle_endpoint_identities(bundle, {"a", "b"})
+    assert resolved["a"][0] == "mint"
+    assert resolved["b"] == ("id", "old")
+    decision = sdk._resolve_authored_paraphrase(second, "observation")
+    assert decision is not None and decision.prior_id == "old"
+    calls.clear()
+    with ep_visibility_scope(frozenset({"n1"})):
+        scoped = sdk._bundle_endpoint_identities(bundle, {"a", "b"})
+    assert not calls
+    assert scoped["b"][0] == "mint"
+
+
+def test_17669_r4_record_seed_uses_the_newest_plain_legacy_statement(sdk, monkeypatch):
+    from tortoise import dedup_service
+
+    alias = "The lighthouse needs repairs"
+    g = sdk._get_proj().g
+    g.query("CREATE (:Point {id:'old', content:'Legacy notes', updatedAt:'2001-01-01', "
+            "aliases:[$alias]}), (:Point {id:'old', content:'Operator', is_operator:true, "
+            "updatedAt:'2002-01-01'}), (:Point {id:'old', content:'Unrelated', "
+            "pointKind:['x'], updatedAt:'2003-01-01'})", params={"alias": alias})
+    monkeypatch.setattr(dedup_service, "record_claim_seed_ids", lambda *a, **kw: ["old"])
+    bundle = {"points": [{"ref": "a", "content": alias}]}
+    assert not sdk._claim_candidate_rows("statement")
+    assert sdk._resolve_authored_paraphrase(alias, "statement").prior_id == "old"
+    assert sdk._bundle_endpoint_identities(bundle, {"a"})["a"] == ("id", "old")
+
+    # The writer stringifies a nonempty legacy value before alias matching.
+    g.query("CREATE (:Point {id:'old', content:42, updatedAt:'2004-01-01'})")
+    assert sdk._resolve_authored_paraphrase(alias, "statement") is None
+    assert sdk._bundle_endpoint_identities(bundle, {"a"})["a"][0] == "mint"
+
+
+def test_17669_r4_record_seed_cannot_restore_a_converted_operator(sdk, monkeypatch):
+    from tortoise import dedup_service
+
+    alias = "The lighthouse needs repairs"
+    sdk._create_point("observation", "Harbor notes", id="old", aliases=[alias])
+    monkeypatch.setattr(dedup_service, "record_claim_seed_ids", lambda *a, **kw: ["old"])
+    bundle = {"points": [
+        {"kind": "observation", "content": "Harbor notes", "is_operator": True},
+        {"ref": "a", "pointKind": "observation", "content": alias},
+    ]}
+    assert sdk._bundle_endpoint_identities(bundle, {"a"})["a"][0] == "mint"
+
+
+def test_17669_visible_alias_survives_a_full_window_of_hidden_points(sdk):
+    import json
+
+    from tortoise.dedup_service import CLAIM_CANDIDATE_BUDGET
+    from tortoise.ep_visibility import ep_visibility_scope
+
+    alias = "Retry ceiling for external requests stays under half a minute"
+    g = sdk._get_proj().g
+    g.query("UNWIND range(1, $count) AS i CREATE (:Point {id:'n'+tostring(i), "
+            "pointKind:'observation', content:'noise'+tostring(i), updatedAt:'2020-01-01'})",
+            params={"count": CLAIM_CANDIDATE_BUDGET * 8})
+    g.query("CREATE (:Point {id:'goal', pointKind:'observation', updatedAt:'2001-01-01', "
+            "content:'We cap API retry backoff at 30 seconds', aliases:[$alias], aliasSources:$src})",
+            params={"alias": alias, "src": json.dumps([{"alias": alias, "sources": ["public"]}])})
+    bundle = {"points": [{"ref": "retry", "content": alias, "kind": "observation"}]}
+    with ep_visibility_scope(frozenset({"goal", "public"})):
+        assert sdk._bundle_endpoint_identities(bundle, {"retry"})["retry"] == ("id", "goal")
+
+
+def test_17669_rejected_credibility_does_not_displace_a_paraphrase(sdk):
+    from tortoise.dedup_service import CLAIM_CANDIDATE_BUDGET
+
+    # The last visible candidate would drop out if the rejected write refreshed z.
+    g = sdk._get_proj().g
+    g.query("UNWIND range(1, $count) AS i CREATE (:Point {id:'n'+tostring(i), "
+            "pointKind:'observation', content:'noise'+tostring(i)})",
+            params={"count": CLAIM_CANDIDATE_BUDGET * 8 - 1})
+    g.query("CREATE (:Point {id:'z', pointKind:'observation', content:'noiseZ', "
+            "updatedAt:'2000-01-01'})")
+    alias = "Retry ceiling for external requests stays under half a minute"
+    g.query("CREATE (:Point {id:'goal', pointKind:'observation', updatedAt:'2001-01-01', "
+            "content:'We cap API retry backoff at 30 seconds', aliases:[$alias]})",
+            params={"alias": alias})
+    bundle = {"points": [
+        {"content": "noiseZ", "pointKind": "observation", "credibility": "high",
+         "sourceUrl": "https://example.com"},
+        {"ref": "retry", "content": alias, "pointKind": "observation"},
+    ]}
+    assert sdk._bundle_endpoint_identities(bundle, {"retry"})["retry"] == ("id", "goal")
+
+
+def test_17669_ingest_counts_a_new_kind_then_a_retry(sdk):
+    content = "Separate kinds for one text"
+    original = sdk._create_point("statement", content)
+    item = {"content": content, "props": {"point_kind": "observation"}}
+    result = sdk._ingest({"points": [item, dict(item)]}, promotion_policy="auto")
+    first, retry = result["ids"]["points"]
+    assert first == retry != original["id"]
+    assert result["created"]["points"] == result["deduped"]["points"] == 1
+
+
+def test_17669_journal_kind_still_mints_under_an_override(sdk):
+    item = {"kind": "diary", "content": "Daily reading", "props": {"pointKind": "observation"}}
+    retired = sdk._create_point("observation", item["content"], status="retracted", key="old")
+    live = sdk._create_point("observation", "Live reading")
+    result = sdk._ingest({"points": [{**item, "key": "old"}, {**item, "content": "Live reading"}]})
+    assert set(result["ids"]["points"]).isdisjoint({retired["id"], live["id"]})
+    assert result["created"]["points"] == 2 and result["deduped"]["points"] == 0
+
+    # A later ordinary write can still fold onto a journal mint by stored kind.
+    with pytest.raises(BundleValidationError, match="reuses content"):
+        sdk._ingest({"points": [
+            {**item, "content": "New reading", "status": "retracted"},
+            {"kind": "observation", "content": "New reading"},
+        ]}, promotion_policy="auto")
+
+
+def test_17669_journal_override_always_mints(sdk):
+    item = {"content": "Second occurrence", "props": {"point_kind": "diary"}}
+    result = sdk._ingest({"points": [item, dict(item)]})
+    assert len(set(result["ids"]["points"])) == 2
+    assert result["created"]["points"] == 2 and result["deduped"]["points"] == 0
+
+
+@pytest.mark.parametrize("existing", [False, True])
+def test_17669_journal_mint_preserves_the_earlier_content_holders_key(sdk, existing):
+    original = {"kind": "observation", "content": "Apple", "key": "original"}
+    if existing:
+        sdk._create_point(**original)
+    # The first Apple keeps its own key, so fresh remains free for Berry.
+    points = [] if existing else [original]
+    points.extend([
+        {"kind": "diary", "content": "Apple", "props": {"point_kind": "observation"}},
+        {"kind": "observation", "content": "Apple", "key": "fresh"},
+        {"kind": "observation", "content": "Berry", "key": "fresh", "status": "retracted"},
+        {"kind": "observation", "content": "Citrus", "key": "fresh"},
+    ])
+    with pytest.raises(BundleValidationError, match="reuses key"):
+        sdk._ingest({"points": points}, promotion_policy="auto")
+    assert not _points_with_key(sdk, "fresh")
+
+
+@pytest.mark.parametrize("ending", ["sibling", "outdated", "isClosed", "pipelineSlot"])
+def test_17669_embedded_alias_cannot_stamp_a_terminal_holder(sdk, ending):
+    alias = "Orchard harvest scheduling"
+    sdk._create_point("observation", "Orchard harvest scheduling starts in September",
+                      id="old", key="held", aliases=[alias])
+    g = sdk._get_proj().g
+    if ending == "sibling":
+        g.query("CREATE (:Point {id:'old', pointKind:'observation', updatedAt:'2001-01-01', "
+                "content:'Garden', aliases:[$alias], status:'retracted'})",
+                params={"alias": alias})
+    elif ending == "outdated":
+        g.query("MATCH (n:Point {id:'old'}) SET n.outdated=true")
+    elif ending == "isClosed":
+        g.query("MATCH (n:Point {id:'old'}) SET n.isClosed=true")
+    else:
+        g.query("MATCH (n:Point {id:'old'}) SET n.pipelineSlot='terminal'")
+    with pytest.raises(BundleValidationError, match=r"terminal.*'old'"):
+        sdk._ingest({"points": [
+            {"content": alias, "pointKind": "observation", "key": "fresh"},
+        ]}, promotion_policy="auto")
+    rows = g.query("MATCH (n:Point {id:'old'}) RETURN n.batch_id").result_set
+    assert all(r[0] is None for r in rows), rows
+
+
+@pytest.mark.parametrize("ending", ["isClosed", "pipelineSlot"])
+def test_17669_in_bundle_terminal_update_refuses_a_later_fold(sdk, ending):
+    sdk._create_point("observation", "Apple", id="live")
+    props = {"isClosed": True} if ending == "isClosed" else {"pipelineSlot": "terminal"}
+    with pytest.raises(BundleValidationError, match=r"terminal.*'live'"):
+        sdk._ingest({"points": [
+            {"kind": "observation", "content": "Apple", "props": props},
+            {"kind": "observation", "content": "Apple", "key": "adopted"},
+        ]}, promotion_policy="auto")
+    assert _points_with_key(sdk, "adopted") == []
+
+
+@pytest.mark.parametrize("ending", ["isClosed", "pipelineSlot"])
+def test_17669_in_bundle_terminal_mint_refuses_a_later_fold(sdk, ending):
+    props = {"isClosed": True} if ending == "isClosed" else {"pipelineSlot": "terminal"}
+    with pytest.raises(BundleValidationError, match=r"reuses content|terminal"):
+        sdk._ingest({"points": [
+            {"id": "p1", "kind": "observation", "content": "Apple", "props": props},
+            {"id": "p2", "kind": "observation", "content": "Apple", "key": "adopted"},
+        ]}, promotion_policy="auto")
+    assert sdk._get_proj().g.query("MATCH (n:Point) RETURN n.id").result_set == []
+
+
+def test_17669_record_seed_failure_only_refuses_paraphrase_items(sdk, monkeypatch):
+    from tortoise import dedup_service
+
+    sdk._create_point("observation", "Exact deterministic content", key="K")
+    alias = "Orchard harvest scheduling"
+    sdk._create_point("observation", "Orchard harvest scheduling starts in September",
+                      id="old", key="held", aliases=[alias])
+
+    def boom(*args, **kwargs):
+        raise TimeoutError("record search timed out")
+
+    monkeypatch.setattr(dedup_service, "_record_claim_seed_target",
+                        lambda *a, **k: ("scope", "postgres://fake"))
+    monkeypatch.setattr(dedup_service, "record_claim_seed_ids", boom)
+
+    exact = sdk._ingest({"points": [
+        {"content": "Exact deterministic content", "pointKind": "observation"},
+    ]}, promotion_policy="auto")
+    assert exact["deduped"]["points"] == 1
+    by_key = sdk._ingest({"points": [
+        {"content": "Changed wording", "pointKind": "observation", "key": "K"},
+    ]}, promotion_policy="auto")
+    assert by_key["deduped"]["points"] == 1
+
+    with pytest.raises(BundleValidationError, match=r"record.*seed"):
+        sdk._ingest({"points": [
+            {"content": alias, "pointKind": "observation", "key": "fresh"},
+        ]}, promotion_policy="auto")
+
+
 class TestTheMintRecordIsKeyedByTheSTOREDKind:
     """#9819 review P2 (round 5): the bundle-order mint record must be keyed by
     the ``pointKind`` the node is STORED with — which is NOT always the item's
@@ -1503,20 +2062,8 @@ class TestTheMintRecordIsKeyedByTheSTOREDKind:
     item that expresses its kind through ``props`` mints a node whose graph
     identity is ``(props pointKind, content_hash)``.
 
-    The writer's DEDUP query is the mirror case: ``_resolve_dedup_hit(content,
-    pointKind=kind)`` scopes by the POSITIONAL kind — so the guard's two sides
-    are deliberately ASYMMETRIC. The mint RECORD must carry the STORED kind,
-    because that is the value a LATER item's dedup query compares against; the
-    LOOKUP must use the later item's POSITIONAL kind, because that is the
-    value the writer passes. A guard that used one kind for both failed open
-    (record by positional, a later item whose positional kind equals the first
-    item's STORED kind resolves a node the simulation never recorded) and
-    over-rejected the mirror (record by positional, a later item whose
-    positional kind differs folds onto nothing but is refused anyway).
-
-    Both directions are driven below, on the CONTENT and the KEY identity:
-    every existing arm of these identities used items whose positional and
-    stored kinds agree, so the drift was invisible to them.
+    #17669: the writer and guard also LOOK UP the effective kind. A later
+    item can match the mint via its positional kind or a props override.
     """
 
     def test_a_content_mint_under_a_props_kind_is_still_refused(self, sdk):
@@ -1577,7 +2124,7 @@ class TestTheMintRecordIsKeyedByTheSTOREDKind:
         )
         assert res["created"]["points"] == 2, (
             "both items mint — the second item's dedup query scopes by its "
-            f"POSITIONAL kind and cannot resolve the first (got {res})")
+            f"effective kind and cannot resolve the first (got {res})")
         rows = sdk._get_proj().g.query(
             "MATCH (n:Point) WHERE n.content = 'PROPS-KIND-MIRROR-9819' "
             "RETURN n.pointKind, n.status, n.id"
@@ -1592,9 +2139,7 @@ class TestTheMintRecordIsKeyedByTheSTOREDKind:
             f"mints under its own positional kind (got {rows})")
 
     def test_a_key_mint_under_a_props_kind_is_still_refused(self, sdk):
-        """the KEY identity has the same asymmetry (``_find_points_by_key``
-        scopes by ``pointKind`` too), so the bundle-order key record needs the
-        same correction.
+        """The key identity also uses the stored kind.
 
         points[0] mints key K with a STORED ``pointKind='decision'`` and is
         ``retracted``; points[1] re-uses K under the positional kind
@@ -1655,9 +2200,9 @@ class TestTheMintRecordIsKeyedByTheSTOREDKind:
 
 def _leg_kind_comes_from_the_single_home(source: str) -> bool:
     """True when every ``_find_terminal_dedup_hit`` call in ``source`` is handed
-    a NAME whose assignment is a ``_item_point_kind(...)`` call (#9819 P3).
+    a NAME whose assignment is a ``_item_dedup_kind(...)`` call (#9819 P3).
 
-    ``_item_point_kind`` exists so the Phase-1 readers of an item\'s
+    ``_item_dedup_kind`` exists so the Phase-1 readers of an item\'s
     ``pointKind`` cannot drift apart; a reader that re-derives the default
     inline is a third copy. This predicate is the structural form of that
     claim: it looks at the ARGUMENT the call is handed and at the assignment
@@ -1671,7 +2216,7 @@ def _leg_kind_comes_from_the_single_home(source: str) -> bool:
         for node in ast.walk(tree) if isinstance(node, ast.Assign)
         if isinstance(node.value, ast.Call)
         and isinstance(node.value.func, ast.Name)
-        and node.value.func.id == "_item_point_kind"
+        and node.value.func.id == "_item_dedup_kind"
         for target in node.targets if isinstance(target, ast.Name)
     }
     calls = [
@@ -1699,28 +2244,15 @@ class TestTheRetainedConnectionLegReadsTheSingleKindHome:
     Point-bearing, so ``_effective_connection_routes`` answers ``operator`` and
     the leg\'s ``route != "direct"`` skip keeps it out — which is exactly why a
     private copy of the kind default survived there: nothing exercises it.
-    ``_item_point_kind`` is the declared single home for that value (its own
-    docstring says so, and the write loop reads the item\'s ``kind`` the same
-    way), so the leg must resolve it there rather than re-deriving
-    ``item.get("kind") or "statement"`` inline.
-
-    ⚠️ WHY A SOURCE PIN AND NOT A BEHAVIOURAL ONE, measured rather than
-    assumed: the two spellings differ ONLY for a truthy non-``str`` kind, and
-    such a kind is itself a Phase-1 violation (``_check_kind``) that
-    ``create_point`` refuses — so no bundle can commit through either spelling,
-    and the live `points` loop refuses it on its own. A behavioural test is
-    therefore vacuous here: it passes on BOTH spellings (measured — the driver
-    accepts the dict as a bound parameter and simply matches no row, so even
-    the "raw driver error" shape does not surface). The drift is a STRUCTURAL
-    claim, so it is pinned structurally, with a negative control that reds on
-    the pre-fix spelling.
+    Pin the call site because a live bundle cannot reach this leg. The
+    negative control rejects a reader that ignores props overrides.
     """
 
     def test_the_leg_resolves_kind_through_the_single_home(self):
         source = textwrap.dedent(inspect.getsource(TortoiseSDK._check_endpoints))
         assert _leg_kind_comes_from_the_single_home(source), (
             "the per-connection content leg resolves ``pointKind`` inline "
-            "instead of through ``_item_point_kind`` — a third reader of a "
+            "instead of through ``_item_dedup_kind`` — a third reader of a "
             "value that already has one home, so a #8499 narrowing that "
             "re-arms the leg would resolve a different kind than the write "
             "loop (#9819 review P3)")
@@ -1737,7 +2269,7 @@ class TestTheRetainedConnectionLegReadsTheSingleKindHome:
         drifted = textwrap.dedent(
             """
             def _check_endpoints(self, item):
-                global _item_point_kind
+                global _item_dedup_kind
                 kind = item.get("kind") or "statement"
                 hit = self._find_terminal_dedup_hit(content, kind, key=None)
                 return hit
@@ -1794,9 +2326,12 @@ class TestContentIdentityReadIsBatched:
         assert many_content == one_content, (
             "the content identity is read per item, not once per bundle: "
             f"1 item -> {one_content}, 6 items -> {many_content} (#9819 P2)")
-        assert one_content <= 2, (
-            "the content identity is at most the hash arm plus the GATED "
-            f"legacy arm, never more (got {one_content}) — see "
+        # Two batched components read the content identity: the terminal
+        # guard and the ordered replay. Each may issue at most the hash arm
+        # plus the GATED legacy arm — never a read per item.
+        assert one_content <= 4, (
+            "each content-identity reader is at most the hash arm plus the "
+            f"GATED legacy arm (got {one_content}) — see "
             "`TestTheBatchedReadPlansAsASeek` for the plan this protects")
         assert many_total == one_total, (
             f"_validate_bundle cost scales with bundle size: {one_total} -> "
@@ -1867,25 +2402,30 @@ class TestTheBatchedReadPlansAsASeek:
         stmts = self._content_identity_statements(
             sdk, {"points": [{"ref": "p1", "kind": "statement",
                               "content": "PLAN-HIT-9819"}]})
-        assert len(stmts) == 1, (
+        assert any("n.content_hash IN $hashes" in q for q, _ in stmts), (
+            "no hash-arm content-identity read was issued at all")
+        assert all("n.content_hash IS NULL" not in q for q, _ in stmts), (
             "the hash-less fallback ran although every wanted hash has a row "
             f"-> {len(stmts)} content-identity statement(s)")
-        assert "n.content_hash IS NULL" not in stmts[0][0], (
-            "the ONE statement issued is the label-scanning legacy arm: "
-            f"{stmts[0][0]}")
 
     def test_a_fresh_bundle_still_reads_the_legacy_arm_once(self, sdk):
         """The gate must stay FAIL-CLOSED-safe: fresh content has no hash row,
         so the writer's own ``_find_point_by_content`` fallback can match a
         hash-less legacy twin and the guard must see it — one scan for the
         BUNDLE, not one per item."""
+        one = self._content_identity_statements(
+            sdk, {"points": [{"ref": "p0", "kind": "statement",
+                              "content": "PLAN-FRESH-0"}]})
         stmts = self._content_identity_statements(
             sdk, {"points": [{"ref": f"p{i}", "kind": "statement",
                               "content": f"PLAN-FRESH-{i}"}
                              for i in range(5)]})
-        assert len(stmts) == 2, (
-            f"expected the hash arm + ONE gated legacy arm, got {len(stmts)}")
-        assert sum("n.content_hash IS NULL" in q for q, _ in stmts) == 1
+        legacy = sum("n.content_hash IS NULL" in q for q, _ in stmts)
+        assert len(stmts) == len(one), (
+            f"the fresh-bundle read grew with item count: {len(one)} -> {len(stmts)}")
+        assert legacy == sum("n.content_hash IS NULL" in q for q, _ in one), (
+            "the gated legacy arm ran per item instead of once per reader")
+        assert legacy >= 1, "the fail-closed legacy arm never ran for fresh content"
 
 
 class TestNoInBundleDedupEscape:
