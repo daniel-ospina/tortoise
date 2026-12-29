@@ -49701,8 +49701,25 @@ class TortoiseSDK:
                 stored_key = _item_stored_key(pitem)
                 if stored_key is not None:
                     content_target_keys.setdefault((mkind, _content_id), set()).add(stored_key)
-            if (isinstance(mint_status, str)
-                    and mint_status in TERMINAL_EXCLUDED_STATUSES):
+            _mint_closed_decl, _mint_closed = _item_prop_at_depth(
+                pitem, "isClosed", _POINT_ITEM_MINT_STATUS_DEPTH)
+            _mint_slot_decl, _mint_slot = _item_prop_at_depth(
+                pitem, "pipelineSlot", _POINT_ITEM_MINT_STATUS_DEPTH)
+            _mint_closed_v = _mint_closed if _mint_closed_decl else None
+            _mint_slot_v = _mint_slot if _mint_slot_decl else None
+            if is_terminal_status(
+                mint_status if isinstance(mint_status, str) else None,
+                False,
+                is_closed=_mint_closed_v,
+                stage_slot=_mint_slot_v,
+            ):
+                _mint_term_label = mint_status
+                if not (isinstance(mint_status, str)
+                        and mint_status in TERMINAL_EXCLUDED_STATUSES):
+                    _mint_term_label = (
+                        f"isClosed={_mint_closed_v!r}" if _mint_closed_v
+                        else f"pipelineSlot={_mint_slot_v!r}"
+                    )
                 # ⛔ This record predicts a node BORN TERMINAL, so BOTH halves
                 # must hold: the item really CREATES the node (`_mints_here` —
                 # a content fold pops the declared status and stores nothing),
@@ -49712,7 +49729,7 @@ class TortoiseSDK:
                 # under that key was refused for a terminal mint that never
                 # happens (the mirror of the fail-open above, same root cause).
                 if _key_writes_here and _mints_here:
-                    minted_terminal[(mkind, pkey)] = (j, mint_status)
+                    minted_terminal[(mkind, pkey)] = (j, _mint_term_label)
                 # Content is an identity too, so the same simulation covers a
                 # later item with the SAME content under a DIFFERENT (or no)
                 # key. Only record when this item actually MINTS
@@ -49721,7 +49738,7 @@ class TortoiseSDK:
                 # bundle, content-folds and mints nothing terminal (its
                 # declared status is popped by the dedup branch).
                 if _content_id is not None and _mints_here and mkind is not None:
-                    minted_terminal_content[(mkind, _content_id)] = (j, mint_status)
+                    minted_terminal_content[(mkind, _content_id)] = (j, _mint_term_label)
 
     def _check_endpoint_race(self, index: int, conn: dict,
                              refs: dict[str, str], violations: list[dict],
@@ -50318,6 +50335,9 @@ class TortoiseSDK:
         # earlier folds to them too. Only the requesting text gets the extra
         # candidates. Tenant-wide search cannot be used under a caller filter.
         seeds_by_content: dict[str, set[str]] = {}
+        # A failed seed search only matters to an item that reaches paraphrase
+        # resolution; a deterministic exact/key retry must not be rejected.
+        seed_errors: dict[str, Exception] = {}
         record_backed = False
         if _scope_vis is None and paraphrase_kinds:
             from .dedup_service import _record_claim_seed_target, record_claim_seed_ids
@@ -50325,20 +50345,15 @@ class TortoiseSDK:
             for p in parsed_points:
                 text = p["content"]
                 if (p["folds"] and p["explicit_id"] is None and p["has_content"]
-                        and text.strip() and text not in seeds_by_content):
+                        and text.strip() and text not in seeds_by_content
+                        and text not in seed_errors):
                     try:
-                        if not seeds_by_content:
+                        if not seeds_by_content and not seed_errors:
                             record_backed = _record_claim_seed_target(self, strict=True) is not None
                         seeds_by_content[text] = set(record_claim_seed_ids(
                             self, content=text, limit=paraphrase_cap, strict=True))
-                    except Exception:
-                        if violations is None:
-                            raise
-                        violations.append({
-                            "section": "points", "index": p["idx"],
-                            "message": f"ingest: points[{p['idx']}] record seed lookup failed",
-                        })
-                        return {}
+                    except Exception as exc:
+                        seed_errors[text] = exc
             validated = _INGEST_RECORD_SEEDS.get()
             if record_backed and validated is not None:
                 validated.update(seeds_by_content)
@@ -50449,6 +50464,9 @@ class TortoiseSDK:
         non_op_sibling_rows: list[tuple[Any, ...]] = []
         terminal_rows: set[tuple[str, int]] = set()
         terminal_ids: set[str] = set()
+        # Tokens the bundle itself ends on the position axis (mint or fold):
+        # no pre-bundle graph guard has seen these, so the fold guard owns them.
+        fold_ended_tokens: set[tuple[str, Any]] = set()
         for _r in (*hash_rows, *fallback_rows, *key_rows, *paraphrase_rows):
             _note_physical_row(_r)
         for _r in sibling_rows:
@@ -50691,18 +50709,23 @@ class TortoiseSDK:
                 _cred_label: str | None = p["cred_word_label"],
             ) -> None:
                 resolved = node_resolved[tok]
+                _tok_pid = resolved[1] if isinstance(resolved[1], str) else None
+                _tok_para = node_paraphrase.get(tok)
+                if _tok_para is not None and isinstance(_tok_para[4], str) and _tok_para[4]:
+                    _tok_pid = _tok_para[4]
                 # Exact and key guards already check their selected row.
                 # A paraphrase must check it too, and the ID-wide stamp
                 # reaches every sibling regardless of which row won.
-                if (violations is not None and tok[0] == "graph"
-                        and (paraphrase or tok not in terminal_rows)
-                        and isinstance(resolved[1], str)
-                        and (_scope_vis is None or _scope_id_visible(resolved[1], _scope_vis))
-                        and resolved[1] in terminal_ids):
+                if (violations is not None
+                        and (paraphrase or tok not in terminal_rows
+                             or tok in fold_ended_tokens)
+                        and _tok_pid is not None
+                        and (_scope_vis is None or _scope_id_visible(_tok_pid, _scope_vis))
+                        and _tok_pid in terminal_ids):
                     violations.append({
                         "section": "points", "index": _idx,
                         "message": f"ingest: points[{_idx}] would stamp terminal point "
-                                   f"{resolved[1]!r} via a dedup hit",
+                                   f"{_tok_pid!r} via a dedup hit",
                     })
                 targets = (
                     list(tokens_by_id.get(resolved[1], (tok,)))
@@ -50824,6 +50847,23 @@ class TortoiseSDK:
                 if not has_props_update:
                     return
                 _coerce_props(upd_base)
+                # A fold can end a point on the position axis. Track it so a
+                # later item folding onto it is refused like a terminal mint.
+                if is_terminal_status(
+                    None, False,
+                    is_closed=upd_base.get("isClosed"),
+                    stage_slot=upd_base.get("pipelineSlot"),
+                ):
+                    for target_tok in targets:
+                        terminal_rows.add(target_tok)
+                        fold_ended_tokens.add(target_tok)
+                        p_info = node_paraphrase.get(target_tok)
+                        if p_info is not None:
+                            p_info[5] = True
+                            _pid_t = p_info[4]
+                            if isinstance(_pid_t, str) and _pid_t:
+                                terminal_ids.add(_pid_t)
+                                terminal_point_ids.add(_pid_t)
                 if any(_ka in upd_base for _ka in _kind_aliases):
                     normalize_kind_aliases(upd_base, clear_alias=True)
                 if "tags" in upd_base and isinstance(pid_key, str) and pid_key:
@@ -50941,6 +50981,15 @@ class TortoiseSDK:
                 and content.strip()
                 and (_scope_vis is None or _scope_vis)
             ):
+                seed_err = seed_errors.get(content)
+                if seed_err is not None:
+                    if violations is None:
+                        raise seed_err
+                    violations.append({
+                        "section": "points", "index": idx,
+                        "message": f"ingest: points[{idx}] record seed lookup failed",
+                    })
+                    return {}
                 recent = []
                 supplemental = []
                 seed_ids = seeds_by_content.get(content)
@@ -51097,6 +51146,18 @@ class TortoiseSDK:
                     sim.get("aliasSources"),
                     sim.get("pointKind", mkind),
                 ]
+                if is_terminal_status(
+                    None, False,
+                    is_closed=sim.get("isClosed"),
+                    stage_slot=sim.get("pipelineSlot"),
+                ):
+                    node_paraphrase[token][5] = True
+                    terminal_rows.add(token)
+                    fold_ended_tokens.add(token)
+                    if isinstance(cand_id, str) and cand_id:
+                        terminal_ids.add(cand_id)
+                    if explicit_id is not None:
+                        terminal_point_ids.add(explicit_id)
                 operator_fields[token] = (sim.get("is_operator", False), sim.get("op_type"))
                 eligible_kind = mkind if _plain_point(*operator_fields[token]) else None
                 _set_node_state(token, eligible_kind, stored_key_mint, ch, True)
@@ -51765,12 +51826,10 @@ class TortoiseSDK:
 
         ops = [(i, c) for i, c in enumerate(bundle.get("connections") or [])
                if isinstance(c, dict) and "operator" in c]
-        # Even a lone paraphrase can resolve to an ID with a terminal sibling.
+        # Even a lone paraphrase can resolve to an ID with a terminal sibling,
+        # and an embedded alias can too — replay must not depend on a record DSN.
         if points:
-            from .record_writer import record_dsn
-
-            if record_dsn():
-                replay_through = len(points) - 1
+            replay_through = len(points) - 1
         if not ops and replay_through < 0:
             return {}
         # #8623: the label arm of the conflict predicate is DIRECT-edge-scoped,

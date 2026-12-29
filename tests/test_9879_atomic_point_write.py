@@ -616,6 +616,9 @@ def record_alias_sdk(tmp_path, monkeypatch):
         yield sdk
     finally:
         sdk.close()
+        # The record pool is process-global; hand its idle connections back.
+        with contextlib.suppress(Exception):
+            record_writer._release_pooled_connections()
 
 
 _ALIAS = "Orchard harvest scheduling"

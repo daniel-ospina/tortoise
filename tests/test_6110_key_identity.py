@@ -1972,6 +1972,83 @@ def test_17669_journal_mint_preserves_the_earlier_content_holders_key(sdk, exist
     assert not _points_with_key(sdk, "fresh")
 
 
+@pytest.mark.parametrize("ending", ["sibling", "outdated", "isClosed", "pipelineSlot"])
+def test_17669_embedded_alias_cannot_stamp_a_terminal_holder(sdk, ending):
+    alias = "Orchard harvest scheduling"
+    sdk._create_point("observation", "Orchard harvest scheduling starts in September",
+                      id="old", key="held", aliases=[alias])
+    g = sdk._get_proj().g
+    if ending == "sibling":
+        g.query("CREATE (:Point {id:'old', pointKind:'observation', updatedAt:'2001-01-01', "
+                "content:'Garden', aliases:[$alias], status:'retracted'})",
+                params={"alias": alias})
+    elif ending == "outdated":
+        g.query("MATCH (n:Point {id:'old'}) SET n.outdated=true")
+    elif ending == "isClosed":
+        g.query("MATCH (n:Point {id:'old'}) SET n.isClosed=true")
+    else:
+        g.query("MATCH (n:Point {id:'old'}) SET n.pipelineSlot='terminal'")
+    with pytest.raises(BundleValidationError, match=r"terminal.*'old'"):
+        sdk._ingest({"points": [
+            {"content": alias, "pointKind": "observation", "key": "fresh"},
+        ]}, promotion_policy="auto")
+    rows = g.query("MATCH (n:Point {id:'old'}) RETURN n.batch_id").result_set
+    assert all(r[0] is None for r in rows), rows
+
+
+@pytest.mark.parametrize("ending", ["isClosed", "pipelineSlot"])
+def test_17669_in_bundle_terminal_update_refuses_a_later_fold(sdk, ending):
+    sdk._create_point("observation", "Apple", id="live")
+    props = {"isClosed": True} if ending == "isClosed" else {"pipelineSlot": "terminal"}
+    with pytest.raises(BundleValidationError, match=r"terminal.*'live'"):
+        sdk._ingest({"points": [
+            {"kind": "observation", "content": "Apple", "props": props},
+            {"kind": "observation", "content": "Apple", "key": "adopted"},
+        ]}, promotion_policy="auto")
+    assert _points_with_key(sdk, "adopted") == []
+
+
+@pytest.mark.parametrize("ending", ["isClosed", "pipelineSlot"])
+def test_17669_in_bundle_terminal_mint_refuses_a_later_fold(sdk, ending):
+    props = {"isClosed": True} if ending == "isClosed" else {"pipelineSlot": "terminal"}
+    with pytest.raises(BundleValidationError, match=r"reuses content|terminal"):
+        sdk._ingest({"points": [
+            {"id": "p1", "kind": "observation", "content": "Apple", "props": props},
+            {"id": "p2", "kind": "observation", "content": "Apple", "key": "adopted"},
+        ]}, promotion_policy="auto")
+    assert sdk._get_proj().g.query("MATCH (n:Point) RETURN n.id").result_set == []
+
+
+def test_17669_record_seed_failure_only_refuses_paraphrase_items(sdk, monkeypatch):
+    from tortoise import dedup_service
+
+    sdk._create_point("observation", "Exact deterministic content", key="K")
+    alias = "Orchard harvest scheduling"
+    sdk._create_point("observation", "Orchard harvest scheduling starts in September",
+                      id="old", key="held", aliases=[alias])
+
+    def boom(*args, **kwargs):
+        raise TimeoutError("record search timed out")
+
+    monkeypatch.setattr(dedup_service, "_record_claim_seed_target",
+                        lambda *a, **k: ("scope", "postgres://fake"))
+    monkeypatch.setattr(dedup_service, "record_claim_seed_ids", boom)
+
+    exact = sdk._ingest({"points": [
+        {"content": "Exact deterministic content", "pointKind": "observation"},
+    ]}, promotion_policy="auto")
+    assert exact["deduped"]["points"] == 1
+    by_key = sdk._ingest({"points": [
+        {"content": "Changed wording", "pointKind": "observation", "key": "K"},
+    ]}, promotion_policy="auto")
+    assert by_key["deduped"]["points"] == 1
+
+    with pytest.raises(BundleValidationError, match=r"record.*seed"):
+        sdk._ingest({"points": [
+            {"content": alias, "pointKind": "observation", "key": "fresh"},
+        ]}, promotion_policy="auto")
+
+
 class TestTheMintRecordIsKeyedByTheSTOREDKind:
     """#9819 review P2 (round 5): the bundle-order mint record must be keyed by
     the ``pointKind`` the node is STORED with — which is NOT always the item's
@@ -2249,9 +2326,12 @@ class TestContentIdentityReadIsBatched:
         assert many_content == one_content, (
             "the content identity is read per item, not once per bundle: "
             f"1 item -> {one_content}, 6 items -> {many_content} (#9819 P2)")
-        assert one_content <= 2, (
-            "the content identity is at most the hash arm plus the GATED "
-            f"legacy arm, never more (got {one_content}) — see "
+        # Two batched components read the content identity: the terminal
+        # guard and the ordered replay. Each may issue at most the hash arm
+        # plus the GATED legacy arm — never a read per item.
+        assert one_content <= 4, (
+            "each content-identity reader is at most the hash arm plus the "
+            f"GATED legacy arm (got {one_content}) — see "
             "`TestTheBatchedReadPlansAsASeek` for the plan this protects")
         assert many_total == one_total, (
             f"_validate_bundle cost scales with bundle size: {one_total} -> "
@@ -2322,25 +2402,30 @@ class TestTheBatchedReadPlansAsASeek:
         stmts = self._content_identity_statements(
             sdk, {"points": [{"ref": "p1", "kind": "statement",
                               "content": "PLAN-HIT-9819"}]})
-        assert len(stmts) == 1, (
+        assert any("n.content_hash IN $hashes" in q for q, _ in stmts), (
+            "no hash-arm content-identity read was issued at all")
+        assert all("n.content_hash IS NULL" not in q for q, _ in stmts), (
             "the hash-less fallback ran although every wanted hash has a row "
             f"-> {len(stmts)} content-identity statement(s)")
-        assert "n.content_hash IS NULL" not in stmts[0][0], (
-            "the ONE statement issued is the label-scanning legacy arm: "
-            f"{stmts[0][0]}")
 
     def test_a_fresh_bundle_still_reads_the_legacy_arm_once(self, sdk):
         """The gate must stay FAIL-CLOSED-safe: fresh content has no hash row,
         so the writer's own ``_find_point_by_content`` fallback can match a
         hash-less legacy twin and the guard must see it — one scan for the
         BUNDLE, not one per item."""
+        one = self._content_identity_statements(
+            sdk, {"points": [{"ref": "p0", "kind": "statement",
+                              "content": "PLAN-FRESH-0"}]})
         stmts = self._content_identity_statements(
             sdk, {"points": [{"ref": f"p{i}", "kind": "statement",
                               "content": f"PLAN-FRESH-{i}"}
                              for i in range(5)]})
-        assert len(stmts) == 2, (
-            f"expected the hash arm + ONE gated legacy arm, got {len(stmts)}")
-        assert sum("n.content_hash IS NULL" in q for q, _ in stmts) == 1
+        legacy = sum("n.content_hash IS NULL" in q for q, _ in stmts)
+        assert len(stmts) == len(one), (
+            f"the fresh-bundle read grew with item count: {len(one)} -> {len(stmts)}")
+        assert legacy == sum("n.content_hash IS NULL" in q for q, _ in one), (
+            "the gated legacy arm ran per item instead of once per reader")
+        assert legacy >= 1, "the fail-closed legacy arm never ran for fresh content"
 
 
 class TestNoInBundleDedupEscape:
