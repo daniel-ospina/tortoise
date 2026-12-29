@@ -5539,7 +5539,22 @@ def _leg_order(queries: dict) -> list[tuple[str, list]]:
 #: result against a graph holding existing `core:goal` Spine objects trips
 #: the silent-outage guard (without overloading `#5095`'s `degraded=True`).
 _EMPTY_PRIOR_GUARD_MIN_QUERIES = 10
-_SPINE_GOAL_HOLD_KINDS = frozenset({"core:goal"})
+_SPINE_GOAL_HOLD_KINDS = frozenset({"core:goal", "goal"})
+
+
+def _spine_goal_hold_kind(raw_kind: object, canon) -> str | None:
+    """Return the matched full-kind hold key for core Spine goals.
+
+    Accepts both qualified ``core:goal`` and bare ``goal`` (which
+    ``canon.resolve()`` preserves), while preserving namespace separation so
+    any non-core namespace (e.g. ``other:goal``) returns ``None``.
+    """
+    text = str(raw_kind or "").strip()
+    if not text:
+        return None
+    resolved = canon.resolve(text) or text
+    fk = _full_kind(resolved)
+    return fk if fk in _SPINE_GOAL_HOLD_KINDS else None
 
 
 def _graph_has_existing_spine_goals(sdk) -> bool | None:
@@ -6009,16 +6024,20 @@ def search_graph(sdk, embed_list: dict, story: str, *,
     # already holds `core:goal` Spine Objects. Keep `degraded=False` so #5095
     # `lookup_state`, `query_results`, `link_before_create`, and #10997
     # operator-endpoint minting stay intact for non-goal items.
-    if (q_run >= _EMPTY_PRIOR_GUARD_MIN_QUERIES
-            and not entities
+    _completed_queries = sum(coverage["ran"].values())
+    _failed_queries = sum(coverage["failed"].values())
+    if (_completed_queries >= _EMPTY_PRIOR_GUARD_MIN_QUERIES
+            and _failed_queries == 0
+            and not failed_keys
+            and not results["entities"]
             and not results["points"]
             and not results["events"]
             and _graph_has_existing_spine_goals(sdk) is True):
         out["empty_on_nonempty_graph"] = True
         _ep_msg = (
-            f"S3 empty-on-nonempty: {q_run}/{q_run} prior-search queries "
-            "returned 0 hits while existing core:goal objects exist "
-            "(possible FTS/index outage)"
+            f"S3 empty-on-nonempty: {_completed_queries}/{_completed_queries} "
+            "prior-search queries returned 0 hits while existing core:goal "
+            "objects exist (possible FTS/index outage)"
         )
         out["reason"] = f"{reason}; {_ep_msg}" if reason else _ep_msg
     return out
@@ -19269,11 +19288,11 @@ def execute_embed(embed_list: dict, search: dict, *, session_id: str,
             if not _ep_name:
                 continue
             _ep_raw_kind = str(_ep_e.get("kind", "")).strip() or "core:other"
-            _ep_resolved = canon.resolve(_ep_raw_kind) or _full_kind(_ep_raw_kind)
-            _ep_key = (_norm(_ep_name), _ep_resolved)
-            if (_ep_resolved in _SPINE_GOAL_HOLD_KINDS
-                    and _norm(_ep_name) not in _entity_holds
-                    and _ep_key not in _kind_holds):
+            _ep_hold_kind = _spine_goal_hold_kind(_ep_raw_kind, canon)
+            if _ep_hold_kind is None:
+                continue
+            _ep_key = (_norm(_ep_name), _ep_hold_kind)
+            if _norm(_ep_name) not in _entity_holds and _ep_key not in _kind_holds:
                 _kind_holds[_ep_key] = HOLD_DISAMBIGUATION_FAILED
                 _ep_held_count += 1
         if _ep_held_count:
@@ -26605,14 +26624,16 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
             if not _ep_name:
                 continue
             _ep_raw_kind = str(_ep_e.get("kind", "")).strip() or "core:other"
-            _ep_resolved = _ep_canon.resolve(_ep_raw_kind) or _full_kind(_ep_raw_kind)
-            _ep_key = (_norm(_ep_name), _ep_resolved)
-            if _ep_resolved in _SPINE_GOAL_HOLD_KINDS and _ep_key not in _empty_prior_goal_holds:
+            _ep_hold_kind = _spine_goal_hold_kind(_ep_raw_kind, _ep_canon)
+            if _ep_hold_kind is None:
+                continue
+            _ep_key = (_norm(_ep_name), _ep_hold_kind)
+            if _ep_key not in _empty_prior_goal_holds:
                 _empty_prior_goal_holds[_ep_key] = HOLD_DISAMBIGUATION_FAILED
                 if _ep_key not in _existing_hold_keys:
                     resolution_held.append({
                         "name": _ep_name,
-                        "kind": _ep_resolved,
+                        "kind": _ep_hold_kind,
                         "reason": HOLD_DISAMBIGUATION_FAILED,
                         "vetoes": [],
                     })

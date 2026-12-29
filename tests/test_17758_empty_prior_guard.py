@@ -127,10 +127,18 @@ def test_graph_has_existing_spine_goals_returns_none_without_get_proj():
 
 
 def test_execute_embed_holds_core_goal_strips_refs_and_keeps_homonym():
-    """Direct `execute_embed` caller: held `core:goal` is omitted from payload,
-    recorded in `held` with `HOLD_DISAMBIGUATION_FAILED`, stripped from
-    `about_entities`/`slots`/`operators` so Layer-1 `validate_payload_dict`
-    passes (zero 422), and a same-name non-goal homonym survives."""
+    """Direct `execute_embed` caller: held `core:goal` and bare `goal` are
+    omitted from payload, recorded in `held` with `HOLD_DISAMBIGUATION_FAILED`,
+    stripped from `about_entities`, valid `slots`, and `operators` (with a
+    surviving control operator and dropped-count assertion so disabling
+    `_prune_held_operators` REDs), Layer-1 `validate_payload_dict` passes
+    (zero 422), non-core `other:goal` is not matched by `_spine_goal_hold_kind`,
+    and a same-name non-goal homonym and its slot survive."""
+    canon = v2._object_kind_canonical(v2.build_master_list())
+    assert v2._spine_goal_hold_kind("core:goal", canon) == "core:goal"
+    assert v2._spine_goal_hold_kind("goal", canon) == "goal"
+    assert v2._spine_goal_hold_kind("other:goal", canon) is None
+
     search = {
         "mode": "hosted",
         "degraded": False,
@@ -141,15 +149,16 @@ def test_execute_embed_holds_core_goal_strips_refs_and_keeps_homonym():
         "events": [],
         "queries_run": 12,
         "query_coverage": {
-            "derived": {"object": 2, "subject": 0, "event": 0, "point": 1},
-            "ran": {"object": 2, "subject": 0, "event": 0, "point": 1},
+            "derived": {"object": 3, "subject": 0, "event": 0, "point": 1},
+            "ran": {"object": 3, "subject": 0, "event": 0, "point": 1},
             "failed": {"object": 0, "subject": 0, "event": 0, "point": 0},
         },
-        "query_results": {"ran": ["object:grow revenue", "object:launch", "point:claim"], "failed": []},
+        "query_results": {"ran": ["object:grow revenue", "object:bare goal", "object:launch", "point:claim"], "failed": []},
     }
     embed = {
         "entities": [
             {"name": "Grow Revenue", "kind": "core:goal"},
+            {"name": "Bare Goal", "kind": "goal"},
             {"name": "Launch", "kind": "core:goal"},
             {"name": "Launch", "kind": "core:project"},
             {"name": "Acme", "kind": "core:organisation"},
@@ -160,8 +169,8 @@ def test_execute_embed_holds_core_goal_strips_refs_and_keeps_homonym():
                 "id": "p1",
                 "content": "Grow Revenue matters for Acme.",
                 "kind": "statement",
-                "about_entities": ["Grow Revenue", "Acme"],
-                "slots": {"target": [{"name": "Grow Revenue", "kind": "core:goal"}]},
+                "about_entities": ["Grow Revenue", "Bare Goal", "Acme"],
+                "slots": {"object": [{"name": "Grow Revenue", "kind": "core:goal"}]},
             },
             {
                 "id": "p2",
@@ -169,7 +178,7 @@ def test_execute_embed_holds_core_goal_strips_refs_and_keeps_homonym():
                 "kind": "statement",
                 "about_entities": ["Launch", "Acme"],
                 "slots": {
-                    "target": [
+                    "object": [
                         {"name": "Launch", "kind": "core:goal"},
                         {"name": "Launch", "kind": "core:project"},
                     ]
@@ -177,7 +186,8 @@ def test_execute_embed_holds_core_goal_strips_refs_and_keeps_homonym():
             },
         ],
         "operators": [
-            {"type": "IMPL", "src": "Grow Revenue", "dst": "p1"},
+            {"op_type": "IMPL", "src": "Grow Revenue", "dst": "p1"},
+            {"op_type": "IMPL", "src": "Launch project starts Monday.", "dst": "Grow Revenue matters for Acme."},
         ],
         "chain_notes": [],
         "link_before_create": [],
@@ -186,25 +196,86 @@ def test_execute_embed_holds_core_goal_strips_refs_and_keeps_homonym():
     payload = res["payload"]
     emitted = [(e["name"], e["kind"]) for e in payload["entities"]]
     assert ("Grow Revenue", "core:goal") not in emitted
+    assert ("Bare Goal", "goal") not in emitted
+    assert ("Bare Goal", "core:goal") not in emitted
     assert ("Launch", "core:goal") not in emitted
     assert ("Launch", "core:Project") in emitted
     assert ("Acme", "core:other") in emitted
 
     held_keys = {(h["content"], h["mention_kind"], h["reason"]) for h in res["held"]}
     assert ("Grow Revenue", "core:goal", v2.HOLD_DISAMBIGUATION_FAILED) in held_keys
+    assert ("Bare Goal", "goal", v2.HOLD_DISAMBIGUATION_FAILED) in held_keys
     assert ("Launch", "core:goal", v2.HOLD_DISAMBIGUATION_FAILED) in held_keys
     assert all(
-        (r.get("searched_for") or "") != "entity 'Grow Revenue'"
+        (r.get("searched_for") or "") not in ("entity 'Grow Revenue'", "entity 'Bare Goal'")
         for r in res["link_before_create"]
     )
     assert any("S3 empty-on-nonempty (#17758)" in w for w in res["warnings"])
+    assert res["stats"]["held_entity_operators_dropped"] == 1
+    assert len(payload["operators"]) == 1
 
     p1 = next(p for p in payload["points"] if p["content"].startswith("Grow Revenue"))
     assert "Grow Revenue" not in (p1.get("about_entities") or [])
+    assert "Bare Goal" not in (p1.get("about_entities") or [])
+    p1_obj_slots = (p1.get("slots") or {}).get("object") or []
+    assert all(s.get("name") != "Grow Revenue" for s in p1_obj_slots)
     p2 = next(p for p in payload["points"] if p["content"].startswith("Launch project"))
     assert "Launch" in (p2.get("about_entities") or [])
+    p2_obj_slots = (p2.get("slots") or {}).get("object") or []
+    assert any(
+        s.get("name") == "Launch" and v2._full_kind(s.get("kind")) == "core:project"
+        for s in p2_obj_slots
+    ), p2_obj_slots
+    assert all(
+        not (s.get("name") == "Launch" and v2._full_kind(s.get("kind")) == "core:goal")
+        for s in p2_obj_slots
+    ), p2_obj_slots
     l1, _ = cs.validate_payload_dict(payload)
     assert l1.ok, l1.errors
+
+
+def test_search_graph_ignores_failed_queries_and_failed_entity_fold(monkeypatch):
+    """Codex R1 P2: failed queries (1 empty + 12 exceptions) and failed entity
+    folds (raw rows present, folded `entities == []`) must never trip
+    `empty_on_nonempty_graph`."""
+    monkeypatch.setattr(v2, "_is_searchable_backend", lambda _m, _s: True)
+    monkeypatch.setattr(
+        entity_reads, "list_layer",
+        _fake_list_layer([{"id": "obj_goal_1", "name": "Existing Goal", "kind": "core:goal"}], []),
+    )
+
+    # Arm A: 1 empty success + 12 raising queries
+    calls = {"n": 0}
+
+    def _flaky_fts(*_args, **_kwargs):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            return []
+        raise RuntimeError("transient query failure")
+
+    sdk_flaky = _EmptySearchSDK()
+    sdk_flaky._tortoise_fts_query = _flaky_fts
+    res_flaky = v2.search_graph(sdk_flaky, _twelve_query_embed_list(), "Strategy review", max_queries=40)
+    assert res_flaky["queries_run"] >= 10
+    assert not res_flaky.get("empty_on_nonempty_graph"), res_flaky
+
+    # Arm B: 12 completed queries where raw `results["entities"]` was non-empty
+    # and `_current_entity_priors` raised leaving folded `entities == []`.
+    sdk_fold = _EmptySearchSDK()
+    sdk_fold._tortoise_fts_query = (
+        lambda _q, entity_type="point", **_k: (
+            [{"id": "obj_1", "content": "Topic 1", "point_kind": "core:goal"}]
+            if entity_type == "object" else []
+        )
+    )
+
+    def _boom_fold(*_a, **_k):
+        raise RuntimeError("fold read failed")
+
+    monkeypatch.setattr(v2, "_current_entity_priors", _boom_fold)
+    res_fold = v2.search_graph(sdk_fold, _twelve_query_embed_list(), "Strategy review", max_queries=40)
+    assert res_fold["entities"] == []
+    assert not res_fold.get("empty_on_nonempty_graph"), res_fold
 
 
 def test_extract_session_v2_persists_empty_prior_goal_hold(monkeypatch):
@@ -241,6 +312,7 @@ def test_extract_session_v2_persists_empty_prior_goal_hold(monkeypatch):
     complete = {
         "entities": [
             {"name": "Double ARR", "kind": "core:goal"},
+            {"name": "Bare Goal", "kind": "goal"},
             {"name": "Acme", "kind": "core:organisation"},
         ],
         "events": [],
@@ -249,7 +321,7 @@ def test_extract_session_v2_persists_empty_prior_goal_hold(monkeypatch):
                 "id": "p1",
                 "content": "Double ARR is driven by Acme.",
                 "kind": "statement",
-                "about_entities": ["Double ARR", "Acme"],
+                "about_entities": ["Double ARR", "Bare Goal", "Acme"],
             }
         ],
         "operators": [],
@@ -284,12 +356,19 @@ def test_extract_session_v2_persists_empty_prior_goal_hold(monkeypatch):
         and h.get("reason") == v2.HOLD_DISAMBIGUATION_FAILED
         for h in out["resolution_held"]
     ), out["resolution_held"]
+    assert any(
+        h.get("name") == "Bare Goal"
+        and h.get("kind") == "goal"
+        and h.get("reason") == v2.HOLD_DISAMBIGUATION_FAILED
+        for h in out["resolution_held"]
+    ), out["resolution_held"]
     assert persisted_calls and any(
         h.get("name") == "Double ARR" for h in persisted_calls[0]
     )
-    assert out["stats"]["held_persisted"] >= 1
+    assert out["stats"]["held_persisted"] >= 2
     emitted = [(e["name"], e["kind"]) for e in out["payload"]["entities"]]
     assert ("Double ARR", "core:goal") not in emitted
+    assert ("Bare Goal", "goal") not in emitted
     assert ("Acme", "core:other") in emitted
     l1, _ = cs.validate_payload_dict(out["payload"])
     assert l1.ok, l1.errors
