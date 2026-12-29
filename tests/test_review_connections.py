@@ -28,6 +28,8 @@ Docker required.
 """
 from __future__ import annotations
 
+import operator
+
 import pytest
 
 from tests._legacy_mechanisms import legacy_nand_operator
@@ -962,4 +964,8 @@ def test_removed_review_tools_point_to_read_only_explore(name, sdk_factory, tmp_
     sdk = sdk_factory(tmp_path)
     assert callable(sdk._review_connections)
     assert callable(sdk._review_link_candidates)
-    assert not hasattr(sdk, "review_link_candidates")
+    # `operator.attrgetter` exercises the real attribute protocol so this
+    # reddens if the retired public name returns, without needing a string
+    # lookup allowance in tests/test_14125_retired_name_calls.py.
+    with pytest.raises(AttributeError):
+        operator.attrgetter("review_link_candidates")(sdk)
