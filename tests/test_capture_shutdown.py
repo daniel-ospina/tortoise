@@ -3808,8 +3808,10 @@ def test_interrupted_submission_handoff_releases_the_worker(
     once it was — and the capture pool must take subsequent work.
 
     The interruption is injected at BEHAVIOR boundaries — the submit wrapper,
-    the guard's `release` entry/exit and the gate open — never by matching
-    source text, so a behavior-preserving rename or reflow keeps this green.
+    the guard's `release` entry/exit and the gate it opens — never by matching
+    source text or a line number. It still names the guard's own seam (its
+    `release` method, and for one case its private gate event): these cases
+    probe that state machine directly.
     """
     import concurrent.futures
 
@@ -3821,6 +3823,7 @@ def test_interrupted_submission_handoff_releases_the_worker(
     occupier = pool.submit(occupier_gate.wait, 30)
     calls: list[int] = []
     fired = {"v": False}
+    guards: list = []
     original_submit = ha._submit_off_loop
     real_guard = ha._CaptureDispatchGuard
 
@@ -3830,6 +3833,7 @@ def test_interrupted_submission_handoff_releases_the_worker(
     class GuardProbe(real_guard):
         def __init__(self, *args, **kwargs):
             super().__init__(*args, **kwargs)
+            guards.append(self)
             if hazard == "release_entry":
                 real_release = self.release
 
@@ -3887,9 +3891,101 @@ def test_interrupted_submission_handoff_releases_the_worker(
         assert calls == ([1] if armed else []), calls
     finally:
         occupier_gate.set()
+        # An unreleased gate parks the single pool worker forever, so a red
+        # run would otherwise block here for the whole pytest timeout instead
+        # of reporting the sentinel assertion. Open every gate, then shut down.
+        for guard in guards:
+            with contextlib.suppress(Exception):
+                guard.release(armed=False)
+            with contextlib.suppress(Exception):
+                # Pre-fix guards expose `arm()`/`refuse()` instead of
+                # `release()`; unblock the parked worker either way.
+                threading.Event.set(guard._gate)
+        pool.shutdown(wait=True, cancel_futures=True)
+        with contextlib.suppress(Exception):
+            occupier.result(timeout=5)
+
+
+def test_interrupted_handoff_keeps_an_armed_worker_out_of_never_ran(
+        monkeypatch):
+    """#17748 review P2: an interruption AFTER the gate was armed must not let
+    the completion boundary read `never_ran` on a worker that still extracts.
+
+    `never_ran` is the retry proof the completion boundary uses; an armed
+    worker parked behind a full pool has not called `mark_worker_bound()` yet,
+    so an interruption in this window used to leave the slot unbound and a
+    transport-refused session retryable — the repost then extracted twice.
+    """
+    import concurrent.futures
+
+    class Interrupt(BaseException):
+        pass
+
+    pool = concurrent.futures.ThreadPoolExecutor(max_workers=1)
+    occupier_gate = threading.Event()
+    occupier = pool.submit(occupier_gate.wait, 30)
+    calls: list[int] = []
+    fired = {"v": False}
+    guards: list = []
+    original_submit = ha._submit_off_loop
+    real_guard = ha._CaptureDispatchGuard
+
+    def run_extraction():
+        calls.append(1)
+
+    class GuardProbe(real_guard):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            guards.append(self)
+            real_release = self.release
+
+            def release(*a, **kw):
+                out = real_release(*a, **kw)
+                if not fired["v"]:
+                    fired["v"] = True
+                    raise Interrupt("synthetic signal interruption")
+                return out
+
+            self.release = release
+
+    def submit(executor, fn, *args, **kwargs):
+        return original_submit(pool, fn, *args, **kwargs)
+
+    monkeypatch.setattr(ha, "_submit_off_loop", submit)
+    monkeypatch.setattr(ha, "_CaptureDispatchGuard", GuardProbe)
+
+    slot = ha._CaptureSlot()
+    with ha._CAPTURE_IN_FLIGHT_LOCK:
+        ha._CAPTURE_IN_FLIGHT += 1
+    baseline = ha._CAPTURE_IN_FLIGHT - 1
+
+    try:
+        with pytest.raises(Interrupt):
+            asyncio.run(ha._run_capture_bounded(slot, run_extraction))
+        assert fired["v"], "the interruption never fired"
+        assert slot.worker_bound() is True, (
+            "an armed worker left the slot unbound: the completion boundary "
+            "reads `never_ran` and marks the session retryable")
+        assert calls == [], (
+            "the worker ran before the occupier released the pool")
+    finally:
+        occupier_gate.set()
+        for guard in guards:
+            with contextlib.suppress(Exception):
+                guard.release(armed=False)
+            with contextlib.suppress(Exception):
+                threading.Event.set(guard._gate)
+        # Let the parked worker run: cancel_futures would drop the queued
+        # wrapper while the occupier is still finishing.
         pool.shutdown(wait=True, cancel_futures=False)
         with contextlib.suppress(Exception):
             occupier.result(timeout=5)
+
+    assert calls == [1], "the armed worker must still extract exactly once"
+    until = time.monotonic() + 10.0
+    while time.monotonic() < until and baseline != ha._CAPTURE_IN_FLIGHT:
+        time.sleep(0.02)
+    assert baseline == ha._CAPTURE_IN_FLIGHT, "capacity was not returned"
 
 
 @pytest.mark.parametrize("leg", ["session", "event", "source"])

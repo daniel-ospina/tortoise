@@ -5248,6 +5248,16 @@ async def _run_capture_bounded(slot, fn, /, *args, attempt=None, **kwargs):
             # item, so its outcome is refusal and submit() is not called again.
             _handoff_done = True
     if _interrupted is not None:
+        # #17748 review P2: an ARMED worker is guaranteed to run extraction,
+        # so the slot must be handed off BEFORE the interruption escapes. Left
+        # unbound, the completion boundary reads `never_ran` on a worker that
+        # is about to extract and marks the session retryable — the repost
+        # then extracts a second time.
+        if slot is not None and _submitted:
+            slot.hand_off()
+            slot.mark_worker_bound()
+            slot.hold_until(cfut)
+            cfut.add_done_callback(slot.worker_done)
         raise _interrupted
     # #16893 review P1: True when `_expire_slot` CANCELLED a still-queued future
     # (its worker never started). `asyncio.wrap_future` surfaces that as a
