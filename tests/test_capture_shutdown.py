@@ -3193,3 +3193,126 @@ def test_deferred_cleanup_submit_failure_after_failed_terminal(
     assert not ha._CAPTURE_SESSIONS, ha._CAPTURE_SESSIONS
     assert before_inflight == ha._CAPTURE_IN_FLIGHT, (
         before_inflight, ha._CAPTURE_IN_FLIGHT)
+
+
+@pytest.mark.parametrize("case", [
+    "success", "dispatch_failure", "worker_failure", "shutdown_after_refusal",
+    "queued_dispatch_failure",
+    "cancel_session", "cancel_event", "cancel_source",
+])
+def test_slow_record_completion_and_repost(client, monkeypatch, case):
+    """#17733: a lost response and a cancelled producer have different outcomes."""
+    import httpx
+
+    from tortoise import hosted_errors
+    from tortoise.sdk import TortoiseSDK
+
+    sid = f"s-17733-{case}"
+    payload = {"session_id": sid, "conversation": _CONV * 4}
+    cancelled = case.startswith("cancel_")
+    reject_dispatch = case in {"dispatch_failure", "queued_dispatch_failure"}
+    entered, release, settled = (threading.Event() for _ in range(3))
+    calls, faults, markers = [], [], []
+    before = ha._CAPTURE_IN_FLIGHT
+    target, name = {
+        "queued_dispatch_failure": (ha, "_write_capture_phase"),
+        "cancel_event": (TortoiseSDK, "_create_event"),
+        "cancel_source": (TortoiseSDK, "_materialize_session_source"),
+    }.get(case, (ha, "_write_session_and_turns"))
+    write = getattr(target, name)
+    original_extract = TortoiseSDK._extract_session_v2
+    submit = ha._submit_off_loop
+    marker = ha._capture_abandoned_marker
+    wait = ha._mcp_auth.await_under_wait_bound
+    handler = None
+
+    def parked(*args, **kwargs):
+        entered.set()
+        try:
+            assert release.wait(30)
+            return write(*args, **kwargs)
+        finally:
+            settled.set()
+
+    def extract(*args, **kwargs):
+        calls.append(True)
+        if case == "worker_failure" and len(calls) == 1:
+            raise ValueError("synthetic worker failure")
+        return original_extract(*args, **kwargs)
+
+    def reject(executor, fn, *args, **kwargs):
+        if getattr(fn, "__func__", None) is extract:
+            raise RuntimeError("synthetic dispatch failure")
+        return submit(executor, fn, *args, **kwargs)
+
+    def observe_marker(*args, **kwargs):
+        markers.append(settled.is_set())
+        return marker(*args, **kwargs)
+
+    async def expire_at_write(task, timeout, **kwargs):
+        nonlocal handler
+        handler = task
+        await _wait_event(entered)
+        return await wait(task, 0, **kwargs)
+
+    monkeypatch.setattr(TortoiseSDK, "_extract_session_v2", extract)
+    monkeypatch.setattr(ha, "_capture_abandoned_marker", observe_marker)
+    monkeypatch.setattr(hosted_errors, "record_hosted_fault",
+                        lambda **kw: faults.append(kw["surface"]) or "ref-17733")
+
+    async def run():
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=ha.app),
+                                     base_url="http://test") as ac:
+            try:
+                if cancelled:
+                    task = asyncio.create_task(ac.post("/v1/sessions", json=payload))
+                    await _wait_event(entered)
+                    task.cancel()
+                    await _await_cancelled(task)
+                else:
+                    with monkeypatch.context() as m:
+                        m.setattr(ha._mcp_auth, "await_under_wait_bound", expire_at_write)
+                        response = await ac.post("/v1/sessions", json=payload)
+                    assert response.status_code == 504
+                    assert response.json()["stage"] == "capture_write"
+                    if case == "shutdown_after_refusal":
+                        handler.cancel()
+                        await _await_cancelled(handler)
+                        assert handler.cancelled()
+                assert _key_held(sid)
+                _assert_inflight_conflict(await ac.post("/v1/sessions", json=payload))
+                assert not markers
+            finally:
+                release.set()
+                await _wait_event(settled)
+            async with asyncio.timeout(30):
+                while _key_held(sid):
+                    await asyncio.sleep(0.02)
+
+    with monkeypatch.context() as m:
+        _force_ack(m)
+        m.setattr(target, name, parked)
+        if reject_dispatch:
+            m.setattr(ha, "_submit_off_loop", reject)
+        asyncio.run(run())
+
+    retryable = cancelled or reject_dispatch or case == "shutdown_after_refusal"
+    assert len(calls) == (0 if retryable else 1)
+    row, = _session_row(sid)
+    assert row[1] is (False if retryable else True if case == "success" else None)
+    assert row[3:] == [None, None]
+    assert markers == ([True] if retryable else [])
+    if retryable:
+        assert row[2] == "v2"
+    if retryable and not cancelled:
+        assert faults == ["capture_dispatch"]
+    else:
+        assert faults == (["capture_extract_v2"] if case == "worker_failure" else [])
+    assert before == ha._CAPTURE_IN_FLIGHT
+
+    retry = client.post("/v1/sessions", json=payload)
+    assert retry.status_code == 200, retry.text[:300]
+    assert (retry.json()["extraction_mode"] == "replayed") is (not retryable)
+    _drain_tails()
+    assert len(calls) == 1
+    assert _session_row(sid)[0][1] is (None if case == "worker_failure" else True)
