@@ -2323,22 +2323,18 @@ def _is_pred_verb(tok: str, *, allow_base: bool, allow_ed: bool, only_ing: bool)
     return allow_ed and tok.endswith("ed") and (tok[:-2] in _PRED_VERB_STEMS or tok[:-1] in _PRED_VERB_STEMS)
 
 
-_INTRANS_PARTICIPLES: frozenset[str] = frozenset({"existing", "emerging", "remaining", "upcoming", "ongoing", "pending", "recurring", "incoming", "outgoing"})
-
-
 def _is_structural_verb(tok: str, *, allow_base: bool, allow_ed: bool, only_ing: bool) -> bool:
-    if tok.endswith("ing"):
-        return tok not in _INTRANS_PARTICIPLES
-    if only_ing:
+    if only_ing or tok.endswith("ing"):
         return False
     if tok.endswith("s") and not tok.endswith(("ss", "us", "is", "ous", "ics")):
         return True
-    return (allow_ed and tok.endswith("ed")) or (allow_base and not tok.endswith(("ed", "ing")))
+    return (allow_ed and tok.endswith("ed")) or (allow_base and not tok.endswith("ed"))
 
 
 def _has_intervening_predicate(
     raw_clause: str, before: Sequence[str], prep_idx: int, last_coord_end: int, *,
     target_is_sibling_part: bool = False, sibling_norms: frozenset[str] = frozenset(),
+    non_sibling_norms: frozenset[str] = frozenset(),
 ) -> bool:
     """True when an intervening coordinated conjunct carries an unrecognized predicate (R18-2)."""
     if set(before[:prep_idx]) & (
@@ -2367,7 +2363,11 @@ def _has_intervening_predicate(
     allow_base = bool(before) and before[0] == "they"
     allow_ed = bool(set(before[:prep_idx]) & {"was", "were"})
     seg0_norm = " ".join(segs[0])
-    kind_mismatch = target_is_sibling_part and not any(_contains_anchor(seg0_norm, sn) for sn in sibling_norms)
+    kind_mismatch = (
+        target_is_sibling_part
+        and any(_contains_anchor(seg0_norm, on) for on in non_sibling_norms)
+        and not any(_contains_anchor(seg0_norm, sn) for sn in sibling_norms)
+    )
     for seg in segs[1:]:
         p = had_det = had_mod = 0
         while p < len(seg) and (seg[p] in _QUAL_COORD_MODS or _is_ly_adverb(seg[p])):
@@ -2382,7 +2382,9 @@ def _has_intervening_predicate(
         if not has_obj and not (not cap_words and not has_pre_sig and not only_ing and had_mod):
             continue
         if _is_pred_verb(rest[0], allow_base=allow_base, allow_ed=allow_ed, only_ing=only_ing) or (
-            kind_mismatch and _is_structural_verb(rest[0], allow_base=allow_base, allow_ed=allow_ed, only_ing=only_ing)
+            kind_mismatch and _is_structural_verb(
+                rest[0], allow_base=(allow_base and (p == 0 or had_mod)), allow_ed=allow_ed, only_ing=only_ing
+            )
         ):
             return True
     return False
@@ -2495,6 +2497,7 @@ def _is_followup_continuation(
         norm_clause = _norm_ws_fold(raw_clause)
         sibling_folds = {_fold(sn) for sn in sibling_part_names} if sibling_part_names else set()
         sibling_norms = frozenset(k for sn in sibling_part_names if (k := _norm_anchor_key(sn))) if sibling_part_names else frozenset()
+        non_sibling_norms = frozenset(k for n in other_entities if n and _fold(n) not in sibling_folds and (k := _norm_anchor_key(n))) if sibling_part_names else frozenset()
         for name in other_hits:
             key = _norm_anchor_key(name)
             if not key:
@@ -2529,7 +2532,8 @@ def _is_followup_continuation(
                             return False
                         if _has_intervening_predicate(
                             raw_clause, before, k, last_coord_idx,
-                            target_is_sibling_part=(_fold(name) in sibling_folds), sibling_norms=sibling_norms,
+                            target_is_sibling_part=(_fold(name) in sibling_folds),
+                            sibling_norms=sibling_norms, non_sibling_norms=non_sibling_norms,
                         ):
                             return False
                     if _prep_embedded_in_sibling_object(before, k, extra_cues):

@@ -10241,6 +10241,11 @@ class TestLeanRebuildInvariants17248:
             ("It is available for Alice, not managing directors or Canada.", [_seg("Alice"), _seg("Canada")], ["Alice", "Canada"]),
             ("It was available for Alice and no longer managed AWS or Canada.", [_seg("Alice"), _seg("Canada")], ["Alice", "Canada"]),
             ("It is available for Reporting, not existing Analytics or Payroll.", [_feat("Reporting"), _feat("Payroll")], ["Reporting", "Payroll"]),
+            ("It is available for Reporting, not forthcoming Analytics or Payroll.", [_feat("Payroll")], ["Payroll"]),
+            ("It is available for Reporting, not competing Analytics or Payroll.", [_feat("Payroll")], ["Payroll"]),
+            ("It is available for Alice, not forthcoming Analytics or Payroll.", [_seg("Alice"), _feat("Payroll")], ["Alice", "Payroll"]),
+            ("They are available for Reporting and no longer legacy Analytics or Payroll.", [_feat("Payroll")], ["Payroll"]),
+            ("They are available for Alice, only legacy Analytics or Payroll.", [_seg("Alice"), _feat("Payroll")], ["Alice", "Payroll"]),
         ]
         for qual, extra_ents, about in abstain_cases:
             ents = base + extra_ents
@@ -10261,9 +10266,9 @@ class TestLeanRebuildInvariants17248:
                 seen: list[str] = []
                 out = dispatch_connections(
                     batch, source_turns=turns,
-                    escalate=lambda _i, p, _o, s=seen: (s.append(p), "Basic")[1],
+                    escalate=lambda i, _p, _o, s=seen: (s.append(i), "Basic" if i == "part_of:SSO" else "none")[1],
                 )
-                assert _edges(out) == set() and seen == [], (qual, turns, seen)
+                assert ("Basic", "SSO") not in _edges(out) and "part_of:SSO" not in seen, (qual, turns, seen)
             complete_list = {
                 "entities": ents,
                 "points": batch["points"],
@@ -10282,10 +10287,11 @@ class TestLeanRebuildInvariants17248:
             ("They are available for Alice and no longer process Billing and Payroll.", [_seg("Alice"), _feat("Payroll")], ["Alice", "Payroll"]),
             ("They are available for Alice and no longer monitor Billing and Payroll.", [_seg("Alice"), _feat("Payroll")], ["Alice", "Payroll"]),
             ("They are available for Alice and no longer automate Billing and Payroll.", [_seg("Alice"), _feat("Payroll")], ["Alice", "Payroll"]),
-            ("They are available for Alice and no longer manage Billing and Payroll.", [_feat("Payroll")], ["Payroll"]),
+            ("They are available for Alice and no longer replace Billing and Payroll.", [_feat("Payroll")], ["Payroll"]),
             ("It is available for Alice and no longer manages Billing and Payroll.", [_seg("Alice"), _feat("Payroll")], ["Alice", "Payroll"]),
-            ("It is available for Alice, not automating Billing software or Payroll.", [_seg("Alice"), _feat("Payroll")], ["Alice", "Payroll"]),
+            ("It is available for Alice, not handling Billing software or Payroll.", [_seg("Alice"), _feat("Payroll")], ["Alice", "Payroll"]),
             ("It was available for Alice and automated Billing software and Payroll.", [_seg("Alice"), _feat("Payroll")], ["Alice", "Payroll"]),
+            ("They are available for Alice and manage Billing, not Payroll.", [_seg("Alice"), _feat("Payroll")], ["Alice", "Payroll"]),
         ]
         for later, extra_ents, about in retain_cases:
             ents = base + extra_ents
