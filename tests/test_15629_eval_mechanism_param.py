@@ -521,3 +521,276 @@ class TestTheReplyMustBeAnOfferedLabel:
         assert _offered_in("Don't Panic Ltd", ["Don't Panic Ltd", "none"]) == (
             "Don't Panic Ltd")
         assert _offered_in("Acme EMEA", ["Acme", "Acme EMEA", "none"]) == "Acme EMEA"
+
+class TestGroundedChoiceStage2Confirm14910:
+    """Stage-2 reasoned write confirmation for `part_of:` and `declared:` + D2 contextvars."""
+
+    @staticmethod
+    def _model(replies):
+        class _SeqModel:
+            model = "fake-flash"
+            last_cost_usd = None
+            last_prompt_tokens = 10
+            last_completion_tokens = 4
+            last_route = "fake"
+
+            def __init__(self, items):
+                self._items = list(items)
+                self.calls = []
+
+            def complete(self, *, system: str, user: str, max_tokens: int) -> str:
+                self.calls.append({"system": system, "user": user, "max_tokens": max_tokens})
+                return self._items.pop(0) if self._items else ""
+
+        return _SeqModel(replies)
+
+    @pytest.mark.parametrize("item_id,offered", [
+        ("part_of:SSO", ["Basic", "Pro", "none"]),
+        ("declared:A->B", ["addresses", "targets", "none"]),
+    ])
+    def test_none_costs_one_call_and_write_triggers_stage2_confirm(self, item_id, offered):
+        from tortoise import llm_choice
+
+        m_none = self._model(["none"])
+        s_none: dict = {}
+        assert llm_choice.ask("passage", offered, model=m_none, stats=s_none, item_id=item_id) == "none"
+        assert len(m_none.calls) == 1
+        assert s_none.get("confirm_calls", 0) == 0
+
+        proposed = offered[0]
+        m_ok = self._model([proposed, f"REASON: explicitly stated.\nLABEL: {proposed}"])
+        s_ok: dict = {}
+        assert llm_choice.ask("passage", offered, model=m_ok, stats=s_ok, item_id=item_id) == proposed
+        assert len(m_ok.calls) == 2
+        assert s_ok["confirm_calls"] == 1
+        assert s_ok.get("confirm_overrides", 0) == 0
+
+        m_override = self._model([proposed, "REASON: conditional add-on.\nLABEL: none"])
+        s_ov: dict = {}
+        assert llm_choice.ask("passage", offered, model=m_override, stats=s_ov, item_id=item_id) == "none"
+        assert len(m_override.calls) == 2
+        assert s_ov["confirm_calls"] == 1
+        assert s_ov["confirm_overrides"] == 1
+        assert s_ov.get("confirm_held", 0) == 0
+
+        m_bad = self._model([proposed, "unparseable reply without label line"])
+        s_bad: dict = {}
+        assert llm_choice.ask("passage", offered, model=m_bad, stats=s_bad, item_id=item_id) is None
+        assert len(m_bad.calls) == 2
+        assert s_bad["confirm_calls"] == 1
+        assert s_bad["confirm_overrides"] == 1
+        assert s_bad["confirm_held"] == 1
+
+        for bad_reply in (
+            f"REASON: it is excluded.\nLABEL: none\nLABEL: {proposed}",
+            f"LABEL: {proposed}",
+            f"REASON: excluded.\nLABEL: {proposed}\nFINAL LABEL: none",
+            f"**REASON:**\n**LABEL:** {proposed}",
+            f"REASON: ok.\n\nLABEL: {proposed}",
+        ):
+            m_mal = self._model([proposed, bad_reply])
+            s_mal: dict = {}
+            assert llm_choice.ask("passage", offered, model=m_mal, stats=s_mal, item_id=item_id) is None
+            assert len(m_mal.calls) == 2
+            assert s_mal["confirm_calls"] == 1
+            assert s_mal["confirm_overrides"] == 1
+            assert s_mal["confirm_held"] == 1
+
+    def test_choice_shape_precedes_nli_vocabulary_in_ask_and_confirm(self):
+        from tortoise import llm_choice
+
+        nli_labels = ["contradiction", "entailment", "neutral", "replacement", "none"]
+        m = self._model(["neutral", "REASON: clearly stated.\nLABEL: neutral"])
+        s: dict = {}
+        ans = llm_choice.ask("passage", nli_labels, model=m, stats=s, item_id="part_of:SSO")
+        assert ans == "neutral"
+        assert len(m.calls) == 2
+        assert m.calls[0]["system"] is llm_choice._SYSTEM_PART_OF
+        assert m.calls[1]["system"] is llm_choice._SYSTEM_PART_OF_CONFIRM
+        assert s["confirm_calls"] == 1
+
+    def test_dispatch_ask_confirms_unconfirmed_decider_choice_only_when_wired(self):
+        from tortoise import llm_choice
+        from tortoise.connection_dispatch import _ask
+
+        def decider(_items):
+            return {"part_of:SSO": "Basic"}, {"calls": 1}
+
+        ans, rung, _stats = _ask(
+            "part_of:SSO", "passage", ["Basic", "none"],
+            decider=decider, escalate=None,
+        )
+        assert ans == "Basic" and rung == "jev"
+
+        ans_ov, rung_ov, stats_ov = _ask(
+            "part_of:SSO", "passage", ["Basic", "none"],
+            decider=decider, escalate=None,
+            confirm=lambda _iid, _txt, _off, _prop: "none",
+        )
+        assert ans_ov == "none" and rung_ov == "jev"
+        assert stats_ov["stage2_confirmed"] is True and stats_ov["stage2_overridden"] is True
+
+        ans_err, rung_err, stats_err = _ask(
+            "part_of:SSO", "passage", ["Basic", "none"],
+            decider=decider, escalate=None,
+            confirm=lambda *_a: (_ for _ in ()).throw(RuntimeError("boom")),
+        )
+        assert ans_err is None and rung_err == "held" and stats_err["confirm_held"] is True
+
+        unconfirmed_decider = llm_choice.as_decider(
+            self._model(["Basic"] * 3 + ["addresses"] * 3),
+            confirm_on_write=False,
+        )
+        for item_id, offered in (
+            ("part_of:SSO", ["Basic", "none"]),
+            ("declared:A->B", ["addresses", "none"]),
+        ):
+            u_ans, u_rung, u_stats = _ask(
+                item_id, "passage", offered, decider=unconfirmed_decider, escalate=None,
+            )
+            assert u_ans is None and u_rung == "held"
+            assert u_stats["decider_declined_confirm"] is True
+
+    @pytest.mark.parametrize("bad_reason", [
+        "\u3164",
+        "\u115f",
+        "\u1160",
+        "\uffa0",
+        "\u2800",
+        "\u034f",
+        "\u200b",
+    ])
+    def test_parse_choice_confirm_rejects_non_rendering_reason_chars(self, bad_reason):
+        from tortoise import llm_choice
+
+        assert llm_choice._parse_choice_confirm(
+            f"REASON: {bad_reason}\nLABEL: Basic", ["Basic", "none"]
+        ) is None
+
+    @pytest.mark.parametrize("sep", ["\u2028", "\u2029", "\x0b", "\x0c", "\x1c", "\x85"])
+    def test_parse_choice_confirm_rejects_control_separators(self, sep):
+        from tortoise import llm_choice
+
+        assert llm_choice._parse_choice_confirm(
+            f"REASON: explicitly stated.{sep}LABEL: Basic", ["Basic", "none"]
+        ) is None
+
+    def test_parse_choice_confirm_enforces_physical_line_framing(self):
+        from tortoise import llm_choice
+
+        assert llm_choice._parse_choice_confirm(
+            "REASON: explicitly stated.\nLABEL: Basic\n", ["Basic", "none"]
+        ) == "Basic"
+        for bad in (
+            "\nREASON: explicitly stated.\nLABEL: Basic",
+            "REASON: explicitly stated.\nLABEL: Basic\n\n",
+            "REASON: explicitly stated.\u2028LABEL: Basic",
+            "REASON: explicitly stated.\x0bLABEL: Basic",
+        ):
+            assert llm_choice._parse_choice_confirm(bad, ["Basic", "none"]) is None, bad
+
+    def test_dispatch_decider_uses_shape_precedence_over_nli_vocabulary(self):
+        import json
+
+        from tortoise import llm_choice
+        from tortoise.s2_decision_seam import dispatch_decider
+
+        seen: list[dict] = []
+
+        def fake_transport(payload: dict) -> dict:
+            seen.append(payload)
+            answers = {}
+            for qname, qdef in payload["questions"].items():
+                criteria = qdef.get("criteria") or {}
+                pick = next(
+                    (k for k, v in criteria.items() if "neutral" in str(v).lower() or k == "neutral"),
+                    list(criteria)[-1],
+                )
+                answers[qname] = {"type": "choice", "choice": pick}
+            return {
+                "model": "jev-test",
+                "answers": answers,
+                "usage": {"input_tokens": 10, "output_tokens": 1},
+            }
+
+        nli_labels = ["contradiction", "entailment", "neutral", "replacement", "none"]
+        dec = dispatch_decider(transport=fake_transport)
+        assign, _stats = dec([
+            ("part_of:SSO", "passage A", nli_labels),
+            ("declared:SSO->Banks", "passage B", nli_labels),
+            ("nli:pair", "A: x\nB: y", nli_labels),
+        ])
+        assert set(assign.keys()) == {"part_of:SSO", "declared:SSO->Banks", "nli:pair"}
+        nli_payloads = [p for p in seen if any(k.startswith("rel_") for k in p["questions"])]
+        choice_payloads = [p for p in seen if not any(k.startswith("rel_") for k in p["questions"])]
+        assert len(nli_payloads) == 1, seen
+        assert len(choice_payloads) == 1, seen
+        assert len(choice_payloads[0]["questions"]) == 2, choice_payloads[0]
+        joined = json.dumps(choice_payloads)
+        assert llm_choice.PART_OF_QUESTION in joined
+        assert llm_choice.DECLARED_RELATION_QUESTION in joined
+        assert "rel_c0" not in joined
+
+    def test_d2_confirm_budget_gate_contextvars_and_worker_handoff(self):
+        import threading
+        from concurrent.futures import ThreadPoolExecutor
+
+        from tortoise import llm_choice
+
+        # D2 invariant: no _BoundStr / _BoundList subclasses exist in llm_choice.
+        assert not hasattr(llm_choice, "_BoundStr")
+        assert not hasattr(llm_choice, "_BoundList")
+
+        remaining = {"n": 2}
+        lock = threading.Lock()
+
+        def reserve() -> bool:
+            with lock:
+                if remaining["n"] <= 0:
+                    return False
+                remaining["n"] -= 1
+                return True
+
+        def make_call():
+            m = self._model(["Basic", "REASON: stated.\nLABEL: Basic"])
+            return llm_choice.ask(
+                "Basic includes SSO.", ["Basic", "none"],
+                model=m, stats={}, item_id="part_of:SSO",
+            )
+
+        with llm_choice.confirm_budget_gate(reserve) as outer_res:
+            # Nested isolation does not charge the outer reservation.
+            with llm_choice.confirm_budget_gate(None, isolate=True):
+                assert make_call() == "Basic"
+                assert remaining["n"] == 2
+            # Synchronous context copy shares outer reservation.
+            assert llm_choice.run_in_confirm_budget_context(make_call) == "Basic"
+            assert remaining["n"] == 1
+            # Worker thread handoff via bind_confirm_budget_context works concurrently.
+            bound = llm_choice.bind_confirm_budget_context(make_call)
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                outs = list(pool.map(lambda _i: bound(), range(3)))
+            assert outs.count("Basic") == 1
+            assert outs.count(None) == 2
+            assert remaining["n"] == 0
+        # Exiting context cancels the reservation so stale bound callables never call the model.
+        assert outer_res.is_cancelled is True
+        m_stale = self._model(["Basic", "REASON: stated.\nLABEL: Basic"])
+        assert bound.__wrapped__ is make_call
+        assert llm_choice.ask(
+            "Basic includes SSO.", ["Basic", "none"],
+            model=m_stale, stats={}, item_id="part_of:SSO",
+            _confirm_budget=outer_res,
+        ) is None
+        assert m_stale.calls == []
+
+    def test_f7_as_decider_inherits_confirm_budget_gate_cancellation(self):
+        from tortoise import llm_choice
+
+        m_dec = self._model(["Basic", "REASON: stated.\nLABEL: Basic"])
+        dec = llm_choice.as_decider(m_dec)
+        with llm_choice.confirm_budget_gate(lambda: True):
+            bound_dec = llm_choice.bind_confirm_budget_context(dec)
+        assign, _stats = bound_dec([("part_of:SSO", "Basic includes SSO.", ["Basic", "none"])])
+        assert assign == {}
+        assert m_dec.calls == []
