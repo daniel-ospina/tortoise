@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import logging
 import math
-import os
 from dataclasses import dataclass
 from threading import RLock
+
+from tortoise.env_truthy import env_flag
 
 INGEST = "capture_extraction"
 DIMENSIONS = (INGEST, "postgres_storage", "graph_storage")
@@ -160,7 +161,7 @@ class MemoryLedger(Ledger):
 
 
 def paid_cap_armed():
-    return os.getenv("TORTOISE_ARM_PAID_EXTRACTION_CAP", "0") == "1"
+    return env_flag("TORTOISE_ARM_PAID_EXTRACTION_CAP", default=False)
 
 
 def paid_allowance(org):

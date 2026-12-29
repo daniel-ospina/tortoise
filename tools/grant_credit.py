@@ -1,5 +1,17 @@
 """Operator-only comp. Run with python -m tools.grant_credit. Dry run unless --apply."""
 
+from __future__ import annotations
+
+import sys
+
+# #5128: refuse a <3.12 interpreter before the imports below.
+if sys.version_info < (3, 12):  # noqa: UP036 — intentional RUNTIME guard
+    raise SystemExit(
+        f"tools/grant_credit.py requires Python >= 3.12 (got "
+        f"{sys.version_info[0]}.{sys.version_info[1]}) — run it as "
+        f"`uv run python tools/grant_credit.py`"
+    )
+
 import argparse
 import re
 from decimal import Decimal

@@ -105,6 +105,17 @@ def test_operator_and_gate(monkeypatch, wallet):
     assert not credit.check_paid_capture(org)
 
 
+def test_paid_cap_flag_uses_env_truthy_vocabulary(monkeypatch):
+    monkeypatch.delenv("TORTOISE_ARM_PAID_EXTRACTION_CAP", raising=False)
+    assert credit.paid_cap_armed() is False
+    for raw in ("", "0", "false", "off", "no", "garbage"):
+        monkeypatch.setenv("TORTOISE_ARM_PAID_EXTRACTION_CAP", raw)
+        assert credit.paid_cap_armed() is False, raw
+    for raw in ("1", "true", "yes", "on", " TRUE ", "On"):
+        monkeypatch.setenv("TORTOISE_ARM_PAID_EXTRACTION_CAP", raw)
+        assert credit.paid_cap_armed() is True, raw
+
+
 def test_subscription_gross_credit_and_isolation(monkeypatch, wallet):
     org = str(uuid4())
     price = str(uuid4())
