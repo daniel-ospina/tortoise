@@ -2094,6 +2094,109 @@ def _contiguous_entity_spans(
     return spans
 
 
+_PLAIN_ENTITY_NAME_RE = re.compile(r"^[a-z0-9\s'-]+$")
+_SYMBOL_IN_TEXT_RE = re.compile(r"[+#/\\@$&*~^|=<>]")
+_INITIALISM_FULL_RE = re.compile(_INITIALISM_PATTERN, re.IGNORECASE)
+
+
+def _chunk_contains_entity_surface(chunk: str, entity_name: object) -> bool:
+    norm_name = _norm_anchor_key(entity_name)
+    norm_chunk = _norm_ws_fold(chunk)
+    if not norm_name or not norm_chunk:
+        return False
+    if _contains_anchor_precomputed(norm_chunk, norm_name):
+        return True
+    if norm_name.startswith("the ") and len(norm_name) > 4:
+        return _contains_anchor_precomputed(norm_chunk, norm_name[4:])
+    return False
+
+
+def _validated_entity_spans(
+    chunk: str,
+    tokens: Sequence[str],
+    entity_name: object,
+) -> list[tuple[int, int]]:
+    """Return ``(start, end)`` spans whose normalized text surface matches ``entity_name``."""
+    spans = _contiguous_entity_spans(tokens, entity_name)
+    if not spans:
+        return []
+    norm_name = _norm_anchor_key(entity_name)
+    norm_chunk = _norm_ws_fold(chunk)
+    if not norm_name or not norm_chunk:
+        return []
+    if (
+        _PLAIN_ENTITY_NAME_RE.fullmatch(norm_name)
+        and not _SYMBOL_IN_TEXT_RE.search(norm_chunk)
+        and "." not in norm_chunk.rstrip(".")
+    ):
+        return spans
+    if not _chunk_contains_entity_surface(chunk, entity_name):
+        return []
+    scan_chunk = (
+        norm_chunk
+        if _INITIALISM_FULL_RE.fullmatch(norm_name)
+        else _INITIALISM_FULL_RE.sub(lambda m: " " * len(m.group(0)), norm_chunk)
+    )
+    tok_pos: list[tuple[int, int] | None] = []
+    cursor = 0
+    chunk_len = len(scan_chunk)
+    for tok in tokens:
+        tlen = len(tok)
+        found: tuple[int, int] | None = None
+        if tlen:
+            search_from = cursor
+            while True:
+                pos = scan_chunk.find(tok, search_from)
+                if pos < 0:
+                    break
+                end = pos + tlen
+                prev_ok = pos == 0 or not scan_chunk[pos - 1].isalnum()
+                next_ok = end == chunk_len or not scan_chunk[end].isalnum()
+                if prev_ok and next_ok:
+                    found = (pos, end)
+                    cursor = end
+                    break
+                search_from = pos + 1
+        tok_pos.append(found)
+    name_targets = [norm_name]
+    if norm_name.startswith("the ") and len(norm_name) > 4:
+        name_targets.append(norm_name[4:])
+    out: list[tuple[int, int]] = []
+    for s, e in spans:
+        if s >= len(tok_pos) or e - 1 >= len(tok_pos):
+            continue
+        p_start = tok_pos[s]
+        p_end = tok_pos[e - 1]
+        if p_start is None or p_end is None:
+            continue
+        c0, c1 = p_start[0], p_end[1]
+        while c0 > 0:
+            ch = norm_chunk[c0 - 1]
+            if ch.isspace() or ch in ",;:!?([{\"'“‘—–":
+                break
+            if ch == "." and not (
+                c0 - 1 == 0
+                or norm_chunk[c0 - 2].isspace()
+                or norm_chunk[c0 - 2] in "([{\"'“‘"
+            ):
+                break
+            c0 -= 1
+        while c1 < len(norm_chunk):
+            ch = norm_chunk[c1]
+            if ch.isspace() or ch in ".,;:!?)]}\"'”’—–":
+                break
+            c1 += 1
+        surface = norm_chunk[c0:c1]
+        if surface in name_targets or (
+            norm_name.endswith(".")
+            and c1 < len(norm_chunk)
+            and norm_chunk[c1] == "."
+            and norm_chunk[c0:c1 + 1] == norm_name
+        ):
+            out.append((s, e))
+    return out
+
+
 _CONDITIONAL_OPENERS: tuple[str, ...] = (
     "only if", "only on", "only when", "only for",
     "unless", "except",
@@ -2184,6 +2287,8 @@ _FOLLOWUP_ALLOWED_TOKENS: frozenset[str] = (
 def _cue_prefix_match(tok: str, cue: str) -> bool:
     if tok == cue:
         return True
+    if not (tok.isalpha() and cue.isalpha()):
+        return False
     n = min(len(tok), len(cue), 6)
     return n >= 4 and tok[:n] == cue[:n]
 
@@ -2198,6 +2303,7 @@ def _followup_words_allowed(
     *,
     allow_digits: bool = False,
     require_allowed: bool = True,
+    exact_cues: bool = True,
 ) -> bool:
     """True only when every non-stopword Unicode word in ``text`` is allowed."""
     norm = _THOUSANDS_GROUP_RE.sub(
@@ -2213,7 +2319,12 @@ def _followup_words_allowed(
                 continue
             if allow_digits and tok.isdigit():
                 continue
-            if tok in allowed or any(_cue_prefix_match(tok, c) for c in extra_cues):
+            cue_ok = (
+                tok in extra_cues
+                if exact_cues
+                else any(_cue_prefix_match(tok, c) for c in extra_cues)
+            )
+            if tok in allowed or cue_ok:
                 saw_allowed = True
                 continue
             return False
@@ -2221,21 +2332,32 @@ def _followup_words_allowed(
 
 
 def _followup_has_signal(
-    text: str, extra_cues: Sequence[str] | frozenset[str] = (),
+    text: str,
+    extra_cues: Sequence[str] | frozenset[str] = (),
+    *,
+    exact_cues: bool = True,
 ) -> bool:
     toks = _raw_token_seq(text)
     if not toks:
         return False
     cue_hit = any(
         t in _FOLLOWUP_SIGNAL_WORDS
-        or any(_cue_prefix_match(t, c) for c in extra_cues)
+        or (
+            t in extra_cues
+            if exact_cues
+            else any(_cue_prefix_match(t, c) for c in extra_cues)
+        )
         for t in toks
     )
     neg_hit = any(t in _FOLLOWUP_NEGATIONS for t in toks)
     if not (cue_hit or neg_hit):
         return False
     return _followup_words_allowed(
-        text, _FOLLOWUP_ALLOWED_TOKENS, extra_cues, require_allowed=False
+        text,
+        _FOLLOWUP_ALLOWED_TOKENS,
+        extra_cues,
+        require_allowed=False,
+        exact_cues=exact_cues,
     )
 
 
@@ -2304,13 +2426,10 @@ def _is_followup_continuation(
         return False
 
     def _sent_is_dependent(s_idx: int, chunk: str, delim: str) -> bool:
-        if not for_disclosure and any(
-            name and _contains_anchor(chunk, name) for name in other_entities
-        ):
-            return False
         clow = _normalize_width_and_fold(chunk).replace("\u2019", "'").strip()
         if not clow:
             return False
+        sent_has_digit = any(ch.isdigit() for ch in clow)
         pos_ok = s_idx == 0 or not has_digit
         m_col = _COLON_LIKE_RE.search(clow)
         if m_col is not None:
@@ -2321,16 +2440,38 @@ def _is_followup_continuation(
             body = clow[colon_pos + 1:].strip()
             if not body or _has_colon_like(body):
                 return False
-            words = re.findall(r"[a-z]+", body)
+            words = _UNICODE_WORD_RE.findall(body.translate(_APOSTROPHES))
             if not words or words[0] not in _CORRECTION_ANAPHOR_WORDS:
                 return False
-            if _followup_has_signal(clow, extra_cues):
-                return True
             body_toks = _raw_token_seq(body)
+            has_signal = (
+                any(
+                    t in _FOLLOWUP_SIGNAL_WORDS
+                    or t in _FOLLOWUP_NEGATIONS
+                    or (
+                        t in extra_cues
+                        if for_disclosure
+                        else any(_cue_prefix_match(t, c) for c in extra_cues)
+                    )
+                    for t in body_toks
+                )
+                or "$" in body
+                or any(t in _FOLLOWUP_OBLIGATION_CUES for t in body_toks)
+            )
+            if not has_signal:
+                return False
+            if not for_disclosure:
+                return True
+            if _followup_has_signal(clow, extra_cues, exact_cues=True):
+                return True
             return (
                 ("$" in body or any(t in _FOLLOWUP_OBLIGATION_CUES for t in body_toks))
                 and _followup_words_allowed(
-                    body, _FOLLOWUP_FINANCIAL_ALLOWED, extra_cues, allow_digits=True
+                    body,
+                    _FOLLOWUP_FINANCIAL_ALLOWED,
+                    extra_cues,
+                    allow_digits=True,
+                    exact_cues=True,
                 )
             )
         rem_raw = chunk.strip()
@@ -2339,6 +2480,10 @@ def _is_followup_continuation(
             if _starts_with_opener(rem_low, (adv,)):
                 after_low = rem_low[len(adv):].lstrip(" ,;:-—–")
                 if not _strip_sent_punct(after_low):
+                    if not for_disclosure and any(
+                        name and _contains_anchor(chunk, name) for name in other_entities
+                    ):
+                        return False
                     return pos_ok
                 if _normalize_width_and_fold(rem_raw[:len(adv)]) != adv:
                     return False
@@ -2356,33 +2501,67 @@ def _is_followup_continuation(
             if not for_disclosure:
                 return True
             return _followup_words_allowed(
-                cond_rem_low, _FOLLOWUP_FINANCIAL_ALLOWED, extra_cues, allow_digits=True
+                cond_rem_low,
+                _FOLLOWUP_FINANCIAL_ALLOWED,
+                extra_cues,
+                allow_digits=True,
+                exact_cues=True,
             )
-        if (_starts_with_opener(rem_low, _BARE_ANAPHOR_OPENERS) and pos_ok
-                and _followup_has_signal(rem_low, extra_cues)):
+        stoks = _raw_token_seq(rem_raw)
+        chunk_s = rem_raw.strip()
+        oblig_hits = {t for t in stoks if t in _FOLLOWUP_OBLIGATION_CUES}
+        if (
+            chunk_s
+            and chunk_s[0].isalpha()
+            and oblig_hits
+            and stoks
+            and stoks[0] in _ELLIPTICAL_FOLLOWUP_STARTS
+        ):
+            if not for_disclosure:
+                return True
+            return _followup_words_allowed(
+                rem_raw,
+                _FOLLOWUP_FINANCIAL_ALLOWED,
+                extra_cues,
+                allow_digits=True,
+                exact_cues=True,
+            )
+        if not for_disclosure and any(
+            name and _contains_anchor(chunk, name) for name in other_entities
+        ):
+            return False
+        if (
+            _starts_with_opener(rem_low, _BARE_ANAPHOR_OPENERS)
+            and pos_ok
+            and _followup_has_signal(rem_low, extra_cues, exact_cues=for_disclosure)
+        ):
             return True
         if _strip_sent_punct(rem_low) in _BARE_FRAGMENT_PHRASES and pos_ok:
             return True
-        stoks = _raw_token_seq(rem_raw)
-        if (not has_digit
-                and not _has_question_mark(delim)
-                and _sentence_is_contested(rem_raw, delim)
-                and 1 <= len(stoks) <= 2):
+        if (
+            pos_ok
+            and not sent_has_digit
+            and not _has_question_mark(delim)
+            and _sentence_is_contested(rem_raw, delim)
+            and 1 <= len(stoks) <= 2
+        ):
             if not for_disclosure:
                 return True
-            return _followup_words_allowed(rem_raw, _FOLLOWUP_ALLOWED_TOKENS, extra_cues)
-        chunk_s = rem_raw.strip()
+            return _followup_words_allowed(
+                rem_raw, _FOLLOWUP_ALLOWED_TOKENS, extra_cues, exact_cues=True
+            )
         if not chunk_s or not chunk_s[0].isalpha():
             return False
-        oblig_hits = {t for t in stoks if t in _FOLLOWUP_OBLIGATION_CUES}
         if not oblig_hits:
             return False
         if not _followup_words_allowed(
-            rem_raw, _FOLLOWUP_FINANCIAL_ALLOWED, extra_cues, allow_digits=True
+            rem_raw,
+            _FOLLOWUP_FINANCIAL_ALLOWED,
+            extra_cues,
+            allow_digits=True,
+            exact_cues=for_disclosure,
         ):
             return False
-        if stoks[0] in _ELLIPTICAL_FOLLOWUP_STARTS:
-            return True
         mod_hits = set(stoks) & _DEPENDENCY_MODIFIERS
         return bool(mod_hits and (oblig_hits - mod_hits))
 
@@ -2450,6 +2629,8 @@ class _PreparedTurn:
 
 def _prepare_source_turns(
     source_turns: Sequence[str] | None,
+    *,
+    protected_names: Sequence[str] = (),
 ) -> list[_PreparedTurn]:
     """Pre-normalize and pre-parse non-blank source turns once per dispatch."""
     if not source_turns:
@@ -2474,7 +2655,9 @@ def _prepare_source_turns(
         sents: list[tuple[str, str, str, frozenset[str]]] = []
         contested = False
         has_anaph = False
-        for chunk, delim in _split_sentences(collapsed, initialism_boundaries=True):
+        for chunk, delim in _split_sentences(
+            collapsed, initialism_boundaries=True, protected_names=protected_names
+        ):
             if not chunk.strip():
                 continue
             cache_key = (chunk, delim)
@@ -2567,8 +2750,13 @@ def _relevant_turns_for(
         return [], []
     cache = anchor_turn_cache if anchor_turn_cache is not None else {}
     anchored_set: set[int] = set()
+    seen_anchor_keys: set[str] = set()
     for anchor in valid_anchors:
-        anchored_set |= _turns_matching_anchor(_norm_anchor_key(anchor), pturns, cache)
+        ak = _norm_anchor_key(anchor)
+        if not ak or ak in seen_anchor_keys:
+            continue
+        seen_anchor_keys.add(ak)
+        anchored_set |= _turns_matching_anchor(ak, pturns, cache)
     if cand_names:
         cand_norms = [na for cn in cand_names if (na := _norm_anchor_key(cn)) and _has_word_char(na)]
         other_norms = [na for on in other_entities if (na := _norm_anchor_key(on)) and _has_word_char(na)]
@@ -2623,6 +2811,8 @@ def _quote_anchor_disclosable(
     prepared_turns: Sequence[_PreparedTurn] | None,
     anchor_turn_cache: dict[str, frozenset[int]],
     extra_cues: Sequence[str] | frozenset[str] = (),
+    *,
+    turn_disclosable_cache: dict[str, bool] | None = None,
 ) -> bool:
     """True when ``quote_text`` may safely anchor into ``source_turns``.
 
@@ -2648,9 +2838,18 @@ def _quote_anchor_disclosable(
         checked_turns.add(raw_turn)
         if any(ep and _contains_anchor(raw_turn, ep) for ep in endpoint_names):
             continue
-        if not _is_followup_continuation(
-            raw_turn, other_names, extra_cues, for_disclosure=True
-        ):
+        if turn_disclosable_cache is not None:
+            ok = turn_disclosable_cache.get(raw_turn)
+            if ok is None:
+                ok = _is_followup_continuation(
+                    raw_turn, other_names, extra_cues, for_disclosure=True
+                )
+                turn_disclosable_cache[raw_turn] = ok
+        else:
+            ok = _is_followup_continuation(
+                raw_turn, other_names, extra_cues, for_disclosure=True
+            )
+        if not ok:
             return False
     return True
 
@@ -2985,9 +3184,36 @@ def _replace_protected_dot_with_all_boundaries(match: re.Match[str]) -> str:
     return text.replace(".", "\u2024")
 
 
+def _protect_entity_dots(text: str, protected_names: Sequence[str]) -> str:
+    if not protected_names or "." not in text:
+        return text
+    ordered = sorted(
+        {str(n).strip() for n in protected_names if n and "." in str(n).strip()},
+        key=len,
+        reverse=True,
+    )
+    if not ordered:
+        return text
+    pat = re.compile("|".join(re.escape(n) for n in ordered), re.IGNORECASE)
+
+    def _repl(m: re.Match[str]) -> str:
+        s, e = m.start(), m.end()
+        tok = m.group(0)
+        if not _anchor_boundary(text, s, e):
+            return tok
+        if tok.startswith(".") and s > 0 and text[s - 1].isalnum():
+            return tok
+        if tok.endswith(".") and e < len(text) and text[e].isalnum():
+            return tok
+        return tok.replace(".", "\u2024")
+
+    return pat.sub(_repl, text)
+
+
 def _split_sentences(
     text: object, *, initialism_boundaries: bool = False,
     final_abbreviation_boundaries: bool = False,
+    protected_names: Sequence[str] = (),
 ) -> list[tuple[str, str]]:
     """Split text into ``(chunk, delimiter)`` pairs preserving decimals/abbreviations.
 
@@ -3002,6 +3228,8 @@ def _split_sentences(
     """
     _text = str(text or "")
     if "." in _text:
+        if protected_names:
+            _text = _protect_entity_dots(_text, protected_names)
         if initialism_boundaries and final_abbreviation_boundaries:
             replace = _replace_protected_dot_with_all_boundaries
         elif initialism_boundaries:
@@ -3029,7 +3257,11 @@ def _containment_orientation(predicate: object) -> str | None:
 
 
 
-def _source_sentence_keys(source_turns: Sequence[str]) -> frozenset[str]:
+def _source_sentence_keys(
+    source_turns: Sequence[str],
+    *,
+    protected_names: Sequence[str] = (),
+) -> frozenset[str]:
     """Exact normalized turn and sentence keys for grounding fast-path evidence."""
     keys: set[str] = set()
     for raw_turn in source_turns:
@@ -3040,7 +3272,9 @@ def _source_sentence_keys(source_turns: Sequence[str]) -> frozenset[str]:
         full_key = _normalize_sentence_key(collapsed)
         if full_key:
             keys.add(full_key)
-        for chunk, delim in _split_sentences(collapsed, initialism_boundaries=True):
+        for chunk, delim in _split_sentences(
+            collapsed, initialism_boundaries=True, protected_names=protected_names
+        ):
             chunk_key = _normalize_sentence_key(chunk)
             if chunk_key:
                 keys.add(chunk_key + ("?" if _has_question_mark(delim) else ""))
@@ -3052,6 +3286,7 @@ def _verified_item_text(
     source_turns: Sequence[str] | None,
     *,
     sent_keys: frozenset[str] | None = None,
+    protected_names: Sequence[str] = (),
 ) -> str:
     """Return ``quote`` (preferred) or ``content`` when exact-sentence grounded."""
     quote = str(item.get("quote") or "").strip()
@@ -3060,13 +3295,19 @@ def _verified_item_text(
         return ""
     collapsed = _SINGLE_NEWLINE_RE.sub(" ", text) if "\n" in text else text
     if source_turns is not None or sent_keys is not None:
-        keys = sent_keys if sent_keys is not None else _source_sentence_keys(source_turns or ())
+        keys = (
+            sent_keys
+            if sent_keys is not None
+            else _source_sentence_keys(source_turns or (), protected_names=protected_names)
+        )
         full_key = _normalize_sentence_key(collapsed)
         if full_key and full_key in keys:
             return collapsed
         chunks = [
             k + ("?" if _has_question_mark(delim) else "")
-            for chunk, delim in _split_sentences(collapsed, initialism_boundaries=True)
+            for chunk, delim in _split_sentences(
+                collapsed, initialism_boundaries=True, protected_names=protected_names
+            )
             if (k := _normalize_sentence_key(chunk))
         ]
         if not chunks or not all(k in keys for k in chunks):
@@ -3261,12 +3502,21 @@ def _states_containment(embed_list: Mapping, part: Mapping,
         and e.get("name")
         and _fold(e.get("name")) not in {part_fold, container_fold}
     ]
+    dotted_names = tuple(
+        str(e.get("name"))
+        for e in (embed_list.get("entities") or ())
+        if isinstance(e, Mapping) and e.get("name") and "." in str(e.get("name"))
+    )
     for item_index, item in _batch_items(embed_list):
-        text = _verified_item_text(item, source_turns, sent_keys=source_sent_keys)
+        text = _verified_item_text(
+            item, source_turns, sent_keys=source_sent_keys, protected_names=dotted_names
+        )
         if not text:
             continue
         own_item = item_index in part_items
-        sentences = _split_sentences(text, initialism_boundaries=True)
+        sentences = _split_sentences(
+            text, initialism_boundaries=True, protected_names=dotted_names
+        )
         # Multi-sentence items mentioning both endpoints more than once may
         # contradict themselves internally ("Basic includes SSO. Basic prohibits SSO.");
         # abstain from the fast path so the 2-stage semantic model reads both.
@@ -3274,8 +3524,8 @@ def _states_containment(embed_list: Mapping, part: Mapping,
         for s_chunk, _s_delim in sentences:
             s_toks = _raw_token_seq(s_chunk)
             if (s_toks
-                    and _contiguous_entity_spans(s_toks, part_name)
-                    and _contiguous_entity_spans(s_toks, container_name)):
+                    and _validated_entity_spans(s_chunk, s_toks, part_name)
+                    and _validated_entity_spans(s_chunk, s_toks, container_name)):
                 both_mention_sents += 1
         if both_mention_sents >= 2:
             continue
@@ -3308,13 +3558,13 @@ def _states_containment(embed_list: Mapping, part: Mapping,
             tokens = _raw_token_seq(chunk)
             if not tokens or any(t in _FAST_STOP_WORDS for t in tokens):
                 continue
-            p_spans = _contiguous_entity_spans(tokens, part_name)
+            p_spans = _validated_entity_spans(chunk, tokens, part_name)
             p_spans = _filter_non_subspans(
                 tokens, p_spans, [*other_entity_names, str(container_name or "")]
             )
             if not p_spans:
                 continue
-            c_spans = _contiguous_entity_spans(tokens, container_name)
+            c_spans = _validated_entity_spans(chunk, tokens, container_name)
             c_spans = _filter_non_subspans(
                 tokens, c_spans, [*other_entity_names, str(part_name or "")]
             )
@@ -3788,12 +4038,19 @@ def containment_proposal_grounding(
             and _fold(e.get("name")) not in {part_fold, container_fold}
         ]
         same_kind = _kind_matches(container_kind, part_kind)
+        dotted_names = tuple(
+            str(e.get("name"))
+            for e in entities_list
+            if isinstance(e, Mapping) and e.get("name") and "." in str(e.get("name"))
+        )
         for _idx, item in _batch_items(embed_list):
             for field_name in ("content", "quote"):
                 val = str(item.get(field_name) or "").strip()
                 if not (val and _contains_anchor(val, container) and _contains_anchor(val, part)):
                     continue
-                for sc, sd in _split_sentences(val, initialism_boundaries=True):
+                for sc, sd in _split_sentences(
+                    val, initialism_boundaries=True, protected_names=dotted_names
+                ):
                     sent = (sc + sd).strip()
                     if not (sent and _contains_anchor(sent, container) and _contains_anchor(sent, part)):
                         continue
@@ -3901,10 +4158,16 @@ def _dispatch_part_of(
     """
     by_name = {_fold(e.get("name")): e for e in entities}
     item_texts = {index: item for index, item in _batch_items(embed_list)}
+    all_entity_names = [str(e.get("name") or "") for e in entities if e.get("name")]
+    dotted_entity_names = tuple(n for n in all_entity_names if "." in n)
     prepared_turns: Sequence[_PreparedTurn] | None = (
         _prepared_turns
         if _prepared_turns is not None
-        else (_prepare_source_turns(source_turns) if source_turns is not None else None)
+        else (
+            _prepare_source_turns(source_turns, protected_names=dotted_entity_names)
+            if source_turns is not None
+            else None
+        )
     )
     source_sent_keys: frozenset[str] | None = (
         _source_sent_keys
@@ -3928,10 +4191,11 @@ def _dispatch_part_of(
     }
     reuse_items = {
         index for index, item in item_texts.items()
-        if set(_raw_tokens(_verified_item_text(item, source_turns, sent_keys=source_sent_keys)))
+        if set(_raw_tokens(_verified_item_text(
+            item, source_turns, sent_keys=source_sent_keys, protected_names=dotted_entity_names
+        )))
         & REUSE_CUES
     }
-    all_entity_names = [str(e.get("name") or "") for e in entities if e.get("name")]
     out: list[Connection] = []
     emitted = _existing_edges(embed_list)
     preexisting_containment: set[tuple[str, str]] = {
@@ -3981,7 +4245,9 @@ def _dispatch_part_of(
             item_obj = item_texts.get(idx)
             if item_obj is None:
                 continue
-            text_val = _verified_item_text(item_obj, source_turns, sent_keys=source_sent_keys)
+            text_val = _verified_item_text(
+                item_obj, source_turns, sent_keys=source_sent_keys, protected_names=dotted_entity_names
+            )
             if not text_val or _has_framed_quote(text_val) or _has_question_mark(text_val):
                 continue
             item_sents = [
@@ -4207,6 +4473,16 @@ def _dispatch_part_of(
                 )
 
             undisclosable_followup = False
+            fu_item_cache: dict[tuple[str, bool], bool] = {}
+
+            def _cached_fu(val: str, for_disc: bool) -> bool:
+                ck = (val, for_disc)
+                res = fu_item_cache.get(ck)
+                if res is None:
+                    res = _is_followup_continuation(val, other_names, for_disclosure=for_disc)
+                    fu_item_cache[ck] = res
+                return res
+
             for idx, it in item_texts.items():
                 if idx in evidence_items:
                     continue
@@ -4220,15 +4496,9 @@ def _dispatch_part_of(
                         for v in (it.get("content"), it.get("quote"))
                         if str(v or "").strip()
                     ]
-                    if non_empty_fields and all(
-                        _is_followup_continuation(v, other_names, for_disclosure=True)
-                        for v in non_empty_fields
-                    ):
+                    if non_empty_fields and all(_cached_fu(v, True) for v in non_empty_fields):
                         evidence_items.add(idx)
-                    elif any(
-                        _is_followup_continuation(v, other_names, for_disclosure=False)
-                        for v in non_empty_fields
-                    ):
+                    elif any(_cached_fu(v, False) for v in non_empty_fields):
                         undisclosable_followup = True
             downward_only_items = {
                 idx for idx in evidence_items
@@ -4252,30 +4522,47 @@ def _dispatch_part_of(
             choice_anchors = [str(_part_name or "")]
             endpoint_names = [str(_part_name or ""), *cand_names_list]
             required_quotes: list[str] = []
+            seen_quote_anchors: set[str] = set()
+            turn_disclosable_cache: dict[str, bool] = {}
             for idx in sorted(evidence_items):
                 it = item_texts.get(idx)
                 if not it:
                     continue
                 q_text = str(it.get("quote") or "").strip()
-                if q_text and (idx in part_items_ev or _item_contested_for(idx, other_names)):
-                    if _quote_anchor_disclosable(
-                        q_text,
-                        endpoint_names,
-                        other_names,
-                        prepared_turns,
-                        anchor_turn_cache,
-                    ):
-                        choice_anchors.append(q_text)
-                    required_quotes.append(q_text)
-                elif not q_text and _item_contested_for(idx, other_names):
+                if q_text:
+                    q_key = _norm_anchor_key(q_text)
+                    if q_key in seen_quote_anchors:
+                        continue
+                    if idx in part_items_ev or _item_contested_for(idx, other_names):
+                        if q_key:
+                            seen_quote_anchors.add(q_key)
+                        if _quote_anchor_disclosable(
+                            q_text,
+                            endpoint_names,
+                            other_names,
+                            prepared_turns,
+                            anchor_turn_cache,
+                            turn_disclosable_cache=turn_disclosable_cache,
+                        ):
+                            choice_anchors.append(q_text)
+                        required_quotes.append(q_text)
+                else:
                     c_text = str(it.get("content") or "").strip()
-                    if c_text:
+                    if not c_text:
+                        continue
+                    c_key = _norm_anchor_key(c_text)
+                    if c_key in seen_quote_anchors:
+                        continue
+                    if _item_contested_for(idx, other_names):
+                        if c_key:
+                            seen_quote_anchors.add(c_key)
                         if _quote_anchor_disclosable(
                             c_text,
                             endpoint_names,
                             other_names,
                             prepared_turns,
                             anchor_turn_cache,
+                            turn_disclosable_cache=turn_disclosable_cache,
                         ):
                             choice_anchors.append(c_text)
                         required_quotes.append(c_text)
@@ -4597,7 +4884,12 @@ def _dispatch_part_of(
             and _fold(part.get("name")).startswith(_fold(top.get("name")) + "'s ")
             and any(
                 _contains_anchor(
-                    _verified_item_text(item_texts[i], source_turns, sent_keys=source_sent_keys),
+                    _verified_item_text(
+                        item_texts[i],
+                        source_turns,
+                        sent_keys=source_sent_keys,
+                        protected_names=dotted_entity_names,
+                    ),
                     part.get("name"),
                 )
                 for i in shared_items if i in item_texts
@@ -4877,6 +5169,30 @@ CONTAINMENT_POSSESSIVE_CUES: frozenset[str] = frozenset({"has", "have"})
 CONTAINMENT_ANAPHORA: frozenset[str] = frozenset({"it", "itself", "its"})
 
 
+def _offered_predicate_cue_tokens(offered: Sequence[str]) -> frozenset[str]:
+    """Exact normalized tokens (plus singular/base-verb form) for offered predicates."""
+    tokens: set[str] = set()
+    for pred_name in offered:
+        split_text = re.sub(
+            r"[\s_-]+", " ", re.sub(r"(?<=[a-z0-9])(?=[A-Z])", " ", pred_name)
+        )
+        compact_text = re.sub(r"[\s_-]+", "", pred_name)
+        for tok in (
+            *_raw_token_seq(_normalize_width_and_fold(split_text)),
+            *_raw_token_seq(_normalize_width_and_fold(compact_text)),
+        ):
+            tokens.add(tok)
+            if not tok.isalpha():
+                continue
+            if tok.endswith(("shes", "ches", "xes", "zes", "sses")) and len(tok) > 4:
+                tokens.add(tok[:-2])
+            elif tok.endswith("ies") and len(tok) > 4:
+                tokens.add(tok[:-3] + "y")
+            elif tok.endswith("s") and not tok.endswith("ss") and len(tok) > 3:
+                tokens.add(tok[:-1])
+    return frozenset(tokens)
+
+
 def _dispatch_declared(
     embed_list: Mapping,
     entities: Sequence[Mapping],
@@ -5010,10 +5326,15 @@ def _dispatch_declared(
     out: list[Connection] = []
     item_texts = {index: item for index, item in _batch_items(embed_list)}
     all_entity_names = [str(e.get("name") or "") for e in entities if e.get("name")]
+    dotted_entity_names = tuple(n for n in all_entity_names if "." in n)
     prepared_turns: Sequence[_PreparedTurn] | None = (
         _prepared_turns
         if _prepared_turns is not None
-        else (_prepare_source_turns(source_turns) if source_turns is not None else None)
+        else (
+            _prepare_source_turns(source_turns, protected_names=dotted_entity_names)
+            if source_turns is not None
+            else None
+        )
     )
     source_sent_keys: frozenset[str] | None = (
         _source_sent_keys
@@ -5035,11 +5356,12 @@ def _dispatch_declared(
     precomputed_norms: dict[str, str] = {
         pt.raw_turn: pt.norm_turn for pt in (prepared_turns or ())
     }
-    declared_cue_tokens = frozenset(
-        tok for name in (declared or ()) for tok in _raw_token_seq(name)
-    )
 
-    def _item_contested_decl(idx: int, other_names: Sequence[str] = ()) -> bool:
+    def _item_contested_decl(
+        idx: int,
+        other_names: Sequence[str] = (),
+        extra_cues: Sequence[str] | frozenset[str] = (),
+    ) -> bool:
         item = item_texts.get(idx)
         if not item:
             return False
@@ -5048,7 +5370,7 @@ def _dispatch_declared(
             if not val:
                 continue
             if not item.get("about_entities") and _is_followup_continuation(
-                val, other_names, for_disclosure=False
+                val, other_names, extra_cues, for_disclosure=False
             ):
                 return True
             if _text_is_contested(val):
@@ -5067,10 +5389,16 @@ def _dispatch_declared(
             item_obj = item_texts.get(idx)
             if item_obj is None:
                 continue
-            val = _verified_item_text(item_obj, source_turns, sent_keys=source_sent_keys)
+            val = _verified_item_text(
+                item_obj, source_turns, sent_keys=source_sent_keys, protected_names=dotted_entity_names
+            )
             if not val or _has_framed_quote(val) or _has_question_mark(val):
                 continue
-            non_empty_sents = [(sc, sd) for sc, sd in _split_sentences(val) if sc.strip()]
+            non_empty_sents = [
+                (sc, sd)
+                for sc, sd in _split_sentences(val, protected_names=dotted_entity_names)
+                if sc.strip()
+            ]
             turn_anaphora = CONTAINMENT_ANAPHORA | {"that", "this"}
             invalid_after = [False] * len(non_empty_sents)
             seen_invalid = False
@@ -5097,8 +5425,8 @@ def _dispatch_declared(
                 toks = _raw_token_seq(chunk)
                 if not toks or any(t in _FAST_STOP_WORDS for t in toks):
                     continue
-                s_spans = _contiguous_entity_spans(toks, src_name)
-                d_spans = _contiguous_entity_spans(toks, dst_name)
+                s_spans = _validated_entity_spans(chunk, toks, src_name)
+                d_spans = _validated_entity_spans(chunk, toks, dst_name)
                 if not (s_spans and d_spans):
                     continue
                 n_toks = len(toks)
@@ -5141,6 +5469,7 @@ def _dispatch_declared(
         if not forward:
             src, dst = dst, src
         offered = sorted({str(r["predicate"]) for r in rows})
+        pair_cue_tokens = _offered_predicate_cue_tokens(offered)
         pair_key = (_fold(src), _fold(dst))
         if any(_fold(name) == _fold(NONE) for name in offered):
             stats["held"] += 1
@@ -5161,6 +5490,22 @@ def _dispatch_declared(
             if _fold(n) != _fold(src) and _fold(n) != _fold(dst)
         ]
         undisclosable_followup = False
+        fu_item_cache: dict[tuple[str, bool], bool] = {}
+
+        def _cached_fu_decl(
+            val: str,
+            for_disc: bool,
+            _other: Sequence[str] = other_names,
+            _cues: frozenset[str] = pair_cue_tokens,
+            _cache: dict[tuple[str, bool], bool] = fu_item_cache,
+        ) -> bool:
+            ck = (val, for_disc)
+            res = _cache.get(ck)
+            if res is None:
+                res = _is_followup_continuation(val, _other, _cues, for_disclosure=for_disc)
+                _cache[ck] = res
+            return res
+
         for idx, it in item_texts.items():
             if idx in evidence_items:
                 continue
@@ -5174,55 +5519,61 @@ def _dispatch_declared(
                     for v in (it.get("content"), it.get("quote"))
                     if str(v or "").strip()
                 ]
-                if non_empty_fields and all(
-                    _is_followup_continuation(
-                        v, other_names, declared_cue_tokens, for_disclosure=True
-                    )
-                    for v in non_empty_fields
-                ):
+                if non_empty_fields and all(_cached_fu_decl(v, True) for v in non_empty_fields):
                     evidence_items.add(idx)
-                elif any(
-                    _is_followup_continuation(
-                        v, other_names, declared_cue_tokens, for_disclosure=False
-                    )
-                    for v in non_empty_fields
-                ):
+                elif any(_cached_fu_decl(v, False) for v in non_empty_fields):
                     undisclosable_followup = True
         decl_anchors = [src, dst]
         decl_endpoint_names = [src, dst]
         decl_required_quotes: list[str] = []
+        seen_quote_anchors: set[str] = set()
+        turn_disclosable_cache: dict[str, bool] = {}
         for idx in sorted(evidence_items):
             it = item_texts.get(idx)
             if not it:
                 continue
             q_text = str(it.get("quote") or "").strip()
             if q_text:
+                q_key = _norm_anchor_key(q_text)
+                if q_key in seen_quote_anchors:
+                    continue
+                if q_key:
+                    seen_quote_anchors.add(q_key)
                 if _quote_anchor_disclosable(
                     q_text,
                     decl_endpoint_names,
                     other_names,
                     prepared_turns,
                     anchor_turn_cache,
-                    declared_cue_tokens,
+                    pair_cue_tokens,
+                    turn_disclosable_cache=turn_disclosable_cache,
                 ):
                     decl_anchors.append(q_text)
                 decl_required_quotes.append(q_text)
-            elif _item_contested_decl(idx, other_names):
+            else:
                 c_text = str(it.get("content") or "").strip()
-                if c_text:
+                if not c_text:
+                    continue
+                c_key = _norm_anchor_key(c_text)
+                if c_key in seen_quote_anchors:
+                    continue
+                if _item_contested_decl(idx, other_names, pair_cue_tokens):
+                    if c_key:
+                        seen_quote_anchors.add(c_key)
                     if _quote_anchor_disclosable(
                         c_text,
                         decl_endpoint_names,
                         other_names,
                         prepared_turns,
                         anchor_turn_cache,
-                        declared_cue_tokens,
+                        pair_cue_tokens,
+                        turn_disclosable_cache=turn_disclosable_cache,
                     ):
                         decl_anchors.append(c_text)
                     decl_required_quotes.append(c_text)
         relevant_turns, extra_turns = _relevant_turns_for(
             source_turns, decl_anchors, other_names,
-            extra_cues=declared_cue_tokens,
+            extra_cues=pair_cue_tokens,
             prepared_turns=prepared_turns,
             anchor_turn_cache=anchor_turn_cache)
         for t in extra_turns:
@@ -5232,7 +5583,7 @@ def _dispatch_declared(
             prepared_turns,
             prepared_idxs_by_raw,
             other_names,
-            declared_cue_tokens,
+            pair_cue_tokens,
         ):
             undisclosable_followup = True
         source_turn_contested = undisclosable_followup
@@ -5246,7 +5597,7 @@ def _dispatch_declared(
         multi_or_contested = (
             (source_turns is not None and len(relevant_turns) > 1)
             or bool(extra_turns)
-            or any(_item_contested_decl(idx, other_names) for idx in evidence_items)
+            or any(_item_contested_decl(idx, other_names, pair_cue_tokens) for idx in evidence_items)
             or source_turn_contested
         )
         declared_single_ok = (
@@ -7875,7 +8226,12 @@ def dispatch_connections(
     per_family: dict[str, int] = {}
     decisions: list[Connection] = []
 
-    prepared_turns = _prepare_source_turns(source_turns)
+    dotted_entity_names = tuple(
+        str(e.get("name"))
+        for e in entities
+        if isinstance(e, Mapping) and e.get("name") and "." in str(e.get("name"))
+    )
+    prepared_turns = _prepare_source_turns(source_turns, protected_names=dotted_entity_names)
     source_sent_keys = (
         _build_source_sentence_index(source_turns, _prepared_turns=prepared_turns)
         if source_turns is not None
