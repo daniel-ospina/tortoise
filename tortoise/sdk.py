@@ -47327,7 +47327,17 @@ class TortoiseSDK:
             return "Document" if rows[0][1] else "Source"
         return None
 
-    def _check_refs(self, bundle: dict, violations: list[dict]) -> None:
+    def _bundle_document_rows(self, key: str) -> list:
+        from .source_identity import normalize_source_url
+
+        return self._get_proj().g.query(
+            "MATCH (s:Source) WHERE s.id = $k OR s.url = $k "
+            "OR s.canonicalUrl = $k OR s.canonicalUrl = $cu "
+            "RETURN coalesce(s.id, s.url), properties(s) LIMIT 1",
+            params={"k": key, "cu": normalize_source_url(key)},
+        ).result_set
+
+    def _check_refs(self, bundle: dict, violations: list[dict]) -> dict:
         """Check 3 (ref-table half) — duplicate refs across the whole bundle
         and node-id-shadowing rejection: a ref shaped like a real node id —
         a bare ULID OR a prefixed entity id (e.g. ``sub-<hex26>``, #1553) —
@@ -47340,6 +47350,34 @@ class TortoiseSDK:
         it here hard-rejected previously-valid refs whose digest is not a
         canonical id (``pr-<hex16>``) — an id no minter produces, and which
         therefore cannot shadow anything."""
+        occurrence_keys = {}
+        labels = {}
+        for i, item in enumerate(bundle.get("entities") or []):
+            if not isinstance(item, dict):
+                continue
+            kind = _item_type_text(item)
+            if kind in ("object", "subject"):
+                props = {k: v for k, v in _raw_items(item) if k not in ("ref", "name", "type")}
+                installed = (_advisory_installed_namespaces(self)
+                             if _props_name_pack_kind(_door_relayed_props(kind, props)) else None)
+                labels[i] = _landing_entity_label(kind, props, installed_namespaces=installed)
+            elif kind in ("event", "document"):
+                labels[i] = "Event" if kind == "event" else "Document"
+                key = item.get("key") or item.get("eventId")
+                if not isinstance(key, str) or not key:
+                    continue
+                rows = self._bundle_document_rows(key)
+                if kind == "document" and rows and not (rows[0][1] or {}).get("documentKind"):
+                    labels[i] = "Source"
+                # Derivation resolves an untyped id. Never admit two labels
+                # for the same key, including a carrier already on disk.
+                conflict = rows if kind == "event" else self._get_proj().g.query(
+                    "MATCH (e:Event) WHERE e.id = $k OR e.eventId = $k RETURN e.id LIMIT 1",
+                    params={"k": key}).result_set
+                if conflict or occurrence_keys.setdefault(key, kind) != kind:
+                    violations.append({"section": "entities", "index": i,
+                                       "message": "ingest: ambiguous Event/Document key"})
+
         seen: dict[str, str] = {}
         for section in ("sources", "points", "entities", "choice_sets"):
             for i, item in enumerate(bundle.get(section) or []):
@@ -47367,8 +47405,7 @@ class TortoiseSDK:
                                    f"the bundle",
                     })
                 else:
-                    seen[ref] = ("Document" if section == "entities" and _item_type_text(item) == "document" else
-                                 _ENTITY_ITEM_LABELS.get(_item_type_text(item), "")
+                    seen[ref] = (labels.get(i, "")
                                  if section == "entities" else
                                  "ChoiceSet" if section == "choice_sets" else
                                  "Source" if section == "sources" else "Point")
@@ -47417,6 +47454,8 @@ class TortoiseSDK:
                     "message": f"ingest: connections[{i}] extractedFrom requires "
                                "a nonblank Source address or a local Source ref",
                 })
+
+        return seen
 
     def _connection_route(self, conn: dict) -> str:
         """Route classification for a connection item: 'direct' for plain
@@ -47830,7 +47869,7 @@ class TortoiseSDK:
 
     def _check_choice_sets(self, bundle: dict, violations: list[dict],
                            point_landings: dict, promotion_policy: str,
-                           planned: dict) -> None:
+                           planned: dict, ref_labels: dict) -> None:
         """Check the choice writer's grammar before committing any bundle item."""
         from . import choice_sets as choices
 
@@ -47864,6 +47903,7 @@ class TortoiseSDK:
                 if label and label != "Source":
                     props = {key: _item_prop_at_depth(item, key, _item_flatten_depth(item, section))[1]
                              for key in ("eventKind", "objectKind", "subjectKind", "pointKind", "status")}
+                    label = ref_labels.get(item["ref"], label)
                     ref = item["ref"]
                     if section == "points" and promotion_policy == "gated":
                         props["status"] = "draft"
@@ -47876,16 +47916,17 @@ class TortoiseSDK:
                         node_id = identity[1]
                         stored = choices.read_nodes(proj, [node_id]).get(node_id)
                     else:
-                        node_id = provisional.setdefault(identity, ref)
+                        node_id = ref
                         stored = None
-                    local[ref] = stored or choices.NodeInfo(node_id, (label,), props)
+                    local[ref] = provisional.setdefault(
+                        identity, stored or choices.NodeInfo(node_id, (label,), props))
 
         planned = {frozenset(local[t].id if t in local else t for t in pair): mechanism
                    for pair, mechanism in planned.items()}
 
         def resolve(token):
-            if token in local:
-                return local[token]
+            if token in ref_labels:
+                return local.get(token)
             node_id, ambiguous = choices._resolve_reference(proj, token)
             if node_id and not ambiguous:
                 return choices.read_nodes(proj, [node_id]).get(node_id)
@@ -47910,6 +47951,9 @@ class TortoiseSDK:
                     or not all(isinstance(token, str) and token.strip()
                                for token in [source, *members])):
                 reject(i, "requires a source and a non-empty members list")
+                continue
+            if any(ref_labels.get(t) in ("Document", "Source") for t in [source, *members]):
+                reject(i, "Documents and Sources cannot be choice endpoints")
                 continue
             anchor = resolve(source)
             nodes = [resolve(token) for token in members]
@@ -53093,7 +53137,7 @@ class TortoiseSDK:
             self._check_connection(
                 i, conn, violations,
                 effective_routes[i] if i < len(effective_routes) else None)
-        self._check_refs(bundle, violations)
+        ref_labels = self._check_refs(bundle, violations)
         key_replay = _PointKeyReplay()
         duplicate_violations: list[dict] = []
         point_landings = self._check_duplicates(
@@ -53109,7 +53153,7 @@ class TortoiseSDK:
         violations.extend(duplicate_violations)
         planned = {}
         self._check_pair_mechanisms(bundle, violations, point_landings, planned)
-        self._check_choice_sets(bundle, violations, point_landings, promotion_policy, planned)
+        self._check_choice_sets(bundle, violations, point_landings, promotion_policy, planned, ref_labels)
         self._check_gated_status(bundle, promotion_policy, violations)
         self._check_item_sanitize(bundle, violations)
         return violations
@@ -54035,15 +54079,7 @@ class TortoiseSDK:
                 elif etype == "document":
                     doc_kind = item.pop("documentKind", None)
                     if _idem_key is not None:
-                        from .source_identity import normalize_source_url
-                        _cu = normalize_source_url(_idem_key)
-                        _hit_rows = proj.g.query(
-                            "MATCH (s:Source) WHERE s.id = $k OR s.url = $k "
-                            "OR s.canonicalUrl = $k OR s.canonicalUrl = $cu "
-                            "RETURN coalesce(s.id, s.url) AS cid, "
-                            "properties(s) AS props LIMIT 1",
-                            params={"k": _idem_key, "cu": _cu},
-                        ).result_set
+                        _hit_rows = self._bundle_document_rows(_idem_key)
                         if _hit_rows:
                             existed = True
                             canonical = _hit_rows[0][0] or _idem_key
@@ -60736,6 +60772,7 @@ class TortoiseSDK:
                     "WITH n, (n.ep_dirty_at IS NULL OR $run_ep IS NULL "
                     "          OR n.ep_dirty_at <= $run_ep) AS retired_now "
                     "SET n.ep_dirty = CASE WHEN retired_now THEN null ELSE n.ep_dirty END, "
+                    "    n.stale_unresolved = CASE WHEN retired_now THEN true ELSE n.stale_unresolved END, "
                     "    n.ep_dirty_at = CASE WHEN retired_now THEN null ELSE n.ep_dirty_at END "
                     "RETURN retired_now AS retired_now",
                     params={"id": root, "run_ep": run_ep},
@@ -60930,7 +60967,8 @@ class TortoiseSDK:
                 self._get_dreamer(), "_last_operator_count", 0) or 0,
             "per_mode_counts": dict(
                 self._dream_metrics.get("per_mode_counts", {})),
-            "region_attempts": state["retry_attempts"],
+            "region_attempts": {**{root: row["attempts"] for root, row in
+                                   state["stale_unresolved"].items()}, **state["retry_attempts"]},
             "warm_skipped_updates": state["warm_skipped_updates"],
             # #11823 — the propagation cap, made visible. `coverage_pct` above
             # is STAMP coverage over a population EP cannot reach; this block
@@ -61539,9 +61577,11 @@ class TortoiseSDK:
         # #7927: the sweep spans EPISTEMIC_LABELS — sweep the labels PRESENT
         # (Point first, so a Point-only root set stays one anchored query).
         _sweep_tpl = (
-            "MATCH (n:{label}) WHERE n.id IN $ids AND n.ep_dirty = true "
-            "WITH n, ($run_ep IS NULL OR n.ep_dirty_at <= $run_ep) AS swept_now "
+            "MATCH (n:{label}) WHERE n.id IN $ids AND (n.ep_dirty = true OR n.stale_unresolved = true) "
+            "WITH n, ($run_ep IS NULL OR n.ep_dirty_at <= $run_ep OR "
+            "         (n.ep_dirty IS NULL AND n.stale_unresolved = true)) AS swept_now "
             "SET n.ep_dirty = CASE WHEN swept_now THEN null ELSE n.ep_dirty END, "
+            "    n.stale_unresolved = CASE WHEN swept_now THEN null ELSE n.stale_unresolved END, "
             "    n.ep_dirty_at = CASE WHEN swept_now THEN null ELSE n.ep_dirty_at END "
             "RETURN collect(CASE WHEN swept_now THEN null ELSE n.id END) AS retained"
         )
@@ -63105,13 +63145,15 @@ class TortoiseSDK:
             # #1163: guarded sweep (a concurrent process's newer marking
             # survives — the stale-run flush guard stands the pass down).
             self._sweep_dirty_roots(
-                affected, run_ep=getattr(dreamer, "_last_run_ep_version", None))
+                affected | getattr(dreamer, "_window_operators", set()),
+                run_ep=getattr(dreamer, "_last_run_ep_version", None))
         elif not result.get("converged"):
             # Epic 903-C5 (#1243): a failed window pass registers attempts on
             # the retained dirty roots (retention already keeps them via the
             # W2 union — the attempt cap bounds the retry loop).
             self._register_failed_attempt(
-                set(self._dirty_roots) & affected,
+                getattr(self, "_recovery_roots", self._dirty_roots)
+                & getattr(dreamer, "_failed_window_roots", affected),
                 run_ep=getattr(dreamer, "_last_run_ep_version", None))
         # #11823: `reachable` is the hoisted closure from above (one BFS per pass).
         coverage = (len(affected) / len(reachable)) if reachable else 0.0

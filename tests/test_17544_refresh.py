@@ -598,13 +598,17 @@ def test_recovery_retry_cap_survives_disposable_sdks(db_path, monkeypatch):
     seen = []
     monkeypatch.setattr(ha, "_dream_recovery_targets", lambda: [
         {"org_id": "retry-org", "graph_name": "retry-graph", "graph_id": "default"}])
-    monkeypatch.setattr(ha, "_make_sdk", lambda **kw: TortoiseSDK(db_path))
+    def open_sdk(**kwargs):
+        sdk = TortoiseSDK(db_path)
+        sdk._retry_clock = lambda: len(seen) * 100.0
+        return sdk
+
+    monkeypatch.setattr(ha, "_make_sdk", open_sdk)
     monkeypatch.setattr(ha, "_precompute_why_blocks", lambda *a: None)
 
     def fail(self, **kw):
         if seen:
             assert set(self._retry_backoff_until) == roots
-        self._retry_clock = lambda: len(seen) * 100.0
         self._register_failed_attempt(set(self._dirty_roots), run_ep=self._ep_epoch())
         seen.append((dict(self._retry_attempts), set(self._stale_unresolved)))
         return {"converged": False}
@@ -620,3 +624,56 @@ def test_recovery_retry_cap_survives_disposable_sdks(db_path, monkeypatch):
         assert not fresh._hydrate_dirty_roots()
     finally:
         fresh.close()
+
+
+def test_real_recovery_backoff_retirement_and_readback(monkeypatch):
+    from tests.epic903_fixtures import f3_nonconvergent
+    from tortoise.mcp_v2 import _plain_confidence
+
+    f = f3_nonconvergent()
+    claim = f.claims["a"]
+    roots = _graph_dirty(f.sdk)
+    assert claim in roots and f.operators["nand"] in roots
+    f.sdk.close()
+    now = 0
+    org = {"org_id": "f3", "scopes": ["graphs:read"]}
+
+    def open_graph(**kwargs):
+        sdk = TortoiseSDK(f.db_path)
+        sdk._retry_clock = lambda: now
+        return sdk
+
+    async def reader(org):
+        return open_graph()
+
+    monkeypatch.setattr(ha, "_DREAM_RETRIES", {})
+    monkeypatch.setattr(ha, "_dream_recovery_targets", lambda: [
+        {"org_id": "f3", "graph_name": "org_f3", "graph_id": "default"}])
+    monkeypatch.setattr(ha, "_make_sdk", open_graph)
+    monkeypatch.setattr(ha, "_data_sdk_offloaded", reader)
+    for attempt in range(1, 5):
+        assert asyncio.run(ha._dream_recovery_sweep_pass())["passes"] == 1
+        assert asyncio.run(ha._dream_recovery_sweep_pass())["passes"] == 0
+        health = asyncio.run(ha.dream_health(org))
+        assert health["region_attempts"][claim] == attempt
+        now += 100
+    assert asyncio.run(ha._dream_recovery_sweep_pass())["passes"] == 0
+    sdk = open_graph()
+    try:
+        assert not sdk._hydrate_dirty_roots()
+        row = sdk._get_point(claim)
+        assert row["stale_unresolved"]
+        assert _plain_confidence(row)["confidence_freshness"] == "pending"
+        for op in f.operators["impl"][1:]:
+            sdk._delete_point(op)
+        sdk._mark_dirty([claim])
+    finally:
+        sdk.close()
+    assert asyncio.run(ha._dream_recovery_sweep_pass())["passes"] == 1
+    assert claim not in asyncio.run(ha.dream_health(org))["region_attempts"]
+    sdk = open_graph()
+    try:
+        assert not sdk._get_point(claim).get("stale_unresolved")
+        assert _plain_confidence(sdk._get_point(claim))["confidence_freshness"] == "fresh"
+    finally:
+        sdk.close()

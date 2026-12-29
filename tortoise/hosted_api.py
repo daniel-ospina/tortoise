@@ -9944,7 +9944,11 @@ async def _dream_recovery_sweep_pass() -> dict:
         def _drain(sdk, _key=key):
             with _dream_scope(sdk, _key):
                 sdk._hydrate_dirty_roots()
-                if not sdk._dirty_roots:
+                sdk._recovery_roots = {
+                    root for root in sdk._dirty_roots
+                    if root not in getattr(sdk, "_retry_backoff_until", {}) or not sdk._is_backed_off(root)
+                }
+                if not sdk._recovery_roots:
                     return {"mode": "stale-first", "converged": True,
                             "affected_claims": [], "skipped": True}
                 result = sdk._dream(mode="stale-first")
@@ -25444,7 +25448,11 @@ async def dream_health(
     # `finally: sdk.close()`, cancelling the request would close the projection
     # on the LOOP while the worker was still inside the scan (CPython #87185 —
     # the same race `_run_dream_on_pool` was built to remove).
-    return await _run_with_close(_DREAM_EXECUTOR, sdk._dream_health_check, sdk)
+    def read_health():
+        with _dream_scope(sdk, org["org_id"]):
+            return sdk._dream_health_check()
+
+    return await _run_with_close(_DREAM_EXECUTOR, read_health, sdk)
 
 
 @app.get("/v1/search")

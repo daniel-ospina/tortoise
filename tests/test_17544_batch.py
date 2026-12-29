@@ -448,3 +448,62 @@ def test_derivation_fanout_counts_and_replays_all_targets(sdk):
     assert sdk.write_knowledge_batch(bundle)["deduped"]["connections"] == 2
     assert sorted(_rows(sdk, "MATCH (a)-[:wasDerivedFrom]->(b) RETURN a.name,b.name")) == [
         ["B", "Raw"], ["C", "Raw"]]
+
+
+@pytest.mark.parametrize("first,second,word", [
+    ({"type": "event", "name": "Pick A", "eventKind": "decision", "key": "same"},
+     {"type": "event", "name": "Pick B", "eventKind": "occurrence", "key": "same"}, "hasPart"),
+    ({"type": "object", "name": "East", "objectKind": "market"},
+     {"type": "object", "name": "East"}, "mutuallyExclusive"),
+])
+def test_choice_uses_first_landing_properties(sdk, first, second, word):
+    with pytest.raises(BundleValidationError):
+        sdk.write_knowledge_batch({
+            "entities": [dict(first, ref="a"), dict(second, ref="b"),
+                         {"ref": "c", "type": "object", "name": "Oak"}],
+            "choice_sets": [{"source": "b", "word": word, "members": ["c"]}],
+        })
+    assert not _rows(sdk, "MATCH (n) WHERE n:Object OR n:Event RETURN n")
+
+
+def test_documents_shadow_existing_choice_names(sdk):
+    names = ["Oak", "Pine"]
+    sdk.write_knowledge_batch({"entities": [{"type": "object", "name": n} for n in names]})
+    with pytest.raises(BundleValidationError):
+        sdk.write_knowledge_batch({
+            "entities": [{"ref": n, "type": "document", "name": n, "documentKind": "report",
+                          "key": "keydoc"} for n in names],
+            "choice_sets": [{"source": "Oak", "word": "mutuallyExclusive", "members": ["Pine"]}],
+        })
+    assert not _rows(sdk, "MATCH (s:Source) RETURN s")
+
+
+def test_provenance_uses_landing_kind_and_existing_source(sdk):
+    source = {"ref": "s", "url": "https://example.org/original", "sourceKind": "report"}
+    link = {"from": "s", "to": "x", "relation": "references", "entity_label": "Object"}
+    bundle = {"sources": [source], "connections": [link], "entities": [
+        {"type": "object", "ref": "x", "name": "East", "objectKind": "core:team"}]}
+    with pytest.raises(BundleValidationError):
+        sdk.write_knowledge_batch(bundle)
+    assert not _rows(sdk, "MATCH (s:Source) RETURN s")
+    link["entity_label"] = "Subject"
+    sdk.write_knowledge_batch(bundle)
+    assert _rows(sdk, "MATCH (:Source)-[:references]->(n:Subject) RETURN n.name") == [["East"]]
+    bundle["entities"] = [{"type": "document", "ref": "x", "key": source["url"],
+                           "name": "Other", "documentKind": "report"}]
+    bundle["sources"] = [dict(source, url="https://example.org/other")]
+    link["entity_label"] = "Document"
+    with pytest.raises(BundleValidationError):
+        sdk.write_knowledge_batch(bundle)
+    assert _count(sdk, "MATCH (s:Source) RETURN count(s)") == 1
+
+
+def test_occurrence_key_cannot_alias_two_labels(sdk):
+    with pytest.raises(BundleValidationError):
+        sdk.write_knowledge_batch({
+            "entities": [{"ref": "a", "type": "event", "name": "Pick", "eventKind": "decision", "key": "same"},
+                         {"ref": "b", "type": "document", "name": "Brief", "documentKind": "report", "key": "same"},
+                         {"ref": "c", "type": "object", "name": "Oak"}],
+            "connections": [{"from": "c", "to": ["a", "b"], "relation": "wasDerivedFrom"}],
+        })
+    assert not _rows(sdk, "MATCH (n) WHERE n:Event OR n:Source OR n:Object RETURN n")
