@@ -273,10 +273,12 @@ from tortoise.sdk import (
     _CAPTURE_EXTRACTION_DISABLED_UPGRADE_REFUSED_WARNING,  # #4258: its M2-replay sibling (never the keyless one)
     _CAPTURE_EXTRACTION_DISABLED_WARNING,  # #4258: its canonical "stored, not extracted" notice
     _CAPTURE_EXTRACTOR_LANE_DISABLED,  # #4258: the setting-disabled Session lane value
+    _CAPTURE_EXTRACTOR_LANE_PAUSED,
     _CAPTURE_EXTRACTOR_LANES_RETRYABLE,  # #4258: the shared retry-eligible lane set
     _CAPTURE_KEYLESS_UPGRADE_REFUSED_WARNING,  # #3892: shared "stored, never extracted" disclosure
     _CAPTURE_NO_PROVIDER_MODE,  # #3892: keyless-capture receipt mode (reused, not reinvented)
     _CAPTURE_NO_PROVIDER_WARNING,  # #3892: the canonical "stored, not extracted" notice
+    _CAPTURE_PAUSED_REPLAY_WARNING,
     _FILING_BLOCK_KEYS,  # ...and the key set it documents, never re-spelled
     _WRITER_CLOCK,  # #3985: the resolution's "falls to the writer's clock" sentinel
     REPORT_HOOK_URL,  # #2335 WI-2: the bug_report.yml report-hook target
@@ -4552,6 +4554,10 @@ class _CaptureIncomplete(RuntimeError):
     """The capture path RETURNED — did not raise — with a non-clean receipt."""
 
 
+class _CapturePaused(_CaptureIncomplete):
+    """The capture stored its turns but extraction was paused by capacity/metering."""
+
+
 def _capture_incomplete_receipt(verb: object) -> _CaptureIncomplete | None:
     """The reason a returned capture receipt is NOT a terminal success, or None.
 
@@ -4566,9 +4572,17 @@ def _capture_incomplete_receipt(verb: object) -> _CaptureIncomplete | None:
     while a RAISED 5xx from the same extraction is retried by the attempt
     bound. And the client already pruned its spool copy on the 202. Same class
     of turn, so same treatment: charge an attempt, retry, park visibly.
+
+    A processing-paused capture is the same shape: the raw session is stored and
+    the receipt is `status: ok` with no errors, but extraction did not run and
+    the client has no copy to re-POST. Finishing the item would drop the turn's
+    extraction permanently, so it must stay queued for a later retry.
     """
     if not isinstance(verb, dict):
         return None
+    if verb.get("extraction_mode") == _CAPTURE_EXTRACTOR_LANE_PAUSED:
+        reason = verb.get("processing_pause_reason")
+        return _CapturePaused(f"extraction paused ({reason or 'processing-paused'})")
     status = verb.get("status")
     errors = verb.get("errors") or []
     if status in (None, _STATUS_OK) and not errors:
@@ -4597,6 +4611,8 @@ def _capture_intake_failure_class(exc: BaseException) -> tuple[str, int | None]:
     (an unauthenticated `/health`, the 202's tenant-facing `status_url`). The
     full text stays in the drain's own warning log line.
     """
+    if isinstance(exc, _CapturePaused):
+        return "processing_paused", None
     if isinstance(exc, _CaptureIncomplete):
         return "partial_extraction", None
     raw_status = getattr(exc, "status_code", None)
@@ -18255,19 +18271,8 @@ async def _check_org_limit_off_loop(org: dict, resource: str, *,
     unconditionally, because a graph bound miss is a graph-capacity fact, not a
     control-plane one.
 
-    ⚠️ ⛔ That is a property of those two reads, NOT of the pools they run on.
-    For ``resource="sessions"`` a THIRD, CONTROL-PLANE read — the
-    ``capture_extraction`` meter — rides INSIDE the count's ``_graph_offload``
-    submission this seam itself makes, so it can refuse with the graph copy.
-    It is latent today (no production resolver arms a token allowance) and it is
-    the capture door's declared residual **#10949**. Do not read the sentence
-    above as proof that the counting half cannot misdescribe its dependency, and
-    do not try to fix #10949 by handing the count this factory — the fix belongs
-    in `quota.enforce_org_limit`'s meter threading.
-
-    The gate's two ALLOWANCE reads belong to two different pools (and, for
-    `sessions`, a THIRD — the extractor's meter, riding inside the count's graph
-    submission — is latent and filed as #10949):
+    Session storage alone spends no extraction tokens. The capture handler
+    checks that dimension separately on the same substrate as the carry.
 
     * the allowance CARRY is a CONTROL-PLANE read (``quota.resolve_org_limits``
       → ``_orgs_row_fail_soft``'s PostgREST ladder in Supabase mode; the
@@ -18341,6 +18346,9 @@ async def _check_org_limit_off_loop(org: dict, resource: str, *,
     from tortoise.quota import REGISTRY_SCOPED_RESOURCES
     from tortoise.supabase_control import is_supabase_enabled
 
+    if resource == "sessions":
+        await _check_extraction_off_loop(carried, op=op, unavailable=unavailable)
+        carried.pop("max_extraction_tokens", None)
     if resource in REGISTRY_SCOPED_RESOURCES and is_supabase_enabled():
         # A registry-scoped count is a PostgREST control-plane read in Supabase
         # mode (`quota._count_resource`) — not a graph-pool read (#4451).
@@ -18383,29 +18391,82 @@ def _check_capture_limits(carried: dict, *, sdk=None,
             carried, sdk=sdk, truth_carried=truth_carried))
 
 
+async def _check_extraction_off_loop(carried: dict, *, op: str, unavailable=None,
+                                     allow_pause: bool = False):
+    """Run the token gate on the ledger lane. Only capture can store instead."""
+    from tortoise.quota import check_extraction_allowance
+    from tortoise.supabase_control import is_supabase_enabled
+
+    if not carried.get("org_id") or carried.get("max_extraction_tokens") is None:
+        return None
+
+    def check():
+        return _run_quota_gate(
+            carried["org_id"], "sessions",
+            lambda: check_extraction_allowance(carried, allow_pause=allow_pause))
+
+    hosted = is_supabase_enabled()
+    try:
+        if not hosted:
+            return await _graph_offload(check, op=f"{op}.extraction")
+        return await _cp_offload(check, op=f"{op}.extraction", unavailable=unavailable)
+    except HTTPException as error:
+        if error.status_code != 503:
+            raise
+        from tortoise.metering import report_extraction_read_fault
+
+        await asyncio.to_thread(report_extraction_read_fault, carried["org_id"], error)
+        if not allow_pause:
+            raise
+        return ("control_plane_unavailable" if hosted else "graph_unavailable"), None
+
+
+async def _capture_limits_and_pause(org: dict, *, extracting: bool, op: str,
+                                    unavailable=None):
+    """Carry once. Spend tokens only on a fresh extraction or a real retry."""
+    carried = await _carry_allowances_off_loop(org, "sessions", op=op,
+                                               unavailable=unavailable)
+    pause = None
+    if extracting:
+        pause = await _check_extraction_off_loop(
+            carried, op=op, unavailable=unavailable, allow_pause=True)
+    # The carry is a request-local copy stamped to prevent a second lookup.
+    remaining = dict(carried)
+    remaining.pop("max_extraction_tokens", None)
+    return remaining, pause
+
+
+def _processing_pause_warning(reason: str, period_end: str | None) -> str:
+    stored = "Raw sessions are still stored. Nothing is lost."
+    if reason == "starter":
+        return ("You've used your starter data-processing tokens. "
+                f"{stored} Moving to a paid plan adds monthly processing capacity.")
+    if reason == "monthly":
+        renewal = "at the start of your next billing cycle"
+        if isinstance(period_end, str):
+            with contextlib.suppress(ValueError):
+                renewal += f" on {datetime.fromisoformat(period_end).date().isoformat()}"
+        return ("You've used your included monthly processing capacity. "
+                f"{stored} Processing resumes {renewal}.")
+    return ("Processing is paused because we couldn't check usage. "
+            f"{stored} Try processing this session again later.")
+
+
 async def _check_capture_limits_off_loop(org: dict, *,
                                          op: str = "check_capture_limits",
                                          sdk=None, unavailable=None,
                                          truth_carried: bool = False):
-    """``_check_capture_limits`` for the CAPTURE door — each read on ITS lane.
+    """Check graph storage and points presence even for store-only captures."""
+    from tortoise.allowance_gate import CARRIED_MARKER_KEY
 
-    Same substrate split as ``_check_org_limit_off_loop`` (#9567 review rounds
-    12/13): the allowance CARRY (``quota.resolve_org_limits``) is a
-    control-plane read, so it rides ``_cp_offload`` in Supabase mode and
-    ``_graph_offload`` in registry/self-host mode (the registry IS the graph
-    connection, #3718); the allowance METER / graph-storage seams then ride
-    ``_graph_offload`` alone. The fail-closed presence check on ``max_points``
-    reads nothing but the dict, and runs inside that same graph submission with
-    the allowance gate so one fault still has one answer.
-
-    ``unavailable`` (#10967) reaches the CARRY only: the capture door passes its
-    own capture-shaped factory (``_capture_control_plane_unavailable``) so a
-    control-plane stall is not rendered as a sign-in failure. The latent
-    ``capture_extraction`` meter residual inside the graph submission is #10949
-    (unchanged).
-    """
-    carried = await _carry_allowances_off_loop(org, "sessions", op=op,
-                                              unavailable=unavailable)
+    carried = org
+    if not org.get(CARRIED_MARKER_KEY):
+        carried, _ = await _capture_limits_and_pause(
+            org, extracting=False, op=op, unavailable=unavailable)
+    elif "max_extraction_tokens" in carried:
+        # A caller that carried the limits itself still enters storage only.
+        carried = dict(carried)
+        carried.pop("max_extraction_tokens")
     return await _graph_offload(
         lambda: _check_capture_limits(carried, sdk=sdk,
                                       truth_carried=truth_carried), op=op)
@@ -25052,23 +25113,10 @@ def _billing_usage_allowances(tier: str) -> dict:
     """Pricing.json allowances for the Billing usage card (#17106)."""
     from tortoise import pricing
 
-    data = pricing._load()
-    tiers = data.get("tiers", {})
-    key = tier if tier in tiers else "free"
-    t = tiers.get(key) or {}
-    ingest_limit = None
-    starter = key in ("free", "anon")
-    if "included_ingest_tokens_per_month" in t:
-        raw = t.get("included_ingest_tokens_per_month")
-        if type(raw) is int and raw >= 0:
-            ingest_limit = raw
-        starter = False
-    elif "included_ingest_tokens" in t:
-        raw = t.get("included_ingest_tokens")
-        if type(raw) is int and raw >= 0:
-            ingest_limit = raw
-        starter = True
-    storage = pricing.storage_limits(key)
+    plan = pricing.extraction_limits(tier)
+    ingest_limit = plan["max_extraction_tokens"]
+    starter = not plan["is_monthly"]
+    storage = pricing.storage_limits(tier)
     return {
         "ingest_tokens_limit": ingest_limit,
         "ingest_tokens_starter": starter,
@@ -25229,7 +25277,8 @@ async def org_info(org: dict = Depends(get_current_org_session_ungated)):  # noq
                 oid, exc_info=True)
         return (get_current_usage(oid), get_ask_usage(oid),
                 get_embedding_usage(oid), get_retrieval_usage(oid),
-                get_capture_usage(oid), graph_storage_mb)
+                get_capture_usage(oid, lifetime=org.get("tier", "free") in ("free", "anon")),
+                graph_storage_mb)
 
     (usage, ask_usage, embed_usage, retrieval_usage, capture_usage,
      graph_storage_mb_used) = await _read_offload(
@@ -25240,7 +25289,7 @@ async def org_info(org: dict = Depends(get_current_org_session_ungated)):  # noq
     ingest_tokens_used: int | None = None
     if capture_usage.get("measured"):
         raw_tokens = capture_usage.get("capture_tokens_total")
-        if (isinstance(raw_tokens, (int, float))
+        if (type(raw_tokens) in (int, float)
                 and math.isfinite(raw_tokens) and raw_tokens >= 0):
             ingest_tokens_used = int(raw_tokens)
     elif capture_usage.get("unmeasured_reason") == "absent":
@@ -26552,8 +26601,10 @@ async def create_batch(body: BatchRequest,
     # above it. One number, one message.
     # ── the proactive estimate (owner §4), on the lanes each read belongs to ──
     included_tokens: int | None = None
+    starter = False
     used_tokens = 0
     usage_measured = True
+    overage_usd_per_million = _batch_ingest.OVERAGE_USD_PER_MILLION_TOKENS
     try:
         from tortoise.allowance_gate import ALLOWANCE_KEYS as _AK
 
@@ -26574,28 +26625,25 @@ async def create_batch(body: BatchRequest,
         # paying org over our own bookkeeping fault). The estimate is then
         # reported without an included amount, which is honest.
         _logger.warning("batch estimate: allowance could not be read", exc_info=True)
-    # The spend figure is the customer's own number, so it is read even when no
-    # allowance is configured (no tier carries `max_extraction_tokens` yet,
-    # #14275) — otherwise the receipt says "0 used" to a team that has spent.
+    # Registry reads use the graph lane, hosted ledgers the control plane.
+    # A bound miss is unknown usage, handled by the estimate policy below.
     try:
         from tortoise.metering import get_capture_usage as _usage_reader
+        from tortoise.supabase_control import is_supabase_enabled
 
-        # ⛔ THE GRAPH LANE, AND A REFUSAL IS UNMEASURED — NEVER A SIGN-IN 503
-        # (#14415 review round 13, P2). This read went through `_cp_offload` with
-        # its defaults, which are FAIL-CLOSED *and* on the `"auth"` pool: a bound
-        # miss, a saturated pool or `_ContextNotReproduced` raised the
-        # repo-standard `control_plane_unavailable` 503 — copy "Sign-in is
-        # temporarily unavailable" — which `create_batch`'s
-        # `except HTTPException: raise` (written for BATCH_ESTIMATE_UNAVAILABLE)
-        # re-raised. So a metering blip refused a legitimate POST with a message
-        # about SIGN-IN, including the case the comment below says must proceed,
-        # and it spent sign-in capacity on a registry read — which
-        # `_cp_offload`'s/#3718's own contract forbids. `_graph_offload` is the
-        # documented lane for a registry read; its bound miss is caught here and
-        # becomes the UNKNOWN the two-case policy already knows how to weigh.
         try:
-            usage = await _graph_offload(lambda: _usage_reader(org_id),
-                                         op="batch_usage")
+            # NOT a ternary: `test_read_routes_loop_responsiveness`'s #3718 pin
+            # resolves the `offload` alias per assignment and an IfExp is not a
+            # seam callee, so a conditional expression reads as a non-seam body.
+            if is_supabase_enabled():  # noqa: SIM108
+                offload = _cp_offload
+            else:
+                offload = _graph_offload
+            starter = included_tokens is not None and carried.get("_extraction_is_monthly") is False
+            usage = await offload(
+                lambda: _usage_reader(org_id, lifetime=starter,
+                                      check_drops=included_tokens is not None),
+                op="batch_usage")
         except Exception:
             _logger.warning("batch estimate: usage read refused by the offload",
                             exc_info=True)
@@ -26625,23 +26673,39 @@ async def create_batch(body: BatchRequest,
         # so refusing there would block a customer's bulk upload over a metering
         # blip in exchange for nothing. That case proceeds, honestly flagged.
         reason = usage.get("unmeasured_reason")
-        unknown = usage.get("measured") is False and reason in (
-            "read_error", "period_error")
+        unknown = usage.get("measured") is False and reason != "absent"
         usage_measured = bool(usage.get("measured", True))
-        if unknown and included_tokens is not None:
+        overage_usd_per_million = (
+            0 if starter else _batch_ingest.OVERAGE_USD_PER_MILLION_TOKENS)
+        # An unconfirmed increment is a window-long condition, not a transient
+        # read blip: retrying 30 s later cannot clear it. When there is no
+        # priced overage (starter), the figure does not change any price, so
+        # degrade and disclose rather than refuse for the rest of the window.
+        persistent_drop = reason == "unmetered_increment"
+        if unknown and included_tokens is not None and (
+                not persistent_drop or overage_usd_per_million):
             _logger.warning("batch estimate: usage ledger unreadable (%s)",
                             reason)
+            if persistent_drop:
+                headers = {}
+                message = (
+                    "we could not confirm this team's extraction usage for "
+                    "the current billing window, so the batch's allowance "
+                    "impact cannot be priced honestly. Nothing was accepted "
+                    "and nothing was charged — try again after the billing "
+                    "window resets.")
+            else:
+                headers = {"Retry-After": "30"}
+                message = (
+                    "we could not read this team's extraction usage just "
+                    "now, so the batch's allowance impact cannot be priced "
+                    "honestly. Nothing was accepted and nothing was charged — "
+                    "re-send in a few seconds.")
             raise HTTPException(
                 status_code=503,
-                headers={"Retry-After": "30"},
-                detail={
-                    "error_code": "BATCH_ESTIMATE_UNAVAILABLE",
-                    "message": "we could not read this team's extraction usage "
-                               "just now, so the batch's allowance impact "
-                               "cannot be priced honestly. Nothing was accepted "
-                               "and nothing was charged — re-send in a few "
-                               "seconds.",
-                })
+                headers=headers,
+                detail={"error_code": "BATCH_ESTIMATE_UNAVAILABLE",
+                        "message": message})
     except HTTPException:
         raise
     except Exception:
@@ -26730,9 +26794,9 @@ async def create_batch(body: BatchRequest,
                 "refs": bad_refs[:10],
             })
 
-    est = _batch_ingest.estimate_batch(len(body.items),
-                                       included_tokens=included_tokens,
-                                       tokens_already_used=used_tokens)
+    est = _batch_ingest.estimate_batch(
+        len(body.items), included_tokens=included_tokens, tokens_already_used=used_tokens,
+        overage_usd_per_million=overage_usd_per_million)
     est_dict = est.as_dict()
     est_dict["usage_measured"] = usage_measured
 
@@ -26766,6 +26830,10 @@ async def create_batch(body: BatchRequest,
                 "included extraction allowance, and that allowance is not "
                 "priced against your plan yet — so the figure to confirm is "
                 "the expected spend on this work, not a measured amount.")
+        elif starter and est.overage_tokens > 0:
+            overage_copy = (
+                " This batch exceeds your remaining starter processing capacity. "
+                "Moving to a paid plan adds monthly processing capacity.")
         elif est.overage_tokens > 0:
             # ⛔ The MONEY arm's own low end (#14415 recut review, P2). The overage is
             # priced at $1.50/1M, so any overage below ~3,333 tokens rounds to
@@ -32551,6 +32619,14 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
             and os.environ.get("TORTOISE_SESSION_EXTRACTOR") != "m2"):
         retry_failed_capture = True
 
+    # A paused capture mints no extracted points. Decide before either
+    # extraction-only refusal, while retaining every storage gate below.
+    capture_limits, processing_pause = await _capture_limits_and_pause(
+        org, extracting=(not session_existed or retry_failed_capture) and not store_only,
+        op="check_capture_limits", unavailable=_capture_control_plane_unavailable)
+    if processing_pause:
+        store_only = True
+
     # Extraction-aware estimate (pre-write, fail-closed count) — review P2,
     # PR #976: the points quota counts NON-episodic Points only, and turn
     # Points/Session/Event are episodic — the estimate is the EXTRACTED set
@@ -32749,26 +32825,8 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
     #      ESTIMATE gate above (`count + est > max_points`) stays conditional on
     #      `(not session_existed or retry_failed_capture) and not store_only`:
     #      a replay writes no non-episodic points and must never 402.
-    #   2. The ruled-dimension ALLOWANCE gate on the `sessions` resource
-    #      (`graph_storage` #13134, `capture_extraction`) still runs on every
-    #      capture path — including store-only and replay — through
-    #      `quota.enforce_capture_limits`, which shares the SAME
-    #      `_enforce_ruled_allowances` helper as `quota.enforce_org_limit`.
-    #      Removing the sessions call therefore does NOT drop the MB cap check.
-    #
-    # OFF THE LOOP, ON ITS OWN SUBSTRATE'S LANE (#9567 D12 review round 10,
-    # main-repair 2026-11-04): the allowance CARRY (`quota.resolve_org_limits`)
-    # is a sync control-plane read, so `_check_capture_limits_off_loop` routes
-    # it through `_cp_offload` in Supabase mode and `_graph_offload` in
-    # registry/self-host mode (the registry IS the graph connection, #3718) —
-    # never the loop's default executor, which carries the commit/seed graph
-    # work. The allowance meters then ride `_graph_offload` alone. In Supabase
-    # mode a carry bound miss would otherwise raise the sign-in copy
-    # (`_control_plane_unavailable`) into the capture's last-error row; the door
-    # passes its own `_capture_control_plane_unavailable` factory (#10967). The
-    # latent `capture_extraction` meter read inside the graph submission (no
-    # production resolver arms a token allowance) remains the declared residual
-    # #10949.
+    #   2. Every capture checks graph storage. The extraction check already
+    #      ran on the ledger lane for provider-bound work only (#10949).
     # ⛔ #13134 — THIS DOOR NOW DECLARES WHETHER ITS WRITE IS TRUTH-CARRIED, and
     # that declaration is MEASURED, not assumed. `graph_storage` gates
     # `sessions` too (it used to be a bypass: `enforce_allowances` returns
@@ -32850,7 +32908,7 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
     if clear_cache_fold_denial is not None:
         clear_cache_fold_denial()
     _capture_cache_denial = await _check_capture_limits_off_loop(
-        org, op="check_capture_limits", sdk=sdk,
+        capture_limits, op="check_capture_limits", sdk=sdk,
         unavailable=_capture_control_plane_unavailable,
         truth_carried=_capture_truth_carried)
     if _capture_cache_denial is not None:
@@ -33383,12 +33441,23 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
                 # OWN words (the m2 lane refuses the re-attempt here too).
                 _replay_warnings.append(
                     _CAPTURE_EXTRACTION_DISABLED_UPGRADE_REFUSED_WARNING)
+            elif (prior_capture_ok is False
+                  and prior_capture_extractor == _CAPTURE_EXTRACTOR_LANE_PAUSED):
+                _replay_warnings.append(_CAPTURE_PAUSED_REPLAY_WARNING)
             meta = {"errors": [], "warnings": _replay_warnings,
                     "mode": "replayed",
                     "route": None, "provider": None,
                     # #2335 WI-1a: hosted replayed carries no extractor_v2
                     # telemetry — stats always-present, empty on replay.
                     "stats": {}}
+        elif processing_pause:
+            if state is not None and not session_existed:
+                state["attempted"] = True
+                state["proj"] = proj
+                state["lane"] = _CAPTURE_EXTRACTOR_LANE_PAUSED
+            meta = {"provider": None, "route": None, "failover_used": False,
+                    "errors": [], "warnings": [], "stats": {},
+                    "mode": _CAPTURE_EXTRACTOR_LANE_PAUSED}
         elif not extract_enabled:
             # #4258 (owner ruling on #3892, comment 5723832861 — user-configurable,
             # default ON; reaffirmed by 5737715963): the team turned extraction OFF.
@@ -34585,6 +34654,8 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
             # claim an extraction that did not happen) nor "replayed". Checked
             # before `route` for parity with sdk.capture_session.
             effective_mode = _CAPTURE_NO_PROVIDER_MODE
+        elif mode == _CAPTURE_EXTRACTOR_LANE_PAUSED:
+            effective_mode = _CAPTURE_EXTRACTOR_LANE_PAUSED
         elif mode == _CAPTURE_EXTRACTION_DISABLED_MODE:
             # #4258: the team turned extraction off — turns stored, extraction
             # skipped by the USER's setting. Its own name for the same reason the
@@ -34822,11 +34893,16 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
         # retry-eligible (see _CAPTURE_EXTRACTOR_LANES_RETRYABLE), so a later
         # re-capture with extraction back ON still converges (#2335 TRUE retry).
         _capture_extractor_record = (
+            _CAPTURE_EXTRACTOR_LANE_PAUSED if processing_pause else
             _store_only_lane(no_provider, extract_enabled) if store_only
             else ("m2" if os.environ.get("TORTOISE_SESSION_EXTRACTOR") == "m2"
                   else "v2"))
+        # A paused attempt was due to extract (the replay branch above handles
+        # every other existing-session case), so record its retryable state even
+        # when the session already existed — leaving capture_ok NULL would make
+        # a later re-POST look like a legacy replay and never extract.
         _record_session_state = (
-            (not session_existed) if store_only
+            (not session_existed) if (store_only and not processing_pause)
             else (not session_existed or retry_failed_capture))
         # #15541: the #15473 capture diagnostic — the prior set the classifier
         # was handed, the retrieval that fed it, and one row per adjudicated
@@ -34986,6 +35062,9 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
         extraction_warnings, _warning_ref = sanitize_hosted_capture_warnings(
             extraction_warnings, org_id=org.get("org_id"),
             session_id=session_id, ref=capture_error_ref)
+        if processing_pause:
+            # Only server-authored copy and a parsed ISO date reach this field.
+            extraction_warnings.append(_processing_pause_warning(*processing_pause))
         if _warning_ref and not capture_error_ref:
             capture_error_ref = _warning_ref
         # ⛔ #16026: `stats` gets the same treatment — the extractor folds a RAW
@@ -35020,6 +35099,8 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
                 "extracted": len(extracted), "points": extracted,
                 "surfaced": surfaced,
                 "extraction_mode": effective_mode,
+                **({"processing_pause_reason": processing_pause[0]}
+                   if processing_pause else {}),
                 # #2335 WI-2: customer error contract — curated headlines only on
                 # a hosted response. #16026: `diagnostics` stays PRESENT and is
                 # ALWAYS empty here — its raw strings are the leak (they ride the

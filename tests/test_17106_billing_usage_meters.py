@@ -68,7 +68,11 @@ def _client_for(monkeypatch, *, tier: str, capture_usage: dict, graph_reading):
     monkeypatch.setattr(metering, "get_ask_usage", lambda _oid: {})
     monkeypatch.setattr(metering, "get_embedding_usage", lambda _oid: {})
     monkeypatch.setattr(metering, "get_retrieval_usage", lambda _oid: {})
-    monkeypatch.setattr(metering, "get_capture_usage", lambda _oid: dict(capture_usage))
+    def read_capture(_oid, *, lifetime):
+        assert lifetime == (tier in ("free", "anon"))
+        return dict(capture_usage)
+
+    monkeypatch.setattr(metering, "get_capture_usage", read_capture)
     monkeypatch.setattr(ag, "read_dimension", lambda _dim, _oid, meter=None: graph_reading)
 
     ha.app.dependency_overrides[ha.get_current_org_session_ungated] = lambda: dict(org)
