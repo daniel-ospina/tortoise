@@ -13,7 +13,6 @@ from tortoise.connection_dispatch import (
     _content_tokens,
     _mentions_name,
     _sentence_tokens,
-    _split_clauses_with_tokens,
     _split_sentences,
     _states_containment,
     _tokenise,
@@ -48,12 +47,12 @@ def test_single_digit_values_are_retained_and_answers_differ() -> None:
 
 def test_thousands_separator_is_preserved_as_one_number() -> None:
     assert _tokenise("2,000 seats") == _tokenise("2000 seats") == ["2000", "seats"]
-    clauses = _split_clauses_with_tokens(
-        "Harbor contains 2,000 seats.", frozenset({"harbor", "2000", "seats"}))
-    assert clauses[0][1] == ("harbor", "contains", "2000", "seats")
-    assert len(_split_clauses_with_tokens(
-        "Unlike 2024, Harbor contains Quickstart.",
-        frozenset({"harbor", "quickstart"}))) == 2
+    assert _tokenise("Harbor contains 2,000 seats.") == [
+        "harbor", "contains", "2000", "seats"]
+    assert _states_containment(
+        {"points": [{"content": "Unlike 2024, Harbor contains Quickstart.",
+                     "about_entities": []}], "events": []},
+        {"items": set()}, "Quickstart", "Harbor") is None
 
 
 def test_cased_tokens_keep_a_one_character_name_distinct() -> None:
