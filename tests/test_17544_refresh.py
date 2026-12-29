@@ -658,6 +658,9 @@ def test_real_recovery_backoff_retirement_and_readback(monkeypatch):
         assert health["region_attempts"][claim] == attempt
         now += 100
     assert asyncio.run(ha._dream_recovery_sweep_pass())["passes"] == 0
+    before = asyncio.run(ha.dream_health(org))["region_attempts"]
+    ha._DREAM_RETRIES.clear()
+    assert asyncio.run(ha.dream_health(org))["region_attempts"] == before
     sdk = open_graph()
     try:
         assert not sdk._hydrate_dirty_roots()
@@ -670,10 +673,15 @@ def test_real_recovery_backoff_retirement_and_readback(monkeypatch):
     finally:
         sdk.close()
     assert asyncio.run(ha._dream_recovery_sweep_pass())["passes"] == 1
-    assert claim not in asyncio.run(ha.dream_health(org))["region_attempts"]
+    remaining = asyncio.run(ha.dream_health(org))["region_attempts"]
+    assert claim not in remaining
+    assert not set(f.operators["impl"][1:]).intersection(remaining)
     sdk = open_graph()
     try:
         assert not sdk._get_point(claim).get("stale_unresolved")
         assert _plain_confidence(sdk._get_point(claim))["confidence_freshness"] == "fresh"
+        persisted = sdk._get_proj().g.query(
+            "MATCH (n) WHERE n.stale_unresolved = true RETURN n.id").result_set
+        assert set(remaining) == {r[0] for r in persisted}
     finally:
         sdk.close()

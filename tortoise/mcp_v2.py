@@ -165,7 +165,7 @@ def _plain_confidence(row: Any) -> Any:
         out.setdefault("confidence_label", None)
         out.setdefault("contentiousness", _contentiousness(ep, None))
     measured = raw_mean is not None or ep.get("ep_state") == "measured"
-    pending = out.get("ep_dirty") or ep.get("ep_dirty") or out.get("stale_unresolved")
+    pending = any(data.get(flag) for data in (out, ep) for flag in ("ep_dirty", "stale_unresolved"))
     out["confidence_freshness"] = "fresh" if measured and not pending else "pending"
     out.pop("ep", None)
     out.pop("EP", None)

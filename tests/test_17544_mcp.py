@@ -23,6 +23,11 @@ def test_fresh_read_only_key(seeded, monkeypatch):
     _, results = door.call("tortoise_search", {"query": "A calibrated seeded claim for the confidence arm."})
     row = next(r for r in results["results"] if r["id"] == ids["calibrated"])
     assert row["confidence_freshness"] == "pending", row
+    graph.query("MATCH (p:Point {id:$id}) SET p.ep_dirty=null, p.stale_unresolved=true",
+                params={"id": ids["calibrated"]})
+    _, results = door.call("tortoise_search", {"query": "A calibrated seeded claim for the confidence arm."})
+    row = next(r for r in results["results"] if r["id"] == ids["calibrated"])
+    assert row["confidence_freshness"] == "pending", row
     writes = []
     query = type(graph).query
 

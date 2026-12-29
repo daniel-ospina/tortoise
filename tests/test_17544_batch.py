@@ -456,10 +456,11 @@ def test_derivation_fanout_counts_and_replays_all_targets(sdk):
     ({"type": "object", "name": "East", "objectKind": "market"},
      {"type": "object", "name": "East"}, "mutuallyExclusive"),
 ])
-def test_choice_uses_first_landing_properties(sdk, first, second, word):
+@pytest.mark.parametrize("first_ref", [{}, {"ref": "a"}])
+def test_choice_uses_first_landing_properties(sdk, first, second, word, first_ref):
     with pytest.raises(BundleValidationError):
         sdk.write_knowledge_batch({
-            "entities": [dict(first, ref="a"), dict(second, ref="b"),
+            "entities": [dict(first, **first_ref), dict(second, ref="b"),
                          {"ref": "c", "type": "object", "name": "Oak"}],
             "choice_sets": [{"source": "b", "word": word, "members": ["c"]}],
         })
@@ -507,3 +508,48 @@ def test_occurrence_key_cannot_alias_two_labels(sdk):
             "connections": [{"from": "c", "to": ["a", "b"], "relation": "wasDerivedFrom"}],
         })
     assert not _rows(sdk, "MATCH (n) WHERE n:Event OR n:Source OR n:Object RETURN n")
+
+
+@pytest.mark.parametrize("kind", ["event", "document"])
+def test_unreferenced_source_reserves_its_address(sdk, kind):
+    url = "https://example.org/resource"
+    occurrence = ({"eventKind": "decision"} if kind == "event" else {"documentKind": "report"})
+    link = ({"from": "oak", "to": "d", "relation": "wasDerivedFrom"} if kind == "event"
+            else {"from": "t", "to": "d", "relation": "references", "entity_label": "Document"})
+    with pytest.raises(BundleValidationError):
+        sdk.write_knowledge_batch({
+            "sources": [{"url": url, "sourceKind": "report"},
+                        {"ref": "t", "url": "https://example.org/other", "sourceKind": "report"}],
+            "entities": [{"ref": "d", "type": kind, "name": "Brief", "key": url, **occurrence},
+                         {"ref": "oak", "type": "object", "name": "Oak"}],
+            "connections": [link],
+        })
+    assert not _rows(sdk, "MATCH (n) WHERE n:Event OR n:Source OR n:Object RETURN n")
+
+
+@pytest.mark.parametrize("holder", ["object", "subject", "point"])
+@pytest.mark.parametrize("kind", ["event", "document"])
+def test_occurrence_key_cannot_shadow_graph_node(sdk, holder, kind):
+    seed = ({"points": [{"ref": "existing", "content": "Original claim."}]} if holder == "point"
+            else {"entities": [{"type": holder, "ref": "existing", "name": "Original"}]})
+    key = sdk.write_knowledge_batch(seed)["ids"]["refs"]["existing"]
+    occurrence = ({"eventKind": "decision"} if kind == "event" else {"documentKind": "report"})
+    before = _count(sdk, "MATCH (n) RETURN count(n)")
+    with pytest.raises(BundleValidationError):
+        sdk.write_knowledge_batch({
+            "entities": [{"ref": "d", "type": kind, "name": "Brief", "key": key, **occurrence},
+                         {"ref": "oak", "type": "object", "name": "Oak"}],
+            "connections": [{"from": "oak", "to": "d", "relation": "wasDerivedFrom"}],
+        })
+    assert _count(sdk, "MATCH (n) RETURN count(n)") == before
+    assert not _rows(sdk, "MATCH ()-[r:wasDerivedFrom]->() RETURN r")
+
+
+def test_unreferenced_point_reserves_its_id(sdk):
+    with pytest.raises(BundleValidationError):
+        sdk.write_knowledge_batch({
+            "points": [{"id": "shared", "content": "Unreferenced claim."}],
+            "entities": [{"type": "document", "name": "Brief", "key": "shared",
+                          "documentKind": "report"}],
+        })
+    assert not _rows(sdk, "MATCH (n) WHERE n:Point OR n:Source RETURN n")

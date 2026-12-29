@@ -47337,7 +47337,102 @@ class TortoiseSDK:
             params={"k": key, "cu": normalize_source_url(key)},
         ).result_set
 
-    def _check_refs(self, bundle: dict, violations: list[dict]) -> dict:
+    def _bundle_landings(self, bundle, positions, promotion_policy, violations):
+        """Replay physical identities in commit order. Refs name a landing,
+        never a separate node, even when the first writer had no ref.
+        """
+        from .choice_sets import NodeInfo, read_nodes
+        from .source_identity import normalize_source_url
+
+        proj = self._get_proj()
+        # Batch the structural writer's indexed address probes. Its final
+        # id-only dedup would hide collisions, so retain every matching label.
+        keys = set()
+        for item in bundle.get("entities") or []:
+            if isinstance(item, dict) and _item_type_text(item) in ("document", "event"):
+                raw = dict(_raw_items(item))
+                key = raw.get("key") or raw.get("eventId")
+                if isinstance(key, str) and key:
+                    keys.add(key)
+        existing = {}
+        if keys:
+            query = " UNION ALL ".join(
+                f"MATCH (n:{label}) WHERE n.{prop} IN $keys "
+                f"RETURN n.{prop} AS address, '{label}' AS carrier"
+                for label, prop in (*proj._RESOLVE_BRANCHES, ("Document", "id")))
+            for address, carrier in proj.g.query(query, params={"keys": sorted(keys)}).result_set:
+                existing.setdefault(address, set()).add(carrier)
+
+        nodes, addresses, refs = {}, {}, {}
+        for section in ("sources", "points", "entities"):
+            for i, item in enumerate(bundle.get(section) or []):
+                if not isinstance(item, dict):
+                    continue
+                item = dict(_raw_items(item))
+                ref = item.get("ref")
+                identity = positions.get((section, i), (section, i))
+                label = "Point" if section == "points" else "Source"
+                props = {}
+                aliases = []
+                kind = _item_type_text(item) if section == "entities" else None
+                if section == "sources":
+                    url = item.get("url")
+                    if not isinstance(url, str) or not url:
+                        continue
+                    canonical = normalize_source_url(url)
+                    identity = ("source", canonical)
+                    aliases = [url, canonical]
+                elif kind in ("object", "subject"):
+                    raw = {k: v for k, v in item.items() if k not in ("ref", "name", "type")}
+                    installed = (_advisory_installed_namespaces(self)
+                                 if _props_name_pack_kind(_door_relayed_props(kind, raw)) else None)
+                    label = _landing_entity_label(kind, raw, installed_namespaces=installed)
+                elif kind in ("event", "document"):
+                    label = "Event" if kind == "event" else "Document"
+                    key = item.get("key") or item.get("eventId")
+                    if isinstance(key, str) and key:
+                        # The structural writer resolves id, eventId and url
+                        # without a label. Reject ambiguous addresses up front.
+                        prior = addresses.get(key) or addresses.get(normalize_source_url(key))
+                        allowed = {"Source", "Document"} if kind == "document" else {"Event"}
+                        if ((prior and not allowed.intersection(prior.labels))
+                                or existing.get(key, set()) - allowed):
+                            violations.append({"section": section, "index": i,
+                                               "message": "ingest: ambiguous occurrence key"})
+                            continue
+                        identity = ("id", key)
+                        aliases = [key]
+                        if kind == "document":
+                            hits = self._bundle_document_rows(key)
+                            if hits:
+                                identity = ("id", hits[0][0])
+                                if not (hits[0][1] or {}).get("documentKind"):
+                                    label = "Source"
+                            elif prior and "Source" in prior.labels:
+                                identity = ("source", normalize_source_url(key))
+                if section != "sources":
+                    depth = _item_flatten_depth(item, section)
+                    props = {k: _item_prop_at_depth(item, k, depth)[1] for k in
+                             ("eventKind", "objectKind", "subjectKind", "pointKind", "status")}
+                    if section == "points" and promotion_policy == "gated":
+                        props["status"] = "draft"
+                if identity not in nodes:
+                    node_id = ref or f"@{section}[{i}]"
+                    stored = None
+                    if identity[0] == "id":
+                        node_id = identity[1]
+                        aliases.append(node_id)
+                        if bundle.get("choice_sets") and label not in ("Source", "Document"):
+                            stored = read_nodes(proj, [node_id]).get(node_id)
+                    nodes[identity] = stored or NodeInfo(node_id, (label,), props)
+                node = nodes[identity]
+                for address in aliases:
+                    addresses.setdefault(address, node)
+                if ref:
+                    refs[ref] = node
+        return refs
+
+    def _check_refs(self, bundle: dict, violations: list[dict], landings: dict) -> dict:
         """Check 3 (ref-table half) — duplicate refs across the whole bundle
         and node-id-shadowing rejection: a ref shaped like a real node id —
         a bare ULID OR a prefixed entity id (e.g. ``sub-<hex26>``, #1553) —
@@ -47350,34 +47445,6 @@ class TortoiseSDK:
         it here hard-rejected previously-valid refs whose digest is not a
         canonical id (``pr-<hex16>``) — an id no minter produces, and which
         therefore cannot shadow anything."""
-        occurrence_keys = {}
-        labels = {}
-        for i, item in enumerate(bundle.get("entities") or []):
-            if not isinstance(item, dict):
-                continue
-            kind = _item_type_text(item)
-            if kind in ("object", "subject"):
-                props = {k: v for k, v in _raw_items(item) if k not in ("ref", "name", "type")}
-                installed = (_advisory_installed_namespaces(self)
-                             if _props_name_pack_kind(_door_relayed_props(kind, props)) else None)
-                labels[i] = _landing_entity_label(kind, props, installed_namespaces=installed)
-            elif kind in ("event", "document"):
-                labels[i] = "Event" if kind == "event" else "Document"
-                key = item.get("key") or item.get("eventId")
-                if not isinstance(key, str) or not key:
-                    continue
-                rows = self._bundle_document_rows(key)
-                if kind == "document" and rows and not (rows[0][1] or {}).get("documentKind"):
-                    labels[i] = "Source"
-                # Derivation resolves an untyped id. Never admit two labels
-                # for the same key, including a carrier already on disk.
-                conflict = rows if kind == "event" else self._get_proj().g.query(
-                    "MATCH (e:Event) WHERE e.id = $k OR e.eventId = $k RETURN e.id LIMIT 1",
-                    params={"k": key}).result_set
-                if conflict or occurrence_keys.setdefault(key, kind) != kind:
-                    violations.append({"section": "entities", "index": i,
-                                       "message": "ingest: ambiguous Event/Document key"})
-
         seen: dict[str, str] = {}
         for section in ("sources", "points", "entities", "choice_sets"):
             for i, item in enumerate(bundle.get(section) or []):
@@ -47405,10 +47472,8 @@ class TortoiseSDK:
                                    f"the bundle",
                     })
                 else:
-                    seen[ref] = (labels.get(i, "")
-                                 if section == "entities" else
-                                 "ChoiceSet" if section == "choice_sets" else
-                                 "Source" if section == "sources" else "Point")
+                    seen[ref] = (landings[ref].labels[0] if ref in landings else
+                                 "ChoiceSet" if section == "choice_sets" else "")
 
         for i, conn in enumerate(bundle.get("connections") or []):
             if not isinstance(conn, dict):
@@ -47868,7 +47933,7 @@ class TortoiseSDK:
                 index, annotation, violations, field="mitigation.annotation")
 
     def _check_choice_sets(self, bundle: dict, violations: list[dict],
-                           point_landings: dict, promotion_policy: str,
+                           local: dict,
                            planned: dict, ref_labels: dict) -> None:
         """Check the choice writer's grammar before committing any bundle item."""
         from . import choice_sets as choices
@@ -47892,35 +47957,6 @@ class TortoiseSDK:
         proj = self._get_proj()
         sets = choices.fold_journal(choices.read_journal(proj))
         additions = {}
-        provisional = {}
-        local = {}
-        for section in ("points", "entities"):
-            for item in bundle.get(section) or []:
-                if not isinstance(item, dict) or not isinstance(item.get("ref"), str):
-                    continue
-                label = ("Point" if section == "points" else
-                         _ENTITY_ITEM_LABELS.get(_item_type_text(item)))
-                if label and label != "Source":
-                    props = {key: _item_prop_at_depth(item, key, _item_flatten_depth(item, section))[1]
-                             for key in ("eventKind", "objectKind", "subjectKind", "pointKind", "status")}
-                    label = ref_labels.get(item["ref"], label)
-                    ref = item["ref"]
-                    if section == "points" and promotion_policy == "gated":
-                        props["status"] = "draft"
-                    identity = point_landings.get(ref, ("local", ref))
-                    if label == "Event":
-                        key = item.get("key") or item.get("eventId")
-                        if isinstance(key, str) and key:
-                            identity = ("id", key)
-                    if identity[0] == "id":
-                        node_id = identity[1]
-                        stored = choices.read_nodes(proj, [node_id]).get(node_id)
-                    else:
-                        node_id = ref
-                        stored = None
-                    local[ref] = provisional.setdefault(
-                        identity, stored or choices.NodeInfo(node_id, (label,), props))
-
         planned = {frozenset(local[t].id if t in local else t for t in pair): mechanism
                    for pair, mechanism in planned.items()}
 
@@ -50928,6 +50964,7 @@ class TortoiseSDK:
         *,
         violations: list[dict] | None = None,
         _reserved_point_ids: dict[int, str] | None = None,
+        _positions: dict | None = None,
         _replay_through: int = -1,
         _key_replay: _PointKeyReplay | None = None,
     ) -> dict[str, tuple[str, str]]:
@@ -50944,6 +50981,8 @@ class TortoiseSDK:
         explicit-ID collision refusal, and reserved real ``ulid()`` mint IDs
         reused via ContextVar during Phase 2.
         """
+        if _positions is None:
+            _positions = {}
         if not names and _replay_through < 0:
             return {}
 
@@ -51907,6 +51946,7 @@ class TortoiseSDK:
                 if token is not None:
                     _apply_fold_update(token)
                     prior_writes.add(node_paraphrase[token][4])
+                    _positions["points", idx] = node_resolved[token]
                     if isinstance(ref, str) and ref and ref in names:
                         out[ref] = node_resolved[token]
                     continue
@@ -52117,6 +52157,7 @@ class TortoiseSDK:
                 _set_node_state(token, eligible_kind, stored_key_mint, ch, True)
 
             prior_writes.add(node_paraphrase[token][4])
+            _positions["points", idx] = node_resolved[token]
             if isinstance(ref, str) and ref and ref in names:
                 out[ref] = node_resolved[token]
 
@@ -52571,6 +52612,7 @@ class TortoiseSDK:
                                 ent_aliases[mint_tok] = _mint_al
                                 for _a in _mint_al:
                                     _alias_owners.setdefault(_a, set()).add(mint_tok)
+                    _positions["entities", _ent_idx] = mint_tok
                     if isinstance(_ref, str) and _ref and _ref in names:
                         out[_ref] = mint_tok
 
@@ -52659,6 +52701,7 @@ class TortoiseSDK:
                                 ent_phys_lookup_tok.setdefault(write_tok, lookup_tok)
                                 for _a in _merged_al:
                                     alias_owners.setdefault(_a, set()).add(write_tok)
+                    _positions["entities", ent_idx] = ent_token_resolved[write_tok]
                     if isinstance(ref, str) and ref and ref in names:
                         out[ref] = ent_token_resolved[write_tok]
                 elif len(holders) == 0:
@@ -52721,6 +52764,7 @@ class TortoiseSDK:
                           effective_routes: list[str] | None = None,
                           *,
                           key_replay: _PointKeyReplay,
+                          positions: dict,
                           _reserved_point_ids: dict[int, str] | None = None,
                           ) -> dict[str, tuple[str, str]]:
         """Check 7 — intra-bundle duplicate connections (§5.2.7).
@@ -52823,6 +52867,7 @@ class TortoiseSDK:
             _reserved_point_ids=_reserved_point_ids,
             _replay_through=replay_through,
             _key_replay=key_replay,
+            _positions=positions,
         )
 
         def _resolve(name: str) -> tuple[str, str]:
@@ -53137,7 +53182,7 @@ class TortoiseSDK:
             self._check_connection(
                 i, conn, violations,
                 effective_routes[i] if i < len(effective_routes) else None)
-        ref_labels = self._check_refs(bundle, violations)
+        positions = {}
         key_replay = _PointKeyReplay()
         duplicate_violations: list[dict] = []
         point_landings = self._check_duplicates(
@@ -53145,15 +53190,18 @@ class TortoiseSDK:
             duplicate_violations,
             effective_routes,
             key_replay=key_replay,
+            positions=positions,
             _reserved_point_ids=_reserved_point_ids,
         )
+        landings = self._bundle_landings(bundle, positions, promotion_policy, violations)
+        ref_labels = self._check_refs(bundle, violations, landings)
         self._check_endpoints(bundle, violations, effective_routes,
                               key_replay=key_replay)
         self._check_selected_in_targets(bundle, violations)
         violations.extend(duplicate_violations)
         planned = {}
         self._check_pair_mechanisms(bundle, violations, point_landings, planned)
-        self._check_choice_sets(bundle, violations, point_landings, promotion_policy, planned, ref_labels)
+        self._check_choice_sets(bundle, violations, landings, planned, ref_labels)
         self._check_gated_status(bundle, promotion_policy, violations)
         self._check_item_sanitize(bundle, violations)
         return violations
@@ -60772,10 +60820,11 @@ class TortoiseSDK:
                     "WITH n, (n.ep_dirty_at IS NULL OR $run_ep IS NULL "
                     "          OR n.ep_dirty_at <= $run_ep) AS retired_now "
                     "SET n.ep_dirty = CASE WHEN retired_now THEN null ELSE n.ep_dirty END, "
+                    "    n.ep_retry_attempts = CASE WHEN retired_now THEN $attempts ELSE n.ep_retry_attempts END, "
                     "    n.stale_unresolved = CASE WHEN retired_now THEN true ELSE n.stale_unresolved END, "
                     "    n.ep_dirty_at = CASE WHEN retired_now THEN null ELSE n.ep_dirty_at END "
                     "RETURN retired_now AS retired_now",
-                    params={"id": root, "run_ep": run_ep},
+                    params={"id": root, "run_ep": run_ep, "attempts": self.retry_attempt_cap + 1},
                 ).result_set)
         except Exception as exc:  # noqa: BLE001, RUF100 - fail safe, see docstring
             return "unknown", exc
@@ -60826,6 +60875,29 @@ class TortoiseSDK:
                 self._retry_attempts.pop(g, None)
                 self._retry_backoff_until.pop(g, None)
                 self._stale_unresolved.pop(g, None)
+
+    def _reconcile_region_attempts(self) -> None:
+        """Reconcile the shared retry cache with graph state, including cold starts."""
+        unresolved = {}
+        dirty = set()
+        for query in epistemic_label_queries(
+                "MATCH (n:{label}) WHERE n.stale_unresolved = true OR n.ep_dirty = true "
+                "RETURN n.id, n.ep_dirty, n.stale_unresolved, n.ep_retry_attempts"):
+            for root, pending, capped, attempts in self._get_proj().g.query(query).result_set:
+                if root is None:
+                    continue
+                if pending:
+                    dirty.add(root)
+                if capped:
+                    unresolved[root] = self._stale_unresolved.get(root) or {
+                        "attempts": attempts or self.retry_attempt_cap + 1,
+                        "backoff_state": "capped", "reason": "non_converged",
+                    }
+        for root in (self._retry_attempts.keys() | self._retry_backoff_until.keys()) - dirty:
+            self._retry_attempts.pop(root, None)
+            self._retry_backoff_until.pop(root, None)
+        self._stale_unresolved.clear()
+        self._stale_unresolved.update(unresolved)
 
     def _dream_health_check(self) -> dict:
         """Epic 903-C7 (#1245): the zero-output silent-death alarm +
@@ -60939,6 +61011,7 @@ class TortoiseSDK:
             alarm_reason = "coverage_unavailable"
         else:
             alarm_reason = "zero_coverage_with_backlog"
+        self._reconcile_region_attempts()
         state = self._dream_health_state()
         stale_backlog = sum(  # noqa: F841
             1 for _ in self._dirty_roots)  # non-empty check below
@@ -61581,6 +61654,7 @@ class TortoiseSDK:
             "WITH n, ($run_ep IS NULL OR n.ep_dirty_at <= $run_ep OR "
             "         (n.ep_dirty IS NULL AND n.stale_unresolved = true)) AS swept_now "
             "SET n.ep_dirty = CASE WHEN swept_now THEN null ELSE n.ep_dirty END, "
+            "    n.ep_retry_attempts = CASE WHEN swept_now THEN null ELSE n.ep_retry_attempts END, "
             "    n.stale_unresolved = CASE WHEN swept_now THEN null ELSE n.stale_unresolved END, "
             "    n.ep_dirty_at = CASE WHEN swept_now THEN null ELSE n.ep_dirty_at END "
             "RETURN collect(CASE WHEN swept_now THEN null ELSE n.id END) AS retained"
