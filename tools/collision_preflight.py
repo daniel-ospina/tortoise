@@ -3958,7 +3958,7 @@ class StaleHolder:
                 try:
                     info = os.lstat(sub)
                 except FileNotFoundError:
-                    if tag == "S":
+                    if tag in {"S", "s"}:
                         continue
                     return dirty
                 if mode == "120000" and stat.S_ISLNK(info.st_mode):
@@ -3989,8 +3989,11 @@ class StaleHolder:
                 raise ValueError("gitlink outside checkout")
             child = self._submodule_gitdir(sub)
             if child is None:
-                if os.path.lexists(sub) and (not os.path.isdir(sub) or os.listdir(sub)):
-                    raise ValueError("nonempty submodule without git metadata")
+                if os.path.lexists(sub):
+                    if not os.path.isdir(sub) or os.listdir(sub):
+                        raise ValueError("nonempty submodule without git metadata")
+                elif tag not in {"S", "s"}:
+                    return dirty
                 continue
             flags = os.O_RDONLY | os.O_DIRECTORY | getattr(os, "O_NOFOLLOW", 0)
             sfd = os.open(child, flags)

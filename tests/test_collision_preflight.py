@@ -6553,6 +6553,44 @@ class CollisionPreflightTest(unittest.TestCase):
                     self.assertEqual(subprocess.check_output(cmd, cwd=checkout), before)
                     _git(checkout, "update-index", "--no-" + flag, target.name)
 
+    def test_targeted_merge_sparse_file_with_both_flags(self):
+        name = "excluded/file"
+        (self.repo / "excluded").mkdir()
+        (self.repo / name).write_text("original")
+        _git(self.repo, "add", name)
+        _git(self.repo, "commit", "-qm", "add sparse path")
+        wt, _, _, scan = self._targeted_merge_scan()
+        _git(wt, "sparse-checkout", "set", "--cone", "included")
+        _git(wt, "update-index", "--assume-unchanged", name)
+        tags = ["git", "ls-files", "-v", "--", name]
+        self.assertFalse((wt / name).exists())
+        self.assertEqual(subprocess.check_output(tags, cwd=wt), b"s excluded/file\n")
+        scan(0)
+
+        # Sparse checkout clears skip-worktree when Git sees a present file.
+        _git(wt, "sparse-checkout", "disable")
+        (wt / name).write_text("modified")
+        _git(wt, "update-index", "--skip-worktree", name)
+        _git(wt, "update-index", "--assume-unchanged", name)
+        self.assertEqual(subprocess.check_output(tags, cwd=wt), b"s excluded/file\n")
+        scan(1)
+
+    def test_targeted_merge_missing_flagged_gitlinks(self):
+        wt, dep, inner, scan = self._nested_submodule_scan()
+        for parent, sub in ((dep, inner), (wt, dep)):
+            with self.subTest(submodule=sub.name):
+                _git(parent, "submodule", "deinit", "--", sub.name)
+                _git(parent, "update-index", "--assume-unchanged", sub.name)
+                sub.rmdir()
+                scan(1)
+                sub.mkdir()
+                scan(0)
+                sub.rmdir()
+                _git(parent, "update-index", "--skip-worktree", sub.name)
+                scan(0)
+                _git(parent, "update-index", "--no-assume-unchanged", sub.name)
+                scan(0)
+
     def test_targeted_merge_verifies_flagged_types_modes_and_link_targets(self):
         (self.repo / "link").symlink_to("seed.txt")
         _git(self.repo, "add", "link")
