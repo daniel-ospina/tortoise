@@ -2224,6 +2224,9 @@ def test_pi_unicode_jsonl_matches_live_hook(places, monkeypatch, text):
     ({"extraction_outcome": "unknown", "errors": ["timeout"]}, None),
     ({"confirmed": "unextracted"}, None),
     ({"extraction_mode": "replayed"}, None),
+    ({"extraction_mode": "deferred"}, {"extraction_mode": "deferred"}),
+    ({"extraction_mode": "processing-paused"},
+     {"extraction_mode": "processing-paused"}),
 ])
 def test_pi_drain_receipt_matches_extension(places, monkeypatch, body, expected):
     from tortoise import capture_spool as spool
@@ -2237,6 +2240,22 @@ def test_pi_drain_receipt_matches_extension(places, monkeypatch, body, expected)
     assert meta.get("backlog_receipt") == expected
     if expected:
         assert meta["backlog_key"] == meta["filed_key"]
+
+
+def test_pi_drain_records_a_storage_deferred_backlog_entry(places, monkeypatch):
+    from tortoise import capture_spool as spool
+
+    home, _ = places
+    _, snap, _ = _pi_spool(home, monkeypatch, None)
+    monkeypatch.setattr(main, "_session_post", lambda *_: lambda payload: spool.PostOutcome(
+        ok=True, status=200, body=_deferred_body(snap.session_id)))
+    main.main(["session", "drain"])
+    meta = spool.read_spool_meta(spool.spool_dir(), snap.session_id)
+    assert meta["backlog_receipt"] == {"extraction_mode": "deferred"}
+    assert meta["backlog_key"] == meta["filed_key"]
+    main.main(["sessions", "backlog"])
+    entry, = backlog.sessions()
+    assert (entry["session_id"], entry["reason"]) == (snap.session_id, "deferred")
 
 
 @pytest.mark.parametrize("change", ["turns", "destination", "warning"])

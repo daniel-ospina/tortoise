@@ -621,24 +621,36 @@ def test_17656_denied_capture_defers_provenance_and_v2_until_retry(
     assert calls == [sid]
 
 
+@pytest.mark.parametrize("case", ["v2", "m2", "carrier-refused"])
 def test_17656_store_only_denied_retry_mints_provenance(
-        monkeypatch, tmp_path, force_sparse_tfidf):
+        monkeypatch, tmp_path, force_sparse_tfidf, case):
     """A store-only capture denied at the hard stop writes no provenance; its
-    admitted retry must still mint the session Event and Source."""
+    admitted retry must still mint the session Event and Source, and a later
+    replay must not mint a second one."""
     from tortoise import hosted_api as ha
 
-    sid = "s-store-deferred"
+    if case == "m2":
+        monkeypatch.setenv("TORTOISE_SESSION_EXTRACTOR", "m2")
+    sid = f"s-store-deferred-{case}"
     monkeypatch.setattr(ha, "_llm_provider_available", lambda: False)
-    denied = _drive_door(monkeypatch, tmp_path, session_id=sid, record_tenant=True)
+    seam = None
+    if case == "carrier-refused":
+        class _RefuseSessionSeam(_RecordSeam):
+            def __call__(self, record, **kwargs):
+                if record.get("type") == "SessionRecorded":
+                    return None
+                self.records.append(record)
+                return self.outcome
+        seam = _RefuseSessionSeam(_APPLIED)
+    denied = _drive_door(monkeypatch, tmp_path, session_id=sid,
+                         record_tenant=True, seam=seam)
     graph = denied.sdk._get_proj().g
 
     def count(label):
         return graph.ro_query(f"MATCH (n:{label}) RETURN count(n)").result_set[0][0]
 
-    assert _redactions_in_graph(denied.sdk, sid) == "no-session"
     assert denied.receipt["extraction_mode"] == "no-provider"
     assert [count(label) for label in ("Event", "Source")] == [0, 0]
-    assert (denied.receipt["status"], count("Session")) == ("ok", 0)
 
     retry = _drive_door(monkeypatch, tmp_path, session_id=sid, record_tenant=True,
                         used=1, instance=denied.sdk, seam=denied.seam)
@@ -647,6 +659,12 @@ def test_17656_store_only_denied_retry_mints_provenance(
         "MATCH (e:Event {eventKind:'sessionCaptured'}) RETURN count(e)"
     ).result_set == [[1]]
     assert count("Source") == 1
+
+    _drive_door(monkeypatch, tmp_path, session_id=sid, record_tenant=True,
+                used=1, instance=denied.sdk, seam=denied.seam)
+    assert graph.ro_query(
+        "MATCH (e:Event {eventKind:'sessionCaptured'}) RETURN count(e)"
+    ).result_set == [[1]]
 
 
 def test_17656_deferred_m2_has_not_yet_attempted_extraction(

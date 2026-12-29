@@ -33586,11 +33586,16 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
     # happen.
     _capture_mint_failed = False
     _session_source_linked = False
-    # A store-only capture denied at the hard stop wrote no provenance, so its
-    # admitted retry (no graph Session yet) must still mint the Event and Source;
-    # a replay over a resident Session must not.
+    # A store-only capture denied at the hard stop returns before the mint, so
+    # its admitted retry mints when the deterministic Event is still absent
+    # (a replay over an existing capture must not).
+    provenance_present = True
+    if session_existed and store_only:
+        provenance_present = await _run_off_loop(
+            _CAPTURE_WRITE_EXECUTOR, _capture_provenance_present, sdk, session_id)
     if (not session_existed
-            or (retry_failed_capture and (not store_only or not graph_resident))):
+            or (retry_failed_capture and not store_only)
+            or (store_only and not provenance_present)):
         try:
             # ⛔ #10893 (SECOND cycle) — OFF THE EVENT LOOP, and this is the
             # measured leg, not a precaution. `_create_event` is a SYNCHRONOUS
@@ -56925,6 +56930,19 @@ def _capture_extract_enabled(org: dict, state: dict) -> bool:
     worker; this helper is also reached ON the loop, so it may not.)
     """
     return bool(state.get("capture_extract", True))
+
+
+def _capture_provenance_present(sdk, session_id: str) -> bool:
+    """Whether the session's deterministic sessionCaptured Event exists.
+
+    A denied store-only capture returns before the mint, so its admitted retry
+    must mint even if a refused record carrier already put the Session in the
+    graph. The Event id is deterministic, so this read is its one witness.
+    """
+    rows = sdk._get_proj().g.ro_query(
+        "MATCH (e:Event {eventId:$eid}) RETURN count(e)",
+        params={"eid": _session_capture_event_id(session_id)}).result_set
+    return bool(rows and rows[0] and rows[0][0])
 
 
 def _store_only_lane(no_provider: bool, extract_enabled: bool) -> str:

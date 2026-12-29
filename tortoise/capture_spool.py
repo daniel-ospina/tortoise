@@ -6958,7 +6958,9 @@ def _remember_pi_receipt(fresh: dict, body: dict, posted_key: str) -> None:
     during a POST. Only this write can associate a response with its turns.
     """
     mode = body.get("extraction_mode")
-    if body.get("errors") or mode in ("no-provider", "extraction-disabled", "error", "empty"):
+    if body.get("errors") or mode in (
+            "no-provider", "extraction-disabled", "processing-paused",
+            "deferred", "error", "empty"):
         receipt = {}
         if isinstance(mode, str):
             receipt["extraction_mode"] = mode
