@@ -119,7 +119,7 @@ def test_enabled_loads_full_config(monkeypatch):
     assert cfg.watcher_poll_seconds == 300
     assert cfg.simulate_enabled is True
     assert cfg.retention_hourly == 24
-    assert cfg.size_guard_max_nodes == 100_000
+    assert cfg.size_guard_max_bytes == 0
 
 
 def test_team_sweep_enabled_flag_default_false(monkeypatch):

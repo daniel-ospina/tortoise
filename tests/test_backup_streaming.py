@@ -202,3 +202,112 @@ def test_v2_chunk_nonces_are_unique_per_chunk_index(monkeypatch):
     hb.encrypt_backup_stream(io.BytesIO(b"x" * 40), out, key=_KEY, chunk_size=8)
     assert len(nonces) == 5
     assert len(set(nonces)) == 5
+
+
+class _GeneratedGraph:
+    def __init__(self, count):
+        self.count = count
+        self.edges = count // 10
+        self.pages = []
+
+        class Property(str):
+            live = 0
+
+            def __new__(cls, value):
+                cls.live += 1
+                return super().__new__(cls, value)
+
+            def __del__(self):
+                type(self).live -= 1
+
+        self.property = Property
+
+    def query(self, query, params=None):
+        from types import SimpleNamespace
+
+        if query == hb._COUNT_DATA_NODES_QUERY:
+            rows = [[self.count]]
+        elif query == hb._COUNT_ALL_EDGES_QUERY:
+            rows = [[self.edges]]
+        elif query == hb._NODE_EXISTS_QUERY:
+            rows = [[0]]
+        elif query in (hb._DUMP_NODE_PAGE_QUERY, hb._DUMP_EDGE_PAGE_QUERY):
+            # The previous page can still be live as the next query begins.
+            assert self.property.live <= 1002
+            start, batch = params["cursor"], params["batch"]
+            assert 0 < batch <= 1000
+            nodes = query == hb._DUMP_NODE_PAGE_QUERY
+            self.pages.append((nodes, start))
+            ids = range(start, min(start + batch, self.count if nodes else self.edges))
+            if nodes:
+                rows = [[i, ["Point"], {"id": self.property(i)}] for i in ids]
+            else:
+                rows = [[i, i + 1, "IMPL", {"value": self.property(i)}, i] for i in ids]
+        elif "GraphEventMeta" in query:
+            rows = []
+        else:
+            raise AssertionError(query)
+        return SimpleNamespace(result_set=rows)
+
+
+def test_large_graph_streams_through_verified_storage(tmp_path, monkeypatch):
+    import gzip
+    import shutil
+    from types import SimpleNamespace
+
+    class DiskStore(hb.MemoryStorage):
+        def upload_file(self, key, path, content_type=None):
+            shutil.copyfile(path, tmp_path / "dump.enc")
+            self._objects[key] = b""
+
+        def download_to_file(self, key, path):
+            shutil.copyfile(tmp_path / "dump.enc", path)
+
+        def download(self, key):
+            assert not key.endswith("dump.enc")
+            return super().download(key)
+
+        def upload(self, key, data, content_type=None):
+            assert not key.endswith("dump.enc")
+            super().upload(key, data, content_type)
+
+    graph = _GeneratedGraph(250_001)
+    monkeypatch.setattr(hb, "_stamp_backup_latest", lambda *args: None)
+    monkeypatch.setattr(hb, "_BACKUP_CHUNK_SIZE", 65536)
+    store = DiskStore()
+    result = hb.create_backup(SimpleNamespace(g=graph), None, store, org_id="large", key=_KEY)
+    assert result["node_count"] == graph.count
+    assert result["edge_count"] == graph.edges
+    assert (True, 250_000) in graph.pages
+    assert (False, 24_000) in graph.pages
+    assert result["coverage"]["state"] == "verified"
+    hb.decrypt_backup_stream_with_rotation(tmp_path / "dump.enc", tmp_path / "dump.gz", key=_KEY)
+
+    with (tmp_path / "dump.gz").open("rb") as stream:
+        assert stream.read(len(hb._GRAPH_GZIP)) == hb._GRAPH_GZIP
+        with gzip.GzipFile(fileobj=stream) as restored:
+            # Count every record without decoding a graph-sized JSON array in CI.
+            nodes = edges = 0
+            node_tail = edge_tail = b""
+            while chunk := restored.read(65536):
+                node_data, edge_data = node_tail + chunk, edge_tail + chunk
+                nodes += node_data.count(b'"dump_id":')
+                edges += edge_data.count(b'"src":')
+                node_tail, edge_tail = node_data[-9:], edge_data[-5:]
+            assert (nodes, edges) == (graph.count, graph.edges)
+
+
+def test_graph_staging_refuses_exhaustion_before_upload(monkeypatch):
+    from types import SimpleNamespace
+
+    graph = _GeneratedGraph(20)
+    store = hb.MemoryStorage()
+    proj = SimpleNamespace(g=graph)
+    with pytest.raises(hb.BackupSizeExceeded, match="byte budget"):
+        hb.create_backup(proj, None, store, org_id="small", key=_KEY, max_bytes=500)
+    assert graph.pages and store.list("") == []
+    free = iter([1 << 30, 0])
+    monkeypatch.setattr(hb.shutil, "disk_usage", lambda path: SimpleNamespace(free=next(free)))
+    with pytest.raises(hb.BackupSizeExceeded, match="disk space"):
+        hb.create_backup(proj, None, store, org_id="small", key=_KEY)
+    assert store.list("") == []

@@ -50,6 +50,8 @@ from __future__ import annotations
 
 import base64
 import contextlib
+import errno
+import gzip
 import hashlib
 import json
 import logging
@@ -57,12 +59,16 @@ import math
 import os
 import re
 import secrets
+import shutil
+import sqlite3
 import struct
+import tempfile
 import threading
 import time
 from collections.abc import Iterable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any, Callable, Protocol  # noqa: UP035
 
 from tortoise.backup_ledger import (
@@ -72,6 +78,7 @@ from tortoise.backup_ledger import (
     BackupVerificationError,
     LedgerObject,
     build_ledger,
+    object_digest,
     serialize_ledger,
     verify_ledger,
 )
@@ -360,7 +367,10 @@ def decrypt_backup(blob: bytes, key: bytes | None = None) -> bytes:
     if blob.startswith(_STREAM_MAGIC):
         out = BytesIO()
         decrypt_backup_stream(BytesIO(blob), out, key=key)
-        return out.getvalue()
+        data = out.getvalue()
+        if data.startswith(_GRAPH_GZIP):
+            return gzip.decompress(data[len(_GRAPH_GZIP) :])
+        return data
     key = key or _get_backup_key()
     if not blob.startswith(_MAGIC) or len(blob) < len(_MAGIC) + _NONCE_LEN + 1:
         raise ValueError("Not a tortoise backup blob (bad magic or truncated payload)")
@@ -391,6 +401,9 @@ def decrypt_backup(blob: bytes, key: bytes | None = None) -> bytes:
 # restoring a partial dump. The chunk size is in the header so a reader never
 # has to guess the writer's chunk boundaries.
 
+# Authenticated inside TB2, so a reader never infers compression from a
+# manifest field or a generic gzip signature (record dumps are binary).
+_GRAPH_GZIP = b"tortoise-graph-gzip-v1\x00"
 _STREAM_MAGIC = b"TB2"
 _STREAM_AAD_PREFIX = b"tortoise-backup-stream-v1:"
 _STREAM_HEADER = struct.Struct(">3sI12s")
@@ -784,8 +797,12 @@ def _paged_rows(g, query: str, key_index: int, *, batch: int | None = None):
         ).result_set
         if not rows:
             return
-        yield from rows
-        cursor = int(rows[-1][key_index]) + 1
+        for row in rows:
+            current = int(row[key_index])
+            if current < cursor:
+                raise ValueError("Graph backup page did not advance in ID order")
+            cursor = current + 1
+            yield row
         if len(rows) < batch:
             return
 
@@ -794,17 +811,7 @@ def _independent_counts(g) -> tuple[int, int]:
     """The STORE's own data-node and edge counts — server-side aggregates (one
     row each), so they are immune to RESULTSET_SIZE. This is the reference a dump
     must not fall short of; the dump's own ``len(nodes)`` never is (#4515)."""
-    from tortoise.hosted_api import (
-        _EXPORT_SKIP_LABELS,
-        _EXPORT_SKIP_META_KEYS,
-    )
-    nodes = int(g.query(
-        _COUNT_DATA_NODES_QUERY,
-        params={
-            "skip_labels": sorted(str(l) for l in _EXPORT_SKIP_LABELS),  # noqa: E741
-            "meta_keys": sorted(str(k) for k in _EXPORT_SKIP_META_KEYS),
-        },
-    ).result_set[0][0])
+    nodes = _data_node_count(g)
     edges = int(g.query(_COUNT_ALL_EDGES_QUERY).result_set[0][0])
     return nodes, edges
 
@@ -889,22 +896,44 @@ def dump_graph(g, graph_name: str | None = None) -> dict:
     not a runtime marker, and a restore that loses it re-issues a colliding
     ``seq``. Absent when the graph has no counter node yet.
     """
+    nodes, edges = [], []
+    with contextlib.closing(sqlite3.connect("")) as index:
+        meta = _read_graph(g, graph_name, index, nodes.append, edges.append)
+    return {**meta, "nodes": nodes, "edges": edges}
+
+
+class BackupSizeExceeded(RuntimeError):
+    """Local staging space or the operator's byte budget was exhausted."""
+
+
+def _check_space(directory: Path, required: int = 0) -> None:
+    # Leave headroom for other users of the temporary filesystem.
+    if shutil.disk_usage(directory).free < required + (64 << 20):
+        raise BackupSizeExceeded("insufficient temporary disk space for graph backup")
+
+
+def _read_graph(g, graph_name, index, emit_node, emit_edge, *, directory=None) -> dict:
+    """Share reconciliation and completeness checks across both dump sinks."""
     from tortoise.hosted_api import _is_export_skip_node
 
-    nodes: list[dict] = []
-    nodes_by_id: dict[int, dict] = {}
-    skipped_ids: set[int] = set()
+    # Only the current query page lives in Python. NULL denotes an endpoint
+    # awaiting reconciliation, 0 a skipped marker, and 1 an exported node.
+    index.execute("CREATE TABLE ids (id INTEGER PRIMARY KEY, included INTEGER)")
+    index.execute("CREATE TABLE edges (src INTEGER, dst INTEGER, body TEXT)")
+    node_count = excluded = read_edges = edge_count = 0
 
     def _collect(internal_id, labels, props) -> None:
-        labels_list = [str(l) for l in (labels or [])]  # noqa: E741
-        props_dict = dict(props or {})
-        nid = int(internal_id)
-        if _is_export_skip_node(labels_list, props_dict):
-            skipped_ids.add(nid)
-            return
-        node = _dump_node(nid, labels_list, props_dict)
-        nodes.append(node)
-        nodes_by_id[nid] = node
+        nonlocal node_count, excluded
+        node = _dump_node(internal_id, labels, props)
+        include = not _is_export_skip_node(node["labels"], node["props"])
+        index.execute("INSERT OR REPLACE INTO ids VALUES (?, ?)", (node["dump_id"], include))
+        if include:
+            emit_node(node)
+            node_count += 1
+        else:
+            excluded += 1
+        if directory and (node_count + excluded) % _DUMP_PAGE_SIZE == 0:
+            _check_space(directory)
 
     # #5062: the store's independent counts, read BEFORE the content pages —
     # the floor this read must meet. Re-read after, and use the looser bound so
@@ -938,39 +967,37 @@ def dump_graph(g, graph_name: str | None = None) -> dict:
     for internal_id, labels, props in node_rows:
         _collect(internal_id, labels, props)
 
-    raw_edges: list[tuple[int, int, str, dict]] = []
-    pending: set[int] = set()
     for src, dst, rtype, props, _rid in _paged_rows(g, _DUMP_EDGE_PAGE_QUERY, 4):
         s, d = int(src), int(dst)
-        raw_edges.append((s, d, str(rtype), dict(props or {})))
-        for endpoint in (s, d):
-            if endpoint not in nodes_by_id and endpoint not in skipped_ids:
-                pending.add(endpoint)
+        index.executemany("INSERT OR IGNORE INTO ids(id) VALUES (?)", [(s,), (d,)])
+        index.execute(
+            "INSERT INTO edges VALUES (?, ?, ?)",
+            (s, d, json.dumps([str(rtype), dict(props or {})])),
+        )
+        read_edges += 1
+        if directory and read_edges % _DUMP_PAGE_SIZE == 0:
+            _check_space(directory)
 
-    # Reconcile every endpoint that the node read did not see and that the
-    # skip predicate did not omit: it exists NOW (an edge cannot exist
-    # without its endpoints), it was created during the read window, and it
-    # is real content — export it instead of losing its edges. Chunked: the
-    # falkordb client inlines list params into the query header, so an
-    # unbounded IN-list is the same header-size hazard `_EMBED_BATCH` exists
-    # for.
-    ordered_pending = sorted(pending)
-    for i in range(0, len(ordered_pending), _EMBED_BATCH):
-        chunk = ordered_pending[i:i + _EMBED_BATCH]
+    # Finish the edge read before reconciling, including endpoints created
+    # during later pages. Never build a graph-sized set of missing IDs.
+    cursor = 0
+    while chunk := [
+        row[0]
+        for row in index.execute(
+            "SELECT id FROM ids WHERE id >= ? AND included IS NULL ORDER BY id LIMIT ?",
+            (cursor, _EMBED_BATCH),
+        )
+    ]:
+        cursor = chunk[-1] + 1
+        unresolved = set(chunk)
         for internal_id, labels, props in g.query(
             "MATCH (n) WHERE id(n) IN $ids RETURN id(n), labels(n), properties(n)",
             params={"ids": chunk},
         ).result_set:
-            if int(internal_id) not in nodes_by_id:
+            if int(internal_id) in unresolved:
                 _collect(internal_id, labels, props)
+                unresolved.remove(int(internal_id))
 
-    unresolved = {
-        endpoint
-        for s, d, _t, _p in raw_edges
-        for endpoint in (s, d)
-        if endpoint not in nodes_by_id and endpoint not in skipped_ids
-    }
-    if unresolved:
         # Still unresolved AFTER a reconcile that asked for them by id. Two
         # readings, and they must not be conflated:
         #   * the node is LIVE but the read did not return it (a truncated
@@ -991,16 +1018,23 @@ def dump_graph(g, graph_name: str | None = None) -> dict:
                 "the backup (a torn read must never look green)."
             )
 
-    edges: list[dict] = []
-    dropped_skipped = 0
-    dropped_stale = 0
-    for s, d, rtype, props in raw_edges:
-        if s in nodes_by_id and d in nodes_by_id:
-            edges.append({"src": s, "dst": d, "type": rtype, "props": props})
-        elif s in skipped_ids or d in skipped_ids:
+    dropped_skipped = dropped_stale = 0
+    for s, d, body, src_ok, dst_ok in index.execute(
+        "SELECT e.src, e.dst, e.body, a.included, b.included FROM edges e "
+        "JOIN ids a ON a.id = e.src JOIN ids b ON b.id = e.dst ORDER BY e.rowid"
+    ):
+        if src_ok and dst_ok:
+            rtype, props = json.loads(body)
+            emit_edge({"src": s, "dst": d, "type": rtype, "props": props})
+            edge_count += 1
+            if directory and edge_count % _DUMP_PAGE_SIZE == 0:
+                _check_space(directory)
+        elif src_ok == 0 or dst_ok == 0:
             dropped_skipped += 1
         else:
-            dropped_stale += 1  # endpoint probed ABSENT (stale edge)
+            dropped_stale += 1
+    if edge_count + dropped_skipped + dropped_stale != read_edges:
+        raise ValueError("Incomplete graph backup edge index")
     if dropped_skipped or dropped_stale:
         # Non-silent: the drop is logged AND persisted in the dump/manifest
         # (the manifest is plaintext, the dump is encrypted — an operator
@@ -1010,8 +1044,11 @@ def dump_graph(g, graph_name: str | None = None) -> dict:
             "bookkeeping nodes and %d stale edge(s) whose endpoint was "
             "confirmed absent (deleted mid-read) — dump stays internally "
             "consistent (node_count=%d, edge_count=%d)",
-            graph_name, dropped_skipped, dropped_stale,
-            len(nodes), len(edges),
+            graph_name,
+            dropped_skipped,
+            dropped_stale,
+            node_count,
+            edge_count,
         )
     # ── #5062 totality: the read is complete or it FAILS. Comparing the paged
     # read against the store's own aggregate count is what makes an unpaged
@@ -1021,7 +1058,7 @@ def dump_graph(g, graph_name: str | None = None) -> dict:
     source_count_end = _independent_counts(g)
     source_node_count = min(source_count_start[0], source_count_end[0])
     source_edge_count = min(source_count_start[1], source_count_end[1])
-    if nodes_skipped_as_empty and len(nodes) < source_count_end[0]:
+    if nodes_skipped_as_empty and node_count < source_count_end[0]:
         # The probe found no node, and the dump collected FEWER data nodes than
         # the store NOW holds: a writer created the graph's first node(s) inside
         # the read window and they were not all captured. `min(start, end)` below
@@ -1043,7 +1080,7 @@ def dump_graph(g, graph_name: str | None = None) -> dict:
         # Two limits are deliberate. (1) This compares CARDINALITY, not
         # membership, so an interleaving that deletes as well as creates can still
         # slip through (recover A+B, the writer deletes B and adds isolated C, end
-        # count 2 == len(nodes) 2). Closing that needs an id-SET comparison — a
+        # count 2 == node_count 2). Closing that needs an id-SET comparison — a
         # second full node read — and it is the same accepted limitation as the
         # ``min(start, end)`` bound on the guard below, so it is named rather than
         # paid for. (2) It compares against the END count with no ``min(start,
@@ -1052,24 +1089,24 @@ def dump_graph(g, graph_name: str | None = None) -> dict:
         # because in THIS branch every node is a creation and the two cannot be
         # told apart. ``nodes`` and ``source_count_end[0]`` are the same
         # population (both apply the export-skip predicate), and a node captured
-        # then deleted mid-read only makes ``len(nodes)`` larger, which cannot
+        # then deleted mid-read only makes ``node_count`` larger, which cannot
         # trip this.
         raise ValueError(
             f"dump_graph({graph_name}): the graph held no nodes when the read "
             f"began but holds {source_count_end[0]} now, and this dump captured "
-            f"{len(nodes)} of them — refusing to write a partial dump for a "
+            f"{node_count} of them — refusing to write a partial dump for a "
             "graph that gained content mid-read (a torn read must never look "
             "green)."
         )
-    if len(nodes) < source_node_count:
+    if node_count < source_node_count:
         raise ValueError(
-            f"dump_graph({graph_name}): exported {len(nodes)} data nodes but the "
+            f"dump_graph({graph_name}): exported {node_count} data nodes but the "
             f"graph holds {source_node_count} — the read was TRUNCATED "
             "(RESULTSET_SIZE) or torn. Refusing to write a silently partial dump."
         )
-    if len(raw_edges) < source_edge_count:
+    if read_edges < source_edge_count:
         raise ValueError(
-            f"dump_graph({graph_name}): exported {len(raw_edges)} edges but the "
+            f"dump_graph({graph_name}): exported {read_edges} edges but the "
             f"graph holds {source_edge_count} — the read was TRUNCATED or torn. "
             "Refusing to write a silently partial dump."
         )
@@ -1090,8 +1127,8 @@ def dump_graph(g, graph_name: str | None = None) -> dict:
         "graph_name": graph_name,
         # node_count/edge_count are counted over the SAME node set — every
         # edge has both endpoints in ``nodes`` (#3895).
-        "node_count": len(nodes),
-        "edge_count": len(edges),
+        "node_count": node_count,
+        "edge_count": edge_count,
         # #5062: the STORE's own counts for the same read, so the ledger can
         # prove the artifact is not short of the source. The dump's own counts
         # above are never the reference for whether the dump is complete.
@@ -1100,13 +1137,11 @@ def dump_graph(g, graph_name: str | None = None) -> dict:
         # The RAW edge rows read (before the #3895 export-skip filter). The
         # manifest's edge_count is the RESTORABLE edge count, legitimately
         # below this when skip-node-incident edges are dropped and counted.
-        "read_edge_count": len(raw_edges),
+        "read_edge_count": read_edges,
         # Audit trail for the exclusions (never silent).
-        "excluded_node_count": len(skipped_ids),
+        "excluded_node_count": excluded,
         "skipped_edge_count": dropped_skipped,
         "unresolved_edge_count": dropped_stale,
-        "nodes": nodes,
-        "edges": edges,
         # #3902: the event-log counter, read OUTSIDE the node set above.
         **event_meta,
     }
@@ -1931,15 +1966,15 @@ def restore_graph(g, dump: dict, *, allow_dangling_edges: bool = False,
                 params={"rows": chunk},
             )
 
-    # Which dump endpoints actually materialized? Computed structurally (one
-    # query) instead of one probe-MATCH per edge — a 10k-edge dump would
-    # otherwise pay 10k round-trips.
-    present_ids = {
-        int(row[0]) for row in g.query(
-            f"MATCH (n) WHERE n.{_DUMP_ID_PROP} IS NOT NULL "
-            f"RETURN n.{_DUMP_ID_PROP}"
-        ).result_set
-    }
+    # An unpaged bridge read would mistake every endpoint beyond the server
+    # result cap for a dangling edge, including on legacy salvage restores.
+    bridge_query = (
+        f"MATCH (n) WHERE id(n) >= $cursor AND n.{_DUMP_ID_PROP} IS NOT NULL "
+        f"RETURN id(n), n.{_DUMP_ID_PROP} ORDER BY id(n) LIMIT $batch"
+    )
+    present_ids = {int(row[1]) for row in _paged_rows(g, bridge_query, 0)} if node_rows else set()
+    if len(present_ids) != len(node_rows):
+        raise ValueError("Incomplete or duplicate restore bridge IDs")
 
     def _linkable(row: tuple[int, int, str, dict]) -> bool:
         return row[0] in present_ids and row[1] in present_ids
@@ -2048,19 +2083,8 @@ def restore_graph(g, dump: dict, *, allow_dangling_edges: bool = False,
     # is export-skip state — it is excluded from the node count below.
     _restore_event_meta(g, dump.get("event_meta"))
 
-    # ACTUAL node count from the graph (not the dump bookkeeping) — the
-    # verification gate must compare real graph state, mirroring the edge check.
-    # #1625: count non-skip nodes by applying the SAME predicate as the dump
-    # (_is_export_skip_node) so the two sides can never drift again (the
-    # earlier label/cypher query missed TeamMeta — a pre-fix org backup's
-    # TeamMeta node made actual = expected + 1 → RestoreVerificationError).
-    # The dst projection's open re-creates the FTS Meta markers, which the
-    # dump excludes; calibration_milestone is data and IS counted.
-    actual_nodes = 0
-    for row in g.query("MATCH (n) RETURN labels(n), properties(n)").result_set:
-        labels = [str(l) for l in (row[0] or [])]  # noqa: E741
-        if not _is_export_skip_node(labels, dict(row[1] or {})):
-            actual_nodes += 1
+    # A row per node would truncate at RESULTSET_SIZE on large restores.
+    actual_nodes = _data_node_count(g)
     result = {"nodes": int(actual_nodes), "edges": int(created_edges)}
     if unlinkable:
         # Only reachable with allow_dangling_edges=True — the strict path
@@ -2464,7 +2488,7 @@ class MemoryStorage:
     def upload_file(self, key: str, path: str | os.PathLike[str],
                     content_type: str | None = None) -> None:
         with open(path, "rb") as fh:
-            self._objects[key] = fh.read()
+            self.upload(key, fh.read(), content_type)
 
     def download_to_file(self, key: str, path: str | os.PathLike[str]) -> None:
         with open(path, "wb") as fh:
@@ -2774,6 +2798,16 @@ def verify_bucket_lock(
     }
 
 
+def _copy_dump(storage, target, src: str, dst: str) -> str:
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "dump.enc"
+        storage_download_to_path(storage, src, path)
+        with path.open("rb") as data:
+            digest = hashlib.file_digest(data, "sha256").hexdigest()
+        storage_upload_from_path(target, dst, path)
+        return digest
+
+
 def mirror_backup(storage, mirror, backup_id: str) -> dict:
     """Copy one ACCEPTED backup from ``storage`` to the second-region ``mirror``
     store and read-back verify the ciphertext against the manifest sha256
@@ -2793,13 +2827,12 @@ def mirror_backup(storage, mirror, backup_id: str) -> dict:
     dump_key = f"backups/{backup_id}/dump.enc"
     manifest_key = f"backups/{backup_id}/manifest.json"
     ledger_key = f"backups/{backup_id}/{LEDGER_SUFFIX}"
-    blob = storage.download(dump_key)
     manifest_raw = storage.download(manifest_key)
     try:
         sha = str((json.loads(manifest_raw) or {}).get("sha256") or "")
     except ValueError:
         sha = ""
-    mirror.upload(dump_key, blob)
+    _copy_dump(storage, mirror, dump_key, dump_key)
     mirror.upload(manifest_key, manifest_raw, content_type="application/json")
     mirrored = [dump_key, manifest_key]
     try:
@@ -2818,7 +2851,7 @@ def mirror_backup(storage, mirror, backup_id: str) -> dict:
         raise RuntimeError(
             f"mirror verify impossible for {backup_id}: manifest sha256 missing"
         )
-    if hashlib.sha256(mirror.download(dump_key)).hexdigest() != sha:
+    if object_digest(mirror, dump_key)[1] != sha:
         raise RuntimeError(
             f"mirror verification failed for {backup_id}: mirrored dump.enc "
             "sha256 mismatch"
@@ -2960,6 +2993,60 @@ def _stamp_backup_restored(source, org_id: str, ts: str | None = None) -> None:
         )
 
 
+def _stage_graph(g, graph_name, directory: Path, key, max_bytes: int) -> tuple[dict, dict]:
+    """Write one logical JSON document, then seal it before any upload."""
+    _check_space(directory)
+    archive = directory / "graph.gz"
+    with (
+        contextlib.closing(sqlite3.connect(directory / "index")) as index,
+        archive.open("wb") as raw,
+    ):
+        raw.write(_GRAPH_GZIP)
+        with gzip.GzipFile(fileobj=raw, mode="wb", compresslevel=1) as out:
+
+            def write(data: bytes) -> None:
+                if max_bytes and out.tell() + len(data) > max_bytes:
+                    raise BackupSizeExceeded("graph backup exceeds configured JSON byte budget")
+                out.write(data)
+
+            write(b'{"nodes":[')
+            first = True
+            writing_edges = False
+
+            def emit(row):
+                nonlocal first
+                if not first:
+                    write(b",")
+                write(json.dumps(row, separators=(",", ":")).encode())
+                first = False
+
+            def start_edges():
+                nonlocal first, writing_edges
+                if not writing_edges:
+                    write(b'],"edges":[')
+                    first = writing_edges = True
+
+            def emit_edge(row):
+                start_edges()
+                emit(row)
+
+            meta = _read_graph(g, graph_name, index, emit, emit_edge, directory=directory)
+            start_edges()
+            write(b"]," + json.dumps(meta).encode()[1:])
+
+    (directory / "index").unlink()
+    size = archive.stat().st_size
+    chunks = (size + _BACKUP_CHUNK_SIZE - 1) // _BACKUP_CHUNK_SIZE
+    expected_size = size + _STREAM_HEADER_LEN + 16 * chunks
+    _check_space(directory, expected_size)
+    facts = encrypt_backup_file(
+        archive, directory / "dump.enc", key=key, chunk_size=_BACKUP_CHUNK_SIZE
+    )
+    if facts["bytes"] != expected_size or (directory / "dump.enc").stat().st_size != expected_size:
+        raise BackupSizeExceeded("incomplete staged graph backup")
+    return meta, facts
+
+
 def create_backup(
     proj,
     registry,
@@ -2970,6 +3057,7 @@ def create_backup(
     graph_id: str | None = None,
     key: bytes | None = None,
     prefix: str = "backups",
+    max_bytes: int = 0,
 ) -> dict:
     """Dump → encrypt → upload an org graph backup; stamp registry metadata.
 
@@ -2986,9 +3074,6 @@ def create_backup(
         _validate_graph_id(graph_id)
     _validate_archive_prefix(prefix)
     graph_name = graph_name or getattr(getattr(proj, "g", None), "name", f"org_{org_id}")
-    dump = dump_graph(proj.g, graph_name=graph_name)
-    payload = json.dumps(dump).encode("utf-8")
-    blob = encrypt_backup(payload, key=key)
     ts = datetime.now(timezone.utc)  # noqa: UP017
     # Millisecond + random suffix — two backups for the same org within one
     # millisecond must not collide on the same object key (silent overwrite).
@@ -2996,6 +3081,20 @@ def create_backup(
         f"{ts.strftime('%Y%m%dT%H%M%S')}{ts.microsecond // 1000:03d}Z_{secrets.token_hex(4)}"
     )
     backup_id = _compose_backup_id(org_id, backup_id_ts, graph_id=graph_id)
+    dump_key = f"{prefix}/{backup_id}/{BACKUP_OBJECT_SUFFIXES[0]}"
+    try:
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            dump, facts = _stage_graph(proj.g, graph_name, directory, key, max_bytes)
+            storage_upload_from_path(storage, dump_key, directory / "dump.enc")
+    except sqlite3.Error as exc:
+        if getattr(exc, "sqlite_errorcode", None) == sqlite3.SQLITE_FULL:
+            raise BackupSizeExceeded("graph backup index exhausted temporary disk") from exc
+        raise
+    except OSError as exc:
+        if exc.errno in (errno.ENOSPC, errno.EDQUOT):
+            raise BackupSizeExceeded("graph backup exhausted temporary disk") from exc
+        raise
     manifest = {
         "backup_id": backup_id,
         "org_id": org_id,
@@ -3015,17 +3114,15 @@ def create_backup(
         "dump_revision": dump.get("dump_revision", 1),
         "skipped_edge_count": dump.get("skipped_edge_count", 0),
         "unresolved_edge_count": dump.get("unresolved_edge_count", 0),
-        "sha256": hashlib.sha256(blob).hexdigest(),
+        "sha256": facts["sha256"],
         "format": DUMP_FORMAT,
     }
     if graph_id is not None:
         manifest["graph_id"] = graph_id
     manifest_bytes = json.dumps(manifest, indent=2).encode("utf-8")
-    dump_key = f"{prefix}/{backup_id}/{BACKUP_OBJECT_SUFFIXES[0]}"
     manifest_key = f"{prefix}/{backup_id}/manifest.json"
     ledger_key = f"{prefix}/{backup_id}/{LEDGER_SUFFIX}"
 
-    storage.upload(dump_key, blob)
     try:
         storage.upload(manifest_key, manifest_bytes, content_type="application/json")
     except Exception:
@@ -3052,8 +3149,8 @@ def create_backup(
         objects=[
             LedgerObject(
                 key=dump_key,
-                bytes=len(blob),
-                sha256=hashlib.sha256(blob).hexdigest(),
+                bytes=facts["bytes"],
+                sha256=facts["sha256"],
                 written_at=written_at,
             ),
             LedgerObject(
@@ -4069,6 +4166,23 @@ _COUNT_DATA_NODES_QUERY = (
 )
 
 
+def _data_node_count(g) -> int:
+    from tortoise.hosted_api import (
+        _EXPORT_SKIP_LABELS,
+        _EXPORT_SKIP_META_KEYS,
+    )
+
+    return int(
+        g.query(
+            _COUNT_DATA_NODES_QUERY,
+            params={
+                "skip_labels": sorted(str(l) for l in _EXPORT_SKIP_LABELS),  # noqa: E741
+                "meta_keys": sorted(str(k) for k in _EXPORT_SKIP_META_KEYS),
+            },
+        ).result_set[0][0]
+    )
+
+
 def count_data_nodes(db, graph_name: str) -> int:
     """Count a graph's USER nodes — the set :func:`dump_graph` filters to.
 
@@ -4104,17 +4218,7 @@ def count_data_nodes(db, graph_name: str) -> int:
     dump that falls short of this count fails closed instead of exporting a
     silently truncated artifact, and this is the reference it must meet.
     """
-    from tortoise.hosted_api import (
-        _EXPORT_SKIP_LABELS,
-        _EXPORT_SKIP_META_KEYS,
-    )
-    return int(db.select_graph(graph_name).query(
-        _COUNT_DATA_NODES_QUERY,
-        params={
-            "skip_labels": sorted(str(l) for l in _EXPORT_SKIP_LABELS),  # noqa: E741
-            "meta_keys": sorted(str(k) for k in _EXPORT_SKIP_META_KEYS),
-        },
-    ).result_set[0][0])
+    return _data_node_count(db.select_graph(graph_name))
 
 
 def _restore_into_temp_verify_swap(
@@ -4252,16 +4356,9 @@ def _restore_into_temp_verify_swap(
     # Meta marker) is effectively EMPTY of user data, so an empty content
     # backup must not be rejected for it (the guard exists to protect real
     # data, not runtime markers).
-    from tortoise.hosted_api import _is_export_skip_node
     live_g = db.select_graph(live_name)
     try:
-        _live_rows = live_g.query(
-            "MATCH (n) RETURN labels(n), properties(n)").result_set
-        live_nodes = sum(
-            1 for row in _live_rows
-            if not _is_export_skip_node(
-                [str(l) for l in (row[0] or [])], dict(row[1] or {}))  # noqa: E741
-        )
+        live_nodes = _data_node_count(live_g)
     except Exception:
         # Fail closed: only a CONFIRMED-absent graph (via GRAPH.LIST) is safe to
         # proceed on. A query failure OR a list_graphs failure (dead connection —
