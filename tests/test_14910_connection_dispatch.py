@@ -9091,6 +9091,96 @@ class TestLeanRebuildInvariants17248:
                     ("Basic", "SSO")
                 }, (sib, turns)
 
+    def test_r13_1_comma_and_plus_separated_determiner_qualifiers_abstain(
+        self,
+    ) -> None:
+        from tortoise.extractor_v2 import _ground_model_containment_proposals
+
+        intro = "Basic includes SSO."
+        base = [
+            {"name": "Basic", "kind": "product-strategy:product", "type": "object"},
+            {"name": "SSO", "kind": "product-strategy:feature", "type": "object"},
+        ]
+
+        def _seg(name: str) -> dict:
+            return {"name": name, "kind": "product-strategy:customerSegment", "type": "object"}
+
+        def _feat(name: str) -> dict:
+            return {"name": name, "kind": "product-strategy:feature", "type": "object"}
+
+        qual_cases = [
+            ("It is not included for France, the Netherlands, and Canada.", [_seg("Netherlands")], ["Netherlands"]),
+            ("It is not included for France, the Netherlands, and Canada.", [_seg("France"), _seg("Netherlands"), _seg("Canada")], ["France", "Netherlands", "Canada"]),
+            ("It is not included for the US, the UK, and the EU.", [_seg("UK")], ["UK"]),
+            ("It is not included for France + the Netherlands.", [_seg("Netherlands")], ["Netherlands"]),
+            ("It is not included for Alice + Bob.", [_seg("Alice"), _seg("Bob")], ["Alice", "Bob"]),
+            ("It is not included for Alice + Bob.", [_seg("Bob")], ["Bob"]),
+            ("It is not included for Alice & the Bob team.", [_seg("Bob")], ["Bob"]),
+            ("It is not included for Alice / the Bob team.", [_seg("Bob")], ["Bob"]),
+            ("It is not included for France, our Netherlands team, and Canada.", [_seg("Netherlands")], ["Netherlands"]),
+            ("It is not included for financial services and Alice.", [_seg("Alice")], ["Alice"]),
+            ("It is not included for France, your Netherlands team, and Canada.", [_seg("Netherlands")], ["Netherlands"]),
+        ]
+        for qual, extra_ents, about in qual_cases:
+            ents = base + extra_ents
+            batch = {
+                "entities": ents,
+                "points": [
+                    {"content": intro, "quote": intro, "about_entities": ["Basic", "SSO"]},
+                    {"content": qual, "quote": qual, "about_entities": about},
+                ],
+                "events": [],
+                "relations": [],
+                "operators": [],
+            }
+            for turns in ([intro, qual], None):
+                assert _edges(dispatch_connections(batch, source_turns=turns)) == set(), (
+                    qual, [e["name"] for e in extra_ents], turns
+                )
+                seen: list[str] = []
+                out = dispatch_connections(
+                    batch, source_turns=turns,
+                    escalate=lambda _i, p, _o, s=seen: (s.append(p), "Basic")[1],
+                )
+                assert _edges(out) == set() and seen == [], (
+                    qual, [e["name"] for e in extra_ents], turns, seen
+                )
+            complete_list = {
+                "entities": ents,
+                "points": batch["points"],
+                "events": [],
+                "relations": [{"src": "Basic", "dst": "SSO", "predicate": "hasPart"}],
+            }
+            for edus in (None, [{"text": intro}, {"text": qual}]):
+                grounded, receipt = _ground_model_containment_proposals(
+                    complete_list, edus=edus
+                )
+                assert receipt["containment_kept"] == 0 and receipt["containment_refused"] == 1
+                assert grounded["relations"] == []
+
+        sib_cases = [
+            ("It does not include France, the Netherlands, and Canada.", [_feat("Netherlands")], ["Netherlands"]),
+            ("It does not include Payroll + the Audit module.", [_feat("Audit")], ["Audit"]),
+            ("It does not include Payroll + Audit.", [_feat("Payroll"), _feat("Audit")], ["Payroll", "Audit"]),
+            ("It excludes Payroll, the Audit log, and Reporting.", [_feat("Audit")], ["Audit"]),
+            ("It does not include us, Payroll, and Audit.", [_feat("Payroll"), _feat("Audit")], ["Payroll", "Audit"]),
+        ]
+        for sib, extra_ents, about in sib_cases:
+            s_batch = {
+                "entities": base + extra_ents,
+                "points": [
+                    {"content": intro, "quote": intro, "about_entities": ["Basic", "SSO"]},
+                    {"content": sib, "quote": sib, "about_entities": about},
+                ],
+                "events": [],
+                "relations": [],
+                "operators": [],
+            }
+            for turns in ([intro, sib], None):
+                assert _edges(dispatch_connections(s_batch, source_turns=turns)) == {
+                    ("Basic", "SSO")
+                }, (sib, turns)
+
     def test_r11_3_five_word_acknowledgment_preserves_retraction_attribution(self) -> None:
         from tortoise.extractor_v2 import _ground_model_containment_proposals
 

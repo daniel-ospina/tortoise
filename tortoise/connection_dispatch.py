@@ -2338,8 +2338,11 @@ _FOLLOWUP_PREPS: frozenset[str] = frozenset(
 _QUALIFYING_PREPS: frozenset[str] = frozenset(
     {"for", "to", "in", "on", "under", "at", "during", "after", "before", "outside", "except"}
 )
-_OPT_QUAL_DETS: frozenset[str] = frozenset({"the", "a", "an", "this", "that", "our", "their"})
+_OPT_QUAL_DETS: frozenset[str] = frozenset(
+    {"the", "a", "an", "this", "that", "these", "those", "my", "our", "your", "its", "their"}
+)
 _OPT_QUAL_LEAD: frozenset[str] = _OPT_QUAL_DETS | frozenset({"either", "neither", "both", "all"})
+_COORD_PUNCT_TRANS = str.maketrans({",": " and ", "&": " and ", "+": " and ", "/": " or "})
 
 
 def _followup_words_allowed(
@@ -2530,14 +2533,11 @@ def _is_followup_continuation(
             while pos >= 0:
                 if _anchor_boundary(norm_clause, pos, pos + len(key)):
                     matched_any = True
-                    prefix_raw = norm_clause[:pos]
-                    before = _raw_token_seq(
-                        prefix_raw.replace("&", " and ").replace("/", " or ")
-                    )
+                    before = _raw_token_seq(norm_clause[:pos].translate(_COORD_PUNCT_TRANS))
                     k = len(before) - 1
                     while k >= 0 and before[k] in _OPT_QUAL_LEAD:
                         k -= 1
-                    seen_coord = prefix_raw.rstrip().endswith(",")
+                    seen_coord = False
                     while k >= 0 and before[k] not in _QUALIFYING_PREPS:
                         if before[k] in {"and", "or", "nor"}:
                             seen_coord = True
@@ -3008,7 +3008,7 @@ _NP_COORD_STOP: frozenset[str] = (
         | _FAST_VERB_CUES | _FAST_STOP_WORDS
         | frozenset({"excludes", "exclude", "lacks", "lack", "omits", "omit", "drops", "drop", "removes", "remove", "without"})
     )
-    - (_OPT_QUAL_LEAD | {"and", "or", "nor"})
+    - (_OPT_QUAL_LEAD | _GENERIC_PART_NOUNS | {"and", "or", "nor", "us", "them", "you", "me"})
 )
 _TRANSPARENT_BLOCK_TOKENS: frozenset[str] = (
     _FAST_VERB_CUES | frozenset({"has", "have"}) | _FAST_STOP_WORDS
