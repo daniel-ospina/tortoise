@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import ast
 import copy
+import getopt
 import itertools
 import json
 import os
@@ -18785,10 +18786,47 @@ def _cross_family_restore_keys(step: dict) -> list:
 def _fast_shard_commands(script: str):
     from tools.embed_switch_gate import _shell_code_lines, _shell_structure
 
-    def without_assignments(words: list[str]) -> list[str]:
-        for index, word in enumerate(words):
-            if not re.match(r"^[A-Za-z_][A-Za-z_0-9]*=", word):
-                return words[index:]
+    # POSIX getopt stops at the operand, so nested wrappers keep their own flags.
+    wrappers = {
+        "env": ("i0u:C:S:", ["ignore-environment", "null", "unset=", "chdir=", "split-string="]),
+        "command": ("p", []),  # -v and -V query PATH without executing anything.
+        "exec": ("cla:", []),
+        "nohup": ("", []),
+        "time": ("p", []),
+        "nice": ("n:", ["adjustment="]),
+        "timeout": ("k:s:v", ["kill-after=", "signal=", "verbose", "foreground", "preserve-status"]),
+        "stdbuf": ("i:o:e:", ["input=", "output=", "error="]),
+    }
+
+    def operands(tool: str, args: list[str]) -> list[str]:
+        if tool == "env":
+            # -S inserts words immediately. In env -S 'uv sync' --frozen,
+            # --frozen already belongs to uv, so stop parsing at the split.
+            for end in range(1, len(args) + 1):
+                try:
+                    options, rest = getopt.getopt(args[:end], *wrappers[tool])
+                except getopt.GetoptError:
+                    continue  # An option may still need its value.
+                if rest or not options:
+                    break
+                option, value = options[-1]
+                if option in ("-S", "--split-string"):
+                    return ["env", *shlex.split(value), *args[end:]]
+        _, rest = getopt.getopt(args, *wrappers[tool])
+        return rest[1:] if tool == "timeout" else rest  # Skip the duration.
+
+    def unwrap(words: list[str]) -> list[str]:
+        while words:
+            if re.match(r"^[A-Za-z_][A-Za-z_0-9]*=", words[0]):
+                words = words[1:]
+                continue
+            tool = os.path.basename(words[0])
+            if tool not in wrappers:
+                return [tool, *words[1:]]
+            try:
+                words = operands(tool, words[1:])
+            except getopt.GetoptError:
+                return words
         return []
 
     # Locate separators outside quotes, escapes and heredocs, but give shlex
@@ -18807,9 +18845,7 @@ def _fast_shard_commands(script: str):
             start = boundary.end()
             # The watchdog duration is one argument after Actions expands it.
             words = shlex.split(re.sub(r"\$\{\{.*?\}\}", "EXPR", statement))
-            argv = without_assignments(words)
-            if argv[:1] == ["env"]:
-                argv = without_assignments(argv[2:] if argv[1:2] == ["-i"] else argv[1:])
+            argv = unwrap(words)
             if argv:
                 yield argv
 
@@ -18826,6 +18862,27 @@ def _uv_subcommand(args: list[str]) -> list[str]:
     return []
 
 
+def _assert_frozen_uv_sync(args: list[str]) -> None:
+    blocked = {
+        "--cache-dir", "--no-cache", "--dry-run", "--help", "--version", "--check", "--no-sync",
+    }
+    options = iter(args)
+    for arg in options:
+        if arg == "--":
+            break
+        if arg.startswith("--"):
+            assert arg.partition("=")[0] not in blocked, f"Invalid uv sync option: {arg}"
+        elif arg.startswith("-"):
+            for i, flag in enumerate(arg[1:], 1):
+                assert flag not in "nhV", f"Invalid uv sync option: -{flag}"
+                # These options consume the rest of the bundle or the next word.
+                if flag in "ifPCp":
+                    if i == len(arg) - 1:
+                        next(options, None)
+                    break
+    assert _uv_subcommand(args)[:2] == ["sync", "--frozen"]
+
+
 def _assert_fast_shard_prune_order(steps: list[dict]) -> tuple[list[dict], dict]:
     commands = [
         (index, argv)
@@ -18839,12 +18896,6 @@ def _assert_fast_shard_prune_order(steps: list[dict]) -> tuple[list[dict], dict]
         for index, argv in commands:
             if command == "uv sync" and argv[:1] == ["uv"]:
                 argv = ["uv", *_uv_subcommand(argv[1:])]
-            if command == "python -m pytest":
-                # Both pytest invocations run under timeout and stdbuf.
-                if argv[:4] == ["timeout", "-s", "INT", "-k"]:
-                    argv = argv[6:]
-                if argv[:2] == ["stdbuf", "-oL"]:
-                    argv = argv[2:]
             if (argv if exact else argv[:len(expected)]) == expected:
                 indices.add(index)
         if not indices:
@@ -18871,9 +18922,11 @@ def test_fast_shards_reclaim_uv_cache_before_pytest(tmp_path):
     bin_dir.mkdir()
     for tool in ("bash", "python3", "pip", "rm", "du", "awk"):
         (bin_dir / tool).symlink_to(shutil.which("true"))
-    (bin_dir / "date").symlink_to(shutil.which("date"))
+    for tool in ("date", "nohup", "nice", "timeout", "stdbuf"):
+        if path := shutil.which(tool):
+            (bin_dir / tool).symlink_to(path)
     log = tmp_path / "uv.calls"
-    # env bypasses Bash's handler, and env -i clears UV_LOG.
+    # env bypasses Bash's handler, and env -i clears the environment.
     env = bin_dir / "env"
     env.write_text(
         '#!/bin/sh\n/usr/bin/env "$@"\n'
@@ -18887,9 +18940,15 @@ def test_fast_shards_reclaim_uv_cache_before_pytest(tmp_path):
         log.write_text("")
         step_env = _effective_step_env(wf, "test", step)
         # Bash runs this handler in a subshell. Record attempts even if || masks exit 127.
-        handler = 'command_not_found_handle() { printf "%s\\0" "$@" >> "$UV_LOG"; return 127; }\n'
+        handler = (
+            'command_not_found_handle() { printf "%s\\0" "$@" >> "$UV_LOG"; return 127; }\n'
+            # Keep command -p on the stub PATH even when the host has uv installed.
+            'command() { if [[ $1 == -p ]]; then shift; fi; builtin command "$@"; }\n'
+        )
+        # Path-qualified uv must also go through the stub, never the host binary.
+        script = re.sub(r"""(?<![^\s'"])[^\s"'=]*/uv(?=['"]?\s+['"]?(?:sync|cache|-))""", "uv", step["run"])
         subprocess.run(
-            [shutil.which("bash"), "-e", "-c", handler + step["run"]],
+            [shutil.which("bash"), "-e", "-c", handler + script],
             cwd=tmp_path,
             check=True,
             timeout=10,
@@ -18908,7 +18967,7 @@ def test_fast_shards_reclaim_uv_cache_before_pytest(tmp_path):
         "#!/bin/sh\n"
         "printf '%s\\0' "
         '"$HOME" "$XDG_CACHE_HOME" "$UV_CACHE_DIR" "${UV_NO_CACHE-0}" '
-        '"$UV_LOCK_TIMEOUT" "$#" "$@" >> "$UV_LOG"\n'
+        f'"$UV_LOCK_TIMEOUT" "$#" "$@" >> {shlex.quote(str(log))}\n'
     )
     uv.chmod(0o755)
 
@@ -18919,22 +18978,6 @@ def test_fast_shards_reclaim_uv_cache_before_pytest(tmp_path):
         home, xdg, cache, disabled, timeout, argc, *args = fields
         assert len(args) == int(argc), f"Expected one uv invocation in {name}"
         assert disabled.lower() in {"0", "false", "f", "no", "n", "off"}, "uv needs a persistent cache"
-        options = iter(args)
-        for arg in options:
-            if arg == "--":
-                break
-            if arg.startswith("--"):
-                assert arg.split("=", 1)[0] not in {"--cache-dir", "--no-cache"}, (
-                    "uv needs a persistent cache shared with prune"
-                )
-            elif arg.startswith("-"):
-                for i, flag in enumerate(arg[1:], 1):
-                    assert flag != "n", "uv needs a persistent cache"
-                    # These uv sync options consume the rest of the bundle or the next word.
-                    if flag in "ifPCp":
-                        if i == len(arg) - 1:
-                            next(options, None)
-                        break
         # On Linux an explicit uv directory wins over the XDG and home defaults.
         root = xdg if os.path.isabs(xdg) else f"{home}/.cache"
         return cache or f"{root}/uv", timeout, args
@@ -18943,7 +18986,7 @@ def test_fast_shards_reclaim_uv_cache_before_pytest(tmp_path):
     assert (timeout, prune_args) == ("10", ["cache", "prune"])
     for sync in sync_steps:
         sync_cache, _, sync_args = uv_call(sync)
-        assert _uv_subcommand(sync_args)[:2] == ["sync", "--frozen"]
+        _assert_frozen_uv_sync(sync_args)
         assert sync_cache == prune_cache, "Every uv sync must share the cache with prune"
 
     uv.unlink()
@@ -18957,6 +19000,17 @@ def test_fast_shard_prune_requires_a_command_in_the_setup_window():
     run = {"run": "python -m pytest tests/"}
     _assert_fast_shard_prune_order([sync, prune, collect, run])
     _assert_fast_shard_prune_order([sync, sync, prune, collect, run])
+    for query in ("command -v uv", "command -V uv sync", "command -pv uv sync"):
+        _assert_fast_shard_prune_order([sync, prune, {"run": query}, collect, run])
+    for wrapped in (
+        "env -u UV_CACHE_DIR uv sync --frozen",
+        "UV_CACHE_DIR=/b command -p -- uv sync --frozen",
+        'A=1 B=2 /usr/bin/env -iu UV_CACHE_DIR PATH="$PATH" /usr/local/bin/uv --cache-dir /b sync',
+        "exec -cl -a alias -- env --unset=UV_CACHE_DIR -- nohup nice -n 5 timeout -k 1 5 uv sync",
+        "time -p env -C /tmp -S 'uv sync' --frozen",
+    ):
+        with pytest.raises(AssertionError, match="Prune after sync"):
+            _assert_fast_shard_prune_order([sync, prune, {"run": wrapped}, collect, run])
     for valid in (
         "env UV_LOCK_TIMEOUT=10 uv cache prune",
         'OTHER=1 env UV_LOCK_TIMEOUT=10 "uv" cache prune # reclaim space',
@@ -18988,6 +19042,16 @@ def test_fast_shard_prune_requires_a_command_in_the_setup_window():
     ):
         with pytest.raises(AssertionError, match="Prune after sync"):
             _assert_fast_shard_prune_order(steps)
+
+
+def test_fast_shard_sync_requires_a_real_install_with_persistent_cache():
+    sync = ["sync", "--frozen"]
+    for option in ("--dry-run", "--help", "--version", "--check", "--no-sync",
+                   "--cache-dir=/b", "--no-cache", "-qn", "-qh", "-V"):
+        with pytest.raises(AssertionError, match="Invalid uv sync option"):
+            _assert_frozen_uv_sync([*sync, option])
+    _assert_frozen_uv_sync(["-q", *sync, "--extra", "test", "-Ckey=/tmp/new", "-p", "python"])
+    _assert_frozen_uv_sync(["-v", *sync, "--", "-nhV"])
 
 
 def test_the_test_job_carries_no_unbounded_cache_post_step():
