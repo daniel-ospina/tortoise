@@ -50433,7 +50433,8 @@ class TortoiseSDK:
         explicit-ID collision refusal, and reserved real ``ulid()`` mint IDs
         reused via ContextVar during Phase 2.
         """
-        if not names and _replay_through < 0:
+        entity_items = bundle.get("entities") or []
+        if not names and _replay_through < 0 and len(entity_items) < 2:
             return {}
 
         from tortoise.dedup_service import (
@@ -51611,16 +51612,14 @@ class TortoiseSDK:
             if isinstance(ref, str) and ref and ref in names:
                 out[ref] = node_resolved[token]
 
-        entity_items = bundle.get("entities") or []
-        last_entity_ref_idx = -1
-        for ent_idx, item in enumerate(entity_items):
-            if not isinstance(item, dict):
-                continue
-            raw_ref = dict(_raw_items(item)).get("ref")
-            if isinstance(raw_ref, str) and raw_ref and raw_ref in names:
-                last_entity_ref_idx = ent_idx
-
-        if last_entity_ref_idx >= 0:
+        # Every declaration can see earlier mints, even beyond the last endpoint.
+        if len(entity_items) >= 2 or any(
+            isinstance(item, dict)
+            and isinstance(ref := dict(_raw_items(item)).get("ref"), str)
+            and ref
+            and ref in names
+            for item in entity_items
+        ):
             from tortoise.alias_policy import union_entity_aliases
 
             _entity_terminal_statuses = frozenset({
@@ -51685,7 +51684,7 @@ class TortoiseSDK:
             folded_by_label: dict[str, set[str]] = {}
             legacy_by_label: dict[str, set[str]] = {}
             _bundle_gate_cache: list = []
-            for ent_idx, item in enumerate(entity_items[: last_entity_ref_idx + 1]):
+            for ent_idx, item in enumerate(entity_items):
                 if not isinstance(item, dict):
                     continue
                 props = _materialize_exact_dicts(dict(_raw_items(item)))
@@ -52195,6 +52194,20 @@ class TortoiseSDK:
                         out[ref] = ent_token_resolved[write_tok]
                 elif len(holders) == 0:
                     _mint_fresh_entity()
+                elif violations is not None:
+                    violations.append(
+                        {
+                            "section": "entities",
+                            "index": ent_idx,
+                            "message": (
+                                f"ingest: entities[{ent_idx}] names the {ent_label} {name!r}, "
+                                f"which {len(holders)} LIVE entities already hold — the create "
+                                "REFUSES to pick one for you (route-then-refuse) and raises in "
+                                "step 3 after the earlier items committed. "
+                                "Rename or retire one carrier first (#3590)"
+                            ),
+                        }
+                    )
 
         source_items = bundle.get("sources") or []
         wanted_source_urls = sorted({
@@ -52316,7 +52329,7 @@ class TortoiseSDK:
         # and an embedded alias can too — replay must not depend on a record DSN.
         if points:
             replay_through = len(points) - 1
-        if not ops and replay_through < 0:
+        if not ops and replay_through < 0 and len(bundle.get("entities") or ()) < 2:
             return {}
         # #8623: the label arm of the conflict predicate is DIRECT-edge-scoped,
         # so it must read the EFFECTIVE route the write loop will take — a
@@ -52666,7 +52679,16 @@ class TortoiseSDK:
         self._check_endpoints(bundle, violations, effective_routes,
                               key_replay=key_replay)
         self._check_selected_in_targets(bundle, violations)
-        violations.extend(duplicate_violations)
+        # Both checks see pre-existing ambiguity. Only replay sees earlier mints.
+        reported_ambiguities = {
+            (v["section"], v["index"]) for v in violations if "LIVE entities" in v["message"]
+        }
+        violations.extend(
+            v
+            for v in duplicate_violations
+            if "LIVE entities" not in v["message"]
+            or (v["section"], v["index"]) not in reported_ambiguities
+        )
         self._check_pair_mechanisms(bundle, violations, point_landings)
         self._check_gated_status(bundle, promotion_policy, violations)
         return violations

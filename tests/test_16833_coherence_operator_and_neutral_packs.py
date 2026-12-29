@@ -5011,6 +5011,50 @@ def _check_canonical_connections(
         sdk.close()
 
 
+@pytest.mark.parametrize("label", ["Object", "Subject"])
+@pytest.mark.parametrize(
+    "stored, canonical, second, connections",
+    [
+        ("Tooling", None, "hammer", 2),
+        ("Hammer", "other name", "hammer", 2),
+        ("Hammer", "other name", "other name", 2),
+        ("Tooling", None, "hammer", 1),
+        ("Tooling", None, "hammer", 0),
+    ],
+)
+def test_predicted_alias_ambiguity_refuses_before_writes(
+    sdk_factory, label, stored, canonical, second, connections
+):
+    from tortoise.exceptions import BundleValidationError
+
+    sdk = sdk_factory()
+    try:
+        g = sdk._get_proj().g
+        _seed_canonical_holder(g, "idless", stored, canonical, ["hammer"], label)
+        entities = [
+            {"ref": "b", "type": label.lower(), "name": "hammer", "canonical_name": "other name"},
+            {"ref": "c", "type": label.lower(), "name": second},
+        ]
+        bundle = {"entities": entities}
+        if connections:
+            bundle = _r13_entity_conflict_bundle(entities, to_a="b", to_b="c")
+            bundle["connections"][1]["mitigation"]["strength"] = 0.2
+            del bundle["connections"][connections:]
+
+        violations = sdk._validate_bundle(bundle)
+        assert [(v["section"], v["index"]) for v in violations] == [("entities", 1)]
+        assert "2 LIVE entities" in violations[0]["message"]
+        with pytest.raises(BundleValidationError, match="2 LIVE entities"):
+            sdk._ingest(bundle)
+        assert g.query("MATCH (p:Point) RETURN count(p)").result_set == [[0]]
+        rows = g.query(
+            f"MATCH (n:{label}) RETURN n.name, n.canonical_name, n.aliases, n.id"
+        ).result_set
+        assert rows == [[stored, canonical, ["hammer"], None]]
+    finally:
+        sdk.close()
+
+
 def test_r14f4_alias_only_idless_holder_mints_with_explicit_canonical_name(sdk_factory):
     """PR #17128 R14-F4: alias-only id-less holder is not adopted and new mint keeps canonical_name."""
     from tortoise.exceptions import BundleValidationError
