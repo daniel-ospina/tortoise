@@ -140,12 +140,12 @@ Exit (single run):
      64 = usage error
 
 Exit (--sweep):
-      0 = the sweep completed, every cancel POST it issued was accepted and the
-          run was OBSERVED `completed` (nothing permitted is also 0 — the JSON
-          names every run it read)
-      1 = at least one cancel POST failed, or an accepted cancel was observed
-          still non-completed after the force-cancel fallback — the run may
-          still hold its concurrency group (the JSON names which)
+      0 = all reads succeeded. Each /cancel either received a terminal refusal
+          (#12906, listed in `terminal_refused`) or was accepted and the run
+          was observed `completed`. This includes passes with no cancel attempts.
+      1 = a non-terminal /cancel failure, or an accepted cancel whose run was
+          still incomplete after the force-cancel fallback — the run may still
+          hold its concurrency group (the JSON names which)
       2 = a surface could not be read (the feed, the open-PR map, a candidate's
           decision read, or a post-cancel settle read) — no run is claimed to
           have been released on that basis
@@ -897,7 +897,10 @@ def sweep_candidates(rows: list[dict[str, Any]], prs: dict[tuple[str, str], list
     """
     live_pending: set[tuple[str, str]] = set()
     for row in rows:
-        if row.get("status") != "pending" or row.get("event") not in SWEEP_EVENTS:
+        if row.get("status") != "pending":
+            continue
+        event = row.get("event")
+        if not isinstance(event, str) or event not in SWEEP_EVENTS:
             continue
         owned = _owning_pr(row, prs, repo)
         if owned is None:
@@ -914,7 +917,8 @@ def sweep_candidates(rows: list[dict[str, Any]], prs: dict[tuple[str, str], list
         rid = row.get("id")
         if type(rid) is not int or rid in seen:
             continue
-        if row.get("event") not in SWEEP_EVENTS:
+        event = row.get("event")
+        if not isinstance(event, str) or event not in SWEEP_EVENTS:
             continue
         status = row.get("status")
         if not isinstance(status, str) or status not in CANCELLABLE_STATUSES:
@@ -1000,6 +1004,7 @@ def _sweep(repo: str, max_runs: int, max_age: int, apply: bool, as_json: bool) -
         "permitted": sum(1 for r in records if r.get("verdict") == "PERMIT"),
         "cancelled": [r["run"] for r in records
                       if r.get("verdict") == "PERMIT" and r.get("applied")],
+        "terminal_refused": [r["run"] for r in records if r.get("terminal_refusal")],
         "unsettled": [r["run"] for r in records
                       if r.get("verdict") == "PERMIT" and r.get("post_rc") == 0
                       and not r.get("settled") and not r.get("unreadable")],
@@ -1008,6 +1013,7 @@ def _sweep(repo: str, max_runs: int, max_age: int, apply: bool, as_json: bool) -
     lines = [f"ci_cancel_guard sweep: {len(candidates)} candidate(s), "
              f"{payload['evaluated']} evaluated, {payload['permitted']} permitted, "
              f"{len(payload['cancelled'])} cancelled-and-observed-completed, "
+             f"{len(payload['terminal_refused'])} terminal-refusal, "
              f"{len(payload['unsettled'])} accepted-but-unsettled"
              + (" [feed TRUNCATED — more runs than one page]" if truncated else "")]
     for r in records:
@@ -1129,12 +1135,13 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--repo", default=os.environ.get("CI_CANCEL_GUARD_REPO", DEFAULT_REPO))
     parser.add_argument("--apply", action="store_true", help="issue the cancel")
     parser.add_argument("--json", action="store_true")
-    #: Sweep mode (#10905): judge the pre-filtered unresolved PR-event runs.
     parser.add_argument("--sweep", action="store_true",
-                        help="judge every pre-filtered unresolved PR-event run")
+                        help="judge superseded predecessors that hold a live head's "
+                             "pending run on the same workflow and branch")
     parser.add_argument("--max", dest="max_runs", default=str(SWEEP_DEFAULT_MAX),
-                        help=f"candidates one --sweep pass may evaluate "
-                             f"(default {SWEEP_DEFAULT_MAX}, ceiling {SWEEP_MAX_CEILING})")
+                        help=f"candidate budget per --sweep pass (default {SWEEP_DEFAULT_MAX}). "
+                             "Terminal /cancel refusals only count toward the overall "
+                             f"ceiling of {SWEEP_MAX_CEILING} evaluations")
     # ⛔ `--max-age` is a STRING argparse does not type-check, for the same reason as the
     # seam below: `type=int` makes argparse exit `2` on a typo, and `2` is the code the
     # exit table reserves for FAIL-CLOSED ("a surface could not be read") — so
