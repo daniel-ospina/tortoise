@@ -35485,9 +35485,7 @@ class TortoiseSDK:
                 # decisions onto one ordering key (`decision_lifecycle`).
                 _stamp = _now_iso()
                 if _cache_denial is not None or not _ev_resident:
-                    _sel_sink: list | None = (
-                        [] if _cache_denial is not None and self._pg_record_scope() is not None
-                        else None)
+                    _sel_sink: list | None = [] if self._pg_record_scope() is not None else None
                     _sel_committed = self._journal_entity_mutation(
                         "Event", to_id, "revise", _record_sink=_sel_sink,
                         state={"endedAt": _stamp, "status": "live"})
@@ -35499,6 +35497,16 @@ class TortoiseSDK:
                     if _sel_committed is not True or not _record_sink_confirmed(_sel_sink):
                         if _cache_denial is not None:
                             _raise_cache_fold_quota_exceeded(_cache_denial)
+                        if _sel_committed is True:
+                            from .exceptions import WriteNotLandedError
+
+                            raise WriteNotLandedError(
+                                to_id,
+                                getattr(_proj_sel, "graph_name", None),
+                                operation="link_entities(selectedIn)",
+                                record="EntityMutated",
+                                record_committed=True,
+                            )
                         from .live_write import raise_write_not_landed
                         raise_write_not_landed(
                             to_id, getattr(_proj_sel, "graph_name", None), [],
@@ -80820,6 +80828,8 @@ class TortoiseSDK:
                     raise_write_not_landed(
                         id_val, getattr(proj, "graph_name", None), _ce_ws,
                         operation=f"create_{label.lower()}")
+                # On the append path a refused fold leaves a replayable EventRecorded
+                # line even though the caller receives QuotaExceededError (#17771).
                 if _ce_committed is not True or not _record_sink_confirmed(_decision_sink):
                     _raise_cache_fold_quota_exceeded(_ce_cache_denial)
                 if _notify_ep_committed:
@@ -97695,8 +97705,11 @@ class TortoiseSDK:
                 return False
         for s, t in pairs:
             _edge_sink: list | None = (
-                [] if _cache_denial is not None and relation in ("consideredIn", "selectedIn")
-                and self._pg_record_scope() is not None else None)
+                []
+                if relation in ("consideredIn", "selectedIn")
+                and self._pg_record_scope() is not None
+                else None
+            )
             _rc = self._emit_event(
                 "DirectEdgeCreated",
                 record_sink=_edge_sink,
@@ -97717,6 +97730,16 @@ class TortoiseSDK:
             if _rc is not True or not _record_sink_confirmed(_edge_sink):
                 if _cache_denial is not None:
                     _raise_cache_fold_quota_exceeded(_cache_denial)
+                if _rc is True:
+                    from .exceptions import WriteNotLandedError
+
+                    raise WriteNotLandedError(
+                        f"{s['value']}->{t['value']}:{relation}",
+                        getattr(proj, "graph_name", None),
+                        operation="create_edge",
+                        record="DirectEdgeCreated",
+                        record_committed=True,
+                    )
                 return False
         self._mark_cache_skipped_write()
         if _cache_denial is not None:
