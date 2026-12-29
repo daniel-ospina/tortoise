@@ -73776,10 +73776,16 @@ class TortoiseSDK:
                                         "coverage_loop", ran=False, degraded=False,
                                         reason="failed", count=0))
                                 else:
-                                    status_trace.append(_trace_entry(
-                                        "coverage_loop", ran=True, degraded=False,
-                                        reason="ok" if (_new_ids or _promoted) else "no_new_hits",
-                                        count=len(set(_new_ids) | set(_promoted))))
+                                    _recovered = {h["id"] for h in _added_hits} | set(_promoted)
+                                    status_trace.append(
+                                        _trace_entry(
+                                            "coverage_loop",
+                                            ran=True,
+                                            degraded=False,
+                                            reason="ok" if _recovered else "no_new_hits",
+                                            count=len(_recovered),
+                                        )
+                                    )
                 except Exception:
                     _logger.warning(
                         "#14344 coverage_loop failed — pass-through (fail-open)",
