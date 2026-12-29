@@ -16,9 +16,12 @@ the reject path would pass equally if it rejected everything:
 """
 from __future__ import annotations
 
+import fcntl
 import json
 import subprocess
 import sys
+import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
@@ -101,6 +104,82 @@ def test_init_is_idempotent_and_never_discards_recorded_suites(wt: Path) -> None
     assert tool(wt, "init").returncode == 0
     assert len(state_of(wt)["suites"]) == 1
     assert tool(wt, "check").returncode == 0
+
+
+def test_overlapping_runs_finalize_out_of_order(wt: Path) -> None:
+    assert tool(wt, "init").returncode == 0
+    cases = [
+        (GREEN, 0, {"passed": 37, "skipped": 2}),
+        (RED, 1, {"failed": 1, "passed": 3}),
+        ("echo '9 passed in 0.1s'", 0, {"passed": 9}),
+    ]
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        runs = {}
+        for i, (command, _, _) in enumerate(cases):
+            cmd = f"touch ready{i}; while ! test -f go{i}; do sleep 0.01; done; {command}"
+            runs[i] = pool.submit(
+                tool, wt, "run", "--name", str(i), "--timeout", "10", "--cmd", cmd
+            )
+        try:
+            deadline = time.monotonic() + 5
+            while not all((wt / f"ready{i}").exists() for i in runs):
+                assert time.monotonic() < deadline, "commands did not overlap"
+                time.sleep(0.01)
+            assert tool(wt, "note", "--not-done", "during runs").returncode == 0
+            # Finish in reverse registration order, regardless of process scheduling.
+            for row in reversed(state_of(wt)["suites"]):
+                i = int(row["label"])
+                (wt / f"go{i}").touch()
+                assert runs[i].result(timeout=5).returncode == cases[i][1]
+        finally:
+            for i in runs:
+                (wt / f"go{i}").touch()
+
+    state = state_of(wt)
+    suites = state["suites"]
+    assert [s["n"] for s in suites] == [1, 2, 3]
+    assert len({s["log"] for s in suites}) == 3
+    assert state["not_done"] == ["during runs"]
+    for command, code, counts in cases:
+        (suite,) = [s for s in suites if s["command"].endswith(command)]
+        assert suite["finished_at"] and suite["exit"] == code and suite["counts"] == counts
+    check = tool(wt, "check", "--json")
+    result = json.loads(check.stdout)
+    assert check.returncode == 3 and result["rules"] == [], result
+    assert result["suites"] == 3 and result["failing_suites"] == 1
+
+
+def test_identical_commands_can_meet_at_a_barrier(wt: Path) -> None:
+    cmd = "if mkdir first; then until test -f second; do sleep 0.01; done; else touch second; fi"
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        runs = [pool.submit(tool, wt, "run", "--timeout", "5", "--cmd", cmd) for _ in range(2)]
+        assert [run.result(timeout=15).returncode for run in runs] == [0, 0]
+    state = state_of(wt)
+    (current,) = state["suites"]
+    (prior,) = state["superseded_suites"]
+    assert prior["superseded_by"] == current["n"] == 2
+    assert prior["exit"] == current["exit"] == 0
+    assert tool(wt, "check").returncode == 0
+
+
+def test_state_update_locks_before_reading_and_replaces_snapshot(wt: Path) -> None:
+    assert tool(wt, "init").returncode == 0
+    path = wt / STATE_REL
+    with path.open() as reader, path.with_suffix(".lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        with ThreadPoolExecutor() as pool:
+            try:
+                note = pool.submit(tool, wt, "note", "--not-done", "second")
+                with pytest.raises(TimeoutError):
+                    note.result(timeout=0.5)
+                state = state_of(wt)
+                state["not_done"].append("first")
+                put_state(wt, state)
+            finally:
+                fcntl.flock(lock, fcntl.LOCK_UN)
+            assert note.result(timeout=5).returncode == 0
+        assert json.load(reader)["not_done"] == ["first"]
+        assert state_of(wt)["not_done"] == ["first", "second"]
 
 
 # ── the counts come from the log, and only from the log ─────────────────────

@@ -108,11 +108,16 @@ if sys.version_info < (3, 12):  # noqa: UP036 — intentional RUNTIME guard
     )
 
 import argparse
+import fcntl
 import hashlib
 import json
+import os
 import re
 import subprocess
+import tempfile
 import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -302,10 +307,28 @@ def load_state(wt: Path) -> dict[str, Any] | None:
     return state
 
 
-def save_state(wt: Path, state: dict[str, Any]) -> None:
-    path = _state_path(wt)
+@contextmanager
+def _state_lock(wt: Path) -> Iterator[None]:
+    # Lock a stable inode: replacing state.json must not let a second writer in.
+    path = _state_path(wt).with_suffix(".lock")
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(state, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    with path.open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
+
+
+def _atomic_write(path: Path, text: str) -> None:
+    with tempfile.NamedTemporaryFile(
+        mode="w", encoding="utf-8", dir=path.parent, delete=False
+    ) as f:
+        tmp = Path(f.name)
+        try:
+            f.write(text)
+            f.flush()
+            os.fsync(f.fileno())
+            os.replace(tmp, path)
+        finally:
+            tmp.unlink(missing_ok=True)
 
 
 def resolve_state(wt: Path, issue: str | None) -> dict[str, Any]:
@@ -523,8 +546,8 @@ def write_report(wt: Path, state: dict[str, Any]) -> Path:
     state["head_at_write"] = _head(wt)
     body = render(wt, state)
     path = wt / REPORT_NAME
-    path.write_text(f"{body}<!-- report-digest: {report_digest(body)} -->\n", encoding="utf-8")
-    save_state(wt, state)
+    _atomic_write(_state_path(wt), json.dumps(state, indent=2, sort_keys=True) + "\n")
+    _atomic_write(path, f"{body}<!-- report-digest: {report_digest(body)} -->\n")
     return path
 
 
@@ -533,21 +556,16 @@ def write_report(wt: Path, state: dict[str, Any]) -> Path:
 
 def cmd_init(args: argparse.Namespace) -> int:
     wt = worktree_root(_target(args))
-    existing = load_state(wt)
-    if existing and not args.force:
-        # Idempotent: re-running `init` must never discard a suite already recorded
-        # (a lane re-entering after a context compaction is the common case).
-        state = existing
+    with _state_lock(wt):
+        existing = None if args.force else load_state(wt)
+        state = existing or new_state(wt, args.issue)
         if args.issue and not state.get("issue"):
             state["issue"] = args.issue
-            save_state(wt, state)
         path = write_report(wt, state)
+    if existing:
         print(f"worktree_report: kept existing state, re-rendered {path}")
         print(f"worktree_report: {len(state['suites'])} suite(s) already recorded")
         return 0
-    state = new_state(wt, args.issue)
-    save_state(wt, state)
-    path = write_report(wt, state)
     print(f"worktree_report: wrote skeleton {path}")
     print(
         "worktree_report: run each suite THROUGH this tool "
@@ -571,7 +589,6 @@ def _kill_process_group(pid: int) -> None:
     between the timeout and this call, which is the outcome we want.
     """
     import contextlib
-    import os
     import signal
 
     # `pid` IS the group id when the leader is already gone: `start_new_session=True`
@@ -594,7 +611,6 @@ def _await_group_gone(pid: int, timeout_s: float = 60.0) -> bool:
     proceeds and the log is simply what survives).
     """
     import contextlib
-    import os
     import signal
 
     deadline = time.monotonic() + timeout_s
@@ -609,12 +625,9 @@ def _await_group_gone(pid: int, timeout_s: float = 60.0) -> bool:
     return False
 
 
-def cmd_run(args: argparse.Namespace) -> int:
-    wt = worktree_root(_target(args))
-    state = resolve_state(wt, args.issue)
-    save_state(wt, state)
-    first_nonzero = 0
-    for command in args.cmd:
+def _register_suite(wt: Path, args: argparse.Namespace, command: str) -> tuple[int, str]:
+    with _state_lock(wt):
+        state = resolve_state(wt, args.issue)
         # ⛔ NEXT number from the MAXIMUM already used, never from the COUNT. A lane
         # that loses a suite entry (an interrupted `run`, a state repaired by hand)
         # leaves a GAP in `n` — this repo's own #10474 lane held 1,2,3,4,6,7 — and
@@ -631,11 +644,19 @@ def cmd_run(args: argparse.Namespace) -> int:
         # row is appended, so the state carries ONE current row per command and the gate's
         # per-suite staleness arm (`suites[*].finished_at`) sees the head's evidence, not the
         # pre-head row the lane has since re-run.
-        _supersede_prior_runs(state, command, number)
         slug = _slug(command)
-        log_rel = f"{STATE_DIR}/{LOGS_DIR}/{number:02d}-{slug}.log"
-        log_path = wt / log_rel
-        log_path.parent.mkdir(parents=True, exist_ok=True)
+        logs = wt / STATE_DIR / LOGS_DIR
+        logs.mkdir(parents=True, exist_ok=True)
+        # A force-init can reset numbering while an old command still owns its log.
+        while True:
+            log_path = logs / f"{number:02d}-{slug}.log"
+            try:
+                log_path.touch(exist_ok=False)
+                break
+            except FileExistsError:
+                number += 1
+        log_rel = str(log_path.relative_to(wt))
+        _supersede_prior_runs(state, command, number)
         entry: dict[str, Any] = {
             "n": number,
             "label": (args.name if args.name and len(args.cmd) == 1 else slug),
@@ -649,11 +670,19 @@ def cmd_run(args: argparse.Namespace) -> int:
             "finished_at": None,
         }
         state["suites"].append(entry)
-        save_state(wt, state)
         # ⛔ Rendered BEFORE the child starts: this is the line that makes a lane
         # killed at the silence threshold recoverable — the command and the worktree
         # are on disk even though the suite (and the reply) never finished.
         write_report(wt, state)
+        return number, log_rel
+
+
+def cmd_run(args: argparse.Namespace) -> int:
+    wt = worktree_root(_target(args))
+    first_nonzero = 0
+    for command in args.cmd:
+        number, log_rel = _register_suite(wt, args, command)
+        log_path = wt / log_rel
         started = time.monotonic()
         with log_path.open("w", encoding="utf-8") as handle:
             # ⛔ `shell=True` on purpose: the command IS the artifact, and it is the
@@ -699,18 +728,23 @@ def cmd_run(args: argparse.Namespace) -> int:
                 handle.flush()
                 exit_code = 124
         text = log_path.read_text(encoding="utf-8", errors="replace")
-        entry.update(
-            {
-                "exit": exit_code,
-                "counts": parse_counts(text),
-                "duration_s": round(time.monotonic() - started, 1),
-                "log_sha256": _sha256(log_path),
-                "finished_at": _now(),
-            }
-        )
-        save_state(wt, state)
-        write_report(wt, state)
-        counts = entry["counts"]
+        counts = parse_counts(text)
+        result = {
+            "exit": exit_code,
+            "counts": counts,
+            "duration_s": round(time.monotonic() - started, 1),
+            "log_sha256": _sha256(log_path),
+            "finished_at": _now(),
+        }
+        with _state_lock(wt):
+            state = load_state(wt)
+            # An identical command may have retired this row, or init --force discarded it.
+            if state is not None:
+                for entry in state["suites"] + state["superseded_suites"]:
+                    if entry.get("n") == number and entry.get("log") == log_rel:
+                        entry.update(result)
+                        write_report(wt, state)
+                        break
         summary = "no counts parsed (not a pytest-shaped suite)" if counts is None else ", ".join(
             f"{counts[key]} {key}" for key in _TOTAL_KEYS if counts.get(key)
         ) or "no tests"
@@ -722,25 +756,25 @@ def cmd_run(args: argparse.Namespace) -> int:
 
 def cmd_note(args: argparse.Namespace) -> int:
     wt = worktree_root(_target(args))
-    state = resolve_state(wt, args.issue)
-    for item in args.not_done:
-        state["not_done"].append(item)
-    save_state(wt, state)
-    path = write_report(wt, state)
+    with _state_lock(wt):
+        state = resolve_state(wt, args.issue)
+        state["not_done"].extend(args.not_done)
+        path = write_report(wt, state)
     print(f"worktree_report: recorded {len(args.not_done)} note(s) in {path}")
     return 0
 
 
 def cmd_write(args: argparse.Namespace) -> int:
     wt = worktree_root(_target(args))
-    state = load_state(wt)
-    if state is None:
-        print(
-            "worktree_report: no state at "
-            f"{_state_path(wt)} — run `init` first (a hand-written report is refused by `check`)"
-        )
-        return 2
-    path = write_report(wt, state)
+    with _state_lock(wt):
+        state = load_state(wt)
+        if state is None:
+            print(
+                "worktree_report: no state at "
+                f"{_state_path(wt)} — run `init` first (a hand-written report is refused by `check`)"
+            )
+            return 2
+        path = write_report(wt, state)
     print(f"worktree_report: re-rendered {path}")
     return 0
 
