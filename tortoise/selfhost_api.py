@@ -743,15 +743,18 @@ async def volunteer_context(body: VolunteerContextRequest):
     digest of any GET.
     """
     import asyncio as _asyncio
+    import time as _time
 
     from tortoise.volunteer import (
         SLO_MS,
         VolunteerValidationError,
         degraded_response,
         empty_response,
+        pipeline_deadline_scope,
         validate_request,
     )
 
+    t0 = _time.monotonic()
     window = [t.model_dump() for t in body.window]
     try:
         validate_request(
@@ -777,16 +780,26 @@ async def volunteer_context(body: VolunteerContextRequest):
         }
     sdk = _sdk()
     completed = False
-    try:
-        result = await _asyncio.wait_for(
-            _asyncio.to_thread(
-                sdk._volunteer_context,
+    _ceiling_s = SLO_MS * 8 / 1000.0
+
+    def _run_volunteer():
+        # Same deadline propagation as hosted /v1/context: leave a margin under
+        # the route ceiling so the sync pipeline stops between stages and
+        # releases this worker thread (wait_for cannot cancel it).
+        _remaining_s = max(
+            0.0, _ceiling_s - 0.2 - (_time.monotonic() - t0))
+        with pipeline_deadline_scope(_remaining_s):
+            return sdk._volunteer_context(
                 window, body.session_id, body.prior_context,
                 body.min_confidence, body.max_pointers, body.why,
                 body.delivered_ids, body.turn_index,
                 body.session_start_injected, body.turn_policy,
-            ),
-            timeout=SLO_MS * 8 / 1000.0,
+            )
+
+    try:
+        result = await _asyncio.wait_for(
+            _asyncio.to_thread(_run_volunteer),
+            timeout=_ceiling_s,
         )
         completed = True
     except TimeoutError:

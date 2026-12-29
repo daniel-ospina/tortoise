@@ -66,6 +66,7 @@ import re
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 
 from .commitments import COMMITMENT_OBJECT_KINDS
 from .ep_visibility import is_id_visible, resolve_visible_ids
@@ -150,6 +151,44 @@ _STRUCTURAL_READ_SOFT_BUDGET_MS = 500.0
 #: SCOPED to the three parallel legs only: the sequential superseded-point arm keeps
 #: the 500 ms default so stage3 + arm cannot cross the SLO_MS * 8 transport ceiling.
 VOLUNTEER_REMOTE_LEG_BUDGET_MS = 1200
+
+#: Wall-clock deadline propagated from the HTTP transport so the synchronous
+#: pipeline can stop between stages instead of running past the route ceiling
+#: in a worker thread that `asyncio.wait_for` cannot cancel. Unset = unbounded
+#: (SDK / local callers keep their existing behaviour).
+_PIPELINE_DEADLINE_S: contextvars.ContextVar[float | None] = contextvars.ContextVar(
+    "tortoise_volunteer_deadline_s", default=None)
+
+#: Minimum remaining budget (ms) worth starting the mandatory why-block stage;
+#: below it the turn degrades explicitly instead of starting heavy graph reads.
+_WHY_MIN_BUDGET_MS = 200.0
+
+#: Minimum remaining budget (ms) worth starting the optional ontology hop; below
+#: it the why-block assembly is the more valuable last query on the path.
+_ONTOLOGY_MIN_BUDGET_MS = 250.0
+
+@contextmanager
+def pipeline_deadline_scope(seconds: float | None):
+    """Bound ``run_volunteer_pipeline`` work to ``seconds`` from now.
+
+    ContextVar-scoped so concurrent requests on the shared daemon pool keep
+    independent budgets; a fresh worker context (``confine_context``) captures
+    the caller's value on submission.
+    """
+    token = _PIPELINE_DEADLINE_S.set(
+        None if seconds is None else time.monotonic() + max(0.0, float(seconds)))
+    try:
+        yield
+    finally:
+        _PIPELINE_DEADLINE_S.reset(token)
+
+
+def _remaining_budget_ms() -> float | None:
+    deadline = _PIPELINE_DEADLINE_S.get()
+    if deadline is None:
+        return None
+    return max(0.0, (deadline - time.monotonic()) * 1000.0)
+
 
 #: Shared wire entity-ref regex (exported for hosted_api / selfhost_api parity).
 ENTITY_REF_RE = re.compile(
@@ -1806,6 +1845,7 @@ def _preencode_shared_query_vec_once(
     shared_query_vec_cache: dict,
     *,
     skip_cold: bool = False,
+    budget_s: float | None = None,
 ) -> None:
     """Encode the turn query ONCE with bounded budget + short-TTL LRU reuse."""
     if not q or not q.strip() or q in shared_query_vec_cache:
@@ -1853,6 +1893,7 @@ def _preencode_shared_query_vec_once(
             budget_s = min(
                 _embed_seam.resolve_query_embed_budget_s(),
                 VOLUNTEER_QUERY_EMBED_BUDGET_S,
+                budget_s if budget_s is not None else VOLUNTEER_QUERY_EMBED_BUDGET_S,
             )
             with _embed_seam.query_encode_budget(budget_s):
                 qvec = _embed_seam.encode_query(q)
@@ -1867,6 +1908,7 @@ def _preencode_shared_query_vec_once(
         budget_s = min(
             _embed_seam.resolve_query_embed_budget_s(),
             VOLUNTEER_QUERY_EMBED_BUDGET_S,
+            budget_s if budget_s is not None else VOLUNTEER_QUERY_EMBED_BUDGET_S,
         )
         with _embed_seam.query_encode_budget(budget_s):
             qvec = _embed_seam.encode_query(q)
@@ -1932,6 +1974,9 @@ def run_volunteer_pipeline(
     kwargs.setdefault("leg_trace", trace)
     search = _search_fn if _search_fn is not None else _default_search
     try:
+        _left = _remaining_budget_ms()
+        if _left is not None and _left < 100.0:
+            return degraded_response(DEGRADED_TIMEOUT)
         # ── Stage 3: resolve (bounded pool; two arms) ──────────────────────
         # Current-view arm excludes the canonical terminal set (see
         # CURRENT_VIEW_EXCLUDED_STATUS — ``outdated`` / ``archived`` included
@@ -1994,10 +2039,19 @@ def run_volunteer_pipeline(
         def _preencode_shared_query_vec() -> None:
             """Encode the turn query ONCE before parallel Point/Object/Event
             hybrid legs run (#17309 + #16532) with tight budget + LRU reuse."""
+            _embed_budget_s: float | None = None
+            _left = _remaining_budget_ms()
+            if _left is not None:
+                # Reserve a 300 ms envelope for the parallel legs + why read.
+                _embed_budget_s = max(
+                    0.01, min(VOLUNTEER_QUERY_EMBED_BUDGET_S,
+                              (_left - 300.0) / 1000.0),
+                )
             _preencode_shared_query_vec_once(
                 stage["query_text"],
                 shared_query_vec_cache,
                 skip_cold=bool(kwargs.get("_skip_cold_embed_warmup")),
+                budget_s=_embed_budget_s,
             )
 
         def _run_struct_leg(_etype: str, _kinds_arg: tuple[str, ...], _lim: int,
@@ -2059,11 +2113,25 @@ def run_volunteer_pipeline(
             and _is_sdk_hybrid
         )
         if _remote_parallel:
-            leg_kwargs = dict(kwargs)
-            leg_kwargs.setdefault(
-                "_elevated_timeout_ms", VOLUNTEER_REMOTE_LEG_BUDGET_MS
-            )
             _preencode_shared_query_vec()
+            _left = _remaining_budget_ms()
+            if _left is not None and _left < 100.0:
+                return degraded_response(DEGRADED_TIMEOUT)
+            leg_kwargs = dict(kwargs)
+            if _left is None:
+                leg_kwargs.setdefault(
+                    "_elevated_timeout_ms", VOLUNTEER_REMOTE_LEG_BUDGET_MS
+                )
+            else:
+                # Reserve the why-stage minimum plus margin for the legs.
+                leg_budget = max(50, min(
+                    VOLUNTEER_REMOTE_LEG_BUDGET_MS,
+                    int(_left - (_WHY_MIN_BUDGET_MS + 100.0)),
+                ))
+                leg_kwargs["_elevated_timeout_ms"] = min(
+                    int(leg_kwargs.get("_elevated_timeout_ms") or leg_budget),
+                    leg_budget,
+                )
             with ThreadPoolExecutor(max_workers=3) as _pool:
                 def _run_point_leg() -> list[dict]:
                     return [
@@ -2086,10 +2154,22 @@ def run_volunteer_pipeline(
                 object_hits = f_obj.result()
                 event_hits = f_evt.result()
         else:
+            _left = _remaining_budget_ms()
+            if _is_sdk_hybrid and _left is not None:
+                _preencode_shared_query_vec()
+                _left = _remaining_budget_ms()
+            if _left is not None and _left < 100.0:
+                return degraded_response(DEGRADED_TIMEOUT)
+            point_kwargs = dict(kwargs)
+            if _left is not None:
+                point_kwargs["_elevated_timeout_ms"] = min(
+                    int(point_kwargs.get("_elevated_timeout_ms") or 500),
+                    max(50, int(_left - (_WHY_MIN_BUDGET_MS + 100.0))),
+                )
             current_hits = [
                 h for h in search(
                     stage["query_text"], entity_type="point", limit=pool_limit,
-                    exclude_status=list(VOLUNTEER_EXCLUDED_STATUS), **kwargs)
+                    exclude_status=list(VOLUNTEER_EXCLUDED_STATUS), **point_kwargs)
                 if not _is_zero_overlap_fallback(h)
             ]
 
@@ -2102,13 +2182,20 @@ def run_volunteer_pipeline(
         ]
         superseded_hits: list[dict] = []
         _stage3_elapsed_ms = (time.monotonic() - t_start) * 1000.0
+        _left = _remaining_budget_ms()
         if (
             len(live_pool) < max_pointers
             and _stage3_elapsed_ms < VOLUNTEER_SUPERSEDED_ARM_BUDGET_MS
+            and (_left is None or _left > _WHY_MIN_BUDGET_MS + 150.0)
         ):
             arm_trace: list[dict] = []
             arm_kwargs = dict(kwargs)
             arm_kwargs["leg_trace"] = arm_trace
+            if _left is not None:
+                arm_kwargs["_elevated_timeout_ms"] = min(
+                    int(arm_kwargs.get("_elevated_timeout_ms") or 500),
+                    max(50, int(_left - (_WHY_MIN_BUDGET_MS + 50.0))),
+                )
             try:
                 superseded_hits = [
                     h for h in search(
@@ -2128,11 +2215,34 @@ def run_volunteer_pipeline(
                 h.get("match_source") not in ("tfidf", "tfidf_snapshot")
                 for h in live_pool
             )
-            if elapsed_ms < (SLO_MS * 6) or not has_real_point_hits:
+            _left = _remaining_budget_ms()
+            _struct_min_ms = _WHY_MIN_BUDGET_MS + 50.0
+            if (
+                (_left is None or _left >= _struct_min_ms)
+                and (elapsed_ms < (SLO_MS * 6) or not has_real_point_hits)
+            ):
+                struct_kwargs = dict(kwargs)
+                if _left is not None:
+                    struct_kwargs["_elevated_timeout_ms"] = min(
+                        int(struct_kwargs.get("_elevated_timeout_ms") or 500),
+                        max(50, int(_left - (_WHY_MIN_BUDGET_MS + 50.0))),
+                    )
                 t_struct = time.monotonic()
-                object_hits = _run_struct_leg("object", VOLUNTEER_OBJECT_KINDS, 8)
-                if (time.monotonic() - t_struct) * 1000.0 < _STRUCTURAL_READ_SOFT_BUDGET_MS:
-                    event_hits = _run_struct_leg("event", ("decision",), 6)
+                object_hits = _run_struct_leg(
+                    "object", VOLUNTEER_OBJECT_KINDS, 8, struct_kwargs)
+                _left = _remaining_budget_ms()
+                if (
+                    (_left is None or _left >= _struct_min_ms)
+                    and (time.monotonic() - t_struct) * 1000.0
+                    < _STRUCTURAL_READ_SOFT_BUDGET_MS
+                ):
+                    if _left is not None:
+                        struct_kwargs["_elevated_timeout_ms"] = min(
+                            int(kwargs.get("_elevated_timeout_ms") or 500),
+                            max(50, int(_left - (_WHY_MIN_BUDGET_MS + 50.0))),
+                        )
+                    event_hits = _run_struct_leg(
+                        "event", ("decision",), 6, struct_kwargs)
 
         if not current_hits:
             breaker = _reason_from_trace(trace)
@@ -2434,6 +2544,9 @@ def run_volunteer_pipeline(
                 why_ids.append(pid)
                 why_labels_by_id[pid] = _LABEL_FOR_ENTITY_TYPE.get(etype, "Point")
 
+        _left = _remaining_budget_ms()
+        if why_ids and _left is not None and _left < _WHY_MIN_BUDGET_MS:
+            return degraded_response(DEGRADED_TIMEOUT)
         blocks: dict[str, dict] = {}
         prefetched_ont_links: dict[str, list[dict]] | None = None
 
@@ -2491,27 +2604,35 @@ def run_volunteer_pipeline(
             if getattr(proj, "_is_embedded", True) is False:
                 # #17441: overlap bounded ontology-link lookup over the <= 5
                 # finalists with why-block assembly so Stage 7b adds 0 extra
-                # sequential latency on remote graphs.
+                # sequential latency on remote graphs. When the request budget
+                # is nearly spent, drop the optional ontology hop so the
+                # mandatory why-block read gets the remaining time.
                 finalist_stubs = [
                     {"id": pid, "entity_type": entity_types[pid]}
                     for _, pid in chosen_pairs
                 ]
-                with ThreadPoolExecutor(max_workers=2) as _stage5_pool:
-                    f_why = _stage5_pool.submit(
-                        contextvars.copy_context().run, _assemble_why_for_finalists
-                    )
-                    f_ont = _stage5_pool.submit(
-                        contextvars.copy_context().run,
-                        _fetch_ontology_links,
-                        proj,
-                        finalist_stubs,
-                        visible_ids=vis,
-                    )
-                    raw_blocks = f_why.result()
-                    try:
-                        prefetched_ont_links = f_ont.result()
-                    except Exception:  # noqa: BLE001, RUF100 — fail open
-                        prefetched_ont_links = {}
+                _left = _remaining_budget_ms()
+                run_ontology = _left is None or _left >= _ONTOLOGY_MIN_BUDGET_MS
+                if run_ontology:
+                    with ThreadPoolExecutor(max_workers=2) as _stage5_pool:
+                        f_why = _stage5_pool.submit(
+                            contextvars.copy_context().run, _assemble_why_for_finalists
+                        )
+                        f_ont = _stage5_pool.submit(
+                            contextvars.copy_context().run,
+                            _fetch_ontology_links,
+                            proj,
+                            finalist_stubs,
+                            visible_ids=vis,
+                        )
+                        raw_blocks = f_why.result()
+                        try:
+                            prefetched_ont_links = f_ont.result()
+                        except Exception:  # noqa: BLE001, RUF100 — fail open
+                            prefetched_ont_links = {}
+                else:
+                    prefetched_ont_links = {}
+                    raw_blocks = _assemble_why_for_finalists()
             else:
                 raw_blocks = _assemble_why_for_finalists()
             if not raw_blocks and not synthesized_event_blocks:
@@ -2739,7 +2860,12 @@ def run_volunteer_pipeline(
         if prefetched_ont_links is not None:
             ont_links_by_id = prefetched_ont_links
         else:
-            ont_links_by_id = _fetch_ontology_links(proj, selected, visible_ids=vis)
+            _left = _remaining_budget_ms()
+            if _left is not None and _left < _ONTOLOGY_MIN_BUDGET_MS:
+                ont_links_by_id = {}
+            else:
+                ont_links_by_id = _fetch_ontology_links(
+                    proj, selected, visible_ids=vis)
         neighborhoods: dict[str, dict] = {}
         for cand in selected:
             neighborhoods[cand["id"]] = neighborhood(

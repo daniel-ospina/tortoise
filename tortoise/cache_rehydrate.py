@@ -75,6 +75,7 @@ _MAX_RESIDENT_KEYS = 16384
 _MAX_PENDING = 256
 
 _COUNTER_NAMES: tuple[str, ...] = (
+    "skipped_over_budget",
     "attempts",
     "hydrated",
     "skipped_disabled",
@@ -622,6 +623,23 @@ def _retired_graph_vector_labels(nodes: list[Any], *, org_id: str,
     return retired
 
 
+def _org_over_rehydration_budget(org_id: str) -> bool:
+    try:
+        from .allowance_gate import peek_org_graph_storage_headroom
+        from .graph_storage import peek_org_live_storage
+
+        headroom = peek_org_graph_storage_headroom(org_id)
+        if headroom is None:
+            return False
+        _, warn_at, hard_stop, used = headroom
+        live, _ = peek_org_live_storage(org_id)
+        if live is not None and live.ok and math.isfinite(live.total_mb):
+            used = live.total_mb
+        return used >= warn_at or used >= hard_stop
+    except Exception:
+        return False
+
+
 def hydrate_node_closure(proj: Any, *, org_id: str, graph_id: str, label: str,
                          key: str, max_neighbors: int | None = None,
                          timeout_s: float | None = None, conn: Any = None,
@@ -645,6 +663,9 @@ def hydrate_node_closure(proj: Any, *, org_id: str, graph_id: str, label: str,
     from .record_serve import ENTITY_UNION_LABELS
 
     _count("attempts")
+    if _org_over_rehydration_budget(org_id):
+        _count("skipped_over_budget")
+        return RehydrateResult(False, reason="over_budget")
     if label not in ENTITY_UNION_LABELS:
         _count("skipped_unserved_label")
         return RehydrateResult(False, reason="unserved_label")
@@ -803,6 +824,9 @@ def hydrate_node_closure(proj: Any, *, org_id: str, graph_id: str, label: str,
 
         point_ids = [node.key for node in written_nodes
                      if node.label == "Point"]
+        if _org_over_rehydration_budget(org_id):
+            _count("skipped_over_budget")
+            return RehydrateResult(False, reason="over_budget")
         with _replay_write_scope():
             # Parity boundary: `fill_missing_row_vectors` is intentionally
             # omitted on this read/repair path (`#13447` — no embedding model
@@ -1008,6 +1032,9 @@ def enqueue_rehydration(sdk: Any, *, org_id: str, graph_id: str,
                 _count("skipped_disabled", max(1, len(items)))
             return 0
         if not isinstance(org_id, str) or not isinstance(graph_id, str):
+            return 0
+        if _org_over_rehydration_budget(org_id):
+            _count("skipped_over_budget", max(1, len(items)))
             return 0
         try:
             from .record_serve import ENTITY_UNION_LABELS

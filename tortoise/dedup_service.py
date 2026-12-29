@@ -410,17 +410,19 @@ RECORD_CLAIM_SEED_TIMEOUT_MS = 500
 RECORD_CLAIM_SEED_LIMIT = 24
 
 
-def _record_claim_seed_target(sdk: Any) -> tuple[Any, str] | None:
+def _record_claim_seed_target(sdk: Any, *, strict: bool = False) -> tuple[Any, str] | None:
     """Resolve ``(scope, dsn)`` for the record-side claim seed, or ``None``.
 
     ``None`` is the normal embedded/self-host answer (no record configured).
-    Never raises: a broken record config is the graph window's fallback.
+    Validation must distinguish a failed lookup from an unarmed record.
     """
     try:
         from .record_writer import record_dsn
 
         dsn = record_dsn()
     except Exception:  # noqa: BLE001, RUF100 — unarmed/broken config is embedded mode
+        if strict:
+            raise
         return None
     if not dsn:
         return None
@@ -429,6 +431,8 @@ def _record_claim_seed_target(sdk: Any) -> tuple[Any, str] | None:
 
         scope = _resolve_scope(getattr(sdk, "_record_tenant", None))
     except Exception:  # noqa: BLE001, RUF100
+        if strict:
+            raise
         return None
     if scope is None:
         return None
@@ -442,6 +446,7 @@ def record_claim_seed_ids(
     limit: int = RECORD_CLAIM_SEED_LIMIT,
     embedding: Sequence[float] | None = None,
     exclude_ids: Iterable[str] = (),
+    strict: bool = False,
 ) -> list[str]:
     """Seed claim candidate IDs from Postgres FTS + pgvector (RRF fused).
 
@@ -456,11 +461,12 @@ def record_claim_seed_ids(
     sparse+dense hybrid shape used by the repo's retrieval legs. Both legs are
     individually guarded: FTS and vector can each decline or fail without
     losing the other, and an unavailable embedder simply skips the dense leg.
+    Ingest validation uses strict mode so a failed search cannot predict a mint.
     """
     text = str(content or "").strip()
     if not text or int(limit) <= 0:
         return []
-    target = _record_claim_seed_target(sdk)
+    target = _record_claim_seed_target(sdk, strict=True) if strict else _record_claim_seed_target(sdk)
     if target is None:
         return []
     scope, dsn = target
@@ -482,6 +488,8 @@ def record_claim_seed_ids(
                 timeout_ms=RECORD_CLAIM_SEED_TIMEOUT_MS,
             )
         except Exception:  # noqa: BLE001, RUF100 — try the searcher wrapper
+            if strict:
+                raise
             reader = record_lexical.searcher(
                 record_dsn=dsn,
                 carried=carried,
@@ -493,7 +501,8 @@ def record_claim_seed_ids(
             if pid and str(pid) not in excluded
         ])
     except Exception:  # noqa: BLE001, RUF100 — FTS leg is additive, never fatal
-        pass
+        if strict:
+            raise
 
     vec = list(embedding) if embedding else None
     if vec is None:
@@ -516,6 +525,8 @@ def record_claim_seed_ids(
             ):
                 vec = compute_fn(text)
         except Exception:  # noqa: BLE001, RUF100
+            if strict:
+                raise
             vec = None
     if vec:
         try:
@@ -531,6 +542,8 @@ def record_claim_seed_ids(
                     timeout_ms=RECORD_CLAIM_SEED_TIMEOUT_MS,
                 )
             except Exception:  # noqa: BLE001, RUF100 — try the searcher wrapper
+                if strict:
+                    raise
                 vreader = record_vector.searcher(
                     record_dsn=dsn,
                     carried=carried,
@@ -542,7 +555,8 @@ def record_claim_seed_ids(
                 if item and item[0] and str(item[0]) not in excluded
             ])
         except Exception:  # noqa: BLE001, RUF100 — dense leg is additive, never fatal
-            pass
+            if strict:
+                raise
 
     if not ranked:
         return []

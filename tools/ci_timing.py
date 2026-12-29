@@ -1842,8 +1842,8 @@ def _locate_durations_block(lines: list[str]) -> tuple[int | None, dict[str, int
 
 
 def _classified_test_keys(manifest_text: str) -> set[str]:
-    """Every test file the manifest CLASSIFIES: the `surfaces:` members, every
-    `durations:` key, and the members of the leg lists python-ci runs.
+    """Every test file the manifest classifies, including derived core members,
+    every `durations:` key, and the members of the leg lists python-ci runs.
 
     Those leg lists are `slow_files`/`carve_out`/`tier1`; `push_extra` is NOT
     unioned (it is empty today, and only the push leg consumes it) — see the
@@ -1880,11 +1880,14 @@ def _classified_test_keys(manifest_text: str) -> set[str]:
     """
     import yaml
 
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import ci_selection as cs
+
     raw = yaml.safe_load(manifest_text)
     if not isinstance(raw, dict):
         return set()
     keys: set[str] = set()
-    surfaces = raw.get("surfaces")
+    surfaces = cs.effective_manifest(raw).get("surfaces")
     if isinstance(surfaces, dict):
         for members in surfaces.values():
             if isinstance(members, (list, tuple)):
@@ -3730,8 +3733,8 @@ def validate_refreshed_manifest(manifest_text: str) -> list[str]:
     Runs `cs.duration_issues` + `cs.duration_coverage_issues` + the two #10035
     PROSE invariants (`cs.flat_default_claim_issues`, `cs.held_equal_pin_issues`)
     — this is where the 0.90 coverage floor lives, on the RESULTING manifest
-    rather than on the partial collector projection. PURE and repo-independent,
-    so a synthetic fixture manifest can use it; it is deliberately NOT the whole
+    rather than on the partial collector projection. Only key classification
+    needs the checkout's derived core files. This is deliberately NOT the whole
     gate, and a caller that trusts it alone would accept a refresh that tilts
     the pack (see :func:`integrity_problems`, which `refresh_durations` also
     runs).
@@ -3739,7 +3742,8 @@ def validate_refreshed_manifest(manifest_text: str) -> list[str]:
     import ci_selection as cs
 
     manifest = _manifest_of(manifest_text)
-    return (cs.duration_issues(manifest)
+    # Validate newly added keys against the same surfaces used to resolve them.
+    return (cs.duration_issues(cs.effective_manifest(manifest))
             + cs.duration_coverage_issues(manifest)
             # #10035: the NUMBERS were gated and the CLAIMS beside them were not,
             # so a sweep could write a map the committed guards reject — the

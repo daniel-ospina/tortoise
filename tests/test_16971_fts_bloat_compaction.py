@@ -20,8 +20,16 @@ from tortoise.graph_storage import GraphStorageReading
 from tortoise.projection_eviction import (
     _compact_bloated_fulltext_indexes,
     make_room,
+    reset_production_state_for_tests,
 )
 from tortoise.read_ledger import LedgerFold, StockRow
+
+
+@pytest.fixture(autouse=True)
+def _reset_eviction_state():
+    reset_production_state_for_tests()
+    yield
+    reset_production_state_for_tests()
 
 
 def _fresh_stamp() -> str:
@@ -200,7 +208,7 @@ def _has_falkor() -> bool:
 
 
 def test_bloated_point_fulltext_index_compacts_on_plateau_and_succeeds(caplog):
-    nodes = [f"p{i}" for i in range(1200)]
+    nodes = [f"p{i}" for i in range(4000)]
     state = {"size_mb": 167.0, "refreshes": 0}
 
     def _on_compact() -> None:
@@ -215,15 +223,16 @@ def test_bloated_point_fulltext_index_compacts_on_plateau_and_succeeds(caplog):
     def _refresh() -> None:
         state["refreshes"] += 1
 
-    with caplog.at_level(logging.INFO, logger="tortoise.projection_eviction"):
+    with caplog.at_level(logging.WARNING, logger="tortoise.projection_eviction"):
         report = make_room(
             graph,
             target_mb=100.0,
             measure=lambda: _reading(graph.name, state["size_mb"]),
             record_probe=lambda _c: True,
             folded=_fold_of(*nodes),
-            batch=250,
+            batch=800,
             max_passes=4,
+            time_budget_s=60,
             request_refresh=_refresh,
             dry_run=False,
         )
@@ -242,25 +251,25 @@ def test_bloated_point_fulltext_index_compacts_on_plateau_and_succeeds(caplog):
         s.startswith("DROP INDEX") or s.startswith("DROP VECTOR INDEX")
         for s in graph.statements
     )
-    info_messages = [rec.getMessage() for rec in caplog.records if rec.levelno == logging.INFO]
+    warning_messages = [rec.getMessage() for rec in caplog.records if rec.levelno == logging.WARNING]
     assert any(
         "Point" in msg
         and "offsetVecsSize=121860000" in msg
         and "maxDocId=2736498" in msg
         and "numDocuments=12294" in msg
-        for msg in info_messages
-    ), info_messages
+        for msg in warning_messages
+    ), warning_messages
 
 
 @pytest.mark.parametrize(
     ("offset_vecs_size", "max_doc_id", "num_documents"),
     [
-        (30_000_000, 15_000, 12_294),     # low churn ratio (~1.2 < 20.0)
-        (1_000_000, 2_736_498, 12_294),   # small offsetVecsSize (< 16 MB)
+        (30_000_000, 15_000, 12_294),     # low churn ratio (~1.2 < 2.0)
+        (1_000_000, 2_736_498, 12_294),   # small offsetVecsSize (< 4 MB)
     ],
 )
 def test_healthy_fulltext_index_is_not_touched(offset_vecs_size, max_doc_id, num_documents):
-    nodes = [f"p{i}" for i in range(1200)]
+    nodes = [f"p{i}" for i in range(4000)]
     graph = _FakeGraph(
         {"Point": nodes},
         index_rows=[
@@ -282,8 +291,9 @@ def test_healthy_fulltext_index_is_not_touched(offset_vecs_size, max_doc_id, num
         measure=lambda: _reading(graph.name, 167.0),
         record_probe=lambda _c: True,
         folded=_fold_of(*nodes),
-        batch=250,
+        batch=800,
         max_passes=4,
+        time_budget_s=60,
         dry_run=False,
     )
     assert report.ok is False, report.as_dict()
@@ -294,7 +304,7 @@ def test_healthy_fulltext_index_is_not_touched(offset_vecs_size, max_doc_id, num
 
 
 def test_dry_run_never_compacts():
-    nodes = [f"p{i}" for i in range(1200)]
+    nodes = [f"p{i}" for i in range(4000)]
     graph = _FakeGraph({"Point": nodes}, index_rows=[_bloated_point_row()])
 
     report = make_room(
@@ -305,6 +315,7 @@ def test_dry_run_never_compacts():
         folded=_fold_of(*nodes),
         batch=800,
         max_passes=4,
+        time_budget_s=60,
         dry_run=True,
     )
 
@@ -316,7 +327,7 @@ def test_dry_run_never_compacts():
 
 
 def test_compaction_runs_at_most_once_when_remeasure_stays_flat():
-    nodes = [f"p{i}" for i in range(2000)]
+    nodes = [f"p{i}" for i in range(5000)]
     graph = _FakeGraph({"Point": nodes}, index_rows=[_bloated_point_row()])
 
     report = make_room(
@@ -325,8 +336,9 @@ def test_compaction_runs_at_most_once_when_remeasure_stays_flat():
         measure=lambda: _reading(graph.name, 167.0),
         record_probe=lambda _c: True,
         folded=_fold_of(*nodes),
-        batch=250,
+        batch=800,
         max_passes=6,
+        time_budget_s=60,
         dry_run=False,
     )
 
@@ -338,7 +350,7 @@ def test_compaction_runs_at_most_once_when_remeasure_stays_flat():
 
 
 def test_compaction_resets_plateau_once_on_partial_shrink_then_stops_without_recompacting():
-    nodes = [f"p{i}" for i in range(3000)]
+    nodes = [f"p{i}" for i in range(8000)]
     state = {"size_mb": 167.0}
 
     def _on_compact() -> None:
@@ -356,8 +368,9 @@ def test_compaction_resets_plateau_once_on_partial_shrink_then_stops_without_rec
         measure=lambda: _reading(graph.name, state["size_mb"]),
         record_probe=lambda _c: True,
         folded=_fold_of(*nodes),
-        batch=250,
+        batch=800,
         max_passes=8,
+        time_budget_s=60,
         dry_run=False,
     )
 
@@ -365,7 +378,7 @@ def test_compaction_resets_plateau_once_on_partial_shrink_then_stops_without_rec
     assert report.after_mb == 110.0
     assert report.compacted_fulltext_labels == ["Point"]
     assert "reclamation plateau" in (report.reason or "")
-    assert report.passes == 6, report.as_dict()
+    assert report.passes == 8, report.as_dict()
     assert len(graph.drops) == 1
     assert len(graph.creates) == 1
 
@@ -418,6 +431,7 @@ def test_fallback_forms_stub_graph_and_before_mutate_guard():
     assert stub.creates == []
 
     # before_mutate refusal aborts before any drop/create
+    reset_production_state_for_tests()
     guarded = _FakeGraph({}, index_rows=[_bloated_point_row()])
 
     def _refuse() -> None:
@@ -468,3 +482,63 @@ def test_real_falkordblite_compacts_point_fts_under_handle_guard(monkeypatch):
             assert point_row[2][field] == ["FULLTEXT"]
     finally:
         proj.close()
+
+
+def test_aggregate_bloat_and_compaction_cooldown(monkeypatch):
+    from tortoise import projection_eviction as pe
+
+    now = [1000.0]
+    monkeypatch.setattr(pe.time, "monotonic", lambda: now[0])
+    rows = [
+        _index_row(label, {"content": ["FULLTEXT"]}, {
+            "offsetVecsSize": 3_300_000, "maxDocId": 25_000, "numDocuments": 10_000,
+        })
+        for label in ("Point", "Event", "Subject", "Object", "Source")
+    ]
+    graph = _FakeGraph({}, index_rows=rows)
+    assert _compact_bloated_fulltext_indexes(graph) == [
+        "Point", "Event", "Subject", "Object", "Source",
+    ]
+    assert _compact_bloated_fulltext_indexes(graph) == []
+    rows[0][-1]["maxDocId"] = 37_500
+    assert _compact_bloated_fulltext_indexes(graph) == ["Point"]
+    now[0] += 1800
+    assert len(_compact_bloated_fulltext_indexes(graph)) == 5
+
+
+def test_upfront_over_stop_compaction_reaches_target_without_deleting():
+    nodes = ["cold"]
+    size = [162.0]
+    graph = _FakeGraph(
+        {"Point": nodes}, index_rows=[_bloated_point_row(
+            offset_vecs_size=4_000_000, max_doc_id=24_588)],
+        on_compact=lambda: size.__setitem__(0, 80.0),
+    )
+    report = make_room(
+        graph, target_mb=85, measure=lambda: _reading(graph.name, size[0]),
+        record_probe=lambda _: True, folded=_fold_of(*nodes),
+        upfront_compact_over_stop=True, dry_run=False,
+    )
+    assert report.ok
+    assert report.removed == 0
+    assert report.compacted_fulltext_labels == ["Point"]
+
+
+def test_compaction_preserves_completed_labels_when_deadline_expires(monkeypatch):
+    from tortoise import projection_eviction as pe
+
+    now = [1000.0]
+    monkeypatch.setattr(pe.time, "monotonic", lambda: now[0])
+    rows = [
+        _index_row(label, {"content": ["FULLTEXT"]}, {
+            "offsetVecsSize": 8_000_000, "maxDocId": 30_000, "numDocuments": 10_000,
+        })
+        for label in ("Point", "Event")
+    ]
+
+    def advance_clock():
+        now[0] += 2
+
+    graph = _FakeGraph({}, index_rows=rows, on_compact=advance_clock)
+    assert _compact_bloated_fulltext_indexes(graph, deadline=1001.0) == ["Point"]
+    assert graph.drops == ["CALL db.idx.fulltext.drop('Point')"]

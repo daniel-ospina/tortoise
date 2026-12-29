@@ -818,6 +818,13 @@ _SESSION_EVENTS_SQL = (
 _PARENT_SOURCE_PREFIXES: tuple[str, ...] = (
     "t3-antigravity-",
     "t3-codex-",
+    "t3-claude-",
+    "t3-cursor-",
+    "t3-devin-",
+    "t3-hermes-",
+    "t3-openclaw-",
+    "t3-opencode-",
+    "t3-pi-",
 )
 
 
@@ -1058,6 +1065,100 @@ def correlate_session(
     return {"events": len(events), "signals": signals_count, "written": written}
 
 
+def _turn_evidence_sql(point_alias: str, session_expr: str) -> str:
+    """EXISTS predicate for one session's episodic turn rows.
+
+    Mirrors ``record_read._turn_pattern``: the ``<sid>_t<digits>`` suffix must
+    be numeric after the prefix range, so a session whose id prefixes another
+    (``sec`` vs ``sec_t0``) cannot be selected on another session's turns.
+    """
+    return (
+        "EXISTS ("
+        f"    SELECT 1 FROM public.point AS {point_alias} "
+        f"    WHERE {point_alias}.org_id = e.org_id "
+        f"      AND {point_alias}.graph_id = e.graph_id "
+        f"      AND {point_alias}.is_episodic IS TRUE "
+        f"      AND {point_alias}.node_key >= {session_expr} || '_t' "
+        f"      AND {point_alias}.node_key < {session_expr} || '_u' "
+        f"      AND pg_catalog.substring({point_alias}.node_key, "
+        f"            pg_catalog.char_length({session_expr}) + 3) ~ '^[0-9]+$' "
+        f"      AND {point_alias}.content IS NOT NULL "
+        f"      AND {point_alias}.content ~ '[^[:space:]]'"
+        ")"
+    )
+
+
+def _session_transcript_sql(session_expr: str) -> str:
+    """EXISTS arms for one session id's readable transcript."""
+    return (
+        "EXISTS (SELECT 1 FROM public.session_narrative AS n2 "
+        "    WHERE n2.org_id = e.org_id AND n2.graph_id = e.graph_id "
+        f"      AND n2.session_id = {session_expr} "
+        "      AND n2.narrative IS NOT NULL "
+        "      AND n2.narrative ~ '[^[:space:]]')"
+        " OR " + _turn_evidence_sql("p2", session_expr)
+    )
+
+
+def _parent_rpc_available(cur: Any) -> bool:
+    """True when migration 20261225080000's child-session RPC is installed."""
+    cur.execute(
+        "SELECT to_regprocedure("
+        "'public.record_child_sessions_by_parent(text, text, text[], integer)')"
+    )
+    row = cur.fetchone()
+    return bool(row and row[0])
+
+
+def _captured_evidence_sql(*, use_rpc: bool = True) -> str:
+    """SQL predicate requiring a JOINABLE captured transcript for ``e.session_id``.
+
+    Pending selection is bounded by ``ORDER BY latest DESC LIMIT N``; without
+    this filter, sessions whose capture never landed (or holds no usable text)
+    occupy the top-N window for the whole retention window and starve captured
+    sessions behind them (#17224). Mirrors what ``_session_turn_texts`` can
+    actually join: a non-blank narrative row, episodic turn Points with a valid
+    ``<sid>_t<digits>`` key, or a linked per-turn child Session that itself has
+    one of those readable transcripts.
+
+    Child-session lookup goes through the SECURITY DEFINER
+    ``record_child_sessions_by_parent`` RPC rather than inline
+    ``props->>`` predicates: ``jsonb ->>`` is non-LEAKPROOF, so under
+    ``tortoise_record_app``'s RLS the expression indexes cannot be used and a
+    per-row scan of ``public.session`` results (#17224). When the RPC is absent
+    (``use_rpc=False``, pre-migration skew) the child arm is omitted rather than
+    replacing it with a correlated scan: direct narrative/turn/session evidence
+    still selects, and child-only sessions stay pending until the migration
+    lands.
+    """
+    child_arm = ""
+    if use_rpc:
+        child_sources = "ARRAY[" + ", ".join(
+            f"'{prefix}' || e.session_id" for prefix in _PARENT_SOURCE_PREFIXES
+        ) + ", e.session_id]"
+        child_arm = (
+            "      OR EXISTS (SELECT 1 "
+            "          FROM public.record_child_sessions_by_parent("
+            f"              e.graph_id, e.session_id, {child_sources}, 200) AS c "
+            "          WHERE " + _session_transcript_sql("c.session_id") + ")"
+        )
+    return (
+        "  AND ("
+        "      EXISTS (SELECT 1 FROM public.session_narrative AS n "
+        "          WHERE n.org_id = e.org_id AND n.graph_id = e.graph_id "
+        "            AND n.session_id = e.session_id "
+        "            AND n.narrative IS NOT NULL "
+        "            AND n.narrative ~ '[^[:space:]]')"
+        "      OR " + _turn_evidence_sql("p", "e.session_id") +
+        "      OR EXISTS (SELECT 1 FROM public.session AS s "
+        "          WHERE s.org_id = e.org_id AND s.graph_id = e.graph_id "
+        "            AND s.node_key = e.session_id "
+        "            AND (" + _session_transcript_sql("s.id") + "))"
+        + child_arm +
+        "  ) "
+    )
+
+
 def _pending_tier1_session_ids(
     conn: Any,
     *,
@@ -1066,20 +1167,28 @@ def _pending_tier1_session_ids(
     since_days: int,
     limit: int,
 ) -> list[str]:
-    """Return recent session IDs with at least one unjudged injection event."""
+    """Return recent captured session IDs with at least one unjudged event."""
     cur = conn.cursor()
     cur.execute(
-        "SELECT e.session_id, max(e.created_at) AS latest "
-        "FROM public.memory_injection_events AS e "
-        "WHERE e.org_id = %s AND e.graph_id = %s "
-        "  AND e.session_id IS NOT NULL "
-        "  AND e.created_at >= now() - make_interval(days => %s) "
-        "  AND NOT EXISTS ("
-        "      SELECT 1 FROM public.memory_feedback_judgements AS j "
-        "      WHERE j.org_id = e.org_id AND j.graph_id = e.graph_id "
-        "        AND j.event_id = e.id AND j.tier IN ('tier1_implicit', 'tier2_judge')"
-        "  ) "
-        "GROUP BY e.session_id ORDER BY latest DESC LIMIT %s",
+        "WITH pending_sessions AS MATERIALIZED ("
+        "  SELECT e.org_id, e.graph_id, e.session_id, "
+        "         max(e.created_at) AS latest "
+        "  FROM public.memory_injection_events AS e "
+        "  WHERE e.org_id = %s AND e.graph_id = %s "
+        "    AND e.session_id IS NOT NULL "
+        "    AND e.created_at >= now() - make_interval(days => %s) "
+        "    AND NOT EXISTS ("
+        "        SELECT 1 FROM public.memory_feedback_judgements AS j "
+        "        WHERE j.org_id = e.org_id AND j.graph_id = e.graph_id "
+        "          AND j.event_id = e.id "
+        "          AND j.tier IN ('tier1_implicit', 'tier2_judge')"
+        "    ) "
+        "  GROUP BY e.org_id, e.graph_id, e.session_id"
+        ") "
+        "SELECT e.session_id, e.latest FROM pending_sessions AS e "
+        "WHERE TRUE "
+        + _captured_evidence_sql(use_rpc=_parent_rpc_available(cur)) +
+        "ORDER BY e.latest DESC LIMIT %s",
         (
             org_id,
             graph_id,
@@ -1098,20 +1207,27 @@ def _pending_tier2_session_ids(
     since_days: int,
     limit: int,
 ) -> list[str]:
-    """Return recent session IDs with at least one event lacking a Tier-2 judgement."""
+    """Return recent captured session IDs with an event lacking Tier-2."""
     cur = conn.cursor()
     cur.execute(
-        "SELECT e.session_id, max(e.created_at) AS latest "
-        "FROM public.memory_injection_events AS e "
-        "WHERE e.org_id = %s AND e.graph_id = %s "
-        "  AND e.session_id IS NOT NULL "
-        "  AND e.created_at >= now() - make_interval(days => %s) "
-        "  AND NOT EXISTS ("
-        "      SELECT 1 FROM public.memory_feedback_judgements AS j "
-        "      WHERE j.org_id = e.org_id AND j.graph_id = e.graph_id "
-        "        AND j.event_id = e.id AND j.tier = 'tier2_judge'"
-        "  ) "
-        "GROUP BY e.session_id ORDER BY latest DESC LIMIT %s",
+        "WITH pending_sessions AS MATERIALIZED ("
+        "  SELECT e.org_id, e.graph_id, e.session_id, "
+        "         max(e.created_at) AS latest "
+        "  FROM public.memory_injection_events AS e "
+        "  WHERE e.org_id = %s AND e.graph_id = %s "
+        "    AND e.session_id IS NOT NULL "
+        "    AND e.created_at >= now() - make_interval(days => %s) "
+        "    AND NOT EXISTS ("
+        "        SELECT 1 FROM public.memory_feedback_judgements AS j "
+        "        WHERE j.org_id = e.org_id AND j.graph_id = e.graph_id "
+        "          AND j.event_id = e.id AND j.tier = 'tier2_judge'"
+        "    ) "
+        "  GROUP BY e.org_id, e.graph_id, e.session_id"
+        ") "
+        "SELECT e.session_id, e.latest FROM pending_sessions AS e "
+        "WHERE TRUE "
+        + _captured_evidence_sql(use_rpc=_parent_rpc_available(cur)) +
+        "ORDER BY e.latest DESC LIMIT %s",
         (
             org_id,
             graph_id,

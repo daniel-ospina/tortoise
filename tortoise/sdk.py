@@ -1330,7 +1330,7 @@ def _capture_redaction_warning(count: int) -> str:
     )
 
 
-def _record_vector_searcher(sdk=None, timeout_ms=None, projection=None):
+def _record_vector_searcher(sdk=None, timeout_ms=None, projection=None, *, source_hits=None):
     """The dense leg's POSTGRES searcher for THIS request — or ``None``.
 
     #11642 / #4051 V1. Two properties are the whole reason this is a function
@@ -1435,19 +1435,85 @@ def _record_vector_searcher(sdk=None, timeout_ms=None, projection=None):
             return searcher(carried=getattr(sdk, "_record_tenant", None),
                             timeout_ms=timeout_ms,
                             graph_population=population,
-                            graph_vector_ids=sample_ids)
+                            graph_vector_ids=sample_ids,
+                            **({"source_hits": source_hits} if source_hits is not None else {}))
         return searcher(carried=getattr(sdk, "_record_tenant", None),
                         timeout_ms=timeout_ms,
-                        graph_population=population)
+                        graph_population=population,
+                        **({"source_hits": source_hits} if source_hits is not None else {}))
     except Exception:  # noqa: BLE001, RUF100 — never let the accelerator break a read
         _logger.debug("record dense searcher unavailable — using the graph",
                       exc_info=True)
         return None
 
 
+def _merge_bm25_hits(record_hits, bm25_hits):
+    """Reorder only the record slots BM25 scored, then append resident-only matches."""
+    record_keys = {key for key, _ in record_hits}
+    rescored = {key for key, _ in bm25_hits if key in record_keys}
+    replacements = (row for row in bm25_hits if row[0] in rescored)
+    merged = [next(replacements) if row[0] in rescored else row for row in record_hits]
+    merged.extend(row for row in bm25_hits if row[0] not in record_keys)
+    return merged
+
+
+def _select_source_hits(candidates, residents, *, kind_field, kcid_field, matches):
+    """Resolve the current URL and kind by physical ID, before filtering and fusion."""
+    urls = {key: props.get("url", key) for key, props in candidates.items()
+            if props.get("url", key) and matches(props.get(kind_field), props.get(kcid_field))}
+    for url, node_id, kind, concept, document_kind in residents:
+        # A resident supersedes only its own snapshot, including when
+        # retyped, promoted from an earlier tier or moved to a new URL.
+        urls.pop(node_id, None)
+        if ((document_kind is not None) == (kind_field == "documentKind")
+                and matches(kind, concept) and url and node_id):
+            urls[node_id] = url
+    return urls
+
+
+def _source_visibility_aliases(graph, urls, visible, *, stubs, carried, timeout_ms, check_record):
+    """Verify URL-only grants and the identities of legacy ID-less stubs."""
+    owners = {url: node_id for node_id, url in urls.items()
+              if visible is not None and url in visible and node_id not in visible}
+    for key in stubs:
+        if key in urls:
+            owners[urls[key]] = key
+    if not owners:
+        return {}
+
+    # A current or former URL can be a sibling's legacy physical ID.
+    # Probe both columns, even for siblings outside the retrieval window.
+    from .search_engine import _id_expr
+
+    rows = graph.ro_query(
+        "MATCH (n:Source) WHERE n.url IN $urls OR n.id IN $urls "
+        f"RETURN collect([n.url, {_id_expr('n', 'source', 'id')}])",
+        params={"urls": list(owners)}, timeout=timeout_ms,
+    ).result_set[0][0]
+    for url, node_id in rows:
+        owners.pop(node_id, None)
+        if owners.get(url) != node_id:
+            owners.pop(url, None)
+    if owners:
+        from .record_writer import record_dsn
+
+        # Reader construction can fail or stand down. That is never evidence
+        # that a configured record contains no other owner.
+        if check_record or record_dsn():
+            from .record_lexical import _read_hit_props
+
+            # A stub has no record key. Require *no* record owner: the SQL
+            # rejects a physical key equal to the URL and any other owner.
+            proposed = {url: url if key in stubs else key for url, key in owners.items()}
+            verified = _read_hit_props(
+                "source", list(owners), carried=carried, timeout_ms=timeout_ms, source_owners=proposed)
+            owners = {url: key for url, key in owners.items() if verified.get(url, {}).get("id") == proposed[url]}
+    return {key: url for url, key in owners.items()}
+
+
 def _record_lexical_searcher(sdk=None, timeout_ms=None, projection=None,
                             out=None, kinds=None, kind_concept_ids=None,
-                            hit_props=None, status_trace=None):
+                            hit_props=None, status_trace=None, source_candidates=None):
     """The lexical leg's RECORD searcher for THIS request — or ``None`` (#13103).
 
     The fault-in tail of :func:`search_engine.run_fts_query`. A
@@ -1539,7 +1605,7 @@ def _record_lexical_searcher(sdk=None, timeout_ms=None, projection=None,
     sink POPULATED by the route's own provenance and NO ``declined_reason`` — that
     is ``record_lexical.searcher``'s tenant arm, the ``#11642`` round-2 shape, and
     it stays unnamed in ``leg_trace`` rather than borrowing a reason. A swallowed
-    exception leaves the sink as far as it got, and the debug log is the only
+    exception leaves the sink as far as it got, and the warning log is the only
     channel that names it. Inventing a reason for any of them is the conflation
     this leg exists to end.
     """
@@ -1604,15 +1670,16 @@ def _record_lexical_searcher(sdk=None, timeout_ms=None, projection=None,
                           timeout_ms=timeout_ms, kinds=kinds,
                           kind_concept_ids=kind_concept_ids,
                           hit_props=hit_props, nominate_resident_tiers=True,
+                          source_candidates=source_candidates,
                           status_trace=status_trace)
         if reader is not None and route is not None:
             reader.residency_reason = route.reason
             reader.residency_source = declared_by
             reader.residency_declaration_read = provenance.get("declaration_read")
         return reader
-    except Exception:  # noqa: BLE001, RUF100 — never let the accelerator break a read
-        _logger.debug("record lexical searcher unavailable — using the graph",
-                      exc_info=True)
+    except Exception as exc:  # noqa: BLE001, RUF100 — never let the accelerator break a read
+        _logger.warning("record lexical searcher unavailable (%s) — using the graph",
+                        type(exc).__name__, exc_info=True)
         return None
 
 
@@ -6211,11 +6278,12 @@ def _fetch_rerank_pool_texts(graph, entity_type: str, graph_label: str,
         key_expr = _id_expr("n", entity_type, id_field)
         match = ("MATCH (n:Event) WHERE (n.eventId IN $ids "
                  "OR (n.eventId IS NULL AND n.id IN $ids)) ")
-    elif entity_type == "document":
-        match = ("MATCH (n:Source) WHERE n.url IN $ids "
-                 "AND n.documentKind IS NOT NULL ")
-    elif entity_type == "source":
-        match = "MATCH (n:Source) WHERE n.url IN $ids AND n.documentKind IS NULL "
+    elif entity_type in ("source", "document"):
+        from .search_engine import _id_expr
+
+        key_expr = _id_expr("n", entity_type, id_field)
+        match = f"MATCH (n:Source) WHERE {key_expr} IN $ids "
+        match += "AND n.documentKind IS NOT NULL " if entity_type == "document" else "AND n.documentKind IS NULL "
     else:
         match = f"MATCH (n:{graph_label}) WHERE n.{id_field} IN $ids "
     params = {"ids": ids}
@@ -6258,7 +6326,7 @@ def _fetch_rerank_pool_texts(graph, entity_type: str, graph_label: str,
     out: dict[str, str] = {}
     for row in rows or []:
         if row and row[0] and len(row) > 1:
-            out[str(row[0])] = str(row[1] or "")
+            out[row[0]] = str(row[1] or "")
     return out
 
 
@@ -9762,6 +9830,8 @@ _current_actor_user_id: ContextVar[str | None] = ContextVar(
     "_current_actor_user_id", default=None)
 _INGEST_RESERVED_POINT_ID: ContextVar[str | None] = ContextVar(
     "_ingest_reserved_point_id", default=None)
+_INGEST_RECORD_SEEDS: ContextVar[dict[str, set[str]] | None] = ContextVar(
+    "_ingest_record_seeds", default=None)
 
 
 def _recorded_by_envelope() -> dict | None:
@@ -11893,15 +11963,7 @@ def _item_stored_key(item: dict) -> str | None:
 
 
 def _item_point_kind(item: dict) -> str:
-    """The ``pointKind`` an ingest ``points`` item writes — the value the write
-    loop passes to ``create_point`` as its positional ``kind`` (``statement``
-    when the item declares none).
-
-    One home so the two Phase-1 readers of that value cannot drift: the batched
-    candidate read (:meth:`TortoiseSDK._terminal_content_candidates`) is built
-    BEFORE the ``points`` loop and the loop's own ``pkind`` is read after it, so
-    a guard scoped by a different kind than the write would resolve a different
-    node set (fail-open or over-reject). #9819.
+    """The positional kind passed to ``create_point``, before props overrides.
 
     ⚠️ Always a ``str``, including for a NON-string spelling. Such a kind is
     already a Phase-1 violation (``_check_kind``: "pointKind must be a string")
@@ -12155,18 +12217,9 @@ def _item_stored_point_kind(item: dict) -> str | None:
     ``item["props"]``'s own keys and no further; see that constant for the
     measurement and its pinning test.
 
-    ⛔ THIS IS NOT A REPLACEMENT FOR ``_item_point_kind`` — the two answer
-    different questions and the guard needs BOTH. The writer's dedup QUERY
-    scopes by the POSITIONAL kind (``_resolve_dedup_hit(content,
-    pointKind=kind)`` -> ``_find_point_by_content``'s ``n.pointKind = $kind``,
-    and ``_find_points_by_key(key, pointKind=kind)``), so every LOOKUP and
-    every graph read keeps the positional kind. Only the bundle-order RECORD
-    of a node this bundle MINTS is keyed by the STORED one, because that is
-    the value a LATER item's dedup query compares against. Keying the record
-    by the positional kind instead failed OPEN (a later item whose positional
-    kind equals this item's STORED kind resolves the minted node and the
-    simulation never recorded it) and over-rejected the mirror — measured, and
-    pinned by ``TestTheMintRecordIsKeyedByTheSTOREDKind``.
+    Both dedup lookups and the bundle-order mint record use this kind
+    (#17669). Only a fold into an existing point can expose a second level
+    of props to ``update_point``. That level cannot select the fold target.
 
     ``None`` for a declared non-string ``pointKind``: ``n.pointKind = $kind``
     can match no string kind, so nobody can fold onto that mint. ⛔ The write
@@ -12183,7 +12236,118 @@ def _item_stored_point_kind(item: dict) -> str | None:
         item, "pointKind", _POINT_ITEM_MINT_STATUS_DEPTH)
     if declares:
         return value if isinstance(value, str) else None
+    # normalize_kind_aliases runs AFTER flattening: even a nested canonical
+    # spelling wins over a top-level alias. A null alias clears only itself.
+    _, alias = _item_prop_at_depth(item, "point_kind", _POINT_ITEM_MINT_STATUS_DEPTH)
+    if alias is not None:
+        return alias if isinstance(alias, str) else None
     return _item_point_kind(item)
+
+
+_POINT_PROVENANCE_KEYS = (
+    "externalCoordinate", "connectorId", "logicalSourceKey",
+    "orgId", "graphId", "admissionScope", "sourceUrl",
+    "configGeneration",
+)
+_POINT_OWNER_KEYS = (
+    "externalCoordinate", "connectorId", "orgId", "graphId",
+)
+
+
+def _point_fold_provenance(node: Mapping, depth: int = 0) -> dict:
+    from .live import _event_state_key_names
+
+    found: dict = {}
+    items = list(_raw_items(node))
+    # Deeper nested props first; explicit outer keys win
+    # (same precedence as _coerce_props flattening). Only one
+    # remaining nested props level is applied by the writer.
+    if depth < 1:
+        for _k, _v in items:
+            if (("props" in _event_state_key_names(_k)
+                 or _key_matches(_k, "props"))
+                    and isinstance(_v, Mapping)):
+                found.update(
+                    _point_fold_provenance(_v, depth + 1))
+    for _k, _v in items:
+        for _name in _POINT_PROVENANCE_KEYS:
+            if (_name in _event_state_key_names(_k)
+                    or _key_matches(_k, _name)):
+                found[_name] = _v
+    return found
+
+
+def _same_point_owner(existing: Mapping, incoming: Mapping) -> bool:
+    """A dedup fold can apply connector props only to the same owned point."""
+    return any(str(existing.get(k) or "") for k in _POINT_OWNER_KEYS) and all(
+        str(existing.get(k) or "") == str(incoming.get(k) or "") for k in _POINT_OWNER_KEYS
+    )
+
+
+def _record_paraphrase_seed_ids(
+    sdk: TortoiseSDK, content: str, limit: int, exclude_id: str | None = None,
+) -> list[str]:
+    """Supplement the recency window for unscoped authored writes and replay."""
+    validated = _INGEST_RECORD_SEEDS.get()
+    if validated is not None and content in validated:
+        return sorted(validated[content])
+    try:
+        from tortoise.dedup_service import record_claim_seed_ids
+
+        return record_claim_seed_ids(
+            sdk, content=str(content), limit=limit,
+            exclude_ids=(exclude_id,) if exclude_id else (),
+        )
+    except Exception:  # noqa: BLE001, RUF100 — seeding is additive
+        return []
+
+
+def _claim_candidate_aliases(
+    pid: str, aliases: Any, alias_sources: Any, visible_ids: frozenset[str] | None,
+) -> list[str]:
+    """Use the same source-visible wording for authored folds and bundle replay."""
+    if visible_ids is not None:
+        try:
+            from .entity_visibility import filter_scoped_entity_payload
+            aliases = filter_scoped_entity_payload(
+                {"id": pid, "aliases": aliases, "aliasSources": alias_sources},
+                visible_ids=visible_ids, entity=True,
+            ).get("aliases")
+        except Exception:
+            return []
+    if not isinstance(aliases, (list, tuple)):
+        return []
+    return [str(a) for a in aliases if isinstance(a, str) and a.strip()]
+
+
+def _point_dedup_kind(kind: str, stored_kind: object) -> str | None:
+    """Use the stored kind for matching, unless either kind denotes a journal.
+
+    None means skip lookup, never search all kinds. Preserve the positional
+    scope for malformed overrides that cannot supply a string identity.
+    """
+    lookup = stored_kind if isinstance(stored_kind, str) and stored_kind else kind
+    if kind in _JOURNAL_KINDS or lookup in _JOURNAL_KINDS:
+        return None
+    return lookup
+
+
+def _plain_point(flag: object, op_type: object) -> bool:
+    """Mirror _dedup_match_clauses for ordinary points and legacy rows."""
+    return flag is False or (flag is None and op_type is None)
+
+
+class _PointKeyReplay:
+    """Per-item decisions from the ordered point replay used by terminal validation."""
+
+    def __init__(self) -> None:
+        self.content_fold_keys: dict[int, bool] = {}
+        self.moved_key_hits: dict[int, bool] = {}
+        self.changed_content: dict[int, tuple[str | None, bool, frozenset[str]]] = {}
+
+
+def _item_dedup_kind(item: dict) -> str | None:
+    return _point_dedup_kind(_item_point_kind(item), _item_stored_point_kind(item))
 
 
 def _item_flatten_depth(item: dict, section: str) -> int:
@@ -21732,6 +21896,29 @@ class TortoiseSDK:
                 ) from exc
             return False, None, FALLBACK_RECORD_UNAVAILABLE
 
+    @staticmethod
+    def _mark_graph_partial_on_fold_denial(proj) -> None:
+        """Declare skipped graph coverage without risking the durable write."""
+        try:
+            from . import residency
+
+            if proj is None or not residency.residency_enabled():
+                return
+            from .cache_projection import write_declaration
+
+            graph = proj.g
+            declared = residency.read_declaration(graph)
+            if (declared is not None and declared.partial
+                    and declared.source == f"meta:{residency.DECLARATION_META_KEY}"
+                    and not declared.hot_keys):
+                return
+            with _graph_metadata_write_scope("cache-fold-denial"):
+                write_declaration(graph, residency.ResidencyDeclaration(
+                    coverage=residency.COVERAGE_PARTIAL, source="cache_fold_denial"))
+        except Exception as exc:  # noqa: BLE001, RUF100 — the durable write already landed
+            _logger.warning("Could not mark graph partial after cache fold denial (%s)",
+                            type(exc).__name__)
+
     def _mark_cache_skipped_write(self, *, skipped: bool = True) -> None:
         """Durably mark that this journal holds writes skipped from FalkorDB (#16385).
 
@@ -21747,6 +21934,7 @@ class TortoiseSDK:
             self._cache_skipped_writes = True
         if not skipped:
             return
+        self._mark_graph_partial_on_fold_denial(getattr(self, "_proj", None))
         # #17485 — remember the verdict for THIS write so the door can disclose it.
         try:
             from .allowance_gate import note_cache_fold_skipped
@@ -26721,8 +26909,7 @@ class TortoiseSDK:
         two writes to one address must serialize across kinds too, because
         public.point's primary key is (org, graph, node_key), so address
         identities are kind-independent). When props pointKind differs from the
-        positional kind, both kind scopes are locked (the graph lookup resolves
-        by positional kind, the record guard by the stored kind, #9819). The
+        positional kind, both kind scopes are locked (#9879). The
         stripes are acquired in sorted order, so a key write and a content
         write of the same claim share a stripe and the two concurrent writers
         #9879 describes serialize.
@@ -26801,10 +26988,8 @@ class TortoiseSDK:
                     self._get_proj().required_embedding_dim)
             except Exception:
                 pass  # Graceful — embedding is optional
-        # Lock BOTH kinds when props pointKind differs from the positional
-        # kind: graph dedup resolves by positional kind (#9819) while the
-        # record guard resolves by the stored/effective kind, so a write on
-        # either identity must serialize with its peers. Address and kind
+        # Retain both lock scopes even though graph and record dedup now
+        # agree on the effective kind (#17669). Address and kind
         # scopes acquire ONE globally sorted stripe set so writers cannot
         # cycle across groups.
         _graph_lock_key = str(getattr(self, "_graph_name", "") or "")
@@ -27281,7 +27466,8 @@ class TortoiseSDK:
         # direct `create_point('diary', …)`), and pinned end to end by
         # `tests/test_11609_create_arms.py::
         # test_the_diary_arm_mints_a_new_entry_each_time_as_the_door_did`.
-        if kind in _JOURNAL_KINDS:
+        _lookup_kind = _point_dedup_kind(kind, _effective_kind)
+        if _lookup_kind is None:
             dedup = False
         _repaired_from_record = False
         _repaired_snapshot: dict | None = None
@@ -27411,7 +27597,7 @@ class TortoiseSDK:
             _has_key = (isinstance(_supplied_key, str)
                         and bool(_supplied_key.strip()))
             existing_id, _key_hits = self._resolve_dedup_hit(
-                content, pointKind=kind,
+                content, pointKind=_lookup_kind,
                 key=_supplied_key if _has_key else None)
             # Apply the #15700 explicit-id override BEFORE the record guard
             # decision: a graph content hit the caller will discard (explicit id
@@ -27491,7 +27677,7 @@ class TortoiseSDK:
                     "%r — a pre-existing duplicate the write path cannot "
                     "repair; returning %s. Re-key the extras or delete them "
                     "(#6110)",
-                    len(_key_hits), _supplied_key, kind, _key_hits, _key_hits[0])
+                    len(_key_hits), _supplied_key, _lookup_kind, _key_hits, _key_hits[0])
             # ── #15700 Rung 2/3: the PARAPHRASE fold, through the one service ──
             # Rung 1 above answers "byte-identical, or the same key". It cannot
             # answer "the same fact, said again", which is what an authored
@@ -27552,7 +27738,7 @@ class TortoiseSDK:
                     _repaired_from_record = True
             if not existing_id and not _repaired_from_record and explicit_id is None:
                 _paraphrase = self._resolve_authored_paraphrase(
-                    content, kind, exclude_id=explicit_id)
+                    content, _lookup_kind, exclude_id=explicit_id)
                 if _paraphrase is not None:
                     if _paraphrase.is_fold:
                         existing_id = _paraphrase.prior_id
@@ -27864,58 +28050,16 @@ class TortoiseSDK:
                 # one connector would delete the other's knowledge. This runs
                 # before extractedFrom folding so a cross-connector collision
                 # cannot attach the incoming connector's :Source either.
-                _prov_keys = (
-                    "externalCoordinate", "connectorId", "logicalSourceKey",
-                    "orgId", "graphId", "admissionScope", "sourceUrl",
-                    "configGeneration",
-                )
-                _identity_keys = (
-                    "externalCoordinate", "connectorId", "orgId", "graphId",
-                )
-                _provenance_conflict = False
-
-                def _collect_incoming_prov(node: Mapping, depth: int = 0) -> dict:
-                    from .live import _event_state_key_names
-
-                    found: dict = {}
-                    items = list(_raw_items(node))
-                    # Deeper nested props first; explicit outer keys win
-                    # (same precedence as _coerce_props flattening). Only one
-                    # remaining nested props level is applied by the writer.
-                    if depth < 1:
-                        for _k, _v in items:
-                            if (("props" in _event_state_key_names(_k)
-                                 or _key_matches(_k, "props"))
-                                    and isinstance(_v, Mapping)):
-                                found.update(
-                                    _collect_incoming_prov(_v, depth + 1))
-                    for _k, _v in items:
-                        for _name in _prov_keys:
-                            if (_name in _event_state_key_names(_k)
-                                    or _key_matches(_k, _name)):
-                                found[_name] = _v
-                    return found
-
-                _incoming_prov = _collect_incoming_prov(props)
-                if _incoming_prov:
-                    _existing_owner = self._get_point(pid)
-                    _existing_has_identity = any(
-                        str(_existing_owner.get(_pk) or "")
-                        for _pk in _identity_keys
-                    )
-                    _same_owner = _existing_has_identity and all(
-                        str(_existing_owner.get(_pk) or "")
-                        == str(_incoming_prov.get(_pk) or "")
-                        for _pk in _identity_keys
-                    )
-                    if not _same_owner:
-                        _provenance_conflict = True
-                        _logger.warning(
-                            "create_point: dedup hit on point %s belongs to "
-                            "another connector/coordinate/scope — keeping "
-                            "existing provenance and dropping incoming props",
-                            pid)
-                        props.clear()
+                _incoming_prov = _point_fold_provenance(props)
+                _provenance_conflict = bool(_incoming_prov) and not _same_point_owner(
+                    self._get_point(pid), _incoming_prov)
+                if _provenance_conflict:
+                    _logger.warning(
+                        "create_point: dedup hit on point %s belongs to "
+                        "another connector/coordinate/scope — keeping "
+                        "existing provenance and dropping incoming props",
+                        pid)
+                    props.clear()
                 # ── #7704 (OWNER RULING 2026-10-25): a dedup hit KEEPS the new
                 # evidence. The owner ruled the W4-b "twin" case a DUPLICATION
                 # defect — "The dedup is the key here to solve the problem you
@@ -48155,7 +48299,8 @@ class TortoiseSDK:
         }
 
     def _check_endpoints(self, bundle: dict, violations: list[dict],
-                         effective_routes: list[str] | None = None) -> None:
+                         effective_routes: list[str] | None = None, *,
+                         key_replay: _PointKeyReplay) -> None:
         """Check 3 (endpoint half) — typed endpoints (external + bundle-local,
         cycle-2) and the direct-edge terminal-status guard (cycle-3, refined
         cycle-17/18). A connection endpoint must carry one of the four
@@ -49287,18 +49432,10 @@ class TortoiseSDK:
                     # 'int' object has no attribute 'encode') — shape violation
                     # already reported (check 1), skip the dedup-hit scan.
                     continue
-                # #9819 review P3: the item's ``pointKind`` has ONE home —
-                # ``_item_point_kind`` — and this leg is one of its Phase-1
-                # readers. It used to re-derive the value inline
-                # (``item.get("kind") or "statement"``), which is the same
-                # answer for a ``str`` kind but a THIRD reader of it: a truthy
-                # non-``str`` spelling (``kind: {"a": 1}``) would reach
-                # ``_find_terminal_dedup_hit`` as ``pointKind`` and raise a raw
-                # driver error out of Phase 1 instead of the structured verdict
-                # ``_check_kind`` owes the caller. Dead today (the
-                # ``route != "direct"`` skip above), so this is the leg being
-                # correct BEFORE a #8499 narrowing re-arms it.
-                kind = _item_point_kind(item)
+                # Use the same scope as the batched terminal check (#9819).
+                kind = _item_dedup_kind(item)
+                if kind is None:
+                    continue
                 # #8400: pass the item's effective key with `_coerce_props`'
                 # precedence (top-level wins by PRESENCE, not truthiness), so
                 # the guard resolves exactly the point the writer folds onto —
@@ -49373,24 +49510,10 @@ class TortoiseSDK:
         # mints — without this map the later item is recorded as a terminal
         # mint it never performs and the bundle is refused for a fold onto a
         # mint that does not happen (#9819 review P2).
-        # ⛔ ALL THREE maps below are keyed by the STORED `pointKind`
-        # (`mkind`) and queried by the item's POSITIONAL one (`pkind`): the
-        # writer's dedup query scopes by the positional kind, so that is the
-        # value a LATER item compares against, while the node a mint creates
-        # carries the stored one. One kind for both sides is the drift
-        # `_item_stored_point_kind` and `_item_point_kind` exist to stop.
+        # Both lookup and mint use the effective pointKind (#17669).
         minted_content: dict[tuple[str, str], int] = {}
-        # The `key` the node an in-bundle CREATION stores, per content identity
-        # (`None` = the mint wrote no key). It exists because the graph read
-        # (`_terminal_content_candidates`) cannot see a node minted earlier in
-        # THIS bundle, and whether a later item's supply of its own key is
-        # WRITTEN or POPPED on that fold turns on that node's key (#9819 review
-        # P1 — see `_key_writes_here`). Same conventional keys as
-        # `minted_content`: recorded under the STORED `pointKind`, looked up
-        # with the later item's POSITIONAL one.
-        minted_content_keys: dict[tuple[str, str], str | None] = {}
         # The non-empty `key` values the fold target for a content identity is
-        # known to hold AFTER the items processed so far, per (POSITIONAL kind,
+        # known to hold AFTER the items processed so far, per (effective kind,
         # content id). Seeded on first resolution from the writer's own arm (the
         # batched graph read's `_fold_keys`, or the key an in-bundle mint
         # stored) and extended by every FOLD that writes one — because the graph
@@ -49431,26 +49554,20 @@ class TortoiseSDK:
         # decides LATER whether the content leg is reached at all; an item that
         # never reaches it simply never looks its answer up.
         _content_cands = self._terminal_content_candidates([
-            (pitem.get("content"), _item_point_kind(pitem))
+            (pitem.get("content"), lookup_kind)
             for pitem in (bundle.get("points") or [])
             if isinstance(pitem, dict) and isinstance(pitem.get("content"), str)
+            and (lookup_kind := _item_dedup_kind(pitem)) is not None
         ])
         for j, pitem in enumerate(bundle.get("points") or []):
             if not isinstance(pitem, dict):
                 continue
             pkey = _item_dedup_key(pitem)
             _has_pkey = isinstance(pkey, str) and bool(pkey.strip())
-            # ⛔ TWO kinds, deliberately (#9819 review P2, round 5): `pkind` is
-            # the item's POSITIONAL kind — the value the writer hands its dedup
-            # query (`_resolve_dedup_hit(content, pointKind=kind)` /
-            # `_find_points_by_key(key, pointKind=kind)`), so it is what every
-            # LOOKUP and the batched graph read below use. `mkind` is the
-            # `pointKind` the minted NODE will store (a props `pointKind` WINS
-            # over the positional one — `_item_stored_point_kind`), and it is
-            # what the bundle-order RECORDS are keyed by, because that is the
-            # value a LATER item's dedup query compares against.
-            pkind = _item_point_kind(pitem)
+            # A malformed override still needs a scoped lookup, but cannot
+            # supply a string identity to record for a later item.
             mkind = _item_stored_point_kind(pitem)
+            pkind = _point_dedup_kind(_item_point_kind(pitem), mkind)
             holders: list[str] = []
             # ⛔ The writer resolves the KEY first (`_resolve_dedup_hit`), so an
             # item whose key FOLDS — onto a committed holder, or onto a node an
@@ -49460,8 +49577,7 @@ class TortoiseSDK:
             # all: computing it after the leg refused bundles the writer commits,
             # for a fold onto a terminal point the item would never touch
             # (#9819 review P2).
-            _key_folds_here = False
-            if _has_pkey:
+            if _has_pkey and pkind is not None:
                 holders, holder = self._key_holder_state(pkind, pkey)
                 if holder:
                     violations.append({
@@ -49500,32 +49616,11 @@ class TortoiseSDK:
                                    f"(#8400)",
                     })
                     continue
-                if holders:
-                    # A key HIT means the writer folds onto an existing point and
-                    # the declared status is popped before the dedup branch is
-                    # taken — so this item does not MINT anything terminal, and
-                    # later items under the key land on that live holder. The
-                    # writer never reaches its content leg on a key hit (#6110),
-                    # so no content check runs here either.
-                    continue
-                # …and the IN-BUNDLE holder is the same fact one snapshot
-                # later. `minted_keys` records the (POSITIONAL kind, key) pair an
-                # EARLIER item's write applied, which is exactly what this item's
-                # key-first resolution lands on — but the graph read above is a
-                # snapshot taken before ANY item was written, so `holders` is
-                # empty and the `continue` there cannot fire. Judging the CONTENT
-                # identity of a key-folded item refused bundles the writer
-                # COMMITS: points[0] mints (K, content X); points[1] re-uses K and
-                # its content matches a STANDING terminal point, but
-                # `create_point` folds it by KEY and never reaches content, so
-                # that terminal point is never touched (#9819 review P2). The
-                # remediation the content leg printed ("mint OUTSIDE the bundle
-                # with DIFFERENT content") is wrong advice for this shape.
-                # ⚠️ AFTER the `minted_terminal` arm above, never before it: a
-                # key an earlier item minted TERMINAL is a real fold onto a
-                # terminal node and stays refused.
-                _key_folds_here = (pkind, pkey) in minted_keys
-                if _key_folds_here:
+                # An earlier fold can clear a committed key or move a key
+                # adopted in this bundle to another kind. For those identities,
+                # use the remaining holders at this item, after both terminal
+                # checks. Otherwise retain the conservative duplicate policy.
+                if key_replay.moved_key_hits.get(j, bool(holders) or (pkind, pkey) in minted_keys):
                     continue
             # ── #9819: the CONTENT identity half of the same point-write
             # prediction. Reached when the item carries NO key, or its key is a
@@ -49560,10 +49655,18 @@ class TortoiseSDK:
             # stamped, #9819 review P1/P3). The KEY leg's truthiness test above
             # is parity, not a precedent: `_resolve_dedup_hit` itself treats a
             # blank key as absent, and nothing treats blank content that way.
-            if isinstance(content, str):
+            if pkind is None and isinstance(content, str):
+                # Journal entries always mint, but the resulting node is a
+                # candidate for later non-journal items under its stored kind.
                 _content_id = _content_hash(content)
-                chit, _mints, _fold_keys = _content_candidate_resolution(
-                    _content_cands, content, pkind)
+                _mints = True
+            elif isinstance(content, str):
+                _content_id = _content_hash(content)
+                if j in key_replay.changed_content:
+                    chit, _mints, _fold_keys = key_replay.changed_content[j]
+                else:
+                    chit, _mints, _fold_keys = _content_candidate_resolution(
+                        _content_cands, content, pkind)
                 if chit:
                     violations.append({
                         "section": "points", "index": j,
@@ -49616,14 +49719,8 @@ class TortoiseSDK:
             # content FOLDS onto that node and mints nothing. FIRST WRITER WINS
             # (`minted_content`), exactly as the key simulation does: the
             # record below must describe the write, not the graph read.
-            # ⛔ …and the writer's order is KEY FIRST. An item whose key an
-            # earlier item of THIS bundle minted folds onto that node by key,
-            # never reaches its content leg, and therefore mints nothing on the
-            # CONTENT axis. Recording it was a phantom mint on BOTH axes — the
-            # fail-open above and its mirror over-reject. `_key_folds_here` is
-            # settled in the KEY leg above (which is also where such an item
-            # skips this leg entirely); it is read — never recomputed — here so
-            # the two decisions cannot drift.
+            # Key-first hits already continued above, so only a content
+            # fold or a mint can reach this point.
             # ⛔ A key that is FREE among the records is NOT a key this item
             # WRITES (#9819 review P1). Those come apart on exactly one shape,
             # and the writer's own code names it: the key is free, the CONTENT
@@ -49656,78 +49753,65 @@ class TortoiseSDK:
             # ⛔ …and the fold target is a MOVING value, not a Phase-1 constant:
             # the graph read is a snapshot taken before ANY item is written, so
             # the first fold that lands a key on a keyless target changes what
-            # every LATER fold under that content sees. Tracking it is
-            # `content_target_keys` — seeded once per identity from the arm the
-            # writer would use (the batched graph read, or the key that an
-            # in-bundle mint stored) and extended by each fold that writes one.
+            # every LATER fold under that content sees.
+            # A journal entry can mint a second holder of the same content
+            # under a props override. Keep every candidate's key, including
+            # earlier mints, so a keyless sibling cannot hide a conflict.
+            # A paraphrase can fold despite a hash miss. The ordered replay
+            # records these folds even when the caller supplied no key.
+            _no_exact_match = _mints and (
+                j in key_replay.changed_content or (pkind, _content_id) not in minted_content)
+            _mints_here = _no_exact_match and j not in key_replay.content_fold_keys
+            if _mints_here:
+                # A new operator cannot hold a dedup identity for later items.
+                # The mint defaults an absent flag to False, preserving explicit null.
+                declared, flag = _item_prop_at_depth(pitem, "is_operator", 1)
+                _, op_type = _item_prop_at_depth(pitem, "op_type", 1)
+                if not _plain_point(flag if declared else False, op_type):
+                    continue
             _key_writes_here = False
-            if _has_pkey and not _key_folds_here and mkind is not None:
-                # `None` = this item CREATES the node (the CREATE stores the
-                # key); a set = the keys the fold target is known to hold.
-                _fold_target: set[str] | None = None
-                # …and `False` when the record the target's key lives in is
-                # MISSING — which cannot happen while the two maps are written in
-                # one block, so it can only mean they drifted. That case fails
-                # CLOSED ("the key may be dropped"), the direction that cannot
-                # mask a later fold.
-                _target_known = True
-                if (isinstance(content, str)
-                        and (pkind, _content_id) in minted_content):
-                    # An EARLIER item of this bundle minted that node, so the
-                    # graph read cannot see it — its stored key is the one that
-                    # item supplied (`minted_content_keys`).
-                    if (pkind, _content_id) in minted_content_keys:
-                        _mk = minted_content_keys[(pkind, _content_id)]
-                        _fold_target = set() if _mk is None else {_mk}
-                    else:
-                        _target_known = False
-                elif _mints or not isinstance(content, str):
-                    # …the CREATE leg (a non-str content item is refused on its
-                    # own, `_check_item_shape`, so it reaches no write at all).
-                    _fold_target = None
+            if (_has_pkey and mkind is not None
+                    and key_replay.content_fold_keys.get(j, True)):
+                if _no_exact_match or not isinstance(content, str):
+                    # A key adopted via an alias belongs to the matched point,
+                    # never to a future mint of the incoming text.
+                    _key_writes_here = True
                 else:
-                    # …a content fold onto a node already in the GRAPH. "May be
-                    # dropped" wins over "may land" when duplicate candidates
-                    # disagree — the writer picks `rows[0]` with no ORDER BY.
-                    _fold_target = set(_fold_keys)
-                if _fold_target is None:
-                    _key_writes_here = _target_known
-                else:
-                    _live = content_target_keys.get((pkind, _content_id))
-                    if _live is None:
-                        _live = content_target_keys[(pkind, _content_id)] = (
-                            _fold_target)
+                    if j in key_replay.changed_content:
+                        content_target_keys[(pkind, _content_id)] = set()
+                    _live = content_target_keys.setdefault((pkind, _content_id), set())
+                    _live.update(_fold_keys)
                     _key_writes_here = all(k == pkey for k in _live)
                     if _key_writes_here:
-                        # …and a WRITTEN key is what every later fold under this
-                        # content sees from now on.
                         _live.add(pkey)
-            # ⛔ The TERMINAL record is still written by the FIRST minting item,
-            # so a fold onto an intra-bundle TERMINAL point stays refused. Its
-            # key is the STORED kind (`mkind`) — see the map declarations.
-            _mints_here = (_mints and not _key_folds_here
-                           and (pkind, _content_id) not in minted_content)
             if _key_writes_here:
                 minted_keys[(mkind, pkey)] = j
             if _mints_here and mkind is not None:
                 minted_content[(mkind, _content_id)] = j
-                # The key the minted NODE stores, so a later item that
-                # content-folds onto it can answer the same question without a
-                # graph read (`_key_writes_here` above). `None` means "the mint
-                # wrote no POPPABLE key", which accepts any supplied one.
-                # ⛔ `_item_stored_key`, NOT `pkey if _has_pkey else None`: the
-                # record describes what the node HOLDS, and the writer's test on
-                # a held key is TRUTHINESS, not `_item_dedup_key`'s `.strip()`.
-                # Reading it with the resolver's test recorded `None` for a mint
-                # storing `key="  "`, so the next item's key looked applied
-                # while `create_point` popped it — a phantom `minted_keys`
-                # record, then an unrecorded terminal mint, then a certified
-                # fold onto it: the round-9 fail-open, re-entered through the
-                # two tests' disagreement (#9819 review P2).
-                minted_content_keys[(mkind, _content_id)] = (
-                    _item_stored_key(pitem))
-            if (isinstance(mint_status, str)
-                    and mint_status in TERMINAL_EXCLUDED_STATUSES):
+                # Use storage truthiness here: even a whitespace-only key
+                # can prevent a later content fold from assigning a new key.
+                stored_key = _item_stored_key(pitem)
+                if stored_key is not None:
+                    content_target_keys.setdefault((mkind, _content_id), set()).add(stored_key)
+            _mint_closed_decl, _mint_closed = _item_prop_at_depth(
+                pitem, "isClosed", _POINT_ITEM_MINT_STATUS_DEPTH)
+            _mint_slot_decl, _mint_slot = _item_prop_at_depth(
+                pitem, "pipelineSlot", _POINT_ITEM_MINT_STATUS_DEPTH)
+            _mint_closed_v = _mint_closed if _mint_closed_decl else None
+            _mint_slot_v = _mint_slot if _mint_slot_decl else None
+            if is_terminal_status(
+                mint_status if isinstance(mint_status, str) else None,
+                False,
+                is_closed=_mint_closed_v,
+                stage_slot=_mint_slot_v,
+            ):
+                _mint_term_label = mint_status
+                if not (isinstance(mint_status, str)
+                        and mint_status in TERMINAL_EXCLUDED_STATUSES):
+                    _mint_term_label = (
+                        f"isClosed={_mint_closed_v!r}" if _mint_closed_v
+                        else f"pipelineSlot={_mint_slot_v!r}"
+                    )
                 # ⛔ This record predicts a node BORN TERMINAL, so BOTH halves
                 # must hold: the item really CREATES the node (`_mints_here` —
                 # a content fold pops the declared status and stores nothing),
@@ -49737,7 +49821,7 @@ class TortoiseSDK:
                 # under that key was refused for a terminal mint that never
                 # happens (the mirror of the fail-open above, same root cause).
                 if _key_writes_here and _mints_here:
-                    minted_terminal[(mkind, pkey)] = (j, mint_status)
+                    minted_terminal[(mkind, pkey)] = (j, _mint_term_label)
                 # Content is an identity too, so the same simulation covers a
                 # later item with the SAME content under a DIFFERENT (or no)
                 # key. Only record when this item actually MINTS
@@ -49746,7 +49830,7 @@ class TortoiseSDK:
                 # bundle, content-folds and mints nothing terminal (its
                 # declared status is popped by the dedup branch).
                 if _content_id is not None and _mints_here and mkind is not None:
-                    minted_terminal_content[(mkind, _content_id)] = (j, mint_status)
+                    minted_terminal_content[(mkind, _content_id)] = (j, _mint_term_label)
 
     def _check_endpoint_race(self, index: int, conn: dict,
                              refs: dict[str, str], violations: list[dict],
@@ -49982,7 +50066,8 @@ class TortoiseSDK:
         *,
         violations: list[dict] | None = None,
         _reserved_point_ids: dict[int, str] | None = None,
-        _last_explicit_id_idx: int = -1,
+        _replay_through: int = -1,
+        _key_replay: _PointKeyReplay | None = None,
     ) -> dict[str, tuple[str, str]]:
         """Map connection endpoint strings to resolved node/mint identities.
 
@@ -49990,14 +50075,14 @@ class TortoiseSDK:
         key arm, paraphrase candidate arm, physical sibling expansion, and
         explicit-ID collision probe) plus Sources in plain Cypher queries and
         fails closed on lookup errors. Replays the referenced ``points`` prefix
-        (and through the final explicit-ID point) in memory by physical node
+        (including explicit IDs and reused identities) in memory by physical node
         identity, mirroring ``_create_point`` / ``_resolve_dedup_hit``
         key-first precedence, index-aware padded-key matching, hash-tier-first
         content dedup, authored paraphrase folding (excluding explicit IDs),
         explicit-ID collision refusal, and reserved real ``ulid()`` mint IDs
         reused via ContextVar during Phase 2.
         """
-        if not names and _last_explicit_id_idx < 0:
+        if not names and _replay_through < 0:
             return {}
 
         from tortoise.dedup_service import (
@@ -50136,10 +50221,12 @@ class TortoiseSDK:
             raw_ref = dict(_raw_items(item)).get("ref")
             if isinstance(raw_ref, str) and raw_ref and raw_ref in names:
                 last_point_ref_idx = idx
-        last_point_idx = max(last_point_ref_idx, _last_explicit_id_idx)
+        last_point_idx = max(last_point_ref_idx, _replay_through)
 
         parsed_points: list[dict[str, Any]] = []
-        mut_keys = {"pointKind", "content", *_kind_aliases}
+        # Changing operator eligibility can also remove a hashed candidate
+        # and expose a hashless sibling, even with no kind or text edit.
+        mut_keys = {"pointKind", "content", "is_operator", "op_type", *_kind_aliases}
         has_padded_key = False
         for idx, item in enumerate(points_items[: last_point_idx + 1]):
             if not isinstance(item, dict):
@@ -50182,26 +50269,21 @@ class TortoiseSDK:
             )
             has_content = isinstance(content, str)
             ch = _content_hash(content) if has_content else None
-            folds = isinstance(pkind, str) and pkind not in _JOURNAL_KINDS
+            lookup_kind = _point_dedup_kind(pkind, mkind) if isinstance(pkind, str) else None
+            folds = lookup_kind is not None
             raw_status = sim.get("status")
             if isinstance(raw_status, str):
                 st_norm = raw_status.strip().lower()
                 declared_status = _LIFECYCLE_STATUS_SYNONYMS.get(st_norm, st_norm)
             else:
                 declared_status = "live"
-            raw_aliases = sim.get("aliases")
-            mint_aliases = (
-                [str(a) for a in raw_aliases if isinstance(a, str) and a.strip()]
-                if isinstance(raw_aliases, (list, tuple))
-                else []
-            )
             if _nested_has_padded_key(sim, 2):
                 has_padded_key = True
             parsed_points.append({
                 "idx": idx,
                 "sim": sim,
                 "ref": ref,
-                "pkind": pkind,
+                "pkind": lookup_kind,
                 "content": content,
                 "explicit_id": explicit_id,
                 "mkind": mkind,
@@ -50212,7 +50294,6 @@ class TortoiseSDK:
                 "ch": ch,
                 "folds": folds,
                 "declared_status": declared_status,
-                "mint_aliases": mint_aliases,
                 "cred_word_label": cred_word_label,
                 "can_mutate_kind_or_content": folds and _nested_declares(sim, mut_keys, 2),
                 "can_mutate_props": folds and (
@@ -50308,48 +50389,79 @@ class TortoiseSDK:
         )
         paraphrase_rows: list[Any] = []
         paraphrase_cap = int(CLAIM_CANDIDATE_BUDGET * 8)
+        paraphrase_query = (
+            "MATCH (n:Point) "
+            "WHERE (n.is_operator IS NULL OR n.is_operator = false) "
+            "AND (n.op_type IS NULL OR n.is_operator = false) "
+            "AND n.pointKind IN $kinds AND n.content IS NOT NULL "
+        )
+        paraphrase_params: dict[str, Any] = {"kinds": paraphrase_kinds}
+        if _scope_vis is not None:
+            paraphrase_query += "AND n.id IN $visible_claim_ids "
+            paraphrase_params["visible_claim_ids"] = sorted(_scope_vis)
         if paraphrase_kinds and not has_fold_kind_or_content_mutation and not has_fold_prop_mutation:
             paraphrase_rows = list(
                 proj.g.ro_query(
-                    "MATCH (n:Point) "
-                    "WHERE (n.is_operator IS NULL OR n.is_operator = false) "
-                    "AND (n.op_type IS NULL OR n.is_operator = false) "
-                    "AND n.pointKind IN $kinds AND n.content IS NOT NULL "
-                    "WITH n ORDER BY n.updatedAt DESC, n.id DESC, ID(n) DESC "
+                    paraphrase_query
+                    + "WITH n ORDER BY n.updatedAt DESC, n.id DESC, ID(n) DESC "
                     "WITH n.pointKind AS pk, "
                     "collect([ID(n), n.id, n.pointKind, n.key, n.content_hash, n.content, "
                     "n.status, n.aliases, n.updatedAt, n.outdated])[0..$limit] AS top_rows "
                     "UNWIND top_rows AS row "
                     "RETURN row[0], row[1], row[2], row[3], row[4], row[5], "
                     "row[6], row[7], row[8], row[9]",
-                    params={"kinds": paraphrase_kinds, "limit": paraphrase_cap},
+                    params={**paraphrase_params, "limit": paraphrase_cap},
                 ).result_set
             )
         elif paraphrase_kinds:
             paraphrase_rows = list(
                 proj.g.ro_query(
-                    "MATCH (n:Point) "
-                    "WHERE (n.is_operator IS NULL OR n.is_operator = false) "
-                    "AND (n.op_type IS NULL OR n.is_operator = false) "
-                    "AND n.pointKind IN $kinds AND n.content IS NOT NULL "
-                    "RETURN ID(n), n.id, n.pointKind, n.key, n.content_hash, n.content, "
+                    paraphrase_query
+                    + "RETURN ID(n), n.id, n.pointKind, n.key, n.content_hash, n.content, "
                     "n.status, n.aliases, n.updatedAt, n.outdated "
                     "ORDER BY n.updatedAt DESC, n.id DESC, ID(n) DESC",
-                    params={"kinds": paraphrase_kinds},
+                    params=paraphrase_params,
                 ).result_set
             )
+        # Hydrate record hits with the other physical rows so replay applies
+        # earlier folds to them too. Only the requesting text gets the extra
+        # candidates. Tenant-wide search cannot be used under a caller filter.
+        seeds_by_content: dict[str, set[str]] = {}
+        # A failed seed search only matters to an item that reaches paraphrase
+        # resolution; a deterministic exact/key retry must not be rejected.
+        seed_errors: dict[str, Exception] = {}
+        record_backed = False
+        if _scope_vis is None and paraphrase_kinds:
+            from .dedup_service import _record_claim_seed_target, record_claim_seed_ids
+
+            for p in parsed_points:
+                text = p["content"]
+                if (p["folds"] and p["explicit_id"] is None and p["has_content"]
+                        and text.strip() and text not in seeds_by_content
+                        and text not in seed_errors):
+                    try:
+                        if not seeds_by_content and not seed_errors:
+                            record_backed = _record_claim_seed_target(self, strict=True) is not None
+                        seeds_by_content[text] = set(record_claim_seed_ids(
+                            self, content=text, limit=paraphrase_cap, strict=True))
+                    except Exception as exc:
+                        seed_errors[text] = exc
+            validated = _INGEST_RECORD_SEEDS.get()
+            if record_backed and validated is not None:
+                validated.update(seeds_by_content)
         loaded_pids = sorted({
             r[1]
             for r in (*hash_rows, *fallback_rows, *key_rows, *paraphrase_rows)
             if isinstance(r[1], str)
-        })
+        } | {pid for ids in seeds_by_content.values() for pid in ids})
         sibling_rows = (
             proj.g.query(
                 "MATCH (n:Point) WHERE n.id IN $ids "
                 "RETURN ID(n), n.id, n.pointKind, n.key, n.content_hash, n.content, "
                 "n.status, n.aliases, n.updatedAt, n.outdated, n.is_operator, n.op_type, "
                 "n.credibility, n.baseline_set, n.baseline_system_default, "
-                "n.baseline_source, n.tags",
+                "n.baseline_source, n.tags, n.externalCoordinate, n.connectorId, n.orgId, n.graphId, "
+                "n.aliasSources, coalesce(n.isClosed, false) <> false, n.pipelineSlot",
                 params={"ids": loaded_pids},
             ).result_set
             if loaded_pids
@@ -50421,9 +50533,12 @@ class TortoiseSDK:
 
         primary_point_by_id: dict[str, tuple[int, str | None]] = {}
         terminal_point_ids: set[str] = set()
+        point_owners: dict[str, Mapping] = {}
         point_primary_meta_nid: dict[str, int] = {}
         point_primary_cred: dict[str, list[Any]] = {}
         point_primary_tags: dict[str, Any] = {}
+        # Alias provenance belongs to the physical row, even for duplicate IDs.
+        point_alias_sources: dict[int, Any] = {}
 
         def _note_physical_row(row_data: Any) -> None:
             _nid, _pid, _gk = row_data[0], row_data[1], row_data[3]
@@ -50437,7 +50552,13 @@ class TortoiseSDK:
                 if str(_rst or "").strip().lower() in _TERMINAL_STATUSES or bool(_rout):
                     terminal_point_ids.add(_pid)
 
+        operator_fields: dict[tuple[str, Any], tuple[Any, Any]] = {}
         non_op_sibling_rows: list[tuple[Any, ...]] = []
+        terminal_rows: set[tuple[str, int]] = set()
+        terminal_ids: set[str] = set()
+        # Tokens the bundle itself ends on the position axis (mint or fold):
+        # no pre-bundle graph guard has seen these, so the fold guard owns them.
+        fold_ended_tokens: set[tuple[str, Any]] = set()
         for _r in (*hash_rows, *fallback_rows, *key_rows, *paraphrase_rows):
             _note_physical_row(_r)
         for _r in sibling_rows:
@@ -50445,6 +50566,14 @@ class TortoiseSDK:
             if isinstance(_r[1], str):
                 _s_nid = int(_r[0])
                 _s_pid = _r[1]
+                point_alias_sources[_s_nid] = _r[21]
+                if is_terminal_status(
+                    _r[6] if isinstance(_r[6], str) else None,
+                    _r[9] is not None and _r[9] is not False,
+                    is_closed=_r[22], stage_slot=_r[23],
+                ):
+                    terminal_rows.add(("graph", _s_nid))
+                    terminal_ids.add(_s_pid)
                 _prev_m = point_primary_meta_nid.get(_s_pid)
                 if _prev_m is None or _s_nid < _prev_m:
                     point_primary_meta_nid[_s_pid] = _s_nid
@@ -50454,12 +50583,14 @@ class TortoiseSDK:
                         bool(_r[14]),
                         _r[15],
                     ]
+                    point_owners[_s_pid] = dict(zip(_POINT_OWNER_KEYS, _r[17:21], strict=True))
                     _raw_t = _r[16]
                     point_primary_tags[_s_pid] = (
                         list(_raw_t) if isinstance(_raw_t, (list, tuple)) else _raw_t
                     )
             _is_op, _op_type = _r[10], _r[11]
-            if (_is_op is None or _is_op is False) and (_op_type is None or _is_op is False):
+            if _plain_point(_is_op, _op_type):
+                operator_fields[("graph", int(_r[0]))] = (_is_op, _op_type)
                 non_op_sibling_rows.append(tuple(_r[:10]))
 
         all_loaded_rows = (
@@ -50491,6 +50622,8 @@ class TortoiseSDK:
         node_paraphrase: dict[tuple[str, Any], list[Any]] = {}
         tokens_by_id: dict[str, list[tuple[str, Any]]] = {}
         key_holders: dict[tuple[str, str], set[tuple[str, Any]]] = {}
+        moved_keys: set[tuple[str, str]] = set()
+        changed_content: set[tuple[str, str]] = set()
         content_holders: dict[tuple[str, str], set[tuple[str, Any]]] = {}
         minted_explicit_ids: set[str] = set()
         reserved_generated_ids: set[str] = set()
@@ -50551,10 +50684,32 @@ class TortoiseSDK:
             new_sk: str | None,
             new_ch: str | None,
             new_has_hash: bool,
+            *,
+            key_supplied: bool = False,
         ) -> None:
             prev = node_state.get(token)
             if prev is not None:
-                old_kind, old_sk, old_ch, _old_hh = prev
+                old_kind, old_sk, old_ch, old_hh = prev
+                # The guard already models adoption of a lookup key across
+                # duplicate holders. A key supplied only to update_point is
+                # invisible to that check and must come from replay.
+                key_moved = old_kind != new_kind or (
+                    old_sk != new_sk and (old_sk is not None or not key_supplied)
+                )
+                if key_moved or old_ch != new_ch or old_hh != new_has_hash:
+                    if old_kind is not None and old_ch is not None:
+                        changed_content.add((old_kind, old_ch))
+                    if new_kind is not None and new_ch is not None:
+                        changed_content.add((new_kind, new_ch))
+                if key_moved:
+                    if old_kind is not None and old_sk:
+                        moved_keys.add((old_kind, _key_seek_term(old_sk)))
+                    # A fold can adopt a key and change kind in one update.
+                    # Check that key in both scopes, even on a keyless holder.
+                    if new_sk:
+                        for scope in (old_kind, new_kind):
+                            if scope is not None:
+                                moved_keys.add((scope, _key_seek_term(new_sk)))
                 if isinstance(old_kind, str):
                     old_bkey = _bucket_key_of(old_sk)
                     if old_bkey is not None:
@@ -50600,26 +50755,24 @@ class TortoiseSDK:
                 g_ch = (
                     _content_hash(raw_content) if isinstance(raw_content, str) else None
                 )
-            aliases_list = (
-                [str(a) for a in raw_aliases if isinstance(a, str) and a.strip()]
-                if isinstance(raw_aliases, (list, tuple))
-                else []
-            )
             cand_id = pid if isinstance(pid, str) and pid else ""
             id_ord = _cypher_order_key(pid)
             nid_ord = (0, int(internal_nid))
             node_paraphrase[tok] = [
-                raw_content if isinstance(raw_content, str) else None,
+                raw_content,
                 str(raw_status or "").strip().lower(),
-                aliases_list,
+                raw_aliases,
                 _cypher_order_key(raw_updated_at),
                 cand_id,
                 bool(raw_outdated),
                 id_ord,
                 nid_ord,
+                point_alias_sources.get(int(internal_nid)),
+                g_kind,
             ]
             _set_node_state(tok, norm_kind, norm_sk, g_ch, g_has_hash)
 
+        prior_writes: set[str] = set()
         for p in parsed_points:
             idx = p["idx"]
             sim = p["sim"]
@@ -50635,10 +50788,12 @@ class TortoiseSDK:
             ch = p["ch"]
             folds = p["folds"]
             declared_status = p["declared_status"]
-            mint_aliases = p["mint_aliases"]
 
             def _apply_fold_update(
                 tok: tuple[str, Any],
+                *,
+                by_content: bool = False,
+                paraphrase: bool = False,
                 _idx: int = idx,
                 _sim: dict = sim,
                 _has_k: bool = has_key,
@@ -50646,13 +50801,33 @@ class TortoiseSDK:
                 _cred_label: str | None = p["cred_word_label"],
             ) -> None:
                 resolved = node_resolved[tok]
+                _tok_pid = resolved[1] if isinstance(resolved[1], str) else None
+                _tok_para = node_paraphrase.get(tok)
+                if _tok_para is not None and isinstance(_tok_para[4], str) and _tok_para[4]:
+                    _tok_pid = _tok_para[4]
+                # Exact and key guards already check their selected row.
+                # A paraphrase must check it too, and the ID-wide stamp
+                # reaches every sibling regardless of which row won.
+                if (violations is not None
+                        and (paraphrase or tok not in terminal_rows
+                             or tok in fold_ended_tokens)
+                        and _tok_pid is not None
+                        and (_scope_vis is None or _scope_id_visible(_tok_pid, _scope_vis))
+                        and _tok_pid in terminal_ids):
+                    violations.append({
+                        "section": "points", "index": _idx,
+                        "message": f"ingest: points[{_idx}] would stamp terminal point "
+                                   f"{_tok_pid!r} via a dedup hit",
+                    })
                 targets = (
                     list(tokens_by_id.get(resolved[1], (tok,)))
                     if resolved[0] == "id" and isinstance(resolved[1], str)
                     else [tok]
                 )
                 if (
-                    (
+                    (_scope_vis is not None
+                     and not _scope_id_visible(node_paraphrase[tok][4], _scope_vis))
+                    or (
                         resolved[0] == "id"
                         and isinstance(resolved[1], str)
                         and resolved[1] in terminal_point_ids
@@ -50663,6 +50838,10 @@ class TortoiseSDK:
                         for t_tok in targets
                     )
                 ):
+                    # The fold still consumed this item, but update_point
+                    # cannot change a hidden, terminal or outdated holder.
+                    if by_content and _key_replay is not None:
+                        _key_replay.content_fold_keys[_idx] = False
                     return
                 pid_key = (
                     resolved[1]
@@ -50714,6 +50893,14 @@ class TortoiseSDK:
                 for _vk in list(keys_rendering_as(upd_base, _value_guarded)):
                     if upd_base[_vk] is None:
                         upd_base.pop(_vk, None)
+                incoming = _point_fold_provenance(upd_base)
+                if incoming and not _same_point_owner(point_owners.get(pid_key, {}), incoming):
+                    upd_base.clear()
+                    _cred_label = None
+                # Leave key-first matches to the terminal guard: it considers
+                # all possible earlier holders when duplicate rows disagree.
+                if by_content and _key_replay is not None:
+                    _key_replay.content_fold_keys[_idx] = "key" in upd_base
                 word_applied = False
                 if _cred_label is not None and isinstance(pid_key, str) and pid_key:
                     _c_info = point_primary_cred.get(pid_key)
@@ -50752,6 +50939,23 @@ class TortoiseSDK:
                 if not has_props_update:
                     return
                 _coerce_props(upd_base)
+                # A fold can end a point on the position axis. Track it so a
+                # later item folding onto it is refused like a terminal mint.
+                if is_terminal_status(
+                    None, False,
+                    is_closed=upd_base.get("isClosed"),
+                    stage_slot=upd_base.get("pipelineSlot"),
+                ):
+                    for target_tok in targets:
+                        terminal_rows.add(target_tok)
+                        fold_ended_tokens.add(target_tok)
+                        p_info = node_paraphrase.get(target_tok)
+                        if p_info is not None:
+                            p_info[5] = True
+                            _pid_t = p_info[4]
+                            if isinstance(_pid_t, str) and _pid_t:
+                                terminal_ids.add(_pid_t)
+                                terminal_point_ids.add(_pid_t)
                 if any(_ka in upd_base for _ka in _kind_aliases):
                     normalize_kind_aliases(upd_base, clear_alias=True)
                 if "tags" in upd_base and isinstance(pid_key, str) and pid_key:
@@ -50790,6 +50994,14 @@ class TortoiseSDK:
                         if "pointKind" in upd_base
                         else cur_kind
                     )
+                    if "is_operator" in upd_base or "op_type" in upd_base:
+                        flag, op = operator_fields.get(target_tok, (False, None))
+                        flag = upd_base.get("is_operator", flag)
+                        op = upd_base.get("op_type", op)
+                        operator_fields[target_tok] = (flag, op)
+                        if not _plain_point(flag, op):
+                            # No dedup kind can address an operator.
+                            new_kind = None
                     new_sk = (
                         (
                             upd_base["key"]
@@ -50810,77 +51022,119 @@ class TortoiseSDK:
                         or new_has_hash != cur_has_hash
                     ):
                         _set_node_state(
-                            target_tok, new_kind, new_sk, new_ch, new_has_hash
+                            target_tok, new_kind, new_sk, new_ch, new_has_hash,
+                            key_supplied=_has_k,
                         )
                     para = node_paraphrase.get(target_tok)
                     if para is not None:
                         if "content" in upd_base:
-                            if isinstance(upd_base["content"], str):
-                                para[0] = upd_base["content"]
-                            elif upd_base["content"] is None:
-                                para[0] = None
+                            para[0] = upd_base["content"]
                         if "aliases" in upd_base:
-                            ra = upd_base["aliases"]
-                            para[2] = (
-                                [str(a) for a in ra if isinstance(a, str) and a.strip()]
-                                if isinstance(ra, (list, tuple))
-                                else []
-                            )
+                            para[2] = upd_base["aliases"]
+                        if "aliasSources" in upd_base:
+                            para[8] = upd_base["aliasSources"]
+                        if "pointKind" in upd_base:
+                            para[9] = upd_base["pointKind"]
                         para[3] = _cypher_order_key(f"{_replay_now}~{_idx:012d}")
 
             token: tuple[str, Any] | None = None
             if folds and has_key:
                 token = _pick_key_holder(pkind, supplied_key)
+                if _key_replay is not None and (pkind, _key_seek_term(supplied_key)) in moved_keys:
+                    _key_replay.moved_key_hits[idx] = token is not None
                 if token is not None:
                     _apply_fold_update(token)
+                    prior_writes.add(node_paraphrase[token][4])
                     if isinstance(ref, str) and ref and ref in names:
                         out[ref] = node_resolved[token]
                     continue
 
             if token is None and folds and has_content and ch is not None:
                 token = _pick_content_holder((pkind, ch))
+                if _key_replay is not None and (pkind, ch) in changed_content:
+                    # A migration can expose a hashless terminal sibling. Use
+                    # every remaining holder in the writer's winning hash tier.
+                    tier = [] if token is None else [
+                        t for t in content_holders[(pkind, ch)]
+                        if node_state[t][3] == node_state[token][3]
+                    ]
+                    _key_replay.changed_content[idx] = (
+                        next((node_resolved[t][1] for t in tier if t in terminal_rows), None),
+                        not tier,
+                        frozenset(node_state[t][1] for t in tier if node_state[t][1]),
+                    )
 
+            paraphrase_hit = False
             if (
                 token is None
                 and folds
                 and has_content
                 and explicit_id is None
                 and content.strip()
+                and (_scope_vis is None or _scope_vis)
             ):
-                scored_cands: list[
-                    tuple[
-                        tuple[tuple[Any, ...], tuple[Any, ...], tuple[int, int]],
-                        tuple[str, Any],
-                        list[Any],
-                    ]
-                ] = []
+                seed_err = seed_errors.get(content)
+                if seed_err is not None:
+                    if violations is None:
+                        raise seed_err
+                    violations.append({
+                        "section": "points", "index": idx,
+                        "message": f"ingest: points[{idx}] record seed lookup failed",
+                    })
+                    return {}
+                recent = []
+                supplemental = []
+                seed_ids = seeds_by_content.get(content)
+                if record_backed:
+                    # Earlier writes are absent from the pre-bundle record.
+                    # Use their current simulated aliases, keys and content.
+                    seed_ids = prior_writes.union(seed_ids or ())
                 for cand_tok, para in node_paraphrase.items():
-                    if node_state[cand_tok][0] != pkind or para[0] is None:
+                    if para[0] is None:
                         continue
-                    scored_cands.append(((para[3], para[6], para[7]), cand_tok, para))
-                if scored_cands:
-                    scored_cands.sort(key=lambda entry: entry[0], reverse=True)
+                    # Exact probes and earlier writes also feed this window.
+                    if _scope_vis is not None and not _scope_id_visible(para[4], _scope_vis):
+                        continue
+                    row_kind = node_state[cand_tok][0]
+                    entry = ((para[3], para[6], para[7]), cand_tok, para)
+                    if row_kind == pkind:
+                        recent.append(entry)
+                    # Record hydration defaults a missing kind to statement.
+                    # Use the raw value: replay also maps non-string kinds to None.
+                    if (seed_ids and para[4] in seed_ids and str(para[9] or "statement") == pkind
+                            and _plain_point(*operator_fields.get(cand_tok, (False, None)))):
+                        supplemental.append(entry)
+                if recent or supplemental:
+                    recent.sort(key=lambda entry: entry[0], reverse=True)
+                    del recent[paraphrase_cap:]
+                    supplemental.sort(key=lambda entry: entry[0], reverse=True)
                     cand_rows: list[dict[str, Any]] = []
                     cand_tok_by_id: dict[str, tuple[str, Any]] = {}
-                    for _, cand_tok, para in scored_cands[:paraphrase_cap]:
+                    for rank, (_, cand_tok, para) in enumerate(recent + supplemental):
+                        if rank >= len(recent) and para[4] in cand_tok_by_id:
+                            continue
                         (
                             raw_c,
                             st_low,
-                            al_list,
+                            raw_aliases,
                             _upd_ord,
                             cand_id,
                             _is_outdated,
                             _id_ord,
                             _nid_ord,
+                            alias_sources,
+                            _raw_kind,
                         ) = para
                         if not raw_c or not cand_id or st_low in _TERMINAL_STATUSES:
                             continue
                         row_dict: dict[str, Any] = {
                             "id": cand_id,
-                            "content": raw_c,
+                            "content": str(raw_c),
                             "content_hash": str(node_state[cand_tok][2] or ""),
                             "kind": "statement",
                         }
+                        al_list = _claim_candidate_aliases(
+                            cand_id, raw_aliases, alias_sources, _scope_vis)
                         if al_list:
                             row_dict["aliases"] = al_list
                         cand_rows.append(row_dict)
@@ -50907,9 +51161,10 @@ class TortoiseSDK:
                                 hit_tok = cand_tok_by_id.get(decision.prior_id)
                                 if hit_tok is not None:
                                     token = hit_tok
+                                    paraphrase_hit = True
 
             if token is not None:
-                _apply_fold_update(token)
+                _apply_fold_update(token, by_content=True, paraphrase=paraphrase_hit)
             else:
                 token = ("mint", str(idx))
                 if explicit_id is not None:
@@ -50963,6 +51218,7 @@ class TortoiseSDK:
                     if isinstance(_raw_mint_tags, (list, tuple))
                     else _raw_mint_tags
                 )
+                point_owners.setdefault(cand_id, sim)
                 point_primary_tags.setdefault(cand_id, _mint_tags)
                 if isinstance(_mint_tags, (list, tuple)):
                     _mint_tcnt = _effective_tag_edge_count(_mint_tags)
@@ -50973,15 +51229,32 @@ class TortoiseSDK:
                 node_paraphrase[token] = [
                     content if has_content else None,
                     declared_status,
-                    mint_aliases,
+                    sim.get("aliases"),
                     _cypher_order_key(mint_updated_at),
                     cand_id,
                     False,
                     _cypher_order_key(cand_id),
                     (1, idx),
+                    sim.get("aliasSources"),
+                    sim.get("pointKind", mkind),
                 ]
-                _set_node_state(token, mkind, stored_key_mint, ch, True)
+                if is_terminal_status(
+                    None, False,
+                    is_closed=sim.get("isClosed"),
+                    stage_slot=sim.get("pipelineSlot"),
+                ):
+                    node_paraphrase[token][5] = True
+                    terminal_rows.add(token)
+                    fold_ended_tokens.add(token)
+                    if isinstance(cand_id, str) and cand_id:
+                        terminal_ids.add(cand_id)
+                    if explicit_id is not None:
+                        terminal_point_ids.add(explicit_id)
+                operator_fields[token] = (sim.get("is_operator", False), sim.get("op_type"))
+                eligible_kind = mkind if _plain_point(*operator_fields[token]) else None
+                _set_node_state(token, eligible_kind, stored_key_mint, ch, True)
 
+            prior_writes.add(node_paraphrase[token][4])
             if isinstance(ref, str) and ref and ref in names:
                 out[ref] = node_resolved[token]
 
@@ -51585,7 +51858,9 @@ class TortoiseSDK:
     def _check_duplicates(self, bundle: dict, violations: list[dict],
                           effective_routes: list[str] | None = None,
                           *,
-                          _reserved_point_ids: dict[int, str] | None = None) -> None:
+                          key_replay: _PointKeyReplay,
+                          _reserved_point_ids: dict[int, str] | None = None,
+                          ) -> dict[str, tuple[str, str]]:
         """Check 7 — intra-bundle duplicate connections (§5.2.7).
 
         Identical duplicates (same from/to/operator with identical direction
@@ -51603,27 +51878,52 @@ class TortoiseSDK:
         keeps it: there the MERGE key is (src, tgt, type) and the second edge
         would silently overwrite the first's label.
         """
-        last_explicit_id_idx = -1
-        for p_idx, p_item in enumerate(bundle.get("points") or []):
+        replay_through = -1
+        last_use: dict[tuple[str, str, str], int] = {}
+        points = bundle.get("points") or []
+        for p_idx, p_item in enumerate(points):
             if not isinstance(p_item, dict):
                 continue
             has_pid, pid_val = _item_prop_at_depth(p_item, "id", 1)
             if has_pid and isinstance(pid_val, str):
-                last_explicit_id_idx = p_idx
+                replay_through = p_idx
+            # Replay through earlier uses of repeated identities. A hash
+            # miss alone cannot tell the terminal guard whether they minted.
+            kind = _item_dedup_kind(p_item)
+            if kind is not None:
+                # A clear need not name the old key. The update-only props
+                # layer can move a holder out of both its key and content
+                # scopes. Later probes can therefore depend on this write
+                # even if the same identity appears only once in the input.
+                key = _item_dedup_key(p_item)
+                nested = p_item.get("props")
+                update = nested.get("props") if isinstance(nested, dict) else None
+                if p_idx + 1 < len(points) and (
+                    (key is None and _item_prop_at_depth(p_item, "key", 1)[0])
+                    or _item_stored_point_kind(p_item) != kind
+                    or (isinstance(nested, dict) and "content" in nested)
+                    or any(isinstance(layer, dict) and ("is_operator" in layer or "op_type" in layer)
+                           for layer in (p_item, nested, update))
+                    or (isinstance(update, dict) and any(
+                        k in update for k in ("key", "content", "pointKind", *kind_alias_spellings())))
+                ):
+                    replay_through = len(points) - 1
+                    break
+                for axis, value in (("key", key),
+                                    ("content", p_item.get("content"))):
+                    if isinstance(value, str):
+                        identity = (kind, axis, value)
+                        replay_through = max(replay_through, last_use.get(identity, -1))
+                        last_use[identity] = p_idx
 
         ops = [(i, c) for i, c in enumerate(bundle.get("connections") or [])
                if isinstance(c, dict) and "operator" in c]
-        if len(ops) < 2 and last_explicit_id_idx < 0:
-            return
-        if len(ops) < 2:
-            self._bundle_endpoint_identities(
-                bundle,
-                set(),
-                violations=violations,
-                _reserved_point_ids=_reserved_point_ids,
-                _last_explicit_id_idx=last_explicit_id_idx,
-            )
-            return
+        # Even a lone paraphrase can resolve to an ID with a terminal sibling,
+        # and an embedded alias can too — replay must not depend on a record DSN.
+        if points:
+            replay_through = len(points) - 1
+        if not ops and replay_through < 0:
+            return {}
         # #8623: the label arm of the conflict predicate is DIRECT-edge-scoped,
         # so it must read the EFFECTIVE route the write loop will take — a
         # Point-bearing pair is promoted to the operator route by the
@@ -51641,14 +51941,24 @@ class TortoiseSDK:
             raw_to = c.get("to")
             if isinstance(raw_to, str):
                 endpoint_names.add(raw_to)
-            elif isinstance(raw_to, list):
+            elif isinstance(raw_to, (list, tuple, set, frozenset)):
                 endpoint_names.update(t for t in raw_to if isinstance(t, str))
+        # Check 9 needs the same Point identities even for a single mechanism
+        # against an existing pair. Keep non-Point refs local to that check.
+        point_refs = {
+            item["ref"] for item in bundle.get("points") or []
+            if isinstance(item, dict) and isinstance(item.get("ref"), str)
+            and item["ref"] in endpoint_names
+        }
+        if len(ops) < 2:
+            endpoint_names = point_refs
         identities = self._bundle_endpoint_identities(
             bundle,
             endpoint_names,
             violations=violations,
             _reserved_point_ids=_reserved_point_ids,
-            _last_explicit_id_idx=last_explicit_id_idx,
+            _replay_through=replay_through,
+            _key_replay=key_replay,
         )
 
         def _resolve(name: str) -> tuple[str, str]:
@@ -51707,6 +52017,8 @@ class TortoiseSDK:
                                        f"contradictions — a bidirectional edge "
                                        f"already covers both directions",
                         })
+
+        return {ref: identities[ref] for ref in point_refs if ref in identities}
 
     def _check_gated_status(self, bundle: dict, promotion_policy: str,
                             violations: list[dict]) -> None:
@@ -51948,20 +52260,25 @@ class TortoiseSDK:
                 i, conn, violations,
                 effective_routes[i] if i < len(effective_routes) else None)
         self._check_refs(bundle, violations)
-        self._check_endpoints(bundle, violations, effective_routes)
-        self._check_selected_in_targets(bundle, violations)
-        self._check_duplicates(
+        key_replay = _PointKeyReplay()
+        duplicate_violations: list[dict] = []
+        point_landings = self._check_duplicates(
             bundle,
-            violations,
+            duplicate_violations,
             effective_routes,
+            key_replay=key_replay,
             _reserved_point_ids=_reserved_point_ids,
         )
-        self._check_pair_mechanisms(bundle, violations)
+        self._check_endpoints(bundle, violations, effective_routes,
+                              key_replay=key_replay)
+        self._check_selected_in_targets(bundle, violations)
+        violations.extend(duplicate_violations)
+        self._check_pair_mechanisms(bundle, violations, point_landings)
         self._check_gated_status(bundle, promotion_policy, violations)
         return violations
 
-    def _check_pair_mechanisms(self, bundle: dict,
-                               violations: list[dict]) -> None:
+    def _check_pair_mechanisms(self, bundle: dict, violations: list[dict],
+                               point_landings: dict[str, tuple[str, str]]) -> None:
         """Check 9 — the closed mechanism set, at PHASE 1 (#12067).
 
         ⛔ WHY THIS IS NOT LEFT TO THE EXECUTION DOOR. `create_operator` refuses a
@@ -51988,13 +52305,10 @@ class TortoiseSDK:
            `from`/`to` STRINGS into the reader, which seeks `p.id IN $ids` — so for
            refs (the idiomatic spelling) the check was a silent NO-OP. Endpoints are
            resolved the way the writer resolves them: a ref naming a `points` item
-           is that item's dedup LANDING id (`_resolve_dedup_hit`, the writer's own
-           resolver), else the node this bundle MINTS.
-        3. **Two refs can denote ONE minted node.** `create_point` folds on `key`
-           and on `(pointKind, content_hash)`, so `{ref: r1, content: C}` and
-           `{ref: r2, content: C}` are one node — and two connections naming them
-           are two mechanisms on one pair. Minted refs are therefore grouped by the
-           writer's own fold aliases (`_bundle_mint_groups`).
+           is that item's dedup landing id or the node this bundle mints.
+        3. **Two refs can denote ONE minted node.** Reuse Check 7's ordered
+           replay. A separate first-by-content map missed aliases and could
+           choose the wrong holder after a journal mint (#17669).
         4. **The bundle's own writes.** Phase 1 reads the GRAPH, so a conflict
            created by two connections OF THE SAME BUNDLE was invisible. Pairs are
            accumulated across the bundle, and the second statement of a pair in a
@@ -52027,7 +52341,6 @@ class TortoiseSDK:
         conns = [c for c in (bundle.get("connections") or [])
                  if isinstance(c, dict)]
         shape: list[tuple[int, str, list[str], tuple]] = []
-        endpoint_names: set[str] = set()
         for i, conn in enumerate(conns):
             mechanism = conn.get("operator")
             if mechanism not in CORE_PREDICATES:
@@ -52053,23 +52366,14 @@ class TortoiseSDK:
                 continue
             shape.append((i, mechanism, [src, *targets],
                           (conn.get("direction"), conn.get("semantics"), conn.get("label"))))
-            endpoint_names.update([src, *targets])
         if not shape:
             return
-        landing = self._bundle_point_ref_landings(bundle, endpoint_names)
-        mint_group = self._bundle_mint_groups(bundle, endpoint_names, landing)
         local_refs = self._bundle_local_refs(bundle)
 
         def _node(name: str) -> tuple[str, str]:
-            """The pair KEY for one endpoint: the node the bundle or the graph
-            will hold, else the bundle-local identity of whatever it will be."""
-            if name in landing:
-                if landing[name]:
-                    return ("id", landing[name])
-                return ("mint", mint_group.get(name, name))
-            if name in local_refs:
-                return ("mint", mint_group.get(name, name))
-            return ("id", name)
+            if name in point_landings:
+                return point_landings[name]
+            return ("local", name) if name in local_refs else ("id", name)
 
         proj = self._get_proj()
         # `seen` keys are the PAIR IDENTITY pairstyle: `("id", <node id>)` or
@@ -52158,140 +52462,6 @@ class TortoiseSDK:
                     if isinstance(ref, str) and ref:
                         out.add(ref)
         return out
-
-    def _bundle_point_ref_landings(self, bundle: dict,
-                                   names: set[str]) -> dict[str, str | None]:
-        """``{ref: landing_id_or_None}`` for the ``points`` refs in ``names``.
-
-        The WRITER's own resolution (``_resolve_dedup_hit``, keyed by
-        ``_item_dedup_key`` and the POSITIONAL kind ``_item_point_kind`` — never
-        the ``pointKind`` spelling, which rides props and would scope the probe
-        differently from the write, #9819), so Phase 1 predicts the id step 2 will
-        fold onto instead of guessing from content: a ref whose point dedups onto
-        an existing node has a landing id TODAY, and that id is what a mechanism
-        pair must be looked up by. ``None`` = the bundle MINTS a point.
-
-        Only the refs actually named by a mechanism connection are resolved — one
-        query each, and none for a bundle that names none.
-        """
-        out: dict[str, str | None] = {}
-        if not names:
-            return out
-        for item in bundle.get("points") or []:
-            if not isinstance(item, dict):
-                continue
-            ref = item.get("ref")
-            if not isinstance(ref, str) or not ref or ref not in names:
-                continue
-            content = item.get("content")
-            if not isinstance(content, str) or not content.strip():
-                out[ref] = None
-                continue
-            try:
-                hit, _key_hits = self._resolve_dedup_hit(
-                    content, pointKind=_item_point_kind(item),
-                    key=_item_dedup_key(item))
-            except Exception:
-                # A PROBE, never a gate: an unreadable landing falls back to
-                # "this bundle mints it", which skips the GRAPH arm for that
-                # pair and leaves the execution door's `raise` as the
-                # backstop. Phase 1 must aggregate, never fail fast.
-                out[ref] = None
-                continue
-            out[ref] = hit
-        return out
-
-    def _bundle_mint_groups(self, bundle: dict, names: set[str],
-                            landing: dict[str, str | None]) -> dict[str, str]:
-        """``{ref: group_representative}`` for the refs this bundle MINTS (#12067).
-
-        ⛔ Two refs can denote ONE node: `create_point` folds on the item's `key`
-        and, when the key MISSES, on ``(pointKind, content_hash)`` — so two
-        `points` items repeating the same content (the documented #6110 retry
-        shape) land on one node. Judging their connection endpoints as two
-        distinct bundle-local names hid the conflict, and the bundle then aborted
-        MID-WRITE with the points already committed (measured, #12067 review
-        round 5, P1).
-
-        ⛔ ORDER-AWARE, because the writer's fold is (#12067 review round 6, P2).
-        A key hit DISCARDS the item's content — it is never stored, so it never
-        becomes a node and must not bridge two refs. Walking the items in bundle
-        order and suppressing the content alias on a key hit is what keeps this
-        grouping from inventing a node the writer does not create: with
-        ``{key: K, content: alpha}``, ``{key: K, content: beta}`` and
-        ``{content: beta}`` the writer mints TWO nodes (K/alpha and beta), so the
-        second ref must not fold the third onto the first (a false refusal of a
-        legitimate bundle — measured).
-
-        The alias kind is the POSITIONAL kind (`_item_point_kind`), the value
-        `create_point` dedups by; the `pointKind` prop only renames the stored
-        value and does not scope the fold (#9819).
-        """
-        parent: dict[str, str] = {}
-
-        def _find(x: str) -> str:
-            parent.setdefault(x, x)
-            root = x
-            while parent[root] != root:
-                root = parent[root]
-            while parent[x] != root:
-                parent[x], x = root, parent[x]
-            return root
-
-        def _union(a: str, b: str) -> None:
-            ra, rb = _find(a), _find(b)
-            if ra != rb:
-                parent[max(ra, rb)] = min(ra, rb)
-
-        key_owner: dict[tuple, str] = {}
-        content_owner: dict[tuple, str] = {}
-        for item in bundle.get("points") or []:
-            if not isinstance(item, dict):
-                continue
-            ref = item.get("ref")
-            if not isinstance(ref, str) or not ref:
-                continue
-            if landing.get(ref):
-                continue                      # a real node: its id is the key
-            kind = _item_point_kind(item)
-            key = _item_dedup_key(item)
-            content = item.get("content")
-            has_content = isinstance(content, str) and bool(content.strip())
-            tracked = ref in names
-            if key:
-                owner = key_owner.get((kind, key))
-                if owner is None:
-                    key_owner[(kind, key)] = ref
-                    if tracked:
-                        _find(ref)
-                    # No key hit ⇒ the item's content IS stored, so it may bridge.
-                    if has_content:
-                        cowner = content_owner.get((kind, _content_hash(content)))
-                        if cowner is None:
-                            content_owner[(kind, _content_hash(content))] = ref
-                        elif tracked:
-                            _union(cowner, ref)
-                    continue
-                # KEY HIT: `create_point` keeps the existing node and DISCARDS
-                # this item's content, so it must not bridge anything.
-                if tracked:
-                    _find(ref)
-                    _union(owner, ref)
-                continue
-            if not has_content:
-                if tracked:
-                    _find(ref)
-                continue
-            alias = (kind, _content_hash(content))
-            cowner = content_owner.get(alias)
-            if cowner is None:
-                content_owner[alias] = ref
-                if tracked:
-                    _find(ref)
-            elif tracked:
-                _find(ref)
-                _union(cowner, ref)
-        return {ref: _find(ref) for ref in list(parent)}
 
     @_cache_fold_disclosing
     def write_knowledge_batch(self, bundle: dict, granularity: str = "bulk", *,
@@ -52500,11 +52670,16 @@ class TortoiseSDK:
         # the A2 failure contract upgrades this to BundleValidationError with
         # ALL violations (.violations, .as_dict()).
         reserved_point_ids: dict[int, str] = {}
-        violations = self._validate_bundle(
-            bundle,
-            promotion_policy=promotion_policy,
-            _reserved_point_ids=reserved_point_ids,
-        )
+        record_seeds: dict[str, set[str]] = {}
+        seed_token = _INGEST_RECORD_SEEDS.set(record_seeds)
+        try:
+            violations = self._validate_bundle(
+                bundle,
+                promotion_policy=promotion_policy,
+                _reserved_point_ids=reserved_point_ids,
+            )
+        finally:
+            _INGEST_RECORD_SEEDS.reset(seed_token)
         if violations:
             # A2 failure contract: BundleValidationError carries ALL
             # violations (str() = first message for back-compat parity);
@@ -52805,6 +52980,7 @@ class TortoiseSDK:
             # CYCLE-25: kind-absent DEFAULTS to 'statement' (v3.8 canonical —
             # the extraction write kind). Legacy kinds are write-compat; the
             # event kind is rejected by the shared _check_kind helper (check 2).
+            dedup_kind = _item_dedup_kind(item)
             kind = item.pop("kind", None) or "statement"
             self._check_kind(kind, i, viols)
             if viols:
@@ -52842,8 +53018,10 @@ class TortoiseSDK:
             # SHADOWS a nested `props["key"]` (presence wins, not truthiness),
             # so the counter cannot consult a key the writer never uses and
             # report a fold for a write that mints.
-            existed, _ = self._resolve_dedup_hit(
-                content, pointKind=kind, key=_item_dedup_key(item))
+            existed = None
+            if dedup_kind is not None:
+                existed, _ = self._resolve_dedup_hit(
+                    content, pointKind=dedup_kind, key=_item_dedup_key(item))
             # #1088 / #2199: decide the status on the WRITE COPY only — never
             # on `item` itself. An explicit per-item status (top-level or
             # nested props) ALWAYS wins: the branches below fill only items
@@ -52902,9 +53080,15 @@ class TortoiseSDK:
             )
             _res_pid = reserved_point_ids.get(i)
             _res_tok = _INGEST_RESERVED_POINT_ID.set(_res_pid)
+            # Use the same record snapshot plus earlier landings as replay.
+            # A fresh search after each commit can change the winning alias.
+            seed_token = _INGEST_RECORD_SEEDS.set(
+                {content: record_seeds[content].union(ids["points"])}
+                if content in record_seeds else None)
             try:
                 point = self._create_point(kind, content, dedup=True, **write_item)
             finally:
+                _INGEST_RECORD_SEEDS.reset(seed_token)
                 _INGEST_RESERVED_POINT_ID.reset(_res_tok)
                 if _btok is not None:
                     _ep._QUESTION_EVIDENCE_WRITER.reset(_btok)
@@ -64582,20 +64766,9 @@ class TortoiseSDK:
                 continue
             if str(status or "").strip().lower() in _TERMINAL_STATUSES:
                 continue
-            if _vis is not None:
-                if not is_id_visible(str(pid), _vis):
-                    continue
-                try:
-                    from .entity_visibility import filter_scoped_entity_payload
-                    _pf = filter_scoped_entity_payload(
-                        {"id": str(pid), "aliases": aliases,
-                         "aliasSources": alias_sources},
-                        visible_ids=_vis, entity=True,
-                    )
-                    aliases = _pf.get("aliases")
-                except Exception:
-                    aliases = None
-            alias_list = [str(a) for a in aliases if isinstance(a, str) and a.strip()] if isinstance(aliases, (list, tuple)) else []
+            if _vis is not None and not is_id_visible(str(pid), _vis):
+                continue
+            alias_list = _claim_candidate_aliases(str(pid), aliases, alias_sources, _vis)
             row_dict = {"id": str(pid), "content": str(row_content),
                         "content_hash": str(content_hash or ""),
                         "kind": "statement"}
@@ -64609,17 +64782,7 @@ class TortoiseSDK:
         # visible candidates from the bounded seed window before graph hydration.
         if content and _vis is None:
             seen_ids = {row["id"] for row in out}
-            try:
-                from tortoise.dedup_service import record_claim_seed_ids
-
-                seed_ids = record_claim_seed_ids(
-                    self,
-                    content=str(content),
-                    limit=cap,
-                    exclude_ids=(exclude_id,) if exclude_id else (),
-                )
-            except Exception:  # noqa: BLE001, RUF100 — seeding is additive
-                seed_ids = []
+            seed_ids = _record_paraphrase_seed_ids(self, content, cap, exclude_id)
             missing = [i for i in seed_ids if i and i not in seen_ids]
             if missing:
                 for pid, c, content_hash, status, aliases, pkind in self._claim_rows_by_ids(missing):
@@ -64655,7 +64818,8 @@ class TortoiseSDK:
             "AND (n.is_operator IS NULL OR n.is_operator = false) "
             "AND (n.op_type IS NULL OR n.is_operator = false) "
             "AND n.content IS NOT NULL "
-            "RETURN n.id, n.content, n.content_hash, n.status, n.aliases, n.pointKind",
+            "RETURN n.id, n.content, n.content_hash, n.status, n.aliases, n.pointKind "
+            "ORDER BY n.updatedAt DESC, n.id DESC, ID(n) DESC",
             params={"ids": wanted},
         ).result_set)
 
@@ -69283,9 +69447,12 @@ class TortoiseSDK:
             filter_by_relationship, filter_by_traversal_predicate,
             expand_structural_hops,
             _recency_factors,
+            _id_expr,
+            _source_url_window,
             _trace_entry,
             QUERY_EMBED_BUDGET_EXCEEDED,
             VECTOR_LEG_BUDGET_MS, VECTOR_MECHANISM_KEY, MECHANISM_PGVECTOR,
+            record_text_leg_budget_ms,
             # #13674: the non-raising mirror of #2952 — "which legs did this
             # read actually use" as a word, so a query DECLARES ``hybrid``
             # instead of leaving it to be inferred from a missing marker.
@@ -69429,10 +69596,11 @@ class TortoiseSDK:
         # cut) is positively marked COMPLETE rather than left un-marked.
         _trunc: dict = {"candidates": 0, "exact": False, "incomplete": False}
 
-        # Search exposes URLs, while the read ledger and the eviction
-        # counter both address a Source (including a Document) by stored ID.
-        # Keep this association local to this read and out of the response.
-        source_ids: dict[str, str | None] = {}
+        # Keep physical IDs through ranking, the read ledger and usage.
+        # Only the outward-facing result exposes the public URL.
+        source_urls: dict[str | int, str] = {}
+        source_stubs: set[int] = set()
+        source_key = "n.id"
         _decision_ids: set[str] = set()
 
         def _with_read_status(rows: list[dict]) -> list[dict]:
@@ -69517,9 +69685,8 @@ class TortoiseSDK:
                 _pt_rows = served
                 _ev_rows = []
             if label == "Source" and _record_reads and rows:
-                # Translate only the final page. Missing identity is an
-                # unresolved read, never a touch of a URL-shaped sibling.
-                served = [{"id": source_ids.get(row["id"])} for row in rows]
+                # Record the served physical nodes before projecting public URLs.
+                served = [{"id": None if row["id"] in source_stubs else row["id"]} for row in rows]
                 _pt_rows = served
             if (
                 _read_ledger is not None
@@ -69561,6 +69728,8 @@ class TortoiseSDK:
                 _usage_record_served("Event", _ev_rows, _record_reads, tenant_id=_tenant_id)
             else:
                 _usage_record_served(label, served, _record_reads, tenant_id=_tenant_id)
+            if label == "Source":
+                return [dict(row, id=source_urls[row["id"]]) for row in rows]
             return rows
 
         def _with_claim_class(rows: list[dict],
@@ -69660,6 +69829,22 @@ class TortoiseSDK:
             raise
         graph = proj.g
 
+        def _point_eligibility_failed() -> None:
+            _trunc["incomplete"] = True
+            if status_trace is not None:
+                status_trace.append(_trace_entry(
+                    "point_eligibility", ran=False, degraded=True, reason="query_failed", count=0))
+
+        def _point_query_rows(query_fn, statement, params, *, bounded):
+            if bounded:
+                try:
+                    return query_fn(statement, params=params, timeout=_leg_budget_ms).result_set
+                except TypeError as exc:
+                    # Some test graphs implement only the two-argument query.
+                    if "timeout" not in str(exc):
+                        raise
+            return query_fn(statement, params=params).result_set
+
         def _non_publishable_point_ids(ids) -> tuple[set[str], bool]:
             """Resident ``:Point`` ids whose label set is not publishable.
 
@@ -69677,21 +69862,11 @@ class TortoiseSDK:
                 return set(), False
             try:
                 from .concept_cache import _ro_query as _ro_q
-                qf = _ro_q(graph)
-                try:
-                    rows = qf(
-                        "MATCH (n:Point) WHERE n.id IN $ids "
-                        "RETURN n.id, labels(n)",
-                        params={"ids": clean}, timeout=_leg_budget_ms,
-                    ).result_set
-                except TypeError as _te:
-                    if "timeout" not in str(_te):
-                        raise
-                    rows = qf(
-                        "MATCH (n:Point) WHERE n.id IN $ids "
-                        "RETURN n.id, labels(n)",
-                        params={"ids": clean},
-                    ).result_set
+                rows = _point_query_rows(
+                    _ro_q(graph),
+                    "MATCH (n:Point) WHERE n.id IN $ids RETURN n.id, labels(n)",
+                    {"ids": clean}, bounded=True,
+                )
             except Exception:
                 _logger.warning(
                     "Could not grade Point hit labels — failing closed",
@@ -70580,17 +70755,25 @@ class TortoiseSDK:
         # Request-local to this one searcher. Read only after a successful
         # record result, never when the worker timed out and may still run.
         _text_props: dict[str, dict] = {}
+        _text_sources: dict[str, dict] = {}
+        _vector_sources: dict[str, dict] = {}
+        _source_family = entity_type in ("source", "document")
+        _text_budget_ms = (int(_elevated_timeout_ms) if _elevated_timeout_ms
+                           else record_text_leg_budget_ms())
         _pg_text = _record_lexical_searcher(
-            self, timeout_ms=_leg_budget_ms, projection=proj, out=_text_route,
+            self, timeout_ms=_text_budget_ms, projection=proj, out=_text_route,
             kinds=tuple(expanded_kinds or ()),
             kind_concept_ids=tuple(_filter_kcids or ()),
-            hit_props=_text_props, status_trace=_text_status_trace)
+            hit_props=_text_props, status_trace=_text_status_trace,
+            source_candidates=_text_sources if _source_family else None)
         if _asked_legs["fts"]:
             _text_miss_marker = _text_route.get("miss_marker")
         # A record-backed Point search needs the graph fallback's verdict even
         # when the caller requests no diagnostics. Only this read's entries count.
         _record_points = _pg_text is not None and entity_type == "point" and _asked_legs["fts"]
-        _pg_vector = _record_vector_searcher(self, timeout_ms=_leg_budget_ms, projection=proj)
+        _pg_vector = _record_vector_searcher(
+            self, timeout_ms=_leg_budget_ms, projection=proj,
+            **({"source_hits": _vector_sources} if _source_family else {}))
         named_entity = entity_type in ("object", "subject")
         _record_entities = entity_type in ("event", "source", "document", "object", "subject") and (
             (_pg_text is not None and _asked_legs["fts"])
@@ -70600,8 +70783,8 @@ class TortoiseSDK:
             status_trace = []
         _chain_start = len(status_trace) if status_trace is not None else 0
 
-        def hit_rows(reply):
-            if not (named_entity or _record_points or _record_entities):
+        def hit_rows(reply, *, collected=False):
+            if not (collected or named_entity or _record_points or _record_entities):
                 return reply
             if len(reply) != 1 or len(reply[0]) != 1 or not isinstance(reply[0][0], list):
                 raise ValueError("Incomplete resident lookup")
@@ -70751,6 +70934,7 @@ class TortoiseSDK:
             # correct: the payload is still in the graph and its index still
             # covers it.
             pg_text=_pg_text,
+            **({"physical_sources": True} if _source_family else {}),
         )
         # `run_fts_query` drains `_text_status_trace` into `status_trace`
         # through the searcher's status_trace sink (#14000).
@@ -70760,6 +70944,7 @@ class TortoiseSDK:
         # observations used to validate the surviving vector/graph hits.
         named_rows: dict[str, dict | None] = {}
         _hit_props: dict[str, dict] = {}
+        record_fts = False
         if (entity_type == "point" or _record_entities) and status_trace is not None:
             for entry in status_trace[_chain_start:]:
                 # Consume only a completed record leg. A discarded worker
@@ -70767,8 +70952,15 @@ class TortoiseSDK:
                 if (named_entity and entry.get(VECTOR_MECHANISM_KEY) == MECHANISM_PGVECTOR
                         and getattr(_pg_vector, "incomplete_eligibility", False) is True):
                     _eligibility_failed(label, _trunc, status_trace)
+                # A successful graph BM25 pass can cover a lost FTS slot,
+                # but cannot establish completeness of cold record matches.
+                if entry.get("reason") == "record_text_expansion_incomplete":
+                    _trunc["incomplete"] = True
                 if entry.get("reason") == "record_text":
                     _hit_props = _text_props
+                    if _source_family and raw_results.get("fts"):
+                        record_fts = True
+                        _hit_props = dict(_text_sources)
                     named_rows = text_named_rows
                 # Eligibility may have reduced a full record window to
                 # zero before graph fallback. It still limits exactness.
@@ -70789,6 +70981,10 @@ class TortoiseSDK:
                                   for props in _text_props.values() if isinstance(props, dict))
                               if _has_kind_filter else nominated)
                     _trunc["incomplete"] |= max(wanted, nominated - wanted) >= str_limit
+                if (_source_family and entry.get(VECTOR_MECHANISM_KEY) == MECHANISM_PGVECTOR
+                        and raw_results.get("vector")):
+                    # Only consume snapshots published by a completed leg.
+                    _hit_props |= _vector_sources
                 if (entity_type == "point" and entry.get(VECTOR_MECHANISM_KEY) == MECHANISM_PGVECTOR
                         and raw_results.get("vector")):
                     _record_points = True
@@ -70819,6 +71015,17 @@ class TortoiseSDK:
                 residency_source=_text_route.get("declaration_source"),
                 residency_declaration_read=_text_route.get("declaration_read")))
 
+        if _hit_props and entity_type == "event" and raw_results.get("fts"):
+            # The SQL window counts nodes. Only the first-ranked node
+            # for each Event ID votes.
+            _trunc["incomplete"] |= len(raw_results["fts"]) >= str_limit
+            first_scores: dict[str, float] = {}
+            for key, score in raw_results["fts"]:
+                first_scores.setdefault(key, score)
+            raw_results["fts"] = list(first_scores.items())
+
+        _bm25_hits = []
+        bm25_window: set[str] = set()
         if _bm25_lexical and "vector" not in _floored_legs:
             # #8488: re-score the lexical slot in-process. Bounded by
             # DEFAULT_BM25_CORPUS_CAP (see run_bm25_query), and it returns []
@@ -70855,19 +71062,100 @@ class TortoiseSDK:
                 leg_trace=status_trace,
                 keep_numeric=keep_numeric,
                 meter=False,
+                **({"physical_sources": True, "source_window_out": bm25_window} if _source_family else {}),
             )
-            if _bm25_hits:
-                # Ordering: this replaces the key IN PLACE when the shipped
-                # leg contributed rows (dict assignment to an existing key
-                # keeps its position), and appends it when the shipped leg
-                # contributed nothing (degradation_chain only stores non-empty
-                # legs) — so the #2952 fixed order is preserved in the first
-                # case and is not in the second. Neither matters to the fused
-                # result: ``rrf_fusion`` sums over legs keyed by
-                # ``strategy_names`` built from the same dict, so leg order is
-                # not load-bearing. Kept as a plain assignment for that
-                # reason, not because order is guaranteed.
-                raw_results["fts"] = _bm25_hits
+
+        from .ep_visibility import is_id_visible as _is_id_visible
+        from .ep_visibility import resolve_visible_ids as _resolve_visible_ids
+
+        _vis_ids = _resolve_visible_ids()
+        source_aliases = {}
+
+        def load_cold_props(ids):
+            nonlocal _hit_props
+            missing = [pid for pid in ids if pid not in _hit_props and pid not in source_stubs]
+            if missing:
+                from .record_lexical import _read_hit_props
+
+                try:
+                    _hit_props |= _read_hit_props(
+                        entity_type, missing, carried=getattr(self, "_record_tenant", None),
+                        timeout_ms=_leg_budget_ms)
+                except Exception:
+                    _logger.warning("Could not read nonresident %s hits", entity_type, exc_info=True)
+                if (named_entity or _record_entities or _record_points) and any(
+                        pid not in _hit_props for pid in missing):
+                    _trunc["incomplete"] = True
+                    if status_trace is not None:
+                        status_trace.append(_trace_entry(
+                            "point_content" if _record_points else "entity_content",
+                            ran=False, degraded=True, reason="query_failed", count=0))
+            return _hit_props
+
+        def source_visible(node_id):
+            if node_id in source_stubs:
+                return node_id in source_aliases and _is_id_visible(source_aliases[node_id], _vis_ids)
+            return (_is_id_visible(node_id, _vis_ids)
+                    or _is_id_visible(source_aliases.get(node_id), _vis_ids))
+
+        if _source_family and (raw_results or _bm25_hits):
+            # All four producers now vote on physical IDs. Reject ineligible
+            # candidates before a sibling can consume a slot or affect RRF.
+            source_keys = {key for rows in raw_results.values() for key, _ in rows if key}
+            source_keys |= {key for key, _ in _bm25_hits if key}
+            # Use the original BM25 window. A move or eviction before the
+            # resident lookup cannot restore URLs that were already cut.
+            _trunc["incomplete"] |= len(bm25_window) >= str_limit
+            _trunc["incomplete"] |= any(len(rows) >= str_limit for rows in raw_results.values())
+            source_stubs = {key for key in source_keys if isinstance(key, int)}
+            if source_stubs:
+                source_key = _id_expr("n", entity_type, "id")
+            try:
+                residents = hit_rows(graph.ro_query(
+                    f"MATCH (n:Source) WHERE {source_key} IN $ids "
+                    f"RETURN collect([n.url, {source_key}, n.{kind_field}, n.{kcid_field}, n.documentKind])",
+                    params={"ids": list(source_keys)}, timeout=_leg_budget_ms,
+                ).result_set, collected=True)
+                if _record_entities:
+                    # A refill or a concurrent eviction may leave a nomination
+                    # without either snapshot. Look up only its physical key.
+                    load_cold_props(source_keys - {row[1] for row in residents})
+                source_urls = _select_source_hits(
+                    _hit_props, residents, kind_field=kind_field, kcid_field=kcid_field,
+                    matches=_matches_kind_filter)
+            except Exception:
+                _logger.warning("Could not verify Source kinds", exc_info=True)
+                if status_trace is not None:
+                    status_trace.append(_trace_entry(
+                        "entity_filters", ran=False, degraded=True, reason="query_failed", count=0))
+                _trunc["incomplete"] = True
+            try:
+                source_aliases = _source_visibility_aliases(
+                    graph, source_urls, _vis_ids, stubs=source_stubs,
+                    carried=getattr(self, "_record_tenant", None),
+                    timeout_ms=_leg_budget_ms, check_record=_pg_text is not None or _pg_vector is not None)
+            except Exception:
+                _logger.warning("Could not verify Source aliases", exc_info=True)
+                _eligibility_failed("Source", _trunc, status_trace)
+
+            eligible = {key for key in source_urls if source_visible(key)}
+            raw_results = {leg: [row for row in rows if row[0] in eligible]
+                           for leg, rows in raw_results.items()}
+            raw_results = {leg: rows for leg, rows in raw_results.items() if rows}
+            # Retain the original SQL scores of shared nominations even
+            # when only one is eligible. Rescore other nodes by ID only.
+            _bm25_hits = [row for row in _bm25_hits if row[0] in eligible]
+            if record_fts and _bm25_hits:
+                from collections import Counter
+
+                counts = Counter(props["url"] for props in _text_sources.values())
+                shared = {key for key, props in _text_sources.items() if counts[props["url"]] > 1}
+                _bm25_hits = [row for row in _bm25_hits if row[0] not in shared]
+
+        if _bm25_hits:
+            if _hit_props and (not _source_family or record_fts):
+                _bm25_hits = _merge_bm25_hits(raw_results.get("fts", ()), _bm25_hits)
+            raw_results["fts"] = _bm25_hits if _source_family else _bm25_hits[:str_limit]
 
         # #8447 (review round 5, P3): the PER-LEG window — how many rows the
         # widest single leg returned — taken HERE, before any additive pass
@@ -70878,7 +71166,11 @@ class TortoiseSDK:
         # after the BM25 arm so a re-scored lexical slot counts as the leg it
         # replaced. (Not the fused union: two legs of 60 under a window of 120
         # reach ``str_limit`` together without either leg saturating.)
-        _leg_peak = max((len(_rows) for _rows in raw_results.values()), default=0)
+        leg_sizes = {leg: len(rows) for leg, rows in raw_results.items()}
+        if _source_family and "fts" in raw_results:
+            raw_results["fts"], lexical_urls = _source_url_window(raw_results["fts"], source_urls, str_limit)
+            leg_sizes["fts"] = len(lexical_urls)
+        _leg_peak = max(leg_sizes.values(), default=0)
 
         # #8447 (review round 6): DID EVERY ASKED LEG ANSWER? The proof below only
         # ever looked at the rows the SURVIVING legs returned, so a leg that
@@ -71378,15 +71670,7 @@ class TortoiseSDK:
                 if expanded_fts is not None:
                     raw_results["fts"] = expanded_fts
 
-        # D10 (ONTOLOGY v3.15 §4.4): a document is a :Source resolving by
-        # `url` (#149's canonical key), not by `id` — the same three-way
-        # id_field search_engine's legs use.
-        if entity_type in ("source", "document"):
-            id_field = "url"
-        elif entity_type == "event":
-            id_field = "eventId"
-        else:
-            id_field = "id"
+        id_field = "eventId" if entity_type == "event" else "id"
         # Graph label for MATCH (operators are Point nodes with is_operator=true)
         graph_label = "Point" if entity_type == "operator" else label
 
@@ -71402,25 +71686,6 @@ class TortoiseSDK:
                 f"RETURN collect([{key_expr}, n.{kind_field}{kcid_col}])",
                 params={"ids": ids}, timeout=_leg_budget_ms,
             ).result_set)
-
-        if entity_type == "source" and _has_kind_filter and _hit_props and raw_results.get("fts"):
-            # The supplemental tier window can only nominate residents. Reject
-            # ineligible IDs before they dilute a real hit's reciprocal rank.
-            prior_ids = {key for key, _ in raw_results["fts"]
-                         if key in _hit_props
-                         and not _matches_kind_filter(
-                             _hit_props[key].get("sourceKind"),
-                             _hit_props[key].get(kcid_field))}
-            if prior_ids:
-                try:
-                    current = {row[0] for row in resident_kind_rows(list(prior_ids))
-                               if _matches_kind_filter(row[1], row[2] if len(row) > 2 else None)}
-                except Exception:
-                    _logger.warning("Could not verify older Source tiers", exc_info=True)
-                    current = set()
-                    _trunc["incomplete"] = True
-                raw_results["fts"] = [(key, score) for key, score in raw_results["fts"]
-                                      if key not in prior_ids or key in current]
 
         # #16914: re-apply per-arm floors before RRF so rows introduced by the
         # additive expansion passes are floored too.
@@ -71510,42 +71775,12 @@ class TortoiseSDK:
         # (keyword-only, no-embeddings) arm is bracketed identically.
         _mark_read_stage(STAGE_RETRIEVAL)
 
-        def load_cold_props(ids):
-            nonlocal _hit_props
-            missing = [pid for pid in ids if pid not in _hit_props]
-            if missing:
-                from .record_lexical import _read_hit_props
-
-                try:
-                    _hit_props |= _read_hit_props(
-                        entity_type, missing, carried=getattr(self, "_record_tenant", None),
-                        timeout_ms=_leg_budget_ms)
-                except Exception:
-                    _logger.warning("Could not read nonresident %s hits", entity_type, exc_info=True)
-                if (named_entity or _record_entities or _record_points) and any(
-                        pid not in _hit_props for pid in missing):
-                    _trunc["incomplete"] = True
-                    if status_trace is not None:
-                        status_trace.append(_trace_entry(
-                            "point_content" if _record_points else "entity_content",
-                            ran=False, degraded=True, reason="query_failed", count=0))
-            return _hit_props
-
         # 5. Apply caller visibility filter BEFORE recency, rerank, valid-time,
         #    and `[:limit]` truncation across ALL entity types (#16596): hidden
         #    candidates must neither survive hydration nor consume page slots.
         from .ep_visibility import current_visibility_frame
-        from .ep_visibility import (
-            is_id_visible as _is_id_visible,
-        )
-        from .ep_visibility import (
-            operator_visible_endpoints as _operator_visible_endpoints,
-        )
-        from .ep_visibility import (
-            resolve_visible_ids as _resolve_visible_ids,
-        )
+        from .ep_visibility import operator_visible_endpoints as _operator_visible_endpoints
 
-        _vis_ids = _resolve_visible_ids()
         # Only return the exact quote whose visibility was verified for
         # this Point, even when a different field supplied the match.
         # Raw grants can be narrower than an unrestricted set of item IDs.
@@ -71609,29 +71844,8 @@ class TortoiseSDK:
                     if _is_id_visible(cid, _vis_ids)
                     or _is_id_visible(_ev_anchors.get(cid), _vis_ids)
                 ]
-            elif entity_type in ("source", "document"):
-                _unresolved = [
-                    cid for cid in result_ids
-                    if not _is_id_visible(cid, _vis_ids)
-                ]
-                _src_anchors: dict[str, str] = {}
-                if _unresolved:
-                    try:
-                        _src_rows = graph.ro_query(
-                            "MATCH (n:Source) WHERE n.url IN $ids "
-                            "RETURN n.url, n.id",
-                            params={"ids": _unresolved},
-                        ).result_set
-                        for _r in _src_rows or ():
-                            if len(_r) >= 2 and _r[0] and _r[1]:
-                                _src_anchors[str(_r[0])] = str(_r[1])
-                    except Exception:
-                        _src_anchors = {}
-                result_ids = [
-                    cid for cid in result_ids
-                    if _is_id_visible(cid, _vis_ids)
-                    or _is_id_visible(_src_anchors.get(cid), _vis_ids)
-                ]
+            elif _source_family:
+                result_ids = [key for key in result_ids if key in source_urls and source_visible(key)]
             elif entity_type == "operator":
                 result_ids = [
                     cid for cid in result_ids
@@ -71647,6 +71861,7 @@ class TortoiseSDK:
                             if cid not in _ops_hidden
                         ]
                     except Exception:
+                        _point_eligibility_failed()
                         result_ids = []
             elif entity_type == "point":
                 result_ids = scoped_point_ids(result_ids)
@@ -71680,9 +71895,10 @@ class TortoiseSDK:
                         params={"ids": result_ids},
                     ).result_set
                 else:
+                    date_key = source_key if _source_family else f"n.{id_field}"
                     rows = graph.query(
-                        f"MATCH (n:{graph_label}) WHERE n.{id_field} IN $ids "
-                        f"RETURN n.{id_field}, n.{recency_field}",
+                        f"MATCH (n:{graph_label}) WHERE {date_key} IN $ids "
+                        f"RETURN {date_key}, n.{recency_field}",
                         params={"ids": result_ids},
                     ).result_set
                 weights = _recency_factors([(row[0], row[1]) for row in rows])
@@ -71826,11 +72042,9 @@ class TortoiseSDK:
                     )
                 }
                 cold = [pid for pid in result_ids if pid not in resident]
-                _blocked_cold, _cold_lookup_failed = _non_publishable_point_ids(cold)
-                if _cold_lookup_failed:
-                    _trunc["incomplete"] = True
-                allowed |= set(eligible_cold_points(
-                    [pid for pid in cold if pid not in _blocked_cold]))
+                # The unfiltered resident scan includes hybrids, so no id in
+                # cold needs a second label lookup before this prefilter.
+                allowed |= set(eligible_cold_points(cold))
                 result_ids = [pid for pid in result_ids if pid in allowed]
             except Exception:
                 point_filter_failed = True
@@ -71854,15 +72068,20 @@ class TortoiseSDK:
                 if status_trace is not None:
                     status_trace.append(_trace_entry(
                         "entity_content", ran=False, degraded=True, reason="query_failed", count=0))
+        elif _source_family:
+            # Already checked each physical row before fusion.
+            result_ids = [key for key in result_ids if key in source_urls]
         elif _record_entities and _has_kind_filter and query is not None and result_ids:
             # Filter before cutting the page. A resident of a different kind
             # is not a miss and may be newer than its journal snapshot.
             try:
-                rows = resident_kind_rows(result_ids)
+                unchecked = result_ids
+                rows = resident_kind_rows(unchecked)
                 seen = {row[0] for row in rows}
-                kind_ids = {row[0] for row in rows
-                            if _matches_kind_filter(row[1], row[2] if len(row) > 2 else None)}
-                missing = [pid for pid in result_ids if pid not in seen]
+                kind_ids = {
+                    row[0] for row in rows if _matches_kind_filter(row[1], row[2] if len(row) > 2 else None)
+                }
+                missing = [pid for pid in unchecked if pid not in seen]
                 load_cold_props(missing)
                 kind_ids |= {
                     pid for pid in missing
@@ -71991,7 +72210,7 @@ class TortoiseSDK:
         if entity_type == "point" and not _record_points and result_ids:
             _blocked_pt, _pt_lookup_failed = _non_publishable_point_ids(result_ids)
             if _pt_lookup_failed:
-                _trunc["incomplete"] = True
+                _point_eligibility_failed()
             if _blocked_pt:
                 result_ids = [
                     pid for pid in result_ids if pid not in _blocked_pt]
@@ -72071,6 +72290,15 @@ class TortoiseSDK:
             except Exception:
                 _logger.warning(
                     "turn-echo exclusion failed — pass-through", exc_info=True)
+
+        if _source_family:
+            # All physical votes and eligibility checks have been applied.
+            # Give each URL one slot in either bounded scorer and keep the
+            # winning physical key for passages, signals and hydration.
+            by_url = {}
+            for node_id in result_ids:
+                by_url.setdefault(source_urls[node_id], node_id)
+            result_ids = list(by_url.values())
 
         # ── #12297: the FUSED-CANDIDATE-LIST rerank, placed AHEAD of the cut.
         #
@@ -72288,6 +72516,10 @@ class TortoiseSDK:
                     graph, entity_type, graph_label, id_field, _pool_ids,
                     **({"kinds": expanded_kinds} if _record_entities and expanded_kinds else {}),
                     **({"kind_concept_ids": _filter_kcids} if _record_entities and _filter_kcids else {}))
+                if _source_family:
+                    for pid in _pool_ids:
+                        if pid in _hit_props and pid not in _pool_texts:
+                            _pool_texts[pid] = _hit_props[pid].get("title") or ""
             # Defined for BOTH branches: the honest arm below asks "was anything
             # scored", which must be a value (not a NameError) when the read
             # returned nothing at all.
@@ -72495,6 +72727,12 @@ class TortoiseSDK:
                     )
                     _rel_timeout = 0.0 if _remaining < 0.25 else min(_REL_TIMEOUT, _remaining)
                 if _rel_timeout <= 0.0:
+                    _logger.info(
+                        "relevance_filter ran=%s reason=%s candidates=%d scored=%d "
+                        "kept=%d dropped=%d elapsed_ms=%d calls=%d cost_usd=%.6f model=%s",
+                        False, "budget_exhausted", len(result_ids), 0, len(result_ids),
+                        0, 0, 0, 0.0, "none",
+                    )
                     if status_trace is not None:
                         status_trace.append(_trace_entry(
                             "relevance_filter", ran=False, degraded=False,
@@ -72559,11 +72797,18 @@ class TortoiseSDK:
                     ]
                     _scorable_docs = [_rel_texts[pid] for pid in _scorable_ids]
                     if _scorable_docs:
+                        _rel_t0 = _monotonic()
                         _kept_idx, _rel_scores, _rel_stats = _filter_off_topic_docs(
                             query,
                             _scorable_docs,
                             threshold=_rel_cutoff(),
                             timeout=_rel_timeout,
+                        )
+                        _rel_elapsed_ms = int((_monotonic() - _rel_t0) * 1000)
+                        _rel_calls = int(_rel_stats.get("calls") or 0)
+                        _rel_cost = float(_rel_stats.get("cost_usd") or 0.0)
+                        _rel_model = str(
+                            _rel_stats.get("model_served") or _rel_stats.get("model") or "unknown"
                         )
                         if _rel_scores is not None:
                             if len(_scorable_ids) < _pre_rel_len:
@@ -72574,22 +72819,44 @@ class TortoiseSDK:
                             )
                             result_ids = [_scorable_ids[i] for i in _kept_sorted]
                             _rel_filter_ran = True
+                            _logger.info(
+                                "relevance_filter ran=%s reason=%s candidates=%d scored=%d "
+                                "kept=%d dropped=%d elapsed_ms=%d calls=%d cost_usd=%.6f model=%s",
+                                True, "ok", _pre_rel_len, len(_scorable_docs), len(result_ids),
+                                len(_scorable_docs) - len(result_ids), _rel_elapsed_ms,
+                                _rel_calls, _rel_cost, _rel_model,
+                            )
                             if status_trace is not None:
                                 status_trace.append(_trace_entry(
                                     "relevance_filter", ran=True, degraded=False,
                                     reason="ok", count=len(result_ids),
                                 ))
-                        elif status_trace is not None:
+                        else:
+                            _rel_reason = str(_rel_stats.get("degraded_reason") or "unavailable")
+                            _logger.info(
+                                "relevance_filter ran=%s reason=%s candidates=%d scored=%d "
+                                "kept=%d dropped=%d elapsed_ms=%d calls=%d cost_usd=%.6f model=%s",
+                                False, _rel_reason, _pre_rel_len, len(_scorable_docs), _pre_rel_len,
+                                0, _rel_elapsed_ms, _rel_calls, _rel_cost, _rel_model,
+                            )
+                            if status_trace is not None:
+                                status_trace.append(_trace_entry(
+                                    "relevance_filter", ran=False, degraded=False,
+                                    reason=_rel_reason,
+                                    count=0,
+                                ))
+                    else:
+                        _logger.info(
+                            "relevance_filter ran=%s reason=%s candidates=%d scored=%d "
+                            "kept=%d dropped=%d elapsed_ms=%d calls=%d cost_usd=%.6f model=%s",
+                            False, "pool_text_empty", _pre_rel_len, 0, _pre_rel_len,
+                            0, 0, 0, 0.0, "none",
+                        )
+                        if status_trace is not None:
                             status_trace.append(_trace_entry(
                                 "relevance_filter", ran=False, degraded=False,
-                                reason=str(_rel_stats.get("degraded_reason") or "unavailable"),
-                                count=0,
+                                reason="pool_text_empty", count=0,
                             ))
-                    elif status_trace is not None:
-                        status_trace.append(_trace_entry(
-                            "relevance_filter", ran=False, degraded=False,
-                            reason="pool_text_empty", count=0,
-                        ))
 
         # 5e. (#8487) VALID-TIME SELECTION — prefer the CURRENTLY-VALID version.
         #     Runs at the SAME pre-truncation seam as ``exclude_status`` (#898)
@@ -73156,12 +73423,6 @@ class TortoiseSDK:
 
         # 6. Fetch entity content in BATCH (not N+1)
 
-        def keep_resident(key, kind, kcid=None):
-            # A nonmatching sibling still proves residency and blocks stale
-            # record fallback, but must never replace a matching sibling.
-            return (not _record_entities or not _has_kind_filter
-                    or key not in entity_data or _matches_kind_filter(kind, kcid))
-
         point_snapshots: dict[str, tuple] = {}
         check_hydrated_class = bool(_record_points and _claim_class_applies)
         # #13103: a FAILED batch fetch is not a fault-in — see the `except` below.
@@ -73255,7 +73516,7 @@ class TortoiseSDK:
                     _lifecycle_cols += f", n.{kcid_field}"
 
                 def fetch_points(ids):
-                    rows = _gq(
+                    statement = (
                         "MATCH (n:Point) WHERE n.id IN $ids "
                         "AND ALL(lbl IN labels(n) WHERE lbl IN $publishable_labels) "
                         "OPTIONAL MATCH (sess:Session)-[:CONTAINS]->(n) "
@@ -73264,10 +73525,10 @@ class TortoiseSDK:
                             "coalesce(n.has_answer, false), n.sessionId, "
                             "n.session_id, sess.id" + _prov_cols
                             + ", n.quote, n.source_turn_id, n.span_start, n.span_end"
-                            + _lifecycle_cols + f", {_POINT_IDENTITY}, labels(n)"),
-                        params={"ids": ids,
-                                "publishable_labels": sorted(PUBLISHABLE_PAYLOAD_LABELS)},
-                    ).result_set
+                            + _lifecycle_cols + f", {_POINT_IDENTITY}, labels(n)")
+                    )
+                    params = {"ids": ids, "publishable_labels": sorted(PUBLISHABLE_PAYLOAD_LABELS)}
+                    rows = _point_query_rows(_gq, statement, params, bounded=_record_points)
                     graded = []
                     for row in hit_rows(rows):
                         if (not row or len(row) < 5
@@ -73284,7 +73545,7 @@ class TortoiseSDK:
                     _unseen = [pid for pid in ids if pid not in seen]
                     _blocked_unseen, _unseen_lookup_failed = _non_publishable_point_ids(_unseen)
                     if _unseen_lookup_failed:
-                        _trunc["incomplete"] = True
+                        _point_eligibility_failed()
                     eligible = set(eligible_cold_points(
                         [pid for pid in _unseen if pid not in _blocked_unseen]))
                     matched = []
@@ -73322,17 +73583,15 @@ class TortoiseSDK:
                     rows = [row for row in rows if row[0] in page]
                 else:
                     rows = fetch_points(result_ids)
-                # #16965 / #3998: fetch_points filters non-publishable :Point
-                # hybrids in Cypher, so they arrive as "missing" like a cold
-                # record-only id. Drop the resident hybrids before the page and
-                # the fault-in read so neither can re-publish them.
+                # #16965: eligible_batch already checked every unseen record
+                # candidate. The graph-only path still needs the hybrid check.
                 _fetched_point_ids = {row[0] for row in rows if row}
                 _missing_point_ids = [
                     pid for pid in result_ids if pid not in _fetched_point_ids]
-                if _missing_point_ids:
+                if _missing_point_ids and not _record_points:
                     _blocked_page, _page_lookup_failed = _non_publishable_point_ids(_missing_point_ids)
                     if _page_lookup_failed:
-                        _trunc["incomplete"] = True
+                        _point_eligibility_failed()
                     if _blocked_page:
                         result_ids = [
                             pid for pid in result_ids
@@ -73512,18 +73771,17 @@ class TortoiseSDK:
                                               if eid not in seen_events or eid in entity_data])
             elif entity_type == "document":
                 _doc_kcid_col = f", n.{kcid_field}" if (_record_entities and _filter_kcids) else ""
-                columns = hit_columns("n.url, n.title, n.documentKind, n.topics, n.summary, "
-                                      "n.sessionId, n.eventId, n.sourcePath, n.id" + _doc_kcid_col)
+                columns = hit_columns(f"{source_key}, n.title, n.documentKind, n.topics, n.summary, "
+                                      "n.sessionId, n.eventId, n.sourcePath, n.url" + _doc_kcid_col)
                 rows = hit_rows(_gq(
-                    "MATCH (n:Source) WHERE n.url IN $ids AND n.documentKind IS NOT NULL "
+                    f"MATCH (n:Source) WHERE {source_key} IN $ids AND n.documentKind IS NOT NULL "
                     f"RETURN {columns}", params={"ids": result_ids}, **entity_timeout,
                 ).result_set)
                 for row in rows:
                     did = row[0]
                     doc_kcid = row[9] if _doc_kcid_col and len(row) > 9 else None
-                    if not keep_resident(did, row[2], doc_kcid):
+                    if source_urls.get(did) != row[8]:
                         continue
-                    source_ids[did] = row[8] if len(row) > 8 else None
                     entity_data[did] = {
                         "content": row[1] or "",
                         "kind": row[2] or "",
@@ -73554,16 +73812,15 @@ class TortoiseSDK:
             elif entity_type == "source":
                 _src_kcid_col = f", n.{kcid_field}" if (_record_entities and _filter_kcids) else ""
                 rows = hit_rows(graph.query(
-                    "MATCH (n:Source) WHERE n.url IN $ids AND n.documentKind IS NULL "
-                    f"RETURN {hit_columns('n.url, n.title, n.sourceKind, n.id' + _src_kcid_col)}",
+                    f"MATCH (n:Source) WHERE {source_key} IN $ids AND n.documentKind IS NULL "
+                    f"RETURN {hit_columns(source_key + ', n.title, n.sourceKind, n.url' + _src_kcid_col)}",
                     params={"ids": result_ids}, **entity_timeout,
                 ).result_set)
                 for row in rows:
                     sid = row[0]
                     src_kcid = row[4] if _src_kcid_col and len(row) > 4 else None
-                    if not keep_resident(sid, row[2], src_kcid):
+                    if source_urls.get(sid) != row[3]:
                         continue
-                    source_ids[sid] = row[3] if len(row) > 3 else None
                     entity_data[sid] = {
                         "content": row[1] or "",
                         "kind": row[2] or "",
@@ -73596,7 +73853,7 @@ class TortoiseSDK:
         #      is empty is `#5090`'s Q2 defect at the answer surface — "we served
         #      this" and "we cannot see this" must not share a wire shape.
         if not _graph_fetch_failed:
-            _missing = [pid for pid in result_ids if pid not in entity_data]
+            _missing = [pid for pid in result_ids if pid not in entity_data and pid not in source_stubs]
             if _missing:
                 # `|=` rather than `.update(`: the union keeps this a plain dict
                 # merge at the call site (`_fault_in_missing` returns a mapping),
@@ -73605,9 +73862,6 @@ class TortoiseSDK:
                 # handle, so the spelling that carries no ambiguity is the union.
                 if _record_entities:
                     load_cold_props(_missing)
-                    if label == "Source":
-                        for url in _missing:
-                            source_ids[url] = _hit_props.get(url, {}).get("id")
                 entity_data |= _fault_in_missing(
                     self, entity_type, _missing,
                     hit_props=_hit_props if _record_points or _record_entities or named_entity else None)
@@ -73770,13 +74024,10 @@ class TortoiseSDK:
             if not pt:
                 continue
             if _vis_ids is not None:
-                _anchor_id = pt.get("_anchor_id") if isinstance(pt, dict) else None
-                _src_id = source_ids.get(pid)
-                if not (
-                    _is_id_visible(pid, _vis_ids)
-                    or (_anchor_id and _is_id_visible(_anchor_id, _vis_ids))
-                    or (_src_id and _is_id_visible(_src_id, _vis_ids))
-                ):
+                if _source_family:
+                    if not source_visible(pid):
+                        continue
+                elif not (_is_id_visible(pid, _vis_ids) or _is_id_visible(pt.get("_anchor_id"), _vis_ids)):
                     continue
             content, pt_kind = pt["content"], pt["kind"]
             pt_kcid = pt.get("_kcid") or pt.get(kcid_field) or _hit_props.get(pid, {}).get(kcid_field)
@@ -74035,7 +74286,11 @@ class TortoiseSDK:
             # suppresses the why-layer keys AND the boost together (order and
             # keys must never disagree).
             with _point_signal_scope(proj, (r.id for r in results),
-                                     point_snapshots if entity_type == "point" else None) as binding:
+                                     point_snapshots if entity_type == "point" else None,
+                                     source_aliases=source_aliases if _source_family else None) as binding:
+                if _source_family:
+                    for row in dicts:
+                        row["id"] = binding.source_key(row["id"])
                 ranked = ranker.rerank(
                     _SignalBatch(dicts, binding), entity_type=entity_type,
                     query=(query if w4_enrich else None))[:limit]
@@ -74096,7 +74351,10 @@ class TortoiseSDK:
             # A custom reader can return a superset. Keep record-only Points
             # out of both the request and the scores used for ordering and labels.
             ids = [r.id for r in results if entity_type != "point" or r.residency != "faulted-in"]
-            with _point_signal_scope(proj, ids, point_snapshots if entity_type == "point" else None) as binding:
+            with _point_signal_scope(proj, ids, point_snapshots if entity_type == "point" else None,
+                                     source_aliases=source_aliases if _source_family else None) as binding:
+                if _source_family:
+                    ids = [binding.source_key(key) for key in ids]
                 read = ranker._fetch_signals(_SignalBatch(ids, binding), entity_type) if ids else {}
             signals = {pid: sig for pid, sig in (read or {}).items() if pid in binding.ids}
 
