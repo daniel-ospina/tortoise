@@ -1112,6 +1112,21 @@ jobs:
         env:
           PIP_CACHE_HIT: ${{ steps.pip-cache.outputs.cache-hit }}
           UV_CACHE_HIT: ${{ steps.uv-cache.outputs.cache-hit }}
+      # #17695: the runner hit 0 MB free during pytest with 3.7 GB of uv
+      # cache that shrank to 964 MB after the suite. Reclaim stale entries
+      # after sync, before collection and tmp_path need the space.
+      - name: Prune the uv cache before pytest (#11063)
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        timeout-minutes: 1
+        run: |
+          if command -v uv >/dev/null 2>&1; then
+            du -sh ~/.cache/uv 2>/dev/null || true
+            UV_LOCK_TIMEOUT=10 uv cache prune
+            du -sh ~/.cache/uv 2>/dev/null || true
+          else
+            echo "uv is not on PATH — skipping the prune; the save's own bound still applies"
+          fi
       - name: Reap ABANDONED redislite litter (#1005 / #3653)
         # #1005: leaky runners accumulate redislite tempdirs from every failed
         # embedded-redis run — discover() then skips its stale-socket walk
@@ -2063,21 +2078,6 @@ jobs:
       # MISS. Neither can red this leg, and neither withholds a required check —
       # which is the whole defect (#11063/#5219). 1 + 7 = 8 m is what arm 2 has
       # room for (SUM 50.64 -> 58.64, x 1.5 = 87.96 against the 90 m cap; re-derive, #11290). The cache-LOCK wait is bounded to 10 s INLINE (`UV_LOCK_TIMEOUT`), because `uv`'s default is 300 s — longer than this step may live, so the 1 m bound would be inert.
-      - name: Prune the uv cache before saving it (#11063)
-        if: ${{ !cancelled() }}
-        continue-on-error: true
-        timeout-minutes: 1
-        run: |
-          # `uv` is installed by `Install package + test extras`; on a leg that
-          # failed before that step it is absent, and a prune that cannot run is
-          # not an error — the save below is bounded on its own.
-          if command -v uv >/dev/null 2>&1; then
-            du -sh ~/.cache/uv 2>/dev/null || true
-            UV_LOCK_TIMEOUT=10 uv cache prune
-            du -sh ~/.cache/uv 2>/dev/null || true
-          else
-            echo "uv is not on PATH — skipping the prune; the save's own bound still applies"
-          fi
       - name: Save uv dependency cache (#11063, BOUNDED)
         # `cache-hit` is `'true'` ONLY on an exact primary-key match (`'false'` on a
         # `restore-keys` match, unset on a full miss — `restoreImpl.ts`), so

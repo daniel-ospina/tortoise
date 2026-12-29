@@ -18780,6 +18780,24 @@ def _cross_family_restore_keys(step: dict) -> list:
             if rk and not (rk == own_root or rk.startswith(own_root))]
 
 
+def test_fast_shards_reclaim_uv_cache_before_pytest():
+    """#17695: a post-suite prune leaves tmp_path competing with stale wheels."""
+    steps = _load_python_ci()["jobs"]["test"]["steps"]
+
+    def step_running(command: str) -> int:
+        for index, step in enumerate(steps):
+            for line in step.get("run", "").splitlines():
+                if not line.lstrip().startswith("#") and command in line:
+                    return index
+        pytest.fail(f"Missing fast shard command: {command}")
+
+    sync = step_running("uv sync --frozen")
+    prune = step_running("uv cache prune")
+    collect = step_running("skip-guard.py --emit-manifest")
+    run = step_running("python -m pytest ")
+    assert sync < prune < min(collect, run)
+
+
 def test_the_test_job_carries_no_unbounded_cache_post_step():
     """#11063: the `test` job must carry NO unbounded cache post step, and each
     dependency-cache writer must be bounded twice — in SIZE and in TIME.
