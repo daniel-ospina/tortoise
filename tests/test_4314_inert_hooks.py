@@ -13,6 +13,7 @@ names the mutation that turns it RED.
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
 import shlex
@@ -50,6 +51,223 @@ def _module_dir(root: Path) -> Path:
     (root / "tortoise").mkdir(parents=True, exist_ok=True)
     (root / "tortoise" / "__init__.py").write_text("", encoding="utf-8")
     return root
+
+
+@pytest.mark.skipif(shutil.which("git") is None, reason="requires git")
+@pytest.mark.parametrize(
+    "layout",
+    [
+        "main",
+        "main_without_package",
+        "bare",
+        "separate",
+        "separate_dotgit",
+        "separate_no_worktree",
+    ],
+)
+def test_hook_source_record_survives_linked_worktree_removal(
+    tmp_path, monkeypatch, caplog, layout,
+):
+    main = _module_dir(tmp_path / "main\tcheckout")
+    linked = tmp_path / "linked checkout"
+    home = tmp_path / "home"
+    if layout in ("separate", "separate_dotgit", "separate_no_worktree"):
+        metadata = tmp_path / "metadata"
+        if layout == "separate_dotgit":
+            metadata.mkdir()
+            metadata = metadata / ".git"
+        subprocess.run(
+            ["git", "init", "--separate-git-dir", str(metadata), str(main)], check=True,
+        )
+        if layout == "separate_no_worktree":
+            # Package-shaped files inside separate Git metadata without
+            # core.worktree must not be mistaken for a checkout.
+            _module_dir(metadata)
+        else:
+            git_config = ["git", "-C", str(main), "config"]
+            if layout == "separate_dotgit":
+                subprocess.run([*git_config, "extensions.worktreeConfig", "true"], check=True)
+                git_config.append("--worktree")
+            subprocess.run(
+                [*git_config, "core.worktree", os.path.relpath(main, metadata)], check=True,
+            )
+    else:
+        subprocess.run(["git", "init", str(main)], check=True)
+    subprocess.run(["git", "-C", str(main), "add", "tortoise"], check=True)
+    subprocess.run(
+        ["git", "-C", str(main), "-c", "user.name=Test", "-c",
+         "user.email=test@example.invalid", "-c", "commit.gpgsign=false",
+         "commit", "-m", "Initial package"],
+        check=True,
+    )
+    git = ["git", "-C", str(main)]
+    if layout == "bare":
+        bare = tmp_path / "common.git"
+        subprocess.run(["git", "clone", "--bare", str(main), str(bare)], check=True)
+        # Package-shaped files in Git metadata do not make it a checkout.
+        _module_dir(bare)
+        git = ["git", "--git-dir", str(bare)]
+    subprocess.run([*git, "worktree", "add", "--detach", str(linked)], check=True)
+    if layout == "separate_no_worktree":
+        subprocess.run(
+            ["git", "--git-dir", str(metadata), "config", "--unset-all", "core.worktree"],
+            check=False,
+        )
+    monkeypatch.setattr(hi, "__file__", str(linked / "tortoise" / "hook_install.py"))
+    record = home / hi.HOOK_SRC_DIR_RELPATH
+    record.parent.mkdir(parents=True)
+    has_main = layout not in ("bare", "main_without_package", "separate_no_worktree")
+    previous = linked if has_main else _module_dir(tmp_path / "previous")
+    record.write_text(f"{previous}\n", encoding="utf-8")
+    if layout == "main_without_package":
+        (main / "tortoise" / "__init__.py").unlink()
+
+    with monkeypatch.context() as config_env:
+        if layout in ("separate", "separate_dotgit"):
+            config_env.setenv("GIT_CONFIG_COUNT", "1")
+            config_env.setenv("GIT_CONFIG_KEY_0", "core.worktree")
+            config_env.setenv("GIT_CONFIG_VALUE_0", str(linked))
+        if layout == "separate_dotgit":
+            other = tmp_path / "other checkout"
+            subprocess.run(
+                ["git", "-C", str(main), "worktree", "add", "--detach", str(other)],
+                check=True,
+            )
+            # A stale local core.worktree must lose to the worktree-scoped one.
+            subprocess.run(
+                ["git", "-C", str(main), "config", "--local", "core.worktree", str(other)],
+                check=True,
+            )
+        hi._record_hook_src_dir(home)
+    if layout == "separate_dotgit":
+        subprocess.run(
+            ["git", "-C", str(main), "config", "--local", "--unset-all", "core.worktree"],
+            check=False,
+        )
+    subprocess.run([*git, "worktree", "remove", str(linked)], check=True)
+
+    recorded_source = Path(record.read_text(encoding="utf-8").strip())
+    assert recorded_source == (main if has_main else previous)
+    if not has_main:
+        assert any(record.levelno == logging.WARNING for record in caplog.records)
+
+
+@pytest.mark.skipif(shutil.which("git") is None, reason="requires git")
+def test_hook_source_record_falls_back_on_git_without_recent_flags(
+    tmp_path, monkeypatch,
+):
+    real_git = shutil.which("git")
+    main = _module_dir(tmp_path / "main checkout")
+    linked = tmp_path / "linked checkout"
+    subprocess.run(["git", "init", str(main)], check=True)
+    subprocess.run(["git", "-C", str(main), "add", "tortoise"], check=True)
+    subprocess.run(
+        ["git", "-C", str(main), "-c", "user.name=Test", "-c",
+         "user.email=test@example.invalid", "-c", "commit.gpgsign=false",
+         "commit", "-m", "Initial package"],
+        check=True,
+    )
+    subprocess.run(
+        ["git", "-C", str(main), "worktree", "add", "--detach", str(linked)], check=True,
+    )
+    other = tmp_path / "other checkout"
+    subprocess.run(
+        ["git", "-C", str(main), "worktree", "add", "--detach", str(other)], check=True,
+    )
+    fake_home = tmp_path / "fake-home"
+    fake_home.mkdir()
+    (fake_home / ".gitconfig").write_text(
+        f"[core]\n\tworktree = {other}\n", encoding="utf-8",
+    )
+    shim_dir = tmp_path / "old-git"
+    shim_dir.mkdir()
+    shim = shim_dir / "git"
+    shim.write_text(
+        f"#!{sys.executable}\n"
+        "import os, subprocess, sys\n"
+        "for key in ('GIT_CONFIG_GLOBAL', 'GIT_CONFIG_SYSTEM', "
+        "'GIT_CONFIG_NOSYSTEM'):\n"
+        "    os.environ.pop(key, None)\n"
+        "args = []\n"
+        "for arg in sys.argv[1:]:\n"
+        "    if arg.startswith('--path-format='):\n"
+        "        print(arg)\n"
+        "    elif arg == '-z':\n"
+        "        sys.stderr.write('unknown option z\\n')\n"
+        "        sys.exit(129)\n"
+        "    else:\n"
+        "        args.append(arg)\n"
+        f"sys.exit(subprocess.call([{real_git!r}, *args]))\n",
+        encoding="utf-8",
+    )
+    shim.chmod(0o755)
+    monkeypatch.setattr(hi, "__file__", str(linked / "tortoise" / "hook_install.py"))
+    home = tmp_path / "home"
+    original_path = os.environ.get("PATH", "")
+
+    with monkeypatch.context() as old_git_env:
+        old_git_env.setenv("PATH", f"{shim_dir}{os.pathsep}{original_path}")
+        old_git_env.setenv("HOME", str(fake_home))
+        old_git_env.setenv("XDG_CONFIG_HOME", str(fake_home))
+        old_git_env.setenv("GIT_WORK_TREE", str(other))
+        hi._record_hook_src_dir(home)
+
+    assert (home / hi.HOOK_SRC_DIR_RELPATH).read_text(encoding="utf-8") == f"{main}\n"
+
+
+@pytest.mark.skipif(shutil.which("git") is None, reason="requires git")
+def test_hook_source_record_tolerates_slow_git(tmp_path, monkeypatch):
+    real_git = shutil.which("git")
+    main = _module_dir(tmp_path / "main checkout")
+    linked = tmp_path / "linked checkout"
+    subprocess.run(["git", "init", str(main)], check=True)
+    subprocess.run(["git", "-C", str(main), "add", "tortoise"], check=True)
+    subprocess.run(
+        ["git", "-C", str(main), "-c", "user.name=Test", "-c",
+         "user.email=test@example.invalid", "-c", "commit.gpgsign=false",
+         "commit", "-m", "Initial package"],
+        check=True,
+    )
+    subprocess.run(
+        ["git", "-C", str(main), "worktree", "add", "--detach", str(linked)], check=True,
+    )
+    shim_dir = tmp_path / "slow-git"
+    shim_dir.mkdir()
+    shim = shim_dir / "git"
+    shim.write_text(
+        f"#!{sys.executable}\n"
+        "import subprocess, sys, time\n"
+        "time.sleep(0.45)\n"
+        f"sys.exit(subprocess.call([{real_git!r}, *sys.argv[1:]]))\n",
+        encoding="utf-8",
+    )
+    shim.chmod(0o755)
+    monkeypatch.setattr(hi, "__file__", str(linked / "tortoise" / "hook_install.py"))
+    home = tmp_path / "home"
+    original_path = os.environ.get("PATH", "")
+
+    with monkeypatch.context() as slow_env:
+        slow_env.setenv("PATH", f"{shim_dir}{os.pathsep}{original_path}")
+        hi._record_hook_src_dir(home)
+
+    assert (home / hi.HOOK_SRC_DIR_RELPATH).read_text(encoding="utf-8") == f"{main}\n"
+
+
+@pytest.mark.skipif(shutil.which("git") is None, reason="requires git")
+def test_hook_source_record_for_standalone_checkout_with_separate_git_dir(
+    tmp_path, monkeypatch,
+):
+    source = _module_dir(tmp_path / "checkout")
+    subprocess.run(
+        ["git", "init", "--separate-git-dir", str(tmp_path / "metadata"), str(source)],
+        check=True,
+    )
+    monkeypatch.setattr(hi, "__file__", str(source / "tortoise" / "hook_install.py"))
+    home = tmp_path / "home"
+
+    hi._record_hook_src_dir(home)
+
+    assert (home / hi.HOOK_SRC_DIR_RELPATH).read_text(encoding="utf-8") == f"{source}\n"
 
 
 def _write_claude_transcript(path: Path) -> Path:
@@ -302,12 +520,15 @@ def test_hook_records_a_breadcrumb_when_nothing_resolves(tmp_path):
     assert "could not resolve" in body["detail"], body
 
 
-def test_install_capture_records_the_module_dir(tmp_path):
+def test_install_capture_records_the_module_dir(tmp_path, monkeypatch):
     """The real install path records where the hooks came FROM.
 
     Mutation: drop the ``_record_hook_src_dir`` call from
     ``install_capture`` (or from ``upgrade_install``) — the record is absent
     and this REDs."""
+    source = _module_dir(tmp_path / "installed package")
+    shutil.copytree(CODEX_HOOK.parent, source / "tortoise" / "codex-hooks")
+    monkeypatch.setattr(hi, "__file__", str(source / "tortoise" / "hook_install.py"))
     home = tmp_path / "home"
     home.mkdir()
     result = install_capture("codex", home=home)
@@ -317,7 +538,7 @@ def test_install_capture_records_the_module_dir(tmp_path):
     assert record.is_file(), (
         "install_capture did not record the module dir it installed FROM")
     recorded = Path(record.read_text(encoding="utf-8").strip())
-    assert (recorded / "tortoise").is_dir(), recorded
+    assert recorded == source
 
 
 def test_verify_reports_inert_for_an_rc0_but_effectless_install(
@@ -670,7 +891,7 @@ def test_verify_reads_inert_when_the_hook_cannot_resolve(tmp_path, monkeypatch):
     # The installer recorded where the hooks came FROM; remove it so the
     # resolution genuinely fails, as it does for a home-scoped install whose
     # record was never written.
-    (home / ".tortoise" / "hook-src-dir").unlink()
+    (home / ".tortoise" / "hook-src-dir").unlink(missing_ok=True)
 
     receipts = tmp_path / "receipts"
     monkeypatch.setenv("HOME", str(home))
