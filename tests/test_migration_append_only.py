@@ -283,6 +283,52 @@ def test_diff_applied_duplicate_prefix_peer_rename_allowed():
     r = _run_script_with_token("diff", d, base, versions=["20260813000099"])
     assert r.returncode == 0, r.stdout
     assert "exception" in r.stdout.lower(), r.stdout
+    # The peer path is an APPLIED version: its notice must not claim the version
+    # has no schema_migrations row, and it must name the surviving sibling.
+    assert "provably-unapplied" not in r.stdout.lower(), r.stdout
+    assert "20260813000099_a.sql" in r.stdout, r.stdout
+
+
+def test_diff_applied_duplicate_prefix_peer_rename_blocked_for_bad_destinations():
+    # The peer clause only relaxes the OLD-version-applied gate; the destination
+    # rules still apply. A backward prefix, a same-version relabel, a non-.sql
+    # destination, and a destination prod already ran all stay violations.
+    for name, dest in [
+        ("backward", "20260813000050_b.sql"),
+        ("relabel", "20260813000099_b.sql.bak"),
+        ("non-sql", "20260813100100_b.txt"),
+    ]:
+        d = _make_repo(["20260813000099_a.sql", "20260813000099_b.sql"])
+        base = _git_sha(d)
+        (d / MIG / "20260813000099_b.sql").rename(d / MIG / dest)
+        _git(d, "add", "-A")
+        _git(d, "commit", "-q", "-m", f"duplicate peer rename: {name}")
+        r = _run_script_with_token("diff", d, base, versions=["20260813000099"])
+        assert r.returncode == 1, f"{name}: {r.stdout}"
+
+    d = _make_repo(["20260813000099_a.sql", "20260813000099_b.sql"])
+    base = _git_sha(d)
+    (d / MIG / "20260813000099_b.sql").rename(d / MIG / "20260813100100_b.sql")
+    _git(d, "add", "-A")
+    _git(d, "commit", "-q", "-m", "duplicate peer rename: applied destination")
+    r = _run_script_with_token(
+        "diff", d, base, versions=["20260813000099", "20260813100100"]
+    )
+    assert r.returncode == 1, r.stdout
+
+
+def test_diff_applied_duplicate_prefix_non_sql_sibling_grants_no_exemption():
+    # An unchanged NON-.sql file sharing the prefix is not a migration the CLI
+    # can apply, so it does not own the applied version; exempting the rename on
+    # it would drop the applied version's migration from the tree entirely.
+    d = _make_repo(["20260813000099_a.sql", "20260813000099_notes.txt"])
+    base = _git_sha(d)
+    (d / MIG / "20260813000099_a.sql").rename(d / MIG / "20260813100100_a.sql")
+    _git(d, "add", "-A")
+    _git(d, "commit", "-q", "-m", "rename on non-sql sibling")
+    r = _run_script_with_token("diff", d, base, versions=["20260813000099"])
+    assert r.returncode == 1, r.stdout
+    assert "20260813100100_a.sql" in r.stdout, r.stdout
 
 
 def test_diff_applied_duplicate_prefix_peer_rename_blocked_when_no_sibling_left():
@@ -311,6 +357,10 @@ def test_diff_applied_duplicate_prefix_peer_rename_blocked_when_sibling_modified
     r = _run_script_with_token("diff", d, base, versions=["20260813000099"])
     assert r.returncode == 1, r.stdout
     assert "exception" not in r.stdout.lower(), r.stdout
+    # The peer RENAME is refused too, not only the sibling's edit: without this
+    # the row stays green when the identity check is dropped, because the M line
+    # alone already makes rc 1.
+    assert "20260813100100_b.sql" in r.stdout, r.stdout
 
 
 def test_diff_unapplied_rename_blocked_without_token():

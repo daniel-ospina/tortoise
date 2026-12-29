@@ -389,16 +389,22 @@ if [ -n "$VIOLATIONS" ] || [ -n "$ADDED" ]; then
       # refuses it. Without this, migration-unique-prefix (red without the rename) and
       # this guard (red with it) deadlock (#9698). Narrowed to: an unchanged sibling
       # still owns old_ver in HEAD; destination is a strict forward renumber to an
-      # unapplied version sorting after REMOTE_MAX and the base tree.
+      # unapplied version sorting after REMOTE_MAX and the base tree. The
+      # surviving owner must be a .sql migration the CLI can apply: a non-.sql
+      # sibling sharing the prefix is not a definition of that version, and
+      # exempting on it would drop the applied version's migration from the tree.
+      PEER_OWNER="" # surviving sibling's path, set when the repair is allowed
       has_unchanged_duplicate_peer() { # old_ver old_path
         local ov="$1" oldp="$2" bp base sha_base sha_head
         while IFS= read -r bp; do
           [ -n "$bp" ] && [ "$bp" != "$oldp" ] || continue
           base="$(basename "$bp")"
+          grep -qE '^[0-9]+_.*\.sql$' <<<"$base" || continue
           [ "${base%%_*}" = "$ov" ] || continue
           sha_base="$(git -C "$REPO" rev-parse --verify --quiet "$DIFF_BASE:$bp" 2>/dev/null || true)"
           sha_head="$(git -C "$REPO" rev-parse --verify --quiet "HEAD:$bp" 2>/dev/null || true)"
           if [ -n "$sha_base" ] && [ "$sha_base" = "$sha_head" ]; then
+            PEER_OWNER="$bp"
             return 0
           fi
         done <<< "$(printf '%s\n' "$BASE_MIG_FILES" | grep -F "/${ov}_" || true)"
@@ -474,7 +480,7 @@ $line"
 $line"
               else
                 EXEMPT_DUP_RENAMES="$EXEMPT_DUP_RENAMES
-$line"
+$line  (applied version $old_ver still owned in HEAD by unchanged sibling $PEER_OWNER)"
               fi
               continue
             fi
@@ -503,7 +509,7 @@ EOF
     printf '%s\n' "$EXEMPT_RENAMES" | sed '/^$/d' | sed 's/^/  /'
   fi
   if [ -n "$EXEMPT_DUP_RENAMES" ]; then
-    echo "::notice::Append-only exception (#9698 duplicate-prefix peer repair): forward rename of the duplicate peer allowed while an unchanged base-tree sibling still owns the applied version:"
+    echo "::notice::Append-only exception (#9698 duplicate-prefix peer repair): forward rename of the duplicate peer allowed while an unchanged base-tree .sql sibling still owns the applied version (named on the line below) — the applied version DOES have a row in supabase_migrations.schema_migrations:"
     printf '%s\n' "$EXEMPT_DUP_RENAMES" | sed '/^$/d' | sed 's/^/  /'
   fi
 fi
