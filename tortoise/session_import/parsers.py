@@ -1094,12 +1094,9 @@ _ANTIGRAVITY_TYPE_ROLES = {
 # own stated memory. Same problem the Hermes arm solves with
 # ``_HERMES_INTERNAL_CONTEXT_RE``; ported, not imported, and pinned by
 # ``tests/test_antigravity_seam.py``.
-_ANTIGRAVITY_ADDITIONAL_METADATA_RE = re.compile(
-    r"<\s*ADDITIONAL_METADATA\s*>[\s\S]*?</\s*ADDITIONAL_METADATA\s*>",
-    re.IGNORECASE)
-_ANTIGRAVITY_USER_SETTINGS_CHANGE_RE = re.compile(
-    r"<\s*USER_SETTINGS_CHANGE\s*>[\s\S]*?</\s*USER_SETTINGS_CHANGE\s*>",
-    re.IGNORECASE)
+_ANTIGRAVITY_SCAFFOLD_RE = re.compile(
+    r"<\s*(ADDITIONAL_METADATA|USER_SETTINGS_CHANGE|t3_code_instructions)\s*>.*?</\s*\1\s*>",
+    re.IGNORECASE | re.DOTALL)
 _ANTIGRAVITY_USER_REQUEST_ANCHORED_RE = re.compile(
     r"^\s*<\s*USER_REQUEST\s*>\s*([\s\S]*?)\s*</\s*USER_REQUEST\s*>\s*$",
     re.IGNORECASE)
@@ -1112,7 +1109,7 @@ def _unwrap_antigravity_user_request(text: str) -> str:
     """Return the user's prompt with Antigravity's envelope stripped.
 
     Order is the behaviour:
-      * the two metadata blocks are stripped first, so a ``<USER_REQUEST>``
+      * known scaffold blocks are stripped first, so a ``<USER_REQUEST>``
         inside them cannot be mistaken for the prompt;
       * the ANCHORED match then reduces the common case — one envelope around
         the whole text — to its body. When the whole text is not a single
@@ -1120,8 +1117,7 @@ def _unwrap_antigravity_user_request(text: str) -> str:
         prose must survive, so the fallback only extracts bodies when a
         complete ``<USER_REQUEST>…</USER_REQUEST>`` pair actually exists.
     """
-    text = _ANTIGRAVITY_ADDITIONAL_METADATA_RE.sub("", text)
-    text = _ANTIGRAVITY_USER_SETTINGS_CHANGE_RE.sub("", text)
+    text = _ANTIGRAVITY_SCAFFOLD_RE.sub("", text)
     anchored = _ANTIGRAVITY_USER_REQUEST_ANCHORED_RE.match(text)
     if anchored:
         return anchored.group(1).strip()

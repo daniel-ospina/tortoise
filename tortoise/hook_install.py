@@ -76,7 +76,7 @@ import sys
 import tempfile
 import time
 import unicodedata
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Literal
 
@@ -6128,6 +6128,24 @@ def _merge_companion_settings(
     return changed
 
 
+def _upgrade_layout(harness: str, root: Path) -> HarnessLayout:
+    layout = get_layout(harness)
+    if layout.harness != "antigravity":
+        return layout
+    # Only generations 1–3 predate turn recall. A later or unknown install
+    # may have deliberately removed it. Keep the registry immutable.
+    start = layout.hooks_root(root) / "tortoise-session-start.sh"
+    if read_hook_version(start) not in (1, 2, 3):
+        return layout
+    # Write the turn script before replacing the legacy marker so an
+    # interrupted upgrade can still retry the migration.
+    scripts = tuple(
+        replace(spec, optional_on_upgrade=False) if spec.event == "PreInvocation" else spec
+        for spec in sorted(layout.scripts, key=lambda spec: spec.event == "SessionStart")
+    )
+    return replace(layout, scripts=scripts)
+
+
 def detect_install(root: str | os.PathLike[str], harness: str = "claude",
                    *, home: Path | None = None,
                    ) -> list[Finding]:
@@ -6137,8 +6155,8 @@ def detect_install(root: str | os.PathLike[str], harness: str = "claude",
     scripts-then-settings.  Never raises for a malformed user file — a
     malformed file is itself a finding.
     """
-    layout = get_layout(harness)
     root = Path(root)
+    layout = _upgrade_layout(harness, root)
     findings: list[Finding] = []
     hooks_root = layout.hooks_root(root)
 
@@ -6852,8 +6870,8 @@ def upgrade_install(root: str | os.PathLike[str], harness: str = "claude",
     ``chmod``.  A hard-linked target is not refused — the atomic replace
     breaks the link instead of writing through it.
     """
-    layout = get_layout(harness)
     root = Path(root)
+    layout = _upgrade_layout(harness, root)
     result = UpgradeResult(harness=harness)
     result.findings_before = detect_install(root, harness, home=home)
 
