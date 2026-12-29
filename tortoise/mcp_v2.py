@@ -310,7 +310,7 @@ def tortoise_search(query: str | None = None,
         _server_total = out.get("total") if isinstance(out.get("total"), int) else None
         _window_cap = min(2000, max(offset + limit, limit * 4, 200))
         _saturated = len(rows_in) >= _window_cap
-        _total = max(len(cleaned), _server_total or 0)
+        _total = len(cleaned) if need_filter else max(len(cleaned), _server_total or 0)
         if _saturated and _server_total is None:
             _total = max(_total, offset + limit + 1)
         out["total"] = _total
@@ -351,20 +351,59 @@ def tortoise_search(query: str | None = None,
             rows = [r for r in rows if isinstance(r, dict) and _is_terminal_row(r)]
         return rows, env
 
-    def _scan_browse(fetch_page, envelope=None):
-        scan_limit = min(200, max(limit * 4, 50))
-        all_rows: list = []
-        off = 0
-        for _ in range(25):
-            res = fetch_page(scan_limit, off)
+    def _annotate_points(rows):
+        if rows and entity_type == "point":
+            from dataclasses import asdict
+
+            from tortoise.ep_visibility import resolve_visible_ids
+            from tortoise.search_engine import annotate_ep_batch
+
+            # Stored properties omit the evidence used by text search.
+            ids = [row["id"] for row in rows if row.get("id")]
+            beliefs = annotate_ep_batch(
+                sdk._get_proj().g, ids, visible_ids=resolve_visible_ids())
+            rows = [
+                {**row, "ep": asdict(beliefs[row["id"]])}
+                if row.get("id") in beliefs else row
+                for row in rows
+            ]
+        return rows
+
+    def _browse_claims():
+        # The SDK offset counts stored points. The MCP offset counts matches.
+        # Retain at most the requested prefix between batches, even for a
+        # confidence sort. Bound the walk by the first page's population.
+        local = need_filter or sort_val == "confidence"
+        start = 0 if local else offset
+        stop = None
+        matches = 0
+        prefix = []
+        while True:
+            res = _call(
+                sdk._list_knowledge, "claim", point_kind=kind,
+                limit=200 if local else limit, offset=start,
+                include_retracted=(include_retracted or scope == "all"),
+            )
+            if _is_safe_error(res):
+                return res
             rows, env = _rows_of(res)
-            if envelope is None and isinstance(env, dict):
-                envelope = env
-            all_rows.extend(rows)
-            if len(rows) < scan_limit or len(all_rows) >= 2000:
-                break
-            off += len(rows)
-        return all_rows, envelope
+            rows = _annotate_points(rows)
+            if not local:
+                return _clean_search_rows({**(env or {}), "results": rows})
+            if stop is None:
+                stop = (env or {}).get("total", len(rows))
+            cleaned = _filter_clean_rows(rows, contested_only=contested_only,
+                                         min_confidence=min_confidence)
+            matches += len(cleaned)
+            prefix.extend(cleaned)
+            if sort_val == "confidence":
+                prefix.sort(key=lambda r: (r.get("confidence_percent") is not None,
+                                           r.get("confidence_percent") or 0), reverse=True)
+            del prefix[offset + limit:]
+            start += len(rows)
+            if start >= stop or not rows or (env or {}).get("hasMore") is False:
+                return {"results": prefix[offset:], "total": matches,
+                        "hasMore": offset + limit < matches}
 
     try:
         if not has_query and mode not in (None, "hybrid"):
@@ -401,23 +440,26 @@ def tortoise_search(query: str | None = None,
                 rows, env = _rows_of(res)
                 return _paged_reply(rows, env)
             if scope == "history":
-                rows, env = _scan_query("history")
-                return _paged_reply(rows, env)
-            if entity_type == "point" and (kind or scope is None or scope == "current"):
-                if need_filter or sort_val != "relevance":
+                # Ended enumeration accepts a limit but no offset. Grow its
+                # prefix before filtering so sparse matches stay reachable.
+                size = min(10000, max(200, offset + limit + 1))
+                while True:
                     res = _call(
-                        sdk._list_knowledge, "claim", point_kind=kind,
-                        limit=min(2000, max(offset + limit, limit * 4, 200)),
-                        offset=0,
-                        include_retracted=(include_retracted or scope == "all"),
-                    )
+                        sdk.search_knowledge, None, scope="history", kind=kind,
+                        entity_type=entity_type, limit=size)
+                    if _is_safe_error(res):
+                        return res
                     rows, env = _rows_of(res)
-                    return _paged_reply(rows, env)
-                res = _call(
-                    sdk._list_knowledge, "claim", point_kind=kind,
-                    limit=limit, offset=offset,
-                    include_retracted=(include_retracted or scope == "all"),
-                )
+                    if len(rows) < size:
+                        break
+                    if size == 10000:
+                        return _err("History reached the SDK limit of 10000 rows. Narrow the search by kind.")
+                    size = min(10000, size * 2)
+                page = _paged_reply(_annotate_points(rows), {**(env or {}), "total": len(rows)})
+                page["hasMore"] = offset + limit < page["total"]
+                return page
+            if entity_type == "point" and scope in (None, "current", "all"):
+                return _browse_claims()
             else:
                 if need_filter or offset:
                     res = _call(
@@ -468,8 +510,11 @@ def _source_context(sdk, entity_id: str, entity: dict, context_chars: int) -> di
         if hasattr(sdk, "_raw_entry_for_point"):
             raw_ref = sdk._raw_entry_for_point(entity_id)
         if isinstance(raw_ref, dict):
+            # A reference can be reachable without an inline passage.
             ctx.update({k: raw_ref.get(k) for k in
-                        ("source_id", "raw_state", "available", "label", "message")})
+                        ("source_id", "raw_state", "label", "message")})
+            if raw_ref.get("available") is False:
+                return ctx
             source_id = raw_ref.get("source_id")
     except Exception:
         pass
@@ -488,12 +533,6 @@ def _source_context(sdk, entity_id: str, entity: dict, context_chars: int) -> di
         if isinstance(val, str) and val.strip():
             text = val
             break
-    if not text:
-        for k in ("quote", "content"):
-            val = entity.get(k) if isinstance(entity, dict) else None
-            if isinstance(val, str) and val.strip():
-                text = val
-                break
     if text:
         quote = entity.get("quote") if isinstance(entity, dict) else None
         if isinstance(quote, str) and quote and quote in text:
@@ -1214,35 +1253,41 @@ def conclude_decision(decision_id: str = "", option_id: str | None = None,
                 datetime.fromisoformat(str(ended_at).replace("Z", "+00:00"))
             except Exception:
                 return _err("conclude_decision: ended_at must be an ISO-8601 instant")
-        # Validate every option exists before any write (fail before mutation).
+        # A record-backed miss can be a nonempty residency envelope.
+        canonical = {}
         for opt in opts:
             got_opt = _call(sdk.get_entity, opt)
             if _is_safe_error(got_opt):
                 return got_opt
-            if not isinstance(got_opt, dict) or not got_opt:
+            if (not isinstance(got_opt, dict) or not got_opt
+                    or got_opt.get("residency") == "not-hot"):
                 return _err(f"conclude_decision: unknown option {opt!r}")
+            canonical[opt] = got_opt.get("id") or opt
         prior_ended = existing.get("endedAt")
-        prior_menu: set[tuple[str, str]] = set()
-        try:
-            for opt in opts:
-                _rows = sdk._get_proj().g.ro_query(
-                    "MATCH (s {id:$sid})-[:consideredIn]->(e:Event {id:$did}) RETURN 1 LIMIT 1",
-                    params={"sid": opt, "did": decision_id}).result_set
-                if _rows:
-                    prior_menu.add((opt, decision_id))
-        except Exception as exc:
-            return _exc_err(exc)
-        added: list[str] = []
+        # MERGE reports created=True even on replay. Preserve both the selection
+        # and its automatically supplied menu entry across a failed retry.
+        did = existing.get("id") or decision_id
+        rows = sdk._get_proj().g.ro_query(
+            "MATCH (s)-[r:selectedIn|consideredIn]->(e:Event) "
+            "WHERE e.id = $did OR e.eventId = $did "
+            "RETURN coalesce(s.id, s.eventId, s.url), type(r)",
+            params={"did": did}).result_set
+        prior = {(src, rel) for src, rel in rows}
+        record = sdk._truth_store_participation(decision_id) or {}
+        prior.update((src, "selectedIn") for src in record.get("selected", ()))
+        prior.update((src, "consideredIn") for src in record.get("members", ()))
+        selected: list[str] = []
         try:
             last = None
-            for opt in opts:
+            for opt in canonical:
                 last = m._safe(m._quota_gated(
                     sdk.link_entities, "points", truth_carried=True),
                     "selectedIn", opt, decision_id)
                 if _is_safe_error(last):
                     raise RuntimeError(str(last.get("error")))
-                if isinstance(last, dict) and last.get("created") is not False:
-                    added.append(opt)
+                if not isinstance(last, dict) or last.get("created") is not True:
+                    raise RuntimeError(f"conclude_decision: unknown option {opt!r}")
+                selected.append(opt)
             if ended_at:
                 upd = m._safe(m._quota_gated(
                     sdk.update_knowledge, "points", truth_carried=True),
@@ -1255,23 +1300,21 @@ def conclude_decision(decision_id: str = "", option_id: str | None = None,
                 raise RuntimeError("endedAt did not persist")
         except Exception:
             # Roll back only edges this call created, through the journaled writer.
-            for opt in added:
-                with contextlib.suppress(Exception):
-                    m._safe(m._quota_gated(
-                        sdk._delete_structural_edge, "points", truth_carried=True),
-                        opt, decision_id, "selectedIn")
-            for opt in opts:
-                if (opt, decision_id) not in prior_menu:
+            for opt in selected:
+                for relation in ("selectedIn", "consideredIn"):
+                    if (canonical[opt], relation) in prior or (opt, relation) in prior:
+                        continue
                     with contextlib.suppress(Exception):
                         m._safe(m._quota_gated(
                             sdk._delete_structural_edge, "points", truth_carried=True),
-                            opt, decision_id, "consideredIn")
-            with contextlib.suppress(Exception):
-                m._safe(m._quota_gated(
-                    sdk.update_knowledge, "points", truth_carried=True),
-                    decision_id, endedAt=prior_ended)
+                            opt, decision_id, relation)
+            if selected:
+                with contextlib.suppress(Exception):
+                    m._safe(m._quota_gated(
+                        sdk.update_knowledge, "points", truth_carried=True),
+                        decision_id, endedAt=prior_ended)
             raise
-        return {"decision_id": decision_id, "selected": added,
+        return {"decision_id": decision_id, "selected": selected,
                 "ended_at": persisted_ended,
                 "last_write": _strip_payload(last) if isinstance(last, dict) else None}
     except Exception as exc:
@@ -2007,6 +2050,8 @@ def _validate_deferred_args(name: str, args: dict) -> tuple[dict | None, str | N
             return None, f"missing required argument {req!r}"
     unknown = sorted(set(args) - set(props))
     if unknown:
+        if name == "link_entities" and args.get("relation") == "references" and "entity_label" in unknown:
+            return None, "unknown argument(s): entity_label. Use link_provenance for references with entity_label."
         return None, f"unknown argument(s): {', '.join(unknown)}"
     out: dict[str, Any] = {}
     required_set = set(params.get("required") or [])

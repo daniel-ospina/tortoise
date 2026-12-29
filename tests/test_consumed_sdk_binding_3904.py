@@ -1,99 +1,18 @@
-"""#3904 — the declared SDK binding must be CONSUMED, not merely present.
+"""#3904 — verify the SDK binding each real MCP handler consumes.
 
-``tests/test_surface_resolution.py`` resolves each entry and asserts
-``callable(getattr(TortoiseSDK, entry.sdk_method))``. That is an
-EXISTENCE/SHAPE property of the named TARGET, and it cannot see three things:
+Drive the handlers with a recording SDK. A method may be live and approved
+yet belong to a different handler. Merely resolving the name or finding it
+elsewhere in the server cannot catch that drift. The recorder observes
+attribute reads, so it cannot verify the body of an SDK method.
 
-1. **declaration↔behaviour drift** — the handler reads one attribute while the
-   registry declares another. The live case: ``tortoise_traverse`` declares
-   ``sdk_method="traverse"``, but its handler reads
-   ``_get_org_sdk()._get_proj()``.
-2. **inert-but-callable targets** — ``def audit(self): return {}`` satisfies
-   ``callable()``, and an entry may be pointed at an inert method no handler ever
-   reads.
-3. **wrong-class attribution** — a name that resolves somewhere else entirely.
-
-This module is the CONSUMED-declaration gate. It installs a **recording-stub
-SDK**, drives the REAL MCP handler for every registry entry, and asserts the
-attribute the handler ACTUALLY READ includes the entry's declared
-``sdk_method``. The declaration↔behaviour question is answered by the READ, not
-by the target's shape.
-
-WHY NOT ``MagicMock`` — this is the whole instrument
-    ``MagicMock`` auto-creates EVERY attribute, so ``getattr(stub, anything)``
-    always succeeds and nothing is ever absent. That makes it structurally
-    incapable of being the discriminator: a Mock cannot report which name the
-    handler read, because it answers them all identically. The recorder must be
-    a real object whose ``__getattr__`` observes the access. ``unittest.mock`` is
-    used here only to PATCH the SDK-acquisition seam.
-
-DRIVING THE REAL HANDLER
-    Handlers acquire the SDK through the module-level ``_get_org_sdk()`` (and
-    ``_get_sdk()``); both are patched to return the ONE recording stub for the
-    duration of a call. Handlers then fail on their own argument validation —
-    that is expected and FINE: the SDK read happens before it, in the very
-    expression that passes the bound method to ``_safe``/``_quota_gated``. Each
-    call is wrapped in ``except Exception`` and a handler's own exception is
-    NEVER allowed to fail the gate; the exception type is recorded and reported
-    (also via ``record_property``), so the swallow is visible rather than silent.
-    ``Exception`` — not ``BaseException`` — is the right width: the census over
-    every vector is ``{AttributeError, TypeError, ValueError}``, all ordinary
-    handler-validation failures, so a Ctrl-C (``KeyboardInterrupt``) or a
-    ``SystemExit`` during the ~80s drive must PROPAGATE rather than be swallowed
-    as one more handler exception (it would otherwise read as a slow pass). A
-    handler that legitimately raised a non-``Exception`` ``BaseException``
-    subclass would need evidence added here before widening back.
-
-    Two argument vectors are tried per handler — ``minimal`` (required params
-    filled, defaults elsewhere) and ``typed`` (every param filled) — and the
-    reads are UNIONED. ``_DRIVE_OVERRIDES`` adds a targeted vector for the
-    handlers whose declared read sits behind an early-return branch a generic
-    vector cannot reach (a real directory, an entity id, a valid action). ⛔ Its
-    SIZE is deliberately never stated here, and was wrong ("three") until #14248:
-    the map holds one entry per such handler, so a count in this docstring drifts
-    silently with the suite still green — the same reason the map's own comment,
-    below, refuses a typed number. A
-    handler that reaches NO SDK read at all is an explicit, CLOSED ledger
-    (``_HANDLER_SERVED_NO_SDK_READ``) checked in BOTH directions — never a silent
-    pass.
-
-THE RED THIS GATE WAS BUILT ON (#3904)
-    Before the repair, ``tortoise_traverse`` was RED: it declares
-    ``sdk_method="traverse"`` while the handler reads ``_get_proj``.
-    ``TortoiseSDK.traverse`` is a LIVE but UNRELATED method — signature
-    ``(id, relationship_type, direction)`` — which is precisely why the
-    existence gate cannot see the drift. Driving the whole registry also
-    surfaced a SECOND entry of the same class,
-    ``tortoise_operator_action``: it declares ``sdk_method="operator_action"``
-    while its handler reads ``mitigate_operator`` / ``annotate_operator`` and
-    never calls the SDK's consolidated method. Both were repaired to
-    ``sdk_method=""`` (handler-served), matching the #4035 / PR #4043 idiom.
-
-    This is NOT an MCP/SDK surface change: no tool's name, description or
-    schema moved, and ``TortoiseSDK.traverse`` / ``TortoiseSDK.operator_action``
-    were untouched BY THAT REPAIR. Only a DECLARATION that the code did not
-    consume was made honest, which is the #4035 repair shape. (#4282 has since
-    deleted both SDK methods outright; the tool entries stay `sdk_method=""`,
-    which is what makes that deletion invisible to the MCP surface.)
-
-THE TWO MUTATION TESTS (acceptance requirement 6)
-    ``test_mutation_repointed_declaration_reds_the_gate`` repoints one entry's
-    ``sdk_method`` at a DIFFERENT LIVE method and asserts the gate names it.
-    ``test_mutation_inert_but_callable_target_reds_the_gate`` installs an
-    inert-but-callable method on ``TortoiseSDK``, points the entry at it, and
-    asserts BOTH that the old predicate ``callable(getattr(TortoiseSDK, name))``
-    stays GREEN and that this gate REDS — the exact blind spot the issue
-    records, demonstrated rather than asserted.
-
-KNOWN BOUNDARY, stated rather than hidden
-    A READ-based gate cannot see a target's BODY. If the handler does read the
-    declared name and that method's body is later made inert, this instrument
-    still passes — the recording stub replaces the target entirely, so the real
-    body is never executed. Catching that needs a behavioural test of the
-    method, which this instrument is explicitly not.
+Generic vectors cover required and optional arguments. Targeted vectors
+reach branches behind input validation. A handler may fail after reading
+its SDK method, so report exceptions separately from the reads. Every
+handler with no SDK reads must appear in the closed ledger below.
 """
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import functools
 import inspect
@@ -302,7 +221,9 @@ def _drive_handler_cached(name: str, fn: Any) -> DriveResult:
         stub = _RecordingSDK()
         with _recording_seam(stub):
             try:
-                fn(*args, **kwargs)
+                result = fn(*args, **kwargs)
+                if inspect.iscoroutine(result):
+                    asyncio.run(result)
             except Exception as exc:  # a handler exception must not fail the gate; KeyboardInterrupt/SystemExit propagate
                 swallowed.append(f"{label}:{type(exc).__name__}")
         reads.extend(stub.reads)
@@ -328,60 +249,23 @@ def drive_handler(name: str, fn: Any) -> DriveResult:
 
 # ── the ledger and the drive overrides ───────────────────────────────────────
 #
-# A handler-served entry (``sdk_method=""``) has no declared SDK binding to
-# consume, so the gate only requires that it RESOLVES (``getattr(mcp_server, name)``
-# is callable) and does not claim a named binding. The entries below additionally
-# reach NO SDK read at all on the stdio lane, because they are hosted-only: each
-# returns before touching the SDK when no org context is set. That is an explicit,
-# LISTED condition, closed in both directions — an unlisted no-read entry fails,
-# and a listed entry that starts reading fails as a stale ledger row.
-_HANDLER_SERVED_NO_SDK_READ: dict[str, str] = {}
+# Discovery reads local metadata. The dispatchers reject an unknown target
+# before calling any SDK method, and have no single binding of their own.
+_HANDLER_SERVED_NO_SDK_READ = {
+    "tortoise_discover_tools": "local catalogue",
+    "tortoise_read_tool": "read dispatcher",
+    "tortoise_write_tool": "write dispatcher",
+    "tortoise_admin_tool": "admin dispatcher",
+}
 
-# Targeted vectors for the handlers whose declared read sits behind an
-# early-return branch a generic vector cannot satisfy — one per such handler, so
-# the count is whatever the population is, never a typed number that can drift
-# with the suite green. Each is explained; the import-time gate below refuses an
-# override that names no registry entry.
-_DRIVE_OVERRIDES: dict[str, tuple[tuple[str, tuple, dict], ...]] = {}
+# The typed entity branch reads get_entity. Ingest needs exactly one input.
+_DRIVE_OVERRIDES = {
+    "tortoise_get": (("entity", (), {"id_or_url": "sample", "type": "entity"}),),
+    "tortoise_ingest": (("text", (), {"text": "Sample note"}),),
+}
 
-
-# ── the exact SDK-read expectation (dynamic reach, closed both ways) ─────────
-#
-# ⛔ "PUBLIC" WAS THE WORD UNTIL #12901's FINAL BATCH PRIVATISED THE READ NAMES. The
-# gate pins the SDK reads a handler REACHES, and since the retirement those are the
-# private spellings (`_annotate_operator`, `_mitigate_operator`). Calling the set
-# "public" was doubly misleading: it was false about this tree, and it is what made a
-# leading-underscore FILTER look correct — the filter is exactly what emptied the pin
-# (see the note at the assertion). Say what it is: the SDK read set.
-#
-# ``tests/tool_surface_capabilities.py`` used to pin each of these two entries'
-# exact PUBLIC reached set through ``DECLARED_BINDING_DIVERGENCES`` (it compared
-# the declared method against ``recorded.reached``). #3904 emptied that ledger
-# when both declarations were made honest (``sdk_method=""``), which also
-# dropped the only pin that:
-#   * ``tortoise_traverse`` reaches NO public SDK method (its handler reads only
-#     ``_get_proj``, an underscore/internal), and
-#   * ``tortoise_operator_action`` reaches exactly the two operator methods.
-# This gate re-establishes the property DYNAMICALLY — the reads are RECORDED off
-# the stub, not derived by AST — so a new public read either handler starts
-# reaching is a red, in EITHER direction.
-#
-# Keyed by entry name; the value is the exact set of SDK method names the handler
-# must READ. The map is CLOSED: every listed entry is asserted exact, and a key
-# that names no callable registry entry fails at import time (see the collection
-# gate at the foot of this module).
-#
-# ⛔ #12901 FINAL batch: this map used to be `_EXPECTED_PUBLIC_READS`, and the arm
-# below filtered the recorded reads on `not r.startswith("_")` — the leading
-# underscore WAS the "public vs internal" discriminator, which is how the original
-# pin said "reaches the SDK capability, not `_get_proj`". The batch privatised every
-# SDK capability, so that filter now selects NOTHING on ANY entry: measured, the
-# expectation held both names while `observed` was `[]` and `reads` held both. That
-# is a vacuous pass by construction — the guard would have stayed green through any
-# new reach. Pinning the FULL recorded set is strictly STRONGER than the old pin
-# (it can no longer ignore a read), and on the one entry still listed the two sets
-# are identical because the handler reads nothing else.
-_EXPECTED_SDK_READS: dict[str, frozenset[str]] = {}
+# Discovery must remain a local metadata read even when an SDK is present.
+_EXPECTED_SDK_READS: dict[str, frozenset[str]] = {"tortoise_discover_tools": frozenset()}
 
 
 # ── the gate ─────────────────────────────────────────────────────────────────
@@ -517,11 +401,6 @@ def test_declared_sdk_read_set_is_exact():
       * a key that names no callable registry entry fails here (and at import
         time via the collection gate), so the map cannot grow a phantom row.
 
-    This is the dynamic replacement for the static exact-reach pin the emptied
-    ``DECLARED_BINDING_DIVERGENCES`` ledger used to carry (see the map's
-    comment): a NEW read reached by ``tortoise_traverse`` — the case the ledger
-    removal left unflagged — is a red here. The names it pins are the PRIVATE
-    spellings the tree holds (#12901 final batch), never a "public" subset.
     """
     registry_names = {e.name for e in TOOL_REGISTRY}
     mismatches: list[str] = []
@@ -534,8 +413,6 @@ def test_declared_sdk_read_set_is_exact():
             mismatches.append(f"{name}: no callable handler to drive")
             continue
         result = drive_handler(name, fn)
-        # The full recorded read set — see the map's note: the leading-underscore
-        # filter that used to sit here is exactly what the privatisation emptied.
         observed = frozenset(result.reads)
         if observed != expected:
             mismatches.append(
@@ -590,15 +467,8 @@ def test_drive_swallows_handler_exceptions_and_reports_the_census():
 
 # ── mutation proof ───────────────────────────────────────────────────────────
 
-# ⛔ The target was `tortoise_query` until #11609 lane P12 ARCHIVED it — an archived name
-# is in NO registry, so `next(...)` raised `StopIteration` and the two mutation proofs
-# vanished with the door. The target only needs to be a live entry whose handler consumes
-# its declaration through a method OTHER than `_MUTATION_WRONG_LIVE_METHOD`, which is
-# asserted, not assumed, by the precondition below.
-_MUTATION_TARGET = "tortoise_list_knowledge"  # declares sdk_method="list_knowledge"
-# #12901 FINAL batch: `create_point` was PRIVATISED. The mutation must still point at a
-# LIVE, DIFFERENT method — `_create_point` is live and is not the declaration under test.
-_MUTATION_WRONG_LIVE_METHOD = "_create_point"  # a DIFFERENT live method (not inert)
+_MUTATION_TARGET = "tortoise_search"
+_MUTATION_WRONG_LIVE_METHOD = "get_entity"
 _MUTATION_INERT_METHOD = "inert_stub_3904"    # added to TortoiseSDK by the mutation
 
 

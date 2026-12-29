@@ -27,6 +27,7 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import pytest  # noqa: I001
+import yaml
 
 from tests._legacy_mechanisms import legacy_nand_operator
 from tortoise.sdk import TortoiseSDK
@@ -59,6 +60,20 @@ KNOWN_STALE_TOOL_NAMES: dict[str, set[str]] = {}
 # `tortoise_*` wildcard used in prose does not match (the `*` is not a name
 # character), which is what keeps the sweep from flagging the wildcard itself.
 _TOOL_TOKEN = re.compile(r"\btortoise_[a-z_]+")
+
+
+def _tool_mentions(text):
+    # The orchestrator's submit_brief parameter is neither a call nor a grant.
+    text = text.replace("`tortoise_decision_id=<decision_id>`", "")
+    text = text.replace("passing `tortoise_decision_id`", "")
+    return _TOOL_TOKEN.findall(text)
+
+
+def test_submit_brief_parameter_does_not_hide_tool_calls():
+    assert _tool_mentions(
+        "passing `tortoise_decision_id` or `tortoise_decision_id=<decision_id>` "
+        "then tortoise_decision_id() and tortoise_query()"
+    ) == ["tortoise_decision_id", "tortoise_query"]
 
 # ⛔ THE `allowed-tools:` FRONTMATTER GRANT IS A SECOND SPELLING, AND THE TOKEN
 # PATTERN ABOVE CANNOT SEE IT. Formally the grant is a namespaced name
@@ -132,6 +147,13 @@ def test_1652_the_two_skills_are_served():
             f"{SERVED}/<name>/SKILL.md")
 
 
+@pytest.mark.parametrize("name", SHIPPED_CORE)
+def test_reusable_skill_frontmatter_parses_in_both_distributions(name):
+    for root in (SERVED, os.path.join(REPO_ROOT, "plugins", "tortoise", "skills")):
+        raw, _ = _frontmatter(_read(os.path.join(root, name, "SKILL.md")))
+        assert yaml.safe_load(raw)["name"] == name
+
+
 def test_1652_served_frontmatter_is_lint_clean():
     """Indicator 1 — 0 skill-lint failures. Mirrors the agent-infra skill
     lint's P0 structural rules for the two files this issue adds: frontmatter
@@ -165,7 +187,7 @@ def test_1652_served_skills_name_only_advertised_tools():
     stale: dict[str, set[str]] = {}
     for name in _served_skill_dirs():
         text = _read(os.path.join(SERVED, name, "SKILL.md"))
-        found = {t for t in _TOOL_TOKEN.findall(text) if t not in live}
+        found = {t for t in _tool_mentions(text) if t not in live}
         # The `allowed-tools:` grants are a DIFFERENT spelling of the same claim
         # (`mcp__<server>__<tool>`) and the bare pattern above cannot see them —
         # see `_GRANT_TOKEN`. Both halves feed the same exact ratchet, so a

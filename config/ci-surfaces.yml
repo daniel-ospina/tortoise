@@ -15731,6 +15731,8 @@ durations_floors:
   # for an absent one, so a stale row would be a weight for a file no run can collect — and
   # `ci_timing.py --refresh-durations` would never notice, because it only ADDS from junit.
 durations:
+  test_mcp_v2_browse.py: 2.0  # DEFAULT_FAST_WEIGHT until measured
+  test_mcp_v2_decision_closure.py: 2.0  # DEFAULT_FAST_WEIGHT until measured
   test_mcp_v2_surface.py: 2.0  # new in #17543, flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it
   test_15656_single_char_tokens.py: 2.0  # new in #15656, flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it
   test_16784_decide_goal_discovery.py: 2.0  # new in #16784, flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it

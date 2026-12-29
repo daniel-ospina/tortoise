@@ -5,7 +5,7 @@ domain: capability
 type: Workflow
 status: live
 tags: [tortoise, graph, decision, epistemology, ep-confidence]
-summary: "The decision workflow on the Tortoise graph — decision event, options as entities, criteria/findings as claims wired to the options → read-only EP scenario ranking via tortoise_read_tool(name="rank_options"). Tool-based (MCP) so it runs against hosted tenants; graph-scripts/decide.py is the self-host variant."
+summary: "The decision workflow on the Tortoise graph — decision event, options as entities, criteria/findings as claims wired to the options → read-only EP scenario ranking via tortoise_read_tool(name='rank_options'). Tool-based (MCP) so it runs against hosted tenants; graph-scripts/decide.py is the self-host variant."
 created: 2026-08-23
 updated: 2026-12-22
 allowed-tools: read write bash grep
@@ -126,8 +126,13 @@ Follow these stages in order (the **Execution** section below breaks the operati
 7. **Options can also couple among themselves** — mutual support (`IMPL`) or
    competition/mutual exclusivity (`tortoise_admin_tool(name="manage_choices")` / `NAND`).
 8. **Rank and close the decision.** Call `tortoise_read_tool(name="rank_options", arguments={"decision": <decision_id>})`
-   to present the ranked options with scenario confidence and top reasons. When
-   the user decides, record the selection via
+   to compute the ranked options with scenario confidence and top reasons.
+   A ranking read-out is **not** an owner notification: when the host or
+   workspace provides an owner-question gate (e.g. `owner_question` `triage`
+   followed by `submit_brief` with `tortoise_decision_id=<decision_id>`),
+   route the decision through that gate, complete any required surfacing and
+   pinning verification, and present the approved choices without relabeling
+   options or assuming an answer. When the user decides, record the selection via
    `tortoise_write_tool(name="link_entities", arguments={"relation": "selectedIn", "from_id": <winner_id>, "to_id": <decision_id>})`
    and set `endedAt` on the decision Event via `tortoise_admin_tool(name="update_entity")`.
    (Use `tortoise_admin_tool(name="manage_choices")` only to group mutually exclusive option sets, never
@@ -233,6 +238,8 @@ Options ranked by EP scenario confidence (read-only):
 Relevance modulations applied: <n>
 Selected: <selected option(s) | none | not concluded>
 ```
+
+> **Owner notification handoff:** This ranking output is a read-only graph read-out, not an owner notification. When the host or workspace exposes an owner-question gate (for example `owner_question` `triage` → `submit_brief` passing `tortoise_decision_id`), submit the brief through that gate, verify any required surfacing/pinning step (without resubmitting if persistence already succeeded), and present the options using the approved labels verbatim rather than relabeling choices or assuming an answer.
 
 ## Researching the decision (`research-domain`)
 

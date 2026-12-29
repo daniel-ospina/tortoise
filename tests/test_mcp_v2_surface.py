@@ -239,6 +239,12 @@ def test_deferred_author_decide_history_workspace(seeded, monkeypatch):
     assert ev.get("is_operator") is True
 
     # link_provenance: references anchored + extractedFrom post-creation
+    _, invalid = door.call("tortoise_write_tool", {
+        "name": "link_entities",
+        "arguments": {"relation": "references", "from_id": s["source"],
+                      "to_id": s["event"], "entity_label": "Event"},
+    })
+    assert "link_provenance" in invalid["error"]
     _, lp = door.call("tortoise_write_tool", {
         "name": "link_provenance",
         "arguments": {"relation": "references", "from_id": s["source"],
@@ -392,30 +398,17 @@ def test_registry_and_live_surface_match_and_all_targets_resolve():
         handler = mcp_v2.CORE_HANDLERS[name]
         assert callable(handler), name
     for name, spec in mcp_v2.DEFERRED_TOOLS.items():
-        assert spec.handler is None or callable(spec.handler), name
+        assert callable(spec.handler), name
         assert spec.toolset in mcp_v2.TOOLSETS, name
 
 
-def test_live_core_sdk_bindings_are_consumed():
-    """#3904 carried to v2: every declared core sdk_method is approved and read."""
-    import ast
-    import inspect
-    from pathlib import Path
-
-    from tortoise import mcp_server, mcp_v2
+def test_live_core_sdk_bindings_are_approved():
+    """The per-handler consumption check lives in test_consumed_sdk_binding_3904."""
+    from tortoise.__all__ import __all__ as approved
+    from tortoise.sdk import TortoiseSDK
     from tortoise.tool_registry import TOOL_REGISTRY
 
-    decl_path = Path(__file__).resolve().parents[1] / "tortoise" / "__all__.py"
-    ns: dict = {}
-    exec(compile(decl_path.read_text(encoding="utf-8"), str(decl_path), "exec"), ns)
-    approved = ns["__all__"]
-    attrs: set[str] = set()
-    for module in (mcp_v2, mcp_server):
-        for node in ast.walk(ast.parse(inspect.getsource(module))):
-            if isinstance(node, ast.Attribute):
-                attrs.add(node.attr)
     for t in TOOL_REGISTRY:
-        if not t.sdk_method:
-            continue
-        assert t.sdk_method in approved, t.name
-        assert t.sdk_method in attrs, (t.name, t.sdk_method)
+        if t.sdk_method:
+            assert t.sdk_method in approved, t.name
+            assert callable(getattr(TortoiseSDK, t.sdk_method, None)), t.name

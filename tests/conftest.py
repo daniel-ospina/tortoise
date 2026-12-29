@@ -3845,7 +3845,6 @@ def _change_feed_state_isolation(request):
 # MCP v2 clean break (#17543): retire pre-v2 flat-surface contract modules at
 # item level (module-level skips are refused by the live-storage collection gate).
 _V2_RETIRED_TEST_MODULES = {
-    "test_consumed_sdk_binding_3904": "MCP v2 clean break (#17543): superseded by tests/test_mcp_v2_surface.py",
     "test_11609_door_retirement": "MCP v2 clean break (#17543): pre-v2 container/forwarding contract retired",
     "test_surface_resolution": "MCP v2 clean break (#17543): pre-v2 flat registry resolution retired",
     "test_bridge_table": "MCP v2 clean break (#17543): Phase-0 #4282 bridge table retired",
