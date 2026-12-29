@@ -66,7 +66,7 @@ _TOOL_TOKEN = re.compile(r"(?<![A-Za-z0-9_])(_*)(tortoise_[a-z0-9_]*[a-z0-9][a-z
 # underscore can join server components, while a double one starts the tool.
 _NAMESPACED_TOKEN = re.compile(r"mcp__[\w-]+__[\w-]+")
 _GRANT_TOKEN = re.compile(
-    r"mcp__(?:plugin_[a-z0-9_-]+_)?tortoise(?:[-_](?:(?!__)[a-z0-9_-])+)?__([a-z0-9_]+)"
+    r"mcp__(?:plugin_(?:(?!__)[a-z0-9_-])+_)?tortoise(?:(?!__)[-_](?:(?!__)[a-z0-9_-])+)?__([a-z0-9_]+)"
 )
 
 
@@ -211,6 +211,8 @@ def test_15832_only_explicit_local_calls_can_use_stdio_tools():
         "Hosted: call _tortoise_search_",
         "Hosted: call ___tortoise_search()___",
         "Hosted: call ___tortoise_search___",
+        "allowed-tools: mcp__tortoise__tortoise_search",
+        "allowed-tools: mcp__plugin_premise-labs_tortoise__tortoise_search",
         "allowed-tools: mcp__tortoise-prod-us__tortoise_search",
     ],
 )
@@ -242,6 +244,14 @@ def test_15832_emphasis_preserves_local_scope(marker):
         ("Hosted: call `tortoise_search_`", "tortoise_search_"),
         ("Hosted: call _tortoise_search___", "tortoise_search__"),
         (
+            "allowed-tools: mcp__tortoise__tortoise_unknown__tortoise_search",
+            "tortoise_unknown__tortoise_search",
+        ),
+        (
+            "allowed-tools: mcp__plugin_premise-labs_tortoise__tortoise_unknown__tortoise_search",
+            "tortoise_unknown__tortoise_search",
+        ),
+        (
             "allowed-tools: mcp__tortoise-prod-us__tortoise_unknown__tortoise_search",
             "tortoise_unknown__tortoise_search",
         ),
@@ -263,6 +273,7 @@ def test_15832_bare_mentions_and_grants_stay_separate():
     ]
     grants = (
         "mcp__github__create_issue mcp__other-tortoise_dev__tortoise_foreign "
+        "mcp__plugin_foo__tortoise_bar__tortoise_search "
         "mcp__tortoise-prod-us__tortoise_a mcp__tortoise-eu-west__tortoise_b"
     )
     assert not _tool_mentions(grants)
