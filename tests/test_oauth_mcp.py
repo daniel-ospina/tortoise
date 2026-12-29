@@ -3244,19 +3244,21 @@ class TestCimdClientIdentity:
         assert "Totally Not Claude" not in r.text
 
     @pytest.mark.parametrize(
-        ("stage", "error"),
+        ("failure", "stage", "error"),
         [
-            ("metadata", RuntimeError),
-            ("fetch", CimdError),
-            ("fetch", RuntimeError),
-            ("validation", CimdError),
-            ("validation", TypeError),
-            ("provision", RuntimeError),
-            ("provision", CimdError),
+            ("resolver", "metadata", RuntimeError),
+            ("invalid_url", "validation", CimdError),
+            ("cache", "metadata", RuntimeError),
+            ("fetch", "fetch", CimdError),
+            ("fetch", "fetch", RuntimeError),
+            ("document", "validation", CimdError),
+            ("document", "validation", TypeError),
+            ("provision", "provision", RuntimeError),
+            ("provision", "provision", CimdError),
         ],
     )
     def test_unresolvable_document_is_an_oauth_error_not_a_5xx(
-        self, api_client, monkeypatch, caplog, cimd_document, stage, error
+        self, api_client, monkeypatch, caplog, cimd_document, failure, stage, error
     ):
         from tortoise import cimd, oauth
 
@@ -3268,13 +3270,17 @@ class TestCimdClientIdentity:
         def fail(*args, **kwargs):
             raise error("private-failure-value")
 
-        if stage == "metadata":
+        if failure == "resolver":
             monkeypatch.setattr(cimd, "resolve_client_metadata", fail)
-        elif stage == "fetch":
+        elif failure == "invalid_url":
+            client_id += "#private-fragment"
+        elif failure == "cache":
+            monkeypatch.setattr(cimd, "_cache_get", fail)
+        elif failure == "fetch":
             monkeypatch.setattr(cimd, "fetch_client_metadata", fail)
         else:
             cimd_document["client_id"] = client_id
-            if stage == "provision":
+            if failure == "provision":
                 monkeypatch.setattr(oauth, "_persist_cimd_client", fail)
             elif error is TypeError:
                 cimd_document["grant_types"] = [{}]
