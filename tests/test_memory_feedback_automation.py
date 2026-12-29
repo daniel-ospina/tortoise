@@ -730,6 +730,43 @@ def test_surfaced_scores_sanitization_migration_and_skew_fallback():
     assert "surfaced_scores" in inserts[0]
     assert "surfaced_scores" not in inserts[1]
 
+    # Happy path on a psycopg2-like cursor: a cursor holds ONE result set, so a
+    # subsequent execute() (the RELEASE SAVEPOINT) discards the INSERT's RETURNING
+    # row. fetchone() must therefore run BEFORE the release, or the insert raises
+    # "no results to fetch" and the caller rolls the event back.
+    class _ClobberCur:
+        def __init__(self):
+            self.events: list[str] = []
+            self._pending = None
+
+        def execute(self, sql: str, params=()):
+            if "RETURNING id" in sql:
+                self.events.append("insert")
+                self._pending = (77,)
+            elif "RELEASE SAVEPOINT" in sql:
+                self.events.append("release")
+                self._pending = None
+            else:
+                self.events.append(sql.split()[0].lower())
+
+        def fetchone(self):
+            self.events.append("fetch")
+            if self._pending is None:
+                raise RuntimeError("no results to fetch")
+            row, self._pending = self._pending, None
+            return row
+
+    clobber = _ClobberCur()
+    orig_scope = rp.scope_connection
+    rp.scope_connection = lambda c, org: clobber  # type: ignore[assignment]
+    try:
+        happy_id = mf._insert_injection_event(_SkewConn(clobber), "org_1", "g_1", ev)
+    finally:
+        rp.scope_connection = orig_scope  # type: ignore[assignment]
+    assert happy_id == 77
+    assert clobber.events.index("insert") < clobber.events.index("fetch")
+    assert clobber.events.index("fetch") < clobber.events.index("release")
+
     # Migration file & RECORD_MIGRATIONS registration check.
     mig_name = "20261230183000_record_memory_feedback_scores.sql"
     assert mig_name in rp.RECORD_MIGRATIONS

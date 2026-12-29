@@ -422,6 +422,7 @@ def _insert_injection_event(conn: Any, org_id: str, graph_id: str,
         event.get("latency_ms"),
         event.get("degraded_reason"),
     )
+    row: Any = None
     if scores:
         sp_created = False
         try:
@@ -437,6 +438,11 @@ def _insert_injection_event(conn: Any, org_id: str, graph_id: str,
                 "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s::jsonb) RETURNING id",
                 (*base_params, json.dumps(scores, separators=(",", ":"), sort_keys=True)),
             )
+            # Read the RETURNING row BEFORE releasing the savepoint: the cursor
+            # is the single scope_connection handle, and psycopg2 replaces the
+            # pending result set on the next execute(), so fetching after
+            # RELEASE raises "no results to fetch" and the caller rolls back.
+            row = cursor.fetchone()
             if sp_created:
                 with contextlib.suppress(Exception):
                     cursor.execute("RELEASE SAVEPOINT mf_insert_scores")
@@ -455,6 +461,7 @@ def _insert_injection_event(conn: Any, org_id: str, graph_id: str,
                 "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s) RETURNING id",
                 base_params,
             )
+            row = cursor.fetchone()
     else:
         cursor.execute(
             "INSERT INTO public.memory_injection_events "
@@ -463,7 +470,7 @@ def _insert_injection_event(conn: Any, org_id: str, graph_id: str,
             "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s) RETURNING id",
             base_params,
         )
-    row = cursor.fetchone()
+        row = cursor.fetchone()
     if not row:
         return None
     try:
