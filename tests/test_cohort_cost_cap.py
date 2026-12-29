@@ -465,16 +465,19 @@ def test_unresolvable_window_is_served_and_alerted_never_500(
 
     The same unresolvable window is why the EXTRACTION METER cannot be read,
     so the capture stores its turns and pauses processing
-    (``processing-pause_reason == "meter-unavailable"``) rather than spending
-    against a meter it could not read. That pause is the disclosure: the
+    (``processing_pause_reason == "meter-unavailable"``) rather than spending
+    against a meter it could not read. That pause sets ``store_only``, which
+    skips the cohort cap — no LLM spend, nothing to cap — so the cap's own
+    absorb is untouched and stays pinned in
+    ``tests/test_metering_period_window.py``. The pause is the disclosure: the
     receipt carries the warning, and ``EXTRACTION_METER_READ_FAULT``
     (``served=False``) is the durable operator signal.
 
-    Mutations caught: letting the ``QuotaCheckError`` escape the admission
-    gate (the 500 returns); pausing WITHOUT disclosing (no warning on the
-    receipt, no ``EXTRACTION_METER_READ_FAULT`` incident); dropping the raw
-    session instead of storing it; and a paused capture that still runs
-    extraction (``extraction_calls`` non-empty).
+    Mutations caught: pausing WITHOUT disclosing (no warning on the receipt, no
+    ``EXTRACTION_METER_READ_FAULT`` incident); dropping the raw session instead
+    of storing it; a paused capture that still runs extraction
+    (``extraction_calls`` non-empty); and turning the unresolvable window back
+    into a 500.
     """
     reg = _ha._make_sdk(namespace="registry")._get_registry()
     reg.query(
