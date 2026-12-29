@@ -6442,12 +6442,16 @@ class CollisionPreflightTest(unittest.TestCase):
         return [ln for ln in out.splitlines()
                 if ln.strip().startswith("[local branches]") and ref in ln]
 
-    def test_targeted_merge_only_clears_the_same_idle_checkout(self):
+    def _targeted_merge_scan(self, during_compare=None):
         cp = _tool_module()
         branch = f"fix/{ISSUE}-landed"
         tip = self._diverged_squash_merged_ref(branch)
         self.gh_fixtures(closed_prs=[])  # Only the targeted lookup sees this PR.
-        wt = self.checked_out_worktree(branch, "landed").resolve()
+        wt = (self.repo / ".worktrees" / "landed").resolve()
+        (self.repo / ".git" / "info").mkdir(exist_ok=True)
+        with (self.repo / ".git" / "info" / "exclude").open("a") as exclude:
+            exclude.write("\n.worktrees/\n")
+        _git(self.repo, "worktree", "add", "-q", str(wt), branch)
         target = cp.RepoTarget(slug=SLUG, path=str(self.repo), source="explicit", requested=True)
         head = "ab" * 20
         gh_json = cp._gh_json
@@ -6465,6 +6469,8 @@ class CollisionPreflightTest(unittest.TestCase):
                     }
                 ]
             if args[:2] == ["api", f"repos/{SLUG}/compare/{tip}...{head}"]:
+                if during_compare:
+                    during_compare(wt)
                 return {"status": "ahead"}
             return gh_json(gh, args, cwd, timeout)
 
@@ -6480,6 +6486,56 @@ class CollisionPreflightTest(unittest.TestCase):
             self.assertEqual(code, expected, report)
             return {s.name: {h.ref: h for h in s.hits} for s in surfaces}
 
+        return wt, branch, tip, scan
+
+    def test_targeted_merge_blocks_missing_nested_gitfile(self):
+        wt, _, _, scan = self._targeted_merge_scan()
+        (wt / ".git").unlink()
+        (wt / "seed.txt").write_text("modified")
+        self.assertEqual(self._git_out("status", "--porcelain"), "")
+        scan(1)
+
+    def test_targeted_merge_blocks_wrong_checkout_root(self):
+        cp = _tool_module()
+        wt, _, _, scan = self._targeted_merge_scan()
+        run = cp._run
+
+        def wrong_root(cmd, cwd, *args, **kwargs):
+            if cwd == str(wt) and cmd[1:] == ["rev-parse", "--show-toplevel"]:
+                return 0, f"{self.repo}\n", "", False
+            return run(cmd, cwd, *args, **kwargs)
+
+        with mock.patch.object(cp, "_run", wrong_root):
+            scan(1)
+
+    def test_targeted_merge_blocks_different_branch_snapshot(self):
+        cp = _tool_module()
+        wt, _, _, scan = self._targeted_merge_scan()
+        # Only the branch walk sees the merged tip. The worktree list and live HEAD agree.
+        refs = cp._git_refs("git", str(self.repo), "refs/heads", 10.0)
+        _git(wt, "commit", "--allow-empty", "-qm", "new tip")
+        with mock.patch.object(cp, "_git_refs", side_effect=[refs, []]):
+            scan(1)
+
+    def test_targeted_merge_blocks_commit_during_compare(self):
+        def commit(wt):
+            (wt / "seed.txt").write_text("new work")
+            _git(wt, "commit", "-qam", "new work")
+
+        *_, scan = self._targeted_merge_scan(commit)
+        scan(1)
+
+    def test_targeted_merge_blocks_branch_switch_at_same_commit_during_compare(self):
+        *_, scan = self._targeted_merge_scan(lambda wt: _git(wt, "checkout", "-qb", "other"))
+        scan(1)
+
+    def test_targeted_merge_blocks_edits_during_compare(self):
+        *_, scan = self._targeted_merge_scan(lambda wt: (wt / "seed.txt").write_text("modified"))
+        scan(1)
+
+    def test_targeted_merge_only_clears_the_same_idle_checkout(self):
+        cp = _tool_module()
+        wt, branch, tip, scan = self._targeted_merge_scan()
         label = f"{wt} [refs/heads/{branch}]"
         hits = scan(0)
         for hit in (
@@ -6491,15 +6547,6 @@ class CollisionPreflightTest(unittest.TestCase):
 
         self.assertEqual(scan(1, [str(wt)])[cp.SURFACE_WORKTREES][label].strength, "strong")
         with mock.patch.object(cp.StaleHolder, "_census_complete", return_value="unknown cwd"):
-            scan(1)
-
-        # The worktree list and branch walk are separate snapshots.
-        parse = cp._worktree_blocks
-
-        def changed_tip(raw):
-            return parse(raw.replace(f"HEAD {tip}", f"HEAD {'cd' * 20}"))
-
-        with mock.patch.object(cp, "_worktree_blocks", changed_tip):
             scan(1)
 
         remote = f"refs/remotes/origin/{branch}"

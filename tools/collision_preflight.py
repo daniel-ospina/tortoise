@@ -3611,9 +3611,12 @@ class StaleHolder:
                     + (" …" if len(self._census_gaps) > 4 else ""))
         return ""
 
-    def _owner(self, path: str) -> tuple[bool, str, bool]:
+    def _owner(
+        self, path: str, *, expected: tuple[str, str] | None = None
+    ) -> tuple[bool, str, bool]:
         """(does a live owner hold this worktree?, basis, was the read UNREADABLE?)."""
-        if path in self._owners:
+        # Targeted merge evidence requires a fresh checkout read after the lookup.
+        if expected is None and path in self._owners:
             return self._owners[path]
         cwds, err = self._process_cwds()
         if err:
@@ -3640,7 +3643,9 @@ class StaleHolder:
             self._owners[path] = (True, basis, True)
             return self._owners[path]
         rc, out, errout, timed_out = _run(
-            [self.git_bin, "status", "--porcelain", "--untracked-files=normal"], path, self.timeout,
+            [self.git_bin, "status", "--porcelain", "--untracked-files=normal"],
+            path,
+            self.timeout,
         )
         if rc != 0:
             why = "timeout" if timed_out else f"exit {rc}"
@@ -3652,6 +3657,22 @@ class StaleHolder:
         if out.strip():
             self._owners[path] = (True, "the worktree has uncommitted work", False)
             return self._owners[path]
+        # Without its own .git, an ignored nested checkout can report its parent's clean status.
+        if not os.path.exists(os.path.join(path, ".git")):
+            return True, "the registered worktree is missing its .git entry", True
+        checks = [(["rev-parse", "--show-toplevel"], real)]
+        if expected is not None:
+            ref, sha = expected
+            checks.extend(
+                [
+                    (["symbolic-ref", "-q", "HEAD"], ref),
+                    (["rev-parse", "--verify", "HEAD"], sha),
+                ]
+            )
+        for args, value in checks:
+            rc, out, _, _ = _run([self.git_bin, *args], path, self.timeout)
+            if rc != 0 or out.removesuffix("\n") != value:
+                return True, f"worktree changed or unreadable (git {' '.join(args)})", True
         self._owners[path] = (False, "no live pi process in the worktree and no "
                                      "uncommitted work in it", False)
         return self._owners[path]
@@ -4718,7 +4739,7 @@ def scan_worktree_surface(
         targeted = (targeted_terminal or {}).get((branch, block.get("head", "")))
         if targeted is not None and stale is not None:
             gap = stale._census_complete()
-            held, basis, _ = stale._owner(path)
+            held, basis, _ = stale._owner(path, expected=(branch, block["head"]))
             if gap or held:
                 surface.add(label, f"matched issue-number ({issue}) — {gap or basis}", "strong")
             else:
