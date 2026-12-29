@@ -129,10 +129,10 @@ SESSION_EXTRACTION_PHASES: tuple[str, ...] = ("queued", "extracting")
 #: FAILED, so reporting them as `stored-extraction-failed` would be a NEW
 #: false positive of exactly the class #3520 exists to remove. They are
 #: "stored, and known not to have been processed" — the honest reading of the
-#: `stored` member with `outcome_known` true. The lane names are the same two
+#: `stored` member with `outcome_known` true. The lane names are the ones
 #: `_CAPTURE_EXTRACTOR_LANES_RETRYABLE` carries (hosted_api), declared here so
 #: this module stays dependency-free.
-SESSION_STORE_ONLY_LANES: tuple[str, ...] = ("none", "disabled")
+SESSION_STORE_ONLY_LANES: tuple[str, ...] = ("none", "disabled", "processing-paused")
 
 
 def session_extraction_status(
@@ -174,7 +174,7 @@ def session_extraction_status(
     qualifier as its own honest state rather than the bare `stored` word.
 
     ``extractor`` is the lane that ran, verbatim as recorded — ``v2`` / ``m2``
-    for a real attempt, ``none`` / ``disabled`` for a store-only write, and
+    for a real attempt, a ``SESSION_STORE_ONLY_LANES`` value for a store-only write, and
     ``None`` when the record predates the lane property. It is returned BESIDE
     the status because the status alone cannot say WHY a session was not
     processed; the pair is what a reader needs.

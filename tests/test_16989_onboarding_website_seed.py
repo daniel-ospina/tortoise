@@ -1189,6 +1189,25 @@ def test_zero_token_allowance_degrades_to_stored_pending_not_402(seed_client, mo
     assert any("could not map all of its details yet" in w for w in result["warnings"])
 
 
+def test_starter_seed_respects_both_budgets(monkeypatch):
+    from tortoise import document_budget
+    from tortoise.allowance_gate import MeterReading
+
+    monkeypatch.delenv("TORTOISE_WEBSITE_SEED_TOKEN_BUDGET", raising=False)
+    monkeypatch.delenv("TORTOISE_GITHUB_DOCS_TOKEN_LIMITS", raising=False)
+    limits = {"max_extraction_tokens": 500_000, "_extraction_is_monthly": False}
+
+    def spend(org_id, *, lifetime=False, check_drops=False):
+        return MeterReading(used=430_000 if lifetime else 10_000)
+
+    monkeypatch.setattr(document_budget, "_extraction_tokens", spend)
+    effective = seed_routes._effective_seed_limits("test", limits)
+    assert document_budget.remaining_document_tokens("test", effective) == 70_000
+    monkeypatch.setenv("TORTOISE_WEBSITE_SEED_TOKEN_BUDGET", "15000")
+    effective = seed_routes._effective_seed_limits("test", limits)
+    assert document_budget.remaining_document_tokens("test", effective) == 5_000
+
+
 def test_effective_seed_limits_fail_closed_on_malformed_env(monkeypatch):
     monkeypatch.delenv("TORTOISE_WEBSITE_SEED_TOKEN_BUDGET", raising=False)
     monkeypatch.setenv("TORTOISE_GITHUB_DOCS_TOKEN_LIMITS", "{not-json")

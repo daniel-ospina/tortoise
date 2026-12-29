@@ -2123,12 +2123,17 @@ _CAPTURE_EXTRACTION_DISABLED_UPGRADE_REFUSED_WARNING = (
 #: key") for a team whose key IS configured. Shared by BOTH capture lanes so the
 #: retry gate cannot diverge (a value one lane writes, the other must read).
 _CAPTURE_EXTRACTOR_LANE_DISABLED = "disabled"
+_CAPTURE_EXTRACTOR_LANE_PAUSED = "processing-paused"
+_CAPTURE_PAUSED_REPLAY_WARNING = (
+    "This session was stored while processing was paused. No extraction ran. "
+    "The current extractor cannot safely retry it. Nothing is lost."
+)
 
-#: #4258: the lanes a FAILED prior capture may be re-attempted from. All three
+#: #4258: the lanes a FAILED prior capture may be re-attempted from. These
 #: minted no claims of their own and their turn ids are deterministic, so the
 #: re-attempt converges. Shared (hosted + SDK) — see the lane constant above.
 _CAPTURE_EXTRACTOR_LANES_RETRYABLE = (
-    "v2", "none", _CAPTURE_EXTRACTOR_LANE_DISABLED)
+    "v2", "none", _CAPTURE_EXTRACTOR_LANE_DISABLED, _CAPTURE_EXTRACTOR_LANE_PAUSED)
 
 
 def _session_llm_provider() -> str | None:
@@ -13975,7 +13980,7 @@ def _capture_filing_block(proj, session_id, extracted, meta) -> dict:
     try:
         mode = (meta or {}).get("mode")
         if mode in ("replayed", _CAPTURE_NO_PROVIDER_MODE,
-                    _CAPTURE_EXTRACTION_DISABLED_MODE):
+                    _CAPTURE_EXTRACTION_DISABLED_MODE, _CAPTURE_EXTRACTOR_LANE_PAUSED):
             return _filing.receipt_block(_filing.FilingShape(
                 session_id=session_id, measured=False,
                 verdict_override="not_applicable",
@@ -30107,6 +30112,9 @@ class TortoiseSDK:
                 # diagnosis. Disclose the real reason + every real lever.
                 _replay_warnings.append(
                     _CAPTURE_EXTRACTION_DISABLED_UPGRADE_REFUSED_WARNING)
+            elif (prior_capture_ok is False
+                  and prior_capture_extractor == _CAPTURE_EXTRACTOR_LANE_PAUSED):
+                _replay_warnings.append(_CAPTURE_PAUSED_REPLAY_WARNING)
             meta = {
                 "provider": None, "route": None, "failover_used": False,
                 "errors": [], "warnings": _replay_warnings, "mode": "replayed",

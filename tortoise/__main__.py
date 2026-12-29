@@ -12465,13 +12465,8 @@ def _cmd_session_capture(args, api_key: str, api_url: str, *,
     # unbound and either side's hunk adopted verbatim would raise NameError.
     # The success line keeps `server_session` (the server-assigned id) rather
     # than the locally-derived `session_id`.
-    from tortoise.sdk import (
-        _CAPTURE_EXTRACTION_DISABLED_MODE,
-        _CAPTURE_NO_PROVIDER_MODE,
-    )
-    _capture_mode = body.get("extraction_mode")
-    if _capture_mode in (_CAPTURE_NO_PROVIDER_MODE,
-                         _CAPTURE_EXTRACTION_DISABLED_MODE):
+    _capture_mode = _deferral_reason(body)
+    if _capture_mode:
         print(f"  Extraction: {_capture_mode} — the turns were STORED but no "
               "memory points were extracted", file=_sys.stderr)
         # #4197: this is a STORE-ONLY capture of a transcript the machine still
@@ -12494,9 +12489,7 @@ def _cmd_session_capture(args, api_key: str, api_url: str, *,
             harness=_record_harness,
             file_path=_durable_file,
             turns=turns,
-            reason=(_CAPTURE_NO_PROVIDER_MODE
-                    if _capture_mode == _CAPTURE_NO_PROVIDER_MODE
-                    else _CAPTURE_EXTRACTION_DISABLED_MODE))
+            reason=_capture_mode)
     elif not outcome_unrecorded(body):
         # #4197: extraction ran for this session — if it had been deferred
         # before, its backlog entry is now retired. No offer here (see
@@ -13997,7 +13990,7 @@ def _deferral_reason(body) -> str | None:
 
     THE single definition of "this capture still needs a re-attempt", used by all
     three writers (`sessions import`, `session capture`, `session drain`) so they
-    cannot disagree about one response body.  FOUR shapes qualify, and the first
+    cannot disagree about one response body. The first shape below
     is not an extraction MODE at all:
 
     * a `replayed` receipt carrying an upgrade-refused warning.  The prior
@@ -14007,19 +14000,24 @@ def _deferral_reason(body) -> str | None:
       state (`tortoise/sdk.py`).  Reading `replayed` as proof of extraction is
       how the drain silently dropped the sessions this backfill exists to
       recover.
-    * the two store-only modes (keyless #4188 / extraction-disabled #4258);
+    * store-only modes (keyless, extraction disabled, or processing paused);
     * a DEGRADED 2xx (see :func:`_degraded_extraction`).
     """
     from tortoise.sdk import (
         _CAPTURE_EXTRACTION_DISABLED_MODE,
         _CAPTURE_EXTRACTION_DISABLED_UPGRADE_REFUSED_WARNING,
+        _CAPTURE_EXTRACTOR_LANE_PAUSED,
         _CAPTURE_KEYLESS_UPGRADE_REFUSED_WARNING,
         _CAPTURE_NO_PROVIDER_MODE,
+        _CAPTURE_PAUSED_REPLAY_WARNING,
     )
 
     if not isinstance(body, dict):
         return None
     _warns = body.get("warnings") or []
+    if (_CAPTURE_PAUSED_REPLAY_WARNING in _warns
+            or body.get("extraction_mode") == _CAPTURE_EXTRACTOR_LANE_PAUSED):
+        return _CAPTURE_EXTRACTOR_LANE_PAUSED
     if _CAPTURE_EXTRACTION_DISABLED_UPGRADE_REFUSED_WARNING in _warns:
         return "upgrade refused: extraction disabled"
     if _CAPTURE_KEYLESS_UPGRADE_REFUSED_WARNING in _warns:
@@ -14889,6 +14887,7 @@ def _cmd_sessions_import(args) -> int:
         _CAPTURE_EXTRACTION_DISABLED_MODE,
         _CAPTURE_EXTRACTION_DISABLED_UPGRADE_REFUSED_WARNING,
         _CAPTURE_EXTRACTION_DISABLED_WARNING,
+        _CAPTURE_EXTRACTOR_LANE_PAUSED,
         _CAPTURE_KEYLESS_UPGRADE_REFUSED_WARNING,
         _CAPTURE_NO_PROVIDER_MODE,
     )
@@ -14939,7 +14938,10 @@ def _cmd_sessions_import(args) -> int:
         _keyless = (
             _capture_mode == _CAPTURE_NO_PROVIDER_MODE
             or _CAPTURE_KEYLESS_UPGRADE_REFUSED_WARNING in _warns)
-        if _setting_off and _keyless:
+        if _reason == _CAPTURE_EXTRACTOR_LANE_PAUSED:
+            _why = "processing is paused"
+            _remedy = "Re-run this import when processing is available."
+        elif _setting_off and _keyless:
             _why = ("no LLM provider key, and extraction into memory is "
                     "turned OFF for this team (capture_extract)")
             _remedy = ("re-run this import once a key is configured and "

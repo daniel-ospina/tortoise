@@ -7284,13 +7284,9 @@ def test_capture_valid_limits_omitting_max_sessions_succeeds(consent_client):
     assert _session_count() == 2, "both captures must have been stored"
 
 
-def test_capture_allowance_gate_still_enforced_after_sessions_proxy_removed(
-        consent_client):
-    """#10133: removing the vacuous `sessions` call must NOT drop the
-    ruled-dimension ALLOWANCE gate on capture. With `max_extraction_tokens: 0`
-    armed (the `capture_extraction` dimension is gated on `sessions`), even a
-    store-only capture — which skips the points estimate gate — is refused with
-    the 402 naming the dimension."""
+def test_store_only_skips_extraction_allowance(consent_client, monkeypatch):
+    monkeypatch.setattr("tortoise.metering.get_capture_usage",
+                        lambda *a, **kw: pytest.fail("store-only read extraction usage"))
     _opt_in()
     _ha._update_onboarding_state(_CONSENT_TEAM["org_id"], capture_extract=False)
     armed = {**_CONSENT_TEAM, "max_extraction_tokens": 0}
@@ -7299,12 +7295,60 @@ def test_capture_allowance_gate_still_enforced_after_sessions_proxy_removed(
             "/v1/sessions",
             json={"conversation": _CONV,
                   "session_id": "s-allowance-store-only", "harness": "claude"})
-    assert r.status_code == 402, r.text
-    assert "capture_extraction" in _detail_text(r), r.text
-    assert _session_count() == 0, "a refusal must write no Session"
+    assert r.status_code == 200, r.text
+    assert _session_count() == 1
 
 
-def test_capture_replay_remains_ungated_by_max_points_estimate(consent_client):
+@pytest.mark.parametrize(("tier", "total", "reason", "copy"), [
+    ("free", 500_000, "starter", "paid plan"),
+    ("solo", 2_500_001, "monthly", "2030-02-01"),
+    ("free", None, "meter-unavailable", "couldn't check usage"),
+])
+def test_capture_processing_paused_stores_turns(
+        consent_client, monkeypatch, tier, total, reason, copy):
+    from tortoise import metering, pricing
+
+    _opt_in()
+    faults = []
+    monkeypatch.setattr(metering, "report_extraction_read_fault",
+                        lambda *args: faults.append(args))
+    def usage(oid, *, lifetime, check_drops):
+        assert lifetime == (tier == "free") and check_drops
+        return {"measured": True, "capture_tokens_total": total,
+                "period_end": "2030-02-01T00:00:00Z"}
+
+    monkeypatch.setattr(metering, "get_capture_usage", usage)
+    org = {**_CONSENT_TEAM, "tier": tier, "max_points": 0,
+           "max_extraction_tokens": pricing.extraction_limits(tier)["max_extraction_tokens"]}
+    with _override_capture_org(org):
+        r = consent_client.post("/v1/sessions", json={
+            "conversation": _CONV, "session_id": "s-paused", "harness": "claude"})
+    assert r.status_code == 200, r.text
+    receipt = r.json()
+    assert receipt["extraction_mode"] == "processing-paused"
+    assert receipt["processing_pause_reason"] == reason
+    assert receipt["extracted"] == 0
+    warnings = " ".join(receipt["warnings"])
+    assert copy in warnings and "Nothing is lost" in warnings
+    assert "upgrade" not in warnings.lower()
+    assert bool(faults) == (total is None)
+    rows = _graph().g.query(
+        "MATCH (s:Session {id:'s-paused'})-[:CONTAINS]->(t:Point) "
+        "RETURN s.capture_ok, s.capture_extractor, count(t)").result_set
+    assert rows[0] == [False, "processing-paused", len(_CONV)]
+    from tortoise.session_projection import session_extraction_status
+
+    assert session_extraction_status(*rows[0][:2])["status"] == "stored"
+    assert receipt["filing"]["verdict"] == "not_applicable"
+    if reason == "starter":
+        monkeypatch.setenv("TORTOISE_SESSION_EXTRACTOR", "m2")
+        replay = consent_client.post("/v1/sessions", json={
+            "conversation": _CONV, "session_id": "s-paused", "harness": "claude"})
+        assert replay.json()["extraction_mode"] == "replayed"
+        assert _ha._CAPTURE_PAUSED_REPLAY_WARNING in replay.json()["warnings"]
+
+
+def test_capture_replay_remains_ungated_by_max_points_estimate(consent_client, monkeypatch):
     """#10133: a replay (zero new writes) is never 402-blocked by the
     `max_points` estimate gate — the capture door's new presence check only
     validates the limit, it does not count or refuse on it."""
@@ -7315,7 +7359,9 @@ def test_capture_replay_remains_ungated_by_max_points_estimate(consent_client):
     assert r1.status_code == 200, r1.text
     # A valid, readable, exhausted cap: a fresh capture would 402, but a replay
     # skips the estimate gate and must succeed.
-    with _override_capture_org({**_CONSENT_TEAM, "max_points": 0}):
+    monkeypatch.setattr("tortoise.metering.get_capture_usage",
+                        lambda *a, **kw: pytest.fail("replay read extraction usage"))
+    with _override_capture_org({**_CONSENT_TEAM, "max_points": 0, "max_extraction_tokens": 0}):
         r2 = consent_client.post("/v1/sessions", json=payload)
     assert r2.status_code == 200, r2.text
     assert r2.json()["extraction_mode"] == "replayed", r2.json()
@@ -7364,15 +7410,7 @@ def test_mcp_capture_missing_max_points_fails_closed(tmp_path, monkeypatch):
 
 
 def test_mcp_capture_bridge_carries_the_allowance_keys(tmp_path, monkeypatch):
-    """#9567 D11/D12: the capture bridge must carry the RULED-dimension allowance
-    keys, or the token dimension reads as UNLIMITED on the MCP lane while REST
-    refuses — the fail-open class this carry exists to close.
-
-    Mutation this REDs: delete the `for _key in ALLOWANCE_KEYS.values()` loop in
-    `tortoise_session_capture`, and a configured `max_extraction_tokens` never
-    reaches `quota.enforce_capture_limits`, so an over-allowance capture is
-    served instead of refused.
-    """
+    """A zero balance must reach the MCP lane and pause extraction."""
     from tortoise.mcp_auth import _current_org_id, _current_org_limits
     from tortoise.mcp_server import tortoise_session_capture
     monkeypatch.setenv("TORTOISE_SESSION_LLM_MOCK", "1")
@@ -7391,9 +7429,8 @@ def test_mcp_capture_bridge_carries_the_allowance_keys(tmp_path, monkeypatch):
         finally:
             _current_org_id.reset(tok_t)
             _current_org_limits.reset(tok_l)
-    # The refusal must NAME the ruled dimension — that is the proof the key
-    # crossed the bridge (a dropped key would serve the capture).
-    assert "capture_extraction" in str(result.get("error", "")), result
+    assert result["extraction_mode"] == "processing-paused", result
+    assert result["processing_pause_reason"] == "starter"
 
 
 def test_mcp_capture_bridge_refuses_when_the_allowance_gate_cannot_import(

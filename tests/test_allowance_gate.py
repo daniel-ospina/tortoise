@@ -1360,3 +1360,73 @@ def test_the_resolver_fallback_does_not_read_the_resolver_a_SECOND_time(
     monkeypatch.setattr(quota, "resolve_org_limits", _resolver)
     assert mcp_server._enforce_quota("points") is None
     assert calls == [ORG], calls
+
+
+@pytest.mark.parametrize("total", [None, True, False, float("nan"), float("inf"),
+                                   -1, "0", "bad", [], 10**400])
+def test_malformed_measured_extraction_is_unavailable(monkeypatch, total):
+    from tortoise.allowance_gate import MeterUnavailable, _extraction_tokens
+
+    monkeypatch.setattr("tortoise.metering.get_capture_usage",
+                        lambda _: {"measured": True, "capture_tokens_total": total})
+    with pytest.raises(MeterUnavailable):
+        _extraction_tokens(ORG)
+
+
+@pytest.mark.parametrize("supabase", [True, False])
+def test_capture_meter_runs_once_on_ledger_lane(monkeypatch, supabase):
+    import asyncio
+
+    from tortoise import hosted_api as ha
+    from tortoise import metering, quota, supabase_control
+
+    lanes = []
+    def offload(lane):
+        async def run(fn, **kwargs):
+            lanes.append(lane)
+            return fn()
+        return run
+
+    monkeypatch.setattr(supabase_control, "is_supabase_enabled", lambda: supabase)
+    monkeypatch.setattr(ha, "_cp_offload", offload("cp"))
+    monkeypatch.setattr(ha, "_graph_offload", offload("graph"))
+    monkeypatch.setattr(quota, "resolve_org_limits", lambda _: {"max_extraction_tokens": 10})
+    reads = []
+    def usage(*args, **kw):
+        reads.append(lanes[-1])
+        return {"measured": True, "capture_tokens_total": 1}
+
+    monkeypatch.setattr(metering, "get_capture_usage", usage)
+    carried, pause = asyncio.run(ha._capture_limits_and_pause(
+        _limits(), extracting=True, op="capture"))
+    assert pause is None
+    asyncio.run(ha._check_capture_limits_off_loop(carried))
+    assert reads == ["cp" if supabase else "graph"]
+    assert lanes[-1] == "graph"
+
+
+@pytest.mark.parametrize(("hosted", "code"), [
+    (True, "control_plane_unavailable"), (False, "graph_unavailable")])
+def test_extraction_timeout_pauses_only_capture(monkeypatch, hosted, code):
+    import asyncio
+
+    from tortoise import hosted_api as ha
+    from tortoise import metering, supabase_control
+
+    faults = []
+    monkeypatch.setattr(metering, "report_extraction_read_fault",
+                        lambda *args: faults.append(args))
+    monkeypatch.setattr(supabase_control, "is_supabase_enabled", lambda: hosted)
+
+    async def timeout(fn, *, op, unavailable=ha._graph_unavailable):
+        raise unavailable()
+
+    monkeypatch.setattr(ha, "_cp_offload" if hosted else "_graph_offload", timeout)
+    limits = _limits(max_extraction_tokens=2)
+    kwargs = dict(op="capture", unavailable=ha._capture_control_plane_unavailable)
+    with pytest.raises(ha.HTTPException) as refused:
+        asyncio.run(ha._check_extraction_off_loop(limits, **kwargs))
+    assert refused.value.detail["error_code"] == code
+    assert asyncio.run(ha._check_extraction_off_loop(
+        limits, **kwargs, allow_pause=True)) == (code, None)
+    assert len(faults) == 2
