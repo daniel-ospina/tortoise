@@ -2309,16 +2309,17 @@ def _step_coord(before: Sequence[str], k: int) -> int:
 
 
 _PRED_VERB_STEMS: frozenset[str] = frozenset({"replace", "handle", "ignore", "supersede", "invoke", "replicate", "emulate", "simulate"})
+_ACTIVE_PRED_VERB_STEMS: frozenset[str] = _PRED_VERB_STEMS | frozenset({"manage", "process", "monitor", "automate"})
 
 
 def _is_pred_verb(tok: str, *, allow_base: bool, allow_ed: bool, only_ing: bool) -> bool:
     if tok.endswith("ing"):
-        return tok[:-3] in _PRED_VERB_STEMS or tok[:-3] + "e" in _PRED_VERB_STEMS
+        return tok[:-3] in _ACTIVE_PRED_VERB_STEMS or tok[:-3] + "e" in _ACTIVE_PRED_VERB_STEMS
     if only_ing:
         return False
-    if tok.endswith("s") and _base_verb_stem(tok) in _PRED_VERB_STEMS:
+    if tok.endswith("s") and _base_verb_stem(tok) in _ACTIVE_PRED_VERB_STEMS:
         return True
-    if allow_base and tok in _PRED_VERB_STEMS:
+    if allow_base and tok in _ACTIVE_PRED_VERB_STEMS:
         return True
     return allow_ed and tok.endswith("ed") and (tok[:-2] in _PRED_VERB_STEMS or tok[:-1] in _PRED_VERB_STEMS)
 
