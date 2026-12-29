@@ -161,7 +161,7 @@ def test_hook_source_record_falls_back_on_git_without_recent_flags(
         "#!/bin/sh\n"
         'for arg in "$@"; do\n'
         '  case "$arg" in\n'
-        '    --path-format=*|-z) echo "unknown option $arg" >&2; exit 129;;\n'
+        '    --path-format=*|-z|--show-scope) echo "unknown option $arg" >&2; exit 129;;\n'
         '  esac\n'
         "done\n"
         f"exec {shlex.quote(real_git)} \"$@\"\n",

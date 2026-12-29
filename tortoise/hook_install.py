@@ -495,13 +495,16 @@ def _main_hook_checkout(source: Path) -> Path | None:
         return None
     configured = _git_run(
         ["git", "--git-dir", str(common_dir)],
-        ["config", "--show-scope", "--path", "--get", "core.worktree"],
+        ["config", "--path", "--get", "core.worktree"],
         {**env, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"},
     )
     if configured is None or configured.returncode not in (0, 1):
         return None
-    scope, _, path = configured.stdout.removesuffix(b"\n").partition(b"\t")
-    if scope in (b"local", b"worktree") and path:
+    # Global/system/command scopes are disabled above, so the value can only
+    # be the repository's own core.worktree. `--show-scope` would need Git
+    # 2.26, which is newer than the supported floor.
+    path = configured.stdout.removesuffix(b"\n")
+    if path:
         main = (common_dir / os.fsdecode(path)).resolve()
     # Verify the candidate is an actual checkout root of this repository,
     # not a separate Git metadata dir (for example `git init
