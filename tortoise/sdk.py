@@ -22032,15 +22032,27 @@ class TortoiseSDK:
 
         On a cut-over graph the record owns the ordinal and the journal is a frozen
         prefix, so a journal read is a historical view, not the record's truth.
+        An unmeasured cut-over question fails closed (not live): the write path's
+        fail-open answer is for the append, never for a reader.
         """
         if not getattr(self, "_event_log_path", None):
             return False
+        from . import record_writer
+
+        try:
+            dsn = record_writer.record_dsn()
+        except Exception:  # noqa: BLE001, RUF100
+            # A malformed record DSN is an unmeasured cut-over question.
+            return False
+        if dsn is None:
+            # No record deployment configured: the journal is the record.
+            return True
         scope = self._pg_record_scope()
         if scope is None:
-            return True
-        from .record_writer import record_owns_position
-
-        return not record_owns_position(tenant=scope, consult_breaker=False)
+            # Record configured but no usable tenant to ask about — unmeasured.
+            return False
+        cut_over = record_writer.record_cut_over_state(tenant=scope)
+        return cut_over is False
 
     def _has_edge_in_record(self, src_id: str, tgt_id: str, edge_type: str, *, force: bool = False) -> bool:
         """Return True if ``(src_id)-[:edge_type]->(tgt_id)`` exists in the truth store (#16385)."""

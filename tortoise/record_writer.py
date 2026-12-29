@@ -297,6 +297,7 @@ __all__ = [
     "note_uncut_graph",
     "postgres_tls_refusal",
     "provision_graph_record",
+    "record_cut_over_state",
     "record_dsn",
     "record_holds_turns",
     "record_live_allocate",
@@ -3802,6 +3803,73 @@ def _warn_owns_position_unmeasured(exc: BaseException) -> None:
     )
 
 
+def _measure_record_cut_over(
+    *, tenant: tuple[str, str] | None, durable: bool,
+    consult_breaker: bool, observe: bool,
+) -> bool | None:
+    """Read one graph's cursor row; ``None`` when it could not be MEASURED.
+
+    Shared by the writer (:func:`record_owns_position`, fail-open to the append)
+    and the reader (:func:`record_cut_over_state`, fail-closed to not-live). The
+    two answer in opposite default directions on an unmeasured read, so the read
+    itself is one implementation and each caller decides its own unknown.
+    """
+    refusal, resolved, _detail = _live_write_verdict(
+        durable=durable, tenant=tenant, consult_breaker=consult_breaker)
+    if refusal is not None or resolved is None:
+        return None
+    connection: Any | None = None
+    active = record_projection.MODE_ACTIVE
+    try:
+        from . import record_allocator as ra
+
+        dsn = record_dsn()
+        if dsn is None:
+            return None
+        connection = _default_connect(dsn)
+        _bound_live_transaction(
+            connection,
+            statement_timeout_ms=RECORD_OWNS_POSITION_STATEMENT_TIMEOUT_MS,
+            lock_timeout_ms=RECORD_OWNS_POSITION_LOCK_TIMEOUT_MS,
+        )
+        row = ra.read_cursor(connection, org_id=resolved[0],
+                             graph_id=resolved[1])
+    except Exception as exc:  # noqa: BLE001, RUF100
+        _warn_owns_position_unmeasured(exc)
+        return None
+    finally:
+        if connection is not None:
+            # END THE READ'S TRANSACTION, then release the handle. `read_cursor`
+            # scopes the connection, so the SELECT opened one; committing here is
+            # what keeps a parked handle from sitting INTRANS with an
+            # AccessShareLock between writes (#9558's lock-leak rule), and the
+            # close is a RELEASE to the pool (`_PooledConnection`), not a kernel
+            # goodbye.
+            with contextlib.suppress(Exception):
+                connection.commit()
+            with contextlib.suppress(Exception):
+                connection.close()
+    usable = row is not None and row[1] == active
+    if observe:
+        # ⛔ #14582: THIS READ IS ALSO THE OBSERVATION. It is the only per-write
+        # read of the graph's cursor row on an armed deployment, so a graph with
+        # no usable row is VISIBLE here without one extra statement — and it is
+        # exactly the population `/health` could not see (`record.ok: true` over
+        # a graph whose record leg was off). No tenant identifiers are published;
+        # see :func:`armed_but_uncut`.
+        if usable:
+            # ⛔ THE SAME READ THAT OBSERVES THE GAP OBSERVES ITS REPAIR. Without
+            # this the registry is a LATCH: a graph an operator healed would keep
+            # `/health` non-`ok` for the life of the process (see
+            # :func:`clear_uncut_graph`).
+            clear_uncut_graph(resolved[0], resolved[1])
+        else:
+            reason = "no_cursor_row" if row is None else f"mode_{row[1]}"
+            note_uncut_graph(resolved[0], resolved[1], reason=reason)
+            _warn_uncut_graph(resolved[0], resolved[1], reason=reason)
+    return usable
+
+
 def record_owns_position(*, tenant: tuple[str, str] | None = None,
                          durable: bool = True,
                          consult_breaker: bool = True) -> bool:
@@ -3899,62 +3967,29 @@ def record_owns_position(*, tenant: tuple[str, str] | None = None,
     """
     if not record_live_allocate():
         return False
-    refusal, resolved, _detail = _live_write_verdict(
-        durable=durable, tenant=tenant, consult_breaker=consult_breaker)
-    if refusal is not None or resolved is None:
-        # Nothing to measure: the write is refused before a socket anyway (or the
-        # breaker is open), so the append must stay — the line is the durable copy
-        # of a write the record is about to decline.
-        return False
-    connection: Any | None = None
-    active = record_projection.MODE_ACTIVE
-    try:
-        from . import record_allocator as ra
+    return _measure_record_cut_over(
+        tenant=tenant, durable=durable,
+        consult_breaker=consult_breaker, observe=True,
+    ) is True
 
-        dsn = record_dsn()
-        if dsn is None:
-            return False
-        connection = _default_connect(dsn)
-        _bound_live_transaction(
-            connection,
-            statement_timeout_ms=RECORD_OWNS_POSITION_STATEMENT_TIMEOUT_MS,
-            lock_timeout_ms=RECORD_OWNS_POSITION_LOCK_TIMEOUT_MS,
-        )
-        row = ra.read_cursor(connection, org_id=resolved[0],
-                             graph_id=resolved[1])
-    except Exception as exc:  # noqa: BLE001, RUF100
-        _warn_owns_position_unmeasured(exc)
-        return False
-    finally:
-        if connection is not None:
-            # END THE READ'S TRANSACTION, then release the handle. `read_cursor`
-            # scopes the connection, so the SELECT opened one; committing here is
-            # what keeps a parked handle from sitting INTRANS with an
-            # AccessShareLock between writes (#9558's lock-leak rule), and the
-            # close is a RELEASE to the pool (`_PooledConnection`), not a kernel
-            # goodbye.
-            with contextlib.suppress(Exception):
-                connection.commit()
-            with contextlib.suppress(Exception):
-                connection.close()
-    # ⛔ #14582: THIS READ IS ALSO THE OBSERVATION. It is the only per-write read
-    # of the graph's cursor row on an armed deployment, so a graph with no usable
-    # row is VISIBLE here without one extra statement — and it is exactly the
-    # population `/health` could not see (`record.ok: true` over a graph whose
-    # record leg was off). No tenant identifiers are published; see
-    # :func:`armed_but_uncut`.
-    usable = row is not None and row[1] == active
-    if usable:
-        # ⛔ THE SAME READ THAT OBSERVES THE GAP OBSERVES ITS REPAIR. Without
-        # this the registry is a LATCH: a graph an operator healed would keep
-        # `/health` non-`ok` for the life of the process (see
-        # :func:`clear_uncut_graph`).
-        clear_uncut_graph(resolved[0], resolved[1])
-    else:
-        reason = "no_cursor_row" if row is None else f"mode_{row[1]}"
-        note_uncut_graph(resolved[0], resolved[1], reason=reason)
-        _warn_uncut_graph(resolved[0], resolved[1], reason=reason)
-    return usable
+
+def record_cut_over_state(*, tenant: tuple[str, str] | None = None) -> bool | None:
+    """READER probe: is this graph cut over (the record owns its positions)?
+
+    Returns ``True`` when the graph's cursor row is ``active``, ``False`` when
+    the row was read and is absent/inactive (the journal is still the live
+    record), and ``None`` when the question could not be MEASURED.
+
+    A reader must not inherit :func:`record_owns_position`'s fail-open default:
+    that function answers ``False`` on every unmeasured arm so the writer keeps
+    the journal append, but inverting that answer would treat a frozen cut-over
+    journal prefix as live. This probe reads the cursor row regardless of this
+    process's write-side ``TORTOISE_RECORD_ALLOCATE`` flag and leaves the
+    unknown to the caller.
+    """
+    return _measure_record_cut_over(
+        tenant=tenant, durable=True, consult_breaker=False, observe=False,
+    )
 
 
 # ── #14582: the creation hook, and the gap it can leave ────────────────────

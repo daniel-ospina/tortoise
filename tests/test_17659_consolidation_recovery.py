@@ -1633,3 +1633,38 @@ def test_cut_over_ignores_frozen_journal_for_direct_batch(tmp_path, monkeypatch)
             params={"a": a, "b": b},
         ).result_set
         assert rows and rows[0][0] is None
+
+
+@pytest.mark.parametrize("unmeasured", ["unarmed", "connect"])
+def test_cut_over_reader_fails_closed_when_unmeasured(tmp_path, monkeypatch, unmeasured):
+    from tortoise import record_writer
+    from tortoise.projection import _replay_write_scope
+
+    with _open(tmp_path) as sdk:
+        a, b = _seed(sdk, "addresses")
+        sdk.link_entities("addresses", a, b, batch_id="pre-cutover-batch")
+        tenant = _enable_pg(sdk, monkeypatch, allocate=True)
+        with sdk._scoped_pg_record(tenant[0]) as (conn, cur):
+            cur.execute(
+                "UPDATE public.relation SET batch_id=NULL "
+                "WHERE rel_type='IMPL' AND src_key=%s AND tgt_key=%s", (a, b))
+            conn.commit()
+        with _replay_write_scope():
+            sdk._get_proj().g.query(
+                "MATCH (:Object {id:$a})-[r:IMPL]->(:Object {id:$b}) SET r.batch_id = NULL",
+                params={"a": a, "b": b},
+            )
+        if unmeasured == "unarmed":
+            monkeypatch.delenv("TORTOISE_RECORD_ALLOCATE", raising=False)
+        else:
+            def unreachable(_dsn):
+                raise RuntimeError("record database unreachable")
+
+            monkeypatch.setattr(record_writer, "_default_connect", unreachable)
+        assert sdk._journal_is_live_record() is False
+        if unmeasured == "unarmed":
+            # With the record reachable the frozen batch is not consulted;
+            # with it unreachable the fallback read raises rather than falling
+            # back to the frozen journal prefix.
+            assert sdk._direct_edge_creation_batch(
+                sdk._get_proj(), "Object", "Object", "IMPL", a, b) is None
