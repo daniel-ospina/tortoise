@@ -6534,6 +6534,114 @@ class CollisionPreflightTest(unittest.TestCase):
         _git(wt, *allow, "update", "--init", "--recursive")
         return wt, wt / "dep", wt / "dep" / "inner", scan
 
+    def test_targeted_merge_checks_flagged_files_without_changing_flags(self):
+        wt, dep, inner, scan = self._nested_submodule_scan()
+        for checkout in (wt, dep, inner):
+            target = checkout / "seed.txt"
+            original = target.read_bytes()
+            for flag in ("assume-unchanged", "skip-worktree"):
+                with self.subTest(checkout=checkout.relative_to(wt), flag=flag):
+                    _git(checkout, "update-index", "--" + flag, target.name)
+                    cmd = ["git", "ls-files", "-v", "-z"]
+                    before = subprocess.check_output(cmd, cwd=checkout)
+                    scan(0)
+                    target.write_bytes(b"hidden work")
+                    scan(1)
+                    target.unlink()
+                    scan(0 if flag == "skip-worktree" else 1)
+                    target.write_bytes(original)
+                    self.assertEqual(subprocess.check_output(cmd, cwd=checkout), before)
+                    _git(checkout, "update-index", "--no-" + flag, target.name)
+
+    def test_targeted_merge_verifies_flagged_types_modes_and_link_targets(self):
+        (self.repo / "link").symlink_to("seed.txt")
+        _git(self.repo, "add", "link")
+        _git(self.repo, "commit", "-qm", "add symlink")
+        wt, _, _, scan = self._targeted_merge_scan()
+        _git(wt, "update-index", "--assume-unchanged", "link", "seed.txt")
+        scan(0)
+        link = wt / "link"
+        link.unlink()
+        link.symlink_to("other")
+        scan(1)
+        link.unlink()
+        link.write_text("seed.txt")
+        scan(1)
+        link.unlink()
+        link.symlink_to("seed.txt")
+        _git(wt, "config", "core.filemode", "true")
+        (wt / "seed.txt").chmod(0o755)
+        scan(1)
+        _git(wt, "config", "core.filemode", "false")
+        scan(0)
+
+    def test_targeted_merge_requires_complete_flags_and_blob_reads(self):
+        cp = _tool_module()
+        wt, _, _, scan = self._targeted_merge_scan()
+        _git(wt, "update-index", "--assume-unchanged", "seed.txt")
+        run = cp._run
+
+        def fail_read(cmd, cwd, *args, **kwargs):
+            if cwd == str(wt) and command in cmd:
+                return failure
+            return run(cmd, cwd, *args, **kwargs)
+
+        scan(0)
+        for command, failure in (
+            ("-v", (1, "", "failed", False)),
+            ("-v", (0, "", "", False)),
+            ("-v", (0, "h seed.txt", "", False)),
+            ("-v", (0, "? seed.txt\0", "", False)),
+            ("hash-object", (1, "", "failed", False)),
+        ):
+            with (
+                self.subTest(command=command, failure=failure),
+                mock.patch.object(cp, "_run", fail_read),
+            ):
+                scan(1)
+
+    def test_targeted_merge_rechecks_child_admin_identity(self):
+        cp = _tool_module()
+        wt, dep, inner, scan = self._nested_submodule_scan()
+        inspect = cp.StaleHolder._inspect_tree
+
+        def replace_admin(stale, path, real, directory, *args, **kwargs):
+            result = inspect(stale, path, real, directory, *args, **kwargs)
+            if path == str(checkout) and result is None:
+                saved = Path(directory).rename(self.tmp / ("saved-" + checkout.name))
+                shutil.copytree(saved, directory)
+            return result
+
+        for checkout in (dep, inner):
+            with self.subTest(checkout=checkout.relative_to(wt)):
+                scan(0)
+                with mock.patch.object(cp.StaleHolder, "_inspect_tree", replace_admin):
+                    scan(1)
+
+    def test_targeted_merge_distinguishes_trace_and_status_warnings(self):
+        cp = _tool_module()
+        wt, _, _, scan = self._targeted_merge_scan()
+        for key in ("GIT_TRACE", "GIT_TRACE_PERFORMANCE", "GIT_TRACE2"):
+            with self.subTest(trace=key), mock.patch.dict(os.environ, {key: "1"}):
+                scan(0)
+        _git(wt, "config", "core.fsyncObjectFiles", "true")
+        scan(0)
+        run = cp._run
+
+        def warn(cmd, cwd, *args, **kwargs):
+            rc, out, err, timeout = run(cmd, cwd, *args, **kwargs)
+            if cwd == str(wt) and "status" in cmd:
+                err += warning + "\n"
+            return rc, out, err, timeout
+
+        for warning in (
+            "warning: Permission denied",
+            "avertissement: Accès refusé",
+            "警告: 权限不足",
+        ):
+            with self.subTest(warning=warning), mock.patch.object(cp, "_run", warn):
+                scan(1)
+
     def test_targeted_merge_blocks_hidden_nested_submodule_work(self):
         _, dep, inner, scan = self._nested_submodule_scan()
         for key, value in (("submodule.inner.ignore", "dirty"), ("diff.ignoreSubmodules", "all")):
@@ -6931,17 +7039,18 @@ class CollisionPreflightTest(unittest.TestCase):
         """Keep Git's clean response fixed while the on-disk registration changes."""
         cp = _tool_module()
         stale = cp.StaleHolder("git", str(self.repo), ISSUE, 10, [])
-        registration = [
-            (rc, f"{common}\n" if output is None else output, "", False),
-            (0, f"{wt}\n{common}\n{admin}\n", "", False),
-        ]
+
+        def clean_checkout(cmd, *args, **kwargs):
+            if "--show-toplevel" in cmd:
+                return 0, f"{wt}\n{common}\n{admin}\n", "", False
+            if "--git-common-dir" in cmd:
+                return rc, f"{common}\n" if output is None else output, "", False
+            self.assertTrue({"status", "ls-files"}.intersection(cmd), cmd)
+            return 0, "", "", False
+
         with (
             mock.patch.object(cp.StaleHolder, "_process_cwds", return_value=([], "")),
-            mock.patch.object(
-                cp,
-                "_run",
-                side_effect=[*registration, (0, "", "", False), (0, "", "", False), *registration],
-            ),
+            mock.patch.object(cp, "_run", clean_checkout),
         ):
             live, _, unreadable = stale._owner(str(wt))
             return live, unreadable

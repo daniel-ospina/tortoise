@@ -1285,7 +1285,7 @@ class Surface:
 
 def _checkout_env() -> dict[str, str]:
     # Git hooks can export repository-local overrides even with an explicit --git-dir.
-    env = os.environ.copy()
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_TRACE")}
     for key in (
         "GIT_INDEX_FILE",
         "GIT_DIR",
@@ -3879,6 +3879,7 @@ class StaleHolder:
         cwd_fd = None if linux else fd
         git = [self.git_bin, f"--git-dir={bound}", f"--work-tree={real}"]
         env = _checkout_env()
+        env["GIT_OPTIONAL_LOCKS"] = "0"
 
         def read(*args: str):
             if not os.path.samestat(identity, os.lstat(directory)):
@@ -3913,7 +3914,9 @@ class StaleHolder:
         dirty = (True, "the worktree has uncommitted work", False)
         if out:
             return dirty
-        if errout.strip():
+        benign = "warning: core.fsyncObjectFiles is deprecated; use core.fsync instead"
+        errout = "\n".join(line for line in errout.splitlines() if line and line != benign)
+        if errout:
             basis = (
                 f"`git status` in the worktree emitted a warning ({_one_line(errout)}) — "
                 "uncommitted work cannot be ruled out (NOT demoted)"
@@ -3930,14 +3933,57 @@ class StaleHolder:
         rc, out, _, timed_out = read("ls-files", "--stage", "-z")
         if rc or timed_out or (out and not out.endswith("\0")):
             raise ValueError("unreadable checkout index")
-        for record in out.split("\0"):
-            if not record.startswith("160000 "):
-                continue
+        # Both listings use index order. A missing or displaced tag cannot prove a clean tree.
+        rc, tags, _, timed_out = read("ls-files", "-v", "-z")
+        if rc or timed_out or (tags and not tags.endswith("\0")):
+            raise ValueError("unreadable checkout flags")
+        filemode = None
+        for record, tagged in zip(out.split("\0")[:-1], tags.split("\0")[:-1], strict=True):
             header, _, name = record.partition("\t")
-            _, oid, stage = header.split()
+            mode, oid, stage = header.split()
+            tag, _, tagged_name = tagged.partition(" ")
+            if (
+                stage != "0"
+                or not name
+                or name != tagged_name
+                or tag not in {"H", "h", "S", "s"}
+                or os.path.isabs(name)
+                or ".." in name.split("/")
+            ):
+                raise ValueError("invalid checkout index entry")
             sub = os.path.join(real, name)
-            if stage != "0" or not name or os.path.isabs(name):
-                raise ValueError("invalid gitlink")
+            if mode != "160000":
+                if tag == "H":
+                    continue
+                try:
+                    info = os.lstat(sub)
+                except FileNotFoundError:
+                    if tag == "S":
+                        continue
+                    return dirty
+                if mode == "120000" and stat.S_ISLNK(info.st_mode):
+                    data = os.fsencode(os.readlink(sub))
+                    digest = hashlib.sha256 if len(oid) == 64 else hashlib.sha1
+                    actual = digest(b"blob %d\0" % len(data) + data).hexdigest()
+                elif mode in {"100644", "100755"} and stat.S_ISREG(info.st_mode):
+                    if filemode is None:
+                        rc, value, _, timed_out = read(
+                            "config", "--bool", "--default", "true", "core.filemode"
+                        )
+                        if rc or timed_out or value.strip() not in {"true", "false"}:
+                            raise ValueError("unreadable core.filemode")
+                        filemode = value.strip() == "true"
+                    if filemode and bool(info.st_mode & stat.S_IXUSR) != (mode == "100755"):
+                        return dirty
+                    rc, blob, _, timed_out = read("hash-object", "--", sub)
+                    if rc or timed_out:
+                        raise ValueError("unreadable flagged file")
+                    actual = blob.removesuffix("\n")
+                else:
+                    return dirty
+                if actual != oid:
+                    return dirty
+                continue
             resolved = os.path.realpath(sub)
             if resolved != sub or resolved == real or os.path.commonpath((real, resolved)) != real:
                 raise ValueError("gitlink outside checkout")
@@ -3949,10 +3995,13 @@ class StaleHolder:
             flags = os.O_RDONLY | os.O_DIRECTORY | getattr(os, "O_NOFOLLOW", 0)
             sfd = os.open(child, flags)
             try:
+                s_identity = os.fstat(sfd)
                 result = self._inspect_tree(sub, resolved, child, sfd, visited, gitlink=oid)
                 if result is not None:
                     return result
-                if self._submodule_gitdir(sub) != child:
+                if self._submodule_gitdir(sub) != child or not os.path.samestat(
+                    s_identity, os.lstat(child)
+                ):
                     raise ValueError("submodule registration changed")
             finally:
                 os.close(sfd)
