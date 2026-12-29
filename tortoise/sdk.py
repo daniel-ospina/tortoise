@@ -50445,9 +50445,9 @@ class TortoiseSDK:
             retrieve_claim_candidates,
         )
         from tortoise.entity_resolver import (
-            _is_stale_canonical_name,
-            _stored_or_name_fold,
+            _pre_17487_fold,
             normalize_entity_name,
+            stored_canonical_lookup_key,
         )
         from tortoise.ids import normalize_tag_name, now_iso
 
@@ -51682,6 +51682,7 @@ class TortoiseSDK:
             parsed_entities: list[dict[str, Any]] = []
             spellings_by_label: dict[str, set[str]] = {}
             folded_by_label: dict[str, set[str]] = {}
+            legacy_by_label: dict[str, set[str]] = {}
             _bundle_gate_cache: list = []
             for ent_idx, item in enumerate(entity_items[: last_entity_ref_idx + 1]):
                 if not isinstance(item, dict):
@@ -51729,6 +51730,9 @@ class TortoiseSDK:
                 if folded:
                     sp_set.add(folded)
                     folded_by_label.setdefault(ent_label, set()).add(folded)
+                    legacy = _pre_17487_fold(name)
+                    if legacy and legacy != folded:
+                        legacy_by_label.setdefault(ent_label, set()).add(legacy)
                 parsed_entities.append({
                     "idx": ent_idx,
                     "ref": ref,
@@ -51792,11 +51796,13 @@ class TortoiseSDK:
                 if not sp_list:
                     continue
                 fd_list = sorted(folded_by_label.get(ent_label, ()))
+                lg_list = sorted(legacy_by_label.get(ent_label, ()))
                 if ent_label == "Object":
                     raw_ent_rows = proj.g.ro_query(
                         "MATCH (n:Object) "
                         "WHERE (n.name IN $spellings "
                         "       OR n.canonical_name IN $spellings "
+                        "       OR n.canonical_name IN $legacy "
                         "       OR (typeof(n.aliases) = 'List' AND any(a IN n.aliases WHERE a IN $folded))) "
                         "  AND (n.status IS NULL OR (n.status <> 'archived' AND n.status <> 'deprecated' AND n.status <> 'outdated' AND n.status <> 'retracted' AND n.status <> 'superseded')) "
                         "  AND coalesce(n.outdated, false) = false "
@@ -51804,13 +51810,14 @@ class TortoiseSDK:
                         "  AND coalesce(n.pipelineSlot, '') <> 'terminal' "
                         "RETURN ID(n), n.id, n.name, n.canonical_name, n.aliases, n.resolved_from, "
                         "n.aliasSources",
-                        params={"spellings": sp_list, "folded": fd_list},
+                        params={"spellings": sp_list, "folded": fd_list, "legacy": lg_list},
                     ).result_set
                 else:
                     raw_ent_rows = proj.g.ro_query(
                         "MATCH (n:Subject) "
                         "WHERE (n.name IN $spellings "
                         "       OR n.canonical_name IN $spellings "
+                        "       OR n.canonical_name IN $legacy "
                         "       OR (typeof(n.aliases) = 'List' AND any(a IN n.aliases WHERE a IN $folded))) "
                         "  AND (n.status IS NULL OR (n.status <> 'archived' AND n.status <> 'deprecated' AND n.status <> 'outdated' AND n.status <> 'retracted' AND n.status <> 'superseded')) "
                         "  AND coalesce(n.outdated, false) = false "
@@ -51818,7 +51825,7 @@ class TortoiseSDK:
                         "  AND coalesce(n.pipelineSlot, '') <> 'terminal' "
                         "RETURN ID(n), n.id, n.name, n.canonical_name, n.aliases, n.resolved_from, "
                         "n.aliasSources",
-                        params={"spellings": sp_list, "folded": fd_list},
+                        params={"spellings": sp_list, "folded": fd_list, "legacy": lg_list},
                     ).result_set
 
                 if _scope_vis is not None:
@@ -51944,13 +51951,9 @@ class TortoiseSDK:
                         )
                         if isinstance(cname, str) and cname:
                             by_name.setdefault(cname, set()).add(tok)
-                        if isinstance(ccanon, str) and ccanon:
-                            # Adoption also accepts the exact key when folding it again
-                            # would drop an article (e.g. "a hammer" from "a-hammer").
-                            canon_key = _stored_or_name_fold(cname, ccanon)
+                        canon_key = stored_canonical_lookup_key(cname, ccanon)
+                        if canon_key:
                             by_canon.setdefault(canon_key, set()).add(tok)
-                            if ccanon != canon_key and not _is_stale_canonical_name(cname, ccanon):
-                                by_canon.setdefault(ccanon, set()).add(tok)
                         if isinstance(caliases, (list, tuple)):
                             for _a in caliases:
                                 if isinstance(_a, str):
@@ -51993,13 +51996,9 @@ class TortoiseSDK:
                                 ent_phys_lookup_tok.setdefault(tok, _next_ltok)
                             if isinstance(cname, str) and cname:
                                 by_name.setdefault(cname, set()).add(tok)
-                            if isinstance(ccanon, str) and ccanon:
-                                canon_key = _stored_or_name_fold(cname, ccanon)
+                            canon_key = stored_canonical_lookup_key(cname, ccanon)
+                            if canon_key:
                                 by_canon.setdefault(canon_key, set()).add(tok)
-                                if ccanon != canon_key and not _is_stale_canonical_name(
-                                    cname, ccanon
-                                ):
-                                    by_canon.setdefault(ccanon, set()).add(tok)
                             if isinstance(caliases, (list, tuple)):
                                 for _a in caliases:
                                     if isinstance(_a, str):
@@ -52014,13 +52013,9 @@ class TortoiseSDK:
                             )
                             if isinstance(cname, str) and cname:
                                 by_name.setdefault(cname, set()).add(tok)
-                            if isinstance(ccanon, str) and ccanon:
-                                canon_key = _stored_or_name_fold(cname, ccanon)
+                            canon_key = stored_canonical_lookup_key(cname, ccanon)
+                            if canon_key:
                                 by_canon.setdefault(canon_key, set()).add(tok)
-                                if ccanon != canon_key and not _is_stale_canonical_name(
-                                    cname, ccanon
-                                ):
-                                    by_canon.setdefault(ccanon, set()).add(tok)
                             if isinstance(caliases, (list, tuple)):
                                 for _a in caliases:
                                     if isinstance(_a, str):
@@ -52075,9 +52070,9 @@ class TortoiseSDK:
 
                 holders: set[tuple[str, str]] = set()
                 holders.update(by_name.get(name, ()))
+                holders.update(by_canon.get(name, ()))
                 if folded:
                     holders.update(by_name.get(folded, ()))
-                    holders.update(by_canon.get(name, ()))
                     holders.update(by_canon.get(folded, ()))
                     for _owner_phys in alias_owners.get(folded, ()):
                         _ltok = ent_phys_lookup_tok.get(_owner_phys)
@@ -52087,12 +52082,15 @@ class TortoiseSDK:
                 if len(holders) == 1:
                     hit_tok = next(iter(holders))
                     if ent_token_resolved.get(hit_tok, hit_tok)[0] == "idless":
-                        adopt_matches = hit_tok in by_name.get(name, ()) or (
-                            bool(folded)
-                            and (
-                                hit_tok in by_name.get(folded, ())
-                                or hit_tok in by_canon.get(name, ())
-                                or hit_tok in by_canon.get(folded, ())
+                        adopt_matches = (
+                            hit_tok in by_name.get(name, ())
+                            or hit_tok in by_canon.get(name, ())
+                            or (
+                                bool(folded)
+                                and (
+                                    hit_tok in by_name.get(folded, ())
+                                    or hit_tok in by_canon.get(folded, ())
+                                )
                             )
                         )
                         if not adopt_matches:

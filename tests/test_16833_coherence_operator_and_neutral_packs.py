@@ -4738,45 +4738,104 @@ def test_r14f3_resolved_from_cycles_match_writer_pass2_endpoint(sdk_factory):
         sdk_pair.close()
 
 
-@pytest.mark.parametrize(
-    "canonical, declared",
-    [
+def _canonical_connection_cases():
+    for canonical, declared in [
         ("hammer", "hammer"),
-        ("HAMMER", "hammer"),
-        ("Hammer", "hammer"),
-        ("the hammer", "hammer"),
-        ("A-Hammer", "a hammer"),
-        ("a-hammer", "a hammer"),
-        ("the-hammer", "the hammer"),
         ("a hammer", "a-hammer"),
         ("the hammer", "the-hammer"),
         ("an hammer", "AN-HAMMER"),
         ("a hammer", "A.Hammer"),
         ("a hammer", "A/Hammer"),
         ("a hammer", "A—Hammer"),
+        ("A-Hammer", "A-Hammer"),  # Literal spelling differs from its fold.
+    ]:
+        yield canonical, declared, "Tooling", True
+        yield canonical, declared, "other name", True
+        if declared != "hammer":
+            yield canonical, declared, "hammer", True
+    for canonical, declared in [
+        ("HAMMER", "hammer"),
+        ("Hammer", "hammer"),
+        ("the hammer", "hammer"),
+        ("A-Hammer", "a hammer"),
+        ("a-hammer", "a hammer"),
+        ("the-hammer", "the hammer"),
+    ]:
+        yield canonical, declared, "Tooling", False
+        yield canonical, declared, "other name", False
+
+
+def _seed_canonical_holder(g, holder, name, canonical, aliases, label):
+    props = {"name": name, "canonical_name": canonical, "aliases": aliases}
+    if holder != "idless":
+        props["id"] = "t1"
+    if holder == "resolved_from":
+        props["resolved_from"] = "survivor"
+        g.query(f"CREATE (:{label} {{id:'survivor', name:'Live', canonical_name:'live'}})")
+    g.query(f"CREATE (n:{label}) SET n = $props", params={"props": props})
+
+
+@pytest.mark.parametrize("holder", ["idless", "registered", "resolved_from"])
+@pytest.mark.parametrize("aliases", [[], ["hammer"]], ids=["no-alias", "alias"])
+@pytest.mark.parametrize(
+    "canonical, declared, second_name, direct", list(_canonical_connection_cases())
+)
+def test_stored_canonical_fold_bundle_connections(
+    sdk_factory, holder, aliases, canonical, declared, second_name, direct
+):
+    # An alias alone can resolve a registered ID but cannot adopt an id-less row.
+    reused = direct or (bool(aliases) and holder != "idless")
+    if second_name == "hammer":
+        conflict = bool(aliases)
+    else:
+        conflict = second_name == ("Tooling" if reused else "other name")
+    _check_canonical_connections(
+        sdk_factory, holder, "Tooling", canonical, aliases, declared, second_name, conflict
+    )
+
+
+@pytest.mark.parametrize("holder", ["idless", "registered", "resolved_from"])
+@pytest.mark.parametrize("label", ["Object", "Subject"])
+@pytest.mark.parametrize(
+    "declared, second_name, conflict",
+    [
+        ("c++", "the C++", True),
+        # A fresh mint under "the C++" cannot match "c++" by literal name.
+        ("the C++", "c++", True),
+        ("c", "C++", False),
     ],
 )
-@pytest.mark.parametrize("second_name", ["other name", "Tooling"])
-def test_stored_canonical_fold_bundle_connections(sdk_factory, canonical, declared, second_name):
+def test_stale_canonical_key_bundle_connections(
+    sdk_factory, holder, label, declared, second_name, conflict
+):
+    _check_canonical_connections(
+        sdk_factory, holder, "C++", "c", [], declared, second_name, conflict, label
+    )
+
+
+def _check_canonical_connections(
+    sdk_factory, holder, stored, canonical, aliases, declared, second_name, conflict, label="Object"
+):
     from tortoise.exceptions import BundleValidationError
 
     sdk = sdk_factory()
     try:
-        sdk._get_proj().g.query(
-            "CREATE (:Object {name:'Tooling', aliases:['hammer'], canonical_name:$canonical})",
-            params={"canonical": canonical},
-        )
+        _seed_canonical_holder(sdk._get_proj().g, holder, stored, canonical, aliases, label)
         bundle = _r13_entity_conflict_bundle(
             [
-                {"ref": "b", "type": "object", "name": declared, "canonical_name": "other name"},
-                {"ref": "c", "type": "object", "name": second_name},
+                {
+                    "ref": "b",
+                    "type": label.lower(),
+                    "name": declared,
+                    "canonical_name": "other name",
+                },
+                {"ref": "c", "type": label.lower(), "name": second_name},
             ],
             to_a="b",
             to_b="c",
         )
-        # Adoption retains the stored name, so only Tooling repeats the first endpoint.
         violations = sdk._validate_bundle(bundle)
-        if second_name == "Tooling":
+        if conflict:
             assert any("conflicting duplicates" in v["message"] for v in violations), violations
             with pytest.raises(BundleValidationError):
                 sdk._ingest(bundle)
@@ -4784,50 +4843,6 @@ def test_stored_canonical_fold_bundle_connections(sdk_factory, canonical, declar
         assert violations == []
         result = sdk._ingest(bundle)
         assert (result["created"]["connections"], result["deduped"]["connections"]) == (2, 0)
-    finally:
-        sdk.close()
-
-
-def test_stale_idless_canonical_key_keeps_bundle_connections_distinct(sdk_factory):
-    sdk = sdk_factory()
-    try:
-        sdk._get_proj().g.query("CREATE (:Object {name:'C++', canonical_name:'c'})")
-        bundle = _r13_entity_conflict_bundle(
-            [
-                {"ref": "b", "type": "object", "name": "c"},
-                {"ref": "c", "type": "object", "name": "C++"},
-            ],
-            to_a="b",
-            to_b="c",
-        )
-        assert sdk._validate_bundle(bundle) == []
-        result = sdk._ingest(bundle)
-        assert (result["created"]["connections"], result["deduped"]["connections"]) == (2, 0)
-    finally:
-        sdk.close()
-
-
-def test_registered_stored_canonical_exact_key_rejects_collapsed_bundle(sdk_factory):
-    from tortoise.exceptions import BundleValidationError
-
-    sdk = sdk_factory()
-    try:
-        sdk._get_proj().g.query(
-            "CREATE (:Object {id:'t1', name:'Tooling', aliases:['hammer'], "
-            "canonical_name:'a hammer'})"
-        )
-        bundle = _r13_entity_conflict_bundle(
-            [
-                {"ref": "b", "type": "object", "name": "a-hammer", "canonical_name": "other name"},
-                {"ref": "c", "type": "object", "name": "Tooling"},
-            ],
-            to_a="b",
-            to_b="c",
-        )
-        violations = sdk._validate_bundle(bundle)
-        assert any("conflicting duplicates" in v["message"] for v in violations), violations
-        with pytest.raises(BundleValidationError):
-            sdk._ingest(bundle)
     finally:
         sdk.close()
 

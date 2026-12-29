@@ -64,6 +64,7 @@ from tortoise.entity_resolver import (
     _pre_17487_fold,
     _stored_or_name_fold,
     normalize_entity_name,
+    stored_canonical_lookup_key,
 )
 from tortoise.live import _terminal_excluded
 
@@ -318,19 +319,11 @@ def _adopt_idless_holder(g, label: str, name: str, node_id: str, *, name_props: 
     if len(matches) != 1:
         raise AmbiguousEntityName(label, name, ["<id-less>"])
     iid, stored_name, canonical, _ = matches[0]
-    # Bundle validation folds stored canonical keys, but indexes display names
-    # literally. A matching alias alone still only counts for ambiguity.
-    name_match = stored_name == name or (folded and stored_name == folded)
-    # Keep exact non-stale keys too: folding "a-hammer" twice loses the article.
-    canonical_match = (
-        isinstance(canonical, str)
-        and canonical
-        and (
-            (folded and _stored_or_name_fold(stored_name, canonical) in (name, folded))
-            or (
-                canonical in (name, folded) and not _is_stale_canonical_name(stored_name, canonical)
-            )
-        )
+    # An alias counts for ambiguity but cannot by itself adopt an id-less row.
+    name_match = stored_name == name or (bool(folded) and stored_name == folded)
+    canon_key = stored_canonical_lookup_key(stored_name, canonical)
+    canonical_match = bool(canon_key) and (
+        canon_key == name or (bool(folded) and canon_key == folded)
     )
     if not (name_match or canonical_match):
         return

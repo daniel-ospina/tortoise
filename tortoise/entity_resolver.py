@@ -411,6 +411,15 @@ def _is_stale_canonical_name(name: object, canonical: object) -> bool:
     return canon == _pre_17487_fold(name)
 
 
+def stored_canonical_lookup_key(stored_name: object, canonical: object) -> str | None:
+    """Single canonical_name lookup key matching writer Cypher lookup + filter."""
+    if not (isinstance(canonical, str) and canonical):
+        return None
+    if _is_stale_canonical_name(stored_name, canonical):
+        return normalize_entity_name(stored_name) or None
+    return canonical
+
+
 def _stored_or_name_fold(name: object, canonical: object) -> str:
     """Comparison key for a stored ``:Object``/``:Subject`` row (#17487).
 

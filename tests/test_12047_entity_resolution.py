@@ -176,6 +176,39 @@ class TestNormalizeEntityName:
             "MATCH (o:Object {name:$stored}) RETURN o.id", params={"stored": stored}
         ).result_set == [[adopted]]
 
+    @pytest.mark.parametrize("aliases", [[], ["hammer"]])
+    @pytest.mark.parametrize(
+        "canonical, declared, adopted",
+        [
+            ("hammer", "hammer", True),
+            ("a hammer", "a-hammer", True),
+            ("the hammer", "the-hammer", True),
+            ("an hammer", "AN-HAMMER", True),
+            ("a hammer", "A.Hammer", True),
+            ("a hammer", "A/Hammer", True),
+            ("a hammer", "A—Hammer", True),
+            ("HAMMER", "hammer", False),
+            ("Hammer", "hammer", False),
+            ("the hammer", "hammer", False),
+            ("A-Hammer", "a hammer", False),
+            ("a-hammer", "a hammer", False),
+            ("the-hammer", "the hammer", False),
+        ],
+    )
+    def test_idless_canonical_lookup(self, sdk_factory, aliases, canonical, declared, adopted):
+        sdk = sdk_factory()
+        g = sdk._get_proj().g
+        g.query(
+            "CREATE (:Object {name:'Tooling', aliases:$aliases, canonical_name:$canonical})",
+            params={"aliases": aliases, "canonical": canonical},
+        )
+        entity_id = sdk._create_object(declared, "other", canonical_name="other name")["id"]
+        rows = g.query(
+            "MATCH (o:Object {id:$id}) RETURN o.name, o.canonical_name",
+            params={"id": entity_id},
+        ).result_set
+        assert rows == ([["Tooling", canonical]] if adopted else [[declared, "other name"]])
+
     def test_an_idless_legacy_row_is_adopted_by_a_variant_of_its_current_fold(
             self, sdk_factory):
         """#17487: adopting a legacy id-less row must find it via the legacy arm.
