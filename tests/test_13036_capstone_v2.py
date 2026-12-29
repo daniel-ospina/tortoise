@@ -391,7 +391,7 @@ def test_v2_core_is_the_only_advertised_default_surface(seeded):
     assert "anyOf" not in blob and "oneOf" not in blob and "$defs" not in blob
     # Deferred tools are discoverable and zero-upfront; ?toolsets= loads them.
     status, disc = door.call("tortoise_discover_tools", {})
-    assert status == 200 and disc["count"] == 25
+    assert status == 200 and disc["count"] == 26
     _, decide = door.call("tortoise_discover_tools", {"domain": "decide"})
     assert decide["count"] == 5 and all(t["toolset"] == "decide" for t in decide["tools"])
     profiled = {t["name"] for t in _list_tools(door._tc, "/mcp?toolsets=core,author,decide")}

@@ -2190,6 +2190,18 @@ def _coopetition_notice(proj, sets: dict[str, SetState], source: str,
     return out
 
 
+def _pairs_to_add(proj, charge: str, source_id: str, members: Iterable[str],
+                  nodes: dict[str, NodeInfo], own: set[str]) -> list[tuple[str, str]]:
+    """Use the same projection in batch validation and the membership writer."""
+    if not _priceable(nodes.get(source_id)):
+        return []
+    eligible = [m for m in members if _priceable(nodes.get(m))]
+    desired = _pairs_for_charge(charge, source_id, eligible)
+    priced = _priced_pairs_of_operator(proj, own)
+    have = {frozenset(p) for pairs in priced.values() for p in pairs}
+    return _missing_pairs(desired, have)
+
+
 def _add(sdk, proj, source_id: str, word: str, charge: str,
          resolved: list[str], candidates: list[SetState],
          sets: dict[str, SetState], unresolved: list[str]) -> dict:
@@ -2201,16 +2213,10 @@ def _add(sdk, proj, source_id: str, word: str, charge: str,
                       charge=charge) if minting else candidates[0])
 
     # ── the pre-flight, over EXACTLY the pairs this write will create ──────
-    new_members = [m for m in resolved if m not in state.live]
-    nodes = read_nodes(proj, list(state.live) + new_members + [source_id])
-    priceable = [m for m in list(state.live) + new_members
-                 if _priceable(nodes.get(m))]
-    desired = ([] if not _priceable(nodes.get(source_id)) else
-               _pairs_for_charge(charge, source_id, priceable))
-    priced = _priced_pairs_of_operator(proj, state.inventory)
-    have = {frozenset(p) for pairs in priced.values() for p in pairs}
+    members = list(dict.fromkeys([*state.live, *resolved]))
+    nodes = read_nodes(proj, [*members, source_id])
     own = set(state.inventory)
-    missing_pairs = _missing_pairs(desired, have)
+    missing_pairs = _pairs_to_add(proj, charge, source_id, members, nodes, own)
     for pair in missing_pairs:
         refusal = _pair_refusal(
             sdk, proj, pair, charge, own, sets, word=word, nodes=nodes)

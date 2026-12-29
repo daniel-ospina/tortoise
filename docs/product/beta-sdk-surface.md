@@ -94,7 +94,7 @@ person managing their own account).
 | 10 | `belief_timeline` | Dated chain of concluded decisions about a topic | `tortoise_read_tool` | agent |
 | 11 | `poll_events` | Read the event log since a cursor | — (SDK-only) | agent, builder |
 | 12 | `create_entity` | Add one node (point, subject, object, event, document, source) | `tortoise_admin_tool` | agent, builder |
-| 13 | `write_knowledge_batch` | Write interconnected things atomically | — (SDK-only) | builder |
+| 13 | `write_knowledge_batch` | Write interconnected things atomically | `author.commit_subgraph` via `tortoise_write_tool` | builder + agent |
 | 14 | `register_source` | Declare a source exists (URL is identity) | `tortoise_write_tool` | agent, builder |
 | 15 | `ingest_knowledge` | Extract knowledge from text, URL, file, or session | `tortoise_ingest` | agent, builder |
 | 16 | `manage_source_trust` | Set how reliable a source is | `tortoise_admin_tool` | agent |
@@ -147,7 +147,7 @@ switches it retires were not target tools — #15195 (2026-12-07) added the choi
 of the two latter doors has an SDK twin at all (each is served by a private seam — `_choice_set_write`
 and `_rank_options` — so no public method is minted), so both are declared in the MCP-only table
 below. The **served** surface moved the other way **at the #3540 ruling**, **82 → 81**; at this head
-at the v2 clean break it is **8 live core tools + 25 deferred tools across 4 toolsets and 0 retired-forward shims** (`config/surface-manifest.yml` pins `tools: 8`, `retired: 0`).
+at the v2 clean break it is **8 live core tools + 26 deferred tools across 4 toolsets and 0 retired-forward shims** (`config/surface-manifest.yml` pins `tools: 8`, `retired: 0`).
 
 > **Every name here is a target, not a description of today.** Only **four** of the 40 exist in the
 > current SDK (`create_entity`, `get_entity`, `approve_merge`, `close`). The MCP column names the *target* tool. None of the **29** target tools exists verbatim — every registered MCP tool carries a `tortoise_` prefix — and only **6** (`create_entity`, `get_entity`, `approve_merge`, `graph_set_recording`, `manage_sources`, `choices` ← `tortoise_choices`) have a prefixed equivalent. The other **23** have neither — no target name matches a served name verbatim.

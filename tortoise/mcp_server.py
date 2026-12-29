@@ -7915,9 +7915,12 @@ def main():
     # once they are in — otherwise their edits between start and the first health
     # call would be absorbed silently, the #9494 window in miniature.
     _code_freshness.observe(deep=True)
+    from tortoise.transport import _stdio_transport
+    token = _stdio_transport.set(True)
     try:
         mcp.run(transport="stdio")
     finally:
+        _stdio_transport.reset(token)
         # #2203: deterministic teardown when the stdio session ends (client
         # disconnect / stdin EOF / abnormal session end) — close every
         # embedded server THIS main() opened NOW instead of relying on

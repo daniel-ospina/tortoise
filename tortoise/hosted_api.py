@@ -6707,6 +6707,10 @@ _LIVENESS_TASK_ATTRS = (
     "_memory_consolidation_sweep_task",
     # #17428: the periodic FalkorDB telemetry stream trim/expiry sweep.
     "_telemetry_stream_sweep_task",
+    # #17544 (AD6c): the periodic stale-first persisted dirty-root recovery
+    # sweep. Its loss is silent by construction: nothing else triggers a dream
+    # for a tenant whose dirty roots survived a restart/deploy.
+    "_dream_recovery_sweep_task",
 )
 
 
@@ -6728,6 +6732,15 @@ def _start_liveness(app) -> None:
     wedge, and holding the ceiling off for it means hanging indefinitely.
     """
     loop = asyncio.get_running_loop()
+    # #17544 (AD6c): the write-triggered dream enqueue marshals onto THIS loop
+    # (the dream queue is loop-owned) and the hosted MCP lane's SDKs reach the
+    # same seam through the fallback hook.
+    global _DREAM_ENQUEUE_LOOP
+    _DREAM_ENQUEUE_LOOP = loop
+    with suppress(Exception):
+        from tortoise import sdk as _sdk_mod
+        _sdk_mod._set_write_refresh_hosted_fallback(
+            _hosted_write_refresh_fallback)
     # A previous lifespan of the SAME app instance (in-process restart,
     # TestClient reuse) may have failed before its shutdown half ran, leaving an
     # armed watchdog and live tasks behind. Disarm them first: an orphaned
@@ -6892,6 +6905,12 @@ async def _stop_liveness(app) -> None:
     stop = getattr(app.state, "_loop_watchdog_stop", None)
     if stop is not None:
         stop.set()
+    # #17544: drop the hosted write-refresh globals with the loop they name.
+    global _DREAM_ENQUEUE_LOOP
+    _DREAM_ENQUEUE_LOOP = None
+    with contextlib.suppress(Exception):
+        from tortoise import sdk as _sdk_mod
+        _sdk_mod._set_write_refresh_hosted_fallback(None)
     # #12477: the loop-block sampler must stop with the heartbeat it watches —
     # shutdown makes the heartbeat legitimately stale, and a sampler left armed
     # would file a "blocked loop" capture for a clean drain.
@@ -8245,6 +8264,24 @@ async def _lifespan(app):
                 "telemetry stream sweep not started — FalkorDB telemetry{...} "
                 "streams grow unbounded in this process: %s", exc, exc_info=True)
 
+        # ── #17544 (AD6c): the periodic stale-first dirty-root recovery sweep.
+        # Its OWN try so a bad config disables only this sweep. Armed as a
+        # background task that sleeps first (#2953 — never delay the bind).
+        try:
+            _recovery_interval = _dream_recovery_interval_s()
+            _logger.info(
+                "dream recovery sweep armed: interval=%ss max_graphs=%s "
+                "enabled=%s", _recovery_interval,
+                _dream_recovery_max_graphs(), _dream_recovery_enabled())
+            app.state._dream_recovery_sweep_task = \
+                asyncio.get_event_loop().create_task(
+                    _dream_recovery_sweep_loop(_recovery_interval))
+        except Exception as exc:
+            _logger.error(
+                "dream recovery sweep not started — persisted dirty roots "
+                "from before a restart stay stale until their tenant writes "
+                "again: %s", exc, exc_info=True)
+
         # ── #16575: mount runtime-registered analytic-feed routers once per app.
         from tortoise.connectors.analytic_base import mount_analytic_routers
         mount_analytic_routers(app)
@@ -8566,7 +8603,12 @@ _DREAM_DRAIN_GRAPHS: dict[str, str | None] = {}
 _DREAM_FULL_BUCKETS: OrderedDict[str, list[float]] = OrderedDict()
 _DREAM_FULL_STORE_CAP = 10_000
 _DREAM_TASKS: dict[str, asyncio.Task] = {}
-_DREAM_DEBOUNCE_S = 0.1
+# #17544 (AD6c): the debounce window is the AD6c 100-250 ms band (clamped by
+# `_write_refresh.dream_debounce_s`), read from TORTOISE_DREAM_DEBOUNCE_MS.
+from tortoise._write_refresh import dream_debounce_s as _dream_debounce_s  # noqa: E402
+
+_DREAM_DEBOUNCE_S = _dream_debounce_s()
+_DREAM_LAST_WRITE: dict[str, float] = {}
 _DREAM_BATCH_MAX = 200
 # Evict idle tenant queues after this many seconds (security P2, #85) so
 # per-tenant queue/task dicts don't grow unboundedly across many tenants.
@@ -8869,10 +8911,143 @@ def _enqueue_dream(org_id: str, dirty_roots: list[str],
         _DREAM_DRAIN_GRAPHS[key] = (graph_namespace if graph_namespace is not None
                                     else default_graph_name)
     q = _DREAM_QUEUES.setdefault(key, asyncio.Queue())
-    for root in dirty_roots[: _DREAM_BATCH_MAX]:
+    _DREAM_LAST_WRITE[key] = asyncio.get_running_loop().time()
+    for root in dirty_roots:
         q.put_nowait(root)
     if key not in _DREAM_TASKS or _DREAM_TASKS[key].done():
         _DREAM_TASKS[key] = asyncio.create_task(_dream_worker(org_id, key))
+
+
+# ── #17544 (AD6c): the write-side refresh seam into the debounced queue ────
+# The queue (`_DREAM_QUEUES`) above is loop-owned (`asyncio.Queue` is not
+# thread-safe and `asyncio.create_task` needs a running loop in THIS thread),
+# while an SDK write runs on a worker thread. So every write door reaches the
+# queue through ONE thread-safe hand-off: `_schedule_dream_enqueue` marshals
+# the enqueue onto the loop with `call_soon_threadsafe` (non-blocking, FIFO
+# before the offloaded write's own completion callback, so a synchronous spy in
+# the same request still sees it).
+_DREAM_ENQUEUE_LOOP: asyncio.AbstractEventLoop | None = None
+
+
+def _schedule_dream_enqueue(org_id: str, roots: list[str], *,
+                            graph_namespace: str | None = None,
+                            record_tenant: tuple[str, str] | None = None,
+                            default_graph_name: str | None = None) -> bool:
+    """Hand a write's dirty roots to the loop-owned `_enqueue_dream`.
+
+    Returns True when the enqueue was scheduled. Best-effort: no running loop
+    (a sync unit call, a library user) returns False without raising — a
+    refresh must never fail a committed write.
+    """
+    if not roots:
+        return False
+    loop = _DREAM_ENQUEUE_LOOP
+    if loop is None or loop.is_closed():
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return False
+    cb = functools.partial(
+        _enqueue_dream, org_id, list(roots),
+        graph_namespace=graph_namespace,
+        record_tenant=record_tenant,
+        default_graph_name=default_graph_name,
+    )
+    try:
+        # The callback captures the graph and record tenant explicitly. An
+        # inherited MCP request context would enqueue the worker's own writes.
+        loop.call_soon_threadsafe(cb, context=contextvars.Context())
+        return True
+    except Exception:  # noqa: BLE001, RUF100 — loop closed mid-write
+        _logger.debug("dream enqueue skipped: event loop unavailable", exc_info=True)
+        return False
+
+
+def _bind_write_refresh(sdk, org: dict) -> None:
+    """#17544 (AD6c): give a request-scoped SDK the hosted dream enqueue sink.
+
+    Called by `_data_sdk` (REST write doors and anything else that opens its
+    SDK there). ``sdk._mark_dirty`` — the ONE seam every SDK write door already
+    calls — then notifies this sink with the roots the write PERSISTED, so all
+    hosted write doors (MCP, REST, SDK) enqueue through the same path and the
+    write pays zero synchronous EP latency.
+
+    The graph / record-tenant / default-graph values are resolved at NOTIFY
+    time from a copy of the request's own credential dict — the same by-value
+    carry the explicit REST enqueue used (`_dream_record_tenant`,
+    `_default_graph_name`), so a `promote_default_graph` between admission and
+    write cannot split the pass's nodes from its records.
+    """
+    if not isinstance(org, dict) or not org.get("org_id"):
+        return
+    ctx = dict(org)
+
+    def _sink(_sdk, roots, _ctx=ctx):
+        _ns = (_ctx.get("graph_namespace") if _ctx.get("graph_id") else None)
+        try:
+            _tenant = _dream_record_tenant(_ctx, _ns)
+        except Exception:  # noqa: BLE001, RUF100
+            _tenant = None
+        try:
+            _default_graph = _default_graph_name(_ctx)
+        except Exception:  # noqa: BLE001, RUF100
+            _default_graph = None
+        _schedule_dream_enqueue(
+            _ctx["org_id"], list(roots),
+            graph_namespace=_ns,
+            record_tenant=_tenant,
+            default_graph_name=_default_graph,
+        )
+
+    try:
+        sdk._bind_write_refresh_sink(_sink)
+    except Exception:  # noqa: BLE001, RUF100
+        _logger.debug("could not bind the write refresh sink", exc_info=True)
+
+
+def _hosted_write_refresh_fallback(sdk, roots) -> bool:
+    """#17544: hosted MCP-lane enqueue seam for `mcp_auth`-built SDKs.
+
+    `mcp_auth._get_org_sdk` builds `TortoiseSDK` directly (not through
+    `_data_sdk`), so this fallback derives the enqueue context from the MCP
+    request's own ContextVars (set by the same middleware that admitted the
+    credential). Returns True only when an enqueue was actually scheduled;
+    False (no hosted request context) lets the SDK use its own local-stdio rule.
+    """
+    if not roots:
+        return False
+    _ma = sys.modules.get("tortoise.mcp_auth")
+    if _ma is None:
+        return False
+    try:
+        org_id = _ma._current_org_id.get()
+    except Exception:  # noqa: BLE001, RUF100
+        org_id = None
+    if not org_id:
+        return False
+    try:
+        gid = _ma._current_graph_id.get()
+        ns = _ma._current_graph_namespace.get()
+        default_gid = _ma._current_default_graph_id.get()
+    except Exception:  # noqa: BLE001, RUF100
+        gid = ns = default_gid = None
+    graph_namespace = ns if gid else None
+    org_ctx: dict = {"org_id": org_id}
+    if gid:
+        org_ctx["graph_id"] = gid
+    elif default_gid:
+        org_ctx["default_graph_id"] = default_gid
+    org_ctx["graph_namespace"] = ns
+    try:
+        tenant = _dream_record_tenant(org_ctx, graph_namespace)
+    except Exception:  # noqa: BLE001, RUF100
+        tenant = None
+    return _schedule_dream_enqueue(
+        org_id, list(roots),
+        graph_namespace=graph_namespace,
+        record_tenant=tenant,
+        default_graph_name=_default_graph_name(org_ctx),
+    )
 
 
 def _embed_metered(fn):
@@ -9532,6 +9707,263 @@ async def _webhook_retry_sweep_loop(interval: float) -> None:
         await _guarded_step("webhook retry sweep", _webhook_retry_sweep_pass)
 
 
+# ── #17544 (AD6c): the periodic stale-first persisted dirty-root recovery ──
+# The write-triggered `_dream_worker` drain only runs for roots that a WRITE
+# enqueued in THIS process. A restart/deploy drops `_DREAM_QUEUES`, so a root
+# persisted as `ep_dirty = true` before the restart has no trigger until the
+# tenant writes again — across 1 -> 10 -> 100+ workspaces that is the
+# durability indicator "0 permanently stale roots after restart". This sweep IS
+# the missing trigger: enumerate tenant graphs, cheaply read whether any
+# EPISTEMIC node carries the persisted marker, and run ONE bounded
+# `mode="stale-first"` pass on the graph (serialized per graph against the
+# write drain and `/v1/dream` by `_dream_lock`).
+_DREAM_RECOVERY_INTERVAL_DEFAULT_S = 300.0
+_DREAM_RECOVERY_MAX_GRAPHS_DEFAULT = 50
+_DREAM_RECOVERY_INFLIGHT: set[str] = set()
+_DREAM_RECOVERY_CURSOR = ""
+
+
+def _dream_recovery_interval_s() -> float:
+    raw = os.environ.get("TORTOISE_DREAM_RECOVERY_INTERVAL_S")
+    if raw is None or not str(raw).strip():
+        return _DREAM_RECOVERY_INTERVAL_DEFAULT_S
+    try:
+        return max(5.0, float(str(raw).strip()))
+    except (TypeError, ValueError):
+        return _DREAM_RECOVERY_INTERVAL_DEFAULT_S
+
+
+def _dream_recovery_max_graphs() -> int:
+    raw = os.environ.get("TORTOISE_DREAM_RECOVERY_MAX_GRAPHS")
+    if raw is None or not str(raw).strip():
+        return _DREAM_RECOVERY_MAX_GRAPHS_DEFAULT
+    try:
+        value = int(str(raw).strip())
+    except (TypeError, ValueError):
+        return _DREAM_RECOVERY_MAX_GRAPHS_DEFAULT
+    return value if value >= 1 else _DREAM_RECOVERY_MAX_GRAPHS_DEFAULT
+
+
+def _dream_recovery_enabled() -> bool:
+    raw = (os.environ.get("TORTOISE_DREAM_RECOVERY_SWEEP") or "").strip().lower()
+    return raw not in ("0", "false", "no", "off")
+
+
+def _graph_has_persisted_dirty_roots(graph) -> bool:
+    """Cheap read: does this raw graph hold any `ep_dirty = true` epistemic node?"""
+    from tortoise.live import epistemic_label_queries
+
+    for q in epistemic_label_queries(
+            "MATCH (n:{label}) WHERE n.ep_dirty = true RETURN n.id LIMIT 1"):
+        rows = graph.query(q).result_set
+        if rows:
+            return True
+    return False
+
+
+def _dream_recovery_targets() -> list[dict]:
+    """#17544: tenant graphs holding persisted dirty roots. BLOCKING.
+
+    Enumeration mirrors `_webhook_retry_targets` (the same dialect-aware
+    control-plane seam and the same existence-gated select, so an orphan
+    registry row never materializes a graph, #2251). Per existing graph the
+    gate is one lean `LIMIT 1` label read per epistemic label; only a graph
+    that answers yes becomes a target, and the pass is bounded by
+    `TORTOISE_DREAM_RECOVERY_MAX_GRAPHS`.
+    """
+    import logging
+
+    from tortoise.backup_sweep import _sweep_graph_list, enumerate_orgs
+    from tortoise.security import redact_error
+
+    _log = logging.getLogger("tortoise.api")
+    global _DREAM_RECOVERY_CURSOR
+    cap = _dream_recovery_max_graphs()
+    default_row_tenants: dict[str, tuple[str, str] | None] = {}
+
+    def _default_row_tenant(org_id: str) -> tuple[str, str] | None:
+        if org_id in default_row_tenants:
+            return default_row_tenants[org_id]
+        resolved: tuple[str, str] | None = None
+        try:
+            from tortoise.supabase_control import (
+                default_graph_id_for,
+                get_control_plane,
+                is_supabase_enabled,
+            )
+            if is_supabase_enabled():
+                gid = default_graph_id_for(get_control_plane(), org_id)
+                if gid:
+                    resolved = (org_id, gid)
+        except Exception as e:  # noqa: BLE001, RUF100
+            _log.warning(
+                "dream recovery sweep: could not name the default graph's "
+                "record tenant for %s: %s", org_id, redact_error(e))
+        default_row_tenants[org_id] = resolved
+        return resolved
+
+    data_sdk, db = _data_plane_db()
+    try:
+        try:
+            existing = set(db.list_graphs() or [])
+        except Exception as e:  # noqa: BLE001, RUF100
+            _log.warning(
+                "dream recovery sweep skipped: graph list probe failed: %s",
+                redact_error(e))
+            return []
+        source = _control_plane_source_on_worker()
+        try:
+            org_ids = enumerate_orgs(source)
+        except RuntimeError as e:
+            _log.warning(
+                "dream recovery sweep skipped: org enumeration failed: %s",
+                redact_error(e))
+            return []
+        candidates = {}
+        for org_id in org_ids:
+            if not org_id:
+                continue
+            try:
+                graphs = _sweep_graph_list(source, org_id)
+            except Exception as e:  # noqa: BLE001, RUF100
+                _log.warning(
+                    "dream recovery sweep: graph list failed for %s: %s",
+                    org_id, redact_error(e))
+                continue
+            for row in graphs:
+                name = row.get("graph_name")
+                if not row.get("_invalid") and name and name in existing:
+                    candidates[name] = (org_id, row.get("graph_id"))
+
+        # Persistent hot spots must not consume the entire budget every pass.
+        # Start after the last attempted graph, wrapping once per sweep.
+        targets = []
+        for gname in sorted(candidates, key=lambda name: (name <= _DREAM_RECOVERY_CURSOR, name)):
+            if len(targets) >= cap:
+                break
+            _DREAM_RECOVERY_CURSOR = gname
+            org_id, gid = candidates[gname]
+            try:
+                dirty = _graph_has_persisted_dirty_roots(
+                    db.select_graph(gname))
+            except Exception as e:  # noqa: BLE001, RUF100
+                _log.warning(
+                    "dream recovery sweep: dirty read failed for %s: %s",
+                    gname, redact_error(e))
+                continue
+            if not dirty:
+                continue
+            if gid and gid != "default":
+                tenant = _resolve_record_tenant(
+                    {"org_id": org_id, "graph_id": gid})
+            elif gid == "default":
+                tenant = _default_row_tenant(org_id)
+            else:
+                tenant = None
+            targets.append({
+                "org_id": org_id,
+                "graph_name": gname,
+                "graph_id": gid or "default",
+                "record_tenant": tenant,
+            })
+        return targets
+    finally:
+        with suppress(Exception):
+            data_sdk.close()
+
+
+async def _dream_recovery_sweep_pass() -> dict:
+    """#17544: ONE recovery pass — stale-first over graphs with dirty roots.
+
+    Bounded (`TORTOISE_DREAM_RECOVERY_MAX_GRAPHS` targets per pass) and
+    serialized per graph through `_dream_lock`, so it can never overlap a
+    write-triggered drain or a manual `/v1/dream` on the same graph. A per-graph
+    failure costs only that graph; cancellation propagates (the loop task is
+    cancelled at shutdown).
+    """
+    import logging
+
+    from tortoise.security import redact_error
+
+    _log = logging.getLogger("tortoise.api")
+    summary = {"enabled": False, "targets": 0, "passes": 0,
+               "skipped": 0, "affected": 0}
+    if not _dream_recovery_enabled():
+        return summary
+    summary["enabled"] = True
+    try:
+        targets = await run_on_daemon_worker(
+            _dream_recovery_targets, name="tortoise-dream-recovery-enum")
+    except asyncio.CancelledError:
+        raise
+    except Exception as e:  # noqa: BLE001, RUF100
+        _log.warning("dream recovery sweep: enumeration failed: %s",
+                     redact_error(e))
+        return summary
+    fresh = [t for t in targets if t["graph_name"] not in _DREAM_RECOVERY_INFLIGHT]
+    summary["targets"] = len(fresh)
+    summary["skipped"] = len(targets) - len(fresh)
+    for target in fresh:
+        gname = target["graph_name"]
+        gid = target.get("graph_id")
+        org_id = target["org_id"]
+        gns_key = None if (not gid or gid == "default") else gname
+        key = _dream_key(org_id, gns_key)
+        _DREAM_RECOVERY_INFLIGHT.add(gname)
+
+        tenant = target.get("record_tenant")
+
+        def _open_sdk(_gname=gname, _tenant=tenant):
+            sdk = _make_sdk(graph_name=_gname)
+            if _tenant is not None:
+                try:
+                    sdk._bind_record_tenant(*_tenant)
+                except Exception:  # noqa: BLE001, RUF100
+                    _log.warning(
+                        "dream recovery sweep: could not bind the record "
+                        "tenant for %s", _gname, exc_info=True)
+            return sdk
+
+        def _drain(sdk, _key=key):
+            with _dream_lock(_key):
+                sdk._hydrate_dirty_roots()
+                if not sdk._dirty_roots:
+                    return {"mode": "stale-first", "converged": True,
+                            "affected_claims": [], "skipped": True}
+                result = sdk._dream(mode="stale-first")
+                _precompute_why_blocks(sdk, result)
+                return result
+
+        try:
+            result = await _run_dream_on_pool(_drain, _open_sdk)
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:  # noqa: BLE001, RUF100
+            _log.warning("dream recovery sweep failed for %s: %s",
+                         gname, redact_error(e))
+        else:
+            if result.get("skipped"):
+                summary["skipped"] += 1
+            else:
+                summary["passes"] += 1
+                summary["affected"] += len(
+                    result.get("affected_claims") or [])
+        finally:
+            _DREAM_RECOVERY_INFLIGHT.discard(gname)
+    if summary["passes"] or summary["skipped"]:
+        _log.info("dream recovery sweep %s", summary)
+    return summary
+
+
+async def _dream_recovery_sweep_loop(interval: float) -> None:
+    """#17544: periodic recovery runner. Sleeps FIRST (#2953 — never delay the
+    bind with a fleet-wide pass) and guards every pass (`_guarded_step`, #5381)."""
+    while True:
+        await asyncio.sleep(interval)
+        await _guarded_step("dream recovery sweep",
+                            _dream_recovery_sweep_pass)
+
+
 # ── #13998: the scheduled capacity-notice pass ──────────────────────────────
 async def _capacity_notice_sweep_pass() -> dict:
     """ONE pass: evaluate every account's gauge, send at most one notice each.
@@ -9698,7 +10130,18 @@ async def _dream_worker(org_id: str, key: str | None = None) -> None:
         return
     try:
         # Debounce: collect roots that arrive within the window.
-        await asyncio.sleep(_DREAM_DEBOUNCE_S)
+        # Debounce from the last write. A continuously busy graph must
+        # still make progress even if the queue never goes quiet.
+        now = asyncio.get_running_loop().time
+        deadline = now() + 1.0
+        while q.qsize() < _DREAM_BATCH_MAX:
+            last = _DREAM_LAST_WRITE.get(key)
+            if last is None:
+                break
+            remaining = min(last + _DREAM_DEBOUNCE_S, deadline) - now()
+            if remaining <= 0:
+                break
+            await asyncio.sleep(remaining)
         roots: list[str] = []
         while not q.empty() and len(roots) < _DREAM_BATCH_MAX:
             roots.append(q.get_nowait())
@@ -9806,6 +10249,7 @@ async def _dream_worker(org_id: str, key: str | None = None) -> None:
         elif key in _DREAM_QUEUES and key in _DREAM_TASKS:
             # Idle: evict the queue (TTL guard) unless a new write re-adds it.
             _DREAM_QUEUES.pop(key, None)
+            _DREAM_LAST_WRITE.pop(key, None)
             _DREAM_TASKS.pop(key, None)
             # #9188: the tenant is a property of THIS key's live queue, so it
             # goes with it — a re-created graph gets a fresh graphs id, and a
@@ -16904,6 +17348,10 @@ def _data_sdk(org: dict) -> TortoiseSDK:
     # After the bind and before the caller can write: an armed record on this
     # lane is otherwise refused `no_tenant` on every request.
     _bind_record_tenant(sdk, org)
+    # #17544 (AD6c): the write-side EP refresh sink rides the same per-request
+    # SDK — every SDK write door calls `_mark_dirty`, which notifies this sink
+    # so the hosted debounced dream queue learns the persisted dirty roots.
+    _bind_write_refresh(sdk, org)
     return sdk
 
 
@@ -22091,6 +22539,10 @@ async def create_point(body: CreatePointRequest, request: Request, org: dict = D
     # `used=25000` read from the org's default graph). ONE gate only: the
     # off-loop twin takes the same `sdk=` and forwards it to the count.
     sdk = await _data_sdk_offloaded(org)
+    # #17544: this route carries its OWN explicit enqueue below (it skips the
+    # cache-fold path and carries the idempotent-retry roots), so detach the
+    # generic SDK write-refresh sink here to keep the enqueue count one.
+    sdk._bind_write_refresh_sink(None)
     _idem_fp = ""
     _idem_store = None
     if _idem_key:

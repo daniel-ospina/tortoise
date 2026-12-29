@@ -209,7 +209,7 @@ both halves — an archived name is neither advertised nor a shim — so the pop
 population the MCP server serves today, and the numbers `config/surface-manifest.yml` derives
 (`tools: 8`, `sdk_public_methods: 36`, `retired: []`).
 (#14919 archived `tortoise_ingest` on top of the 112 -> 110 move described here, #15540 added the
-28th door and #15147 S9's ranking door took it to 29, so the advertised half is the v2 **8 core tools** plus 25 deferred tools across 4 toolsets — the target, reached.) Every
+28th door and #15147 S9's ranking door took it to 29, so the advertised half is the v2 **8 core tools** plus 26 deferred tools across 4 toolsets — the target, reached.) Every
 capability those five carried survives
 on REST — each route is hand-written in `tortoise/hosted_api.py` — and the two tenant-visible
 reads are rehomed to the tenancy block. Their recorded reasons live in

@@ -87,9 +87,9 @@ def test_default_eight_and_toolsets_profile_and_resources(seeded):
         "tortoise_admin_tool",
     }
     profiled = _list_tools(door._tc, "/mcp?toolsets=core,author,decide")
-    assert len(profiled) == 22
+    assert len(profiled) == 23
     names = {t["name"] for t in profiled}
-    assert {"create_entity", "link_evidence", "rank_options", "conclude_decision"} <= names
+    assert {"create_entity", "commit_subgraph", "link_evidence", "rank_options", "conclude_decision"} <= names
     assert "get_at_date" not in names and "graph_overview" not in names
     # Every deferred schema is union-free too.
     for t in profiled[8:]:

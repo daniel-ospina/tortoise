@@ -13,7 +13,7 @@ aboutObjects: tortoise-ingest, tortoise-mcp
 
 Tortoise provides two complementary ingest surfaces:
 
-- **Structured bundle ingest** (`POST /v1/graphs/{graph_id}/ingest` over REST, or `sdk.write_knowledge_batch(...)` in Python) writes a complete bundle of **points, entities, sources, and connections** in a single validated call with deterministic zero-mutation Phase-1 validation and `batch_id` tracking.
+- **Structured bundle ingest** (`POST /v1/graphs/{graph_id}/ingest` over REST, `sdk.write_knowledge_batch(...)` in Python, or `tortoise_write_tool(name="commit_subgraph", arguments={"bundle": ...})` over MCP) writes a complete bundle of **points, entities, sources, and connections** in a single validated call with deterministic zero-mutation Phase-1 validation and `batch_id` tracking.
 - **Unstructured & agent MCP ingest** (`tortoise_ingest(...)`) extracts and ingests knowledge from plain text / Markdown (`text=`), documents or spreadsheets (`content_base64=`), URLs (`url=`), conversation turns (`conversation=`), or structured items (`items=`).
 
 This document is the customer contract for structured bundle ingest: bundle shape, worked examples with exact response payloads, warning keys, error codes and retry actions, quota semantics, promotion rules, and recovery tools.
@@ -39,7 +39,7 @@ Related docs:
 
 ### 2.1 Bundle shape
 
-Over REST the bundle is wrapped in the request body: `POST /v1/graphs/{graph_id}/ingest` takes `{"bundle": {...}, "granularity": "bulk", "promotion_policy": "gated"}` (the graph is the URL path segment and the tenant is the credential; `granularity` and `promotion_policy` default to `bulk` and `gated`). In Python, `sdk.write_knowledge_batch(bundle, granularity="bulk", promotion_policy="gated")` takes the bundle directly.
+Over REST the bundle is wrapped in the request body: `POST /v1/graphs/{graph_id}/ingest` takes `{"bundle": {...}, "granularity": "bulk", "promotion_policy": "gated"}` (the graph is the URL path segment and the tenant is the credential; `granularity` and `promotion_policy` default to `bulk` and `gated`). For MCP, pass `promotion_policy` alongside `bundle` in `arguments`. The default is `gated`. Use `auto` for live evidence in the decision graph. In Python, `sdk.write_knowledge_batch(bundle, granularity="bulk", promotion_policy="gated")` takes the bundle directly.
 
 ```json
 {
@@ -69,7 +69,11 @@ Bundle rules:
 - **Direction values** accept `->` (source → target), `<-` (target → source), `<->` (mutual), and `-` (no confidence transfer), as well as aliases `unidirectional` (`->`) and `bidirectional` (`<->`).
 - **Endpoint-aware routing:** Any `IMPL`/`NAND` connection whose endpoints include a `:Point` is automatically operator-mediated (pass `reify: true` to declare that explicitly). Operator-less direct edges are used only for non-Point pairs (`Object`, `Subject`, `Event`) and are the only ingest connections that accept edge-carried `confidence` or `weight` attributes.
 - **Multiple targets (`to` as a list):** Supported on operator-routed connections (including any Point-bearing pair, or non-Point pairs with `reify: true` / `mitigation`). Duplicate entries pointing to the same target are collapsed and reported via `duplicate_target_deduped`.
-- **Relevance modifiers (`mitigation: {reason, strength}`):** Applied to operator-routed connections by creating a live modifier Point linked via `mitigated_by` and stamped with `batch_id`. Re-submitting with a new `(reason, strength)` updates in place and emits `mitigation_strength_change`; a withdrawn modifier is never silently revived by an identical redelivery. `mitigation` is rejected on structural `relation` connections.
+- **Choice sets** use `{"source": "decisionRef", "word": "mutuallyExclusive", "members": ["first", "second"]}` in `choice_sets`. Each entry adds membership through the choice writer and requires a journal. A bare `hasMember` connection is refused.
+- **Retries** can supply a stable `key` or `eventId` on Event and Document items. Use a different key for a different occurrence.
+- **MCP authoring** accepts up to 100 items, counting each extra target or choice member. The response includes `batch_id`, `refs`, counts and warnings. Use the returned references directly with `rank_options` and `tortoise_get(fresh=true)`.
+- **Provenance** uses `references` from the source to the entity with a source version, and `wasDerivedFrom` from the derived item to its origin.
+- **Relevance modifiers** accept `reason`, `charge`, `magnitude` and `credibility` in `mitigation`. Optional `annotation` carries `bias`, `precision`, `consistency` and `directness`. Legacy numeric `strength` remains supported. Applied to operator-routed connections by creating a live modifier Point linked via `mitigated_by` and stamped with `batch_id`. Re-submitting with a new `(reason, strength)` updates in place and emits `mitigation_strength_change`; a withdrawn modifier is never silently revived by an identical redelivery. `mitigation` is rejected on structural `relation` connections.
 - **Draft-by-default under `gated`:** Under the default `promotion_policy="gated"`, newly created statement Points start as `status: "draft"`. Explicit `status: "live"` on bundle items requires `promotion_policy="auto"`. Modifier Points created by `mitigation` are born `live` so their relevance dampening takes effect immediately.
 
 ### 2.2 Bulk + gated response (default)

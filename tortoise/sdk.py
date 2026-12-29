@@ -161,6 +161,7 @@ from .live import decay_clause, _terminal_excluded  # #2490 vacuity decay + term
 from .live import _current_status_clause  # #4058 canonical current-status allow-list
 from .live import same_mitigation_assertion  # #9962 redelivery vs re-assertion
 from .live import epistemic_label_queries  # #7853 epistemic-label id sweep
+from .live import epistemic_labels_of, epistemic_sweep  # #7927 epistemic-label sweep (labels PRESENT)
 from .live import epistemic_disjunction  # #7853 epistemic-label traversal clause
 from .search_engine import belief_value, VECTOR_LEG_BUDGET_MS  # #11702; #11691
 # #4282 owner decision 2026-12-07: `scope=` names the population. The recogniser
@@ -9702,7 +9703,8 @@ def _correlate_batch_ingest(method):
             batch_id = derive_batch_id(bundle)
         except Exception:  # a malformed bundle fails in the method itself
             return method(self, bundle, *args, **kwargs)
-        with _operation_correlation(operation_id=batch_id, batch_id=batch_id):
+        with self._defer_write_refresh(), _operation_correlation(
+                operation_id=batch_id, batch_id=batch_id):
             return method(self, bundle, *args, **kwargs)
     return wrapper
 
@@ -18501,6 +18503,20 @@ _SOURCE_DERIVATION_MAX_HOPS = 3
 _SOURCE_DERIVATION_MAX_NODES = 2000
 
 
+#: #17544 (AD6c): the hosted lane's write-refresh fallback. Registered by
+#: ``tortoise.hosted_api`` at startup; ``callable(sdk, roots) -> bool`` returning
+#: True when the roots were handed to the hosted debounced dream queue. ``None``
+#: when hosted_api is not serving this process (library / self-host without the
+#: hosted API), so the SDK falls through to its local-stdio pass rule.
+_WRITE_REFRESH_HOSTED_FALLBACK = None
+
+
+def _set_write_refresh_hosted_fallback(fn) -> None:
+    """Register (or clear) the hosted write-refresh fallback (#17544)."""
+    global _WRITE_REFRESH_HOSTED_FALLBACK
+    _WRITE_REFRESH_HOSTED_FALLBACK = fn
+
+
 class TortoiseSDK:
     """Layer 1 facade for Tortoise epistemic graph interaction.
 
@@ -18674,6 +18690,11 @@ class TortoiseSDK:
         # Dreaming (#85): dirty claim roots awaiting EP stabilization. Write
         # paths mark affected claims dirty; dream()/lazy-read consume them.
         self._dirty_roots: set[str] = set()
+        self._write_refresh_sink = None
+        # A shared SDK can serve concurrent requests. Only a batch's own
+        # writes belong to its coalesced notification.
+        self._write_refresh_pending = ContextVar("write_refresh_pending", default=None)
+        self._write_refresh_in_pass = ContextVar("write_refresh_in_pass", default=False)
         self._dreamer = None  # lazy-init Dreamer
         # Epic 903-C5 (#1243): non-convergence retention state. A failed
         # pass KEEPS the affected claim-roots dirty (W4 — retry, never
@@ -47203,6 +47224,35 @@ class TortoiseSDK:
                     "message": f"ingest: entities[{index}] type='document' "
                                f"requires 'documentKind'",
                 })
+            if etype in ("event", "document"):
+                # Optional idempotency identity for the append-only occurrence
+                # labels. `eventId` is the Event identity; `key` is the
+                # Document idempotency key (both accepted as aliases so an
+                # idempotent retry can address either occurrence kind).
+                _raw_item = dict(_raw_items(item))
+                _idem: list[tuple[str, str]] = []
+                for _idem_key in ("key", "eventId"):
+                    if _idem_key in _raw_item:
+                        _idem_val = _raw_item[_idem_key]
+                        if not isinstance(_idem_val, str) or not _idem_val.strip():
+                            violations.append({
+                                "section": section, "index": index,
+                                "message": f"ingest: entities[{index}] "
+                                           f"{_idem_key} must be a non-empty "
+                                           f"string idempotency value, got "
+                                           f"{_idem_val!r}",
+                            })
+                        else:
+                            _idem.append((_idem_key, _idem_val))
+                if len(_idem) == 2 and _idem[0][1] != _idem[1][1]:
+                    violations.append({
+                        "section": section, "index": index,
+                        "message": f"ingest: entities[{index}] declares both "
+                                   f"'key' and 'eventId' with different "
+                                   f"values ({_idem[0][1]!r} vs "
+                                   f"{_idem[1][1]!r}) — one idempotency "
+                                   f"identity per item",
+                    })
         # connections: only dict-ness + the batch_id guard here — the
         # connection contract is check 4's job.
 
@@ -47272,7 +47322,7 @@ class TortoiseSDK:
         canonical id (``pr-<hex16>``) — an id no minter produces, and which
         therefore cannot shadow anything."""
         seen: dict[str, str] = {}
-        for section in ("sources", "points", "entities"):
+        for section in ("sources", "points", "entities", "choice_sets"):
             for i, item in enumerate(bundle.get(section) or []):
                 if not isinstance(item, dict):
                     continue  # shape violation already reported (check 1)
@@ -47300,7 +47350,24 @@ class TortoiseSDK:
                 else:
                     seen[ref] = (_ENTITY_ITEM_LABELS.get(_item_type_text(item), "")
                                  if section == "entities" else
+                                 "ChoiceSet" if section == "choice_sets" else
                                  "Source" if section == "sources" else "Point")
+
+        for i, conn in enumerate(bundle.get("connections") or []):
+            if not isinstance(conn, dict):
+                continue
+            ref = conn.get("ref")
+            if not isinstance(ref, str) or not ref:
+                continue
+            if ref in seen:
+                violations.append({
+                    "section": "connections", "index": i,
+                    "message": f"ingest: duplicate bundle ref {ref!r} "
+                               f"(connections) — refs must be unique across "
+                               f"the bundle",
+                })
+            else:
+                seen[ref] = "Connection"
 
         # A local Source ref resolves before the connection is written.
         # An unbound blank, including a single member of a fan-out, cannot
@@ -47335,7 +47402,7 @@ class TortoiseSDK:
         if "operator" not in conn:
             return "relation"
         if conn["operator"] in ("IMPL", "NAND") and not conn.get("mitigation") \
-                and not conn.get("reify"):
+                and not conn.get("reify") and not conn.get("annotation"):
             return "direct"
         return "operator"
 
@@ -47593,6 +47660,322 @@ class TortoiseSDK:
         if op_type == "coherence":
             return "->"
         return "bidirectional"
+
+    def _validate_annotation_spec(self, index: int, annotation: Any,
+                                  violations: list[dict], *,
+                                  field: str = "annotation") -> None:
+        """Validate a 4-axis operator annotation ({bias,precision,consistency,directness})."""
+        if not isinstance(annotation, dict):
+            violations.append({
+                "section": "connections", "index": index,
+                "message": f"ingest: connections[{index}] {field} must be a "
+                           f"dict {{bias, precision, consistency, directness}}",
+            })
+            return
+        axes = ("bias", "precision", "consistency", "directness")
+        unknown = sorted(str(k) for k in annotation if k not in axes)
+        missing = [a for a in axes if a not in annotation]
+        if unknown or missing:
+            problem = (f"unknown dimension(s) {unknown}" if unknown
+                       else f"missing dimension(s) {missing}")
+            violations.append({
+                "section": "connections", "index": index,
+                "message": f"ingest: connections[{index}] {field} takes "
+                           f"exactly {', '.join(axes)} — {problem}",
+            })
+        for axis in axes:
+            if axis not in annotation:
+                continue
+            val = annotation[axis]
+            if not _is_real_number(val) or not (0 <= float(val) <= 1):
+                violations.append({
+                    "section": "connections", "index": index,
+                    "message": f"ingest: connections[{index}] {field}.{axis} "
+                               f"must be a number in [0, 1], got {val!r}",
+                })
+
+    def _validate_mitigation_spec(self, index: int, mitigation: Any,
+                                  violations: list[dict]) -> None:
+        """Validate the connection mitigation schema (legacy + canonical ladder)."""
+        if not isinstance(mitigation, dict):
+            violations.append({
+                "section": "connections", "index": index,
+                "message": f"ingest: connections[{index}] mitigation must be a "
+                           f"dict {{reason, strength | charge, magnitude, "
+                           f"credibility?, annotation?}}",
+            })
+            return
+        from .weights import (
+            MITIGATION_CHARGE_DEFAULT,
+            MITIGATION_CHARGES,
+            MITIGATION_MAGNITUDE_DEFAULT,
+            MITIGATION_MAGNITUDES,
+            mitigation_multiplier,
+        )
+        allowed = {"reason", "strength", "charge", "magnitude",
+                   "credibility", "annotation"}
+        unknown = sorted(str(k) for k in mitigation if k not in allowed)
+        if unknown:
+            violations.append({
+                "section": "connections", "index": index,
+                "message": f"ingest: connections[{index}] mitigation has "
+                           f"unknown key(s) {unknown}; allowed: "
+                           f"{', '.join(sorted(allowed))}",
+            })
+        reason = mitigation.get("reason")
+        if not reason or not isinstance(reason, str):
+            violations.append({
+                "section": "connections", "index": index,
+                "message": f"ingest: connections[{index}] mitigation.reason "
+                           f"must be a non-empty string",
+            })
+        strength = mitigation.get("strength")
+        charge = mitigation.get("charge")
+        magnitude = mitigation.get("magnitude")
+        declared = charge is not None or magnitude is not None
+        if strength is not None:
+            if not (_is_real_number(strength) and 0 <= float(strength) <= 1):
+                violations.append({
+                    "section": "connections", "index": index,
+                    "message": f"ingest: connections[{index}] "
+                               f"mitigation.strength must be a number in "
+                               f"[0, 1], got {strength!r}",
+                })
+        elif not declared:
+            violations.append({
+                "section": "connections", "index": index,
+                "message": f"ingest: connections[{index}] mitigation requires "
+                           f"either legacy 'strength' (0-1) or the canonical "
+                           f"'charge'/'magnitude' ladder",
+            })
+        charge_ok = True
+        magnitude_ok = True
+        if charge is not None and (not isinstance(charge, str)
+                                   or charge not in MITIGATION_CHARGES):
+            charge_ok = False
+            violations.append({
+                "section": "connections", "index": index,
+                "message": f"ingest: connections[{index}] mitigation.charge "
+                           f"must be one of {list(MITIGATION_CHARGES)}, got "
+                           f"{charge!r}",
+            })
+        if magnitude is not None and (not isinstance(magnitude, str)
+                                      or magnitude not in MITIGATION_MAGNITUDES):
+            magnitude_ok = False
+            violations.append({
+                "section": "connections", "index": index,
+                "message": f"ingest: connections[{index}] mitigation.magnitude "
+                           f"must be one of {list(MITIGATION_MAGNITUDES)}, got "
+                           f"{magnitude!r}",
+            })
+        if declared and charge_ok and magnitude_ok:
+            _charge = MITIGATION_CHARGE_DEFAULT if charge is None else charge
+            _magnitude = (MITIGATION_MAGNITUDE_DEFAULT
+                          if magnitude is None else magnitude)
+            try:
+                mitigation_multiplier(_charge, _magnitude)
+            except ValueError as exc:
+                violations.append({
+                    "section": "connections", "index": index,
+                    "message": f"ingest: connections[{index}] mitigation "
+                               f"declaration refused: {exc}",
+                })
+        credibility = mitigation.get("credibility")
+        if credibility is not None:
+            from tortoise.source_credibility import credibility_prior
+            if credibility_prior(credibility) is None:
+                violations.append({
+                    "section": "connections", "index": index,
+                    "message": f"ingest: connections[{index}] "
+                               f"mitigation.credibility {credibility!r} is not "
+                               f"on the credibility ladder (gold/high/medium/"
+                               f"low/unverified or T0-T4 / numeric 0-4)",
+                })
+        annotation = mitigation.get("annotation")
+        if annotation is not None:
+            self._validate_annotation_spec(
+                index, annotation, violations, field="mitigation.annotation")
+
+    def _check_choice_sets(self, bundle: dict, violations: list[dict],
+                           point_landings: dict, promotion_policy: str,
+                           planned: dict) -> None:
+        """Check the choice writer's grammar before committing any bundle item."""
+        from . import choice_sets as choices
+        from .entity_identity import live_name_holder_ids
+
+        items = bundle.get("choice_sets")
+        if items is None:
+            return
+
+        def reject(index, reason):
+            violations.append({"section": "choice_sets", "index": index,
+                               "message": f"ingest: choice_sets[{index}] {reason}"})
+
+        if not isinstance(items, list):
+            reject(0, "must be a list")
+            return
+        if not items:
+            return
+        if self._get_event_log() is None:
+            reject(0, "requires an event journal for membership replay")
+
+        proj = self._get_proj()
+        sets = choices.fold_journal(choices.read_journal(proj))
+        additions = {}
+        local = {}
+        for section in ("points", "entities"):
+            for item in bundle.get(section) or []:
+                if not isinstance(item, dict) or not isinstance(item.get("ref"), str):
+                    continue
+                label = ("Point" if section == "points" else
+                         _ENTITY_ITEM_LABELS.get(_item_type_text(item)))
+                if label and label != "Source":
+                    props = {key: _item_prop_at_depth(item, key, _item_flatten_depth(item, section))[1]
+                             for key in ("eventKind", "objectKind", "subjectKind", "pointKind", "status")}
+                    ref = item["ref"]
+                    if section == "points" and promotion_policy == "gated":
+                        props["status"] = "draft"
+                    identity = point_landings.get(ref)
+                    key = (identity[1] if identity and identity[0] == "id" else
+                           (item.get("key") or item.get("eventId")) if label == "Event" else None)
+                    if label in ("Subject", "Object") and isinstance(item.get("name"), str):
+                        holders = live_name_holder_ids(proj.g, label, item["name"])
+                        if len(holders) == 1:
+                            key = holders[0]
+                    stored = (choices.read_nodes(proj, [key]).get(key)
+                              if isinstance(key, str) and key else None)
+                    local[ref] = stored or choices.NodeInfo(ref, (label,), props)
+
+        planned = {frozenset(local[t].id if t in local else t for t in pair): mechanism
+                   for pair, mechanism in planned.items()}
+
+        def resolve(token):
+            if token in local:
+                return local[token]
+            node_id, ambiguous = choices._resolve_reference(proj, token)
+            if node_id and not ambiguous:
+                return choices.read_nodes(proj, [node_id]).get(node_id)
+            return None
+
+        for i, item in enumerate(items):
+            self._check_item_shape("choice_sets", i, item, violations)
+            if not isinstance(item, dict):
+                continue
+            raw = dict(_raw_items(item))
+            if (set(raw) - {"ref", "operation", "word", "source", "members"}
+                    or raw.get("operation", "add") != "add"):
+                reject(i, "unknown key or operation for an additive choice set")
+                continue
+            word = raw.get("word")
+            if not isinstance(word, str) or word not in (*choices.WORDS, *choices.WORD_SYNONYMS):
+                reject(i, f"unknown word, expected one of {choices.WORDS}")
+                continue
+            word = choices.WORD_SYNONYMS.get(word, word)
+            source, members = raw.get("source"), raw.get("members")
+            if (not isinstance(members, list) or not members
+                    or not all(isinstance(token, str) and token.strip()
+                               for token in [source, *members])):
+                reject(i, "requires a source and a non-empty members list")
+                continue
+            anchor = resolve(source)
+            nodes = [resolve(token) for token in members]
+            if not anchor or not all(nodes):
+                reject(i, "source and members must resolve unambiguously")
+                continue
+            by_id = {node.id: node for node in nodes}
+            if anchor.id in by_id:
+                reject(i, "a source cannot be its own member")
+                continue
+            bucket = choices._bucket_of(anchor)
+            refusal = (choices._grammar_refusal(bucket, choices.WORD_CHARGES[word], word, anchor)
+                       or choices._member_kind_refusal(bucket, word, anchor, by_id))
+            if refusal:
+                reject(i, refusal)
+                continue
+
+            # Price the same pairs as choice_sets._add, including earlier
+            # additions in this bundle and members already in the journal.
+            charge = choices.WORD_CHARGES[word]
+            existing = choices._resolvable(
+                proj, choices._existing_sets_for(sets, anchor.id, word))
+            if len(existing) > 1:
+                reject(i, choices._ambiguous_set(existing, "add"))
+                continue
+            state = existing[0] if existing else None
+            combined = additions.setdefault((anchor.id, word), {})
+            if state and not combined:
+                combined |= choices.read_nodes(proj, list(state.live))
+            combined |= by_id
+            own = set(state.inventory) if state else set()
+            pair_nodes = {anchor.id: anchor, **combined}
+            for pair in choices._pairs_to_add(proj, charge, anchor.id, combined, pair_nodes, own):
+                pair_key = frozenset(pair)
+                prior = planned.get(pair_key)
+                if prior and _mechanisms_conflict(prior, charge):
+                    reject(i, "bundle already prices this pair with a different mechanism")
+                    break
+                refusal = choices._pair_refusal(
+                    self, proj, pair, charge, own, sets, word=word,
+                    nodes=pair_nodes)
+                if refusal:
+                    reject(i, refusal[0])
+                    break
+                planned[pair_key] = charge
+
+    def _check_item_sanitize(self, bundle: dict,
+                             violations: list[dict]) -> None:
+        """Run the write door's ``_sanitize_props`` checks at Phase 1.
+
+        The remaining sanitizer reject set (``id`` on entities, belief props,
+        money/percent/quantity shape, goal-state vocabulary, second-spelling
+        server-managed fields) used to pass Phase 1 and raise in steps 2/3 after
+        the earlier items committed. This folds each item's props at its door's
+        own flatten depth and runs the SAME sanitizer on a copy — zero mutation,
+        every violation aggregated.
+        """
+        already_reported = {
+            (v.get("section"), v.get("index")) for v in violations
+        }
+        for section in ("points", "entities"):
+            for i, item in enumerate(bundle.get(section) or []):
+                if not isinstance(item, dict):
+                    continue
+                if (section, i) in already_reported:
+                    # This item already carries a Phase-1 violation owned by a
+                    # more specific check (e.g. `outdated`/server-managed keys);
+                    # do not double-report the same defect through the sanitizer.
+                    continue
+                raw = _materialize_exact_dicts(dict(_raw_items(item)))
+                if section == "points":
+                    for _k in ("ref", "kind", "content"):
+                        raw.pop(_k, None)
+                    reject_id = False
+                    reject_belief = False
+                else:
+                    for _k in ("ref", "type", "name", "eventKind",
+                               "documentKind", "key", "eventId"):
+                        raw.pop(_k, None)
+                    reject_id = True
+                    reject_belief = True
+                depth = _item_flatten_depth(item, section)
+                props = raw
+                for _ in range(depth):
+                    nested = props.pop("props", None)
+                    if isinstance(nested, dict):
+                        for _k, _v in _raw_items(nested):
+                            if _k not in props:
+                                props[_k] = _v
+                    elif nested is not None:
+                        props["props"] = nested
+                try:
+                    _sanitize_props(props, reject_id=reject_id,
+                                    reject_belief_props=reject_belief)
+                except Exception as exc:
+                    violations.append({
+                        "section": section, "index": i,
+                        "message": f"ingest: {section}[{i}] props refused by "
+                                   f"the write door's sanitizer — {exc}",
+                    })
 
     def _check_connection(self, index: int, conn: Any,
                           violations: list[dict],
@@ -47856,37 +48239,56 @@ class TortoiseSDK:
                         })
             mitigation = conn.get("mitigation")
             if mitigation is not None:
-                if not isinstance(mitigation, dict):
-                    violations.append({
-                        "section": "connections", "index": index,
-                        "message": f"ingest: connections[{index}] mitigation must "
-                                   f"be a dict {{reason, strength}}",
-                    })
-                else:
-                    reason = mitigation.get("reason")
-                    if not reason or not isinstance(reason, str):
-                        violations.append({
-                            "section": "connections", "index": index,
-                            "message": f"ingest: connections[{index}] "
-                                       f"mitigation.reason must be a non-empty "
-                                       f"string",
-                        })
-                    strength = mitigation.get("strength")
-                    if strength is None or not (isinstance(strength, (int, float))
-                                                and not isinstance(strength, bool)
-                                                and 0 <= strength <= 1):
-                        violations.append({
-                            "section": "connections", "index": index,
-                            "message": f"ingest: connections[{index}] "
-                                       f"mitigation.strength must be a number "
-                                       f"in [0, 1], got {strength!r}",
-                        })
+                self._validate_mitigation_spec(index, mitigation, violations)
+            annotation = conn.get("annotation")
+            if annotation is not None:
+                self._validate_annotation_spec(index, annotation, violations)
         else:
             rel = conn["relation"]
             if isinstance(rel, str) and rel == "uses":
                 # #15674: `uses` is an alias of `access(read)`, accepted here
                 # and normalised to `access` on write (no separate :uses edge).
                 rel = "access"
+            # #15195: membership has ONE writer — a bare `hasMember` edge
+            # bypasses the choice-set journal/set identity and is refused.
+            _rel_guard = rel
+            if isinstance(rel, str):
+                _canon = self._canonical_relation_spelling(rel)
+                if _canon:
+                    _rel_guard = _canon
+            if isinstance(_rel_guard, str) and _rel_guard.strip().lower() == "hasmember":
+                violations.append({
+                    "section": "connections", "index": index,
+                    "message": f"ingest: connections[{index}] bare relation="
+                               f"'hasMember' is refused — membership requires "
+                               f"its choice-set record (journal + set "
+                               f"identity), so write it with a "
+                               f"choice_sets item: "
+                               f"{{operation:'add', word:'hasMember', "
+                               f"source:<owner>, members:[...]}}. One writer "
+                               f"for membership (#15195).",
+                })
+            if rel == "references":
+                _el = conn.get("entity_label")
+                if _el is not None and (
+                        not isinstance(_el, str)
+                        or _el.strip() not in {"Source", "Event", "Object",
+                                               "Subject", "Document"}):
+                    violations.append({
+                        "section": "connections", "index": index,
+                        "message": f"ingest: connections[{index}] "
+                                   f"entity_label must be one of Source, "
+                                   f"Event, Object, Subject, Document, got "
+                                   f"{_el!r}",
+                    })
+                _sk = conn.get("source_kind")
+                if _sk is not None and (not isinstance(_sk, str)
+                                        or not _sk.strip()):
+                    violations.append({
+                        "section": "connections", "index": index,
+                        "message": f"ingest: connections[{index}] source_kind "
+                                   f"must be a non-empty string",
+                    })
             from .projection.edges import _VALID_EDGE_PREDICATES
             if rel == "tests" and isinstance(tos, list) and len(tos) > 1:
                 violations.append({
@@ -47929,6 +48331,15 @@ class TortoiseSDK:
                                f"create it and call sdk.mitigate_operator("
                                f"id=<operator id>, reason=..., "
                                f"strength=0.10..0.50)",
+                })
+            if "annotation" in conn:
+                violations.append({
+                    "section": "connections", "index": index,
+                    "message": f"ingest: connections[{index}] annotation is "
+                               f"not allowed on relation connections "
+                               f"(structural edges) — the four epistemic "
+                               f"dimensions annotate an operator link; use an "
+                               f"operator connection",
                 })
 
     def _reject_operator_route_attributes(self, index: int, conn: dict,
@@ -50413,6 +50824,13 @@ class TortoiseSDK:
         sb = mb.get("strength") if isinstance(mb, dict) else None
         if sa != sb:
             return True
+        for _mit_field in ("charge", "magnitude", "credibility", "annotation"):
+            _ma_v = ma.get(_mit_field) if isinstance(ma, dict) else None
+            _mb_v = mb.get(_mit_field) if isinstance(mb, dict) else None
+            if _ma_v != _mb_v:
+                return True
+        if ca.get("annotation") != cb.get("annotation"):
+            return True
         if la != lb:
             if la is None or lb is None:
                 return True  # label-absent is a DISTINCT value (cycle-14)
@@ -52553,16 +52971,30 @@ class TortoiseSDK:
         Mode-invariant — runs identically for granularity='bulk' and
         'granular'. Consumes the same shared check helpers as ingest()'s
         Phase-2 defense-in-depth raises, so every class those helpers own is
-        caught here too (asserted by the parity unit test). It does NOT cover
-        the `_sanitize_props` reject set beyond the keys this gate owns — e.g. an
-        ENTITY item's caller-supplied `id`, or a belief prop it rejects
-        (`credibility`/`ep_alpha`/`ep_beta`/`baseline_set`/`baseline_source`),
-        passes Phase 1 and raises in step 3 after earlier items committed. Those
-        are examples, not the closed set: #8755 carries it.
+        caught here too (asserted by the parity unit test). Point and entity props are sanitized
+        on copies before any bundle writes.
         """
         from .pack_state import _KIND_PROP_SPELLINGS
 
         violations: list[dict] = []
+        # Reference resolution builds keyed lookup tables throughout validation.
+        # Check their shape before any pass can index an unhashable JSON value.
+        for section in ("sources", "points", "entities", "connections", "choice_sets"):
+            items = bundle.get(section)
+            if items is None:
+                continue
+            if not isinstance(items, list):
+                violations.append({"section": section, "index": 0,
+                                   "message": f"ingest: {section} must be a list"})
+                continue
+            for i, item in enumerate(items):
+                if isinstance(item, dict) and item.get("ref") is not None:
+                    ref = item.get("ref")
+                    if not isinstance(ref, str) or not ref.strip():
+                        violations.append({"section": section, "index": i,
+                                           "message": f"ingest: {section}[{i}] ref must be a non-empty string"})
+        if violations:
+            return violations
         source_refs = {item["ref"] for item in bundle.get("sources") or []
                        if isinstance(item, dict) and isinstance(item.get("ref"), str) and item["ref"]}
         for section in ("sources", "points", "entities"):
@@ -52639,12 +53071,16 @@ class TortoiseSDK:
                               key_replay=key_replay)
         self._check_selected_in_targets(bundle, violations)
         violations.extend(duplicate_violations)
-        self._check_pair_mechanisms(bundle, violations, point_landings)
+        planned = {}
+        self._check_pair_mechanisms(bundle, violations, point_landings, planned)
+        self._check_choice_sets(bundle, violations, point_landings, promotion_policy, planned)
         self._check_gated_status(bundle, promotion_policy, violations)
+        self._check_item_sanitize(bundle, violations)
         return violations
 
     def _check_pair_mechanisms(self, bundle: dict, violations: list[dict],
-                               point_landings: dict[str, tuple[str, str]]) -> None:
+                               point_landings: dict[str, tuple[str, str]],
+                               planned: dict | None = None) -> None:
         """Check 9 — the closed mechanism set, at PHASE 1 (#12067).
 
         ⛔ WHY THIS IS NOT LEFT TO THE EXECUTION DOOR. `create_operator` refuses a
@@ -52763,6 +53199,8 @@ class TortoiseSDK:
                 self._effective_direction(
                     mechanism, raw_direction, raw_semantics, label=raw_label))
             for name_a, name_b in named_pairs:
+                if planned is not None:
+                    planned[frozenset((name_a, name_b))] = mechanism
                 token_a, token_b = _node(name_a), _node(name_b)
                 key = frozenset((token_a, token_b))
                 prev = seen.get(key)
@@ -53521,7 +53959,14 @@ class TortoiseSDK:
                 if isinstance(item.get(key), str) and item[key] in refs:
                     item[key] = refs[item[key]]
             ent_text, ent_scope = entity_scopes[i] if entity_scopes is not None else ("", None)
-            existed = False  # Events and documents are append-only.
+            existed = False  # Events/documents are append-only UNLESS keyed.
+            _idem_key = None
+            if etype in ("event", "document"):
+                # Optional idempotency identity (`eventId` or `key`). Popped
+                # before the writer so it never lands as a stray property.
+                _k1 = item.pop("key", None)
+                _k2 = item.pop("eventId", None)
+                _idem_key = _k1 if _k1 is not None else _k2
             with _ep.bind_ep_point_writer(ent_text, ent_scope, active=entity_scopes is not None):
                 if etype in ("subject", "object"):
                     # Use the identity decision made under the writer lock. A retired
@@ -53533,12 +53978,47 @@ class TortoiseSDK:
                     canonical = node.get("id") or name
                 elif etype == "event":
                     event_kind = item.pop("eventKind", None)
-                    node = self._create_event(name, event_kind, **item)
-                    canonical = node.get("eventId") or node.get("id") or name
+                    if _idem_key is not None:
+                        _hit_rows = proj.g.query(
+                            "MATCH (e:Event) WHERE e.eventId = $k OR e.id = $k "
+                            "RETURN coalesce(e.id, e.eventId) AS cid, "
+                            "properties(e) AS props LIMIT 1",
+                            params={"k": _idem_key},
+                        ).result_set
+                        if _hit_rows:
+                            existed = True
+                            canonical = _hit_rows[0][0] or _idem_key
+                            node = dict(_hit_rows[0][1] or {})
+                            node.setdefault("id", canonical)
+                            node.setdefault("eventId", canonical)
+                    if not existed:
+                        _ev_kwargs = {"_server_id": _idem_key} if _idem_key else {}
+                        node = self._create_event(name, event_kind,
+                                                  **_ev_kwargs, **item)
+                        canonical = node.get("eventId") or node.get("id") or name
                 elif etype == "document":
                     doc_kind = item.pop("documentKind", None)
-                    node = self._create_document(name, doc_kind, **item)
-                    canonical = node.get("id") or name
+                    if _idem_key is not None:
+                        from .source_identity import normalize_source_url
+                        _cu = normalize_source_url(_idem_key)
+                        _hit_rows = proj.g.query(
+                            "MATCH (s:Source) WHERE s.id = $k OR s.url = $k "
+                            "OR s.canonicalUrl = $k OR s.canonicalUrl = $cu "
+                            "RETURN coalesce(s.id, s.url) AS cid, "
+                            "properties(s) AS props LIMIT 1",
+                            params={"k": _idem_key, "cu": _cu},
+                        ).result_set
+                        if _hit_rows:
+                            existed = True
+                            canonical = _hit_rows[0][0] or _idem_key
+                            node = dict(_hit_rows[0][1] or {})
+                            node.setdefault("id", canonical)
+                    if not existed:
+                        node = self._create_document(
+                            name, doc_kind,
+                            **({"_server_id": _idem_key} if _idem_key else {}),
+                            **item)
+                        canonical = node.get("id") or _idem_key or name
                 else:
                     raise Phase2Error(
                         f"ingest: entities[{i}] type must be "
@@ -53597,6 +54077,37 @@ class TortoiseSDK:
             _bundle_sibling_target_sets.setdefault(_c_key, set()).add(
                 frozenset([_c_src, *_c_dsts])
             )
+
+        def _references_source_url(value: str) -> str | None:
+            rows = proj.g.query(
+                "MATCH (s:Source) WHERE s.id = $v OR s.url = $v "
+                "OR s.canonicalUrl = $v RETURN s.url LIMIT 1",
+                params={"v": value},
+            ).result_set
+            return rows[0][0] if rows and rows[0] and rows[0][0] else None
+
+        def _references_target_label(value: str,
+                                     explicit: str | None) -> str | None:
+            if explicit:
+                return explicit
+            rows = proj.g.query(
+                "MATCH (n) WHERE n.id = $v OR n.eventId = $v OR n.url = $v "
+                "RETURN labels(n), n.documentKind LIMIT 1",
+                params={"v": value},
+            ).result_set
+            if not rows:
+                return None
+            labels = set(rows[0][0] or [])
+            if "Event" in labels:
+                return "Event"
+            if "Object" in labels:
+                return "Object"
+            if "Subject" in labels:
+                return "Subject"
+            if "Source" in labels:
+                return "Document" if rows[0][1] else "Source"
+            return None
+
         for i, conn in enumerate(bundle.get("connections") or []):
             viols = []
             self._check_item_shape("connections", i, conn, viols)
@@ -53807,8 +54318,12 @@ class TortoiseSDK:
                     # deduped.connections) so identical-resubmission equality
                     # holds; deduped lives only in the granular conn_result
                     # (plan §5.5 route matrix, cycle-22).
-                    ids["connections"].append(
-                        {"direct_edge": op_type, "from": src, "to": dsts[0]})
+                    _direct_descriptor = {
+                        "direct_edge": op_type, "from": src, "to": dsts[0]}
+                    ids["connections"].append(_direct_descriptor)
+                    if conn.get("ref"):
+                        _register_ref(conn["ref"], _direct_descriptor,
+                                      "connections")
                     if results is not None:
                         results.append({"section": "connections", "index": i,
                                         "ref": conn.get("ref"), "item": conn,
@@ -54084,6 +54599,11 @@ class TortoiseSDK:
                 mitigation = conn.get("mitigation")
                 if isinstance(mitigation, dict):
                     self._apply_ingest_mitigation(oid, mitigation, batch_id)
+                _conn_annotation = conn.get("annotation")
+                if _conn_annotation is not None:
+                    self._annotate_operator(oid, **_conn_annotation)
+                if conn.get("ref"):
+                    _register_ref(conn["ref"], oid, "connections")
                 ids["connections"].append(oid)
             else:
                 rel = conn["relation"]
@@ -54219,7 +54739,111 @@ class TortoiseSDK:
                         "to": dsts[0] if len(dsts) == 1 else list(dsts),
                         "deduped": bool(first_existed),
                     }
+                elif rel == "wasDerivedFrom":
+                    # #17544 AD-6f: the relation routes through the canonical
+                    # derivation writer (same orientation as link_entities):
+                    # create_derivation(src, dst) stores (to)-[:wasDerivedFrom]->(from)
+                    # so ingest cannot deviate from the ontology writer.
+                    existed = proj.g.query(
+                        "MATCH (a)-[r:wasDerivedFrom]->(b) "
+                        "WHERE (a.id = $f OR a.eventId = $f OR a.url = $f) "
+                        "AND (b.id = $t OR b.eventId = $t OR b.url = $t) "
+                        "RETURN count(r)",
+                        params={"f": dsts[0], "t": src},
+                    ).result_set
+                    try:
+                        _der = self._create_derivation(src, dsts[0])
+                    except ValueError as e:
+                        raise Phase2Error(
+                            f"ingest: connections[{i}] could not create "
+                            f"'wasDerivedFrom' edge — {e}",
+                            batch_id=batch_id) from e
+                    if not _der.get("derived"):
+                        raise Phase2Error(
+                            f"ingest: connections[{i}] could not create "
+                            f"'wasDerivedFrom' edge — endpoints not found",
+                            batch_id=batch_id)
+                    hit = bool(existed and existed[0][0])
+                    if hit:
+                        deduped["connections"] += 1
+                    else:
+                        created["connections"] += 1
+                    conn_result = {"relation": rel, "from": src,
+                                   "to": dsts[0], "deduped": hit}
+                elif rel == "references":
+                    # #17544 AD-6f: Source->entity references go through the
+                    # provenance writer (_link_source_to_entity), which stamps
+                    # the sourceVersion anchor ON CREATE; Point->Point references
+                    # keep the legacy plain-edge route.
+                    _explicit_label = conn.get("entity_label")
+                    _source_kind = conn.get("source_kind") or "document"
+                    _src_url = _references_source_url(src)
+                    _first_hit = None
+                    for dst in dsts:
+                        _tlabel = _references_target_label(dst, _explicit_label)
+                        if _src_url and _tlabel in ("Source", "Event", "Object",
+                                                    "Subject", "Document"):
+                            existed = proj.g.query(
+                                "MATCH (a)-[r:references]->(b) "
+                                "WHERE (a.id = $f OR a.url = $f "
+                                "OR a.canonicalUrl = $f) "
+                                "AND (b.id = $t OR b.eventId = $t OR b.url = $t) "
+                                "RETURN count(r)",
+                                params={"f": src, "t": dst},
+                            ).result_set
+                            hit = bool(existed and existed[0][0])
+                            if not hit:
+                                try:
+                                    self._link_source_to_entity(
+                                        _src_url, dst, _tlabel,
+                                        source_kind=_source_kind)
+                                except ValueError as e:
+                                    raise Phase2Error(
+                                        f"ingest: connections[{i}] could not "
+                                        f"create 'references' edge — {e}",
+                                        batch_id=batch_id) from e
+                                created["connections"] += 1
+                            else:
+                                deduped["connections"] += 1
+                        else:
+                            existed = proj.g.query(
+                                "MATCH (a)-[r:references]->(b) "
+                                "WHERE (a.id = $f OR a.eventId = $f OR a.url = $f) "
+                                "AND (b.id = $t OR b.eventId = $t OR b.url = $t) "
+                                "RETURN count(r)",
+                                params={"f": src, "t": dst},
+                            ).result_set
+                            hit = bool(existed and existed[0][0])
+                            if hit:
+                                deduped["connections"] += 1
+                            else:
+                                try:
+                                    ok = proj.create_edge(src, dst, rel)
+                                except ValueError as e:
+                                    raise Phase2Error(
+                                        f"ingest: connections[{i}] could not "
+                                        f"create {rel!r} edge — {e}",
+                                        batch_id=batch_id) from e
+                                if not ok:
+                                    raise Phase2Error(
+                                        f"ingest: connections[{i}] could not "
+                                        f"create {rel!r} edge — endpoints "
+                                        f"not found", batch_id=batch_id)
+                                created["connections"] += 1
+                        if _first_hit is None:
+                            _first_hit = hit
+                    conn_result = {
+                        "relation": rel, "from": src,
+                        "to": dsts[0] if len(dsts) == 1 else list(dsts),
+                        "deduped": bool(_first_hit),
+                    }
                 else:
+                    if rel == "hasMember":
+                        raise Phase2Error(
+                            f"ingest: connections[{i}] bare relation="
+                            f"'hasMember' is refused — use a choice_sets "
+                            f"item (one writer for membership, #15195)",
+                            batch_id=batch_id)
                     existed = proj.g.query(
                         f"MATCH (a)-[r:{rel}]->(b) "
                         "WHERE (a.id = $f OR a.eventId = $f OR a.url = $f) "
@@ -54300,16 +54924,40 @@ class TortoiseSDK:
                 # mutates `conn_result` IN PLACE, so appending that object put
                 # `relation_declaration`/`warnings` inside `ids` — a shape change
                 # no client asked for (round-4 review, F2).
-                ids["connections"].append(
-                    {key: value for key, value in conn_result.items()
-                     if key not in (
-                         "relation_declaration", "warnings",
-                         "concluded", "added_to_menu", "close_readings")})
+                _conn_descriptor = {
+                    key: value for key, value in conn_result.items()
+                    if key not in (
+                        "relation_declaration", "warnings",
+                        "concluded", "added_to_menu", "close_readings")}
+                ids["connections"].append(_conn_descriptor)
+                if conn.get("ref"):
+                    _register_ref(conn["ref"], _conn_descriptor,
+                                  "connections")
             if results is not None:
                 results.append({"section": "connections", "index": i,
                                 "ref": conn.get("ref"), "item": conn,
                                 "result": conn_result,
                                 "deduped": bool(conn_result.get("deduped"))})
+
+        # ── 5. Choice sets (declarative membership via the one writer) ──────
+        # #17544 AD-6f: a bundle may author membership sets through the SAME
+        # `_choice_set_write` door the MCP manage_choices verb uses, so the
+        # journal, set identity and couplings are never bypassed by a bare
+        # `hasMember` edge.
+        for i, item in enumerate(bundle.get("choice_sets") or []):
+            source = item["source"]
+            result = self._choice_set_write(
+                word=item["word"], source=refs.get(source, source),
+                members=[refs.get(member, member) for member in item["members"]])
+            if not result.get("ok"):
+                raise Phase2Error(
+                    f"ingest: choice_sets[{i}] refused — {result['receipt']}",
+                    batch_id=batch_id)
+            if item.get("ref"):
+                _register_ref(item["ref"], result["set_id"], "choice_sets")
+            if results is not None:
+                results.append({"section": "choice_sets", "index": i,
+                                "ref": item.get("ref"), "item": item, "result": result})
 
         # ── S5 CONNECT (#15144, replacing #11796's placeholder) ─────────────
         # The block that lived here ran a 400-row :Point scan for EVERY written
@@ -55849,7 +56497,7 @@ class TortoiseSDK:
                                     if isinstance(_src, str) and _writable_epistemic_id(_src):
                                         slot_edges.add((_idx, _src))
                 elif etype == "OperatorPromoted":
-                    # Match FalkorProjection.apply (projection/__init__.py:15243-15252):
+                    # Match FalkorProjection.apply for OperatorPromoted:
                     # fall through to the envelope id when the snapshot lacks a
                     # writable id, while preserving the existence guard.
                     pid = ev.get("id") or ev.get("event_id")
@@ -56044,8 +56692,24 @@ class TortoiseSDK:
 
         Returns the mitigation Point id.
         """
+        from .weights import (
+            MITIGATION_CHARGE_DEFAULT,
+            MITIGATION_MAGNITUDE_DEFAULT,
+            derived_legacy_strength,
+        )
         reason = mitigation["reason"]
-        strength = mitigation["strength"]
+        charge = mitigation.get("charge")
+        magnitude = mitigation.get("magnitude")
+        declared = charge is not None or magnitude is not None
+        if declared:
+            charge = MITIGATION_CHARGE_DEFAULT if charge is None else charge
+            magnitude = (MITIGATION_MAGNITUDE_DEFAULT if magnitude is None
+                         else magnitude)
+            strength = derived_legacy_strength(charge, magnitude)
+        else:
+            strength = mitigation["strength"]
+        credibility = mitigation.get("credibility")
+        annotation = mitigation.get("annotation")
         # Read the mitigation this operator already carries BEFORE the write,
         # so the in-place update is observable (§3.2 key 6). One query, only on
         # a connection that declared a mitigation.
@@ -56066,7 +56730,8 @@ class TortoiseSDK:
         prior = self._get_proj().g.query(
             "MATCH (op:Point {id:$oid})-[:mitigated_by]->(m:Point) "
             "RETURN m.id, m.content, m.mitigation_strength, "
-            f"{_terminal_excluded('m.status')} AS is_current "
+            f"{_terminal_excluded('m.status')} AS is_current, "
+            "m.mitigation_charge, m.mitigation_magnitude "
             "ORDER BY m.id",
             params={"oid": operator_id},
         ).result_set
@@ -56088,24 +56753,37 @@ class TortoiseSDK:
             # a shape the min() must not crash on, and this return value is
             # discarded by the caller (`ingest`).
             _ids = [row[0] for row in prior if row[0]]
+            if annotation is not None:
+                self._annotate_operator(operator_id, **annotation)
             return min(_ids) if _ids else None
         mid = self._mitigate_operator(
-            operator_id, reason=reason, strength=strength)["id"]
+            operator_id, reason=reason, strength=strength,
+            credibility=credibility,
+            charge=(charge if declared else None),
+            magnitude=(magnitude if declared else None))["id"]
         _prior_row = (_current or prior or [None])[0]
         if _prior_row is not None:
             _old_id, _old_content, _old_strength = _prior_row[:3]
+            _old_charge = _prior_row[4] if len(_prior_row) > 4 else None
+            _old_mag = _prior_row[5] if len(_prior_row) > 5 else None
             _old_reason = (_old_content or "").removeprefix("[MITIGATION] ")
             try:
                 _same_strength = (_old_strength is not None
                                   and float(_old_strength) == float(strength))
             except (TypeError, ValueError):  # unrepresentable legacy value
                 _same_strength = False
-            if _old_reason != reason or not _same_strength:
+            _same_decl = (
+                _old_charge == (charge if declared else None)
+                and _old_mag == (magnitude if declared else None)
+            )
+            if _old_reason != reason or not _same_strength or not _same_decl:
                 self._append_warning(
                     f"mitigation_strength_change:{operator_id}:{mid}:"
                     f"{_old_strength}->{strength}")
         self._stamp_batch_id(mid, batch_id, mitigates_operator_id=operator_id,
                              mitigation_strength=strength)
+        if annotation is not None:
+            self._annotate_operator(operator_id, **annotation)
         return mid
 
     def _append_warning(self, entry: str) -> None:
@@ -60032,7 +60710,7 @@ class TortoiseSDK:
         One statement, so the clear and the verdict cannot disagree: a flag a
         peer stamped AFTER this run's snapshot is left exactly as it is
         (`SET x = x`), and the row says so. No row means there is no dirty
-        ``:Point`` with that id — deleted, or a flag no reader will see — which
+        epistemic node with that id — deleted, or a flag no reader will see — which
         the caller treats as the phantom case (`absent`, NOT `unknown`: folding
         the two together would keep a phantom in the mirror forever and block
         hydration). A raise is ``unknown``: the caller keeps the root retryable
@@ -60040,15 +60718,18 @@ class TortoiseSDK:
         a broken statement cannot make the cap silently inert.
         """
         try:
-            rows = self._get_proj().g.query(
-                "MATCH (n:Point) WHERE n.id = $id AND n.ep_dirty = true "
-                "WITH n, (n.ep_dirty_at IS NULL OR $run_ep IS NULL "
-                "          OR n.ep_dirty_at <= $run_ep) AS retired_now "
-                "SET n.ep_dirty = CASE WHEN retired_now THEN null ELSE n.ep_dirty END, "
-                "    n.ep_dirty_at = CASE WHEN retired_now THEN null ELSE n.ep_dirty_at END "
-                "RETURN retired_now AS retired_now",
-                params={"id": root, "run_ep": run_ep},
-            ).result_set
+            graph = self._get_proj().g
+            rows = []
+            for label in epistemic_labels_of(graph, [root]):
+                rows.extend(graph.query(
+                    f"MATCH (n:{label}) WHERE n.id = $id AND n.ep_dirty = true "
+                    "WITH n, (n.ep_dirty_at IS NULL OR $run_ep IS NULL "
+                    "          OR n.ep_dirty_at <= $run_ep) AS retired_now "
+                    "SET n.ep_dirty = CASE WHEN retired_now THEN null ELSE n.ep_dirty END, "
+                    "    n.ep_dirty_at = CASE WHEN retired_now THEN null ELSE n.ep_dirty_at END "
+                    "RETURN retired_now AS retired_now",
+                    params={"id": root, "run_ep": run_ep},
+                ).result_set)
         except Exception as exc:  # noqa: BLE001, RUF100 - fail safe, see docstring
             return "unknown", exc
         if not rows:
@@ -60084,11 +60765,13 @@ class TortoiseSDK:
             return
         proj = self._get_proj()
         ids = list(self._dirty_roots)
-        rows = proj.g.query(
-            "MATCH (n:Point) WHERE n.id IN $ids RETURN n.id",
-            params={"ids": ids},
-        ).result_set
-        existing = {r[0] for r in rows}
+        # #7927: dirty roots live on all four epistemic labels now — resolve
+        # existence across the labels PRESENT (Point first, so a Point-only
+        # mirror stays one anchored query).
+        labels = epistemic_labels_of(proj.g, sorted(ids, key=str))
+        existing = {r[0] for r in epistemic_sweep(
+            proj.g, "MATCH (n:{label}) WHERE n.id IN $ids RETURN n.id",
+            {"ids": ids}, labels=labels)}
         gone = self._dirty_roots - existing
         if gone:
             self._dirty_roots -= gone
@@ -60716,9 +61399,12 @@ class TortoiseSDK:
         if self._dirty_roots:
             return set()
         try:
-            rows = self._get_proj().g.query(
-                "MATCH (n:Point) WHERE n.ep_dirty = true "
-                # #9275: an id-LESS dirty :Point is excluded at the source —
+            # #7927: the persisted marker spans EPISTEMIC_LABELS — sweep each
+            # label's own anchored query (no ids to narrow by).
+            loaded: set[str] = set()
+            for _q in epistemic_label_queries(
+                "MATCH (n:{label}) WHERE n.ep_dirty = true "
+                # #9275: an id-LESS dirty node is excluded at the source —
                 # `_dirty_roots` is a set of ids the rest of the lifecycle
                 # MATCHes on, so a NULL id would hydrate as `None` and rejoin
                 # every downstream ordering (`dream_window`'s dirty-root sort,
@@ -60739,9 +61425,9 @@ class TortoiseSDK:
                 # `_sweep_dirty_roots`' comment relies on exactly the filtering
                 # this line performs.
                 f"AND {_terminal_excluded('n.status')} "
-                "RETURN n.id",
-            ).result_set
-            loaded = {r[0] for r in rows}
+                "RETURN n.id"):
+                for _row in self._get_proj().g.query(_q).result_set:
+                    loaded.add(_row[0])
             self._dirty_roots |= loaded
             return loaded
         except Exception:  # noqa: BLE001, RUF100
@@ -60840,15 +61526,22 @@ class TortoiseSDK:
         # filters — unreachable today because `_mark_dirty` never persists those
         # two classes, and named here so a future change to that rule is not
         # read as already handled.)
-        rows = self._get_proj().g.query(
-            "MATCH (n:Point) WHERE n.id IN $ids AND n.ep_dirty = true "
+        # #7927: the sweep spans EPISTEMIC_LABELS — sweep the labels PRESENT
+        # (Point first, so a Point-only root set stays one anchored query).
+        _sweep_tpl = (
+            "MATCH (n:{label}) WHERE n.id IN $ids AND n.ep_dirty = true "
             "WITH n, ($run_ep IS NULL OR n.ep_dirty_at <= $run_ep) AS swept_now "
             "SET n.ep_dirty = CASE WHEN swept_now THEN null ELSE n.ep_dirty END, "
             "    n.ep_dirty_at = CASE WHEN swept_now THEN null ELSE n.ep_dirty_at END "
-            "RETURN collect(CASE WHEN swept_now THEN null ELSE n.id END) AS retained",
-            params={"ids": ids, "run_ep": run_ep},
-        ).result_set
-        retained = set((rows[0][0] if rows else None) or ())
+            "RETURN collect(CASE WHEN swept_now THEN null ELSE n.id END) AS retained"
+        )
+        retained: set = set()
+        for _lbl in epistemic_labels_of(self._get_proj().g, ids):
+            rows = self._get_proj().g.query(
+                _sweep_tpl.replace("{label}", _lbl),
+                params={"ids": ids, "run_ep": run_ep},
+            ).result_set
+            retained |= set((rows[0][0] if rows else None) or ())
         # Subtract ONLY what the graph did not keep: the cleared roots AND the
         # phantoms (cleared by a peer, deleted, never a :Point). Additive
         # reconciliation is deliberately avoided — see the docstring.
@@ -60924,9 +61617,11 @@ class TortoiseSDK:
           backlog — the exact failure #3139 forbids. It is retained, as
           before; that is a different decision (#6211 territory), not this
           issue's.
-        * A NON-``:Point`` ROOT — the #7927 pinned gap: never graph-persisted,
-          never selected by the dream BFS. Left EXACTLY as it was, so this fix
-          neither widens nor silently tidies that boundary.
+        * A NON-``:Point`` ROOT — #7927 closed: the dirty lifecycle persists
+          and sweeps all four epistemic labels, so a non-:Point candidate is
+          classified below by the LIVE-factor rule (a live operator feeding
+          it, or a live operator-less IMPL|NAND edge) and dropped when no
+          pass can affect it.
 
         The residue is classified with three batched queries, and ONLY the
         roots the ``affected`` subtraction did not clear are examined — a pass
@@ -61006,9 +61701,33 @@ class TortoiseSDK:
         # operator is already in `participants`). The #2205/#3139
         # index-independent form is used for the far endpoint.
         participants |= {r[0] for r in edge_rows if r[1]}
+        # ── #7927: non-:Point roots are classified too ──
+        # The operator rules above are Point-only (`is_operator` lives on
+        # operator Points). A non-Point candidate (Subject/Object/Event) that
+        # the pass did NOT affect can only be cleared by classification — if
+        # it were retained it would be the #2422 permanent root. It is
+        # affectable only through a LIVE factor: a live operator Point feeding
+        # it, or a live operator-less IMPL|NAND edge to a live plain node (the
+        # exact admission `ep._affected_claims` uses). Everything else (dead
+        # node, dead/draft feeder, no edge) can never enter `affected` and is
+        # swept by classification here.
+        _nonpoint_unsweepable: set[str] = set()
+        _np_labels = [lb for lb in epistemic_labels_of(proj.g, ids)
+                      if lb != "Point"]
+        if _np_labels:
+            _np_points: set[str] = set()
+            for _lbl in _np_labels:
+                _np_points |= {r[0] for r in proj.g.query(
+                    f"MATCH (n:{_lbl}) WHERE n.id IN $ids RETURN n.id",
+                    params={"ids": ids},
+                ).result_set}
+            _np_affectable = self._nonpoint_affectable_ids(
+                proj, sorted(_np_points, key=str))
+            _nonpoint_unsweepable = _np_points - _np_affectable
         # #9269: the shaped input is the ONE participant class this sweep may
         # still clear — see the carve-out in the docstring.
-        return (points & edge_bearing) - (participants - shaped_inputs)
+        return (((points & edge_bearing) - (participants - shaped_inputs))
+                | _nonpoint_unsweepable)
 
     def _reverse_bfs_neighbors(self, proj, point_ids: list[str]
                                ) -> tuple[list[str], list[str]]:
@@ -61021,11 +61740,17 @@ class TortoiseSDK:
         — a change to the BFS shape updates both call sites in lockstep. Returns
         ``(op_ids, claim_ids)``."""
         ids = list(point_ids)
-        rows = proj.g.query(
-            "MATCH (op:Point {is_operator:true})-[:IMPL|NAND]->(p:Point) "
+        # #7927: the mutated node may be ANY epistemic label (`:Subject` /
+        # `:Object` / `:Event` are factor participants too, #7853). Anchor the
+        # id lookup per label PRESENT (Point first — the hot path stays one
+        # anchored query) instead of the old `:Point`-only pattern, which
+        # missed every operator whose input is a non-:Point node.
+        _labels = epistemic_labels_of(proj.g, sorted(ids, key=str)) if ids else []
+        rows = epistemic_sweep(
+            proj.g,
+            "MATCH (op:Point {is_operator:true})-[:IMPL|NAND]->(p:{label}) "
             "WHERE p.id IN $ids RETURN DISTINCT op.id",
-            params={"ids": ids},
-        ).result_set
+            {"ids": ids}, labels=_labels)
         op_ids = [r[0] for r in rows]
         # ⛔ A mitigation is the SOURCE of its operator edge —
         # `(mit)-[:IMPL]->(op)` — so the match above, which reads the id as the
@@ -61039,11 +61764,11 @@ class TortoiseSDK:
         # CONSUMES (the id points at it with an `IMPL|NAND` edge), whose factor
         # does not contain the id, so that case costs a recompute and not a wrong
         # value.
-        rows = proj.g.query(
-            "MATCH (p:Point)-[:IMPL|NAND]->(op:Point {is_operator:true}) "
+        rows = epistemic_sweep(
+            proj.g,
+            "MATCH (p:{label})-[:IMPL|NAND]->(op:Point {is_operator:true}) "
             "WHERE p.id IN $ids RETURN DISTINCT op.id",
-            params={"ids": ids},
-        ).result_set
+            {"ids": ids}, labels=_labels)
         for r in rows:
             if r[0] not in op_ids:
                 op_ids.append(r[0])
@@ -61061,10 +61786,9 @@ class TortoiseSDK:
             # belief. Measured on an `IMPL` from a `:Subject` to an `:Object`:
             # a 0.5 mitigation left the target's posterior at 1.262738 instead
             # of 1.140587. The operator side stays id-anchored, so the id index
-            # still anchors the traversal. Non-`:Point` ids this returns enter
-            # the in-memory mirror only (`_mark_dirty`'s persist/prune are
-            # `:Point`-anchored — the #7927 gap), which is the same shape
-            # `create_operator(inputs=[…:Subject…])` already has.
+            # still anchors the traversal. Non-`:Point` ids this returns are
+            # now persisted and swept on their own label (#7927), so they no
+            # longer live in the in-memory mirror only.
             rows = proj.g.query(
                 "MATCH (op:Point {is_operator:true})-[:IMPL|NAND]->(c) "
                 f"WHERE op.id IN $oids AND {epistemic_disjunction('c')} "
@@ -61200,11 +61924,13 @@ class TortoiseSDK:
             # JOINED to it through ``session_link.ENTITY_LINKED_RELS``
             # (ONTOLOGY §3.2's about* vocabulary — IMPORTED, never re-typed).
             rows = proj.g.query(
-                f"MATCH (n:{label} {{{key_prop}:$id}}) WHERE n:Point "
+                f"MATCH (n:{label} {{{key_prop}:$id}}) "
+                f"WHERE {epistemic_disjunction('n')} "
                 "RETURN n.id AS id "
                 "UNION "
                 f"MATCH (n:{label} {{{key_prop}:$id}}) "
-                f"MATCH (p:Point)-[:{rels}]-(n) "
+                f"MATCH (p)-[:{rels}]-(n) "
+                f"WHERE {epistemic_disjunction('p')} "
                 "RETURN p.id AS id",
                 params={"id": key_value},
             ).result_set
@@ -61234,6 +61960,43 @@ class TortoiseSDK:
     _OPERATOR_SHAPED = "({a}.is_operator IS NOT NULL AND {a}.is_operator <> false)"
     _PLAIN_CLAIM = "(({a}.is_operator IS NULL OR {a}.is_operator = false) " \
                    "AND {a}.op_type IS NULL)"
+
+    def _nonpoint_affectable_ids(self, proj, ids: list[str]) -> set[str]:
+        """Non-`:Point` candidates a pass can AFFECT (#7927).
+
+        A non-:Point epistemic node is affectable only through a LIVE factor —
+        a live operator Point feeding it, or a live operator-less IMPL|NAND edge
+        to a live plain node, the exact admission `ep._affected_claims` uses.
+        Every other non-:Point candidate (dead node, dead/draft feeder, no edge)
+        can never enter `affected`.
+        """
+        if not ids:
+            return set()
+        labels = [lb for lb in epistemic_labels_of(
+            proj.g, sorted(ids, key=str)) if lb != "Point"]
+        affectable: set[str] = set()
+        for _lbl in labels:
+            affectable |= {r[0] for r in proj.g.query(
+                f"MATCH (o:Point)-[:IMPL|NAND]->(n:{_lbl}) "
+                "WHERE n.id IN $ids "
+                "AND coalesce(o.is_operator = true, false) "
+                f"AND {_live_only('o.status')} "
+                f"AND {_live_only('n.status')} "
+                "RETURN DISTINCT n.id",
+                params={"ids": ids},
+            ).result_set}
+            affectable |= {r[0] for r in proj.g.query(
+                f"MATCH (n:{_lbl})-[:IMPL|NAND]-(d) "
+                "WHERE n.id IN $ids "
+                f"AND {epistemic_disjunction('d')} "
+                f"AND {_live_only('n.status')} "
+                f"AND {_live_only('d.status')} "
+                "AND (d.is_operator IS NULL OR d.is_operator = false) "
+                "AND d.op_type IS NULL "
+                "RETURN DISTINCT n.id",
+                params={"ids": ids},
+            ).result_set}
+        return affectable
 
     def _claims_only(self, proj, ids: list[str]) -> list[str]:
         """Replace the roots ``_sweep_dirty_roots`` does not clear (#15691).
@@ -61291,15 +62054,10 @@ class TortoiseSDK:
           not touch) and FILED as #15798 — closing it means REUSING EP's
           selector here rather than re-typing its liveness rule in the door (a
           fourth copy is the drift #15768 review P2-4 removed);
-        * the substitution reads ``(o)-[:IMPL|NAND]->(c:Point)``, while
-          ``_reverse_bfs_neighbors`` reads an operator's inputs across EVERY
-          epistemic label. An operator whose whole factor is non-``:Point``
-          (``:Subject``/``:Object`` inputs) therefore resolves to NOTHING and
-          marks nothing — the pre-existing ``:Point``-anchored root gap
-          (#7927), neither widened nor closed here. Marking the non-``:Point`` id
-          would only add an in-memory-only root (``_mark_dirty``'s persist is
-          ``MATCH (n:Point …)``) that the sweep drops WITHOUT recomputing the
-          factor;
+        * the substitution reads ``(o)-[:IMPL|NAND]->(c)`` across every
+          epistemic label now (#7927), matching ``_reverse_bfs_neighbors``: an
+          operator whose whole factor is non-``:Point`` resolves its targets
+          instead of marking nothing.
         * a LEGACY ``op_type``-only operator (no ``is_operator``) is outside EP's
           selection altogether — no pass will ever run its factor — so a write on
           a record about one marks NOTHING here. Marking its targets would strand
@@ -61318,8 +62076,9 @@ class TortoiseSDK:
         # no pass clears (measured: three local passes AND one full pass left
         # them).
         for row in (proj.g.query(
-                "UNWIND $ops AS oid MATCH (o:Point {id: oid})-[:IMPL|NAND]->(c:Point) "
-                f"WHERE coalesce(o.is_operator = true, false) "
+                "UNWIND $ops AS oid MATCH (o:Point {id: oid})-[:IMPL|NAND]->(c) "
+                f"WHERE {epistemic_disjunction('c')} "
+                f"AND coalesce(o.is_operator = true, false) "
                 f"AND {_live_only('o.status')} "
                 f"AND {_non_operator('c')} "
                 "RETURN DISTINCT c.id",
@@ -61348,11 +62107,23 @@ class TortoiseSDK:
         # why a `run(include_draft=True)` escape-hatch pass reading a stale draft
         # is the accepted cost of never stranding one.
         batch = sorted(out, key=str)
-        inert = {r[0] for r in proj.g.query(
-            "UNWIND $ids AS pid MATCH (n:Point {id: pid}) "
-            f"WHERE NOT {_live_only('n.status')} RETURN DISTINCT n.id",
-            params={"ids": batch},
-        ).result_set}
+        # #7927: the root set spans EPISTEMIC_LABELS — sweep every anchored leg
+        # over the labels PRESENT (Point first, so a Point-only set stays one
+        # query).
+        _batch_labels = epistemic_labels_of(proj.g, batch)
+
+        def _claim_sweep(template: str) -> set:
+            _rows: set = set()
+            for _lbl in _batch_labels:
+                _rows |= {r[0] for r in proj.g.query(
+                    template.replace("{label}", _lbl),
+                    params={"ids": batch},
+                ).result_set}
+            return _rows
+
+        inert = _claim_sweep(
+            "UNWIND $ids AS pid MATCH (n:{label} {id: pid}) "
+            f"WHERE NOT {_live_only('n.status')} RETURN DISTINCT n.id")
         # ⛔ NULL-SAFE SPELLINGS. `o.is_operator` is ABSENT on a legacy
         # `op_type`-only operator, and in Cypher `absent = true` is NULL — so
         # `NOT (o.is_operator = true AND <live>)` is NULL for exactly the shape
@@ -61384,23 +62155,34 @@ class TortoiseSDK:
         # that shape, while the same fixture with the edge flipped marked and
         # drained).
         # The spelling below is the sweep's own, so the two read the SAME set.
-        inert_feeder = {r[0] for r in proj.g.query(
-            "UNWIND $ids AS pid MATCH (n:Point {id: pid}) "
+        inert_feeder = _claim_sweep(
+            "UNWIND $ids AS pid MATCH (n:{label} {id: pid}) "
             "MATCH (o)-[:IMPL|NAND]-(n) "
             f"WHERE {epistemic_disjunction('o')} "
             f"AND {op_ish} AND NOT {live_real_op} "
-            "RETURN DISTINCT n.id",
-            params={"ids": batch},
-        ).result_set}
-        live_feeder = {r[0] for r in proj.g.query(
-            "UNWIND $ids AS pid MATCH (n:Point {id: pid}) "
+            "RETURN DISTINCT n.id")
+        live_feeder = _claim_sweep(
+            "UNWIND $ids AS pid MATCH (n:{label} {id: pid}) "
             "MATCH (o)-[:IMPL|NAND]-(n) "
             f"WHERE {epistemic_disjunction('o')} "
             f"AND NOT ({op_ish} AND NOT {live_real_op}) "
-            "RETURN DISTINCT n.id",
-            params={"ids": batch},
-        ).result_set}
+            "RETURN DISTINCT n.id")
         inert |= inert_feeder - live_feeder
+        # #7927: a non-:Point root that participates in NO live factor can never
+        # be affected by any pass — drop it here rather than persist a
+        # never-clearable root (#2422). This is the ONLY narrowing for
+        # non-:Point ids: a `:Point` keeps its pre-existing retention rules.
+        _out_set = set(out)
+        if _out_set:
+            _point_ids = {r[0] for r in proj.g.query(
+                "MATCH (n:Point) WHERE n.id IN $ids RETURN n.id",
+                params={"ids": batch},
+            ).result_set}
+            _nonpoint_ids = _out_set - _point_ids
+            if _nonpoint_ids:
+                inert |= (_nonpoint_ids
+                          - self._nonpoint_affectable_ids(
+                              proj, sorted(_nonpoint_ids, key=str)))
         return [pid for pid in out if pid not in inert]
 
     def _never_clearable_roots(self, proj, ids: list[str]) -> set[str]:
@@ -61471,6 +62253,90 @@ class TortoiseSDK:
             params={"ids": sorted(op_ish, key=str)},
         ).result_set}
         return op_ish - clearable
+
+    # ── #17544 (AD6c): the write-side EP refresh seam ──────────────────────
+    # ONE seam every SDK write door already funnels through: `_mark_dirty`. A
+    # hosted deployment binds a per-request sink that hands the persisted dirty
+    # roots to the debounced `_enqueue_dream` queue (zero synchronous EP tax);
+    # a local stdio MCP session runs a bounded post-commit local EP pass so a
+    # self-hosted CLI user's next read is fresh. Neither is a new write door:
+    # MCP, REST and the SDK all reach this same call.
+    def _bind_write_refresh_sink(self, sink) -> None:
+        """Bind (or clear, with ``None``) the hosted write-refresh sink."""
+        self._write_refresh_sink = sink
+
+    @contextlib.contextmanager
+    def _defer_write_refresh(self):
+        """Notify once on exit, including any writes before a phase-two failure."""
+        if self._write_refresh_pending.get() is not None:
+            yield
+            return
+        roots = set()
+        token = self._write_refresh_pending.set(roots)
+        try:
+            yield
+        finally:
+            self._write_refresh_pending.reset(token)
+            if roots:
+                self._notify_write_refresh(sorted(roots))
+
+    def _notify_write_refresh(self, roots: list[str]) -> None:
+        if not roots or self._write_refresh_in_pass.get():
+            return
+        pending = self._write_refresh_pending.get()
+        if pending is not None:
+            pending.update(roots)
+            return
+        sink = self._write_refresh_sink
+        handed = False
+        if sink is not None:
+            try:
+                sink(self, list(roots))
+                handed = True
+            except Exception:  # noqa: BLE001, RUF100 — refresh never fails a write
+                _logger.debug("hosted write refresh sink failed", exc_info=True)
+        elif _WRITE_REFRESH_HOSTED_FALLBACK is not None:
+            try:
+                handed = bool(_WRITE_REFRESH_HOSTED_FALLBACK(self, list(roots)))
+            except Exception:  # noqa: BLE001, RUF100
+                _logger.debug("hosted write refresh fallback failed", exc_info=True)
+        if handed:
+            return
+        from ._write_refresh import local_refresh_budget, local_refresh_enabled
+
+        if not local_refresh_enabled():
+            return
+        # Bounded post-commit local EP pass (local stdio mode). Re-entrancy is
+        # blocked so a dream write can never trigger another pass; a failure is
+        # swallowed — a refresh must never fail the write that committed.
+        token = self._write_refresh_in_pass.set(True)
+        try:
+            self._dream(dirty_only=True, mode="local",
+                        budget=local_refresh_budget())
+        except Exception:  # noqa: BLE001, RUF100
+            _logger.debug("local write refresh pass failed", exc_info=True)
+        finally:
+            self._write_refresh_in_pass.reset(token)
+
+    def _epistemic_write_sweep(self, template: str, *, params: dict,
+                               labels: list[str], what: str) -> list:
+        """Run an id-anchored WRITE template per present epistemic label.
+
+        #7927: the dirty lifecycle spans all four epistemic labels. Each label
+        # keeps its own per-(label, id) index anchor and its own retry — an
+        # absolute SET under its own WHERE is idempotent, so a re-issued label
+        # cannot double-mark.
+        """
+        proj = self._get_proj()
+        rows: list = []
+        for label in labels:
+            q = template.replace("{label}", label)
+            res = self._graph_write_with_retry(
+                lambda q=q: proj.g.query(q, params=params).result_set,
+                what=what)
+            if res:
+                rows.extend(res)
+        return rows
 
     def _mark_dirty(self, point_ids: list[str], *, ep_version: int | None = None,
                     pre_stamped: set[str] | None = None) -> None:
@@ -61581,6 +62447,35 @@ class TortoiseSDK:
                 what="_mark_dirty ep_dirty persist SET",
             )
             persisted = {r[0] for r in persisted_rows} if persisted_rows else set()
+        # #7927: the dirty lifecycle is NOT :Point-only. All four epistemic
+        # labels are EP factor participants (#7853) and the reverse-BFS claim
+        # ids this method is handed can be `:Subject`/`:Object`/`:Event`; a
+        # `:Point`-anchored persist left those in-memory-only (and the `:Point`
+        # classifier below called them delete zombies). Resolve the remaining
+        # ids across EPISTEMIC_LABELS — only when the Point pass left some, so
+        # the ordinary live-Point write pays nothing extra — and persist them
+        # on their own label (id-anchored, per live.py's label-sweep rule).
+        _remaining = set(dirty_ids) - persisted - _stamped
+        if _remaining:
+            _extra_labels = [
+                lb for lb in epistemic_labels_of(
+                    proj.g, sorted(_remaining, key=str))
+                if lb != "Point"
+            ]
+            if _extra_labels:
+                _wrows = self._epistemic_write_sweep(
+                    "UNWIND $ids AS pid "
+                    "MATCH (n:{label} {id: pid}) "
+                    f"WHERE {_terminal_excluded('n.status')} "
+                    "AND NOT pid IN $stamped "
+                    "SET n.ep_dirty = true, n.ep_dirty_at = $ep "
+                    "RETURN pid",
+                    params={"ids": dirty_ids, "ep": ep_version,
+                            "stamped": sorted(_stamped)},
+                    labels=_extra_labels,
+                    what="_mark_dirty ep_dirty persist SET",
+                )
+                persisted |= {r[0] for r in _wrows} if _wrows else set()
         # #2952: a pre-stamped id is persisted by its own CREATE — it is not
         # a terminal/live classification case, it simply needs no SET here.
         persisted |= _stamped & set(dirty_ids)
@@ -61597,10 +62492,17 @@ class TortoiseSDK:
         terminal_ids: set[str] = set()
         zombies: set[str] = set()
         if set(dirty_ids) - persisted:
-            rows = proj.g.query(
-                "MATCH (n:Point) WHERE n.id IN $ids RETURN n.id",
-                params={"ids": retained_ids},
-            ).result_set
+            # #7927: the classification spans EPISTEMIC_LABELS too — a
+            # non-:Point node that failed the Point persist is an epistemic
+            # node (terminal or live-terminal-excluded), never a delete zombie.
+            _cls_labels = epistemic_labels_of(
+                proj.g, sorted(retained_ids, key=str))
+            rows: list = []
+            for _lbl in _cls_labels:
+                rows.extend(proj.g.query(
+                    f"MATCH (n:{_lbl}) WHERE n.id IN $ids RETURN n.id",
+                    params={"ids": retained_ids},
+                ).result_set)
             existing = {r[0] for r in rows}
             non_persisted = set(dirty_ids) - persisted
             terminal_ids = non_persisted & existing
@@ -61610,14 +62512,18 @@ class TortoiseSDK:
                 # an absolute SET guarded by the statement's own `n.ep_dirty =
                 # true` read, so a re-issue after a non-landing ABORT is
                 # idempotent (clearing an already-cleared flag is a no-op).
-                self._graph_write_with_retry(
-                    lambda: proj.g.query(
-                        "MATCH (n:Point) WHERE n.id IN $ids AND n.ep_dirty = true "
-                        "SET n.ep_dirty = null, n.ep_dirty_at = null",
-                        params={"ids": list(terminal_ids)},
-                    ),
-                    what="_mark_dirty terminal ep_dirty clear SET",
-                )
+                _term_labels = epistemic_labels_of(
+                    proj.g, sorted(terminal_ids, key=str))
+                for _lbl in _term_labels:
+                    self._graph_write_with_retry(
+                        lambda _lbl=_lbl: proj.g.query(
+                            f"MATCH (n:{_lbl}) WHERE n.id IN $ids "
+                            "AND n.ep_dirty = true "
+                            "SET n.ep_dirty = null, n.ep_dirty_at = null",
+                            params={"ids": list(terminal_ids)},
+                        ),
+                        what="_mark_dirty terminal ep_dirty clear SET",
+                    )
                 self._dirty_roots.difference_update(terminal_ids)
         # #1163: persist the dirty markings (points + reverse-BFS claims) so
         # any process/request can see them — the graph is the source of
@@ -61629,6 +62535,11 @@ class TortoiseSDK:
             self._dirty_roots.update(persisted)
         if zombies:
             self._dirty_roots.update(zombies)
+        # #17544 (AD6c): one write-side refresh notification per marking — the
+        # persisted roots (not zombies: they are gone) are what a hosted
+        # debounced dream drain or a bounded local stdio pass must refresh.
+        if persisted:
+            self._notify_write_refresh(list(persisted))
 
     #: Accepted explicit dream modes (epic 903-C6 #1244, I1 precedence table).
     _DREAM_MODES = ("local", "stale-first", "full")
@@ -81882,6 +82793,11 @@ class TortoiseSDK:
         # `_money_views_for_update`.
         _ue_cache_denial = _published_cache_fold_denial()
         _ue_point_status_updated: str | None = None
+        # #15792: point ids whose LIFECYCLE WRITE (the pre-loop status arm) landed
+        # a real transition — marked through `_mark_dirty` at the foot so a
+        # clearable transition (draft→live) dirties and drains, while an
+        # inert/terminal transition only advances the epoch (no permanent root).
+        _ue_status_landed_ids: list[str] = []
         _ue_clock_cache: list[tuple[str, bool]] = []
 
         def _ue_mutation_stamp() -> tuple[str, bool] | None:
@@ -83546,6 +84462,8 @@ class TortoiseSDK:
                             _raise_cache_fold_quota_exceeded(_ue_cache_denial)
                     self._mark_cache_skipped_write()
                     _ue_point_status_updated = _status
+                    if not _status_entailed:
+                        _ue_status_landed_ids.extend(_lifecycle_ids)
                 else:
                     _wrote = proj.g.query(
                         "MATCH (n:Point) WHERE n.id IN $ids SET n += $s "
@@ -83560,6 +84478,10 @@ class TortoiseSDK:
                             self._journal_entity_mutation(
                                 "Point", _lifecycle_id, "restatus",
                                 state=_status_state)
+                        # #15792: a landed transition enters the belief-marking
+                        # seam below.
+                        if not _status_entailed:
+                            _ue_status_landed_ids.extend(_lifecycle_ids)
                     elif _rec_pt_for_lifecycle is not None:
                         # #17511: the Point is bound in the truth store but absent
                         # from the derived FalkorDB cache (evicted/record-only), so
@@ -83580,6 +84502,8 @@ class TortoiseSDK:
                                     _lifecycle_id, getattr(proj, "graph_name", None),
                                     [], operation="update_entity_restatus")
                         _ue_point_status_updated = _status
+                        if not _status_entailed:
+                            _ue_status_landed_ids.extend(_lifecycle_ids)
                 # ⛔ #9649 review 13: drop EVERY key that renders as `status`,
                 # not the literal name. `k != "status"` hashes the name, so a
                 # `str` SUBCLASS key survived the drop and the generic label-loop
@@ -85789,6 +86713,19 @@ class TortoiseSDK:
         # mechanism that silently misses the next content field (as
         # `lastDreamedAt`/`embedding` already would). The boundary that does
         # exist is DEPENDENTS, and it is the one asserted in the tests.
+        # #15792: a landed STATUS TRANSITION goes through the SAME seam.
+        # `_belief_point_ids` + `_claims_only` resolve it to the claims a pass
+        # can clear: a draft→live flip marks and drains; a live→terminal flip
+        # filters out (the terminal root could never clear — #2422) and only
+        # advances the epoch so reuse caches/scenario overlays invalidate. No
+        # permanent root is ever created by a status flip.
+        if (_ue_status_landed_ids
+                and _deferred_graph_cache_applies.get() is None):
+            _status_dirty_ids = self._belief_point_ids(
+                [("Point", "id", _sid) for _sid in _ue_status_landed_ids])
+            self._mark_dirty(_status_dirty_ids)
+            if not _status_dirty_ids:
+                self._advance_ep_version()
         if _landed and _deferred_graph_cache_applies.get() is None:
             self._mark_dirty(self._belief_point_ids(_landed))
         elif _landed and _deferred_graph_cache_applies.get() is not None:
@@ -93475,8 +94412,13 @@ class TortoiseSDK:
         return connected
 
 
-    def _create_document(self, title: str, documentKind: str, **props) -> dict:
-        """Thin alias for create_entity(type='document') — epic #888 W2."""
+    def _create_document(self, title: str, documentKind: str, *,
+                         _server_id: str | None = None,
+                         **props) -> dict:
+        """Thin alias for create_entity(type='document') — epic #888 W2.
+
+        Keyed bundles use the same reserved identity parameter as Events.
+        """
         _clear_cache_fold_skipped()  # #17485 — only THIS write may disclose
         _coerce_props(props)  # accept MCP-style nested props= dict (#218)
         # #8171 (review P2): this door routes `extractedFrom` to the SAME
@@ -93492,7 +94434,7 @@ class TortoiseSDK:
         _validate_extracted_from(props, door="create_document")
 
         with _cache_fold_denial_scope() as _doc_denial:
-            did = self._ulid()
+            did = _server_id or self._ulid()
             result = self._create_entity(
                 "Document", did, {"title": title, "documentKind": documentKind, **props},
                 "DocumentCreated", _notify_ep_committed=True,

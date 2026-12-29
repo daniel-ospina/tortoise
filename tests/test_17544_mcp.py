@@ -1,0 +1,139 @@
+"""Confidence reads and subgraph authoring through the HTTP MCP transport."""
+from __future__ import annotations
+
+import os
+import re
+import time
+
+from tests.test_13036_capstone_v2 import seeded as _seeded
+from tortoise.sdk import TortoiseSDK
+
+seeded = _seeded
+
+
+def test_fresh_read_only_key(seeded, monkeypatch):
+    door, ids, sdk = seeded
+    registry = TortoiseSDK(db_path=os.environ["TORTOISE_DB_PATH"], namespace="registry")
+    key = registry._apikey_create(ids["org"], "reader", scopes=["graphs:read"])["api_key"]
+    door._tc.headers.update({"Authorization": f"Bearer {key}"})
+    target = ids["claim"]
+    graph = sdk._get_proj().g
+    graph.query("MATCH (p:Point {id:$id}) SET p.ep_dirty=true",
+                params={"id": ids["calibrated"]})
+    _, results = door.call("tortoise_search", {"query": "A calibrated seeded claim for the confidence arm."})
+    row = next(r for r in results["results"] if r["id"] == ids["calibrated"])
+    assert row["confidence_freshness"] == "pending", row
+    writes = []
+    query = type(graph).query
+
+    def observe(self, cypher, *args, **kwargs):
+        if re.search(r"\b(SET|MERGE|CREATE|DELETE|REMOVE)\b", cypher, re.I):
+            writes.append(cypher)
+        return query(self, cypher, *args, **kwargs)
+
+    monkeypatch.setattr(type(graph), "query", observe)
+    started = time.monotonic()
+    _, got = door.call("tortoise_get", {"id_or_url": target, "fresh": True})
+    elapsed = time.monotonic() - started
+    assert got.get("confidence_freshness") == "fresh", got
+    assert got["confidence_percent"] == round(100 * got["fresh"]["overlay"]["confidence"])
+    assert not writes, writes
+    print(f"Read-only scenario took {elapsed * 1000:.1f} ms")
+
+
+def _commit(door, bundle, **kwargs):
+    return door.call("tortoise_write_tool", {
+        "name": "commit_subgraph", "arguments": {"bundle": bundle, **kwargs},
+    })[1]
+
+
+def test_commit_validation_and_quota(seeded, monkeypatch):
+    from tortoise import mcp_server
+    from tortoise.quota import QuotaExceededError
+
+    door, _, sdk = seeded
+    points = [{"kind": "statement", "content": "This must not land."}]
+    assert _commit(door, {"points": points * 101})["code"] == "invalid_arguments"
+    bad = _commit(door, {"points": points, "connections": [
+        {"relation": "hasMember", "from": "bad", "to": "member"}]})
+    assert bad.get("violations"), bad
+
+    def deny(*args, **kwargs):
+        raise QuotaExceededError("limit reached", resource="points", used=1, limit=1)
+
+    monkeypatch.setattr(mcp_server, "_enforce_quota", deny)
+    refused = _commit(door, {"points": points})
+    assert refused["code"] == mcp_server.ERR_QUOTA, refused
+    assert not sdk._get_proj().g.ro_query(
+        "MATCH (p:Point {content:$text}) RETURN p.id",
+        params={"text": points[0]["content"]}).result_set
+
+
+def test_commit_and_rank(seeded, monkeypatch, tmp_path):
+    monkeypatch.setenv("TORTOISE_EVENT_LOG_BASE_DIR", str(tmp_path / "events"))
+    door, ids, sdk = seeded
+    options = ["rail", "bus", "bike"]
+    links = [{"from": name, "to": "trip", "relation": "consideredIn"}
+             for name in options]
+    links.extend({"from": f"p{i}", "to": name, "operator": "IMPL", "label": "supports", "direction": "->", "reify": True}
+                 for i in range(3) for name in (options[i], options[(i + 1) % 3]))
+    links[-1]["mitigation"] = {
+        "reason": "The route estimate excludes delays.",
+        "charge": "decrease", "magnitude": "moderate", "credibility": "high",
+        "annotation": dict(bias=0.7, precision=0.8, consistency=0.9, directness=0.6),
+    }
+    bundle = {
+        "entities": [{"ref": "trip", "type": "event", "eventKind": "decision",
+                      "name": "Choose a route", "key": "route-17544"}] + [
+            {"ref": name, "type": "object", "name": name,
+             "objectKind": "core:plan", "status": "draft"} for name in options],
+        "points": [{"ref": f"p{i}", "kind": "statement",
+                    "content": f"The {name} route is open.", "credibility": "high"}
+                   for i, name in enumerate(options)],
+        "connections": links,
+        "choice_sets": [{"source": "trip", "word": "mutuallyExclusive", "members": options}],
+    }
+    from tortoise import hosted_api
+    from tortoise import sdk as sdk_module
+
+    queued = []
+    monkeypatch.setattr(sdk_module, "_WRITE_REFRESH_HOSTED_FALLBACK",
+                        hosted_api._hosted_write_refresh_fallback)
+    monkeypatch.setattr(hosted_api, "_schedule_dream_enqueue",
+                        lambda org, roots, **kw: queued.append((org, roots)) or True)
+    result = _commit(door, bundle, promotion_policy="auto")
+    assert "refs" in result, result
+    assert len(queued) == 1 and queued[0][0] == ids["org"] and queued[0][1], queued
+    refs = result["refs"]
+    _, ranked = door.call("tortoise_read_tool", {
+        "name": "rank_options", "arguments": {"decision": refs["trip"]}})
+    assert {row["option_id"] for row in ranked["options"]} == {refs[o] for o in options}
+    assert all(row["confidence"] is not None for row in ranked["options"])
+    _, got = door.call("tortoise_get", {"id_or_url": refs["bus"], "fresh": True})
+    assert got["confidence_freshness"] == "fresh", got
+    assert _commit(door, bundle, promotion_policy="auto")["refs"] == refs
+    assert sdk._get_proj().g.ro_query(
+        "MATCH (op:Point)-[:mitigated_by]->(m:Point) RETURN count(m)").result_set == [[1]]
+
+
+def test_fresh_read_refuses_hidden_draft_boundary(seeded, monkeypatch):
+    from tortoise import mcp_server, mcp_v2
+    from tortoise.ep_visibility import ep_visibility_scope
+
+    _, _, sdk = seeded
+    monkeypatch.setattr(mcp_server, "_get_org_sdk", lambda: sdk)
+    visible = sdk._create_point("statement", "Visible result", status="live")["id"]
+    sdk._set_point_baseline(visible, 8, 2)
+    token = mcp_server._transport_mode.set("stdio")
+    try:
+        with ep_visibility_scope({visible}):
+            assert mcp_v2.tortoise_get(visible, fresh=True)["confidence_percent"] == 80
+        hidden = sdk._create_point("statement", "Hidden draft", status="draft")["id"]
+        sdk._set_point_baseline(hidden, 9, 1)
+        sdk._create_operator("IMPL", hidden, [visible], direction="->", promote_source=False)
+        with ep_visibility_scope({visible}):
+            result = mcp_v2.tortoise_get(visible, fresh=True)
+            assert result["confidence_freshness"] == "pending", result
+            assert result["fresh"]["overlay"] == {"available": False}
+    finally:
+        mcp_server._transport_mode.reset(token)

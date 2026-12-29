@@ -47,12 +47,10 @@ from tortoise.audit import audit_graph
 from tortoise.ep import TortoiseEP
 from tortoise.live import EPISTEMIC_LABELS, epistemic_labels_of, epistemic_sweep
 from tortoise.ranking import (
-    ENTITY_SIGNAL_SPECS,
     W4_CONTESTED_BOOST,
     GapsRanker,
     GraphRanker,
     StateRanker,
-    fetch_entity_signals,
     resolve_contested_relevance,
 )
 from tortoise.sdk import TortoiseSDK
@@ -522,39 +520,16 @@ def test_object_signals_are_measured_by_a_non_point_about_edge(sdk):
         f"the about-belief did not move the Object's mean: {sigs[obj]}")
 
 
-def test_object_signals_read_uses_the_shared_traversal_disjunction():
-    """Source pin for the aggregation read, RE-DERIVED (#12184) to the symbol
-    that now spells it. It cannot join the id-anchored ``epistemic_sweep``
-    parametrization above: the anchor is a label by construction (the caller
-    routes ``entity_type``) and the widened position is the TRAVERSAL ``p``, so
-    the correct assertion is a disjunction, not a sweep.
-
-    The body moved: ``StateRanker._fetch_object_signals`` is a one-line
-    delegation into the shared :func:`fetch_entity_signals` (one home for the
-    read, so ``GraphRanker`` and ``StateRanker`` cannot drift apart). The facts
-    this test owns are unchanged, so they are asserted against the symbol that
-    now carries them — and the anchor claim is re-derived rather than
-    re-pointed, because the label and the identity key are DATA now
-    (``ENTITY_SIGNAL_SPECS``): a bare literal would go on passing while the
-    spec said something else.
-    """
-    src = inspect.getsource(fetch_entity_signals)
-    assert "epistemic_disjunction('p')" in src
-    assert "(p:Point)" not in src, "the about-Point leg is hand-spelled again"
-    # The anchor must keep its OWN label and its own identity key (per-label
-    # index): asserted on the spec AND on the fact that the query is built from
-    # it, so neither half can drift alone.
-    assert ENTITY_SIGNAL_SPECS["object"][:2] == ("Object", "id"), (
-        "the Object anchor lost its own label/identity key, so the per-label "
-        f"index no longer answers for it: {ENTITY_SIGNAL_SPECS['object']!r}")
-    assert '"MATCH (n:" + label + ") WHERE n." + id_prop + " IN $ids "' in src, (
-        "the entity anchor is no longer built from ENTITY_SIGNAL_SPECS — a "
-        "hand-spelled label cannot follow the spec")
-    # …and the delegation is the whole point of the sharing: an inline copy would
-    # re-open the two-ranker drift this change closed.
-    assert 'return self._fetch_entity_signals(ids, "object")' in inspect.getsource(
-        StateRanker._fetch_object_signals
-    )
+def test_object_signals_agree_across_rankers_for_event_evidence(sdk):
+    proj = sdk._get_proj()
+    obj = _node(sdk, "Object", "route")
+    event = _node(sdk, "Event", "measurement", posterior_alpha=4.0, posterior_beta=1.0)
+    proj.g.query("MATCH (p:Event {id:$event}), (o:Object {id:$obj}) "
+                 "CREATE (p)-[:aboutObject]->(o)", params={"event": event, "obj": obj})
+    for ranker in (GraphRanker(projection=proj), StateRanker(projection=proj)):
+        signal = ranker._fetch_entity_signals([obj], "object")[obj]
+        assert signal["degree"] == 1
+        assert signal["confidence"] == pytest.approx(0.8)
 
 
 def test_contested_relevance_reads_non_point_target_and_counter_claim(sdk):
@@ -820,47 +795,15 @@ def test_audit_records_its_split_scope_in_reachable_code():
     assert "false positive" in src and "false CLEAN" in src
 
 
-def test_why_layer_records_its_widening_and_its_remaining_residual():
-    """The why layer's ``:Point``-only scope was CLOSED by #11928 — so the pin
-    flips from "the residual is deliberate" to "the widening is deliberate, and
-    here is what it does NOT cover".
+def test_why_reports_event_support_for_non_point_target(sdk):
+    from tortoise.why import assemble_why_blocks
 
-    The #7927 note existed because a partial widening is invisible: ``_EP_CYPHER``
-    is the EXISTENCE ANCHOR, so widening a dependent read alone changes no
-    output. #11928 moved the anchor WITH the reads (the anchor's own legs
-    return the label RESOLUTION, which is what the dependent reads narrow on),
-    and this pin states the two facts a partial REGRESSION would miss: the
-    anchor is swept per present label, and the supersession read is still
-    ``:Point``-only because its gate is #11824's, not the why layer's.
-    """
-    import tortoise.why as why_mod
-    src = inspect.getsource(why_mod)
-    marker = src.index("#11928 — THE ``:Point``-ONLY SCOPE")
-    conflicts = src.index("_CONFLICTS_CYPHER = (")
-    assert marker < conflicts, "the widening note must sit above the queries it governs"
-    region = src[marker:conflicts]
-    assert "EXISTENCE ANCHOR" in region, (
-        "the note must name the existence anchor — without it a reader widens "
-        "a dependent read, sees no change, and widens more")
-    assert "#11824" in region, (
-        "the note must name what is STILL not widened (the supersession read) "
-        "and whose gate it is, or the next reader assumes it was an oversight")
-    # The mechanical facts the note describes must be true, or it is stale prose.
-    # Six anchored reads carry the template token: supports×2, conflicts, ep,
-    # tradeoffs, assessments.
-    assert src.count("MATCH (n:{label}) WHERE n.id IN $ids") >= 6, (
-        "fewer swept anchors than the note describes — a read was dropped or "
-        "un-widened; update the note and this pin together")
-    assert "MATCH (n:Point) WHERE n.id IN $ids" not in src, (
-        "a Point-only anchor survived the widening: a non-Point id would get no "
-        "block and the block would silently answer nothing")
-    # The three traps the note states are all LIVE in the reads, not just prose.
-    assert "epistemic_disjunction(" in src, "traversal positions must admit the four labels"
-    assert "epistemic_identity(" in src, (
-        "identities must coalesce(id, eventId) — a keyless :Event has no `id`")
-    assert "id(sup) <> id(n)" in src and "id(c) <> id(n)" in src, (
-        "self-reference guards must compare on the INTERNAL node id: the "
-        "coalesced identity is not unique")
+    target = _node(sdk, "Object", "proposal")
+    event = _node(sdk, "Event", "reading", name="Observed transit time")
+    sdk._create_operator("IMPL", event, [target], direction="->", label="supports")
+    block = assemble_why_blocks(sdk._get_proj(), [target])[target]
+    assert [row["point_id"] for row in block["support_chain"]] == [event]
+    assert "Observed transit time" in block["support_chain"][0]["content_snippet"]
 
 
 def test_audit_wiring_check_names_a_key_less_event_by_its_real_key(sdk):

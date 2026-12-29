@@ -164,12 +164,9 @@ def _plain_confidence(row: Any) -> Any:
         out.setdefault("confidence_pct", None)
         out.setdefault("confidence_label", None)
         out.setdefault("contentiousness", _contentiousness(ep, None))
-    if "confidence_freshness" not in out:
-        state = "fresh" if ep.get("ep_state") == "measured" else "cached"
-        out["confidence_freshness"] = {
-            "state": state,
-            "as_of": out.get("updatedAt") or out.get("createdAt"),
-        }
+    measured = raw_mean is not None or ep.get("ep_state") == "measured"
+    pending = out.get("ep_dirty") or ep.get("ep_dirty") or out.get("stale_unresolved")
+    out["confidence_freshness"] = "fresh" if measured and not pending else "pending"
     out.pop("ep", None)
     out.pop("EP", None)
     return _strip_payload(out)
@@ -675,20 +672,34 @@ def tortoise_get(id_or_url: str = "", include_evidence: bool = False,
                 chars = 500
             out["source_context"] = _source_context(sdk, resolved_id, out, chars)
         if fresh:
-            overlay = None
+            overlay = {"available": False}
+            out["confidence_freshness"] = "pending"
             try:
                 ep = sdk._get_ep()
-                scenario = ep.scenario([resolved_id])
-                nodes = scenario.get("nodes") if isinstance(scenario, dict) else {}
-                overlay = nodes.get(resolved_id) if isinstance(nodes, dict) else None
-                if isinstance(overlay, dict):
-                    overlay = _strip_payload(overlay)
-                    if isinstance(overlay.get("confidence"), (int, float)):
-                        pct = round(float(overlay["confidence"]) * 100)
-                        overlay["confidence_percent"] = pct
-                        overlay["confidence_label"] = f"{pct}%"
+                # scenario() takes its interior verbatim. Include the seed's
+                # factors, but never expand recursively across the workspace.
+                scope = ep._affected_claims([resolved_id], max_hops=0, include_draft=True)
+                scope.add(resolved_id)
+                if _vis is not None:
+                    scope.intersection_update(_vis)
+                scenario = ep.scenario(sorted(scope), _visible_ids=_vis)
+                node = scenario["nodes"].get(resolved_id)
+                if (node and scenario["converged"] and not scenario["truncated"]
+                        and scenario["basis"]["ep_version_stable"]
+                        and not scenario["skipped_factors"]):
+                    mean = node["confidence"]
+                    overlay = _plain_confidence(node)
+                    for key in ("confidence", "confidence_percent", "confidence_pct",
+                                "confidence_label"):
+                        out[key] = overlay[key]
+                    if "confidence_mean" in out:
+                        out["confidence_mean"] = mean
+                    out["contentiousness"] = _contentiousness(
+                        entity.get("ep"), out["confidence_percent"])
+                    out["confidence_freshness"] = "fresh"
             except Exception:
-                overlay = {"available": False}
+                # Preserve the cached answer without claiming it was refreshed.
+                pass
             out["fresh"] = {"read_only": True, "mode": "scenario-overlay",
                             "overlay": overlay}
         return _strip_payload(out)
@@ -900,6 +911,43 @@ def _props(value: Any) -> dict:
         except Exception:
             return {}
     return dict(value) if isinstance(value, dict) else {}
+
+
+_SUBGRAPH_LIMIT = 100
+_SUBGRAPH_SECTIONS = ("sources", "points", "entities", "connections", "choice_sets")
+
+
+def commit_subgraph(bundle: dict, graph: str | None = None,
+                    promotion_policy: str = "gated") -> Any:
+    """Validate and commit a bounded graph through the SDK's batch writer."""
+    if not isinstance(bundle, dict) or set(bundle).difference(_SUBGRAPH_SECTIONS):
+        return _err("commit_subgraph: invalid bundle sections", "invalid_arguments")
+    size = 0
+    for section, items in bundle.items():
+        if not isinstance(items, list) or not all(isinstance(item, dict) for item in items):
+            return _err(f"commit_subgraph: {section} must be an array of objects",
+                        "invalid_arguments")
+        if section == "choice_sets" and any(
+                item.get("operation", "add") != "add" or "retire" in item for item in items):
+            return _err("commit_subgraph: choice sets only support add", "invalid_arguments")
+        size += len(items)
+        # A single connection may fan out into many edges.
+        if section in ("connections", "choice_sets"):
+            key = "to" if section == "connections" else "members"
+            size += sum(max(0, len(item[key]) - 1) for item in items
+                        if isinstance(item.get(key), list))
+    if not 0 < size <= _SUBGRAPH_LIMIT:
+        return _err(f"commit_subgraph: expected 1 to {_SUBGRAPH_LIMIT} items",
+                    "invalid_arguments")
+    m = _server()
+    write = m._quota_gated(_sdk().write_knowledge_batch, "points",
+                           abuse_weight=len(bundle.get("points", [])))
+    result = m._safe(write, bundle, promotion_policy=promotion_policy)
+    if _is_safe_error(result) or "error" in result:
+        return result
+    return {"batch_id": result["batch_id"], "refs": result["ids"]["refs"],
+            "created": result["created"], "deduped": result["deduped"],
+            "warnings": result["warnings"]}
 
 
 def create_entity(type: str, name: str, props: Any = None,
@@ -1808,6 +1856,18 @@ class DeferredTool:
 
 _DEFERRED: tuple[DeferredTool, ...] = (
     # author
+    DeferredTool("commit_subgraph", "author", "write",
+                 "Commit up to 100 items together. Use ref labels as endpoints and read refs in the receipt.",
+                 _schema({"bundle": _schema({
+                     "sources": _arr("Sources with url and sourceKind.", "object"),
+                     "points": _arr("Claims with kind and content.", "object"),
+                     "entities": _arr("Entities with type and name.", "object"),
+                     "connections": _arr("Links with from, to and relation or operator.", "object"),
+                     "choice_sets": _arr("Choice sets with word, source and members.", "object"),
+                 }), "promotion_policy": {
+                     "type": "string", "enum": ["gated", "auto"], "default": "gated",
+                     "description": "Keep claims and operators in draft or promote them automatically.",
+                 }, "graph": GRAPH_PROP}, ["bundle"]), commit_subgraph),
     DeferredTool("create_entity", "author", "destructive",
                  "Create a point, subject, object, event, or document entity.",
                  _schema({"type": _enum("Entity type.", ("point", "subject", "object", "event", "document")),

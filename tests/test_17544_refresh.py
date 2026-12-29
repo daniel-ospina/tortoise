@@ -1,0 +1,526 @@
+"""#17544 (AD6c) — write-side EP refresh scheduler.
+
+Covers the write-side half of AD6c:
+  * the common SDK seam every write door funnels through (`_mark_dirty` ->
+    `_notify_write_refresh`) and its batch deferral;
+  * the hosted debounced enqueue (burst coalescing into ONE dream pass) wired
+    through a thread-safe loop hand-off, including the MCP-lane fallback;
+  * the bounded post-commit local EP pass for local stdio MCP sessions;
+  * the periodic stale-first persisted dirty-root recovery sweep;
+  * #7927 non-:Point dirty marking across the request/process boundary;
+  * #15792 status transitions: draft->live marks and drains, live->terminal
+    advances the epoch without stranding a root.
+"""
+from __future__ import annotations
+
+import asyncio
+import os
+import shutil
+import tempfile
+import threading
+from types import SimpleNamespace
+
+os.environ.setdefault("TORTOISE_SECRET_PEPPER", "test-static-pepper")
+os.environ.setdefault("RATE_LIMIT_DISABLED", "1")
+
+import pytest
+
+from tortoise import backup_sweep
+from tortoise import hosted_api as ha
+from tortoise import sdk as sdk_mod
+from tortoise.sdk import TortoiseSDK
+
+# ── helpers ───────────────────────────────────────────────────────────────
+
+@pytest.fixture
+def db_path():
+    dbdir = tempfile.mkdtemp(prefix="tt_17544_")
+    try:
+        yield os.path.join(dbdir, "t.db")
+    finally:
+        shutil.rmtree(dbdir, ignore_errors=True)
+
+
+def _graph_dirty(sdk: TortoiseSDK) -> set[str]:
+    rows = sdk._get_proj().g.query(
+        "MATCH (n) WHERE n.ep_dirty = true RETURN n.id").result_set
+    return {r[0] for r in rows}
+
+
+def _chain(sdk: TortoiseSDK) -> tuple[str, str]:
+    p1 = sdk._create_point("statement", "c1-17544", dedup=False,
+                           status="live")["id"]
+    sdk._set_point_baseline(p1, 1, 1)
+    p2 = sdk._create_point("statement", "c2-17544", dedup=False,
+                           status="live")["id"]
+    sdk._set_point_baseline(p2, 1, 1)
+    sdk._create_operator("IMPL", p1, [p2], direction="bidirectional")
+    return p1, p2
+
+
+def _raw_node(sdk: TortoiseSDK, label: str, node_id: str) -> str:
+    sdk._get_proj().g.query(
+        f"CREATE (n:{label} {{id:$id, name:$id}})", params={"id": node_id})
+    return node_id
+
+
+# ── the common SDK write seam ─────────────────────────────────────────────
+
+def test_sdk_write_seam_notifies_sink_with_persisted_roots(db_path):
+    sdk = TortoiseSDK(db_path)
+    calls: list[list[str]] = []
+    try:
+        sdk._bind_write_refresh_sink(lambda _sdk, roots: calls.append(list(roots)))
+        pid = sdk._create_point("statement", "seam-17544", dedup=False)["id"]
+        assert calls, "the write seam never notified the sink"
+        assert pid in calls[-1]
+        # The hosted sink is a hand-off, never a synchronous pass: the write
+        # did not dream and left its dirty roots in place.
+        assert pid in sdk._dirty_roots
+        assert _graph_dirty(sdk) >= {pid}
+    finally:
+        sdk.close()
+
+
+def test_batch_deferral_coalesces_into_one_notification(db_path):
+    sdk = TortoiseSDK(db_path)
+    calls: list[list[str]] = []
+    try:
+        sdk._bind_write_refresh_sink(lambda _sdk, roots: calls.append(list(roots)))
+        with sdk._defer_write_refresh():
+            a = sdk._create_point("statement", "batch-a-17544", dedup=False)["id"]
+            b = sdk._create_point("statement", "batch-b-17544", dedup=False)["id"]
+            assert calls == [], "deferred marks must not notify per write"
+        assert len(calls) == 1, f"expected one coalesced notification, got {calls}"
+        assert {a, b} <= set(calls[0])
+        # After the outermost context exits the seam notifies again.
+        sdk._create_point("statement", "batch-c-17544", dedup=False)
+        assert len(calls) == 2
+    finally:
+        sdk.close()
+
+
+# ── bounded post-commit local EP pass (local stdio MCP sessions) ──────────
+
+def test_local_stdio_write_runs_bounded_post_commit_pass(db_path, monkeypatch):
+    monkeypatch.delenv("TORTOISE_LOCAL_EP_REFRESH", raising=False)
+    from tortoise.transport import _stdio_transport
+
+    sdk = TortoiseSDK(db_path)
+    tok = _stdio_transport.set(True)
+    try:
+        p1, p2 = _chain(sdk)
+        assert sdk._dream_metrics["pass_count"] >= 1, (
+            "local stdio mode did not run a post-commit local EP pass")
+        assert not sdk._dirty_roots, (
+            "the bounded local pass must converge and sweep its roots")
+        assert _graph_dirty(sdk) == set()
+        assert p1 and p2
+    finally:
+        _stdio_transport.reset(tok)
+        sdk.close()
+
+
+def test_local_pass_is_bounded_and_reentrant_guarded(db_path, monkeypatch):
+    monkeypatch.delenv("TORTOISE_LOCAL_EP_REFRESH", raising=False)
+    monkeypatch.setenv("TORTOISE_LOCAL_DREAM_BUDGET", "77")
+    from tortoise.transport import _stdio_transport
+
+    sdk = TortoiseSDK(db_path)
+    tok = _stdio_transport.set(True)
+    try:
+        calls: list[dict] = []
+        def spy(**kw):
+            calls.append(kw)
+            if len(calls) == 1:
+                sdk._notify_write_refresh(["nested"])
+
+        monkeypatch.setattr(sdk, "_dream", spy)
+        sdk._create_point("statement", "One local write", dedup=False)
+        assert calls == [{"dirty_only": True, "mode": "local", "budget": 77}]
+    finally:
+        _stdio_transport.reset(tok)
+        sdk.close()
+
+
+def test_no_automatic_pass_without_local_stdio_or_knob(db_path, monkeypatch):
+    monkeypatch.delenv("TORTOISE_LOCAL_EP_REFRESH", raising=False)
+    monkeypatch.delenv("TORTOISE_DREAM_DEBOUNCE_MS", raising=False)
+    sdk = TortoiseSDK(db_path)
+    try:
+        sdk._bind_write_refresh_sink(lambda _sdk, roots: None)
+        _chain(sdk)
+        assert sdk._dirty_roots, "control: a hosted/library write stays dirty"
+        assert sdk._dream_metrics["pass_count"] == 0
+    finally:
+        sdk.close()
+
+
+# ── hosted seam: per-request sink + debounced queue coalescing ────────────
+
+def test_hosted_write_refresh_sink_schedules_enqueue(db_path, monkeypatch):
+    seen: list[tuple] = []
+    monkeypatch.setattr(
+        ha, "_enqueue_dream",
+        lambda org_id, roots, **kw: seen.append((org_id, list(roots), kw)))
+    sdk = TortoiseSDK(db_path)
+    try:
+        ha._bind_write_refresh(sdk, {"org_id": "t1", "graph_id": None,
+                                     "graph_namespace": None})
+
+        async def _scenario():
+            ha._DREAM_ENQUEUE_LOOP = asyncio.get_running_loop()
+            pid = sdk._create_point("statement", "hosted-seam-17544",
+                                    dedup=False)["id"]
+            await asyncio.sleep(0)
+            return pid
+
+        try:
+            pid = asyncio.run(_scenario())
+        finally:
+            ha._DREAM_ENQUEUE_LOOP = None
+    finally:
+        sdk.close()
+    assert len(seen) == 1, seen
+    org_id, roots, kw = seen[0]
+    assert org_id == "t1"
+    assert pid in roots
+    assert kw["graph_namespace"] is None
+
+
+def test_custom_graph_sink_carries_its_graph_namespace(db_path, monkeypatch):
+    seen: list[tuple] = []
+    monkeypatch.setattr(
+        ha, "_enqueue_dream",
+        lambda org_id, roots, **kw: seen.append((org_id, list(roots), kw)))
+    sdk = TortoiseSDK(db_path)
+    try:
+        ha._bind_write_refresh(sdk, {"org_id": "t1", "graph_id": "g_abc",
+                                     "graph_namespace": "org_t1_g_abc"})
+
+        async def _scenario():
+            ha._DREAM_ENQUEUE_LOOP = asyncio.get_running_loop()
+            sdk._create_point("statement", "custom-graph-17544", dedup=False)
+            await asyncio.sleep(0)
+
+        try:
+            asyncio.run(_scenario())
+        finally:
+            ha._DREAM_ENQUEUE_LOOP = None
+    finally:
+        sdk.close()
+    assert len(seen) == 1 and seen[0][2]["graph_namespace"] == "org_t1_g_abc"
+
+
+def test_hosted_mcp_fallback_reads_request_context(db_path, monkeypatch):
+    import tortoise.mcp_auth as ma
+
+    seen: list[tuple] = []
+    monkeypatch.setattr(
+        ha, "_enqueue_dream",
+        lambda org_id, roots, **kw: seen.append((org_id, list(roots), kw)))
+    sdk = TortoiseSDK(db_path)
+    tok_org = ma._current_org_id.set("t-mcp")
+    tok_ns = ma._current_graph_namespace.set("team_t-mcp")
+    tok_gid = ma._current_graph_id.set(None)
+    try:
+        async def _scenario():
+            ha._DREAM_ENQUEUE_LOOP = asyncio.get_running_loop()
+            assert ha._hosted_write_refresh_fallback(sdk, ["r1"]) is True
+            await asyncio.sleep(0)
+
+        try:
+            asyncio.run(_scenario())
+        finally:
+            ha._DREAM_ENQUEUE_LOOP = None
+    finally:
+        ma._current_org_id.reset(tok_org)
+        ma._current_graph_namespace.reset(tok_ns)
+        ma._current_graph_id.reset(tok_gid)
+        sdk.close()
+    assert len(seen) == 1, seen
+    assert seen[0][0] == "t-mcp" and seen[0][1] == ["r1"]
+    assert seen[0][2]["default_graph_name"] is None
+
+
+def test_burst_of_25_writes_coalesces_into_one_debounced_pass(monkeypatch):
+    org = "org-burst-17544"
+    key = org
+    calls = {"dream": [], "mark": []}
+
+    class _FakeSDK:
+        def _mark_dirty(self, roots):
+            calls["mark"].append(list(roots))
+
+        def _dream(self, **kw):
+            calls["dream"].append(dict(kw))
+            return {"mode": kw.get("mode"), "affected_claims": [],
+                    "converged": True}
+
+        def _bind_record_tenant(self, *a):
+            pass
+
+        def close(self):
+            pass
+
+    async def _no_dispatch(*a, **kw):
+        return None
+
+    monkeypatch.setattr(ha, "_make_sdk", lambda **kw: _FakeSDK())
+    monkeypatch.setattr(ha, "_dispatch_webhooks", _no_dispatch)
+    monkeypatch.setattr(ha, "_precompute_why_blocks", lambda sdk, result: None)
+    monkeypatch.setattr(ha, "_DREAM_DEBOUNCE_S", 0.02)
+
+    async def _scenario():
+        for i in range(25):
+            ha._enqueue_dream(org, [f"root-{i}"])
+            # The burst spans several windows without a quiet interval.
+            await asyncio.sleep(0.003)
+        await asyncio.wait_for(ha._DREAM_TASKS[key], timeout=2)
+        assert len(calls["dream"]) == 1
+        ha._enqueue_dream(org, [str(i) for i in range(ha._DREAM_BATCH_MAX + 1)])
+        while key in ha._DREAM_TASKS:
+            await asyncio.wait_for(ha._DREAM_TASKS[key], timeout=2)
+
+    try:
+        asyncio.run(_scenario())
+    finally:
+        ha._DREAM_QUEUES.pop(key, None)
+        ha._DREAM_TASKS.pop(key, None)
+        ha._DREAM_RECORD_TENANTS.pop(key, None)
+        ha._DREAM_DRAIN_GRAPHS.pop(key, None)
+
+    assert list(map(len, calls["mark"])) == [25, ha._DREAM_BATCH_MAX, 1]
+    assert calls["dream"][0].get("mode") == "local"
+    assert len(calls["mark"][0]) == 25
+
+
+# ── periodic stale-first persisted dirty-root recovery ────────────────────
+
+def test_recovery_targets_gate_on_persisted_dirty_and_existence(monkeypatch):
+    class _FakeGraph:
+        def __init__(self, dirty: bool):
+            self.dirty = dirty
+
+        def query(self, cypher, params=None):
+            return SimpleNamespace(result_set=[["x"]] if self.dirty else [])
+
+    class _FakeDb:
+        def __init__(self, graphs, dirty):
+            self.graphs = graphs
+            self.dirty = set(dirty)
+            self.selected = []
+
+        def list_graphs(self):
+            return list(self.graphs)
+
+        def select_graph(self, name):
+            self.selected.append(name)
+            return _FakeGraph(name in self.dirty)
+
+    db = _FakeDb({"g_dirty", "g_clean"}, {"g_dirty"})
+    held = SimpleNamespace(closed=0)
+    held.close = lambda: setattr(held, "closed", held.closed + 1)
+    monkeypatch.setattr(ha, "_data_plane_db", lambda: (held, db))
+    monkeypatch.setattr(ha, "_control_plane_source_on_worker", lambda: object())
+    monkeypatch.setattr(backup_sweep, "enumerate_orgs", lambda _s: ["t1"])
+    monkeypatch.setattr(
+        backup_sweep, "_sweep_graph_list",
+        lambda _s, _o: [
+            {"graph_id": "default", "kind": "default",
+             "namespace": "g_dirty", "graph_name": "g_dirty"},
+            {"graph_id": "g_clean", "kind": "custom",
+             "namespace": "g_clean", "graph_name": "g_clean"},
+            {"graph_id": "g_ghost", "kind": "custom",
+             "namespace": "g_ghost", "graph_name": "g_ghost"},
+        ])
+    monkeypatch.delenv("TORTOISE_DREAM_RECOVERY_MAX_GRAPHS", raising=False)
+
+    targets = ha._dream_recovery_targets()
+    assert [t["graph_name"] for t in targets] == ["g_dirty"], targets
+    assert "g_ghost" not in db.selected, (
+        "an absent graph must never be selected (probe-before-touch, #2251)")
+    assert held.closed == 1
+
+    # A graph that stays dirty must not starve the next graph after a restart.
+    monkeypatch.setenv("TORTOISE_DREAM_RECOVERY_MAX_GRAPHS", "1")
+    monkeypatch.setattr(ha, "_DREAM_RECOVERY_CURSOR", "")
+    db.dirty.add("g_clean")
+    assert [ha._dream_recovery_targets()[0]["graph_name"] for _ in range(2)] == [
+        "g_clean", "g_dirty"]
+
+
+def test_recovery_sweep_runs_stale_first_and_clears_persisted_roots(
+        db_path, monkeypatch):
+    sdk = TortoiseSDK(db_path)
+    _chain(sdk)
+    assert _graph_dirty(sdk), "fixture must leave persisted dirty roots"
+    sdk.close()
+
+    opened: list[TortoiseSDK] = []
+
+    def _make_sdk(graph_name=None, namespace=None, **_kw):
+        s = TortoiseSDK(db_path)
+        opened.append(s)
+        return s
+
+    monkeypatch.setattr(ha, "_make_sdk", _make_sdk)
+    monkeypatch.setattr(ha, "_dream_recovery_targets", lambda: [
+        {"org_id": "t1", "graph_name": "g_1", "graph_id": "default",
+         "record_tenant": None}])
+    started = threading.Event()
+    release = threading.Event()
+    modes: list[str | None] = []
+    orig_dream = sdk_mod.TortoiseSDK._dream
+
+    def _spy_dream(self, *a, **kw):
+        assert ha._dream_lock("t1").locked()
+        modes.append(kw.get("mode"))
+        started.set()
+        assert release.wait(10)
+        return orig_dream(self, *a, **kw)
+
+    monkeypatch.setattr(sdk_mod.TortoiseSDK, "_dream", _spy_dream)
+    async def overlap():
+        first = asyncio.create_task(ha._dream_recovery_sweep_pass())
+        try:
+            assert await asyncio.to_thread(started.wait, 5)
+            other = await asyncio.wait_for(ha._dream_recovery_sweep_pass(), 2)
+            assert other["skipped"] == 1 and other["passes"] == 0
+        finally:
+            release.set()
+            result = await first
+        return result
+
+    summary = asyncio.run(overlap())
+    assert summary["passes"] == 1, summary
+    assert summary["affected"] >= 2, summary
+    assert modes == ["stale-first"], modes
+    assert opened and all(s._t_closed for s in opened), (
+        "the recovery pass must close the SDK it opened")
+
+    fresh = TortoiseSDK(db_path)
+    try:
+        assert _graph_dirty(fresh) == set(), (
+            "the recovery pass must sweep the persisted dirty roots")
+        assert not fresh._dirty_roots
+    finally:
+        fresh.close()
+
+
+# ── #7927: non-Point dirty marking across the process boundary ────────────
+
+def test_non_point_operator_factor_persists_hydrates_and_sweeps(db_path):
+    sdk = TortoiseSDK(db_path)
+    sub = _raw_node(sdk, "Subject", "sub-17544")
+    obj = _raw_node(sdk, "Object", "obj-17544")
+    sdk._create_operator("IMPL", sub, [obj], direction="bidirectional")
+    assert {sub, obj} <= _graph_dirty(sdk), (
+        "a non-:Point factor participant must be graph-persisted (#7927)")
+    sdk.close()
+
+    fresh = TortoiseSDK(db_path)
+    try:
+        assert {sub, obj} <= fresh._hydrate_dirty_roots()
+        result = fresh._dream(mode="local", require_calibration=False)
+        assert result["converged"]
+        assert {sub, obj} <= set(result["affected_claims"])
+        assert _graph_dirty(fresh) == set(), (
+            "a converged pass must sweep the non-:Point roots")
+        assert not fresh._dirty_roots
+        fresh._mark_dirty([sub])
+        assert fresh._retry_cap_verdict(sub, fresh._ep_epoch() - 1)[0] == "retained"
+        assert sub in _graph_dirty(fresh)
+        assert fresh._retry_cap_verdict(sub, fresh._ep_epoch())[0] == "retired"
+        assert sub not in _graph_dirty(fresh)
+    finally:
+        fresh.close()
+
+
+# ── #15792: status transitions ────────────────────────────────────────────
+
+def test_status_flip_draft_to_live_marks_and_drains(db_path):
+    sdk = TortoiseSDK(db_path)
+    try:
+        p_draft = sdk._create_point("statement", "draft-17544", dedup=False,
+                                    status="draft")["id"]
+        sdk._set_point_baseline(p_draft, 1, 1)
+        p_live = sdk._create_point("statement", "live-17544", dedup=False,
+                                   status="live")["id"]
+        sdk._set_point_baseline(p_live, 1, 1)
+        sdk._create_operator("IMPL", p_draft, [p_live],
+                             direction="bidirectional")
+        # Clean slate: a draft claim's factor is stripped, so the pre-flip
+        # roots can never be affected; clear them explicitly and start from a
+        # drained graph (the draft input itself is never sweepable pre-flip).
+        sdk._get_proj().g.query(
+            "MATCH (n) WHERE n.ep_dirty = true "
+            "SET n.ep_dirty = null, n.ep_dirty_at = null")
+        sdk._dirty_roots.clear()
+        epoch_before = sdk._ep_epoch()
+
+        sdk.update_knowledge(p_draft, status="live")
+
+        assert sdk._ep_epoch() > epoch_before, (
+            "a draft->live flip must advance the EP epoch")
+        assert p_draft in _graph_dirty(sdk), (
+            "a draft->live flip must mark the claim dirty")
+
+        result = sdk._dream(mode="local", require_calibration=False)
+        assert result["converged"]
+        assert not sdk._dirty_roots, "the marked claim must drain"
+        assert _graph_dirty(sdk) == set()
+    finally:
+        sdk.close()
+
+
+def test_status_terminalization_advances_epoch_without_stranding_root(db_path):
+    sdk = TortoiseSDK(db_path)
+    try:
+        p1, p2 = _chain(sdk)
+        assert sdk._dream(mode="local", require_calibration=False)["converged"]
+        assert not sdk._dirty_roots
+        epoch_before = sdk._ep_epoch()
+
+        sdk.update_knowledge(p2, status="deprecated")
+
+        assert sdk._ep_epoch() > epoch_before, (
+            "terminalization must invalidate epoch-keyed reuse caches")
+        assert p2 not in sdk._dirty_roots, (
+            f"a terminalized claim must never become a dirty root: "
+            f"{sdk._dirty_roots}")
+        assert not sdk._dirty_roots, (
+            f"terminalization stranded a root: {sdk._dirty_roots}")
+        assert p2 not in _graph_dirty(sdk) and p1 not in _graph_dirty(sdk)
+
+        # Second passes stay clean: no degenerate-factor permanent root.
+        assert sdk._dream(mode="local", require_calibration=False)["converged"]
+        assert not sdk._dirty_roots
+        assert sdk._dream(mode="local", require_calibration=False)["converged"]
+        assert not sdk._dirty_roots
+    finally:
+        sdk.close()
+
+
+def test_hosted_lifespan_runs_and_stops_recovery(db_path, monkeypatch):
+    from tests._http_fixtures import patched_tortoise_sdk
+
+    async def exercise():
+        ran = asyncio.Event()
+        stopped = asyncio.Event()
+
+        async def sweep():
+            ran.set()
+            try:
+                await asyncio.Event().wait()
+            finally:
+                stopped.set()
+
+        monkeypatch.setattr(ha, "_dream_recovery_interval_s", lambda: 0.01)
+        monkeypatch.setattr(ha, "_dream_recovery_sweep_pass", sweep)
+        async with ha._lifespan(ha.app):
+            await asyncio.wait_for(ran.wait(), 3)
+        assert stopped.is_set()
+
+    with patched_tortoise_sdk(db_path):
+        asyncio.run(exercise())

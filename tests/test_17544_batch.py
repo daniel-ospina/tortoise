@@ -1,0 +1,387 @@
+"""#17544 AD-6f — batch ingest gap closures (embedded lane).
+
+Covers the five gaps closed in `TortoiseSDK.write_knowledge_batch` / `_ingest`:
+  1. `choice_sets` section + bare `relation="hasMember"` refusal
+  2. `relation="references"` routed through `_link_source_to_entity` (sourceVersion)
+  3. `relation="wasDerivedFrom"` routed through `_create_derivation` (direction)
+  4. `mitigation` canonical charge/magnitude/credibility ladder + 4-axis annotation
+  5. remaining `_sanitize_props` checks in Phase 1, Event/Document idempotent
+     dedup (`key`/`eventId`), and the `$ref -> id` receipt in `ids.refs`
+"""
+from __future__ import annotations
+
+import pytest
+
+from tortoise.exceptions import BundleValidationError
+from tortoise.sdk import TortoiseSDK
+
+
+@pytest.fixture()
+def sdk(tmp_path):
+    events = tmp_path / "events"
+    events.mkdir()
+    client = TortoiseSDK(
+        db_path=str(tmp_path / "batch.db"),
+        event_log_path=str(events / "events.jsonl"),
+    )
+    try:
+        yield client
+    finally:
+        client.close()
+
+
+def _rows(sdk, cypher, params=None):
+    return sdk._get_proj().g.query(cypher, params=params or {}).result_set
+
+
+def _count(sdk, cypher, params=None):
+    rows = _rows(sdk, cypher, params)
+    return int(rows[0][0]) if rows else 0
+
+
+def _pair_bundle(connection: dict) -> dict:
+    return {
+        "points": [
+            {"ref": "p1", "kind": "statement", "content": "A implies B."},
+            {"ref": "p2", "kind": "statement", "content": "B."},
+        ],
+        "connections": [connection],
+    }
+
+
+# ── 1. choice_sets + bare hasMember refusal ───────────────────────────────
+
+def test_choice_sets_bundle_writes_membership_and_receipt_ref(sdk):
+    bundle = {
+        "entities": [
+            {"ref": "dec", "type": "event", "name": "Pick a store",
+             "eventKind": "decision"},
+            {"ref": "opt1", "type": "object", "name": "Postgres"},
+            {"ref": "opt2", "type": "object", "name": "FalkorDB"},
+        ],
+        "choice_sets": [
+            {"ref": "cs1", "operation": "add", "word": "mutuallyExclusive",
+             "source": "dec", "members": ["opt1", "opt2"]},
+        ],
+    }
+    res = sdk._ingest(bundle, granularity="granular")
+    refs = res["ids"]["refs"]
+    assert refs["cs1"].startswith("cs_"), refs
+    assert _count(sdk, "MATCH ()-[:hasMember]->() RETURN count(*)") == 2
+    # mutuallyExclusive over a decision source + 2 options prices
+    # source↔member (2) + member↔member (1) = 3 NAND couplings.
+    assert _count(sdk, "MATCH (o:Point {is_operator:true, op_type:'NAND'}) "
+                       "RETURN count(*)") == 3
+    cs_results = [r for r in res["results"] if r["section"] == "choice_sets"]
+    assert len(cs_results) == 1 and cs_results[0]["result"]["ok"] is True
+    assert cs_results[0]["result"]["set_id"] == refs["cs1"]
+
+
+def test_bare_hasmember_connection_refused_phase1_zero_writes(sdk):
+    bundle = _pair_bundle({"from": "p1", "to": "p2",
+                           "relation": "hasMember"})
+    viols = sdk._validate_bundle(bundle)
+    assert any("hasMember" in v["message"] and "choice_sets" in v["message"]
+               for v in viols), viols
+    with pytest.raises(BundleValidationError) as exc:
+        sdk._ingest(bundle)
+    assert any("hasMember" in v["message"] for v in exc.value.violations)
+    assert _count(sdk, "MATCH (n:Point) RETURN count(*)") == 0
+    assert _count(sdk, "MATCH ()-[:hasMember]->() RETURN count(*)") == 0
+
+
+@pytest.mark.parametrize("bad_item,needle", [
+    ({"operation": "add", "word": "notAWord",
+      "source": "dec", "members": ["opt1"]}, "word"),
+    ({"operation": "add", "word": "mutuallyExclusive",
+      "source": "dec", "members": []}, "non-empty"),
+    ({"operation": "add", "word": "mutuallyExclusive",
+      "source": "dec", "members": ["opt1"], "set": "cs_1"},
+     "additive"),
+    ({"operation": "add", "word": "mutuallyExclusive",
+      "source": "dec", "members": ["opt1"], "extra": 1},
+     "additive"),
+])
+def test_choice_sets_phase1_rejects_bad_payloads_zero_writes(sdk, bad_item, needle):
+    bundle = {
+        "entities": [
+            {"ref": "dec", "type": "event", "name": "Decide",
+             "eventKind": "decision"},
+            {"ref": "opt1", "type": "object", "name": "Opt1"},
+        ],
+        "choice_sets": [bad_item],
+    }
+    viols = sdk._validate_bundle(bundle)
+    assert any(needle.lower() in v["message"].lower() for v in viols), viols
+    with pytest.raises(BundleValidationError):
+        sdk._ingest(bundle)
+    assert _count(sdk, "MATCH (n) WHERE n:Event OR n:Object RETURN count(n)") == 0
+
+
+# ── 2. references through the provenance writer ──────────────────────────
+
+def test_references_from_source_stamps_source_version(sdk):
+    bundle = {
+        "sources": [
+            {"ref": "src", "url": "https://example.com/report",
+             "sourceKind": "report", "contentHash": "hash-v1"},
+        ],
+        "entities": [
+            {"ref": "evt", "type": "event", "name": "Report read",
+             "eventKind": "occurrence"},
+        ],
+        "connections": [
+            {"ref": "cref", "from": "src", "to": "evt",
+             "relation": "references"},
+        ],
+    }
+    res = sdk._ingest(bundle)
+    src_id = res["ids"]["refs"]["src"]
+    evt_id = res["ids"]["refs"]["evt"]
+    rows = _rows(
+        sdk,
+        "MATCH (s:Source)-[r:references]->(e:Event) "
+        "WHERE s.id = $sid AND e.id = $eid "
+        "RETURN r.sourceVersion",
+        {"sid": src_id, "eid": evt_id},
+    )
+    assert rows == [["hash-v1"]], rows
+    assert res["created"]["connections"] == 1
+    assert res["ids"]["refs"]["cref"]["relation"] == "references"
+
+    # re-ingest the connection against resolved ids deduplicates the edge
+    res2 = sdk._ingest({"connections": [
+        {"ref": "cref", "from": src_id, "to": evt_id,
+         "relation": "references"},
+    ]})
+    assert res2["created"]["connections"] == 0
+    assert res2["deduped"]["connections"] == 1
+    assert _count(sdk, "MATCH ()-[r:references]->() RETURN count(r)") == 1
+
+
+def test_references_point_to_point_keeps_legacy_plain_edge(sdk):
+    bundle = _pair_bundle({"from": "p1", "to": "p2",
+                           "relation": "references"})
+    res = sdk._ingest(bundle, granularity="granular")
+    p1, p2 = res["ids"]["points"]
+    assert _count(
+        sdk,
+        "MATCH (:Point {id:$a})-[:references]->(:Point {id:$b}) RETURN count(*)",
+        {"a": p1, "b": p2},
+    ) == 1
+    conn_result = next(r["result"] for r in res["results"]
+                       if r["section"] == "connections")
+    assert set(conn_result) == {"relation", "from", "to", "deduped"}
+
+
+# ── 3. wasDerivedFrom direction matches _create_derivation ───────────────
+
+def test_wasderivedfrom_routes_through_derivation_writer(sdk):
+    bundle = {
+        "entities": [
+            {"ref": "o1", "type": "object", "name": "Raw data"},
+            {"ref": "o2", "type": "object", "name": "Derived report"},
+        ],
+        "connections": [
+            {"ref": "cder", "from": "o1", "to": "o2",
+             "relation": "wasDerivedFrom"},
+        ],
+    }
+    res = sdk._ingest(bundle)
+    o1 = res["ids"]["refs"]["o1"]
+    o2 = res["ids"]["refs"]["o2"]
+    # _create_derivation(src, dst) stores (dst)-[:wasDerivedFrom]->(src);
+    # link_entities and ingest now agree on that ontology orientation.
+    rows = _rows(
+        sdk,
+        "MATCH (a)-[r:wasDerivedFrom]->(b) RETURN a.id, b.id",
+    )
+    assert rows == [[o2, o1]], rows
+    assert res["created"]["connections"] == 1
+
+    res2 = sdk._ingest(bundle)
+    assert res2["created"]["connections"] == 0
+    assert res2["deduped"]["connections"] == 1
+    assert _count(sdk, "MATCH ()-[r:wasDerivedFrom]->() RETURN count(r)") == 1
+
+
+# ── 4. mitigation canonical ladder + 4-axis annotation ───────────────────
+
+def test_mitigation_canonical_ladder_credibility_and_annotation(sdk):
+    bundle = _pair_bundle({
+        "ref": "cmit", "from": "p1", "to": "p2", "operator": "IMPL",
+        "reify": True,
+        "mitigation": {
+            "reason": "weak evidence",
+            "charge": "increase",
+            "magnitude": "strong",
+            "credibility": "high",
+            "annotation": {"bias": 0.1, "precision": 0.9,
+                           "consistency": 0.8, "directness": 0.7},
+        },
+    })
+    res = sdk._ingest(bundle)
+    op_id = res["ids"]["connections"][0]
+    assert res["ids"]["refs"]["cmit"] == op_id
+    mit_rows = _rows(
+        sdk,
+        "MATCH (o:Point {id:$o})-[:mitigated_by]->(m:Point) "
+        "RETURN m.content, m.mitigation_charge, m.mitigation_magnitude, "
+        "m.mitigation_strength, m.credibility",
+        {"o": op_id},
+    )
+    assert len(mit_rows) == 1
+    content, charge, magnitude, strength, credibility = mit_rows[0]
+    assert content == "[MITIGATION] weak evidence"
+    assert (charge, magnitude) == ("increase", "strong")
+    assert strength == pytest.approx(0.1)
+    assert credibility == "T1"
+    ann = _rows(
+        sdk,
+        "MATCH (o:Point {id:$o}) RETURN o.annotator_bias, "
+        "o.annotator_precision, o.annotator_consistency, "
+        "o.annotator_directness",
+        {"o": op_id},
+    )
+    assert ann == [[0.1, 0.9, 0.8, 0.7]]
+
+    # identical resubmission updates in place and stays silent
+    res2 = sdk._ingest(bundle)
+    assert res2["warnings"] == [], res2["warnings"]
+    assert _count(sdk, "MATCH (m:Point) WHERE m.content STARTS WITH "
+                       "'[MITIGATION]' RETURN count(m)") == 1
+    assert _count(sdk, "MATCH ()-[:mitigated_by]->() RETURN count(*)") == 1
+
+
+@pytest.mark.parametrize("mitigation,needle", [
+    ({"reason": "r"}, "requires"),
+    ({"reason": "r", "charge": "sideways", "magnitude": "strong"}, "charge"),
+    ({"reason": "r", "charge": "decrease", "magnitude": "huge"}, "magnitude"),
+    ({"reason": "r", "charge": "increase", "magnitude": "decisive"}, "no valid cell"),
+    ({"reason": "r", "strength": 0.2, "credibility": "banana"}, "credibility"),
+    ({"reason": "r", "strength": 0.2,
+      "annotation": {"bias": 0.5, "precision": 0.5}}, "missing dimension"),
+    ({"reason": "r", "strength": 0.2,
+      "annotation": {"bias": 0.5, "precision": 0.5,
+                     "consistency": 0.5, "directness": 2}}, "[0, 1]"),
+])
+def test_mitigation_schema_phase1_rejects_bad_declarations(sdk, mitigation, needle):
+    bundle = _pair_bundle({
+        "from": "p1", "to": "p2", "operator": "IMPL",
+        "mitigation": mitigation,
+    })
+    viols = sdk._validate_bundle(bundle)
+    assert any(needle.lower() in v["message"].lower() for v in viols), viols
+    with pytest.raises(BundleValidationError):
+        sdk._ingest(bundle)
+    assert _count(sdk, "MATCH (n:Point) RETURN count(*)") == 0
+
+
+# ── 5. Phase-1 sanitizer, idempotent Event/Document, ref receipt ─────────
+
+@pytest.mark.parametrize("section,item,needle", [
+    ("entities", {"type": "object", "name": "West", "ref": ["not-a-label"]}, "ref"),
+    ("entities", {"type": "document", "name": "Doc", "documentKind": "report",
+                  "_server_id": "forged"}, "server-managed"),
+    ("entities", {"type": "subject", "name": "Acme", "id": "forged"},
+     "server-managed"),
+    ("entities", {"type": "subject", "name": "Acme", "credibility": "gold"},
+     "credibility"),
+    ("points", {"kind": "statement", "content": "claim", "ep_alpha": 9.0},
+     "baseline fields"),
+])
+def test_sanitize_props_checks_run_at_phase1_zero_writes(
+        sdk, section, item, needle):
+    bundle = {
+        "points": [{"ref": "p1", "kind": "statement", "content": "first"}],
+        "entities": [{"type": "subject", "name": "Holder"}],
+    }
+    bundle[section] = [item]
+    viols = sdk._validate_bundle(bundle)
+    assert any(needle.lower() in v["message"].lower() for v in viols), viols
+    with pytest.raises(BundleValidationError):
+        sdk._ingest(bundle)
+    assert _count(sdk, "MATCH (p:Point) RETURN count(p)") == 0
+    assert _count(sdk, "MATCH (s:Subject) RETURN count(s)") == 0
+
+
+def test_event_and_document_keyed_dedup_is_idempotent(sdk):
+    bundle = {
+        "entities": [
+            {"ref": "evt", "type": "event", "name": "Idempotent event",
+             "eventKind": "occurrence", "eventId": "evt-fixed-1"},
+            {"ref": "doc", "type": "document", "name": "Idempotent document",
+             "documentKind": "report", "key": "doc-fixed-1"},
+        ],
+    }
+    first = sdk._ingest(bundle)
+    assert first["created"]["entities"] == 2
+    assert first["deduped"]["entities"] == 0
+    second = sdk._ingest(bundle)
+    assert second["created"]["entities"] == 0
+    assert second["deduped"]["entities"] == 2
+    assert second["ids"]["refs"] == first["ids"]["refs"]
+    assert _count(sdk, "MATCH (e:Event) RETURN count(e)") == 1
+    assert _count(sdk, "MATCH (s:Source) RETURN count(s)") == 1
+
+    conflict = {
+        "entities": [
+            {"type": "event", "name": "Bad", "eventKind": "occurrence",
+             "eventId": "a", "key": "b"},
+        ],
+    }
+    viols = sdk._validate_bundle(conflict)
+    assert any("different values" in v["message"] for v in viols), viols
+
+
+def test_compact_ref_receipt_covers_every_bundle_ref(sdk):
+    bundle = {
+        "sources": [
+            {"ref": "src", "url": "https://example.com/src",
+             "sourceKind": "report", "contentHash": "h0"},
+        ],
+        "entities": [
+            {"ref": "dec", "type": "event", "name": "Decide",
+             "eventKind": "decision", "eventId": "dec-evt-1"},
+            {"ref": "optA", "type": "object", "name": "Option A"},
+            {"ref": "optB", "type": "object", "name": "Option B"},
+        ],
+        "points": [
+            {"ref": "ev1", "kind": "statement", "content": "Evidence one"},
+        ],
+        "connections": [
+            {"ref": "c_impl", "from": "ev1", "to": "optA",
+             "operator": "IMPL", "reify": True},
+            {"ref": "c_refs", "from": "src", "to": "optB",
+             "relation": "references"},
+        ],
+        "choice_sets": [
+            {"ref": "cs1", "operation": "add", "word": "mutuallyExclusive",
+             "source": "dec", "members": ["optA", "optB"]},
+        ],
+    }
+    res = sdk._ingest(bundle)
+    refs = res["ids"]["refs"]
+    for key in ("src", "dec", "optA", "optB", "ev1", "c_impl", "c_refs",
+                "cs1"):
+        assert key in refs, (key, sorted(refs))
+    assert refs["c_impl"] == res["ids"]["connections"][0]
+    assert refs["cs1"].startswith("cs_")
+    assert refs["dec"] == "dec-evt-1"
+
+
+def test_choice_conflict_precedes_any_bundle_writes(sdk):
+    a, b = [sdk.create_entity("object", name)["node"]["id"] for name in ("East", "West")]
+    conn = {"from": a, "to": b, "operator": "IMPL", "reify": True}
+    bundle = {
+        "points": [{"content": "Must remain absent."}],
+        "connections": [conn],
+        "choice_sets": [{"source": a, "word": "mutuallyExclusive", "members": [b]}],
+    }
+    for existing in (False, True):
+        if existing:
+            sdk._create_operator("IMPL", a, [b])
+            bundle.pop("connections")
+        with pytest.raises(BundleValidationError):
+            sdk.write_knowledge_batch(bundle)
+        assert not _rows(sdk, "MATCH (p:Point {content:'Must remain absent.'}) RETURN p")

@@ -1936,6 +1936,7 @@ class EpBreakdown:
     # #2490 fold decides the state NAME.
     measured: bool = False
     baseline: bool = False
+    ep_dirty: bool = False
 
     def __post_init__(self):
         if self.evidence is None:
@@ -7720,7 +7721,7 @@ def annotate_ep_batch(
             "  coalesce(n.isClosed, false), n.pipelineSlot, "
             # ONTOLOGY v3.47 P16: opposing-evidence conflict rides the tail
             # (index 17), appended so pre-v3.47 row shapes keep 0..16 intact.
-            "  n.ep_conflict "
+            "  n.ep_conflict, n.ep_dirty "
         )
         cypher += _point_signal_return(columns, snapshots)
         rows = graph.query(cypher, params={"ids": query_ids}).result_set
@@ -7843,6 +7844,7 @@ def annotate_ep_batch(
                 # "no evidence" and "a measured coin flip" the same number.
                 confidence_mean=value,
                 ep_state=state,
+                ep_dirty=bool(row[18]) if len(row) > 18 else False,
                 evidence=EpEvidence(impl_count=impl, nand_count=nand, total=total),
                 contention=contention,
                 variance=variance_out,
