@@ -69,6 +69,7 @@ import re
 import threading
 import unicodedata
 from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Set as AbstractSet
 from contextlib import contextmanager
 from typing import Any
 
@@ -1072,6 +1073,29 @@ def _note_confirm_outcome(
             meta["stage2_overridden"] = confirmed != matched
 
 
+def _commit_confirm_outcome_stats(
+    stats: dict | None,
+    out: Mapping[str, tuple[str | None, dict]],
+    confirmable_proposed: Mapping[str, str],
+    budget_skipped: AbstractSet[str] = frozenset(),
+) -> None:
+    if stats is None:
+        return
+    for fiid, matched in confirmable_proposed.items():
+        if fiid in budget_skipped or fiid not in out:
+            continue
+        fans, fmeta = out[fiid]
+        m = fmeta or {}
+        if m.get("direction_vetoed"):
+            stats["confirm_direction_vetoes"] = int(stats.get("confirm_direction_vetoes") or 0) + 1
+        if m.get("reversal_downgraded"):
+            stats["confirm_reversal_downgrades"] = int(stats.get("confirm_reversal_downgrades") or 0) + 1
+        if fans != matched:
+            stats["confirm_overrides"] = int(stats.get("confirm_overrides") or 0) + 1
+            if fans is None:
+                stats["confirm_held"] = int(stats.get("confirm_held") or 0) + 1
+
+
 def _choice_confirm_user(text: str, labels: Sequence[str], proposed: str) -> str:
     """Stage 2 user message for ``part_of`` and ``declared`` confirmations."""
     untrusted = frame_untrusted("STATEMENTS", str(text))
@@ -1134,7 +1158,8 @@ def _parse_choice_confirm(reply: object, offered: Sequence[str]) -> str | None:
 def confirm(text: str, offered: Sequence[str], proposed: object, *, model: Any,
             stats: dict | None = None, meta: dict | None = None,
             item_id: object = None,
-            _confirm_budget: Any = _BUDGET_UNSET) -> str | None:
+            _confirm_budget: Any = _BUDGET_UNSET,
+            _record_outcomes: bool = True) -> str | None:
     """Stage-2 reasoned confirmation for ONE proposed write (#14198, #15834, #14910).
 
     ONE owner for confirm-on-write: :func:`ask` delegates Stage 2 here, and
@@ -1179,7 +1204,7 @@ def confirm(text: str, offered: Sequence[str], proposed: object, *, model: Any,
                 meta["stage1_proposed"] = matched
             return matched
         if gate is not None and (getattr(gate, "is_cancelled", False) or not gate()):
-            _note_confirm_outcome(stats, meta, matched, None, False, False)
+            _note_confirm_outcome(stats if _record_outcomes else None, meta, matched, None, False, False)
             return None
         sys_prompt = (_SYSTEM_PART_OF_CONFIRM if shape == "part_of"
                       else _SYSTEM_DECLARED_CONFIRM)
@@ -1188,10 +1213,10 @@ def confirm(text: str, offered: Sequence[str], proposed: object, *, model: Any,
                       max_tokens=CHOICE_CONFIRM_MAX_TOKENS, stats=stats,
                       counter="confirm_calls", plain_text=True, meta=meta)
         if getattr(gate, "is_cancelled", False):
-            _note_confirm_outcome(stats, meta, matched, None, False, False)
+            _note_confirm_outcome(stats if _record_outcomes else None, meta, matched, None, False, False)
             return None
         confirmed = _parse_choice_confirm(reply, labels)
-        _note_confirm_outcome(stats, meta, matched, confirmed, False, False)
+        _note_confirm_outcome(stats if _record_outcomes else None, meta, matched, confirmed, False, False)
         return confirmed
     # ⛔ COMPARED, not returned: `_offered_in` answers with the caller's own spelling, so
     # a caller that capitalises its labels (or offers the seam's `supersedes`) would miss
@@ -1204,20 +1229,20 @@ def confirm(text: str, offered: Sequence[str], proposed: object, *, model: Any,
             meta["stage1_proposed"] = matched
         return matched
     if gate is not None and (getattr(gate, "is_cancelled", False) or not gate()):
-        _note_confirm_outcome(stats, meta, matched, None, False, False)
+        _note_confirm_outcome(stats if _record_outcomes else None, meta, matched, None, False, False)
         return None
     reply = _call(model, _SYSTEM_NLI_CONFIRM_REASONED,
                   _confirm_user(plain_text, labels, matched),
                   max_tokens=CONFIRM_MAX_TOKENS, stats=stats,
                   counter="confirm_calls", meta=meta)
     if getattr(gate, "is_cancelled", False):
-        _note_confirm_outcome(stats, meta, matched, None, False, False)
+        _note_confirm_outcome(stats if _record_outcomes else None, meta, matched, None, False, False)
         return None
     # ⛔ `None` PROPAGATES: an unparseable or failed confirmation does NOT fall back to
     # the proposed write. The pair is held, which writes nothing — the same fail-closed
     # direction every other unparseable reply in this module takes.
     confirmed, direction_vetoed, reversal_downgraded = _parse_confirm_result(reply, labels)
-    _note_confirm_outcome(stats, meta, matched, confirmed,
+    _note_confirm_outcome(stats if _record_outcomes else None, meta, matched, confirmed,
                           direction_vetoed, reversal_downgraded)
     return confirmed
 
@@ -1387,6 +1412,7 @@ def confirm_batch(
     model: Any,
     stats: dict | None = None,
     _confirm_budget: Any = _BUDGET_UNSET,
+    _record_outcomes: bool = True,
 ) -> dict[str, tuple[str | None, dict]]:
     """Batched Stage-2 confirmation (5–15 pairs per JSON call, #16069).
 
@@ -1401,20 +1427,27 @@ def confirm_batch(
         else _confirm_budget
     )
     out: dict[str, tuple[str | None, dict]] = {}
-    proposed_by_iid: dict[str, str] = {}
+    confirmable_proposed: dict[str, str] = {}
+    budget_skipped: set[str] = set()
     total_calls = 0
     budget_stopped = False
 
     def _finalize_batch_out() -> _BatchResult:
         if getattr(gate, "is_cancelled", False):
             for fiid, (fans, fmeta) in list(out.items()):
-                if fans is not None:
+                if fiid in confirmable_proposed:
                     m = dict(fmeta or {})
-                    if fiid in proposed_by_iid:
-                        m["stage1_proposed"] = proposed_by_iid[fiid]
+                    m.pop("stage2_overridden", None)
+                    m.pop("direction_vetoed", None)
+                    m.pop("reversal_downgraded", None)
+                    m["stage1_proposed"] = confirmable_proposed[fiid]
                     m["stage2_confirmed"] = False
                     m["confirm_held"] = True
                     out[fiid] = (None, m)
+                elif fans is not None:
+                    out[fiid] = (None, dict(fmeta or {}))
+        if _record_outcomes:
+            _commit_confirm_outcome_stats(stats, out, confirmable_proposed, budget_skipped)
         res = _BatchResult(out)
         res.model_calls = total_calls
         return res
@@ -1430,15 +1463,16 @@ def confirm_batch(
         if matched is None:
             out[iid] = (None, meta)
             continue
-        proposed_by_iid[iid] = matched
         if not _is_nli_question(labels, iid):
             shape = iid.split(":", 1)[0]
             if shape in _CHOICE_SHAPES and _normalise(matched) != _ESCAPE_LABEL:
+                confirmable_proposed[iid] = matched
                 if getattr(gate, "is_cancelled", False):
-                    _note_confirm_outcome(stats, meta, matched, None, False, False)
+                    _note_confirm_outcome(None, meta, matched, None, False, False)
                     out[iid] = (None, meta)
                     continue
                 if budget_stopped:
+                    budget_skipped.add(iid)
                     out[iid] = (None, {"budget_exhausted": True,
                                        "stage1_proposed": matched,
                                        "stage2_confirmed": False,
@@ -1446,7 +1480,7 @@ def confirm_batch(
                     continue
                 confirmed = confirm(text, labels, matched, model=model,
                                     stats=stats, meta=meta, item_id=iid,
-                                    _confirm_budget=gate)
+                                    _confirm_budget=gate, _record_outcomes=False)
                 total_calls += int(meta.get("model_calls") or 0)
                 out[iid] = (confirmed, meta)
                 if meta.get("budget_exhausted"):
@@ -1465,6 +1499,7 @@ def confirm_batch(
             meta["stage1_proposed"] = matched
             out[iid] = (matched, meta)
             continue
+        confirmable_proposed[iid] = matched
         work.append((iid, text, labels, matched))
     if not work:
         return _finalize_batch_out()
@@ -1472,10 +1507,11 @@ def confirm_batch(
         for iid, text, labels, matched in work:
             if getattr(gate, "is_cancelled", False):
                 meta = {}
-                _note_confirm_outcome(stats, meta, matched, None, False, False)
+                _note_confirm_outcome(None, meta, matched, None, False, False)
                 out[iid] = (None, meta)
                 continue
             if budget_stopped:
+                budget_skipped.add(iid)
                 out[iid] = (None, {"budget_exhausted": True,
                                    "stage1_proposed": matched,
                                    "stage2_confirmed": False,
@@ -1484,7 +1520,7 @@ def confirm_batch(
             meta = {}
             confirmed = confirm(text, labels, matched, model=model,
                                 stats=stats, meta=meta, item_id=iid,
-                                _confirm_budget=gate)
+                                _confirm_budget=gate, _record_outcomes=False)
             total_calls += int(meta.get("model_calls") or 0)
             out[iid] = (confirmed, meta)
             if meta.get("budget_exhausted"):
@@ -1493,6 +1529,7 @@ def confirm_batch(
     for chunk in _batch_chunks(work):
         if budget_stopped:
             for iid, _text, _labels, matched in chunk:
+                budget_skipped.add(iid)
                 out[iid] = (None, {"budget_exhausted": True,
                                    "stage1_proposed": matched,
                                    "stage2_confirmed": False,
@@ -1501,7 +1538,7 @@ def confirm_batch(
         if gate is not None and (getattr(gate, "is_cancelled", False) or not gate()):
             for iid, _text, _labels, matched in chunk:
                 meta = {}
-                _note_confirm_outcome(stats, meta, matched, None, False, False)
+                _note_confirm_outcome(None, meta, matched, None, False, False)
                 out[iid] = (None, meta)
             continue
         call_meta: dict = {}
@@ -1513,12 +1550,13 @@ def confirm_batch(
         if getattr(gate, "is_cancelled", False):
             for iid, _text, _labels, matched in chunk:
                 meta = {}
-                _note_confirm_outcome(stats, meta, matched, None, False, False)
+                _note_confirm_outcome(None, meta, matched, None, False, False)
                 out[iid] = (None, meta)
             continue
         if call_meta.get("budget_exhausted"):
             budget_stopped = True
             for iid, _text, _labels, matched in chunk:
+                budget_skipped.add(iid)
                 out[iid] = (None, {"budget_exhausted": True,
                                    "error": call_meta.get("error"),
                                    "stage1_proposed": matched,
@@ -1530,10 +1568,11 @@ def confirm_batch(
             for iid, text, labels, matched in chunk:
                 if getattr(gate, "is_cancelled", False):
                     meta = {}
-                    _note_confirm_outcome(stats, meta, matched, None, False, False)
+                    _note_confirm_outcome(None, meta, matched, None, False, False)
                     out[iid] = (None, meta)
                     continue
                 if budget_stopped:
+                    budget_skipped.add(iid)
                     out[iid] = (None, {"budget_exhausted": True,
                                        "stage1_proposed": matched,
                                        "stage2_confirmed": False,
@@ -1542,7 +1581,7 @@ def confirm_batch(
                 meta = {}
                 confirmed = confirm(text, labels, matched, model=model,
                                     stats=stats, meta=meta, item_id=iid,
-                                    _confirm_budget=gate)
+                                    _confirm_budget=gate, _record_outcomes=False)
                 total_calls += int(meta.get("model_calls") or 0)
                 out[iid] = (confirmed, meta)
                 if meta.get("budget_exhausted"):
@@ -1554,6 +1593,7 @@ def confirm_batch(
             if getattr(gate, "is_cancelled", False):
                 break
             if budget_stopped:
+                budget_skipped.add(iid)
                 chunk_fallback[iid] = (None, {"budget_exhausted": True,
                                               "stage1_proposed": matched,
                                               "stage2_confirmed": False,
@@ -1564,7 +1604,7 @@ def confirm_batch(
                 meta = {}
                 confirmed = confirm(text, labels, matched, model=model,
                                     stats=stats, meta=meta, item_id=iid,
-                                    _confirm_budget=gate)
+                                    _confirm_budget=gate, _record_outcomes=False)
                 total_calls += int(meta.get("model_calls") or 0)
                 chunk_fallback[iid] = (confirmed, meta)
                 if meta.get("budget_exhausted"):
@@ -1576,7 +1616,7 @@ def confirm_batch(
                 meta = {}
                 confirmed = confirm(text, labels, matched, model=model,
                                     stats=stats, meta=meta, item_id=iid,
-                                    _confirm_budget=gate)
+                                    _confirm_budget=gate, _record_outcomes=False)
                 total_calls += int(meta.get("model_calls") or 0)
                 chunk_fallback[iid] = (confirmed, meta)
                 if meta.get("budget_exhausted"):
@@ -1597,13 +1637,13 @@ def confirm_batch(
                                            "confirm_held": True})
                 else:
                     meta = {}
-                    _note_confirm_outcome(stats, meta, matched, None, False, False)
+                    _note_confirm_outcome(None, meta, matched, None, False, False)
                     out[iid] = (None, meta)
         else:
             out.update(chunk_fallback)
             for iid, matched, confirmed, direction_vetoed, reversal_downgraded in chunk_accepted:
                 meta = {}
-                _note_confirm_outcome(stats, meta, matched, confirmed,
+                _note_confirm_outcome(None, meta, matched, confirmed,
                                       direction_vetoed, reversal_downgraded)
                 out[iid] = (confirmed, meta)
     return _finalize_batch_out()
@@ -1645,7 +1685,8 @@ def ask(text: str, offered: Sequence[str], *, model: Any,
         stats: dict | None = None, item_id: object = None,
         confirm_on_write: bool = True,
         meta: dict | None = None,
-        _confirm_budget: Any = _BUDGET_UNSET) -> str | None:
+        _confirm_budget: Any = _BUDGET_UNSET,
+        _record_confirm_outcomes: bool = True) -> str | None:
     """One closed-choice question — the primitive both shapes are built on.
 
     ``item_id`` selects the system prompt by shape (:func:`system_for`). ⛔ **Omitting
@@ -1714,7 +1755,8 @@ def ask(text: str, offered: Sequence[str], *, model: Any,
         return None if getattr(resolved_budget, "is_cancelled", False) else answer
     if nli or grounded_choice:
         return confirm(plain_text, labels, answer, model=model, stats=stats,
-                       item_id=plain_id, meta=meta, _confirm_budget=resolved_budget)
+                       item_id=plain_id, meta=meta, _confirm_budget=resolved_budget,
+                       _record_outcomes=_record_confirm_outcomes)
     return None if getattr(resolved_budget, "is_cancelled", False) else answer
 
 
@@ -1739,18 +1781,26 @@ def ask_batch(
         else _confirm_budget
     )
     out: dict[str, tuple[str | None, dict]] = {}
+    confirmable_proposed: dict[str, str] = {}
+    budget_skipped: set[str] = set()
     total_calls = 0
     budget_stopped = False
 
     def _finalize_ask_out() -> _BatchResult:
         if getattr(gate, "is_cancelled", False):
             for fiid, (fans, fmeta) in list(out.items()):
-                if fans is not None:
-                    m = dict(fmeta or {})
-                    if "stage2_confirmed" in m or m.get("stage1_proposed"):
-                        m["stage2_confirmed"] = False
-                        m["confirm_held"] = True
+                m = dict(fmeta or {})
+                if fiid in confirmable_proposed:
+                    m.pop("stage2_overridden", None)
+                    m.pop("direction_vetoed", None)
+                    m.pop("reversal_downgraded", None)
+                    m["stage1_proposed"] = confirmable_proposed[fiid]
+                    m["stage2_confirmed"] = False
+                    m["confirm_held"] = True
                     out[fiid] = (None, m)
+                elif fans is not None:
+                    out[fiid] = (None, m)
+        _commit_confirm_outcome_stats(stats, out, confirmable_proposed, budget_skipped)
         res = _BatchResult(out)
         res.model_calls = total_calls
         return res
@@ -1772,8 +1822,12 @@ def ask_batch(
             meta: dict = {}
             answer = ask(text, labels, model=model, stats=stats, item_id=iid,
                          confirm_on_write=confirm_on_write, meta=meta,
-                         _confirm_budget=gate)
+                         _confirm_budget=gate, _record_confirm_outcomes=False)
             total_calls += int(meta.get("model_calls") or 0)
+            if "stage2_confirmed" in meta:
+                confirmable_proposed[iid] = str(
+                    meta.get("stage1_proposed") or meta.get("stage1_answer") or ""
+                )
             out[iid] = (answer, meta)
             if meta.get("budget_exhausted"):
                 budget_stopped = True
@@ -1792,8 +1846,12 @@ def ask_batch(
             meta = {}
             answer = ask(text, labels, model=model, stats=stats, item_id=iid,
                          confirm_on_write=confirm_on_write, meta=meta,
-                         _confirm_budget=gate)
+                         _confirm_budget=gate, _record_confirm_outcomes=False)
             total_calls += int(meta.get("model_calls") or 0)
+            if "stage2_confirmed" in meta:
+                confirmable_proposed[iid] = str(
+                    meta.get("stage1_proposed") or meta.get("stage1_answer") or ""
+                )
             out[iid] = (answer, meta)
             if meta.get("budget_exhausted"):
                 budget_stopped = True
@@ -1842,8 +1900,12 @@ def ask_batch(
                 meta = {}
                 answer = ask(text, labels, model=model, stats=stats, item_id=iid,
                              confirm_on_write=confirm_on_write, meta=meta,
-                             _confirm_budget=gate)
+                             _confirm_budget=gate, _record_confirm_outcomes=False)
                 total_calls += int(meta.get("model_calls") or 0)
+                if "stage2_confirmed" in meta:
+                    confirmable_proposed[iid] = str(
+                        meta.get("stage1_proposed") or meta.get("stage1_answer") or ""
+                    )
                 out[iid] = (answer, meta)
                 if meta.get("budget_exhausted"):
                     budget_stopped = True
@@ -1864,8 +1926,12 @@ def ask_batch(
                 meta = {}
                 answer = ask(text, labels, model=model, stats=stats, item_id=iid,
                              confirm_on_write=confirm_on_write, meta=meta,
-                             _confirm_budget=gate)
+                             _confirm_budget=gate, _record_confirm_outcomes=False)
                 total_calls += int(meta.get("model_calls") or 0)
+                if "stage2_confirmed" in meta:
+                    confirmable_proposed[iid] = str(
+                        meta.get("stage1_proposed") or meta.get("stage1_answer") or ""
+                    )
                 out[iid] = (answer, meta)
                 if meta.get("budget_exhausted"):
                     budget_stopped = True
@@ -1885,6 +1951,7 @@ def ask_batch(
         if (answer is not None
                 and _canonical_label(answer) in NLI_MUTATING_LABELS):
             _iid, text, labels = chunk_info[iid]
+            confirmable_proposed[iid] = answer
             to_confirm.append((iid, text, labels, answer))
     confirm_out: dict[str, tuple[str | None, dict]] = {}
     if to_confirm and getattr(gate, "is_cancelled", False):
@@ -1894,11 +1961,13 @@ def ask_batch(
                                        "confirm_held": True})
     elif to_confirm and not budget_stopped:
         confirm_out = confirm_batch(
-            to_confirm, model=model, stats=stats, _confirm_budget=gate
+            to_confirm, model=model, stats=stats, _confirm_budget=gate,
+            _record_outcomes=False,
         )
         total_calls += int(getattr(confirm_out, "model_calls", 0) or 0)
     elif budget_stopped:
         for iid, _text, _labels, answer in to_confirm:
+            budget_skipped.add(iid)
             confirm_out[iid] = (None, {"budget_exhausted": True,
                                        "stage1_proposed": answer,
                                        "stage2_confirmed": False,

@@ -544,3 +544,139 @@ class TestBatchedMultiPairVerification:
             for ans, meta in out4.values()
         ), out4
         assert stats4.get("confirm_held") == 5, stats4
+
+    def test_r10_4_cancellation_statistics_match_finalized_held_results(self) -> None:
+        """Finalized held counts and stats agree across multi-chunk, mixed, and retry cancels."""
+        import json
+        import re
+        import threading
+
+        nli_labels = ["contradiction", "entailment", "neutral", "replacement"]
+
+        def _run_threaded(fn_factory) -> tuple[dict[str, tuple[str | None, dict]], dict, threading.Event, threading.Event]:
+            entered = threading.Event()
+            release = threading.Event()
+            stats: dict = {}
+            out_box: list[dict[str, tuple[str | None, dict]]] = []
+            err_box: list[BaseException] = []
+            with llm_choice.confirm_budget_gate(lambda: True):
+                fn = llm_choice.bind_confirm_budget_context(fn_factory(entered, release, stats))
+
+                def _worker() -> None:
+                    try:
+                        out_box.append(fn())
+                    except BaseException as exc:  # pragma: no cover
+                        err_box.append(exc)
+
+                t = threading.Thread(target=_worker)
+                t.start()
+                assert entered.wait(timeout=5.0), "worker did not reach cancellation point"
+            release.set()
+            t.join(timeout=5.0)
+            assert not t.is_alive(), "worker thread hung"
+            assert not err_box, err_box
+            assert len(out_box) == 1
+            return out_box[0], stats, entered, release
+
+        # 1. 16 NLI rows in confirm_batch; chunk 1 (8 rows) succeeds, chunk 2 (8 rows) cancels.
+        def _case1(entered, release, stats):
+            batch_no = 0
+
+            class _M:
+                def complete(self, *, system: str, user: str, max_tokens: int) -> str:
+                    nonlocal batch_no
+                    batch_no += 1
+                    ids = re.findall(r"\[P(\d+)\]", user)
+                    if batch_no == 2:
+                        entered.set()
+                        assert release.wait(timeout=5.0)
+                    return json.dumps({
+                        f"P{i}": {"newer": "B", "kind": "contradiction", "label": "contradiction"}
+                        for i in ids
+                    })
+
+            items = [(f"nli:{i}", f"A{i}\nB{i}", nli_labels, "contradiction") for i in range(16)]
+            return lambda: llm_choice.confirm_batch(items, model=_M(), stats=stats)
+
+        out1, stats1, _, _ = _run_threaded(_case1)
+        assert len(out1) == 16 and all(a is None and m.get("confirm_held") is True for a, m in out1.values())
+        assert stats1.get("confirm_held") == 16 and stats1.get("confirm_overrides") == 16
+        assert int(stats1.get("confirm_calls") or 0) == 2
+
+        # 2. Nested ask_batch on 16 NLI rows; Stage-2 chunk 2 cancels.
+        def _case2(entered, release, stats):
+            c2_no = 0
+
+            class _M:
+                def complete(self, *, system: str, user: str, max_tokens: int) -> str:
+                    nonlocal c2_no
+                    ids = re.findall(r"\[P(\d+)\]", user)
+                    if "Judge each pair independently" in user:
+                        return json.dumps({f"P{i}": {"label": "contradiction"} for i in ids})
+                    c2_no += 1
+                    if c2_no == 2:
+                        entered.set()
+                        assert release.wait(timeout=5.0)
+                    return json.dumps({
+                        f"P{i}": {"newer": "B", "kind": "contradiction", "label": "contradiction"}
+                        for i in ids
+                    })
+
+            items = [(f"nli:{i}", f"A{i}\nB{i}", nli_labels) for i in range(16)]
+            return lambda: llm_choice.ask_batch(items, model=_M(), stats=stats)
+
+        out2, stats2, _, _ = _run_threaded(_case2)
+        assert len(out2) == 16 and all(a is None and m.get("confirm_held") is True for a, m in out2.values())
+        assert stats2.get("confirm_held") == 16 and stats2.get("confirm_overrides") == 16
+        assert int(stats2.get("confirm_calls") or 0) == 2
+
+        # 3. 5 NLI rows + 2 grounded choices in confirm_batch; grounded confirm, NLI cancels.
+        def _case3(entered, release, stats):
+            class _M:
+                def complete(self, *, system: str, user: str, max_tokens: int) -> str:
+                    if "For each pair, confirm or correct" in user:
+                        entered.set()
+                        assert release.wait(timeout=5.0)
+                        return json.dumps({
+                            f"P{i}": {"newer": "B", "kind": "contradiction", "label": "contradiction"}
+                            for i in range(1, 6)
+                        })
+                    return "REASON: Supported.\nLABEL: Basic"
+
+            items = [
+                ("part_of:0", "Basic includes SSO.", ["Basic", "none"], "Basic"),
+                ("part_of:1", "Basic includes API.", ["Basic", "none"], "Basic"),
+                *[(f"nli:{i}", f"A{i}\nB{i}", nli_labels, "contradiction") for i in range(5)],
+            ]
+            return lambda: llm_choice.confirm_batch(items, model=_M(), stats=stats)
+
+        out3, stats3, _, _ = _run_threaded(_case3)
+        assert len(out3) == 7 and all(a is None and m.get("confirm_held") is True for a, m in out3.values())
+        assert stats3.get("confirm_held") == 7 and stats3.get("confirm_overrides") == 7
+        assert int(stats3.get("confirm_calls") or 0) == 3
+
+        # 4. 5 NLI rows with 2 missing entries (P1, P2); retry 1 confirms, retry 2 cancels.
+        def _case4(entered, release, stats):
+            retries = 0
+
+            class _M:
+                def complete(self, *, system: str, user: str, max_tokens: int) -> str:
+                    nonlocal retries
+                    if "For each pair, confirm or correct" in user:
+                        return json.dumps({
+                            f"P{i}": {"newer": "B", "kind": "contradiction", "label": "contradiction"}
+                            for i in range(3, 6)
+                        })
+                    retries += 1
+                    if retries == 2:
+                        entered.set()
+                        assert release.wait(timeout=5.0)
+                    return "REASON: incompatible.\nNEWER: B\nKIND: contradiction\nLABEL: contradiction"
+
+            items = [(f"nli:{i}", f"A{i}\nB{i}", nli_labels, "contradiction") for i in range(5)]
+            return lambda: llm_choice.confirm_batch(items, model=_M(), stats=stats)
+
+        out4, stats4, _, _ = _run_threaded(_case4)
+        assert len(out4) == 5 and all(a is None and m.get("confirm_held") is True for a, m in out4.values())
+        assert stats4.get("confirm_held") == 5 and stats4.get("confirm_overrides") == 5
+        assert int(stats4.get("confirm_calls") or 0) == 3

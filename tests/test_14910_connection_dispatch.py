@@ -8592,3 +8592,274 @@ class TestLeanRebuildInvariants17248:
             assert _edges(dispatch_connections(ok_batch, source_turns=turns)) == {
                 ("Basic", "SSO")
             }, turns
+
+    @pytest.mark.parametrize(
+        "later",
+        [
+            "No, it does not grant access to GRANT.",
+            "No, it does not grant access to \uff27\uff32\uff21\uff2e\uff34.",
+            "Correction\uff1aIt does not grant access to GRANT.",
+            "No, it does not grant access to grant.",
+            "No, it is not for grant.",
+        ],
+    )
+    def test_r10_1_predicate_cues_reject_all_caps_fullwidth_and_object_position(
+        self, later: str
+    ) -> None:
+        import json as _json
+
+        decl = {"grantsAccessTo": (("product-strategy:product", "product-strategy:customerSegment"),)}
+        intro = "Basic grants access to SSO."
+        entities = [
+            {"name": "Basic", "kind": "product-strategy:product", "type": "object"},
+            {"name": "SSO", "kind": "product-strategy:customerSegment", "type": "object"},
+        ]
+        batch = {
+            "entities": entities,
+            "points": [
+                {"content": intro, "quote": intro, "about_entities": ["Basic", "SSO"]},
+                {"content": later, "quote": later, "about_entities": []},
+            ],
+            "events": [],
+            "relations": [],
+            "operators": [],
+        }
+        for turns in ([intro, later], None):
+            assert _edges(dispatch_connections(batch, declared=decl, source_turns=turns)) == set()
+            seen: list[str] = []
+            out = dispatch_connections(
+                batch,
+                declared=decl,
+                source_turns=turns,
+                escalate=lambda _i, p, _o, s=seen: (s.append(p), "grantsAccessTo")[1],
+            )
+            assert _edges(out) == set() and seen == [], (later, turns, seen)
+
+        for ok_later in ("No, it does not grant them.", "No, it does not grant access to them."):
+            ok_batch = {
+                "entities": entities,
+                "points": [
+                    {"content": intro, "quote": intro, "about_entities": ["Basic", "SSO"]},
+                    {"content": ok_later, "quote": ok_later, "about_entities": []},
+                ],
+                "events": [],
+                "relations": [],
+                "operators": [],
+            }
+            seen_ok: list[str] = []
+            dispatch_connections(
+                ok_batch,
+                declared=decl,
+                source_turns=[intro, ok_later],
+                escalate=lambda _i, p, _o, s=seen_ok: (s.append(p), NONE)[1],
+            )
+            assert len(seen_ok) == 1, (ok_later, seen_ok)
+            assert _json.dumps(intro, ensure_ascii=False) in seen_ok[0]
+            assert _json.dumps(ok_later, ensure_ascii=False) in seen_ok[0]
+
+    @pytest.mark.parametrize(
+        "later",
+        [
+            "It does not include Payroll.",
+            "It excludes Payroll.",
+            "It does not offer Payroll.",
+            "It ships without Payroll.",
+            "Correction: it does not include Payroll.",
+        ],
+    )
+    def test_r10_2_registered_sibling_feature_object_does_not_suppress_valid_containment(
+        self, later: str
+    ) -> None:
+        from tortoise.extractor_v2 import _ground_model_containment_proposals
+
+        intro = "Basic includes SSO."
+        entities = [
+            {"name": "Basic", "kind": "product-strategy:product", "type": "object"},
+            {"name": "SSO", "kind": "product-strategy:feature", "type": "object"},
+            {"name": "Payroll", "kind": "product-strategy:feature", "type": "object"},
+            {"name": "Alice", "kind": "product-strategy:customerSegment", "type": "object"},
+        ]
+        for tags in (["Payroll"], []):
+            batch = {
+                "entities": entities,
+                "points": [
+                    {"content": intro, "quote": intro, "about_entities": ["Basic", "SSO"]},
+                    {"content": later, "quote": later, "about_entities": tags},
+                ],
+                "events": [],
+                "relations": [],
+                "operators": [],
+            }
+            for turns in ([intro, later], None):
+                assert _edges(dispatch_connections(batch, source_turns=turns)) == {
+                    ("Basic", "SSO")
+                }, (later, tags, turns)
+
+        for qual_later in (
+            "It is not included for Alice.",
+            "Correction: it is not included for Alice.",
+        ):
+            q_batch = {
+                "entities": entities,
+                "points": [
+                    {"content": intro, "quote": intro, "about_entities": ["Basic", "SSO"]},
+                    {"content": qual_later, "quote": qual_later, "about_entities": ["Alice"]},
+                ],
+                "events": [],
+                "relations": [],
+                "operators": [],
+            }
+            for turns in ([intro, qual_later], None):
+                assert _edges(dispatch_connections(q_batch, source_turns=turns)) == set()
+                seen: list[str] = []
+                out = dispatch_connections(
+                    q_batch,
+                    source_turns=turns,
+                    escalate=lambda _i, p, _o, s=seen: (s.append(p), "Basic")[1],
+                )
+                assert _edges(out) == set() and seen == [], (qual_later, turns, seen)
+            complete_list = {
+                "entities": entities,
+                "points": [],
+                "events": [],
+                "relations": [{"src": "Basic", "dst": "SSO", "predicate": "hasPart"}],
+            }
+            grounded, receipt = _ground_model_containment_proposals(
+                complete_list, edus=[{"text": intro}, {"text": qual_later}]
+            )
+            assert receipt["containment_kept"] == 0 and receipt["containment_refused"] == 1
+            assert grounded["relations"] == []
+
+        decl = {"grantsAccessTo": (("product-strategy:product", "product-strategy:customerSegment"),)}
+        d_intro = "Basic grants access to SSO."
+        d_later = "It does not grant access to Payroll."
+        d_batch = {
+            "entities": [
+                {"name": "Basic", "kind": "product-strategy:product", "type": "object"},
+                {"name": "SSO", "kind": "product-strategy:customerSegment", "type": "object"},
+                {"name": "Payroll", "kind": "product-strategy:customerSegment", "type": "object"},
+            ],
+            "points": [
+                {"content": d_intro, "quote": d_intro, "about_entities": ["Basic", "SSO"]},
+                {"content": d_later, "quote": d_later, "about_entities": ["Payroll"]},
+            ],
+            "events": [],
+            "relations": [],
+            "operators": [],
+        }
+        for turns in ([d_intro, d_later], None):
+            assert _edges(dispatch_connections(d_batch, declared=decl, source_turns=turns)) == {
+                ("Basic", "SSO")
+            }, turns
+
+    def test_r10_3_intervening_benign_turn_carries_tagged_retraction_and_resets_on_competing_subject(
+        self,
+    ) -> None:
+        import time
+
+        from tortoise.extractor_v2 import _ground_model_containment_proposals
+
+        entities = [
+            {"name": "Basic", "kind": "product-strategy:product", "type": "object"},
+            {"name": "SSO", "kind": "product-strategy:feature", "type": "object"},
+            {"name": "Alice", "kind": "product-strategy:customerSegment", "type": "object"},
+        ]
+        intro = "Basic includes SSO."
+        mid = "Thanks."
+        later = "It is not included for Alice."
+        batch = {
+            "entities": entities,
+            "points": [
+                {"content": intro, "quote": intro, "about_entities": ["Basic", "SSO"]},
+                {"content": mid, "quote": mid, "about_entities": []},
+                {"content": later, "quote": later, "about_entities": ["Alice"]},
+            ],
+            "events": [],
+            "relations": [],
+            "operators": [],
+        }
+        for turns in ([intro, mid, later], None):
+            assert _edges(dispatch_connections(batch, source_turns=turns)) == set(), turns
+            seen: list[str] = []
+            out = dispatch_connections(
+                batch,
+                source_turns=turns,
+                escalate=lambda _i, p, _o, s=seen: (s.append(p), "Basic")[1],
+            )
+            assert _edges(out) == set() and seen == [], (turns, seen)
+
+        complete_list = {
+            "entities": entities,
+            "points": batch["points"],
+            "events": [],
+            "relations": [{"src": "Basic", "dst": "SSO", "predicate": "hasPart"}],
+        }
+        for edus in (None, [{"text": intro}, {"text": mid}, {"text": later}]):
+            grounded, receipt = _ground_model_containment_proposals(complete_list, edus=edus)
+            assert receipt["containment_kept"] == 0 and receipt["containment_refused"] == 1
+            assert grounded["relations"] == []
+
+        decl = {"uses": (("product-strategy:product", "product-strategy:customerSegment"),)}
+        d_ents = [
+            {"name": "SSO", "kind": "product-strategy:product", "type": "object"},
+            {"name": "Banks", "kind": "product-strategy:customerSegment", "type": "object"},
+            {"name": "Alice", "kind": "product-strategy:customerSegment", "type": "object"},
+        ]
+        for d_later in ("It is not used for Alice.", "It does not apply to Alice."):
+            d_batch = {
+                "entities": d_ents,
+                "points": [
+                    {"content": "SSO uses Banks.", "quote": "SSO uses Banks.", "about_entities": ["SSO", "Banks"]},
+                    {"content": mid, "quote": mid, "about_entities": []},
+                    {"content": d_later, "quote": d_later, "about_entities": ["Alice"]},
+                ],
+                "events": [],
+                "relations": [],
+                "operators": [],
+            }
+            for turns in (["SSO uses Banks.", mid, d_later], None):
+                assert _edges(dispatch_connections(d_batch, declared=decl, source_turns=turns)) == set()
+                seen_d: list[str] = []
+                out_d = dispatch_connections(
+                    d_batch,
+                    declared=decl,
+                    source_turns=turns,
+                    escalate=lambda _i, p, _o, s=seen_d: (s.append(p), "uses")[1],
+                )
+                assert _edges(out_d) == set() and seen_d == [], (d_later, turns, seen_d)
+
+        # Competing subject resets attribution: Basic -> SSO retained, Pro -> Audit held.
+        reset_ents = [
+            *entities,
+            {"name": "Pro", "kind": "product-strategy:product", "type": "object"},
+            {"name": "Audit", "kind": "product-strategy:feature", "type": "object"},
+        ]
+        reset_batch = {
+            "entities": reset_ents,
+            "points": [
+                {"content": intro, "quote": intro, "about_entities": ["Basic", "SSO"]},
+                {"content": mid, "quote": mid, "about_entities": []},
+                {"content": "Pro includes Audit.", "quote": "Pro includes Audit.", "about_entities": ["Pro", "Audit"]},
+                {"content": later, "quote": later, "about_entities": ["Alice"]},
+            ],
+            "events": [],
+            "relations": [],
+            "operators": [],
+        }
+        for turns in ([intro, mid, "Pro includes Audit.", later], None):
+            assert _edges(dispatch_connections(reset_batch, source_turns=turns)) == {
+                ("Basic", "SSO")
+            }, turns
+
+        # Performance guard for 300 intervening benign turns.
+        p_turns = [intro] + [mid] * 300
+        p_batch = {
+            "entities": entities,
+            "points": [{"content": intro, "quote": intro, "about_entities": ["Basic", "SSO"]}],
+            "events": [],
+            "relations": [],
+            "operators": [],
+        }
+        t0 = time.process_time()
+        dispatch_connections(p_batch, source_turns=p_turns)
+        assert time.process_time() - t0 < 0.5

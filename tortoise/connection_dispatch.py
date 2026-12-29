@@ -2196,37 +2196,26 @@ def _validated_entity_spans(
     return out
 
 
-def _has_unaccounted_non_ascii_words(
-    chunk: str, allowed_names: Sequence[object]
-) -> bool:
+def _has_unaccounted_non_ascii_words(chunk: str, allowed_names: Sequence[object]) -> bool:
     """True when ``chunk`` has non-ASCII letters/digits outside ``allowed_names``."""
     if chunk.isascii():
         return False
     norm = _norm_ws_fold(chunk)
     keys = sorted(
-        {
-            k
-            for name in allowed_names
-            if name and (k := _norm_anchor_key(name)) and not k.isascii()
-        },
-        key=len,
-        reverse=True,
+        {k for n in allowed_names if n and (k := _norm_anchor_key(n)) and not k.isascii()},
+        key=len, reverse=True,
     )
     if keys:
         chars = list(norm)
         for key in keys:
-            klen = len(key)
-            pos = norm.find(key)
+            klen, pos = len(key), norm.find(key)
             while pos >= 0:
                 end = pos + klen
                 if _anchor_boundary(norm, pos, end):
-                    for idx in range(pos, end):
-                        chars[idx] = " "
+                    chars[pos:end] = [" "] * klen
                 pos = norm.find(key, pos + 1)
         norm = "".join(chars)
-    return any(
-        not ch.isascii() and unicodedata.category(ch)[0] in ("L", "N") for ch in norm
-    )
+    return any(not ch.isascii() and unicodedata.category(ch)[0] in ("L", "N") for ch in norm)
 
 
 _CONDITIONAL_OPENERS: tuple[str, ...] = (
@@ -2321,11 +2310,23 @@ def _cue_prefix_match(tok: str, cue: str) -> bool:
         return True
     if not (tok.isalpha() and cue.isalpha()):
         return False
+    if len(cue) == 3 and (
+        tok in (cue + "d", cue + "ed", cue + "s", cue + "ing")
+        or (cue.endswith("e") and tok == cue[:-1] + "ing")
+    ):
+        return True
     n = min(len(tok), len(cue), 6)
     return n >= 4 and tok[:n] == cue[:n]
 
 
 _UNICODE_WORD_RE = re.compile(r"[^\W_]+(?:['-][^\W_]+)*", re.UNICODE)
+_FOLLOWUP_PREPS: frozenset[str] = frozenset(
+    {"to", "for", "from", "with", "by", "at", "on", "in", "of", "into"}
+)
+_QUALIFYING_PREPS: frozenset[str] = frozenset(
+    {"for", "to", "in", "on", "under", "at", "during", "after", "before", "outside", "except"}
+)
+_OPT_QUAL_DETS: frozenset[str] = frozenset({"the", "a", "an", "this", "that", "our", "their"})
 
 
 def _followup_words_allowed(
@@ -2345,34 +2346,38 @@ def _followup_words_allowed(
         if _WIDTH_CHAR_RE.search(s):
             s = s.translate(_WIDTH_TRANSLATE_TABLE)
         s = unicodedata.normalize("NFC", s)
-    raw_norm = _THOUSANDS_GROUP_RE.sub("", s.translate(_APOSTROPHES))
-    raw_words = _UNICODE_WORD_RE.findall(raw_norm)
+    raw_words = _UNICODE_WORD_RE.findall(_THOUSANDS_GROUP_RE.sub("", s.translate(_APOSTROPHES)))
     if not raw_words:
         return False
-    saw_allowed = False
+    saw_allowed = saw_prep = False
+    seen_cues: set[str] = set()
     for w_idx, raw_orig in enumerate(raw_words):
         raw_w = raw_orig.casefold()
-        is_title = (
-            len(raw_orig) >= 2
-            and raw_orig[0].isupper()
-            and any(ch.islower() for ch in raw_orig[1:])
-        )
+        has_upper = any(ch.isupper() for ch in raw_orig)
         for tok in _expand_contraction(raw_w):
-            if tok in _STOPWORDS:
+            if tok in _FOLLOWUP_PREPS:
+                saw_prep = True
+            if tok in _STOPWORDS or (allow_digits and tok.isdigit()):
                 continue
-            if allow_digits and tok.isdigit():
-                continue
-            if reject_proper_nouns and is_title and (w_idx > 0 or not allow_initial_cap):
+            if (
+                reject_proper_nouns
+                and has_upper
+                and (w_idx > 0 or not allow_initial_cap)
+                and not (tok in _FOLLOWUP_NEGATIONS and raw_orig.isupper())
+            ):
                 return False
+            in_allowed = tok in allowed
             cue_ok = (
-                tok in extra_cues
-                if exact_cues
+                tok in extra_cues if exact_cues
                 else any(_cue_prefix_match(tok, c) for c in extra_cues)
             )
-            if tok in allowed or cue_ok:
-                saw_allowed = True
-                continue
-            return False
+            if not (in_allowed or cue_ok):
+                return False
+            if reject_proper_nouns and not in_allowed:
+                if saw_prep or tok in seen_cues:
+                    return False
+                seen_cues.add(tok)
+            saw_allowed = True
     return saw_allowed or not require_allowed
 
 
@@ -2399,12 +2404,8 @@ def _followup_has_signal(
     if not (cue_hit or neg_hit):
         return False
     return _followup_words_allowed(
-        text,
-        _FOLLOWUP_ALLOWED_TOKENS,
-        extra_cues,
-        require_allowed=False,
-        exact_cues=exact_cues,
-        reject_proper_nouns=reject_proper_nouns,
+        text, _FOLLOWUP_ALLOWED_TOKENS, extra_cues,
+        require_allowed=False, exact_cues=exact_cues, reject_proper_nouns=reject_proper_nouns,
     )
 
 
@@ -2446,11 +2447,8 @@ _FOLLOWUP_FINANCIAL_ALLOWED: frozenset[str] = (
 
 
 def _is_followup_continuation(
-    turn: str,
-    other_entities: Sequence[str],
-    extra_cues: Sequence[str] | frozenset[str] = (),
-    *,
-    for_disclosure: bool = True,
+    turn: str, other_entities: Sequence[str],
+    extra_cues: Sequence[str] | frozenset[str] = (), *, for_disclosure: bool = True,
 ) -> bool:
     """True ONLY when an unanchored follow-up turn structurally depends on the prior turn.
 
@@ -2496,44 +2494,66 @@ def _is_followup_continuation(
                 return True, after_raw, after_low
         return False, "", ""
 
+    def _other_entities_are_qualifying_only(raw_clause: str) -> bool:
+        other_hits = [n for n in other_entities if n and _contains_anchor(raw_clause, n)]
+        if not other_hits:
+            return True
+        norm_clause = _norm_ws_fold(raw_clause)
+        for name in other_hits:
+            key = _norm_anchor_key(name)
+            if not key:
+                continue
+            matched_any = False
+            pos = norm_clause.find(key)
+            while pos >= 0:
+                end = pos + len(key)
+                if _anchor_boundary(norm_clause, pos, end):
+                    matched_any = True
+                    before = _raw_token_seq(norm_clause[:pos])
+                    k = len(before) - 1
+                    while k >= 0 and before[k] in _OPT_QUAL_DETS:
+                        k -= 1
+                    if k < 0 or before[k] not in _QUALIFYING_PREPS:
+                        return False
+                    if (
+                        before[k] == "to"
+                        and k > 0
+                        and (
+                            before[k - 1] in {"belong", "belongs"}
+                            or before[k - 1] in extra_cues
+                            or any(_cue_prefix_match(before[k - 1], c) for c in extra_cues)
+                        )
+                    ):
+                        return False
+                pos = norm_clause.find(key, pos + 1)
+            if not matched_any:
+                return False
+        return True
+
     def _is_bare_anaphor_retraction(
-        rem_raw: str,
-        rem_low: str,
-        stoks: Sequence[str],
-        oblig_hits: set[str],
-        pos_ok: bool,
+        rem_raw: str, rem_low: str, stoks: Sequence[str], oblig_hits: set[str], pos_ok: bool
     ) -> bool:
         if not (pos_ok and _starts_with_opener(rem_low, _BARE_ANAPHOR_OPENERS)):
             return False
-        if _followup_has_signal(rem_raw, extra_cues, exact_cues=False):
-            return True
         has_cue = any(
-            t in _FOLLOWUP_SIGNAL_WORDS
-            or any(_cue_prefix_match(t, c) for c in extra_cues)
+            t in _FOLLOWUP_SIGNAL_WORDS or any(_cue_prefix_match(t, c) for c in extra_cues)
             for t in stoks
         )
         has_neg = any(t in _FOLLOWUP_NEGATIONS for t in stoks)
-        has_non_neg_stop = any(
-            t in (_FAST_STOP_WORDS - _FOLLOWUP_NEGATIONS) for t in stoks
-        )
+        has_non_neg_stop = any(t in (_FAST_STOP_WORDS - _FOLLOWUP_NEGATIONS) for t in stoks)
         has_dep_oblig = (
             (bool(set(stoks) & _DEPENDENCY_MODIFIERS) or "$" in rem_raw)
-            and (
-                bool(oblig_hits)
-                or any(t in _ELLIPTICAL_FOLLOWUP_STARTS for t in stoks)
-            )
+            and (bool(oblig_hits) or any(t in _ELLIPTICAL_FOLLOWUP_STARTS for t in stoks))
         )
-        return (has_neg and has_cue) or has_non_neg_stop or has_dep_oblig
+        return (
+            _followup_has_signal(rem_raw, extra_cues, exact_cues=False)
+            or (has_neg and has_cue) or has_non_neg_stop or has_dep_oblig
+        ) and _other_entities_are_qualifying_only(rem_raw)
 
     def _parse_recognized_colon(
-        chunk: str,
-        clow: str,
-        m_col: re.Match[str],
-        *,
-        exact_cues: bool,
+        chunk: str, clow: str, m_col: re.Match[str], *, exact_cues: bool
     ) -> tuple[str, str, list[str]] | None:
-        header = clow[:m_col.start()].strip()
-        if header not in {"correction", "update", "note"}:
+        if clow[:m_col.start()].strip() not in {"correction", "update", "note"}:
             return None
         body = clow[m_col.end():].strip()
         if not body or _has_colon_like(body):
@@ -2542,43 +2562,27 @@ def _is_followup_continuation(
         if not words or words[0] not in _CORRECTION_ANAPHOR_WORDS:
             return None
         body_toks = _raw_token_seq(body)
-        has_signal = (
-            any(
-                t in _FOLLOWUP_SIGNAL_WORDS
-                or t in _FOLLOWUP_NEGATIONS
-                or (
-                    t in extra_cues
-                    if exact_cues
-                    else any(_cue_prefix_match(t, c) for c in extra_cues)
-                )
+        has_sig = (
+            "$" in body
+            or any(
+                t in _FOLLOWUP_SIGNAL_WORDS or t in _FOLLOWUP_NEGATIONS
+                or t in _FOLLOWUP_OBLIGATION_CUES
+                or (t in extra_cues if exact_cues else any(_cue_prefix_match(t, c) for c in extra_cues))
                 for t in body_toks
             )
-            or "$" in body
-            or any(t in _FOLLOWUP_OBLIGATION_CUES for t in body_toks)
         )
-        if not has_signal:
+        if not has_sig:
             return None
         m_col_raw = _COLON_LIKE_RE.search(chunk)
-        body_raw = chunk[m_col_raw.end():].strip() if m_col_raw is not None else body
-        return body_raw, body, body_toks
+        return (chunk[m_col_raw.end():].strip() if m_col_raw is not None else body), body, body_toks
 
     def _starts_with_structural_abstain(
-        rem_raw: str,
-        rem_low: str,
-        stoks: Sequence[str],
-        oblig_hits: set[str],
-        pos_ok: bool,
+        rem_raw: str, rem_low: str, stoks: Sequence[str], oblig_hits: set[str], pos_ok: bool
     ) -> bool:
         if pos_ok and _has_conditional_remainder(rem_raw, rem_low)[0]:
             return True
         rem_s = rem_raw.strip()
-        if (
-            rem_s
-            and rem_s[0].isalpha()
-            and oblig_hits
-            and stoks
-            and stoks[0] in _ELLIPTICAL_FOLLOWUP_STARTS
-        ):
+        if rem_s and rem_s[0].isalpha() and oblig_hits and stoks and stoks[0] in _ELLIPTICAL_FOLLOWUP_STARTS:
             return True
         return _is_bare_anaphor_retraction(rem_raw, rem_low, stoks, oblig_hits, pos_ok)
 
@@ -2592,26 +2596,20 @@ def _is_followup_continuation(
         if m_col is not None:
             header = clow[:m_col.start()].strip()
             if header in {"correction", "update", "note"}:
-                return _parse_recognized_colon(chunk, clow, m_col, exact_cues=False) is not None
+                parsed = _parse_recognized_colon(chunk, clow, m_col, exact_cues=False)
+                return parsed is not None and _other_entities_are_qualifying_only(parsed[0])
             m_col_raw = _COLON_LIKE_RE.search(chunk)
-            pre_raw = (
-                chunk[:m_col_raw.start()].strip()
-                if m_col_raw is not None
-                else chunk[:m_col.start()].strip()
-            )
+            pre_raw = chunk[:m_col_raw.start()].strip() if m_col_raw is not None else chunk[:m_col.start()].strip()
             pre_raw, pre_low, is_bare = _strip_leading_adverb(pre_raw, header)
             if is_bare:
                 return False
             pre_stoks = _raw_token_seq(pre_raw)
-            pre_oblig = {t for t in pre_stoks if t in _FOLLOWUP_OBLIGATION_CUES}
             return _starts_with_structural_abstain(
-                pre_raw, pre_low, pre_stoks, pre_oblig, pos_ok
+                pre_raw, pre_low, pre_stoks, {t for t in pre_stoks if t in _FOLLOWUP_OBLIGATION_CUES}, pos_ok
             )
         rem_raw, rem_low, is_bare = _strip_leading_adverb(chunk.strip(), clow)
         if is_bare:
-            return pos_ok and not any(
-                name and _contains_anchor(chunk, name) for name in other_entities
-            )
+            return pos_ok and not any(name and _contains_anchor(chunk, name) for name in other_entities)
         stoks = _raw_token_seq(rem_raw)
         chunk_s = rem_raw.strip()
         oblig_hits = {t for t in stoks if t in _FOLLOWUP_OBLIGATION_CUES}
@@ -2620,29 +2618,16 @@ def _is_followup_continuation(
         tail_match = (
             (_strip_sent_punct(rem_low) in _BARE_FRAGMENT_PHRASES and pos_ok)
             or (
-                pos_ok
-                and not sent_has_digit
-                and not _has_question_mark(delim)
-                and 1 <= len(stoks) <= 2
-                and _sentence_is_contested(rem_raw, delim)
+                pos_ok and not sent_has_digit and not _has_question_mark(delim)
+                and 1 <= len(stoks) <= 2 and _sentence_is_contested(rem_raw, delim)
             )
             or (
-                bool(chunk_s)
-                and chunk_s[0].isalpha()
-                and bool(oblig_hits)
+                bool(chunk_s) and chunk_s[0].isalpha() and bool(oblig_hits)
                 and bool((mod_hits := set(stoks) & _DEPENDENCY_MODIFIERS) and (oblig_hits - mod_hits))
-                and _followup_words_allowed(
-                    rem_raw,
-                    _FOLLOWUP_FINANCIAL_ALLOWED,
-                    (),
-                    allow_digits=True,
-                    exact_cues=False,
-                )
+                and _followup_words_allowed(rem_raw, _FOLLOWUP_FINANCIAL_ALLOWED, (), allow_digits=True, exact_cues=False)
             )
         )
-        if not tail_match:
-            return False
-        return not any(name and _contains_anchor(chunk, name) for name in other_entities)
+        return tail_match and not any(name and _contains_anchor(chunk, name) for name in other_entities)
 
     def _sent_disclosable(s_idx: int, chunk: str, delim: str) -> bool:
         clow = _normalize_width_and_fold(chunk).replace("\u2019", "'").strip()
@@ -2656,103 +2641,57 @@ def _is_followup_continuation(
             if parsed is None:
                 return False
             body_raw, body, body_toks = parsed
-            if _followup_has_signal(
-                body_raw, extra_cues, exact_cues=True, reject_proper_nouns=True
-            ):
-                return True
-            return (
+            return _followup_has_signal(body_raw, extra_cues, exact_cues=True, reject_proper_nouns=True) or (
                 ("$" in body or any(t in _FOLLOWUP_OBLIGATION_CUES for t in body_toks))
                 and _followup_words_allowed(
-                    body_raw,
-                    _FOLLOWUP_FINANCIAL_ALLOWED,
-                    (),
-                    allow_digits=True,
-                    exact_cues=True,
-                    reject_proper_nouns=True,
+                    body_raw, _FOLLOWUP_FINANCIAL_ALLOWED, (),
+                    allow_digits=True, exact_cues=True, reject_proper_nouns=True,
                 )
             )
         rem_raw, rem_low, is_bare = _strip_leading_adverb(chunk.strip(), clow)
         if is_bare:
             return pos_ok
         if pos_ok:
-            is_cond, cond_rem_raw, _cond_rem_low = _has_conditional_remainder(
-                rem_raw, rem_low
-            )
+            is_cond, cond_rem_raw, _cond_rem_low = _has_conditional_remainder(rem_raw, rem_low)
             if is_cond:
                 return _followup_words_allowed(
-                    cond_rem_raw,
-                    _FOLLOWUP_FINANCIAL_ALLOWED,
-                    (),
-                    allow_digits=True,
-                    exact_cues=True,
-                    reject_proper_nouns=True,
-                    allow_initial_cap=False,
+                    cond_rem_raw, _FOLLOWUP_FINANCIAL_ALLOWED, (),
+                    allow_digits=True, exact_cues=True, reject_proper_nouns=True, allow_initial_cap=False,
                 )
         stoks = _raw_token_seq(rem_raw)
         chunk_s = rem_raw.strip()
         oblig_hits = {t for t in stoks if t in _FOLLOWUP_OBLIGATION_CUES}
-        if (
-            chunk_s
-            and chunk_s[0].isalpha()
-            and oblig_hits
-            and stoks
-            and stoks[0] in _ELLIPTICAL_FOLLOWUP_STARTS
-        ):
+        if chunk_s and chunk_s[0].isalpha() and oblig_hits and stoks and stoks[0] in _ELLIPTICAL_FOLLOWUP_STARTS:
             return _followup_words_allowed(
-                rem_raw,
-                _FOLLOWUP_FINANCIAL_ALLOWED,
-                (),
-                allow_digits=True,
-                exact_cues=True,
-                reject_proper_nouns=True,
+                rem_raw, _FOLLOWUP_FINANCIAL_ALLOWED, (),
+                allow_digits=True, exact_cues=True, reject_proper_nouns=True,
             )
-        if (
-            _starts_with_opener(rem_low, _BARE_ANAPHOR_OPENERS)
-            and pos_ok
-            and _followup_has_signal(
-                rem_raw, extra_cues, exact_cues=True, reject_proper_nouns=True
-            )
+        if _starts_with_opener(rem_low, _BARE_ANAPHOR_OPENERS) and pos_ok and _followup_has_signal(
+            rem_raw, extra_cues, exact_cues=True, reject_proper_nouns=True
         ):
             return True
         if _strip_sent_punct(rem_low) in _BARE_FRAGMENT_PHRASES and pos_ok:
             return True
         if (
-            pos_ok
-            and not sent_has_digit
-            and not _has_question_mark(delim)
-            and _sentence_is_contested(rem_raw, delim)
-            and 1 <= len(stoks) <= 2
+            pos_ok and not sent_has_digit and not _has_question_mark(delim)
+            and _sentence_is_contested(rem_raw, delim) and 1 <= len(stoks) <= 2
         ):
             return _followup_words_allowed(
-                rem_raw,
-                _FOLLOWUP_ALLOWED_TOKENS,
-                extra_cues,
-                exact_cues=True,
-                reject_proper_nouns=True,
+                rem_raw, _FOLLOWUP_ALLOWED_TOKENS, extra_cues, exact_cues=True, reject_proper_nouns=True
             )
         if not chunk_s or not chunk_s[0].isalpha() or not oblig_hits:
             return False
         if not _followup_words_allowed(
-            rem_raw,
-            _FOLLOWUP_FINANCIAL_ALLOWED,
-            (),
-            allow_digits=True,
-            exact_cues=True,
-            reject_proper_nouns=True,
+            rem_raw, _FOLLOWUP_FINANCIAL_ALLOWED, (),
+            allow_digits=True, exact_cues=True, reject_proper_nouns=True,
         ):
             return False
         mod_hits = set(stoks) & _DEPENDENCY_MODIFIERS
         return bool(mod_hits and (oblig_hits - mod_hits))
 
     if for_disclosure:
-        return all(
-            _sent_disclosable(s_idx, sc, sd)
-            for s_idx, (sc, sd) in enumerate(non_empty_sents)
-        )
-    return any(
-        _sent_abstains(s_idx, sc, sd)
-        for s_idx, (sc, sd) in enumerate(non_empty_sents)
-    )
+        return all(_sent_disclosable(i, sc, sd) for i, (sc, sd) in enumerate(non_empty_sents))
+    return any(_sent_abstains(i, sc, sd) for i, (sc, sd) in enumerate(non_empty_sents))
 
 
 _WS_RE = re.compile(r"\s+")
@@ -3033,32 +2972,104 @@ def _quote_anchor_disclosable(
     return True
 
 
+_TRANSPARENT_BLOCK_TOKENS: frozenset[str] = (
+    _FAST_VERB_CUES | frozenset({"has", "have"}) | _FAST_STOP_WORDS
+    | _FOLLOWUP_OBLIGATION_CUES | _FOLLOWUP_SIGNAL_WORDS | _FOLLOWUP_NEGATIONS
+)
+
+
+def _is_transparent_intervening(
+    raw_text: str, norm_text: str, entity_norms: Sequence[str],
+    extra_cues: Sequence[str] | frozenset[str] = (),
+) -> bool:
+    s = raw_text.strip()
+    if (not s or len(s) > 48 or _has_colon_like(s) or "$" in s or _has_question_mark(s)
+            or _has_framed_quote(s) or any(ch.isdigit() for ch in s)):
+        return False
+    if len([sc for sc, _ in _split_sentences(s) if sc.strip()]) != 1:
+        return False
+    toks = _raw_token_seq(s)
+    if len(toks) > 4 or any(t in _TRANSPARENT_BLOCK_TOKENS or t in extra_cues for t in toks):
+        return False
+    return not any(_contains_anchor_precomputed(norm_text, en) for en in entity_norms)
+
+
 def _has_unincluded_followup_turn(
     relevant_turns: Sequence[str],
     prepared_turns: Sequence[_PreparedTurn] | None,
     prepared_idxs_by_raw: Mapping[str, Sequence[int]],
     other_names: Sequence[str],
     extra_cues: Sequence[str] | frozenset[str] = (),
+    *,
+    all_entity_norms: Sequence[str] | None = None,
 ) -> bool:
-    """True when any unincluded turn immediately following a relevant turn is a follow-up."""
+    """True when a follow-up turn follows a relevant turn (optionally across benign turns)."""
     if prepared_turns is None or not relevant_turns:
         return False
     relevant_set = set(relevant_turns)
     n_turns = len(prepared_turns)
-    checked_next: set[str] = set()
+    entity_norms = (
+        all_entity_norms if all_entity_norms is not None
+        else [k for n in other_names if (k := _norm_anchor_key(n)) and _has_word_char(k)]
+    )
+    visited_idxs: set[int] = set()
+    checked_fu: dict[str, bool] = {}
+    checked_tr: dict[str, bool] = {}
     for rt in relevant_set:
         for k_pt in prepared_idxs_by_raw.get(rt, ()):
             nxt_idx = k_pt + 1
-            if nxt_idx >= n_turns:
+            while nxt_idx < n_turns and nxt_idx not in visited_idxs:
+                visited_idxs.add(nxt_idx)
+                nxt_pt = prepared_turns[nxt_idx]
+                nxt_turn = nxt_pt.raw_turn
+                if nxt_turn in relevant_set:
+                    break
+                is_fu = checked_fu.get(nxt_turn)
+                if is_fu is None:
+                    is_fu = _is_followup_continuation(nxt_turn, other_names, extra_cues, for_disclosure=False)
+                    checked_fu[nxt_turn] = is_fu
+                if is_fu:
+                    return True
+                is_tr = checked_tr.get(nxt_turn)
+                if is_tr is None:
+                    is_tr = _is_transparent_intervening(nxt_turn, nxt_pt.norm_turn, entity_norms, extra_cues)
+                    checked_tr[nxt_turn] = is_tr
+                if not is_tr:
+                    break
+                nxt_idx += 1
+    return False
+
+
+def _has_tagged_followup_after_pair(
+    item_texts: Mapping[int, Mapping],
+    pair_idxs: Sequence[int] | set[int],
+    entity_norms: Sequence[str],
+    extra_cues: Sequence[str] | frozenset[str],
+    fu_check: Callable[[str], bool],
+) -> bool:
+    visited_j: set[int] = set()
+    tr_cache: dict[str, bool] = {}
+    for base_idx in sorted(pair_idxs):
+        j = base_idx + 1
+        while j in item_texts and j not in visited_j:
+            visited_j.add(j)
+            if j in pair_idxs:
+                break
+            nxt_it = item_texts[j]
+            nxt_fields = [str(v).strip() for v in (nxt_it.get("content"), nxt_it.get("quote")) if str(v or "").strip()]
+            if not nxt_fields:
+                j += 1
                 continue
-            nxt_turn = prepared_turns[nxt_idx].raw_turn
-            if nxt_turn in relevant_set or nxt_turn in checked_next:
+            if nxt_it.get("about_entities"):
+                if any(fu_check(v) for v in nxt_fields):
+                    return True
+                break
+            if any(fu_check(v) for v in nxt_fields):
+                break
+            if all(tr_cache.setdefault(v, _is_transparent_intervening(v, _norm_ws_fold(v), entity_norms, extra_cues)) for v in nxt_fields):
+                j += 1
                 continue
-            checked_next.add(nxt_turn)
-            if _is_followup_continuation(
-                nxt_turn, other_names, extra_cues, for_disclosure=False
-            ):
-                return True
+            break
     return False
 
 
@@ -4285,6 +4296,19 @@ def containment_proposal_grounding(
                         break
                 if cue is None:
                     break
+        if cue is not None:
+            g_items = {idx: it for idx, it in _batch_items(embed_list)}
+            g_norms = [k for e in entities_list if isinstance(e, Mapping) and e.get("name") and (k := _norm_anchor_key(e["name"])) and _has_word_char(k)]
+            g_pair_idxs = {
+                idx for idx, it in g_items.items()
+                if (b := f"{it.get('content') or ''} {it.get('quote') or ''}")
+                and _contains_anchor(b, container) and _contains_anchor(b, part)
+            }
+            if _has_tagged_followup_after_pair(
+                g_items, g_pair_idxs, g_norms, (),
+                lambda v: _is_followup_continuation(v, other_names, for_disclosure=False),
+            ):
+                cue = None
     grounded = cue is not None
     reason = (
         f"anchored containment cue {cue!r} states {container} ⊃ {part} in "
@@ -4357,6 +4381,7 @@ def _dispatch_part_of(
     by_name = {_fold(e.get("name")): e for e in entities}
     item_texts = {index: item for index, item in _batch_items(embed_list)}
     all_entity_names = [str(e.get("name") or "") for e in entities if e.get("name")]
+    all_entity_norms = [k for n in all_entity_names if (k := _norm_anchor_key(n)) and _has_word_char(k)]
     dotted_entity_names = tuple(n for n in all_entity_names if "." in n)
     prepared_turns: Sequence[_PreparedTurn] | None = (
         _prepared_turns
@@ -4707,14 +4732,14 @@ def _dispatch_part_of(
                         evidence_items.add(idx)
                     elif any(_cached_fu(v, False) for v in non_empty_fields):
                         undisclosable_followup = True
-                elif source_turns is None and (idx - 1) in _shared:
-                    non_empty_fields = [
-                        str(v).strip()
-                        for v in (it.get("content"), it.get("quote"))
-                        if str(v or "").strip()
-                    ]
-                    if any(_cached_fu(v, False) for v in non_empty_fields):
-                        undisclosable_followup = True
+            if (
+                source_turns is None
+                and not undisclosable_followup
+                and _has_tagged_followup_after_pair(
+                    item_texts, _shared, all_entity_norms, (), lambda v: _cached_fu(v, False)
+                )
+            ):
+                undisclosable_followup = True
             downward_only_items = {
                 idx for idx in evidence_items
                 if idx in item_texts
@@ -4803,10 +4828,8 @@ def _dispatch_part_of(
             for t in extra_turns:
                 required_quotes.append(t)
             if not undisclosable_followup and _has_unincluded_followup_turn(
-                relevant_turns,
-                prepared_turns,
-                prepared_idxs_by_raw,
-                other_names,
+                relevant_turns, prepared_turns, prepared_idxs_by_raw, other_names,
+                all_entity_norms=all_entity_norms,
             ):
                 undisclosable_followup = True
             if undisclosable_followup or (
@@ -5550,6 +5573,7 @@ def _dispatch_declared(
     out: list[Connection] = []
     item_texts = {index: item for index, item in _batch_items(embed_list)}
     all_entity_names = [str(e.get("name") or "") for e in entities if e.get("name")]
+    all_entity_norms = [k for n in all_entity_names if (k := _norm_anchor_key(n)) and _has_word_char(k)]
     dotted_entity_names = tuple(n for n in all_entity_names if "." in n)
     prepared_turns: Sequence[_PreparedTurn] | None = (
         _prepared_turns
@@ -5751,14 +5775,15 @@ def _dispatch_declared(
                     evidence_items.add(idx)
                 elif any(_cached_fu_decl(v, False) for v in non_empty_fields):
                     undisclosable_followup = True
-            elif source_turns is None and (idx - 1) in both_items:
-                non_empty_fields = [
-                    str(v).strip()
-                    for v in (it.get("content"), it.get("quote"))
-                    if str(v or "").strip()
-                ]
-                if any(_cached_fu_decl(v, False) for v in non_empty_fields):
-                    undisclosable_followup = True
+        if (
+            source_turns is None
+            and not undisclosable_followup
+            and _has_tagged_followup_after_pair(
+                item_texts, both_items, all_entity_norms, pair_cue_tokens,
+                lambda v: _cached_fu_decl(v, False),
+            )
+        ):
+            undisclosable_followup = True
         decl_anchors = [src, dst]
         decl_endpoint_names = [src, dst]
         decl_required_quotes: list[str] = []
@@ -5815,11 +5840,8 @@ def _dispatch_declared(
         for t in extra_turns:
             decl_required_quotes.append(t)
         if not undisclosable_followup and _has_unincluded_followup_turn(
-            relevant_turns,
-            prepared_turns,
-            prepared_idxs_by_raw,
-            other_names,
-            pair_cue_tokens,
+            relevant_turns, prepared_turns, prepared_idxs_by_raw, other_names,
+            pair_cue_tokens, all_entity_norms=all_entity_norms,
         ):
             undisclosable_followup = True
         source_turn_contested = undisclosable_followup
