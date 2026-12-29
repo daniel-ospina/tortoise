@@ -7844,7 +7844,9 @@ def test_fallback_entry_all_early_returns(tmp_path, monkeypatch):
         sdk._tortoise_fts_query(miss, limit=5, leg_trace=trace)
         fb = next(e for e in trace if e["leg"] == "fallback")
         assert fb["reason"] == "tfidf_snapshot"
-        assert fb["count"] > 0
+        # Zero-score fallback rows are pruned (#15555), so an absent-term
+        # query legitimately returns no hits.
+        assert fb["count"] == 0
     finally:
         sdk.close()
     # (b) legacy path — build_snapshot → None forces fallback_tfidf
@@ -7859,7 +7861,7 @@ def test_fallback_entry_all_early_returns(tmp_path, monkeypatch):
         sdk._tortoise_fts_query(miss, limit=5, leg_trace=trace)
         fb = next(e for e in trace if e["leg"] == "fallback")
         assert fb["reason"] == "tfidf_legacy"
-        assert fb["count"] > 0
+        assert fb["count"] == 0
     finally:
         sdk.close()
     # (c) non-point entity → no fallback runs → no_fallback_applicable,
