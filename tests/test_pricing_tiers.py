@@ -168,6 +168,20 @@ class TestPricingLoader:
             _FIXTURE_MISSING_TIERS, (
                 "E2E fixture dropped a tier that is not a declared delta")
 
+    def test_every_artifact_tier_declares_an_extraction_grant(self):
+        """A served pricing tier must declare its ingest-token grant: the
+        extraction reader fails loudly on a missing key, which takes quota
+        resolution down for that tier (#17723). ``anon`` is the one declared
+        exception and resolves to Free's starter grant."""
+        for name, path in _PRICING_ARTIFACTS.items():
+            data = json.loads(path.read_text(encoding="utf-8"))
+            for tier, spec in data["tiers"].items():
+                if name == "product/pricing.json" and tier == "anon":
+                    continue
+                assert ("included_ingest_tokens_per_month" in spec
+                        or "included_ingest_tokens" in spec), (
+                    f"{name}: tier {tier!r} declares no extraction grant")
+
     def test_no_max_teams_field(self):
         # Per-team billing: multi-team is a user capability, NOT a tier field
         for tier in pricing.all_tiers():
