@@ -1852,6 +1852,35 @@ class TestS3:
 
 # ── S5 embed execution ─────────────────────────────────────────────────────
 
+@pytest.mark.parametrize("stage", ["resolution", "emission"])
+def test_event_mentions_survive_malformed_batch(stage):
+    invalid = [1, {"Ada": True}, "Ada", b"Ada", None, {"Ada"}]
+    events = [
+        {"content": f"Invalid {i}", "about_entities": value} for i, value in enumerate(invalid)
+    ]
+    events.extend(
+        [
+            {"content": "Mixed", "about_entities": ["Ada", ["Bob"], {}, None, 2, "", "  ", "Eve"]},
+            {"content": "Tuple", "about_entities": ("Ada",)},
+            {"content": "Valid", "about_entities": ["Eve", "Ada"]},
+        ]
+    )
+    batch = {"events": events, "points": []}
+    if stage == "resolution":
+        result = v2._apply_entity_resolution(batch, {"Ada": {"name": "Ada Lovelace"}})
+        name = "Ada Lovelace"
+    else:
+        result = v2.execute_embed(batch, {}, session_id="synthetic")["payload"]
+        name = "Ada"
+
+    assert {e["content"]: e["about_entities"] for e in result["events"]} == {
+        **{f"Invalid {i}": [] for i in range(len(invalid))},
+        "Mixed": [name, "Eve"],
+        "Tuple": [name],
+        "Valid": ["Eve", name],
+    }
+
+
 class TestS5:
     def test_dependency_order_and_layer1(self):
         result = v2.execute_embed(S2_FIXTURE, {}, session_id="s1",
