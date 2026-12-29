@@ -212,6 +212,10 @@ import collections
 import functools
 import json
 from pathlib import Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from tortoise.extractor_v2 import _SlotEntityIndex
 
 _REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(_REPO))
@@ -402,7 +406,7 @@ def _about_entity_names(item: dict) -> tuple[set[str], list[str]]:
 
 
 def _bound_slot_keys(item: dict, bucket: str,
-                     entity_keys: dict[str, set[str]] | None = None,
+                     entity_keys: _SlotEntityIndex | None = None,
                      master: dict | None = None,
                      slot_targets: dict[tuple[str, str], str | None] | None = None
                      ) -> tuple[set[tuple[str, str]], list[str]]:
@@ -442,7 +446,7 @@ def _bound_slot_keys(item: dict, bucket: str,
 
     keys: set[tuple[str, str]] = set()
     unbound: list[str] = []
-    entity_keys = entity_keys or {}
+    emitted = entity_keys.emitted if entity_keys else {}
     slot_targets = slot_targets or {}
     slots = _cleaned_slots(item, master, entity_keys)
     for role in ("subject", "object"):
@@ -457,7 +461,7 @@ def _bound_slot_keys(item: dict, bucket: str,
             unbound.extend(f"{r['name']} [{r['kind']}] (event slots bind nothing)"
                            for r in refs
                            if not any(_bare_kind(k) == _bare_kind(r["kind"])
-                                      for k in entity_keys.get(r["name"], ())))
+                                      for k in emitted.get(r["name"], ())))
             continue
         for ref in refs:
             name, kind = ref["name"], ref["kind"]
@@ -466,7 +470,7 @@ def _bound_slot_keys(item: dict, bucket: str,
                 unbound.append(f"{tag} (kind is not a Subject kind)")
                 continue
             normalized = _normalize_kind(kind)
-            if normalized not in entity_keys.get(name, ()):
+            if normalized not in emitted.get(name, ()):
                 unbound.append(f"{name} [{normalized}] (slot does not resolve against emitted entities)")
                 continue
             # The binder resolves by label and name, then compares the stored kind.
@@ -489,7 +493,7 @@ def _bound_slot_keys(item: dict, bucket: str,
 
 
 def _cleaned_slots(item: dict, master: dict | None,
-                   entity_keys: dict[str, set[str]] | None) -> dict:
+                   entity_keys: _SlotEntityIndex | None) -> dict:
     """The item's ``slots`` as the write path FIRST sees them — ASKED, not copied.
 
     `_clean_slots` is the writer's own deterministic pre-Layer-1 pass: it drops a
@@ -597,10 +601,9 @@ def _payload_items(embed_list: dict, label: str, key: str) -> list[dict]:
     if label == "entity":
         # ⛔ `execute_embed` drops a NAMELESS entity whole (`name = str(e.get("name",
         # "")).strip()`; `if not name: continue`), so one credited here is an item the
-        # graph never receives (round-7 review) — and then dedupes on `(name, kind)`
-        # (`key = (name, kind); if key in seen_entities: continue`), so an Object
-        # re-emitted by several pieces of the `raw` arm is ONE node. Counting it once per
-        # piece said "2 entities" where the graph receives 1 (round-10 review).
+        # graph never receives (round-7 review). As in the extractor merge, a bare
+        # kind and its core spelling share the first position. A later duplicate
+        # must not overwrite the stored kind selected by an intervening pack.
         out: list[dict] = []
         seen_entities: set[tuple[str, str]] = set()
         for item in items:
@@ -609,11 +612,8 @@ def _payload_items(embed_list: dict, label: str, key: str) -> list[dict]:
             # (`0`, `False`) is WRITABLE as its coerced text, and collapsing it here
             # dropped a carrier the graph receives — the same defect fixed for
             # `content` a few lines up (round-12 review).
-            name = str(item.get("name", "")).strip()
-            if not name:
-                continue
-            key = (name, _entity_payload_kind(item))
-            if key in seen_entities:
+            key = _entity_slot_key(item)
+            if not key[0] or key in seen_entities:
                 continue
             seen_entities.add(key)
             out.append(item)
@@ -677,7 +677,7 @@ def _payload_items(embed_list: dict, label: str, key: str) -> list[dict]:
 
 
 def _entity_ref_keys(embed_list: dict,
-                     entity_keys: dict[str, set[str]] | None = None,
+                     entity_keys: _SlotEntityIndex | None = None,
                      master: dict | None = None,
                      subject_names: set[str] | None = None,
                      slot_targets: dict[tuple[str, str], str | None] | None = None
@@ -741,7 +741,7 @@ def _unresolved_about_refs(embed_list: dict, entity_names: set[str]) -> list[str
     return sorted(out)
 
 
-def _unbound_slot_refs(embed_list: dict, entity_keys: dict[str, set[str]],
+def _unbound_slot_refs(embed_list: dict, entity_keys: _SlotEntityIndex,
                        master: dict | None = None,
                        subject_names: set[str] | None = None,
                        slot_targets: dict[tuple[str, str], str | None] | None = None,
@@ -1445,7 +1445,7 @@ def _is_linked(p: dict, bucket: str = "",
                operators: dict[str, set[str]] | None = None,
                referenced: tuple[set[str], set[tuple[str, str]]] | None = None,
                entity_names: set[str] | None = None,
-               entity_keys: dict[str, set[str]] | None = None,
+               entity_keys: _SlotEntityIndex | None = None,
                master: dict | None = None,
                subject_names: set[str] | None = None,
                slot_targets: dict[tuple[str, str], str | None] | None = None) -> bool:

@@ -3225,6 +3225,7 @@ class TestParticipantSlots:
         for item in (embed["points"][0], embed["events"][0]):
             slots = item["slots"]
             slots["subject"].extend([dict(slots["object"][0], confidence=1.0),
+                                     dict(tool, name="Review-console", confidence=0.9),
                                      dict(tool, confidence=0.2)])
         payload = v2.execute_embed(embed, {}, session_id="mixed")["payload"]
         for bucket in ("points", "events"):
@@ -5278,10 +5279,13 @@ class TestClassifyStage:
                          "slots": {"subject": [
                              {"name": "the ticket fix",
                               "kind": "core:other", "confidence": 0.9}]}}]}
-        n = v2._rekey_slots(embed)
-        assert n == 1
-        slot = embed["points"][0]["slots"]["subject"][0]
-        assert slot["kind"] == "dev:issue"
+        slots = embed["points"][0]["slots"]["subject"]
+        slots.append(dict(slots[0], kind="pm:issue"))
+        slots.append(dict(slots[0], name="another ticket"))
+        embed["entities"].extend({"name": "another ticket", "kind": kind}
+                                 for kind in ("dev:issue", "pm:issue"))
+        assert v2._rekey_slots(embed) == 1
+        assert [slot["kind"] for slot in slots] == ["dev:issue", "pm:issue", "core:other"]
 
     def test_flag_on_via_env_toggle_only(self, monkeypatch):
         """The env toggle alone (no injected classifier) enables the

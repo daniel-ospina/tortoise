@@ -923,22 +923,60 @@ class TestCaptureSeam:
         ("core:workflow", "core:tool", False),
     ])
     @pytest.mark.parametrize("actor_first", [True, False])
-    @pytest.mark.parametrize("role", ["subject", "object"])
+    @pytest.mark.parametrize(("role", "other_name"), [
+        ("subject", "Acme Corp"),
+        ("subject", "Acme CORP"),
+        ("subject", "Acme-Corp"),
+        ("object", "Acme Corp"),
+    ])
     def test_ambiguous_actor_capture_and_probe(
-            self, journal_sdk, monkeypatch, actor, other, same_bare_kind, actor_first, role):
+            self, journal_sdk, monkeypatch, actor, other, same_bare_kind, actor_first,
+            role, other_name):
         """Only an explicit slot can bind, and only its actual target gets credit."""
+        emitted = [("Acme Corp", actor), (other_name, other)]
+        if not actor_first:
+            emitted.reverse()
+        binds = role == "object" and same_bare_kind and not actor_first
+        self._check_actor(journal_sdk, monkeypatch, emitted, role, actor,
+                          actor if binds else None)
+
+    @pytest.mark.parametrize("actor", ["core:workflow", "product-strategy:workflow"])
+    @pytest.mark.parametrize("first,last", [
+        ("core:workflow", "workflow"),
+        ("workflow", "core:workflow"),
+    ])
+    def test_duplicate_core_actor_capture_and_probe(
+            self, journal_sdk, monkeypatch, actor, first, last):
+        """A duplicate spelling cannot displace the intervening pack's stored kind."""
+        pack = "product-strategy:workflow"
+        emitted = [("Acme Corp", kind) for kind in (first, pack, last)]
+        self._check_actor(journal_sdk, monkeypatch, emitted, "object", actor,
+                          pack if actor == pack else None)
+
+    @pytest.mark.parametrize("actor,other", [
+        ("dev:issue", "pm:issue"),
+        ("core:workflow", "product-strategy:workflow"),
+    ])
+    def test_classify_later_preserves_explicit_slot_namespace(
+            self, journal_sdk, monkeypatch, actor, other):
+        """Rekeying the slot to the last pack would create an edge to the wrong Object."""
+        monkeypatch.setenv("TORTOISE_CLASSIFY_LATER", "1")
+        emitted = [("Acme Corp", actor), ("Acme Corp", other)]
+        self._check_actor(journal_sdk, monkeypatch, emitted, "object", actor, None)
+
+    def _check_actor(self, journal_sdk, monkeypatch, emitted, role, actor, expected):
         from tools import operating_model_probe as probe
 
         sdk, jpath = journal_sdk
-        name = "Acme Corp"
-        kinds = (actor, other) if actor_first else (other, actor)
-        entities = [{"name": name, "kind": kind, "lifecycle": "created"} for kind in kinds]
-        ref = {"name": name, "kind": actor, "confidence": 0.9}
+        entities = [{"name": name, "kind": kind, "lifecycle": "created"}
+                    for name, kind in emitted]
+        ref = {"name": "Acme Corp", "kind": actor, "confidence": 0.9}
         content = "Acme Corp will ship the plan"
         point = {"content": content, "pointKind": "statement", "slots": {role: [ref]}}
         emission = {**_SLOTS_PAYLOAD, "entities": entities, "points": [point]}
         monkeypatch.setattr("tortoise.sdk._V2SessionMock", _make_slots_mock(emission))
-        result = sdk._capture_session(CONV, session_id="ambiguous-actor")
+        transcript = [*CONV, {"role": "user", "content": " and ".join(n for n, _ in emitted)}]
+        result = sdk._capture_session(transcript, session_id="ambiguous-actor")
         assert result["ok"], result
         graph = sdk._get_proj().g
         [[pid]] = graph.query("MATCH (p:Point {content:$c}) RETURN p.id",
@@ -948,19 +986,18 @@ class TestCaptureSeam:
                             "RETURN o.objectKind", params={"p": pid}).result_set
         # An explicit Object slot can bind only when the target survived
         # the kind-conflict hold and its stored namespace matches the slot.
-        binds = role == "object" and same_bare_kind and not actor_first
-        assert edges == ([[actor]] if binds else [])
+        assert edges == ([[expected]] if expected else [])
         if role == "subject":
             assert any(e["type"] == "EntityBindingRefused" and e["reason"] == "kind_not_subject"
                        for e in _journal(jpath))
 
-        candidates = [(content, "statement"), (name, actor), (name, other)]
+        candidates = [(content, "statement"), *emitted[:2]]
         rows = [{"id": i, "lane": "A", "text": text, "kind": kind}
                 for i, (text, kind) in enumerate(candidates)]
-        score = probe.score(rows, emission, 0.45, menu={k: k for k in ("statement", *kinds)})
+        score = probe.score(rows, emission, 0.45, menu={k: k for _, k in candidates})
         assert all(item["kind_match"] for item in score["items"]), score["items"]
         assert [item["linked"] for item in score["items"]] == [
-            bool(edges), [actor] in edges, [other] in edges]
+            bool(edges), *([kind] in edges for _, kind in emitted[:2])]
         assert bool(score["unbound_refs"]) is not bool(edges)
 
     def test_capture_binds_subject_and_routes_kind_to_subject(self, journal_sdk):

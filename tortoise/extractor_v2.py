@@ -9430,19 +9430,29 @@ def _content_id(prefix: str, content: str) -> str:
     return f"{prefix}_{content_hash(content)[:62]}"
 
 
-def _slot_entity_index(entities: Iterable[tuple[str, str]]) -> dict[str, set[str]]:
-    """Collect every competing classification for the name the binder resolves."""
+@dataclass
+class _SlotEntityIndex:
+    # A folded name can veto recovery, but cannot authorize a new spelling.
+    emitted: dict[str, set[str]]
+    by_identity: dict[str, set[str]]
+
+
+def _slot_entity_index(entities: Iterable[tuple[str, str]]) -> _SlotEntityIndex:
+    """Keep exact references separate from the writer's kind-conflict groups."""
     from tortoise.subject_binding import _normalize_kind
 
-    index: dict[str, set[str]] = {}
+    index = _SlotEntityIndex({}, {})
     for name, kind in entities:
-        index.setdefault(name, set()).add(_normalize_kind(kind))
+        normalized = _normalize_kind(kind)
+        index.emitted.setdefault(name, set()).add(normalized)
+        identity = normalize_entity_name(name) or name
+        index.by_identity.setdefault(identity, set()).add(normalized)
     return index
 
 
 def _clean_slots(raw, warnings: list[str], ctx: str,
                  master: dict | None = None, *,
-                 entity_keys: dict[str, set[str]] | None = None) -> dict | None:
+                 entity_keys: _SlotEntityIndex | None = None) -> dict | None:
     """Sanitize LLM-emitted participant slots (#1418) into the Layer-1
     shape {subject/object/event: [{name, kind, confidence}]}.
 
@@ -9551,7 +9561,8 @@ def _clean_slots(raw, warnings: list[str], ctx: str,
         for ref in out["subject"]:
             name, kind = ref["name"], ref["kind"]
             normalized = _normalize_kind(kind)
-            if (entity_keys.get(name) != {normalized}
+            if (normalized not in entity_keys.emitted.get(name, ())
+                    or entity_keys.by_identity[normalize_entity_name(name) or name] != {normalized}
                     or entity_route(kind, installed_namespaces=installed) != "object"):
                 subjects.append(ref)
                 continue
@@ -21149,10 +21160,11 @@ def _restamp_s2_kinds(merged: dict, register: dict,
 
 
 def _rekey_slots(embed_list: dict) -> int:
-    """Slot re-key: participant slot kinds follow the classified entity
-    kinds (matched by name) — a slot's kind field must agree with its
-    entity's final kind. Returns the number of re-keyed slots."""
-    kind_by_name: dict[str, str] = {}
+    """Fill untyped slots from an unambiguous classification, preserving explicit kinds."""
+    from tortoise.kind_fallbacks import is_specific_kind
+    from tortoise.subject_binding import _normalize_kind
+
+    kind_by_name: dict[str, str | None] = {}
     for e in embed_list.get("entities") or []:
         if isinstance(e, dict) and e.get("name") and e.get("kind"):
             k = str(e["kind"])
@@ -21161,7 +21173,10 @@ def _rekey_slots(embed_list: dict) -> int:
                 # kind; slots must reference real kinds (the write path
                 # resolves the terminal on the top-level field itself)
                 continue
-            kind_by_name[_norm(str(e["name"]) or "")] = k
+            name = _norm(str(e["name"]))
+            previous = kind_by_name.setdefault(name, k)
+            if previous and _normalize_kind(previous) != _normalize_kind(k):
+                kind_by_name[name] = None
     rekeyed = 0
     for section in ("points", "events"):
         for it in embed_list.get(section) or []:
@@ -21173,8 +21188,9 @@ def _rekey_slots(embed_list: dict) -> int:
             for role in ("subject", "object"):
                 for s in slots.get(role) or []:
                     if isinstance(s, dict) and s.get("name"):
-                        k = kind_by_name.get(_norm(str(s["name"]) or ""))
-                        if k and str(s.get("kind")) != k:
+                        k = kind_by_name.get(_norm(str(s["name"])))
+                        current = s.get("kind")
+                        if k and current != k and not is_specific_kind(current):
                             s["kind"] = k
                             rekeyed += 1
     return rekeyed
