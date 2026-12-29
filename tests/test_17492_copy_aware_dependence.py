@@ -534,6 +534,7 @@ class TestOperationalSourceReliability:
         lose = sdk._source_dissent_report(loser)
         win = sdk._source_dissent_report(winner)
         assert lose["dissent_count"] == 1
+        assert lose["events"][0]["confidence"] == pytest.approx(2 / 3)
         assert win["support_count"] == 1
         assert win["events"][0]["confidence"] == pytest.approx(0.9)
         assert win["calibration"]["brier_score"] == pytest.approx(0.01)
