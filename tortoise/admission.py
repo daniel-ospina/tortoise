@@ -113,6 +113,7 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 
 from .spine_kind_hygiene import apply_spine_kind_hygiene
+from .subject_binding import _entry_fields, _normalize_kind, _role_entries
 
 logger = logging.getLogger(__name__)
 
@@ -868,7 +869,12 @@ _SESSION_PLACEHOLDERS = frozenset({
 # Require a standalone reading, an explicit assignment or a trailing quantity
 # with a unit before treating the name as a reading.
 _QUANTITY = r"[+-]?\d+(?:\.\d+)?"
-_READING_UNIT = r"(?:%|ms|us|ns|s|sec|seconds?|minutes?|hours?|days?|/\s*\d+)"
+_DURATION_UNIT = r"(?:ms|us|ns|s|sec|seconds?|minutes?|hours?|days?)"
+_READING_UNIT = rf"(?:%|{_DURATION_UNIT}|/\s*\d+)"
+_INDICATOR_WINDOW = re.compile(
+    rf"\b(?:at|within|than|over|under|after|before|in|last|past)\s+{_QUANTITY}\s*{_DURATION_UNIT}$",
+    re.IGNORECASE,
+)
 _INDICATOR_READING = re.compile(
     rf"(?:^|[=:]\s*){_QUANTITY}(?:\s*{_READING_UNIT})?$"
     rf"|\s{_QUANTITY}\s*{_READING_UNIT}$", re.IGNORECASE,
@@ -1531,6 +1537,19 @@ def _stats_skeleton(rows: int, points: int, events: int) -> dict:
     }
 
 
+def _mentions_entity(item: Mapping, name: str, kind: str) -> bool:
+    """Collect evidence before the writer prunes slots for demoted entities."""
+    if any(str(n).strip().casefold() == name for n in item.get("about_entities") or ()):
+        return True
+    # An event-role slot names Event content, never an entity.
+    for role in ("subject", "object"):
+        for ref in _role_entries(item.get("slots"), role):
+            ref_name, ref_kind, _ = _entry_fields(ref)
+            if kind and ref_name.casefold() == name and _normalize_kind(ref_kind) == kind:
+                return True
+    return False
+
+
 def _demoted_entity(
     entity: Mapping, verdict: str, reason: str, embed_list: Mapping,
     source: str | None,
@@ -1544,15 +1563,14 @@ def _demoted_entity(
     so a reader never has to re-run the check to know which.
     """
     name = str(entity.get("name") or "").strip()
+    kind = _normalize_kind(entity.get("kind"))
     quote = ""
     supports: list[dict] = []
     for section in ("points", "events"):
         for item in embed_list.get(section) or ():
             if not isinstance(item, Mapping):
                 continue
-            mentions = {str(n).strip().casefold()
-                        for n in (item.get("about_entities") or ())}
-            if name.casefold() not in mentions:
+            if not _mentions_entity(item, name.casefold(), kind):
                 continue
             content = str(item.get("content") or "").strip()
             if not quote:
@@ -1859,7 +1877,8 @@ def admission_test(
             if not _is_pack_kind and (
                     is_claim_shaped_entity_name(name)
                     or (_local_kind == "indicator"
-                        and _INDICATOR_READING.search(str(name).strip()))):
+                        and _INDICATOR_READING.search(str(name).strip())
+                        and not _INDICATOR_WINDOW.search(str(name).strip()))):
                 demoted_entities.append((entity, CLAIM_SHAPED_ENTITY,
                                          "claim-shaped entity name"))
                 stats["claim_shaped_entity"] += 1

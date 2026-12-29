@@ -1575,8 +1575,12 @@ def test_event_slots_bind_only_confident_topics(path, journal_sdk, monkeypatch):
 
         sdk._get_proj().g.query(
             "CREATE (:Object {id:'a', name:'Shared', objectKind:'plan'}),"
-            "(:Object {id:'b', name:'Shared', objectKind:'plan'})")
+            "(:Object {id:'b', name:'Shared', objectKind:'plan'}),"
+            "(:Object {id:'legacy', name:'the team'})")
         payload.events[-1].slots.object.append(SlotRef(name="Shared", kind="plan", confidence=1))
+        # A legacy Object must not borrow the same-named Subject's kind.
+        payload.events[-1].slots.object.append(
+            SlotRef(name="the team", kind="core:team", confidence=1))
         hosted_api._execute_commit_writes(sdk, payload, plan)
         hosted_api._execute_commit_writes(sdk, payload, plan)
     else:
@@ -1638,4 +1642,7 @@ def test_event_slots_bind_only_confident_topics(path, journal_sdk, monkeypatch):
         ("ev_review", "object", "unbound", "kind_mismatch"),
         ("ev_review", "object", "unbound", "unresolved"),
         ("ev_topics", "event", "unbound", "unsupported_role"),
-    } | ({("ev_both", "object", "unbound", "unresolved")} if path == "hosted" else set())
+    } | ({
+        ("ev_both", "object", "unbound", "unresolved"),
+        ("ev_both", "object", "unbound", "kind_mismatch"),
+    } if path == "hosted" else set())

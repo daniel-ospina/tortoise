@@ -17,6 +17,8 @@ became nodes — and the ``non_entities`` list this file's fixtures quote).
 """
 from __future__ import annotations
 
+from copy import deepcopy
+
 import pytest
 
 from tortoise.admission import (
@@ -841,17 +843,22 @@ def test_admission_demotes_session_placeholders_and_indicator_readings():
         "latency fell to 42 ms": "core:indicator",
         "76%": "core:indicator", "38/50": "core:indicator",
         "p95 latency 4.2 s": "core:indicator",
+        "delivery time = 2 days": "core:indicator",
+        "conversion at 12.5%": "core:indicator",
     }
     real = {
         "User Research": "core:team", "Atlas background worker": "core:role",
         "conversion rate": "core:indicator", "p95 latency": "core:indicator",
         "Q4 conversion rate": "core:indicator",
+        "Retention at 30 days": "core:indicator",
+        "Tickets older than 24 hours": "core:indicator",
+        "Orders shipped within 2 days": "core:indicator",
         "Swarm": "core:product", "the team": "core:team", "the owner": "core:role",
     }
     batch = {"entities": [{"name": n, "kind": k} for n, k in (noise | real).items()]}
     reading = {"content": "conversion rate = 12.5%", "value": 12.5, "unit": "%",
                "about_entities": ["conversion rate = 12.5%"]}
-    batch["events"] = [reading]
+    batch["events"] = [deepcopy(reading)]
     edus = [{"role": "user", "text": "We tracked " + ", ".join(noise | real)}]
     result = admit_entities(batch, edus=edus, source="session:topics")
     assert {e["name"] for e in result["entities"]} == set(real)
@@ -862,3 +869,24 @@ def test_admission_demotes_session_placeholders_and_indicator_readings():
     assert mention["supports"][0]["section"] == "events"
     document = admit_entities(batch, edus=edus, source="guide.md")
     assert "the user" in {e["name"] for e in document["entities"]}
+
+
+def test_slot_only_mentions_retain_evidence_for_the_matching_entity():
+    """Collect evidence before the writer prunes references to demoted entities."""
+    name = "conversion rate = 12.5%"
+    quote = f"We measured {name} yesterday"
+    ref = {"name": name, "kind": "indicator", "confidence": 0.9}
+    event = {"id": "ev_reading", "content": "Conversion was measured", "quote": quote,
+             "slots": {"object": [ref]}}
+    batch = {
+        "entities": [{"name": name, "kind": "core:indicator"}],
+        "points": [{"content": "Unrelated", "slots": {
+            "object": [{**ref, "kind": "dev:indicator"}], "event": [ref]}}],
+        "events": [deepcopy(event)],
+    }
+    result = admit_entities(batch, edus=_raw(quote), source="session:topics")
+    assert result["admitted_events"] == [event]
+    mention, = result["demoted"]
+    assert mention["quote"] == quote
+    assert mention["supports"] == [
+        {"section": "events", "content": event["content"], "point_id": event["id"]}]

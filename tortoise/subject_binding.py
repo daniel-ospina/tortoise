@@ -152,6 +152,8 @@ def _normalize_kind(kind: Any) -> str:
     folded onto a declared bare name (``acme:team`` ≠ ``core:team``), so a
     stored kind from an arbitrary namespace still registers as a mismatch.
     """
+    if kind is None:
+        return ""
     k = str(kind).strip()
     if k.lower().startswith("core:"):
         k = k.split(":", 1)[1]
@@ -487,9 +489,9 @@ def _bind_slots(proj, sdk, source_label: str, source_id: str, slots: Any, *,
             if not target_id or not is_id_visible(target_id, visible):
                 refuse(rec, "unresolved")
                 continue
-            if ((is_event and not _normalize_kind(stored_kind))
-                    or (stored_kind is not None
-                        and _normalize_kind(stored_kind) != _normalize_kind(kind))):
+            target_kind = _normalize_kind(stored_kind)
+            if ((is_event and not target_kind)
+                    or (stored_kind is not None and target_kind != _normalize_kind(kind))):
                 refuse(rec, "kind_mismatch", target_id=target_id, stored_kind=stored_kind)
                 continue
 

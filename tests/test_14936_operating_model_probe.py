@@ -538,6 +538,23 @@ def test_the_preexisting_link_paths_still_count():
         assert res["dangling_entity_refs"] == [] and res["unbound_refs"] == [], res
 
 
+@pytest.mark.parametrize("slot_kind, linked", [
+    ("apiSpec", False), ("other:apiSpec", False), ("dev:apiSpec", True),
+])
+def test_event_slot_connectivity_preserves_pack_namespace(slot_kind, linked):
+    """A bare kind can pass payload validation but still fail the binder."""
+    row = _row(1, "B", "we decided to freeze the schema", "`core:decision`")
+    result = probe.score([row], {
+        "entities": [{"name": "Payments API", "kind": "dev:apiSpec"}],
+        "events": [{"content": "we decided to freeze the schema", "eventKind": "core:decision",
+                    "slots": {"object": [{"name": "Payments API", "kind": slot_kind,
+                                          "confidence": 0.9}]}}],
+    }, 0.45, menu=MENU)
+    item, = result["items"]
+    assert item["bucket"] == "event" and item["linked"] is linked
+    assert bool(result["unbound_refs"]) is not linked
+
+
 def test_a_reference_the_writer_refuses_is_not_connectivity():
     """A reference must be the one the WRITE PATH creates, or it is not an edge.
 

@@ -146,7 +146,7 @@ WHAT IS MODELLED, so a reader (and a reviewer) can bound what is left
 The writer's decision is DELEGATED wherever it is a pure function, and re-derived
 only where it is not:
 
-* the emitted-entity key `(name, bare kind)`, the slot cleaning (`_clean_slots`,
+* the binder's kind comparison (`_normalize_kind`), the slot cleaning (`_clean_slots`,
   including the #5060/confidence coercion), the dedupe key (`_norm`), the relation
   arrival rule (`_relation_candidates`), the relation keep predicate
   (`_assemble_relations`) and the #10360 value-fidelity refusal
@@ -329,11 +329,11 @@ def _as_dicts(value, *, mapping_ok: bool = True) -> list[dict]:
     return [v for v in value if isinstance(v, dict)]
 
 
-def _bare_kind(kind) -> str:
-    """The writer's slot key for a kind — DELEGATED, so there is no second copy."""
-    from tortoise.commit_schema import _bare_kind as writer_bare_kind
+def _slot_key(name: str, kind: str) -> tuple[str, str]:
+    """The binder accepts core aliases but keeps pack namespaces distinct."""
+    from tortoise.subject_binding import _normalize_kind
 
-    return writer_bare_kind(kind)
+    return name, _normalize_kind(kind)
 
 
 @functools.lru_cache(maxsize=1)
@@ -410,9 +410,8 @@ def _bound_slot_keys(item: dict, bucket: str,
     * **subject/object ONLY.** The `event` role is event-as-CONTENT (#1417 B2):
       `_resolve_slot_refs` passes it through untouched and NOTHING resolves it
       (#11021).
-    * **`(name, bare kind)`**, the Layer 1 key (`commit_schema.entity_keys`) — its
-      `SlotRef.kind` is a REQUIRED non-empty field, and `_resolve_slot_refs` DROPS a
-      ref that does not match.
+    * **Name and kind.** Layer 1 checks a bare kind, but the binder also
+      requires the stored kind to agree, including any non-core namespace.
     * **THE BINDER'S OWN REFUSALS.** A `subject` whose kind the §5 vocabulary does
       not declare is refused (`is_subject_kind`, D2), and any role whose
       `confidence` is not ``bound`` (``decide_binding``: fail-closed below
@@ -441,6 +440,7 @@ def _bound_slot_keys(item: dict, bucket: str,
         refs = slots.get(role) or []
         for ref in refs:
             name, kind = ref["name"], ref["kind"]
+            key = _slot_key(name, kind)
             tag = f"{name} [{kind}]"
             if role == "subject" and not is_subject_kind(kind):
                 unbound.append(f"{tag} (kind is not a Subject kind)")
@@ -460,19 +460,19 @@ def _bound_slot_keys(item: dict, bucket: str,
             # `subject_keys` IS the emitted entities that landed as :Subject, so the
             # refusal is decidable on the emission and does not need a store.
             if (role == "subject"
-                    and (name, _bare_kind(kind)) in (entity_keys or set())
-                    and (name, _bare_kind(kind)) not in (subject_keys or set())):
+                    and key in (entity_keys or set())
+                    and key not in (subject_keys or set())):
                 unbound.append(f"{tag} (the target LANDed as an :Object — the "
                                f"subject-role lookup is label-scoped to :Subject)")
                 continue
-            if role == "object" and (name, _bare_kind(kind)) in (subject_keys or set()):
+            if role == "object" and key in (subject_keys or set()):
                 unbound.append(f"{tag} (the target is a :Subject node — the "
                                f"object-role lookup is label-scoped to :Object)")
                 continue
             if decide_binding(ref.get("confidence")) != BOUND:
                 unbound.append(f"{tag} (confidence does not bind)")
                 continue
-            keys.add((name, _bare_kind(kind)))
+            keys.add(key)
     return keys, unbound
 
 
@@ -510,7 +510,7 @@ def _entity_payload_kind(item: dict) -> str:
     ⛔ And the SPELLING is kept: `is_subject_kind` is a RAW comparison
     (`kind_layers.declares_subject` rejects a case variant by design), and both write
     doors call it on this payload kind (`sdk.py`: `is_subject_kind(_payload_entity_kind(e))`).
-    Lower-casing it first — which `_bare_kind` does — answered `True` for `Core:Team`
+    Lower-casing it first — which `_normalize_kind` does — answered `True` for `Core:Team`
     where the writer answers `False`, so the probe suppressed an edge the topic channel
     DOES create and disclosed a reason that was false (round-6 review P2).
     """
@@ -536,8 +536,7 @@ def _entity_payload_kind(item: dict) -> str:
 
 
 def _entity_slot_key(item: dict) -> tuple[str, str]:
-    """An emitted entity's own ``(name, bare kind)`` — the key a slot must match."""
-    return (_item_name(item), _bare_kind(_entity_payload_kind(item)))
+    return _slot_key(_item_name(item), _entity_payload_kind(item))
 
 
 def _payload_items(embed_list: dict, label: str, key: str) -> list[dict]:
@@ -733,8 +732,7 @@ def _unbound_slot_refs(embed_list: dict, entity_keys: set[tuple[str, str]],
     Four arms, none of which refuses Layer 1 — each costs an edge and nothing else,
     which is why none of them may be reported as a session failure:
 
-    * a slot whose ``(name, bare kind)`` no emitted entity carries — DROPPED by
-      `_resolve_slot_refs` before Layer 1 runs;
+    * a slot whose name or kind fails resolution or the binder's kind check;
     * a slot past that gate that the BINDER refuses (a `subject` whose kind is not a
       §5 Subject kind, or a confidence that does not bind) — journaled, not silent;
     * a non-string ``about_entities`` entry — FILTERED by the extractor; and
@@ -1483,7 +1481,7 @@ def _is_linked(p: dict, bucket: str = "",
     if bucket == "entity":
         # EXACT on both sets, and in the writer's key for each route: a relation
         # endpoint is resolved by equality, and an ABOUT reference by name while a
-        # slot reference is the ``(name, bare kind)`` pair `commit_schema` keys on.
+        # slot reference must match the binder's name and kind key.
         ref_names, ref_keys = referenced or (set(), set())
         return bool(exact & (relations or set())
                     or exact & ref_names
@@ -1652,10 +1650,7 @@ def score(rows: list[dict], embed_list: dict, threshold: float, *,
     # `(name, kind)`, so `entity_names` here is the set the writer's Layer 1 sees.
     entity_items = _payload_items(embed_list, "entity", "entities")
     entity_names = [_name_of(e, "entity") for e in entity_items]
-    # The writer's two entity keys: Layer 1 resolves an `about_entities` entry by
-    # NAME equality, and a slot reference by `(name, bare kind)`. Kept exact (only
-    # stripped) — a case- or whitespace-folding comparison here would credit a
-    # reference the write path refuses.
+    # Loose references use exact names. Slots also need the binder's kind match.
     emitted_names = {n.strip() for n in entity_names if n.strip()}
     emitted_slot_keys = {_entity_slot_key(e) for e in entity_items} - {("", "")}
     # ⛔ The entities whose kind is a §5 SUBJECT kind. The writer routes their edge
