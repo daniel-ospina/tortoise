@@ -6488,6 +6488,28 @@ class CollisionPreflightTest(unittest.TestCase):
 
         return wt, branch, tip, scan
 
+    def test_targeted_merge_blocks_ignored_submodule_work(self):
+        source = self.tmp / "source"
+        _git(self.repo, "clone", "-q", str(self.repo), str(source))
+        _git(self.repo, "-c", "protocol.file.allow=always", "submodule", "add", str(source), "dep")
+        _git(self.repo, "commit", "-qm", "add submodule")
+        _git(self.repo, "config", "submodule.dep.ignore", "dirty")
+        wt, _, _, scan = self._targeted_merge_scan()
+        _git(wt, "-c", "protocol.file.allow=always", "submodule", "update", "--init")
+        dep = wt / "dep"
+        scan(0)
+
+        (dep / "seed.txt").write_text("modified")
+        with self.subTest(state="unstaged"):
+            scan(1)
+        _git(dep, "add", "seed.txt")
+        with self.subTest(state="staged"):
+            scan(1)
+        _git(dep, "restore", "--source=HEAD", "--staged", "--worktree", "seed.txt")
+        (dep / "new.txt").write_text("untracked")
+        with self.subTest(state="untracked"):
+            scan(1)
+
     def test_targeted_merge_blocks_missing_nested_gitfile(self):
         wt, _, _, scan = self._targeted_merge_scan()
         (wt / ".git").unlink()

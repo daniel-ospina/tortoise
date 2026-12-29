@@ -3827,7 +3827,9 @@ class StaleHolder:
                 raise ValueError("checkout directory changed")
             return result
 
-        rc, out, errout, timed_out = read("status", "--porcelain", "--untracked-files=normal")
+        rc, out, errout, timed_out = read(
+            "status", "--porcelain", "--untracked-files=normal", "--ignore-submodules=none"
+        )
         if rc != 0:
             why = "timeout" if timed_out else f"exit {rc}"
             basis = (f"`git status` in the worktree failed ({why}: "
