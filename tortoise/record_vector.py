@@ -2391,13 +2391,16 @@ def _folded_props_for_ids(
 
     label = entity_type.capitalize()
     table, id_column = LABEL_SERVED[entity_type][0], LABEL_SERVED[entity_type][1]
+    predicate, params = _space_prefilter(scope) or ("", ())
     cur.execute(
         f"SELECT {_fold_prefetch_select(table)} "
         f"FROM public.{table} AS t "
         f"WHERE t.org_id = %s AND t.graph_id = %s "
         f"  AND t.node_key = ANY(%s) "
-        f"  AND t.{id_column} IS NOT NULL AND t.{id_column} <> ''",
-        (scope.org_id, scope.graph_id, wanted),
+        f"  AND jsonb_typeof(t.props) = 'object' "
+        f"  AND t.{id_column} IS NOT NULL AND t.{id_column} <> ''"
+        + (f" AND {predicate}" if predicate else ""),
+        (scope.org_id, scope.graph_id, wanted, *params),
     )
     rows = _rows_as_dicts(cur)
     if not rows:
@@ -2437,7 +2440,10 @@ def _folded_props_for_ids(
     if fold_nodes is None:
         return None
     folded = apply_event_stream_folds(fold_nodes, events)
-    return {node.key: node.props for node in folded if node.key in wanted_set}
+    # Siblings used to resolve a name can include requested IDs that failed
+    # the Space predicate. Only the original SQL result may supply a hit.
+    scoped_ids = set(target_ids)
+    return {node.key: node.props for node in folded if node.key in scoped_ids}
 
 
 def score_record_dense_similarity(
@@ -2590,6 +2596,7 @@ def _folded_candidate_terminal_keys(
     *,
     arm: _FoldedArmBudget | None = None,
     folded_props: dict[str, dict] | None = None,
+    unresolved_ids: set[str] | None = None,
 ) -> set[str] | None:
     """Which of ``candidate_ids`` this label's RECORD fold calls TERMINAL (`#13629`).
 
@@ -2635,7 +2642,8 @@ def _folded_candidate_terminal_keys(
     cur.execute(
         f"SELECT {_fold_prefetch_select(table)} "
         f"FROM public.{table} AS t "
-        f"WHERE t.org_id = %s AND t.graph_id = %s AND t.node_key = ANY(%s)",
+        f"WHERE t.org_id = %s AND t.graph_id = %s AND t.node_key = ANY(%s) "
+        f"AND jsonb_typeof(t.props) = 'object'",
         (scope.org_id, scope.graph_id, list(candidate_ids)),
     )
     rows = _rows_as_dicts(cur)
@@ -2688,7 +2696,8 @@ def _folded_candidate_terminal_keys(
             frozenset() if excluded_statuses == ()
             else frozenset(excluded_statuses or vocabulary)
         )
-        candidate_set = set(candidate_ids)
+        # Same-name carriers can include quarantined or unrequested rows.
+        candidate_set = set(target_ids)
         for node in folded:
             if node.key not in candidate_set:
                 continue
@@ -2710,6 +2719,8 @@ def _folded_candidate_terminal_keys(
         for cid in candidate_ids:
             if cid not in folded_keys:
                 terminal.add(cid)
+                if unresolved_ids is not None:
+                    unresolved_ids.add(cid)
     return terminal
 
 
@@ -2745,6 +2756,7 @@ def _folded_vector_search(
     excluded_statuses: tuple | None,
     arm: _FoldedArmBudget,
     halfvec: bool,
+    unresolved_ids: set[str] | None = None,
 ) -> list[tuple[str, float, Any]]:
     """Candidate-scoped HNSW post-folding dense search for folded labels (`#13629`).
 
@@ -2857,7 +2869,7 @@ def _folded_vector_search(
         if new_ids:
             terminal = _folded_candidate_terminal_keys(
                 conn, cur, scope, entity_type, new_ids, excluded_statuses,
-                arm=arm)
+                arm=arm, unresolved_ids=unresolved_ids)
             if terminal is None:
                 logging.getLogger(LOG_NAME).info(
                     "the record's `%s` fold prefetch is over its event "
@@ -3662,6 +3674,11 @@ def searcher(
             scope.org_id, scope.graph_id)
         return None
 
+    from .ep_visibility import _bind_record_space_scope, is_id_visible, resolve_visible_ids
+
+    visible = resolve_visible_ids()
+
+    @_bind_record_space_scope
     def _search(
         entity_type: str, query_vec: Sequence[float], limit: int,
         excluded_statuses: tuple | None = None,
@@ -3770,13 +3787,19 @@ def searcher(
                                            record_dsn=record_dsn,
                                            timeout_ms=timeout_ms))
         try:
+            # An unresolved fold is excluded like a terminal row. Only
+            # failures visible to this request may affect completeness.
+            unresolved: set[str] = set()
+            check_fold = entity_type in ("object", "subject")
             rows = vector_search(scope, entity_type, query_vec, limit,
                                  record_dsn=record_dsn,
                                  excluded_statuses=excluded_statuses,
+                                 **({"unresolved_ids": unresolved} if check_fold else {}),
                                  # The read's budget, captured HERE (on the
                                  # request's thread, at construction) rather
                                  # than passed per call — see (#11691).
                                  timeout_ms=timeout_ms)
+            _search.incomplete_eligibility = any(is_id_visible(key, visible) for key in unresolved)
             # ⛔ POST-CONTRACT, THE ANSWER IS THE ANSWER — EMPTY INCLUDED (#13610).
             # `RecordAnswer` is how that reaches the caller: an empty plain list is
             # the PRE-contract "ask the graph" signal, and after the contract the
@@ -3974,6 +3997,7 @@ def vector_search(
     record_dsn: str | None = None,
     excluded_statuses: tuple | None = None,
     timeout_ms: int | None = None,
+    unresolved_ids: set[str] | None = None,
 ) -> list[tuple[str, float, Any]] | None:
     """The kNN read — bounded per STATEMENT, tenant-scoped, shortfall asserted.
 
@@ -4112,7 +4136,7 @@ def vector_search(
                     conn, cur, scope, entity_type, vec, limit,
                     id_column=id_column, table=table, kind_filter=kind_filter,
                     excluded_statuses=excluded_statuses,
-                    arm=arm, halfvec=halfvec)
+                    arm=arm, halfvec=halfvec, unresolved_ids=unresolved_ids)
             where = ["t.embedding_vec IS NOT NULL"]
             key_params: list[Any] = []
             if kind_filter:

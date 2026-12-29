@@ -138,6 +138,7 @@ dependencies = [
 [project.scripts]
 tortoise = "tortoise.__main__:main"
 tortoise-ingest = "tortoise.ingest:cli"
+tortoise-mcp-bridge = "tortoise.mcp_bridge:main"
 tortoise-serve = "tortoise.deployment:serve"
 
 [project.optional-dependencies]

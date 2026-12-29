@@ -821,7 +821,7 @@ const suites = [
   // completion, per-tenant isolation, fencing and health/lag metrics, driven
   // against the REAL SQL RPCs. NOTE: this list is EXPLICIT, not a glob — add
   // the entry in the same commit as the file.
-  '20261228000001_connector_sync_jobs.sql',  // #2639
+  '20261229040000_connector_sync_jobs.sql',  // #2639
   // #17642 (#16956) — durable memory-consolidation schedule + fenced expiring
   // per-graph claims: argument validation, graph listing/identity revalidation,
   // first-claim due, live-lease refusal, expired-lease takeover, stale-token
