@@ -2305,14 +2305,19 @@ _FOLLOWUP_PREPS: frozenset[str] = frozenset({"to", "for", "from", "with", "by", 
 _QUALIFYING_PREPS: frozenset[str] = frozenset({"for", "to", "in", "on", "under", "at", "during", "after", "before", "outside", "except"})
 _OPT_QUAL_DETS: frozenset[str] = frozenset({"the", "a", "an", "this", "that", "these", "those", "my", "our", "your", "its", "their"})
 _OPT_QUAL_LEAD: frozenset[str] = _OPT_QUAL_DETS | frozenset({"either", "neither", "both", "all"})
-_QUAL_PRE_MODS: frozenset[str] = _OPT_QUAL_LEAD | frozenset({
-    "also", "even", "only", "just", "too", "still", "likewise", "indeed", "including",
-    "especially", "particularly", "specifically", "additionally", "notably", "mainly",
-    "mostly", "primarily", "solely", "exclusively", "similarly", "furthermore", "moreover",
-    "certainly", "probably", "typically", "generally",
+_NON_ADV_LY: frozenset[str] = frozenset({
+    "apply", "comply", "imply", "multiply", "rely", "reply", "supply",
+    "assembly", "family", "anomaly", "ally", "rally", "tally", "bully", "belly", "jelly", "folly",
 })
+_QUAL_PRE_MODS: frozenset[str] = _OPT_QUAL_LEAD | frozenset(
+    {"also", "even", "only", "just", "too", "still", "likewise", "indeed", "including"}
+)
 _NP_COORDINATORS: frozenset[str] = frozenset({"and", "or", "nor", "plus"})
 _COORD_PUNCT_TRANS = str.maketrans({",": " and ", "&": " and ", "+": " and ", "/": " or "})
+
+
+def _is_ly_adverb(tok: str) -> bool:
+    return len(tok) >= 5 and tok.endswith("ly") and tok not in _NON_ADV_LY
 
 
 def _followup_words_allowed(
@@ -2490,20 +2495,32 @@ def _is_followup_continuation(
                 if _anchor_boundary(norm_clause, pos, pos + len(key)):
                     matched_any = True
                     before = _raw_token_seq(norm_clause[:pos].translate(_COORD_PUNCT_TRANS))
+
+                    def _is_coord_neg(idx: int, _b: Sequence[str] = before) -> bool:
+                        if _b[idx] != "not":
+                            return False
+                        p = idx - 1
+                        while p >= 0 and (_b[p] in _QUAL_PRE_MODS or _is_ly_adverb(_b[p])):
+                            p -= 1
+                        return p >= 0 and _b[p] in _NP_COORDINATORS
+
                     k = len(before) - 1
-                    while k >= 0 and before[k] in _QUAL_PRE_MODS:
+                    while k >= 0 and (before[k] in _QUAL_PRE_MODS or _is_ly_adverb(before[k]) or _is_coord_neg(k)):
                         k -= 1
                     seen_coord = False
                     while k >= 0 and before[k] not in _QUALIFYING_PREPS:
                         if before[k] in _NP_COORDINATORS:
-                            seen_coord = True
-                            k -= 1
+                            seen_coord, k = True, k - 1
                             continue
                         if k >= 2 and before[k - 2 : k + 1] == ["as", "well", "as"]:
-                            seen_coord = True
-                            k -= 3
+                            seen_coord, k = True, k - 3
                             continue
-                        if seen_coord and before[k] not in _NP_COORD_STOP:
+                        if k >= 1 and tuple(before[k - 1 : k + 1]) in (("let", "alone"), ("much", "less")):
+                            seen_coord, k = True, k - 2
+                            continue
+                        if seen_coord and (
+                            before[k] not in _NP_COORD_STOP or _is_ly_adverb(before[k]) or _is_coord_neg(k)
+                        ):
                             k -= 1
                             continue
                         break
@@ -2619,8 +2636,7 @@ def _is_followup_continuation(
         clow = _normalize_width_and_fold(chunk).replace("\u2019", "'").strip()
         if not clow:
             return False
-        sent_has_digit = any(ch.isdigit() for ch in clow)
-        pos_ok = s_idx == 0 or not has_digit
+        sent_has_digit, pos_ok = any(ch.isdigit() for ch in clow), s_idx == 0 or not has_digit
         m_col = _COLON_LIKE_RE.search(clow)
         if m_col is not None:
             parsed = _parse_recognized_colon(chunk, clow, m_col, exact_cues=True)
@@ -2629,10 +2645,7 @@ def _is_followup_continuation(
             body_raw, body, body_toks = parsed
             return _followup_has_signal(body_raw, extra_cues, exact_cues=True, reject_proper_nouns=True) or (
                 ("$" in body or any(t in _FOLLOWUP_OBLIGATION_CUES for t in body_toks))
-                and _followup_words_allowed(
-                    body_raw, _FOLLOWUP_FINANCIAL_ALLOWED, (),
-                    allow_digits=True, exact_cues=True, reject_proper_nouns=True,
-                )
+                and _followup_words_allowed(body_raw, _FOLLOWUP_FINANCIAL_ALLOWED, (), allow_digits=True, exact_cues=True, reject_proper_nouns=True)
             )
         rem_raw, rem_low, is_bare = _strip_leading_adverb(chunk.strip(), clow)
         if is_bare:
@@ -2640,37 +2653,20 @@ def _is_followup_continuation(
         if pos_ok:
             is_cond, cond_rem_raw, _cond_rem_low = _has_conditional_remainder(rem_raw, rem_low)
             if is_cond:
-                return _followup_words_allowed(
-                    cond_rem_raw, _FOLLOWUP_FINANCIAL_ALLOWED, (),
-                    allow_digits=True, exact_cues=True, reject_proper_nouns=True, allow_initial_cap=False,
-                )
-        stoks = _raw_token_seq(rem_raw)
-        chunk_s = rem_raw.strip()
+                return _followup_words_allowed(cond_rem_raw, _FOLLOWUP_FINANCIAL_ALLOWED, (), allow_digits=True, exact_cues=True, reject_proper_nouns=True, allow_initial_cap=False)
+        stoks, chunk_s = _raw_token_seq(rem_raw), rem_raw.strip()
         oblig_hits = {t for t in stoks if t in _FOLLOWUP_OBLIGATION_CUES}
         if chunk_s and chunk_s[0].isalpha() and oblig_hits and stoks and stoks[0] in _ELLIPTICAL_FOLLOWUP_STARTS:
-            return _followup_words_allowed(
-                rem_raw, _FOLLOWUP_FINANCIAL_ALLOWED, (),
-                allow_digits=True, exact_cues=True, reject_proper_nouns=True,
-            )
-        if _starts_with_opener(rem_low, _BARE_ANAPHOR_OPENERS) and pos_ok and _followup_has_signal(
-            rem_raw, extra_cues, exact_cues=True, reject_proper_nouns=True
-        ):
+            return _followup_words_allowed(rem_raw, _FOLLOWUP_FINANCIAL_ALLOWED, (), allow_digits=True, exact_cues=True, reject_proper_nouns=True)
+        if _starts_with_opener(rem_low, _BARE_ANAPHOR_OPENERS) and pos_ok and _followup_has_signal(rem_raw, extra_cues, exact_cues=True, reject_proper_nouns=True):
             return True
         if _strip_sent_punct(rem_low) in _BARE_FRAGMENT_PHRASES and pos_ok:
             return True
-        if (
-            pos_ok and not sent_has_digit and not _has_question_mark(delim)
-            and _sentence_is_contested(rem_raw, delim) and 1 <= len(stoks) <= 2
-        ):
-            return _followup_words_allowed(
-                rem_raw, _FOLLOWUP_ALLOWED_TOKENS, extra_cues, exact_cues=True, reject_proper_nouns=True
-            )
+        if pos_ok and not sent_has_digit and not _has_question_mark(delim) and _sentence_is_contested(rem_raw, delim) and 1 <= len(stoks) <= 2:
+            return _followup_words_allowed(rem_raw, _FOLLOWUP_ALLOWED_TOKENS, extra_cues, exact_cues=True, reject_proper_nouns=True)
         if not chunk_s or not chunk_s[0].isalpha() or not oblig_hits:
             return False
-        if not _followup_words_allowed(
-            rem_raw, _FOLLOWUP_FINANCIAL_ALLOWED, (),
-            allow_digits=True, exact_cues=True, reject_proper_nouns=True,
-        ):
+        if not _followup_words_allowed(rem_raw, _FOLLOWUP_FINANCIAL_ALLOWED, (), allow_digits=True, exact_cues=True, reject_proper_nouns=True):
             return False
         mod_hits = set(stoks) & _DEPENDENCY_MODIFIERS
         return bool(mod_hits and (oblig_hits - mod_hits))
@@ -2958,11 +2954,16 @@ _CLAUSE_PRED_STOPS: frozenset[str] = frozenset({
     "discontinued", "canceled", "cancelled", "retracted", "withdrawn",
     "but", "if", "when", "unless", "while", "because", "since",
 })
-_OBJ_ADVERBS: frozenset[str] = frozenset({
-    "anymore", "only", "still", "yet", "now", "here", "there", "ever", "separately",
-    "directly", "locally", "globally", "automatically", "also", "even", "just",
-})
-_PURE_ANAPHORS: frozenset[str] = frozenset({"it", "this", "that", "them", "these", "those"})
+_OBJ_ADVERBS: frozenset[str] = frozenset(
+    {"anymore", "only", "still", "yet", "now", "here", "there", "ever", "also", "even", "just"}
+)
+_ADV_BIGRAMS: frozenset[tuple[str, str]] = frozenset(
+    {("by", "default"), ("any", "longer"), ("no", "longer"), ("at", "all"), ("right", "now"), ("as", "standard")}
+)
+_AFTER_DEMON_ANAPHOR: frozenset[str] = (
+    _OBJ_ADVERBS | _QUALIFYING_PREPS | _FOLLOWUP_PREPS | _FOLLOWUP_NEGATIONS
+    | frozenset({"any", "longer", "today", "tomorrow", "right"})
+)
 _NP_COORD_STOP: frozenset[str] = (
     (_STOPWORDS | _FOLLOWUP_SIGNAL_WORDS | _FOLLOWUP_NEGATIONS | _FOLLOWUP_OBLIGATION_CUES
      | _ACTIVE_TRANS_VERBS | _FAST_STOP_WORDS)
@@ -2973,7 +2974,7 @@ _NP_COORD_STOP: frozenset[str] = (
 def _prep_embedded_in_sibling_object(
     before: Sequence[str], k: int, extra_cues: Sequence[str] | frozenset[str] = ()
 ) -> bool:
-    """True when qualifying prep ``before[k]`` belongs to an explicit sibling object (R14-1)."""
+    """True when qualifying prep ``before[k]`` belongs to an explicit sibling object (R14-1/R15)."""
     if before[k] == "to" and k > 0 and (
         before[k - 1] in {"belong", "belongs"} or before[k - 1] in extra_cues
         or any(_cue_prefix_match(before[k - 1], c) for c in extra_cues)
@@ -2995,19 +2996,24 @@ def _prep_embedded_in_sibling_object(
             is_verb = True
         if not is_verb:
             continue
-        between = before[j + 1 : k]
-        m = 0
-        while m < len(between) and between[m] in _OBJ_ADVERBS:
-            m += 1
-        if m >= len(between) or between[m : m + 2] == ["by", "default"]:
+        between, m = before[j + 1 : k], 0
+        while m < len(between):
+            if between[m] in _OBJ_ADVERBS or _is_ly_adverb(between[m]):
+                m += 1
+            elif m + 1 < len(between) and (between[m], between[m + 1]) in _ADV_BIGRAMS:
+                m += 2
+            else:
+                break
+        if m >= len(between) or between[m] in _NP_COORDINATORS:
             continue
-        if between[m] in _PURE_ANAPHORS and (
-            m + 1 >= len(between) or between[m + 1] in _OBJ_ADVERBS
-            or between[m + 1] in _QUALIFYING_PREPS
-            or between[m + 1 : m + 3] == ["by", "default"]
-        ):
-            continue
-        return True
+        if between[m] in {"it", "them"}:
+            return False
+        return not (
+            between[m] in {"this", "that", "these", "those"} and (
+                m + 1 >= len(between) or between[m + 1] in _AFTER_DEMON_ANAPHOR
+                or _is_ly_adverb(between[m + 1])
+            )
+        )
     return False
 _TRANSPARENT_BLOCK_TOKENS: frozenset[str] = (
     _FAST_VERB_CUES | frozenset({"has", "have"}) | _FAST_STOP_WORDS
