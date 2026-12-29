@@ -82,7 +82,8 @@ def test_operator_and_gate(monkeypatch, wallet):
     monkeypatch.setattr(
         metering,
         "get_capture_usage",
-        lambda _: dict(measured=True, period_start="window", capture_tokens_total=2500000),
+        lambda *_, **__: dict(measured=True, period_start="window",
+                              capture_tokens_total=2500000),
     )
     monkeypatch.delenv("TORTOISE_ARM_PAID_EXTRACTION_CAP", raising=False)
     assert not credit.check_paid_capture(org)
@@ -268,7 +269,8 @@ def test_pause_reason_distinguishes_cap_from_meter_fault(monkeypatch, wallet):
     monkeypatch.setattr(
         metering,
         "get_capture_usage",
-        lambda _: dict(measured=True, period_start="window", capture_tokens_total=2500000),
+        lambda *_, **__: dict(measured=True, period_start="window",
+                              capture_tokens_total=2500000),
     )
     wallet.post(org, "comped_internal", 5_000_000, "grant", "test")
     assert credit.check_paid_capture(org) is None
@@ -278,7 +280,7 @@ def test_pause_reason_distinguishes_cap_from_meter_fault(monkeypatch, wallet):
     monkeypatch.setattr(
         metering,
         "get_capture_usage",
-        lambda _: dict(measured=False, unmeasured_reason="unavailable"),
+        lambda *_, **__: dict(measured=False, unmeasured_reason="unavailable"),
     )
     assert credit.check_paid_capture(org) == "unavailable"
 
@@ -309,7 +311,8 @@ def test_paid_document_can_cross_allowance(monkeypatch, wallet):
     monkeypatch.setenv("TORTOISE_ARM_PAID_EXTRACTION_CAP", "1")
     monkeypatch.setattr(sb, "is_supabase_enabled", lambda: True)
     usage = dict(measured=False, unmeasured_reason="absent", period_start="window")
-    monkeypatch.setattr(metering, "get_capture_usage", lambda _: usage)
+    monkeypatch.setattr(metering, "get_capture_usage",
+                        lambda *_, **__: usage)
     limits = dict(tier="solo", _extraction_token_allowance=2500000)
     wallet.post(org, "comped_internal", 1500, "grant", "test")
     assert document_budget.remaining_document_tokens(org, limits) == 2501000
@@ -330,7 +333,8 @@ def test_armed_ledger_owns_paid_overage_from_resolved_limits(monkeypatch, wallet
     monkeypatch.setattr(cp, "is_anon_org", lambda *_: False)
     monkeypatch.setattr(cp, "_orgs_row_fail_soft", lambda *a, **kw: {"tier": "solo"})
     usage = dict(measured=True, period_start="window", capture_tokens_total=2_500_000)
-    monkeypatch.setattr(metering, "get_capture_usage", lambda _: usage)
+    monkeypatch.setattr(metering, "get_capture_usage",
+                        lambda *_, **__: usage)
 
     limits = quota.resolve_org_limits(org)
     assert "max_extraction_tokens" not in limits
@@ -356,14 +360,36 @@ def test_website_seed_keeps_the_armed_ledger_allowance(monkeypatch, wallet):
     monkeypatch.setattr(
         metering,
         "get_capture_usage",
-        lambda _: dict(measured=True, period_start="window",
-                       capture_tokens_total=2_400_000),
+        lambda *_, **__: dict(measured=True, period_start="window",
+                              capture_tokens_total=2_400_000),
     )
     limits = quota.resolve_org_limits(org)
     effective = seed._effective_seed_limits(org, limits)
     assert "max_extraction_tokens" not in effective
     wallet.post(org, "comped_internal", 1_500_000, "grant", "test")
     assert document_budget.remaining_document_tokens(org, effective) == 1_100_000
+
+
+def test_armed_paid_gates_fail_closed_on_dropped_increment(monkeypatch, wallet):
+    from tortoise import document_budget
+
+    org = str(uuid4())
+    monkeypatch.setenv("TORTOISE_ARM_PAID_EXTRACTION_CAP", "1")
+    monkeypatch.setattr(sb, "is_supabase_enabled", lambda: True)
+    monkeypatch.setattr(credit, "paid_allowance", lambda _: 2_500_000)
+    checks = []
+
+    def usage(_org_id, *, lifetime=False, check_drops=False):
+        checks.append(check_drops)
+        return dict(measured=False, unmeasured_reason="unmetered_increment",
+                    period="2026-12",
+                    period_start="2026-12-01T00:00:00+00:00")
+
+    monkeypatch.setattr(metering, "get_capture_usage", usage)
+    assert credit.check_paid_capture(org) == "unavailable"
+    limits = dict(tier="solo", _extraction_token_allowance=2_500_000)
+    assert document_budget.remaining_document_tokens(org, limits) == 0
+    assert checks and all(checks)
 
 
 def test_annual_invoice_months_share_anchor(monkeypatch):

@@ -12230,7 +12230,7 @@ test("#17470 Pi shutdown keeps the transcript local and hands deferrals to Pytho
   const refused = { extraction_mode: "replayed", warnings: ["upgrade warning"] };
   const cases: (readonly [Record<string, unknown>, unknown])[] = [
     ...["no-provider", "extraction-disabled", "processing-paused", "deferred",
-        "empty", "error"].map(
+        "credit-paused", "m2-retry-deferred", "empty", "error"].map(
       extraction_mode => [{ ...stored, extraction_mode }, { extraction_mode }] as const,
     ),
     [{ ...stored, ...refused }, "warning"],

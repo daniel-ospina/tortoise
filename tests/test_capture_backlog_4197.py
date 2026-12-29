@@ -2251,6 +2251,10 @@ def test_pi_unicode_jsonl_matches_live_hook(places, monkeypatch, text):
     ({"extraction_mode": "deferred"}, {"extraction_mode": "deferred"}),
     ({"extraction_mode": "processing-paused"},
      {"extraction_mode": "processing-paused"}),
+    ({"extraction_mode": "credit-paused"},
+     {"extraction_mode": "credit-paused"}),
+    ({"extraction_mode": "m2-retry-deferred"},
+     {"extraction_mode": "m2-retry-deferred"}),
 ])
 def test_pi_drain_receipt_matches_extension(places, monkeypatch, body, expected):
     from tortoise import capture_spool as spool

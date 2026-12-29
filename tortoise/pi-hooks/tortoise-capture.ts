@@ -5682,7 +5682,8 @@ function rememberBacklogReceipt(meta: SpoolMeta, body: unknown): void {
   const notices = Array.isArray(warnings)
     ? warnings.filter((w): w is string => typeof w === "string") : [];
   if (failed || ["no-provider", "extraction-disabled", "processing-paused",
-                 "deferred", "error", "empty"].includes(mode ?? "")) {
+                 "deferred", "credit-paused", "m2-retry-deferred",
+                 "error", "empty"].includes(mode ?? "")) {
     meta.backlog_receipt = {
       ...(mode && { extraction_mode: mode }),
       ...(failed && { errors: true }),

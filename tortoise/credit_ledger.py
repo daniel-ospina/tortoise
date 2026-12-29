@@ -221,7 +221,7 @@ def check_paid_capture(org):
         allowance = paid_allowance(org)
         if allowance is None:
             return None
-        reading = _extraction_tokens(org)
+        reading = _extraction_tokens(org, check_drops=True)
         if reading is ABSENT:
             return None
         if reading is None:

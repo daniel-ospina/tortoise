@@ -109,7 +109,8 @@ def _paid_remaining(org_id: str, cap: object, limits: dict) -> int | None:
             and has_overage(limits.get("tier"))):
         return None
     try:
-        reading = _extraction_tokens(org_id, keep_absent_period=True)
+        reading = _extraction_tokens(org_id, keep_absent_period=True,
+                                     check_drops=True)
         if reading is ABSENT:
             return cap
         if reading is None:
