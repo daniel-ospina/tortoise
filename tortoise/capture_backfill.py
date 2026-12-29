@@ -186,7 +186,7 @@ def _reconcile_succeeded(api, sdk, proj, sid, candidate, execute) -> bool:
         return True
     emitted = sdk._emit_event(
         "SessionRecorded", id=sid, capture_ok=candidate.get("capture_ok"),
-        capture_extractor=candidate.get("capture_extractor"))
+        capture_extractor=candidate.get("capture_extractor"), recovery_terminal=True)
     return emitted is not False
 
 

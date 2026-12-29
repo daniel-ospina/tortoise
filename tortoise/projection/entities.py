@@ -5316,8 +5316,11 @@ class _EntityHandlers:
             if _annotator_value_ok(uid):
                 sets.append("s.actor_user_id=coalesce(s.actor_user_id, $uid)")
                 params["uid"] = uid
+        # A recovery can race with deletion after updating the live Session.
+        # Its terminal record may update an existing Session during replay.
+        clause = "MATCH" if ev.get("recovery_terminal") is True else "MERGE"
         r = self.g.query(
-            f"MERGE (s:Session {{id:$sid}}) SET {', '.join(sets)} "
+            f"{clause} (s:Session {{id:$sid}}) SET {', '.join(sets)} "
             "RETURN count(s)",
             params=params,
         )

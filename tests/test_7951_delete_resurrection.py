@@ -407,6 +407,52 @@ class TestDeletedSessionDoesNotResurrect:
         assert _source_count(proj, SID) == 0, (
             "deleted agentSession Source RESURRECTED on rebuild_all (#7951)")
 
+    def test_delete_between_recovery_update_and_journal_append(
+            self, hosted, monkeypatch):
+        import asyncio
+
+        from tortoise import extraction_checkpoint
+        from tortoise.capture_backfill import recover_session
+        from tortoise.sdk import TortoiseSDK
+
+        tc, sdk = hosted
+        proj = sdk._get_proj()
+
+        def fail(*args, **kwargs):
+            return [], {"mode": "v2", "errors": ["provider failure"], "warnings": [],
+                        "stats": {"llm": {"calls": 1, "prompt_tokens": 17}}}
+
+        with monkeypatch.context() as m:
+            m.setattr(TortoiseSDK, "_extract_session_v2", fail)
+            response = tc.post("/v1/sessions", json={
+                "conversation": CONV, "session_id": SID, "harness": "claude"})
+            assert response.status_code == 200 and response.json()["errors"]
+        emit = TortoiseSDK._emit_event
+        deleted = False
+
+        def delete_before_append(self, event_type, *args, **kwargs):
+            nonlocal deleted
+            if (event_type == "SessionRecorded" and kwargs.get("id") == SID
+                    and kwargs.get("capture_ok") is True):
+                refused = tc.delete(f"/v1/sessions/{SID}")
+                assert refused.status_code == 409, refused.text
+                # Simulate a delete arriving from a worker without checkpoint
+                # coordination. Replay still has to honor its deletion record.
+                with monkeypatch.context() as m:
+                    m.setattr(extraction_checkpoint, "delete_session",
+                              lambda sdk, sid, remove: remove())
+                    _delete(tc, SID)
+                deleted = True
+            return emit(self, event_type, *args, **kwargs)
+
+        monkeypatch.setattr(TortoiseSDK, "_emit_event", delete_before_append)
+        assert asyncio.run(recover_session(
+            dict(TEAM), SID, execute=True, confirmed_server_fault=True)) == "failed"
+        assert deleted
+        assert _session_count(proj, SID) == 0
+        proj.rebuild_all(_log_dir(sdk), confirm_destructive=True)
+        assert _session_count(proj, SID) == 0
+
     def test_rebuild_does_not_resurrect_deleted_session(self, hosted):
         """The apply()-based engine: ``rebuild(EventLog)``."""
         tc, sdk = hosted

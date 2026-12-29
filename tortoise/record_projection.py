@@ -6340,6 +6340,14 @@ def _session_binding_plan(
     allow = _session_allow_new_sql(
         org_id, graph_id, record, session_id, digest, position,
     )
+    if kind == "recorded" and record.get("recovery_terminal") is True:
+        # Recovery writes the outcome of an existing Session. A delete ordered
+        # ahead of that outcome takes precedence in both record and graph replay.
+        allow = _SqlExpr(
+            "(" + allow.sql + ") AND EXISTS (SELECT 1 FROM public.session s "
+            "WHERE s.org_id = %s AND s.graph_id = %s AND s.node_key = %s)",
+            (*allow.params, org_id, graph_id, session_id),
+        )
     statements: list[Statement] = []
     gate = _SqlExpr("current_setting('app.session_apply', true) = '1'")
     if numbered:
