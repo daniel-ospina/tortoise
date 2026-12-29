@@ -342,7 +342,8 @@ def test_diff_applied_duplicate_prefix_peer_rename_blocked_when_no_sibling_left(
     _git(d, "commit", "-q", "-m", "rename both duplicates")
     r = _run_script_with_token("diff", d, base, versions=["20260813000099"])
     assert r.returncode == 1, r.stdout
-    assert "exception" not in r.stdout.lower(), r.stdout
+    assert "20260813100100_a.sql" in r.stdout, r.stdout
+    assert "20260813100200_b.sql" in r.stdout, r.stdout
 
 
 def test_diff_applied_duplicate_prefix_peer_rename_blocked_when_sibling_modified():
