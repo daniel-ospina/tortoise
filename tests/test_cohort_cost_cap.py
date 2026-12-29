@@ -16,6 +16,7 @@ the resolved 402 body, **zero extraction calls**, and **zero Session writes**.
 """
 from __future__ import annotations
 
+import logging
 import re
 import uuid
 from pathlib import Path
@@ -521,6 +522,48 @@ def test_unresolvable_window_is_served_and_alerted_never_500(
     assert any(f"[DR] {oa.EXTRACTION_METER_READ_FAULT_KIND}" in t
                for t in titles), (
         f"the unreadable extraction meter must disclose itself: {titles}")
+    assert any(f"[DR] {oa.UNMETERED_INCREMENT_KIND}" in t for t in titles), (
+        "the capture ledger's dropped increment must file too: "
+        f"{titles}")
+    assert incidents.telegram, "the incidents must push, not only file"
+
+
+def test_unresolvable_window_for_a_paid_org_still_extracts_under_staged_rollout(
+        capture_env, incidents, caplog, monkeypatch):
+    """#3981 P0 for a PAYING org while paid extraction is staged: an
+    unresolvable metering window still serves 200 and runs extraction.
+
+    With the paid cap unset, a Solo org has no armed extraction allowance, so
+    the unreadable meter must not pause processing. The admission gate absorbs
+    the window as UNENFORCEABLE (with its own alert) and the dropped ledger
+    increment files separately — never a 500 and never a COHORT_COST_CAP.
+    """
+    monkeypatch.delenv("TORTOISE_ARM_PAID_EXTRACTION_CAP", raising=False)
+    reg = _ha._make_sdk(namespace="registry")._get_registry()
+    reg.query(
+        "MATCH (t:Team {id: $tid}) SET t.tier = 'solo', "
+        "t.subscription_id = 'sub-3981', "
+        "t.current_period_start = null, t.current_period_end = null",
+        params={"tid": COHORT_ORG},
+    )
+    app.dependency_overrides[get_current_org] = lambda: {
+        **_org(COHORT_ORG), "tier": "solo"}
+
+    with caplog.at_level(logging.ERROR, logger="tortoise.cohort_cost"):
+        r = capture_env.client.post(
+            "/v1/sessions", json={"conversation": _CONV, "harness": "claude"})
+
+    assert r.status_code == 200, r.text
+    assert capture_env.extraction_calls == ["_extract_session_v2"], (
+        "an unenforceable cap must not block the spend it cannot measure")
+    assert any("UNENFORCEABLE COHORT COST CAP" in rec.getMessage()
+               for rec in caplog.records), [
+        rec.getMessage() for rec in caplog.records]
+    assert oa.join_operator_alerts() == 0, "the dispatch is asynchronous"
+    titles = list(incidents.issues.values())
+    assert not any(f"[DR] {_cc.INCIDENT_KIND}" in t for t in titles), titles
+    assert any(f"[DR] {_cc.UNENFORCEABLE_INCIDENT_KIND}" in t for t in titles), (
+        f"the unenforceable cap must file its OWN kind: {titles}")
     assert any(f"[DR] {oa.UNMETERED_INCREMENT_KIND}" in t for t in titles), (
         "the capture ledger's dropped increment must file too: "
         f"{titles}")

@@ -126,18 +126,20 @@ def impact_sdk(tmp_path, monkeypatch):
     monkeypatch.setenv("TORTOISE_VET", "0")
     monkeypatch.setenv("TORTOISE_VALUE_GATE", "0")
     monkeypatch.delenv("TORTOISE_GITHUB_DOCS_TOKEN_LIMITS", raising=False)
-    monkeypatch.setenv("TORTOISE_DB_PATH", str(tmp_path / "impact.db"))
-    reg = TortoiseSDK(str(tmp_path / "impact.db"), namespace="registry")
-    try:
-        reg._get_registry().query(
-            "CREATE (t:Team {id:$id, name:$id, tier:'free', max_users:1, "
-            "max_graphs:1, max_api_keys:2, max_points:10000})",
-            params={"id": ORG})
-    finally:
-        reg.close()
-    sdk = TortoiseSDK(str(tmp_path / "impact.db"))
-    yield sdk, ORG
-    sdk.close()
+    with patched_tortoise_sdk(str(tmp_path / "impact.db")):
+        reg = TortoiseSDK(str(tmp_path / "impact.db"), namespace="registry")
+        try:
+            reg._get_registry().query(
+                "CREATE (t:Team {id:$id, name:$id, tier:'free', max_users:1, "
+                "max_graphs:1, max_api_keys:2, max_points:10000})",
+                params={"id": ORG})
+        finally:
+            reg.close()
+        sdk = TortoiseSDK(str(tmp_path / "impact.db"))
+        try:
+            yield sdk, ORG
+        finally:
+            sdk.close()
 
 
 def _issue(number=1, *, state="open", title="Crash in parser",
