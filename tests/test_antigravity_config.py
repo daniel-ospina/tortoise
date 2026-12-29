@@ -140,10 +140,13 @@ def test_an_entry_carrying_the_url_alias_still_reads_as_ours():
 
 
 def test_a_stdio_bridge_entry_is_ours_too():
-    doc = {"mcpServers": {"tortoise": {
-        "command": "python3", "args": ["-m", "tortoise.mcp_bridge"]}}}
-    _text, result = ag.merge_config_text(json.dumps(doc))
-    assert result.ok and not result.changed
+    for entry in (
+        {"command": "tortoise-mcp-bridge", "args": []},
+        {"command": "python3", "args": ["-m", "tortoise.mcp_bridge"]},
+    ):
+        doc = {"mcpServers": {"tortoise": entry}}
+        _text, result = ag.merge_config_text(json.dumps(doc))
+        assert result.ok and not result.changed, entry
 
 
 # ── the foreign-entry refusal ─────────────────────────────────────────────

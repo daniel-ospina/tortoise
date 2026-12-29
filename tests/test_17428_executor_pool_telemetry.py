@@ -345,6 +345,7 @@ class _FakeRedis:
         self.streams: dict[str, list[tuple[str, str]]] = {}
         self.ttls: dict[str, int] = {}
         self.commands: list[tuple] = []
+        self.failures: dict[str, Exception] = {}
 
     def add_stream(self, key: str, entries: int) -> None:
         self.keys[key] = "stream"
@@ -353,6 +354,8 @@ class _FakeRedis:
     def execute_command(self, *args):
         self.commands.append(args)
         verb = str(args[0]).upper()
+        if verb in self.failures:
+            raise self.failures[verb]
         if verb == "SCAN":
             pattern = str(args[3])
             keys = [k for k in sorted(self.keys)
@@ -475,3 +478,92 @@ def test_telemetry_stream_growth_stays_bounded_across_sweeps(monkeypatch):
         mon.trim_telemetry_streams(redis)
         assert len(redis.streams["telemetry{g3}"]) <= 50
     assert redis.streams["telemetry{g3}"][-1][0] == "9-99"
+
+
+class NoPermissionError(Exception):
+    """Stand-in for the optional redis-py exception."""
+
+
+@pytest.fixture
+def acl_redis():
+    mon.reset_telemetry_stream_acl_state_for_tests()
+    redis = _FakeRedis()
+    redis.keys["active"] = "graphdata"
+    for graph in ("active", "expiring", "orphan"):
+        redis.add_stream(f"telemetry{{{graph}}}", 10)
+    redis.ttls.update({"telemetry{active}": 70, "telemetry{expiring}": 90})
+    try:
+        yield redis
+    finally:
+        mon.reset_telemetry_stream_acl_state_for_tests()
+
+
+def test_xtrim_acl_latches_and_preserves_ttl_policy(acl_redis, caplog):
+    acl_redis.failures["XTRIM"] = NoPermissionError(
+        "User Tortoise2 has no permissions to run the 'xtrim' command")
+
+    first = mon.trim_telemetry_streams(acl_redis)
+    second = mon.trim_telemetry_streams(acl_redis)
+
+    verbs = [call[0] for call in acl_redis.commands]
+    assert verbs.count("XTRIM") == 1
+    assert first["orphans_expired"] == 1
+    assert second["orphans_expired"] == 0
+    assert verbs.count("EXISTS") == verbs.count("TTL") == 6
+    assert verbs.count("EXPIRE") == verbs.count("PERSIST") == 1
+    for summary in (first, second):
+        assert summary["trimmed"] == summary["entries_removed"] == summary["errors"] == 0
+        assert summary["noperm_skipped"] == 3
+
+    warnings = [rec for rec in caplog.records
+                if rec.name == mon.logger.name and rec.levelname == "WARNING"]
+    assert len(warnings) == 1
+    assert "xtrim" in warnings[0].getMessage()
+    assert "+xtrim" in warnings[0].getMessage()
+    assert warnings[0].exc_info is None
+
+
+@pytest.mark.parametrize(("verb", "skips"), [
+    ("SCAN", 1), ("TYPE", 3), ("EXISTS", 3), ("TTL", 3),
+    ("PERSIST", 1), ("EXPIRE", 1),
+])
+def test_other_acl_denials_latch(acl_redis, verb, skips):
+    acl_redis.failures[verb] = RuntimeError(f"NOPERM {verb}")
+
+    for _ in range(2):
+        summary = mon.trim_telemetry_streams(acl_redis)
+        assert summary["errors"] == 0
+        if verb == "TTL":
+            assert not any(call[0] in ("PERSIST", "EXPIRE") for call in acl_redis.commands)
+            assert acl_redis.ttls == {"telemetry{active}": 70, "telemetry{expiring}": 90}
+        assert summary["noperm_skipped"] == skips
+
+    assert sum(call[0] == verb for call in acl_redis.commands) == 1
+
+
+def test_non_acl_xtrim_failure_retries(acl_redis):
+    acl_redis.failures["XTRIM"] = RuntimeError("boom")
+
+    for _ in range(2):
+        summary = mon.trim_telemetry_streams(acl_redis)
+        assert summary["errors"] == 3
+        assert summary["noperm_skipped"] == 0
+
+    assert sum(call[0] == "XTRIM" for call in acl_redis.commands) == 6
+
+
+def test_non_acl_scan_failure_propagates(acl_redis):
+    acl_redis.failures["SCAN"] = ConnectionError("redis unavailable")
+    with pytest.raises(ConnectionError, match="redis unavailable"):
+        mon.trim_telemetry_streams(acl_redis)
+
+
+def test_reset_clears_acl_latch(acl_redis):
+    acl_redis.failures["XTRIM"] = NoPermissionError()
+    assert mon.trim_telemetry_streams(acl_redis)["noperm_skipped"] == 3
+    del acl_redis.failures["XTRIM"]
+    mon.reset_telemetry_stream_acl_state_for_tests()
+
+    summary = mon.trim_telemetry_streams(acl_redis)
+    assert summary["trimmed"] == 3
+    assert summary["noperm_skipped"] == 0

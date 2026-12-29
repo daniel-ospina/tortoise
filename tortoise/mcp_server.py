@@ -1730,9 +1730,8 @@ def _arguments_say_preview(name: str, arguments) -> bool:
     if name in ("tortoise_read_tool", "tortoise_write_tool", "tortoise_admin_tool"):
         inner_name = arguments.get("name")
         inner_args = arguments.get("arguments")
-        if isinstance(inner_name, str) and inner_name not in (
-                "tortoise_read_tool", "tortoise_write_tool", "tortoise_admin_tool"):
-            return _arguments_say_preview(inner_name, inner_args)
+        if isinstance(inner_name, str) and inner_name.strip() in _mcp_v2.DEFERRED_TOOLS:
+            return _arguments_say_preview(inner_name.strip(), inner_args)
     if name in _dry_run_tool_names():
         # ⛔ The DEFAULT can itself be the preview: the (`#11609` batch-1 ARCHIVED)
         # handler of `tortoise_backfill_v25` was `dry_run: bool = True`, so the
@@ -1788,6 +1787,18 @@ def _write_retry_safety(name: str, arguments=None) -> bool:
     missing from it. The default is FAIL-CLOSED — a name the registry cannot
     resolve is never advertised as safe to repeat.
     """
+    # Use the same deferred declaration for direct calls and tier dispatch.
+    # A dispatcher itself makes no unconditional promise about its targets.
+    if name in ("tortoise_write_tool", "tortoise_admin_tool"):
+        if not isinstance(arguments, dict) or not isinstance(arguments.get("name"), str):
+            return False
+        name = arguments["name"].strip()
+        arguments = arguments.get("arguments")
+        if name not in _mcp_v2.DEFERRED_TOOLS:
+            return False
+    spec = _mcp_v2.DEFERRED_TOOLS.get(name)
+    if spec is not None:
+        return spec.idempotent is True or _arguments_carry_idempotency_key(name, arguments)
     # #13173 Step 2: an explicit idempotency_key arms the write-surface replay
     # contract, so repeating a keyed call is safe even where the operation's
     # own idempotent_hint is false (e.g. operator writes have no dedup). Only
@@ -1802,6 +1813,23 @@ def _write_retry_safety(name: str, arguments=None) -> bool:
     # The declaration says the OPERATION converges; the ARGUMENTS decide whether
     # this CALL does. Both must hold.
     return not _arguments_disable_convergence(name, arguments)
+
+
+def _wait_bound_write_fields(name: str, arguments, *, dispatched: bool) -> dict:
+    """Shared #10849 outcome for a write-set tool on either MCP wait bound."""
+    if not dispatched:
+        return {"committed": "none", "retry_safe": True,
+                "retry_rule": _WAIT_BOUND_RETRY_RULE_NOT_SENT}
+    if _arguments_say_preview(name, arguments):
+        return {"committed": "none", "retry_safe": True,
+                "retry_rule": _WAIT_BOUND_RETRY_RULE_PREVIEW}
+    retry_safe = _write_retry_safety(name, arguments)
+    return {
+        "committed": "unknown",
+        "retry_safe": retry_safe,
+        "retry_rule": (_WAIT_BOUND_RETRY_RULE_SAFE if retry_safe
+                       else _WAIT_BOUND_RETRY_RULE_UNSAFE),
+    }
 
 
 def _wait_bound_refusal_result(name: str | None = None,
@@ -1910,40 +1938,11 @@ def _wait_bound_refusal_result(name: str | None = None,
         data["stage"] = stages.get("stage")
         if stages.get("stages_ms"):
             data["stages_ms"] = stages["stages_ms"]
-    # The human channel. Not in the write set, so the shape it always had stands.
-    # NOT a claim that nothing was mutated: non-write-set tools can write (see the
-    # docstring's `_cas_write_onboarding_state` case).
     prose = _mcp_auth._TRANSPORT_WAIT_BOUND_MESSAGE
-    if name and name in WRITE_TOOL_NAMES and not dispatched:
-        # The transport refused BEFORE any dispatch was scheduled, so nothing
-        # was sent and nothing can commit. That is KNOWABLE here — the caller
-        # need not reconcile anything, and withholding the safe re-send would
-        # silently drop a write the caller never even issued.
-        prose = _mcp_auth._TRANSPORT_WAIT_BOUND_NOT_SENT_MESSAGE
-        data.update({
-            "committed": "none",
-            "retry_safe": True,
-            "retry_rule": _WAIT_BOUND_RETRY_RULE_NOT_SENT,
-        })
-    elif name and name in WRITE_TOOL_NAMES:
-        prose = _mcp_auth._TRANSPORT_WAIT_BOUND_WRITE_MESSAGE
-        if _arguments_say_preview(name, arguments):
-            # A preview writes nothing BY CONSTRUCTION, so the honest outcome is
-            # "none" rather than "unknown", and repeating it is safe — which is
-            # the one action a caller most needs back for a destructive preview.
-            data.update({
-                "committed": "none",
-                "retry_safe": True,
-                "retry_rule": _WAIT_BOUND_RETRY_RULE_PREVIEW,
-            })
-        else:
-            retry_safe = _write_retry_safety(name, arguments)
-            data.update({
-                "committed": "unknown",
-                "retry_safe": retry_safe,
-                "retry_rule": (_WAIT_BOUND_RETRY_RULE_SAFE if retry_safe
-                               else _WAIT_BOUND_RETRY_RULE_UNSAFE),
-            })
+    if name and name in WRITE_TOOL_NAMES:
+        prose = (_mcp_auth._TRANSPORT_WAIT_BOUND_WRITE_MESSAGE if dispatched
+                 else _mcp_auth._TRANSPORT_WAIT_BOUND_NOT_SENT_MESSAGE)
+        data.update(_wait_bound_write_fields(name, arguments, dispatched=dispatched))
     return ToolResult(
         content=prose,
         # The REST JSON-RPC error payload, carried on the channel this surface
@@ -2118,8 +2117,11 @@ async def _await_under_mcp_wait_bound(name: str, arguments, *, version,
     # Target is the ROUTE path, matching WaitBoundMiddleware's computation so
     # the same /mcp request joins its breach/outcome rows consistently; the
     # tool name rides its own prop.
+    key_args = arguments
+    if name in ("tortoise_write_tool", "tortoise_admin_tool") and isinstance(arguments, dict):
+        key_args = arguments.get("arguments")
     idem_fp = _mcp_auth.wait_bound_idempotency_fingerprint(
-        org_id_for_outcome, "/mcp", _wait_bound_idempotency_key(arguments))
+        org_id_for_outcome, "/mcp", _wait_bound_idempotency_key(key_args))
     if arrival is not None:
         wait_state = _wait_bound_state()
         if isinstance(wait_state, dict):
@@ -3199,11 +3201,11 @@ def _take_graph_argument(name: str,
     check_name = name
     if name in ("tortoise_read_tool", "tortoise_write_tool", "tortoise_admin_tool"):
         if isinstance(arguments.get("name"), str):
-            check_name = arguments["name"]
+            check_name = arguments["name"].strip()
         else:
             _inner = arguments.get("arguments")
             if isinstance(_inner, dict) and isinstance(_inner.get("name"), str):
-                check_name = _inner["name"]
+                check_name = _inner["name"].strip()
     if check_name in _mcp_auth.GRAPH_ARGUMENT_EXCLUDED:
         raise ToolError(
             f"`{check_name}` does not take a `graph` argument — it targets the "
@@ -15844,7 +15846,7 @@ def _deferred_tool(name: str):
         handler,
         name=spec.name,
         description=spec.description,
-        annotations=annotations_for_risk(spec.risk, None),
+        annotations=annotations_for_risk(spec.risk, spec.idempotent),
     )
     tool = tool.model_copy(update={"parameters": spec.parameters})
     cls = globals().get(
@@ -17192,7 +17194,9 @@ def _salvage_or_track_write_timeout(in_flight: Any, tool_name: str, *,
         raise exc_done from exc_done.__cause__
     if bound_expired:
         _record_mcp_lane_wait_breach()
-    if in_flight is not None and not in_flight.done():
+    # A completion during breach accounting still needs attribution. Future
+    # invokes a newly registered callback immediately if it has already settled.
+    if in_flight is not None:
         def _record_outcome(fut: Any) -> None:
             try:
                 from tortoise import monitoring as _mon
@@ -17210,6 +17214,25 @@ def _salvage_or_track_write_timeout(in_flight: Any, tool_name: str, *,
 
         in_flight.add_done_callback(_record_outcome)
     return False, None
+
+
+def _write_lane_error(name: str, arguments: dict[str, Any], *, refused: bool) -> _SafeError:
+    """Keep the lane's tool error distinct from a transport refusal (#17675)."""
+    payload: dict[str, Any] = {
+        "error": (
+            "Write lane temporarily saturated — retry shortly"
+            if refused else "Write exceeded the interactive wait bound — "
+                            "check state before retrying"
+        ),
+        "code": "graph_unavailable",
+        "retryable": refused,
+    }
+    if name in WRITE_TOOL_NAMES:
+        # A queued call cancelled at expiry also missed its bound, but only
+        # refused proves it cannot commit. A missing future alone does not.
+        payload["retry_after"] = _mcp_auth._TRANSPORT_WAIT_RETRY_AFTER_S
+        payload.update(_wait_bound_write_fields(name, arguments, dispatched=not refused))
+    return _SafeError(payload)
 
 
 def _install_mcp_write_lane_bulkhead() -> None:
@@ -17301,16 +17324,7 @@ def _install_mcp_write_lane_bulkhead() -> None:
                             "MCP write lane refusal/timeout for %s: %s",
                             self.name, exc,
                         )
-                        return _SafeError({
-                            "error": (
-                                "Write lane temporarily saturated — retry shortly"
-                                if exc.refused
-                                else "Write exceeded the interactive wait bound — "
-                                     "check state before retrying"
-                            ),
-                            "code": "graph_unavailable",
-                            "retryable": bool(exc.refused),
-                        })
+                        return _write_lane_error(self.name, arguments, refused=exc.refused)
                     exempted = True
                     await _mcp_auth._drain_cold_setup()
                     try:
@@ -17332,16 +17346,7 @@ def _install_mcp_write_lane_bulkhead() -> None:
                             "MCP write lane refusal/timeout after cold setup for %s: %s",
                             self.name, again,
                         )
-                        return _SafeError({
-                            "error": (
-                                "Write lane temporarily saturated — retry shortly"
-                                if again.refused
-                                else "Write exceeded the interactive wait bound — "
-                                     "check state before retrying"
-                            ),
-                            "code": "graph_unavailable",
-                            "retryable": bool(again.refused),
-                        })
+                        return _write_lane_error(self.name, arguments, refused=again.refused)
             try:
                 if inspect.isawaitable(result):
                     result = await result

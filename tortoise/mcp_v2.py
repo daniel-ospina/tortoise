@@ -1727,6 +1727,7 @@ class DeferredTool:
     description: str
     parameters: dict
     handler: Callable[..., Any]
+    idempotent: bool | None = None
 
 
 _DEFERRED: tuple[DeferredTool, ...] = (
@@ -1886,7 +1887,7 @@ _DEFERRED: tuple[DeferredTool, ...] = (
                           "tier": _enum("Credibility tier.", ("T0", "T1", "T2", "T3", "T4")),
                           "sourceDate": _s("Evidence-age date (ISO)."),
                           "props": _obj("Optional properties."),
-                          "graph": GRAPH_PROP}, ["url", "sourceKind"]), register_source),
+                          "graph": GRAPH_PROP}, ["url", "sourceKind"]), register_source, idempotent=True),
     DeferredTool("capture_session", "workspace", "write",
                  "Capture an agent session conversation into memory (hosted).",
                  _schema({"conversation": _arr("Conversation turns.", "object"),
@@ -2287,7 +2288,7 @@ _REMOVED_MAP: dict[str, str] = {
     "tortoise_find_cross_lens_candidates": "tortoise_explore or tortoise_search",
     "tortoise_get_session": "the SDK (session read) or REST",
     "tortoise_get_source_reliability": "tortoise_get(id_or_url, include_evidence=True)",
-    "tortoise_health": "tortoise_read_tool(name='graph_overview', arguments={'section':'structure_check'})",
+    "tortoise_health": "tortoise_read_tool(name='graph_overview', arguments={'section':'summary'}) and read health",
     "tortoise_index_files": "the tortoise CLI (index is CLI-only)",
     "tortoise_index_sessions": "the tortoise CLI (index is CLI-only)",
     "tortoise_ingest_corpus": "tortoise_ingest(...) per document",

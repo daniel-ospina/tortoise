@@ -87,7 +87,7 @@ An endpoint counts as configured when either `TORTOISE_MCP_URL` is set or a cred
 | Module | Purpose |
 |---|---|
 | `tortoise/mcp_client.py` | Network driver (`status`, `available`, `list_tools`, `call_tool`) with per-request Bearer resolution (`MCPKeyEmptyError` if credentials are missing) |
-| `tortoise/mcp_bridge.py` | Stdio ↔ Streamable-HTTP bridge (`python3 -m tortoise.mcp_bridge`) that resolves credentials from the live environment or credential store on every request instead of freezing a static header at process start |
+| `tortoise/mcp_bridge.py` | Stdio ↔ Streamable-HTTP bridge (`tortoise-mcp-bridge`) that resolves credentials from the live environment or credential store on every request instead of freezing a static header at process start |
 | `tortoise/config.py` | Shared configuration constants and environment variable names |
 | `tortoise/exceptions.py` | Shared error types across the client/server boundary |
 | `tortoise/status_vocabulary.py` | Canonical four-term status vocabulary (`available`, `empty`, `degraded`, `unconfigured`) |

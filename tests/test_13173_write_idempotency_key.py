@@ -888,24 +888,25 @@ def test_hosted_rest_504_wait_bound_refusal_then_keyed_replay(
         sdk.close()
 
 
-@pytest.mark.skip(reason="MCP v2 clean break (#17543): pre-v2 flat create_point surface")
 def test_mcp_504_wait_bound_refusal_then_keyed_replay(
         mcp_sdk, monkeypatch):
-    """MCP seam: a -32009 wait-bound refusal on a keyed create_point, then
-    replay with the same key, yields the original id and one Point."""
+    """MCP seam: a -32009 wait-bound refusal on a keyed link_entities, then
+    replay with the same key, yields the original id and one operator."""
     sdk = mcp_sdk
     monkeypatch.setattr(mcp._mcp_auth, "_TRANSPORT_WAIT_BOUND_S", 0.05)
-    original = sdk._create_point
+    left = sdk._create_point("statement", "Wait-bound premise")
+    right = sdk._create_point("statement", "Wait-bound claim")
+    original = sdk._create_operator
 
     def _slow(*args, **kwargs):
         time.sleep(0.35)
         return original(*args, **kwargs)
 
-    monkeypatch.setattr(sdk, "_create_point", _slow)
+    monkeypatch.setattr(sdk, "_create_operator", _slow)
 
     async def _dispatch(name, arguments, *, version, run_middleware):
         return await asyncio.to_thread(
-            mcp.tortoise_create_point, **arguments)
+            mcp.tortoise_write_tool, **arguments)
 
     monkeypatch.setattr(mcp, "_original_call_tool", _dispatch)
     outcome_fps: list[str] = []
@@ -917,26 +918,28 @@ def test_mcp_504_wait_bound_refusal_then_keyed_replay(
         mcp, "_emit_mcp_wait_bound_outcome_off_loop", _capture_outcome)
     monkeypatch.setattr(
         mcp, "_emit_mcp_wait_bound_breach_off_loop", _capture_outcome)
-    args = {"kind": "statement", "content": "mcp 504 keyed",
-            "dedup": False, "idempotency_key": "mcp-key-504"}
+    args = {"name": "link_entities", "arguments": {
+        "relation": "IMPL", "from_id": left["id"], "to_id": right["id"],
+        "operator": True, "idempotency_key": "mcp-key-504",
+    }}
 
     async def _run():
         refusal = await mcp._await_under_mcp_wait_bound(
-            "tortoise_create_point", dict(args), version=None)
+            "tortoise_write_tool", dict(args), version=None)
         assert refusal.is_error is True
         data = refusal.structured_content["error"]["data"]
         assert data["committed"] == "unknown"
         assert data["retry_safe"] is True
         await asyncio.sleep(0.5)
-        return mcp.tortoise_create_point(**args)
+        return mcp.tortoise_write_tool(**args)
 
     try:
         r1 = asyncio.run(_run())
-        r2 = mcp.tortoise_create_point(**args)
+        r2 = mcp.tortoise_write_tool(**args)
         assert "error" not in r1, r1
         assert "error" not in r2, r2
         assert r1["id"] == r2["id"]
-        assert _point_count(sdk) == 1, "MCP 504 replay minted a duplicate Point"
+        assert _operator_count(sdk) == 1, "MCP 504 replay minted a duplicate operator"
         assert any(outcome_fps), (
             "MCP wait-bound telemetry fingerprint is empty for a tool-argument key")
         assert "mcp-key-504" not in repr(outcome_fps), (
@@ -975,17 +978,10 @@ def test_quota_refused_keyed_write_releases_claim_and_is_retryable(
         sdk.close()
 
 
-@pytest.mark.skip(reason="MCP v2 clean break (#17543): pre-v2 retired shim absent")
-def test_retired_create_point_shim_schema_exposes_idempotency_key():
-    from tortoise import mcp_server as ms
-    from tortoise.tool_registry import RETIRED_TOOL_REGISTRY
-
-    assert any(e.name == "tortoise_create_point"
-               for e in RETIRED_TOOL_REGISTRY)
-    shim = ms._RETIRED_SHIMS["tortoise_create_point"]
-    props = shim.parameters["properties"]
-    assert "idempotency_key" in props, (
-        "the served retired-shim schema for tortoise_create_point lost the key")
+def test_deferred_link_entities_schema_exposes_idempotency_key():
+    tool = mcp._deferred_tool("link_entities")
+    assert tool.parameters["properties"]["idempotency_key"]["type"] == "string"
+    assert "idempotency_key" not in tool.parameters["required"]
 
 
 # ── (f) wait-bound retry safety for keyed writes ─────────────────────────

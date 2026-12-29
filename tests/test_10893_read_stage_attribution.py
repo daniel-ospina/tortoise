@@ -956,7 +956,7 @@ def test_a_write_refusal_carries_the_stage_beside_its_committed_verdict():
     from tortoise.mcp_server import _wait_bound_refusal_result
 
     staged = _wait_bound_refusal_result(
-        "tortoise_create_point", dispatched=False,
+        "tortoise_write_tool", dispatched=False,
         stages={"stage": STAGE_PRE_HANDLER, "stages_ms": {}})
     data = staged.structured_content["error"]["data"]
     assert data["stage"] == STAGE_PRE_HANDLER

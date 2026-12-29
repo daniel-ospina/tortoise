@@ -533,13 +533,20 @@ def test_full_write_lifecycle_targets_edit_promote_retract_mitigate_and_decide(s
     try:
         src_obj = sdk_struct.create_entity("object", "Reference source", objectKind="core:WorkItem")["node"]["id"]
         dst_obj = sdk_struct.create_entity("object", "Reference target", objectKind="core:WorkItem")["node"]["id"]
+        # packs/marketing/manifest.yaml declares the endpoint kinds for authoredBy.
+        article = sdk_struct.create_entity(
+            "object", "Launch announcement", objectKind="marketing:competitorContent"
+        )["node"]["id"]
+        author = sdk_struct.create_entity(
+            "object", "Example publisher", objectKind="product-strategy:competitor"
+        )["node"]["id"]
         src_pt = sdk_struct.create_entity("point", "Derived source", status="live")["node"]["id"]
         dst_pt = sdk_struct.create_entity("point", "Derived target", status="live")["node"]["id"]
     finally:
         sdk_struct.close()
     for pred, from_id, to_id in (
         ("references", src_obj, dst_obj),
-        ("authoredBy", src_obj, dst_obj),
+        ("authoredBy", article, author),
         ("wasDerivedFrom", src_pt, dst_pt),
     ):
         link_r = client.post(

@@ -199,6 +199,7 @@ def test_agent_discovery_routes_headers_manifest_and_safety_contract() -> None:
         "uv tool install",
         "install-tortoise-skills.sh",
         "tortoise.mcp_bridge",
+        "tortoise-mcp-bridge",
     ):
         assert local_cmd not in mcp_only, (
             f"MCP-only setup section must not invoke local installer {local_cmd!r}"

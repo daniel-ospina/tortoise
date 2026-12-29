@@ -52,7 +52,7 @@ Clients that support remote MCP with OAuth 2.1 connect directly to `https://api.
 
 ### Option B — Stdio bridge with an API key
 
-The hosted MCP endpoint is `https://api.premiselabs.co/mcp/`. For harnesses using an API key, connect through the local bridge (`python3 -m tortoise.mcp_bridge`), which reads your key on every request from `TORTOISE_API_KEY` or `~/.tortoise/credentials.json` (and a legacy `./.tortoise` if present) without storing credentials inside config files.
+The hosted MCP endpoint is `https://api.premiselabs.co/mcp/`. For harnesses using an API key, install `tortoise-graph` on **Python >= 3.12** (see §3 below) and connect through the distribution-unique local bridge command (`tortoise-mcp-bridge`), which reads your key on every request from `TORTOISE_API_KEY` or `~/.tortoise/credentials.json` (and a legacy `./.tortoise` if present) without storing credentials inside config files. Using `tortoise-mcp-bridge` (instead of bare `python3 -m tortoise.mcp_bridge`) avoids failing when system `python3` is `< 3.12` or has the unrelated PyPI `tortoise` (Tortoise ORM) package installed; `python3.12 -m tortoise.mcp_bridge` also works when invoking an explicit Python >= 3.12 interpreter with `tortoise-graph` installed.
 
 Export your API key in your shell (add to `~/.zshrc` or `~/.bashrc` to persist):
 
@@ -75,8 +75,8 @@ Or configure your client manually:
   "mcpServers": {
     "tortoise": {
       "type": "stdio",
-      "command": "python3",
-      "args": ["-m", "tortoise.mcp_bridge"],
+      "command": "tortoise-mcp-bridge",
+      "args": [],
       "env": { "TORTOISE_MCP_URL": "https://api.premiselabs.co/mcp/" }
     }
   }
@@ -91,8 +91,8 @@ Approve the project `.mcp.json` prompt when Claude Code starts (or run `/mcp`).
 {
   "mcpServers": {
     "tortoise": {
-      "command": "python3",
-      "args": ["-m", "tortoise.mcp_bridge"],
+      "command": "tortoise-mcp-bridge",
+      "args": [],
       "env": { "TORTOISE_MCP_URL": "https://api.premiselabs.co/mcp/" }
     }
   }
@@ -102,7 +102,7 @@ Approve the project `.mcp.json` prompt when Claude Code starts (or run `/mcp`).
 **Codex**:
 
 ```bash
-codex mcp add tortoise -- python3 -m tortoise.mcp_bridge
+codex mcp add tortoise -- tortoise-mcp-bridge
 ```
 
 Make sure `TORTOISE_API_KEY` and `TORTOISE_MCP_URL=https://api.premiselabs.co/mcp/` are available in Codex's environment.
@@ -125,12 +125,14 @@ The installer updates only the section between `<!-- tortoise:start -->` and `<!
 
 ## 3. Use the CLI (optional)
 
-Install the package from PyPI (`tortoise-graph`) or GitHub and connect to Tortoise Cloud:
+**Requires Python >= 3.12.** Install **`tortoise-graph`** from PyPI (or GitHub) — **not** the unrelated PyPI `tortoise` package (Tortoise ORM), which shares the top-level `tortoise` import name and does not include `tortoise.mcp_bridge` — and connect to Tortoise Cloud:
 
 ```bash
-pip install tortoise-graph
+pip install tortoise-graph      # or: uv tool install tortoise-graph (Python >= 3.12)
 tortoise init --api-key tt_YOUR_KEY
 ```
+
+Installing `tortoise-graph` puts both `tortoise` and the `tortoise-mcp-bridge` console script on your `PATH`.
 
 `tortoise init --api-key` saves your credentials to `~/.tortoise/credentials.json` (mode `0600` in a `0700` directory, written atomically) — it does not create any file in your working directory. Export `TORTOISE_API_KEY` to override the stored key in a shell.
 

@@ -603,9 +603,9 @@ def test_entity_resolver_and_merge_guard_scope_aliases_and_candidates(mixed_env)
                 method="exact", similarity=1.0,
             )
         with pytest.raises(ValueError):
-            sdk.approve_merge(private_only_id, action="merge", target_id=shared_id)
+            sdk._approve_merge(private_only_id, action="merge", target_id=shared_id)
         with pytest.raises(ValueError):
-            sdk.approve_merge(visible_candidate_id, action="merge", target_id=private_dup_id)
+            sdk._approve_merge(visible_candidate_id, action="merge", target_id=private_dup_id)
 
         # Private merge receipt hidden.
         assert get_merge_receipt(g, merged_id=env["private_entity_id"]) is None
@@ -1205,7 +1205,7 @@ def test_17495_second_review_security_hardening(mixed_env):
     with ep_visibility_scope(
         frozenset({reject_cand_id, reject_target_id})
     ):
-        rej = sdk.approve_merge(reject_cand_id, action="reject")
+        rej = sdk._approve_merge(reject_cand_id, action="reject")
         assert rej is not None
         assert hidden_prior_target not in json.dumps(rej, default=str)
     raw_rej = _raw_props(sdk, "Object", reject_cand_id)
@@ -1364,7 +1364,7 @@ def test_17495_round4_poll_events_and_scope_predicates(mixed_env):
     _link_source_to_entity(sdk, hidden_src_url, r_surv_id)
     _link_source_to_entity(sdk, hidden_src_url, r_cand_id)
     with ep_visibility_scope(frozenset({r_surv_id, r_cand_id})):
-        merge_out = sdk.approve_merge(
+        merge_out = sdk._approve_merge(
             r_cand_id, action="merge", target_id=r_surv_id,
         )
         assert merge_out["action"] == "merge"
@@ -1656,11 +1656,11 @@ def test_17495_round7_point_actions_and_failclosed_provenance(mixed_env):
 
     with ep_visibility_scope(frozenset({vis_target_id})):
         with pytest.raises(ValueError) as err_hidden_reject:
-            sdk.approve_merge(hidden_cand_id, action="reject")
+            sdk._approve_merge(hidden_cand_id, action="reject")
         assert "Hidden secret claim" not in str(err_hidden_reject.value)
         assert vis_target_id not in str(err_hidden_reject.value)
         with pytest.raises(ValueError) as err_hidden_merge:
-            sdk.approve_merge(
+            sdk._approve_merge(
                 hidden_cand_id, action="merge", target_id=vis_target_id,
             )
         assert "Hidden secret claim" not in str(err_hidden_merge.value)
@@ -1670,14 +1670,14 @@ def test_17495_round7_point_actions_and_failclosed_provenance(mixed_env):
 
     with ep_visibility_scope(frozenset({vis_cand_hidden_target})):
         with pytest.raises(ValueError) as err_hidden_target:
-            sdk.approve_merge(vis_cand_hidden_target, action="reject")
+            sdk._approve_merge(vis_cand_hidden_target, action="reject")
         assert hidden_target_id not in str(err_hidden_target.value)
         assert not _raw_props(sdk, "Point", vis_cand_hidden_target).get(
             "dedup_reviewed")
 
     with ep_visibility_scope(frozenset({vis_temporal_id})):
         with pytest.raises(ValueError) as err_temporal:
-            sdk.approve_merge(vis_temporal_id, action="reject")
+            sdk._approve_merge(vis_temporal_id, action="reject")
         assert hidden_temporal_target not in str(err_temporal.value)
         assert not _raw_props(sdk, "Point", vis_temporal_id).get(
             "temporal_reviewed")
@@ -1863,12 +1863,12 @@ def test_17495_round9_target_errors_snake_refs_and_rehold(mixed_env, tmp_path):
     vis = frozenset({cand_id, retired_target_id, superseded_target_id})
     with ep_visibility_scope(vis):
         with pytest.raises(ValueError) as err_res:
-            sdk.approve_merge(
+            sdk._approve_merge(
                 cand_id, action="merge", target_id=retired_target_id,
             )
         assert hidden_id not in str(err_res.value)
         with pytest.raises(ValueError) as err_sup:
-            sdk.approve_merge(
+            sdk._approve_merge(
                 cand_id, action="merge", target_id=superseded_target_id,
             )
         assert hidden_id not in str(err_sup.value)
@@ -2096,7 +2096,7 @@ def test_17495_round11_search_alias_merge_response_and_review_state(mixed_env):
         {"cid": cand_pt, "tid": target_pt},
     )
     with ep_visibility_scope(frozenset({cand_pt, target_pt})):
-        merge_resp = sdk.approve_merge(
+        merge_resp = sdk._approve_merge(
             cand_pt, action="merge", target_id=target_pt,
         )
         assert "hidden point alias r11" not in json.dumps(
@@ -2180,7 +2180,7 @@ def test_17495_round12_prompt_labels_point_alias_and_terms_failclosed(
         "t.createdAt='2026-12-01T00:00:00+00:00'",
         {"cid": cand_pt, "tid": target_pt, "marker": hidden_marker},
     )
-    sdk.approve_merge(cand_pt, action="merge", target_id=target_pt)
+    sdk._approve_merge(cand_pt, action="merge", target_id=target_pt)
     vis_pt = frozenset({target_pt})
     with ep_visibility_scope(vis_pt):
         assert _filter_scoped_entity_search_ids(
@@ -2237,7 +2237,7 @@ def test_17495_round13_point_read_containers_temporal_targets_and_snapshot(mixed
         {"id": visible_pt, "alias": hidden_alias, "hidden": hidden_pt},
     )
     with ep_visibility_scope(frozenset({visible_pt})):
-        listed = sdk.list_knowledge(kind="claim", limit=100)
+        listed = sdk._list_knowledge(kind="claim", limit=100)
         rows = listed.get("results", []) if isinstance(listed, dict) else listed
         row = next((r for r in rows if r.get("id") == visible_pt), None)
         assert row is not None
@@ -2353,7 +2353,7 @@ def test_17495_round14_onboarding_alias_guard_and_review_state(mixed_env):
     )
     with ep_visibility_scope(frozenset({r14_target, r14_candidate})):
         with pytest.raises(ValueError) as err_reviewed:
-            sdk.approve_merge(
+            sdk._approve_merge(
                 r14_candidate, action="merge", target_id=r14_target,
             )
         assert "already reviewed" in str(err_reviewed.value)
@@ -2450,7 +2450,7 @@ def test_17495_round15_unprovenced_ext_and_hidden_review_state(mixed_env):
     )
     with ep_visibility_scope(frozenset({cand_merge, visible_target})):
         with pytest.raises(ValueError) as err_hidden_merge:
-            sdk.approve_merge(
+            sdk._approve_merge(
                 cand_merge, action="merge", target_id=visible_target,
             )
         msg = str(err_hidden_merge.value)
@@ -2470,7 +2470,7 @@ def test_17495_round15_unprovenced_ext_and_hidden_review_state(mixed_env):
         {"cid": cand_reject, "hid": hidden_ref},
     )
     with ep_visibility_scope(frozenset({cand_reject})):
-        reject_out = sdk.approve_merge(cand_reject, action="reject")
+        reject_out = sdk._approve_merge(cand_reject, action="reject")
         assert not reject_out.get("already_reviewed")
         assert hidden_ref not in json.dumps(reject_out, default=str)
     raw_rej = _raw_props(sdk, "Object", cand_reject)
@@ -3050,7 +3050,7 @@ def test_17495_round22_point_merge_alias_provenance(mixed_env):
         "statement", "Visible candidate wording R22", dedup=False)["id"]
     both = frozenset({str(surv), str(cand)})
     with ep_visibility_scope(both):
-        merged = sdk.approve_merge(cand, action="merge", target_id=surv)
+        merged = sdk._approve_merge(cand, action="merge", target_id=surv)
         assert "Visible candidate wording R22" in (merged.get("aliases") or [])
     raw = _raw_props(sdk, "Point", surv)
     assert "aliasSources" in raw
@@ -3233,7 +3233,7 @@ def test_17495_round24_unmerge_route_refuses_hidden_guard_partner(mixed_env):
         _link_source_to_entity(sdk, env["public_url"], eid)
     _link_source_to_entity(sdk, env["private_url"], b_id)
     write_never_merge_guard(sdk, a_id, b_id, reason="keep-separate")
-    merged = sdk.approve_merge(a_id, action="merge", target_id=c_id)
+    merged = sdk._approve_merge(a_id, action="merge", target_id=c_id)
     assert b_id in json.dumps(
         get_merge_receipt(g, merged_id=a_id), default=str,
     )

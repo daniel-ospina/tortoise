@@ -39,44 +39,22 @@ class TestTaxonomy:
         # :Source, so the label set carries ``Source``, not ``Document``.
         for label in ("Point", "Event", "Subject", "Object", "Source"):
             assert label in result
-        # No negative ``assert "Document" not in result`` here: ``taxonomy()``'s
-        # keys come from the hard-coded label tuple in ``tortoise/taxonomy.py``,
-        # which this change does not touch, so that assertion would pass on the
-        # pre-fix code too. The real pin is
-        # ``test_published_keys_match_the_counted_labels`` below, which reads the
-        # registry prose and does fail pre-fix.
+        assert "Document" not in result
 
-    def test_published_keys_match_the_counted_labels(self, sdk):
-        """The MCP description's key set must BE what taxonomy() counts.
+    def test_mcp_taxonomy_matches_the_counted_labels(self, sdk, monkeypatch):
+        from tortoise import mcp_server, mcp_v2
 
-        A consumer that codes to the keys in the description gets ``KeyError``
-        when they disagree — the exact defect D10 left (the description kept
-        ``Document`` after the label retired, #5121). Read the keys out of the
-        registry description and pin them to what ``taxonomy()`` actually
-        returns, so a future label retirement cannot re-stale the prose
-        silently.
-
-        The entry lives in ``RETIRED_TOOL_REGISTRY`` (the name was folded into
-        ``tortoise_overview(section="taxonomy")``, #3883) — it is not a live
-        advertised tool, so this is NOT a live published contract. It is pinned
-        because the retired name's warning shim still serves that description to
-        any caller that uses the old name, and it was the description D10
-        re-staled. It is read through both registries rather than assumed live.
-        """
-        import re
-
-        from tortoise.tool_registry import RETIRED_TOOL_REGISTRY, TOOL_REGISTRY
-
-        entries = [
-            e for e in (*TOOL_REGISTRY, *RETIRED_TOOL_REGISTRY)
-            if e.id == "surface.taxonomy"
-        ]
-        assert len(entries) == 1, f"expected exactly one surface.taxonomy entry, got {len(entries)}"
-        block = re.search(r"\{([^}]*)\}", entries[0].description)
-        assert block, f"no {{Key: N}} block in the description: {entries[0].description!r}"
-        published = {part.split(":")[0].strip() for part in block.group(1).split(",")}
-        assert published == set(sdk.graph_overview("taxonomy").keys())
-        assert "Document" not in published
+        monkeypatch.setattr(mcp_server, "_get_org_sdk", lambda: sdk)
+        token = mcp_server._transport_mode.set("stdio")
+        try:
+            removed = mcp_v2.tortoise_read_tool("tortoise_taxonomy")
+            result = mcp_v2.tortoise_read_tool("graph_overview", {"section": "taxonomy"})
+        finally:
+            mcp_server._transport_mode.reset(token)
+        assert "TOOL REMOVED" in removed["error"]
+        assert "graph_overview" in removed["error"]
+        assert "taxonomy" in removed["error"]
+        assert result == sdk.graph_overview("taxonomy")
 
     def test_counts_points(self, sdk):
         result = sdk.graph_overview("taxonomy")

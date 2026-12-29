@@ -941,73 +941,25 @@ def test_review_only_no_mutation(sdk_factory, tmp_path):
 
 # ── MCP / registry surface ───────────────────────────────────────────
 
-def test_registry_entry_readonly_and_sdk_method(sdk_factory, tmp_path):
-    """The MCP tool is registered as read-only with the SDK method wired.
-
-    ⛔ #11609 Phase 2 RETIRED `tortoise_review_connections` FORWARD into
-    `tortoise_review_link_candidates(kind="connections", ...)`, so the door is in
-    `RETIRED_TOOL_REGISTRY` (still resolvable, off the advertised list) and the
-    LIVE row is the successor. Both halves are pinned here, because a retirement
-    that silently kept the old row live — or dropped the read-only posture on the
-    way — is exactly what this test exists to catch.
-    """
+@pytest.mark.parametrize("name", ["tortoise_review_connections", "tortoise_review_link_candidates"])
+def test_removed_review_tools_point_to_read_only_explore(name, sdk_factory, tmp_path):
+    from tortoise import mcp_server
+    from tortoise.mcp_v2 import tortoise_read_tool
     from tortoise.tool_registry import RETIRED_TOOL_REGISTRY, TOOL_REGISTRY
-    td = next(t for t in RETIRED_TOOL_REGISTRY if t.name == "tortoise_review_connections")
-    # #12901 FINAL batch PRIVATISED the SDK method this door binds to — the body is
-    # unchanged under the underscore, so the BINDING moves with it and the read-only
-    # posture this case exists for is unchanged. A row still naming the retired public
-    # spelling would not resolve at all.
-    assert td.sdk_method == "_review_connections"
-    assert td.annotations.read_only_hint is True
-    assert td.annotations.destructive_hint is False
-    assert td.http_policy is True
-    assert td.group == "reasoning"
 
-    live = next(t for t in TOOL_REGISTRY if t.name == "tortoise_review_link_candidates")
-    assert live.sdk_method == "review_link_candidates"
-    assert live.annotations.read_only_hint is True
-    assert live.annotations.destructive_hint is False
+    assert all(t.name != name for t in (*TOOL_REGISTRY, *RETIRED_TOOL_REGISTRY))
+    token = mcp_server._transport_mode.set("stdio")
+    try:
+        error = tortoise_read_tool(name)
+    finally:
+        mcp_server._transport_mode.reset(token)
+    assert "TOOL REMOVED" in error["error"]
+    assert "tortoise_explore" in error["error"]
+    explore = next(t for t in TOOL_REGISTRY if t.name == "tortoise_explore")
+    assert explore.annotations.read_only_hint is True
+    assert explore.annotations.destructive_hint is False
 
-    from tortoise.mcp_server import tortoise_review_connections
-    assert callable(tortoise_review_connections)
-
-    # SDK surface: the method exists and returns the documented shape.
     sdk = sdk_factory(tmp_path)
     assert callable(sdk._review_connections)
-
-
-def test_mcp_description_states_the_same_document_exclusion():
-    """#9923: the surface an MCP client reads must not under-describe add-mode.
-
-    The exclusion is implemented in ``_review_add`` and documented on the SDK
-    method, but ``FastMCPAdapter.register_all`` passes ``entry.description``
-    from this registry to ``FunctionTool.from_function`` — so the registry
-    literal is the ONLY description an MCP client ever sees. Without it a
-    shorter/empty ``add`` list is indistinguishable from "this graph has
-    nothing left to connect", which is the wrong reading the exclusion
-    creates.
-
-    The capture-session half is part of the same fact and is why the clause
-    cannot be shortened to "same-source pairs are excluded": every point of
-    one capture shares ``session:<id>``, so a reader taking that literally
-    would conclude the whole capture door is excluded (see
-    ``test_add_keeps_pairs_that_share_only_a_session_source``).
-    """
-    from tortoise.tool_registry import RETIRED_TOOL_REGISTRY, TOOL_REGISTRY
-    td = next(t for t in RETIRED_TOOL_REGISTRY if t.name == "tortoise_review_connections")
-    desc = td.description
-    assert "SAME DOCUMENT Source are EXCLUDED" in desc, desc
-    assert "shared provenance is not a missing connection" in desc, desc
-    assert "capture-session Source is a window, not a document" in desc, desc
-    # ⚠️ #11609 Phase 2 moved the DOOR into `tortoise_review_link_candidates`, whose
-    # registry description does NOT yet carry these three clauses — so the text an
-    # MCP client now reads under-describes add-mode, which is the #9923 defect this
-    # test was written against, one surface over. The clauses are asserted here on
-    # the record that still holds them; closing the client-facing half means editing
-    # the registry literal's `description`, which lands in the surface manifest's
-    # `job` cells and therefore needs the owner-gated re-cut. Reported, not silently
-    # re-pinned as if the live description were correct.
-    live = next(t for t in TOOL_REGISTRY if t.name == "tortoise_review_link_candidates")
-    assert "SAME DOCUMENT Source are EXCLUDED" not in live.description, (
-        "the successor's description now states the exclusion — delete the ⚠️ note "
-        "above and assert it HERE instead")
+    assert callable(sdk._review_link_candidates)
+    assert not hasattr(sdk, "review_link_candidates")
