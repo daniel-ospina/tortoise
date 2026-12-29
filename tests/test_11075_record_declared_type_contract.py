@@ -917,6 +917,14 @@ NOT_BOUND_BY_A_PYTHON_VALUE: frozenset[str] = frozenset({
     "concept.node_label",          # database DEFAULT 'Concept'
     "concept.created_at",          # database DEFAULT now()
     "concept.embedding_vec",       # GENERATED ALWAYS AS (record_embedding_vector(embedding)) STORED
+    # Session leases and progress are written by extraction_checkpoint.Store,
+    # outside the journal fold, just like the capture intake queue below.
+    "extraction_checkpoints.org_id",
+    "extraction_checkpoints.graph_id",
+    "extraction_checkpoints.session_key",
+    "extraction_checkpoints.owner_token",
+    "extraction_checkpoints.expires_at",
+    "extraction_checkpoints.progress",
     # ── capture_intake (#14712) ─────────────────────────────────────
     # The durable capture-intake queue row, written by a SECOND writer of record
     # columns (`capture_intake.RecordIntakeStore`) rather than by the

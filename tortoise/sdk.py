@@ -47,6 +47,7 @@ from typing import Any, ClassVar
 
 from . import bulk_ops, derived_embedding
 from . import ep_visibility as _ep
+from . import extraction_checkpoint as _checkpoint
 from .domain_loader import known_kinds, register_kind
 # #9572: the "nothing was named" predicate for the identity doors, ONE home
 # shared with the hosted REST/commit doors and the eval lane (stdlib-only leaf,
@@ -5535,6 +5536,30 @@ def _write_session_and_turns(
                     "Cannot determine prior record turns while write governance hook is active"
                 )
             existing_turn_ids |= set(_prior_record_turns.keys())
+    # A completed delivery is also a receipt for its full stored window.
+    # Check the live slots as well: a shorter, reordered or store-only
+    # intervening delivery must still run the ordinary writer and sweep.
+    work = _checkpoint.current()
+    if work and work.pending is not None and not turn_offset:
+        if work.obsolete:
+            # A receipt for an older delivery is not permission to roll back
+            # the live session or to relink a stale turn to its new occupant.
+            return {"turn_texts": [], "redacted_total": 0}
+        work.delivery = _checkpoint.delivery_key(session_record, turns)
+        if (work.identical and work.data.get("delivery") == work.delivery
+                and not _write_hook_active and not prior_read_failed
+                and prior_turn_max_index == turn_count - 1
+                and existing_turn_ids == set(turn_ids)):
+            turn_texts, counts = _capture_turn_texts_with_redactions(turns)
+            saved = proj.g.ro_query(
+                "MATCH (s:Session {id:$sid})-[:CONTAINS]->(t:Point {pointKind:'event'}) "
+                "RETURN t.id, t.content", params={"sid": session_id}).result_set
+            if len(saved) == turn_count and dict(saved) == dict(zip(turn_ids, turn_texts, strict=True)):
+                return {"turn_count": turn_count, "turn_ids": turn_ids,
+                        "new_turn_ids": [], "turn_texts": turn_texts,
+                        "redaction_counts": counts, "redacted_total": sum(counts.values()),
+                        "session_record": session_record, "merge_params": merge_params,
+                        "cache_fold": None}
     sdk._emit_event("SessionRecorded", **session_record)
     # #7405 (audit G8): the `:Session` MERGE rides the bounded write retry.
     # Before this a rebuild's per-query abort raised out of this writer BEFORE
@@ -29861,6 +29886,7 @@ class TortoiseSDK:
     # in-process callers after the deletion was approved.
     @_embed_seam.background_capture_embeds
     @counts_capture_ops
+    @_checkpoint.serialized
     def _capture_session(
         self,
         conversation: list[dict[str, str]],
@@ -30125,6 +30151,7 @@ class TortoiseSDK:
         # extracted claims on the retry are REAL new memory (they were never
         # live). #1727's zero-new-node invariant is pinned for SUCCESSES
         # only (test_capture_succeeded_session_still_replays).
+        _checkpoint.open_sdk(self, session_id)
         session_row = proj.g.query(
             "OPTIONAL MATCH (s:Session {id:$sid}) "
             "RETURN count(s) AS n, s.capture_ok AS ok, "
@@ -30217,6 +30244,19 @@ class TortoiseSDK:
         # window (recorded on the Session as ``capture_redactions``); it is
         # surfaced on the receipt below so the control is visible, not merely
         # applied.
+        extraction = _capture_extraction_window(conversation)
+        work = _checkpoint.current()
+        if work and not no_provider:
+            legacy = (lambda turns: _checkpoint.legacy_window(proj, session_id, turns)) if (
+                prior_capture_ok is True and prior_capture_extractor == "v2") else None
+            extraction = work.plan(
+                extraction, session_existed, prior_capture_extractor,
+                legacy=legacy, failed_prior=retry_failed_capture,
+                prior_capture_ok=prior_capture_ok)
+            session_existed = session_existed or work.complete
+            retry_failed_capture = (retry_failed_capture or work.continuation) and not work.complete
+            if not session_existed or retry_failed_capture:
+                work.begin()
         _capture_write = _write_session_and_turns(
             proj, self, session_id, windowed, now=now,
             harness=harness, actor_user_id=_mirror_actor,
@@ -30225,6 +30265,10 @@ class TortoiseSDK:
                 texts, proj.required_embedding_dim),
         )
         _capture_redactions = _capture_write["redacted_total"]
+        if work and not no_provider and work.reframe:
+            self._materialize_session_source(
+                session_id, _session_capture_event_id(session_id), now, conversation)
+            work.record_window()
 
         # ⛔ #8501 — THE SESSION-SOURCE MATERIALIZATION RUNS **BEFORE**
         # EXTRACTION, NOT AFTER IT. `s.contentHash` IS the version anchor a
@@ -30333,7 +30377,6 @@ class TortoiseSDK:
         # contributes no unit to EITHER the m2 transcript lane or the default
         # v2 lane. The STORED turns above keep their clipped text (this is a
         # copy); only the extraction input is blanked.
-        extraction = _capture_extraction_window(conversation)
         # W5 Phase F (#2104): the #1727 replay skip — a re-capture of an
         # existing session_id is a NO-OP replay (extraction_mode "replayed",
         # 0 new non-episodic nodes), byte-parity with hosted_api's replay
@@ -30750,7 +30793,7 @@ class TortoiseSDK:
             # handed the linker DIFFERENT text (raw here, redacted there) — the
             # #1532/#2813 drift class, and a leak of the raw span into an
             # extractor that hosted masks.
-            link_texts = _capture_turn_texts(windowed)
+            link_texts = [] if work and work.obsolete else _capture_turn_texts(windowed)
             link_result = link_session_entities(
                 proj, session_id, link_texts,
                 turn_ids=[_capture_turn_id(session_id, i)
@@ -30863,6 +30906,13 @@ class TortoiseSDK:
             except Exception as exc:  # pragma: no cover - graph hiccup
                 extraction_warnings.append(
                     f"capture_ok state write failed: {type(exc).__name__}")
+            else:
+                if work and _capture_ok_record and self._journal_write_failures == _journal_failures_before:
+                    try:
+                        work.commit()
+                    except Exception as exc:  # pragma: no cover - bookkeeping
+                        extraction_warnings.append(
+                            f"capture checkpoint commit failed: {type(exc).__name__}")
         if not ok and meta.get("mode") == "empty":
             effective_mode = "empty"
         elif not ok:
@@ -31788,6 +31838,9 @@ class TortoiseSDK:
             document_fingerprint = is_truthy(
                 os.environ.get("TORTOISE_DOCUMENT_FINGERPRINT", "")
             )
+        work = _checkpoint.current() if not is_document else None
+        if work and work.pending is not None and work.partial_input:
+            document_fingerprint = False
         if document_fingerprint and not force_reextract and conversation:
             try:
                 from tortoise.dedup_service import (
@@ -31956,13 +32009,17 @@ class TortoiseSDK:
         # #4897: the v2 lane's turn view must not admit a cut turn whose only
         # content is the marker — the transcript lane already skips those.
         conversation = _blank_unextractable_marked_turns(conversation)
-        out = extract_session_v2(
-            model, _redact_turn_contents(conversation)[0],
-            sdk=self,
-            session_id=session_id, master=master,
-            extract_mode=extract_mode,
-            piece_chars=piece_chars,
-            source_url=document_source)
+        def propose():
+            return extract_session_v2(
+                model, _redact_turn_contents(conversation)[0],
+                sdk=self,
+                session_id=session_id, master=master,
+                extract_mode=extract_mode,
+                piece_chars=piece_chars,
+                source_url=document_source)
+
+        out = (work.proposal(_v2_fingerprint_packs_hash(master), propose)
+               if work and work.pending is not None else propose())
         # P1 #1529 (D1/D4): consult out["errors"]/out["warnings"] — the
         # issue's "_extract_session_v2 discards out[errors]" checklist item.
         # The class name is preserved (v2 pipeline errors already carry

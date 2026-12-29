@@ -622,6 +622,8 @@ RECORD_REAPPLY_STEPS: list[tuple[Path, str | None]] = [
     # #17582 — upgrade the lexical RPCs after older steps reinstall legacy overloads.
     (REPO_ROOT / "supabase" / "migrations"
      / "20261228020000_record_lexical_space_prefilter.sql", None),
+    (REPO_ROOT / "supabase" / "migrations"
+     / "20261229070000_record_extraction_checkpoints.sql", "public.extraction_checkpoints"),
 ]
 
 #: Record migrations that ship AFTER the base shape yet are deliberately NOT in
