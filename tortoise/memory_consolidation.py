@@ -831,8 +831,16 @@ def _operator_ready(sdk: Any, point: dict[str, Any], receipt: dict[str, Any]) ->
             "RETURN op.id, r.idx, n.id ORDER BY r.idx", params={"id": oid},
         ).result_set
 
-    rows = slots()
-    if sdk._event_log_path or sdk._pg_record_scope() is not None:
+    record_configured = bool(sdk._event_log_path or sdk._pg_record_scope() is not None)
+    try:
+        rows = slots()
+    except Exception as exc:
+        # A lost projection read must not turn a record-committed operator into
+        # a zero-write failure.
+        if record_configured and _operator_record_matches(sdk, oid, mechanism, inputs):
+            receipt["committed"] = True
+        raise RuntimeError("operator projection unreadable") from exc
+    if record_configured:
         if not _operator_record_matches(sdk, oid, mechanism, inputs):
             # The append can succeed before the PostgreSQL projection fails.
             # Keep its citation obligation until replay converges.
@@ -922,8 +930,16 @@ def _direct_ready(sdk: Any, data: dict[str, Any], receipt: dict[str, Any]) -> No
         raise ValueError("unexpected direct mechanism")
     params = {"src": data["from_id"], "dst": data["to_id"]}
     pattern = f"(a:Object {{id:$src}})-[r:{rel}]->(b:Object {{id:$dst}})"
-    rows = proj.g.ro_query(f"MATCH {pattern} RETURN r.batch_id", params=params).result_set
-    if sdk._event_log_path or sdk._pg_record_scope() is not None:
+    record_configured = bool(sdk._event_log_path or sdk._pg_record_scope() is not None)
+    try:
+        rows = proj.g.ro_query(f"MATCH {pattern} RETURN r.batch_id", params=params).result_set
+    except Exception as exc:
+        # A lost projection read must not turn a record-committed edge into a
+        # zero-write failure.
+        if record_configured and _direct_record_committed(sdk, data, receipt):
+            receipt["committed"] = True
+        raise RuntimeError("direct edge projection unreadable") from exc
+    if record_configured:
         if not _direct_record_committed(sdk, data, receipt):
             return
     elif not rows:
@@ -934,6 +950,27 @@ def _direct_ready(sdk: Any, data: dict[str, Any], receipt: dict[str, Any]) -> No
     receipt["committed"] = True
     if not receipt["recovered"] or has_cache_fold_denial():
         raise RuntimeError("direct edge projection pending")
+    label = attrs.get("label")
+    if label:
+        # #11656: replay classifies the kind pair without refusing the
+        # committed effect it is recovering.
+        from .kind_pair_binding import enforce_kind_pair
+
+        kinds = sdk._endpoint_kind_map([data["from_id"], data["to_id"]])
+        from_label, from_kind = kinds.get(data["from_id"], (None, None))
+        to_label, to_kind = kinds.get(data["to_id"], (None, None))
+        ns_fn = getattr(proj, "get_installed_pack_namespaces", None)
+        enforce_kind_pair(
+            predicate=label,
+            from_kind=from_kind,
+            to_kind=to_kind,
+            from_label=from_label,
+            to_label=to_label,
+            bound_ns=ns_fn() if callable(ns_fn) else None,
+            direction=attrs.get("direction"),
+            replay=True,
+            surface="direct_edge.replay",
+        )
     with _replay_write_scope():
         result = _graph_query(
             proj.g,
@@ -980,12 +1017,23 @@ def _finish_link(sdk: Any, data: dict[str, Any], receipt: dict[str, Any]) -> Non
     else:
         # ON CREATE stamps only the edge we minted. A replacement, even on
         # the very same endpoints, cannot inherit a pending citation.
-        if not data.get("attempt") or not proj.g.ro_query(
-            effect[0] + "RETURN origin.id", params=effect[1],
-        ).result_set:
+        record_configured = bool(sdk._event_log_path or sdk._pg_record_scope() is not None)
+        if not data.get("attempt"):
             receipt["discard"] = not data["item_id"]
             raise RuntimeError("structural edge removed or replaced")
-        if sdk._event_log_path or sdk._pg_record_scope() is not None:
+        try:
+            present = bool(proj.g.ro_query(
+                effect[0] + "RETURN origin.id", params=effect[1]).result_set)
+        except Exception as exc:
+            # A lost projection read must not turn a record-committed edge into
+            # a zero-write failure.
+            if record_configured and _direct_record_committed(sdk, data, receipt):
+                receipt["committed"] = True
+            raise RuntimeError("structural edge unreadable") from exc
+        if not present:
+            receipt["discard"] = not data["item_id"]
+            raise RuntimeError("structural edge removed or replaced")
+        if record_configured:
             recorded = _direct_record_committed(sdk, data, receipt)
             if recorded is None and receipt["recovered"] and not has_cache_fold_denial():
                 sdk._record_structural_edge({
@@ -1045,11 +1093,7 @@ def _record_has_link(sdk: Any, relation: str, src: str, dst: str, label: str) ->
         return False
     # A one-way operator prices source-to-target pairs, never two siblings.
     # Use the SDK's full slot and terminal-state readers on both backends.
-    scope = sdk._pg_record_scope()
-    if scope is not None:
-        operators, direct = sdk._mechanism_population_pg(scope, sorted([src, dst]))
-    else:
-        operators, direct = sdk._mechanism_population_jsonl({src, dst}, force=True)
+    operators, direct = sdk._mechanism_population_in_record({src, dst}, force=True)
     pair = frozenset((src, dst))
     return any(pair in pairs and (relation != "refutes" or mechanism == "NAND")
                for mechanism, pairs in operators.values()) or any(
@@ -3314,6 +3358,19 @@ def _fold_provenance(
     )
 
 
+def _record_point_props(sdk: Any, ids: list[str]) -> dict[str, dict[str, Any]]:
+    """Point props from the record, including journal writes Postgres has not projected."""
+    found = sdk._lookup_nodes_in_record(ids, labels=("Point",))
+    props = {pid: dict(found[pid][1]) for pid in ids if pid in found}
+    if sdk._pg_record_scope() is not None and sdk._journal_is_live_record():
+        typed = sdk._journal_truth_snapshot().get("typed_nodes") or {}
+        for pid in ids:
+            node = typed.get(("Point", pid))
+            if isinstance(node, dict):
+                props.setdefault(pid, {}).update(node)
+    return props
+
+
 def _recover_fold_stage(
     sdk: Any, sid: str, fid: str, reads: dict[str, str | None], fold: dict[str, Any],
 ) -> None:
@@ -3322,9 +3379,9 @@ def _recover_fold_stage(
     from .projection import _replay_write_scope
     from .projection.entities import _point_source_refs
 
-    record = sdk._lookup_nodes_in_record([sid, fid], labels=("Point",))
-    survivor = record.get(sid, (None, {}))[1]
-    marker = record.get(fid, (None, {}))[1]
+    record = _record_point_props(sdk, [sid, fid])
+    survivor = record.get(sid, {})
+    marker = record.get(fid, {})
     if marker.get("dedup_reviewed") == "merge" and marker.get("dedup_target_id") == sid:
         fold["recovered"] = True
     refs = survivor.get("extractedFromAll")
@@ -3749,14 +3806,14 @@ def run_retrospective_reconciliation(
                     # A lost response can leave the graph one step behind.
                     from .projection.entities import _point_source_refs
 
-                    record = sdk._lookup_nodes_in_record([sid, fid], labels=("Point",))
-                    survivor_record = record.get(sid, (None, {}))[1]
+                    record = _record_point_props(sdk, [sid, fid])
+                    survivor_record = record.get(sid, {})
                     current = set(_fold_provenance(proj, sid)[0].values())
                     current.update(_point_source_refs(survivor_record.get("extractedFromAll")))
                     fold["sources_attached"] = sorted(
                         current.intersection(required.values()) - set(kept_edges.values())
                     )
-                    stored = record[fid][1] if fid in record else sdk._get_point(fid) or {}
+                    stored = record[fid] if fid in record else sdk._get_point(fid) or {}
                     fold["written"] = (stored.get("dedup_reviewed") == "merge"
                                        and stored.get("dedup_target_id") == sid)
                     if fold.get("evidence_recovered") and not fold["written"]:

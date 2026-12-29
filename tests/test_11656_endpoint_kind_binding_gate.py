@@ -658,6 +658,7 @@ _GATED_WRITERS = {
     ("tortoise/sdk.py", "_create_operator"),
     ("tortoise/sdk.py", "_create_direct_edge"),
     ("tortoise/sdk.py", "_ingest"),
+    ("tortoise/memory_consolidation.py", "_direct_ready"),
     ("tortoise/projection/edges.py", "create_edge"),
     ("tortoise/projection/edges.py", "create_about_edge"),
     ("tortoise/projection/edges.py", "_create_edges"),

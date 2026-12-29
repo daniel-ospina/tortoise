@@ -22027,6 +22027,21 @@ class TortoiseSDK:
             "properties": props,
         }]
 
+    def _journal_is_live_record(self) -> bool:
+        """Whether this deployment still appends to the JSONL journal for its tenant.
+
+        On a cut-over graph the record owns the ordinal and the journal is a frozen
+        prefix, so a journal read is a historical view, not the record's truth.
+        """
+        if not getattr(self, "_event_log_path", None):
+            return False
+        scope = self._pg_record_scope()
+        if scope is None:
+            return True
+        from .record_writer import record_owns_position
+
+        return not record_owns_position(tenant=scope)
+
     def _has_edge_in_record(self, src_id: str, tgt_id: str, edge_type: str, *, force: bool = False) -> bool:
         """Return True if ``(src_id)-[:edge_type]->(tgt_id)`` exists in the truth store (#16385)."""
         _want_rel = "access" if edge_type == "uses" else edge_type
@@ -22041,7 +22056,12 @@ class TortoiseSDK:
                     "AND tgt_key = %s LIMIT 1",
                     (org_id, graph_id, _want_rel, src_id, tgt_id),
                 )
-                return bool(cur.fetchone())
+                if cur.fetchone():
+                    return True
+            # The projection can lag a live journal; a miss there is not proof
+            # the edge is absent from the record.
+            if not self._journal_is_live_record():
+                return False
         if (not getattr(self, "_event_log_path", None)
                 or (not force and not self._has_unprojected_jsonl_writes())):
             return False
@@ -23520,7 +23540,7 @@ class TortoiseSDK:
         return rec_pop, rec_bare
 
     def _mechanism_population_in_record(
-        self, ids: set[str],
+        self, ids: set[str], *, force: bool = False,
     ) -> tuple[dict[str, tuple[str | None, set[frozenset]]], list[tuple[str, str, str]]]:
         """Return truth-store operators and bare ``IMPL``/``NAND`` edges touching *ids* (#16385)."""
         sorted_ids = sorted(i for i in ids if isinstance(i, str) and i)
@@ -23528,8 +23548,20 @@ class TortoiseSDK:
             return {}, []
         pg_scope = self._pg_record_scope()
         if pg_scope is not None:
-            return self._mechanism_population_pg(pg_scope, sorted_ids)
-        return self._mechanism_population_jsonl(set(sorted_ids))
+            operators, direct = self._mechanism_population_pg(pg_scope, sorted_ids)
+            if self._journal_is_live_record():
+                # A lagging projection must not hide a committed journal write.
+                j_ops, j_direct = self._mechanism_population_jsonl(
+                    set(sorted_ids), force=True)
+                for oid, (otype, pairs) in j_ops.items():
+                    if oid in operators:
+                        etype, epairs = operators[oid]
+                        operators[oid] = (etype or otype, epairs | set(pairs))
+                    else:
+                        operators[oid] = (otype, set(pairs))
+                direct = list(dict.fromkeys([*direct, *j_direct]))
+            return operators, direct
+        return self._mechanism_population_jsonl(set(sorted_ids), force=force)
 
     def _owned_by_path_pg(
         self, pg_scope: tuple[str, str], starts: list[str], goals: list[str], *, max_hops: int,
@@ -23770,7 +23802,7 @@ class TortoiseSDK:
         self, proj, label_src: str, label_tgt: str, rel_type: str,
         source_id: str, target_id: str,
     ) -> str | None:
-        """Read-only read of a direct edge's creation batch, cache then journal."""
+        """Read-only read of a direct edge's creation batch, cache then record then journal."""
         existing = proj.g.ro_query(
             f"MATCH (a:{label_src} {{id:$src}})-[r:{rel_type}]->(b:{label_tgt} {{id:$tgt}}) "
             "RETURN r.batch_id LIMIT 1",
@@ -23778,6 +23810,22 @@ class TortoiseSDK:
         ).result_set
         if existing and existing[0][0]:
             return str(existing[0][0])
+        pg_scope = self._pg_record_scope()
+        if pg_scope is not None:
+            org_id, graph_id = pg_scope
+            with self._scoped_pg_record(org_id) as (_conn, cur):
+                cur.execute(
+                    "SELECT batch_id FROM public.relation "
+                    "WHERE org_id = %s AND graph_id = %s "
+                    "AND src_label = %s AND tgt_label = %s "
+                    "AND src_key = %s AND tgt_key = %s AND rel_type = %s "
+                    "AND batch_id IS NOT NULL LIMIT 1",
+                    (org_id, graph_id, label_src, label_tgt,
+                     source_id, target_id, rel_type),
+                )
+                row = cur.fetchone()
+            if row and row[0]:
+                return str(row[0])
         return self._journal_direct_batch(source_id, target_id, rel_type)
 
     def _probe_owned_by_cycle(self, proj, sources: list[dict], targets: list[dict]) -> bool:

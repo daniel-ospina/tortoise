@@ -1405,3 +1405,127 @@ def test_torn_journal_tail_does_not_wedge_recovery(tmp_path, monkeypatch):
         cycle = worker.run_consolidation_cycle(sdk)
         assert cycle["status"] == "complete"
         assert _citations(sdk) == _effect(sdk, "addresses", a, b)
+
+
+@pytest.mark.parametrize("kind", ["aboutObject", "addresses", "serves", "refutes"])
+def test_pg_lag_keeps_journaled_human_link_unclaimed(tmp_path, monkeypatch, kind):
+    from tortoise import record_projection
+
+    with _open(tmp_path) as sdk:
+        a, b = _seed(sdk, kind)
+        tenant = _enable_pg(sdk, monkeypatch)
+        replay = record_projection.replay
+
+        def fail(events, *args, **kwargs):
+            if any(e["type"] in ("DirectEdgeCreated", "OperatorAdded") for e in events):
+                raise RuntimeError("projection interrupted")
+            return replay(events, *args, **kwargs)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(record_projection, "replay", fail)
+            with _denied():
+                sdk.link_entities(kind, a, b)
+        human = _events(sdk, "DirectEdgeCreated") + _events(sdk, "OperatorAdded")
+        assert len(human) == 1
+    with _open(tmp_path) as sdk:
+        sdk._bind_record_tenant(*tenant)
+        cycle = worker.run_consolidation_cycle(sdk)
+        recon = worker.run_retrospective_reconciliation(sdk)
+        assert cycle["proposals_written"] == recon["proposals_written"] == 0
+        assert not _citations(sdk)
+        assert _events(sdk, "DirectEdgeCreated") + _events(sdk, "OperatorAdded") == human
+
+
+@pytest.mark.parametrize("event_type", ["PointAdded", "PointRevised"])
+def test_pg_lag_fold_recovery_does_not_duplicate_events(tmp_path, monkeypatch, event_type):
+    from tortoise import record_projection
+
+    with _open(tmp_path) as sdk:
+        _claims(sdk, duplicate=True)
+        tenant = _enable_pg(sdk, monkeypatch)
+        replay = record_projection.replay
+
+        def fail(events, *args, **kwargs):
+            if any(e["type"] == event_type for e in events):
+                raise RuntimeError("projection interrupted")
+            return replay(events, *args, **kwargs)
+
+        emit = sdk._emit_event
+
+        def interrupt(event, *args, **kwargs):
+            result = emit(event, *args, **kwargs)
+            if event == event_type and result:
+                raise RuntimeError("lost fold response")
+            return result
+
+        with monkeypatch.context() as patch:
+            patch.setattr(record_projection, "replay", fail)
+            patch.setattr(sdk, "_emit_event", interrupt)
+            first = worker.run_retrospective_reconciliation(sdk)
+        assert first["status"] == "incomplete" and first["proposals_written"] == 1
+    with _open(tmp_path) as sdk:
+        sdk._bind_record_tenant(*tenant)
+        retry = worker.run_retrospective_reconciliation(sdk)
+        assert retry["status"] == "complete"
+        assert retry["duplicates_folded"] == retry["proposals_written"] == int(
+            event_type == "PointAdded")
+        assert len(_events(sdk, "PointAdded")) == 3
+        assert len(_events(sdk, "PointRevised")) == 1
+
+
+def test_record_only_addresses_repeat_recovers_batch_from_record(tmp_path, monkeypatch):
+    def interrupt(*args, **kwargs):
+        raise RuntimeError("missing citation")
+
+    with _open(tmp_path) as sdk:
+        a, b = _seed(sdk, "addresses")
+        _queue(sdk, "addresses", a, b)
+        tenant = _enable_pg(sdk, monkeypatch, allocate=True)
+        with monkeypatch.context() as patch:
+            patch.setattr(worker, "_cite_agent_source", interrupt)
+            with _denied():
+                assert worker.batch_accept_clarify_items(sdk)["status"] == "incomplete"
+        sdk.link_entities("addresses", a, b)
+        rows = sdk._get_proj().g.ro_query(
+            "MATCH (:Object {id:$a})-[r:IMPL]->(:Object {id:$b}) RETURN r.batch_id",
+            params={"a": a, "b": b},
+        ).result_set
+        assert rows and rows[0][0]
+    with _open(tmp_path) as sdk:
+        sdk._bind_record_tenant(*tenant)
+        retry = worker.batch_accept_clarify_items(sdk)
+        assert retry["accepted_ids"] == ["approval"] and retry["proposals_cited"] == 1
+        assert _citations(sdk) == _effect(sdk, "addresses", a, b)
+        again = worker.batch_accept_clarify_items(sdk)
+        assert again["accepted_ids"] == []
+        assert _citations(sdk) == _effect(sdk, "addresses", a, b)
+
+
+@pytest.mark.parametrize(("kind", "read"), [
+    ("refutes", "OPTIONAL MATCH (op)-[r:IMPL|NAND]->(n)"),
+    ("addresses", "-[r:IMPL]->(b:Object {id:$dst}) RETURN r.batch_id"),
+    ("aboutObject", "MATCH (origin {id:$src})-[created]->(target {id:$dst})"),
+])
+def test_lost_effect_read_still_reports_committed_write(tmp_path, monkeypatch, kind, read):
+    from tortoise.projection import _GuardedGraph
+
+    with _open(tmp_path) as sdk:
+        a, b = _seed(sdk, kind)
+        _queue(sdk, kind, a, b)
+        real = _GuardedGraph.ro_query
+
+        def flaky(self, cypher, *args, **kwargs):
+            if read in cypher:
+                raise RuntimeError("lost effect-read response")
+            return real(self, cypher, *args, **kwargs)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(_GuardedGraph, "ro_query", flaky)
+            first = worker.batch_accept_clarify_items(sdk)
+        assert first["status"] == "incomplete"
+        assert first["proposals_written"] == 1 and first["proposals_cited"] == 0
+        assert first["receipts"][0]["committed"]
+    with _open(tmp_path) as sdk:
+        retry = worker.batch_accept_clarify_items(sdk)
+        assert retry["status"] == "complete" and retry["proposals_written"] == 0
+        assert _citations(sdk) == _effect(sdk, kind, a, b)
