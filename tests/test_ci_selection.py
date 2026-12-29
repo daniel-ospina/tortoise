@@ -14796,8 +14796,8 @@ def test_the_opt_in_reaches_every_matrix_emitter_in_the_changes_job():
     with no event qualification — and the failure mode is the worst kind: the
     run looks exactly as if nobody had set the variable.
 
-    The env is asserted through `_effective_step_env` (job + step, merged per
-    step) and additionally, at STEP scope alone, by
+    The env is asserted through `_effective_step_env` (workflow, job and step)
+    and additionally, at STEP scope alone, by
     `test_the_changes_job_carries_no_job_scope_env` —
     job scope is barred by that same test; the emitter set is DISCOVERED from
     the run commands rather than named, so a THIRD emitter added later cannot
@@ -17291,9 +17291,11 @@ def _effective_step_env(wf: dict, job_id: str, step: dict) -> dict:
     WHERE the variable is written instead of THAT it reaches the step, which is
     how #10186 shipped a lever wired to one of two emitters.
     """
-    merged = {k: str(v) for k, v in (wf["jobs"][job_id].get("env") or {}).items()}
-    merged.update({k: str(v) for k, v in (step.get("env") or {}).items()})
-    return merged
+    return {
+        key: str(value)
+        for scope in (wf, wf["jobs"][job_id], step)
+        for key, value in (scope.get("env") or {}).items()
+    }
 
 
 def test_expect_uri_gated_iff_uri():
@@ -18812,7 +18814,7 @@ def _fast_shard_commands(script: str):
                 yield argv
 
 
-def _assert_fast_shard_prune_order(steps: list[dict]) -> str:
+def _assert_fast_shard_prune_order(steps: list[dict]) -> tuple[dict, dict]:
     commands = [
         (index, argv)
         for index, step in enumerate(steps)
@@ -18837,12 +18839,13 @@ def _assert_fast_shard_prune_order(steps: list[dict]) -> str:
     collect = step_running("python3 tools/skip-guard.py --emit-manifest")
     run = step_running("python -m pytest")
     assert sync < prune < min(collect, run), "Prune after sync and before collection and pytest"
-    return steps[prune]["run"]
+    return steps[sync], steps[prune]
 
 
 def test_fast_shards_reclaim_uv_cache_before_pytest(tmp_path):
     """#17695: a post-suite prune leaves tmp_path competing with stale wheels."""
-    script = _assert_fast_shard_prune_order(_load_python_ci()["jobs"]["test"]["steps"])
+    wf = _load_python_ci()
+    sync, prune = _assert_fast_shard_prune_order(wf["jobs"]["test"]["steps"])
     # Keep the runner's uv and cache out of both branches of the availability guard.
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
@@ -18850,19 +18853,22 @@ def test_fast_shards_reclaim_uv_cache_before_pytest(tmp_path):
         (bin_dir / tool).symlink_to(shutil.which(tool))
     cache = tmp_path / "custom cache"
     cache.mkdir()
+    sync_cache = _effective_step_env(wf, "test", sync).get("UV_CACHE_DIR", str(cache))
+    prune_cache = _effective_step_env(wf, "test", prune).get("UV_CACHE_DIR", str(cache))
+    assert prune_cache == sync_cache, "uv cache prune must use the same UV_CACHE_DIR as uv sync"
     log = tmp_path / "uv.calls"
     log.touch()
 
     def run_prune() -> None:
         subprocess.run(
-            [shutil.which("bash"), "-e", "-c", script],
+            [shutil.which("bash"), "-e", "-c", prune["run"]],
             cwd=tmp_path,
             check=True,
             timeout=10,
             env={
                 "HOME": str(tmp_path),
                 "PATH": str(bin_dir),
-                "UV_CACHE_DIR": str(cache),
+                "UV_CACHE_DIR": prune_cache,
                 "UV_LOG": str(log),
             },
         )
@@ -18875,7 +18881,7 @@ def test_fast_shards_reclaim_uv_cache_before_pytest(tmp_path):
     )
     uv.chmod(0o755)
     run_prune()
-    assert log.read_text().split("\0") == ["cache", "prune", "10", str(cache), ""]
+    assert log.read_text().split("\0") == ["cache", "prune", "10", sync_cache, ""]
 
     uv.unlink()
     run_prune()  # Missing uv must be a clean skip.
