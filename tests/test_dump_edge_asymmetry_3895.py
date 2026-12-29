@@ -91,13 +91,15 @@ def _edge_uids(g) -> set[tuple[str, str, str]]:
 # ── the fix: node set and edge set agree (#3895 AC1 + AC4) ──────────────────
 
 
-def test_dump_edges_are_a_subset_of_the_dumped_node_set():
+def test_dump_edges_are_a_subset_of_the_dumped_node_set(caplog):
     """Every exported edge has BOTH endpoints in the exported node list — the
     invariant whose absence made the artifact unrestorable."""
     with tempfile.TemporaryDirectory() as tmp:
         proj = _make_proj(tmp)
         _seed_points_and_marker_edges(proj.g)
-        dump = dump_graph(proj.g, graph_name="t")
+        dump = dump_graph(proj.g, graph_name="private-graph-sentinel")
+        assert "dropped 3 edge" in caplog.text
+        assert "private-graph-sentinel" not in caplog.text
 
         ids = {n["dump_id"] for n in dump["nodes"]}
         assert dump["nodes"], "seed must export nodes"

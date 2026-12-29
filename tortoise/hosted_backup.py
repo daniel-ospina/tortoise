@@ -1065,10 +1065,9 @@ def _read_graph(g, graph_name, index, emit_node, emit_edge, *, directory=None) -
         # (the manifest is plaintext, the dump is encrypted — an operator
         # must be able to audit this without the backup key).
         logger.warning(
-            "dump_graph(%s): dropped %d edge(s) incident to export-skipped "
+            "dump_graph: dropped %d edge(s) incident to export-skipped "
             "bookkeeping nodes — dump stays internally "
             "consistent (node_count=%d, edge_count=%d)",
-            graph_name,
             dropped_skipped,
             node_count,
             edge_count,
