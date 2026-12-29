@@ -2365,6 +2365,8 @@ def _has_intervening_predicate(
     if len(segs) < 2:
         return False
     cap_words = {w.casefold() for w in _UNICODE_WORD_RE.findall(raw_clause) if any(c.isupper() for c in w)}
+    has_pre_sig = bool(set(before[:prep_idx]) & _FOLLOWUP_SIGNAL_WORDS)
+    has_past = bool(set(before[:prep_idx]) & {"was", "were"})
     for seg in segs[1:]:
         p = had_mod = had_det = 0
         while p < len(seg) and (seg[p] in _QUAL_COORD_MODS or _is_ly_adverb(seg[p])):
@@ -2372,12 +2374,17 @@ def _has_intervening_predicate(
             had_det = had_det or seg[p] in _OPT_QUAL_DETS
             p += 1
         rest = seg[p:]
-        if len(rest) >= 2 and rest[0] not in cap_words and not ("not" in seg[:p] and not rest[0].endswith("ing")):
-            is_verb = rest[0].endswith(("s", "ed", "ing")) and not rest[0].endswith(("ss", "us", "is", "ous", "ics"))
-            if (is_verb and (rest[1] in cap_words or rest[1] in _OPT_QUAL_DETS or (had_mod and not had_det))) or (
-                before and before[0] == "they" and (rest[1] in cap_words or rest[1] in _OPT_QUAL_DETS)
-            ):
-                return True
+        if len(rest) < 2 or rest[0] in cap_words or ("not" in seg[:p] and not rest[0].endswith("ing")):
+            continue
+        is_part = rest[0].endswith("ing") or (has_past and rest[0].endswith("ed"))
+        is_s_verb = rest[0].endswith("s") and not rest[0].endswith(("ss", "us", "is", "ous", "ics"))
+        has_obj = rest[1] in _OPT_QUAL_DETS or (
+            rest[1] in cap_words and (not is_part or all(t in cap_words for t in rest[1:]))
+        )
+        if ((is_s_verb or is_part or (before and before[0] == "they" and not has_pre_sig and had_mod and not had_det)) and has_obj) or (
+            not cap_words and not has_pre_sig and "not" not in seg[:p] and had_mod and not had_det and is_s_verb
+        ):
+            return True
     return False
 
 
@@ -2923,31 +2930,23 @@ _ACTIVE_TRANS_VERBS: frozenset[str] = _FAST_VERB_CUES | frozenset({
     "offering", "providing", "bundling", "containing", "delivering", "shipping",
 })
 _CLAUSE_PRED_STOPS: frozenset[str] = frozenset({
-    "is", "are", "was", "were", "be", "been", "do", "does", "did", "will", "would", "can",
-    "could", "should", "may", "might", "must", "included", "contained", "bundled", "offered",
-    "provided", "delivered", "embedded", "shipped", "excluded", "omitted", "dropped", "removed",
-    "used", "applied", "available", "supported", "retired", "deprecated", "disabled",
-    "discontinued", "canceled", "cancelled", "retracted", "withdrawn",
-    "but", "if", "when", "unless", "while", "because", "since",
+    "is", "are", "was", "were", "be", "been", "do", "does", "did", "will", "would", "can", "could", "should", "may", "might", "must",
+    "included", "contained", "bundled", "offered", "provided", "delivered", "embedded", "shipped", "excluded", "omitted", "dropped", "removed",
+    "used", "applied", "available", "supported", "retired", "deprecated", "disabled", "discontinued", "canceled", "cancelled", "retracted", "withdrawn", "but", "if", "when", "unless", "while", "because", "since",
 })
 _OBJ_ADVERBS: frozenset[str] = frozenset({
     "anymore", "only", "still", "yet", "now", "here", "there", "ever", "also", "even", "just", "today", "tomorrow", "tonight", "yesterday",
     "later", "earlier", "either", "instead", "otherwise", "too", "again", "often", "very", "most", "soon", "already", "always", "never",
 })
-_ADV_BIGRAMS: frozenset[tuple[str, str]] = frozenset({
-    ("by", "default"), ("any", "longer"), ("no", "longer"), ("any", "more"),
-    ("no", "more"), ("at", "all"), ("right", "now"), ("right", "away"), ("as", "standard"), ("so", "far"),
-})
-_DEMON_PRONOUN_FOLLOWERS: frozenset[str] = (
-    _QUALIFYING_PREPS | _FOLLOWUP_PREPS
-    | frozenset({"without", "until", "since", "while", "when", "unless", "if", "as", "this", "that", "these", "those"})
-)
+_ADV_BIGRAMS: frozenset[tuple[str, str]] = frozenset({("by", "default"), ("any", "longer"), ("no", "longer"), ("any", "more"), ("no", "more"), ("at", "all"), ("right", "now"), ("right", "away"), ("as", "standard"), ("so", "far")})
+_DEMON_PRONOUN_FOLLOWERS: frozenset[str] = _QUALIFYING_PREPS | _FOLLOWUP_PREPS | frozenset({"without", "until", "since", "while", "when", "unless", "if", "as", "this", "that", "these", "those"})
 _TIME_DETS: frozenset[str] = frozenset({"this", "that", "these", "those", "next", "last", "every", "each", "all"})
-_TIME_MODS: frozenset[str] = frozenset({"fiscal", "calendar", "coming", "upcoming", "following", "billing", "business", "working", "early", "late", "mid", "full", "whole", "entire", "past", "current", "previous", "prior"})
-_TIME_UNITS: frozenset[str] = frozenset({
-    "day", "days", "week", "weeks", "month", "months", "quarter", "quarters", "year", "years", "time", "cycle", "cycles", "sprint", "sprints", "release", "releases", "season", "seasons", "half", "term", "period",
-    "weekday", "weekdays", "weekend", "weekends", "morning", "mornings", "afternoon", "afternoons", "evening", "evenings", "night", "nights", "noon", "midnight",
-    "monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday", "spring", "summer", "fall", "autumn", "winter", "q1", "q2", "q3", "q4",
+_TIME_MODS: frozenset[str] = frozenset({"fiscal", "calendar", "coming", "upcoming", "past", "current", "previous", "prior", "following"})
+_WEEKDAYS: frozenset[str] = frozenset({"monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"})
+_DAYPARTS: frozenset[str] = frozenset({"morning", "mornings", "afternoon", "afternoons", "evening", "evenings", "night", "nights", "noon", "midnight"})
+_TIME_UNITS: frozenset[str] = _WEEKDAYS | _DAYPARTS | frozenset({
+    "day", "days", "week", "weeks", "month", "months", "quarter", "quarters", "year", "years", "time", "weekday", "weekdays", "weekend", "weekends",
+    "spring", "summer", "fall", "autumn", "winter", "q1", "q2", "q3", "q4",
     "january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november", "december",
     "jan", "feb", "mar", "apr", "jun", "jul", "aug", "sep", "sept", "oct", "nov", "dec",
 })
@@ -2969,9 +2968,7 @@ def _consume_adverbs(seq: Sequence[str], idx: int) -> int:
         elif idx + 1 < n and seq[idx] in _TIME_DETS:
             t = idx + 1 + (1 if idx + 2 < n and seq[idx + 1] in _TIME_MODS else 0)
             if t < n and seq[t] in _TIME_UNITS:
-                while t < n and seq[t] in _TIME_UNITS:
-                    t += 1
-                idx = t
+                idx = t + (2 if seq[t] in _WEEKDAYS and t + 1 < n and seq[t + 1] in _DAYPARTS else 1)
             else:
                 break
         elif idx + 2 < n and seq[idx] == "any" and seq[idx + 1] in {"time", "day"} and seq[idx + 2] in {"soon", "now"}:
