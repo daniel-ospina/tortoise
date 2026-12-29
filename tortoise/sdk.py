@@ -72495,6 +72495,12 @@ class TortoiseSDK:
                     )
                     _rel_timeout = 0.0 if _remaining < 0.25 else min(_REL_TIMEOUT, _remaining)
                 if _rel_timeout <= 0.0:
+                    _logger.info(
+                        "relevance_filter ran=%s reason=%s candidates=%d scored=%d "
+                        "kept=%d dropped=%d elapsed_ms=%d calls=%d cost_usd=%.6f model=%s",
+                        False, "budget_exhausted", len(result_ids), 0, len(result_ids),
+                        0, 0, 0, 0.0, "none",
+                    )
                     if status_trace is not None:
                         status_trace.append(_trace_entry(
                             "relevance_filter", ran=False, degraded=False,
@@ -72559,11 +72565,18 @@ class TortoiseSDK:
                     ]
                     _scorable_docs = [_rel_texts[pid] for pid in _scorable_ids]
                     if _scorable_docs:
+                        _rel_t0 = _monotonic()
                         _kept_idx, _rel_scores, _rel_stats = _filter_off_topic_docs(
                             query,
                             _scorable_docs,
                             threshold=_rel_cutoff(),
                             timeout=_rel_timeout,
+                        )
+                        _rel_elapsed_ms = int((_monotonic() - _rel_t0) * 1000)
+                        _rel_calls = int(_rel_stats.get("calls") or 0)
+                        _rel_cost = float(_rel_stats.get("cost_usd") or 0.0)
+                        _rel_model = str(
+                            _rel_stats.get("model_served") or _rel_stats.get("model") or "unknown"
                         )
                         if _rel_scores is not None:
                             if len(_scorable_ids) < _pre_rel_len:
@@ -72574,22 +72587,44 @@ class TortoiseSDK:
                             )
                             result_ids = [_scorable_ids[i] for i in _kept_sorted]
                             _rel_filter_ran = True
+                            _logger.info(
+                                "relevance_filter ran=%s reason=%s candidates=%d scored=%d "
+                                "kept=%d dropped=%d elapsed_ms=%d calls=%d cost_usd=%.6f model=%s",
+                                True, "ok", _pre_rel_len, len(_scorable_docs), len(result_ids),
+                                len(_scorable_docs) - len(result_ids), _rel_elapsed_ms,
+                                _rel_calls, _rel_cost, _rel_model,
+                            )
                             if status_trace is not None:
                                 status_trace.append(_trace_entry(
                                     "relevance_filter", ran=True, degraded=False,
                                     reason="ok", count=len(result_ids),
                                 ))
-                        elif status_trace is not None:
+                        else:
+                            _rel_reason = str(_rel_stats.get("degraded_reason") or "unavailable")
+                            _logger.info(
+                                "relevance_filter ran=%s reason=%s candidates=%d scored=%d "
+                                "kept=%d dropped=%d elapsed_ms=%d calls=%d cost_usd=%.6f model=%s",
+                                False, _rel_reason, _pre_rel_len, len(_scorable_docs), _pre_rel_len,
+                                0, _rel_elapsed_ms, _rel_calls, _rel_cost, _rel_model,
+                            )
+                            if status_trace is not None:
+                                status_trace.append(_trace_entry(
+                                    "relevance_filter", ran=False, degraded=False,
+                                    reason=_rel_reason,
+                                    count=0,
+                                ))
+                    else:
+                        _logger.info(
+                            "relevance_filter ran=%s reason=%s candidates=%d scored=%d "
+                            "kept=%d dropped=%d elapsed_ms=%d calls=%d cost_usd=%.6f model=%s",
+                            False, "pool_text_empty", _pre_rel_len, 0, _pre_rel_len,
+                            0, 0, 0, 0.0, "none",
+                        )
+                        if status_trace is not None:
                             status_trace.append(_trace_entry(
                                 "relevance_filter", ran=False, degraded=False,
-                                reason=str(_rel_stats.get("degraded_reason") or "unavailable"),
-                                count=0,
+                                reason="pool_text_empty", count=0,
                             ))
-                    elif status_trace is not None:
-                        status_trace.append(_trace_entry(
-                            "relevance_filter", ran=False, degraded=False,
-                            reason="pool_text_empty", count=0,
-                        ))
 
         # 5e. (#8487) VALID-TIME SELECTION — prefer the CURRENTLY-VALID version.
         #     Runs at the SAME pre-truncation seam as ``exclude_status`` (#898)

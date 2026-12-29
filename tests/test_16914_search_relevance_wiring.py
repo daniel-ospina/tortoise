@@ -1,7 +1,9 @@
 """Tests for #16914 Option A explicit-search relevance filtering wiring."""
 from __future__ import annotations
 
+import logging
 import os
+import re
 import time
 
 from fastapi.testclient import TestClient
@@ -99,8 +101,18 @@ def test_search_knowledge_filters_only_for_non_blank_hybrid_queries(tmp_path, mo
         sdk.close()
 
 
+def _relevance_log_messages(caplog):
+    return [
+        record.getMessage()
+        for record in caplog.records
+        if record.name == "tortoise.sdk"
+        and record.levelno == logging.INFO
+        and record.getMessage().startswith("relevance_filter ")
+    ]
+
+
 def test_relevance_filter_widens_pool_promotes_hit_rejects_offtopic_and_fails_open(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch, caplog
 ):
     """Direct seam test on _tortoise_fts_query's 5d2 wiring via monkeypatched helpers."""
     monkeypatch.setattr(
@@ -115,12 +127,15 @@ def test_relevance_filter_widens_pool_promotes_hit_rejects_offtopic_and_fails_op
     try:
         # Seed 25 Points: p01..p24 distractors sharing "storage" and p25 as the true target,
         # plus 1 Decision Event sharing "storage".
+        point_ids = []
         for i in range(1, 25):
-            sdk._create_point(
+            point = sdk._create_point(
                 "statement", f"storage distractor note {i:02d} about system architecture"
             )
+            point_ids.append(point["id"] if isinstance(point, dict) else point)
         target = sdk._create_point("statement", "storage target note unique_needle_answer_42")
         target_id = target["id"] if isinstance(target, dict) else target
+        point_ids.append(target_id)
         sdk.create_entity("event", "storage decision candidate", eventKind="decision")
 
         monkeypatch.setenv(seam.SEARCH_RELEVANCE_FILTER_ENV, "1")
@@ -135,7 +150,10 @@ def test_relevance_filter_widens_pool_promotes_hit_rejects_offtopic_and_fails_op
             seen_calls.append((query, list(docs), threshold))
             scores = [2.9 if "unique_needle_answer_42" in d else 0.4 for d in docs]
             kept = [idx for idx, s in enumerate(scores) if s >= threshold]
-            return kept, scores, {"degraded_reason": None, "calls": 1}
+            return kept, scores, {
+                "degraded_reason": None, "calls": 1, "cost_usd": 0.000123,
+                "model": "requested-model", "model_served": "served-model",
+            }
 
         monkeypatch.setattr(seam, "filter_off_topic_docs", fake_filter)
         sdk._tortoise_fts_query("storage", limit=5, _relevance_filter=False)
@@ -146,7 +164,18 @@ def test_relevance_filter_widens_pool_promotes_hit_rejects_offtopic_and_fails_op
         # 2. Default explicit search (_relevance_filter=None, _record_reads=True,
         #    _rerank_candidates=True): widens to 25 and promotes target.
         trace: list[dict] = []
-        hits = sdk._tortoise_fts_query("storage", limit=5, leg_trace=trace)
+        caplog.clear()
+        with caplog.at_level(logging.INFO, logger="tortoise.sdk"):
+            hits = sdk._tortoise_fts_query("storage", limit=5, leg_trace=trace)
+        [message] = _relevance_log_messages(caplog)
+        assert all(secret not in message for secret in [
+            "storage", "unique_needle_answer_42", *seen_calls[0][1], *point_ids,
+        ])
+        assert re.fullmatch(
+            r"relevance_filter ran=True reason=ok candidates=25 scored=25 kept=1 "
+            r"dropped=24 elapsed_ms=\d+ calls=1 cost_usd=0\.000123 model=served-model",
+            message,
+        )
         assert len(seen_calls) == 1
         assert seen_calls[0][2] == 2.0
         assert len(seen_calls[0][1]) == 25
@@ -182,7 +211,18 @@ def test_relevance_filter_widens_pool_promotes_hit_rejects_offtopic_and_fails_op
 
         monkeypatch.setattr(seam, "filter_off_topic_docs", degraded_filter)
         trace_deg: list[dict] = []
-        fallback_hits = sdk._tortoise_fts_query("storage", limit=5, leg_trace=trace_deg)
+        caplog.clear()
+        with caplog.at_level(logging.INFO, logger="tortoise.sdk"):
+            fallback_hits = sdk._tortoise_fts_query("storage", limit=5, leg_trace=trace_deg)
+        [message] = _relevance_log_messages(caplog)
+        assert all(secret not in message for secret in [
+            "storage", "unique_needle_answer_42", *seen_calls[0][1], *point_ids,
+        ])
+        assert re.fullmatch(
+            r"relevance_filter ran=False reason=seam\.unavailable candidates=25 scored=25 "
+            r"kept=25 dropped=0 elapsed_ms=\d+ calls=0 cost_usd=0\.000000 model=unknown",
+            message,
+        )
         assert len(fallback_hits) == 5
         rel_deg = [e for e in trace_deg if e.get("leg") == "relevance_filter"]
         assert rel_deg and rel_deg[0]["ran"] is False and rel_deg[0]["degraded"] is False
@@ -359,7 +399,7 @@ def test_score_relevance_enforces_chunk_deadline(monkeypatch):
 
 
 def test_relevance_filter_tail_truncation_order_by_and_budget_exhausted(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch, caplog
 ):
     monkeypatch.setattr(
         EmbeddingModel, "get", classmethod(lambda cls, *a, **k: None)
@@ -408,7 +448,8 @@ def test_relevance_filter_tail_truncation_order_by_and_budget_exhausted(
         # 3. Exhausted read_stages budget skips filtering (fail-open, 0 calls).
         trace_budget: list[dict] = []
         expired = read_stages.ReadStages(started_at=time.monotonic() - 7.6)
-        with read_stages.request_stages(expired):
+        monkeypatch.setattr(read_stages, "current_stages", lambda: expired)
+        with caplog.at_level(logging.INFO, logger="tortoise.sdk"):
             budget_hits = sdk._tortoise_fts_query(
                 "storage", limit=5, leg_trace=trace_budget, _relevance_filter=True,
             )
@@ -416,6 +457,10 @@ def test_relevance_filter_tail_truncation_order_by_and_budget_exhausted(
         assert called is False
         rel_budget = [e for e in trace_budget if e.get("leg") == "relevance_filter"]
         assert rel_budget and rel_budget[0]["reason"] == "budget_exhausted"
+        assert _relevance_log_messages(caplog) == [
+            "relevance_filter ran=False reason=budget_exhausted candidates=28 scored=0 "
+            "kept=28 dropped=0 elapsed_ms=0 calls=0 cost_usd=0.000000 model=none"
+        ]
     finally:
         sdk.close()
 
