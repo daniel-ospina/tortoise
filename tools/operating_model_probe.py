@@ -402,7 +402,7 @@ def _about_entity_names(item: dict) -> tuple[set[str], list[str]]:
 
 
 def _bound_slot_keys(item: dict, bucket: str,
-                     entity_keys: set[tuple[str, str]] | None = None,
+                     entity_keys: dict[tuple[str, str], set[str]] | None = None,
                      master: dict | None = None,
                      subject_keys: set[tuple[str, str]] | None = None
                      ) -> tuple[set[tuple[str, str]], list[str]]:
@@ -440,7 +440,7 @@ def _bound_slot_keys(item: dict, bucket: str,
 
     keys: set[tuple[str, str]] = set()
     unbound: list[str] = []
-    slots = _cleaned_slots(item, master)
+    slots = _cleaned_slots(item, master, entity_keys)
     for role in ("subject", "object"):
         refs = slots.get(role) or []
         if bucket != "point":
@@ -491,7 +491,8 @@ def _bound_slot_keys(item: dict, bucket: str,
     return keys, unbound
 
 
-def _cleaned_slots(item: dict, master: dict | None = None) -> dict:
+def _cleaned_slots(item: dict, master: dict | None,
+                   entity_keys: dict[tuple[str, str], set[str]] | None) -> dict:
     """The item's ``slots`` as the write path FIRST sees them — ASKED, not copied.
 
     `_clean_slots` is the writer's own deterministic pre-Layer-1 pass: it drops a
@@ -511,7 +512,7 @@ def _cleaned_slots(item: dict, master: dict | None = None) -> dict:
     raw = item.get("slots")
     if not isinstance(raw, dict):
         return {}
-    return _clean_slots(raw, [], "", master) or {}
+    return _clean_slots(raw, [], "", master, entity_keys=entity_keys) or {}
 
 
 def _entity_payload_kind(item: dict) -> str:
@@ -677,7 +678,7 @@ def _payload_items(embed_list: dict, label: str, key: str) -> list[dict]:
 
 
 def _entity_ref_keys(embed_list: dict,
-                     entity_keys: set[tuple[str, str]] | None = None,
+                     entity_keys: dict[tuple[str, str], set[str]] | None = None,
                      master: dict | None = None,
                      subject_names: set[str] | None = None,
                      subject_keys: set[tuple[str, str]] | None = None
@@ -741,7 +742,7 @@ def _unresolved_about_refs(embed_list: dict, entity_names: set[str]) -> list[str
     return sorted(out)
 
 
-def _unbound_slot_refs(embed_list: dict, entity_keys: set[tuple[str, str]],
+def _unbound_slot_refs(embed_list: dict, entity_keys: dict[tuple[str, str], set[str]],
                        master: dict | None = None,
                        subject_names: set[str] | None = None,
                        subject_keys: set[tuple[str, str]] | None = None,
@@ -1453,7 +1454,7 @@ def _is_linked(p: dict, bucket: str = "",
                operators: dict[str, set[str]] | None = None,
                referenced: tuple[set[str], set[tuple[str, str]]] | None = None,
                entity_names: set[str] | None = None,
-               entity_keys: set[tuple[str, str]] | None = None,
+               entity_keys: dict[tuple[str, str], set[str]] | None = None,
                master: dict | None = None,
                subject_names: set[str] | None = None,
                subject_keys: set[tuple[str, str]] | None = None) -> bool:
@@ -1515,7 +1516,7 @@ def _is_linked(p: dict, bucket: str = "",
     if bucket == "point" and about & (names - (subject_names or set())):
         return True
     slot_keys, _unbound = _bound_slot_keys(p, bucket, entity_keys, master, subject_keys)
-    if slot_keys & (entity_keys or set()):
+    if entity_keys and slot_keys & entity_keys.keys():
         return True
     exact = _exact_names(p, bucket)
     if not exact:
@@ -1708,7 +1709,11 @@ def score(rows: list[dict], embed_list: dict, threshold: float, *,
     # stripped) — a case- or whitespace-folding comparison here would credit a
     # reference the write path refuses.
     emitted_names = {n.strip() for n in entity_names if n.strip()}
-    emitted_slot_keys = {_entity_slot_key(e) for e in entity_items} - {("", "")}
+    # Actor recovery also needs the namespace that Layer 1 strips.
+    from tortoise.extractor_v2 import _slot_entity_index
+
+    emitted_slot_keys = _slot_entity_index(
+        (_item_name(e), _entity_payload_kind(e)) for e in entity_items)
     # ⛔ The entities whose kind is a §5 SUBJECT kind. The writer routes their edge
     # through the BINDER (`is_subject_kind` → `subject_entity_names`, `sdk.py`), which
     # reads the point's `slots` — so an `about_entities` entry naming one creates NO

@@ -644,6 +644,33 @@ class TestBindFailClosed:
             params={"p": pid}).result_set
         assert dict(rows) == {e["name"]: 0.9 for e in entities}
 
+    @pytest.mark.parametrize(("emitted", "actor"), [
+        ("pm:issue", "dev:issue"),
+        ("core:workflow", "product-strategy:workflow"),
+    ])
+    def test_cross_pack_actor_is_not_recovered_as_an_object(self, journal_sdk, emitted, actor):
+        """A same-name Object from another pack would turn a Subject refusal
+        into a stored-kind mismatch if recovery compared only bare kinds.
+        """
+        from tortoise.extractor_v2 import execute_embed
+
+        sdk, jpath = journal_sdk
+        entity = {"name": "Retention", "kind": emitted}
+        ref = {"name": entity["name"], "kind": actor, "confidence": 0.9}
+        point = {"content": "Retention passed review.", "pointKind": "statement",
+                 "slots": {"subject": [ref]}}
+        payload = execute_embed({"entities": [entity], "points": [point]}, {},
+                                session_id="cross-pack")["payload"]
+        sdk.create_entity("object", entity["name"], objectKind=emitted)
+        pid = sdk._create_point("statement", point["content"])["id"]
+        _bind(sdk, pid=pid, slots=payload["points"][0]["slots"])
+        _bind(sdk, pid=pid, slots={"object": [ref]})
+        assert [e["reason"] for e in _journal(jpath) if e["type"] == "EntityBindingRefused"] == [
+            "kind_not_subject", "kind_mismatch"]
+        assert _edge(sdk, pid) == []
+        assert not sdk._get_proj().g.query(
+            "MATCH (:Point {id:$p})-[:aboutObject]->(o) RETURN o", params={"p": pid}).result_set
+
     def test_object_slot_binds_about_object_not_subject(self, sdk):
         """(1) Fails if an object slot writes aboutSubject instead of
         aboutObject (the D6 entity-type-agnostic claim). (2) Fixture row:

@@ -538,6 +538,24 @@ def test_the_preexisting_link_paths_still_count():
         assert res["dangling_entity_refs"] == [] and res["unbound_refs"] == [], res
 
 
+@pytest.mark.parametrize(("emitted", "actor", "linked"), [
+    ("pm:issue", "dev:issue", False),
+    ("core:workflow", "product-strategy:workflow", False),
+    ("workflow", "core:workflow", True),
+    ("dev:issue", "dev:issue", True),
+])
+def test_object_actor_requires_a_compatible_emitted_kind(emitted, actor, linked):
+    row = _row(1, "A", "retention is ninety days", "`core:statement`")
+    ref = {"name": "Retention", "kind": actor, "confidence": 0.9}
+    point = {"content": "retention is ninety days", "pointKind": "statement",
+             "slots": {"subject": [ref]}}
+    result = probe.score([row], {"entities": [{"name": "Retention", "kind": emitted}],
+                                 "points": [point]}, 0.45, menu=MENU)
+    assert result["items"][0]["matched"]
+    assert result["items"][0]["linked"] is linked
+    assert bool(result["unbound_refs"]) is not linked
+
+
 def test_a_reference_the_writer_refuses_is_not_connectivity():
     """A reference must be the one the WRITE PATH creates, or it is not an edge.
 

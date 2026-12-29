@@ -4626,6 +4626,9 @@ class TestClassifyStage:
             {"name": "the foreign team", "kind": "acme:team"},
         ], "events": [], "points": [], "operators": [],
             "chain_notes": [], "link_before_create": []}
+        embed["points"] = [{"content": "The retry fix shipped.", "pointKind": "statement",
+                            "slots": {"subject": [{"name": "the retry fix", "kind": "core:workitem",
+                                                   "confidence": 0.9}]}}]
         res = v2.execute_embed(embed, {}, session_id="s1")
         kinds = {e["name"]: e["kind"] for e in res["payload"]["entities"]}
         assert kinds["the retry fix"] == "core:WorkItem"
@@ -4633,10 +4636,7 @@ class TestClassifyStage:
         assert kinds["the foreign team"] == "core:other"
         assert not any("core:workItem" in m for m in res["minted_kinds"])
         # the slot lane agrees: a case variant in a slot resolves the same way
-        slots = v2._clean_slots(
-            {"subject": [{"name": "the retry fix", "kind": "core:workitem",
-                           "confidence": 0.9}]},
-            [], "ctx", master=v2.build_master_list())
+        slots = res["payload"]["points"][0]["slots"]
         assert slots["object"][0]["kind"] == "core:WorkItem"
 
     def test_5202_every_declared_entity_kind_is_admitted_by_the_door(self):
