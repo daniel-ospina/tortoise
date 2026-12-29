@@ -6503,7 +6503,11 @@ class CollisionPreflightTest(unittest.TestCase):
             _git(wt, "add", "seed.txt")
             seed.write_bytes(original)
             self.assertEqual(status(), "MM seed.txt")
-            entry.write_text(f"gitdir: {other}\n")
+            if symlink:
+                entry.unlink()
+                entry.symlink_to(other, target_is_directory=True)
+            else:
+                entry.write_text(f"gitdir: {other}\n")
             self.assertEqual(status(), "")
 
         def status():
@@ -6520,17 +6524,82 @@ class CollisionPreflightTest(unittest.TestCase):
         _git(self.repo, "worktree", "add", "--force", "-q", str(sibling), branch)
         sibling_dir = Path((sibling / ".git").read_text().removeprefix("gitdir: ").strip())
         _git(self.repo, "checkout", "--ignore-other-worktrees", "-q", branch)
-        for other in (clone / ".git", sibling_dir, self.repo / ".git"):
+        for other, symlink in (
+            (clone / ".git", False),
+            (sibling_dir, False),
+            (self.repo / ".git", False),
+            (self.repo / ".git", True),
+        ):
             for late in (False, True):
-                with self.subTest(other=other, during_compare=late):
+                with self.subTest(other=other, symlink=symlink, during_compare=late):
                     try:
                         if not late:
                             redirect(wt)
                         scan(1)
-                        self.assertEqual(entry.read_text(), f"gitdir: {other}\n")
+                        if symlink:
+                            self.assertEqual(entry.readlink(), other)
+                        else:
+                            self.assertEqual(entry.read_text(), f"gitdir: {other}\n")
                     finally:
+                        entry.unlink(missing_ok=True)
                         entry.write_bytes(registration)
                         _git(wt, "restore", "--staged", "seed.txt")
+
+    def test_targeted_merge_pins_status_to_registered_index(self):
+        cp = _tool_module()
+        wt, branch, _, scan = self._targeted_merge_scan()
+        clone = wt.parent / "clone"
+        _git(self.repo, "clone", "-q", "-b", branch, str(self.repo), str(clone))
+        entry = wt / ".git"
+        registration = entry.read_bytes()
+        seed = wt / "seed.txt"
+        original = seed.read_bytes()
+        seed.write_text("staged work")
+        _git(wt, "add", "seed.txt")
+        seed.write_bytes(original)
+        run = cp._run
+
+        def redirect(cmd, cwd, *args, **kwargs):
+            if cwd != str(wt) or "status" not in cmd:
+                return run(cmd, cwd, *args, **kwargs)
+            entry.write_text(f"gitdir: {clone / '.git'}\n")
+            try:
+                return run(cmd, cwd, *args, **kwargs)
+            finally:
+                entry.write_bytes(registration)
+
+        with mock.patch.object(cp, "_run", redirect):
+            scan(1)
+
+    def test_targeted_merge_rechecks_registration_after_reads(self):
+        cp = _tool_module()
+        wt, _, _, scan = self._targeted_merge_scan()
+        entry = wt / ".git"
+        registration = entry.read_bytes()
+        admin = Path(entry.read_text().removeprefix("gitdir: ").strip())
+        replacement = admin.with_name("replacement")
+        run = cp._run
+
+        def change_registration(cmd, cwd, *args, **kwargs):
+            result = run(cmd, cwd, *args, **kwargs)
+            if cwd == str(wt) and trigger in cmd and entry.read_bytes() == registration:
+                if trigger == "status":
+                    entry.unlink()
+                else:
+                    # Still valid for this worktree, but a different admin directory.
+                    admin.rename(replacement)
+                    entry.write_text(f"gitdir: {replacement}\n")
+            return result
+
+        with mock.patch.object(cp, "_run", change_registration):
+            for trigger in ("status", "--verify"):
+                with self.subTest(after=trigger):
+                    try:
+                        scan(1)
+                    finally:
+                        if replacement.exists():
+                            replacement.rename(admin)
+                        entry.write_bytes(registration)
 
     def test_targeted_merge_rechecks_cached_clean_owner(self):
         cp = _tool_module()
@@ -6560,7 +6629,7 @@ class CollisionPreflightTest(unittest.TestCase):
                     out += "extra\n"
                 elif fault == "exit":
                     rc = 1
-            if cwd == str(wt) and cmd[1:] == ["symbolic-ref", "-q", "HEAD"] and fault == "ref":
+            if cwd == str(wt) and cmd[-3:] == ["symbolic-ref", "-q", "HEAD"] and fault == "ref":
                 rc = 1
             return rc, out, err, timeout
 
@@ -6573,14 +6642,15 @@ class CollisionPreflightTest(unittest.TestCase):
         """Keep Git's clean response fixed while the on-disk registration changes."""
         cp = _tool_module()
         stale = cp.StaleHolder("git", str(self.repo), ISSUE, 10, [])
-        replies = [
-            (0, "", "", False),
+        registration = [
             (rc, f"{common}\n" if output is None else output, "", False),
             (0, f"{wt}\n{common}\n{admin}\n", "", False),
         ]
         with (
             mock.patch.object(cp.StaleHolder, "_process_cwds", return_value=([], "")),
-            mock.patch.object(cp, "_run", side_effect=replies),
+            mock.patch.object(
+                cp, "_run", side_effect=[*registration, (0, "", "", False), *registration]
+            ),
         ):
             live, _, unreadable = stale._owner(str(wt))
             return live, unreadable
@@ -6616,7 +6686,16 @@ class CollisionPreflightTest(unittest.TestCase):
         self.assertEqual(self._checkout_owner(wt, common, common), (True, True))
         entry.rmdir()
         entry.symlink_to(common, target_is_directory=True)
-        self.assertEqual(self._checkout_owner(wt, common, common), (False, False))
+        self.assertEqual(self._checkout_owner(wt, common, common), (True, True))
+
+        # The entry may change between resolving its target and checking its type.
+        with mock.patch.object(os.path, "islink", return_value=False):
+            self.assertEqual(self._checkout_owner(wt, common, common), (True, True))
+        entry.unlink()
+        local = wt / "admin"
+        local.mkdir()
+        entry.symlink_to(local, target_is_directory=True)
+        self.assertEqual(self._checkout_owner(wt, local, local), (True, True))
 
     def test_checkout_requires_matching_linked_registration(self):
         wt = self.repo / "linked"
@@ -6628,6 +6707,18 @@ class CollisionPreflightTest(unittest.TestCase):
         backref = admin / "gitdir"
         entry.write_text(f"gitdir: {admin}\n")
         self.assertEqual(self._checkout_owner(wt, common, admin), (True, True))
+        backref.write_bytes(b"bad\x00gitdir")
+        cp = _tool_module()
+        stale = cp.StaleHolder("git", str(self.repo), ISSUE, 10, [])
+        with mock.patch.object(
+            cp,
+            "_run",
+            side_effect=[
+                (0, f"{common}\n", "", False),
+                (0, f"{wt}\n{common}\n{admin}\n", "", False),
+            ],
+        ):
+            self.assertIsNone(stale._registered_checkout(str(wt), str(wt)))
         backref.write_text(os.path.relpath(entry, admin) + "\n")
         self.assertEqual(self._checkout_owner(wt, common, admin), (False, False))
         backref.write_text(f"{wt}/other\n")
@@ -6674,7 +6765,15 @@ class CollisionPreflightTest(unittest.TestCase):
         cp = _tool_module()
         wt, branch, tip, scan = self._targeted_merge_scan()
         label = f"{wt} [refs/heads/{branch}]"
-        hits = scan(0)
+        admin = Path((wt / ".git").read_text().removeprefix("gitdir: ").strip()).resolve()
+        with mock.patch.object(cp, "_run", wraps=cp._run) as runs:
+            hits = scan(0)
+        for call in runs.call_args_list:
+            cmd, cwd = call.args[:2]
+            if cwd == str(wt) and ("status" in cmd or "HEAD" in cmd):
+                self.assertIn(f"--git-dir={admin}", cmd)
+                if "status" in cmd:
+                    self.assertIn(f"--work-tree={wt}", cmd)
         for hit in (
             hits[cp.SURFACE_LOCAL_BRANCHES][f"refs/heads/{branch}"],
             hits[cp.SURFACE_WORKTREES][label],
@@ -10598,14 +10697,14 @@ class CollisionPreflightTest(unittest.TestCase):
 
         The worktree record exists and its directory exists, so the `isdir` guard does not
         apply — and `git status` then fails, which must NOT be read as an empty tree. The
-        fixture breaks the checkout's `.git` pointer, which is a real git failure (rc 128),
-        not a stubbed one.
+        fixture corrupts the index so registration succeeds but Git cannot read status.
         """
         self.gh_fixtures(closed_prs=[])
         branch = f"fix/{ISSUE}-empty-broken-git"
         ref = self.empty_branch(branch)
         wt = self.checked_out_worktree(branch, f"empty-broken-{ISSUE}")
-        (wt / ".git").write_text("gitdir: /nonexistent/gitdir-for-this-test\n")
+        admin = Path((wt / ".git").read_text().removeprefix("gitdir: ").strip())
+        (admin / "index").write_bytes(b"broken")
         rc, out = self.run_tool()
         self.assertNotEqual(rc, 0, out)
         self.assertIn("VERDICT: COLLISION", out)

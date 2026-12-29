@@ -3611,40 +3611,49 @@ class StaleHolder:
                     + (" …" if len(self._census_gaps) > 4 else ""))
         return ""
 
-    def _registered_checkout(self, path: str, real: str) -> bool:
+    def _registered_checkout(self, path: str, real: str) -> str | None:
         # A redirected .git can report a clean index even at the same branch and tip.
         parse = [self.git_bin, "rev-parse", "--path-format=absolute"]
         rc, out, _, _ = _run([*parse, "--git-common-dir"], self.repo, self.timeout)
         common = out.removesuffix("\n")
         if rc != 0 or not common:
-            return False
+            return None
         expected_common = os.path.realpath(common)
         git_entry = os.path.join(path, ".git")
         if not os.path.exists(git_entry):
-            return False
+            return None
         rc, out, _, _ = _run(
             [*parse, "--show-toplevel", "--git-common-dir", "--git-dir"], path, self.timeout
         )
         paths = out.splitlines()
         if rc != 0 or len(paths) != 3 or not all(paths):
-            return False
+            return None
         toplevel, common_dir, git_dir = paths
         if os.path.realpath(toplevel) != real or os.path.realpath(common_dir) != expected_common:
-            return False
+            return None
         real_git_dir = os.path.realpath(git_dir)
         real_git_entry = os.path.realpath(git_entry)
         if real_git_dir == expected_common:
-            return os.path.isdir(git_entry) and real_git_entry == expected_common
+            if (
+                not os.path.islink(git_entry)
+                and os.path.isdir(git_entry)
+                and real_git_entry == expected_common
+                and os.path.dirname(real_git_entry) == real
+            ):
+                return real_git_dir
+            return None
         if not os.path.isfile(git_entry) or os.path.dirname(real_git_dir) != os.path.join(
             expected_common, "worktrees"
         ):
-            return False
+            return None
         try:
             backref = os.fsdecode((Path(real_git_dir) / "gitdir").read_bytes()).removesuffix("\n")
             resolved_backref = os.path.realpath(os.path.join(real_git_dir, backref))
         except (OSError, ValueError):
-            return False
-        return resolved_backref == real_git_entry and os.path.dirname(resolved_backref) == real
+            return None
+        if resolved_backref == real_git_entry and os.path.dirname(resolved_backref) == real:
+            return real_git_dir
+        return None
 
     def _owner(
         self, path: str, *, expected: tuple[str, str] | None = None
@@ -3677,8 +3686,13 @@ class StaleHolder:
                      "keeps working from its new path)")
             self._owners[path] = (True, basis, True)
             return self._owners[path]
+        verified_git_dir = self._registered_checkout(path, real)
+        if verified_git_dir is None:
+            return True, "worktree changed or unreadable (git rev-parse)", True
+        # A temporary .git redirect must not select a different index or HEAD.
+        git = [self.git_bin, f"--git-dir={verified_git_dir}"]
         rc, out, errout, timed_out = _run(
-            [self.git_bin, "status", "--porcelain", "--untracked-files=normal"],
+            [*git, f"--work-tree={real}", "status", "--porcelain", "--untracked-files=normal"],
             path,
             self.timeout,
         )
@@ -3692,17 +3706,17 @@ class StaleHolder:
         if out.strip():
             self._owners[path] = (True, "the worktree has uncommitted work", False)
             return self._owners[path]
-        if not self._registered_checkout(path, real):
-            return True, "worktree changed or unreadable (git rev-parse)", True
         if expected is not None:
             ref, sha = expected
             for args, value in (
                 (["symbolic-ref", "-q", "HEAD"], ref),
                 (["rev-parse", "--verify", "HEAD"], sha),
             ):
-                rc, out, _, _ = _run([self.git_bin, *args], path, self.timeout)
+                rc, out, _, _ = _run([*git, *args], path, self.timeout)
                 if rc != 0 or out.removesuffix("\n") != value:
                     return True, f"worktree changed or unreadable (git {' '.join(args)})", True
+        if self._registered_checkout(path, real) != verified_git_dir:
+            return True, "worktree changed or unreadable (git rev-parse)", True
         self._owners[path] = (False, "no live pi process in the worktree and no "
                                      "uncommitted work in it", False)
         return self._owners[path]
