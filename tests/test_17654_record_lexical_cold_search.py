@@ -930,33 +930,78 @@ def test_event_including_terminal_preserves_exact_on_disconnect(monkeypatch, rpc
     discard.assert_called_once_with(conn)
 
 
-@pytest.mark.parametrize("expanded", [False, True])
-def test_event_refills_full_window_with_shared_legacy_id(monkeypatch, rpc_cursor, expanded):
+@pytest.mark.parametrize(
+    "nodes, expected",
+    [
+        (["old", "same"], [("same", 0.8)]),
+        (["same", "old"], [("same", 0.9)]),
+        (["same"], [("same", 0.9)]),
+        (["old"], []),
+        (["same", "other"], [("same", 0.9)]),
+    ],
+)
+def test_event_filters_physical_nodes_before_deduplicating(rpc_cursor, nodes, expected):
+    _, cursor = rpc_cursor
+
+    def execute(sql, params=()):
+        if "record_lexical_search_event" in sql:
+            cursor.fetchall.return_value = [
+                ("same", score, node) for node, score in zip(nodes, (0.9, 0.8), strict=False)
+            ]
+        else:
+            assert "FROM public.event AS t" in sql
+            terminal = ("same", "old") if "coalesce(t.event_id" in sql else ("old",)
+            cursor.fetchall.return_value = [terminal] if "old" in params[2] else []
+
+    cursor.execute.side_effect = execute
+    assert record_lexical.searcher()("event", "harbor", 2) == expected
+
+
+@pytest.mark.parametrize("expanded, budget", [(False, 10), (True, 10), (False, 3)])
+def test_event_refills_full_window_with_shared_legacy_id(monkeypatch, rpc_cursor, expanded, budget):
     from tortoise import record_vector
 
     _, cursor = rpc_cursor
     monkeypatch.setattr(record_vector, "_FOLDED_CANDIDATE_MIN_WINDOW", 3)
     monkeypatch.setattr(record_vector, "_FOLDED_CANDIDATE_OVERFETCH", 1)
-    pages = []
+    monkeypatch.setattr(record_vector, "_FOLDED_CANDIDATE_MAX_WINDOW", 3)
+    monkeypatch.setattr(record_vector, "_FOLDED_TERMINAL_KEY_BUDGET", budget)
+    rows = [
+        ("same", 0.9, "id1"),
+        ("same", 0.8, "id2"),
+        ("same", 0.7, "id3"),
+        ("same", 0.6, "id4"),
+        ("more", 0.5, "id5"),
+    ]
+
+    # An expanded live sibling can fill the first page's last slot. With
+    # no surviving exact hit, expansion on refill is mandatory.
+    terminal = {"id1", "id2"} if expanded else {"id1", "id2", "id3"}
+    refilling = False
 
     def execute(sql, params=()):
+        nonlocal refilling
         if "SAVEPOINT" in sql:
+            if refilling:
+                raise OSError("optional expansion unavailable")
             return
         if "record_lexical_search_event" in sql:
-            pages.append(params[4])
-            if params[4]:
-                cursor.fetchall.return_value = [("more", 0.5, "id4")]
-            else:
-                batch = [("same", 0.9, "id1"), ("same", 0.8, "id2"), ("live", 0.7, "id3")]
-                cursor.fetchall.return_value = batch[:1] if expanded and params[2] is None else batch
+            refilling = bool(params[4])
+            batch = [row for row in rows if row[0] not in (params[4] or ())]
+            if expanded and params[2] is None:
+                batch = [row for row in batch if row[-1] == "id1"]
+            cursor.fetchall.return_value = batch[: params[3]]
         else:
             assert "FROM public.event AS t" in sql
-            cursor.fetchall.return_value = [("same", "id1")] if "id1" in params[2] else []
+            cursor.fetchall.return_value = [(key,) for key in params[2] if key in terminal]
 
     cursor.execute.side_effect = execute
-    search = record_lexical.searcher()
-    assert search("event", "harbor charter", 2) == [("live", 0.7), ("more", 0.5)]
-    assert pages[-1] == ["same", "live"]
+    if budget == 3:
+        with pytest.raises(record_lexical.RecordTextDeclined):
+            record_lexical.searcher()("event", "harbor charter", 2)
+        return
+    expected = [("same", 0.7 if expanded else 0.6), ("more", 0.5)]
+    assert record_lexical.searcher()("event", "harbor charter", 2) == expected
 
 
 @pytest.mark.parametrize("nominate", [False, True])
