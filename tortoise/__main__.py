@@ -14670,11 +14670,21 @@ def _cmd_sessions_import(args) -> int:
     # Check legacy Pi counts before capping. A 501st turn shifts the
     # entire priced 500-turn window without changing its final length.
     saved_count = getattr(args, "_backlog_turns", None)
-    if (harness == "pi" and not expected and saved_count
-            and (parsed_total != saved_count or parsed_total > MAX_TURNS)):
-        print("The Pi transcript has changed. Review it before importing "
-              "it explicitly.", file=_sys.stderr)
-        return 1
+    if harness == "pi" and not expected and saved_count:
+        # Legacy rows stored the WINDOWED count, so an oversized transcript has
+        # no digest that proves its window is still the one that was priced.
+        # Refusing is the only honest verdict; name the exit that does clear
+        # the entry, because no file state can ever match its count again.
+        if parsed_total > MAX_TURNS:
+            print(f"The Pi transcript is longer than the priced {MAX_TURNS}-turn "
+                  "window and this saved entry has no digest to verify it. Import "
+                  f"it explicitly, then clear the old entry with {_FORGET_HINT}.",
+                  file=_sys.stderr)
+            return 1
+        if parsed_total != saved_count:
+            print("The Pi transcript has changed. Review it before importing "
+                  "it explicitly.", file=_sys.stderr)
+            return 1
     turns, dropped_turns = window_turns(turns)
     if dropped_turns:
         print(
@@ -14806,8 +14816,9 @@ def _cmd_sessions_import(args) -> int:
         pi_dests = [dest]
         digest = content_digest(turns)
         pi_key = capture_backlog.pi_import_key(session_id, dest, digest)
-        # Legacy rows identify the source by its original count. The digest
-        # and price still describe only the window actually uploaded.
+        # Legacy rows identify the source by the count main recorded — the
+        # parsed total, so a grown transcript never retires an offer it cannot
+        # prove. The digest and price describe only the window uploaded.
         pi_source = (file_path.absolute(), parsed_total)
         pi_scope = {"destination": dest, "turn_digest": digest, "import_key": pi_key,
                     "import_source": pi_source}

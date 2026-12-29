@@ -2875,6 +2875,37 @@ def test_pi_legacy_backlog_checks_count_before_windowing(places):
     assert len(posted) == 1
 
 
+def test_pi_legacy_oversized_row_names_its_exit_and_never_claims_the_window(places, capsys):
+    """Main recorded the WINDOWED count, so a legacy row for a >500-turn
+    transcript says 500 while the file parses to more. Without a digest the
+    window cannot be verified: `--process` refuses, its message names the
+    `--forget` exit instead of blaming a changed transcript, and an explicit
+    import of the same file must not retire the offer it cannot prove.
+
+    MUTATION THAT REDS THIS: fall back to the plain "transcript has changed"
+    refusal, which states a change that did not happen and leaves the entry
+    with no named way out.
+    """
+    home, _ = places
+    sid = "legacy-oversized"
+    path = _transcript(home, turns=700)
+    assert backlog.record_not_processed(session_id=sid, harness="pi", file=str(path),
+                                        turns=500, estimate=12, reason="no-provider")
+    urlopen, posted = _posting(lambda p: _extracted_body(sid, 500))
+    with mock.patch("urllib.request.urlopen", urlopen):
+        assert main.main(["sessions", "backlog", "--process"]) == 1
+        assert not posted
+        err = capsys.readouterr().err
+        assert "transcript has changed" not in err
+        assert "sessions backlog --forget" in err
+        assert main.main(["sessions", "import", "--harness", "pi", "--file", str(path),
+                          "--session-id", sid]) == 0
+        assert backlog.summary()["not_processed"][0]["turns"] == 500
+        assert main.main(["sessions", "backlog", "--forget", sid]) == 0
+    assert [len(p["conversation"]) for p in posted] == [500]
+    assert backlog.sessions() == []
+
+
 @pytest.mark.parametrize("grew", [False, True])
 def test_pi_moved_transcript_retry_survives_spool_dedup(places, monkeypatch, grew):
     from urllib.error import URLError
