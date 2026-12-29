@@ -108,6 +108,8 @@ __all__ = [
     "canonical_fold",
     "check_document_fingerprint",
     "claim_write_lock",
+    "claim_write_locks",
+    "claim_write_locks_scoped",
     "compute_extraction_fingerprint",
     "entity_identity_key",
     "record_claim_seed_ids",
@@ -408,17 +410,19 @@ RECORD_CLAIM_SEED_TIMEOUT_MS = 500
 RECORD_CLAIM_SEED_LIMIT = 24
 
 
-def _record_claim_seed_target(sdk: Any) -> tuple[Any, str] | None:
+def _record_claim_seed_target(sdk: Any, *, strict: bool = False) -> tuple[Any, str] | None:
     """Resolve ``(scope, dsn)`` for the record-side claim seed, or ``None``.
 
     ``None`` is the normal embedded/self-host answer (no record configured).
-    Never raises: a broken record config is the graph window's fallback.
+    Validation must distinguish a failed lookup from an unarmed record.
     """
     try:
         from .record_writer import record_dsn
 
         dsn = record_dsn()
     except Exception:  # noqa: BLE001, RUF100 — unarmed/broken config is embedded mode
+        if strict:
+            raise
         return None
     if not dsn:
         return None
@@ -427,6 +431,8 @@ def _record_claim_seed_target(sdk: Any) -> tuple[Any, str] | None:
 
         scope = _resolve_scope(getattr(sdk, "_record_tenant", None))
     except Exception:  # noqa: BLE001, RUF100
+        if strict:
+            raise
         return None
     if scope is None:
         return None
@@ -440,6 +446,7 @@ def record_claim_seed_ids(
     limit: int = RECORD_CLAIM_SEED_LIMIT,
     embedding: Sequence[float] | None = None,
     exclude_ids: Iterable[str] = (),
+    strict: bool = False,
 ) -> list[str]:
     """Seed claim candidate IDs from Postgres FTS + pgvector (RRF fused).
 
@@ -454,11 +461,12 @@ def record_claim_seed_ids(
     sparse+dense hybrid shape used by the repo's retrieval legs. Both legs are
     individually guarded: FTS and vector can each decline or fail without
     losing the other, and an unavailable embedder simply skips the dense leg.
+    Ingest validation uses strict mode so a failed search cannot predict a mint.
     """
     text = str(content or "").strip()
     if not text or int(limit) <= 0:
         return []
-    target = _record_claim_seed_target(sdk)
+    target = _record_claim_seed_target(sdk, strict=True) if strict else _record_claim_seed_target(sdk)
     if target is None:
         return []
     scope, dsn = target
@@ -480,6 +488,8 @@ def record_claim_seed_ids(
                 timeout_ms=RECORD_CLAIM_SEED_TIMEOUT_MS,
             )
         except Exception:  # noqa: BLE001, RUF100 — try the searcher wrapper
+            if strict:
+                raise
             reader = record_lexical.searcher(
                 record_dsn=dsn,
                 carried=carried,
@@ -491,7 +501,8 @@ def record_claim_seed_ids(
             if pid and str(pid) not in excluded
         ])
     except Exception:  # noqa: BLE001, RUF100 — FTS leg is additive, never fatal
-        pass
+        if strict:
+            raise
 
     vec = list(embedding) if embedding else None
     if vec is None:
@@ -514,6 +525,8 @@ def record_claim_seed_ids(
             ):
                 vec = compute_fn(text)
         except Exception:  # noqa: BLE001, RUF100
+            if strict:
+                raise
             vec = None
     if vec:
         try:
@@ -529,6 +542,8 @@ def record_claim_seed_ids(
                     timeout_ms=RECORD_CLAIM_SEED_TIMEOUT_MS,
                 )
             except Exception:  # noqa: BLE001, RUF100 — try the searcher wrapper
+                if strict:
+                    raise
                 vreader = record_vector.searcher(
                     record_dsn=dsn,
                     carried=carried,
@@ -540,7 +555,8 @@ def record_claim_seed_ids(
                 if item and item[0] and str(item[0]) not in excluded
             ])
         except Exception:  # noqa: BLE001, RUF100 — dense leg is additive, never fatal
-            pass
+            if strict:
+                raise
 
     if not ranked:
         return []
@@ -1239,25 +1255,85 @@ _LOCK_STRIPES = 1024
 _LOCKS: list[threading.RLock] = [threading.RLock() for _ in range(_LOCK_STRIPES)]
 
 
+def _claim_stripe(graph_key: str, point_kind: str, identity: str) -> int:
+    """The stripe index for one (kind scope, identity) pair."""
+    # ``address:`` identities name a caller-supplied point id, which is a
+    # graph address independent of point_kind (public.point's key), so two
+    # writers on the same id under different kinds share a stripe.
+    scope = "" if identity.startswith("address:") else point_kind
+    return hash(f"{graph_key}\x00{scope}\x00{identity}") % _LOCK_STRIPES
+
+
+@contextlib.contextmanager
+def claim_write_locks_scoped(
+        graph_key: str = "",
+        scopes: Iterable[tuple[str, Iterable[str]]] = ()) -> Iterator[None]:
+    """Acquire several (point_kind, identities) scopes in ONE sorted set.
+
+    Multiple separate ``claim_write_locks`` calls share the ``_LOCKS`` stripe
+    namespace and each sorts only its own subset, so a writer acquiring an
+    address scope then a kind scope can cycle with a writer acquiring the same
+    stripes in the opposite group order. Collecting every scope's stripes into
+    one globally sorted acquisition keeps the no-deadlock property across
+    scopes (#17646 review P1).
+    """
+    entries = [(kind, list(ids) or [""])
+               for kind, ids in scopes] or [("", [""])]
+    stripes = sorted({
+        _claim_stripe(graph_key, kind, identity)
+        for kind, ids in entries
+        for identity in ids
+    })
+    for idx in stripes:
+        _LOCKS[idx].acquire()
+    try:
+        yield
+    finally:
+        for idx in reversed(stripes):
+            _LOCKS[idx].release()
+
+
+@contextlib.contextmanager
+def claim_write_locks(graph_key: str = "", point_kind: str = "",
+                      identities: Iterable[str] = ()) -> Iterator[None]:
+    """Serialize the check-then-create window for EVERY identity of one claim.
+
+    #9879 is the defect this closes: two writers resolving the same claim
+    concurrently both miss, both create, and the graph holds two Points for one
+    fact. A write carries up to three identities that can collide — its content
+    hash (always), its caller key, and a caller-supplied id — and two writers
+    naming DIFFERENT identities can still resolve to the SAME Point (a key write
+    and a content write of the same claim). Locking only one of them left that
+    cross-identity pair unserialised (measured: 8/8 rounds minted two Points with
+    an explicit key on writer A and a plain content write on writer B), which is
+    why this helper acquires the stripe of EVERY identity in a deterministic
+    order. The order is sorted by the stripe index so two writers sharing any
+    stripe can never deadlock on each other.
+
+    ⛔ Process-local, stated rather than overstated: this serialises the writers
+    in THIS process. Across processes the backstop is the store's own transaction
+    boundary — on the Postgres record lane ``sdk._create_point`` additionally
+    takes session-level Postgres advisory locks for the same identities and
+    resolves the dedup hit from the record before minting; an embedded
+    deployment is single-process by construction (``_LOCKS`` is module-global).
+    A distributed lock is not claimed for arbitrary third-party stores.
+    """
+    with claim_write_locks_scoped(graph_key, [(point_kind, identities)]):
+        yield
+
+
 @contextlib.contextmanager
 def claim_write_lock(graph_key: str = "", point_kind: str = "",
                      identity: str = "") -> Iterator[None]:
     """Serialize the check-then-create window for ONE claim identity.
 
-    #9879 is the defect this closes: two writers resolving the same claim
-    concurrently both miss, both create, and the graph holds two Points for one
-    fact. The lock is striped (1024 ``RLock``s) so unrelated claims never
-    contend, and it is keyed on ``(graph, kind, identity)`` so two graphs in one
-    process cannot block each other.
-
-    ⛔ Process-local, stated rather than overstated: this serialises the writers
-    in THIS process. Across processes the backstop is the identity itself (a
-    content-addressed id makes the duplicate impossible to create) and the
-    caller's idempotent ``MERGE``; a distributed lock is not claimed here.
+    Thin single-identity wrapper over :func:`claim_write_locks`, kept as the
+    exported primitive every existing caller and test names. The multi-identity
+    door ``sdk._create_point`` uses ``claim_write_locks`` so a key/content or
+    id/content collision shares a stripe; ``address:`` identities are
+    kind-independent because a caller-named id is a graph address.
     """
-    key = f"{graph_key}\x00{point_kind}\x00{identity}"
-    stripe = _LOCKS[hash(key) % _LOCK_STRIPES]
-    with stripe:
+    with claim_write_locks(graph_key, point_kind, (identity,)):
         yield
 
 

@@ -128,6 +128,7 @@ from tortoise.entity_identity import (  # #3590: identity is a minted id, a name
     AmbiguousEntityName,  # #9876: the create's route-then-refuse, mapped to 422 here
     attachment_target_ids,  # #12244: the merge collapse, for the about-anchor
     name_key_space_same_entity,  # #12120: the writer's key space, for node-returning reads
+    name_space_row_ok,
     refuse_ambiguous_create,  # the READ-ONLY pre-flight twin of that refusal
     resolve_fold_name,  # #3590 fold-side name resolution
 )
@@ -3644,12 +3645,35 @@ def _memory_consolidation_sweep_pass() -> dict:
 
 
 async def _memory_consolidation_sweep_loop(interval: float) -> None:
-    """Periodic trigger for the decoupled memory consolidation worker (#15903).
+    """Durable due-state trigger for the decoupled consolidation worker (#17643).
 
-    Sleeps first so startup never blocks on a fleet-wide pass; each pass runs
-    off the event loop through the daemon worker and is guarded so one raising
-    pass cannot end the ``while True``.
+    Hosted mode (Supabase control plane) checks durable schedule state
+    immediately at startup and then periodically — the old sleep-first loop
+    never reached its first pass between deploys (#16956 comment 8077339370).
+    This hosted scheduler is observation-only: no env value (including the old
+    ``TORTOISE_MEMORY_CONSOLIDATION_MODE=applied``) can enable publication.
+    It runs on its own named daemon worker so one stuck observation cannot
+    block shared boot maintenance (``tortoise-boot-sweep``). The historical
+    sleep-first loop is kept unchanged for non-hosted/embedded mode (no
+    control plane).
     """
+    from tortoise.supabase_control import is_supabase_enabled as _sched_enabled
+
+    if _sched_enabled():
+        from tortoise.consolidation_scheduler import run_due_sweep, sweep_loop
+
+        async def _step() -> None:
+            await _guarded_step(
+                "memory consolidation sweep",
+                functools.partial(
+                    run_on_daemon_worker,
+                    run_due_sweep,
+                    name="tortoise-memory-consolidation-sweep",
+                ),
+            )
+
+        await sweep_loop(interval, run_pass=_step)
+        return
     while True:
         await asyncio.sleep(interval)
         await _guarded_step(
@@ -8030,7 +8054,9 @@ async def _lifespan(app):
             from tortoise.memory_consolidation import sweep_interval_s as _mc_interval_s
 
             _mc_interval = _mc_interval_s()
-            _logger.info("memory consolidation sweep armed: interval=%ss", _mc_interval)
+            _logger.info(
+                "memory consolidation sweep armed: window=%ss mode=observation",
+                _mc_interval)
             app.state._memory_consolidation_sweep_task = \
                 asyncio.get_event_loop().create_task(
                     _memory_consolidation_sweep_loop(_mc_interval))
@@ -12152,24 +12178,12 @@ def _get_internal_key() -> str:
 _audit_logger = AuditLogger(dsn=os.environ.get("TORTOISE_AUDIT_DSN"))
 
 
-async def _async_audit(
+def _audit_request_meta(
     request: Request,
-    org_id: str,
-    operation: str,
-    *,
-    resource_type: str | None = None,
-    resource_id: str | None = None,
-    actor_user_id: str | None = None,
+    actor_user_id: str | None,
     detail: dict | None = None,
-) -> None:
-    """Async-safe audit event writer. Offloads sync psycopg2 to thread pool.
-
-    actor_user_id records the JWT-session user for session-plane operations
-    (owner export/delete, #302; org_claim #1082) — key-plane paths leave it
-    None (the key creator is not the caller). ``detail`` is a free-form JSONB
-    payload (audit_events.detail, 20260813000004) — org_claim stores
-    provider/email/user_id.
-    """
+) -> tuple[str | None, str | None, dict | None]:
+    """Extract client IP, User-Agent, and server-stamped ``recorded_by``."""
     # #1081 review P2-1: the durable sweeper queries audit_events by
     # ip_address — record the REAL client IP (state.client_ip set by
     # ClientIPMiddleware), never the Fly proxy IP (request.client.host).
@@ -12199,6 +12213,29 @@ async def _async_audit(
     if _rec_ctx is not None:
         detail = dict(detail or {})
         detail["recorded_by"] = _rec_ctx.to_dict()
+    return ip, ua, detail
+
+
+async def _async_audit(
+    request: Request,
+    org_id: str,
+    operation: str,
+    *,
+    resource_type: str | None = None,
+    resource_id: str | None = None,
+    actor_user_id: str | None = None,
+    detail: dict | None = None,
+    event_id: str | None = None,
+) -> None:
+    """Async-safe audit event writer. Offloads sync psycopg2 to thread pool.
+
+    actor_user_id records the JWT-session user for session-plane operations
+    (owner export/delete, #302; org_claim #1082) — key-plane paths leave it
+    None (the key creator is not the caller). ``detail`` is a free-form JSONB
+    payload (audit_events.detail, 20260813000004) — org_claim stores
+    provider/email/user_id.
+    """
+    ip, ua, detail = _audit_request_meta(request, actor_user_id, detail)
     fields = dict(
         org_id=org_id,
         actor_user_id=actor_user_id,
@@ -12209,6 +12246,8 @@ async def _async_audit(
         user_agent=ua,
         detail=detail,
     )
+    if event_id is not None:
+        fields["event_id"] = event_id
     if operation == "team_export" and _bounded_rest_read.get():
         await _read_offload(
             functools.partial(_audit_logger.append, **fields),
@@ -15409,7 +15448,10 @@ async def _get_current_org_registry(request: Request, token: str) -> dict:
         raise
     except QuotaCheckError as e:
         _raise_auth_quota_check_failed(e)
-    except Exception:
+    except Exception as exc:
+        from tortoise.agent_permissions import IncompletePaginationError
+        if isinstance(exc, IncompletePaginationError):
+            raise _control_plane_unavailable() from None
         raise HTTPException(status_code=500, detail="Auth error")  # noqa: B904
 
 
@@ -15525,7 +15567,10 @@ async def _get_current_org_supabase(request: Request, token: str) -> dict:
         raise
     except QuotaCheckError as e:
         _raise_auth_quota_check_failed(e)
-    except Exception:
+    except Exception as exc:
+        from tortoise.agent_permissions import IncompletePaginationError
+        if isinstance(exc, IncompletePaginationError):
+            raise _control_plane_unavailable() from None
         raise HTTPException(status_code=500, detail="Auth error")  # noqa: B904
 
 
@@ -16639,7 +16684,11 @@ def _data_sdk(org: dict) -> TortoiseSDK:
     _bind_actor_context(org)
     _bind_http_ep_visibility(org)
     org_id = org["org_id"]
-    from tortoise.key_permissions import can_read_graph, can_write_graph
+    from tortoise.key_permissions import (
+        can_delete_graph,
+        can_read_graph,
+        can_write_graph,
+    )
     policy = _effective_policy_for_org(org)
     gid = org.get("graph_id")
     target_id = gid
@@ -16649,19 +16698,21 @@ def _data_sdk(org: dict) -> TortoiseSDK:
         target_id = gid or _policy_data_target_id(org)
         if target_id is not None:
             if not (can_read_graph(policy, target_id)
-                    or can_write_graph(policy, target_id)):
+                    or can_write_graph(policy, target_id)
+                    or can_delete_graph(policy, target_id)):
                 raise HTTPException(
                     status_code=403,
                     detail={"error_code": "GRAPH_SCOPE_DENIED",
                             "message": ("This credential's graph policy does not "
                                         "grant access to the targeted graph.")})
         elif (getattr(policy, "read_mode", "none") != "all"
-              and getattr(policy, "write_mode", "none") != "all"):
+              and getattr(policy, "write_mode", "none") != "all"
+              and getattr(policy, "delete_mode", None) != "all"):
             raise HTTPException(
                 status_code=403,
                 detail={"error_code": "GRAPH_SCOPE_DENIED",
                         "message": ("This credential's graph policy has no "
-                                    "resolvable read or write target.")})
+                                    "resolvable read, write, or delete target.")})
     if gid:
         # The graph-bound branch of `_data_graph_name` — the ONE owner of the
         # name this request opens. The #3129/#3365 admission gate keys on the
@@ -17109,16 +17160,20 @@ def _require_scope_checked(org: dict, scope: str, surface: str, *,
                     detail={"error_code": "INSUFFICIENT_SCOPE",
                             "message": f"Key lacks {scope} scope for {surface}."})
     else:
-        _effective_scope = (
-            "graphs:write" if scope == "graphs:delete_content" else scope)
         if not (org.get("legacy_full_access") or org.get("key_id") is None):
             have = set(org.get("scopes") or [])
-            # Read op: graphs:read OR graphs:write (write implies read). Write op:
-            # graphs:write only (read never satisfies a write). A legacy
-            # graphs:write key keeps its historical delete permission.
-            if not (_effective_scope in have
-                    or (_effective_scope == "graphs:read"
-                        and "graphs:write" in have)):
+            # Read op: graphs:read OR graphs:write (write implies read).
+            # Write op: graphs:write only (read never satisfies a write).
+            # Delete op: graphs:delete_content OR graphs:write (legacy
+            # graphs:write keys keep their historical delete permission).
+            if scope == "graphs:delete_content":
+                _allowed = ("graphs:delete_content" in have
+                            or "graphs:write" in have)
+            elif scope == "graphs:read":
+                _allowed = "graphs:read" in have or "graphs:write" in have
+            else:
+                _allowed = scope in have
+            if not _allowed:
                 raise HTTPException(
                     status_code=403,
                     detail={"error_code": "INSUFFICIENT_SCOPE",
@@ -17160,7 +17215,11 @@ def _bind_agent_spaces(org: dict, target: str | None, action: str | None) -> Non
 def _check_policy_scope_target(org: dict, scope: str, surface: str, *,
                                raw_scope: str | None = None) -> None:
     """#17317 target-level policy check used by `_require_scope`."""
-    from tortoise.key_permissions import can_read_graph, can_write_graph
+    from tortoise.key_permissions import (
+        can_delete_graph,
+        can_read_graph,
+        can_write_graph,
+    )
     if (raw_scope == "graphs:delete_content" or scope == "graphs:delete_content"):
         # The consent matrix's Delete column is independent of Write, so an
         # agent holding `delete` without `write` must still pass the delete
@@ -17168,6 +17227,20 @@ def _check_policy_scope_target(org: dict, scope: str, surface: str, *,
         # validated the action capability and the per-graph delete grant.
         if (org.get("agent_scoped")
                 and "delete" in set(org.get("agent_capabilities") or ())):
+            return
+        policy = _effective_policy_for_org(org)
+        if getattr(policy, "delete_mode", None) is not None:
+            if policy.delete_mode == "all":
+                return
+            if policy.delete_mode == "none":
+                raise _scope_denied(
+                    surface, "graphs:delete_content",
+                    f"Deletes are disabled for this credential on {surface}.")
+            target = _policy_data_target_id(org)
+            if target is not None and not can_delete_graph(policy, target):
+                raise _scope_denied(
+                    surface, "graphs:delete_content",
+                    f"This credential cannot delete the graph targeted by {surface}.")
             return
         scope = "graphs:write"
     policy = _effective_policy_for_org(org)
@@ -17283,9 +17356,9 @@ async def get_current_org_gated(request: Request) -> dict:
     auth = request.headers.get("Authorization", "")
     if auth.startswith("Bearer ") and not auth[7:].startswith("eyJ"):
         org = await get_current_org(request)
+        from tortoise.agent_permissions import DATA_ACTION_API_SCOPES
         if org.get("delegation_depth") == 0 and not (
-                {"graphs:read", "graphs:write"}
-                & set(org.get("scopes") or [])):
+                DATA_ACTION_API_SCOPES & set(org.get("scopes") or [])):
             # C5: deleg=0 keys WITHOUT a data scope stay dormant on data
             # surfaces (a team:manage/keys:manage-only child has no graph
             # data to exercise; escalation scopes never land on children —
@@ -17481,9 +17554,10 @@ async def get_current_org_session(request: Request, gate_key_login: bool = True)
         # gate is NOT redundant — /v1/session/login is in SKIP_AUTH and
         # resolves the body token itself, so this dependency never runs on
         # that path; removing the exchange's inline gate would reopen P1-2.)
+        from tortoise.agent_permissions import DATA_ACTION_API_SCOPES
         if org.get("delegation_depth") == 0 and (
                 gate_key_login
-                or not ({"graphs:read", "graphs:write"}
+                or not (DATA_ACTION_API_SCOPES
                         & set(org.get("scopes") or []))):
             _reject_minted_delegated_key(
                 org, "team management" if gate_key_login
@@ -28669,6 +28743,10 @@ async def send_onboarding_offer_email_endpoint(request: Request):
 # scopes — only graph-data scopes pass the ∩ filter. The DB CHECK
 # (chk_minted_key_no_escalation) is the backstop.
 _MINTABLE_SCOPES = ("graphs:read", "graphs:write")
+# Rotation preserves independent content-delete on delegated children (which
+# `chk_minted_key_no_escalation` allows, and `_assert_child_within_issuer`
+# bounds to the rotating caller's delete ceiling).
+_ROTATABLE_CHILD_SCOPES = (*_MINTABLE_SCOPES, "graphs:delete_content")
 
 # C3 (#2112): the FULL allowlist an OWNER-class mint may request (§5.4 —
 # scopes, all-off default). Write-implies-read is a resolve-time
@@ -30098,10 +30176,11 @@ async def rotate_api_key(key_id: str, request: Request, response: Response,
         caller_key_id = row.get("created_by_key_id")
     else:
         # A scoped deleg-NULL caller can only ever mint deleg=0 children; the
-        # replacement is exactly that, with the target's scopes ∩ the child
-        # policy (strictly ≤ what this caller could already mint).
+        # replacement is exactly that, with the target's non-escalation data
+        # scopes preserved (including independent `graphs:delete_content`) and
+        # verified against the caller's policy by `_assert_child_within_issuer`.
         final_scopes = [s for s in target_scopes
-                        if s in _MINTABLE_SCOPES] or ["graphs:read"]
+                        if s in _ROTATABLE_CHILD_SCOPES] or ["graphs:read"]
         delegation_depth = 0
         # #8694 (revoke cascade) — a SELF-rotate must NOT hang the replacement
         # off the credential it replaces. `org["key_id"]` is the caller's own
@@ -37498,9 +37577,17 @@ def _execute_commit_writes(
             # below is kept because `link_entity` cannot address an id-less row
             # (it MERGEs on `{id:…}`) or carry a non-string one through the
             # journal (#15457).
-            _holders = [(_r[0] if _r else None) for _r in proj.g.query(
-                f"MATCH (o:Object) WHERE {_space} RETURN o.id",
-                params=_space_params).result_set]
+            _holder_rows = proj.g.query(
+                f"MATCH (o:Object) WHERE {_space} "
+                "RETURN o.id, o.name, o.canonical_name, o.aliases",
+                params=_space_params).result_set
+            _holders = [
+                (_r[0] if _r else None) for _r in _holder_rows or ()
+                if _r and name_space_row_ok(
+                    _r[1] if len(_r) > 1 else None,
+                    _r[2] if len(_r) > 2 else None,
+                    _r[3] if len(_r) > 3 else None,
+                    str(name))]
             # ⛔ An ID-LESS row has no `id` at all; a row whose `id` is present
             # but NOT a string is a different shape: `link_entity`/the id arm
             # address ids as strings, so the collapse answers with the string
@@ -37590,14 +37677,30 @@ def _execute_commit_writes(
             if _idless:
                 # An id-less name stub (minted by the capture wiring
                 # `MERGE (o:Object {name:$name})`) has no id to attach by, so it
-                # keeps main's name-based MERGE over the SAME widened space.
-                proj.g.query(
-                    f"MATCH (p:Point {{id:$pid}}), (o:Object) "
-                    f"WHERE {_space} "
+                # keeps main's name-based MERGE over the SAME widened space —
+                # filtered with `name_space_row_ok` (#17487): the widened space
+                # carries the pre-#17487 fold arm, and a legacy stale
+                # `canonical_name` (`C++` stored as `c`, asked for as `C`) must
+                # not take this point's edge.
+                _idless_rows = proj.g.query(
+                    f"MATCH (o:Object) WHERE {_space} "
                     "AND (o.id IS NULL OR o.id = '') "
-                    "MERGE (p)-[:aboutObject]->(o)",
-                    params={"pid": pid, **_space_params},
-                )
+                    "RETURN ID(o), o.name, o.canonical_name, o.aliases",
+                    params=_space_params).result_set
+                _idless_nids = [
+                    _row[0] for _row in _idless_rows or ()
+                    if _row and name_space_row_ok(
+                        _row[1] if len(_row) > 1 else None,
+                        _row[2] if len(_row) > 2 else None,
+                        _row[3] if len(_row) > 3 else None,
+                        str(name))]
+                if _idless_nids:
+                    proj.g.query(
+                        "MATCH (p:Point {id:$pid}), (o:Object) "
+                        "WHERE ID(o) IN $nids "
+                        "MERGE (p)-[:aboutObject]->(o)",
+                        params={"pid": pid, "nids": _idless_nids},
+                    )
         # #1370: write-time, confidence-gated, fail-closed subject binding —
         # the SAME shared driver the local capture seam calls. Only for a
         # point this commit actually WROTE, and only against the id the write
@@ -49639,12 +49742,15 @@ def _export_portable_payload_sync(
             with suppress(Exception):
                 sdk.close()
 
+    from tortoise.ep_visibility import resolve_visible_ids
+
     return serialize_export(
         snapshot,
         fmt=fmt,
         live_only=live_only,
         exclude_episodic=exclude_episodic,
         redact=True,
+        visible_ids=resolve_visible_ids(),
     )
 
 
@@ -55997,14 +56103,25 @@ async def volunteer_context(
         _volunteer_worker = _monitoring.daemon_worker(
             "tortoise-volunteer", workers=8, max_backlog=32)
 
+        _vol_ceiling_s = SLO_MS * 8 / 1000.0
+
         def _run_volunteer():
-            return sdk._volunteer_context(
-                window,
-                body.session_id, body.prior_context,
-                body.min_confidence, body.max_pointers, body.why,
-                body.delivered_ids, body.turn_index,
-                body.session_start_injected, body.turn_policy,
-            )
+            from tortoise.volunteer import pipeline_deadline_scope
+
+            # Leave a small margin under the route ceiling so the synchronous
+            # pipeline stops between stages and releases this bounded worker,
+            # instead of continuing past the await timeout (which cannot
+            # cancel a thread) and saturating the 8-worker pool.
+            _remaining_s = max(
+                0.0, _vol_ceiling_s - 0.2 - (_time.monotonic() - t0))
+            with pipeline_deadline_scope(_remaining_s):
+                return sdk._volunteer_context(
+                    window,
+                    body.session_id, body.prior_context,
+                    body.min_confidence, body.max_pointers, body.why,
+                    body.delivered_ids, body.turn_index,
+                    body.session_start_injected, body.turn_policy,
+                )
 
         result = await asyncio.wait_for(
             asyncio.wrap_future(
@@ -71563,8 +71680,13 @@ def _my_agents_control_plane():
 
 
 def _patch_connected_agent_sync(cp, user_id: str, agent_id: str,
-                                body: dict) -> tuple[str, object]:
+                                body: dict, *,
+                                audit_meta: dict | None = None) -> tuple[str, object]:
     from tortoise import agent_permissions as ap
+    from tortoise.ids import ulid
+    from tortoise.team_permissions import ROLE_BUNDLES
+    from tortoise.team_permissions import Permission as _Perm
+
     allowed = {"capabilities", "actions", "graph_scope", "status"}
     unknown = set(body) - allowed
     if unknown:
@@ -71596,9 +71718,8 @@ def _patch_connected_agent_sync(cp, user_id: str, agent_id: str,
         if new_caps - user_actions:
             return "forbidden", "Requested capabilities exceed your current access."
     else:
-        # Omitted capabilities keep the stored ceiling but clamp it to the
-        # human's CURRENT rights, so a status/graph edit after a role downgrade
-        # still works (the effective intersection already protects access).
+        # Omitted capabilities keep the stored ceiling clamped to the human's
+        # CURRENT rights inside the locked transaction.
         new_caps = set(current_caps) & user_actions
     key_row = None
     bound_gid = None
@@ -71606,7 +71727,7 @@ def _patch_connected_agent_sync(cp, user_id: str, agent_id: str,
     if agent["kind"] == "api_key":
         krows = cp.query(
             "api_keys",
-            select=["graph_id", "scopes", "delegation_depth",
+            select=["graph_id", "scopes", "created_via", "delegation_depth",
                     "read_scope_mode", "read_graph_ids"],
             filters=[("id", "eq", agent.get("key_id")),
                      ("org_id", "eq", org_id)])
@@ -71621,9 +71742,6 @@ def _patch_connected_agent_sync(cp, user_id: str, agent_id: str,
                 return "forbidden", (
                     "Requested capabilities exceed this API key's scope ceiling.")
         else:
-            # A status/graph-only PATCH keeps the stored caps but clamps them
-            # to the key row's CURRENT ceiling, so an admin scope shrink does
-            # not make pausing/editing the agent fail with a 403.
             new_caps &= set(key_actions)
         bound_gid = key_row.get("graph_id")
         if not isinstance(bound_gid, str) or not bound_gid or bound_gid == "default":
@@ -71638,26 +71756,11 @@ def _patch_connected_agent_sync(cp, user_id: str, agent_id: str,
             },
             key_actions,
         )
-    _oauth_live_rows: list[tuple[str, dict]] = []
-    if agent["kind"] == "oauth":
-        _now = datetime.now(UTC)
-        for _tbl in ("oauth_access_tokens", "oauth_refresh_tokens"):
-            _rows = ap._safe_query_all(
-                cp, _tbl, select=["id", "scope", "expires_at", "revoked_at"],
-                filters=[("user_id", "eq", user_id),
-                         ("org_id", "eq", org_id),
-                         ("client_id", "eq", agent.get("client_id")),
-                         ("revoked_at", "is", None)])
-            for _r in _rows:
-                if ap._row_is_live(_r, _now):
-                    _oauth_live_rows.append((_tbl, _r))
-        if req_caps is None and _oauth_live_rows:
-            _live_union: set[str] = set()
-            for _, _tsr in _oauth_live_rows:
-                _live_union |= set(ap.actions_from_oauth_scope(
-                    _tsr.get("scope")))
-            new_caps &= _live_union
-    if "graph_scope" in body:
+    initial_graph_scope = ap.normalize_graph_scope(agent.get("graph_scope"))
+    explicit_scope = "graph_scope" in body
+    clamp_explicit_scope = False
+    required_graph_actions: list[str] | None = None
+    if explicit_scope:
         if body["graph_scope"] is None:
             return "bad_request", "graph_scope must be an object, not null"
         try:
@@ -71677,6 +71780,7 @@ def _patch_connected_agent_sync(cp, user_id: str, agent_id: str,
                 return "bad_request", (
                     "This API key is bound to a single graph; graph_scope "
                     "must be selected within that graph.")
+            clamp_explicit_scope = True
             # Never implicitly grant restricted graphs: snapshot mode=all to
             # the user's accessible non-restricted graphs.
             new_scope = {
@@ -71689,6 +71793,15 @@ def _patch_connected_agent_sync(cp, user_id: str, agent_id: str,
                     and any(a in new_caps for a in ap.ACTIONS)
                 },
             }
+        else:
+            # Preserve every action explicitly requested in the caller's matrix
+            # BEFORE any `scope_equivalent_to_all` collapse to `mode="all"`, so
+            # the locked transaction still rejects a stale matrix edit if a
+            # concurrent PATCH narrowed the agent's capabilities first.
+            required_graph_actions = [
+                a for a in ap.ACTIONS
+                if a in ap.graph_scope_actions(new_scope)
+            ]
         if new_scope["mode"] == "selected":
             for gid, acts in new_scope["graphs"].items():
                 if gid not in org_graphs:
@@ -71723,153 +71836,179 @@ def _patch_connected_agent_sync(cp, user_id: str, agent_id: str,
             # scope; store it as mode "all" so org-level surfaces stay open.
             new_scope = {"mode": "all"}
     else:
-        new_scope = ap.normalize_graph_scope(agent.get("graph_scope"))
-    if new_scope["mode"] == "selected":
-        clamped: dict[str, list[str]] = {}
-        for gid, acts in new_scope["graphs"].items():
-            kept = [a for a in ap.ACTIONS if a in new_caps and a in acts]
-            if kept:
-                clamped[gid] = kept
-        new_scope = ap.apply_space_ceiling(
-            {"mode": "selected", "graphs": clamped}, None, new_scope.get("spaces"))
+        # Initial fallback only when inserting a brand-new agent_grants row;
+        # when a row already exists, patch_connected_agent_grant preserves and
+        # clamps the LOCKED row's graph_scope inside the transaction.
+        new_scope = initial_graph_scope
+
+    _role = caps_info.get("role")
+    _bundle = ROLE_BUNDLES.get(
+        _role.strip().lower() if isinstance(_role, str) else "",
+        frozenset())
+    allow_extra_key_scopes = bool(
+        _Perm.TEAM_SETTINGS in _bundle and _Perm.KEYS_MINT_TEAM in _bundle)
     new_status = status_req or agent.get("status") or "active"
+    now_stamp = ap._utcnow()
+    audit_id = ulid()
+    audit_detail_base: dict = {"agent_id": agent_id, "kind": agent["kind"]}
+    if audit_meta and audit_meta.get("recorded_by") is not None:
+        audit_detail_base["recorded_by"] = audit_meta["recorded_by"]
+    audit_payload = {
+        "id": audit_id,
+        "actor_user_id": user_id,
+        "operation": "agent_scope_update",
+        "resource_type": "agent",
+        "resource_id": agent_id,
+        "ip_address": (audit_meta or {}).get("ip_address"),
+        "user_agent": (audit_meta or {}).get("user_agent"),
+        "detail": audit_detail_base,
+    }
+    rpc_body: dict = {
+        "p_agent_id": agent_id,
+        "p_org_id": org_id,
+        "p_user_id": user_id,
+        "p_credential_kind": agent["kind"],
+        "p_client_id": agent.get("client_id") if agent["kind"] == "oauth" else None,
+        "p_key_id": agent.get("key_id") if agent["kind"] == "api_key" else None,
+        "p_label": agent.get("label") or "",
+        "p_capabilities": list(ap.normalize_actions(new_caps)),
+        "p_graph_scope": new_scope,
+        "p_status": new_status,
+        "p_now": now_stamp,
+        "p_update_capabilities": req_caps is not None,
+        "p_update_graph_scope": explicit_scope,
+        "p_update_status": status_req is not None,
+        "p_clamp_explicit_scope": clamp_explicit_scope,
+        "p_user_actions": list(ap.normalize_actions(user_actions)),
+        "p_allow_extra_key_scopes": allow_extra_key_scopes,
+        "p_revoke_credential": False,
+        "p_audit_event": audit_payload,
+        "p_required_graph_actions": required_graph_actions,
+        "p_initial_graph_scope": initial_graph_scope,
+    }
+
+    # Single-transaction PostgreSQL RPC (migration 20261229040000): locks
+    # agent_grants + credentials, validates & clamps omitted fields against the
+    # LOCKED rows, and commits grant + credentials + audit_events atomically.
+    try:
+        saved_grant = cp.rpc(
+            "patch_connected_agent_grant", rpc_body, representation=True)
+    except Exception as exc:
+        msg = str(exc)
+        if "agent_grant_revoked" in msg:
+            return "not_found", None
+        if "api_key_scope_exceeded" in msg:
+            return "forbidden", (
+                "Requested capabilities exceed this API key's scope ceiling.")
+        if "user_capabilities_exceeded" in msg:
+            return "forbidden", "Requested capabilities exceed your current access."
+        if "graph_actions_exceed_capabilities" in msg:
+            return "bad_request", "Graph actions exceed the agent capability ceiling."
+        raise
+    if not isinstance(saved_grant, dict):
+        raise RuntimeError(
+            "patch_connected_agent_grant RPC returned unexpected payload"
+        )
     if agent["kind"] == "oauth":
-        saved_grant = ap.upsert_agent_grant(
-            cp, agent_id=agent_id, org_id=org_id, user_id=user_id,
-            credential_kind="oauth", client_id=agent.get("client_id"),
-            capabilities=new_caps, graph_scope=new_scope,
-            label=agent.get("label") or "", status=new_status)
-        for _tbl, _row in _oauth_live_rows:
-            _existing_caps = set(ap.actions_from_oauth_scope(_row.get("scope")))
-            if req_caps is None:
-                # Status/graph-only PATCH never widens or cross-narrows
-                # individual live sessions; only clamp a token if new_caps
-                # shrank below that token's own scope (e.g. role downgrade).
-                _target_caps = _existing_caps & new_caps
-                if _target_caps == _existing_caps:
-                    continue
-            else:
-                _target_caps = new_caps
-            _row_offline = "offline_access" in str(
-                _row.get("scope") or "").split()
-            _row_scope_text = ap.oauth_scope_for_actions(
-                _target_caps, keep_offline=_row_offline)
-            _rid = _row.get("id")
-            _filters = (
-                [("id", "eq", _rid),
-                 ("user_id", "eq", user_id),
-                 ("org_id", "eq", org_id)]
-                if _rid is not None else [
-                    ("user_id", "eq", user_id),
-                    ("org_id", "eq", org_id),
-                    ("client_id", "eq", agent.get("client_id")),
-                    ("revoked_at", "is", None),
-                ]
-            )
-            try:
-                cp.query(
-                    _tbl, method="PATCH",
-                    filters=_filters,
-                    json_body={"scope": _row_scope_text})
-            except Exception as exc:
-                if not ap._schema_drift(exc):
-                    raise
         _invalidate_mcp_auth_cache(org_id=org_id, user_id=user_id)
     else:
-        key_id = agent.get("key_id")
-        saved_grant = ap.upsert_agent_grant(
-            cp, agent_id=agent_id, org_id=org_id, user_id=user_id,
-            credential_kind="api_key", key_id=key_id,
-            capabilities=new_caps, graph_scope=new_scope,
-            label=agent.get("label") or "", status=new_status)
-        krows = cp.query(
-            "api_keys",
-            select=["scopes", "created_via", "delegation_depth"],
-            filters=[("id", "eq", key_id), ("org_id", "eq", org_id)])
-        raw_scopes = list((krows[0].get("scopes") if krows else []) or [])
-        deleg = krows[0].get("delegation_depth") if krows else None
-        was_legacy = (not raw_scopes) and deleg is None
-        if was_legacy and new_caps == set(ap.DEFAULT_AGENT_ACTIONS):
-            new_scopes: list[str] = []
-        else:
-            extras = [s for s in raw_scopes
-                      if isinstance(s, str) and s
-                      and s not in ap.DATA_ACTION_API_SCOPES]
-            from tortoise.team_permissions import ROLE_BUNDLES
-            from tortoise.team_permissions import Permission as _Perm
-            _role = caps_info.get("role")
-            _bundle = ROLE_BUNDLES.get(
-                _role.strip().lower() if isinstance(_role, str) else "",
-                frozenset())
-            if (_Perm.TEAM_SETTINGS not in _bundle
-                    or _Perm.KEYS_MINT_TEAM not in _bundle):
-                extras = []
-            new_scopes = ap.api_scopes_for_actions(new_caps) + extras
-        cp.query("api_keys", method="PATCH",
-                 filters=[("id", "eq", key_id), ("org_id", "eq", org_id)],
-                 json_body={"scopes": new_scopes})
-        _invalidate_mcp_auth_cache(key_id=key_id, org_id=org_id,
-                                   user_id=user_id)
+        _invalidate_mcp_auth_cache(
+            key_id=agent.get("key_id"), org_id=org_id, user_id=user_id)
     updated = {
         **agent,
         "status": saved_grant["status"],
         "capabilities": list(saved_grant["capabilities"]),
         "graph_scope": saved_grant["graph_scope"],
     }
-    return "ok", {
-        "agent": updated,
-        "before": {
+    before_snap = saved_grant.get("before")
+    if not isinstance(before_snap, dict):
+        before_snap = {
             "capabilities": sorted(current_caps),
             "graph_scope": agent.get("graph_scope"),
             "status": agent.get("status"),
-        },
+        }
+    return "ok", {
+        "agent": updated,
+        "before": before_snap,
+        "audit_id": audit_id,
     }
 
 
 def _delete_connected_agent_sync(cp, user_id: str, agent_id: str,
-                                 now: str) -> tuple[str, object]:
+                                 now: str, *,
+                                 audit_meta: dict | None = None) -> tuple[str, object]:
     from tortoise import agent_permissions as ap
+    from tortoise.ids import ulid
+
     agent = ap.find_connected_agent(cp, user_id, agent_id, include_inactive=True)
     if agent is None:
         return "not_found", None
     if agent.get("status") == "revoked":
-        return "already", {"agent": agent}
+        return "already", {"agent": agent, "audit_id": None}
     org_id = agent["org_id"]
-    if agent["kind"] == "oauth":
-        for table in ("oauth_access_tokens", "oauth_refresh_tokens"):
-            try:
-                cp.query(
-                    table, method="PATCH",
-                    filters=[("user_id", "eq", user_id),
-                             ("org_id", "eq", org_id),
-                             ("client_id", "eq", agent.get("client_id")),
-                             ("revoked_at", "is", None)],
-                    json_body={"revoked_at": now})
-            except Exception as exc:
-                if not ap._schema_drift(exc):
-                    raise
-        ap.upsert_agent_grant(
-            cp, agent_id=agent_id, org_id=org_id, user_id=user_id,
-            credential_kind="oauth", client_id=agent.get("client_id"),
-            capabilities=agent.get("capabilities") or [],
-            graph_scope=agent.get("graph_scope"),
-            label=agent.get("label") or "", status="revoked", now=now)
+    is_oauth = agent["kind"] == "oauth"
+    audit_id = ulid()
+    audit_detail_base: dict = {"agent_id": agent_id, "kind": agent["kind"]}
+    if audit_meta and audit_meta.get("recorded_by") is not None:
+        audit_detail_base["recorded_by"] = audit_meta["recorded_by"]
+    saved = cp.rpc(
+        "patch_connected_agent_grant",
+        {
+            "p_agent_id": agent_id,
+            "p_org_id": org_id,
+            "p_user_id": user_id,
+            "p_credential_kind": agent["kind"],
+            "p_client_id": agent.get("client_id") if is_oauth else None,
+            "p_key_id": agent.get("key_id") if not is_oauth else None,
+            "p_label": agent.get("label") or "",
+            "p_capabilities": list(ap.normalize_actions(agent.get("capabilities") or [])),
+            "p_graph_scope": ap.normalize_graph_scope(agent.get("graph_scope")),
+            "p_status": "revoked",
+            "p_now": now,
+            "p_update_capabilities": False,
+            "p_update_graph_scope": False,
+            "p_update_status": True,
+            "p_clamp_explicit_scope": False,
+            "p_user_actions": list(ap.ACTIONS),
+            "p_allow_extra_key_scopes": True,
+            "p_revoke_credential": True,
+            "p_audit_event": {
+                "id": audit_id,
+                "actor_user_id": user_id,
+                "operation": "agent_revoke",
+                "resource_type": "agent",
+                "resource_id": agent_id,
+                "ip_address": (audit_meta or {}).get("ip_address"),
+                "user_agent": (audit_meta or {}).get("user_agent"),
+                "detail": audit_detail_base,
+            },
+            "p_required_graph_actions": None,
+            "p_initial_graph_scope": ap.normalize_graph_scope(agent.get("graph_scope")),
+        },
+        representation=True,
+    )
+    if not isinstance(saved, dict) or saved.get("status") != "revoked":
+        raise RuntimeError(
+            "patch_connected_agent_grant RPC returned unexpected payload for revocation"
+        )
+    if saved.get("already_revoked"):
+        return "already", {"agent": {**agent, "status": "revoked"}, "audit_id": None}
+    if is_oauth:
         _invalidate_mcp_auth_cache(org_id=org_id, user_id=user_id)
     else:
-        key_id = agent.get("key_id")
-        cp.query(
-            "api_keys", method="PATCH",
-            filters=[("id", "eq", key_id), ("org_id", "eq", org_id)],
-            json_body={"revoked_at": now})
-        ap.upsert_agent_grant(
-            cp, agent_id=agent_id, org_id=org_id, user_id=user_id,
-            credential_kind="api_key", key_id=key_id,
-            capabilities=agent.get("capabilities") or [],
-            graph_scope=agent.get("graph_scope"),
-            label=agent.get("label") or "", status="revoked", now=now)
-        _invalidate_mcp_auth_cache(key_id=key_id, org_id=org_id,
-                                   user_id=user_id)
-    return "revoked", {"agent": agent}
+        _invalidate_mcp_auth_cache(
+            key_id=agent.get("key_id"), org_id=org_id, user_id=user_id)
+    final_agent = (
+        {
+            **agent,
+            "status": saved["status"],
+            "capabilities": list(saved["capabilities"]),
+            "graph_scope": saved["graph_scope"],
+        }
+        if "capabilities" in saved
+        else {**agent, "status": "revoked"}
+    )
+    return "revoked", {"agent": final_agent, "audit_id": audit_id}
 
 
 @app.get("/v1/me/agents")
@@ -71900,9 +72039,16 @@ async def patch_my_agent(agent_id: str, request: Request, body: dict,
     if not isinstance(body, dict) or not body:
         raise HTTPException(status_code=400, detail="Invalid request body")
     cp = _my_agents_control_plane()
+    ip, ua, meta_detail = _audit_request_meta(request, user["user_id"])
+    audit_meta = {
+        "ip_address": ip,
+        "user_agent": ua,
+        "recorded_by": (meta_detail or {}).get("recorded_by"),
+    }
     try:
         outcome, payload = await _cp_offload(
-            lambda: _patch_connected_agent_sync(cp, user["user_id"], agent_id, body),
+            lambda: _patch_connected_agent_sync(
+                cp, user["user_id"], agent_id, body, audit_meta=audit_meta),
             op="agents.patch")
     except IncompletePaginationError:
         raise HTTPException(
@@ -71921,6 +72067,7 @@ async def patch_my_agent(agent_id: str, request: Request, body: dict,
             request, agent["org_id"], "agent_scope_update",
             resource_type="agent", resource_id=agent_id,
             actor_user_id=user["user_id"],
+            event_id=payload.get("audit_id"),
             detail={"agent_id": agent_id, "kind": agent["kind"],
                     "before": payload["before"],
                     "after": {"capabilities": agent.get("capabilities"),
@@ -71940,9 +72087,16 @@ async def delete_my_agent(agent_id: str, request: Request,
     from tortoise.agent_permissions import IncompletePaginationError
     cp = _my_agents_control_plane()
     now = _dt.now(UTC).isoformat()
+    ip, ua, meta_detail = _audit_request_meta(request, user["user_id"])
+    audit_meta = {
+        "ip_address": ip,
+        "user_agent": ua,
+        "recorded_by": (meta_detail or {}).get("recorded_by"),
+    }
     try:
         outcome, payload = await _cp_offload(
-            lambda: _delete_connected_agent_sync(cp, user["user_id"], agent_id, now),
+            lambda: _delete_connected_agent_sync(
+                cp, user["user_id"], agent_id, now, audit_meta=audit_meta),
             op="agents.delete")
     except IncompletePaginationError:
         raise HTTPException(
@@ -71958,6 +72112,7 @@ async def delete_my_agent(agent_id: str, request: Request,
                 request, agent["org_id"], "agent_revoke",
                 resource_type="agent", resource_id=agent_id,
                 actor_user_id=user["user_id"],
+                event_id=payload.get("audit_id"),
                 detail={"agent_id": agent_id, "kind": agent["kind"],
                         "capabilities": agent.get("capabilities"),
                         "graph_scope": agent.get("graph_scope")})

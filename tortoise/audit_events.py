@@ -363,12 +363,15 @@ class AuditLogger:
         ip_address: str | None = None,
         user_agent: str | None = None,
         detail: dict | None = None,
+        event_id: str | None = None,
     ) -> None:
         """Append an audit event.
 
         ``detail`` is a free-form JSONB payload (20260813000004 added the
         column; org_claim stores provider/email/user_id — 0002 has no
-        provider/email columns).
+        provider/email columns). When ``event_id`` is supplied (e.g. a ULID
+        already written transactionally inside a DB RPC), ``ON CONFLICT (id)
+        DO NOTHING`` guarantees at-most-once storage in Postgres.
 
         Tries Postgres first. On failure, writes to JSONL fallback.
         On any successful Postgres write, replays accumulated fallback entries.
@@ -376,7 +379,7 @@ class AuditLogger:
         from tortoise.ids import ulid
 
         event = {
-            "id": ulid(),
+            "id": event_id or ulid(),
             "org_id": org_id,
             "actor_user_id": actor_user_id,
             "operation": operation,
@@ -431,6 +434,13 @@ class AuditLogger:
             return False
 
         try:
+            from tortoise.record_writer import postgres_tls_refusal
+
+            refusal = postgres_tls_refusal(self._dsn, ambient=True)
+            if refusal is not None:
+                _logger.warning("TORTOISE_AUDIT_DSN refused: %s", refusal)
+                return False
+
             if self._conn is not None:
                 try:  # noqa: SIM105
                     self._conn.close()

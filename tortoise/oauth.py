@@ -941,10 +941,34 @@ def get_client(cp, client_id: str) -> dict | None:
 
 
 def get_clients(cp, client_ids: Iterable[str]) -> dict[str, dict]:
-    """Batched public registration lookup (no secret material)."""
+    """Batched public registration lookup (no secret material).
+
+    Prefers the ``get_oauth_clients_by_ids`` POST RPC (migration 20261229040000)
+    so valid long CIMD URLs (up to 2 KB+) travel in the JSON POST body and
+    never hit GET query-string length bounds.
+    """
     unique = sorted({c for c in client_ids if isinstance(c, str) and c})
     if not unique:
         return {}
+    rpc = getattr(cp, "rpc", None)
+    if callable(rpc):
+        out: dict[str, dict] = {}
+        for i in range(0, len(unique), 250):
+            batch = unique[i:i + 250]
+            rows = rpc(
+                "get_oauth_clients_by_ids",
+                {"p_client_ids": batch},
+                representation=True,
+            )
+            if not isinstance(rows, list):
+                raise RuntimeError(
+                    "oauth: get_oauth_clients_by_ids returned non-list payload"
+                )
+            for row in rows:
+                if (isinstance(row, dict) and row.get("id")
+                        and row.get("revoked_at") is None):
+                    out[row["id"]] = row
+        return out
     cols = [
         "id", "client_name", "redirect_uris", "grant_types",
         "response_types", "token_endpoint_auth_method",
@@ -963,7 +987,7 @@ def get_clients(cp, client_ids: Iterable[str]) -> dict[str, dict]:
             if isinstance(row, dict) and row.get("id")
             and row.get("revoked_at") is None
         }
-    out: dict[str, dict] = {}
+    out = {}
     for cid in unique:
         row = get_client(cp, cid)
         if row is not None:
@@ -1492,7 +1516,7 @@ def issue_auth_code(cp, *, client_id: str, user_id: str, base: str,
                 cp,
                 agent_id=existing_grant.get("agent_id") or _agent_perm.agent_id_for(
                     kind="oauth", org_id=org_id, user_id=user_id,
-                    credential_id=client_id),
+                    subject_id=client_id),
                 org_id=org_id, user_id=user_id, credential_kind="oauth",
                 client_id=client_id, label=identity.display_name or "",
                 capabilities=granted, graph_scope={"mode": "all"},
@@ -1515,7 +1539,7 @@ def issue_auth_code(cp, *, client_id: str, user_id: str, base: str,
             cp,
             agent_id=_agent_perm.agent_id_for(
                 kind="oauth", org_id=org_id, user_id=user_id,
-                credential_id=client_id),
+                subject_id=client_id),
             org_id=org_id, user_id=user_id, credential_kind="oauth",
             client_id=client_id, label=label,
             capabilities=caps, graph_scope=normalized_scope,
@@ -2646,14 +2670,14 @@ def resolve_oauth_access_token(cp, token: str) -> dict | None:
             return None
         agent_id = grant.get("agent_id") or _agent_perm.agent_id_for(
             kind="oauth", org_id=row["org_id"], user_id=user_id,
-            credential_id=row.get("client_id") or "")
+            subject_id=row.get("client_id") or "")
     else:
         paused = False
         agent_actions = _agent_perm.actions_from_oauth_scope(row.get("scope"))
         agent_scope = {"mode": "all"}
         agent_id = _agent_perm.agent_id_for(
             kind="oauth", org_id=row["org_id"], user_id=user_id,
-            credential_id=row.get("client_id") or "")
+            subject_id=row.get("client_id") or "")
     effective = (frozenset() if paused
                  else _agent_perm.intersect_actions(caps["actions"],
                                                     agent_actions))

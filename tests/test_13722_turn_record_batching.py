@@ -307,6 +307,10 @@ class _SplittingCursor:
         return False
 
     def fetchone(self):
+        if self._conn.last_sql == rp._TURN_LOCK_WAITER_SQL:
+            return self._conn.waiter()
+        if self._conn.last_sql.startswith("SELECT setting, set_config("):
+            return ("9000", "250")
         if self._conn.last_sql == rp.TENANT_SCOPE_SQL:
             return (self._conn.guc, False)
         if self._conn.last_sql == rp.CURSOR_PRESENCE_SQL:
@@ -357,6 +361,7 @@ class _SplittingConnection:
         self.fail_point_row_count = fail_point_row_count
         self.executed: list[tuple[str, object]] = []
         self.last_sql: str | None = None
+        self.waiter = lambda: None
         self.guc = None
         self.aborted = False
         self.point_attempts: list[int] = []
@@ -402,6 +407,254 @@ def test_record_writer_adaptive_split_recovers_timed_out_turn_batch(monkeypatch)
     assert any(
         sql == f"ROLLBACK TO SAVEPOINT {rp._ADAPTIVE_TURN_SAVEPOINT}"
         for sql, _ in conn.executed)
+
+
+def test_late_single_turn_timeout_recovers_in_order_after_splitting():
+    carrier = _carrier(396)
+    for turn in carrier["turns"]:
+        turn["embedding"] = [0.1, 0.2]
+    # The last chunk stalls through 4 -> 2 -> 1, then the stall clears.
+    stalls = iter([_QueryCanceled() for _ in range(3)])
+    conn = _SplittingConnection(
+        fail_point_row_count=lambda _: (
+            next(stalls, None) if len(conn.point_keys) == 392 else None))
+    rp.replay([carrier], conn, org_id=_ORG, graph_id=_GRAPH,
+              position=False, adaptive_turn_batches=True)
+    assert conn.point_keys == [turn["id"] for turn in carrier["turns"]]
+
+
+@pytest.mark.parametrize("backing_off", [False, True])
+def test_singleton_yields_to_writer_even_between_lock_waits(monkeypatch, backing_off):
+    elapsed = 0.0
+    probes = []
+
+    def sleep(seconds):
+        nonlocal elapsed
+        elapsed += seconds
+
+    def waiter():
+        probes.append(elapsed)
+        if not backing_off or elapsed >= 2 * rw.LIVE_WRITE_RETRY_BACKOFF_SECONDS:
+            return (1,)
+        return None
+
+    monkeypatch.setattr(rp, "time", SimpleNamespace(sleep=sleep, monotonic=lambda: elapsed))
+    failure = _QueryCanceled()
+    conn = _SplittingConnection(fail_point_row_count=lambda _: failure)
+    conn.waiter = waiter
+    with pytest.raises(rp.RecordStatementError) as caught:
+        rp.replay([_carrier(1)], conn, org_id=_ORG, graph_id=_GRAPH,
+                  position=False, adaptive_turn_batches=True)
+    assert caught.value.__cause__ is failure
+    assert conn.point_attempts == [1]
+    assert probes == ([0, 0.15] if backing_off else [0])
+
+
+@pytest.mark.parametrize(("elapsed", "count"), [(0.5, 3), (6.5, 3), (6.5, 1)])
+def test_recovered_singleton_yields_before_later_work(monkeypatch, elapsed, count):
+    # A late waiter or the shared deadline must stop even a queue of quick
+    # successes. The original 57014 belongs to the caller's whole-write retry.
+    now = 0.0
+    failure = _QueryCanceled()
+    carrier = _carrier(count)
+    for turn in carrier["turns"]:
+        turn["content"] = "x" * 32_001
+
+    def insert(_):
+        nonlocal now
+        if len(conn.point_attempts) == 1:
+            return failure
+        now += elapsed
+
+    monkeypatch.setattr(rp, "time", SimpleNamespace(sleep=lambda _: None, monotonic=lambda: now))
+    conn = _SplittingConnection(fail_point_row_count=insert)
+    conn.waiter = lambda: (1,) if elapsed == 0.5 and now else None
+    from tortoise import skos_type_seeder as seeder
+
+    monkeypatch.setattr(seeder, "record_type_schemes_seeded", lambda *a, **kw: True)
+    disposed = []
+    conn.close = conn.rollback = conn.commit = lambda: disposed.append(True)
+    writer = rw.RecordWriter(dsn="postgresql://record/db")
+    with pytest.raises(rw.RecordWriteError) as caught:
+        writer.write([carrier], conn=conn, org_id=_ORG, graph_id=_GRAPH,
+                     position=False, statement_timeout_ms=5000)
+    assert caught.value.__cause__.__cause__ is failure
+    assert not disposed
+    assert conn.point_attempts == [1, 1]
+
+
+def test_slow_singleton_leaves_only_remaining_budget_for_next_insert(monkeypatch):
+    now = 0.0
+    carrier = _carrier(2)
+    carrier["turns"][0]["content"] = "x" * 32_001
+
+    def insert(_):
+        nonlocal now
+        if len(conn.point_attempts) == 1:
+            return _QueryCanceled()
+        now = 4.3
+
+    def advance(seconds):
+        nonlocal now
+        now += seconds
+
+    monkeypatch.setattr(rp, "time", SimpleNamespace(sleep=advance, monotonic=lambda: now))
+    conn = _SplittingConnection(fail_point_row_count=insert)
+    conn.waiter = lambda: advance(0.1)
+    rp.replay([carrier], conn, org_id=_ORG, graph_id=_GRAPH,
+              position=False, adaptive_turn_batches=True)
+    probes = [i for i, (sql, _) in enumerate(conn.executed) if sql == rp._TURN_LOCK_WAITER_SQL]
+    assert len(probes) == 3
+    for i in probes:
+        sql, params = conn.executed[i - 1]
+        assert sql.startswith("SELECT setting, set_config(") and params == (250,)
+    bounds = [(i, int(params[0])) for i, (sql, params) in enumerate(conn.executed)
+              if sql.startswith("SELECT set_config('statement_timeout'")]
+    inserts = [i for i, (sql, _) in enumerate(conn.executed)
+               if sql.startswith("INSERT INTO public.point ")]
+    (initial, first_budget), (later, budget), _ = bounds
+    assert inserts[0] < probes[0] < probes[1] < initial < inserts[1] < probes[2] < later < inserts[2]
+    assert 5399 <= first_budget <= 5400  # two 100ms probes and the 150ms backoff
+    assert 1349 <= budget <= 1350  # another 100ms probe after the slow retry
+    assert conn.executed[-1] == ("SELECT set_config('statement_timeout', %s, true)", ("9000",))
+
+
+def test_recovery_meter_declines_below_cleanup_floor(monkeypatch):
+    now = 100.0
+    monkeypatch.setattr(rp, "time", SimpleNamespace(sleep=lambda _: None, monotonic=lambda: now))
+
+    class Cursor:
+        def __init__(self):
+            self.executed = []
+
+        def execute(self, sql, params=None):
+            self.executed.append((sql, params))
+
+        def fetchone(self):
+            return ("5000",)
+
+    cur = Cursor()
+    assert rp._prepare_turn_meter(cur, now + 0.099) is False
+    assert cur.executed == []
+
+
+def test_allocation_timeout_after_singleton_keeps_allocator_failure(monkeypatch):
+    from tortoise import record_allocator as ra
+
+    stalls = iter([_QueryCanceled()])
+    conn = _SplittingConnection(fail_point_row_count=lambda _: next(stalls, None))
+    allocation = _QueryCanceled()
+    execute = _SplittingCursor.execute
+
+    def fail_allocation(self, sql, params=None):
+        if sql.startswith(rp.ALLOCATION_STATEMENT_PREFIX):
+            raise allocation
+        return execute(self, sql, params)
+
+    monkeypatch.setattr(ra, "require_read_committed", lambda _: None)
+    monkeypatch.setattr(_SplittingCursor, "execute", fail_allocation)
+    before = ra.metrics()["query_cancelled"]
+    with pytest.raises(ra.RetryableAllocationFailure) as caught:
+        rp.replay([_carrier(1)], conn, org_id=_ORG, graph_id=_GRAPH,
+                  allocate=True, adaptive_turn_batches=True)
+    assert caught.value.__cause__ is allocation
+    assert ra.metrics()["query_cancelled"] == before + 1
+
+
+@pytest.mark.parametrize(("failure", "cause", "attempts"), [
+    (_QueryCanceled(), "query_cancelled", [1, 1]),
+    (_NonTimeout("55P03"), "lock_timeout", [1]),
+])
+def test_exhausted_turn_failure_does_not_park_earlier_locks(
+        monkeypatch, failure, cause, attempts):
+    from tortoise import skos_type_seeder as seeder
+
+    monkeypatch.setattr(seeder, "record_type_schemes_seeded", lambda *a, **kw: True)
+    failures = iter([failure, _QueryCanceled()])
+    raw = _SplittingConnection(fail_point_row_count=lambda _: next(failures))
+    closed = []
+    monkeypatch.setattr(raw, "close", lambda: closed.append(True))
+    parked = []
+    monkeypatch.setattr(rw, "_park_connection", lambda key, conn: parked.append(conn))
+    writer = rw.RecordWriter(dsn="postgresql://record/db",
+                             connect=lambda dsn: rw._pooled_connection(raw, dsn))
+    with pytest.raises(rw.RecordWriteError) as caught:
+        writer.write([_carrier(1)], org_id=_ORG, graph_id=_GRAPH,
+                     position=False, statement_timeout_ms=5000)
+    assert caught.value.__cause__.__cause__ is failure
+    assert rw._retryable_cause(caught.value) == cause
+    assert raw.point_attempts == attempts
+    assert closed and not parked
+
+
+@pytest.mark.parametrize("failed_probe", [1, 2, 3])
+def test_waiter_inspection_failure_propagates_original_timeout(monkeypatch, failed_probe):
+    now = 0.0
+    failure = _QueryCanceled()
+    probes = []
+
+    def insert(_):
+        nonlocal now
+        if len(conn.point_attempts) == 1:
+            return failure
+        now = 5.875  # only 125ms left for the replay probe
+
+    monkeypatch.setattr(rp, "time", SimpleNamespace(sleep=lambda _: None, monotonic=lambda: now))
+    conn = _SplittingConnection(fail_point_row_count=insert)
+    execute = _SplittingCursor.execute
+
+    def fail_inspection(self, sql, params=None):
+        if sql == rp._TURN_LOCK_WAITER_SQL:
+            probes.append(conn.executed[-1][1])
+            if len(probes) == failed_probe:
+                raise _NonTimeout("42703")
+        execute(self, sql, params)
+
+    monkeypatch.setattr(_SplittingCursor, "execute", fail_inspection)
+    with pytest.raises(rp.RecordStatementError) as caught:
+        rp.replay([_carrier(1)], conn, org_id=_ORG, graph_id=_GRAPH,
+                  position=False, adaptive_turn_batches=True)
+    assert caught.value.__cause__ is failure
+    assert probes == [(250,), (250,), (125,)][:failed_probe]
+    assert conn.point_attempts == ([1, 1] if failed_probe == 3 else [1])
+
+
+@pytest.mark.parametrize("remaining", [1, 100])
+def test_single_turn_retry_is_once_per_replay_and_costs_one_timeout(remaining):
+    carrier = _carrier(1 + remaining)
+    carrier["turns"][0]["content"] = "x" * 32_001  # a standalone first insert
+    # Only the first retry succeeds. A later chunk must share both limits.
+    original_exc = _QueryCanceled()
+    failures = iter([original_exc, None])
+    conn = _SplittingConnection(
+        fail_point_row_count=lambda _: next(failures, _QueryCanceled()))
+    with pytest.raises(rp.RecordStatementError) as caught:
+        rp.replay([carrier], conn, org_id=_ORG, graph_id=_GRAPH,
+                  position=False, adaptive_turn_batches=True)
+    assert conn.point_keys == [carrier["turns"][0]["id"]]
+    assert rw._retryable_cause(caught.value) == "query_cancelled"
+    assert caught.value.__cause__ is original_exc
+    expected = [1] if remaining == 1 else [100, 50, 25, 13, 7, 4, 2]
+    assert conn.point_attempts == [1, 1, *expected]
+
+
+def test_failed_savepoint_does_not_retry_a_turn_insert(monkeypatch):
+    conn = _SplittingConnection(fail_point_row_count=lambda _: None)
+    execute = _SplittingCursor.execute
+    failure = _QueryCanceled()
+
+    def fail_savepoint(self, sql, params=None):
+        if sql == f"SAVEPOINT {rp._ADAPTIVE_TURN_SAVEPOINT}":
+            raise failure
+        execute(self, sql, params)
+
+    monkeypatch.setattr(_SplittingCursor, "execute", fail_savepoint)
+    with pytest.raises(rp.RecordStatementError) as caught:
+        rp.replay([_carrier(1)], conn, org_id=_ORG, graph_id=_GRAPH,
+                  position=False, adaptive_turn_batches=True)
+    assert caught.value.__cause__ is failure
+    assert not conn.point_attempts
+    assert not any(rp._ADAPTIVE_TURN_SAVEPOINT in sql for sql, _ in conn.executed)
 
 
 def test_adaptive_split_bounds_timeouts_and_stays_retryable_for_the_live_door():

@@ -360,25 +360,38 @@ def _scoped_binding_props(
         return props
     try:
         from .entity_visibility import (
-            _filter_external_ids,
+            CANONICAL_SOURCE_PROP,
+            canonical_source_map,
             external_id_source_map,
+            filter_scoped_entity_payload,
         )
 
         out = dict(props)
         source_ids: set[str] = set()
-        for rec in external_id_source_map(out.get("externalIdSources")):
-            for src in (rec.get("sources") or []):
+        for sources in external_id_source_map(out.get("externalIdSources")).values():
+            for src in sources or ():
+                if isinstance(src, str) and src:
+                    source_ids.add(src)
+        for sources in canonical_source_map(out.get(CANONICAL_SOURCE_PROP)).values():
+            for src in sources or ():
                 if isinstance(src, str) and src:
                     source_ids.add(src)
         visible = frozenset(
             sid for sid in source_ids
             if _is_visible_to_caller(sid, visibility=visibility, vis_set=vis_set)
         )
-        _filter_external_ids(out, visible)
-        return out
+        return filter_scoped_entity_payload(
+            out, visible_ids=visible, entity=True,
+        )
     except Exception:
         out = dict(props)
         out.pop("externalIds", None)
+        for key in (
+            "canonicalSystem", "canonical_system", "externalId", "external_id",
+            "lastSyncedAt", "last_synced_at", "officialState", "official_state",
+            "propertyAuthority", "canonicalFieldSchema", "driftHealthCards",
+        ):
+            out.pop(key, None)
         return out
 
 
@@ -1709,7 +1722,7 @@ def fetch_entity_signals(
     visibility, vis_set = _resolve_visibility_scope(visibility, visible_ids)
     rel_list = ", ".join(f"'{r}'" for r in _SIGNAL_REL_TYPES)
     rows = proj.g.ro_query(
-        "MATCH (n) WHERE coalesce(n.id, n.eventId, n.url) = $nid "
+        "MATCH (n) WHERE (n.id = $nid OR n.eventId = $nid OR n.url = $nid) "
         "MATCH (n)-[r]-(m) "
         f"WHERE type(r) IN [{rel_list}] "
         "AND NOT m:Concept AND NOT m:ConceptScheme AND NOT m:Tag AND NOT m:GraphEvent "
@@ -1845,9 +1858,8 @@ def evaluate_entity_drift(
     the derived drift record (with ``status`` in ``clean | drift | snoozed |
     dismissed``). NEVER mutates ``official_state`` or any persisted EP field.
     """
-    binding = canonical_binding_from_props(
-        _scoped_binding_props(node_props, visibility, vis_set)
-    )
+    view_props = _scoped_binding_props(node_props, visibility, vis_set)
+    binding = canonical_binding_from_props(view_props)
     if binding is None:
         return None
 
@@ -1971,9 +1983,11 @@ def evaluate_entity_drift(
         "has_drift": has_drift,
         "headline": f"Out of sync with {binding['system_name']}",
         "official_state_preserved": True,
-        "property_authority": decode_json_prop(node_props.get("propertyAuthority"), {}) or {},
+        "property_authority": decode_json_prop(
+            (view_props or {}).get("propertyAuthority"), {}
+        ) or {},
         "unresolved_authority": unresolved_authority_properties(
-            node_props.get("propertyAuthority")
+            (view_props or {}).get("propertyAuthority")
         ),
         "semantic_triage_calls": (
             int(triage_budget.get("used", 0)) if triage_budget is not None else 0
@@ -2063,6 +2077,33 @@ def read_visible_drift_state(
         node_props.get("id") or node_props.get("eventId") or node_props.get("url") or ""
     )
     visibility, vis_set = _resolve_visibility_scope(visibility, visible_ids)
+    if (entity_id and isinstance(node_props, Mapping)
+            and (visibility is not None or vis_set is not None)
+            and not any(k in node_props for k in (
+                "canonicalSources", "canonical_sources",
+                "externalIdSources", "external_id_sources",
+            ))):
+        try:
+            from .sense_making import _ro_resolve_entity_with_gid
+            _res = _ro_resolve_entity_with_gid(proj.g, entity_id)
+            if _res is not None:
+                _lbls, _resolved_props, _gid = _res
+                node_props = dict(node_props)
+                _prows = proj.g.ro_query(
+                    "MATCH (n) WHERE id(n) = $gid "
+                    "RETURN n.canonicalSources, n.externalIdSources, "
+                    "n.aliasSources",
+                    params={"gid": _gid},
+                ).result_set
+                if _prows and _prows[0]:
+                    _ret = _prows[0]
+                    for _idx, _key in enumerate((
+                        "canonicalSources", "externalIdSources", "aliasSources",
+                    )):
+                        if _idx < len(_ret) and _ret[_idx] is not None:
+                            node_props[_key] = _ret[_idx]
+        except Exception:
+            pass
     binding = canonical_binding_from_props(
         _scoped_binding_props(node_props, visibility, vis_set)
     )
@@ -2108,16 +2149,35 @@ def _load_entity(
 ) -> tuple[str, list[str], dict[str, Any]]:
     """Resolve one entity fail-closed; raise ``SenseMakingNotFoundError`` when
     missing or hidden (never echoes hidden details)."""
-    from .sense_making import SenseMakingNotFoundError, _entity_id_of, _ro_resolve_entity
+    from .sense_making import (
+        SenseMakingNotFoundError,
+        _entity_id_of,
+        _ro_resolve_entity_with_gid,
+    )
 
-    resolved = _ro_resolve_entity(proj.g, entity_id)
+    resolved = _ro_resolve_entity_with_gid(proj.g, entity_id)
     if resolved is None:
         raise SenseMakingNotFoundError(f"Drift item not found: {entity_id!r}")
-    labels, raw_props = resolved
+    labels, raw_props, gid = resolved
     props = dict(raw_props or {})
     canonical = _entity_id_of(props) or entity_id
     if not _is_visible_to_caller(canonical, visibility=visibility, vis_set=vis_set):
         raise SenseMakingNotFoundError(f"Drift item not found: {entity_id!r}")
+    try:
+        prov_rows = proj.g.ro_query(
+            "MATCH (n) WHERE id(n) = $gid "
+            "RETURN n.canonicalSources, n.externalIdSources, n.aliasSources",
+            params={"gid": gid},
+        ).result_set
+    except Exception:
+        prov_rows = []
+    if prov_rows and prov_rows[0]:
+        ret = prov_rows[0]
+        for idx, key in enumerate((
+            "canonicalSources", "externalIdSources", "aliasSources",
+        )):
+            if idx < len(ret) and ret[idx] is not None:
+                props[key] = ret[idx]
     return canonical, list(labels or []), props
 
 
@@ -2147,6 +2207,7 @@ def list_drift_queue(
     visibility: Any = None,
     visible_ids: Sequence[str] | None = None,
     limit: int = 50,
+    unbounded: bool = False,
     base_can_write: bool = False,
     write_authority_policy: Any = None,
     promotion_policy: Any = None,
@@ -2166,7 +2227,7 @@ def list_drift_queue(
 
     proj = sdk._get_proj()
     visibility, vis_set = _resolve_visibility_scope(visibility, visible_ids)
-    cap = max(1, min(int(50 if limit is None else limit), 200))
+    cap = None if unbounded else max(1, min(int(50 if limit is None else limit), 200))
 
     rows = proj.g.ro_query(
         "MATCH (n) "
@@ -2186,14 +2247,35 @@ def list_drift_queue(
         if not _is_visible_to_caller(eid_str, visibility=visibility, vis_set=vis_set):
             continue
         props = dict(raw_props or {})
-        if canonical_binding_from_props(
-                _scoped_binding_props(props, visibility, vis_set)) is None:
+        view_props = _scoped_binding_props(props, visibility, vis_set)
+        binding = canonical_binding_from_props(view_props)
+        if binding is None:
             continue
-        cards = decode_json_prop(props.get("driftHealthCards"), []) or []
+        cards = decode_json_prop(
+            view_props.get("driftHealthCards")
+            if isinstance(view_props, Mapping) else None,
+            [],
+        ) or []
         if isinstance(cards, list):
             for card in cards:
-                if isinstance(card, Mapping):
-                    health_cards.append(dict(card))
+                if not isinstance(card, Mapping):
+                    continue
+                ceid = card.get("entity_id")
+                if not (isinstance(ceid, str) and ceid
+                        and _is_visible_to_caller(
+                            ceid, visibility=visibility, vis_set=vis_set,
+                        )):
+                    continue
+                cext = card.get("external_id")
+                if not (isinstance(cext, str) and cext
+                        and cext == str(binding.get("external_id") or "")):
+                    continue
+                csys = card.get("system")
+                if not (isinstance(csys, str) and csys.strip()
+                        and _system_key(csys)
+                        == str(binding.get("system_key") or "")):
+                    continue
+                health_cards.append(dict(card))
         labels_list = list(labels or [])
         try:
             signals = fetch_entity_signals(
@@ -2270,8 +2352,14 @@ def _set_node_props(
 ) -> None:
     if not updates:
         return
+    from .sense_making import _ro_resolve_entity_with_gid
+
+    resolved = _ro_resolve_entity_with_gid(proj.g, entity_id)
+    if resolved is None:
+        return
+    _labels, _props, gid = resolved
     set_parts: list[str] = []
-    params: dict[str, Any] = {"nid": entity_id}
+    params: dict[str, Any] = {"gid": gid}
     for idx, (key, value) in enumerate(updates.items()):
         if value is None:
             set_parts.append(f"n.{key} = null")
@@ -2279,39 +2367,15 @@ def _set_node_props(
             pk = f"p{idx}"
             params[pk] = value
             set_parts.append(f"n.{key} = ${pk}")
-    where = "coalesce(n.id, n.eventId, n.url) = $nid"
-    label_list = [str(lbl) for lbl in (labels or ()) if lbl]
-    if label_list:
-        # Scope the write to the resolved node's labels so a shared id across
-        # labels cannot stamp drift state onto a different entity kind.
-        params["node_labels"] = label_list
-        where += " AND any(l IN labels(n) WHERE l IN $node_labels)"
     _graph_query(
         proj.g,
-        "MATCH (n) WHERE " + where + " SET " + ", ".join(set_parts),
+        "MATCH (n) WHERE id(n) = $gid SET " + ", ".join(set_parts),
         params,
     )
 
 
 def _snapshot_sync(last_synced_at: str | None) -> str:
     return last_synced_at or ""
-
-
-def _visible_contradicting_signals(
-    proj: Any,
-    entity_id: str,
-    props: Mapping[str, Any],
-    *,
-    visibility: Any = None,
-    visible_ids: Sequence[str] | None = None,
-    now: datetime | None = None,
-) -> list[dict[str, Any]]:
-    state = read_visible_drift_state(
-        proj, {**props, "id": entity_id}, visibility=visibility, visible_ids=visible_ids, now=now
-    )
-    if not state:
-        return []
-    return list(state.get("contradicting_signals") or [])
 
 
 def _reload_props(
@@ -2331,6 +2395,19 @@ def _reload_props(
     return props
 
 
+def _snapshot_drift(snapshot, canonical, binding, state):
+    if snapshot is None:
+        return
+    signals = state.get("contradicting_signals") or []
+    snapshot.update(
+        id=f"drift:{canonical}", kind="drift",
+        pair_ids=[canonical, signals[0]["id"]] if signals else [canonical],
+        reality_confidence=state.get("reality_confidence"), severity=state.get("severity"),
+        impact=state.get("importance"), signal_count=len(signals),
+        last_synced_at=binding["last_synced_at"],
+    )
+
+
 def perform_drift_writeback(
     sdk: Any,
     entity_id: str,
@@ -2340,6 +2417,7 @@ def perform_drift_writeback(
     visibility: Any = None,
     visible_ids: Sequence[str] | None = None,
     now: datetime | None = None,
+    feedback_snapshot: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Authorized writeback to the canonical external system.
 
@@ -2357,9 +2435,11 @@ def perform_drift_writeback(
     )
     ref_now = now or _now_dt()
     requested_at = _iso(ref_now)
-    signals = _visible_contradicting_signals(
-        proj, canonical, props, visibility=visibility, visible_ids=visible_ids, now=ref_now
-    )
+    prior = read_visible_drift_state(
+        proj, {**props, "id": canonical}, visibility=visibility, visible_ids=visible_ids, now=ref_now
+    ) or {}
+    signals = list(prior.get("contradicting_signals") or [])
+    _snapshot_drift(feedback_snapshot, canonical, binding, prior)
 
     request_payload: dict[str, Any] = {
         "entity_id": canonical,
@@ -2475,6 +2555,7 @@ def set_drift_snooze(
     visibility: Any = None,
     visible_ids: Sequence[str] | None = None,
     now: datetime | None = None,
+    feedback_snapshot: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Snooze drift until ``lastSyncedAt`` advances (next sync) or explicit
     un-snooze. Reversible."""
@@ -2501,6 +2582,7 @@ def set_drift_snooze(
     after = read_visible_drift_state(
         proj, {**refreshed, "id": canonical}, visibility=visibility, visible_ids=visible_ids, now=ref_now
     )
+    _snapshot_drift(feedback_snapshot, canonical, binding, after or {})
     return {
         "entity_id": canonical,
         "system_name": binding["system_name"],
@@ -2525,6 +2607,7 @@ def dismiss_drift(
     visibility: Any = None,
     visible_ids: Sequence[str] | None = None,
     now: datetime | None = None,
+    feedback_snapshot: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Dismiss the drift alert with audit metadata (reversible via
     :func:`restore_drift` for the 8-second Undo toast)."""
@@ -2550,6 +2633,7 @@ def dismiss_drift(
     after = read_visible_drift_state(
         proj, {**refreshed, "id": canonical}, visibility=visibility, visible_ids=visible_ids, now=ref_now
     )
+    _snapshot_drift(feedback_snapshot, canonical, binding, after or {})
     return {
         "entity_id": canonical,
         "system_name": binding["system_name"],
@@ -2574,6 +2658,7 @@ def restore_drift(
     visibility: Any = None,
     visible_ids: Sequence[str] | None = None,
     now: datetime | None = None,
+    feedback_snapshot: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Undo dismiss/snooze — restores the drift alert into the active queue."""
     proj = sdk._get_proj()
@@ -2595,6 +2680,7 @@ def restore_drift(
     after = read_visible_drift_state(
         proj, {**refreshed, "id": canonical}, visibility=visibility, visible_ids=visible_ids, now=ref_now
     )
+    _snapshot_drift(feedback_snapshot, canonical, binding, after or {})
     return {
         "entity_id": canonical,
         "system_name": binding["system_name"],

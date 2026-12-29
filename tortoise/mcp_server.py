@@ -1360,13 +1360,18 @@ def _count_mcp_wait_bound_breach_once() -> None:
 #: read-back can be offered for it here.
 #:
 #: ⛔ ``idempotent=True`` is a SEQUENTIAL claim, and the rule must not silently
-#: promote it to "re-send now". For the two members driven by a content fold that
-#: claim rests on a CHECK-THEN-WRITE with no uniqueness constraint behind it —
+#: promote it to "re-send now". For the two members driven by a content fold —
 #: ``create_point`` (`_resolve_dedup_hit(...)` then a separate `ulid()` + CREATE)
-#: and ``checkpoint`` (`_content_exists` then `create_point`). So a retry that
-#: lands while the ABANDONED first write is still running is not a repeat — both
-#: can read absent, and both create. The other two members do not share that
-#: mechanism and are not covered by this caveat: ``create_source`` converges in ONE
+#: and ``checkpoint`` (`_content_exists` then `create_point`) — the write is now
+#: ATOMIC (#9879): `dedup_service.claim_write_locks` serialises every identity
+#: in-process and on the Postgres record lane a session advisory lock + record
+#: dedup resolve spans the resolve and the PointAdded record commit (plus the
+#: cache fold), so an overlapping retry folds onto the committed Point instead
+#: of minting a second. The rule prose stays
+#: conservative because it is the shipped wire contract for the whole write set
+#: (and an in-flight attempt's outcome is still not reported to the caller; see
+#: #13173). The other two members do not share that mechanism and are not
+#: covered by this caveat: ``create_source`` converges in ONE
 #: conditional statement, `_upsert_source`'s `MERGE (s:Source {id: $id})`
 #: (`projection/entities.py:6534`; that function's own note there is "pin d").
 #: ⛔ ``onboarding_demo_create`` is NOT one of them, though its seed is
@@ -1374,13 +1379,14 @@ def _count_mcp_wait_bound_breach_once() -> None:
 #: (`_update_onboarding_state(org_id, demo_created=True)`), `demo_created` is an
 #: OPERATIONAL key, and the CAS leg has no value-unchanged short-circuit — so
 #: every repeat re-stores the state and advances `state_version`. That is a real
-#: write, and it is why that tool is not declared idempotent. Measured on the
-#: embedded lane: two in-process
-#: concurrent `create_point(..., dedup=True)` calls minted two nodes with the
-#: identical `content_hash` in 14 of 20 rounds, while the sequential control
-#: converged on one id. That is the absent fourth precondition of #5064, tracked
-#: as #9879 — not something this seam can fix, and exactly why this rule names the
-#: condition under which its promise holds instead of asserting it outright.
+#: write, and it is why that tool is not declared idempotent. Historically two
+#: in-process concurrent `create_point(..., dedup=True)` calls minted two nodes
+#: with the identical `content_hash` in 14 of 20 rounds (the then-absent fourth
+#: precondition of #5064); #9879 has since made the point write atomic on both
+#: the embedded and record lanes (see above), but the rule keeps its conservative
+#: overlap caveat because an in-flight attempt's outcome is still not reported
+#: to the caller (#13173) and `checkpoint`'s own content pre-read is not a
+#: uniqueness guard. The promise is therefore bounded rather than asserted.
 #:
 #: A per-tool verify recipe is left to
 #: #10849's remaining half (making ``create_operator`` adopt on endpoint-set +
@@ -1778,6 +1784,23 @@ def _write_retry_safety(name: str, arguments=None) -> bool:
     return not _arguments_disable_convergence(name, arguments)
 
 
+def _wait_bound_write_fields(name: str, arguments, *, dispatched: bool) -> dict:
+    """Shared #10849 outcome for a write-set tool on either MCP wait bound."""
+    if not dispatched:
+        return {"committed": "none", "retry_safe": True,
+                "retry_rule": _WAIT_BOUND_RETRY_RULE_NOT_SENT}
+    if _arguments_say_preview(name, arguments):
+        return {"committed": "none", "retry_safe": True,
+                "retry_rule": _WAIT_BOUND_RETRY_RULE_PREVIEW}
+    retry_safe = _write_retry_safety(name, arguments)
+    return {
+        "committed": "unknown",
+        "retry_safe": retry_safe,
+        "retry_rule": (_WAIT_BOUND_RETRY_RULE_SAFE if retry_safe
+                       else _WAIT_BOUND_RETRY_RULE_UNSAFE),
+    }
+
+
 def _wait_bound_refusal_result(name: str | None = None,
                                arguments=None, *, dispatched: bool = True,
                                stages: dict | None = None) -> ToolResult:
@@ -1884,40 +1907,11 @@ def _wait_bound_refusal_result(name: str | None = None,
         data["stage"] = stages.get("stage")
         if stages.get("stages_ms"):
             data["stages_ms"] = stages["stages_ms"]
-    # The human channel. Not in the write set, so the shape it always had stands.
-    # NOT a claim that nothing was mutated: non-write-set tools can write (see the
-    # docstring's `_cas_write_onboarding_state` case).
     prose = _mcp_auth._TRANSPORT_WAIT_BOUND_MESSAGE
-    if name and name in WRITE_TOOL_NAMES and not dispatched:
-        # The transport refused BEFORE any dispatch was scheduled, so nothing
-        # was sent and nothing can commit. That is KNOWABLE here — the caller
-        # need not reconcile anything, and withholding the safe re-send would
-        # silently drop a write the caller never even issued.
-        prose = _mcp_auth._TRANSPORT_WAIT_BOUND_NOT_SENT_MESSAGE
-        data.update({
-            "committed": "none",
-            "retry_safe": True,
-            "retry_rule": _WAIT_BOUND_RETRY_RULE_NOT_SENT,
-        })
-    elif name and name in WRITE_TOOL_NAMES:
-        prose = _mcp_auth._TRANSPORT_WAIT_BOUND_WRITE_MESSAGE
-        if _arguments_say_preview(name, arguments):
-            # A preview writes nothing BY CONSTRUCTION, so the honest outcome is
-            # "none" rather than "unknown", and repeating it is safe — which is
-            # the one action a caller most needs back for a destructive preview.
-            data.update({
-                "committed": "none",
-                "retry_safe": True,
-                "retry_rule": _WAIT_BOUND_RETRY_RULE_PREVIEW,
-            })
-        else:
-            retry_safe = _write_retry_safety(name, arguments)
-            data.update({
-                "committed": "unknown",
-                "retry_safe": retry_safe,
-                "retry_rule": (_WAIT_BOUND_RETRY_RULE_SAFE if retry_safe
-                               else _WAIT_BOUND_RETRY_RULE_UNSAFE),
-            })
+    if name and name in WRITE_TOOL_NAMES:
+        prose = (_mcp_auth._TRANSPORT_WAIT_BOUND_WRITE_MESSAGE if dispatched
+                 else _mcp_auth._TRANSPORT_WAIT_BOUND_NOT_SENT_MESSAGE)
+        data.update(_wait_bound_write_fields(name, arguments, dispatched=dispatched))
     return ToolResult(
         content=prose,
         # The REST JSON-RPC error payload, carried on the channel this surface
@@ -2427,12 +2421,15 @@ def _enforce_mcp_tool_scope_checked(name: str) -> None:
                 f"({_action}).")
     if scopes is None or legacy:
         if entry is not None:
-            _agent_delete_ok = (
-                _agent_caps is not None
-                and _action == "delete"
-                and "delete" in set(_agent_caps)
+            _delete_ok = (
+                _action == "delete"
+                and (
+                    (_agent_caps is not None and "delete" in set(_agent_caps))
+                    or (_agent_caps is None
+                        and getattr(policy, "delete_mode", None) not in (None, "none"))
+                )
             )
-            if entry.writes and policy.write_mode == "none" and not _agent_delete_ok:
+            if entry.writes and policy.write_mode == "none" and not _delete_ok:
                 raise AuthorizationError(
                     f"{_mcp_auth._REFUSAL_AUTHZ_POLICY_WRITE_LEAD}{name}.")
             if not entry.writes and policy.read_mode == "none":
@@ -2456,15 +2453,25 @@ def _enforce_mcp_tool_scope_checked(name: str) -> None:
             and _action == "delete"
             and "delete" in set(_agent_caps)
         )
-        if "graphs:write" not in have and not _agent_delete_ok:
+        _key_delete_ok = (
+            _agent_caps is None
+            and _action == "delete"
+            and "graphs:delete_content" in have
+        )
+        _delete_ok = _agent_delete_ok or _key_delete_ok
+        if "graphs:write" not in have and not _delete_ok:
             raise AuthorizationError(
                 f"{_mcp_auth._REFUSAL_AUTHZ_WRITE_SCOPE_LEAD}{name}.")
-        if policy.write_mode == "none" and not _agent_delete_ok:
+        if policy.write_mode == "none" and not _delete_ok:
+            raise AuthorizationError(
+                f"{_mcp_auth._REFUSAL_AUTHZ_POLICY_WRITE_LEAD}{name}.")
+        if _key_delete_ok and getattr(policy, "delete_mode", None) == "none":
             raise AuthorizationError(
                 f"{_mcp_auth._REFUSAL_AUTHZ_POLICY_WRITE_LEAD}{name}.")
         if (_mcp_auth._current_cred_bound_graph_id.get() is None
                 and _mcp_auth._current_read_scope_asymmetric.get()
-                and not _mcp_auth._current_write_scope_explicit.get()):
+                and not _mcp_auth._current_write_scope_explicit.get()
+                and "graphs:write" in have):
             # Mirror of the REST `_require_scope` malformed-row refusal (#17317):
             # an unbound write + asymmetric read scope must never write.
             raise AuthorizationError(
@@ -5632,6 +5639,7 @@ _SERVER_MANAGED_PROPS = frozenset({  # #3947: envelope capture directive (not a 
     # the MCP boundary prevents provenance rewriting from exposing private-scope
     # aliases or forging a merge receipt.
     "aliasSources", "alias_sources", "externalIdSources", "external_id_sources",
+    "canonicalSources", "canonical_sources",
     "mergeHistory", "_mergeHistory",
     "mergeReceipt", "_mergeReceipt",
     "_merge_history", "_merge_receipt",
@@ -6539,7 +6547,7 @@ def tortoise_query_points_by_tag(tag: str) -> list[dict]:
     # #15429: the accessor returns `properties(p)`, so this response carried the
     # same raw vectors the `mode="tag"` container did — this alias is the OTHER
     # door those rows leave by, and a leak fixed on one door is not fixed.
-    return [_drop_vector_props(r) for r in page]
+    return [_drop_vector_props(r, entity_fields=False) for r in page]
 
 
 def _is_entity_payload_visible(
@@ -6605,7 +6613,6 @@ def _read_point_served(id: str) -> dict:
     from tortoise.ep_visibility import (
         is_id_visible,
         resolve_visible_ids,
-        strip_internal_ep_props,
     )
     from tortoise.residency import RESIDENCY_FIELD
 
@@ -6623,7 +6630,7 @@ def _read_point_served(id: str) -> dict:
         return {RESIDENCY_FIELD: marker, **served} if marker else {}
     if vis is not None and not _is_entity_payload_visible(sdk, id, out, vis):
         return {}
-    return {**strip_internal_ep_props(out, visible_ids=vis), **served}
+    return {**out, **served}
 
 
 def tortoise_get_point(id: str) -> dict:
@@ -16841,7 +16848,9 @@ def _salvage_or_track_write_timeout(in_flight: Any, tool_name: str, *,
         raise exc_done from exc_done.__cause__
     if bound_expired:
         _record_mcp_lane_wait_breach()
-    if in_flight is not None and not in_flight.done():
+    # A completion during breach accounting still needs attribution. Future
+    # invokes a newly registered callback immediately if it has already settled.
+    if in_flight is not None:
         def _record_outcome(fut: Any) -> None:
             try:
                 from tortoise import monitoring as _mon
@@ -16859,6 +16868,25 @@ def _salvage_or_track_write_timeout(in_flight: Any, tool_name: str, *,
 
         in_flight.add_done_callback(_record_outcome)
     return False, None
+
+
+def _write_lane_error(name: str, arguments: dict[str, Any], *, refused: bool) -> _SafeError:
+    """Keep the lane's tool error distinct from a transport refusal (#17675)."""
+    payload: dict[str, Any] = {
+        "error": (
+            "Write lane temporarily saturated — retry shortly"
+            if refused else "Write exceeded the interactive wait bound — "
+                            "check state before retrying"
+        ),
+        "code": "graph_unavailable",
+        "retryable": refused,
+    }
+    if name in WRITE_TOOL_NAMES:
+        # A queued call cancelled at expiry also missed its bound, but only
+        # refused proves it cannot commit. A missing future alone does not.
+        payload["retry_after"] = _mcp_auth._TRANSPORT_WAIT_RETRY_AFTER_S
+        payload.update(_wait_bound_write_fields(name, arguments, dispatched=not refused))
+    return _SafeError(payload)
 
 
 def _install_mcp_write_lane_bulkhead() -> None:
@@ -16950,16 +16978,7 @@ def _install_mcp_write_lane_bulkhead() -> None:
                             "MCP write lane refusal/timeout for %s: %s",
                             self.name, exc,
                         )
-                        return _SafeError({
-                            "error": (
-                                "Write lane temporarily saturated — retry shortly"
-                                if exc.refused
-                                else "Write exceeded the interactive wait bound — "
-                                     "check state before retrying"
-                            ),
-                            "code": "graph_unavailable",
-                            "retryable": bool(exc.refused),
-                        })
+                        return _write_lane_error(self.name, arguments, refused=exc.refused)
                     exempted = True
                     await _mcp_auth._drain_cold_setup()
                     try:
@@ -16981,16 +17000,7 @@ def _install_mcp_write_lane_bulkhead() -> None:
                             "MCP write lane refusal/timeout after cold setup for %s: %s",
                             self.name, again,
                         )
-                        return _SafeError({
-                            "error": (
-                                "Write lane temporarily saturated — retry shortly"
-                                if again.refused
-                                else "Write exceeded the interactive wait bound — "
-                                     "check state before retrying"
-                            ),
-                            "code": "graph_unavailable",
-                            "retryable": bool(again.refused),
-                        })
+                        return _write_lane_error(self.name, arguments, refused=again.refused)
             try:
                 if inspect.isawaitable(result):
                     result = await result

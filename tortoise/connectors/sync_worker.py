@@ -6,7 +6,7 @@ The connector control plane already had a ``connectors`` row (cursor, sync
 status, encrypted credential) and a CRUD surface, but **no durable scheduler**:
 ``connector_list_by_sync_eligible`` had no product caller. AD-1 decided the
 substrate: a Postgres queue claimed with ``SELECT ... FOR UPDATE SKIP LOCKED``
-(migration ``20261228000001_connector_sync_jobs.sql``) — no Temporal, Inngest
+(migration ``20261229040000_connector_sync_jobs.sql``) — no Temporal, Inngest
 or Redis operational tax. This module is the Python half of that decision:
 
 * enqueue scoped sync work (scheduled sweep, webhook trigger, manual replay),
@@ -69,6 +69,14 @@ from decimal import Decimal, InvalidOperation
 from typing import Any, Protocol
 
 from tortoise import supabase_control as sc
+from tortoise.connectors.event_feed import (
+    ConnectorEvent,
+    ConnectorEventBatch,
+    EventAdmissionReport,
+    admit_connector_events,
+    event_record_identities,
+    event_source_urls,
+)
 
 __all__ = [
     "DEFAULT_BACKOFF_BASE_SECONDS",
@@ -79,10 +87,13 @@ __all__ = [
     "DEFAULT_MAX_TENANT_RUNNING",
     "DEFAULT_POLL_INTERVAL_SECONDS",
     "DEFAULT_SWEEP_INTERVAL_SECONDS",
+    "ConnectorEvent",
+    "ConnectorEventBatch",
     "ConnectorSyncAdapter",
     "ConnectorSyncError",
     "ConnectorSyncItem",
     "ConnectorSyncWorker",
+    "EventAdmissionReport",
     "StaleSyncGenerationError",
     "SyncBatch",
     "SyncCycleOutcome",
@@ -416,6 +427,10 @@ class SyncCycleOutcome:
     items_created: int = 0
     items_deduped: int = 0
     items_withheld: int = 0
+    events_admitted: int = 0
+    events_created: int = 0
+    events_deduped: int = 0
+    events_withheld: int = 0
     cursor_advanced: bool = False
     retry_delay_seconds: int | None = None
     error: str | None = None
@@ -436,6 +451,10 @@ class SyncCycleOutcome:
             "items_created": self.items_created,
             "items_deduped": self.items_deduped,
             "items_withheld": self.items_withheld,
+            "events_admitted": self.events_admitted,
+            "events_created": self.events_created,
+            "events_deduped": self.events_deduped,
+            "events_withheld": self.events_withheld,
             "cursor_advanced": self.cursor_advanced,
             "retry_delay_seconds": self.retry_delay_seconds,
             "error": self.error,
@@ -448,6 +467,9 @@ class SyncCycleOutcome:
 
 AdmitItemsFn = Callable[
     ["SyncJob", Mapping[str, Any], Sequence[ConnectorSyncItem]], AdmissionReport]
+AdmitEventsFn = Callable[
+    ["SyncJob", Mapping[str, Any], Sequence[ConnectorEvent]],
+    EventAdmissionReport]
 
 
 # ── worker ──────────────────────────────────────────────────────────────────
@@ -470,6 +492,7 @@ class ConnectorSyncWorker:
         worker_id: str | None = None,
         adapters: Mapping[str, ConnectorSyncAdapter] | None = None,
         admit_items: AdmitItemsFn | None = None,
+        admit_events: AdmitEventsFn | None = None,
         metrics_sink: Callable[[dict[str, Any]], None] | None = None,
         clock: Callable[[], datetime] | None = None,
         rng: random.Random | None = None,
@@ -519,6 +542,7 @@ class ConnectorSyncWorker:
         )
         self._adapters: dict[str, ConnectorSyncAdapter] = dict(adapters or {})
         self._admit = admit_items or self._default_admit_items
+        self._admit_events = admit_events or self._default_admit_events
         self._metrics_sink = metrics_sink
         self._clock = clock or _utc_now
         self._rng = rng or random.Random()
@@ -564,9 +588,15 @@ class ConnectorSyncWorker:
     def register_adapter(self, source_type: str, adapter: ConnectorSyncAdapter) -> None:
         if not isinstance(source_type, str) or not source_type.strip():
             raise ValueError("source_type must be a non-empty string")
-        if not callable(getattr(adapter, "poll", None)):
-            raise ValueError("adapter must expose poll(connector=, cursor=, credential=)")
+        if not callable(getattr(adapter, "poll", None)) and not callable(
+                getattr(adapter, "poll_events", None)):
+            raise ValueError(
+                "adapter must expose poll(connector=, cursor=, credential=) "
+                "or poll_events(connector=, cursor=, credential=)")
         self._adapters[source_type] = adapter
+
+    def get_adapter(self, source_type: str) -> Any | None:
+        return self._adapters.get(source_type)
 
     def enqueue(
         self,
@@ -674,6 +704,9 @@ class ConnectorSyncWorker:
             org_id=org_id,
             now=_iso(now) if now is not None else _iso(self._clock()),
         )
+
+    def current_time(self) -> datetime:
+        return _as_utc(self._clock())
 
     def stats(self) -> dict[str, Any]:
         return dict(self._stats)
@@ -837,12 +870,30 @@ class ConnectorSyncWorker:
             raw_cursor = connector.get("sync_cursor")
             cursor = raw_cursor if isinstance(raw_cursor, Mapping) else None
             adapter = self._adapter_for(connector.get("source_type") or "")
+            event_mode = callable(getattr(adapter, "poll_events", None))
             try:
-                batch = adapter.poll(
-                    connector=connector,
-                    cursor=dict(cursor) if cursor is not None else None,
-                    credential=credential,
-                )
+                if event_mode:
+                    poll_cursor = (
+                        dict(cursor) if cursor is not None else None)
+                    if job.trigger == "webhook":
+                        poll_cursor = dict(poll_cursor or {})
+                        poll_cursor["__trigger"] = "webhook"
+                        key_parts = (job.idempotency_key or "").split(":")
+                        if len(key_parts) >= 3:
+                            poll_cursor["__trigger_event"] = key_parts[2]
+                    event_batch = adapter.poll_events(
+                        connector=connector,
+                        cursor=poll_cursor,
+                        credential=credential,
+                    )
+                    batch = None
+                else:
+                    event_batch = None
+                    batch = adapter.poll(
+                        connector=connector,
+                        cursor=dict(cursor) if cursor is not None else None,
+                        credential=credential,
+                    )
             except StaleSyncGenerationError:
                 raise StaleSyncGenerationError("stale_config_generation") from None
             except SyncPermanentError:
@@ -851,10 +902,20 @@ class ConnectorSyncWorker:
                 raise SyncRetryableError("adapter_poll_failed") from None
             except Exception:
                 raise SyncRetryableError("adapter_poll_failed") from None
-            if not isinstance(batch, SyncBatch):
-                raise SyncPermanentError("adapter_returned_invalid_batch")
-            items = tuple(batch.items)
-            raw_next = batch.next_cursor
+            if event_mode:
+                if not isinstance(event_batch, ConnectorEventBatch):
+                    raise SyncPermanentError("adapter_returned_invalid_batch")
+                items = ()
+                events = tuple(event_batch.events)
+                raw_next = event_batch.next_cursor
+                batch_metrics = event_batch.metrics
+            else:
+                if not isinstance(batch, SyncBatch):
+                    raise SyncPermanentError("adapter_returned_invalid_batch")
+                items = tuple(batch.items)
+                events = ()
+                raw_next = batch.next_cursor
+                batch_metrics = batch.metrics
             if raw_next is not None and not isinstance(raw_next, Mapping):
                 raise SyncPermanentError("invalid_cursor_shape")
             next_cursor = dict(raw_next) if raw_next is not None else None
@@ -905,18 +966,32 @@ class ConnectorSyncWorker:
                     f"lease_verify_failed: {type(exc).__name__}") from exc
             if not ownership.get("renewed"):
                 raise SyncRetryableError("lease_lost")
-            report = self._admit(job, connector, items)
-            if not isinstance(report, AdmissionReport):
-                raise SyncPermanentError("admission_door_invalid_report")
-            result: dict[str, Any] = {
-                "items_seen": len(items),
-                "items_admitted": report.submitted,
-                "items_created": report.created,
-                "items_deduped": report.deduped,
-                "items_withheld": report.withheld,
-            }
-            if batch.metrics:
-                result["adapter_metrics"] = dict(batch.metrics)
+            report: AdmissionReport | None = None
+            event_report: EventAdmissionReport | None = None
+            if event_mode:
+                event_report = self._admit_events(job, connector, events)
+                if not isinstance(event_report, EventAdmissionReport):
+                    raise SyncPermanentError("admission_door_invalid_report")
+                result: dict[str, Any] = {
+                    "events_seen": len(events),
+                    "events_admitted": event_report.submitted,
+                    "events_created": event_report.created,
+                    "events_deduped": event_report.deduped,
+                    "events_withheld": event_report.withheld,
+                }
+            else:
+                report = self._admit(job, connector, items)
+                if not isinstance(report, AdmissionReport):
+                    raise SyncPermanentError("admission_door_invalid_report")
+                result = {
+                    "items_seen": len(items),
+                    "items_admitted": report.submitted,
+                    "items_created": report.created,
+                    "items_deduped": report.deduped,
+                    "items_withheld": report.withheld,
+                }
+            if batch_metrics:
+                result["adapter_metrics"] = dict(batch_metrics)
             completed = None
             last_complete_exc: BaseException | None = None
             for _attempt in range(2):
@@ -944,32 +1019,22 @@ class ConnectorSyncWorker:
                         f"complete_rpc_failed: {type(last_complete_exc).__name__}"),
                     retryable=True, elapsed=elapsed,
                     completion_cursor=next_cursor, report=report,
-                    adapter_metrics=batch.metrics,
+                    event_report=event_report, adapter_metrics=batch_metrics,
                 )
             if not completed.get("completed") and not completed.get("already_completed"):
                 reason = str(completed.get("reason") or "complete_refused")
                 if reason == "stale_config_generation":
-                    return SyncCycleOutcome(
-                        job_id=job.job_id,
-                        org_id=job.org_id,
-                        connector_id=job.connector_id,
-                        status="cancelled",
-                        attempt=job.attempt,
-                        max_attempts=job.max_attempts,
-                        trigger=job.trigger,
-                        items_admitted=report.submitted,
-                        items_created=report.created,
-                        items_deduped=report.deduped,
-                        items_withheld=report.withheld,
-                        cursor_advanced=False,
-                        error=reason,
-                        duration_seconds=elapsed(),
-                        adapter_metrics=dict(batch.metrics or {}),
+                    return self._outcome(
+                        job, status="cancelled", elapsed=elapsed,
+                        report=report, event_report=event_report,
+                        cursor_advanced=False, error=reason,
+                        adapter_metrics=batch_metrics,
                     )
                 return self._fail_job(
                     job, now, SyncPermanentError(reason),
                     retryable=False, elapsed=elapsed,
-                    report=report, adapter_metrics=batch.metrics,
+                    report=report, event_report=event_report,
+                    adapter_metrics=batch_metrics,
                 )
             try:
                 sc.connector_sync_clear_job_admissions(
@@ -978,21 +1043,11 @@ class ConnectorSyncWorker:
                 _logger.warning(
                     "connector_sync clear admission ledger failed job=%s type=%s",
                     job.job_id, type(exc).__name__)
-            return SyncCycleOutcome(
-                job_id=job.job_id,
-                org_id=job.org_id,
-                connector_id=job.connector_id,
-                status="done",
-                attempt=job.attempt,
-                max_attempts=job.max_attempts,
-                trigger=job.trigger,
-                items_admitted=report.submitted,
-                items_created=report.created,
-                items_deduped=report.deduped,
-                items_withheld=report.withheld,
+            return self._outcome(
+                job, status="done", elapsed=elapsed,
+                report=report, event_report=event_report,
                 cursor_advanced=bool(completed.get("cursor_advanced")),
-                duration_seconds=elapsed(),
-                adapter_metrics=dict(batch.metrics or {}),
+                adapter_metrics=batch_metrics,
             )
         except StaleSyncGenerationError as exc:
             return self._fail_job(job, now, exc, retryable=False, elapsed=elapsed)
@@ -1007,6 +1062,45 @@ class ConnectorSyncWorker:
             )
             return self._fail_job(job, now, exc, retryable=True, elapsed=elapsed)
 
+    def _outcome(
+        self,
+        job: SyncJob,
+        *,
+        status: str,
+        elapsed: Callable[[], float],
+        report: AdmissionReport | None = None,
+        event_report: EventAdmissionReport | None = None,
+        cursor_advanced: bool = False,
+        error: str | None = None,
+        retry_delay_seconds: int | None = None,
+        adapter_metrics: Mapping[str, Any] | None = None,
+        attempt: int | None = None,
+        max_attempts: int | None = None,
+    ) -> SyncCycleOutcome:
+        return SyncCycleOutcome(
+            job_id=job.job_id,
+            org_id=job.org_id,
+            connector_id=job.connector_id,
+            status=status,
+            attempt=attempt if attempt is not None else job.attempt,
+            max_attempts=(max_attempts if max_attempts is not None
+                          else job.max_attempts),
+            trigger=job.trigger,
+            items_admitted=report.submitted if report else 0,
+            items_created=report.created if report else 0,
+            items_deduped=report.deduped if report else 0,
+            items_withheld=report.withheld if report else 0,
+            events_admitted=event_report.submitted if event_report else 0,
+            events_created=event_report.created if event_report else 0,
+            events_deduped=event_report.deduped if event_report else 0,
+            events_withheld=event_report.withheld if event_report else 0,
+            cursor_advanced=cursor_advanced,
+            retry_delay_seconds=retry_delay_seconds,
+            error=error,
+            duration_seconds=elapsed(),
+            adapter_metrics=dict(adapter_metrics or {}),
+        )
+
     def _fail_job(
         self,
         job: SyncJob,
@@ -1017,6 +1111,7 @@ class ConnectorSyncWorker:
         elapsed: Callable[[], float],
         completion_cursor: Mapping[str, Any] | None = None,
         report: AdmissionReport | None = None,
+        event_report: EventAdmissionReport | None = None,
         adapter_metrics: Mapping[str, Any] | None = None,
     ) -> SyncCycleOutcome:
         error_text = _error_text(exc)
@@ -1070,46 +1165,23 @@ class ConnectorSyncWorker:
                     _logger.warning(
                         "connector_sync clear admission ledger failed job=%s type=%s",
                         job.job_id, type(exc).__name__)
-                return SyncCycleOutcome(
-                    job_id=job.job_id,
-                    org_id=job.org_id,
-                    connector_id=job.connector_id,
-                    status="done",
-                    attempt=job.attempt,
-                    max_attempts=job.max_attempts,
-                    trigger=job.trigger,
-                    items_admitted=report.submitted if report else 0,
-                    items_created=report.created if report else 0,
-                    items_deduped=report.deduped if report else 0,
-                    items_withheld=report.withheld if report else 0,
-                    cursor_advanced=False,
-                    duration_seconds=elapsed(),
-                    adapter_metrics=dict(adapter_metrics or {}),
+                return self._outcome(
+                    job, status="done", elapsed=elapsed, report=report,
+                    event_report=event_report, cursor_advanced=False,
+                    adapter_metrics=adapter_metrics,
                 )
-            return SyncCycleOutcome(
-                job_id=job.job_id,
-                org_id=job.org_id,
-                connector_id=job.connector_id,
-                status="error",
-                attempt=job.attempt,
-                max_attempts=job.max_attempts,
-                trigger=job.trigger,
+            return self._outcome(
+                job, status="error", elapsed=elapsed,
                 error=str(receipt.get("reason") or "fail_refused"),
-                duration_seconds=elapsed(),
             )
         status = str(receipt.get("status") or "dead_letter")
-        return SyncCycleOutcome(
-            job_id=job.job_id,
-            org_id=job.org_id,
-            connector_id=job.connector_id,
-            status=status,
-            attempt=int(receipt.get("attempt") or job.attempt),
-            max_attempts=int(receipt.get("max_attempts") or job.max_attempts),
-            trigger=job.trigger,
+        return self._outcome(
+            job, status=status, elapsed=elapsed,
             cursor_advanced=False,
             retry_delay_seconds=delay if status == "queued" else None,
             error=error_text,
-            duration_seconds=elapsed(),
+            attempt=int(receipt.get("attempt") or job.attempt),
+            max_attempts=int(receipt.get("max_attempts") or job.max_attempts),
         )
 
     # -- helpers ------------------------------------------------------------
@@ -1319,6 +1391,174 @@ class ConnectorSyncWorker:
                 raise SyncRetryableError(
                     f"erasure_cleanup_ledger_failed: {type(exc).__name__}") from exc
         return deleted
+
+    def _default_admit_events(
+        self,
+        job: SyncJob,
+        connector: Mapping[str, Any],
+        events: Sequence[ConnectorEvent],
+    ) -> EventAdmissionReport:
+        """Admit canonical connector events through the journaled SDK door."""
+        if not events:
+            return EventAdmissionReport()
+        sdk = self._sdk_for(connector)
+        org_id = str(connector.get("org_id") or job.org_id)
+        connector_id = str(connector.get("id") or job.connector_id)
+        logical_key = _canonical_logical_source_key(connector)
+        admission_scope = {
+            "orgId": org_id,
+            "graphId": connector.get("graph_id"),
+            "connectorId": connector_id,
+            "logicalSourceKey": logical_key,
+            "admissionScope": connector.get("admission_scope") or "org:default",
+        }
+
+        def _gate(event: ConnectorEvent) -> bool:
+            coordinate = (event.world_coordinate or event.subject
+                          or event.event_id or "").strip()
+            if not coordinate:
+                return True
+            return self._coordinate_admitted(
+                job=job, connector=connector,
+                coordinate=coordinate, logical_key=logical_key,
+            )
+
+        events = tuple(events)
+        # Durable admission ledger (the #2639 crash-recovery contract): every
+        # newly created event record is recorded under its coordinate so a
+        # crashed/retried attempt can clean tombstoned residue even after the
+        # pre-write gate withholds the event.
+        def _ledger_record(coordinate: str, record_id: str) -> None:
+            try:
+                sc.connector_sync_record_admitted_points(
+                    self.cp, job_id=job.job_id, org_id=org_id,
+                    connector_id=connector_id,
+                    points=[{"coordinate": coordinate,
+                             "point_id": record_id}],
+                )
+            except Exception as exc:
+                raise SyncRetryableError(
+                    f"admission_ledger_failed: {type(exc).__name__}") from exc
+
+        def _coord(event: ConnectorEvent) -> str:
+            return (event.world_coordinate or event.subject
+                    or event.event_id or "").strip()
+
+        # Clean any prior worker-created residue for coordinates already
+        # tombstoned (a previous crashed attempt left ledger rows).
+        for event in events:
+            coordinate = _coord(event)
+            if coordinate and not _gate(event):
+                self._cleanup_admitted_points(
+                    sdk, job=job, org_id=org_id,
+                    connector_id=connector_id, coordinate=coordinate)
+
+        report = admit_connector_events(
+            sdk, events, coordinate_gate=_gate,
+            admission_scope=admission_scope,
+            ledger_record=_ledger_record,
+        )
+        # Post-write compensation for a tombstone landing mid-write: delete
+        # ONLY nodes created for the blocked event(s), never peers or
+        # pre-existing knowledge; fail closed when compensation is impossible.
+        reported_withheld = set(report.withheld_event_ids)
+        post_ids = [
+            (event.event_id or event.subject)
+            for event in events
+            if not _gate(event)
+            and (event.event_id or event.subject) not in reported_withheld
+        ]
+        if not post_ids:
+            return report
+        post_set = set(post_ids)
+        coord_by_key = {
+            (event.event_id or event.subject): _coord(event)
+            for event in events
+        }
+        # Shared nodes an allowed peer in the same batch still addresses are
+        # protected from deletion (their ledger row is still dropped so a later
+        # retry cannot delete the peer's node either).
+        protected_ids: set[str] = set()
+        proj = sdk._get_proj()
+        for event in events:
+            key = event.event_id or event.subject
+            if key in post_set or key in reported_withheld:
+                continue
+            protected_ids.update(event_record_identities(event))
+            urls = event_source_urls(event)
+            if urls:
+                rows = proj.g.query(
+                    "MATCH (s:Source) WHERE s.url IN $urls RETURN s.id",
+                    params={"urls": list(urls)},
+                ).result_set
+                for row in rows:
+                    if row and row[0]:
+                        protected_ids.add(str(row[0]))
+        created_by_event = dict(report.created_record_ids_by_event)
+        touched_by_event = dict(report.touched_record_ids_by_event)
+        blocked_ids: list[str] = []
+        for key in post_ids:
+            blocked_ids.extend(created_by_event.get(key, ()))
+            blocked_ids.extend(touched_by_event.get(key, ()))
+        blocked_ids = list(dict.fromkeys(blocked_ids))
+        ids_to_delete = [rid for rid in blocked_ids
+                         if rid not in protected_ids]
+        if ids_to_delete:
+            deleter = getattr(sdk, "delete_knowledge", None)
+            if not callable(deleter):
+                raise SyncPermanentError(
+                    "admission_door_cannot_compensate_erasure")
+        for record_id in ids_to_delete:
+            try:
+                deleter(record_id)
+            except Exception as exc:
+                raise SyncRetryableError(
+                    f"erasure_cleanup_delete_failed: "
+                    f"{type(exc).__name__}") from exc
+        for key in post_ids:
+            coordinate = coord_by_key.get(key, "")
+            for record_id in created_by_event.get(key, ()):
+                try:
+                    sc.connector_sync_delete_admitted_point(
+                        self.cp, org_id=org_id,
+                        connector_id=connector_id,
+                        coordinate=coordinate, point_id=record_id)
+                except Exception as exc:
+                    raise SyncRetryableError(
+                        f"erasure_cleanup_ledger_failed: "
+                        f"{type(exc).__name__}") from exc
+        created_event_ids = tuple(
+            key for key in report.created_event_ids if key not in post_set)
+        deleted_set = set(ids_to_delete)
+        remaining_ids = tuple(
+            rid for rid in report.created_record_ids
+            if rid not in deleted_set
+        )
+        remaining_by_event = tuple(
+            (key, tuple(rid for rid in ids if rid not in deleted_set))
+            for key, ids in report.created_record_ids_by_event
+        )
+        remaining_touched = tuple(
+            (key, tuple(rid for rid in ids if rid not in deleted_set))
+            for key, ids in report.touched_record_ids_by_event
+        )
+        post_deduped = sum(
+            1 for key in post_ids
+            if key not in set(report.created_event_ids)
+        )
+        return EventAdmissionReport(
+            submitted=max(0, report.submitted - len(post_ids)),
+            created=len(created_event_ids),
+            deduped=max(0, report.deduped - post_deduped),
+            withheld=report.withheld + len(post_ids),
+            records_created=max(0, report.records_created - len(ids_to_delete)),
+            records_deduped=report.records_deduped,
+            created_record_ids=remaining_ids,
+            created_event_ids=created_event_ids,
+            withheld_event_ids=report.withheld_event_ids + tuple(post_ids),
+            created_record_ids_by_event=remaining_by_event,
+            touched_record_ids_by_event=remaining_touched,
+        )
 
     def _default_admit_items(
         self,
