@@ -213,6 +213,7 @@ def test_validate_o11_entities_and_claims_rejects_role_kinds_and_ungrounded():
             {"content": "Latency dropped", "pointKind": "statement", "quote": "latency dropped by 40%"},
             {"content": "Hallucinated", "pointKind": "statement", "quote": "invented text nowhere here"},
             {"content": "Bad role", "pointKind": "evidence", "quote": "latency dropped by 40%"},
+            {"content": "Bad role via kind", "kind": "evidence", "quote": "latency dropped by 40%"},
         ],
     }
     validated, stats = o11.validate_o11_entities_and_claims(
@@ -222,7 +223,7 @@ def test_validate_o11_entities_and_claims_rejects_role_kinds_and_ungrounded():
     assert [e["name"] for e in validated["entities"]] == ["Gateway"]
     assert [e["name"] for e in validated["events"]] == ["Ship v2"]
     assert [p["content"] for p in validated["points"]] == ["Latency dropped"]
-    assert stats["forbidden_kinds_dropped"] == 4
+    assert stats["forbidden_kinds_dropped"] == 5
     assert stats["ungrounded_dropped"] == 1
 
 
@@ -234,6 +235,7 @@ def test_check_numeric_constraints_handles_units_scales_and_abstains():
         {"id": "c4", "metric": "missing_metric", "op": "<=", "limit": "5"},
         {"id": "c5", "metric": "fleet_cogs", "op": "<=", "limit": "20%"},
         {"id": "c6", "metric": "recall", "op": "~=", "limit": "90%"},
+        {"id": "c7", "metric": "fleet_cogs", "op": "<=", "limit": "17.50"},
     ]
     facts = {
         "fleet_cogs": "$16.11/mo",
@@ -248,6 +250,7 @@ def test_check_numeric_constraints_handles_units_scales_and_abstains():
         "c4": "abstain",
         "c5": "abstain",
         "c6": "abstain",
+        "c7": "abstain",
     }
 
 
@@ -336,6 +339,15 @@ def test_triage_o11_relations_two_stage_and_fail_closed():
     res_s2err, stats_s2err = o11.triage_o11_relations(pairs, confirm_model=bad_confirm, transport=transport)
     assert {r["id"]: r["verdict"] for r in res_s2err} == {"x0": "held", "x1": "held", "x2": "neutral"}
     assert stats_s2err["held"] == 2
+
+    # A non-seam Stage-1 exception fails closed to held, never propagates.
+    res_exc, stats_exc = o11.triage_o11_relations(
+        pairs,
+        confirm_model=confirm,
+        transport=lambda _p: (_ for _ in ()).throw(RuntimeError("transport broke")),
+    )
+    assert all(r["verdict"] == "held" for r in res_exc)
+    assert stats_exc["stage1_unavailable"] == 1
 
 
 def test_token_rates_and_venice_qwen4_adapter(monkeypatch):
@@ -436,6 +448,11 @@ def test_extractor_v2_o11_flag_gate_leaves_default_untouched(monkeypatch):
     assert res["session_id"] == "sess-o11-test"
     assert res["stats"]["o11"]["enabled"] is True
     assert res["stats"]["extract_mode"] == "session"
+    # The paid extraction call is metered on the session LLM row (disclosed as
+    # usage-less when the adapter reports no token counts), never as a free run.
+    assert res["stats"]["llm"]["calls"] == 1
+    assert res["stats"]["llm"]["calls_without_usage"] == 1
+    assert res["errors"] == [] and res["warnings"] == []
     assert res["stats"]["document_pieces"] == 0
     assert res["stats"]["document_pieces_failed"] == 0
     for key in ("error_census", "classify_later", "vet", "identity", "chain_enforcer"):
@@ -443,4 +460,35 @@ def test_extractor_v2_o11_flag_gate_leaves_default_untouched(monkeypatch):
     assert len(res["embed_list"]["entities"]) == 1
     assert len(res["embed_list"]["points"]) == 1
     assert res["payload"] is None
-    assert res["errors"] == []
+
+    failed = extractor_v2.extract_session_v2(
+        _FakeModel(["not json at all"]),
+        [{"role": "user", "content": "Atlas ships Friday."}],
+        session_id="sess-o11-failed",
+    )
+    assert len(failed["errors"]) == 1
+    assert failed["error_census"]["o11_chunk_failed"] == 1
+
+
+def test_run_o11_extract_reuses_relations_iterable_across_chunks():
+    users: list[str] = []
+    model = _FakeModel(lambda system, user: users.append(user) or "{}")
+    entities = [
+        {"id": "e1", "name": "Core Team", "kind": "core:team", "workspace_id": "ws-1"},
+        {"id": "e2", "name": "Growth Goal", "kind": "core:goal", "workspace_id": "ws-1"},
+    ]
+    relations = (r for r in [{
+        "src_id": "e1", "predicate": "hasMember", "dst_id": "e2",
+        "workspace_id": "ws-1",
+    }])
+    o11.run_o11_extract(
+        model,
+        "Core Team owns the numbers.\n\nGrowth Goal is the target.",
+        existing_entities=entities,
+        existing_relations=relations,
+        workspace_id="ws-1",
+        max_chars=25,
+    )
+    assert len(users) >= 2
+    for user in users:
+        assert "hasMember" in user

@@ -24705,7 +24705,37 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
 
     if _o11_enabled():
         from .extractor_o11 import run_o11_extract
-        o11_out = run_o11_extract(model, conversation)
+        o11_stage: dict = {}
+        o11_out = run_o11_extract(
+            model, conversation,
+            complete=lambda *, system, user: _complete(
+                model, system, user, stats=o11_stage),
+        )
+        o11_stats = o11_out.get("stats") or {}
+        for o11_error in o11_out.get("errors") or ():
+            errors.append(str(o11_error))
+            _bump_census_class(error_census, "o11_chunk_failed")
+        o11_warnings = [str(w) for w in o11_out.get("warnings") or ()]
+        _rollup_llm(llm_stats, o11_stage, "o11_extract")
+        o11_triage = o11_stats.get("triage") or {}
+        if (int(o11_triage.get("stage1_calls") or 0)
+                or float(o11_triage.get("stage1_cost_usd") or 0.0)):
+            _rollup_llm(llm_stats, {
+                "attempts": int(o11_triage.get("stage1_calls") or 0),
+                "retries": 0,
+                "truncated": False,
+                "deadline_aborts": 0,
+                "cost": {
+                    "calls": int(o11_triage.get("stage1_calls") or 0),
+                    "prompt_tokens": int(o11_triage.get("stage1_input_tokens") or 0),
+                    "completion_tokens": int(o11_triage.get("stage1_output_tokens") or 0),
+                    "prompt_cache_hit_tokens": 0,
+                    "prompt_cache_miss_tokens": 0,
+                    "cost_usd": float(o11_triage.get("stage1_cost_usd") or 0.0),
+                    "calls_without_cost": 0,
+                    "by_route": {},
+                },
+            }, "o11_triage")
         return {
             "session_id": session_id,
             "story_arc": "",
@@ -24726,7 +24756,7 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
                 "containment_kept": 0, "containment_refused": 0,
                 "refused": [], "warnings": [],
             },
-            "warnings": [],
+            "warnings": o11_warnings,
             "minted_kinds": [],
             "stats": {
                 "llm": llm_stats,
@@ -24735,7 +24765,7 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
                 "extract_mode": extract_mode,
                 "document_pieces": 0,
                 "document_pieces_failed": 0,
-                "o11": {"enabled": True, **o11_out["stats"]},
+                "o11": {"enabled": True, **o11_stats},
             },
             "errors": errors,
             "error_census": error_census,

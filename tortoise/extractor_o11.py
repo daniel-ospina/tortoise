@@ -629,7 +629,10 @@ def validate_o11_entities_and_claims(
         for item in payload.get(section) or ():
             if not isinstance(item, Mapping):
                 continue
-            pkind = str(item.get("pointKind") or item.get("point_kind") or "statement").strip()
+            pkind = str(
+                item.get("pointKind") or item.get("point_kind")
+                or item.get("kind") or "statement"
+            ).strip()
             if pkind.lower() in FORBIDDEN_ROLE_KINDS:
                 stats["forbidden_kinds_dropped"] += 1
                 continue
@@ -680,7 +683,7 @@ def check_numeric_constraints(
 
     Each constraint expects ``{"id", "metric", "op", "limit"}`` where ``op`` is
     one of ``<=``, ``<``, ``>=``, ``>``, ``==``, ``!=``. Missing metrics,
-    unparseable numbers, or mismatched units abstain cleanly.
+    unparseable numbers, or missing/mismatched units abstain cleanly.
     """
     results: list[dict[str, str]] = []
     for c in constraints:
@@ -699,11 +702,11 @@ def check_numeric_constraints(
             continue
         a_val, a_unit = actual
         l_val, l_unit = limit
-        if a_unit and l_unit and a_unit != l_unit:
+        if a_unit != l_unit:
             results.append({
                 "id": cid,
                 "verdict": "abstain",
-                "reason": f"incompatible units {a_unit!r} vs {l_unit!r}",
+                "reason": f"incompatible or missing units {a_unit!r} vs {l_unit!r}",
             })
             continue
         if op == "<=":
@@ -782,7 +785,13 @@ def triage_o11_relations(
         provider=decider_provider,
         transport=transport,
     )
-    stage1_assign, stage1_stats = decider(rows)
+    try:
+        stage1_assign, stage1_stats = decider(rows)
+    except Exception:  # noqa: BLE001, RUF100 — Stage-1 failure fails closed to held
+        stage1_assign, stage1_stats = {}, {
+            "provider": decider_provider,
+            "unavailable": 1,
+        }
     stage2_confirms = 0
     held = 0
     results: list[dict[str, Any]] = []
@@ -838,6 +847,8 @@ def triage_o11_relations(
         "model_served": stage1_stats.get("model_served"),
         "stage1_calls": int(stage1_stats.get("calls") or 0),
         "stage1_unavailable": int(stage1_stats.get("unavailable") or 0),
+        "stage1_input_tokens": int(stage1_stats.get("input_tokens") or 0),
+        "stage1_output_tokens": int(stage1_stats.get("output_tokens") or 0),
         "stage1_cost_usd": float(stage1_stats.get("cost_usd") or 0.0),
         "stage2_confirms": stage2_confirms,
         "held": held,
@@ -890,11 +901,14 @@ def run_o11_extract(
     max_claims_per_chunk: int = 15,
     facts: Mapping[str, object] | None = None,
     triage_pairs: Sequence[Mapping[str, Any]] = (),
+    complete: Callable[..., str] | None = None,
 ) -> dict[str, Any]:
     """Run opt-in bounded single-pass ``O11`` extraction with ``C2+Spine`` context."""
     source_text = _normalize_input_text(text_or_turns)
     chunks = chunk_text_bounded(source_text, max_chars=max_chars)
     system = _o11_system_prompt(max_claims_per_chunk)
+    relations_seq = list(existing_relations)
+    call_complete = complete or model.complete
 
     entities_by_name: dict[str, dict[str, Any]] = {}
     for ent in existing_entities:
@@ -912,12 +926,14 @@ def run_o11_extract(
     failed_chunks = 0
     forbidden_kinds_dropped = 0
     ungrounded_dropped = 0
+    warnings: list[str] = []
+    errors: list[str] = []
 
-    for chunk in chunks:
+    for chunk_idx, chunk in enumerate(chunks):
         ctx = build_c2_spine_context(
             chunk,
             list(entities_by_name.values()),
-            existing_relations,
+            relations_seq,
             workspace_id=workspace_id,
         )
         user = (
@@ -925,15 +941,18 @@ def run_o11_extract(
             f"SOURCE:\n{chunk}"
         )
         try:
-            raw = model.complete(system=system, user=user)
-        except Exception:  # noqa: BLE001, RUF100 — record failed chunk, keep prior chunks
+            raw = call_complete(system=system, user=user)
+        except Exception as exc:  # noqa: BLE001, RUF100 — record failed chunk, keep prior chunks
             failed_chunks += 1
+            errors.append(
+                f"o11 chunk {chunk_idx} failed: {type(exc).__name__}: {exc}")
             continue
         parsed, salvaged = parse_json_with_salvage(raw)
         if salvaged:
             salvaged_chunks += 1
         elif not parsed:
             failed_chunks += 1
+            errors.append(f"o11 chunk {chunk_idx} produced no parseable JSON")
             continue
 
         validated, vstats = validate_o11_entities_and_claims(parsed, chunk)
@@ -971,6 +990,13 @@ def run_o11_extract(
         transport=decider_transport,
     )
 
+    if salvaged_chunks:
+        warnings.append(f"o11: recovered JSON from {salvaged_chunks} truncated chunk(s)")
+    if forbidden_kinds_dropped:
+        warnings.append(f"o11: dropped {forbidden_kinds_dropped} forbidden role-as-kind item(s)")
+    if ungrounded_dropped:
+        warnings.append(f"o11: dropped {ungrounded_dropped} ungrounded claim(s)")
+
     return {
         "entities": all_entities,
         "events": all_events,
@@ -978,6 +1004,8 @@ def run_o11_extract(
         "relations": normalized_relations,
         "constraints": constraint_results,
         "triage": triage_results,
+        "warnings": warnings,
+        "errors": errors,
         "stats": {
             "chunks": len(chunks),
             "salvaged_chunks": salvaged_chunks,
