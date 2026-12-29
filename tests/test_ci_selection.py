@@ -18812,7 +18812,7 @@ def _fast_shard_commands(script: str):
                 yield argv
 
 
-def _assert_fast_shard_prune_order(steps: list[dict]) -> None:
+def _assert_fast_shard_prune_order(steps: list[dict]) -> str:
     commands = [
         (index, argv)
         for index, step in enumerate(steps)
@@ -18837,11 +18837,48 @@ def _assert_fast_shard_prune_order(steps: list[dict]) -> None:
     collect = step_running("python3 tools/skip-guard.py --emit-manifest")
     run = step_running("python -m pytest")
     assert sync < prune < min(collect, run), "Prune after sync and before collection and pytest"
+    return steps[prune]["run"]
 
 
-def test_fast_shards_reclaim_uv_cache_before_pytest():
+def test_fast_shards_reclaim_uv_cache_before_pytest(tmp_path):
     """#17695: a post-suite prune leaves tmp_path competing with stale wheels."""
-    _assert_fast_shard_prune_order(_load_python_ci()["jobs"]["test"]["steps"])
+    script = _assert_fast_shard_prune_order(_load_python_ci()["jobs"]["test"]["steps"])
+    # Keep the runner's uv and cache out of both branches of the availability guard.
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    for tool in ("du", "env"):
+        (bin_dir / tool).symlink_to(shutil.which(tool))
+    cache = tmp_path / "custom cache"
+    cache.mkdir()
+    log = tmp_path / "uv.calls"
+    log.touch()
+
+    def run_prune() -> None:
+        subprocess.run(
+            [shutil.which("bash"), "-e", "-c", script],
+            cwd=tmp_path,
+            check=True,
+            timeout=10,
+            env={
+                "HOME": str(tmp_path),
+                "PATH": str(bin_dir),
+                "UV_CACHE_DIR": str(cache),
+                "UV_LOG": str(log),
+            },
+        )
+
+    # Append every call with NUL-delimited fields to preserve argument boundaries.
+    uv = bin_dir / "uv"
+    uv.write_text(
+        "#!/bin/sh\n"
+        """printf '%s\\0' "$@" "$UV_LOCK_TIMEOUT" "$UV_CACHE_DIR" >> "$UV_LOG"\n"""
+    )
+    uv.chmod(0o755)
+    run_prune()
+    assert log.read_text().split("\0") == ["cache", "prune", "10", str(cache), ""]
+
+    uv.unlink()
+    run_prune()  # Missing uv must be a clean skip.
 
 
 def test_fast_shard_prune_requires_a_command_in_the_setup_window():
