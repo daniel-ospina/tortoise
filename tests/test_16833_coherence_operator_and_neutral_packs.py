@@ -4748,9 +4748,18 @@ def test_r14f3_resolved_from_cycles_match_writer_pass2_endpoint(sdk_factory):
         ("A-Hammer", "a hammer"),
         ("a-hammer", "a hammer"),
         ("the-hammer", "the hammer"),
+        ("a hammer", "a-hammer"),
+        ("the hammer", "the-hammer"),
+        ("an hammer", "AN-HAMMER"),
+        ("a hammer", "A.Hammer"),
+        ("a hammer", "A/Hammer"),
+        ("a hammer", "A—Hammer"),
     ],
 )
-def test_stored_canonical_fold_keeps_bundle_connections_distinct(sdk_factory, canonical, declared):
+@pytest.mark.parametrize("second_name", ["other name", "Tooling"])
+def test_stored_canonical_fold_bundle_connections(sdk_factory, canonical, declared, second_name):
+    from tortoise.exceptions import BundleValidationError
+
     sdk = sdk_factory()
     try:
         sdk._get_proj().g.query(
@@ -4760,7 +4769,33 @@ def test_stored_canonical_fold_keeps_bundle_connections_distinct(sdk_factory, ca
         bundle = _r13_entity_conflict_bundle(
             [
                 {"ref": "b", "type": "object", "name": declared, "canonical_name": "other name"},
-                {"ref": "c", "type": "object", "name": "other name"},
+                {"ref": "c", "type": "object", "name": second_name},
+            ],
+            to_a="b",
+            to_b="c",
+        )
+        # Adoption retains the stored name, so only Tooling repeats the first endpoint.
+        violations = sdk._validate_bundle(bundle)
+        if second_name == "Tooling":
+            assert any("conflicting duplicates" in v["message"] for v in violations), violations
+            with pytest.raises(BundleValidationError):
+                sdk._ingest(bundle)
+            return
+        assert violations == []
+        result = sdk._ingest(bundle)
+        assert (result["created"]["connections"], result["deduped"]["connections"]) == (2, 0)
+    finally:
+        sdk.close()
+
+
+def test_stale_idless_canonical_key_keeps_bundle_connections_distinct(sdk_factory):
+    sdk = sdk_factory()
+    try:
+        sdk._get_proj().g.query("CREATE (:Object {name:'C++', canonical_name:'c'})")
+        bundle = _r13_entity_conflict_bundle(
+            [
+                {"ref": "b", "type": "object", "name": "c"},
+                {"ref": "c", "type": "object", "name": "C++"},
             ],
             to_a="b",
             to_b="c",

@@ -50445,6 +50445,7 @@ class TortoiseSDK:
             retrieve_claim_candidates,
         )
         from tortoise.entity_resolver import (
+            _is_stale_canonical_name,
             _stored_or_name_fold,
             normalize_entity_name,
         )
@@ -51944,9 +51945,12 @@ class TortoiseSDK:
                         if isinstance(cname, str) and cname:
                             by_name.setdefault(cname, set()).add(tok)
                         if isinstance(ccanon, str) and ccanon:
-                            by_canon.setdefault(
-                                _stored_or_name_fold(cname, ccanon),
-                                set()).add(tok)
+                            # Adoption also accepts the exact key when folding it again
+                            # would drop an article (e.g. "a hammer" from "a-hammer").
+                            canon_key = _stored_or_name_fold(cname, ccanon)
+                            by_canon.setdefault(canon_key, set()).add(tok)
+                            if ccanon != canon_key and not _is_stale_canonical_name(cname, ccanon):
+                                by_canon.setdefault(ccanon, set()).add(tok)
                         if isinstance(caliases, (list, tuple)):
                             for _a in caliases:
                                 if isinstance(_a, str):
