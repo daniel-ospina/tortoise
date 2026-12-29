@@ -6908,14 +6908,13 @@ def run_partial_gap_fill(model, narrative: str, embed_list: dict, *,
 
     **Full gap review (the pipeline, #11002).** The pipeline passes
     ``review_generalisation=True``: the stage is now S4's relocated successor
-    and runs one bounded call whenever a narrative exists, so it also reaches
+    and runs a bounded review whenever a narrative exists, so it also reaches
     the measured gap class a coverage check cannot see — ADD-by-generalisation
     (a durable rule that restates a covered claim at a higher abstraction).
 
-    **One call, bounded.** ``_complete_parsed`` is the shared ladder with the
-    ``#2134`` length escalation, and it raises ``_ParseError`` on a residual
-    failure, which the CALL SITE catches and records (fail-open: the run keeps
-    the S2 list). There is no loop here.
+    Only the full review may correct a first partial response once. If it
+    cannot complete the review, keep the original prefix and report the
+    partial to the caller. Both requests use #2134's shared parse ladder.
     """
     if core_only is None:
         core_only = _classify_later_enabled()
@@ -6923,20 +6922,173 @@ def run_partial_gap_fill(model, narrative: str, embed_list: dict, *,
         embed_list, narrative)
     if not review_generalisation and not gaps.get("flagged"):
         return {}
-    return _complete_parsed(
-        model,
-        render_partial_gap_prompt(gaps, embed_list, narrative=narrative,
-                                  edus=edus, master=master,
-                                  session_date=session_date,
-                                  core_only=core_only),
-        "Emit the missing items the narrative supports — the uncovered spans "
-        "and any durable rule that generalises a claim — each with a verbatim "
-        "source quote. Emit nothing when there is no gap.",
-        max_tokens=_stage_cap(_S2_S4_MAX_TOKENS),
-        # #11002: the per-seam telemetry label stays `s4` — S2.2b-ADD is
-        # S4's relocated successor, and the cost / recovery / observation /
-        # longmem-eval readers all key on this seam name.
-        stats=stats, seam="s4")
+    # #11002 keeps the relocated gap review on the s4 telemetry seam.
+    if stats is None:
+        stats = {}
+    system = render_partial_gap_prompt(
+        gaps, embed_list, narrative=narrative, edus=edus, master=master,
+        session_date=session_date, core_only=core_only)
+    user = ("Emit the missing items the narrative supports — the uncovered spans "
+            "and any durable rule that generalises a claim — each with a verbatim "
+            "source quote. Emit nothing when there is no gap.")
+    cap = _stage_cap(_S2_S4_MAX_TOKENS)
+    head = _complete_parsed(model, system, user, max_tokens=cap,
+                            stats=stats, seam="s4")
+    # A schema-valid prefix bypasses the parse-error retry. Only a first
+    # ordinary stop can spend that opportunity. Escalation is terminal (#2134).
+    if (not review_generalisation or not stats.get("partial")
+            or stats.get("attempts") != 1
+            or stats.get("finish_reason") not in (None, "stop")):
+        return head
+
+    # The correction must preserve the prefix verbatim. If the prefix itself
+    # cannot be admitted, leave its refusal to the normal sourcing gate.
+    _, prefix_report = _ground_gap_fill_additions(
+        head, edus, transcript_in_prompt=bool(_render_source_transcript(edus)))
+    if prefix_report.get("error") or prefix_report["dropped"]:
+        return head
+
+    stats.pop("partial")
+    correction_model = _GapCorrection(model, stats)
+    try:
+        correction = (
+            user + "\nYour previous JSON stopped mid-item. Return the complete "
+            "review as one JSON object. Keep these complete items unchanged and "
+            "in order. Finish the review using only the original source.\n"
+            + _render_untrusted_block("PARTIAL REVIEW", json.dumps(head)))
+        retry = _complete_parsed(correction_model, system, correction, max_tokens=cap,
+                                 stats=stats, seam="s4")
+        if (not stats.get("partial") and not stats["recovery"].get("repair")
+                and stats.get("finish_reason") in (None, "stop")
+                and _gap_review_extends(correction_model, retry, head, embed_list, edus)):
+            stats["partial_retry"] = "recovered"
+            return retry
+    except Exception as exc:
+        from tortoise.document_budget import DocumentBudgetStopped
+        if isinstance(exc, DocumentBudgetStopped):
+            raise
+        # Preserve the original prefix AND the cause of a failed correction.
+        failure: dict[str, int] = {}
+        _bump_census(failure, exc)
+        stats["partial_retry_error"] = next(iter(failure))
+    finally:
+        # A raising parse retry overwrites the ladder's attempt counts. Count
+        # actual calls, keeping #2134's escalation separate from retries.
+        calls = len(correction_model.replies)
+        stats["attempts"] = 1 + calls
+        stats["retries"] = calls - stats["recovery"].get("escalated", 0)
+    stats["partial_retry"] = "incomplete"
+    stats["partial"] = True
+    stats["recovery"].pop("s4_out_tokens", None)
+    return head
+
+
+class _GapCorrection:
+    """Retain the actual replies because the shared parser can unwrap a
+    balanced object from inside a truncated envelope (#17701)."""
+
+    def __init__(self, model, stats):
+        self.model_adapter = model
+        self.stats = stats
+        self.replies: list[str | None] = []
+
+    def __getattr__(self, name):
+        return getattr(self.model_adapter, name)
+
+    def complete(self, *, system, user, max_tokens=None):
+        # Reserve the slot before dispatch. A late deadline worker cannot
+        # replace a subsequent attempt's response.
+        slot = len(self.replies)
+        self.replies.append(None)
+        kwargs = _cap_kwargs(self.model_adapter, max_tokens, self.stats)
+        reply = self.model_adapter.complete(system=system, user=user, **kwargs)
+        self.replies[slot] = reply
+        return reply
+
+    def whole_object(self, parsed):
+        raw = (self.replies[-1] or "").strip()
+        fence = re.fullmatch(r"```(?:json)?\s*(.*?)```", raw, re.S)
+        try:
+            return json.loads(fence[1] if fence else raw) == parsed
+        except ValueError:
+            return False
+
+
+def _gap_review_extends(correction: _GapCorrection, retry: dict, head: dict, base: dict,
+                        edus: list[dict] | None) -> bool:
+    """A closed copy of the prefix or an S2 echo cannot resolve a torn tail."""
+    if (not correction.whole_object(retry) or not _validate_output_shape(retry)[0]
+            or _s4_malformed_sections(retry) or _unknown_delta_sections(retry)
+            or any(not row[key].strip() for section in ("points", "entities", "events")
+                   for row in _section_list(retry, section) for key in _OUTPUT_SCHEMA[section])):
+        correction.stats["partial_retry_error"] = "gap_fill_shape_error"
+        return False
+    for section, items in head.items():
+        if (not isinstance(items, list)
+                or _section_list(retry, section)[:len(items)] != items):
+            return False
+
+    def identities(batch):
+        return {_merge_key(section, row) for section in _CANDIDATE_SECTIONS
+                for row in _section_list(batch, section) if isinstance(row, dict)}
+
+    grounded, report = _ground_gap_fill_additions(
+        retry, edus, transcript_in_prompt=bool(_render_source_transcript(edus)))
+    if report.get("error"):
+        correction.stats["partial_retry_error"] = "gap_fill_sourcing_error"
+        return False
+    if report["dropped"]:
+        # A refused echo can prune an operator that the original prefix
+        # carried. Keep that prefix and account for the refused additions.
+        correction.stats["retry_refusals"] = {
+            "ungrounded_additions": report["ungrounded"],
+            "missing_quote_additions": report["missing_quote"],
+        }
+        return False
+    if not _gap_operators_supported(base, grounded):
+        correction.stats["partial_retry_error"] = "gap_fill_shape_error"
+        return False
+    return bool(identities(grounded) - identities(head) - identities(base))
+
+
+def _gap_operators_supported(base: dict, added: dict) -> bool:
+    """Only an operator between claims in the review or S2 can prove recovery."""
+    operators = _section_list(added, "operators")
+    if not operators:
+        return True
+    claims = {_norm(row["content"]) for batch in (base, added)
+              for section in ("points", "events") for row in _section_list(batch, section)
+              if isinstance(row, dict) and row.get("content")}
+    claims.discard("")
+
+    def linked(src, dst):
+        return src in claims and dst in claims and src != dst
+
+    for op in operators:
+        kind = op["op_type"].upper()
+        if not linked(_norm(op["src"]), _norm(op["dst"])):
+            return False
+        if kind in ("IMPL", "NAND", "COHERENCE"):
+            continue
+        if kind != "MITIGATES":
+            return False
+        mechanism, src, dst, refusal = _parse_mitigates_target(op)
+        src, dst = _norm(src), _norm(dst)
+        if refusal or not linked(src, dst):
+            return False
+        # S5 may materialize an absent IMPL, but cannot invent coherence
+        # or contradict the mechanism already declared on this pair.
+        carried = {str(edge.get("op_type")).upper() for batch in (base, added)
+                   for edge in _section_list(batch, "operators") if isinstance(edge, dict)
+                   and _norm(edge.get("src")) == src and _norm(edge.get("dst")) == dst}
+        carried.intersection_update(("IMPL", "NAND", "COHERENCE"))
+        if not carried:
+            carried.add("IMPL")
+        if mechanism and mechanism.upper() not in carried:
+            return False
+        if not carried.intersection(("IMPL", "COHERENCE")):
+            return False
+    return True
 
 
 def _ground_gap_fill_additions(added: dict, edus: list[dict] | None, *,
@@ -24095,10 +24247,18 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
                                          core_only=classify_later,
                                          master=master, edus=edus,
                                          review_generalisation=True)
+            if "partial_retry" in gap_stage_stats:
+                gap_fill_stats["partial_retry"] = gap_stage_stats["partial_retry"]
+                gap_fill_stats.update(gap_stage_stats.get("retry_refusals", {}))
             if gap_stage_stats.get("partial"):
                 errors.append("gap-fill output partial — truncated tail "
                               "dropped (gap unclosed)")
                 _bump_census_class(error_census, "partial_parse")
+                if failure := gap_stage_stats.get("partial_retry_error"):
+                    if failure == "gap_fill_sourcing_error":
+                        gap_fill_stats["sourcing_check_error"] = True
+                    errors.append(f"gap-fill failed: {failure} — kept complete prefix")
+                    _bump_census_class(error_census, failure)
             # ⛔ MALFORMED ≠ EMPTY (review round 4, P1). This stage is the
             # SAME shape of code as S4 — same `_complete_parsed` (which
             # returns parsed JSON unvalidated), same embed-list consumer —
