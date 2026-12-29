@@ -4968,13 +4968,27 @@ class _CaptureDispatchGuard:
         self._state = "queued"  # queued -> armed -> running -> done | refused
         self._gate = threading.Event()
 
-    def arm(self) -> None:
-        """Submission returned normally: let the queued worker run."""
+    def release(self, *, armed: bool) -> None:
+        """Open the gate for the queued worker — idempotent, interruption-safe.
+
+        Only a submission that RETURNED may arm the worker; every other
+        outcome (a raised submit, or an interruption anywhere in this handoff)
+        refuses it, so extraction never runs from a submission the caller never
+        saw succeed. A refusal also returns the reserved capacity (#16804),
+        which the caller's own teardown is not guaranteed to do when the
+        failure escapes before any await. Every step is idempotent because the
+        caller retries this across signal-handler interruptions: a worker
+        parked on `_gate.wait()` forever is a pool thread lost for the life of
+        the process.
+        """
         with self._lock:
-            if self._state != "queued":
-                return
-            self._state = "armed"
+            if self._state == "queued":
+                self._state = "armed" if armed else "refused"
+            settled = self._state
+        if settled in ("armed", "refused"):
             self._gate.set()
+        if settled == "refused" and self._slot is not None:
+            self._slot.worker_done()
 
     def __call__(self, fn, args, kwargs):
         self._gate.wait()
@@ -4994,15 +5008,6 @@ class _CaptureDispatchGuard:
             with self._lock:
                 if self._state == "running":
                     self._state = "done"
-
-    def refuse(self) -> bool:
-        """Disarm a queued callable; True when it is guaranteed never to run."""
-        with self._lock:
-            if self._state != "queued":
-                return False
-            self._state = "refused"
-            self._gate.set()
-            return True
 
 
 async def _run_capture_bounded(slot, fn, /, *args, attempt=None, **kwargs):
@@ -5030,19 +5035,34 @@ async def _run_capture_bounded(slot, fn, /, *args, attempt=None, **kwargs):
         return guard(fn, args, kwargs)
 
     _dispatch._capture_dispatch_target = fn
-    try:
-        cfut = _submit_off_loop(_CAPTURE_EXECUTOR, _dispatch)
-    except BaseException:
-        # #16804: a synchronous submit failure (shut-down / broken pool) must
-        # not leak the reserved capacity — the caller's own teardown is not
-        # guaranteed to run when the failure escapes before any await. The
-        # gate keeps any already-queued worker from starting extraction, so
-        # this request is the last owner of the capacity.
-        guard.refuse()
-        if slot is not None:
-            slot.worker_done()
-        raise
-    guard.arm()
+    # #17733 review P1: releasing the gate is MANDATORY, so it lives INSIDE the
+    # protected region rather than after it. `_submit_off_loop` returning and
+    # opening the gate are separate statements, and a signal-handler
+    # `BaseException` raised between any two instructions (CPython runs signal
+    # handlers between bytecode instructions) used to leave the already-picked
+    # up worker parked on `_gate.wait()` forever — a pool thread lost for the
+    # life of the process. Submission is never retried; the gate is released
+    # and the interruption is re-raised afterwards. Refusal stays the default
+    # until submission is confirmed to have returned.
+    _submitted = False
+    _handoff_done = False
+    _interrupted: BaseException | None = None
+    while True:
+        try:
+            if not _handoff_done:
+                cfut = _submit_off_loop(_CAPTURE_EXECUTOR, _dispatch)
+                _submitted = True
+                _handoff_done = True
+            guard.release(armed=_submitted)
+            break
+        except BaseException as exc:
+            if _interrupted is None:
+                _interrupted = exc
+            # A raise inside submit() proves nothing about the queued work
+            # item, so its outcome is refusal and submit() is not called again.
+            _handoff_done = True
+    if _interrupted is not None:
+        raise _interrupted
     # #16893 review P1: True when `_expire_slot` CANCELLED a still-queued future
     # (its worker never started). `asyncio.wrap_future` surfaces that as a
     # `CancelledError` (`BaseException`), which would crash the inline MCP capture
@@ -31934,6 +31954,20 @@ async def capture_session(body: SessionRequest, request: Request, org: dict = De
                         _state.get("lane") or _capture_lane()))
                 except Exception:  # pragma: no cover - pool shut down
                     _logger.exception("abandoned-capture marker submit failed")
+            raise
+        except BaseException as exc:
+            # #17733 review P2: the record phase registers the attempt BEFORE
+            # its session, Event and Source writes, and an interruption that is
+            # neither a cancellation nor an ordinary exception (a signal-handler
+            # `KeyboardInterrupt`) escapes every `except Exception` arm on the
+            # way out. Nothing else would close that producer: the attempt would
+            # stay `producer_open` on the live loop and its session key would
+            # never be released. Ordinary Event/Source failures are unaffected —
+            # those are caught non-fatally inside the record phase itself.
+            _attempt = _state.get("attempt")
+            if _attempt is not None:
+                _attempt.mark_raised(exc)
+                _attempt.finish_inline()
             raise
         finally:
             slot.release()

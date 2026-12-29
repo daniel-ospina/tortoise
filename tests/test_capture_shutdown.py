@@ -3484,11 +3484,26 @@ def test_failed_extraction_submission_cannot_execute_queued_work(
     gate = threading.Event()
     wrapper_started = threading.Event()
     real_guard = ha._CaptureDispatchGuard
+    outcomes: list[tuple[int, str, object]] = []
+    picked_guard: dict = {}
+    guard_ids: list[int] = []
 
     class ObservedGuard(real_guard):
+        def __init__(self, slot):
+            self.order_id = len(guard_ids)
+            guard_ids.append(self.order_id)
+            super().__init__(slot)
+
         def __call__(self, fn, args, kwargs):
             wrapper_started.set()
-            return super().__call__(fn, args, kwargs)
+            picked_guard.setdefault("id", self.order_id)
+            try:
+                value = super().__call__(fn, args, kwargs)
+            except BaseException as exc:  # recorded, then propagated
+                outcomes.append((self.order_id, "raised", type(exc).__name__))
+                raise
+            outcomes.append((self.order_id, "returned", value))
+            return value
 
     calls, faults, markers = [], [], []
     before = ha._CAPTURE_IN_FLIGHT
@@ -3575,6 +3590,9 @@ def test_failed_extraction_submission_cannot_execute_queued_work(
 
     assert fail_next["v"] is False, "extraction submit never reached the pool"
     assert wrapper_started.is_set(), "the queued wrapper was never picked up"
+    assert [o for o in outcomes if o[0] == picked_guard["id"]] == [
+        (picked_guard["id"], "returned", None),
+    ], f"a refused wrapper must return None without raising: {outcomes}"
     assert len(calls) == 0, (
         "a failed submission ran queued extraction work untracked")
     row, = _session_row(sid)
@@ -3626,6 +3644,11 @@ def test_worker_first_submission_failure_cannot_run_extraction(
     worker_entered = threading.Event()
     calls, faults, markers = [], [], []
     before = ha._CAPTURE_IN_FLIGHT
+    order: list[tuple[str, int]] = []
+    order_lock = threading.Lock()
+    outcomes: list[tuple[int, str, object]] = []
+    failed: dict = {}
+    guard_ids: list[int] = []
 
     pool = concurrent.futures.ThreadPoolExecutor(max_workers=1)
     target, name = ha, "_write_session_and_turns"
@@ -3637,9 +3660,22 @@ def test_worker_first_submission_failure_cannot_run_extraction(
     real_guard = ha._CaptureDispatchGuard
 
     class ObservedGuard(real_guard):
+        def __init__(self, slot):
+            self.order_id = len(guard_ids)
+            guard_ids.append(self.order_id)
+            super().__init__(slot)
+
         def __call__(self, fn, args, kwargs):
+            with order_lock:
+                order.append(("pickup", self.order_id))
             worker_entered.set()
-            return super().__call__(fn, args, kwargs)
+            try:
+                value = super().__call__(fn, args, kwargs)
+            except BaseException as exc:  # recorded, then propagated
+                outcomes.append((self.order_id, "raised", type(exc).__name__))
+                raise
+            outcomes.append((self.order_id, "returned", value))
+            return value
 
     def parked(*args, **kwargs):
         entered.set()
@@ -3656,9 +3692,15 @@ def test_worker_first_submission_failure_cannot_run_extraction(
     def fail_after_pickup(executor, fn, *args, **kwargs):
         target_fn = getattr(fn, "_capture_dispatch_target", fn)
         if getattr(target_fn, "__func__", None) is extract:
-            # The real pool picks the wrapper up BEFORE submit raises.
+            # The real pool picks the wrapper up BEFORE submit raises. The
+            # ordering is recorded from THIS thread, so it does not depend on
+            # the exception injected into submit() (#17748 review P2).
+            guard_id = len(guard_ids) - 1
+            failed["guard"] = guard_id
             pool.submit(fn)
-            assert worker_entered.wait(30), "worker never picked up the wrapper"
+            failed["pickup_before_failure"] = worker_entered.wait(30)
+            with order_lock:
+                order.append(("submit_failure", guard_id))
             raise RuntimeError("synthetic worker-first submit failure")
         return submit(executor, fn, *args, **kwargs)
 
@@ -3708,6 +3750,16 @@ def test_worker_first_submission_failure_cannot_run_extraction(
         pool.shutdown(wait=True, cancel_futures=False)
 
     assert worker_entered.is_set(), "worker-first ordering was never exercised"
+    assert failed.get("guard") is not None, "extraction submit never reached the pool"
+    failed_id = failed["guard"]
+    assert failed["pickup_before_failure"] is True, (
+        "the worker had not picked the wrapper up before submit failed")
+    assert [e for e, g in order if g == failed_id] == [
+        "pickup", "submit_failure",
+    ], f"pickup did not precede the synthetic submit failure: {order}"
+    assert [o for o in outcomes if o[0] == failed_id] == [
+        (failed_id, "returned", None),
+    ], f"a refused wrapper must return None without raising: {outcomes}"
     assert len(calls) == 0, (
         "a worker that won before submit failure ran extraction")
     row, = _session_row(sid)
@@ -3730,3 +3782,172 @@ def test_worker_first_submission_failure_cannot_run_extraction(
     _drain_tails()
     assert len(calls) == 1
     assert _session_row(sid)[0][1] is True
+
+
+# ── #17748 review: interruption safety of the submission handoff + record ───
+
+
+@pytest.mark.parametrize(
+    "needle, armed",
+    [
+        ("_submitted = True", False),
+        ("guard.release(armed=_submitted)", True),
+        ("self._gate.set()", True),
+    ],
+)
+def test_interrupted_submission_handoff_releases_the_worker(
+        monkeypatch, needle, armed):
+    """#17748 review P1: a signal-handler interruption in the submission
+    handoff must not strand the queued worker.
+
+    CPython runs signal handlers BETWEEN bytecode instructions, so a
+    `BaseException` can land after `submit()` returned but before the gate
+    opened, or inside the gate release itself. The already-picked-up worker
+    must still be released — refused unless submission was confirmed, armed
+    once it was — and the capture pool must take subsequent work.
+    """
+    import concurrent.futures
+    import inspect
+    import sys
+
+    class Interrupt(BaseException):
+        pass
+
+    def _line_of(func, text):
+        lines, start = inspect.getsourcelines(func)
+        hits = [start + i for i, line in enumerate(lines) if text in line]
+        assert len(hits) == 1, (text, hits)
+        return hits[0]
+
+    func = (ha._CaptureDispatchGuard.release if needle == "self._gate.set()"
+            else ha._run_capture_bounded)
+    inject_line = _line_of(func, needle)
+    target_code = func.__code__
+
+    pool = concurrent.futures.ThreadPoolExecutor(max_workers=1)
+    occupier_gate = threading.Event()
+    occupier = pool.submit(occupier_gate.wait, 30)
+    calls: list[int] = []
+    fired = {"v": False}
+    original_submit = ha._submit_off_loop
+
+    def run_extraction():
+        calls.append(1)
+
+    def submit(executor, fn, *args, **kwargs):
+        # Release the occupied worker so the queued wrapper is picked up
+        # BEFORE submit() returns — the ordering the gate exists for.
+        occupier_gate.set()
+        return original_submit(pool, fn, *args, **kwargs)
+
+    monkeypatch.setattr(ha, "_submit_off_loop", submit)
+
+    def tracer(frame, event, arg):
+        if (event == "line" and not fired["v"]
+                and frame.f_code is target_code
+                and frame.f_lineno == inject_line):
+            fired["v"] = True
+            raise Interrupt("synthetic signal interruption")
+        return tracer
+
+    async def main():
+        sys.settrace(tracer)
+        try:
+            await ha._run_capture_bounded(None, run_extraction)
+        finally:
+            sys.settrace(None)
+
+    try:
+        with pytest.raises(Interrupt):
+            asyncio.run(main())
+        assert fired["v"], f"the interruption never landed on {needle!r}"
+        assert calls == ([1] if armed else []), calls
+        sentinel = pool.submit(lambda: "sentinel")
+        assert sentinel.result(timeout=10) == "sentinel", (
+            "the capture pool worker stayed parked on the dispatch gate")
+    finally:
+        occupier_gate.set()
+        pool.shutdown(wait=True, cancel_futures=False)
+        with contextlib.suppress(Exception):
+            occupier.result(timeout=5)
+
+
+@pytest.mark.parametrize("leg", ["session", "event", "source"])
+def test_interrupted_record_write_closes_the_attempt(client, monkeypatch, leg):
+    """#17748 review P2: a `BaseException` escaping a record leg closes the
+    attempt that leg registered.
+
+    The attempt is registered BEFORE the record writes. Cancellation and
+    ordinary exceptions are handled; an interruption that is neither (a
+    signal-handler `KeyboardInterrupt`) used to escape every handler and leave
+    the attempt `producer_open` on the live loop with its session key held.
+    """
+    import httpx
+
+    from tortoise.sdk import TortoiseSDK
+
+    class Interrupt(BaseException):
+        pass
+
+    sid = f"s-17748-interrupt-{leg}"
+    payload = {"session_id": sid, "conversation": _CONV * 4}
+    entered, release = threading.Event(), threading.Event()
+    attempts: list = []
+    before = ha._CAPTURE_IN_FLIGHT
+    real_attempt = ha._CaptureAttempt
+
+    class ObservedAttempt(real_attempt):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            attempts.append(self)
+
+    target, name = {
+        "session": (ha, "_write_session_and_turns"),
+        "event": (TortoiseSDK, "_create_event"),
+        "source": (TortoiseSDK, "_materialize_session_source"),
+    }[leg]
+    wait = ha._mcp_auth.await_under_wait_bound
+
+    def parked(*args, **kwargs):
+        entered.set()
+        assert release.wait(30)
+        raise Interrupt(f"synthetic interruption in the {leg} write")
+
+    async def expire_at_write(task, timeout, **kwargs):
+        await _wait_event(entered)
+        return await wait(task, 0, **kwargs)
+
+    monkeypatch.setattr(target, name, parked)
+    monkeypatch.setattr(ha, "_CaptureAttempt", ObservedAttempt)
+
+    async def run():
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=ha.app),
+                                     base_url="http://test") as ac:
+            with monkeypatch.context() as m:
+                m.setattr(ha._mcp_auth, "await_under_wait_bound",
+                          expire_at_write)
+                response = await ac.post("/v1/sessions", json=payload)
+            assert response.status_code == 504
+            assert response.json()["stage"] == "capture_write"
+            release.set()
+            async with asyncio.timeout(30):
+                while _key_held(sid):
+                    await asyncio.sleep(0.02)
+
+    with monkeypatch.context() as m:
+        _force_ack(m)
+        asyncio.run(run())
+
+    _drain_tails()
+    assert attempts, "the record phase never registered an attempt"
+    attempt = attempts[-1]
+    assert isinstance(attempt.exception, Interrupt), (
+        f"the {leg} write was not interrupted: {attempt.exception!r}")
+    assert attempt.producer_open is False, (
+        f"an interrupted {leg} write left the producer open")
+    assert attempt.done() is True, "the interrupted attempt never settled"
+    until = time.monotonic() + 20.0
+    while time.monotonic() < until and before != ha._CAPTURE_IN_FLIGHT:
+        time.sleep(0.02)
+    assert before == ha._CAPTURE_IN_FLIGHT
+    assert not _key_held(sid)
