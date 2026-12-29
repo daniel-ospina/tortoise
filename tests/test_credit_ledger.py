@@ -264,15 +264,16 @@ def test_paid_meter_uses_single_rpc(monkeypatch):
 
 def test_paid_document_can_cross_allowance(monkeypatch, wallet):
     from tortoise import document_budget
-    from tortoise.allowance_gate import MeterReading
 
     org = str(uuid4())
     monkeypatch.setenv("TORTOISE_ARM_PAID_EXTRACTION_CAP", "1")
     monkeypatch.setattr(sb, "is_supabase_enabled", lambda: True)
-    reading = MeterReading(used=2499999, period_start="window")
-    monkeypatch.setattr(document_budget, "_extraction_tokens", lambda _: reading)
+    usage = dict(measured=False, unmeasured_reason="absent", period_start="window")
+    monkeypatch.setattr(metering, "get_capture_usage", lambda _: usage)
     limits = dict(tier="solo", _extraction_token_allowance=2500000)
     wallet.post(org, "comped_internal", 1500, "grant", "test")
+    assert document_budget.remaining_document_tokens(org, limits) == 2501000
+    usage.update(measured=True, capture_tokens_total=2499999)
     assert document_budget.remaining_document_tokens(org, limits) == 1001
 
 

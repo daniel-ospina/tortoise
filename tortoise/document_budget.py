@@ -109,7 +109,7 @@ def _paid_remaining(org_id: str, cap: object, limits: dict) -> int | None:
             and has_overage(limits.get("tier"))):
         return None
     try:
-        reading = _extraction_tokens(org_id)
+        reading = _extraction_tokens(org_id, keep_absent_period=True)
     except Exception:
         return 0
     return extraction_budget(org_id, cap, reading)

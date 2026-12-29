@@ -25420,14 +25420,13 @@ async def org_info(org: dict = Depends(get_current_org_session_ungated)):  # noq
                 "org_info graph storage usage unavailable (fail-soft): %s",
                 oid, exc_info=True)
         # Read the same measured/absent/fault distinction as authorization.
-        from tortoise.allowance_gate import ABSENT, _extraction_tokens
+        from tortoise.allowance_gate import _extraction_tokens
         tokens = capture_period = None
         try:
             reading = _extraction_tokens(
-                oid, lifetime=org.get("tier", "free") in ("free", "anon"))
-            if reading is ABSENT:
-                tokens = 0
-            elif reading is not None and math.isfinite(reading.used) and reading.used >= 0:
+                oid, lifetime=org.get("tier", "free") in ("free", "anon"),
+                keep_absent_period=True)
+            if reading is not None and math.isfinite(reading.used) and reading.used >= 0:
                 tokens = int(reading.used)
                 capture_period = reading.period_label
         except Exception:
