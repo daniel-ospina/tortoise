@@ -209,10 +209,10 @@ _MCP_INSTRUCTIONS = (
     "get a write through: the write would land on the default graph instead of the one "
     "asked for. If the refusal repeats with the graph you were asked for, stop and tell "
     "the user which graph was refused — never retry with `graph` dropped. "
-    "Accepts, in order of preference: the graph's id, the namespace string "
-    "`tortoise_read_tool(name=\"graph_overview\", arguments={\"section\":\"graphs\"})` returns for it (e.g. "
-    "`org_<workspace>_<graph_id>` — listings report namespaces, not ids), "
-    "or its name when unique in this workspace. An unknown, "
+    "Accepts, in order of preference: the graph's id, its namespace (e.g. "
+    "`org_<workspace>_<graph_id>`), or its name when unique in this workspace. On hosted connections, use "
+    '`tortoise_read_tool(name="graph_overview", arguments={"section": "graph_metadata"})` for display names, '
+    'IDs, and namespaces. Pass `{"section": "graphs"}` for namespaces alone. An unknown, '
     "ambiguous, deleted or other-workspace graph is refused. Any graph OTHER "
     "than `default` needs a HOSTED workspace connection: a stdio or self-host "
     "server has no workspace graph set to resolve a name or id against, so it "
@@ -2316,12 +2316,13 @@ def _is_graphs_discovery_call(name: str, arguments: Any) -> bool:
         return True
     if not isinstance(arguments, dict):
         return False
-    if name in ("tortoise_graph_overview", "graph_overview"):
-        return arguments.get("section") == "graphs"
     if name == "tortoise_read_tool" and arguments.get("name") == "graph_overview":
-        inner = arguments.get("arguments")
-        return isinstance(inner, dict) and inner.get("section") == "graphs"
-    return False
+        arguments = arguments.get("arguments")
+    elif name not in ("tortoise_graph_overview", "graph_overview"):
+        return False
+    return isinstance(arguments, dict) and arguments.get("section") in (
+        "graphs", "graph_metadata",
+    )
 
 
 #: MCP tools whose effect deletes graph content — the `delete` capability.
@@ -7983,79 +7984,62 @@ def tortoise_diary_read(agent_name: str, last_n: int = 10,
 
 
 def tortoise_list_graphs() -> list[str]:
-    """List graph names. HTTP: only the calling org's own graphs (exact
-    `org_{org_id}` / legacy `team_{org_id}` equality, plus each of the org's
-    OTHER graphs' namespaces — no cross-tenant enumeration). Stdio: full list
-    (operator context).
+    """List graph namespaces. HTTP: only namespaces reachable by the calling
+    credential. Stdio: full namespace list in operator context.
     Alias → graph_overview(section='graphs') (epic #888 W3).
+    """
+    return _graph_discovery()
 
-    #9340: this is the DISCOVERY surface for the `graph` tool argument, so a
-    workspace that holds more than one graph must be able to see them here. It
-    used to return ONLY the tenant namespace, so a connector could not even
-    learn that a second graph existed — one half of the defect the argument
-    fixes. The extra names are taken from the org's OWN `list_memory_graphs` rows, not
-    from a namespace-prefix test: `org_<id>_` is also the prefix of a DIFFERENT
-    org whose id begins with `<id>_`, and a prefix test would leak that
-    tenant's graph name."""
+
+def _graph_discovery(*, include_metadata: bool = False) -> Any:
+    """Apply the same hosted graph discovery policy to namespaces and metadata."""
+    from tortoise.transport import _selfhost_transport
+
+    http = _transport_mode.get() == "http"
+    org_id = _mcp_auth._current_org_id.get()
+    if include_metadata and (not http or not org_id or _selfhost_transport.get()):
+        return {"graphs": []}
+
     graphs = _safe(_get_org_sdk()._list_graphs)
-    if not isinstance(graphs, list):
+    if not isinstance(graphs, list) or not http:
         return graphs
-    if _transport_mode.get() == "http":
-        from tortoise.mcp_auth import _current_org_id, reachable_graph_rows
-        org_id = _current_org_id.get()
-        # #3543: the tenant graph is `org_{org_id}` post-rename and
-        # `team_{org_id}` before it; no data migration rewrites the stored
-        # namespace, so both spellings are the calling org's own graph.
-        # Same dual probe as hosted_api._graph_has_org_namespace — the sites
-        # must agree or a legacy org's graphs become invisible here alone.
-        policy = _mcp_auth.current_effective_policy()
-        restricted = bool(getattr(policy, "is_restricted", False))
-        if restricted:
-            # #17317: restricted credentials discover ONLY graphs their
-            # effective policy can read or write; a control-plane failure
-            # drops the default-graph namespace fallback (fail closed instead
-            # of disclosing/implying a graph the grant may not include).
-            if not org_id:
-                return []
-            try:
-                rows = reachable_graph_rows(org_id)
-            except Exception:
-                return []
-            _rmode = getattr(policy, "read_mode", "none")
-            _wmode = getattr(policy, "write_mode", "none")
-            if _rmode == "none":
-                # A write-only grant (e.g. X-Tortoise-Read-Graphs: __none__ on
-                # a write-capable key) still discovers the graphs it can write.
-                accessible_rows = _mcp_auth._accessible_rows(
-                    rows, policy, writes=True)
-            elif _wmode == "single":
-                # An explicit single write target is discoverable alongside the
-                # readable set (project write_graph B + read_graphs A).
-                accessible_rows = (
-                    _mcp_auth._accessible_rows(rows, policy, writes=False)
-                    + _mcp_auth._accessible_rows(rows, policy, writes=True)
-                )
-            else:
-                # A broad write grant must not widen read-driven discovery
-                # beyond the request's narrowed read grant.
-                accessible_rows = _mcp_auth._accessible_rows(
-                    rows, policy, writes=False)
-            accessible = {
-                r.get("namespace")
-                for r in accessible_rows
-                if r.get("namespace")
+
+    policy = _mcp_auth.current_effective_policy()
+    restricted = bool(getattr(policy, "is_restricted", False))
+    rows: list[dict] = []
+    if org_id:
+        # A control-plane failure cannot widen discovery for a restricted key.
+        with contextlib.suppress(Exception):
+            rows = _mcp_auth.reachable_graph_rows(org_id)
+
+    if restricted and rows:
+        read_mode = getattr(policy, "read_mode", "none")
+        if read_mode == "none":
+            rows = _mcp_auth._accessible_rows(rows, policy, writes=True)
+        else:
+            readable = _mcp_auth._accessible_rows(rows, policy, writes=False)
+            # An explicit write target is discoverable alongside readable
+            # graphs. A broad write grant cannot widen a narrowed read grant.
+            if getattr(policy, "write_mode", "none") == "single":
+                readable += _mcp_auth._accessible_rows(rows, policy, writes=True)
+            rows = readable
+
+    by_namespace = {row["namespace"]: row for row in rows if row.get("namespace")}
+    if include_metadata:
+        return {"graphs": [
+            {
+                "name": by_namespace[namespace].get("name"),
+                "id": _mcp_auth._row_real_id(by_namespace[namespace]),
+                "namespace": namespace,
             }
-            return [g for g in graphs if g in accessible]
-        own = {f"org_{org_id}", f"team_{org_id}"} if org_id else set()
-        if org_id:
-            # #9340: a control-plane failure here must not widen the answer.
-            # The tenant filter above already holds on its own, so a degraded
-            # read returns exactly the pre-#9340 list rather than everything.
-            with contextlib.suppress(Exception):
-                own |= {r["namespace"] for r in reachable_graph_rows(org_id)
-                        if r.get("namespace")}
-        return [g for g in graphs if g in own]
-    return graphs
+            for namespace in graphs if namespace in by_namespace
+        ]}
+
+    own = set(by_namespace)
+    if not restricted and org_id:
+        # Preserve the exact legacy fallback, including pre-rename namespaces.
+        own.update((f"org_{org_id}", f"team_{org_id}"))
+    return [namespace for namespace in graphs if namespace in own]
 
 
 def tortoise_status() -> dict:
@@ -10087,11 +10071,11 @@ _OVERVIEW_SECTIONS = (
     # #15195 — the choice-set landscape. A READ section only: the write door is
     # `tortoise_choices`, because a write and an orientation read answer
     # different questions (#4282's one-door-per-question rule).
-    "choices",
+    "choices", "graph_metadata",
 )
 # ⛔ This tuple is the approved container's set (`TortoiseSDK.GRAPH_OVERVIEW_SECTIONS`)
 # PLUS `_OVERVIEW_TRANSPORT_ONLY_SECTIONS` below, and NOTHING else. It was an
-# independent literal that happened to agree with the SDK tuple … except for those two,
+# independent literal that happened to agree with the SDK tuple … except for the transport-only sections,
 # which nothing declared or pinned (#12951 fresh-context review, ISSUE 4). The
 # relationship is asserted by `tests/test_11609_read_containers.py`, in both directions:
 # a section added to the container with no arm here reds, and a section served here
@@ -10127,11 +10111,9 @@ _OVERVIEW_SECTIONS = (
 #:       delegate to: `tortoise_health` is a monitoring probe bounded by a TRANSPORT
 #:       deadline clamp (#10749 / `_health_setup_allowance`).
 #:
-#: ⛔ Neither can be closed by a lane adding a section to the SDK tuple: `health` has
-#: no SDK read and `graphs` is another container's source. Both are therefore DECLARED
-#: here and pinned, so a third difference cannot appear silently and neither of these
-#: two can be dropped without reddening.
-_OVERVIEW_TRANSPORT_ONLY_SECTIONS = ("graphs", "health")
+#:   graph_metadata — hosted credential discovery uses the same HTTP policy
+#:       as graphs and adds the control-plane display name and stable id (#17678).
+_OVERVIEW_TRANSPORT_ONLY_SECTIONS = ("graphs", "health", "graph_metadata")
 
 #: Sections that REQUIRE an argument, so the no-`section` combined summary cannot
 #: call them. `topics` was the only one; #4282 added `validate_domain` (needs
@@ -10154,7 +10136,7 @@ _OVERVIEW_TRANSPORT_ONLY_SECTIONS = ("graphs", "health")
 #: the pinned tuple — a derivation from these two constants would agree with any
 #: edit to them and could never fail.
 _OVERVIEW_SUMMARY_SKIP = frozenset({"topics", "validate_domain", "audit", "dream_health",
-                                  "choices"})
+                                  "choices", "graph_metadata"})
 
 #: The exact keys (in dispatch order) the no-`section` summary returns. 11 before
 #: #4282 and 11 after it — that equality is the claim this constant makes testable.
@@ -10311,6 +10293,8 @@ def _overview_section(section: str, entity_id: str | None,
         return tortoise_list_namespaces()
     if section == "graphs":
         return tortoise_list_graphs()
+    if section == "graph_metadata":
+        return _graph_discovery(include_metadata=True)
     if section == "topics":
         if not entity_id:
             return _SafeError(
@@ -10612,10 +10596,13 @@ def tortoise_graph_overview(section: str | None = None,
     doors and this one cannot disagree:
 
       taxonomy | structure | structure_check | pointkinds | tags | sources |
-      namespaces | graphs | topics | health | status | stale        (`overview`)
+      namespaces | topics | health | status | stale        (`overview`)
       validate_domain   requires `domain`   — was `tortoise_validate_domain`
       audit             takes  `point_kinds` — was `tortoise_audit`
       dream_health                           — was `tortoise_dream_health`
+      graphs             lists reachable graph namespaces
+      graph_metadata     lists hosted graphs with display names, IDs, and namespaces
+                         (ID is null when the graph has no stable ID)
 
     `structure_check` is the one section whose own door this batch ALSO retired
     (`tortoise_check_structure`, #11609 lane P11): that read is the member with a
@@ -10651,10 +10638,8 @@ def tortoise_graph_overview(section: str | None = None,
 #
 # ⛔ ONE member of the six is NOT shaped that way, and saying so is the point of this
 # paragraph: `tortoise_graph_overview` dispatches through `_overview_section`, whose
-# arms were the epic-#888 `tortoise_overview` aliases and predate this batch. Its value
-# set is `TortoiseSDK.GRAPH_OVERVIEW_SECTIONS` PLUS the two transport-only sections
-# declared at `_OVERVIEW_TRANSPORT_ONLY_SECTIONS` (`graphs`, `health` — see the reason
-# there), and `tests/test_11609_read_containers.py` pins that relationship in both
+# arms include the epic-#888 `tortoise_overview` aliases. Its value set is
+# `TortoiseSDK.GRAPH_OVERVIEW_SECTIONS` plus `_OVERVIEW_TRANSPORT_ONLY_SECTIONS`, and `tests/test_11609_read_containers.py` pins that relationship in both
 # directions. The claim "there cannot be a second copy" was FALSE for this container
 # (#12951 fresh-context review, ISSUE 4); the pin is what makes it true now.
 
