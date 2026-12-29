@@ -318,8 +318,12 @@ def _adopt_idless_holder(g, label: str, name: str, node_id: str, *, name_props: 
     if len(matches) != 1:
         raise AmbiguousEntityName(label, name, ["<id-less>"])
     iid, stored_name, canonical, _ = matches[0]
-    # As in bundle validation, an alias counts for ambiguity but cannot
-    # transfer the identity of an unregistered row to a new declaration.
+    # An alias counts for ambiguity. A matching fold can validate a legacy
+    # key, but cannot prove the lookup matched a non-alias property.
+    name_match = stored_name == name or (folded and stored_name == folded)
+    canonical_match = canonical and canonical in (name, folded, legacy)
+    if not (name_match or canonical_match):
+        return
     if not name_space_row_ok(stored_name, canonical, None, name):
         return
     canonical_set = (

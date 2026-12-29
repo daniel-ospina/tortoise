@@ -135,6 +135,38 @@ class TestNormalizeEntityName:
         # fold spelling is an extra arm, filtered against the row's current fold).
         assert resolve_or_mint(g, "Object", "c++")[0] == "legacy-cpp"
 
+    @pytest.mark.parametrize("stored, declared", [("Hammer", "hammer"), ("C++", "c++")])
+    def test_alias_only_fold_match_preserves_idless_holder(self, sdk_factory, stored, declared):
+        sdk = sdk_factory()
+        g = sdk._get_proj().g
+        g.query(
+            "CREATE (:Object {name:$stored, aliases:[$declared], canonical_name:'other name'})",
+            params={"stored": stored, "declared": declared},
+        )
+
+        minted = sdk._create_object(declared, "other")["id"]
+        rows = g.query(
+            "MATCH (o:Object) WHERE o.name IN [$stored, $declared] "
+            "RETURN o.name, o.id, o.canonical_name ORDER BY o.name",
+            params={"stored": stored, "declared": declared},
+        ).result_set
+        assert rows == [[stored, None, "other name"], [declared, minted, declared]]
+
+    @pytest.mark.parametrize(
+        "stored, canonical", [("Hammer", None), ("hammer", None), ("Tool", "hammer")]
+    )
+    def test_idless_name_adoption_requires_registration(self, sdk_factory, stored, canonical):
+        g = sdk_factory()._get_proj().g
+        g.query(
+            "CREATE (:Object {name:$stored, aliases:['hammer'], canonical_name:$canonical})",
+            params={"stored": stored, "canonical": canonical},
+        )
+        adopted, created = resolve_or_mint(g, "Object", "Hammer")
+        assert created is True
+        assert g.query(
+            "MATCH (o:Object {name:$stored}) RETURN o.id", params={"stored": stored}
+        ).result_set == [[adopted]]
+
     def test_an_idless_legacy_row_is_adopted_by_a_variant_of_its_current_fold(
             self, sdk_factory):
         """#17487: adopting a legacy id-less row must find it via the legacy arm.
