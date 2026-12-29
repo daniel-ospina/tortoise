@@ -2321,9 +2321,7 @@ def _is_ly_adverb(tok: str) -> bool:
     return len(tok) >= 5 and tok.endswith("ly") and tok not in _NON_ADV_LY
 
 
-_QUAL_COORD_MODS: frozenset[str] = _QUAL_PRE_MODS | frozenset(
-    {"not", "no", "never", "longer", "yet", "so", "far"}
-)
+_QUAL_COORD_MODS: frozenset[str] = _QUAL_PRE_MODS | frozenset({"not", "no", "never", "longer", "yet", "so", "far"})
 
 
 def _step_coord(before: Sequence[str], k: int) -> int:
@@ -2337,6 +2335,8 @@ def _step_coord(before: Sequence[str], k: int) -> int:
 
 
 _PRED_MOD_WORDS: frozenset[str] = frozenset({"no", "longer", "never", "not", "still", "already", "always"})
+_INTRANS_ING: frozenset[str] = frozenset({"existing", "emerging", "remaining", "upcoming", "ongoing", "pending", "recurring", "incoming", "outgoing", "participating", "qualifying"})
+_PL_VERB_EXCL: tuple[str, ...] = ("ed", "ing", "ern", "ous", "ful", "less", "ible", "ian", "ean", "ese", "ic")
 
 
 def _has_intervening_predicate(
@@ -2376,13 +2376,14 @@ def _has_intervening_predicate(
         rest = seg[p:]
         if len(rest) < 2 or rest[0] in cap_words or ("not" in seg[:p] and not rest[0].endswith("ing")):
             continue
-        is_part = rest[0].endswith("ing") or (has_past and rest[0].endswith("ed"))
+        is_part = (rest[0].endswith("ing") and rest[0] not in _INTRANS_ING) or (has_past and rest[0].endswith("ed"))
         is_s_verb = rest[0].endswith("s") and not rest[0].endswith(("ss", "us", "is", "ous", "ics"))
-        has_obj = rest[1] in _OPT_QUAL_DETS or (
-            rest[1] in cap_words and (not is_part or all(t in cap_words for t in rest[1:]))
+        is_pl_verb = (
+            bool(before) and before[0] == "they" and (p == 0 or (had_mod and not had_det))
+            and not rest[0].endswith(_PL_VERB_EXCL)
         )
-        if ((is_s_verb or is_part or (before and before[0] == "they" and not has_pre_sig and had_mod and not had_det)) and has_obj) or (
-            not cap_words and not has_pre_sig and "not" not in seg[:p] and had_mod and not had_det and is_s_verb
+        if ((is_s_verb or is_part or is_pl_verb) and (rest[1] in _OPT_QUAL_DETS or rest[1] in cap_words)) or (
+            not cap_words and not has_pre_sig and "not" not in seg[:p] and had_mod and not had_det and (is_s_verb or is_pl_verb)
         ):
             return True
     return False
