@@ -1447,6 +1447,16 @@ def _record_vector_searcher(sdk=None, timeout_ms=None, projection=None, *, sourc
         return None
 
 
+def _merge_bm25_hits(record_hits, bm25_hits):
+    """Reorder only the record slots BM25 scored, then append resident-only matches."""
+    record_keys = {key for key, _ in record_hits}
+    rescored = {key for key, _ in bm25_hits if key in record_keys}
+    replacements = (row for row in bm25_hits if row[0] in rescored)
+    merged = [next(replacements) if row[0] in rescored else row for row in record_hits]
+    merged.extend(row for row in bm25_hits if row[0] not in record_keys)
+    return merged
+
+
 def _select_source_hits(candidates, residents, *, kind_field, kcid_field, matches):
     """Resolve the current URL and kind by physical ID, before filtering and fusion."""
     urls = {key: props.get("url", key) for key, props in candidates.items()
@@ -69366,6 +69376,7 @@ class TortoiseSDK:
             expand_structural_hops,
             _recency_factors,
             _id_expr,
+            _source_url_window,
             _trace_entry,
             QUERY_EMBED_BUDGET_EXCEEDED,
             VECTOR_LEG_BUDGET_MS, VECTOR_MECHANISM_KEY, MECHANISM_PGVECTOR,
@@ -70942,6 +70953,7 @@ class TortoiseSDK:
             raw_results["fts"] = list(first_scores.items())
 
         _bm25_hits = []
+        bm25_window: set[str] = set()
         if _bm25_lexical and "vector" not in _floored_legs:
             # #8488: re-score the lexical slot in-process. Bounded by
             # DEFAULT_BM25_CORPUS_CAP (see run_bm25_query), and it returns []
@@ -70978,7 +70990,7 @@ class TortoiseSDK:
                 leg_trace=status_trace,
                 keep_numeric=keep_numeric,
                 meter=False,
-                **({"physical_sources": True} if _source_family else {}),
+                **({"physical_sources": True, "source_window_out": bm25_window} if _source_family else {}),
             )
 
         from .ep_visibility import is_id_visible as _is_id_visible
@@ -71019,8 +71031,10 @@ class TortoiseSDK:
             # candidates before a sibling can consume a slot or affect RRF.
             source_keys = {key for rows in raw_results.values() for key, _ in rows if key}
             source_keys |= {key for key, _ in _bm25_hits if key}
-            _trunc["incomplete"] |= (len(_bm25_hits) >= str_limit or
-                                     any(len(rows) >= str_limit for rows in raw_results.values()))
+            # Use the original BM25 window. A move or eviction before the
+            # resident lookup cannot restore URLs that were already cut.
+            _trunc["incomplete"] |= len(bm25_window) >= str_limit
+            _trunc["incomplete"] |= any(len(rows) >= str_limit for rows in raw_results.values())
             source_stubs = {key for key in source_keys if isinstance(key, int)}
             if source_stubs:
                 source_key = _id_expr("n", entity_type, "id")
@@ -71067,23 +71081,9 @@ class TortoiseSDK:
                 _bm25_hits = [row for row in _bm25_hits if row[0] not in shared]
 
         if _bm25_hits:
-            # BM25 sees resident text only. Keep the record order for
-            # candidates it could not score, then the resident ranking.
             if _hit_props and (not _source_family or record_fts):
-                rescored = {key for key, _ in _bm25_hits}
-                record_hits = raw_results.get("fts", ())
-                unscored = [row for row in record_hits if row[0] not in rescored]
-                _bm25_hits = unscored + _bm25_hits
+                _bm25_hits = _merge_bm25_hits(raw_results.get("fts", ()), _bm25_hits)
             raw_results["fts"] = _bm25_hits if _source_family else _bm25_hits[:str_limit]
-        if _source_family and len(raw_results.get("fts", ())) > str_limit:
-            # The two nomination windows can contain eligible siblings.
-            # Charge each URL once, retaining every physical vote for fusion.
-            from itertools import islice
-
-            rows = raw_results["fts"]
-            urls = dict.fromkeys(source_urls[key] for key, _ in rows)
-            window = set(islice(urls, str_limit))
-            raw_results["fts"] = [row for row in rows if source_urls[row[0]] in window]
 
         # #8447 (review round 5, P3): the PER-LEG window — how many rows the
         # widest single leg returned — taken HERE, before any additive pass
@@ -71094,7 +71094,11 @@ class TortoiseSDK:
         # after the BM25 arm so a re-scored lexical slot counts as the leg it
         # replaced. (Not the fused union: two legs of 60 under a window of 120
         # reach ``str_limit`` together without either leg saturating.)
-        _leg_peak = max((len(_rows) for _rows in raw_results.values()), default=0)
+        leg_sizes = {leg: len(rows) for leg, rows in raw_results.items()}
+        if _source_family and "fts" in raw_results:
+            raw_results["fts"], lexical_urls = _source_url_window(raw_results["fts"], source_urls, str_limit)
+            leg_sizes["fts"] = len(lexical_urls)
+        _leg_peak = max(leg_sizes.values(), default=0)
 
         # #8447 (review round 6): DID EVERY ASKED LEG ANSWER? The proof below only
         # ever looked at the rows the SURVIVING legs returned, so a leg that

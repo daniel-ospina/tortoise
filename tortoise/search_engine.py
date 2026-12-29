@@ -4161,12 +4161,25 @@ def clamp_lexical_fusion_weight(weights: dict[str, float] | None) -> dict[str, f
 BM25_ENTITY_TYPES = ("point", "document", "source")
 
 
+def _source_url_window(ranked, urls, limit):
+    """Return all physical votes for the first distinct URLs and the set of those URLs."""
+    selected = set()
+    kept = []
+    for row in ranked:
+        url = urls[row[0]]
+        if url in selected or limit is None or len(selected) < limit:
+            selected.add(url)
+            kept.append(row)
+    return kept, selected
+
+
 def run_bm25_query(
     graph, query: str, entity_type: str = "point", limit: int = 20,
     timeout_ms: int = 500, excluded_statuses: tuple | None = None,
     leg_trace: list[dict] | None = None, keep_numeric: bool = False,
     corpus_cap: int = DEFAULT_BM25_CORPUS_CAP, meter: bool = True,
     physical_sources: bool = False,
+    *, source_window_out: set[str] | None = None,
 ) -> list[tuple[str, float]]:
     """The in-process Okapi BM25 lexical leg (#8488).
 
@@ -4177,6 +4190,10 @@ def run_bm25_query(
     holding the RARE term of a query earns exactly what each document holding
     only a ubiquitous one earns, and a 30x repetition scores the same as a
     single occurrence.
+
+    For physical Source and Document hits, ``limit`` counts URLs. The
+    optional ``source_window_out`` captures the URLs selected at ranking
+    time so a later graph change cannot erase evidence of saturation.
 
     The indexed text is the SAME fields each served label's own FTS index is
     declared on (``tortoise.sparse``; see ``BM25_ENTITY_TYPES`` for the
@@ -4341,9 +4358,12 @@ def run_bm25_query(
             # Points and leaves this arm byte-identical.
             return index_text(row[1], row[2])
 
+    physical_sources = physical_sources and entity_type in ("source", "document")
     id_field = "url" if not physical_sources and entity_type in ("source", "document") else "id"
     key_expr = _id_expr("n", entity_type, id_field) if physical_sources else f"n.{id_field}"
     where = [f"{key_expr} IS NOT NULL"]
+    if physical_sources:
+        where.append("n.url IS NOT NULL AND n.url <> ''")
     if label in _STATUS_FILTERED_LABELS:
         _vocab, _flag = _status_vocab_for(label)
         if excluded_statuses != ():
@@ -4381,16 +4401,17 @@ def run_bm25_query(
         # and ``_corpus_text`` above joins it for the Point family ONLY. The
         # other families keep their pre-#11682 text; that residual is named on
         # the branch itself (see the ⚠️ beside ``index_text(row[1], row[2])``).
+        url_column = ", n.url" if physical_sources else ""
         cypher = (
             f"MATCH (n:{label}) WHERE {' AND '.join(where)} "
             f"RETURN {key_expr}, coalesce(n.content, n._searchText, ''), "
             "n.search_keys, coalesce(n.quote, ''), "
             f"{recency_key_expr('n')}, "
-            # #15708: appended LAST on purpose — the recency column stays at a
+            # #15708: appended after recency so that column stays at a
             # fixed index for every family the leg serves, and only the Point
             # family's `_corpus_text` reads this one (NULL elsewhere, which
             # `index_text` skips).
-            "coalesce(n._aliasText, '') "
+            f"coalesce(n._aliasText, ''){url_column} "
             f"ORDER BY {recency_tie_clause('n', id_field)} LIMIT $cap"
         )
         rows = graph.query(
@@ -4440,9 +4461,15 @@ def run_bm25_query(
             row[0]: ("" if len(row) <= 4 or row[4] is None else str(row[4]))
             for row in rows if row[0]
         }
+        # The bounded corpus can contain multiple owners of one URL. Rank
+        # all of them before spending the caller's URL budget.
         ranked = bm25_rank(
-            query, docs, limit=limit, keep_numeric=keep_numeric,
-            recency=recency)
+            query, docs, limit=None if physical_sources else limit,
+            keep_numeric=keep_numeric, recency=recency)
+        if physical_sources:
+            ranked, window = _source_url_window(ranked, {row[0]: row[6] for row in rows}, limit)
+            if source_window_out is not None:
+                source_window_out.update(window)
         _breaker_record("bm25", True)
         _record(ran=True, degraded=False,
                 reason=("ok" if ranked else "empty_results"),

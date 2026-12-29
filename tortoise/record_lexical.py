@@ -2140,7 +2140,7 @@ def text_search(
         if key is None:
             continue
         hit = (str(key), float(score or 0.0))
-        if collect_sources:
+        if collect_sources or prior_tiers:
             # The URL is the public key. Its physical nodes can have different
             # current kinds, so keep each node's score and properties together.
             props = _hit_properties(entity_type, row[2:])
@@ -2150,8 +2150,11 @@ def text_search(
             if props["id"] in seen_sources:
                 continue
             seen_sources.add(props["id"])
-            source_candidates[props["id"]] = dict(props, url=hit[0])
-            hit = (props["id"], hit[1])
+            if collect_sources:
+                source_candidates[props["id"]] = dict(props, url=hit[0])
+                hit = (props["id"], hit[1])
+            else:
+                hit_props.setdefault(hit[0], props)
         elif hit_props is not None and key in folded_props:
             hit_props.setdefault(str(key), folded_props[key])
         elif hit_props is not None and entity_type in _HIT_FIELDS:
