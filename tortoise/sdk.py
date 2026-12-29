@@ -22027,7 +22027,36 @@ class TortoiseSDK:
             "properties": props,
         }]
 
-    def _has_edge_in_record(self, src_id: str, tgt_id: str, edge_type: str) -> bool:
+    def _journal_live_state(self) -> bool | None:
+        """Tri-state: True journal live, False frozen/absent, None unmeasured.
+
+        A deployment with no usable record scope (no DSN, malformed DSN, or no
+        tenant) has no cut-over question to ask: the record door refuses before
+        a socket, so the journal stays the live record (True).
+        """
+        if not getattr(self, "_event_log_path", None):
+            return False
+        scope = self._pg_record_scope()
+        if scope is None:
+            return True
+        from .record_writer import record_cut_over_state
+
+        cut_over = record_cut_over_state(tenant=scope)
+        if cut_over is None:
+            return None
+        return cut_over is False
+
+    def _journal_is_live_record(self) -> bool:
+        """Whether this deployment still appends to the JSONL journal for its tenant.
+
+        On a cut-over graph the record owns the ordinal and the journal is a frozen
+        prefix, so a journal read is a historical view, not the record's truth.
+        An unmeasured cut-over question fails closed (not live): the write path's
+        fail-open answer is for the append, never for a reader.
+        """
+        return self._journal_live_state() is True
+
+    def _has_edge_in_record(self, src_id: str, tgt_id: str, edge_type: str, *, force: bool = False) -> bool:
         """Return True if ``(src_id)-[:edge_type]->(tgt_id)`` exists in the truth store (#16385)."""
         _want_rel = "access" if edge_type == "uses" else edge_type
         pg_scope = self._pg_record_scope()
@@ -22041,9 +22070,14 @@ class TortoiseSDK:
                     "AND tgt_key = %s LIMIT 1",
                     (org_id, graph_id, _want_rel, src_id, tgt_id),
                 )
-                return bool(cur.fetchone())
+                if cur.fetchone():
+                    return True
+            # The projection can lag a live journal; a miss there is not proof
+            # the edge is absent from the record.
+            if not self._journal_is_live_record():
+                return False
         if (not getattr(self, "_event_log_path", None)
-                or not self._has_unprojected_jsonl_writes()):
+                or (not force and not self._has_unprojected_jsonl_writes())):
             return False
         snap = self._journal_truth_snapshot()
         id_targets = snap.get("id_targets") or {}
@@ -23341,11 +23375,11 @@ class TortoiseSDK:
         return _operator_slots_to_priced(rows), bare
 
     def _mechanism_population_jsonl(
-        self, ids: set[str],
+        self, ids: set[str], *, force: bool = False,
     ) -> tuple[dict[str, tuple[str | None, set[frozenset]]], list[tuple[str, str, str]]]:
         """JSONL truth-store replay for ``_mechanism_population_in_record`` (#16385)."""
         if (not getattr(self, "_event_log_path", None)
-                or not self._has_unprojected_jsonl_writes()):
+                or (not force and not self._has_unprojected_jsonl_writes())):
             return {}, []
         import json as _json
 
@@ -23520,7 +23554,7 @@ class TortoiseSDK:
         return rec_pop, rec_bare
 
     def _mechanism_population_in_record(
-        self, ids: set[str],
+        self, ids: set[str], *, force: bool = False,
     ) -> tuple[dict[str, tuple[str | None, set[frozenset]]], list[tuple[str, str, str]]]:
         """Return truth-store operators and bare ``IMPL``/``NAND`` edges touching *ids* (#16385)."""
         sorted_ids = sorted(i for i in ids if isinstance(i, str) and i)
@@ -23528,8 +23562,20 @@ class TortoiseSDK:
             return {}, []
         pg_scope = self._pg_record_scope()
         if pg_scope is not None:
-            return self._mechanism_population_pg(pg_scope, sorted_ids)
-        return self._mechanism_population_jsonl(set(sorted_ids))
+            operators, direct = self._mechanism_population_pg(pg_scope, sorted_ids)
+            if self._journal_is_live_record():
+                # A lagging projection must not hide a committed journal write.
+                j_ops, j_direct = self._mechanism_population_jsonl(
+                    set(sorted_ids), force=True)
+                for oid, (otype, pairs) in j_ops.items():
+                    if oid in operators:
+                        etype, epairs = operators[oid]
+                        operators[oid] = (etype or otype, epairs | set(pairs))
+                    else:
+                        operators[oid] = (otype, set(pairs))
+                direct = list(dict.fromkeys([*direct, *j_direct]))
+            return operators, direct
+        return self._mechanism_population_jsonl(set(sorted_ids), force=force)
 
     def _owned_by_path_pg(
         self, pg_scope: tuple[str, str], starts: list[str], goals: list[str], *, max_hops: int,
@@ -23765,6 +23811,43 @@ class TortoiseSDK:
         if pre and pre[0][0] > 0:
             return True
         return self._has_edge_in_record(source_id, target_id, rel_type)
+
+    def _direct_edge_creation_batch(
+        self, proj, label_src: str, label_tgt: str, rel_type: str,
+        source_id: str, target_id: str,
+    ) -> str | None:
+        """Read-only read of a direct edge's creation batch: journal, cache, then record."""
+        if self._journal_is_live_record():
+            # While the journal is still appended it outranks both a lagging
+            # cache and a lagging PostgreSQL projection. A frozen cut-over
+            # prefix is a historical view and must never be consulted here.
+            seen, batch = self._journal_direct_batch(source_id, target_id, rel_type)
+            if seen:
+                return batch
+        existing = proj.g.ro_query(
+            f"MATCH (a:{label_src} {{id:$src}})-[r:{rel_type}]->(b:{label_tgt} {{id:$tgt}}) "
+            "RETURN r.batch_id LIMIT 1",
+            params={"src": source_id, "tgt": target_id},
+        ).result_set
+        if existing and existing[0][0]:
+            return str(existing[0][0])
+        pg_scope = self._pg_record_scope()
+        if pg_scope is not None:
+            org_id, graph_id = pg_scope
+            with self._scoped_pg_record(org_id) as (_conn, cur):
+                cur.execute(
+                    "SELECT batch_id FROM public.relation "
+                    "WHERE org_id = %s AND graph_id = %s "
+                    "AND src_label = %s AND tgt_label = %s "
+                    "AND src_key = %s AND tgt_key = %s AND rel_type = %s "
+                    "AND batch_id IS NOT NULL LIMIT 1",
+                    (org_id, graph_id, label_src, label_tgt,
+                     source_id, target_id, rel_type),
+                )
+                row = cur.fetchone()
+            if row and row[0]:
+                return str(row[0])
+        return None
 
     def _probe_owned_by_cycle(self, proj, sources: list[dict], targets: list[dict]) -> bool:
         """Read-only cycle probe for ``ownedBy`` edges (#16385)."""
@@ -24088,10 +24171,11 @@ class TortoiseSDK:
         (`rebuild_all` pass-2b). Adding them therefore changes nothing for the
         journal route and is what makes the record route agree with it.
 
-        ⚠️ NO `direction`/`confidence`/`weight`/`label`/`batch_id`: these edges
-        carry no relationship properties (§9.6 — the verbs take no value
-        parameter). Emitting `direction` here would be an invention the fold
-        would then SET on the rebuilt edge.
+        ⚠️ NO `direction`/`confidence`/`weight`/`label`: these edges carry no
+        relationship properties (§9.6 — the verbs take no value parameter).
+        Emitting `direction` here would be an invention the fold would then SET
+        on the rebuilt edge. `batch_id` is carried only when the mint allocated
+        it, as the recovery identity for the worker's own edge.
 
         Emission is on EVERY successful write, not created-only, exactly as
         `create_direct_edge` does: the replay MERGE is idempotent, and a
@@ -24137,6 +24221,7 @@ class TortoiseSDK:
             edge_type=rel,
             source_label=descriptor.get("src_label"),
             target_label=descriptor.get("tgt_label"),
+            **({"batch_id": descriptor["batch_id"]} if "batch_id" in descriptor else {}),
         )
 
     def _delete_structural_edge(
@@ -41546,6 +41631,19 @@ class TortoiseSDK:
         # node properties (#16385).
         event_point = dict(_intended)
         event_point["operator"] = {"op_type": op_type, "inputs": list(inputs)}
+        # Pin the allocated id before the record can commit independently
+        # of its graph projection. An intent alone is never proof of commit.
+        from .projection.edges import _link_checkpoint
+
+        checkpoint = _link_checkpoint.get()
+        owner_match = ""
+        owner_params: dict[str, Any] = {}
+        if checkpoint and len(inputs) == 2 and checkpoint.matches(proj, *inputs):
+            checkpoint.save_intent(point=event_point)
+            checkpoint.verify_owner()
+            # A paused writer can lose ownership between any two statements.
+            owner_match = "MATCH (w:ConsolidationWatermark {id:$key, owner:$owner}) "
+            owner_params = {"key": checkpoint.key, "owner": checkpoint.owner}
         _record_committed = self._emit_event("OperatorAdded", {
             "id": pid, "op_type": op_type, "source_id": source_id,
             "target_ids": list(target_ids),
@@ -41576,21 +41674,22 @@ class TortoiseSDK:
             # whose arms BOTH prove the statement did not land.
             self._graph_write_with_retry(
                 lambda: proj.g.query(
-                    f"CREATE (o:Point {{id:$id, is_operator:true, op_type:$op, direction:$direction{props_clause}}})",
-                    params=params,
+                    owner_match + f"CREATE (o:Point {{id:$id, is_operator:true, op_type:$op, direction:$direction{props_clause}}})"
+                    + (" SET w.confirmed=true" if owner_match else ""),
+                    params={**params, **owner_params},
                 ),
                 what="create_operator CREATE(:Point)",
             )
             for i, inp_id in enumerate(inputs):
                 self._graph_write_with_retry(
                     lambda i=i, inp_id=inp_id: proj.g.query(
-                        f"MATCH (o:Point {{id:$oid}}), (s) "
+                        owner_match + f"MATCH (o:Point {{id:$oid}}), (s) "
                         f"WHERE {epistemic_disjunction('s')} "
                         "AND coalesce(s.id, s.eventId) = $sid "
                         "WITH o, s ORDER BY CASE WHEN s.id = $sid THEN 0 ELSE 1 END LIMIT 1 "
                         f"CREATE (o)-[:{edge_type} {{idx:$i}}]->(s) "
                         f"CREATE (s)-[:INPUT {{idx:$i}}]->(o)",
-                        params={"oid": pid, "sid": inp_id, "i": i},
+                        params={"oid": pid, "sid": inp_id, "i": i, **owner_params},
                     ),
                     what="create_operator operator edges",
                 )
@@ -41600,10 +41699,10 @@ class TortoiseSDK:
             if promote_source:
                 self._graph_write_with_retry(
                     lambda: proj.g.query(
-                        "MATCH (s:Point {id:$sid}) "
+                        owner_match + "MATCH (s:Point {id:$sid}) "
                         "WHERE s.status IS NULL "
                         "SET s.status = 'live'",
-                        params={"sid": source_id},
+                        params={"sid": source_id, **owner_params},
                     ),
                     what="create_operator source promote SET",
                 )
@@ -52431,6 +52530,27 @@ class TortoiseSDK:
                    reverse=True)
         return items[:limit]
 
+    def _journal_direct_batch(self, src: str, dst: str, rel: str) -> tuple[bool, str | None]:
+        """The journal's live direct-edge batch, and whether it mentions the pair."""
+        seen = False
+        batch = None
+        for line in self._iter_journal_lines():
+            if b"DirectEdge" not in line:
+                continue
+            try:
+                event = _json.loads(line)
+            except Exception:
+                continue
+            if (event.get("src"), event.get("tgt"), event.get("edge_type")) != (src, dst, rel):
+                continue
+            seen = True
+            etype = event.get("type")
+            if etype == "DirectEdgeDeleted":
+                batch = None
+            elif etype == "DirectEdgeCreated" and event.get("batch_id"):
+                batch = str(event["batch_id"])
+        return seen, batch
+
     @_declares_live_write_lane("create_direct_edge")
     @_cache_fold_disclosing
     def _create_direct_edge(self, op_type: str, source_id: str, target_id: str, *,
@@ -52686,6 +52806,19 @@ class TortoiseSDK:
         rel_type = op_type  # IMPL / NAND
         created = not self._probe_direct_edge_exists(
             proj, label_src, label_tgt, rel_type, source_id, target_id)
+        from .projection.edges import _link_checkpoint
+
+        checkpoint = _link_checkpoint.get()
+        if checkpoint and not checkpoint.matches(proj, source_id, target_id):
+            checkpoint = None
+        if checkpoint and not created:
+            raise ValueError("existing direct edge")
+        if not created and batch_id is None:
+            # A repeat of an existing worker-minted edge must carry its creation
+            # batch: the journal match is keyed on it, so a batchless re-emit
+            # would erase the pending citation.
+            batch_id = self._direct_edge_creation_batch(
+                proj, label_src, label_tgt, rel_type, source_id, target_id)
         attrs = {"direction": direction}
         if confidence is not None:
             attrs["confidence"] = float(confidence)
@@ -52695,6 +52828,15 @@ class TortoiseSDK:
             attrs["label"] = label
         if batch_id is not None:
             attrs["batch_id"] = batch_id
+
+        if checkpoint:
+            from uuid import uuid4
+
+            # DirectEdgeCreated has no operator id. Its existing batch column
+            # binds this particular attempt across the record and projection.
+            batch_id = attrs["batch_id"] = str(uuid4())
+            checkpoint.save_intent(direct=attrs, edge_type=rel_type)
+            checkpoint.verify_owner()
 
         # #16385 — RECORD-FIRST: commit DirectEdgeCreated BEFORE touching FalkorDB.
         _record_committed = self._emit_event(
@@ -52729,17 +52871,26 @@ class TortoiseSDK:
                 getattr(_cache_denial, "detail", _cache_denial))
         else:
             try:
+                merge = f"MERGE (a)-[r:{rel_type}]->(b)"
+                edge_params: dict[str, Any] = {"src": source_id, "tgt": target_id}
+                if checkpoint:
+                    # Keep the domain verb and its creation receipt atomic.
+                    merge = "MATCH (w:ConsolidationWatermark {id:$key, owner:$owner}) " + merge
+                    merge += (" ON CREATE SET r.batch_id = $batch, w.confirmed=true "
+                              "WITH r WHERE r.batch_id = $batch SET r += $attrs")
+                    edge_params |= {"batch": batch_id, "attrs": attrs,
+                                    "key": checkpoint.key, "owner": checkpoint.owner}
                 proj.g.query(
                     f"MATCH (a:{label_src} {{id:$src}}), (b:{label_tgt} {{id:$tgt}}) "
-                    f"MERGE (a)-[r:{rel_type}]->(b)",
-                    params={"src": source_id, "tgt": target_id},
+                    f"{merge}", params=edge_params,
                 )
-                proj.g.query(
-                    f"MATCH (a:{label_src} {{id:$src}})-[r:{rel_type}]->"
-                    f"(b:{label_tgt} {{id:$tgt}}) "
-                    f"SET r += $attrs",
-                    params={"src": source_id, "tgt": target_id, "attrs": attrs},
-                )
+                if not checkpoint:
+                    proj.g.query(
+                        f"MATCH (a:{label_src} {{id:$src}})-[r:{rel_type}]->"
+                        f"(b:{label_tgt} {{id:$tgt}}) "
+                        f"SET r += $attrs",
+                        params={"src": source_id, "tgt": target_id, "attrs": attrs},
+                    )
                 if created and promote_source:
                     proj.g.query(
                         "MATCH (s:Point {id:$id}) "
@@ -52774,7 +52925,7 @@ class TortoiseSDK:
         return result
 
     def _committed_operator_inputs_batch(
-        self, proj, operator_ids: list[str], edge_rel: str
+        self, proj, operator_ids: list[str], edge_rel: str, *, authoritative: bool = False,
     ) -> dict[str, list[str]]:
         """Batch-return committed intended input lists keyed by operator ID.
 
@@ -52818,6 +52969,9 @@ class TortoiseSDK:
                 ):
                     resolved[oid] = [str(r[1]) for r in rows_for_oid]
 
+        if authoritative:
+            # A GraphEvent can be present even when the durable append failed.
+            return resolved
         missing = [oid for oid in unique_ids if oid not in resolved]
         if not missing:
             return resolved
@@ -93867,6 +94021,14 @@ class TortoiseSDK:
             # path whenever a truth store is configured.
             if _created or not _has_truth_store:
                 return _created
+        # A structural worker link needs the edge and ON CREATE proof in
+        # one statement. Leave this proposal retryable if only the record
+        # is available. Other callers retain record-only fallback.
+        from .projection.edges import _link_checkpoint
+
+        checkpoint = _link_checkpoint.get()
+        if checkpoint and checkpoint.matches(proj, from_id, to_id):
+            raise RuntimeError("structural projection unavailable")
         from .projection.edges import (
             _VALID_EDGE_PREDICATES,
             _record_addressable,
