@@ -1909,7 +1909,10 @@ def test_link_entities_refuses_hasMember_and_names_the_one_writer(lane):
     message = str(excinfo.value)
     assert "Refused" in message, message                      # 1. that it refused
     assert "no set record" in message, message                # 2. what failed
-    assert "tortoise_choices" in message, message             # 3. what to do
+    assert 'tortoise_admin_tool(name="manage_choices"' in message, message
+    assert '"operation": "add"' in message, message
+    assert 'tortoise_read_tool(name="graph_overview"' in message, message
+    assert '"section": "choices"' in message, message
     # …and nothing was written: the refusal is not a partial write.
     assert lane.members(me) == []
 

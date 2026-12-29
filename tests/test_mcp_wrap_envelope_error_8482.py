@@ -28,12 +28,8 @@ for them:
 * a healthy wrap tool's envelope is byte-identical (the schema is NOT relaxed);
 * an object-annotated tool's `_safe` error dict is UNCHANGED (the established
   contract, which works);
-* an `anyOf` envelope is untouched — a dict `result` is VALID there. The only
-  ADVERTISED union door was `tortoise_query` (ARCHIVED by #11609 lane P12 — the
-  advertised union population is EMPTY at this head); `tortoise_delete_entity` was the
-  second one until #11609 lane P6 retired it (#11609), and its retired name keeps the
-  union schema on the #3883 shim, which the advertised registry the sweep walks does
-  not carry;
+* an `anyOf` envelope is untouched when a dict `result` is valid. V2 no
+  longer exposes the retired wrappers, so test probes carry both envelope types;
 * the second trigger of the same class — the wait-bound refusal, whose payload
   has no `result` key at all — is repaired too;
 * the raw tool FUNCTION still returns the `_safe` error dict: the repair lives
@@ -43,7 +39,6 @@ from __future__ import annotations
 
 import contextlib
 import gc
-import json
 from unittest import mock
 
 import pytest
@@ -76,6 +71,29 @@ def _drop(name: str) -> None:
     # Cleanup must never mask the assertion — hence the blanket suppression.
     with contextlib.suppress(Exception):
         ms.mcp.local_provider.remove_tool(name)
+
+
+@pytest.fixture
+def wrap_probes():
+    """Exercise both FastMCP envelope types after v2 removed the last shim."""
+    def search_rows(query: str, limit: int = 10) -> list[dict]:
+        result = ms.tortoise_search(query=query, limit=limit)
+        return result if isinstance(result, ms._SafeError) else result["results"]
+
+    def union_rows() -> list[dict] | dict:
+        return []
+
+    probes = [
+        FunctionTool.from_function(search_rows, name="_8482_search_rows"),
+        FunctionTool.from_function(union_rows, name="_8482_union_rows"),
+    ]
+    try:
+        for tool in probes:
+            ms.mcp.add_tool(tool)
+        yield probes
+    finally:
+        for tool in probes:
+            _drop(tool.name)
 
 
 def _wire_payload(result) -> dict:
@@ -247,11 +265,7 @@ async def test_an_object_tool_keeps_its_structured_error(quiet):
 
 @pytest.mark.asyncio
 async def test_an_anyof_envelope_is_left_alone(quiet):
-    """`tortoise_query` advertised `anyOf`, where a dict `result` is VALID — repairing
-    it would have broken a working surface. It was the only advertised union door until
-    #11609 lane P12 ARCHIVED it, so the advertised union population is EMPTY at this
-    head: `tortoise_delete_entity`, the other one when this probe was written, retired in
-    #11609 lane P6 and now lives on the #3883 shim, outside the swept population."""
+    """A dict result is valid for this union, so it must survive unchanged."""
     def _union() -> list[dict] | dict:
         return {"error": "page must be >= 1 (1-based), got 0"}
 
@@ -270,8 +284,8 @@ async def test_an_anyof_envelope_is_left_alone(quiet):
 # ── The second trigger: the wait-bound refusal ────────────────────────────
 
 @pytest.mark.asyncio
-async def test_the_wait_bound_refusal_is_repaired_for_a_wrap_tool(quiet,
-                                                                 monkeypatch):
+async def test_the_wait_bound_refusal_is_repaired_for_a_wrap_tool(
+        quiet, wrap_probes, monkeypatch):
     """Same class, second producer: the refusal payload is `{"error": {...}}`
     with no `result` key, which a wrap schema rejects just as hard. It must
     still carry its wait-bound marker so the timeout classification is not
@@ -296,7 +310,7 @@ async def test_the_wait_bound_refusal_is_repaired_for_a_wrap_tool(quiet,
         return refusal
 
     monkeypatch.setattr(ms, "_await_under_mcp_wait_bound", _refuse)
-    result = await ms.mcp.call_tool("tortoise_search", {"query": "q"})
+    result = await ms.mcp.call_tool("_8482_search_rows", {"query": "q"})
     assert result.is_error is True
     assert result.structured_content is None
     assert _TRANSPORT_WAIT_BOUND_MESSAGE in _wire_payload(result)["text"]
@@ -317,13 +331,12 @@ async def test_the_wait_bound_refusal_is_repaired_for_a_wrap_tool(quiet,
 # ── The real tool, and the contract the repair must NOT change ────────────
 
 @pytest.mark.asyncio
-async def test_the_real_search_tool_is_repaired_when_its_sdk_raises(quiet,
-                                                                    stdio):
+async def test_the_real_search_tool_preserves_the_sdk_error(quiet, stdio):
     """End-to-end on the tool the issue named. The SDK raise is what the issue's
     reproduction hit (`Query timed out` / the #8316 `List` type mismatch); the
     seam must translate it into an error the client can READ."""
     class _RaisingSDK:
-        def _tortoise_fts_query(self, *a, **kw):
+        def search_knowledge(self, *a, **kw):
             raise RuntimeError(
                 "Type mismatch: expected Null or VectorF32 but was List")
 
@@ -331,7 +344,7 @@ async def test_the_real_search_tool_is_repaired_when_its_sdk_raises(quiet,
         result = await ms.mcp.call_tool("tortoise_search",
                                         {"query": "positioning", "limit": 10})
     assert result.is_error is True
-    assert result.structured_content is None
+    assert "VectorF32" in result.structured_content["error"]
     assert "VectorF32" in _wire_payload(result)["text"]
     assert _schema_validates_against(
         _wire_payload(result),
@@ -343,7 +356,7 @@ def test_the_raw_tool_function_still_returns_the_safe_error_dict(quiet, stdio):
     an error dict, not an exception — is unchanged (`test_mcp_server.py` relies
     on it), so the MCP fix cannot silently become an SDK-facing one."""
     class _RaisingSDK:
-        def _tortoise_fts_query(self, *a, **kw):
+        def search_knowledge(self, *a, **kw):
             raise RuntimeError("boom")
 
     with mock.patch.object(ms, "_get_org_sdk", _RaisingSDK):
@@ -356,7 +369,7 @@ def test_the_raw_tool_function_still_returns_the_safe_error_dict(quiet, stdio):
 
 @pytest.mark.asyncio
 async def test_no_registry_tool_can_deliver_a_payload_its_schema_rejects(
-        quiet, monkeypatch):
+        quiet, monkeypatch, wrap_probes):
     """The class guard, over EVERY registry tool — the #8482 invariant.
 
     The issue could only name two tools and explicitly asked for a repo-wide
@@ -391,7 +404,8 @@ async def test_no_registry_tool_can_deliver_a_payload_its_schema_rejects(
     monkeypatch.setattr(ms, "_await_under_mcp_wait_bound", _refuse)
 
     repaired = delivered = 0
-    for entry in TOOL_REGISTRY:
+    entries = [*TOOL_REGISTRY, *wrap_probes]
+    for entry in entries:
         schema = await _registered_schema(entry.name)
         result = await ms.mcp.call_tool(entry.name, {})
         wire = _wire_payload(result)
@@ -413,85 +427,11 @@ async def test_no_registry_tool_can_deliver_a_payload_its_schema_rejects(
             f"{entry.name}: the refusal tells the caller to wait for an "
             "advertised delay — that delay must survive the repair")
 
-    # Shrinkage is the dangerous direction: the sweep must keep measuring the
-    # surface it was written for. Growth (a new envelope tool) is fine and is
-    # covered by the loop itself.
-    #
-    # The COVERAGE pin is exact and it is the invariant that matters: both arms
-    # are tallied by the loop, so a row the loop skipped (an early `continue`, a
-    # name it failed to resolve) shows up here as a shortfall. That is strictly
-    # stronger than a count floor for the property this file guards.
-    assert repaired + delivered == len(TOOL_REGISTRY), (
-        f"the sweep measured {repaired + delivered} of {len(TOOL_REGISTRY)} "
-        f"registry tools ({repaired} wrap + {delivered} object) — a skipped row "
-        "is a row this guard would pass without measuring")
-    # …and both arms stay LIVE, or half this file is dead code.
-    # ⛔ #11609 lane P12 ARCHIVED `tortoise_query` — the LAST ADVERTISED tool with a typed
-    # (`x-fastmcp-wrap-result`) return — so the advertised sweep now measures 0 wrap + 28
-    # object, and `repaired >= 1` would red on a RECORDED REMOVAL rather than on a defect
-    # (the direction this file's own doctrine says is not a defect: an owner-approved
-    # shrink toward the 27-tool target). The BRANCH above must still be live or it is dead
-    # code, so liveness is asserted over the population that still carries an envelope: a
-    # RETIRED name is served through the warning shim (#3883) and keeps the door's own
-    # envelope, which is the same population the sibling
-    # `test_every_wrap_envelope_tool_cannot_satisfy_a_failed_payload` measures its typed
-    # floor over. Both halves are asserted, so neither arm can go quietly dead.
-    from tortoise.tool_registry import RETIRED_TOOL_REGISTRY
-
-    wrap_carriers = []
-    for entry in (*TOOL_REGISTRY, *RETIRED_TOOL_REGISTRY):
-        schema = await _registered_schema(entry.name)
-        if isinstance(schema, dict) and schema.get("x-fastmcp-wrap-result"):
-            wrap_carriers.append(entry.name)
-    assert delivered >= 1 and wrap_carriers, (
-        f"sweep saw {repaired} wrap + {delivered} object ADVERTISED tools and "
-        f"{len(wrap_carriers)} wrap-envelope carriers across BOTH registries — an arm "
-        "of this guard measures nothing")
-    # The WRAP population is where #8482 lives, so it never shrinks below the
-    # baseline it was measured at.
-    #
-    # The OBJECT floor is deliberately NOT a count. It was `>= 60` against a
-    # measured 71, and #4282 then moved the sweep from 11 + 71 (82 tools) to
-    # 13 + 59 (72 tools) by absorbing four names into `graph_overview` and
-    # retiring a fifth — an OWNER-APPROVED shrink toward the 27-tool target in
-    # `docs/product/canonical-mcp-tools.md`, with no defect in it. A count floor
-    # therefore reds on a recorded decision, and accidental surface shrinkage is
-    # already the canonical gate's verdict (`tools/surface-guard.py` against the
-    # frozen baseline, plus `config/surface-manifest.yml`) — not this file's.
-    # ⛔ 11 -> 10 on 2026-11-21 (#11609 lane P7). The door that LEFT this population is
-    # `tortoise_list_graphs`: it carried the array wrap envelope
-    # (`x-fastmcp-wrap-result`, `{items: string, type: array}`) and P7 retired it forward
-    # into `tortoise_graph_overview(section="graphs")`, whose schema declares no
-    # envelope at all. Its #3883 shim still answers and STILL carries the wrap schema,
-    # but a shim is not advertised and this sweep reads the advertised registry — the
-    # same distinction the `unions` floor below records for the retired `anyOf` door.
-    # ⛔ NOT the linking verb: `tortoise_create_edge` and `tortoise_create_operator`
-    # never carried a wrap envelope (both are `additionalProperties: true, type: object`
-    # doors), and `tortoise_link_entities` that replaced them is object-shaped too — so
-    # the linking-verb swap moved neither term. Measured both ways at the merge: the
-    # sweep reports 10 wrap-envelope tools, and a set-diff of the pre-P7 population has
-    # exactly one line, `tortoise_list_graphs`. The floor moves to the MEASUREMENT
-    # (11 -> 10), which is the same re-cut shape the `unions` floor took for P6 — a floor
-    # left one above the measurement is a red on a recorded decision, and a floor
-    # lowered WITHOUT the measurement is the drift this file exists to catch.
-    # ⛔ 10 -> 1 on 2026-11-25 (#11609 lane P11), and the move IS that lane's point: the
-    # nine remaining array-wrapped doors retired forward, so the only wrap-envelope tool
-    # left in the advertised registry is `tortoise_query` (the `anyOf` union). What they
-    # were held for did not leave with them — the ARRAY envelope moved to the CONTAINERS,
-    # which now build it by hand (`_row_section_envelope`) and are measured on the wire by
-    # `tests/test_11609_read_containers.py::TestTheContainersCarryTheEnvelope`.
-    # ⛔ 1 -> 0 on 2026-12-01 (#11609 lane P12): `tortoise_query` itself was **ARCHIVED**,
-    # and an archive is the one removal that leaves NO shim — it is in neither registry —
-    # so the ADVERTISED wrap population is empty at this head by measurement, not by
-    # defect. A floor written as `repaired >= 0` would be inert (the class this file
-    # exists to catch), so the liveness of the wrap arm moved DOWN to the population that
-    # still carries an envelope: a RETIRED name keeps its own schema and is served through
-    # the #3883 shim, and the assertion below measures that population beside the object
-    # arm. The object arm is what keeps this loop's per-tool coverage real here.
-    assert delivered >= 1, (
-        f"sweep saw {repaired} wrap + {delivered} object tools — the OBJECT arm (the one "
-        "this advertised sweep can still measure) is empty, so the per-tool loop above "
-        "proves nothing")
+    assert repaired + delivered == len(entries)
+    # Both probes must have reached the repair branch. The eight core tools
+    # return ordinary objects, with the delay carried in structuredContent.
+    assert repaired == len(wrap_probes)
+    assert delivered == len(TOOL_REGISTRY) == 8
 
 
 def test_the_sweep_helper_can_reject_a_non_wrap_payload():
@@ -582,7 +522,7 @@ async def test_a_wrapped_scalar_is_repaired_too():
 
 
 @pytest.mark.asyncio
-async def test_a_repaired_failure_is_not_recorded_as_ok(monkeypatch, stdio):
+async def test_a_repaired_failure_is_not_recorded_as_ok(monkeypatch, stdio, wrap_probes):
     """The wire and the scorecard must agree about the same call.
 
     The repair PROVES the dispatch failed and tells the client so
@@ -598,18 +538,18 @@ async def test_a_repaired_failure_is_not_recorded_as_ok(monkeypatch, stdio):
         events.append({"status": status, "error_kind": kind}))
 
     class _RaisingSDK:
-        def _tortoise_fts_query(self, *a, **kw):
+        def search_knowledge(self, *a, **kw):
             raise RuntimeError("boom")
 
     with mock.patch.object(ms, "_get_org_sdk", _RaisingSDK):
-        result = await ms.mcp.call_tool("tortoise_search", {"query": "q"})
+        result = await ms.mcp.call_tool("_8482_search_rows", {"query": "q"})
     assert result.is_error is True
     assert events and events[0]["status"] == "exec_error"
     assert events[0]["error_kind"] == "safe_error"
 
 
 @pytest.mark.asyncio
-async def test_every_wrap_envelope_tool_cannot_satisfy_a_failed_payload():
+async def test_every_wrap_envelope_tool_cannot_satisfy_a_failed_payload(wrap_probes):
     """The CLASS guard: every wrap-envelope tool, not the two the issue named.
 
     #8482 asked for a repo-wide sweep of declared-vs-returned shape. This walks
@@ -618,7 +558,7 @@ async def test_every_wrap_envelope_tool_cannot_satisfy_a_failed_payload():
     legitimately admits is left alone. Had this existed, it would have caught
     the defect for all 13 affected tools at once instead of two.
     """
-    from tortoise.tool_registry import RETIRED_TOOL_REGISTRY, TOOL_REGISTRY
+    from tortoise.tool_registry import TOOL_REGISTRY
 
     #: A `result` the declared schema ACCEPTS, built FROM that schema (its own
     #: `type`, and for an array its `items.type`) rather than hardcoded: a fixed
@@ -642,16 +582,7 @@ async def test_every_wrap_envelope_tool_cannot_satisfy_a_failed_payload():
     _WAIT_BOUND = {"error": {"code": -32001, "message": "x", "data": {}}}
 
     typed = unions = 0
-    # ⛔ THE POPULATION IS BOTH REGISTRIES. Sweeping only `TOOL_REGISTRY` left this leg
-    # with NOTHING to measure after #11609 lane P11 retired the last nine array-wrapped
-    # doors: `typed` was 0, so `assert typed >= 0` could not fail under any edit and the
-    # typed branch below (the `_SAFE_FAILURE`-admitted arm) ran for ZERO tools while the
-    # floor message still claimed to guard shrinkage. A retired name is still SERVED —
-    # through the warning shim (#3883) — and still advertises the door's own
-    # `x-fastmcp-wrap-result` envelope, so `_registered_schema` resolves it via
-    # `get_tool` and the repair is still asserted on the wire for it. Including them is
-    # what keeps this a measurement rather than a formality (review finding, #14645).
-    for entry in (*TOOL_REGISTRY, *RETIRED_TOOL_REGISTRY):
+    for entry in (*TOOL_REGISTRY, *wrap_probes):
         schema = await _registered_schema(entry.name)
         if not isinstance(schema, dict) or not schema.get("x-fastmcp-wrap-result"):
             continue
@@ -673,139 +604,32 @@ async def test_every_wrap_envelope_tool_cannot_satisfy_a_failed_payload():
             f"{entry.name}: a successful `{kind}` payload must pass untouched")
         assert not ms._violates_wrap_envelope(schema, None), (
             f"{entry.name}: FastMCP's own no-payload form is out of scope")
-    # Shrinkage is the dangerous direction — the sweep must keep measuring the
-    # surface it was written for. Growth (a new envelope tool) is fine and is
-    # covered by the loop itself.
-    # ⛔ THE POPULATION IS BOTH REGISTRIES, AND THAT IS WHAT MAKES THESE FLOORS REAL.
-    # Sweeping `TOOL_REGISTRY` alone measured 0 typed + 1 union after #11609 lane P11
-    # retired the last array-wrapped ADVERTISED doors — and `assert typed >= 0` cannot
-    # fail, so that half of the guard was inert while its message still claimed to guard
-    # shrinkage. A retired name is still SERVED through the warning shim (#3883) and still
-    # advertises the door's own `x-fastmcp-wrap-result` envelope, so `_registered_schema`
-    # resolves it through `get_tool` and the wire repair is still asserted for it. Adding
-    # those 16 rows back is what keeps this a MEASUREMENT (review finding, #14645).
-    #
-    # The floors are NAMED and interpolated so the failure text cannot drift away
-    # from them. Restating them as literals in the message is a second copy of the
-    # floor, and the copy is what goes stale — this message still claimed "10 + 2"
-    # long after a retirement took `unions` to 1, which steered the next operator to a
-    # population that no longer existed (review finding, #13648).
-    # History, kept because a floor that moves without its reason is indistinguishable
-    # from a gate quietly widened to pass: `typed` 10 -> 9 (P7 retired
-    # `tortoise_list_graphs` from the ADVERTISED registry) and 9 -> 0 when P11 retired the
-    # remaining nine array-wrapped doors. At that point the advertised half of the sweep
-    # measured nothing — which is why the population, not the number, was the defect. On
-    # `TOOL_REGISTRY + RETIRED_TOOL_REGISTRY` the same sweep measured 16 typed + 2 unions
-    # at that head, and those were the floors.
-    # ⛔ `floor_unions` 2 -> 1 (#11609 lane P12): archiving `tortoise_query` took the ONE
-    # union envelope that was still ADVERTISED out of BOTH registries — the exact case the
-    # message below names, so the floor moves in the same change and the reason is here
-    # rather than inferred from a smaller number. The typed floor was UNMOVED at THAT
-    # change: it removed a union carrier, not a typed one, and a floor that drifts down with
-    # the population it guards stops being a floor.
-    # ⛔ `floor_typed` 16 -> 15 (the `mcp-server-stack` bump, `fastmcp` 3.4.6 -> 4.2.6,
-    # #15311). This is a MEASUREMENT move, not a retirement — nothing left either registry.
-    # 3.4.6 wrapped the RETIRED `tortoise_get_governance` (`-> list`: a bare annotation whose
-    # item type is unknown) and this sweep counted it as a typed array envelope. 4.2.6 emits
-    # NO output schema at all for a bare `list` (`get_tool(...).output_schema is None`), so
-    # that door dropped out of the population while staying in the registry. Measured on ONE
-    # tree, only the library differing:
-    #     fastmcp 3.4.6 -> 16 typed + 1 union   (`tortoise_get_governance` IS the 16th)
-    #     fastmcp 4.2.6 -> 15 typed + 1 union   (its `output_schema` is `None`)
-    # So 15 was that head's real population and the guard still ran over the other fifteen
-    # doors; the one that left was not UNGUARDED — it advertises no schema, so no payload can
-    # violate one, which is why the floor followed rather than the #8482 repair being
-    # re-anchored to a door that has no envelope left to check.
-    # ⛔ Both causes reported for this red BEFORE the measurement above were false and must
-    # not be re-derived from #15384: `tortoise_ingest` was never a carrier (its handler is
-    # `-> dict`, so it never had a wrap envelope), and "16 was never a measurement on any
-    # tree" is falsified by the 3.4.6 row.
-    # ⛔ `floor_typed` 15 -> 16 (#15394): the door is RE-ANCHORED rather than the floor left
-    # where the bump put it. `tortoise_get_governance` is now annotated `-> list[dict]` — a
-    # PARAMETRIZED annotation, which 4.2.6 DOES derive a schema from. ⛔ It was NOT
-    # `list[dict]` before this change: it has carried a bare `-> list` since its introduction
-    # (#7310), which 3.4.6 wrapped and 4.2.6 does not, so this IMPROVES the annotation rather
-    # than restoring an earlier one — do not "restore" the bare `list` from this note. With a
-    # parametrized annotation it is the 16th typed carrier, and the floor returns to its
-    # pre-#15311 VALUE in this change — which is exactly the rule the paragraph above states,
-    # since a floor that stays below the population it guards stops being a floor.
-    # Re-measured at this head, unedited sweep over `TOOL_REGISTRY + RETIRED_TOOL_REGISTRY`:
-    # `typed` 16 (`tortoise_get_governance` among them, `array`) + `unions` 1. The 15 was the
-    # BARE-`-> list` tree's population, not this one; had it stayed, `16 >= 15` would have
-    # passed and the guard would have permanently tolerated the loss of one envelope carrier.
-    floor_typed, floor_unions = 16, 1
-    assert typed >= floor_typed and unions >= floor_unions, (
-        f"sweep found {typed} typed + {unions} union envelopes; the floors are "
-        f"{floor_typed} + {floor_unions}, each sitting ON its measured value over "
-        "`TOOL_REGISTRY + RETIRED_TOOL_REGISTRY` (a retired name is served through the "
-        "warning shim and still carries its envelope). The advertised-only sweep measured "
-        "0 + 1 after #11609 P11, which made the typed leg unfalsifiable; a retirement that "
-        "takes one of these names out of BOTH registries must move this floor in the same "
-        "change. Shrinkage is what this floor guards, so it follows a deliberate "
-        "removal; growth is covered by the loop itself.")
+    assert typed == 1 and unions == 1
 
 
 @pytest.mark.asyncio
 async def test_the_named_read_path_siblings(quiet, stdio):
-    """The siblings the issue named — and the one it asked about that is fine.
-
-    `tortoise_search` and `tortoise_expand_relationships` carry an ARRAY
-    envelope and are repaired. `tortoise_recall` is NOT in that class: it is
-    annotated `-> dict`, so it has no wrap envelope and `_safe`'s flat dict is
-    exactly what its advertised OBJECT schema admits. **Its PAYLOAD must be left
-    as it is** — the proof this repair is driven by the DECLARED SCHEMA and not by
-    "the call failed".
-
-    ⚠️ The two halves are decided by DIFFERENT questions, which is the correction
-    #11153 makes: the PAYLOAD follows the declared schema (this test, unchanged),
-    and the VERDICT follows whether the dispatch failed (so `tortoise_recall`'s
-    refusal now ships `is_error=True` while keeping its dict). Before #11153 this
-    test asserted `is_error is False` for the recall arm, which is what let a
-    refused call reach the client as a success.
-
-    Both repaired tools returning a client-ACCEPTABLE error is the point: the
-    pre-fix payload was refused by the client as a schema violation, so the
-    caller could not read the failure at all.
-    """
+    """Both v2 read paths preserve structured errors and signal failure."""
     class _RaisingSDK:
-        def _tortoise_fts_query(self, *a, **kw):
+        def search_knowledge(self, *a, **kw):
             raise RuntimeError("boom-search")
 
-        # #11609: `expand_relationships` retired into `explore_connections`;
-        # the door calls that, so the stub must raise from the name it reaches.
         def explore_connections(self, *a, **kw):
-            raise RuntimeError("boom-expand")
-
-        def _recall_state(self, *a, **kw):
-            raise RuntimeError("boom-recall")
+            raise RuntimeError("boom-explore")
 
     calls = {"tortoise_search": {"query": "q"},
-             "tortoise_expand_relationships": {"point_id": "p1"},
-             "tortoise_recall": {"query": "q"}}
+             "tortoise_explore": {"node_id_or_query": "pt_1"}}
     with mock.patch.object(ms, "_get_org_sdk", _RaisingSDK):
         for name, args in calls.items():
             schema = await _registered_schema(name)
             result = await ms.mcp.call_tool(name, args)
-            if schema.get("x-fastmcp-wrap-result"):
-                assert result.is_error is True, name
-                assert result.structured_content is None, name
-                assert "boom" in _wire_payload(result)["text"], name
-                assert _schema_validates_against(
-                    _wire_payload(result), schema), name
-            else:
-                # Recall: no envelope, so `_safe`'s dict IS the advertised
-                # shape — the PAYLOAD is untouched. Its VERDICT is not the
-                # payload's business: the dispatch failed, so the client is told
-                # so (#11153).
-                assert result.structured_content is not None, name
-                assert "boom" in json.dumps(result.structured_content), name
-                assert result.is_error is True, name
-                assert result.structured_content == {
-                    "mode": "state", "error": "boom-recall"}, name
+            assert result.is_error is True, name
+            assert result.structured_content == {"error": "boom-" + name.removeprefix("tortoise_")}
+            assert _schema_validates_against(_wire_payload(result), schema), name
 
 
 @pytest.mark.asyncio
-async def test_real_mcp_round_trip_delivers_the_sdk_message(quiet, stdio):
+async def test_real_mcp_round_trip_delivers_the_sdk_message(quiet, stdio, wrap_probes):
     """The issue's reproduction, end to end through a REAL MCP session.
 
     The -32602 in the report is raised by the CLIENT validating
@@ -820,28 +644,19 @@ async def test_real_mcp_round_trip_delivers_the_sdk_message(quiet, stdio):
     from fastmcp.exceptions import ToolError
 
     class _RaisingSDK:
-        def _tortoise_fts_query(self, *a, **kw):
+        def search_knowledge(self, *a, **kw):
             raise RuntimeError(
                 "Type mismatch: expected Null or VectorF32 but was List")
 
     with mock.patch.object(ms, "_get_org_sdk", _RaisingSDK):
         async with Client(ms.mcp) as client:
-            # ⛔ READ FROM `get_tool`, NOT `list_tools` (#11609 lane P11):
-            # `tortoise_search` retired forward into `tortoise_search_knowledge`, so it is
-            # no longer ADVERTISED — but its declaration is kept on purpose and the #3883
-            # shim still serves it with the array envelope, which is exactly the subject
-            # of this test (the client validates `structuredContent` against the tool's OWN
-            # advertised `outputSchema`, and that is where the -32602 came from). Reading
-            # the schema by NAME keeps the case measuring the #8482 repair instead of
-            # disappearing with the door; the live container's own no-schema property is
-            # pinned separately in `tests/test_11609_read_containers.py`.
-            advertised = await _registered_schema("tortoise_search")
+            advertised = await _registered_schema("_8482_search_rows")
             result = await client.call_tool(
-                "tortoise_search", {"query": "positioning", "limit": 10},
+                "_8482_search_rows", {"query": "positioning", "limit": 10},
                 raise_on_error=False)
             with pytest.raises(ToolError) as raised:
                 await client.call_tool(
-                    "tortoise_search", {"query": "positioning", "limit": 10})
+                    "_8482_search_rows", {"query": "positioning", "limit": 10})
 
     assert result.is_error is True
     assert result.structured_content is None
@@ -854,7 +669,7 @@ async def test_real_mcp_round_trip_delivers_the_sdk_message(quiet, stdio):
 
 
 @pytest.mark.asyncio
-async def test_the_auth_gate_is_classified_through_a_wrap_envelope(monkeypatch):
+async def test_the_auth_gate_is_classified_through_a_wrap_envelope(monkeypatch, wrap_probes):
     """The stdio auth gate, read through the envelope it gets wrapped in.
 
     The gate's refusal is a dict, so for a `-> list[dict]` tool FastMCP wraps
@@ -873,7 +688,7 @@ async def test_the_auth_gate_is_classified_through_a_wrap_envelope(monkeypatch):
     monkeypatch.setattr(ms, "_is_dev_mode", lambda: False)
     token = ms._transport_mode.set("stdio")
     try:
-        result = await ms.mcp.call_tool("tortoise_search", {"query": "q"})
+        result = await ms.mcp.call_tool("_8482_search_rows", {"query": "q"})
     finally:
         ms._transport_mode.reset(token)
 
@@ -885,7 +700,7 @@ async def test_the_auth_gate_is_classified_through_a_wrap_envelope(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_a_non_gate_auth_refusal_is_not_labelled_the_stdio_gate(monkeypatch):
+async def test_a_non_gate_auth_refusal_is_not_labelled_the_stdio_gate(monkeypatch, wrap_probes):
     """The `auth_error` STATUS is right; the #236 KIND is not the producer.
 
     The classifier stamps `stdio_auth_gate` only for the stdio gate's own
@@ -910,7 +725,7 @@ async def test_a_non_gate_auth_refusal_is_not_labelled_the_stdio_gate(monkeypatc
         events.append({"status": status, "error_kind": kind}))
     token = ms._transport_mode.set(None)
     try:
-        result = await ms.mcp.call_tool("tortoise_search", {"query": "q"})
+        result = await ms.mcp.call_tool("_8482_search_rows", {"query": "q"})
     finally:
         ms._transport_mode.reset(token)
 

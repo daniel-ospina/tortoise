@@ -23,6 +23,8 @@ from typing import Any
 
 from fastmcp import Context
 
+from tortoise.query_refusal import QueryOmitted
+
 CORE_TOOLS: tuple[str, ...] = (
     "tortoise_search",
     "tortoise_get",
@@ -286,13 +288,6 @@ def tortoise_search(query: str | None = None,
             after=after, before=before, title=title, body=body, repo=repo,
         )
 
-    if not has_query and mode not in (None, "hybrid"):
-        res = _mode_call(None)
-        if mode == "issue_insight" and isinstance(res, dict):
-            return _strip_payload(res)
-        return _clean_search_rows(res, contested_only=contested_only,
-                                  min_confidence=min_confidence)
-
     def _paged_reply(rows_in, envelope, *, clean_now=True):
         cleaned = (_filter_clean_rows(rows_in, contested_only=contested_only,
                                       min_confidence=min_confidence)
@@ -372,7 +367,15 @@ def tortoise_search(query: str | None = None,
         return all_rows, envelope
 
     try:
-        if not has_query:
+        if not has_query and mode not in (None, "hybrid"):
+            res = _mode_call(None)
+            if mode == "issue_insight" and isinstance(res, dict):
+                return _strip_payload(res)
+            return _clean_search_rows(res, contested_only=contested_only,
+                                      min_confidence=min_confidence)
+
+        # Only graph search applies relationship filters, even without query text.
+        if not has_query and not (relationship_filter or traversal_path):
             # Deterministic browse (replaces list_knowledge overlap).
             if scope != "history" and (
                 entity_type == "source"
@@ -449,6 +452,10 @@ def tortoise_search(query: str | None = None,
             return _strip_payload(res)
         return _clean_search_rows(res, contested_only=contested_only,
                                   min_confidence=min_confidence)
+    except QueryOmitted:
+        # The transport already sent its final refusal. Consume the omitted
+        # embedding here so the abandoned dispatch ends without a tool error.
+        return {}
     except Exception as exc:
         return _exc_err(exc)
 
@@ -673,6 +680,8 @@ def tortoise_explore(node_id_or_query: str, hops: int = 2,
             res = _call(sdk.explore_connections, None, query=arg, hops=hops,
                         include_content=include_content,
                         confidence_min=min_confidence or None)
+        if _is_safe_error(res):
+            return res
         out = _plain_confidence(_strip_payload(res))
         if isinstance(out, list):
             out = {"results": out}

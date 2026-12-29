@@ -309,7 +309,7 @@
 # it down here, not "fix" a row by cutting.
 manifest_version: 1
 issue: 3863
-cut_at_commit: 71c15b5a278a7a350479325e228084bcd644c10f
+cut_at_commit: a158bf82c7240095a9d0ea34be4576962aacc3bf
 allowed_transforms:
 - _HTTPToolFilter
 - _MCPV2Transform
@@ -730,11 +730,10 @@ response_fields:
   unchanged_when_off: NO for a live Subject hit — it gains `status` ("live", or the stored word), which it did not
     carry before `#15217`; yes for a Point hit and for a live Object, whose key set is unchanged. Not flag-gated.
 - response: tortoise_search
-  field: _meta.tortoise_error
-  emitted_when: 'the same #8482 repair on this tool''s wrap envelope (the P0 fixture of the issue). `_meta.tortoise_error`
-    is set ONLY by the transport wait-bound refusal; a `_safe` failure is dropped from `structured_content` and
-    survives as the JSON text in `content`'
-  unchanged_when_off: yes — a successful call's `structured_content` and `_meta` are byte-identical
+  field: error.data.retry_after
+  emitted_when: A transport wait-bound refusal returns the retry delay in structuredContent.error.data. MCP v2 search
+    returns an object directly, without a FastMCP result wrapper.
+  unchanged_when_off: Successful calls omit the error object.
 - response: tortoise_search
   field: relationships_unavailable
   emitted_when: only on a Point search whose bounded relationship-decoration query RAISED — every hit of the batch
@@ -799,7 +798,7 @@ high_water_counts:
 retired: []
 rows:
 - name: tortoise_search
-  served_from: tortoise/mcp_v2.py:b18b96878080d728
+  served_from: tortoise/mcp_v2.py:1fcd99daaba9577d
   served_attributes: 5f0d53290c6af73b
   family: memory
   family_rank: 1
@@ -930,7 +929,7 @@ rows:
   class: agent-reachable
   cluster_canonical: null
 - name: tortoise_explore
-  served_from: tortoise/mcp_v2.py:ee2fa43c05371a05
+  served_from: tortoise/mcp_v2.py:7bb4094a04df0337
   served_attributes: 76c70ad4ed2ac44f
   family: memory
   family_rank: 1
@@ -998,7 +997,8 @@ rows:
   used_by: never called, tooling, docs
   recommendation: keep
   basis: observed
-  reason: '`tortoise_get` is the v2 core fetch-by-id tool; its pre-v2 predecessor `tortoise_get_entity` was removed by the v2 clean break'
+  reason: '`tortoise_get` is the v2 core fetch-by-id tool; its pre-v2 predecessor `tortoise_get_entity` was removed
+    by the v2 clean break'
   recommended_family: null
   proposed: false
   exemption: false

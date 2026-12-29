@@ -1275,12 +1275,12 @@ def test_installer_dist_is_a_build_artifact_not_a_committed_mirror():
 
 def test_installer_pi_row_verifies_the_mcp_connection():
     """#3 gap 1: the Pi row must not stop at 'scanned on startup' — it must
-    tell the user how to verify the MCP CONNECTION (tortoise_health) and give
+    tell the user how to verify the MCP CONNECTION (check_connection) and give
     the cold-host retry path (mcp_load)."""
     m = re.search(r"\n    pi\)\n(.*?)\n\s*;;", _installer_text(), re.S)
     assert m, "installer pi case arm not found"
     pi_arm = m.group(1)
-    assert "tortoise_health" in pi_arm, "Pi row must name the verify tool"
+    assert r'tortoise_read_tool(name=\"check_connection\")' in pi_arm, "Pi row must name the verify tool"
     assert "mcp_load tortoise" in pi_arm, "Pi row must give the cold-host retry"
 
 
@@ -1321,7 +1321,7 @@ def test_installer_pi_success_output_prints_verification_and_stamp(tmp_path):
     home.mkdir()
     proc = _run_installer(tmp_path, home)
     assert proc.returncode == 0, proc.stderr
-    assert "tortoise_health" in proc.stdout
+    assert 'tortoise_read_tool(name="check_connection")' in proc.stdout
     assert "mcp_load tortoise" in proc.stdout
     assert ".tortoise-skills-version" in proc.stdout
 
@@ -4752,7 +4752,7 @@ def test_3232_agents_standing_block_orders_the_restart_before_the_verify():
     # quotes escaped; the emitted AGENTS.md has them unescaped (pinned against a
     # real install in tests/test_installer_agents_block_3429.py).
     verify_at = flat.index(
-        'run the verify with tortoise_graph_overview(section=\\"health\\")')
+        r'run the verify with tortoise_read_tool(name=\"graph_overview\", arguments={\"section\": \"summary\"})')
     assert "tortoise_health" not in flat, (
         "the AGENTS.md block must not name the retired tortoise_health tool — "
         "it is absent from tools/list, so the verify could never succeed")

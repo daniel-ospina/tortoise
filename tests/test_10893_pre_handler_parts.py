@@ -639,6 +639,7 @@ _MCP_OTHER_S = 0.053
 _MCP_TOOL_HEADERS = {
     "Accept": "application/json, text/event-stream",
     "Content-Type": "application/json",
+    "X-Tortoise-Capture": "1",
 }
 
 
@@ -647,7 +648,10 @@ def _parse_mcp_body(text: str):
     if text.startswith("event:") or "\ndata: " in text:
         for line in text.splitlines():
             if line.startswith("data: "):
-                return json.loads(line[len("data: "):])
+                frame = json.loads(line[len("data: "):])
+                # Discovery can emit tools/list_changed before the response.
+                if frame.get("id") == 1:
+                    return frame
         return None
     return json.loads(text)
 
@@ -771,8 +775,23 @@ def _mounted_authenticated_mcp(tmp_path, monkeypatch):
         _restore_db_path,
         _restore_tortoise_sdk_init,
     )
+    from tortoise import embed_seam, monitoring
     from tortoise import hosted_api as ha
     from tortoise import mcp_server as ms
+
+    # These tests need the *transport* to expire first. The interactive
+    # worker (#16804) and dense query (#16684) now normally finish earlier,
+    # returning a lane error or a partial search instead of a transport refusal.
+    # Keep both real workers and the collector, with later test deadlines.
+    offload = monitoring.run_control_plane_call
+
+    async def _offload(fn, *, op, **kwargs):
+        if op.startswith(("mcp.read.", "mcp.write.")):
+            kwargs["timeout"] = 20.0
+        return await offload(fn, op=op, **kwargs)
+
+    monkeypatch.setattr(monitoring, "run_control_plane_call", _offload)
+    monkeypatch.setattr(embed_seam, "resolve_query_embed_budget_s", lambda **kw: 20.0)
 
     db_path = str(tmp_path / "issue-14135.db")
     orig_init = _patch_tortoise_sdk_init(db_path)
@@ -872,8 +891,8 @@ def test_mcp_search_breach_attributes_dispatch_and_other(
     monkeypatch.setattr(es, "encode_query", _held_encode)
     arguments = {"query": "pre handler timing", "limit": 3, **extra_arguments}
     try:
-        body = _post_mcp_tool(tc, key, "tortoise_search_knowledge", arguments)
-        breaches = _wait_breach(seen, ha, "tortoise_search_knowledge")
+        body = _post_mcp_tool(tc, key, "tortoise_search", arguments)
+        breaches = _wait_breach(seen, ha, "tortoise_search")
         assert body["result"]["isError"] is True, body
         data = body["result"]["structuredContent"]["error"]["data"]
         assert len(breaches) == 1, breaches
@@ -916,7 +935,7 @@ def test_mcp_search_breach_attributes_dispatch_and_other(
     _drain_mcp_dispatch(ms)
 
     # A fresh unmarked request gets no decomposition.
-    plain = _post_mcp_tool(tc, key, "tortoise_health", {})
+    plain = _post_mcp_tool(tc, key, "tortoise_discover_tools", {})
     assert plain["result"].get("isError") is not True, plain
     assert len(timelines) == 2, timelines
     assert timelines[-1].snapshot().get("pre_handler_parts") is None
@@ -958,10 +977,11 @@ def test_mcp_capture_breach_attributes_gates_without_storing_session(
     session_id = f"s-14135-{uuid.uuid4().hex[:8]}"
     try:
         body = _post_mcp_tool(
-            tc, key, "tortoise_ingest_knowledge",
-            {"conversation": [{"role": "user", "content": "timing"}],
-             "session_id": session_id})
-        breaches = _wait_breach(seen, ha, "tortoise_ingest_knowledge")
+            tc, key, "tortoise_write_tool",
+            {"name": "capture_session", "arguments": {
+                "conversation": [{"role": "user", "content": "timing"}],
+                "session_id": session_id}})
+        breaches = _wait_breach(seen, ha, "tortoise_write_tool")
         assert body["result"]["isError"] is True, body
         data = body["result"]["structuredContent"]["error"]["data"]
         assert len(breaches) == 1, breaches
@@ -1000,7 +1020,7 @@ def test_mcp_capture_breach_attributes_gates_without_storing_session(
         f"a Session was stored for a recording-disabled capture: {rows}")
 
     # A fresh unmarked request gets no decomposition.
-    plain = _post_mcp_tool(tc, key, "tortoise_health", {})
+    plain = _post_mcp_tool(tc, key, "tortoise_discover_tools", {})
     assert plain["result"].get("isError") is not True, plain
     assert len(timelines) == 2, timelines
     assert timelines[-1].snapshot().get("pre_handler_parts") is None
@@ -1091,10 +1111,9 @@ class _MCPGateBacking:
 
 @pytest.mark.parametrize(
     ("tool", "arguments"),
-    [("tortoise_search_knowledge", {"query": "mcp timing sentinel",
-                                     "limit": 3}),
-     ("tortoise_issue_insight", {"title": "mcp timing sentinel",
-                                  "body": "lookup body sentinel", "limit": 2})],
+    [("tortoise_search", {"query": "mcp timing sentinel", "limit": 3}),
+     ("tortoise_search", {"mode": "issue_insight", "title": "mcp timing sentinel",
+                          "body": "lookup body sentinel", "limit": 2})],
     ids=["search", "issue-lookup"],
 )
 def test_mcp_search_and_issue_lookup_breach_distinguishes_queue_and_call(
@@ -1463,11 +1482,11 @@ def test_mcp_search_and_issue_lookup_breach_distinguishes_queue_and_call(
     assert not [ev for ev, _ in seen if ev == ha._TRANSPORT_WAIT_BOUND_EVENT]
 
 
-def test_mcp_refused_search_modes_omit_only_themselves_and_recall_stays_live(
+def test_mcp_refused_search_modes_omit_only_themselves_and_explore_stays_live(
         authenticated_mcp, force_embedder_on, monkeypatch):
     """#16154: the recognized search tool's modes that submit a dense query
     (sessions, entry_points, issue_insight) each omit only their own pending
-    input after a final inner timeout; the separately named recall tool still
+    input after a final inner timeout; the separately named explore tool still
     reaches its queued encode and runs.
 
     The short inner wait is TEST-LOCAL and starts only once the request's own
@@ -1491,10 +1510,10 @@ def test_mcp_refused_search_modes_omit_only_themselves_and_recall_stays_live(
     monkeypatch.setattr(ha._mcp_auth, "_TRANSPORT_WAIT_BOUND_S",
                         warmup_wait_s)
 
-    # Warm the recall path with a distinct unblocked request in the same
+    # Warm the explore path with a distinct unblocked request in the same
     # mounted fixture. It must actually encode and succeed; then the backing
     # is drained/detached and its observations are discarded.
-    warmup_text = "warmup-recall-sentinel-16154"
+    warmup_text = "warmup-explore-sentinel-16154"
     warmup_backing = _MCPGateBacking()
     warmup_backing.release_first.set()
     es.install_backing(warmup_backing)
@@ -1504,8 +1523,8 @@ def test_mcp_refused_search_modes_omit_only_themselves_and_recall_stays_live(
         def _warmup_request(_response=warmup_response) -> None:
             try:
                 _response["body"] = _post_mcp_tool(
-                    tc, key, "tortoise_recall",
-                    {"query": warmup_text, "mode": "state"})
+                    tc, key, "tortoise_explore",
+                    {"node_id_or_query": warmup_text})
             except BaseException as exc:
                 _response["error"] = exc
 
@@ -1513,7 +1532,7 @@ def test_mcp_refused_search_modes_omit_only_themselves_and_recall_stays_live(
         warmup_thread.start()
         warmup_thread.join(timeout=warmup_join_s)
         assert not warmup_thread.is_alive(), (
-            f"the warmup recall did not finish within {warmup_join_s}s")
+            f"the warmup explore did not finish within {warmup_join_s}s")
         assert "error" not in warmup_response, warmup_response
         warmup_body = warmup_response["body"]
         assert "error" not in warmup_body, warmup_body
@@ -1521,7 +1540,7 @@ def test_mcp_refused_search_modes_omit_only_themselves_and_recall_stays_live(
         assert warmup_body["result"].get("isError") is not True, warmup_body
         assert any(warmup_text in " ".join(batch)
                    for batch in warmup_backing.calls), (
-            "the warmup recall did not actually encode its question")
+            "the warmup explore did not actually encode its question")
         _drain_mcp_dispatch(ms)
     finally:
         warmup_backing.release_first.set()
@@ -1535,19 +1554,19 @@ def test_mcp_refused_search_modes_omit_only_themselves_and_recall_stays_live(
     monkeypatch.setattr(ha._mcp_auth, "_TRANSPORT_WAIT_BOUND_S", inner_wait_s)
 
     cases = [
-        ("tortoise_search_knowledge",
+        ("tortoise_search",
          {"query": "sessions-mode-sentinel-16154", "mode": "sessions"},
          "sessions-mode-sentinel-16154", True),
-        ("tortoise_search_knowledge",
+        ("tortoise_search",
          {"query": "entry-points-sentinel-16154", "mode": "entry_points"},
          "entry-points-sentinel-16154", True),
-        ("tortoise_search_knowledge",
+        ("tortoise_search",
          {"title": "issue-mode-sentinel-16154", "mode": "issue_insight",
           "limit": 2},
          "issue-mode-sentinel-16154", True),
-        ("tortoise_recall",
-         {"query": "recall-live-sentinel-16154", "mode": "state"},
-         "recall-live-sentinel-16154", False),
+        ("tortoise_explore",
+         {"node_id_or_query": "explore-live-sentinel-16154"},
+         "explore-live-sentinel-16154", False),
     ]
     seen: list = []
     monkeypatch.setattr(
@@ -1854,7 +1873,7 @@ def test_mcp_explicit_graph_queued_refusal_omits_and_late_completes(
         def _request():
             try:
                 response["body"] = _post_mcp_tool(
-                    tc, key, "tortoise_search_knowledge",
+                    tc, key, "tortoise_search",
                     {"query": "explicit-graph-sentinel-16154", "limit": 3,
                      "graph": "default"})
             except BaseException as exc:
@@ -1930,7 +1949,7 @@ def test_mcp_two_organizations_identical_question_only_refused_org_omitted(
     def _call(key, out):
         try:
             out["body"] = _post_mcp_tool(
-                tc, key, "tortoise_search_knowledge",
+                tc, key, "tortoise_search",
                 {"query": question, "limit": 3})
         except BaseException as exc:
             out["error"] = exc
@@ -2004,10 +2023,10 @@ async def test_mcp_seam_without_transport_parent_keeps_stdio_unmarked(monkeypatc
     monkeypatch.setattr(ms, "_original_call_tool", _fake_call_tool)
     monkeypatch.setattr(ms._mcp_auth, "_TRANSPORT_WAIT_BOUND_S", 10.0)
     result = await ms._await_under_mcp_wait_bound(
-        "tortoise_search_knowledge", {"query": "stdio-question"},
+        "tortoise_search", {"query": "stdio-question"},
         version=None)
     assert result == {"ok": "stdio-live"}, result
-    assert seen.get("name") == "tortoise_search_knowledge"
+    assert seen.get("name") == "tortoise_search"
     assert seen.get("signal") is None, (
         "stdio/standalone MCP bound an eligible refusal signal without a "
         "trusted hosted exchange")
@@ -2021,7 +2040,7 @@ def test_outer_http_refusal_reaches_waiting_mcp_search(
     has not started a response before dispatching: the outer
     ``WaitBoundMiddleware`` deadline is then the refusal that reaches the
     caller. Only the inner tool wait is given extra time, so the OUTER 504
-    fires first while a real authenticated ``tortoise_search_knowledge`` call
+    fires first while a real authenticated ``tortoise_search`` call
     sits queued behind a held batch. The test requires the eligible question
     to be observed pending BEFORE the 504, the 504 to carry the wait-bound
     JSON-RPC body with exactly one counted breach, the live batch and the
@@ -2115,7 +2134,7 @@ def test_outer_http_refusal_reaches_waiting_mcp_search(
                 headers={**_MCP_TOOL_HEADERS,
                          "Authorization": "Bearer tt_invalid_16154"},
                 json={"jsonrpc": "2.0", "id": 1, "method": "tools/call",
-                      "params": {"name": "tortoise_search_knowledge",
+                      "params": {"name": "tortoise_search",
                                  "arguments": {
                                      "query": "bad-key-sentinel-16154",
                                      "limit": 3}}})
@@ -2136,7 +2155,7 @@ def test_outer_http_refusal_reaches_waiting_mcp_search(
                         json={"jsonrpc": "2.0", "id": 1,
                               "method": "tools/call",
                               "params": {
-                                  "name": "tortoise_search_knowledge",
+                                  "name": "tortoise_search",
                                   "arguments": {"query": sentinel,
                                                 "limit": 3}}})
                 except BaseException as exc:

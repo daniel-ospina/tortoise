@@ -50,6 +50,17 @@ def test_core_write_set_is_derived_from_writing_tiers():
     assert writing == {"tortoise_ingest", "tortoise_write_tool", "tortoise_admin_tool"}
 
 
+@pytest.fixture
+def stdio():
+    from tortoise import mcp_server
+
+    token = mcp_server._transport_mode.set("stdio")
+    try:
+        yield
+    finally:
+        mcp_server._transport_mode.reset(token)
+
+
 @pytest.mark.parametrize(
     ("dispatcher", "expected_risks"),
     [
@@ -58,12 +69,14 @@ def test_core_write_set_is_derived_from_writing_tiers():
         ("tortoise_admin_tool", {"admin", "destructive"}),
     ],
 )
-def test_each_tier_dispatcher_accepts_only_its_risk_class(dispatcher, expected_risks):
+def test_each_tier_dispatcher_accepts_only_its_risk_class(dispatcher, expected_risks, stdio):
     fn = getattr(mcp_v2, dispatcher)
     for spec in mcp_v2._DEFERRED:
-        out = fn(name=spec.name, arguments={})
+        # An allowed call must reach validation. Never execute a write or let
+        # an authentication error stand in for a successful tier check.
+        out = fn(name=spec.name, arguments={"unexpected_argument": True})
         if spec.risk in expected_risks:
-            assert not (isinstance(out, dict) and out.get("code") == "tier_mismatch"), (
+            assert out.get("code") == "invalid_arguments", (
                 f"{dispatcher} refused its own tier target {spec.name} ({spec.risk})")
         else:
             assert isinstance(out, dict) and out.get("code") == "tier_mismatch", (
@@ -71,7 +84,7 @@ def test_each_tier_dispatcher_accepts_only_its_risk_class(dispatcher, expected_r
             assert "tortoise_" in out.get("error", "")
 
 
-def test_write_dispatch_never_reaches_admin_or_destructive_targets():
+def test_write_dispatch_never_reaches_admin_or_destructive_targets(stdio):
     for spec in mcp_v2._DEFERRED:
         if spec.risk not in ("admin", "destructive"):
             continue
@@ -79,7 +92,7 @@ def test_write_dispatch_never_reaches_admin_or_destructive_targets():
         assert out.get("code") == "tier_mismatch"
 
 
-def test_dispatch_unknown_and_dispatcher_targets_fail_closed():
+def test_dispatch_unknown_and_dispatcher_targets_fail_closed(stdio):
     out = mcp_v2.tortoise_read_tool(name="tortoise_no_such_tool", arguments={})
     assert out.get("code") == "unknown_tool"
     for name in ("tortoise_read_tool", "tortoise_write_tool", "tortoise_admin_tool"):

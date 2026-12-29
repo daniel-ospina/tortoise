@@ -181,9 +181,9 @@ def test_expand_relationships_missing_point(sdk):
 def test_expand_mcp_tool(sdk, monkeypatch):
     """MCP surface routes to the SDK method and returns the full payload (isolated DB)."""
     from tortoise.mcp_auth import _transport_mode  # noqa: I001
-    from tortoise.mcp_server import tortoise_expand_relationships
+    from tortoise.mcp_server import tortoise_explore
     from tortoise import mcp_server as mcp_mod
-    assert callable(tortoise_expand_relationships)
+    assert callable(tortoise_explore)
     # repo convention: swap _get_org_sdk for the isolated fixture SDK
     monkeypatch.setattr(mcp_mod, "_get_org_sdk", lambda: sdk)
     token = _transport_mode.set("stdio")
@@ -191,7 +191,7 @@ def test_expand_mcp_tool(sdk, monkeypatch):
         a = sdk._create_point("statement", "alpha claim")
         b = sdk._create_point("statement", "beta claim with unique content payload")
         sdk._create_operator("IMPL", a["id"], [b["id"]])
-        out = tortoise_expand_relationships(a["id"])
+        out = tortoise_explore(a["id"], include_content=True)["results"]
         assert isinstance(out, list), out
         assert any("related_content" in e and "beta claim" in e["related_content"] for e in out)
         # related_status annotated on the expand payload
@@ -200,33 +200,16 @@ def test_expand_mcp_tool(sdk, monkeypatch):
         _transport_mode.reset(token)
 
 
-@pytest.mark.skip(reason="MCP v2 clean break (#17543): pre-v2 flat expand container absent")
-def test_expand_tool_registered(sdk):
-    """#11609 lane P11 retired the door FORWARD; the absorbed operation stays registered.
+def test_expand_tool_registered():
+    """The advertised exploration tool serves full content for both removed names."""
+    from tortoise.mcp_v2 import REMOVED_TOOL_MESSAGES
+    from tortoise.tool_registry import TOOL_REGISTRY
 
-    The door's own name is no longer advertised — it is SERVED through the #3883 warning
-    shim, whose pointer names the container. So the assertion follows the door rather than
-    pinning it live: the retired row must exist with an empty `sdk_method` (the handler
-    binds none) and must point at the container that carries the promoted
-    `related_status`/`related_content` fields this file measures.
-    """
-    from tortoise.tool_registry import RETIRED_TOOL_REGISTRY, TOOL_REGISTRY
-    live = {t.name for t in TOOL_REGISTRY}
-    assert "tortoise_explore_connections" in live, (
-        "the container that absorbed `expand_relationships` left the advertised surface")
-    retired = {t.name: t for t in RETIRED_TOOL_REGISTRY}
-    assert "tortoise_expand_relationships" not in live, (
-        "#11609 P11 retired this door; a live row would re-open the door beside its "
-        "container, which is the duplicate surface the wave removed")
-    entry = retired["tortoise_expand_relationships"]
-    assert entry.sdk_method == "", (
-        "#11609: the SDK method retired into explore_connections(id, "
-        "include_content=True); the door is served by its MCP handler, which "
-        "binds no SDK method")
-    assert entry.group == "memory"
-    assert entry.retired_use_instead.startswith("tortoise_explore_connections"), (
-        f"the door points at {entry.retired_use_instead!r}, not the container that "
-        "carries the promoted fields this file pins")
+    live = {t.name: t for t in TOOL_REGISTRY}
+    assert live["tortoise_explore"].sdk_method == "explore_connections"
+    for old in ("tortoise_expand_relationships", "tortoise_explore_connections"):
+        assert old not in live
+        assert "tortoise_explore(" in REMOVED_TOOL_MESSAGES[old]
 
 
 # ── E6 (#1538) Task 4 — window fields + marker golden shapes ─────────────
