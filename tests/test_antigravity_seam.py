@@ -2704,4 +2704,224 @@ def test_stop_hook_malformed_transcript_writes_capture_failure_breadcrumb_end_to
     assert crumb["kind"] == "capture-failure", crumb
     assert crumb["harness"] == "antigravity", crumb
     assert crumb["session_id"] == "conv-malformed-1", crumb
+    assert crumb["phase"] == "transcript", crumb
     assert "no conversation turns parsed" in crumb["detail"], crumb
+
+
+def _make_real_stop_env(tmp_path: Path) -> tuple[Path, Path, Path, dict[str, str]]:
+    """Isolated HOME + checkout symlink + bare PATH for real Stop-hook runs."""
+    home = tmp_path / "home"
+    (home / "tmp").mkdir(parents=True)
+    spool_root = tmp_path / "spool"
+    checkout = tmp_path / "checkout"
+    checkout.mkdir()
+    (checkout / "tortoise").symlink_to(REPO_ROOT / "tortoise")
+    (checkout / ".venv" / "bin").mkdir(parents=True)
+    (checkout / ".venv" / "bin" / "python").symlink_to(sys.executable)
+    bindir = _bare_tool_path(tmp_path / "bin")
+    env = {
+        "HOME": str(home),
+        "PATH": str(bindir),
+        "PYTHON_BIN": sys.executable,
+        "TORTOISE_SRC_DIR": str(checkout),
+        "TORTOISE_CAPTURE_SPOOL_DIR": str(spool_root),
+        "TMPDIR": str(home / "tmp"),
+    }
+    return home, spool_root, bindir / "nohup.log", env
+
+
+def _wait_for_nohup_count(log: Path, count: int, timeout: float = 20.0) -> None:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if log.is_file() and log.read_text(encoding="utf-8").count("NOHUP-DONE") >= count:
+            return
+        time.sleep(0.05)
+    raise AssertionError(
+        f"expected {count} NOHUP-DONE entries in {log}, got: "
+        f"{log.read_text(encoding='utf-8') if log.is_file() else '<missing>'}"
+    )
+
+
+def _antigravity_turns(*pairs: tuple[str, str]) -> str:
+    lines = []
+    for question, answer in pairs:
+        lines.append(json.dumps({"role": "user", "content": question}))
+        lines.append(json.dumps({"role": "assistant", "content": answer}))
+    return "\n".join(lines) + "\n"
+
+
+def test_older_snapshot_drain_preserves_newer_transcript_failure_breadcrumb(
+        tmp_path, monkeypatch):
+    """#17757 Codex R2 P1: draining an older valid snapshot must NOT erase a
+    newer transcript-read/parse failure breadcrumb for the same session. Only
+    draining the exact recovered snapshot stamped after repair clears it."""
+    from tortoise.capture_spool import PostOutcome, flush_spool, read_spool_meta
+
+    home, spool_root, nohup_log, env = _make_real_stop_env(tmp_path)
+    monkeypatch.setenv("HOME", str(home))
+    crumb_path = home / ".tortoise" / "capture-errors" / "antigravity.json"
+    transcript = tmp_path / "transcript.jsonl"
+    conv_id = "conv-rec-1"
+
+    # 1. Valid Turn 1 is spooled.
+    transcript.write_text(_antigravity_turns(("Q1", "A1")), encoding="utf-8")
+    p1 = subprocess.run(
+        ["/bin/bash", str(STOP_HOOK)],
+        input=_stop_payload(transcript, conversation_id=conv_id),
+        text=True, capture_output=True, env=env, timeout=30,
+    )
+    assert p1.returncode == 0 and json.loads(p1.stdout) == {"decision": "allow"}
+    _wait_for_nohup_count(nohup_log, 1)
+    old_key = read_spool_meta(spool_root, conv_id)["capture_key"]
+
+    # 2. Transcript breaks; Stop writes a phase="transcript" breadcrumb.
+    transcript.write_text("{corrupt\n", encoding="utf-8")
+    p2 = subprocess.run(
+        ["/bin/bash", str(STOP_HOOK)],
+        input=_stop_payload(transcript, conversation_id=conv_id),
+        text=True, capture_output=True, env=env, timeout=30,
+    )
+    assert p2.returncode == 0 and json.loads(p2.stdout) == {"decision": "allow"}
+    _wait_for_nohup_count(nohup_log, 2)
+    crumb = json.loads(crumb_path.read_text(encoding="utf-8"))
+    assert crumb["session_id"] == conv_id and crumb["phase"] == "transcript"
+    assert "recovered_capture_key" not in crumb
+
+    # 3. Draining the OLD snapshot after 900s must KEEP the newer breadcrumb.
+    def _ok_post(_payload: dict) -> PostOutcome:
+        return PostOutcome(ok=True, status=200, body={"extracted": 1})
+
+    s1 = flush_spool(
+        spool_root, _ok_post,
+        now=time.time() * 1000.0 + 1_000_000.0,
+        min_idle_seconds=900.0,
+    )
+    assert s1.filed == 1
+    assert crumb_path.is_file(), (
+        "draining older snapshot erased newer transcript-failure breadcrumb")
+
+    # 4. Transcript is repaired with Turn 1+2; Stop stamps recovered_capture_key.
+    transcript.write_text(
+        _antigravity_turns(("Q1", "A1"), ("Q2", "A2")), encoding="utf-8"
+    )
+    p3 = subprocess.run(
+        ["/bin/bash", str(STOP_HOOK)],
+        input=_stop_payload(transcript, conversation_id=conv_id),
+        text=True, capture_output=True, env=env, timeout=30,
+    )
+    assert p3.returncode == 0 and json.loads(p3.stdout) == {"decision": "allow"}
+    _wait_for_nohup_count(nohup_log, 3)
+    new_key = read_spool_meta(spool_root, conv_id)["capture_key"]
+    assert new_key != old_key
+    crumb_after_repair = json.loads(crumb_path.read_text(encoding="utf-8"))
+    assert crumb_after_repair.get("recovered_capture_key") == new_key
+
+    # 5. Draining the repaired Turn 1+2 snapshot clears the breadcrumb.
+    s2 = flush_spool(
+        spool_root, _ok_post,
+        now=time.time() * 1000.0 + 2_000_000.0,
+        min_idle_seconds=900.0,
+    )
+    assert s2.filed == 1
+    assert not crumb_path.exists(), (
+        "draining the exact recovered snapshot must clear the breadcrumb")
+
+
+def test_rebroken_transcript_before_drain_preserves_breadcrumb(
+        tmp_path, monkeypatch):
+    """#17757 Codex R2 P1 edge: if the transcript breaks again AFTER repair
+    spooled Turn 1+2 but BEFORE Turn 1+2 drains, the newer failure overwrites
+    the breadcrumb without `recovered_capture_key`, so draining Turn 1+2 keeps
+    the breadcrumb."""
+    from tortoise.capture_spool import PostOutcome, flush_spool
+
+    home, spool_root, nohup_log, env = _make_real_stop_env(tmp_path)
+    monkeypatch.setenv("HOME", str(home))
+    crumb_path = home / ".tortoise" / "capture-errors" / "antigravity.json"
+    transcript = tmp_path / "transcript.jsonl"
+    conv_id = "conv-rec-2"
+
+    transcript.write_text("{corrupt-first\n", encoding="utf-8")
+    assert subprocess.run(
+        ["/bin/bash", str(STOP_HOOK)],
+        input=_stop_payload(transcript, conversation_id=conv_id),
+        text=True, capture_output=True, env=env, timeout=30,
+    ).returncode == 0
+    _wait_for_nohup_count(nohup_log, 1)
+
+    transcript.write_text(
+        _antigravity_turns(("Q1", "A1"), ("Q2", "A2")), encoding="utf-8"
+    )
+    assert subprocess.run(
+        ["/bin/bash", str(STOP_HOOK)],
+        input=_stop_payload(transcript, conversation_id=conv_id),
+        text=True, capture_output=True, env=env, timeout=30,
+    ).returncode == 0
+    _wait_for_nohup_count(nohup_log, 2)
+    assert "recovered_capture_key" in json.loads(crumb_path.read_text(encoding="utf-8"))
+
+    transcript.write_text("{corrupt-again\n", encoding="utf-8")
+    assert subprocess.run(
+        ["/bin/bash", str(STOP_HOOK)],
+        input=_stop_payload(transcript, conversation_id=conv_id),
+        text=True, capture_output=True, env=env, timeout=30,
+    ).returncode == 0
+    _wait_for_nohup_count(nohup_log, 3)
+    assert "recovered_capture_key" not in json.loads(crumb_path.read_text(encoding="utf-8"))
+
+    s = flush_spool(
+        spool_root,
+        lambda _p: PostOutcome(ok=True, status=200, body={"extracted": 2}),
+        now=time.time() * 1000.0 + 1_000_000.0,
+        min_idle_seconds=900.0,
+    )
+    assert s.filed == 1
+    assert crumb_path.is_file(), (
+        "draining Turn 1+2 must not erase a newer post-repair failure breadcrumb")
+
+
+def test_stop_hook_without_conversation_id_derives_matching_breadcrumb_id(
+        tmp_path, monkeypatch):
+    """#17757 Codex R2 P2: when `conversationId` is absent, both the failure
+    breadcrumb and the recovered spool entry use the path-derived session ID so
+    draining the recovered entry clears the breadcrumb instead of stranding a
+    permanent `session_id: null` record."""
+    from tortoise.capture_spool import PostOutcome, flush_spool
+
+    home, spool_root, nohup_log, env = _make_real_stop_env(tmp_path)
+    monkeypatch.setenv("HOME", str(home))
+    crumb_path = home / ".tortoise" / "capture-errors" / "antigravity.json"
+    transcript = tmp_path / "no-conv-id.jsonl"
+    payload = json.dumps({"transcriptPath": str(transcript)})
+
+    transcript.write_text("{corrupt\n", encoding="utf-8")
+    p1 = subprocess.run(
+        ["/bin/bash", str(STOP_HOOK)],
+        input=payload, text=True, capture_output=True, env=env, timeout=30,
+    )
+    assert p1.returncode == 0 and json.loads(p1.stdout) == {"decision": "allow"}
+    _wait_for_nohup_count(nohup_log, 1)
+    crumb = json.loads(crumb_path.read_text(encoding="utf-8"))
+    assert isinstance(crumb["session_id"], str) and crumb["session_id"], crumb
+    assert crumb["phase"] == "transcript", crumb
+
+    transcript.write_text(_antigravity_turns(("Q1", "A1")), encoding="utf-8")
+    p2 = subprocess.run(
+        ["/bin/bash", str(STOP_HOOK)],
+        input=payload, text=True, capture_output=True, env=env, timeout=30,
+    )
+    assert p2.returncode == 0 and json.loads(p2.stdout) == {"decision": "allow"}
+    _wait_for_nohup_count(nohup_log, 2)
+    crumb_after_repair = json.loads(crumb_path.read_text(encoding="utf-8"))
+    assert crumb_after_repair["session_id"] == crumb["session_id"]
+    assert crumb_after_repair.get("recovered_capture_key")
+
+    s = flush_spool(
+        spool_root,
+        lambda _p: PostOutcome(ok=True, status=200, body={"extracted": 1}),
+        now=time.time() * 1000.0 + 1_000_000.0,
+        min_idle_seconds=900.0,
+    )
+    assert s.filed == 1
+    assert not crumb_path.exists(), (
+        "recovered no-conversationId session drain must clear its breadcrumb")

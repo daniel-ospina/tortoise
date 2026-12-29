@@ -6936,7 +6936,12 @@ def _capacity_yield_seconds(capacity: dict | None) -> float:
     return min(max(reported, 0.0), float(RETRY_BASE_SECONDS))
 
 
-def _clear_breadcrumb_for(harness: str | None, session_id: str | None) -> None:
+def _clear_breadcrumb_for(
+    harness: str | None,
+    session_id: str | None,
+    *,
+    posted_key: str | None = None,
+) -> None:
     """Drop the capture-failure breadcrumb once THAT session has landed.
 
     The record is per-HARNESS, so this must be narrow in three directions or it
@@ -6976,6 +6981,8 @@ def _clear_breadcrumb_for(harness: str | None, session_id: str | None) -> None:
             record = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             return
+        if not isinstance(record, dict):
+            return
         if record.get("kind") != KIND_CAPTURE_FAILURE:
             return
         recorded_id = record.get("session_id")
@@ -6991,6 +6998,19 @@ def _clear_breadcrumb_for(harness: str | None, session_id: str | None) -> None:
             # direction is to leave them: a stale breadcrumb is a cosmetic
             # wart, a wrongly-erased one is lost evidence.
             return
+        if record.get("phase") == "transcript":
+            # A transcript-read/parse failure can sit on disk alongside an OLDER
+            # valid snapshot for the same session. Only clear it once the exact
+            # recovered snapshot stamped by `_spool_transcript` has been posted.
+            recovered_key = record.get("recovered_capture_key")
+            if not (
+                isinstance(recovered_key, str)
+                and recovered_key
+                and isinstance(posted_key, str)
+                and posted_key
+                and recovered_key == posted_key
+            ):
+                return
         with contextlib.suppress(OSError):
             path.unlink()
     except Exception:
@@ -7232,7 +7252,7 @@ def _flush_one(root: Path, meta: dict, sid: str, summary: FlushSummary, post: Po
         # spooled-then-drained session never takes — so a recovered capture
         # left the breadcrumb standing (and `session verify` reading a failure
         # that had already been resolved) (#4714 review).
-        _clear_breadcrumb_for(meta.get("harness"), sid)
+        _clear_breadcrumb_for(meta.get("harness"), sid, posted_key=posted_key)
         # #12379: the 2xx may be honest about the turns and silent about the
         # extraction — the server stored them and never recorded whether
         # extraction ran. FILING is right (the spool's contract is turn

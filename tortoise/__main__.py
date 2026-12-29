@@ -12060,7 +12060,11 @@ def _spool_transcript(args, api_url: str | None = None,
     transcript_path = Path(args.file)
     harness = getattr(args, "harness", None) or "claude"
     _parser_harness = {"desktop": "claude-desktop"}.get(harness, harness)
-    _raw_sid = session_id_or_absent(getattr(args, "session_id", None))
+    # Derive the spool session key before reading/parsing so a transcript-read
+    # failure breadcrumb and the later recovered spool entry always share one
+    # stable identity, even when the hook omitted `conversationId`.
+    session_id = (session_id_or_absent(getattr(args, "session_id", None))
+                  or _local_session_id(transcript_path))
     from tortoise.session_import import (
         PARSERS as _IMPORT_PARSERS,
     )
@@ -12084,7 +12088,8 @@ def _spool_transcript(args, api_url: str | None = None,
             _record_capture_error(
                 _parser_harness,
                 f"transcript file not found: {args.file}",
-                session_id=_raw_sid,
+                session_id=session_id,
+                phase="transcript",
             )
         return {"rc": 1}
     except (OSError, UnicodeDecodeError) as exc:
@@ -12095,7 +12100,7 @@ def _spool_transcript(args, api_url: str | None = None,
         print(f"Transcript unreadable: {args.file} ({exc})", file=_sys.stderr)
         from tortoise.capture_spool import record_discard
         record_discard(spool_dir(), {
-            "session_id": _local_session_id(transcript_path),
+            "session_id": session_id,
             "reason": "transcript_unreadable",
             "detail": f"{args.file}: {exc}",
         })
@@ -12103,7 +12108,8 @@ def _spool_transcript(args, api_url: str | None = None,
             _record_capture_error(
                 _parser_harness,
                 f"transcript unreadable: {args.file} ({exc})",
-                session_id=_raw_sid,
+                session_id=session_id,
+                phase="transcript",
             )
         return {"rc": 1}
 
@@ -12114,7 +12120,10 @@ def _spool_transcript(args, api_url: str | None = None,
         except ValueError as exc:
             print(f"Transcript parse failed: {exc}", file=_sys.stderr)
             _record_capture_error(
-                _parser_harness, f"parse failed: {exc}", session_id=_raw_sid
+                _parser_harness,
+                f"parse failed: {exc}",
+                session_id=session_id,
+                phase="transcript",
             )
             return {"rc": 1}
     if not turns:
@@ -12126,7 +12135,8 @@ def _spool_transcript(args, api_url: str | None = None,
             _record_capture_error(
                 _parser_harness,
                 f"no conversation turns parsed from {transcript_path.name}",
-                session_id=_raw_sid,
+                session_id=session_id,
+                phase="transcript",
             )
         return {"rc": 1}
 
@@ -12161,7 +12171,8 @@ def _spool_transcript(args, api_url: str | None = None,
             _record_capture_error(
                 _parser_harness,
                 f"no conversation turns parsed from {transcript_path.name}",
-                session_id=_raw_sid,
+                session_id=session_id,
+                phase="transcript",
             )
         return {"rc": 1}
     turns, dropped = window_turns(turns)
@@ -12192,9 +12203,6 @@ def _spool_transcript(args, api_url: str | None = None,
     # spool key while the server files them as separate sessions. A blank is
     # therefore ABSENT, exactly as an absent one is, and takes the path-anchored
     # id: the entry keeps ONE stable key across snapshots.
-    session_id = (session_id_or_absent(getattr(args, "session_id", None))
-                  or _local_session_id(transcript_path))
-
     # #2681: derive machine_id + forward model when provided. Derive-only
     # sha256 of hostname\0username — never-throw, memoized per process.
     machine_id = sanitize_attribution_field(derive_machine_id(), max_length=256) or ""
@@ -12229,6 +12237,29 @@ def _spool_transcript(args, api_url: str | None = None,
         client_captured_at=_time.time(),
         client_captured_at_source="cli_observed",
     ))
+    if _use_import_parser:
+        from tortoise.capture_spool import (
+            _entry_is_filed,
+            _terminal_marker,
+            content_digest,
+            read_spool_meta,
+        )
+        _meta = read_spool_meta(root, session_id)
+        _cur_key = _meta.get("capture_key") if isinstance(_meta, dict) else None
+        if (
+            isinstance(_meta, dict)
+            and _meta.get("content_digest") == content_digest(turns)
+            and not _meta.get("pending_digest")
+            and _terminal_marker(_meta) is None
+            and isinstance(_cur_key, str)
+            and _cur_key
+        ):
+            _mark_transcript_failure_recovered(
+                _parser_harness,
+                session_id,
+                _cur_key,
+                already_filed=_entry_is_filed(_meta),
+            )
     return {
         "rc": 0,
         "root": root,
@@ -13832,7 +13863,8 @@ def _hook_run_json(harness: str, layout, root) -> dict | None:
 
 
 def _record_capture_error(harness: str, detail: str,
-                          session_id: str | None = None) -> None:
+                          session_id: str | None = None,
+                          *, phase: str | None = None) -> None:
     """Write the local capture-failure breadcrumb. Best-effort only — a
     breadcrumb write must never break the capture path it observes.
 
@@ -13858,7 +13890,7 @@ def _record_capture_error(harness: str, detail: str,
     try:
         from tortoise.hook_install import KIND_CAPTURE_FAILURE
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(_json.dumps({
+        payload = {
             "harness": harness,
             "detail": detail,
             "kind": KIND_CAPTURE_FAILURE,
@@ -13869,9 +13901,62 @@ def _record_capture_error(harness: str, detail: str,
             # record (#4714 review).
             "session_id": session_id,
             "recorded_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-        }, indent=2), encoding="utf-8")
+        }
+        if phase is not None:
+            payload["phase"] = phase
+        path.write_text(_json.dumps(payload, indent=2), encoding="utf-8")
     except OSError:
         pass
+
+
+def _mark_transcript_failure_recovered(
+    harness: str,
+    session_id: str,
+    capture_key: str,
+    *,
+    already_filed: bool,
+) -> None:
+    """Bind a recovered spool snapshot to a matching transcript-phase failure.
+
+    A drain of an OLDER snapshot for the same session must not erase a newer
+    transcript-read/parse failure breadcrumb. Once a later valid snapshot lands
+    in the spool, either unlink (if that exact snapshot is already filed) or
+    stamp ``recovered_capture_key`` so only draining that key clears it.
+    """
+    import contextlib
+    import json as _json
+    import os as _os
+    if not harness or not session_id or not capture_key:
+        return
+    try:
+        path = _capture_error_file(harness)
+    except (OSError, RuntimeError):
+        return
+    try:
+        from tortoise.hook_install import KIND_CAPTURE_FAILURE
+        record = _json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(record, dict):
+            return
+        if record.get("kind") != KIND_CAPTURE_FAILURE:
+            return
+        if record.get("phase") != "transcript":
+            return
+        if record.get("session_id") != session_id:
+            return
+        if already_filed:
+            with contextlib.suppress(OSError):
+                path.unlink()
+            return
+        record["recovered_capture_key"] = capture_key
+        tmp = path.with_name(f".{path.name}.{_os.getpid()}.tmp")
+        try:
+            tmp.write_text(_json.dumps(record, indent=2), encoding="utf-8")
+            _os.replace(tmp, path)
+        except OSError:
+            with contextlib.suppress(OSError):
+                tmp.unlink()
+    except (OSError, ValueError):
+        return
 
 
 def _clear_capture_error(harness: str) -> None:
