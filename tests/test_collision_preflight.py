@@ -6442,6 +6442,91 @@ class CollisionPreflightTest(unittest.TestCase):
         return [ln for ln in out.splitlines()
                 if ln.strip().startswith("[local branches]") and ref in ln]
 
+    def test_targeted_merge_only_clears_the_same_idle_checkout(self):
+        cp = _tool_module()
+        branch = f"fix/{ISSUE}-landed"
+        tip = self._diverged_squash_merged_ref(branch)
+        self.gh_fixtures(closed_prs=[])  # Only the targeted lookup sees this PR.
+        wt = self.checked_out_worktree(branch, "landed").resolve()
+        target = cp.RepoTarget(slug=SLUG, path=str(self.repo), source="explicit", requested=True)
+        head = "ab" * 20
+        gh_json = cp._gh_json
+
+        def github(gh, args, cwd, timeout):
+            if args[0] == "api" and "/pulls?state=all&head=" in args[1]:
+                if f":{branch}&" not in args[1]:
+                    return []
+                return [
+                    {
+                        "number": 4242,
+                        "state": "closed",
+                        "headSha": head,
+                        "mergedAt": "2026-10-27T04:44:04Z",
+                    }
+                ]
+            if args[:2] == ["api", f"repos/{SLUG}/compare/{tip}...{head}"]:
+                return {"status": "ahead"}
+            return gh_json(gh, args, cwd, timeout)
+
+        def scan(expected, owners=()):
+            with (
+                mock.patch.dict(os.environ, self.tool_env(), clear=True),
+                mock.patch.object(cp.fleet_state, "DEFAULT_OUT", self.fleet_board()),
+                mock.patch.object(cp, "_gh_json", github),
+                mock.patch.object(cp.StaleHolder, "_process_cwds", return_value=(owners, "")),
+            ):
+                surfaces, title, number = cp.run_preflight(ISSUE, target, str(self.gh), "git", 10.0)
+            report, code = cp.format_report(surfaces, number, target, title)
+            self.assertEqual(code, expected, report)
+            return {s.name: {h.ref: h for h in s.hits} for s in surfaces}
+
+        label = f"{wt} [refs/heads/{branch}]"
+        hits = scan(0)
+        for hit in (
+            hits[cp.SURFACE_LOCAL_BRANCHES][f"refs/heads/{branch}"],
+            hits[cp.SURFACE_WORKTREES][label],
+        ):
+            self.assertEqual(hit.strength, "weak")
+            self.assertIn("contained in the MERGED PR #4242", hit.detail)
+
+        self.assertEqual(scan(1, [str(wt)])[cp.SURFACE_WORKTREES][label].strength, "strong")
+        with mock.patch.object(cp.StaleHolder, "_census_complete", return_value="unknown cwd"):
+            scan(1)
+
+        # The worktree list and branch walk are separate snapshots.
+        parse = cp._worktree_blocks
+
+        def changed_tip(raw):
+            return parse(raw.replace(f"HEAD {tip}", f"HEAD {'cd' * 20}"))
+
+        with mock.patch.object(cp, "_worktree_blocks", changed_tip):
+            scan(1)
+
+        remote = f"refs/remotes/origin/{branch}"
+        _git(self.repo, "update-ref", remote, tip)
+        self.assertEqual(scan(1)[cp.SURFACE_REMOTE_BRANCHES][remote].strength, "strong")
+        _git(self.repo, "update-ref", "-d", remote)
+
+        other = f"fix/{ISSUE}-other"
+        _git(self.repo, "branch", other, tip)
+        _git(wt, "checkout", "-q", other)
+        other_label = f"{wt} [refs/heads/{other}]"
+        self.assertEqual(scan(1)[cp.SURFACE_WORKTREES][other_label].strength, "strong")
+        _git(wt, "checkout", "-q", branch)
+        _git(self.repo, "branch", "-D", other)
+
+        _git(wt, "config", "status.showUntrackedFiles", "no")
+        (wt / "new.txt").write_text("untracked")
+        scan(1)
+        (wt / "new.txt").unlink()
+        (wt / "seed.txt").write_text("modified")
+        scan(1)
+        _git(wt, "add", "seed.txt")
+        scan(1)
+        _git(wt, "restore", "--staged", "--worktree", "seed.txt")
+        (wt / ".git").rename(wt / "unreadable-gitdir")
+        scan(1)
+
     def test_diverged_squash_merged_leftover_is_advisory_and_names_the_pr(self):
         # THE EXACT SHAPE #10174 REPRODUCED, asserted end to end: a `diverged`
         # local ref whose merged PR has the SAME head SHA must not block, must

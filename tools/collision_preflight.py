@@ -3640,7 +3640,7 @@ class StaleHolder:
             self._owners[path] = (True, basis, True)
             return self._owners[path]
         rc, out, errout, timed_out = _run(
-            [self.git_bin, "status", "--porcelain"], path, self.timeout,
+            [self.git_bin, "status", "--porcelain", "--untracked-files=normal"], path, self.timeout,
         )
         if rc != 0:
             why = "timeout" if timed_out else f"exit {rc}"
@@ -4297,7 +4297,7 @@ def scan_branch_surface(
     ancestor_merged: set[str] | None, main_tip: str | None,
     first_parent: set[str] | None,
     remote_namespaces: set[str] | None = None,
-    targeted_terminal: dict[str, str] | None = None,
+    targeted_terminal: Mapping[tuple[str, str], str] | None = None,
     counts: object = None,
     stale: StaleHolder | None = None,
     tip_age: object = None,
@@ -4373,7 +4373,7 @@ def scan_branch_surface(
         # fail-open guards live in `_branch_terminal_state_from_prs` (NOT here):
         # `run_preflight` passes THAT function the witnesses, and this site only
         # consumes the demotion it returned.
-        targeted = (targeted_terminal or {}).get(ref)
+        targeted = (targeted_terminal or {}).get((ref, sha))
         if targeted is not None:
             # Every value in `targeted_terminal` is a MERGED PR naming this tip
             # (exactly or by containment), i.e. the same MERGED-LEFTOVER class as
@@ -4616,6 +4616,7 @@ def scan_worktree_surface(
     counts: object = None,
     stale: StaleHolder | None = None,
     tip_age: object = None,
+    targeted_terminal: Mapping[tuple[str, str], str] | None = None,
 ) -> None:
     """Untruncated worktree scan — NUMBER match on the full path and branch.
 
@@ -4711,6 +4712,17 @@ def scan_worktree_surface(
                 "in-flight work (non-blocking)",
                 "weak",
             )
+            continue
+        # The worktree list and branch walk can see different tips. A merged
+        # commit also says nothing about work still in the checkout.
+        targeted = (targeted_terminal or {}).get((branch, block.get("head", "")))
+        if targeted is not None and stale is not None:
+            gap = stale._census_complete()
+            held, basis, _ = stale._owner(path)
+            if gap or held:
+                surface.add(label, f"matched issue-number ({issue}) — {gap or basis}", "strong")
+            else:
+                surface.add(label, f"worktree: {targeted}; {basis} (non-blocking)", "weak")
             continue
         # #6622: a RECORD is not a WORKER — but a missing DIRECTORY is not proof
         # that the record is dead, because `mv` moves a worktree that keeps
@@ -9009,6 +9021,7 @@ def run_preflight(
     stale = StaleHolder(
         git_bin, cwd, issue, timeout, worktree_blocks,
     ) if target.path is not None else None
+    targeted_terminal: dict[tuple[str, str], str] = {}
     # The LOCAL pass used to record `sha -> (ref, why)` here so the REMOTE pass could
     # demote a twin caching the same tip. That demotion is gone and the map with it —
     # see the removal block below, on the `else`-less namespace loop. Dead state and
@@ -9053,7 +9066,6 @@ def run_preflight(
             # failure leaves the ref BLOCKING (never a demotion) and is counted so
             # the note can report the inability rather than pass strictness off as
             # a measurement.
-            targeted_terminal: dict[str, str] = {}
             targeted_failures = 0
             if namespace == "refs/heads":
                 for _ref, _sha in refs:
@@ -9077,7 +9089,7 @@ def run_preflight(
                         targeted_failures += 1
                         continue
                     if _reason is not None:
-                        targeted_terminal[_ref] = _reason
+                        targeted_terminal[(_ref, _sha)] = _reason
             # ⛔ THE #7693 REMOTE-REF DEMOTION WAS HERE, AND IT WAS REMOVED AFTER EIGHT REVIEW
             # ROUNDS. DO NOT RE-ADD IT WITHOUT READING THIS.
             #
@@ -9152,7 +9164,7 @@ def run_preflight(
                 surface, refs, issue, identity, merged_heads,
                 ancestor_merged, main_tip, first_parent,
                 remote_namespaces=remote_namespaces,
-                targeted_terminal=targeted_terminal,
+                targeted_terminal=targeted_terminal if namespace == "refs/heads" else None,
                 counts=_branch_counts,
                 stale=stale,
                 tip_age=_ref_tip_age,
@@ -9260,6 +9272,7 @@ def run_preflight(
             scan_worktree_surface(
                 surface, blocks or [], issue, identity, merged_heads,
                 _wt_ancestor, main_tip, first_parent,
+                targeted_terminal=targeted_terminal,
                 counts=_branch_counts, stale=stale, tip_age=_ref_tip_age,
             )
             surface.note = f"{len(blocks or [])} worktree(s) enumerated (untruncated)"
