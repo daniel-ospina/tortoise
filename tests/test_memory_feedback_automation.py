@@ -11,17 +11,21 @@ from tortoise import memory_feedback as mf
 
 
 class _FakeFeedbackCursor:
-    def __init__(self, *, events_by_sid=None, pending_sids=None, existing_tier2=None):
+    def __init__(self, *, events_by_sid=None, pending_sids=None, existing_tier2=None,
+                 has_parent_rpc=True):
         self.events_by_sid = dict(events_by_sid or {})
         self.pending_sids = list(pending_sids or [])
         self.existing_tier2 = set(existing_tier2 or ())
+        self.has_parent_rpc = has_parent_rpc
         self.executed: list[tuple[str, tuple]] = []
         self._last_rows: list[tuple] = []
 
     def execute(self, sql: str, params=()):
         self.executed.append((sql, tuple(params) if params is not None else ()))
         s = sql.upper()
-        if "FROM PUBLIC.MEMORY_INJECTION_EVENTS AS E" in s and "NOT EXISTS" in s:
+        if "TO_REGPROCEDURE" in s:
+            self._last_rows = [(12345 if self.has_parent_rpc else None,)]
+        elif "FROM PUBLIC.MEMORY_INJECTION_EVENTS AS E" in s and "NOT EXISTS" in s:
             self._last_rows = [(sid, datetime.now(UTC)) for sid in self.pending_sids]
         elif "SELECT DISTINCT EVENT_ID FROM PUBLIC.MEMORY_FEEDBACK_JUDGEMENTS" in s:
             wanted = set(params[2] or ()) if len(params) >= 3 else set()
@@ -566,6 +570,60 @@ def test_cli_sweep_subcommand_invokes_run_feedback_sweep_and_commits(monkeypatch
     assert out["gated"] is False
 
 
+def test_pending_selectors_return_pending_ids_and_scope_tenant():
+    """Both pending selectors return the cursor's pending session ids and pass
+    tenant/graph/window/limit parameters (the captured-evidence predicate itself
+    is pinned behaviorally by the live Postgres test in
+    tests/test_memory_injection_feedback_17224.py)."""
+    cur = _FakeFeedbackCursor(pending_sids=["sess_captured"])
+    conn = _FakeConn(cur)
+
+    for selector in (mf._pending_tier1_session_ids, mf._pending_tier2_session_ids):
+        out = selector(
+            conn, org_id="org_1", graph_id="g_1", since_days=7, limit=25,
+        )
+        assert out == ["sess_captured"]
+        _sql, params = cur.executed[-1]
+        assert params == ("org_1", "g_1", 7, 25)
+
+
+def test_pending_selectors_degrade_without_parent_rpc_migration():
+    """Migration skew (record_child_sessions_by_parent absent) falls back to
+    direct evidence instead of failing every sweep with 42883."""
+    for has_rpc in (True, False):
+        cur = _FakeFeedbackCursor(
+            pending_sids=["sess_captured"], has_parent_rpc=has_rpc)
+        conn = _FakeConn(cur)
+        for selector in (mf._pending_tier1_session_ids, mf._pending_tier2_session_ids):
+            out = selector(
+                conn, org_id="org_1", graph_id="g_1", since_days=7, limit=25,
+            )
+            assert out == ["sess_captured"]
+            sql, _params = cur.executed[-1]
+            assert ("record_child_sessions_by_parent" in sql) is has_rpc
+            if not has_rpc:
+                # Migration skew omits the correlated public.session child scan
+                # (RLS/non-LEAKPROOF) and keeps direct row/narrative/turn arms.
+                assert "record_child_sessions_by_parent" not in sql
+                assert "props->>'parent_session_id'" not in sql
+                assert "s.node_key = e.session_id" in sql
+
+
+def test_parent_source_candidates_include_known_harness_prefixes():
+    """The parent/child correlate resolver must carry the same prefixes the
+    pending-evidence SQL matches, so an Antigravity/Codex/Claude-style raw
+    conversation id resolves to its derived captured Session."""
+    prefixes = mf._PARENT_SOURCE_PREFIXES
+    assert "t3-antigravity-" in prefixes
+    assert "t3-codex-" in prefixes
+    assert "t3-claude-" in prefixes
+    cands = mf._parent_source_candidates("conv_1234")
+    assert cands[0] == "t3-antigravity-conv_1234"
+    assert cands[-1] == "conv_1234"
+    assert "t3-claude-conv_1234" in cands
+    assert len(cands) == len(prefixes) + 1
+
+
 def test_retention_workflow_runs_on_ipv6_self_hosted_x64_without_pr_trigger():
     """memory-feedback-retention.yml connects to Supabase's IPv6-only direct
     Postgres host via TORTOISE_RECORD_BACKUP_DSN, so it must target the
@@ -580,3 +638,4 @@ def test_retention_workflow_runs_on_ipv6_self_hosted_x64_without_pr_trigger():
     assert "pull_request" not in triggers and "pull_request_target" not in triggers
     assert "schedule" in triggers and "workflow_dispatch" in triggers
     assert doc["jobs"]["purge"]["runs-on"] == ["self-hosted", "self-hosted-x64"]
+
