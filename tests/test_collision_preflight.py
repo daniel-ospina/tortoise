@@ -6610,6 +6610,28 @@ class CollisionPreflightTest(unittest.TestCase):
                 (inner / ".git").write_text(content)
                 scan(1)
 
+    def test_targeted_merge_blocks_unreadable_untracked_work(self):
+        wt, dep, inner, scan = self._nested_submodule_scan()
+        for checkout in (wt, dep, inner):
+            with self.subTest(checkout=checkout.relative_to(wt)):
+                checkout.chmod(0o755)
+                scan(0)
+                new = checkout / "new.txt"
+                new.write_text("untracked")
+                scan(1)
+                try:
+                    for mode in (0o111, 0o311):
+                        with self.subTest(mode=oct(mode)):
+                            checkout.chmod(mode)
+                            if os.access(checkout, os.R_OK):
+                                self.skipTest("directory read restrictions are ineffective")
+                            scan(1)
+                finally:
+                    checkout.chmod(0o755)
+                scan(1)
+                new.unlink()
+                scan(0)
+
     def test_targeted_merge_blocks_unreadable_nested_checkout(self):
         cp = _tool_module()
         _, dep, inner, scan = self._nested_submodule_scan()
@@ -6624,6 +6646,7 @@ class CollisionPreflightTest(unittest.TestCase):
         with mock.patch.object(cp, "_run", fail_read):
             for command, failure in (
                 ("status", error),
+                ("status", (0, "", "warning", False)),
                 ("rev-parse", error),
                 ("ls-files", error),
                 ("ls-files", (124, "", "timeout", True)),
@@ -6834,6 +6857,38 @@ class CollisionPreflightTest(unittest.TestCase):
                         if replacement.exists():
                             replacement.rename(admin)
                         entry.write_bytes(registration)
+
+    def test_targeted_merge_blocks_relocated_git_file(self):
+        wt, _, _, scan = self._targeted_merge_scan()
+        scan(0)
+        entry = wt / ".git"
+        outside = self.tmp / "outside"
+        outside.mkdir()
+        moved = entry.rename(outside / ".git")
+        entry.symlink_to(moved)
+        scan(1)
+
+    def test_targeted_merge_rechecks_admin_identity_after_inspection(self):
+        cp = _tool_module()
+        wt, _, _, scan = self._targeted_merge_scan()
+        inspect = cp.StaleHolder._inspect_tree
+
+        def replace_admin(stale, path, real, directory, *args, **kwargs):
+            result = inspect(stale, path, real, directory, *args, **kwargs)
+            if path == str(wt) and result is None:
+                saved = Path(directory).rename(self.tmp / "saved")
+                shutil.copytree(saved, directory)
+                tracked = wt / "seed.txt"
+                original = tracked.read_bytes()
+                tracked.write_text("staged work")
+                _git(wt, "add", "seed.txt")
+                tracked.write_bytes(original)
+            return result
+
+        scan(0)
+        with mock.patch.object(cp.StaleHolder, "_inspect_tree", replace_admin):
+            scan(1)
+        scan(1)
 
     def test_targeted_merge_rechecks_cached_clean_owner(self):
         cp = _tool_module()

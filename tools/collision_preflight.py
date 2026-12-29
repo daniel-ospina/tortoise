@@ -3913,6 +3913,12 @@ class StaleHolder:
         dirty = (True, "the worktree has uncommitted work", False)
         if out:
             return dirty
+        if errout.strip():
+            basis = (
+                f"`git status` in the worktree emitted a warning ({_one_line(errout)}) — "
+                "uncommitted work cannot be ruled out (NOT demoted)"
+            )
+            return True, basis, True
         if gitlink is not None:
             rc, out, _, timed_out = read("rev-parse", "--verify", "HEAD")
             if rc or timed_out:
