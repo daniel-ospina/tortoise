@@ -1334,6 +1334,23 @@ class TestHostedCommitSeam:
         assert g.query("MATCH (o:Object {name:'the team'}) RETURN count(o)"
                        ).result_set[0][0] == 0
 
+    def test_held_subject_does_not_link_event_to_legacy_object(self, sdk):
+        from tortoise import hosted_api
+
+        graph = sdk._get_proj().g
+        graph.query(
+            "CREATE (:Subject {id:'s', name:'the team', subjectKind:'core:organization'}), "
+            "(:Object {id:'o', name:'the team', objectKind:'plan'})"
+        )
+        _, eid, payload, plan = _hosted_event_payload_and_plan("s-held-topic")
+        advisories = hosted_api._execute_commit_writes(sdk, payload, plan)
+        assert any(a["code"] == "entity_kind_conflict_held" and a["name"] == "the team"
+                   for a in advisories)
+        assert graph.query(
+            "MATCH (e:Event {id:$id}) OPTIONAL MATCH (e)-[r:aboutObject]->() RETURN count(r)",
+            params={"id": eid},
+        ).result_set == [[0]]
+
     def test_hosted_commit_binds_and_routes_like_the_local_seam(self, sdk):
         """(1) Fails if the hosted commit seam drops the slots (no edge), does
         NOT route the core:team entity to :Subject, re-emits the un-gated
@@ -1526,6 +1543,10 @@ class TestAuditCli:
 @pytest.mark.parametrize("metric, reading", [
     ("Customers inactive for 30 days", False),
     ("Revenue per 30 days", False),
+    ("Revenue every 30 days", False),
+    ("Customers inactive ≥ 30 days", False),
+    ("Customers inactive >= 30 days", False),
+    ("Customers with discount >= 25%", False),
     ("Retention at 30 days", False),
     ("30-day rolling active users", False),
     ("Customers with account age 30 days", False),
@@ -1538,6 +1559,9 @@ class TestAuditCli:
     ("Latency 240 ms", True),
     ("Latency of checkout 240 ms", True),
     ("Latency by region 240 ms", True),
+    ("Latency by region 2 seconds", True),
+    ("Median wait by region 45 seconds", True),
+    ("under 250 ms", True),
     ("Checkout latency under load 240 ms", True),
     ("Average end to end request latency 240 ms", True),
     ("Response time 2 days", True),
@@ -1554,7 +1578,7 @@ def test_capture_keeps_indicator_windows_and_demotes_readings(metric, reading, s
     """A grounded window keeps its typed topic even when also mentioned loosely."""
     import tortoise.sdk as sdk_mod
 
-    text = f"We observed {metric}." if reading else f"We adopted {metric} as our primary metric."
+    text = f"We observed {metric}." if reading else f"We chose {metric} as our primary metric."
     entity = {"name": metric, "kind": "core:indicator"}
     event = {"content": text, "quote": text, "eventKind": "occurrence",
              "about_entities": [metric], "slots": {"object": [{**entity, "confidence": 0.94}]}}

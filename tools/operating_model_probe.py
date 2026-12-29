@@ -714,10 +714,11 @@ def _unresolved_about_refs(embed_list: dict, entity_names: set[str]) -> list[str
 
 def _unbound_slot_refs(embed_list: dict, targets: _SlotTargets,
                        master: dict | None = None,
-                       subject_names: set[str] | None = None) -> list[str]:
+                       subject_names: set[str] | None = None,
+                       held_topic_names: set[str] | None = None) -> list[str]:
     """References that buy no edge but refuse nothing — the session still commits.
 
-    Four arms, none of which refuses Layer 1 — each costs an edge and nothing else,
+    These references do not refuse Layer 1 — each costs an edge and nothing else,
     which is why none of them may be reported as a session failure:
 
     * a slot whose name or kind fails resolution or the binder's kind check;
@@ -741,6 +742,8 @@ def _unbound_slot_refs(embed_list: dict, targets: _SlotTargets,
             out |= {f"{n} (subject-kind: the binder owns that edge and reads slots, "
                     f"not about_entities)"
                     for n in about if n in (subject_names or set())}
+            out |= {f"{n} (kind_conflict: classification held)"
+                    for n in about & (held_topic_names or set())}
             _, unbound = _bound_slot_keys(item, label, targets, master)
             out.update(unbound)
     return sorted(out)
@@ -1401,7 +1404,8 @@ def _is_linked(p: dict, bucket: str = "",
                entity_names: set[str] | None = None,
                targets: _SlotTargets | None = None,
                master: dict | None = None,
-               subject_names: set[str] | None = None) -> bool:
+               subject_names: set[str] | None = None,
+               held_topic_names: set[str] | None = None) -> bool:
     """Is this item connected to the rest of the emitted operating model?
 
     Five ways, any of which is connectivity — and each is the reference the WRITE
@@ -1443,7 +1447,7 @@ def _is_linked(p: dict, bucket: str = "",
         # extractor filters it, so it refuses nothing and credits nothing.)
         return False
     # Both writers skip loose Subject names. Only a gated slot can link one.
-    if about & (names - (subject_names or set())):
+    if about & (names - (subject_names or set()) - (held_topic_names or set())):
         return True
     slot_keys, _unbound = _bound_slot_keys(p, bucket, targets or {}, master)
     if slot_keys:
@@ -1636,6 +1640,7 @@ def score(rows: list[dict], embed_list: dict, threshold: float, *,
     entity_names = [_name_of(e, "entity") for e in entity_items]
     # Loose references use exact names. Slots also need the binder's kind match.
     emitted_names = {n.strip() for n in entity_names if n.strip()}
+    from tortoise.entity_identity import kind_conflict_holds
     from tortoise.kind_guards import resolve
     from tortoise.subject_binding import _normalize_kind, is_subject_kind
 
@@ -1643,9 +1648,20 @@ def score(rows: list[dict], embed_list: dict, threshold: float, *,
     # the graph's installed set abstain in this store-free probe.
     targets: _SlotTargets = {}
     subject_names = set()
+    kind_refs = []
     for entity in entity_items:
         name, kind = _item_name(entity), _entity_payload_kind(entity)
-        layer = "subject" if is_subject_kind(kind) else "object"
+        kind_refs.append({"name": name, "kind": kind,
+                          "label": "Subject" if is_subject_kind(kind) else "Object"})
+    held = kind_conflict_holds(None, kind_refs)
+    kept_object_names = set()
+    for i, ref in enumerate(kind_refs):
+        name, kind = ref["name"], ref["kind"]
+        layer = ref["label"].lower()
+        if i in held:
+            if layer == "subject":
+                subject_names.add(name)
+            continue
         key = _slot_key(name, kind)
         try:
             decision = resolve(name, layer, kind, installed=frozenset())
@@ -1656,9 +1672,12 @@ def score(rows: list[dict], embed_list: dict, threshold: float, *,
         targets[key] = (layer, _normalize_kind(kind))
         if layer == "subject":
             subject_names.add(name)
-    referenced = _entity_ref_keys(embed_list, targets, master, subject_names)
+        else:
+            kept_object_names.add(name)
+    held_topic_names = {kind_refs[i]["name"] for i in held} - kept_object_names
+    referenced = _entity_ref_keys(embed_list, targets, master, subject_names | held_topic_names)
     dangling_refs = _unresolved_about_refs(embed_list, emitted_names)
-    unbound_refs = _unbound_slot_refs(embed_list, targets, master, subject_names)
+    unbound_refs = _unbound_slot_refs(embed_list, targets, master, subject_names, held_topic_names)
     kept_relations = _kept_relations(embed_list, entity_names)
     # EXACT spellings — the writer resolved these against emitted entity names, and
     # folding them would credit a case-distinct Object the edge does not touch.
@@ -1696,7 +1715,7 @@ def score(rows: list[dict], embed_list: dict, threshold: float, *,
             emitted_key = (oracle.resolve_kind(emitted_kind, menu, index)[0]
                            if emitted_kind else None)
             linked = _is_linked(item, bucket, relations, operators, referenced,
-                                emitted_names, targets, master, subject_names)
+                                emitted_names, targets, master, subject_names, held_topic_names)
 
         results.append(
             {

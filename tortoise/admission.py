@@ -878,13 +878,20 @@ _INDICATOR_READING = re.compile(
     rf"{_QUANTITY}\s*{_READING_UNIT}(?=\s|$)"
 )
 _TRAILING_DURATION = re.compile(rf"(?<!\w){_QUANTITY}\s*{_DURATION_UNIT}$")
+_THRESHOLD = re.compile(
+    rf"(?P<label>.*?)\s*(?:[<>]=?|[≤≥]|\b(?:under|over|above|below)\b)\s*"
+    rf"{_QUANTITY}\s*{_READING_UNIT}$"
+)
 _WINDOW_QUALIFIER = re.compile(
-    r"\b(?:with|by|for|per|at|of|in|over|under|within|after|before|since|"
-    r"between|above|below|than)\b|[<>]=?"
+    r"\b(?:with|by|for|per|every|at|of|in|over|under|within|after|before|since|"
+    r"between|above|below|than)\b|[<>]=?|[≤≥]"
 )
 
 
 def _indicator_shape(norm: str, index: RawSourceIndex) -> str | None:
+    threshold = _THRESHOLD.fullmatch(norm)
+    if threshold:
+        return "window" if any(c.isalpha() for c in threshold["label"]) else "reading"
     if _INDICATOR_READING.search(norm):
         return "reading"
     duration = _TRAILING_DURATION.search(norm)
@@ -893,19 +900,21 @@ def _indicator_shape(norm: str, index: RawSourceIndex) -> str | None:
     label = norm[:duration.start()].strip()
     if not label or label in {"last", "past", "next"}:
         return "reading"
-    # "Under 250 ms" qualifies the value. In "under load 250 ms" the
-    # preposition belongs to the label. Allow an intervening attribute for
-    # grouping/filter clauses ("by cohort age") or a named metric definition.
+
+    mention = rf"(?<!\w){re.escape(norm)}(?!\w)"
+    if re.search(rf"{mention} as (?:an? |(?:our|the) )?(?:\w+ )*(?:metric|indicator)\b",
+                 index["doc"]):
+        return "window"
+
     qualifiers = list(_WINDOW_QUALIFIER.finditer(label))
-    if qualifiers:
-        if qualifiers[-1].end() == len(label) or re.search(
-                rf"\b(?:adopted|defined|named) {re.escape(norm)}\b", index["doc"]):
-            return "window"
-        # A grouping clause alone cannot exempt a bare telemetry value.
-        if any(q.group() in {"with", "by", "between"} for q in qualifiers):
-            return None
-    # Phrase grounding may have dropped a preposition. Only use a qualifier
-    # from the same mention, never one elsewhere in the transcript.
+    if qualifiers and qualifiers[-1].end() == len(label):
+        return "window" if qualifiers[-1].start() else "reading"
+    if any(q.group() in {"with", "by", "between"} for q in qualifiers):
+        if re.search(rf"\b(?:observed|measured|recorded|reported) {mention}", index["doc"]):
+            return "reading"
+        return None
+
+    # Ground an omitted qualifier to the same mention.
     if norm not in index["doc"] and re.search(
             rf"\b{re.escape(label)} (?:{_WINDOW_QUALIFIER.pattern}) {re.escape(duration.group())}\b",
             index["doc"]):

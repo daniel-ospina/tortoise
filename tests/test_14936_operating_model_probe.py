@@ -581,6 +581,31 @@ def test_event_object_slot_cannot_bind_the_pre_redirect_kind(kind, slot, loose):
         assert not result["unbound_refs"]
 
 
+@pytest.mark.parametrize("slot, loose, conflicting", [
+    (True, False, True), (False, True, True), (True, True, True), (True, True, False),
+])
+def test_event_topics_do_not_credit_held_classifications(slot, loose, conflicting):
+    content = "We agreed to freeze the schema"
+    entity = {"name": "Atlas", "kind": "core:plan"}
+    entities = [entity]
+    if conflicting:
+        entities.append({"name": "Atlas", "kind": "core:Project"})
+    event = {"content": content, "eventKind": "decision"}
+    if loose:
+        event["about_entities"] = ["Atlas"]
+    if slot:
+        event["slots"] = {"object": [{**entity, "confidence": 0.9}]}
+    result = probe.score([_row(1, "B", content, "`core:decision`")], {
+        "entities": entities, "events": [event],
+    }, 0.45, menu=MENU)
+    item, = result["items"]
+    assert item["bucket"] == "event"
+    assert item["linked"] is (not conflicting)
+    assert not result["dangling_entity_refs"]
+    if conflicting and loose:
+        assert "Atlas (kind_conflict: classification held)" in result["unbound_refs"]
+
+
 def test_a_reference_the_writer_refuses_is_not_connectivity():
     """A reference must be the one the WRITE PATH creates, or it is not an edge.
 
