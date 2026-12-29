@@ -1,5 +1,5 @@
 -- ============================================================================
--- Migration 20261229040000: Durable connector sync job queue (#2639, AD-1)
+-- Migration 20261229060000: Durable connector sync job queue (#2639, AD-1)
 -- ----------------------------------------------------------------------------
 -- Durable Postgres lease queue for the multi-source connector sync engine.
 -- AD-1 chose Postgres SELECT ... FOR UPDATE SKIP LOCKED (no Temporal / Inngest /

@@ -1308,34 +1308,70 @@ class FakeControlPlane:
         return rows
 
     def _rpc_redeem_oauth_code(self, p: dict) -> dict:
-        """Mirrors `public.redeem_oauth_code` (migration 20261013000002 + 20261229040000)."""
-        revoked_grants = self.query(
-            "agent_grants",
-            select=["agent_id", "status"],
-            filters=[("org_id", "eq", p["p_org_id"]),
-                     ("user_id", "eq", p["p_user_id"]),
-                     ("credential_kind", "eq", "oauth"),
-                     ("client_id", "eq", p["p_client_id"]),
-                     ("status", "eq", "revoked")],
-        )
-        if revoked_grants:
-            burned = self.query(
-                "oauth_codes", method="PATCH",
-                select=["id"],
-                filters=[("id", "eq", p["p_code_id"]),
-                         ("code_hash", "eq", p["p_code_hash"]),
-                         ("client_id", "eq", p["p_client_id"]),
+        """Mirrors `public.redeem_oauth_code` (migrations 20261013000002 + 20261229040000 + 20261229050000)."""
+        from tortoise import agent_permissions as ap
+
+        matching_grants = sorted(
+            self.query(
+                "agent_grants",
+                select=["agent_id", "status", "capabilities"],
+                filters=[("org_id", "eq", p["p_org_id"]),
                          ("user_id", "eq", p["p_user_id"]),
-                         ("org_id", "eq", p["p_org_id"]),
-                         ("used_at", "is", None),
-                         ("redemption_state", "eq", "unclaimed"),
-                         ("expires_at", "gt", p["p_now"])],
-                json_body={"used_at": p["p_now"],
-                           "redemption_state": "burned",
-                           "redemption_id": p["p_redemption_id"],
-                           "redemption_settled_at": p["p_now"],
-                           "redemption_note": "terminal"})
+                         ("credential_kind", "eq", "oauth"),
+                         ("client_id", "eq", p["p_client_id"])],
+            ),
+            key=lambda r: r.get("agent_id") or "",
+        )
+        grant = matching_grants[0] if matching_grants else None
+        burn_filters = [
+            ("id", "eq", p["p_code_id"]),
+            ("code_hash", "eq", p["p_code_hash"]),
+            ("client_id", "eq", p["p_client_id"]),
+            ("user_id", "eq", p["p_user_id"]),
+            ("org_id", "eq", p["p_org_id"]),
+            ("used_at", "is", None),
+            ("redemption_state", "eq", "unclaimed"),
+            ("expires_at", "gt", p["p_now"]),
+        ]
+        burn_body = {
+            "used_at": p["p_now"],
+            "redemption_state": "burned",
+            "redemption_id": p["p_redemption_id"],
+            "redemption_settled_at": p["p_now"],
+            "redemption_note": "terminal",
+        }
+        if grant is not None and grant.get("status") == "revoked":
+            burned = self.query(
+                "oauth_codes", method="PATCH", select=["id"],
+                filters=burn_filters, json_body=burn_body)
             return {"status": "burned" if burned else "not_claimable"}
+
+        mint_scope = p["p_scope"]
+        if grant is not None and not p.get("p_burn"):
+            code_caps = ap.actions_from_oauth_scope(mint_scope)
+            if code_caps:
+                # `_normalize_agent_actions` FILTERS an unknown element out of the
+                # stored jsonb array (`WHERE elem = ANY(v_order)`) instead of raising,
+                # so the mirror must not raise where SQL clamps.
+                raw_caps = grant.get("capabilities")
+                known_caps = (
+                    [c for c in raw_caps
+                     if isinstance(c, str) and c in ap.ACTION_SET]
+                    if isinstance(raw_caps, list) else []
+                )
+                grant_caps = ap.normalize_actions(known_caps)
+                if not code_caps.issubset(grant_caps):
+                    clamped = [a for a in ap.ACTIONS
+                               if a in code_caps and a in grant_caps]
+                    if not clamped:
+                        burned = self.query(
+                            "oauth_codes", method="PATCH", select=["id"],
+                            filters=burn_filters, json_body=burn_body)
+                        return {"status": "burned" if burned else "not_claimable"}
+                    keep_offline = "offline_access" in mint_scope.split()
+                    mint_scope = ap.oauth_scope_for_actions(
+                        clamped, keep_offline=keep_offline)
+
         claimed = self.query(
             "oauth_codes", method="PATCH",
             select=["id", "used_at", "redemption_state", "redemption_id"],
@@ -1372,18 +1408,18 @@ class FakeControlPlane:
         self.query("oauth_refresh_tokens", method="POST", json_body={
             "id": p["p_refresh_id"], "token_hash": p["p_refresh_hash"],
             "client_id": p["p_client_id"], "user_id": p["p_user_id"],
-            "org_id": p["p_org_id"], "scope": p["p_scope"],
+            "org_id": p["p_org_id"], "scope": mint_scope,
             "expires_at": p["p_refresh_expires_at"], "revoked_at": None,
             "rotated_from": None, "created_at": p["p_now"],
             "code_id": p["p_code_id"]})
         self.query("oauth_access_tokens", method="POST", json_body={
             "id": p["p_access_id"], "token_hash": p["p_access_hash"],
             "client_id": p["p_client_id"], "user_id": p["p_user_id"],
-            "org_id": p["p_org_id"], "scope": p["p_scope"],
+            "org_id": p["p_org_id"], "scope": mint_scope,
             "expires_at": p["p_access_expires_at"], "revoked_at": None,
             "refresh_token_id": p["p_refresh_id"], "created_at": p["p_now"],
             "code_id": p["p_code_id"]})
-        return {"status": "minted"}
+        return {"status": "minted", "scope": mint_scope}
 
     def _rpc_rotate_oauth_refresh(self, p: dict) -> dict:
         """Mirrors `public.rotate_oauth_refresh` (migration 20261013000002)."""

@@ -1345,6 +1345,7 @@ test("a read showing extracted points CLEARS the marker, even with outcome_known
     dir: spool, fetchImpl: second.fetchImpl, now: 1 + RETRY_MAX_MS,
   });
 
+  assert.deepEqual(readSpoolEntry(spool, sid)?.backlog_receipt, { confirmed: "filed" });
   assert.equal(second.gets().length, 1, "the read must still have happened");
   assert.equal(
     readSpoolEntry(spool, sid)?.extraction_outcome,
@@ -1389,6 +1390,7 @@ test("a confirm read showing outcome_known TRUE CLEARS a standing marker (#12603
     dir: spool, fetchImpl: second.fetchImpl, now: 1 + RETRY_MAX_MS,
   });
 
+  assert.deepEqual(readSpoolEntry(spool, sid)?.backlog_receipt, undefined);
   assert.equal(second.gets().length, 1, "the read must still have happened");
   assert.equal(
     readSpoolEntry(spool, sid)?.extraction_outcome,
@@ -12221,4 +12223,150 @@ test("#17320 org upgrade preserves a frozen non-null graph", () => {
   });
   assert.equal(refused.written, false);
   assert.ok(refused.discards.some((d) => d.reason === "destination_mismatch"));
+});
+
+test("#17470 Pi shutdown keeps the transcript local and hands deferrals to Python", async () => {
+  const stored = { extracted: 0, errors: [], warnings: [] };
+  const refused = { extraction_mode: "replayed", warnings: ["upgrade warning"] };
+  const cases: (readonly [Record<string, unknown>, unknown])[] = [
+    ...["no-provider", "extraction-disabled", "empty", "error"].map(
+      extraction_mode => [{ ...stored, extraction_mode }, { extraction_mode }] as const,
+    ),
+    [{ ...stored, ...refused }, "warning"],
+    [{ errors: ["private error detail"] }, { errors: true }],
+    [{ ...stored, extraction_mode: "replayed" }, undefined],
+    [{ extracted: 2 }, { confirmed: "filed" }],
+    [{ confirmed: "unextracted" }, undefined],
+    [{ confirmed: "pending", extraction_outcome: "unknown", errors: ["timeout"] }, undefined],
+    [{}, undefined],
+  ];
+  for (const [body, expected] of cases) {
+    const dir = tmpSpool();
+    const sessionFile = join(dir, "session.jsonl");
+    writeFileSync(sessionFile, PI_ENTRIES.map(e => JSON.stringify(e)).join("\n"));
+    const pi = mockPi();
+    const server = recordingServer(body);
+    tortoiseCapture(pi as never, hermeticDeps(server.fetchImpl, dir));
+    await pi.handlers.session_shutdown({ reason: "quit" }, mockCtx({ entries: PI_ENTRIES, sessionFile }));
+    const meta = readSpoolEntry(dir, "sess-1")!;
+    assert.equal(meta.transcript_path, sessionFile);
+    assert.ok(!JSON.stringify(server.sessions.get("sess-1")).includes(sessionFile));
+    assert.deepEqual(meta.backlog_receipt, expected === "warning"
+      ? { warning_keys: { "upgrade warning": meta.capture_key } } : expected, JSON.stringify(body));
+  }
+});
+
+test("#17470 growth invalidates the old Pi receipt while retaining the path", async () => {
+  const dir = tmpSpool();
+  const sid = "resumed";
+  const path = join(dir, "resume.jsonl");
+  const deferred = { extraction_mode: "no-provider" };
+  writeSpoolEntry(dir, snapshot(sid));
+  writeSpoolEntry(dir, { ...snapshot(sid), transcriptPath: path });
+  const firstKey = readSpoolEntry(dir, sid)!.capture_key;
+  for (const body of [deferred, { extraction_mode: "replayed" }, { extracted: 1 }]) {
+    await flushSpool(TEST_CFG, { dir, fetchImpl: recordingServer(body).fetchImpl });
+    const meta = readSpoolEntry(dir, sid)!;
+    assert.equal(meta.transcript_path, path);
+    if ("extracted" in body) {
+      assert.equal(meta.backlog_key, meta.capture_key);
+      assert.deepEqual(meta.backlog_receipt, { confirmed: "filed" });
+    } else if (body === deferred) {
+      assert.equal(meta.backlog_key, firstKey);
+      assert.deepEqual(meta.backlog_receipt, deferred);
+    } else {
+      assert.equal(meta.backlog_key, undefined);
+      assert.equal(meta.backlog_receipt, undefined);
+    }
+    writeSpoolEntry(dir, snapshot(sid, [
+      ...readSpoolTurns(dir, sid), { role: "user", content: "continued" },
+    ]));
+  }
+});
+
+test("#17470 an in-flight edit cannot inherit a stale store-only receipt", async () => {
+  const dir = tmpSpool();
+  const sid = "race";
+  writeSpoolEntry(dir, snapshot(sid));
+  const fetchImpl = async () => {
+    writeSpoolEntry(dir, snapshot(sid, [...SPOOL_TURNS, { role: "user", content: "new" }]));
+    return { ok: true, status: 200, json: async () => ({ extraction_mode: "no-provider" }) };
+  };
+  await flushSpool(TEST_CFG, { dir, fetchImpl });
+  assert.equal(readSpoolEntry(dir, sid)?.backlog_receipt, undefined);
+});
+
+test("#17470 a refused upgrade after growth updates an earlier deferral", async () => {
+  const dir = tmpSpool();
+  const sid = "upgrade";
+  writeSpoolEntry(dir, snapshot(sid));
+  for (const body of [{ extraction_mode: "no-provider" },
+                      { extraction_mode: "replayed", warnings: ["upgrade warning"] }]) {
+    await flushSpool(TEST_CFG, { dir, fetchImpl: recordingServer(body).fetchImpl });
+    const meta = readSpoolEntry(dir, sid)!;
+    if (body.warnings) {
+      assert.equal(meta.backlog_receipt?.extraction_mode, undefined);
+      assert.equal(meta.backlog_receipt?.warning_keys?.["upgrade warning"], meta.capture_key);
+    } else {
+      assert.equal(meta.backlog_receipt?.extraction_mode, "no-provider");
+    }
+    writeSpoolEntry(dir, snapshot(sid, [...SPOOL_TURNS, { role: "user", content: "new" }]));
+  }
+});
+
+test("#17470 a destination upgrade cannot inherit a prior or in-flight receipt", async () => {
+  for (const inFlight of [false, true]) {
+    const dir = tmpSpool();
+    const sid = "destination-race";
+    const original = { ...snapshot(sid), transcriptPath: join(dir, "session.jsonl") };
+    writeSpoolEntry(dir, original);
+    const upgrade = () => {
+      const destination = { ...TEST_DEST, org_id: "team", graph_id: "new-graph" };
+      assert.equal(writeSpoolEntry(dir, { ...original, destination }).written, true);
+    };
+    const fetchImpl = async () => {
+      if (inFlight) upgrade();
+      return { ok: true, status: 200, json: async () => ({ extraction_mode: "no-provider" }) };
+    };
+    await flushSpool(TEST_CFG, { dir, fetchImpl });
+    if (!inFlight) {
+      assert.ok(readSpoolEntry(dir, sid)?.backlog_receipt);
+      upgrade();
+    }
+    const meta = readSpoolEntry(dir, sid)!;
+    assert.equal(meta.destination?.graph_id, "new-graph");
+    assert.equal(meta.backlog_receipt, undefined);
+    assert.equal(meta.backlog_key, undefined);
+    assert.notEqual(meta.filed_key, meta.capture_key);
+  }
+});
+
+test("#17470 a confirmation read cannot settle a different snapshot", async () => {
+  const dir = tmpSpool();
+  const sid = "confirm-race";
+  writeSpoolEntry(dir, snapshot(sid));
+  const response = refusedThenDetail(() => {
+    writeSpoolEntry(dir, snapshot(sid, [...SPOOL_TURNS, { role: "user", content: "next" }]));
+    return servedDetail(sid, SPOOL_TURNS, { extracted: 3 });
+  });
+  await flushSpool(TEST_CFG, { dir, fetchImpl: response.fetchImpl });
+  assert.equal(response.gets().length, 1);
+  assert.equal(readSpoolEntry(dir, sid)?.turns_count, SPOOL_TURNS.length + 1);
+  assert.equal(readSpoolEntry(dir, sid)?.backlog_receipt, undefined);
+});
+
+test("#17470 Pi counts and evicts the manual source with its filing", async () => {
+  const dir = tmpSpool();
+  const sid = "moved";
+  writeSpoolEntry(dir, snapshot(sid));
+  const before = spoolEntryBytes(dir, sid);
+  const source = join(dir, "entries", `${entryKey(sid)}.pi-source.json`);
+  writeFileSync(source, JSON.stringify({ transcript_path: join(dir, "moved.jsonl") }));
+  assert.equal(spoolEntryBytes(dir, sid), before + statSync(source).size);
+  const body = { extraction_mode: "no-provider" };
+  await flushSpool(TEST_CFG, { dir, fetchImpl: recordingServer(body).fetchImpl });
+  assert.deepEqual(readSpoolEntry(dir, sid)?.backlog_receipt, body);
+  assert.ok(existsSync(source));
+  pruneSpool(dir, null, { maxEntries: 1, maxTotalBytes: 1, maxEntryBytes: 1 << 20 });
+  assert.equal(existsSync(source), false);
 });
