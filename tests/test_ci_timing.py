@@ -420,7 +420,7 @@ def test_pick_run_returns_first_eligible_completed_run(runs_env: Path, tmp_path:
     argv = (tmp_path / "gh-argv.txt").read_text()
     assert "repos/daniel-ospina/tortoise/actions/workflows/python-ci.yml/runs" in argv
     assert ("event=push&branch=main&status=completed"
-            "&exclude_pull_requests=true&per_page=10") in argv
+            "&exclude_pull_requests=true&per_page=100&page=1") in argv
 
 
 def test_pick_run_none_when_all_ineligible(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -434,8 +434,6 @@ def test_pick_run_none_when_all_ineligible(tmp_path: Path, monkeypatch: pytest.M
 def test_pick_run_warns_instead_of_raising_on_api_failure(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    # behaviour parity with the pre-fix inline shell: an API failure warned and
-    # continued (this workflow is measurement-only, never a gate)
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     gh = bin_dir / "gh"
@@ -443,7 +441,88 @@ def test_pick_run_warns_instead_of_raising_on_api_failure(
     gh.chmod(0o755)
     monkeypatch.setenv("PATH", f"{bin_dir}:{os.environ['PATH']}")
     assert ci_timing.pick_run("daniel-ospina/tortoise") is None
-    assert "::warning::gh api run-list failed" in capsys.readouterr().err
+    warning = capsys.readouterr().err
+    assert "::warning::gh api run-list failed" in warning
+    assert "after scanning" not in warning
+
+
+@pytest.mark.parametrize("cancelled_count", [17, 100])
+def test_pick_run_searches_past_cancelled_runs(monkeypatch, cancelled_count):
+    repo = "daniel-ospina/tortoise"
+    cancelled = [{"conclusion": "cancelled"}] * cancelled_count
+    eligible = {"conclusion": "failure", "id": "123"}
+    batches = [[*cancelled, eligible]] if cancelled_count < 100 else [cancelled, [eligible]]
+    queries = []
+
+    def fetch(_repo, query):
+        queries.append(query)
+        return {"workflow_runs": batches[len(queries) - 1]}
+
+    monkeypatch.setattr(ci_timing, "gh_api", fetch)
+    assert ci_timing.pick_run(repo) == "123"
+    base_query = (f"repos/{repo}/actions/workflows/python-ci.yml/runs"
+                  "?event=push&branch=main&status=completed&exclude_pull_requests=true&per_page=100")
+    assert queries == [f"{base_query}&page={page}" for page in range(1, len(batches) + 1)]
+
+
+@pytest.mark.parametrize(
+    ("page_sizes", "max_pages"), [([1], 5), ([2, 0], 5), ([2, 2], 2)]
+)
+def test_pick_run_stops_at_short_page_or_limit(monkeypatch, capsys, page_sizes, max_pages):
+    queries = []
+
+    def fetch(_repo, query):
+        queries.append(query)
+        # Repeat the last page to expose any unexpected requests.
+        size = page_sizes[min(len(queries), len(page_sizes)) - 1]
+        return {"workflow_runs": [{"conclusion": "cancelled"}] * size}
+
+    monkeypatch.setattr(ci_timing, "gh_api", fetch)
+    assert ci_timing.pick_run("owner/repo", per_page=2, max_pages=max_pages) is None
+    assert len(queries) == len(page_sizes)
+    assert (
+        "::warning::no eligible completed push-to-main python-ci run found "
+        f"after scanning {sum(page_sizes)} run(s) across {len(page_sizes)} page(s) "
+        f"(limit {max_pages} x 2)"
+    ) in capsys.readouterr().err
+
+
+def test_pick_run_rejects_non_list_response_on_later_page(monkeypatch, capsys):
+    responses = iter([{"workflow_runs": [{"conclusion": "cancelled"}]}, {"workflow_runs": {}}])
+    monkeypatch.setattr(ci_timing, "gh_api", lambda *_: next(responses))
+    assert ci_timing.pick_run("owner/repo", per_page=1) is None
+    warning = capsys.readouterr().err
+    assert "::warning::gh api run-list returned a non-list `workflow_runs` (dict) on page 2" in warning
+    assert "after scanning" not in warning
+
+
+def test_pick_run_skips_invalid_ids(monkeypatch):
+    invalid_ids = [0, "0", "000", -1, "-1", False, True, None, "oops", "²", 1.5]
+    runs = [{"conclusion": "success", "id": value} for value in invalid_ids]
+    runs.insert(0, {"conclusion": "success"})
+    runs.append({"conclusion": "success", "id": 123})
+    monkeypatch.setattr(ci_timing, "gh_api", lambda *_: {"workflow_runs": runs})
+    assert ci_timing.pick_run("owner/repo") == "123"
+
+
+@pytest.mark.parametrize("per_page", [0, 101, True, 1.5])
+def test_pick_run_rejects_invalid_page_size(per_page, monkeypatch):
+    def fetch(*_):
+        pytest.fail("invalid page size reached the API")
+
+    monkeypatch.setattr(ci_timing, "gh_api", fetch)
+    with pytest.raises(ValueError, match="per_page"):
+        ci_timing.pick_run_query("owner/repo", per_page=per_page)
+    with pytest.raises(ValueError, match="per_page"):
+        ci_timing.pick_run("owner/repo", per_page=per_page)
+
+
+@pytest.mark.parametrize("value", [0, True, 1.5])
+def test_pick_run_rejects_invalid_page_or_limit(value):
+    with pytest.raises(ValueError, match="page"):
+        ci_timing.pick_run_query("owner/repo", page=value)
+    with pytest.raises(ValueError, match="max_pages"):
+        ci_timing.pick_run("owner/repo", max_pages=value)
 
 
 def test_pick_run_cli_prints_only_the_id_and_writes_no_artifact(
@@ -642,15 +721,21 @@ def test_find_step_writes_run_id_to_github_output(
     argv = record.read_text()
     assert "actions/workflows/python-ci.yml/runs" in argv
     assert ("event=push&branch=main&status=completed"
-            "&exclude_pull_requests=true&per_page=10") in argv
+            "&exclude_pull_requests=true&per_page=100&page=1") in argv
 
 
-def test_find_step_warns_when_no_eligible_run(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("api_failure", [False, True])
+def test_find_step_fails_when_no_eligible_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, api_failure: bool
 ) -> None:
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
-    make_fake_gh_runs(bin_dir, [{"id": 1, "conclusion": "cancelled"}])
+    if api_failure:
+        gh = bin_dir / "gh"
+        gh.write_text("#!/bin/sh\necho boom >&2\nexit 2\n")
+        gh.chmod(0o755)
+    else:
+        make_fake_gh_runs(bin_dir, [{"id": 1, "conclusion": "cancelled"}])
     install_ci_python3(bin_dir)
     gh_output = tmp_path / "github_output"
     gh_output.write_text("")
@@ -660,9 +745,11 @@ def test_find_step_warns_when_no_eligible_run(
 
     proc = subprocess.run(["bash", "-e", "-c", _find_step_body()],
                           cwd=REPO_ROOT, capture_output=True, text=True)
-    assert proc.returncode == 0, f"find step failed:\n{proc.stdout}\n{proc.stderr}"
+    assert proc.returncode == 1, f"unexpected find step status:\n{proc.stdout}\n{proc.stderr}"
     assert gh_output.read_text() == "run_id=\n"
-    assert "::warning::no completed push-to-main python-ci run found in the last 10" in proc.stdout
+    assert "::error::no eligible completed push-to-main python-ci run found" in proc.stdout
+    if api_failure:
+        assert "::warning::gh api run-list failed" in proc.stderr
 
 
 # ── The empty-durations bug (#5050): cross-run fetch + its observability ──
