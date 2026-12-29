@@ -385,3 +385,66 @@ def test_choice_conflict_precedes_any_bundle_writes(sdk):
         with pytest.raises(BundleValidationError):
             sdk.write_knowledge_batch(bundle)
         assert not _rows(sdk, "MATCH (p:Point {content:'Must remain absent.'}) RETURN p")
+
+
+@pytest.mark.parametrize("kind,props", [
+    ("object", {}), ("subject", {}),
+    ("event", {"eventKind": "decision", "key": "east"}),
+    ("document", {"documentKind": "report", "key": "east"}),
+    ("point", {"content": "East is open.", "kind": "statement"}),
+])
+def test_choice_aliases_rejected_before_writing(sdk, kind, props):
+    points = kind == "point"
+    fields = {} if points else {"type": kind, "name": "East"}
+    bundle = {
+        "points" if points else "entities": [
+            {"ref": ref, **fields, **props} for ref in ("a", "b")],
+        "choice_sets": [{"source": "a", "word": "mutuallyExclusive", "members": ["b"]}],
+    }
+    with pytest.raises(BundleValidationError):
+        sdk.write_knowledge_batch(bundle, promotion_policy="auto")
+    assert not _rows(sdk, "MATCH (n) WHERE n.name='East' OR n.content='East is open.' RETURN n")
+
+
+def test_provenance_label_and_writer_noop(sdk, monkeypatch):
+    from tortoise.exceptions import Phase2Error
+
+    conn = {"from": "src", "to": "obj", "relation": "references", "entity_label": "Event"}
+    bundle = {"sources": [{"url": "https://example.org/raw", "sourceKind": "report", "ref": "src"}],
+              "entities": [{"name": "East", "type": "object", "ref": "obj"}],
+              "connections": [conn]}
+    with pytest.raises(BundleValidationError):
+        sdk.write_knowledge_batch(bundle)
+    assert not _rows(sdk, "MATCH (n) WHERE n:Object OR n:Source RETURN n")
+    conn["entity_label"] = "Object"
+    monkeypatch.setattr(sdk, "_link_source_to_entity", lambda *a, **kw: None)
+    with pytest.raises(Phase2Error):
+        sdk.write_knowledge_batch(bundle)
+
+
+@pytest.mark.parametrize("change,expected", [
+    ({"magnitude": "strong"}, ["strong", "T1"]),
+    ({"credibility": "medium"}, ["slight", "T2"]),
+])
+def test_changed_withdrawn_modifier_is_new_evidence(sdk, change, expected):
+    mod = {"reason": "Route timing", "charge": "increase", "magnitude": "slight",
+           "credibility": "high"}
+    bundle = _pair_bundle({"from": "p1", "to": "p2", "operator": "IMPL", "mitigation": mod})
+    sdk.write_knowledge_batch(bundle)
+    _rows(sdk, "MATCH ()-[:mitigated_by]->(m) SET m.status='deprecated'")
+    sdk.write_knowledge_batch(bundle)
+    assert _count(sdk, "MATCH ()-[:mitigated_by]->(m) RETURN count(m)") == 1
+    mod.update(change)
+    result = sdk.write_knowledge_batch(bundle)
+    assert result["warnings"]
+    assert _rows(sdk, "MATCH ()-[:mitigated_by]->(m) WHERE m.status='live' "
+                      "RETURN m.mitigation_magnitude, m.credibility") == [expected]
+
+
+def test_derivation_fanout_counts_and_replays_all_targets(sdk):
+    bundle = {"entities": [{"type": "object", "ref": r, "name": r} for r in ("Raw", "B", "C")],
+              "connections": [{"from": "Raw", "to": ["B", "C"], "relation": "wasDerivedFrom"}]}
+    assert sdk.write_knowledge_batch(bundle)["created"]["connections"] == 2
+    assert sdk.write_knowledge_batch(bundle)["deduped"]["connections"] == 2
+    assert sorted(_rows(sdk, "MATCH (a)-[:wasDerivedFrom]->(b) RETURN a.name,b.name")) == [
+        ["B", "Raw"], ["C", "Raw"]]

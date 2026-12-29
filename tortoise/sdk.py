@@ -34939,7 +34939,7 @@ class TortoiseSDK:
                 # closed under any active `CacheFoldDenial`.
                 if _cache_denial is not None:
                     _raise_cache_fold_quota_exceeded(_cache_denial)
-                return self._link_source_to_entity(
+                self._link_source_to_entity(
                     source_url=from_id, entity_id=to_id,
                     entity_label=entity_label,
                     source_kind=source_kind or "document")
@@ -47308,6 +47308,25 @@ class TortoiseSDK:
                               "supply a name."),
             })
 
+    def _references_target_label(self, value: str) -> str | None:
+        rows = self._get_proj().g.query(
+            "MATCH (n) WHERE n.id = $v OR n.eventId = $v OR n.url = $v "
+            "RETURN labels(n), n.documentKind LIMIT 1",
+            params={"v": value},
+        ).result_set
+        if not rows:
+            return None
+        labels = set(rows[0][0] or [])
+        if "Event" in labels:
+            return "Event"
+        if "Object" in labels:
+            return "Object"
+        if "Subject" in labels:
+            return "Subject"
+        if "Source" in labels:
+            return "Document" if rows[0][1] else "Source"
+        return None
+
     def _check_refs(self, bundle: dict, violations: list[dict]) -> None:
         """Check 3 (ref-table half) — duplicate refs across the whole bundle
         and node-id-shadowing rejection: a ref shaped like a real node id —
@@ -47348,7 +47367,8 @@ class TortoiseSDK:
                                    f"the bundle",
                     })
                 else:
-                    seen[ref] = (_ENTITY_ITEM_LABELS.get(_item_type_text(item), "")
+                    seen[ref] = ("Document" if section == "entities" and _item_type_text(item) == "document" else
+                                 _ENTITY_ITEM_LABELS.get(_item_type_text(item), "")
                                  if section == "entities" else
                                  "ChoiceSet" if section == "choice_sets" else
                                  "Source" if section == "sources" else "Point")
@@ -47373,12 +47393,24 @@ class TortoiseSDK:
         # An unbound blank, including a single member of a fan-out, cannot
         # identify a Source. Refuse the bundle before creating its nodes.
         for i, conn in enumerate(bundle.get("connections") or []):
+            if (isinstance(conn, dict) and conn.get("relation") == "references"
+                    and isinstance(conn.get("entity_label"), str)):
+                expected = conn["entity_label"].strip()
+                target = conn.get("to")
+                for dst in target if isinstance(target, list) else [target]:
+                    if not isinstance(dst, str):
+                        continue
+                    actual = seen.get(dst) or self._references_target_label(dst)
+                    if actual != expected:
+                        violations.append({"section": "connections", "index": i,
+                                           "message": f"ingest: connections[{i}] entity_label "
+                                                      "does not match references target"})
             if not isinstance(conn, dict) or conn.get("relation") != "extractedFrom":
                 continue
             target = conn.get("to")
             targets = target if isinstance(target, list) else [target]
             if any(isinstance(t, str) and
-                   (seen[t] != "Source" if t in seen else not t.strip())
+                   (seen[t] not in ("Source", "Document") if t in seen else not t.strip())
                    for t in targets):
                 violations.append({
                     "section": "connections", "index": i,
@@ -47801,7 +47833,6 @@ class TortoiseSDK:
                            planned: dict) -> None:
         """Check the choice writer's grammar before committing any bundle item."""
         from . import choice_sets as choices
-        from .entity_identity import live_name_holder_ids
 
         items = bundle.get("choice_sets")
         if items is None:
@@ -47822,6 +47853,7 @@ class TortoiseSDK:
         proj = self._get_proj()
         sets = choices.fold_journal(choices.read_journal(proj))
         additions = {}
+        provisional = {}
         local = {}
         for section in ("points", "entities"):
             for item in bundle.get(section) or []:
@@ -47835,16 +47867,18 @@ class TortoiseSDK:
                     ref = item["ref"]
                     if section == "points" and promotion_policy == "gated":
                         props["status"] = "draft"
-                    identity = point_landings.get(ref)
-                    key = (identity[1] if identity and identity[0] == "id" else
-                           (item.get("key") or item.get("eventId")) if label == "Event" else None)
-                    if label in ("Subject", "Object") and isinstance(item.get("name"), str):
-                        holders = live_name_holder_ids(proj.g, label, item["name"])
-                        if len(holders) == 1:
-                            key = holders[0]
-                    stored = (choices.read_nodes(proj, [key]).get(key)
-                              if isinstance(key, str) and key else None)
-                    local[ref] = stored or choices.NodeInfo(ref, (label,), props)
+                    identity = point_landings.get(ref, ("local", ref))
+                    if label == "Event":
+                        key = item.get("key") or item.get("eventId")
+                        if isinstance(key, str) and key:
+                            identity = ("id", key)
+                    if identity[0] == "id":
+                        node_id = identity[1]
+                        stored = choices.read_nodes(proj, [node_id]).get(node_id)
+                    else:
+                        node_id = provisional.setdefault(identity, ref)
+                        stored = None
+                    local[ref] = stored or choices.NodeInfo(node_id, (label,), props)
 
         planned = {frozenset(local[t].id if t in local else t for t in pair): mechanism
                    for pair, mechanism in planned.items()}
@@ -52706,7 +52740,8 @@ class TortoiseSDK:
         # and an embedded alias can too — replay must not depend on a record DSN.
         if points:
             replay_through = len(points) - 1
-        if not ops and replay_through < 0:
+        choice_refs = self._bundle_local_refs(bundle) if bundle.get("choice_sets") else set()
+        if not ops and replay_through < 0 and not choice_refs:
             return {}
         # #8623: the label arm of the conflict predicate is DIRECT-edge-scoped,
         # so it must read the EFFECTIVE route the write loop will take — a
@@ -52735,7 +52770,8 @@ class TortoiseSDK:
             and item["ref"] in endpoint_names
         }
         if len(ops) < 2:
-            endpoint_names = point_refs
+            endpoint_names = point_refs.copy()
+        endpoint_names |= choice_refs
         identities = self._bundle_endpoint_identities(
             bundle,
             endpoint_names,
@@ -52802,7 +52838,7 @@ class TortoiseSDK:
                                        f"already covers both directions",
                         })
 
-        return {ref: identities[ref] for ref in point_refs if ref in identities}
+        return {ref: identities[ref] for ref in point_refs | choice_refs if ref in identities}
 
     def _check_gated_status(self, bundle: dict, promotion_policy: str,
                             violations: list[dict]) -> None:
@@ -52990,7 +53026,7 @@ class TortoiseSDK:
             for i, item in enumerate(items):
                 if isinstance(item, dict) and item.get("ref") is not None:
                     ref = item.get("ref")
-                    if not isinstance(ref, str) or not ref.strip():
+                    if not isinstance(ref, str) or not ref:
                         violations.append({"section": section, "index": i,
                                            "message": f"ingest: {section}[{i}] ref must be a non-empty string"})
         if violations:
@@ -54086,28 +54122,6 @@ class TortoiseSDK:
             ).result_set
             return rows[0][0] if rows and rows[0] and rows[0][0] else None
 
-        def _references_target_label(value: str,
-                                     explicit: str | None) -> str | None:
-            if explicit:
-                return explicit
-            rows = proj.g.query(
-                "MATCH (n) WHERE n.id = $v OR n.eventId = $v OR n.url = $v "
-                "RETURN labels(n), n.documentKind LIMIT 1",
-                params={"v": value},
-            ).result_set
-            if not rows:
-                return None
-            labels = set(rows[0][0] or [])
-            if "Event" in labels:
-                return "Event"
-            if "Object" in labels:
-                return "Object"
-            if "Subject" in labels:
-                return "Subject"
-            if "Source" in labels:
-                return "Document" if rows[0][1] else "Source"
-            return None
-
         for i, conn in enumerate(bundle.get("connections") or []):
             viols = []
             self._check_item_shape("connections", i, conn, viols)
@@ -54744,43 +54758,47 @@ class TortoiseSDK:
                     # derivation writer (same orientation as link_entities):
                     # create_derivation(src, dst) stores (to)-[:wasDerivedFrom]->(from)
                     # so ingest cannot deviate from the ontology writer.
-                    existed = proj.g.query(
-                        "MATCH (a)-[r:wasDerivedFrom]->(b) "
-                        "WHERE (a.id = $f OR a.eventId = $f OR a.url = $f) "
-                        "AND (b.id = $t OR b.eventId = $t OR b.url = $t) "
-                        "RETURN count(r)",
-                        params={"f": dsts[0], "t": src},
-                    ).result_set
-                    try:
-                        _der = self._create_derivation(src, dsts[0])
-                    except ValueError as e:
-                        raise Phase2Error(
-                            f"ingest: connections[{i}] could not create "
-                            f"'wasDerivedFrom' edge — {e}",
-                            batch_id=batch_id) from e
-                    if not _der.get("derived"):
-                        raise Phase2Error(
-                            f"ingest: connections[{i}] could not create "
-                            f"'wasDerivedFrom' edge — endpoints not found",
-                            batch_id=batch_id)
-                    hit = bool(existed and existed[0][0])
-                    if hit:
-                        deduped["connections"] += 1
-                    else:
-                        created["connections"] += 1
+                    targets = list(dict.fromkeys(dsts))
+                    all_existed = True
+                    for dst in targets:
+                        existed = proj.g.query(
+                            "MATCH (a)-[r:wasDerivedFrom]->(b) "
+                            "WHERE (a.id = $f OR a.eventId = $f OR a.url = $f) "
+                            "AND (b.id = $t OR b.eventId = $t OR b.url = $t) "
+                            "RETURN count(r)",
+                            params={"f": dst, "t": src},
+                        ).result_set
+                        try:
+                            _der = self._create_derivation(src, dst)
+                        except ValueError as e:
+                            raise Phase2Error(
+                                f"ingest: connections[{i}] could not create "
+                                f"'wasDerivedFrom' edge — {e}",
+                                batch_id=batch_id) from e
+                        if not _der.get("derived"):
+                            raise Phase2Error(
+                                f"ingest: connections[{i}] could not create "
+                                f"'wasDerivedFrom' edge — endpoints not found",
+                                batch_id=batch_id)
+                        hit = bool(existed and existed[0][0])
+                        if hit:
+                            deduped["connections"] += 1
+                        else:
+                            created["connections"] += 1
+                        all_existed &= hit
                     conn_result = {"relation": rel, "from": src,
-                                   "to": dsts[0], "deduped": hit}
+                                   "to": targets[0] if len(targets) == 1 else targets,
+                                   "deduped": all_existed}
                 elif rel == "references":
                     # #17544 AD-6f: Source->entity references go through the
                     # provenance writer (_link_source_to_entity), which stamps
                     # the sourceVersion anchor ON CREATE; Point->Point references
                     # keep the legacy plain-edge route.
-                    _explicit_label = conn.get("entity_label")
                     _source_kind = conn.get("source_kind") or "document"
                     _src_url = _references_source_url(src)
                     _first_hit = None
                     for dst in dsts:
-                        _tlabel = _references_target_label(dst, _explicit_label)
+                        _tlabel = self._references_target_label(dst)
                         if _src_url and _tlabel in ("Source", "Event", "Object",
                                                     "Subject", "Document"):
                             existed = proj.g.query(
@@ -54794,9 +54812,9 @@ class TortoiseSDK:
                             hit = bool(existed and existed[0][0])
                             if not hit:
                                 try:
-                                    self._link_source_to_entity(
-                                        _src_url, dst, _tlabel,
-                                        source_kind=_source_kind)
+                                    if not self._link_source_to_entity(
+                                            _src_url, dst, _tlabel, source_kind=_source_kind):
+                                        raise ValueError("provenance edge did not land")
                                 except ValueError as e:
                                     raise Phase2Error(
                                         f"ingest: connections[{i}] could not "
@@ -56731,14 +56749,20 @@ class TortoiseSDK:
             "MATCH (op:Point {id:$oid})-[:mitigated_by]->(m:Point) "
             "RETURN m.id, m.content, m.mitigation_strength, "
             f"{_terminal_excluded('m.status')} AS is_current, "
-            "m.mitigation_charge, m.mitigation_magnitude "
+            "m.mitigation_charge, m.mitigation_magnitude, m.credibility "
             "ORDER BY m.id",
             params={"oid": operator_id},
         ).result_set
         _current = [row for row in prior if bool(row[3])]
-        if prior and not _current and any(
-                same_mitigation_assertion(row[1], row[2], reason, strength)
-                for row in prior):
+        from tortoise.source_credibility import canonical_tier
+
+        tier = canonical_tier(credibility) if credibility is not None else None
+
+        def identical(row):
+            return (same_mitigation_assertion(row[1], row[2], reason, strength)
+                    and tuple(row[4:7]) == (charge, magnitude, tier))
+
+        if prior and not _current and any(identical(row) for row in prior):
             # Every attached mitigation is WITHDRAWN and one of them records
             # THIS assertion: a true redelivery (crash-retry, redelivery,
             # re-extraction). Write NOTHING (no revive, no duplicate, no batch
@@ -56752,7 +56776,7 @@ class TortoiseSDK:
             # `or None`: a hand-written/imported id-less mitigation (#9262) is
             # a shape the min() must not crash on, and this return value is
             # discarded by the caller (`ingest`).
-            _ids = [row[0] for row in prior if row[0]]
+            _ids = [row[0] for row in prior if row[0] and identical(row)]
             if annotation is not None:
                 self._annotate_operator(operator_id, **annotation)
             return min(_ids) if _ids else None
@@ -56762,24 +56786,10 @@ class TortoiseSDK:
             charge=(charge if declared else None),
             magnitude=(magnitude if declared else None))["id"]
         _prior_row = (_current or prior or [None])[0]
-        if _prior_row is not None:
-            _old_id, _old_content, _old_strength = _prior_row[:3]
-            _old_charge = _prior_row[4] if len(_prior_row) > 4 else None
-            _old_mag = _prior_row[5] if len(_prior_row) > 5 else None
-            _old_reason = (_old_content or "").removeprefix("[MITIGATION] ")
-            try:
-                _same_strength = (_old_strength is not None
-                                  and float(_old_strength) == float(strength))
-            except (TypeError, ValueError):  # unrepresentable legacy value
-                _same_strength = False
-            _same_decl = (
-                _old_charge == (charge if declared else None)
-                and _old_mag == (magnitude if declared else None)
-            )
-            if _old_reason != reason or not _same_strength or not _same_decl:
-                self._append_warning(
-                    f"mitigation_strength_change:{operator_id}:{mid}:"
-                    f"{_old_strength}->{strength}")
+        if _prior_row is not None and not identical(_prior_row):
+            self._append_warning(
+                f"mitigation_strength_change:{operator_id}:{mid}:"
+                f"{_prior_row[2]}->{strength}")
         self._stamp_batch_id(mid, batch_id, mitigates_operator_id=operator_id,
                              mitigation_strength=strength)
         if annotation is not None:
@@ -98180,7 +98190,7 @@ class TortoiseSDK:
             ]
         return rows_out
     def _link_source_to_entity(self, source_url: str, entity_id: str, entity_label: str,
-                               source_kind: str = "document") -> None:
+                               source_kind: str = "document") -> bool:
         """Create Source → Entity references edge (Ontology v3.1 §3.4).
 
         Auto-creates the Source node if it doesn't exist (MERGE + ON CREATE SET)
@@ -98245,14 +98255,14 @@ class TortoiseSDK:
         proj = self._get_proj()
         if proj.link_source_to_entity(
                 source_url, entity_id, entity_label, source_kind):
-            return
+            return True
         # #17511: the target was absent from the derived FalkorDB cache (evicted
         # or record-only). When a truth store is configured and the target
         # resolves there, commit the provenance edge as a DirectEdgeCreated
         # record instead of a silent no-op.
         if (self._pg_record_scope() is None
                 and not getattr(self, "_event_log_path", None)):
-            return
+            return False
         from .projection.edges import (
             _DERIVATION_REFERENCES_LABELS,
             _resolve_source_stub,
@@ -98260,14 +98270,14 @@ class TortoiseSDK:
         _is_derivation = entity_label in _DERIVATION_REFERENCES_LABELS
         _label = "Source" if entity_label == "Document" else entity_label
         if not isinstance(_label, str):
-            return
+            return False
         _tprops = self._lookup_nodes_by_label_in_record(
             [entity_id], labels=(_label,),
         ).get((_label, entity_id))
         if _tprops is None and _label == "Source":
             _tprops = self._lookup_source_by_url_in_record(entity_id)
         if _tprops is None:
-            return
+            return False
         _src, _canonical, _pinned_kind, _pinned_genre = _resolve_source_stub(
             proj.g, source_url)
         _sid = _src.id
@@ -98280,17 +98290,17 @@ class TortoiseSDK:
             _sid = _src_props.get("id") or _sid
         _tgt_id = _tprops.get("id") or entity_id
         if not isinstance(_sid, str) or not _sid:
-            return
+            return False
         if not isinstance(_tgt_id, str) or not _tgt_id:
-            return
+            return False
         if _label == "Source" and _tgt_id == _sid:
-            return
+            return False
         if _src_props is None:
             _logger.warning(
                 "link_source_to_entity: source %r is not record-resolvable, so "
                 "no DirectEdgeCreated carrier can land for %s (#17511).",
                 source_url, _tgt_id)
-            return
+            return False
         _extra = {}
         if _is_derivation:
             _hash_rows = proj.g.query(
@@ -98323,12 +98333,14 @@ class TortoiseSDK:
                 getattr(proj, "graph_name", None), _ws,
                 operation="link_source_to_entity")
         if _rc is not True:
-            return
+            return False
         self._mark_cache_skipped_write()
         _logger.warning(
             "link_source_to_entity: endpoint absent from derived cache for "
             "%s->%s:references (#17511). The record holds DirectEdgeCreated; "
             "FalkorDB MERGE skipped.", _sid, _tgt_id)
+        return True
+
     def _ulid(self) -> str:
         from .ids import ulid as _ulid
         return _ulid()

@@ -8880,6 +8880,23 @@ def _dream_lock(key: str) -> threading.Lock:
         return lock
 
 
+# Queue aliases (including an explicit ID for the default graph) can open
+# the same physical graph. Serialize and keep retry history by that identity.
+_DREAM_RETRIES: dict[str, tuple[dict, dict, dict]] = {}
+
+
+@contextlib.contextmanager
+def _dream_scope(sdk, queue_key: str):
+    resolve = getattr(sdk, "_resolved_graph_name", None)
+    key = _dream_key(queue_key.partition("::")[0], resolve()) if resolve else queue_key
+    with _dream_lock(key):
+        if hasattr(sdk, "_retry_attempts"):
+            state = _DREAM_RETRIES.setdefault(
+                key, (sdk._retry_attempts, sdk._retry_backoff_until, sdk._stale_unresolved))
+            sdk._retry_attempts, sdk._retry_backoff_until, sdk._stale_unresolved = state
+        yield
+
+
 def _enqueue_dream(org_id: str, dirty_roots: list[str],
                    *, graph_namespace: str | None = None,
                    record_tenant: tuple[str, str] | None = None,
@@ -9925,7 +9942,7 @@ async def _dream_recovery_sweep_pass() -> dict:
             return sdk
 
         def _drain(sdk, _key=key):
-            with _dream_lock(_key):
+            with _dream_scope(sdk, _key):
                 sdk._hydrate_dirty_roots()
                 if not sdk._dirty_roots:
                     return {"mode": "stale-first", "converged": True,
@@ -10179,7 +10196,7 @@ async def _dream_worker(org_id: str, key: str | None = None) -> None:
             # graph against a concurrent manual /v1/dream (see `_dream_lock`).
             # `_run_dream_on_pool` owns the SDK's close, so a cancelled request
             # cannot tear the connection down under a live pass.
-            with _dream_lock(key):
+            with _dream_scope(sdk, key):
                 # Batch mark once (P3, #85) — one reverse-BFS pair, not N.
                 sdk._mark_dirty(roots)
                 # Epic 903-C8 (#1246): explicit mode routing — a write-burst
@@ -25380,7 +25397,7 @@ async def dream(
         # `_DREAM_EXECUTOR`), serialized per graph against the write-triggered
         # `_dream_worker` drain (`_dream_lock`). `_run_dream_on_pool` owns the
         # SDK's close.
-        with _dream_lock(_dk):
+        with _dream_scope(sdk, _dk):
             if mode is not None:
                 result = sdk._dream(mode=mode, budget=budget)
             elif full:
@@ -35480,7 +35497,7 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
                               if org.get("graph_id") else None))
 
             def _capture_ep_pass() -> None:
-                with _dream_lock(_dk):
+                with _dream_scope(sdk, _dk):
                     _apply_capture_ingest_ep(
                         sdk, ep_ids,
                         promotion_ids=_capture_minted_ids(extracted),

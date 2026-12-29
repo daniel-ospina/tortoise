@@ -374,7 +374,7 @@ def test_recovery_sweep_runs_stale_first_and_clears_persisted_roots(
     orig_dream = sdk_mod.TortoiseSDK._dream
 
     def _spy_dream(self, *a, **kw):
-        assert ha._dream_lock("t1").locked()
+        assert ha._dream_lock(ha._dream_key("t1", self._resolved_graph_name())).locked()
         modes.append(kw.get("mode"))
         started.set()
         assert release.wait(10)
@@ -524,3 +524,99 @@ def test_hosted_lifespan_runs_and_stops_recovery(db_path, monkeypatch):
 
     with patched_tortoise_sdk(db_path):
         asyncio.run(exercise())
+
+
+def test_default_graph_recovery_serializes_with_explicit_mcp_write(monkeypatch):
+    from tortoise import mcp_auth
+
+    entered, release, opened, concurrent = (threading.Event() for _ in range(4))
+    modes = []
+
+    class Worker:
+        def _resolved_graph_name(self):
+            return "org_o"
+
+        def _hydrate_dirty_roots(self):
+            self._dirty_roots = {"r"}
+
+        def _bind_record_tenant(self, *args):
+            pass
+
+        def _mark_dirty(self, roots):
+            pass
+
+        def _dream(self, mode, **kwargs):
+            modes.append(mode)
+            if mode == "stale-first":
+                entered.set()
+                assert release.wait(10)
+            elif not release.is_set():
+                concurrent.set()
+            return {"converged": True}
+
+        def close(self):
+            pass
+
+    def make(**kwargs):
+        if entered.is_set():
+            opened.set()
+        return Worker()
+
+    async def noop(*a, **kw):
+        pass
+
+    monkeypatch.setattr(ha, "_dream_recovery_targets", lambda: [
+        {"org_id": "o", "graph_name": "org_o", "graph_id": "default"}])
+    monkeypatch.setattr(ha, "_make_sdk", make)
+    monkeypatch.setattr(ha, "_precompute_why_blocks", lambda *a: None)
+    monkeypatch.setattr(ha, "_dispatch_webhooks", noop)
+
+    async def overlap():
+        mcp_auth._current_org_id.set("o")
+        mcp_auth._current_graph_namespace.set("org_o")
+        mcp_auth._current_graph_id.set("explicit-default")
+        first = asyncio.create_task(ha._dream_recovery_sweep_pass())
+        try:
+            assert await asyncio.to_thread(entered.wait, 4)
+            assert ha._hosted_write_refresh_fallback(Worker(), ["r"])
+            assert await asyncio.to_thread(opened.wait, 4)
+            assert not await asyncio.to_thread(concurrent.wait, 0.2)
+        finally:
+            release.set()
+            await first
+            await asyncio.gather(*list(ha._DREAM_TASKS.values()))
+        assert modes == ["stale-first", "local"]
+
+    asyncio.run(overlap())
+
+
+def test_recovery_retry_cap_survives_disposable_sdks(db_path, monkeypatch):
+    monkeypatch.setattr(ha, "_DREAM_RETRIES", {})
+    sdk = TortoiseSDK(db_path)
+    roots = set(_chain(sdk))
+    sdk.close()
+    seen = []
+    monkeypatch.setattr(ha, "_dream_recovery_targets", lambda: [
+        {"org_id": "retry-org", "graph_name": "retry-graph", "graph_id": "default"}])
+    monkeypatch.setattr(ha, "_make_sdk", lambda **kw: TortoiseSDK(db_path))
+    monkeypatch.setattr(ha, "_precompute_why_blocks", lambda *a: None)
+
+    def fail(self, **kw):
+        if seen:
+            assert set(self._retry_backoff_until) == roots
+        self._retry_clock = lambda: len(seen) * 100.0
+        self._register_failed_attempt(set(self._dirty_roots), run_ep=self._ep_epoch())
+        seen.append((dict(self._retry_attempts), set(self._stale_unresolved)))
+        return {"converged": False}
+
+    monkeypatch.setattr(TortoiseSDK, "_dream", fail)
+    for _ in range(5):
+        asyncio.run(ha._dream_recovery_sweep_pass())
+    # The cap permits three retries after the initial failure.
+    assert seen[:-1] == [(dict.fromkeys(roots, n), set()) for n in (1, 2, 3)]
+    assert seen[-1] == ({}, roots)
+    fresh = TortoiseSDK(db_path)
+    try:
+        assert not fresh._hydrate_dirty_roots()
+    finally:
+        fresh.close()
