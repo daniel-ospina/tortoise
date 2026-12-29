@@ -895,7 +895,18 @@ def _is_indicator_reading(norm: str, index: RawSourceIndex) -> bool:
 
     for match in re.finditer(rf"(?<!\w){_QUANTITY}\s*{_RATE_UNIT}(?!\w)", norm):
         prefix = norm[: match.start()].strip()
-        if any(c.isalpha() for c in prefix) and not re.search(rf"{_COMPARISON}$", prefix):
+        suffix = norm[match.end() :].strip()
+        if (
+            any(c.isalpha() for c in prefix)
+            and not re.search(rf"{_COMPARISON}$", prefix)
+            and (
+                not suffix
+                or re.match(
+                    r"^(?:in|on|during|since|after|before|yesterday|today|this|last)\b",
+                    suffix,
+                )
+            )
+        ):
             return True
 
     duration = _TRAILING_DURATION.search(norm)
