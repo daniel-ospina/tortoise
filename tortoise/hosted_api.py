@@ -45954,9 +45954,9 @@ async def _meter_document_upload(
     request: Request, org: dict, org_id: str, real_id: str,
     filename: str, result: dict,
 ) -> None:
-    from tortoise.security import redact_secrets
+    from tortoise.sdk import _redact_payload_text
 
-    scrubbed_filename, _ = redact_secrets(str(filename or ""))
+    scrubbed_filename, _ = _redact_payload_text(str(filename or ""))
     created_points = int((result or {}).get("points") or 0)
     try:
         await _async_record_write_op(org, nodes_written=created_points)

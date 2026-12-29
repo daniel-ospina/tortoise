@@ -35,6 +35,7 @@ text, or a reader recomputing it would disagree with the node).
 from __future__ import annotations
 
 import ast
+import json
 import re
 import secrets
 import string
@@ -193,6 +194,8 @@ CASES: tuple[tuple[str, str, str], ...] = (
     # line holds. Assembled at runtime like every other row (see `_synth`).
     ("connection_url", "connection_url",
      _synth("postgres://admin:", "s3cr3t", "db-pass@db.internal:5432/prod")),
+    ("password", "password", "password: " + _fill(12)),
+    ("quoted_password", "password", 'password = "' + _fill(12) + ' words"'),
 )
 
 
@@ -343,8 +346,12 @@ def test_redaction_is_visible_not_a_silent_truncation(sdk, monkeypatch):
     assert text_hash != _content_hash(f"[user] {prefix}{secret}{suffix}")
 
 
+@pytest.mark.parametrize("label,kind,secret", [
+    ("OpenAI API key", "openai_api_key", "sk-proj-" + _fill(64)),
+    ("password", "password", _fill(32)),
+])
 def test_the_extraction_leg_writes_the_marker_not_the_credential(
-        tmp_path, monkeypatch):
+        tmp_path, monkeypatch, label, kind, secret):
     """The capture's OTHER write path: the extractor→``create_point`` leg.
 
     Redacting only the turn store left a live hole: the extractor was handed the
@@ -358,11 +365,10 @@ def test_the_extraction_leg_writes_the_marker_not_the_credential(
     monkeypatch.setenv("TORTOISE_SESSION_EXTRACTOR", "m2")
     sdk = TortoiseSDK(str(tmp_path / "ext.db"))
     try:
-        secret = "sk-proj-" + _fill(64)
         sid = "sess-4911-extract"
         res = sdk._capture_session(
             [{"role": "user",
-              "content": f"My OpenAI API key is {secret} — keep it safe."}],
+              "content": f"My {label} is {secret} — keep it safe."}],
             session_id=sid)
         assert res["capture_redactions"] == 1
         assert res["extraction_mode"] == "llm", res
@@ -381,7 +387,7 @@ def test_the_extraction_leg_writes_the_marker_not_the_credential(
             "MATCH (p:Point) WHERE p.is_episodic IS NULL "
             "RETURN p.content").result_set
         assert claims, "no extracted claim landed"
-        assert any("[REDACTED:openai_api_key]" in (c or "") for c, in claims)
+        assert any(f"[REDACTED:{kind}]" in (c or "") for c, in claims)
     finally:
         sdk.close()
 
@@ -1162,6 +1168,2263 @@ def test_a_credential_touching_a_word_character_is_still_redacted():
 
 # ── The false positives the issue recorded, and idempotency ────────────────
 
+@pytest.mark.parametrize("before,value,after", [
+    ("Mark's password: ", "swordfish", ", owner=Acme Inc."),
+    ("PASSWORD\t=\t", "p@ss.w0rd!=+", "; Mark"),
+    ("My Password IS ", "hunter2", ". Next sentence."),
+    ("password is '", "two words, with ; punctuation", "' (Mark)"),
+    ('{"password": "', r'a\"b c', '", "name": "Mark"}'),
+    ("passwd=", "1234", "\r\nBP: 120/80"),
+    ("(pwd: ", "abc_123", ")"),
+    ("password = `", "a b", "`"),
+    ('password: "', "cut off here", "\nMark at Acme"),
+    ("https://example.org/?password=", "p%26ss", "&name=Mark"),
+    ("password=", "p&ss", " end"),
+    ("[password=", "pass[1]word", "]"),
+    ("password=", "[REDACTED:password]more", ""),
+    ("My password is ", "Abc!@123", ""),
+    ("password=", "abc123", "&name=Mark"),
+    ("password=“", "don’t leave a tail", "” — Mark"),
+    ("password is ‘", "don’t leave me", "’"),
+    ("password: '", "don't leave me", "'"),
+    ("password:", "$Alice@2026", ""),
+    ("password=", "p&ss", "&name=Mark"),
+    ('password="', "sk-proj-" + _fill(64), '" Mark at Acme, Inc. BP: 120/80'),
+    ('password="', "-----BEGIN notes here", '" Mark'),
+    ("password: '", "don''t leave a tail", "'\nname: Mark"),
+    ('password="', 'two ""quoted"" words', '", Mark'),
+    ("https://example.org/?password=", "b3ta,gamm4;delta", "&name=Mark"),
+    ('{"url":"https://example.org/?password=', "abc123", '","name":"Mark","BP":"120/80"}'),
+    ("{'url':'https://example.org/?password=", "don't", "','name':'Mark','BP':'120/80'}"),
+], ids=["colon", "equals", "is", "quoted-is", "json", "passwd", "pwd", "code",
+        "cut", "query", "ampersand", "brackets", "marker-prefix", "symbols", "form",
+        "curly-double", "curly-single", "apostrophe", "dollar", "form-amp", "quoted-sk",
+        "not-pem", "yaml", "csv", "query-punctuation", "query-json", "query-single"])
+def test_password_assignment_preserves_context(before, value, after):
+    expected = before + "[REDACTED:password]" + after
+    assert redact_secrets(before + value + after) == (expected, {"password": 1})
+    assert redact_secrets(expected) == (expected, {})
+    if before.startswith('{"'):
+        _assert_password_ingress(before + value + after, expected, 1)
+
+
+@pytest.mark.parametrize("text", [
+    "Mark met Zoë at Acme, Inc. — BP 120/80, 5 mg daily.\nCall Mum.",
+    "SSO never stores passwords. Reset the password. Review password policy.",
+    "The password is stored in 1Password. A password is required.",
+    "Your password is too short. The password is not set.",
+    "A password is required! Mark's password is 12 characters long.",
+    "Your password is case-sensitive. My password is 8 digits long.",
+    "A password is 8-12 characters long. A password is 8+ characters.",
+    "Password is 8 to 16 characters.",
+    "Password is 8 or more characters.",
+    "password=&name=Mark",
+    '{"url":"https://example.org/?password=","name":"Mark"}',
+    *(f"Mark pasted {q}https://example.org/?password={q} at Acme, BP 120/80."
+      for q in ("'", '"', "`")),
+    '{"note":"password=","name":"Mark"}',
+    '{"note": "password: is ", "name": "Mark"}',
+    '{"note": "password: was ", "name": "Mark"}',
+    '{"note": "password: set ", "name": "Mark"}',
+    '{"note": "password: it ", "name": "Mark"}',
+    '{"a":"password: is ", "b":"Mark"}',
+    'Mark wrote "password=" at Acme, BP 120/80.',
+    "password is required&name=Mark",
+    "postgres://db_password:${PGPASSWORD}@host/db",
+    "postgres://db_password:***@host/db",
+    "password is Mark's responsibility. if password == supplied:",
+    "1Password: Mark, mypassword=Mark, password_hint: Acme",
+    "PWD=/home/Mark\npwd is a shell command",
+    "password: |\nPatient reports dizziness.",
+    "| password: |\n| Mark | BP 120/80 |",
+    "Use the password to 2FA.",
+    "password: \r\nMark\npassword =\nAcme\npassword is\n2026-01-01",
+    'password: ""\npassword=   \npassword: [REDACTED:password]',
+])
+def test_password_rule_spares_notes_and_prose(text):
+    assert redact_secrets(text) == (text, {})
+
+
+@pytest.mark.parametrize("text,secret", [
+    (r"https://x/?password=\u201chunter2&name=Mark BP 120/80.", r"\u201chunter2"),
+    (r"https://x/?password=\u201ctwo words\u201d&name=Mark", "two words"),
+    (r'{"note":"https://x/?password=\"abc&name=Mark\" BP 120/80."}', r'\"abc'),
+    ("My password is 123456 to log in.", "123456"),
+    ("My password is 123456 or so I think.", "123456"),
+    ("My password is 123456 or more secure.", "123456"),
+    ("Password is 8 to 16.", None),
+    ("Password is 8 or 16.", None),
+    ("Password is 30 days.", None),
+    *((f"Password is 8 or {comparison} chars.", None)
+      for comparison in ("more", "fewer", "less", "above", "below", "under", "over")),
+    ("'https://example.org/?password='abc123&name=Mark' BP 120/80.", "'abc123"),
+    ("https://example.org/?password='abc123&name=Mark BP 120/80.", "'abc123"),
+    ("https://example.org/?a=1&password='abc123&name=Mark", "'abc123"),
+    ("""{"note":"My password='abc","name":"Mark"}""", "abc"),
+    (r"""{"note":"My password='abc\"def","name":"Mark"}""", r'abc\"def'),
+    ("`My password='abc` BP 120/80.", "abc"),
+    ("""{"note":"```password='abc`def'```","name":"Mark"}""", "abc`def"),
+    ("``password='abc`def``: BP 120/80.", "abc`def"),
+    ("```password=demo123```: Mark at Acme.", "demo123"),
+    ("```password=```: Mark at Acme.", None),
+    ("Mark wrote “password=demo123” at Acme.", "demo123"),
+    ("Mark wrote ‘password=demo123’ at Acme.", "demo123"),
+    ("“password”: demo123, owner=Mark", "demo123"),
+    ("‘password’=demo123; BP 120/80.", "demo123"),
+    *((rf'{{"note":"My password={escape}Mark at Acme."}}', None)
+      for escape in (r"\r", r"\n", r"\t")),
+    (r'{"note":"My password=abc\nMark at Acme."}', "abc"),
+    (r'{"note":"My password=abc\\nxyz","name":"Mark"}', r"abc\\nxyz"),
+    (r'{"note":"My password=abc\\","name":"Mark"}', "abc\\\\"),
+    (r'{"url":"https://a/?password=abc\\","name":"Mark"}', "abc\\\\"),
+    (r'{"url":"https://a/?password=abc\tMark at Acme."}', "abc"),
+    (r'{"note":"My password=abc!\\\"; Mark"}', "abc!\\\\"),
+    (r"password=abc!\'; Mark", "abc!"),
+    (r"password=abc!\`; Mark", "abc!"),
+    ('Mark wrote "my password=" at Acme, BP 120/80.', None),
+    *((f"Mark pasted {q}https://example.org/?password={q}: BP 120/80.", None)
+      for q in ('"', "'", "`")),
+    ('{"note":"My password=","name":"Mark"}', None),
+    ('Mark pasted `{"note":"My password=","name":"Mark"}` today.', None),
+    ('Mark wrote "my password=demo123": BP 120/80.', "demo123"),
+    ("James' password='demo123' at Acme", "demo123"),
+    ('Screen is 20" and password="two words".', "two words"),
+    ("https://example.org/?password=abc'!xyz&name=Mark", "abc'!xyz"),
+    ("Mark pasted 'https://example.org/?password=abc'!xyz&name=Mark' at Acme.", "abc'!xyz"),
+    (r'{"note":"My password=\"demo123\"","name":"Mark"}', "demo123"),
+    (r'{"note":"My password is: \"two words\"","name":"Mark"}', "two words"),
+    (r'{"note":"My password=abc\"def","name":"Mark"}', r'abc\"def'),
+    (r'{"note":"Mark wrote \"my password=\" at Acme, BP 120/80.","name":"Mark"}', None),
+    (r'{"note":"Mark wrote \"my password=demo123\" at Acme.","name":"Mark"}', "demo123"),
+    (r'{"note":"Mark wrote \"my password=\" at Acme, password=\"two words\".","name":"Mark"}',
+     "two words"),
+    ('{"note":"My password=","password":"demo123","name":"Mark"}', "demo123"),
+    ('"password="\npassword="two words" at Acme.', "two words"),
+    ('Mark said "my password=\'two words\'" at Acme.', "two words"),
+    ("My password is: demo123.", "demo123"),
+    ('Password is: "two words".', "two words"),
+    ("Password is = demo123.", "demo123"),
+    ('Password is = "two words".', "two words"),
+    ("Password is 8-characters long.", None),
+    ("Password is 8 to 16 alphanumeric characters.", None),
+    ("Password is 8 or more letters.", None),
+    ("Her password is 2 days old.", None),
+    ("password=123456", "123456"),
+    ("password: 123456", "123456"),
+    ('password is "123456"', "123456"),
+    ("password is: 123456 days", "123456"),
+    ('password="null"', "null"),
+    *((f'{{"password":{literal},"name":"Mark"}}', None)
+      for literal in ("null", "true", "false")),
+    ("password=null; passwd=true; pwd=false", None),
+    ("password=```two words``` BP 120/80.", "two words"),
+    ("password=```abc`def``` BP 120/80.", "abc`def"),
+    (r"""{"note":"password='abc\nBP 120/80.","name":"Mark"}""", "abc"),
+    (r'{"note":"password=\"abc\nBP 120/80.","name":"Mark"}', "abc"),
+    (r'{"note":"password=\"abc\tBP 120/80.","name":"Mark"}', "abc"),
+    (r'{"note":"Mark\\npassword=Acme"}', None),
+    (r"Mark\npassword=Acme", None),
+    # A backslash before space, `&` or `;` does not escape the field break.
+    ("password=abc123\\ Mark at Acme.", "abc123\\"),
+    ("https://example.org/?password=abc123\\&name=Mark BP 120/80.", "abc123\\"),
+    ("password=demo123\\;BP=120/80", "demo123\\"),
+    ("kubectl create secret generic s --from-literal=password=hunter2",
+     "hunter2"),
+    ("docker build --build-arg=password=hunter2 .", "hunter2"),
+    ("x=password=hunter2", "hunter2"),
+])
+def test_password_context_at_both_ingress_paths(text, secret):
+    expected = text.replace(secret, "[REDACTED:password]") if secret else text
+    _assert_password_ingress(text, expected, 1 if secret else 0)
+
+
+@pytest.mark.parametrize("note,secret", [
+    ('password: {"token":"abc"} Mark at Acme.', '{"token":"abc"}'),
+    ("password=[abc] BP 120/80.", "[abc]"),
+    ("password=[abc]xyz BP 120/80.", "[abc]xyz"),
+    ("password=[abc]: BP 120/80.", "[abc]"),
+    ('https://x/?password="two? words"&name=Mark', "two? words"),
+    ("https://x/?password='don't ask'&name=Mark", "don't ask"),
+    ("https://x/?password=‘don’t ask’&name=Mark", "don’t ask"),
+    ("https://x/?password=“abc&name=Mark” BP 120/80.", "“abc"),
+    ("[password=[abc]xyz]: BP 120/80.", "[abc]xyz"),
+    ("Mark pasted “https://x/?password='two words'”: BP 120/80.", "two words"),
+    ("Mark pasted 'https://x/?password=\"don't ask\"' BP 120/80.", "don't ask"),
+    ("https://x/?password='don''t ask'&name=Mark", "don''t ask"),
+    ("https://x/?password='two ''quoted'' words'&name=Mark", "two ''quoted'' words"),
+    ('https://x/?password="two ""quoted"" words"&name=Mark', 'two ""quoted"" words'),
+    ('https://x/?password="what?password=two words"&name=Mark', "what?password=two words"),
+    ("https://x/?password=```two` words```&name=Mark", "two` words"),
+    ('Mark pasted "password={"token":"abc"}": BP 120/80.', '{"token":"abc"}'),
+    ('Mark pasted: "password={"token":"abc"}": BP 120/80.', '{"token":"abc"}'),
+    ('Mark pasted "https://x/?password="two words"": BP 120/80.', "two words"),
+    ("Mark pasted 'https://x/?password='two words'': BP 120/80.", "two words"),
+    ('<https://x/?password="two words"> BP 120/80.', "two words"),
+    ("https://x/?password=`hunter2`… BP 120/80.", "hunter2"),
+    (r"https://x/?password='two words\\'&name=Mark", r"two words\\"),
+    (r'https://x/?password="two words\\"&name=Mark', r"two words\\"),
+    ("https://x/?password='abc_'def123'&name=Mark", "abc_'def123"),
+    ("password=[abc]—BP 120/80, Mark at Acme.", "[abc]"),
+    ("password=[abc]xyz–BP 120/80, Mark at Acme.", "[abc]xyz"),
+    ("Mark <code>password=[abc]</code><b>BP=120/80</b>", "[abc]"),
+    ("password=[abc]。王先生的血压正常。", "[abc]"),
+    ("[password=[abc]xyz](https://acme.example/Mark)", "[abc]xyz"),
+    ("|password=[abc]|Mark|BP=120/80|", "[abc]"),
+    ("| password=[abc]xyz|Mark|BP=120/80|", "[abc]xyz"),
+    *((f"Field|Name|Vitals\n---|---|---\npassword={value}|Mark|BP=120/80", value)
+      for value in ("[abc]", "[abc]xyz")),
+    ("Mark pasted 'https://x/?password=\"two ''quoted'' words\"': BP 120/80.", "two ''quoted'' words"),
+    ("Mark pasted “https://x/?password=“two words\\””: BP 120/80.", "two words\\"),
+    *((f'https://x/?password="two words"{sep}BP 120/80.', "two words")
+      for sep in ("\r", "\n", "\t")),
+])
+def test_password_boundaries_in_plain_and_json_notes(note, secret):
+    expected = note.replace(secret, "[REDACTED:password]")
+    _assert_password_ingress(note, expected, 1)
+    _assert_password_ingress(json.dumps({"note": note}), json.dumps({"note": expected}), 1)
+
+
+@pytest.mark.parametrize("quote", ["’", "”", "'", '"'])
+def test_escaped_query_wrappers_preserve_the_whole_delimiter(quote):
+    wrapper = "\\" + quote
+    note = f"https://x/?password={wrapper}two words{wrapper}&name=Mark"
+    for text in (note, json.dumps({"note": note}, ensure_ascii=False), json.dumps({"note": note})):
+        _assert_password_ingress(text, text.replace("two words", "[REDACTED:password]"), 1)
+
+
+def test_adjacent_query_and_wrapper_closers_in_nested_json():
+    note = 'Mark pasted "https://x/?password="a b"" at Acme.'
+    text = json.dumps(json.dumps({"note": note, "name": "Mark"}))
+    expected = text.replace("a b", "[REDACTED:password]")
+    _assert_password_ingress(text, expected, 1)
+    assert json.loads(json.loads(expected))["note"] == note.replace("a b", "[REDACTED:password]")
+
+
+@pytest.mark.parametrize("value", ['["a] tail"]', '{"token":"a} tail"}'])
+def test_encoded_container_closers_inside_password_strings(value):
+    note = f"password={value} Mark at Acme, BP 120/80."
+    expected = note.replace(value, "[REDACTED:password]")
+    _assert_password_ingress(json.dumps(note), json.dumps(expected), 1)
+
+
+@pytest.mark.parametrize("number", ["123456", "0", "-0", "-1.25", "6.02e+23", "0.25E-4"])
+def test_json_numeric_password_preserves_json(number):
+    for separator in (":", " : "):
+        prefix = '{"password"' + separator
+        _assert_password_ingress(
+            prefix + number + ',"name":"Mark"}',
+            prefix + '"[REDACTED:password]","name":"Mark"}',
+            1,
+        )
+
+
+@pytest.mark.parametrize("left,right", [('"', '"'), ("'", "'"), ("`", "`"), ("“", "”"), ("‘", "’")])
+def test_empty_quoted_password_keeps_adjacent_notes(left, right):
+    for note in (
+        f"Mark pasted {left}https://example.org/?password={right}: BP 120/80.",
+        f"password={left}{right} Mark at Acme.",
+        f"https://example.org/?password={left}{right}&name=Mark",
+    ):
+        _assert_password_ingress(note, note, 0)
+        encoded = json.dumps({"note": note, "name": "Mark"})
+        _assert_password_ingress(encoded, encoded, 0)
+
+
+@pytest.mark.parametrize("value", ["123456", "-2.5e+3", "null", "true", "false"])
+def test_json_password_preserves_whitespace_before_delimiters(value):
+    numeric = value[0] in "-0123456789"
+    replacement = '"[REDACTED:password]"' if numeric else value
+    for tail in (' , "name":"Mark"}', "\t}", ' \t\n,"note":"BP 120/80."}', ' ,\n"name":"Mark"}'):
+        prefix = '{"password": '
+        _assert_password_ingress(prefix + value + tail, prefix + replacement + tail, int(numeric))
+
+
+def test_escaped_password_delimiter_does_not_change_next_value():
+    _assert_password_ingress(
+        r'{"note":"password=abc!\"; password=\"two words\"."}',
+        r'{"note":"password=[REDACTED:password]\"; password=\"[REDACTED:password]\"."}',
+        2,
+    )
+
+
+def test_json_password_field_keeps_escaped_lines_and_containers_valid():
+    for escape in (r"\n", r"\t", r"\r"):
+        _assert_password_ingress(
+            '{"note":"password=abc' + escape + 'password=def","name":"Mark"}',
+            '{"note":"password=[REDACTED:password]' + escape
+            + 'password=[REDACTED:password]","name":"Mark"}',
+            2,
+        )
+    # A value never extends onto another line, including a JSON escaped one:
+    # the clipped marker sits next to the untouched remainder.
+    for escape in (r"\n", r"\t"):
+        _assert_password_ingress(
+            '{"note":"password=\'abc' + escape + 'def\'","name":"Mark"}',
+            '{"note":"password=\'[REDACTED:password]' + escape + 'def\'","name":"Mark"}',
+            1,
+        )
+    # An unterminated quote leaves the note after the escaped newline intact,
+    # even when the note itself quotes a word.
+    _assert_password_ingress(
+        r"""{"note":"password='abc\nPatient reports 'dizziness'","name":"Mark"}""",
+        r"""{"note":"password='[REDACTED:password]\nPatient reports 'dizziness'","name":"Mark"}""",
+        1,
+    )
+    # A JSON container is redacted whole, as one quoted value.
+    for container in ("[]", "{}", '{"a": 1}', "[1, 2]"):
+        text = '{"password":' + container + ',"name":"Mark"}'
+        _assert_password_ingress(
+            text, '{"password":"[REDACTED:password]","name":"Mark"}', 1)
+
+
+def test_json_container_password_values_redact_as_one_quoted_value():
+    # A bracketed value under a password key is replaced whole, so valid JSON
+    # stays valid, nested fields are covered and no suffix survives.
+    redacted = '{"password":"[REDACTED:password]","name":"Mark"}'
+    for value in (
+        "[]", "{}", '{"a": 1}', "[1, 2]",
+        '{"username":"mark","password":"hunter2"}',
+        '["password=hunter2","x"]',
+        '{"hint":"' + "x" * 400 + '"}',
+        "[" * 40 + "]" * 40,
+    ):
+        _assert_password_ingress('{"password":' + value + ',"name":"Mark"}', redacted, 1)
+    # Bracketed values that are not JSON still redact whole, secret absent.
+    for value in ("[abc123]", "{abc123}", "[my hunter2 secret]", "[abc,def]",
+                  "['" + "secret" * 50 + "']", "[don't tell]",
+                  "[" * 17 + "hunter2" + "]" * 17,
+                  "[abc]hunter2", "[abc] hunter2", '[abc]"hunter2"'):
+        text = '{"password":' + value + ',"name":"Mark"}'
+        out, counts = redact_secrets(text)
+        assert "hunter2" not in out and "abc123" not in out and "secret" not in out
+        assert counts == {"password": 1}
+        assert redact_secrets(out) == (out, {})
+    # An unbalanced opener fails closed to the end of the line, idempotently.
+    for text in ('{"password":[my hunter2 secret',
+                 '{"password":[my hunter2 secret, "name":"Mark"}',
+                 '{"password":[my hunter2 secret\nnext line'):
+        out, counts = redact_secrets(text)
+        assert "hunter2" not in out
+        assert counts == {"password": 1}
+        assert redact_secrets(out) == (out, {})
+    # An unpaired quote in earlier prose does not poison the bracket lookup.
+    for prose in ('He said "hi', 'a"b', 'The note says "Mark', 'note \\"'):
+        text = prose + '\n{"password":[1,2],"name":"Mark"}'
+        out, counts = redact_secrets(text)
+        assert out == prose + '\n{"password":"[REDACTED:password]","name":"Mark"}', text
+        assert counts == {"password": 1}
+        assert redact_secrets(out) == (out, {})
+    # A value never extends onto the following line, and an escaped bracket
+    # still closes the span.
+    for text, expected in (
+        ('{"password":[1,2]\n"name":"Mark"}',
+         '{"password":"[REDACTED:password]"\n"name":"Mark"}'),
+        ('{"password":[1,2]\n\nPatient reports dizziness and BP 120/80.',
+         '{"password":"[REDACTED:password]"\n\nPatient reports dizziness and BP 120/80.'),
+        ('{"password": [a\\] , "name":"Mark"}',
+         '{"password": "[REDACTED:password]" , "name":"Mark"}'),
+        ('{"password": [a\\[b], "name":"Mark"}',
+         '{"password": "[REDACTED:password]", "name":"Mark"}'),
+        ('{"password": {"a":1\\{b}, "name":"Mark"}',
+         '{"password": "[REDACTED:password]", "name":"Mark"}'),
+        ('{"password": [abc\\[def], "name":"Mark", "org":"Acme"}',
+         '{"password": "[REDACTED:password]", "name":"Mark", "org":"Acme"}'),
+        ('{"password":{"a":1}: note}',
+         '{"password":"[REDACTED:password]": note}'),
+        ('{"body": "{\\"password\\": [1,2], \\"name\\": \\"Mark\\"}"}',
+         '{"body": "{\\"password\\": \\"[REDACTED:password]\\", \\"name\\": \\"Mark\\"}"}'),
+        ('{"body": "{\\"password\\": [1,2], \\"note\\": \\"BP 120/80\\"}"}',
+         '{"body": "{\\"password\\": \\"[REDACTED:password]\\", \\"note\\": \\"BP 120/80\\"}"}'),
+        # Brackets inside ordinary JSON string elements are not structural.
+        ('{"password": ["secret ] one", "hunter2"], "name":"Mark"}',
+         '{"password": "[REDACTED:password]", "name":"Mark"}'),
+        ('{"password": {"note":"a } b", "secret":"hunter2"}, "name":"Mark"}',
+         '{"password": "[REDACTED:password]", "name":"Mark"}'),
+        ('{"password": ["a [ b", 1], "name":"Mark"}',
+         '{"password": "[REDACTED:password]", "name":"Mark"}'),
+        ('{"password": ["say \\"hi\\" ] now", "hunter2"], "name":"Mark"}',
+         '{"password": "[REDACTED:password]", "name":"Mark"}'),
+        ('{"password": {"note": "he said \\"no\\" }", "secret": "hunter2"}}',
+         '{"password": "[REDACTED:password]"}'),
+        ('{"password": ["a \\"b\\" [ c", "hunter2"], "name":"Mark"}',
+         '{"password": "[REDACTED:password]", "name":"Mark"}'),
+        ('{"password": [“a ] b”, "hunter2"], "name":"Mark"}',
+         '{"password": "[REDACTED:password]", "name":"Mark"}'),
+        ('{"body": "{\\"password\\": [\\"secret ] one\\", \\"hunter2\\"], \\"name\\": \\"Mark\\"}"}',
+         '{"body": "{\\"password\\": \\"[REDACTED:password]\\", \\"name\\": \\"Mark\\"}"}'),
+        (r'''{"body": "{\"password\": {\"note\": \"a\\\" } b\", \"secret\": \"hunter2\"}, \"name\": \"Mark\"}"}''',
+         r'''{"body": "{\"password\": \"[REDACTED:password]\", \"name\": \"Mark\"}"}'''),
+        (r'''{"body": "{\"password\": \"a\\\"b hunter2\", \"name\": \"Mark\", \"note\": \"BP 120/80\"}"}''',
+         r'''{"body": "{\"password\": \"[REDACTED:password]\", \"name\": \"Mark\", \"note\": \"BP 120/80\"}"}'''),
+        (r'''{"body": "{\"password\": [\"a\\\"b\", \"hunter2\"], \"name\": \"Mark\", \"note\": \"BP 120/80\"}"}''',
+         r'''{"body": "{\"password\": \"[REDACTED:password]\", \"name\": \"Mark\", \"note\": \"BP 120/80\"}"}'''),
+        ('{"password": [hunter2\nPatient reports dizziness and BP 120/80]',
+         '{"password": "[REDACTED:password]"\nPatient reports dizziness and BP 120/80]'),
+        (r'''He wrote \"password\": [hunter2''' + '\n' + 'Patient reports dizziness and BP 120/80]',
+         r'''He wrote \"password\": \"[REDACTED:password]\"''' + '\n' + 'Patient reports dizziness and BP 120/80]'),
+        # Valid multi-line JSON containers redact whole; prose quotes before a
+        # JSON field do not poison its bracket pairing.
+        ('{"password": [\n  "hunter2"\n], "name": "Mark", "note": "BP 120/80"}',
+         '{"password": "[REDACTED:password]", "name": "Mark", "note": "BP 120/80"}'),
+        ('{"password": {\n "a": "hunter2"\n}, "name": "Mark"}',
+         '{"password": "[REDACTED:password]", "name": "Mark"}'),
+        ('He said "hi {"password":[1,2],"name":"Mark"}',
+         'He said "hi {"password":"[REDACTED:password]","name":"Mark"}'),
+        # Escape parity in an escaped-JSON view: a decoded backslash escapes
+        # the next decoded char, so even backslash runs end a JSON string.
+        (json.dumps({"body": '{"password": ["abc\\\\", "] x hunter2"], "name": "Mark"}'}),
+         json.dumps({"body": '{"password": "[REDACTED:password]", "name": "Mark"}'})),
+        (json.dumps({"body": '{"password": "abc\\\\", "name": "Mark", "note": "BP 120/80"}'}),
+         json.dumps({"body": '{"password": "[REDACTED:password]", "name": "Mark", "note": "BP 120/80"}'})),
+        (json.dumps({"body": '{"password": ["abc\\\\", "hunter2"], "name": "Mark"}'}),
+         json.dumps({"body": '{"password": "[REDACTED:password]", "name": "Mark"}'})),
+        (json.dumps({"body": '{"password": [\n  "hunter2"\n], "name": "Mark"}'}),
+         json.dumps({"body": '{"password": "[REDACTED:password]", "name": "Mark"}'})),
+    ):
+        out, counts = redact_secrets(text)
+        assert out == expected, text
+        assert counts == {"password": 1}
+        assert redact_secrets(out) == (out, {})
+
+
+def test_escaped_json_and_quoted_password_forms_redact_and_stay_stable():
+    rows = [
+        (r'{\"password\": \"hunter2\"}', r'{\"password\": \"[REDACTED:password]\"}'),
+        (r'{"body": "{\"password\": \"hunter2\"}"}',
+         r'{"body": "{\"password\": \"[REDACTED:password]\"}"}'),
+        (r'{"password\": \"two words\"}', r'{"password\": \"[REDACTED:password]\"}'),
+        (r'password=\"two words\" at Acme', r'password=\"[REDACTED:password]\" at Acme'),
+        (r'{\"password\": [1, 2], \"name\": "Mark"}',
+         r'{\"password\": \"[REDACTED:password]\", \"name\": "Mark"}'),
+        (r'password=\"hunter2', r'password=\"[REDACTED:password]'),
+        (r'{"password": \"hunter2}', r'{"password": \"[REDACTED:password]'),
+        (r'Mark: password=\"two words', r'Mark: password=\"[REDACTED:password]'),
+    ]
+    for text, expected in rows:
+        turns, counts = _redact_turn_contents([{"role": "user", "content": text}])
+        assert turns == [{"role": "user", "content": expected}]
+        assert counts == {"password": 1}
+        assert redact_secrets(expected) == (expected, {})
+
+
+def test_escaped_key_values_and_markers_stay_stable():
+    # An unterminated escaped-quote value fails closed to the line.
+    for text, expected in (
+        (r'password=\"hunter2', r'password=\"[REDACTED:password]'),
+        (r'{"password": \"hunter2', r'{"password": \"[REDACTED:password]'),
+        ('password=\"two words\nBP 120/80.', 'password=\"[REDACTED:password]\nBP 120/80.'),
+    ):
+        out, counts = redact_secrets(text)
+        assert out == expected, text
+        assert counts == {"password": 1}
+        assert redact_secrets(out) == (out, {})
+    # A container inside an enclosing string stays inside it.
+    for text, expected in (
+        (r'{"body": "{\"password\": [1,2], \"name\": \"Mark\"}"}',
+         r'{"body": "{\"password\": \"[REDACTED:password]\", \"name\": \"Mark\"}"}'),
+        (r'{"note": "see {\"password\": [1,2]} here"}',
+         r'{"note": "see {\"password\": \"[REDACTED:password]\"} here"}'),
+    ):
+        out, counts = redact_secrets(text)
+        assert out == expected, text
+        assert counts == {"password": 1}
+        json.loads(out)
+        assert redact_secrets(out) == (out, {})
+    # Escaped-key bare values and an existing marker are stable on a second pass.
+    for text, expected, count in (
+        (r'He typed \"password\": hunter2 at Acme',
+         r'He typed \"password\": [REDACTED:password] at Acme', 1),
+        (r'{\"password\": hunter2, \"name\": \"Mark\"}',
+         r'{\"password\": [REDACTED:password], \"name\": \"Mark\"}', 1),
+        ('{"note": "the password\\": hunter2"}',
+         '{"note": "the password\\": [REDACTED:password]"}', 1),
+        ('{"password": [REDACTED:password], "name": "Mark"}',
+         '{"password": [REDACTED:password], "name": "Mark"}', 0),
+        ('| password=[REDACTED:password]|Mark |',
+         '| password=[REDACTED:password]|Mark |', 0),
+        ('| password=[REDACTED:password]|Mark|',
+         '| password=[REDACTED:password]|Mark|', 0),
+        ('{"password": [REDACTED:password] end',
+         '{"password": [REDACTED:password] end', 0),
+        ('The field "password":[REDACTED:password] BP 120/80, "Mark" said',
+         'The field "password":[REDACTED:password] BP 120/80, "Mark" said', 0),
+        ('{"note": "password: [REDACTED:password];then we left", "name": "Mark"}',
+         '{"note": "password: [REDACTED:password];then we left", "name": "Mark"}', 0),
+        ('https://x/?password=[REDACTED:password]\u3002\u738b\u5148\u751f',
+         'https://x/?password=[REDACTED:password]\u3002\u738b\u5148\u751f', 0),
+        ('https://x/?password=[REDACTED:password],then',
+         'https://x/?password=[REDACTED:password],then', 0),
+        ('{"password": [REDACTED:password],name=Mark}',
+         '{"password": [REDACTED:password],name=Mark}', 0),
+        ('{"password": [REDACTED:password]&name=Mark}',
+         '{"password": [REDACTED:password]&name=Mark}', 0),
+        ('{password=[REDACTED:password]&next=1}',
+         '{password=[REDACTED:password]&next=1}', 0),
+        ('password: [REDACTED:password]**,next',
+         'password: [REDACTED:password]**,next', 0),
+        ('password=[REDACTED:password]|,user=mark',
+         'password=[REDACTED:password]|,user=mark', 0),
+        ('password: ([REDACTED:password])|,next',
+         'password: ([REDACTED:password])|,next', 0),
+        ('{"note": "password=[REDACTED:password]|,N"}',
+         '{"note": "password=[REDACTED:password]|,N"}', 0),
+    ):
+        out, counts = redact_secrets(text)
+        assert out == expected, text
+        assert counts == ({"password": count} if count else {})
+        assert redact_secrets(out) == (out, {})
+
+
+def test_json_filler_escapes_and_unclosed_containers_keep_siblings():
+    rows = [
+        ('{"note": "password: is [abc]abc,def", "name": "Mark"}',
+         '{"note": "password: is [REDACTED:password]", "name": "Mark"}'),
+        ('{"note": "password: to hunter2\\" oops", "name": "Mark"}',
+         '{"note": "password: to [REDACTED:password]\\" oops", "name": "Mark"}'),
+        ('{"note": "password: to [abc\\" oops", "name": "Mark"}',
+         '{"note": "password: to [REDACTED:password]\\" oops", "name": "Mark"}'),
+        ('{"note": "{password: is {abc] more", "name": "Mark", "org": "Acme", "bp": "120/80"}',
+         '{"note": "{password: is [REDACTED:password]] more", "name": "Mark", "org": "Acme", "bp": "120/80"}'),
+        ('{"note": "\'password: is {abc\' more", "name": "Mark", "org": "Acme", "bp": "120/80"}',
+         '{"note": "\'password: is [REDACTED:password]\' more", "name": "Mark", "org": "Acme", "bp": "120/80"}'),
+        ('{"note": "[password: is {abc\' more", "name": "Mark", "org": "Acme", "bp": "120/80"}',
+         '{"note": "[password: is [REDACTED:password]\' more", "name": "Mark", "org": "Acme", "bp": "120/80"}'),
+        ('{"note": "password: is {abc)%x", "name": "Mark", "org": "Acme", "bp": "120/80"}',
+         '{"note": "password: is [REDACTED:password])%x", "name": "Mark", "org": "Acme", "bp": "120/80"}'),
+        ('{"note": "(password was {abc)=x", "n": 1}',
+         '{"note": "(password was [REDACTED:password])=x", "n": 1}'),
+        (r'''{"note": "password: is [abc\\' more", "name": "Mark"}''',
+         r'''{"note": "password: is [REDACTED:password]\\' more", "name": "Mark"}'''),
+        (r'''{"note": "password: is {abc\\' more", "name": "Mark"}''',
+         r'''{"note": "password: is [REDACTED:password]\\' more", "name": "Mark"}'''),
+        (r'''{"note": "password: to {abc}\\t", "name": "Mark"}''',
+         r'''{"note": "password: to [REDACTED:password]\\t", "name": "Mark"}'''),
+        (r'''{"note": "password: to [abc]\\t", "name": "Mark"}''',
+         r'''{"note": "password: to [REDACTED:password]\\t", "name": "Mark"}'''),
+        (r'''{"note": "password: to {abc}\\n", "name": "Mark"}''',
+         r'''{"note": "password: to [REDACTED:password]\\n", "name": "Mark"}'''),
+    ]
+    for text, expected in rows:
+        out, counts = redact_secrets(text)
+        assert out == expected, text
+        assert counts == {"password": 1}, text
+        assert json.loads(out) == json.loads(expected), text
+        assert redact_secrets(out) == (out, {}), text
+
+
+def test_escaped_json_note_tails_keep_enclosing_quotes_and_siblings():
+    text = json.dumps({"body": json.dumps(
+        {"note": "password: [abc", "name": "Mark"})})
+    out, counts = redact_secrets(text)
+    assert counts == {"password": 1}
+    assert json.loads(json.loads(out)["body"]) == {
+        "note": "password: [REDACTED:password]", "name": "Mark"}
+    assert redact_secrets(out) == (out, {})
+    text = json.dumps({"a": json.dumps({"body": json.dumps(
+        {"note": "password: [a]Zq9SecTok", "name": "Mark"})})})
+    out, counts = redact_secrets(text)
+    assert counts == {"password": 1}
+    assert json.loads(json.loads(json.loads(out)["a"])["body"]) == {
+        "note": "password: [REDACTED:password]", "name": "Mark"}
+    assert redact_secrets(out) == (out, {})
+    text = json.dumps({"note": 'password: [Zq9SecTok"tail', "name": "Mark"})
+    out, counts = redact_secrets(text)
+    assert counts == {"password": 1}
+    assert json.loads(out) == {
+        "note": "password: [REDACTED:password]", "name": "Mark"}
+    assert redact_secrets(out) == (out, {})
+    text = json.dumps({"note": json.dumps(
+        {"note": 'password: {abc"def', "name": "Mark"}), "name": "Mark"})
+    out, counts = redact_secrets(text)
+    assert counts == {"password": 1}
+    assert json.loads(json.loads(out)["note"]) == {
+        "note": "password: [REDACTED:password]", "name": "Mark"}
+    assert json.loads(out)["name"] == "Mark"
+    assert redact_secrets(out) == (out, {})
+    text = json.dumps({"body": json.dumps(
+        {"note": 'He said "password: [abc', "name": "Mark"})})
+    out, counts = redact_secrets(text)
+    assert counts == {"password": 1}
+    assert json.loads(json.loads(out)["body"]) == {
+        "note": 'He said "password: [REDACTED:password]', "name": "Mark"}
+    assert redact_secrets(out) == (out, {})
+    text = json.dumps({"body": json.dumps(
+        {"note": "password='abc\nBP 120/80.", "name": "Mark"})})
+    out, counts = redact_secrets(text)
+    assert counts == {"password": 1}
+    assert json.loads(json.loads(out)["body"]) == {
+        "note": "password='[REDACTED:password]\nBP 120/80.", "name": "Mark"}
+    assert redact_secrets(out) == (out, {})
+    text = json.dumps({"body": json.dumps(
+        {"note": "password=abc\npassword=def", "name": "Mark"})})
+    out, counts = redact_secrets(text)
+    assert counts == {"password": 2}
+    assert json.loads(json.loads(out)["body"]) == {
+        "note": "password=[REDACTED:password]\npassword=[REDACTED:password]",
+        "name": "Mark"}
+    assert redact_secrets(out) == (out, {})
+    text = json.dumps({"note": 'He said "password: [Zq9SecTok"tail',
+                       "name": "Mark"})
+    out, counts = redact_secrets(text)
+    assert counts == {"password": 1}
+    assert json.loads(out) == {
+        "note": 'He said "password: [REDACTED:password]', "name": "Mark"}
+    assert redact_secrets(out) == (out, {})
+    long_prefix = "x" * 1030
+    for note, expected in (
+        ('He said, "password: [abc', 'He said, "password: [REDACTED:password]'),
+        ('["password: [abc', '["password: [REDACTED:password]'),
+        (f'{long_prefix}\npassword=\'abc\nBP 120/80.',
+         f"{long_prefix}\npassword='[REDACTED:password]\nBP 120/80."),
+    ):
+        for wrapper in (
+            lambda value: {"body": json.dumps(
+                {"note": value, "name": "Mark"})},
+            lambda value: {"outer": json.dumps({"body": json.dumps(
+                {"note": value, "name": "Mark"})})},
+        ):
+            text = json.dumps(wrapper(note))
+            out, counts = redact_secrets(text)
+            assert counts == {"password": 1}
+            decoded = json.loads(out)
+            while isinstance(decoded, dict) and "outer" in decoded:
+                decoded = json.loads(decoded["outer"])
+            if isinstance(decoded, dict) and "body" in decoded:
+                decoded = json.loads(decoded["body"])
+            assert decoded == {"note": expected, "name": "Mark"}
+            assert redact_secrets(out) == (out, {})
+
+
+def test_escaped_quote_layers_and_empty_quotes_stay_bounded():
+    for quote in ("\u201c", "\u2018"):
+        text = json.dumps({"wrap": json.dumps({
+            "note": f"password={quote}S3cr3tPass!42",
+            "name": "Mark", "org": "Acme"})})
+        out, counts = redact_secrets(text)
+        assert counts == {"password": 1}
+        assert json.loads(json.loads(out)["wrap"]) == {
+            "note": f"password={quote}[REDACTED:password]",
+            "name": "Mark", "org": "Acme"}
+        assert redact_secrets(out) == (out, {})
+    for opener in ("'", "`", "\u201c", "\u2018"):
+        text = json.dumps({"wrap": json.dumps({"wrap": json.dumps({
+            "note": f"password={opener}S3cr3tPass!42",
+            "name": "Mark", "org": "Acme"})})})
+        out, counts = redact_secrets(text)
+        assert counts == {"password": 1}
+        assert json.loads(json.loads(json.loads(out)["wrap"])["wrap"]) == {
+            "note": f"password={opener}[REDACTED:password]",
+            "name": "Mark", "org": "Acme"}
+        assert redact_secrets(out) == (out, {})
+    for prefix in ("", "x" * 4100 + "\n"):
+        for note, expected in (
+            (f"{prefix}password='{('A' * 4100)}\nBP 120/80.'",
+             f"{prefix}password='[REDACTED:password]\nBP 120/80.'"),
+            (f"{prefix}password='{('A' * 4100)}\nBP 120/80.",
+             f"{prefix}password='[REDACTED:password]\nBP 120/80."),
+        ):
+            text = json.dumps({"wrap": json.dumps({
+                "note": note, "name": "Mark", "org": "Acme"})})
+            out, counts = redact_secrets(text)
+            assert counts == {"password": 1}
+            assert json.loads(json.loads(out)["wrap"]) == {
+                "note": expected, "name": "Mark", "org": "Acme"}
+            assert redact_secrets(out) == (out, {})
+    marker = r'\"password\":[REDACTED:password]\\nBP 120/80'
+    assert redact_secrets(marker) == (marker, {})
+    for tail in (r"\n", r"\t", r"\r"):
+        note = r'\"password\":Zq9SecTok77' + tail + "BP 120/80"
+        text = json.dumps({"note": note, "name": "Mark"})
+        p1, c1 = redact_secrets(text)
+        assert c1 == {"password": 1}
+        assert json.loads(p1)["note"].endswith(tail + "BP 120/80")
+        assert redact_secrets(p1) == (p1, {})
+    secret = "Zq9SecTok77"
+    for empty in ('""', "''", "\u201c\u201d", r'\"\"'):
+        text = f"password={empty}{secret}"
+        out, counts = redact_secrets(text)
+        assert counts == {"password": 1}
+        assert secret not in out
+        assert redact_secrets(out) == (out, {})
+    url = f'https://x/?password=""{secret}&name=Mark'
+    out, counts = redact_secrets(url)
+    assert counts == {"password": 1}
+    assert secret not in out and out.endswith("&name=Mark")
+    assert redact_secrets(out) == (out, {})
+
+
+def test_query_spacing_json_delimiters_and_literal_newlines_stay_stable():
+    for text, expected in (
+        ('{"password": Zq9SecTok77; "name": "Mark"}',
+         '{"password": [REDACTED:password]; "name": "Mark"}'),
+        ('{"password": Zq9SecTok77; BP 120/80}',
+         '{"password": [REDACTED:password]; BP 120/80}'),
+        ('{"password": Zq9SecTok77 "name": "Mark"}',
+         '{"password": [REDACTED:password] "name": "Mark"}'),
+        ('{"user": "Mark", "password": Zq9SecTok77; "bp": "120/80"}',
+         '{"user": "Mark", "password": [REDACTED:password]; '
+         '"bp": "120/80"}'),
+        ('{"password": [REDACTED:password]&name=Mark}',
+         '{"password": [REDACTED:password]&name=Mark}'),
+        ('"password": [REDACTED:password];}',
+         '"password": [REDACTED:password];}'),
+    ):
+        out, counts = redact_secrets(text)
+        assert out == expected, text
+        assert redact_secrets(out) == (out, {})
+    note = '{"password": Zq9SecTok77; name=Mark}'
+    text = json.dumps({"note": note, "name": "Mark"})
+    p1, c1 = redact_secrets(text)
+    assert c1 == {"password": 1}
+    assert json.loads(p1) == {
+        "note": '{"password": [REDACTED:password]; name=Mark}',
+        "name": "Mark"}
+    assert redact_secrets(p1) == (p1, {})
+    for depth in (1, 2, 3):
+        payload = json.dumps({
+            "note": 'password=Zq9SecTok77" tail Mark BP 120/80',
+            "name": "Mark", "org": "Acme"})
+        for _ in range(depth):
+            payload = json.dumps({"wrap": payload})
+        out, counts = redact_secrets(payload)
+        assert counts == {"password": 1}
+        decoded = out
+        for _ in range(depth):
+            decoded = json.loads(decoded)["wrap"]
+        assert json.loads(decoded) == {
+            "note": 'password=[REDACTED:password]" tail Mark BP 120/80',
+            "name": "Mark", "org": "Acme"}
+        assert redact_secrets(out) == (out, {})
+    for text, expected, count in (
+        (r'password: \n hunter2', r'password: \n hunter2', 0),
+        (r'password=\n hunter2', r'password=\n hunter2', 0),
+        (r'password=Zq9SecTok77\nBP 120/80',
+         r'password=[REDACTED:password]\nBP 120/80', 1),
+        (r'password: Zq9SecTok77\nMark at Acme',
+         r'password: [REDACTED:password]\nMark at Acme', 1),
+    ):
+        out, counts = redact_secrets(text)
+        assert out == expected, text
+        assert counts == ({"password": count} if count else {}), text
+        assert redact_secrets(out) == (out, {})
+    for text in (
+        'https://x/?password= Zq9SecTok77&name=Mark',
+        'https://x/?password =Zq9SecTok77&name=Mark',
+        'https://x/?password=\tZq9SecTok77&name=Mark',
+        'https://x/?user=mark&password= Zq9SecTok77',
+    ):
+        out, counts = redact_secrets(text)
+        assert counts == {"password": 1}, text
+        assert "Zq9SecTok77" not in out, text
+        assert redact_secrets(out) == (out, {})
+
+
+def test_bare_json_prose_tails_markers_and_escaped_suffixes_stay_stable():
+    for text, expected in (
+        ('{"password": Zq9SecTok77 BP 120/80}',
+         '{"password": [REDACTED:password] BP 120/80}'),
+        ('{"password": Zq9SecTok77 Mark at Acme}',
+         '{"password": [REDACTED:password] Mark at Acme}'),
+        ('{"password": Zq9SecTok77,name=Mark}',
+         '{"password": [REDACTED:password],name=Mark}'),
+        ('{"password": Zq9SecTok77 lisinopril 10mg}',
+         '{"password": [REDACTED:password] lisinopril 10mg}'),
+        ('{"password": [REDACTED:password] BP 120/80}',
+         '{"password": [REDACTED:password] BP 120/80}'),
+        ('{"password": [REDACTED:password] Mark at Acme}',
+         '{"password": [REDACTED:password] Mark at Acme}'),
+        ('{"password": [REDACTED:password].}',
+         '{"password": [REDACTED:password].}'),
+    ):
+        out, counts = redact_secrets(text)
+        assert out == expected, text
+        assert counts == ({"password": 1}
+                          if "[REDACTED:password]" not in text else {}), text
+        assert redact_secrets(out) == (out, {})
+    for text in (
+        '{"password": Zq9SecTok77.}',
+        '{"note": "{\\"password\\": Zq9SecTok77 BP 120/80}"}',
+        '{"note": "{\\"password\\": hunter2#frag}"}',
+        '{"note": "{\\"password\\": P@ss&word}"}',
+    ):
+        p1, c1 = redact_secrets(text)
+        assert c1 == {"password": 1}, text
+        assert redact_secrets(p1) == (p1, {}), text
+    out, counts = redact_secrets(r'PWD\":-#')
+    assert out == r'PWD\":[REDACTED:password]#' and counts == {"password": 1}
+    assert redact_secrets('{"password": Zq9SecTok77 BP 120/80}')[0].endswith(
+        " BP 120/80}")
+
+
+def test_type_annotations_query_quotes_punctuation_and_yaml_stay_stable():
+    for text, expected in (
+        ('password: str = "hunter2"',
+         'password: str = "[REDACTED:password]"'),
+        ('password: SecretStr = "hunter2"',
+         'password: SecretStr = "[REDACTED:password]"'),
+        ('password: str = Zq9SecTok77',
+         'password: str = [REDACTED:password]'),
+        ('self.password: str = "hunter2"',
+         'self.password: str = "[REDACTED:password]"'),
+        ('https://x/?password=abc".def&name=Mark',
+         'https://x/?password=[REDACTED:password]&name=Mark'),
+        ('https://x/?password=\u2019\u2019Zq9SecTok77&name=Mark',
+         'https://x/?password=[REDACTED:password]&name=Mark'),
+        ('https://x/?password=\u201d\u201dZq9SecTok77&name=Mark',
+         'https://x/?password=[REDACTED:password]&name=Mark'),
+        ('https://x/?passwd=\u2019\u201d/',
+         'https://x/?passwd=[REDACTED:password]'),
+        ('password=""swordfish', 'password=""[REDACTED:password]'),
+        ("password: ''swordfish", "password: ''[REDACTED:password]"),
+        ('https://x/?password=""swordfish&name=Mark',
+         'https://x/?password=""[REDACTED:password]&name=Mark'),
+        ('{"note": "password=\u201c\u201dswordfish"}',
+         '{"note": "password=\u201c\u201d[REDACTED:password]"}'),
+        ('password: <hunter2>', 'password: <[REDACTED:password]>'),
+        ('password=<hunter2>', 'password=<[REDACTED:password]>'),
+        ('password: >hunter2', 'password: >[REDACTED:password]'),
+        ('password: \u2014hunter2', 'password: \u2014[REDACTED:password]'),
+        ('password: \u2026hunter2', 'password: \u2026[REDACTED:password]'),
+        ('password: |\n  C:\\newfolder\\secret\nname: Mark',
+         'password: [REDACTED:password]\nname: Mark'),
+        ('password: |\n  abc\\ndef\nname: Mark',
+         'password: [REDACTED:password]\nname: Mark'),
+        ('password: | # comment\n  hunter2\nname: Mark',
+         'password: [REDACTED:password]\nname: Mark'),
+        ('password: > # comment\n  hunter2',
+         'password: [REDACTED:password]'),
+        ('(password: [Sup3r)S3cret)',
+         '(password: [REDACTED:password])'),
+        ('{"note":"?password=[abc BP 120/80 Mark"}',
+         '{"note":"?password=[REDACTED:password] BP 120/80 Mark"}'),
+        ('password was "Sup3rS3cretXyz"',
+         'password was "[REDACTED:password]"'),
+        ('password: |\nSup3rS3cret',
+         'password: [REDACTED:password]'),
+        ('password: &' + 'a' * 65 + ' Sup3rS3cret',
+         'password: &' + 'a' * 65 + ' [REDACTED:password]'),
+    ):
+        out, counts = redact_secrets(text)
+        assert out == expected, text
+        assert counts == {"password": 1}, text
+        assert redact_secrets(out) == (out, {}), text
+    for text in (
+        'password: str | None = None',
+        'I forgot my password: can you help?',
+        'Password: Mark said to use SSO.',
+        'We discussed the password: Acme policy requires MFA.',
+        'password: BP 120/80 daily',
+        'Password: 8 characters minimum.',
+    ):
+        assert redact_secrets(text) == (text, {}), text
+
+
+def test_annotations_with_equals_and_prose_guards_stay_stable():
+    for text, expected in (
+        ('password: dXNlcjpwYXNz=\nname: Mark',
+         'password: [REDACTED:password]\nname: Mark'),
+        ('password: dXNlcjpwYXNz= # comment',
+         'password: [REDACTED:password] # comment'),
+        ('password: abc=def', 'password: [REDACTED:password]'),
+        ('password: user=admin&pass=secret',
+         'password: [REDACTED:password]&pass=secret'),
+        ('password: str =', 'password: str ='),
+        ('password: str =  ', 'password: str =  '),
+        ('password: swordfish', 'password: [REDACTED:password]'),
+        ('Mark password: swordfish', 'Mark password: [REDACTED:password]'),
+        ('Password: hunter2', 'Password: [REDACTED:password]'),
+    ):
+        out, counts = redact_secrets(text)
+        assert out == expected, text
+        assert counts == ({"password": 1}
+                          if "[REDACTED:password]" in expected else {}), text
+        assert redact_secrets(out) == (out, {}), text
+    for text in (
+        'Forgot password: visit the help page.',
+        'Change password: enter the new password twice.',
+        'Password: optional for local dev',
+        'Password: 8 to 16 characters',
+        'Password: 12 days',
+        'password: lisinopril 10mg',
+    ):
+        assert redact_secrets(text) == (text, {}), text
+    import time
+
+    def _backslash_scan(count: int) -> float:
+        started = time.process_time()
+        out, counts = redact_secrets('password=' + '\\' * count)
+        elapsed = time.process_time() - started
+        assert out == 'password=[REDACTED:password]' and counts == {"password": 1}
+        return elapsed
+
+    fast = _backslash_scan(8_000)
+    slow = _backslash_scan(16_000)
+    assert slow < max(fast * 3.0, 1.0), (
+        f"backslash scan is superlinear: {fast:.3f}s -> {slow:.3f}s")
+    assert redact_secrets('password=[REDACTED:password]') == (
+        'password=[REDACTED:password]', {})
+
+
+def test_generic_annotations_and_escaped_field_tails_stay_stable():
+    for text, expected in (
+        ('password: list[str] = "hunter2"',
+         'password: list[str] = "[REDACTED:password]"'),
+        ('password: dict[str, str] = "hunter2"',
+         'password: dict[str, str] = "[REDACTED:password]"'),
+        ('password: typing.Optional[str] = "hunter2"',
+         'password: typing.Optional[str] = "[REDACTED:password]"'),
+        ('password: pydantic.SecretStr = "hunter2"',
+         'password: pydantic.SecretStr = "[REDACTED:password]"'),
+        ('password: str= hunter2', 'password: str= [REDACTED:password]'),
+        ('password: str="two words"', 'password: str="[REDACTED:password]"'),
+        ('password: dict[str, str]="hunter2"',
+         'password: dict[str, str]="[REDACTED:password]"'),
+        ('password: Optional[str]="two words"',
+         'password: Optional[str]="[REDACTED:password]"'),
+        ('password: Optional[list[str]] = "hunter2"',
+         'password: Optional[list[str]] = "[REDACTED:password]"'),
+        ('password: list[dict[str, str]] = "hunter2"',
+         'password: list[dict[str, str]] = "[REDACTED:password]"'),
+        ('password: dict[str, list[str]] = "hunter2"',
+         'password: dict[str, list[str]] = "[REDACTED:password]"'),
+        ('password: Callable[[int], str] = "hunter2"',
+         'password: Callable[[int], str] = "[REDACTED:password]"'),
+        ('password: my_type = "hunter2"',
+         'password: my_type = "[REDACTED:password]"'),
+        ('password: foo = "hunter2"',
+         'password: foo = "[REDACTED:password]"'),
+        ('password: my_type = swordfish',
+         'password: my_type = [REDACTED:password]'),
+        ('password: Annotated[str, Field(min_length=8)] = "hunter2"',
+         'password: Annotated[str, Field(min_length=8)] = "[REDACTED:password]"'),
+        ('password: Optional[Literal["a=b"]] = "hunter2"',
+         'password: Optional[Literal["a=b"]] = "[REDACTED:password]"'),
+        ('password: Literal["a]b"] = "hunter2"',
+         'password: Literal["a]b"] = "[REDACTED:password]"'),
+        ('password: myType = "hunter2"',
+         'password: myType = "[REDACTED:password]"'),
+        ('password: my-type = "hunter2"',
+         'password: my-type = "[REDACTED:password]"'),
+        ('Password: swordfish', 'Password: [REDACTED:password]'),
+        ('PASSWORD=swordfish', 'PASSWORD=[REDACTED:password]'),
+        ('DB_PASSWORD=swordfish', 'DB_PASSWORD=[REDACTED:password]'),
+        ('Password = swordfish', 'Password = [REDACTED:password]'),
+        ('my password: swordfish', 'my password: [REDACTED:password]'),
+        ('Your password: swordfish', 'Your password: [REDACTED:password]'),
+        ('The password: swordfish', 'The password: [REDACTED:password]'),
+        ('New password: swordfish', 'New password: [REDACTED:password]'),
+        ('{"Password": swordfish}', '{"Password": [REDACTED:password]}'),
+    ):
+        out, counts = redact_secrets(text)
+        assert out == expected, text
+        assert counts == {"password": 1}, text
+        assert redact_secrets(out) == (out, {}), text
+    for text, preserved in (
+        (json.dumps({"note": "password: hunter2\\nBP: 120/80",
+                     "name": "Mark"}), ("BP: 120/80", "Mark")),
+        (json.dumps({"note": "password: |\\n  hunter2\\nname: Mark",
+                     "name": "Mark"}), ("name: Mark", "Mark")),
+        (r'password: |\\n  hunter2\\nname: Mark', ("name: Mark",)),
+    ):
+        p1, c1 = redact_secrets(text)
+        assert c1 == {"password": 1}, text
+        for expected in preserved:
+            assert expected in p1, (text, expected)
+        assert redact_secrets(p1) == (p1, {}), text
+
+
+def test_capitalized_keys_and_spaced_equals_stay_stable():
+    for text, expected in (
+        ('Password: swordfish for the router',
+         'Password: [REDACTED:password] for the router'),
+        ('my password: swordfish for wifi',
+         'my password: [REDACTED:password] for wifi'),
+        ('DB_PASSWORD=swordfish is set',
+         'DB_PASSWORD=[REDACTED:password] is set'),
+        ('Password: swordfish\nname: Mark',
+         'Password: [REDACTED:password]\nname: Mark'),
+        ('password: hunter2 =', 'password: [REDACTED:password] ='),
+        ('password: hunter2 = Mark at Acme',
+         'password: [REDACTED:password] = Mark at Acme'),
+        ('password: hunter2 = 120/80',
+         'password: [REDACTED:password] = 120/80'),
+        ('password: hunter2 == correct',
+         'password: [REDACTED:password] == correct'),
+    ):
+        out, counts = redact_secrets(text)
+        assert out == expected, text
+        assert counts == {"password": 1}, text
+        assert redact_secrets(out) == (out, {}), text
+    for text in (
+        'Password: optional for local dev',
+        'Forgot password: visit the help page.',
+        'Change password: enter the new password twice.',
+        'Password: Mark said to use SSO.',
+        'password: lisinopril, 10mg',
+    ):
+        assert redact_secrets(text) == (text, {}), text
+
+
+def test_unclosed_markers_fillers_possessives_and_escaped_tails_stay_stable():
+    for text, expected in (
+        ('[REDACTED: password=Zq9Sec77',
+         '[REDACTED: password=[REDACTED:password]'),
+        ('note [REDACTED: then password=Zq9Sec77',
+         'note [REDACTED: then password=[REDACTED:password]'),
+        ('password: secret = Zq9Sec77',
+         'password: secret = [REDACTED:password]'),
+        ('password: token = Zq9Sec77',
+         'password: token = [REDACTED:password]'),
+        ('password: value = Zq9Sec77',
+         'password: value = [REDACTED:password]'),
+        ('password = str = Zq9Sec77',
+         'password = str = [REDACTED:password]'),
+        ('password is set to Zq9Sec77',
+         'password is set to [REDACTED:password]'),
+        ('password is now Zq9Sec77',
+         'password is now [REDACTED:password]'),
+        ('password: it is Zq9Sec77',
+         'password: it is [REDACTED:password]'),
+        ("password: it's Zq9Sec77",
+         "password: it's [REDACTED:password]"),
+        ("password: that's Zq9Sec77",
+         "password: that's [REDACTED:password]"),
+        ('password = it is Zq9Sec77',
+         'password = it is [REDACTED:password]'),
+        ('\\"password=Zq9Sec77\\nnext',
+         '\\"password=[REDACTED:password]\\nnext'),
+        ("\\'password=Zq9Sec77\\nnext",
+         "\\'password=[REDACTED:password]\\nnext"),
+    ):
+        out, counts = redact_secrets(text)
+        assert out == expected, text
+        assert counts == {"password": 1}, text
+        assert redact_secrets(out) == (out, {}), text
+    for text in (
+        "We discussed the password: Acme's policy requires MFA.",
+        "Password: Mark's rule is to use a passphrase.",
+        "Password: O'Brien said to use SSO.",
+        'password: lisinopril (10 mg)',
+        'password: lisinopril, BP 120/80',
+        'Reset password: link expires in 1 hour.',
+    ):
+        assert redact_secrets(text) == (text, {}), text
+
+
+def test_filler_recovery_delimiters_and_container_prose_stay_stable():
+    for text, expected in (
+        ('password is set to 123456',
+         'password is set to [REDACTED:password]'),
+        ('password is set to "hunter2"',
+         'password is set to "[REDACTED:password]"'),
+        ('password: set to hunter2',
+         'password: set to [REDACTED:password]'),
+        ('password = set to hunter2',
+         'password = set to [REDACTED:password]'),
+        ('password: it is "hunter2"',
+         'password: it is "[REDACTED:password]"'),
+        ('password: now hunter2',
+         'password: now [REDACTED:password]'),
+        ('password: equal to hunter2',
+         'password: equal to [REDACTED:password]'),
+        ('password: changed to hunter2',
+         'password: changed to [REDACTED:password]'),
+        ('password: has been set to hunter2',
+         'password: has been set to [REDACTED:password]'),
+        ('my password is [hunter2] and my name is Mark',
+         'my password is [REDACTED:password] and my name is Mark'),
+        ('password is {hunter2}, Mark',
+         'password is [REDACTED:password], Mark'),
+        ('password: (hunter2)! Mark',
+         'password: ([REDACTED:password])! Mark'),
+        ('(password: hunter2)! Mark',
+         '(password: [REDACTED:password])! Mark'),
+        ('password is: (hunter2)! Mark',
+         'password is: ([REDACTED:password])! Mark'),
+        ('{"password": [1,2] and Mark, "x": 1}',
+         '{"password": "[REDACTED:password]" and Mark, "x": 1}'),
+        ('{"password": {"a": 1} and Mark}',
+         '{"password": "[REDACTED:password]" and Mark}'),
+        ('"password": [hunter2] and Mark',
+         '"password": "[REDACTED:password]" and Mark'),
+        ('password: set to (hunter2)',
+         'password: set to ([REDACTED:password])'),
+        ('password: set to [hunter2]',
+         'password: set to [REDACTED:password]'),
+        ('password: set to swordfish', 'password: set to [REDACTED:password]'),
+        ('password is set to "hunter2',
+         'password is set to "[REDACTED:password]'),
+        ('password: set to "hunter2',
+         'password: set to "[REDACTED:password]'),
+        ('Password: set to swordfish', 'Password: set to [REDACTED:password]'),
+        ('password = set to CorrectHorseBatteryStaple',
+         'password = set to [REDACTED:password]'),
+        ('password: set to (CorrectHorseBatteryStaple)',
+         'password: set to ([REDACTED:password])'),
+        ('password: has been set to CorrectHorseBatteryStaple',
+         'password: has been set to [REDACTED:password]'),
+    ):
+        out, counts = redact_secrets(text)
+        assert out == expected, text
+        assert counts == {"password": 1}, text
+        assert redact_secrets(out) == (out, {}), text
+    for text in (
+        'password: set to (see Mark)',
+        "The password is set to (Mark's birthday).",
+        'The password is set to expire in 90 days.',
+        'Password is set to never expire.',
+        'password: set to expire soon',
+        'password is set to auto-lock',
+        'password is set to 30 days',
+        'The password is set to enabled.',
+        'My password is set up already.',
+        'Password is now valid.',
+        'The password is set to require MFA.',
+        'The password is set to rotate every 30 days.',
+        'password: the meeting is at Acme',
+        'password: allergy is penicillin',
+        'password: patient is stable',
+        'password: diagnosis is hypertension',
+        'password: appointment is Tuesday',
+        'password: the password is required.',
+        'password: email Mark about it',
+        'password: Note: patient is stable.',
+        'The password is set to lock the account.',
+        'Password is set to "never expire".',
+        'Password: set to "8 characters".',
+        "The password is set to \"Mark's birthday\".",
+    ):
+        assert redact_secrets(text) == (text, {}), text
+
+
+def test_filler_prose_leadins_annotations_and_unclosed_quotes_stay_stable():
+    union = ' | '.join(chr(65 + i) for i in range(13))
+    long_annotation = ('password: Annotated[str, Field(description="'
+                       + 'x' * 250 + '")] = hunter2')
+    for text, expected in (
+        ('password is set to "hunter2\nMark',
+         'password is set to "[REDACTED:password]\nMark'),
+        ('password is set to "correct horse battery staple"',
+         'password is set to "[REDACTED:password]"'),
+        ('password is set to hunter2.',
+         'password is set to [REDACTED:password].'),
+        ('password: this is hunter2', 'password: this is [REDACTED:password]'),
+        ('password: the value is hunter2',
+         'password: the value is [REDACTED:password]'),
+        ('password: the password is hunter2',
+         'password: the password is [REDACTED:password]'),
+        ('password: my password is hunter2',
+         'password: my password is [REDACTED:password]'),
+        ('password: the code is hunter2',
+         'password: the code is [REDACTED:password]'),
+        ('password: the password is set to hunter2',
+         'password: the password is set to [REDACTED:password]'),
+        ('password: secret is hunter2',
+         'password: secret is [REDACTED:password]'),
+        ('password: must be hunter2', 'password: must be [REDACTED:password]'),
+        ('password: argon2 = hunter2', 'password: argon2 = [REDACTED:password]'),
+        ('password: base64 = dXNlcjpwYXNz',
+         'password: base64 = [REDACTED:password]'),
+        ('password: Foo[bar]x = hunter2',
+         'password: Foo[bar]x = [REDACTED:password]'),
+        ('password: [] = hunter2', 'password: [] = [REDACTED:password]'),
+        ('password: set to [REDACTED:password]hunter2',
+         'password: set to [REDACTED:password]'),
+        ('password: value is (hunter2',
+         'password: value is ([REDACTED:password]'),
+        ('password: set to [hunter2',
+         'password: set to [REDACTED:password]'),
+        ('password: must be {hunter2',
+         'password: must be [REDACTED:password]'),
+        ('{"body": "https://x/?password=[abc", "name": "Mark"}',
+         '{"body": "https://x/?password=[REDACTED:password]", '
+         '"name": "Mark"}'),
+        ('{"body": "?password=[abc", "note": "BP 120/80 & more"}',
+         '{"body": "?password=[REDACTED:password]", '
+         '"note": "BP 120/80 & more"}'),
+        ('https://x/?password=[abc BP 120/80 Mark at Acme',
+         'https://x/?password=[REDACTED:password] BP 120/80 Mark at Acme'),
+        ('password: value is "hunter2"',
+         'password: value is "[REDACTED:password]"'),
+        ('password: value is (hunter2)',
+         'password: value is ([REDACTED:password])'),
+        ('password: value was "hunter2"',
+         'password: value was "[REDACTED:password]"'),
+        ('{"note": "password: value is \\"hunter2\\""}',
+         '{"note": "password: value is \\"[REDACTED:password]\\""}'),
+        ("Mark wrote 'password: [abc' and his BP 120/80 is stable.",
+         "Mark wrote 'password: [REDACTED:password]' and his BP 120/80 is stable."),
+        ("`password: [abc` and his BP 120/80 is stable.",
+         "`password: [REDACTED:password]` and his BP 120/80 is stable."),
+        ("\u201cpassword: [abc\u201d and his BP 120/80 is stable.",
+         "\u201cpassword: [REDACTED:password]\u201d and his BP 120/80 is stable."),
+        ("Mark (password: [abc) and his BP 120/80 is stable.",
+         "Mark (password: [REDACTED:password]) and his BP 120/80 is stable."),
+        ('password: should be hunter2',
+         'password: should be [REDACTED:password]'),
+        ('password: will be changed to hunter2',
+         'password: will be changed to [REDACTED:password]'),
+        ('password: needs to be hunter2',
+         'password: needs to be [REDACTED:password]'),
+        ('{"note": "password=\\\\", "name": "Mark"}',
+         '{"note": "password=[REDACTED:password]", "name": "Mark"}'),
+        ('password: set to swordfish is required',
+         'password: set to [REDACTED:password] is required'),
+        ('password: set to swordfish to log in',
+         'password: set to [REDACTED:password] to log in'),
+        ('password = set to swordfish is correct',
+         'password = set to [REDACTED:password] is correct'),
+        ('password is set to "Swordfish"',
+         'password is set to "[REDACTED:password]"'),
+        ('password: set to "Swordfish"',
+         'password: set to "[REDACTED:password]"'),
+        ('password is set to "the eagle flies at midnight"',
+         'password is set to "[REDACTED:password]"'),
+        ('password: == hunter2', 'password: == [REDACTED:password]'),
+        ('password: -- hunter2', 'password: -- [REDACTED:password]'),
+        ('password: -> hunter2', 'password: -> [REDACTED:password]'),
+        ('password: \u2192 hunter2', 'password: \u2192 [REDACTED:password]'),
+        ('password: ==> hunter2', 'password: ==> [REDACTED:password]'),
+        ('password: <= hunter2', 'password: <= [REDACTED:password]'),
+        ('password: -- == hunter2', 'password: -- == [REDACTED:password]'),
+        ('password: * hunter2', 'password: * [REDACTED:password]'),
+        ('password: ** hunter2', 'password: ** [REDACTED:password]'),
+        ('password: | hunter2', 'password: | [REDACTED:password]'),
+        (f'password: {union} = hunter2',
+         f'password: {union} = [REDACTED:password]'),
+        ('{"note": "password is set to \\"hunter2\\""}',
+         '{"note": "password is set to \\"[REDACTED:password]\\""}'),
+        ('{"note": "password is set to \\"Swordfish\\"", "name": "Mark"}',
+         '{"note": "password is set to \\"[REDACTED:password]\\"", '
+         '"name": "Mark"}'),
+        (long_annotation,
+         'password: Annotated[str, Field(description="'
+         + 'x' * 250 + '")] = [REDACTED:password]'),
+        ('password: Annotated[str, Field(description="'
+         + 'x' * 380 + '")] = hunter2',
+         'password: Annotated[str, Field(description="'
+         + 'x' * 380 + '")] = [REDACTED:password]'),
+    ):
+        out, counts = redact_secrets(text)
+        assert out == expected, text
+        assert counts == {"password": 1}, text
+        assert redact_secrets(out) == (out, {}), text
+    for text in (
+        'password: value is '
+        + _synth('glpat-', '12345678901234567890', '!hunter2'),
+        'password: value is '
+        + _synth('AKIA', 'IOSFODNN7EXAMPLE', '!hunter2'),
+    ):
+        out, counts = redact_secrets(text)
+        assert "hunter2" not in out, text
+        assert "password" in counts, text
+        assert redact_secrets(out) == (out, {}), text
+    for text in (
+        'password: the patient is stable',
+        'password: lisinopril is taken daily',
+    ):
+        assert redact_secrets(text) == (text, {}), text
+    for text in ('password: My[Secret]', 'password: list[hunter2]',
+                 'password: str[hunter2]'):
+        out, counts = redact_secrets(text)
+        assert "Secret" not in out and "hunter2" not in out, text
+        assert counts == {"password": 1}, text
+        assert redact_secrets(out) == (out, {}), text
+
+
+def test_unbalanced_container_in_json_note_keeps_json_valid():
+    for text in (
+        '{"a": "password={x", "b": {"c": "}"}}',
+        '{"role": "user", "content": "password={abc", '
+        '"meta": {"name": "Mark", "brace": "}"}}',
+        '{"a": "password={x", "b": ["z", "}"]}',
+        '{"note": "password={abc", "name": "Mark", "x": "}"}',
+    ):
+        out, counts = redact_secrets(text)
+        assert counts == {"password": 1}, text
+        json.loads(out)
+        assert "Mark" not in text or "Mark" in out, text
+        assert redact_secrets(out) == (out, {}), text
+    for doc in (
+        ["C:\\", "password='hunter2"],
+        ["C:\\", "password={abc"],
+        {"log": ["C:\\", "password='hunter2"], "name": "Mark"},
+    ):
+        text = json.dumps(doc)
+        out, counts = redact_secrets(text)
+        assert counts == {"password": 1}, text
+        json.loads(out)
+        assert "Mark" not in text or "Mark" in out, text
+        assert redact_secrets(out) == (out, {}), text
+    text = '["password={a", {}, ["password=}b"]]'
+    out, counts = redact_secrets(text)
+    assert counts == {"password": 2}
+    json.loads(out)
+    assert redact_secrets(out) == (out, {})
+
+
+def test_escaped_json_layer_filler_and_unbalanced_containers_stay_valid():
+    filler_forms = (
+        "password: set to swordfish",
+        "password = set to swordfish",
+        "password: has been set to swordfish",
+        "password: set to MySecret",
+        "password: set to CorrectHorseBatteryStaple",
+        "password: set to (CorrectHorseBatteryStaple)",
+        "password: set to swordfish.",
+        'password: set to "swordfish"',
+    )
+    for note in filler_forms:
+        for text in (
+            json.dumps({"body": json.dumps({"note": note, "name": "Mark"})}),
+            json.dumps(json.dumps({"note": note, "name": "Mark"})),
+        ):
+            out, counts = redact_secrets(text)
+            assert counts == {"password": 1}, text
+            outer = json.loads(out)
+            inner = outer["body"] if isinstance(outer, dict) else outer
+            json.loads(inner)
+            assert "Mark" in out, text
+            assert "swordfish" not in out.lower(), text
+            assert "CorrectHorseBatteryStaple" not in out, text
+            assert "MySecret" not in out, text
+            assert redact_secrets(out) == (out, {}), text
+    for inner_doc in (
+        {"note": "password={abc Mark at Acme.", "name": "Mark"},
+        {"note": "password=[a", "x": "]", "name": "Mark"},
+        ["prefix", "password=[a", "Mark"],
+    ):
+        for text in (
+            json.dumps(json.dumps(inner_doc)),
+            json.dumps(json.dumps(json.dumps(inner_doc))),
+        ):
+            out, counts = redact_secrets(text)
+            assert counts == {"password": 1}, text
+            outer = json.loads(out)
+            json.loads(outer)
+            assert "Mark" in out, text
+            assert redact_secrets(out) == (out, {}), text
+
+
+def test_array_annotation_and_trailing_backslash_password_layers_stay_valid():
+    for text, expected in (
+        ('["password: set to hunter2"]',
+         '["password: set to [REDACTED:password]"]'),
+        ('["password: has been set to hunter2"]',
+         '["password: has been set to [REDACTED:password]"]'),
+        ('["password: the value is hunter2"]',
+         '["password: the value is [REDACTED:password]"]'),
+    ):
+        out, counts = redact_secrets(text)
+        assert out == expected, text
+        assert counts == {"password": 1}, text
+        assert redact_secrets(out) == (out, {}), text
+    for note in (
+        'password: Annotated[str, Field(description="x")] = hunter2',
+        'password: Annotated[str, "meta"] = hunter2',
+        'password: Literal["a", "b"] = hunter2',
+    ):
+        text = json.dumps({"note": note, "name": "Mark"})
+        out, counts = redact_secrets(text)
+        assert counts == {"password": 1}, text
+        json.loads(out)
+        assert "hunter2" not in out and "Mark" in out, text
+        assert redact_secrets(out) == (out, {}), text
+    for doc in (
+        ["C:\\", "password=[a", "Mark"],
+        {"x": "C:\\", "note": "password={abc", "name": "Mark"},
+    ):
+        for layers in (1, 2, 3):
+            text = json.dumps(doc)
+            for _ in range(layers - 1):
+                text = json.dumps(text)
+            out, counts = redact_secrets(text)
+            assert counts == {"password": 1}, text
+            assert json.loads(out) is not None
+            assert "Mark" in out, text
+            assert redact_secrets(out) == (out, {}), text
+
+
+def test_annotation_fallback_stays_on_one_value():
+    for text, expected in (
+        ('password: hunter2 foo[0] = bar',
+         'password: [REDACTED:password] foo[0] = bar'),
+        ('password: hunter2\nname: Mark\nfoo[0] = bar',
+         'password: [REDACTED:password]\nname: Mark\nfoo[0] = bar'),
+        ('password=abc123 and notes[0] = "Mark"',
+         'password=[REDACTED:password] and notes[0] = "Mark"'),
+        ('password=hunter2; [note] = "BP 120/80"',
+         'password=[REDACTED:password]; [note] = "BP 120/80"'),
+        ('password: Foo[bar]x = hunter2',
+         'password: Foo[bar]x = [REDACTED:password]'),
+    ):
+        out, counts = redact_secrets(text)
+        assert out == expected, text
+        assert counts == {"password": 1}, text
+        assert redact_secrets(out) == (out, {}), text
+
+
+def test_marker_prefix_and_escaped_line_guard_stay_bounded():
+    # A marker followed by more secret is a prefix, not a whole marker.
+    for text, expected in (
+        ('{"password": [REDACTED:password]hunter2, "name": "Mark"}',
+         '{"password": "[REDACTED:password]", "name": "Mark"}'),
+        ('{"password": [REDACTED:email]hunter2}',
+         '{"password": "[REDACTED:password]"}'),
+        ('{"note": "the password\\": [REDACTED:password]hunter2"}',
+         '{"note": "the password\\": \\"[REDACTED:password]\\""}'),
+        ('password="[REDACTED:password] hunter2"',
+         'password="[REDACTED:password]"'),
+        ('{"password": "[REDACTED:password] hunter2", "name": "Mark"}',
+         '{"password": "[REDACTED:password]", "name": "Mark"}'),
+        ('password="[REDACTED:password].hunter2"',
+         'password="[REDACTED:password]"'),
+        ('password="[REDACTED:password]-hunter2"',
+         'password="[REDACTED:password]"'),
+        ('password="[REDACTED:password]!@#abc"',
+         'password="[REDACTED:password]"'),
+        ('password=[REDACTED:password]-hunter2',
+         'password=[REDACTED:password]'),
+        ('password=[REDACTED:password]!@#abc',
+         'password=[REDACTED:password]'),
+        ('{"password": [REDACTED:password]-hunter2, "name": "Mark"}',
+         '{"password": "[REDACTED:password]", "name": "Mark"}'),
+        ('password=[REDACTED:password]:hunter2',
+         'password=[REDACTED:password]'),
+        ('password=[REDACTED:password]/hunter2',
+         'password=[REDACTED:password]'),
+        ('password=[REDACTED:password]_hunter2',
+         'password=[REDACTED:password]'),
+        ('{"password": [REDACTED:password]:hunter2, "name": "Mark"}',
+         '{"password": "[REDACTED:password]", "name": "Mark"}'),
+        ('https://a/?password=[REDACTED:password]-hunter2',
+         'https://a/?password=[REDACTED:password]'),
+        (r'password="[REDACTED:password]\"hunter2"',
+         'password="[REDACTED:password]"'),
+        (r'password="[REDACTED:password]\nhunter2"',
+         'password="[REDACTED:password]"'),
+        ('password={a}!5x', 'password=[REDACTED:password]'),
+        ('password: [a].hunter2', 'password: [REDACTED:password]'),
+        ('{"note": "password: {a}!5x", "name": "Mark"}',
+         '{"note": "password: [REDACTED:password]", "name": "Mark"}'),
+        ('https://a/?password=[REDACTED:password],hunter2&name=Mark',
+         'https://a/?password=[REDACTED:password]&name=Mark'),
+        ('https://a/?password=[REDACTED:password];hunter2&name=Mark',
+         'https://a/?password=[REDACTED:password]&name=Mark'),
+        ('https://a/?password=[REDACTED:password])hunter2&name=Mark',
+         'https://a/?password=[REDACTED:password]&name=Mark'),
+        ('https://a/?password=[REDACTED:password]]hunter2&name=Mark',
+         'https://a/?password=[REDACTED:password]&name=Mark'),
+        ('https://a/?password=[REDACTED:password]}hunter2&name=Mark',
+         'https://a/?password=[REDACTED:password]&name=Mark'),
+        ('https://a/?password=[REDACTED:password]|hunter2&name=Mark',
+         'https://a/?password=[REDACTED:password]&name=Mark'),
+        ('https://a/?password=[REDACTED:password]<hunter2&name=Mark',
+         'https://a/?password=[REDACTED:password]&name=Mark'),
+        ('https://a/?password=[REDACTED:password]>hunter2&name=Mark',
+         'https://a/?password=[REDACTED:password]&name=Mark'),
+        ('password=[REDACTED:password])hunter2',
+         'password=[REDACTED:password]'),
+        ('password: [REDACTED:password]):hunter2',
+         'password: [REDACTED:password]'),
+        ('https://a/?password=[a]x;hunter2&name=Mark',
+         'https://a/?password=[REDACTED:password]&name=Mark'),
+        ('password=[REDACTED:password]]hunter2',
+         'password=[REDACTED:password]'),
+        ('password=[REDACTED:password]}hunter2',
+         'password=[REDACTED:password]'),
+        ('password=[REDACTED:password]|hunter2',
+         'password=[REDACTED:password]'),
+        ('password=[REDACTED:password]&hunter2',
+         'password=[REDACTED:password]'),
+        ('password=abc)hunter2',
+         'password=[REDACTED:password]'),
+        ('{"password": [REDACTED:password])hunter2, "name":"Mark"}',
+         '{"password": "[REDACTED:password]", "name":"Mark"}'),
+        ('{"password": [REDACTED:password]]hunter2, "name": "Mark"}',
+         '{"password": "[REDACTED:password]", "name": "Mark"}'),
+        ('{"password": [1,2]}tail',
+         '{"password": "[REDACTED:password]"}tail'),
+        ('{"password": {"a":1}}and',
+         '{"password": "[REDACTED:password]"}and'),
+        ('{"password": ["a"]}note',
+         '{"password": "[REDACTED:password]"}note'),
+        ('https://a/?password=[abc]def',
+         'https://a/?password=[REDACTED:password]'),
+        ('https://a/?password=[REDACTED:password]def',
+         'https://a/?password=[REDACTED:password]'),
+        ('https://a/?password=[a b]tail&name=Mark',
+         'https://a/?password=[REDACTED:password]&name=Mark'),
+        ('{"note": "password: [a]}hunter2"}',
+         '{"note": "password: [REDACTED:password]"}'),
+        ('{"note": "password: [REDACTED:password]}hunter2"}',
+         '{"note": "password: [REDACTED:password]"}'),
+        ('{"note": "password: x;y"}',
+         '{"note": "password: [REDACTED:password];y"}'),
+        ('https://a/?foo=password=abc,def&name=Mark',
+         'https://a/?foo=password=[REDACTED:password]&name=Mark'),
+        ('https://a/?foo=password=hunter2&flag',
+         'https://a/?foo=password=[REDACTED:password]&flag'),
+        ('https://a/?foo=password=hunter2#frag',
+         'https://a/?foo=password=[REDACTED:password]#frag'),
+        (r'{"body": "{\"note\": \"password: [a]Zq9SecTok\"}"}',
+         r'{"body": "{\"note\": \"password: [REDACTED:password]\"}"}'),
+        (r'{"body": "{\"note\": \"password: [a]Zq9SecTok\", \"name\": \"Mark\"}"}',
+         r'{"body": "{\"note\": \"password: [REDACTED:password]\", \"name\": \"Mark\"}"}'),
+        ('The field "password":hunter2;user=Mark',
+         'The field "password":[REDACTED:password];user=Mark'),
+        ('"password":hunter2;tail3', '"password":[REDACTED:password];tail3'),
+        ('{"password": [1,2]x;y, "name": "Mark"}',
+         '{"password": "[REDACTED:password]", "name": "Mark"}'),
+        ('password: [a]b}c', 'password: [REDACTED:password]'),
+        ('password=[REDACTED:password]|hunter2|x',
+         'password=[REDACTED:password]'),
+        ('https://a/?password=[REDACTED:password]|hunter2|x&name=Mark',
+         'https://a/?password=[REDACTED:password]&name=Mark'),
+        ('{"password": [REDACTED:password]|hunter2|x, "name":"Mark"}',
+         '{"password": "[REDACTED:password]", "name":"Mark"}'),
+        ('password: [a]|hunter2|x, name=Mark',
+         'password: [REDACTED:password], name=Mark'),
+        ('{"password": [1,2]]hunter2, "name":"Mark"}',
+         '{"password": "[REDACTED:password]", "name":"Mark"}'),
+        ('{"a": {"password": [1,2]}}tail',
+         '{"a": {"password": "[REDACTED:password]"}}tail'),
+        ('{"password": [REDACTED:password]]hunter2, "name":"Mark"}',
+         '{"password": "[REDACTED:password]", "name":"Mark"}'),
+        ('{"password": [1,2]&x=hunter2, "name":"Mark"}',
+         '{"password": "[REDACTED:password]", "name":"Mark"}'),
+        ('{"password": [1,2]&x=[3,4], "name":"Mark"}',
+         '{"password": "[REDACTED:password]", "name":"Mark"}'),
+        ('a | b password: [a]|hunter2',
+         'a | b password: [REDACTED:password]'),
+        ('a | b password=[REDACTED:password]|hunter2',
+         'a | b password=[REDACTED:password]'),
+        ('{"password": [1,2]}&name=Mark',
+         '{"password": "[REDACTED:password]"}&name=Mark'),
+    ):
+        out, counts = redact_secrets(text)
+        assert out == expected, text
+        assert counts == {"password": 1}
+        assert redact_secrets(out) == (out, {})
+    # A line escape inside an embedded JSON view is a real line break.
+    for text, expected in (
+        (r'{"body": "{\"note\": \"Mark\\npassword=hunter2\"}"}',
+         r'{"body": "{\"note\": \"Mark\\npassword=[REDACTED:password]\"}"}'),
+        (r'{"body": "{\"log\": \"2026-01-01\\tpassword: hunter2\"}"}',
+         r'{"body": "{\"log\": \"2026-01-01\\tpassword: [REDACTED:password]\"}"}'),
+    ):
+        out, counts = redact_secrets(text)
+        assert out == expected, text
+        assert counts == {"password": 1}
+        json.loads(out)
+        assert redact_secrets(out) == (out, {})
+    # A literal backslash in prose or in a top-level JSON string stays as-is.
+    for text in (r"Mark\npassword=Acme", r'{"note":"Mark\\npassword=Acme"}'):
+        assert redact_secrets(text) == (text, {})
+
+
+def test_escaped_json_values_and_queries_stay_whole():
+    # An escaped quote inside an escaped-JSON value must not end the span.
+    text = r'{"note":"My password=\"a \\\"b hunter2\"","name":"Mark"}'
+    out, counts = redact_secrets(text)
+    assert "hunter2" not in out and counts == {"password": 1}, out
+    assert json.loads(out) == {
+        "note": 'My password="[REDACTED:password]"', "name": "Mark"}
+    assert redact_secrets(out) == (out, {})
+
+    # Escapes inside an escaped-JSON container are not structural quotes.
+    for inner in (
+        {"password": ["a \"b]c", "hunter2"], "name": "Mark"},
+        {"password": ["a \"b", "hunter2"], "name": "Mark"},
+    ):
+        text = json.dumps({"body": json.dumps(inner)})
+        out, counts = redact_secrets(text)
+        assert "hunter2" not in out and counts == {"password": 1}, out
+        assert json.loads(out)["body"] == (
+            '{"password": "[REDACTED:password]", "name": "Mark"}')
+        assert redact_secrets(out) == (out, {})
+
+    # A JSON payload embedded two strings deep is still a password field.
+    inner = {"password": "hunter2", "name": "Mark"}
+    text = json.dumps({"body": json.dumps(json.dumps(inner))})
+    out, counts = redact_secrets(text)
+    assert "hunter2" not in out and counts == {"password": 1}, out
+    assert redact_secrets(out) == (out, {})
+
+    # A quoted password value inside a twice-encoded note stays valid JSON.
+    for raw, expected in (
+        ('password="hunter2"', 'password="[REDACTED:password]"'),
+        ('password="two words"', 'password="[REDACTED:password]"'),
+    ):
+        text = json.dumps({"body": json.dumps({"note": raw})})
+        out, counts = redact_secrets(text)
+        assert "hunter2" not in out and "two words" not in out
+        assert counts == {"password": 1}, out
+        assert json.loads(out)["body"] == json.dumps({"note": expected})
+        assert redact_secrets(out) == (out, {})
+
+
+@pytest.mark.parametrize("text, expected", [
+    ('https://x.test/?password="hunter2"&name=Mark',
+     'https://x.test/?password="[REDACTED:password]"&name=Mark'),
+    ('https://x.test/?password=abc"def&name=Mark',
+     'https://x.test/?password=[REDACTED:password]&name=Mark'),
+    ('pwd=/s3cr3t', 'pwd=[REDACTED:password]'),
+    ('https://x.test/?pwd=/hunter2', 'https://x.test/?pwd=[REDACTED:password]'),
+    ('PGPASSWORD=hunter2', 'PGPASSWORD=[REDACTED:password]'),
+    ('password=${PGPASSWORD}', 'password=[REDACTED:password]'),
+    ('{"password": [abc] foo bar, "name":"Mark"}',
+     '{"password": "[REDACTED:password]", "name":"Mark"}'),
+    ('{"password": [REDACTED:password] hunter2, "name": "Mark"}',
+     '{"password": "[REDACTED:password]", "name": "Mark"}'),
+    (r'{"password": [REDACTED:password] hunter2, "name": "Mark"}',
+     r'{"password": "[REDACTED:password]", "name": "Mark"}'),
+    ("{'password': ['a', 'hunter2'], 'name': 'Mark'}",
+     "{'password': '[REDACTED:password]', 'name': 'Mark'}"),
+    ('password => "hunter2"', 'password => "[REDACTED:password]"'),
+    ("'password' => 'hunter2'", "'password' => '[REDACTED:password]'"),
+    ('password := hunter2', 'password := [REDACTED:password]'),
+    ("https://x.test/?password='two words'&name=Mark",
+     "https://x.test/?password='[REDACTED:password]'&name=Mark"),
+    ('$password = "hunter2"', '$password = "[REDACTED:password]"'),
+    ('obj->password = "hunter2"', 'obj->password = "[REDACTED:password]"'),
+    ('config["password"] = "hunter2"',
+     'config["password"] = "[REDACTED:password]"'),
+    ('{"dbPassword": "hunter2"}', '{"dbPassword": "[REDACTED:password]"}'),
+    ('Mark wrote "oops and password="hunter2" at Acme.',
+     'Mark wrote "oops and password="[REDACTED:password]" at Acme.'),
+    (r'{"note":"He said \"oops and password=\"hunter2\"","name":"Mark"}',
+     r'{"note":"He said \"oops and password=\"[REDACTED:password]\"","name":"Mark"}'),
+    ('password={"a": "hunter2"}', 'password=[REDACTED:password]'),
+    ('password: {"a": "hunter2"}', 'password: [REDACTED:password]'),
+    ('password=["a", "hunter2"]', 'password=[REDACTED:password]'),
+    ('https://x.test/?user[password]=hunter2&name=Mark',
+     'https://x.test/?user[password]=[REDACTED:password]&name=Mark'),
+    ('https://x.test/?password[]=hunter2',
+     'https://x.test/?password[]=[REDACTED:password]'),
+    ('user[password]=hunter2', 'user[password]=[REDACTED:password]'),
+    ('"password": [abc] hunter2', '"password": "[REDACTED:password]"'),
+    ('"password": [abc] hunter2, next',
+     '"password": "[REDACTED:password]", next'),
+    ('password: hunter2\u2014Mark at Acme',
+     'password: [REDACTED:password]\u2014Mark at Acme'),
+    ('The field "password":hunter2\u2014BP 120/80',
+     'The field "password":[REDACTED:password]\u2014BP 120/80'),
+    ('password: hunter2\u3002\u738b\u5148\u751f\u7684\u8840\u538b\u6b63\u5e38\u3002',
+     'password: [REDACTED:password]\u3002\u738b\u5148\u751f\u7684\u8840\u538b\u6b63\u5e38\u3002'),
+    ('{"note": "The field \\"password\\":hunter2\\"Mark\\" said, BP 120/80."}',
+     '{"note": "The field \\"password\\":[REDACTED:password]\\"Mark\\" said, BP 120/80."}'),
+    ('{password=hunter2;user=mark}', '{password=[REDACTED:password];user=mark}'),
+    ('{"password": hunter2&name=Mark}',
+     '{"password": [REDACTED:password]&name=Mark}'),
+    (r'{\"note\":\"My password=a;b\"}',
+     r'{\"note\":\"My password=[REDACTED:password];b\"}'),
+    ('{"note": "password: hunter2\\u2014Mark at Acme"}',
+     '{"note": "password: [REDACTED:password]\\u2014Mark at Acme"}'),
+    ('{"note": "password: hunter2\\u3002\\u738b\\u5148\\u751f"}',
+     '{"note": "password: [REDACTED:password]\\u3002\\u738b\\u5148\\u751f"}'),
+    ('{"note": "https://x/?password=hunter2\\u2014Mark"}',
+     '{"note": "https://x/?password=[REDACTED:password]\\u2014Mark"}'),
+    ('https://x/?password="!Secret123', 'https://x/?password=[REDACTED:password]'),
+    ('https://x/?password="(Secret123', 'https://x/?password=[REDACTED:password]'),
+    ('https://x/?password="p@ss#word"&name=Mark',
+     'https://x/?password=[REDACTED:password]#word"&name=Mark'),
+    ('(https://x/?password=[abc])', '(https://x/?password=[REDACTED:password])'),
+    ('https://x/?password=[abc]\u2014BP 120/80',
+     'https://x/?password=[REDACTED:password]\u2014BP 120/80'),
+    ('https://x/?password=abc\u201d\u3002\u738b\u5148\u751f',
+     'https://x/?password=[REDACTED:password]\u3002\u738b\u5148\u751f'),
+    ('https://x/?password=abc\u201d,Mark',
+     'https://x/?password=[REDACTED:password],Mark'),
+    ('https://x/?password=[a]"b",c', 'https://x/?password=[REDACTED:password]'),
+    ('{"password": [abc] hunter2,tail3, "name":"Mark"}',
+     '{"password": "[REDACTED:password]", "name":"Mark"}'),
+    ('{"password": [REDACTED:password]abc,def, "name":"Mark"}',
+     '{"password": "[REDACTED:password]", "name":"Mark"}'),
+    ('password: ("hunter2")', 'password: ("[REDACTED:password]")'),
+    ('password = getpass()', 'password = [REDACTED:password]'),
+    ('password: **hunter2**,next', 'password: [REDACTED:password]**,next'),
+    ('password=hunter2|,user=mark', 'password=[REDACTED:password]|,user=mark'),
+    ('password: s3cr3t|,BP 120/80', 'password: [REDACTED:password]|,BP 120/80'),
+    ('pwd=y~,l', 'pwd=[REDACTED:password]~,l'),
+    ('password: is [abc]abc,def', 'password: is [REDACTED:password]'),
+    ('password: is [abc]Zq9SecTok', 'password: is [REDACTED:password]'),
+    ('password: is {abc}hunter2', 'password: is [REDACTED:password]'),
+])
+def test_password_assignments_stay_whole_and_idempotent(text, expected):
+    out, counts = redact_secrets(text)
+    assert out == expected, text
+    assert counts == {"password": 1}
+    assert redact_secrets(out) == (out, {})
+
+
+def test_password_quote_wrappers_and_nested_primitives_stay_stable():
+    assert redact_secrets("(password: [abc)foo") == (
+        "(password: [REDACTED:password])foo", {"password": 1})
+    assert redact_secrets("(password: [REDACTED:password])foo") == (
+        "(password: [REDACTED:password])foo", {})
+    assert redact_secrets("(password: [abc)hunter2") == (
+        "(password: [REDACTED:password])hunter2", {"password": 1})
+    assert redact_secrets("(password: [REDACTED:password])hunter2") == (
+        "(password: [REDACTED:password])hunter2", {})
+    assert redact_secrets("password=(") == ("password=(", {})
+    rows = [
+        ("https://x/?password=`hunter2`",
+         "https://x/?password=`[REDACTED:password]`"),
+        ("https://x/?password=”hunter2",
+         "https://x/?password=[REDACTED:password]"),
+        ("https://x/?password=“hunter2”, next",
+         "https://x/?password=“[REDACTED:password]”, next"),
+        ('"password": hunter2.', '"password": [REDACTED:password].'),
+        ('"password":hunter2&name=Mark',
+         '"password":[REDACTED:password]&name=Mark'),
+        ("password=\\'hunter2\\' and Mark",
+         "password=\\'[REDACTED:password]\\' and Mark"),
+        ("password=\\”hunter2\\” and Mark",
+         "password=\\”[REDACTED:password]\\” and Mark"),
+    ]
+    for text, expected in rows:
+        out, counts = redact_secrets(text)
+        assert out == expected, text
+        assert counts == {"password": 1}
+        assert redact_secrets(out) == (out, {})
+    for value, expected in ((123456, "[REDACTED:password]"), (None, None),
+                            (True, None), (False, None)):
+        text = json.dumps(json.dumps(json.dumps(
+            json.dumps({"password": value}))))
+        out, counts = redact_secrets(text)
+        if expected is None:
+            assert out == text and counts == {}
+        else:
+            assert counts == {"password": 1}
+            assert redact_secrets(out) == (out, {})
+            decoded = out
+            for _ in range(4):
+                decoded = json.loads(decoded)
+            assert decoded == {"password": expected}
+
+
+def test_password_query_quote_scan_and_spoken_quoted_keys_stay_linear():
+    rows = [
+        ('The "password" is Zq9SecTok.',
+         'The "password" is [REDACTED:password].'),
+        ("'password' is 'Zq9SecTok'", "'password' is '[REDACTED:password]'"),
+        ('"password" is: Zq9SecTok', '"password" is: [REDACTED:password]'),
+        ('**password**: Zq9SecTok', '**password**: [REDACTED:password]'),
+        ('*password*: Zq9SecTok', '*password*: [REDACTED:password]'),
+        ('__password__: Zq9SecTok', '__password__: [REDACTED:password]'),
+        ('password=[required]Mark', 'password=[REDACTED:password]'),
+        ('password={}_x', 'password=[REDACTED:password]'),
+    ]
+    for text, expected in rows:
+        out, counts = redact_secrets(text)
+        assert out == expected, text
+        assert counts == {"password": 1}, text
+        assert redact_secrets(out) == (out, {}), text
+    # Unmatched query quote openers must not rescan the tail per candidate.
+    import time
+
+    for build in (lambda n: "?password=\u201cabc " * n,
+                  lambda n: "?password=\u2018abc " * n,
+                  lambda n: '"password": abc123, ' * n):
+        times = []
+        for n in (2000, 4000):
+            started = time.process_time()
+            redact_secrets(build(n))
+            times.append(time.process_time() - started)
+        assert times[1] < max(times[0] * 3.0, 1.0), times
+
+
+def test_password_marker_reapplication_indexed_keys_and_block_scalars():
+    # A second pass over already-redacted text stays byte-identical with no count.
+    for text, expected in (
+        ('config["password"]:a hunter2]',
+         'config["password"]:[REDACTED:password] hunter2]'),        ('{"password":a hunter2}', '{"password":[REDACTED:password]}'),
+        ('password=[hunter2]]: x', 'password=[REDACTED:password]]: x'),
+        ('https://x/?password="hunter2”;',
+         'https://x/?password=[REDACTED:password];'),
+        ('https://x/?password=‘hunter2”;',
+         'https://x/?password=[REDACTED:password];'),
+        ('https://x/?password=abc”;name=Mark',
+         'https://x/?password=[REDACTED:password]'),
+        ('{"password": hunter2`', '{"password": [REDACTED:password]`'),
+        ('password[0]=hunter2', 'password[0]=[REDACTED:password]'),
+        ('password[1]="hunter2"', 'password[1]="[REDACTED:password]"'),
+        ('password: |\n  hunter2\nname: Mark\n',
+         'password: [REDACTED:password]\nname: Mark\n'),
+        ('password: >\n  hunter2\n', 'password: [REDACTED:password]\n'),
+    ):
+        out, counts = redact_secrets(text)
+        assert out == expected, text
+        assert counts == {"password": 1}, text
+        assert redact_secrets(out) == (out, {}), text
+    # An empty YAML block scalar carries no secret and is left intact.
+    _assert_password_ingress("password: |\nname: Mark\n",
+                             "password: |\nname: Mark\n", 0)
+    # An escaped backslash before n/r/t is not a decoded line break.
+    for text, expected in (
+        (json.dumps('password:{"note": "Mark\\npassword=Zq9SecTok"}'),
+         json.dumps("password:[REDACTED:password]")),
+        ('{"password":[abc\\nZq9SecTok', '{"password":"[REDACTED:password]"'),
+    ):
+        out, counts = redact_secrets(text)
+        assert out == expected, text
+        assert counts == {"password": 1}, text
+        assert "Zq9SecTok" not in out, text
+        assert redact_secrets(out) == (out, {}), text
+
+
+def test_escaped_query_and_unicode_quotes_stay_whole():
+    query_note = json.dumps(
+        {"note": 'https://x/?password="correct horse"&name=Mark'})
+    out, counts = redact_secrets(query_note)
+    assert counts == {"password": 1}
+    assert "horse" not in out
+    assert json.loads(out) == {
+        "note": 'https://x/?password="[REDACTED:password]"&name=Mark'}
+    assert redact_secrets(out) == (out, {})
+    nested = json.dumps(json.dumps(
+        {"note": 'https://x/?password="Zq9SecTok"&name=Mark'}))
+    out, counts = redact_secrets(nested)
+    assert counts == {"password": 1} and "Zq9SecTok" not in out
+    assert redact_secrets(out) == (out, {})
+    for note, expected in (
+        ("my password=“correct horse”",
+         "my password=\u201c[REDACTED:password]\u201d"),
+        ("Mark wrote “password=hunter2” at Acme.",
+         "Mark wrote \u201cpassword=[REDACTED:password]\u201d at Acme."),
+    ):
+        text = json.dumps({"note": note})
+        out, counts = redact_secrets(text)
+        assert counts == {"password": 1}, out
+        assert "hunter2" not in out and "horse" not in out
+        assert json.loads(out) == {"note": expected}
+        assert redact_secrets(out) == (out, {})
+    for note in ("password=Zq9SecTok", "line1\npassword=Zq9SecTok"):
+        text = json.dumps(json.dumps(json.dumps({"note": note})))
+        out, counts = redact_secrets(text)
+        assert counts == {"password": 1} and "Zq9SecTok" not in out
+        assert redact_secrets(out) == (out, {})
+        decoded = json.loads(json.loads(json.loads(out)))
+        assert decoded == {"note": note.replace("Zq9SecTok", "[REDACTED:password]")}
+
+
+def test_yaml_blocks_and_formatted_or_variant_keys_stay_whole():
+    rows = [
+        ('{"note": "password: |\\n  hunter2\\nname: Mark"}',
+         '{"note": "password: [REDACTED:password]\\nname: Mark"}'),
+        ("db:\n  user: mark\n  password: |\n    hunter2\n  note: BP 120/80\n",
+         "db:\n  user: mark\n  password: [REDACTED:password]\n  note: BP 120/80\n"),
+        ("password=[not recorded] Plan: follow up in 2 weeks.",
+         "password=[REDACTED:password] Plan: follow up in 2 weeks."),
+        ("password=[a]; name=Mark", "password=[REDACTED:password]; name=Mark"),
+        ("**password:** Zq9SecTok", "**password:** [REDACTED:password]"),
+        ("`password`: Zq9SecTok", "`password`: [REDACTED:password]"),
+        ("**password=Zq9SecTok**", "**password=[REDACTED:password]**"),
+        ("|password=Zq9SecTok|", "|password=[REDACTED:password]|"),
+        ('{"userPwd": "Zq9SecTok", "dbPasswd": "Zq9SecTok", "dbPwd": "Zq9SecTok"}',
+         '{"userPwd": "[REDACTED:password]", "dbPasswd": "[REDACTED:password]", "dbPwd": "[REDACTED:password]"}'),
+        ("USERPWD=Zq9SecTok\nDBPASSWD=Zq9SecTok",
+         "USERPWD=[REDACTED:password]\nDBPASSWD=[REDACTED:password]"),
+        ("password = ( Zq9SecTok )", "password = ( [REDACTED:password] )"),
+        ('{"password": {\n  \'secret\': \'Zq9SecTok\'\n}}',
+         '{"password": "[REDACTED:password]"}'),
+        ("password: {\n  'secret': 'Zq9SecTok'\n}",
+         "password: [REDACTED:password]"),
+        ('{"note": "{\'password\': [\\n \'Zq9SecTok\'\\n], \'name\':\'Mark\'}"}',
+         '{"note": "{\'password\': [REDACTED:password], \'name\':\'Mark\'}"}'),
+        ('{"note": "my password=[a] then more"}',
+         '{"note": "my password=[REDACTED:password] then more"}'),
+        ("note: 'password=[a] then more'",
+         "note: 'password=[REDACTED:password] then more'"),
+        ("**Password**: Zq9SecTok", "**Password**: [REDACTED:password]"),
+        ("__password__: Zq9SecTok", "__password__: [REDACTED:password]"),
+        ("APPLICATIONPASSWORD=Zq9SecTok",
+         "APPLICATIONPASSWORD=[REDACTED:password]"),
+        ("userPWD=Zq9SecTok", "userPWD=[REDACTED:password]"),
+        (json.dumps({"note": "“password”: Zq9SecTok"}),
+         '{"note": "\\u201cpassword\\u201d: [REDACTED:password]"}'),
+        ('{"note": "{\\"password\\": hunter2\\"}", "name": "Mark"}',
+         '{"note": "{\\"password\\": [REDACTED:password]\\"}", "name": "Mark"}'),
+        ("password is [REDACTED:password]more",
+         "password is [REDACTED:password]"),
+        ('"password": hunter2*', '"password": [REDACTED:password]*'),
+        (r'{\"password\": hunter2&more}',
+         r'{\"password\": [REDACTED:password]&more}'),
+        (json.dumps({"note": "password: |\n  hunter2\nname: Mark"}, indent=2),
+         '{\n  "note": "password: [REDACTED:password]\\nname: Mark"\n}'),
+        (json.dumps({"note": "db:\n  password: |\n    hunter2\n  note: Mark"}),
+         '{"note": "db:\\n  password: [REDACTED:password]\\n  note: Mark"}'),
+    ]
+    for text, expected in rows:
+        out, counts = redact_secrets(text)
+        assert out == expected, text
+        assert counts == {"password": out.count("[REDACTED:password]")}, text
+        assert redact_secrets(out) == (out, {})
+    doubled = json.dumps({"note": json.dumps(
+        {"note": "password=“two words Zq9SecTok”"})})
+    out, counts = redact_secrets(doubled)
+    assert counts == {"password": 1} and "Zq9SecTok" not in out
+    assert redact_secrets(out) == (out, {})
+def test_password_quoted_strings_anchors_and_html_tails_stay_stable():
+    rows = [
+        ('{"url": "https://x/?password=[abc]", "name": "Mark", "note": "BP 120/80"}',
+         '{"url": "https://x/?password=[REDACTED:password]", "name": "Mark", "note": "BP 120/80"}',
+         {"password": 1}),
+        ('{"note": "see https://x/?password=[abc] and Mark BP 120/80"}',
+         '{"note": "see https://x/?password=[REDACTED:password] and Mark BP 120/80"}',
+         {"password": 1}),
+        ("{'note': 'password: [Zq9SecTok77], name: Mark'}",
+         "{'note': 'password: [REDACTED:password], name: Mark'}",
+         {"password": 1}),
+        ("password: &anchor Zq9SecTok77",
+         "password: &anchor [REDACTED:password]", {"password": 1}),
+        ("password: !!str Zq9SecTok77",
+         "password: !!str [REDACTED:password]", {"password": 1}),
+        ("password: Zq9SecTok77</p><p>Mark BP 120/80</p>",
+         "password: [REDACTED:password]</p><p>Mark BP 120/80</p>", {"password": 1}),
+        ('PWD\\":-#', 'PWD\\":[REDACTED:password]#', {"password": 1}),
+    ]
+    for text, expected, counts in rows:
+        out, observed = redact_secrets(text)
+        assert out == expected, text
+        assert observed == counts, text
+        assert redact_secrets(out) == (out, {}), text
+    _assert_password_ingress('"password": [REDACTED:password]#',
+                             '"password": [REDACTED:password]#', 0)
+
+
+def test_password_compound_keys_unmatched_fences_and_escaped_yaml():
+    rows = [
+        ('dbpassword=Zq9SecTok77', 'dbpassword=[REDACTED:password]',
+         {"password": 1}),
+        ('userpassword=hunter2', 'userpassword=[REDACTED:password]',
+         {"password": 1}),
+        ('dbpasswd=Zq9SecTok77', 'dbpasswd=[REDACTED:password]',
+         {"password": 1}),
+        ('mypassword: swordfish', 'mypassword: [REDACTED:password]',
+         {"password": 1}),
+        ('userpassword=correcthorsebatterystaple',
+         'userpassword=[REDACTED:password]', {"password": 1}),
+        ('mypassword: set to hunter2', 'mypassword: set to [REDACTED:password]',
+         {"password": 1}),
+        ('password=``Zq9SecTok77', 'password=``[REDACTED:password]',
+         {"password": 1}),
+        ('password: ```hunter2', 'password: ```[REDACTED:password]',
+         {"password": 1}),
+        ('{"note": "password=``hunter2"}',
+         '{"note": "password=``[REDACTED:password]"}', {"password": 1}),
+        ('password: |\\n  "Zq9SecTok77"\\nname: Mark',
+         'password: [REDACTED:password]\\nname: Mark', {"password": 1}),
+        ('- password: |\\n  "Zq9SecTok77"\\nname: Mark',
+         '- password: [REDACTED:password]\\nname: Mark', {"password": 1}),
+        ('- password: |\\n    hunter2\\n  note: Mark',
+         '- password: [REDACTED:password]\\n  note: Mark', {"password": 1}),
+    ]
+    for text, expected, counts in rows:
+        out, observed = redact_secrets(text)
+        assert out == expected, text
+        assert observed == counts, text
+        assert redact_secrets(out) == (out, {}), text
+    _assert_password_ingress("mypassword=Mark", "mypassword=Mark", 0)
+    _assert_password_ingress("1Password: Mark, mypassword=Mark, "
+                             "password_hint: Acme",
+                             "1Password: Mark, mypassword=Mark, "
+                             "password_hint: Acme", 0)
+    _assert_password_ingress("password=`` BP 120/80.",
+                             "password=`` BP 120/80.", 0)
+    _assert_password_ingress("password=``abc BP 120/80.",
+                             "password=``abc BP 120/80.", 0)
+    for marker_text in ("[REDACTED:password]: value",
+                        "secret: [REDACTED:password] :note",
+                        "password is set to [REDACTED:password] :note"):
+        assert redact_secrets(marker_text) == (marker_text, {}), marker_text
+
+
+def test_password_quoted_key_siblings_and_number_quotes_stay_stable():
+    for text, expected in (
+        ('{"password": 12345, name: "Mark"}',
+         '{"password": "[REDACTED:password]", name: "Mark"}'),
+        ('{"password": hunter2, name: "Mark"}',
+         '{"password": [REDACTED:password], name: "Mark"}'),
+        ('**"password": Zq9SecTok** BP 120/80',
+         '**"password": [REDACTED:password]** BP 120/80'),
+        ('| "password": Zq9SecTok | Mark |',
+         '| "password": [REDACTED:password] | Mark |'),
+        ('"password": hunter2 BP 120/80',
+         '"password": [REDACTED:password] BP 120/80'),
+        ('{"user": "mark", "password": 12345"',
+         '{"user": "mark", "password": "[REDACTED:password]""'),
+        ('The field "password":hunter2 is in [brackets]',
+         'The field "password":[REDACTED:password] is in [brackets]'),
+        ('"password": hunter2 Mark [note]',
+         '"password": [REDACTED:password] Mark [note]'),
+        ('The field "password":hunter2 in {note}',
+         'The field "password":[REDACTED:password] in {note}'),
+        ('Settings, "password": hunter2 BP 120/80',
+         'Settings, "password": [REDACTED:password] BP 120/80'),
+        ('Mark, "password": hunter2 (BP 120/80)',
+         'Mark, "password": [REDACTED:password] (BP 120/80)'),
+        ('Mark,\n"password": hunter2 BP 120/80',
+         'Mark,\n"password": [REDACTED:password] BP 120/80'),
+        ('password : = Zq9SecTok', 'password : = [REDACTED:password]'),
+        ('password: - hunter2', 'password: - [REDACTED:password]'),
+        ('password={"secret": "Zq9SecTok", "user": "mark"',
+         'password=[REDACTED:password]'),
+        ('password=[abc Zq9SecTok', 'password=[REDACTED:password]'),
+        ('https://x/?password={"a": "Zq9SecTok"',
+         'https://x/?password=[REDACTED:password]'),
+        ('https://x/?password={"a": "Zq9SecTok"}&name=Mark',
+         'https://x/?password=[REDACTED:password]&name=Mark'),
+        ('https://x/?password=[abc]&name=Mark',
+         'https://x/?password=[REDACTED:password]&name=Mark'),
+        ('https://x.com/login?password=[todo\nMark\'s BP is 120/80]',
+         'https://x.com/login?password=[REDACTED:password]\nMark\'s BP is 120/80]'),
+        ('https://x/?password={\n"user": "Mark", "note": "BP 120/80"}',
+         'https://x/?password=[REDACTED:password]\n"user": "Mark", "note": "BP 120/80"}'),
+    ):
+        out, counts = redact_secrets(text)
+        assert out == expected, text
+        assert counts == {"password": 1}, text
+        assert redact_secrets(out) == (out, {}), text
+
+
+def test_password_quoted_query_and_escaped_object_redaction_stay_stable():
+    token = _synth("glpat-", _fill(24))
+    rows = [
+        (f"https://x/?password='hunter2'{token}",
+         "https://x/?password='[REDACTED:password]'[REDACTED:gitlab_token]",
+         {"gitlab_token": 1, "password": 1}),
+        (r'{"password": two words, "name": "Mark"}',
+         r'{"password": [REDACTED:password], "name": "Mark"}',
+         {"password": 1}),
+        (r'{"password": hunter2 ' + token + r', "name": "Mark"}',
+         r'{"password": [REDACTED:password], "name": "Mark"}',
+         {"gitlab_token": 1, "password": 1}),
+        ('password\\": hunter2\x0b', 'password\\": [REDACTED:password]\x0b',
+         {"password": 1}),
+    ]
+    for text, expected, counts in rows:
+        out, observed = redact_secrets(text)
+        assert out == expected, text
+        assert observed == counts, text
+        assert redact_secrets(out) == (out, {}), text
+
+
+def test_password_marker_tails_and_unicode_spacing_stay_stable():
+    for text, expected in (
+        ('**"password": Zq9SecTok**', '**"password": [REDACTED:password]**'),
+        ('| "password": Zq9SecTok |', '| "password": [REDACTED:password] |'),
+        ('"password": Zq9SecTok*', '"password": [REDACTED:password]*'),
+        ('"db_password": Zq9SecTok~', '"db_password": [REDACTED:password]~'),
+        ("PASSWORD\\' is :Acme12|", "PASSWORD\\' is :[REDACTED:password]|"),
+        ('https://x/?password=abc’_x', 'https://x/?password=[REDACTED:password]'),
+        ('password\u00a0=\u00a0hunter2', 'password\u00a0=\u00a0[REDACTED:password]'),
+        ('password:\u00a0hunter2', 'password:\u00a0[REDACTED:password]'),
+        ('password\u2009= hunter2', 'password\u2009= [REDACTED:password]'),
+        ('password\v=hunter2', 'password\v=[REDACTED:password]'),
+        ('password\f=hunter2', 'password\f=[REDACTED:password]'),
+    ):
+        out, counts = redact_secrets(text)
+        assert out == expected, text
+        assert counts == {"password": 1}, text
+        assert redact_secrets(out) == (out, {}), text
+
+
+def test_serialized_yaml_and_query_edge_forms_stay_valid():
+    for text in (
+        json.dumps({"note": "password: |\n  hunter2", "name": "Mark"}),
+        json.dumps({"note": "password: |\n  hunter2", "name": "Mark"}, indent=2),
+    ):
+        out, counts = redact_secrets(text)
+        assert counts == {"password": 1}
+        assert json.loads(out) == {"note": "password: [REDACTED:password]",
+                                   "name": "Mark"}
+        assert redact_secrets(out) == (out, {})
+    nested = json.dumps({"wrap": json.dumps({
+        "note": 'password=a"Zq9SecTok at Acme', "name": "Mark"})})
+    out, counts = redact_secrets(nested)
+    assert counts == {"password": 1} and "Zq9SecTok" not in out
+    assert json.loads(json.loads(out)["wrap"]) == {
+        "note": "password=[REDACTED:password] at Acme", "name": "Mark"}
+    assert redact_secrets(out) == (out, {})
+    tail = json.dumps({"note": 'password="Zq9SecTok\\', "name": "Mark"})
+    out, counts = redact_secrets(tail)
+    assert counts == {"password": 1} and "Zq9SecTok" not in out
+    assert json.loads(out)["name"] == "Mark"
+    assert redact_secrets(out) == (out, {})
+    for text in (
+        "https://x.test/?password=abc`Zq9SecTok&name=Mark",
+        "https://x.test/?password=`Zq9SecTok&name=Mark",
+        'https://x.test/?password=abc"_Zq9SecTok&name=Mark',
+    ):
+        out, counts = redact_secrets(text)
+        assert out == "https://x.test/?password=[REDACTED:password]&name=Mark"
+        assert counts == {"password": 1}
+        assert redact_secrets(out) == (out, {})
+    tab = json.dumps({"note": "PASSWORD\t=\tZq9SecTok", "name": "Mark"})
+    out, counts = redact_secrets(tab)
+    assert counts == {"password": 1} and "Zq9SecTok" not in out
+    assert redact_secrets(out) == (out, {})
+    assert redact_secrets("{'password': None, 'name': 'Mark'}") == (
+        "{'password': None, 'name': 'Mark'}", {})
+    for note in ("“dbPassword=hunter2”", "“userPWD=hunter2”",
+                 "“user.password=hunter2”"):
+        text = json.dumps({"note": note})
+        out, counts = redact_secrets(text)
+        assert counts == {"password": 1} and "hunter2" not in out
+        assert json.loads(out)["note"] == note.replace(
+            "hunter2", "[REDACTED:password]")
+        assert redact_secrets(out) == (out, {})
+    for text in ('?password=abc"\\npassword=hunter2',
+                 '&passwd=d""?passwd=\\t'):
+        out, counts = redact_secrets(text)
+        assert counts == {"password": 1}
+        assert redact_secrets(out) == (out, {})
+    for note in ("password=\thunter2",):
+        text = json.dumps({"note": note})
+        out, counts = redact_secrets(text)
+        assert counts == {"password": 1} and "hunter2" not in out
+        assert redact_secrets(out) == (out, {})
+    nested_tab = json.dumps({"body": json.dumps(
+        {"note": "password\t=\thunter2"})})
+    out, counts = redact_secrets(nested_tab)
+    assert counts == {"password": 1} and "hunter2" not in out
+    assert redact_secrets(out) == (out, {})
+
+
+def test_unmatched_backtick_fence_leaves_the_note():
+    for text in ("password=`` BP 120/80.", "password=``abc BP 120/80."):
+        _assert_password_ingress(text, text, 0)
+    # The fence is prose: a later assignment on the same line still redacts.
+    _assert_password_ingress(
+        "password=`` note; password=hunter2",
+        "password=`` note; password=[REDACTED:password]",
+        1,
+    )
+    _assert_password_ingress(
+        "password=`` note https://x.test/?password=hunter2&name=Mark",
+        "password=`` note https://x.test/?password=[REDACTED:password]&name=Mark",
+        1,
+    )
+    # A matching run beyond the enclosing JSON string belongs to another field.
+    text = r'{"note":"password=``` BP 120/80.","name":"Mark ```"}'
+    _assert_password_ingress(text, text, 0)
+
+
+def test_two_bare_password_assignments_are_both_counted():
+    _assert_password_ingress(
+        "password=abc123; passwd=demo456",
+        "password=[REDACTED:password]; passwd=[REDACTED:password]",
+        2,
+    )
+
+
+def _assert_password_ingress(text, expected, count):
+    counts = {"password": count} if count else {}
+    turns = [{"role": "user", "content": text}]
+    summary = {"notes": [text]}
+    if text.startswith("{"):
+        json.loads(text)
+    for receipt in (counts, {}):
+        turns, actual = _redact_turn_contents(turns)
+        summary = _redact_summary_strings(summary)
+        if text.startswith("{"):
+            assert json.loads(turns[0]["content"]) == json.loads(summary["notes"][0])
+        assert actual == receipt
+        assert turns == [{"role": "user", "content": expected}]
+        assert summary == {"notes": [expected]}
+
+
+@pytest.mark.parametrize("unit", [
+    "alphanumeric", "characters", "chars", "letters", "digits", "symbols", "words",
+    "bytes", "bits", "days", "weeks", "months", "years", "hours", "minutes",
+    "long", "old", "min", "max",
+])
+def test_spoken_numeric_password_descriptions(unit):
+    text = f"Password is 12 {unit}."
+    assert redact_secrets(text) == (text, {})
+
+
+@pytest.mark.parametrize("text,expected", [
+    ("Mark: password=abc123; passwd: 'two words'\nBP 120/80",
+     "Mark: password=[REDACTED:password]; passwd: '[REDACTED:password]'\nBP 120/80"),
+    ('password=abc"def; password="two words" at Acme.',
+     'password=[REDACTED:password]; password="[REDACTED:password]" at Acme.'),
+    ('password=abc!"def; password="two words" at Acme.',
+     'password=[REDACTED:password]; password="[REDACTED:password]" at Acme.'),
+    ('password=abc!"; password="two words" at Acme.',
+     'password=[REDACTED:password]"; password="[REDACTED:password]" at Acme.'),
+    ('Mark pasted https://example.org/?password=abc!"; password="two words" at Acme.',
+     'Mark pasted https://example.org/?password=[REDACTED:password]"; password="[REDACTED:password]" at Acme.'),
+])
+def test_password_assignments_at_capture_ingress(text, expected):
+    _assert_password_ingress(text, expected, 2)
+
+
+def test_password_assignment_keeps_specific_credential_receipt():
+    text = "password=" + _synth("glpat-", _fill(24))
+    expected = "password=[REDACTED:gitlab_token]"
+    assert redact_secrets(text) == (expected, {"gitlab_token": 1})
+    assert redact_secrets(expected) == (expected, {})
+
+
+@pytest.mark.parametrize("separator", [":", "="])
+@pytest.mark.parametrize("suffix", ["@suffix", ".more", "&suffix", "#suffix"])
+def test_password_continuing_after_a_vendor_token(separator, suffix):
+    text = "password" + separator + _synth("glpat-", _fill(24)) + suffix
+    redacted, counts = redact_secrets(text)
+    assert redacted == "password" + separator + "[REDACTED:password]"
+    assert counts == {"gitlab_token": 1, "password": 1}
+    assert redact_secrets(redacted) == (redacted, {})
+
+
+@pytest.mark.parametrize("user,value", [
+    ("user", "abc-password=xyz"), ("db_password", "abc"), ("db-password=ops", "abc"),
+    ("db+password", "abc"), ("db&password", "abc"),
+    ("db=password", "abc"), ("db&password=ops", "abc"),
+])
+def test_connection_url_owns_password_assignment_lookalikes(user, value):
+    url = f"postgres://{user}:{value}@host/db"
+    expected = f"postgres://{user}:[REDACTED:connection_url]@host/db"
+    assert redact_secrets(url) == (expected, {"connection_url": 1})
+    assert redact_secrets(expected) == (expected, {})
+
+
+@pytest.mark.parametrize("user", ["db=password", "db&password=ops"])
+def test_url_username_cannot_claim_a_placeholder_or_vendor_token(user):
+    for value in ("***", "${PGPASSWORD}", "[REDACTED:gitlab_token]"):
+        url = f"postgres://{user}:{value}@host/db"
+        assert redact_secrets(url) == (url, {})
+    token = _synth("glpat-", _fill(24))
+    assert redact_secrets(f"postgres://{user}:{token}@host/db") == (
+        f"postgres://{user}:[REDACTED:gitlab_token]@host/db", {"gitlab_token": 1})
+
+
+def test_quoted_assignment_cannot_split_a_multiline_private_key():
+    key = _pem("PRIVATE KEY") + "\nSYNTHETIC_BODY\n" + _pem_end("PRIVATE KEY")
+    expected = 'password="[REDACTED:password]" Mark'
+    assert redact_secrets(f'password=" {key}" Mark') == (
+        expected, {"private_key": 1, "password": 1})
+    assert redact_secrets(expected) == (expected, {})
+
+
+@pytest.mark.asyncio
+async def test_uploaded_filename_password_is_scrubbed_before_audit(monkeypatch):
+    from unittest.mock import AsyncMock
+
+    from tortoise import hosted_api
+
+    audit = AsyncMock()
+    monkeypatch.setattr(hosted_api, "_async_record_write_op", AsyncMock())
+    monkeypatch.setattr(hosted_api, "_abuse_record_points", AsyncMock())
+    monkeypatch.setattr(hosted_api, "_async_audit", audit)
+    await hosted_api._meter_document_upload(
+        None, {}, "org", "graph", "Mark password=abc123 notes.txt", {})
+    assert audit.await_args.kwargs["detail"]["filename"] == (
+        "Mark password=[REDACTED:password] notes.txt")
+
+
 def test_anchored_shapes_do_not_redact_prose():
     """The measured #4911 false-positive class stays untouched.
 
@@ -1610,6 +3873,12 @@ def test_every_rule_scans_linearly_on_adversarial_input():
     #: 2x input may not cost more than this multiple of the CPU time.
     _SCALING_BOUND = 3.0
 
+    def unmatched_fences(size):
+        # Different lengths prevent an earlier fence matching a later one.
+        # A scan to the end for each candidate would revisit the dense tail.
+        prefix = "".join("password=" + "`" * width + " " for width in range(2, int(size**0.5)))
+        return prefix.ljust(size, "'")
+
     #: ``(name, build, units, spared)`` — per-family unit count, because the
     #: families differ by up to ~700x in characters per unit (see the docstring).
     #: ``spared`` = the run holds no complete credential, so nothing may be
@@ -1617,6 +3886,29 @@ def test_every_rule_scans_linearly_on_adversarial_input():
     #: about the SCAN, not about replacement work). The one non-spared family
     #: exists because the alternation that matters cannot be reached otherwise.
     families = (
+        ("password: unmatched fences", unmatched_fences, 100_000, True),
+        ("password: wide outer fence",
+         lambda n: "`" * n + " password=``[REDACTED:password]`` " * (n // 20) + "`" * n,
+         40_000, True),
+        ("password: empty assignments", lambda n: "password:    \n" * n, 8_000, True),
+        ("password is prose", lambda n: "password is stored " * n, 6_000, True),
+        ("password filler chain", lambda n: "password is set to " * n, 2_000, True),
+        ("password: enclosing quotes", lambda n: 'Mark wrote "my password=": BP. ' * n, 3_300, True),
+        ("password: query in code", lambda n: "`https://a/?password=`: BP. " * n, 3_800, True),
+        ("password: measurements", lambda n: "password is 8 to 16 characters. " * n, 3_200, True),
+        ("password: unclosed anchor run",
+         lambda n: "password:&x=" * n, 4_000, True),
+        ("password: JSON literals", lambda n: '{"password":null,"name":"Mark"}' * n, 3_200, True),
+        # Every match re-checks the marker tail, which reads the line's table
+        # context: a per-match slice back to the line start is quadratic here.
+        ("password: marker cells", lambda n: "password=[REDACTED:password] " * n, 4_000, True),
+        ("password: escaped JSON markers",
+         lambda n: r'{\"password\":\"[REDACTED:password]\",\"other\":\"x\"}' * n,
+         300, True),
+        ("password: pipe run before a marker",
+         lambda n: "-" + "|" * (2 * n) + "password=[REDACTED:password]",
+         2_000, True),
+        ("password: curly open quotes", lambda n: "\u201c" * n + " password=", 16_000, True),
         ("shipped eyJ", lambda n: ("eyJ" + "A" * 10) * n, 20_000, True),
         ("glued _eyJ", lambda n: ("_eyJ" + "A" * 50 + "_") * n, 20_000, True),
         ("PEM label, no suffix", lambda n: "-----BEGIN " * n, 20_000, True),
@@ -1697,6 +3989,41 @@ def test_every_rule_scans_linearly_on_adversarial_input():
             f"a JWT glued after {pre!r} leaked — the lookbehind was narrowed "
             "past a real base64url body character to buy scan speed")
         assert counts.get("jwt") == 1, pre
+
+
+def test_unclosed_container_scans_linearly():
+    """An unmatched opener must not rescan the tail from every candidate."""
+    import time
+
+    families = (
+        lambda n: '{"password":[\n' * n,
+        lambda n: '{"password":{\n' * n,
+        lambda n: r'{\"password\":[\n' * n,
+        lambda n: r'{\"password\":{\t' * n,
+    )
+    for build in families:
+        times = []
+        for n in (1000, 2000):
+            started = time.process_time()
+            out, counts = redact_secrets(build(n))
+            times.append(time.process_time() - started)
+            assert counts == {"password": n}
+        assert times[1] < max(times[0] * 3.0, 1.0), times
+        small = build(4)
+        out, counts = redact_secrets(small)
+        assert redact_secrets(out) == (out, {})
+    # Balanced-but-invalid crossed spans are validated within a bounded budget
+    # so the same input cannot cost O(n^2) in json.loads per candidate.
+    for build in (
+        lambda n: '{"password":[\n' * n + 'x' + ']}\n' * n,
+        lambda n: r'{\"password\":[\n' * n + 'x' + r']}\n' * n,
+    ):
+        times = []
+        for n in (500, 1000):
+            started = time.process_time()
+            redact_secrets(build(n))
+            times.append(time.process_time() - started)
+        assert times[1] < max(times[0] * 3.0, 1.0), times
 
 
 def test_redaction_is_idempotent_under_the_capture_double_pass():
