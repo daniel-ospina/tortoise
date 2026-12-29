@@ -12644,7 +12644,7 @@ def _cmd_session_drain_best_effort(args) -> int:
             return _cmd_session_drain(api_key, api_url,
                                       getattr(args, "exclude_session_id", None),
                                       getattr(args, "retry_terminal", False),
-                                      min_idle_seconds=getattr(args, "min_idle_seconds", 0.0))
+                                      min_idle_seconds=getattr(args, "min_idle_seconds", None))
         finally:
             _PENDING_DRAIN_CONFIG = None
     except Exception as e:
@@ -12929,7 +12929,7 @@ def _cmd_session_drain(api_key: str | None, api_url: str | None,
                        exclude_session_id: str | None = None,
                        retry_terminal: bool = False,
                        *, config: dict | None = None,
-                       min_idle_seconds: float = 0.0) -> int:
+                       min_idle_seconds: float | None = None) -> int:
     """Replay every spooled session that has not been filed (#3963).
 
     This is the "next opportunity" the SessionStart hook wires in: an
@@ -13022,10 +13022,17 @@ def _cmd_session_drain(api_key: str | None, api_url: str | None,
             _dest_cache[key] = post_fn
         return post_fn
 
+    # `--retry-terminal` promises to retry NOW (#17757 review): with no explicit
+    # `--min-idle-seconds` the harness default would otherwise hold a fresh
+    # entry for another 900s and silently file nothing. An explicit window
+    # still wins (including 0, which disables the floor).
+    effective_min_idle = min_idle_seconds
+    if retry_terminal and effective_min_idle is None:
+        effective_min_idle = 0.0
     summary = flush_spool(
         root, _session_post(api_key or "", api_url or ""),
         exclude_session_id=exclude_session_id,
-        min_idle_seconds=min_idle_seconds,
+        min_idle_seconds=effective_min_idle,
         destination_resolver=_destination_resolver)
     # #14350 (D1): the two states that are NOT a failure of any entry, printed
     # even when nothing else happened — a pass that refused to run, and a pass the
@@ -13146,7 +13153,7 @@ def _cmd_session_drain(api_key: str | None, api_url: str | None,
         print(f"spool refusal: {r['session_id']} — {r['detail']}",
               file=_sys.stderr)
     if summary.attempted or summary.discarded or summary.probe_refusals \
-            or summary.held_by_backoff or summary.terminal \
+            or summary.held_by_backoff or summary.held_back or summary.terminal \
             or summary.held_unresolved_destination or summary.held_unresolved_credential:
         print(
             f"spool drain: filed {summary.filed}, deferred {summary.deferred} "
@@ -13157,7 +13164,8 @@ def _cmd_session_drain(api_key: str | None, api_url: str | None,
             f"({refusal_code_list(summary.refusal_codes)}), "
             f"skipped {summary.skipped} "
             f"({summary.held_by_backoff} waiting on backoff), "
-            f"held back {summary.held_back}, "
+            f"held back {summary.held_back} "
+            f"({summary.idle_held} idle-debounced), "
             f"probe refusals {len(summary.probe_refusals)}, "
             f"terminal {summary.terminal} (kept, not retried; re-file with "
             f"'tortoise session drain --retry-terminal'), "
@@ -23362,10 +23370,12 @@ def main(argv: list[str] | None = None) -> int:
              "exit for a capture stranded by a refusal a fix has since made "
              "fileable; the transcript is always kept)")
     session_drain.add_argument(
-        "--min-idle-seconds", type=float, default=0.0,
+        "--min-idle-seconds", type=float, default=None,
         help="Hold back entries updated more recently than this many seconds "
              "during an untargeted drain so active multi-turn sessions settle "
-             "before extraction (#17757; 0 disables)")
+             "before extraction (#17757). Omit to use the harness default "
+             "(Antigravity 900s); 0 disables the idle hold so the drain files "
+             "immediately")
     # #3963: the CHEAP per-turn capture. The Claude Code `UserPromptSubmit` hook
     # calls this: spool the transcript locally, no network. Filing is deferred
     # to the drain (SessionStart) or the final flush (session capture).

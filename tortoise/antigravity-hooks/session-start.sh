@@ -26,11 +26,13 @@
 #      see tortoise/antigravity_config.py.
 #   3. THE PAYLOAD. Documented (conversationId / transcriptPath / workspacePaths
 #      / cwd / hookEventName; `fullyIdle` + `terminationReason` belong to
-#      `Stop`, not this event). ⛔ THIS HALF READS NO FIELD FROM IT: the probe
-#      is `session probe --harness antigravity`, which takes no conversation id,
-#      so stdin is drained into a temp file and discarded. An unreadable payload
-#      is therefore NOT a failure here — it is simply not read. The only
-#      breadcrumb this file writes is the resolution failure below.
+#      `Stop`, not this event). The worker reads `conversationId` ONLY to pass
+#      `--exclude-session-id` to the deferred drain (so the live conversation
+#      is not replayed mid-session); it files nothing directly. The probe is
+#      `session probe --harness antigravity`, which takes no conversation id.
+#      An unreadable payload is not a failure here — it degrades to a drain
+#      with no exclude id. The only breadcrumb this file writes is the
+#      resolution failure below.
 #   4. TOOL NAMESPACING. Tools from a directly-configured server are lazy-loaded
 #      by default and reached through `call_mcp_tool`; a plugin's server is
 #      namespaced. This seam writes the DIRECT config entry (no plugin), so the
@@ -46,10 +48,12 @@
 # `_record_breadcrumb`), never to stdout — a stray line would corrupt the
 # conversation's first turn.
 #
-# ⛔ THIS IS THE PROBE HALF, NOT THE CAPTURE HALF. Nothing is filed from here:
-# the payload carries `conversationId` but the session is not over, so filing
-# would capture a fragment. The capture half is `session-end.sh` on `Stop`,
-# which is also where the `fullyIdle` gate lives (this event has no such flag).
+# ⛔ THIS IS THE PROBE + DEFERRED-DRAIN HALF, NOT AN IMMEDIATE CAPTURE: the
+# session is not over, so filing THIS conversation here would capture a
+# fragment. What this hook does file is OTHER sessions that have settled past
+# the 15-minute idle floor (`session drain --min-idle-seconds 900`), excluding
+# the live `conversationId`. The capture half is `session-end.sh` on `Stop`,
+# which spools and owns the `fullyIdle` gate (this event has no such flag).
 #
 # ── WHY THIS HOOK DETACHES ─────────────────────────────────────────────────
 # A `SessionStart` handler that performs the probe POST synchronously delays

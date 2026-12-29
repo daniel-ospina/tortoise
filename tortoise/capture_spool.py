@@ -695,6 +695,10 @@ class FlushSummary:
     # for its own final flush (see ``exclude_session_id``). Counted separately
     # from ``skipped`` so the drain reports WHICH it did.
     held_back: int = 0
+    #: Subset of ``held_back`` held only by the idle-debounce floor (#17757).
+    #: Named separately so a drain line distinguishes an idle-held session from
+    #: the live-session exclusion or a probe refusal.
+    idle_held: int = 0
     # `session verify` probes refused filing (they are synthetic by
     # construction). Separate from `held_back` so a drain can SAY a refusal
     # happened: a silent refusal would leave an operator wondering why a
@@ -6503,8 +6507,13 @@ def _normalise_min_idle_seconds(value: float) -> float:
 
 def _is_idle_held(meta: dict, *, now_ms: float,
                   only_session_id: str | None,
-                  min_idle_seconds: float) -> bool:
+                  min_idle_seconds: float | None) -> bool:
     """True when an untargeted drain should wait for a session to settle.
+
+    ``min_idle_seconds is None`` means the caller named no explicit window, so
+    the per-harness default applies (Antigravity = 900s). An explicit number
+    overrides it, including an explicit ``0`` which disables the floor so an
+    operator can file immediately (e.g. ``--retry-terminal``).
 
     Uses ``meta["updated_at"]`` (advanced only on new/changed turns and frozen
     across identical re-spools and retry/backoff writes). Fail-open on missing,
@@ -6513,10 +6522,12 @@ def _is_idle_held(meta: dict, *, now_ms: float,
     """
     if only_session_id:
         return False
-    harness_default = HARNESS_DEFAULT_MIN_IDLE_SECONDS.get(
-        _normalise_harness(meta.get("harness")), 0.0
-    )
-    threshold_s = max(_normalise_min_idle_seconds(min_idle_seconds), harness_default)
+    if min_idle_seconds is None:
+        threshold_s = HARNESS_DEFAULT_MIN_IDLE_SECONDS.get(
+            _normalise_harness(meta.get("harness")), 0.0
+        )
+    else:
+        threshold_s = _normalise_min_idle_seconds(min_idle_seconds)
     if threshold_s <= 0.0:
         return False
     raw = meta.get("updated_at")
@@ -6541,7 +6552,7 @@ def flush_spool(
     now: float | None = None,
     only_session_id: str | None = None,
     exclude_session_id: str | None = None,
-    min_idle_seconds: float = 0.0,
+    min_idle_seconds: float | None = None,
     bounds: Bounds = DEFAULT_BOUNDS,
     claim_ttl_s: float | None = None,
     sleep: Callable[[float], None] | None = None,
@@ -6703,7 +6714,7 @@ def _flush_claimed(
     now_ms: float,
     only_session_id: str | None,
     exclude_session_id: str | None,
-    min_idle_seconds: float = 0.0,
+    min_idle_seconds: float | None = None,
     bounds: Bounds,
     claim,
     sleep: Callable[[float], None],
@@ -7071,7 +7082,7 @@ def _flush_one(root: Path, meta: dict, sid: str, summary: FlushSummary, post: Po
                now_ms: float, only_session_id: str | None,
                exclude_session_id: str | None, bounds: Bounds,
                *, batch_destination: dict | None = None,
-               min_idle_seconds: float = 0.0) -> None:
+               min_idle_seconds: float | None = None) -> None:
     """Attempt ONE spool entry. Extracted so `flush_spool` can guard every entry."""
     if only_session_id and sid != only_session_id:
         return
@@ -7134,6 +7145,7 @@ def _flush_one(root: Path, meta: dict, sid: str, summary: FlushSummary, post: Po
     if _is_idle_held(meta, now_ms=now_ms, only_session_id=only_session_id,
                      min_idle_seconds=min_idle_seconds):
         summary.held_back += 1
+        summary.idle_held += 1
         return
     window = _backoff_ms(meta)
     if window > now_ms + RETRY_MAX_SECONDS * 1000:
