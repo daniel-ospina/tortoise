@@ -4775,6 +4775,19 @@ def test_r14f4_alias_only_idless_holder_mints_with_explicit_canonical_name(sdk_f
         assert sdk2._validate_bundle(bundle2) == []
         res2 = sdk2._ingest(bundle2)
         assert res2["created"]["connections"] == 2 and res2["deduped"]["connections"] == 0, res2
+        rows = (
+            sdk2._get_proj()
+            .g.query(
+                "MATCH (o:Object) WHERE o.name IN ['hammer', 'Tooling'] "
+                "RETURN o.name, o.canonical_name, o.id ORDER BY o.name"
+            )
+            .result_set
+        )
+        assert [(name, key) for name, key, _ in rows] == [
+            ("Tooling", "tooling"),
+            ("hammer", "other name"),
+        ]
+        assert all(row[2] for row in rows) and rows[0][2] != rows[1][2]
     finally:
         sdk2.close()
 
