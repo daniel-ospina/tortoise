@@ -751,14 +751,25 @@ def _direct_journal_found(sdk: Any, src: str, dst: str, rel: str, batch: str) ->
         if b"DirectEdge" not in line:
             continue
         event = json.loads(line)
-        if (event.get("src"), event.get("tgt"), event.get("edge_type")) == (src, dst, rel):
+        if (event.get("src"), event.get("tgt"), event.get("edge_type")) != (src, dst, rel):
+            continue
+        etype = event.get("type")
+        if etype == "DirectEdgeDeleted":
             # A tombstone predating this creation leaves the record empty.
             # A deletion of this attempt must never be repaired as a failed append.
-            if event.get("type") == "DirectEdgeDeleted" and not seen_attempt:
-                found = None
-            else:
-                found = event.get("type") == "DirectEdgeCreated" and event.get("batch_id") == batch
-                seen_attempt |= found
+            found = False if seen_attempt else None
+            continue
+        if etype != "DirectEdgeCreated":
+            continue
+        event_batch = event.get("batch_id")
+        if event_batch == batch:
+            found = True
+            seen_attempt = True
+        elif event_batch is None and found is True:
+            # A batchless repeat of the same edge does not replace its identity.
+            continue
+        else:
+            found = False
     return found
 
 

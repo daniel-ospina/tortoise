@@ -1282,15 +1282,25 @@ def test_pending_nand_consumes_one_attempt(tmp_path):
         assert _citations(sdk) == _effect(sdk, "refutes", a, b)
 
 
-def test_repeated_addresses_link_preserves_pending_citation(tmp_path, monkeypatch):
+@pytest.mark.parametrize("cache_denied", [False, True], ids=["projected", "record-only"])
+def test_repeated_addresses_link_preserves_pending_citation(
+    tmp_path, monkeypatch, cache_denied,
+):
     with _open(tmp_path) as sdk:
         a, b = _seed(sdk, "addresses")
         _queue(sdk, "addresses", a, b)
         with monkeypatch.context() as patch:
             patch.setattr(worker, "_cite_agent_source", lambda *args, **kwargs: None)
-            assert worker.batch_accept_clarify_items(sdk)["status"] == "incomplete"
+            if cache_denied:
+                with _denied():
+                    assert worker.batch_accept_clarify_items(sdk)["status"] == "incomplete"
+            else:
+                assert worker.batch_accept_clarify_items(sdk)["status"] == "incomplete"
+        assert _events(sdk, "DirectEdgeCreated")
         sdk.link_entities("addresses", a, b)
         appended = len(_events(sdk, "DirectEdgeCreated"))
+        repeat_batch = _events(sdk, "DirectEdgeCreated")[-1].get("batch_id")
+        assert repeat_batch == _events(sdk, "DirectEdgeCreated")[0].get("batch_id")
     with _open(tmp_path) as sdk:
         retry = worker.batch_accept_clarify_items(sdk)
         assert retry["status"] == "complete" and retry["proposals_written"] == 0

@@ -52446,6 +52446,25 @@ class TortoiseSDK:
                    reverse=True)
         return items[:limit]
 
+    def _journal_direct_batch(self, src: str, dst: str, rel: str) -> str | None:
+        """The creation batch carried by the journal's live direct edge, if any."""
+        batch = None
+        for line in self._iter_journal_lines():
+            if b"DirectEdge" not in line:
+                continue
+            try:
+                event = _json.loads(line)
+            except Exception:
+                continue
+            if (event.get("src"), event.get("tgt"), event.get("edge_type")) != (src, dst, rel):
+                continue
+            etype = event.get("type")
+            if etype == "DirectEdgeDeleted":
+                batch = None
+            elif etype == "DirectEdgeCreated" and event.get("batch_id"):
+                batch = str(event["batch_id"])
+        return batch
+
     @_declares_live_write_lane("create_direct_edge")
     @_cache_fold_disclosing
     def _create_direct_edge(self, op_type: str, source_id: str, target_id: str, *,
@@ -52719,6 +52738,8 @@ class TortoiseSDK:
             ).result_set
             if existing and existing[0][0]:
                 batch_id = str(existing[0][0])
+            else:
+                batch_id = self._journal_direct_batch(source_id, target_id, rel_type)
         attrs = {"direction": direction}
         if confidence is not None:
             attrs["confidence"] = float(confidence)
