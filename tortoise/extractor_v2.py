@@ -18990,7 +18990,8 @@ def execute_embed(embed_list: dict, search: dict, *, session_id: str,
                 str(a) for a in (_p.get("about_entities") or [])
                 if isinstance(a, str) and a.strip()
             ]
-            if not _hc and _refuse_rewritten_value(_ct, _qt, warnings=None, armed=_vf):
+            # Only the emit pass reports the refusal to the caller.
+            if not _hc and _refuse_rewritten_value(_ct, _qt, warnings=[], armed=_vf):
                 continue
             _sk = _clean_search_keys(_p.get("search_keys"), [], f"point '{_ct[:60]}'")
             _cs = _extract_source_identity(_p)
