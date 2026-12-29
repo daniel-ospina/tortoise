@@ -1685,7 +1685,10 @@ def test_shared_url_visibility_uses_winning_node(cold_sdk, rpc_cursor):
                 "ridge maple", entity_type="source", kind="T1", limit=2, _lexical_only=True)
 
     assert [(h["id"], h["content"]) for h in visible_to("wanted")] == [("shared", "Wanted")]
-    assert visible_to("other") == []
+    # The lower-ranked resident was nominated too. Its own score survives
+    # when the higher-ranked cold sibling is outside the caller's scope.
+    assert [(h["id"], h["content"], h["scores"]["fts"]) for h in visible_to("other")] == [
+        ("shared", "Resident sibling", 0.8)]
 
 
 @pytest.fixture(params=["source", "document"])
@@ -1777,7 +1780,7 @@ def test_legacy_url_visibility_after_hydration(monkeypatch, url_search):
 
     monkeypatch.setattr(sdk, "_fault_in_missing", withdraw)
     hits = search(visible)
-    assert hydrated == [url]
+    assert hydrated == ["wanted"]
     assert hits == []
 
 
@@ -1895,8 +1898,13 @@ def test_selected_recency_still_boosts_resident_peer(url_search):
 def test_unambiguous_url_vector_only(monkeypatch, url_search):
     search, url, title = url_search(sibling=None)
     monkeypatch.setattr(sdk, "_record_lexical_searcher", lambda *a, **kw: None)
-    vector = Mock(return_value=[(url, 0.1, None)])
-    monkeypatch.setattr(sdk, "_record_vector_searcher", lambda *a, **kw: vector)
+    vector = Mock(return_value=[("wanted", 0.1, None)])
+
+    def vector_reader(*args, source_hits, **kwargs):
+        source_hits["wanted"] = dict(id="wanted", url=url, title=title, sourceKind="T1", documentKind="research")
+        return vector
+
+    monkeypatch.setattr(sdk, "_record_vector_searcher", vector_reader)
     for scope in ({url}, {"wanted"}, {"unrelated"}):
         hits = search(scope, lexical=False, _disable_structural=True,
                       _query_vec_cache={"ridge maple": [1.0, 0.0]})
@@ -1939,3 +1947,375 @@ def test_url_ownership_without_asking_record_leg(monkeypatch, url_search, struct
     assert [(h["id"], h["content"]) for h in hits] == [(url, "Current winner")]
     unused.assert_not_called()
     assert not any(e.get("provenance") == "record_lexical" for e in trace)
+
+
+@pytest.fixture(params=["source", "document"])
+def physical_search(request, source_store):
+    """Real record and graph rows with independently controlled physical owners."""
+    entity = request.param
+    kind = "T1" if entity == "source" else "research"
+
+    def row(key, title, **extra):
+        props = source_row(key, kind if entity == "source" else "document", title, "shared")
+        if entity == "document":
+            props["documentKind"] = kind
+        return props | extra
+
+    def seed(records, residents):
+        store = source_store(records, residents)
+
+        def search(visible=None, **kwargs):
+            with ep_visibility.ep_visibility_scope(visible):
+                return store._tortoise_fts_query(
+                    "ridge maple", entity_type=entity, kind=kind, limit=2,
+                    _lexical_only=kwargs.pop("lexical", True), **kwargs)
+
+        return store, search
+
+    return row, seed
+
+
+@pytest.mark.parametrize("search_sdk", ["embedded", "server"], indirect=True)
+def test_physical_search_reader_failure_denies_alias(monkeypatch, physical_search):
+    row, seed = physical_search
+    _, search = seed([row("shared", "Legacy", url="moved")], [row("wanted", "Ridge maple")])
+    monkeypatch.setenv("TORTOISE_RECORD_VECTOR_LEG", "0")
+    reader = Mock(side_effect=TimeoutError("record reader unavailable"))
+    monkeypatch.setattr(record_lexical, "searcher", reader)
+    hits = search({"shared"})
+    reader.assert_called_once()
+    assert hits == []
+    assert [h["content"] for h in search({"wanted"})] == ["Ridge maple"]
+
+
+@pytest.mark.parametrize("search_sdk", ["embedded", "server"], indirect=True)
+@pytest.mark.parametrize("resident", [False, True], ids=["cold", "rescored"])
+def test_physical_search_visible_runner_up(monkeypatch, physical_search, resident):
+    row, seed = physical_search
+    visible = row("visible", "Ridge maple")
+    store, search = seed([row("hidden", "Ridge maple ridge maple ridge maple"), visible],
+                         [visible] if resident else [])
+    if resident:
+        monkeypatch.setenv("TORTOISE_BM25_LEXICAL", "1")
+        monkeypatch.setattr(store._get_proj(), "_is_embedded", True)
+    trace = []
+    hits = search({"visible"}, leg_trace=trace)
+    if resident:
+        assert any(e.get("mechanism") == "bm25" and e["count"] == 1 for e in trace)
+    assert [(h["id"], h["content"], h["scores"]["fts"]) for h in hits] == [
+        ("shared", "Ridge maple", pytest.approx(0.1))]
+    assert search({"visible"}, threshold=0.4) == []
+    assert [h["scores"]["fts"] for h in search()] == [0.5]
+
+
+@pytest.mark.parametrize("search_sdk", ["embedded", "server"], indirect=True)
+@pytest.mark.parametrize("engine", ["fts", "bm25"])
+def test_physical_search_graph_score_ownership(monkeypatch, physical_search, engine):
+    row, seed = physical_search
+    store, search = seed([], [row("hidden", "Ridge maple"), row("visible", "Ocean")])
+    if engine == "bm25":
+        # Exercise the embedded scorer against both real graph transports.
+        # Isolate it from graph FTS, which would otherwise supply the same hit.
+        monkeypatch.setenv("TORTOISE_BM25_LEXICAL", "1")
+        monkeypatch.setattr(store._get_proj(), "_is_embedded", True)
+        monkeypatch.setattr(search_engine, "run_fts_query", lambda *a, **kw: [])
+    trace = []
+    hits = search({"hidden"}, leg_trace=trace)
+    assert [(h["id"], h["content"]) for h in hits] == [("shared", "Ridge maple")]
+    assert hits[0]["scores"]["fts"] > 0
+    if engine == "bm25":
+        assert any(e.get("mechanism") == "bm25" and e["count"] == 1 for e in trace)
+    assert search({"visible"}) == []
+
+
+@pytest.mark.parametrize("search_sdk", ["embedded", "server"], indirect=True)
+def test_physical_search_legacy_stub_requires_unique_url(physical_search):
+    row, seed = physical_search
+    stub = row("legacy", "Ridge maple")
+    del stub["id"]
+    _, search = seed([], [stub, row("sibling", "Ocean"), row("other", "Ocean", url="reverse"),
+                          stub | {"url": "reverse"}, stub | {"url": "unique", "createdAt": "1998-01-01"}])
+    assert [(h["id"], h["content"]) for h in search()] == [("unique", "Ridge maple")]
+    assert search({"shared"}) == []
+    assert [h["id"] for h in search({"unique"})] == ["unique"]
+    ranked, = search({"unique"}, order_by="graph")
+    assert ranked["graph_ranking"]["recency_boost"] == 0.0
+
+
+@pytest.mark.parametrize("search_sdk", ["embedded", "server"], indirect=True)
+def test_physical_search_legacy_stub_recency(physical_search):
+    row, seed = physical_search
+    stub = row("legacy", "Ridge maple", createdAt="2010-01-01")
+    del stub["id"]
+    _, search = seed([], [stub, row("peer", "Ridge maple", url="peer", createdAt="1998-01-01")])
+    first, second = search(recency_field="createdAt", recency_boost=1.0)
+    assert [first["id"], second["id"]] == ["shared", "peer"]
+    assert first["scores"]["rrf"] == 2 * first["scores"]["fts"]
+
+
+def test_legacy_stub_ties_with_string_ids():
+    # A graph-local key is never the record key with the same spelling.
+    legs = [[(-1, 1.0)], [("-1", 1.0)]]
+    fused = search_engine.rrf_fusion(legs)
+    assert list(fused) == list(search_engine.rrf_fusion(legs[::-1])) == ["-1", -1]
+    assert search_engine._recency_factors([(-1, "2010-01-01"), ("-1", "2010-01-01")]) == {
+        -1: 1.0, "-1": 1.0}
+
+
+@pytest.mark.parametrize("search_sdk", ["embedded", "server"], indirect=True)
+@pytest.mark.parametrize("stub", [False, True], ids=["named", "stub"])
+def test_physical_search_copied_ranker_batch(monkeypatch, physical_search, stub):
+    from tortoise.ranking import GraphRanker
+
+    class CopyingRanker(GraphRanker):
+        def rerank(self, rows, **kwargs):
+            return super().rerank(list(rows), **kwargs)
+
+    row, seed = physical_search
+    sibling = row("old", "Other", createdAt="1998-01-01")
+    if stub:
+        del sibling["id"]
+    store, search = seed([row("shared", "Ridge maple", url="moved")], [sibling])
+    passages = []
+
+    def rerank(query, rows, *, pool):
+        passages.extend(r["content"] for r in rows)
+        return rows, {"applied": True, "scored": len(rows), "unscored": 0}
+
+    monkeypatch.setenv("TORTOISE_FUSED_RERANK", "1")
+    monkeypatch.setattr(sdk, "rerank_pool", rerank)
+    assert [hit["id"] for hit in search()] == ["moved"]
+    assert passages == ["Ridge maple"]
+    winner, = search({"shared"}, order_by="graph", graph_ranker=CopyingRanker(store._get_proj()))
+    assert winner["id"] == "moved"
+    assert winner["graph_ranking"]["recency_boost"] == 1.0
+
+
+@pytest.mark.parametrize("search_sdk", ["embedded", "server"], indirect=True)
+def test_physical_search_graph_ranker(physical_search):
+    row, seed = physical_search
+    _, search = seed([row("cold", "Ridge maple"), row("old", "Ridge maple")],
+                     [row("old", "Old ridge maple", createdAt="1998-01-01T00:00:00Z")])
+    hits = search({"cold"}, order_by="graph")
+    assert [(h["id"], h["content"]) for h in hits] == [("shared", "Ridge maple")]
+    assert hits[0]["graph_ranking"]["recency_boost"] == 1.0
+    own = search({"old"}, order_by="graph")
+    assert [(h["content"], h["graph_ranking"]["recency_boost"]) for h in own] == [("Old ridge maple", 0.0)]
+
+
+@pytest.fixture
+def physical_vector(monkeypatch, physical_search):
+    from tests.test_9078_record_written_by_production_path import _record_db
+    from tortoise import record_vector
+
+    row, seed = physical_search
+    store, search = seed([row("a-sibling", "Ridge maple"), row("z-vector", "Cold vector title")], [])
+    vector = [1.0] + [0.0] * 383
+    with closing(_record_db()) as conn, conn.cursor() as cur:
+        cur.execute("UPDATE public.source SET embedding = %s::jsonb "
+                    "WHERE org_id = %s AND graph_id = %s AND node_key = 'z-vector'",
+                    (str(vector), *store._record_tenant))
+        assert cur.rowcount == 1
+    monkeypatch.setenv("TORTOISE_RECORD_VECTOR_LEG", "1")
+    monkeypatch.setattr(record_vector, "journal_ready", lambda *a, **kw: True)
+    monkeypatch.setattr(record_vector, "coverage", lambda *a, **kw: SimpleNamespace(verified=True, trivial=False))
+    monkeypatch.setattr(record_vector, "label_frozen", lambda *a, **kw: True)
+    lexical_reader = sdk._record_lexical_searcher
+
+    def dense(visible=None, *, hybrid=False):
+        monkeypatch.setattr(sdk, "_record_lexical_searcher", lexical_reader if hybrid else lambda *a, **kw: None)
+        trace = []
+        hits = search(visible, lexical=False, _disable_structural=True,
+                      _query_vec_cache={"ridge maple": vector}, leg_trace=trace)
+        assert any(e.get("mechanism") == "pgvector" and e["count"] == 1 for e in trace)
+        return hits
+
+    return dense
+
+
+@pytest.mark.parametrize("search_sdk", ["embedded", "server"], indirect=True)
+@pytest.mark.parametrize("halfvec", ["0", "1"])
+def test_physical_search_vector_identity(monkeypatch, physical_vector, halfvec):
+    from tortoise import read_ledger
+
+    monkeypatch.setenv("TORTOISE_RECORD_VECTOR_HALFVEC", halfvec)
+    monkeypatch.setenv("TORTOISE_READ_LEDGER", "1")
+    ledger = Mock()
+    monkeypatch.setattr(read_ledger, "record_rows", ledger)
+    monkeypatch.setattr(read_ledger, "record_query", Mock())
+    assert physical_vector({"a-sibling"}) == []
+    for scope in (None, {"z-vector"}):
+        hits = physical_vector(scope)
+        assert [(h["id"], h["content"], h["scores"]["vector"]) for h in hits] == [
+            ("shared", "Cold vector title", 1.0)]
+        assert ledger.call_args.args[:2] == ("Source", [{"id": "z-vector"}])
+
+
+@pytest.mark.parametrize("search_sdk", ["embedded", "server"], indirect=True)
+def test_physical_search_hybrid_votes_never_cross_siblings(physical_vector):
+    winner, = physical_vector(hybrid=True)
+    assert winner["content"] == "Cold vector title"
+    assert winner["scores"]["vector"] == 1.0
+    assert winner["scores"].get("fts") is None
+    sibling, = physical_vector({"a-sibling"}, hybrid=True)
+    assert sibling["content"] == "Ridge maple"
+    assert sibling["scores"]["fts"] == pytest.approx(0.1)
+    assert sibling["scores"].get("vector") is None
+
+
+@pytest.mark.parametrize("search_sdk", ["embedded", "server"], indirect=True)
+def test_physical_search_unrestricted_vector_rerank(monkeypatch, physical_vector):
+    passages = []
+
+    def rerank(query, rows, *, pool):
+        passages.extend(row["content"] for row in rows)
+        return rows, {"applied": True, "scored": len(rows), "unscored": 0}
+
+    monkeypatch.setenv("TORTOISE_FUSED_RERANK", "1")
+    monkeypatch.setattr(sdk, "rerank_pool", rerank)
+    hits = physical_vector()
+    assert passages == ["Cold vector title"]
+    assert [h["content"] for h in hits] == passages
+
+
+@pytest.mark.parametrize("engine", ["pg_search", "rpc_fallback"])
+def test_direct_source_windows_vote_once(monkeypatch, rpc_cursor, engine):
+    conn, cursor = rpc_cursor
+    if engine == "pg_search":
+        monkeypatch.setattr(record_lexical, "lexical_engine", lambda: record_lexical.ENGINE_PG_SEARCH)
+    else:
+        missing = RuntimeError("record_lexical_search_source unavailable")
+        missing.pgcode = "42883"
+        cursor.execute.side_effect = [missing, None]
+
+    both = ("shared", 0.9, "both", "Harbor charter", "T2", "custom", None, None)
+    wanted = ("wanted", 0.8, "peer", "Harbor", "T1", None, None, None)
+    cursor.fetchall.return_value = [both, both, wanted]
+    candidates = {}
+    search = record_lexical.searcher(
+        kinds=("T1",), kind_concept_ids=("custom",), hit_props={},
+        nominate_resident_tiers=True, source_candidates=candidates)
+    hits = search("source", "harbor charter", 2)
+    sql = cursor.execute.call_args.args[0]
+    assert "UNION ALL" in sql
+    assert ("paradedb" in sql) is (engine == "pg_search")
+    if engine == "rpc_fallback":
+        conn.rollback.assert_called_once()
+    assert hits == [("both", 0.9), ("peer", 0.8)]
+    assert candidates["both"]["url"] == "shared"
+
+
+@pytest.mark.parametrize("search_sdk", ["embedded", "server"], indirect=True)
+@pytest.mark.parametrize("stub", [False, True], ids=["moved", "legacy"])
+@pytest.mark.parametrize("worker", [False, True], ids=["local", "worker"])
+def test_physical_search_grounding_requires_verified_owner(physical_search, stub, worker):
+    from contextvars import Context
+
+    from tortoise.ranking import GraphRanker
+
+    class WorkerRanker(GraphRanker):
+        def rerank(self, rows, **kwargs):
+            return Context().run(super().rerank, [dict(row) for row in rows], **kwargs)
+
+    row, seed = physical_search
+    winner = row("shared", "Ridge maple", url="moved", credibilityTier="T2")
+    if stub:
+        del winner["id"]
+    store, search = seed([], [winner, row("hidden", "Ocean", credibilityTier="T0")])
+    store._get_proj().g._query(
+        "CREATE (p:Point {id:'claim', content:'context'}) WITH p "
+        "MATCH (s:Source) WHERE s.url IN ['shared', 'moved'] CREATE (p)-[:extractedFrom]->(s)")
+    visible = {"claim", "moved" if stub else "shared"}
+    ranker = WorkerRanker(store._get_proj()) if worker else None
+
+    def count(scope):
+        hit, = search(scope, order_by="graph", graph_ranker=ranker)
+        assert hit["id"] == "moved"
+        return hit["graph_ranking"]["structural_grounding"]["distinct_sources"]
+
+    assert count(visible) == 1
+    assert count(visible | {"hidden"}) == 2
+
+
+@pytest.mark.parametrize("search_sdk", ["embedded", "server"], indirect=True)
+@pytest.mark.parametrize("bm25", ["0", "1"])
+@pytest.mark.parametrize("scorer", ["off", "relevance", "rerank"])
+def test_shared_source_siblings_use_one_pool_slot(monkeypatch, source_store, bm25, scorer):
+    from tortoise import s2_decision_seam
+
+    monkeypatch.setenv("TORTOISE_BM25_LEXICAL", bm25)
+    monkeypatch.setenv("TORTOISE_FUSED_RERANK", "1" if scorer == "rerank" else "0")
+    monkeypatch.setenv("TORTOISE_FUSED_RERANK_POOL", "2")
+    monkeypatch.setenv("TORTOISE_SEARCH_RELEVANCE_FILTER", "1" if scorer == "relevance" else "0")
+    monkeypatch.setenv("TORTOISE_SEARCH_RELEVANCE_POOL", "2")
+    scored = []
+
+    def score(query, docs, **kwargs):
+        scored.extend(docs)
+        return [2.5] * len(docs), {}
+
+    def rerank(query, rows, *, pool):
+        scored.extend(r["content"] for r in rows[:pool])
+        return rows, {"applied": True, "scored": len(scored), "unscored": len(rows) - len(scored)}
+
+    monkeypatch.setattr(s2_decision_seam, "score_relevance", score)
+    monkeypatch.setattr(sdk, "rerank_pool", rerank)
+    prior = source_row("a-prior", "T0", "Ridge maple ridge maple ridge maple", "shared")
+    sibling = source_row("z-wanted", "T1", "Ridge maple ridge maple", "shared")
+    peer = source_row("peer", "T1", "Ridge maple")
+    current = source_row("a-prior", "T1", "Updated ridge maple", "shared")
+    store = source_store([prior, sibling, peer], [current])
+
+    hits = store._tortoise_fts_query(
+        "ridge maple", entity_type="source", kind="T1", pool_size=2, limit=2,
+        _lexical_only=True, _relevance_filter=scorer == "relevance")
+    assert scored == ([] if scorer == "off" else [current["title"], peer["title"]])
+    assert [(h["id"], h["content"], h["scores"]["fts"]) for h in hits] == [
+        ("shared", current["title"], pytest.approx(0.5)),
+        ("peer", peer["title"], pytest.approx(0.1)),
+    ]
+
+
+@pytest.mark.parametrize("search_sdk", ["embedded", "server"], indirect=True)
+@pytest.mark.parametrize("worker", [False, True], ids=["local", "worker"])
+def test_physical_search_ranker_subset(physical_search, worker):
+    from contextvars import Context
+
+    from tortoise.ranking import GraphRanker
+
+    class SubsetRanker(GraphRanker):
+        def rerank(self, rows, **kwargs):
+            assert [r["id"] for r in rows] == ["shared", "peer"]
+            if worker:
+                return Context().run(super().rerank, list(rows)[:1], **kwargs)
+            return super().rerank([dict(rows[0], id=str(rows[0]["id"]))], **kwargs)
+
+    row, seed = physical_search
+    store, search = seed(
+        [row("shared", "Ridge maple ridge maple", url="moved"), row("peer", "Ridge maple", url="other")],
+        [row("hidden", "Ocean", createdAt="1998-01-01")])
+    hit, = search({"shared", "peer"}, order_by="graph", graph_ranker=SubsetRanker(store._get_proj()))
+    assert hit["id"] == "moved"
+    assert hit["graph_ranking"]["recency_boost"] == 1.0
+
+
+@pytest.mark.parametrize("search_sdk", ["embedded", "server"], indirect=True)
+def test_physical_search_confidence_worker(physical_search):
+    from contextvars import Context
+
+    from tortoise.ranking import GraphRanker
+
+    reads = []
+
+    class ForwardingReader(GraphRanker):
+        def _fetch_signals(self, ids, entity_type):
+            signals = Context().run(super()._fetch_signals, list(ids), entity_type)
+            reads.append((list(ids), signals))
+            return signals
+
+    row, seed = physical_search
+    store, search = seed([row("shared", "Ridge maple", url="moved")],
+                         [row("hidden", "Ocean", createdAt="1998-01-01")])
+    hit, = search({"shared"}, order_by="confidence", graph_ranker=ForwardingReader(store._get_proj()))
+    assert hit["id"] == "moved"
+    assert reads == [(["shared"], {})]

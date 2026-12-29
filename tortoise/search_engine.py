@@ -3324,6 +3324,12 @@ def _id_expr(alias: str, entity_type: str, id_field: str) -> str:
     """
     if entity_type == "event":
         return f"coalesce({alias}.eventId, {alias}.id)"
+    if entity_type in ("source", "document") and id_field == "id":
+        # IDs from the record are strings. A graph-only stub has no ID
+        # property, so use its graph node number in a disjoint key space.
+        # Offset zero so even the first node has a truthy key. These local
+        # keys never leave the search or enter the record or read ledger.
+        return f"coalesce({alias}.id, -1 - id({alias}))"
     return f"{alias}.{id_field}"
 
 
@@ -3517,6 +3523,7 @@ def run_fts_query(
     pg_text: Callable[..., list[tuple[str, float]]] | None = None,
     kinds: Sequence[str] | None = None,
     kind_concept_ids: Sequence[str] | None = None,
+    physical_sources: bool = False,
 ) -> list[tuple[str, float]]:
     """Run full-text search via FalkorDB FTS index.
 
@@ -3825,7 +3832,7 @@ def run_fts_query(
     # population: `coalesce(id, '')` is a constant for all-id-less rows, so
     # their relative order is still engine row order. Evidence on #3019.
     if entity_type in ("source", "document"):
-        id_field = "url"
+        id_field = "id" if physical_sources else "url"
     elif entity_type == "event":
         id_field = "eventId"
     else:
@@ -4159,6 +4166,7 @@ def run_bm25_query(
     timeout_ms: int = 500, excluded_statuses: tuple | None = None,
     leg_trace: list[dict] | None = None, keep_numeric: bool = False,
     corpus_cap: int = DEFAULT_BM25_CORPUS_CAP, meter: bool = True,
+    physical_sources: bool = False,
 ) -> list[tuple[str, float]]:
     """The in-process Okapi BM25 lexical leg (#8488).
 
@@ -4333,9 +4341,9 @@ def run_bm25_query(
             # Points and leaves this arm byte-identical.
             return index_text(row[1], row[2])
 
-    id_field = "url" if entity_type in ("source", "document") else "id"
-
-    where = [f"n.{id_field} IS NOT NULL"]
+    id_field = "url" if not physical_sources and entity_type in ("source", "document") else "id"
+    key_expr = _id_expr("n", entity_type, id_field) if physical_sources else f"n.{id_field}"
+    where = [f"{key_expr} IS NOT NULL"]
     if label in _STATUS_FILTERED_LABELS:
         _vocab, _flag = _status_vocab_for(label)
         if excluded_statuses != ():
@@ -4375,7 +4383,7 @@ def run_bm25_query(
         # the branch itself (see the ⚠️ beside ``index_text(row[1], row[2])``).
         cypher = (
             f"MATCH (n:{label}) WHERE {' AND '.join(where)} "
-            f"RETURN n.{id_field}, coalesce(n.content, n._searchText, ''), "
+            f"RETURN {key_expr}, coalesce(n.content, n._searchText, ''), "
             "n.search_keys, coalesce(n.quote, ''), "
             f"{recency_key_expr('n')}, "
             # #15708: appended LAST on purpose — the recency column stays at a
@@ -4501,6 +4509,7 @@ def run_vector_query(
     pg_vector: Callable[[str, Sequence[float], int, tuple | None],
                         list[tuple[str, float, Any]] | None] | None = None,
     vector_indexed_labels: frozenset[str] | set[str] | None = None,
+    physical_sources: bool = False,
 ) -> list[tuple[str, float]]:
     """Run vector similarity search via FalkorDB vector index.
 
@@ -4810,7 +4819,7 @@ def run_vector_query(
     # #448: three-way id_field — source→url (canonical key, #149),
     # event→eventId, else→id. D10: a document Source resolves by url too.
     if entity_type in ("source", "document"):
-        id_field = "url"
+        id_field = "id" if physical_sources else "url"
     elif entity_type == "event":
         id_field = "eventId"
     else:
@@ -5832,6 +5841,7 @@ def run_structural_query(
     context: str | None = None,
     kinds: Sequence[str] | None = None,
     kind_concept_ids: Sequence[str] | None = None,
+    physical_sources: bool = False,
 ) -> list[tuple[str, float]]:
     """Run structural/kind query via range indexes.
 
@@ -5908,7 +5918,7 @@ def run_structural_query(
         # (a bare DESC sorted the NULL as the LARGEST value). Their order INSIDE
         # that tail is still engine row order. See the same note where the key is
         # first resolved (the FTS leg's id_field block).
-        id_field = "url"
+        id_field = "id" if physical_sources else "url"
     elif entity_type == "event":
         id_field = "eventId"
     else:
@@ -6268,7 +6278,9 @@ def rrf_fusion(
     # wall-clock/timing dependent. ``(-score, id)`` makes the fused order a pure
     # function of the leg CONTENTS, so the same (graph, query, params) always
     # truncates to the same top-k.
-    return dict(sorted(scores.items(), key=lambda x: (-x[1], x[0])))
+    # Graph-local stub keys are integers. Preserve string ID ordering
+    # and keep mixed-key ties comparable without changing any scores.
+    return dict(sorted(scores.items(), key=lambda x: (-x[1], isinstance(x[0], int), x[0])))
 
 
 # ── Degradation chain ────────────────────────────────────────────────────────
@@ -6446,6 +6458,7 @@ def degradation_chain(
     #: record text searcher takes the caller's tokeniser policy as keyword-only
     #: arguments since `#15597`.
     pg_text: Callable[..., list[tuple[str, float]]] | None = None,
+    physical_sources: bool = False,
 ) -> dict[str, list[tuple[str, float]]]:
     """Run retrieval strategies in parallel with per-strategy degradation.
 
@@ -6589,7 +6602,12 @@ def degradation_chain(
             private["fts"] = []
 
         def _runner_kwargs(name: str) -> dict:
-            return {"leg_trace": private[name]} if name in private else {}
+            kwargs = {"leg_trace": private[name]} if name in private else {}
+            # Public standalone legs retain their URL keys. The SDK fuses
+            # physical Source IDs so a score can never cross sibling nodes.
+            if physical_sources:
+                kwargs["physical_sources"] = True
+            return kwargs
 
         # #1391: the caller's exclusion applies uniformly (best-match AND
         # full-scan). Full-scan completeness callers (the #1353 supersede-
@@ -7065,7 +7083,7 @@ def _recency_factors(entries: list[tuple[str, Any]]) -> dict[str, float]:
     # last = oldest → 0.0 (the rank-based percentile, newest-first). Docs
     # on the SAME date form a rank group and SHARE the group's highest
     # factor (deterministic tie-break — same date ⇒ same recency).
-    ordered = sorted(dated, key=lambda t: (t[1], t[0]), reverse=True)
+    ordered = sorted(dated, key=lambda t: (t[1], isinstance(t[0], int), t[0]), reverse=True)
     n = len(ordered)
     i = 0
     while i < n:

@@ -1330,7 +1330,7 @@ def _capture_redaction_warning(count: int) -> str:
     )
 
 
-def _record_vector_searcher(sdk=None, timeout_ms=None, projection=None):
+def _record_vector_searcher(sdk=None, timeout_ms=None, projection=None, *, source_hits=None):
     """The dense leg's POSTGRES searcher for THIS request — or ``None``.
 
     #11642 / #4051 V1. Two properties are the whole reason this is a function
@@ -1435,51 +1435,70 @@ def _record_vector_searcher(sdk=None, timeout_ms=None, projection=None):
             return searcher(carried=getattr(sdk, "_record_tenant", None),
                             timeout_ms=timeout_ms,
                             graph_population=population,
-                            graph_vector_ids=sample_ids)
+                            graph_vector_ids=sample_ids,
+                            **({"source_hits": source_hits} if source_hits is not None else {}))
         return searcher(carried=getattr(sdk, "_record_tenant", None),
                         timeout_ms=timeout_ms,
-                        graph_population=population)
+                        graph_population=population,
+                        **({"source_hits": source_hits} if source_hits is not None else {}))
     except Exception:  # noqa: BLE001, RUF100 — never let the accelerator break a read
         _logger.debug("record dense searcher unavailable — using the graph",
                       exc_info=True)
         return None
 
 
-def _select_source_hits(candidates, residents, bm25_hits, *, kind_field, kcid_field, matches):
-    """Resolve physical Source or Document hits in SQL rank order before voting by URL."""
-    current = {}
+def _select_source_hits(candidates, residents, *, kind_field, kcid_field, matches):
+    """Resolve the current URL and kind by physical ID, before filtering and fusion."""
+    urls = {key: props.get("url", key) for key, props in candidates.items()
+            if props.get("url", key) and matches(props.get(kind_field), props.get(kcid_field))}
     for url, node_id, kind, concept, document_kind in residents:
-        same_family = (document_kind is not None) == (kind_field == "documentKind")
-        current[url, node_id] = same_family and matches(kind, concept)
+        # A resident supersedes only its own snapshot, including when
+        # retyped, promoted from an earlier tier or moved to a new URL.
+        urls.pop(node_id, None)
+        if ((document_kind is not None) == (kind_field == "documentKind")
+                and matches(kind, concept) and url and node_id):
+            urls[node_id] = url
+    return urls
 
-    # A resident supersedes only its own snapshot. A prior-tier nomination
-    # needs a positive resident match, while a cold requested kind stands.
-    winners = {}
-    ranked = []
-    shared = set()
-    seen = set()
-    for url, score, props in candidates:
-        if url in seen:
-            shared.add(url)
-        seen.add(url)
-        if url in winners:
-            continue
-        eligible = current.get((url, props["id"]))
-        if eligible is None:
-            eligible = matches(props.get(kind_field), props.get(kcid_field))
-        if eligible:
-            winners[url] = props
-            ranked.append((url, score))
 
-    # BM25 names URLs, not physical nodes. A score for a shared URL cannot
-    # replace the winning node's score. Resident-only hits still need a
-    # matching kind before they can consume the same lexical window.
-    resident_urls = {url for (url, _), allowed in current.items() if allowed}
-    for url, winner in winners.items():
-        if url in shared or (url, winner["id"]) not in current:
-            resident_urls.discard(url)
-    rescored = [row for row in bm25_hits if row[0] in resident_urls]
-    return ranked, winners, rescored
+def _source_visibility_aliases(graph, urls, visible, *, stubs, carried, timeout_ms, check_record):
+    """Verify URL-only grants and the identities of legacy ID-less stubs."""
+    owners = {url: node_id for node_id, url in urls.items()
+              if visible is not None and url in visible and node_id not in visible}
+    for key in stubs:
+        if key in urls:
+            owners[urls[key]] = key
+    if not owners:
+        return {}
+
+    # A current or former URL can be a sibling's legacy physical ID.
+    # Probe both columns, even for siblings outside the retrieval window.
+    from .search_engine import _id_expr
+
+    rows = graph.ro_query(
+        "MATCH (n:Source) WHERE n.url IN $urls OR n.id IN $urls "
+        f"RETURN collect([n.url, {_id_expr('n', 'source', 'id')}])",
+        params={"urls": list(owners)}, timeout=timeout_ms,
+    ).result_set[0][0]
+    for url, node_id in rows:
+        owners.pop(node_id, None)
+        if owners.get(url) != node_id:
+            owners.pop(url, None)
+    if owners:
+        from .record_writer import record_dsn
+
+        # Reader construction can fail or stand down. That is never evidence
+        # that a configured record contains no other owner.
+        if check_record or record_dsn():
+            from .record_lexical import _read_hit_props
+
+            # A stub has no record key. Require *no* record owner: the SQL
+            # rejects a physical key equal to the URL and any other owner.
+            proposed = {url: url if key in stubs else key for url, key in owners.items()}
+            verified = _read_hit_props(
+                "source", list(owners), carried=carried, timeout_ms=timeout_ms, source_owners=proposed)
+            owners = {url: key for url, key in owners.items() if verified.get(url, {}).get("id") == proposed[url]}
+    return {key: url for url, key in owners.items()}
 
 
 def _record_lexical_searcher(sdk=None, timeout_ms=None, projection=None,
@@ -6214,19 +6233,8 @@ def _point_labels_publishable(raw) -> bool:
     return label_set_publishable(tuple(raw))
 
 
-def _source_selection_clause(params, selected_physical_ids):
-    """Constrain a mixed URL batch to the selected nodes wherever known."""
-    if not selected_physical_ids:
-        return ""
-    params["selected_pairs"] = [[url, selected_physical_ids[url]] for url in params["ids"]
-                                if url in selected_physical_ids]
-    params["unselected"] = [url for url in params["ids"] if url not in selected_physical_ids]
-    return "AND (n.url IN $unselected OR [n.url, n.id] IN $selected_pairs) "
-
-
 def _fetch_rerank_pool_texts(graph, entity_type: str, graph_label: str,
                              id_field: str, ids: list[str], *,
-                             selected_physical_ids: dict[str, str] | None = None,
                              kinds: list[str] | None = None,
                              kind_concept_ids: list[str] | None = None) -> dict[str, str]:
     """#12297: ONE batch read of the fused pool's own text, for the rerank.
@@ -6260,16 +6268,15 @@ def _fetch_rerank_pool_texts(graph, entity_type: str, graph_label: str,
         key_expr = _id_expr("n", entity_type, id_field)
         match = ("MATCH (n:Event) WHERE (n.eventId IN $ids "
                  "OR (n.eventId IS NULL AND n.id IN $ids)) ")
-    elif entity_type == "document":
-        match = ("MATCH (n:Source) WHERE n.url IN $ids "
-                 "AND n.documentKind IS NOT NULL ")
-    elif entity_type == "source":
-        match = "MATCH (n:Source) WHERE n.url IN $ids AND n.documentKind IS NULL "
+    elif entity_type in ("source", "document"):
+        from .search_engine import _id_expr
+
+        key_expr = _id_expr("n", entity_type, id_field)
+        match = f"MATCH (n:Source) WHERE {key_expr} IN $ids "
+        match += "AND n.documentKind IS NOT NULL " if entity_type == "document" else "AND n.documentKind IS NULL "
     else:
         match = f"MATCH (n:{graph_label}) WHERE n.{id_field} IN $ids "
     params = {"ids": ids}
-    if entity_type in ("source", "document"):
-        match += _source_selection_clause(params, selected_physical_ids)
     if entity_type == "point":
         match += "AND ALL(lbl IN labels(n) WHERE lbl IN $publishable_labels) "
         params["publishable_labels"] = sorted(PUBLISHABLE_PAYLOAD_LABELS)
@@ -6309,7 +6316,7 @@ def _fetch_rerank_pool_texts(graph, entity_type: str, graph_label: str,
     out: dict[str, str] = {}
     for row in rows or []:
         if row and row[0] and len(row) > 1:
-            out[str(row[0])] = str(row[1] or "")
+            out[row[0]] = str(row[1] or "")
     return out
 
 
@@ -69358,6 +69365,7 @@ class TortoiseSDK:
             filter_by_relationship, filter_by_traversal_predicate,
             expand_structural_hops,
             _recency_factors,
+            _id_expr,
             _trace_entry,
             QUERY_EMBED_BUDGET_EXCEEDED,
             VECTOR_LEG_BUDGET_MS, VECTOR_MECHANISM_KEY, MECHANISM_PGVECTOR,
@@ -69505,10 +69513,11 @@ class TortoiseSDK:
         # cut) is positively marked COMPLETE rather than left un-marked.
         _trunc: dict = {"candidates": 0, "exact": False, "incomplete": False}
 
-        # Search exposes URLs, while the read ledger and the eviction
-        # counter both address a Source (including a Document) by stored ID.
-        # Keep this association local to this read and out of the response.
-        source_ids: dict[str, str | None] = {}
+        # Keep physical IDs through ranking, the read ledger and usage.
+        # Only the outward-facing result exposes the public URL.
+        source_urls: dict[str | int, str] = {}
+        source_stubs: set[int] = set()
+        source_key = "n.id"
         _decision_ids: set[str] = set()
 
         def _with_read_status(rows: list[dict]) -> list[dict]:
@@ -69593,9 +69602,8 @@ class TortoiseSDK:
                 _pt_rows = served
                 _ev_rows = []
             if label == "Source" and _record_reads and rows:
-                # Translate only the final page. Missing identity is an
-                # unresolved read, never a touch of a URL-shaped sibling.
-                served = [{"id": source_ids.get(row["id"])} for row in rows]
+                # Record the served physical nodes before projecting public URLs.
+                served = [{"id": None if row["id"] in source_stubs else row["id"]} for row in rows]
                 _pt_rows = served
             if (
                 _read_ledger is not None
@@ -69637,6 +69645,8 @@ class TortoiseSDK:
                 _usage_record_served("Event", _ev_rows, _record_reads, tenant_id=_tenant_id)
             else:
                 _usage_record_served(label, served, _record_reads, tenant_id=_tenant_id)
+            if label == "Source":
+                return [dict(row, id=source_urls[row["id"]]) for row in rows]
             return rows
 
         def _with_claim_class(rows: list[dict],
@@ -70662,7 +70672,8 @@ class TortoiseSDK:
         # Request-local to this one searcher. Read only after a successful
         # record result, never when the worker timed out and may still run.
         _text_props: dict[str, dict] = {}
-        _text_sources: list[tuple[str, float, dict]] = []
+        _text_sources: dict[str, dict] = {}
+        _vector_sources: dict[str, dict] = {}
         _source_family = entity_type in ("source", "document")
         _text_budget_ms = (int(_elevated_timeout_ms) if _elevated_timeout_ms
                            else record_text_leg_budget_ms())
@@ -70677,7 +70688,9 @@ class TortoiseSDK:
         # A record-backed Point search needs the graph fallback's verdict even
         # when the caller requests no diagnostics. Only this read's entries count.
         _record_points = _pg_text is not None and entity_type == "point" and _asked_legs["fts"]
-        _pg_vector = _record_vector_searcher(self, timeout_ms=_leg_budget_ms, projection=proj)
+        _pg_vector = _record_vector_searcher(
+            self, timeout_ms=_leg_budget_ms, projection=proj,
+            **({"source_hits": _vector_sources} if _source_family else {}))
         named_entity = entity_type in ("object", "subject")
         _record_entities = entity_type in ("event", "source", "document", "object", "subject") and (
             (_pg_text is not None and _asked_legs["fts"])
@@ -70838,6 +70851,7 @@ class TortoiseSDK:
             # correct: the payload is still in the graph and its index still
             # covers it.
             pg_text=_pg_text,
+            **({"physical_sources": True} if _source_family else {}),
         )
         # `run_fts_query` drains `_text_status_trace` into `status_trace`
         # through the searcher's status_trace sink (#14000).
@@ -70847,7 +70861,7 @@ class TortoiseSDK:
         # observations used to validate the surviving vector/graph hits.
         named_rows: dict[str, dict | None] = {}
         _hit_props: dict[str, dict] = {}
-        source_candidates = []
+        record_fts = False
         if (entity_type == "point" or _record_entities) and status_trace is not None:
             for entry in status_trace[_chain_start:]:
                 # Consume only a completed record leg. A discarded worker
@@ -70861,8 +70875,9 @@ class TortoiseSDK:
                     _trunc["incomplete"] = True
                 if entry.get("reason") == "record_text":
                     _hit_props = _text_props
-                    if raw_results.get("fts"):
-                        source_candidates = _text_sources
+                    if _source_family and raw_results.get("fts"):
+                        record_fts = True
+                        _hit_props = dict(_text_sources)
                     named_rows = text_named_rows
                 # Eligibility may have reduced a full record window to
                 # zero before graph fallback. It still limits exactness.
@@ -70883,6 +70898,10 @@ class TortoiseSDK:
                                   for props in _text_props.values() if isinstance(props, dict))
                               if _has_kind_filter else nominated)
                     _trunc["incomplete"] |= max(wanted, nominated - wanted) >= str_limit
+                if (_source_family and entry.get(VECTOR_MECHANISM_KEY) == MECHANISM_PGVECTOR
+                        and raw_results.get("vector")):
+                    # Only consume snapshots published by a completed leg.
+                    _hit_props |= _vector_sources
                 if (entity_type == "point" and entry.get(VECTOR_MECHANISM_KEY) == MECHANISM_PGVECTOR
                         and raw_results.get("vector")):
                     _record_points = True
@@ -70913,9 +70932,9 @@ class TortoiseSDK:
                 residency_source=_text_route.get("declaration_source"),
                 residency_declaration_read=_text_route.get("declaration_read")))
 
-        if _hit_props and entity_type in ("source", "document", "event") and raw_results.get("fts"):
-            # The SQL window counts nodes. Distinct nodes can share a URL or
-            # Event ID, so only the first-ranked node for each key votes.
+        if _hit_props and entity_type == "event" and raw_results.get("fts"):
+            # The SQL window counts nodes. Only the first-ranked node
+            # for each Event ID votes.
             _trunc["incomplete"] |= len(raw_results["fts"]) >= str_limit
             first_scores: dict[str, float] = {}
             for key, score in raw_results["fts"]:
@@ -70959,62 +70978,112 @@ class TortoiseSDK:
                 leg_trace=status_trace,
                 keep_numeric=keep_numeric,
                 meter=False,
+                **({"physical_sources": True} if _source_family else {}),
             )
-        source_nodes: dict[str, set[str | None]] = {}
-        resident_source_ids = set()
 
-        def source_residents(urls):
-            # Include other kinds in the ambiguity check. A legacy sibling
-            # that cannot satisfy the query may still own the URL as its ID.
-            urls = set(urls)
-            rows = hit_rows(graph.ro_query(
-                "MATCH (n:Source) WHERE n.url IN $ids OR n.id IN $ids "
-                f"RETURN collect([n.url, n.id, n.{kind_field}, n.{kcid_field}, n.documentKind])",
-                params={"ids": list(urls)}, timeout=_leg_budget_ms,
-            ).result_set, collected=True)
-            # Moving a URL does not release the legacy ID. Only a current
-            # URL match can supply an anchor or supersede a record snapshot.
-            resident_source_ids.update(row[1] for row in rows)
-            current = [row for row in rows if row[0] in urls]
-            for url, node_id, _, _, _ in current:
-                source_nodes.setdefault(url, set()).add(node_id)
-            return current
+        from .ep_visibility import is_id_visible as _is_id_visible
+        from .ep_visibility import resolve_visible_ids as _resolve_visible_ids
 
-        selected_sources = {}
-        if source_candidates:
-            # Count physical rows for saturation, then verify the entire
-            # bounded union before any URL collapse, score floor or cap.
-            _trunc["incomplete"] |= max(len(source_candidates), len(_bm25_hits)) >= str_limit
-            urls = {url for url, _, _ in source_candidates} | {url for url, _ in _bm25_hits}
+        _vis_ids = _resolve_visible_ids()
+        source_aliases = {}
+
+        def load_cold_props(ids):
+            nonlocal _hit_props
+            missing = [pid for pid in ids if pid not in _hit_props and pid not in source_stubs]
+            if missing:
+                from .record_lexical import _read_hit_props
+
+                try:
+                    _hit_props |= _read_hit_props(
+                        entity_type, missing, carried=getattr(self, "_record_tenant", None),
+                        timeout_ms=_leg_budget_ms)
+                except Exception:
+                    _logger.warning("Could not read nonresident %s hits", entity_type, exc_info=True)
+                if (named_entity or _record_entities or _record_points) and any(
+                        pid not in _hit_props for pid in missing):
+                    _trunc["incomplete"] = True
+                    if status_trace is not None:
+                        status_trace.append(_trace_entry(
+                            "point_content" if _record_points else "entity_content",
+                            ran=False, degraded=True, reason="query_failed", count=0))
+            return _hit_props
+
+        def source_visible(node_id):
+            if node_id in source_stubs:
+                return node_id in source_aliases and _is_id_visible(source_aliases[node_id], _vis_ids)
+            return (_is_id_visible(node_id, _vis_ids)
+                    or _is_id_visible(source_aliases.get(node_id), _vis_ids))
+
+        if _source_family and (raw_results or _bm25_hits):
+            # All four producers now vote on physical IDs. Reject ineligible
+            # candidates before a sibling can consume a slot or affect RRF.
+            source_keys = {key for rows in raw_results.values() for key, _ in rows if key}
+            source_keys |= {key for key, _ in _bm25_hits if key}
+            _trunc["incomplete"] |= (len(_bm25_hits) >= str_limit or
+                                     any(len(rows) >= str_limit for rows in raw_results.values()))
+            source_stubs = {key for key in source_keys if isinstance(key, int)}
+            if source_stubs:
+                source_key = _id_expr("n", entity_type, "id")
             try:
-                residents = source_residents(urls)
-                raw_results["fts"], selected_sources, _bm25_hits = _select_source_hits(
-                    source_candidates, residents, _bm25_hits, kind_field=kind_field,
-                    kcid_field=kcid_field, matches=_matches_kind_filter)
-                for url, _, props in source_candidates:
-                    source_nodes.setdefault(url, set()).add(props["id"])
-                _hit_props |= selected_sources
+                residents = hit_rows(graph.ro_query(
+                    f"MATCH (n:Source) WHERE {source_key} IN $ids "
+                    f"RETURN collect([n.url, {source_key}, n.{kind_field}, n.{kcid_field}, n.documentKind])",
+                    params={"ids": list(source_keys)}, timeout=_leg_budget_ms,
+                ).result_set, collected=True)
+                if _record_entities:
+                    # A refill or a concurrent eviction may leave a nomination
+                    # without either snapshot. Look up only its physical key.
+                    load_cold_props(source_keys - {row[1] for row in residents})
+                source_urls = _select_source_hits(
+                    _hit_props, residents, kind_field=kind_field, kcid_field=kcid_field,
+                    matches=_matches_kind_filter)
             except Exception:
                 _logger.warning("Could not verify Source kinds", exc_info=True)
                 if status_trace is not None:
                     status_trace.append(_trace_entry(
                         "entity_filters", ran=False, degraded=True, reason="query_failed", count=0))
                 _trunc["incomplete"] = True
-                raw_results["fts"] = []
-                _bm25_hits = []
+            try:
+                source_aliases = _source_visibility_aliases(
+                    graph, source_urls, _vis_ids, stubs=source_stubs,
+                    carried=getattr(self, "_record_tenant", None),
+                    timeout_ms=_leg_budget_ms, check_record=_pg_text is not None or _pg_vector is not None)
+            except Exception:
+                _logger.warning("Could not verify Source aliases", exc_info=True)
+                _eligibility_failed("Source", _trunc, status_trace)
 
-        selected_physical_ids = {url: props["id"] for url, props in selected_sources.items()}
+            eligible = {key for key in source_urls if source_visible(key)}
+            raw_results = {leg: [row for row in rows if row[0] in eligible]
+                           for leg, rows in raw_results.items()}
+            raw_results = {leg: rows for leg, rows in raw_results.items() if rows}
+            # Retain the original SQL scores of shared nominations even
+            # when only one is eligible. Rescore other nodes by ID only.
+            _bm25_hits = [row for row in _bm25_hits if row[0] in eligible]
+            if record_fts and _bm25_hits:
+                from collections import Counter
+
+                counts = Counter(props["url"] for props in _text_sources.values())
+                shared = {key for key, props in _text_sources.items() if counts[props["url"]] > 1}
+                _bm25_hits = [row for row in _bm25_hits if row[0] not in shared]
+
         if _bm25_hits:
             # BM25 sees resident text only. Keep the record order for
             # candidates it could not score, then the resident ranking.
-            if _hit_props:
+            if _hit_props and (not _source_family or record_fts):
                 rescored = {key for key, _ in _bm25_hits}
                 record_hits = raw_results.get("fts", ())
                 unscored = [row for row in record_hits if row[0] not in rescored]
                 _bm25_hits = unscored + _bm25_hits
-            raw_results["fts"] = _bm25_hits[:str_limit]
-        elif source_candidates:
-            raw_results["fts"] = raw_results["fts"][:str_limit]
+            raw_results["fts"] = _bm25_hits if _source_family else _bm25_hits[:str_limit]
+        if _source_family and len(raw_results.get("fts", ())) > str_limit:
+            # The two nomination windows can contain eligible siblings.
+            # Charge each URL once, retaining every physical vote for fusion.
+            from itertools import islice
+
+            rows = raw_results["fts"]
+            urls = dict.fromkeys(source_urls[key] for key, _ in rows)
+            window = set(islice(urls, str_limit))
+            raw_results["fts"] = [row for row in rows if source_urls[row[0]] in window]
 
         # #8447 (review round 5, P3): the PER-LEG window — how many rows the
         # widest single leg returned — taken HERE, before any additive pass
@@ -71525,15 +71594,7 @@ class TortoiseSDK:
                 if expanded_fts is not None:
                     raw_results["fts"] = expanded_fts
 
-        # D10 (ONTOLOGY v3.15 §4.4): a document is a :Source resolving by
-        # `url` (#149's canonical key), not by `id` — the same three-way
-        # id_field search_engine's legs use.
-        if entity_type in ("source", "document"):
-            id_field = "url"
-        elif entity_type == "event":
-            id_field = "eventId"
-        else:
-            id_field = "id"
+        id_field = "eventId" if entity_type == "event" else "id"
         # Graph label for MATCH (operators are Point nodes with is_operator=true)
         graph_label = "Point" if entity_type == "operator" else label
 
@@ -71638,48 +71699,12 @@ class TortoiseSDK:
         # (keyword-only, no-embeddings) arm is bracketed identically.
         _mark_read_stage(STAGE_RETRIEVAL)
 
-        def load_cold_props(ids):
-            nonlocal _hit_props
-            missing = [pid for pid in ids if pid not in _hit_props]
-            if missing:
-                from .record_lexical import _read_hit_props
-
-                try:
-                    fetched = _read_hit_props(
-                        entity_type, missing, carried=getattr(self, "_record_tenant", None),
-                        timeout_ms=_leg_budget_ms)
-                    # A graph-only anchor may have disappeared since scoring.
-                    # A URL lookup cannot substitute another node's snapshot.
-                    if selected_physical_ids:
-                        fetched = {key: props for key, props in fetched.items()
-                                   if key not in selected_physical_ids or props.get("id") == selected_physical_ids[key]}
-                    _hit_props |= fetched
-                except Exception:
-                    _logger.warning("Could not read nonresident %s hits", entity_type, exc_info=True)
-                if (named_entity or _record_entities or _record_points) and any(
-                        pid not in _hit_props for pid in missing):
-                    _trunc["incomplete"] = True
-                    if status_trace is not None:
-                        status_trace.append(_trace_entry(
-                            "point_content" if _record_points else "entity_content",
-                            ran=False, degraded=True, reason="query_failed", count=0))
-            return _hit_props
-
         # 5. Apply caller visibility filter BEFORE recency, rerank, valid-time,
         #    and `[:limit]` truncation across ALL entity types (#16596): hidden
         #    candidates must neither survive hydration nor consume page slots.
         from .ep_visibility import current_visibility_frame
-        from .ep_visibility import (
-            is_id_visible as _is_id_visible,
-        )
-        from .ep_visibility import (
-            operator_visible_endpoints as _operator_visible_endpoints,
-        )
-        from .ep_visibility import (
-            resolve_visible_ids as _resolve_visible_ids,
-        )
+        from .ep_visibility import operator_visible_endpoints as _operator_visible_endpoints
 
-        _vis_ids = _resolve_visible_ids()
         # Only return the exact quote whose visibility was verified for
         # this Point, even when a different field supplied the match.
         # Raw grants can be narrower than an unrestricted set of item IDs.
@@ -71717,19 +71742,6 @@ class TortoiseSDK:
                 visible_quotes=_visible_quotes,
             )
 
-        source_aliases = {}
-        # A legacy ID can own a URL grant even on a kind-only scan. Check
-        # ownership without running a retrieval leg the caller did not ask for.
-        verify_source_aliases = _pg_text is not None or _pg_vector is not None
-
-        def source_visible(url, node_id):
-            # URL grants are aliases only for unambiguous Sources. In
-            # particular an ID equal to the URL may belong to a sibling.
-            return (_is_id_visible(node_id, _vis_ids)
-                    or (_is_id_visible(url, _vis_ids) and url not in resident_source_ids
-                        and source_nodes.get(url) == {node_id}
-                        and (not verify_source_aliases or source_aliases.get(url) == {"id": node_id})))
-
         result_ids = list(fused.keys())
         if _check_visibility and result_ids:
             if entity_type == "event":
@@ -71757,53 +71769,7 @@ class TortoiseSDK:
                     or _is_id_visible(_ev_anchors.get(cid), _vis_ids)
                 ]
             elif _source_family:
-                # Graph-only candidates also need a single visible anchor
-                # before reading dates or passages. Include other kinds in
-                # the ambiguity check, but never use them as anchors.
-                _unresolved = [cid for cid in result_ids if cid not in selected_physical_ids]
-                _src_rows = []
-                try:
-                    if _unresolved:
-                        _src_rows = source_residents(_unresolved)
-                    if verify_source_aliases and _vis_ids:
-                        from .record_lexical import _read_hit_props
-
-                        # A record vector hit can have neither a lexical row
-                        # nor a resident. Resolve its physical ID before
-                        # applying visibility, and retain that same snapshot.
-                        cold_urls = [cid for cid in _unresolved if cid not in source_nodes]
-                        if _record_entities and cold_urls:
-                            cold_sources = _read_hit_props(
-                                entity_type, cold_urls, carried=getattr(self, "_record_tenant", None),
-                                timeout_ms=_leg_budget_ms)
-                            for url, props in cold_sources.items():
-                                if _matches_kind_filter(props.get(kind_field), props.get(kcid_field)):
-                                    source_nodes[url] = {props["id"]}
-                                    selected_physical_ids[url] = props["id"]
-                                    selected_sources[url] = _hit_props[url] = props
-
-                        # A cold sibling can be absent from both FTS and the
-                        # graph. Verify URL-only grants in one record read.
-                        aliases = {cid: next(iter(source_nodes[cid])) for cid in result_ids
-                                   if cid in _vis_ids and cid not in resident_source_ids
-                                   and len(source_nodes.get(cid, ())) == 1
-                                   and source_nodes[cid].isdisjoint(_vis_ids)}
-                        if aliases:
-                            source_aliases = _read_hit_props(
-                                entity_type, list(aliases), carried=getattr(self, "_record_tenant", None),
-                                timeout_ms=_leg_budget_ms, source_owners=aliases)
-                except Exception:
-                    _logger.warning("Could not resolve Source visibility", exc_info=True)
-                    _trunc["incomplete"] = True
-                for url, node_id, value, concept, doc_kind in _src_rows:
-                    if ((doc_kind is not None) == (entity_type == "document")
-                            and _matches_kind_filter(value, concept)
-                            and source_visible(url, node_id)):
-                        selected_physical_ids.setdefault(url, node_id)
-                result_ids = [
-                    cid for cid in result_ids
-                    if cid in selected_physical_ids and source_visible(cid, selected_physical_ids[cid])
-                ]
+                result_ids = [key for key in result_ids if key in source_urls and source_visible(key)]
             elif entity_type == "operator":
                 result_ids = [
                     cid for cid in result_ids
@@ -71853,12 +71819,11 @@ class TortoiseSDK:
                         params={"ids": result_ids},
                     ).result_set
                 else:
-                    date_params = {"ids": result_ids}
-                    selection = _source_selection_clause(date_params, selected_physical_ids)
+                    date_key = source_key if _source_family else f"n.{id_field}"
                     rows = graph.query(
-                        f"MATCH (n:{graph_label}) WHERE n.{id_field} IN $ids {selection}"
-                        f"RETURN n.{id_field}, n.{recency_field}",
-                        params=date_params,
+                        f"MATCH (n:{graph_label}) WHERE {date_key} IN $ids "
+                        f"RETURN {date_key}, n.{recency_field}",
+                        params={"ids": result_ids},
                     ).result_set
                 weights = _recency_factors([(row[0], row[1]) for row in rows])
                 fused = {pid: s * (1.0 + recency_boost * weights.get(pid, 0.0))
@@ -72027,16 +71992,17 @@ class TortoiseSDK:
                 if status_trace is not None:
                     status_trace.append(_trace_entry(
                         "entity_content", ran=False, degraded=True, reason="query_failed", count=0))
+        elif _source_family:
+            # Already checked each physical row before fusion.
+            result_ids = [key for key in result_ids if key in source_urls]
         elif _record_entities and _has_kind_filter and query is not None and result_ids:
             # Filter before cutting the page. A resident of a different kind
             # is not a miss and may be newer than its journal snapshot.
             try:
-                # The lexical winners were verified per physical ID. A URL-only
-                # lookup for a different leg cannot overrule those decisions.
-                unchecked = [pid for pid in result_ids if pid not in selected_sources]
-                rows = resident_kind_rows(unchecked) if unchecked else []
+                unchecked = result_ids
+                rows = resident_kind_rows(unchecked)
                 seen = {row[0] for row in rows}
-                kind_ids = selected_sources.keys() | {
+                kind_ids = {
                     row[0] for row in rows if _matches_kind_filter(row[1], row[2] if len(row) > 2 else None)
                 }
                 missing = [pid for pid in unchecked if pid not in seen]
@@ -72248,6 +72214,15 @@ class TortoiseSDK:
             except Exception:
                 _logger.warning(
                     "turn-echo exclusion failed — pass-through", exc_info=True)
+
+        if _source_family:
+            # All physical votes and eligibility checks have been applied.
+            # Give each URL one slot in either bounded scorer and keep the
+            # winning physical key for passages, signals and hydration.
+            by_url = {}
+            for node_id in result_ids:
+                by_url.setdefault(source_urls[node_id], node_id)
+            result_ids = list(by_url.values())
 
         # ── #12297: the FUSED-CANDIDATE-LIST rerank, placed AHEAD of the cut.
         #
@@ -72463,12 +72438,12 @@ class TortoiseSDK:
             else:
                 _pool_texts = _fetch_rerank_pool_texts(
                     graph, entity_type, graph_label, id_field, _pool_ids,
-                    **({"selected_physical_ids": selected_physical_ids} if selected_physical_ids else {}),
                     **({"kinds": expanded_kinds} if _record_entities and expanded_kinds else {}),
                     **({"kind_concept_ids": _filter_kcids} if _record_entities and _filter_kcids else {}))
-                for pid in _pool_ids:
-                    if pid in selected_sources and pid not in _pool_texts:
-                        _pool_texts[pid] = selected_sources[pid].get("title") or ""
+                if _source_family:
+                    for pid in _pool_ids:
+                        if pid in _hit_props and pid not in _pool_texts:
+                            _pool_texts[pid] = _hit_props[pid].get("title") or ""
             # Defined for BOTH branches: the honest arm below asks "was anything
             # scored", which must be a value (not a NameError) when the read
             # returned nothing at all.
@@ -72708,7 +72683,6 @@ class TortoiseSDK:
                     else:
                         _rel_texts = _fetch_rerank_pool_texts(
                             graph, entity_type, graph_label, id_field, _rel_ids,
-                            **({"selected_physical_ids": selected_physical_ids} if selected_physical_ids else {}),
                             **({"kinds": expanded_kinds} if _record_entities and expanded_kinds else {}),
                             **({"kind_concept_ids": _filter_kcids} if _record_entities and _filter_kcids else {}),
                         )
@@ -73338,16 +73312,6 @@ class TortoiseSDK:
 
         # 6. Fetch entity content in BATCH (not N+1)
 
-        def keep_resident(key, node_id, kind, kcid=None):
-            # Only the winning node can supply the content for its score.
-            # A resident sibling must not block fault-in of a cold winner.
-            if key in selected_physical_ids:
-                return node_id == selected_physical_ids[key]
-            # A nonmatching sibling still proves residency and blocks stale
-            # record fallback, but must never replace a matching sibling.
-            return (not _record_entities or not _has_kind_filter
-                    or key not in entity_data or _matches_kind_filter(kind, kcid))
-
         point_snapshots: dict[str, tuple] = {}
         check_hydrated_class = bool(_record_points and _claim_class_applies)
         # #13103: a FAILED batch fetch is not a fault-in — see the `except` below.
@@ -73696,19 +73660,17 @@ class TortoiseSDK:
                                               if eid not in seen_events or eid in entity_data])
             elif entity_type == "document":
                 _doc_kcid_col = f", n.{kcid_field}" if (_record_entities and _filter_kcids) else ""
-                columns = hit_columns("n.url, n.title, n.documentKind, n.topics, n.summary, "
-                                      "n.sessionId, n.eventId, n.sourcePath, n.id" + _doc_kcid_col)
+                columns = hit_columns(f"{source_key}, n.title, n.documentKind, n.topics, n.summary, "
+                                      "n.sessionId, n.eventId, n.sourcePath, n.url" + _doc_kcid_col)
                 rows = hit_rows(_gq(
-                    "MATCH (n:Source) WHERE n.url IN $ids AND n.documentKind IS NOT NULL "
+                    f"MATCH (n:Source) WHERE {source_key} IN $ids AND n.documentKind IS NOT NULL "
                     f"RETURN {columns}", params={"ids": result_ids}, **entity_timeout,
                 ).result_set)
                 for row in rows:
                     did = row[0]
                     doc_kcid = row[9] if _doc_kcid_col and len(row) > 9 else None
-                    doc_id = row[8] if len(row) > 8 else None
-                    if not keep_resident(did, doc_id, row[2], doc_kcid):
+                    if source_urls.get(did) != row[8]:
                         continue
-                    source_ids[did] = doc_id
                     entity_data[did] = {
                         "content": row[1] or "",
                         "kind": row[2] or "",
@@ -73739,17 +73701,15 @@ class TortoiseSDK:
             elif entity_type == "source":
                 _src_kcid_col = f", n.{kcid_field}" if (_record_entities and _filter_kcids) else ""
                 rows = hit_rows(graph.query(
-                    "MATCH (n:Source) WHERE n.url IN $ids AND n.documentKind IS NULL "
-                    f"RETURN {hit_columns('n.url, n.title, n.sourceKind, n.id' + _src_kcid_col)}",
+                    f"MATCH (n:Source) WHERE {source_key} IN $ids AND n.documentKind IS NULL "
+                    f"RETURN {hit_columns(source_key + ', n.title, n.sourceKind, n.url' + _src_kcid_col)}",
                     params={"ids": result_ids}, **entity_timeout,
                 ).result_set)
                 for row in rows:
                     sid = row[0]
                     src_kcid = row[4] if _src_kcid_col and len(row) > 4 else None
-                    src_id = row[3] if len(row) > 3 else None
-                    if not keep_resident(sid, src_id, row[2], src_kcid):
+                    if source_urls.get(sid) != row[3]:
                         continue
-                    source_ids[sid] = src_id
                     entity_data[sid] = {
                         "content": row[1] or "",
                         "kind": row[2] or "",
@@ -73782,7 +73742,7 @@ class TortoiseSDK:
         #      is empty is `#5090`'s Q2 defect at the answer surface — "we served
         #      this" and "we cannot see this" must not share a wire shape.
         if not _graph_fetch_failed:
-            _missing = [pid for pid in result_ids if pid not in entity_data]
+            _missing = [pid for pid in result_ids if pid not in entity_data and pid not in source_stubs]
             if _missing:
                 # `|=` rather than `.update(`: the union keeps this a plain dict
                 # merge at the call site (`_fault_in_missing` returns a mapping),
@@ -73791,9 +73751,6 @@ class TortoiseSDK:
                 # handle, so the spelling that carries no ambiguity is the union.
                 if _record_entities:
                     load_cold_props(_missing)
-                    if label == "Source":
-                        for url in _missing:
-                            source_ids[url] = _hit_props.get(url, {}).get("id")
                 entity_data |= _fault_in_missing(
                     self, entity_type, _missing,
                     hit_props=_hit_props if _record_points or _record_entities or named_entity else None)
@@ -73957,8 +73914,7 @@ class TortoiseSDK:
                 continue
             if _vis_ids is not None:
                 if _source_family:
-                    _src_id = source_ids.get(pid)
-                    if _src_id != selected_physical_ids.get(pid) or not source_visible(pid, _src_id):
+                    if not source_visible(pid):
                         continue
                 elif not (_is_id_visible(pid, _vis_ids) or _is_id_visible(pt.get("_anchor_id"), _vis_ids)):
                     continue
@@ -74219,7 +74175,11 @@ class TortoiseSDK:
             # suppresses the why-layer keys AND the boost together (order and
             # keys must never disagree).
             with _point_signal_scope(proj, (r.id for r in results),
-                                     point_snapshots if entity_type == "point" else None) as binding:
+                                     point_snapshots if entity_type == "point" else None,
+                                     source_aliases=source_aliases if _source_family else None) as binding:
+                if _source_family:
+                    for row in dicts:
+                        row["id"] = binding.source_key(row["id"])
                 ranked = ranker.rerank(
                     _SignalBatch(dicts, binding), entity_type=entity_type,
                     query=(query if w4_enrich else None))[:limit]
@@ -74280,7 +74240,10 @@ class TortoiseSDK:
             # A custom reader can return a superset. Keep record-only Points
             # out of both the request and the scores used for ordering and labels.
             ids = [r.id for r in results if entity_type != "point" or r.residency != "faulted-in"]
-            with _point_signal_scope(proj, ids, point_snapshots if entity_type == "point" else None) as binding:
+            with _point_signal_scope(proj, ids, point_snapshots if entity_type == "point" else None,
+                                     source_aliases=source_aliases if _source_family else None) as binding:
+                if _source_family:
+                    ids = [binding.source_key(key) for key in ids]
                 read = ranker._fetch_signals(_SignalBatch(ids, binding), entity_type) if ids else {}
             signals = {pid: sig for pid, sig in (read or {}).items() if pid in binding.ids}
 

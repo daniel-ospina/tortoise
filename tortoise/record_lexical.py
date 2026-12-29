@@ -718,6 +718,14 @@ def _read_hit_props(entity_type: str, ids: list[str], *, carried: tuple[str, str
                     raise RecordTextDeclined("Lifecycle fold over budget")
                 return props
             fields = _HIT_FIELDS[entity_type]
+            if entity_type in ("source", "document"):
+                rows = _search_rows(
+                    cur,
+                    f"SELECT t.url, {', '.join(fields.values())} FROM public.source AS t "
+                    f"WHERE t.org_id = %s AND t.graph_id = %s AND t.node_key = ANY(%s){predicate}",
+                    (scope.org_id, scope.graph_id, ids),
+                )
+                return {row[1]: dict(_hit_properties(entity_type, row[1:]), url=row[0]) for row in rows}
             if entity_type == "event":
                 # Use event_pkey (org_id, graph_id, node_key) instead of a
                 # coalesce(t.event_id, t.node_key) full sequential scan.
@@ -1406,7 +1414,7 @@ def text_search(
     keep_numeric: bool = False,
     expansion_terms: Sequence[str] | None = None,
     status_trace: list[dict] | None = None,
-    source_candidates: list[tuple[str, float, dict]] | None = None,
+    source_candidates: dict[str, dict] | None = None,
 ) -> list[tuple[str, float]]:
     """Lexical candidates from the record, best-first, in the graph leg's shape.
 
@@ -2123,6 +2131,7 @@ def text_search(
         with contextlib.suppress(Exception):
             conn.close()
     out: list[tuple[str, float]] = []
+    seen_sources: set[str] = set()
     for row in rows:
         try:
             key, score = row[0], row[1]
@@ -2134,7 +2143,15 @@ def text_search(
         if collect_sources:
             # The URL is the public key. Its physical nodes can have different
             # current kinds, so keep each node's score and properties together.
-            source_candidates.append((*hit, _hit_properties(entity_type, row[2:])))
+            props = _hit_properties(entity_type, row[2:])
+            # Direct SQL uses UNION ALL for both nomination windows.
+            # A concept match can also be a prior-tier match. Keep only
+            # its first vote, without merging distinct owners of one URL.
+            if props["id"] in seen_sources:
+                continue
+            seen_sources.add(props["id"])
+            source_candidates[props["id"]] = dict(props, url=hit[0])
+            hit = (props["id"], hit[1])
         elif hit_props is not None and key in folded_props:
             hit_props.setdefault(str(key), folded_props[key])
         elif hit_props is not None and entity_type in _HIT_FIELDS:
@@ -2162,7 +2179,7 @@ def searcher(
     hit_props: dict[str, dict] | None = None,
     nominate_resident_tiers: bool = False,
     status_trace: list[dict] | None = None,
-    source_candidates: list[tuple[str, float, dict]] | None = None,
+    source_candidates: dict[str, dict] | None = None,
 ) -> TextSearcher | None:
     """A lexical searcher bound to this request's tenant, or ``None`` when unarmed.
 
