@@ -70,7 +70,7 @@ import sys
 import tempfile
 import time
 import unittest
-from contextlib import redirect_stderr, suppress
+from contextlib import chdir, redirect_stderr, suppress
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from unittest import mock
@@ -6495,18 +6495,155 @@ class CollisionPreflightTest(unittest.TestCase):
         self.assertEqual(self._git_out("status", "--porcelain"), "")
         scan(1)
 
-    def test_targeted_merge_blocks_wrong_checkout_root(self):
+    def test_targeted_merge_blocks_redirected_index(self):
+        def redirect(wt):
+            seed = wt / "seed.txt"
+            original = seed.read_bytes()
+            seed.write_text("staged work")
+            _git(wt, "add", "seed.txt")
+            seed.write_bytes(original)
+            self.assertEqual(status(), "MM seed.txt")
+            entry.write_text(f"gitdir: {other}\n")
+            self.assertEqual(status(), "")
+
+        def status():
+            return subprocess.check_output(
+                ["git", "status", "--porcelain"], cwd=wt, text=True
+            ).strip()
+
+        wt, branch, _, scan = self._targeted_merge_scan(lambda wt: redirect(wt) if late else None)
+        entry = wt / ".git"
+        registration = entry.read_bytes()
+        clone = wt.parent / "clone"
+        sibling = wt.parent / "sibling"
+        _git(self.repo, "clone", "-q", "-b", branch, str(self.repo), str(clone))
+        _git(self.repo, "worktree", "add", "--force", "-q", str(sibling), branch)
+        sibling_dir = Path((sibling / ".git").read_text().removeprefix("gitdir: ").strip())
+        _git(self.repo, "checkout", "--ignore-other-worktrees", "-q", branch)
+        for other in (clone / ".git", sibling_dir, self.repo / ".git"):
+            for late in (False, True):
+                with self.subTest(other=other, during_compare=late):
+                    try:
+                        if not late:
+                            redirect(wt)
+                        scan(1)
+                        self.assertEqual(entry.read_text(), f"gitdir: {other}\n")
+                    finally:
+                        entry.write_bytes(registration)
+                        _git(wt, "restore", "--staged", "seed.txt")
+
+    def test_targeted_merge_rechecks_cached_clean_owner(self):
+        cp = _tool_module()
+        wt, _, _, scan = self._targeted_merge_scan()
+        owner = cp.StaleHolder._owner
+
+        def seed_cache(stale, path, *, expected=None):
+            if path == str(wt) and expected is not None:
+                stale._owners[path] = (False, "previously clean", False)
+                (wt / "seed.txt").write_text("new work")
+            return owner(stale, path, expected=expected)
+
+        with mock.patch.object(cp.StaleHolder, "_owner", seed_cache):
+            scan(1)
+
+    def test_targeted_merge_blocks_unverified_identity(self):
         cp = _tool_module()
         wt, _, _, scan = self._targeted_merge_scan()
         run = cp._run
 
-        def wrong_root(cmd, cwd, *args, **kwargs):
-            if cwd == str(wt) and cmd[1:] == ["rev-parse", "--show-toplevel"]:
-                return 0, f"{self.repo}\n", "", False
-            return run(cmd, cwd, *args, **kwargs)
+        def unverified(cmd, cwd, *args, **kwargs):
+            rc, out, err, timeout = run(cmd, cwd, *args, **kwargs)
+            if cwd == str(wt) and "--show-toplevel" in cmd:
+                if fault == "root":
+                    out = out.replace(str(wt), str(self.repo), 1)
+                elif fault == "extra":
+                    out += "extra\n"
+                elif fault == "exit":
+                    rc = 1
+            if cwd == str(wt) and cmd[1:] == ["symbolic-ref", "-q", "HEAD"] and fault == "ref":
+                rc = 1
+            return rc, out, err, timeout
 
-        with mock.patch.object(cp, "_run", wrong_root):
-            scan(1)
+        with mock.patch.object(cp, "_run", unverified):
+            for fault in ("root", "extra", "exit", "ref"):
+                with self.subTest(fault=fault):
+                    scan(1)
+
+    def _checkout_owner(self, wt, common, admin, *, rc=0, output=None):
+        """Keep Git's clean response fixed while the on-disk registration changes."""
+        cp = _tool_module()
+        stale = cp.StaleHolder("git", str(self.repo), ISSUE, 10, [])
+        replies = [
+            (0, "", "", False),
+            (rc, f"{common}\n" if output is None else output, "", False),
+            (0, f"{wt}\n{common}\n{admin}\n", "", False),
+        ]
+        with (
+            mock.patch.object(cp.StaleHolder, "_process_cwds", return_value=([], "")),
+            mock.patch.object(cp, "_run", side_effect=replies),
+        ):
+            live, _, unreadable = stale._owner(str(wt))
+            return live, unreadable
+
+    def test_checkout_requires_readable_common_directory(self):
+        common = self.repo / ".git"
+        self.assertEqual(self._checkout_owner(self.repo, common, common), (False, False))
+        self.assertEqual(self._checkout_owner(self.repo, common, common, rc=1), (True, True))
+        # realpath("") defaults to the current directory, which may itself match.
+        with chdir(common):
+            self.assertEqual(
+                self._checkout_owner(self.repo, common, common, output=""), (True, True)
+            )
+            self.assertEqual(
+                self._checkout_owner(self.repo, "", common, output=str(common)), (True, True)
+            )
+        other = self.repo / "foreign"
+        self.assertEqual(
+            self._checkout_owner(self.repo, other, common, output=str(common)), (True, True)
+        )
+        with mock.patch.object(os.path, "exists", return_value=False):
+            self.assertEqual(self._checkout_owner(self.repo, common, common), (True, True))
+
+    def test_checkout_requires_its_own_main_directory(self):
+        wt = self.repo / "other"
+        wt.mkdir()
+        entry = wt / ".git"
+        common = self.repo / ".git"
+        entry.touch()
+        self.assertEqual(self._checkout_owner(wt, entry, entry), (True, True))
+        entry.unlink()
+        entry.mkdir()
+        self.assertEqual(self._checkout_owner(wt, common, common), (True, True))
+        entry.rmdir()
+        entry.symlink_to(common, target_is_directory=True)
+        self.assertEqual(self._checkout_owner(wt, common, common), (False, False))
+
+    def test_checkout_requires_matching_linked_registration(self):
+        wt = self.repo / "linked"
+        wt.mkdir()
+        entry = wt / ".git"
+        common = self.repo / ".git"
+        admin = common / "worktrees" / "linked"
+        admin.mkdir(parents=True)
+        backref = admin / "gitdir"
+        entry.write_text(f"gitdir: {admin}\n")
+        self.assertEqual(self._checkout_owner(wt, common, admin), (True, True))
+        backref.write_text(os.path.relpath(entry, admin) + "\n")
+        self.assertEqual(self._checkout_owner(wt, common, admin), (False, False))
+        backref.write_text(f"{wt}/other\n")
+        self.assertEqual(self._checkout_owner(wt, common, admin), (True, True))
+        entry.rename(self.repo / "redirect")
+        entry.symlink_to(self.repo / "redirect")
+        backref.write_text(f"{entry}\n")
+        self.assertEqual(self._checkout_owner(wt, common, admin), (True, True))
+        entry.unlink()
+        entry.mkdir()
+        self.assertEqual(self._checkout_owner(wt, common, admin), (True, True))
+        entry.rmdir()
+        entry.touch()
+        moved = common / "moved"
+        admin.rename(moved)
+        self.assertEqual(self._checkout_owner(wt, common, moved), (True, True))
 
     def test_targeted_merge_blocks_different_branch_snapshot(self):
         cp = _tool_module()

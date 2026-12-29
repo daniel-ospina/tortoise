@@ -3611,6 +3611,41 @@ class StaleHolder:
                     + (" …" if len(self._census_gaps) > 4 else ""))
         return ""
 
+    def _registered_checkout(self, path: str, real: str) -> bool:
+        # A redirected .git can report a clean index even at the same branch and tip.
+        parse = [self.git_bin, "rev-parse", "--path-format=absolute"]
+        rc, out, _, _ = _run([*parse, "--git-common-dir"], self.repo, self.timeout)
+        common = out.removesuffix("\n")
+        if rc != 0 or not common:
+            return False
+        expected_common = os.path.realpath(common)
+        git_entry = os.path.join(path, ".git")
+        if not os.path.exists(git_entry):
+            return False
+        rc, out, _, _ = _run(
+            [*parse, "--show-toplevel", "--git-common-dir", "--git-dir"], path, self.timeout
+        )
+        paths = out.splitlines()
+        if rc != 0 or len(paths) != 3 or not all(paths):
+            return False
+        toplevel, common_dir, git_dir = paths
+        if os.path.realpath(toplevel) != real or os.path.realpath(common_dir) != expected_common:
+            return False
+        real_git_dir = os.path.realpath(git_dir)
+        real_git_entry = os.path.realpath(git_entry)
+        if real_git_dir == expected_common:
+            return os.path.isdir(git_entry) and real_git_entry == expected_common
+        if not os.path.isfile(git_entry) or os.path.dirname(real_git_dir) != os.path.join(
+            expected_common, "worktrees"
+        ):
+            return False
+        try:
+            backref = os.fsdecode((Path(real_git_dir) / "gitdir").read_bytes()).removesuffix("\n")
+            resolved_backref = os.path.realpath(os.path.join(real_git_dir, backref))
+        except (OSError, ValueError):
+            return False
+        return resolved_backref == real_git_entry and os.path.dirname(resolved_backref) == real
+
     def _owner(
         self, path: str, *, expected: tuple[str, str] | None = None
     ) -> tuple[bool, str, bool]:
@@ -3657,22 +3692,17 @@ class StaleHolder:
         if out.strip():
             self._owners[path] = (True, "the worktree has uncommitted work", False)
             return self._owners[path]
-        # Without its own .git, an ignored nested checkout can report its parent's clean status.
-        if not os.path.exists(os.path.join(path, ".git")):
-            return True, "the registered worktree is missing its .git entry", True
-        checks = [(["rev-parse", "--show-toplevel"], real)]
+        if not self._registered_checkout(path, real):
+            return True, "worktree changed or unreadable (git rev-parse)", True
         if expected is not None:
             ref, sha = expected
-            checks.extend(
-                [
-                    (["symbolic-ref", "-q", "HEAD"], ref),
-                    (["rev-parse", "--verify", "HEAD"], sha),
-                ]
-            )
-        for args, value in checks:
-            rc, out, _, _ = _run([self.git_bin, *args], path, self.timeout)
-            if rc != 0 or out.removesuffix("\n") != value:
-                return True, f"worktree changed or unreadable (git {' '.join(args)})", True
+            for args, value in (
+                (["symbolic-ref", "-q", "HEAD"], ref),
+                (["rev-parse", "--verify", "HEAD"], sha),
+            ):
+                rc, out, _, _ = _run([self.git_bin, *args], path, self.timeout)
+                if rc != 0 or out.removesuffix("\n") != value:
+                    return True, f"worktree changed or unreadable (git {' '.join(args)})", True
         self._owners[path] = (False, "no live pi process in the worktree and no "
                                      "uncommitted work in it", False)
         return self._owners[path]
