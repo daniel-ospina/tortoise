@@ -14033,7 +14033,7 @@ def _deferral_reason(body) -> str | None:
 def _record_backlog_deferral(*, session_id: str, harness: str | None,
                              file_path, turns, reason: str,
                              estimate=None, destination=None, turn_digest=None,
-                             import_key=None, import_source=None) -> bool:
+                             import_key=None, import_source=None, observed_path=...) -> bool:
     """Record ONE deferral in the saved-backlog ledger.
 
     The single writer for every deferral site, so the probe filter and the
@@ -14071,6 +14071,7 @@ def _record_backlog_deferral(*, session_id: str, harness: str | None,
             return capture_backlog.record_not_processed(
                 session_id=session_id, harness=harness, destination=destination, turn_digest=turn_digest,
                 import_key=import_key, import_source=import_source,
+                observed_path=observed_path,
                 file=str(file_path) if file_path else None,
                 turns=turn_count, estimate=estimate, reason=reason,
                 recorded_at=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()))
@@ -14862,7 +14863,8 @@ def _cmd_sessions_import(args) -> int:
         # Compare against the source observed BEFORE the POST. A newer
         # retry may move the file and complete pickup while we wait.
         pi_spool_path = _pi_transcript(meta) if spool_matches else None
-        pi_prior_source = (pi_spool_path, meta.get("import_turns"))
+        pi_prior_source = (_pi_transcript(meta), meta.get("import_turns"),
+                           meta.get("content_digest"))
         pi_offer_path = (record.get("file") if capture_backlog.pi_record_key(record) in pi_path_keys
                          else pi_spool_path)
         for candidate in pi_dests:
@@ -14935,9 +14937,17 @@ def _cmd_sessions_import(args) -> int:
     def _defer_import(reason: str) -> int:
         if pi_key and not _collect_pi_filing(spool_dir()):
             return _pending_pi_import()
+        extra = {"observed_path": pi_offer_path} if pi_key else {}
         saved = _record_backlog_deferral(
             session_id=session_id, harness=harness, turns=turns, reason=reason,
-            file_path=file_path.absolute() if pi_key else file_path, **pi_scope)
+            file_path=file_path.absolute() if pi_key else file_path, **pi_scope, **extra)
+        if pi_key and spool_matches:
+            # The ledger now names this source; keep the matching spool entry
+            # from restoring the stale path on the next reconcile/drain.
+            from tortoise.capture_spool import _refresh_pi_source
+
+            with contextlib.suppress(OSError):
+                _refresh_pi_source(spool_dir(), meta, str(file_path.absolute()), parsed_total)
         # The ledger has one slot per session. Keep a second destination
         # retryable even after the original offer is processed.
         return _pending_pi_import() if pi_key and not saved else 0

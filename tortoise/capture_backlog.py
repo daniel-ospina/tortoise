@@ -376,7 +376,7 @@ def record_not_processed(*, session_id: str, harness: str | None = None,
                          estimate: int | None = 0, reason: str | None = None,
                          destination: dict | None = None, turn_digest: str | None = None,
                          import_key: str | None = None, import_source: tuple[Path, int] | None = None,
-                         recorded_at: str | None = None) -> bool:
+                         observed_path=..., recorded_at: str | None = None) -> bool:
     """Record that ``session_id`` was captured STORE-ONLY — never extracted.
 
     Called on a store-only receipt, including a Pi receipt picked up from
@@ -410,6 +410,12 @@ def record_not_processed(*, session_id: str, harness: str | None = None,
         if (frozen and destination != frozen
                 and (destination or (file and str(file) != existing.get("file")))):
             return False
+        recorded_file = str(file) if file else (existing or {}).get("file")
+        if (existing and file and observed_path is not ...
+                and existing.get("file") not in (None, observed_path, str(file))):
+            # A concurrent retry already advanced the path past what this
+            # caller observed before its POST. Keep the newer path.
+            recorded_file = existing.get("file")
         record = {
             "session_id": str(session_id),
             "status": STATUS_NOT_PROCESSED,
@@ -419,7 +425,7 @@ def record_not_processed(*, session_id: str, harness: str | None = None,
             # not (the spool keeps the turns, not the path). Losing the path
             # would leave an entry the run can no longer act on.
             "harness": harness or (existing or {}).get("harness"),
-            "file": str(file) if file else (existing or {}).get("file"),
+            "file": recorded_file,
             "turns": _as_int(turns) or 0,
             "estimate": _as_int(estimate),
             # WHY it was store-only.  The two reasons are independent levers

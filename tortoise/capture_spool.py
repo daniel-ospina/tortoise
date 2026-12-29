@@ -459,8 +459,9 @@ class Snapshot:
     import_transcript_path: str | None = None
     import_turns: int | None = None  # Parsed source count before windowing.
     # None means no observation. A CLI that saw no source before its POST
-    # supplies (None, None), so it cannot undo a concurrent first snapshot.
-    import_prior_source: tuple[str | None, int | None] | None = None
+    # supplies (None, None, None), so it cannot undo a concurrent first
+    # snapshot. The digest also detects an in-place growth of the same path.
+    import_prior_source: tuple[str | None, int | None, str | None] | None = None
 
 
 @dataclass
@@ -4045,8 +4046,21 @@ def write_spool_entry(
     ):
         if (prior.get("harness") == snapshot.harness == "pi" and snapshot.import_transcript_path
                 and (snapshot.import_prior_source is None or snapshot.import_prior_source
-                     == (prior.get("transcript_path"), prior.get("import_turns")))):
+                     == (prior.get("transcript_path"), prior.get("import_turns"),
+                         prior.get("content_digest")))):
             _refresh_pi_source(root, prior, snapshot.import_transcript_path, snapshot.import_turns)
+        return {"written": False, "bytes": _entry_bytes(root, snapshot.session_id), "discards": discards}
+
+    # A delayed manual retry must not overwrite a newer snapshot taken while
+    # its POST was in flight. Its source/digest observation is a CAS: a changed
+    # stored entry is a newer state, so the stale retry is a no-op.
+    if (prior is not None and snapshot.harness == "pi"
+            and prior.get("harness") == "pi"
+            and snapshot.import_transcript_path
+            and snapshot.import_prior_source is not None
+            and snapshot.import_prior_source != (
+                prior.get("transcript_path"), prior.get("import_turns"),
+                prior.get("content_digest"))):
         return {"written": False, "bytes": _entry_bytes(root, snapshot.session_id), "discards": discards}
 
     # ⛔ THE LOG AXIS IS NOT NESTED INSIDE THE META AXIS (#14347 review, cycle 3,

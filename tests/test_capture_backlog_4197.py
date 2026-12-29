@@ -3274,3 +3274,84 @@ def test_pi_delayed_retry_preserves_newer_move(places, monkeypatch, timeout, emp
     with mock.patch("urllib.request.urlopen", urlopen):
         assert main.main(["sessions", "backlog", "--process"]) == 0
     assert len(posted) == 1
+
+
+@pytest.mark.parametrize("populated", [True, False], ids=["populated", "empty"])
+def test_pi_delayed_shorter_retry_keeps_newer_turns(places, monkeypatch, populated):
+    from urllib.error import URLError
+
+    from tortoise import capture_spool as spool
+
+    home, _ = places
+    root, snap, original = _pi_spool(home, monkeypatch, None)
+    sid = snap.session_id
+    if not populated:
+        spool.remove_spool_entry(root, sid)
+    moved = original.rename(home / "moved.jsonl")
+    newer = _transcript(home, "newer.jsonl", turns=5)
+    cmd = ["sessions", "import", "--harness", "pi", "--session-id", sid, "--file"]
+
+    def during_first(payload):
+        with mock.patch("urllib.request.urlopen", side_effect=URLError("timeout")):
+            assert main.main([*cmd, str(newer)]) == 1
+        raise URLError("timeout")
+
+    with mock.patch("urllib.request.urlopen", _posting(during_first)[0]):
+        assert main.main([*cmd, str(moved)]) == 1
+    meta = spool.read_spool_meta(root, sid)
+    assert meta["turns_count"] == 5
+    assert meta["transcript_path"] == str(newer)
+    assert len(spool.read_spool_turns(root, sid)) == 5
+
+
+def test_pi_delayed_store_only_keeps_newer_ledger_path(places, monkeypatch):
+    home, _ = places
+    _, snap, original = _pi_spool(home, monkeypatch, None)
+    sid = snap.session_id
+    moved = original.rename(home / "moved-a.jsonl")
+    newer = home / "moved-b.jsonl"
+    newer.write_text(moved.read_text())
+    cmd = ["sessions", "import", "--harness", "pi", "--session-id", sid, "--file"]
+
+    def during_first(payload):
+        urlopen, _ = _posting(lambda p: _store_only_body(sid))
+        with mock.patch("urllib.request.urlopen", urlopen):
+            assert main.main([*cmd, str(newer)]) == 0
+        return _store_only_body(sid)
+
+    with mock.patch("urllib.request.urlopen", _posting(during_first)[0]):
+        assert main.main([*cmd, str(moved)]) == 0
+    assert backlog.pi_record(sid)["file"] == str(newer)
+
+
+def test_pi_store_only_import_refreshes_undelivered_source(places, monkeypatch):
+    from tortoise import capture_spool as spool
+
+    home, _ = places
+    root, snap, original = _pi_spool(home, monkeypatch, None)
+    sid = snap.session_id
+    moved = original.rename(home / "moved.jsonl")
+    cmd = ["sessions", "import", "--harness", "pi", "--session-id", sid, "--file", str(moved)]
+    with mock.patch("urllib.request.urlopen", _posting(lambda p: _store_only_body(sid))[0]):
+        assert main.main(cmd) == 0
+    assert backlog.pi_record(sid)["file"] == str(moved)
+    assert spool.read_spool_meta(root, sid)["transcript_path"] == str(moved)
+
+
+def test_pi_store_only_moved_path_survives_following_drain(places, monkeypatch):
+    from tortoise import capture_spool as spool
+
+    home, _ = places
+    root, snap, original = _pi_spool(home, monkeypatch, None)
+    sid = snap.session_id
+    moved = original.rename(home / "moved.jsonl")
+    cmd = ["sessions", "import", "--harness", "pi", "--session-id", sid, "--file", str(moved)]
+    with mock.patch("urllib.request.urlopen", _posting(lambda p: _store_only_body(sid))[0]):
+        assert main.main(cmd) == 0
+    assert backlog.pi_record(sid)["file"] == str(moved)
+    assert spool.read_spool_meta(root, sid)["transcript_path"] == str(moved)
+    monkeypatch.setattr(main, "_session_post", lambda *_: lambda payload: spool.PostOutcome(
+        ok=True, status=200, body=_store_only_body(sid)))
+    assert main.main(["session", "drain"]) == 0
+    assert backlog.pi_record(sid)["file"] == str(moved)
+    assert spool.read_spool_meta(root, sid)["transcript_path"] == str(moved)
