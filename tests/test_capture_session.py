@@ -8730,6 +8730,109 @@ def test_gap_retry_needs_an_effective_claim_addition(gap_model, extra):
     assert {p["content"] for p in out["embed_list"]["points"]} == {_GAP_BASE, _GAP_HEAD}
 
 
+@pytest.mark.parametrize("classify_later", [False, True])
+def test_gap_retry_filters_an_absent_entity_on_a_valid_recovery(gap_model, monkeypatch, classify_later):
+    from tests.test_extractor_v2 import _stub_classifier
+    from tortoise.extractor_v2 import extract_session_v2
+
+    if classify_later:
+        monkeypatch.setenv("TORTOISE_CLASSIFY_LATER", "1")
+    retry = json.loads(_gap_points(_GAP_HEAD, _GAP_TAIL))
+    retry["entities"] = [{"name": "Ghost Absent Company", "kind": "unclassified"}]
+    kwargs = {"kind_classifier": _stub_classifier()} if classify_later else {}
+    out = extract_session_v2(gap_model(json.dumps(retry)), _GAP_CONV, **kwargs)
+    assert out["stats"]["partial_gap_fill"]["partial_retry"] == "recovered"
+    assert out["error_census"] == {}
+    assert {p["content"] for p in out["embed_list"]["points"]} == {
+        _GAP_BASE, _GAP_HEAD, _GAP_TAIL}
+    assert all(e.get("name") != "Ghost Absent Company"
+               for e in out["embed_list"].get("entities") or [])
+    assert all(e.get("name") != "Ghost Absent Company"
+               for e in (out.get("payload") or {}).get("entities") or [])
+
+
+@pytest.mark.parametrize("classify_later", [False, True])
+def test_gap_retry_keeps_a_grounded_entity_beside_an_absent_one(
+        gap_model, monkeypatch, classify_later):
+    from tests.test_extractor_v2 import _stub_classifier
+    from tortoise.extractor_v2 import extract_session_v2
+
+    if classify_later:
+        monkeypatch.setenv("TORTOISE_CLASSIFY_LATER", "1")
+    name = "Northwind Industries"
+    turns = [*_GAP_TURNS, {"role": "user", "content": f"We discussed {name}."}]
+    retry = json.loads(_gap_points(_GAP_HEAD))
+    retry["entities"] = [
+        {"name": name, "kind": "core:organization"},
+        {"name": "Ghost Absent Company", "kind": "unclassified"},
+    ]
+    kwargs = {"kind_classifier": _stub_classifier()} if classify_later else {}
+    out = extract_session_v2(gap_model(json.dumps(retry)), turns, **kwargs)
+    assert out["stats"]["partial_gap_fill"]["partial_retry"] == "recovered"
+    assert out["error_census"] == {}
+    assert [e["name"] for e in out["embed_list"]["entities"]] == [name]
+
+
+@pytest.mark.parametrize("continuation", [
+    '\n[{"content":"Support will verify every installation.',
+    '\n```json\n{"content":"Support will verify every installation.',
+], ids=["array-continuation", "second-fence"])
+def test_gap_retry_rejects_a_truncated_continuation_after_a_complete_review(
+        gap_model, continuation):
+    from tortoise.extractor_v2 import extract_session_v2
+
+    model = gap_model(_GAP_FULL + continuation)
+    out = extract_session_v2(model, _GAP_CONV)
+    assert len(model.caps) == 2
+    assert out["stats"]["partial_gap_fill"]["partial_retry"] == "incomplete"
+    assert out["error_census"].get("partial_parse") == 1
+    assert {p["content"] for p in out["embed_list"]["points"]} == {_GAP_BASE, _GAP_HEAD}
+    assert "s4_out_tokens" not in out["stats"].get("recovery", {})
+
+
+@pytest.mark.parametrize("continuation", [
+    '\n[{"content":"Support will verify every installation.',
+    '\n```json\n{"content":"Support will verify every installation.',
+], ids=["array-continuation", "second-fence"])
+def test_gap_retry_retries_a_head_with_a_complete_object_and_torn_continuation(
+        gap_model, continuation):
+    from tortoise.extractor_v2 import extract_session_v2
+
+    model = gap_model(_GAP_FULL, first=_gap_points(_GAP_HEAD) + continuation)
+    out = extract_session_v2(model, _GAP_CONV)
+    assert len(model.caps) == 2
+    assert out["error_census"] == {}
+    assert out["stats"]["partial_gap_fill"]["partial_retry"] == "recovered"
+    assert {p["content"] for p in out["embed_list"]["points"]} == {
+        _GAP_BASE, _GAP_HEAD, _GAP_TAIL}
+
+
+@pytest.mark.parametrize("classify_later", [False, True])
+def test_gap_retry_pruned_conflict_cannot_veto_a_valid_addition(
+        gap_model, monkeypatch, classify_later):
+    from tests.test_extractor_v2 import _stub_classifier
+    from tortoise.extractor_v2 import extract_session_v2
+
+    if classify_later:
+        monkeypatch.setenv("TORTOISE_CLASSIFY_LATER", "1")
+    left, right = _GAP_HEAD, _GAP_TAIL
+    retry = json.loads(_gap_points(left, right))
+    retry["operators"] = [
+        {"src": left, "dst": right, "op_type": "IMPL"},
+        {"src": left, "dst": right, "op_type": "NAND",
+         "target_edge": {"src": "Ghost Absent Corp", "dst": right}},
+    ]
+    retry["entities"] = [{"name": "Ghost Absent Corp", "kind": "unclassified"}]
+    first = _gap_points(left)[:-2] + ', {"content":"Support'
+    kwargs = {"kind_classifier": _stub_classifier()} if classify_later else {}
+    out = extract_session_v2(gap_model(json.dumps(retry), first=first), _GAP_CONV, **kwargs)
+    assert out["stats"]["partial_gap_fill"]["partial_retry"] == "recovered"
+    assert out["error_census"] == {}
+    assert {p["content"] for p in out["embed_list"]["points"]} == {
+        _GAP_BASE, _GAP_HEAD, _GAP_TAIL}
+    assert [op["op_type"] for op in out["payload"]["operators"]] == ["IMPL"]
+
+
 def test_gap_retry_accepts_a_grounded_entity(gap_model):
     from tortoise.extractor_v2 import extract_session_v2
 
@@ -9342,10 +9445,9 @@ def test_gap_retry_folded_event_cannot_rescue_a_pruned_edge(gap_model, conflict)
     retry = json.loads(_gap_operator("NAND"))
     retry["events"] = [{"content": us, "quote": us, "eventKind": "decision"}]
     out = extract_session_v2(gap_model(json.dumps(retry), s2=json.dumps(base)), turns)
-    expected = {"partial_parse": 1}
-    if conflict:
-        expected["gap_fill_shape_error"] = 1
-    assert out["error_census"] == expected
+    # Both edges reference the ungrounded base point and are pruned; a
+    # discarded edge cannot veto recovery through a raw conflict declaration.
+    assert out["error_census"] == {"partial_parse": 1}
     assert len(out["payload"]["events"]) == 1
     assert not out["payload"]["operators"]
 

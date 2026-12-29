@@ -7079,8 +7079,8 @@ class _GapCorrection:
             if start < 0 or prefix_torn or end is None:
                 continue
             # A tail starting with JSON punctuation is a torn continuation
-            # (`, {"content": "...`); ordinary prose after the object is fine.
-            if body[end:].strip()[:1] in (",", ":", "{", "}", "]"):
+            # (`, {"content": "...` or `[{"content": ...`); prose is fine.
+            if body[end:].strip()[:1] in _GAP_TORN_TAIL:
                 continue
             try:
                 decoded = json.loads(body[start:end], parse_constant=reject_constant)
@@ -7095,25 +7095,38 @@ class _GapCorrection:
         continuation or an unwrapped envelope after it (#17701)."""
         raw = (self.replies[-1] or "").strip()
         for body, start, end, prefix_torn in _gap_object_spans(raw):
-            if start < 0:
-                continue
             if prefix_torn:
                 return True
-            if end is not None and body[end:].strip()[:1] in (",", ":", "{", "}", "]"):
+            if start < 0:
+                continue
+            if end is not None and body[end:].strip()[:1] in _GAP_TORN_TAIL:
                 return True
         return False
 
 
+_GAP_TORN_TAIL = (",", ":", "{", "}", "]", "[")
+
+
 def _gap_object_spans(reply: str) -> list[tuple[str, int, int | None, bool]]:
     """Raw and sanitized replies: first `{`, its balanced end (None if cut),
-    and whether brackets before it are unclosed (#17701)."""
+    and whether the envelope around it is torn (#17701)."""
     spans = []
     for text in (reply, _sanitize_control_chars(reply)):
         fence = re.search(r"```(?:json)?\s*(.*?)```", text, re.S)
-        body = fence[1].strip() if fence else text
+        if fence:
+            body = fence[1].strip()
+            after = text[fence.end():].strip()
+            # A second/unclosed fence or a JSON continuation after the close is
+            # torn even when the first fenced object itself is balanced.
+            envelope_torn = ("```" in text[:fence.start()]
+                             or "```" in after
+                             or after[:1] in _GAP_TORN_TAIL)
+        else:
+            body = text
+            envelope_torn = "```" in text
         start = body.find("{")
         if start < 0:
-            spans.append((body, start, None, False))
+            spans.append((body, start, None, envelope_torn))
             continue
         # Prefix prose may carry balanced brackets (`Here is the review
         # [final]:`); an UNCLOSED bracket means the object sits inside a
@@ -7157,7 +7170,7 @@ def _gap_object_spans(reply: str) -> list[tuple[str, int, int | None, bool]]:
                 if depth == 0:
                     end = i + 1
                     break
-        spans.append((body, start, end, bool(stack)))
+        spans.append((body, start, end, bool(stack) or envelope_torn))
     return spans
 
 
@@ -7203,7 +7216,7 @@ def _gap_stripped_names(batch, claims, edus, universe):
     return {row["name"] for row in entities["demoted"] if row["name"].casefold() not in live}
 
 
-def _gap_write_claims(batch, edus, universe):
+def _gap_write_claims(batch, edus, universe, held_names=None):
     """Preview the admitted claims and their in-batch endpoint identities."""
     from tortoise.admission import admission_test
 
@@ -7217,6 +7230,10 @@ def _gap_write_claims(batch, edus, universe):
     blocked = {row["_full_content"] for row in claims["demoted"]}
     if universe is not None and batch.get("entities") and batch.get("operators"):
         blocked.update(_gap_stripped_names(batch, claims, edus, universe))
+    if held_names:
+        # An absent entity was filtered from the retry; edges naming it still
+        # cannot survive the write path and must not act as conflicts.
+        blocked.update(held_names)
     refused = set()
     points, refs, written = [], {}, {}
     for point in claims["admitted_points"]:
@@ -7309,6 +7326,35 @@ def _gap_review_extends(correction: _GapCorrection, retry: dict, head: dict, bas
             "missing_quote_additions": report["missing_quote"],
         }
         return False
+
+    # An invented entity must never ride an otherwise valid recovery, and a
+    # prefix entity is preserved untouched. Filter new absent entities before
+    # every acceptance path, keeping them held so edges naming them prune.
+    prefix_entity_keys = {_merge_key("entities", row)
+                          for row in _section_list(head, "entities")
+                          if isinstance(row, dict)}
+    candidates = [row for row in _section_list(grounded, "entities")
+                  if isinstance(row, dict)
+                  and _merge_key("entities", row) not in prefix_entity_keys]
+    absent_names: set[str] = set()
+    if candidates:
+        from tortoise.admission import build_raw_source_index, verify_entity_in_source
+
+        index = build_raw_source_index(edus)
+        absent = [row for row in candidates
+                  if not verify_entity_in_source(row.get("name"), index)[0]]
+        if absent:
+            absent_ids = {id(row) for row in absent}
+            absent_names = {str(row.get("name") or "") for row in absent}
+            if isinstance(grounded.get("entities"), list):
+                grounded["entities"] = [
+                    row for row in grounded["entities"] if id(row) not in absent_ids]
+            if isinstance(retry.get("entities"), list):
+                retry["entities"] = [
+                    row for row in retry["entities"] if id(row) not in absent_ids]
+            if proposal is not None:
+                proposal.absent_names.update(absent_names)
+
     # A trailing duplicate can replace an intact leading row on an S2
     # collision. Compare the actual E4 winners for the preserved identities.
     prefix = merge_embed_lists(base, head)
@@ -7328,9 +7374,9 @@ def _gap_review_extends(correction: _GapCorrection, retry: dict, head: dict, bas
     if not edus:
         return False
 
-    # Validate each new operator against the entire graph before projection.
-    # A defect in an unchanged prefix operator belongs to the first response;
-    # a malformed added edge cannot hide behind admission pruning.
+    # Validate each new operator's declaration shape before projection: a
+    # malformed declaration cannot hide behind admission pruning. Conflicts
+    # and bridge availability are graded on the surviving projection instead.
     added_ops = _section_list(grounded, "operators")[len(_section_list(head, "operators")):]
     grounded = {**grounded, "operators": added_ops}
     if grounded.get("operators"):
@@ -7361,9 +7407,7 @@ def _gap_review_extends(correction: _GapCorrection, retry: dict, head: dict, bas
                     or folded.get(_norm(_write_span(text, _MAX_CONTENT)))
                     or raw)
 
-        declared = set(_gap_operators(batch, {}, endpoint).values())
-        declared |= _gap_effective_edges(set(_gap_operators(prefix, {}, endpoint).values()))
-        if not _gap_operators_supported(base, grounded, declared, endpoint):
+        if not _gap_operator_declarations_supported(base, grounded, endpoint):
             correction.stats["partial_retry_error"] = "gap_fill_shape_error"
             return False
 
@@ -7374,8 +7418,11 @@ def _gap_review_extends(correction: _GapCorrection, retry: dict, head: dict, bas
     if defer:
         proposal.write_check = grounded
     elif any(grounded.get(k) for k in ("points", "events", "operators")):
-        result = _gap_written_extension(prefix, batch, base, grounded, edus, sdk, correction.stats)
+        result = _gap_written_extension(prefix, batch, base, grounded, edus, sdk,
+                                        correction.stats, held_names=absent_names)
         if result is not None:
+            if result and proposal is None and absent_names:
+                _gap_strip_absent_from(retry, absent_names)
             return result
 
     prefix_keys = {_merge_key("entities", row) for row in _section_list(prefix, "entities")}
@@ -7385,22 +7432,28 @@ def _gap_review_extends(correction: _GapCorrection, retry: dict, head: dict, bas
         return defer
     if proposal is not None:
         # #1695 can retype either side of the comparison in place after
-        # the union. Let it run, but never pass an invented name to it.
-        from tortoise.admission import build_raw_source_index, verify_entity_in_source
-
-        index = build_raw_source_index(edus)
-        absent = [e for e in entities if not verify_entity_in_source(e["name"], index)[0]]
-        if absent:
-            if not defer:
-                return False
-            # Keep the refusal out of the classifier, but let independent
-            # writes and other grounded entities establish recovery.
-            proposal.absent_names = {e["name"] for e in absent}
-            retry["entities"] = [e for e in retry["entities"] if e not in absent]
-        proposal.entities = [e for e in entities if e not in absent]
+        # the union. Absent names were filtered before this point.
+        proposal.entities = entities
         return True
     existing = _section_list(base, "entities") + _section_list(head, "entities")
-    return _gap_entity_admitted(entities, existing, edus, sdk, union=batch)
+    if not _gap_entity_admitted(entities, existing, edus, sdk, union=batch):
+        return False
+    if absent_names:
+        _gap_strip_absent_from(retry, absent_names)
+    return True
+
+
+def _gap_strip_absent_from(union: dict, absent_names: set[str]) -> None:
+    """Drop refused entity references from the selected union (#17701)."""
+    live = {_norm(e.get("name")) for e in _section_list(union, "entities") if isinstance(e, dict)}
+    held = {name for name in absent_names if _norm(name) not in live}
+    if not held:
+        return
+    for section, strip in (("points", _strip_carriers), ("events", _strip_carriers),
+                           ("operators", _prune_held_operators),
+                           ("relations", _prune_held_relations)):
+        if isinstance(union.get(section), list):
+            union[section], _ = strip(union[section], held)
 
 
 def _gap_operators(union, turns, resolve) -> dict:
@@ -7408,13 +7461,15 @@ def _gap_operators(union, turns, resolve) -> dict:
             for op in _section_list(union, "operators") if isinstance(op, dict)}
 
 
-def _gap_written_extension(prefix, batch, base, grounded, edus, sdk, stats) -> bool | None:
+def _gap_written_extension(prefix, batch, base, grounded, edus, sdk, stats,
+                           held_names=None) -> bool | None:
     """True for a new write, False for invalid edges, None to check entities."""
     universe = _gap_kind_universe(sdk) if grounded.get("operators") and batch.get("entities") else None
 
     def project(union):
         # The union pass prunes edges naming a held mention before admission.
-        live, refs, written = _gap_write_claims(route_mentions(union), edus, universe)
+        live, refs, written = _gap_write_claims(route_mentions(union), edus, universe,
+                                                held_names=held_names)
 
         def endpoint(ref):
             return _gap_endpoint(ref, refs)
@@ -7509,6 +7564,34 @@ def _gap_effective_edges(keys: set[tuple], *, candidates: set[tuple] | None = No
     return effective
 
 
+def _gap_operator_declarations_supported(base: dict, added: dict, endpoint) -> bool:
+    """Reject malformed added operator declarations before projection."""
+    operators = _section_list(added, "operators")
+    if not operators:
+        return True
+    claims = {endpoint(row["content"]) for batch in (base, added)
+              for section in ("points", "events") for row in _section_list(batch, section)
+              if isinstance(row, dict) and row.get("content")}
+    claims.discard("")
+    claims.discard(None)
+
+    def linked(src, dst):
+        return src in claims and dst in claims and src != dst
+
+    for op in operators:
+        kind = str(op.get("op_type") or "").upper()
+        if kind in ("IMPL", "NAND", "COHERENCE"):
+            if not linked(endpoint(op.get("src")), endpoint(op.get("dst"))):
+                return False
+            continue
+        if kind != "MITIGATES":
+            return False
+        _mechanism, src, dst, refusal = _parse_mitigates_target(op)
+        if refusal or not linked(endpoint(src), endpoint(dst)):
+            return False
+    return True
+
+
 def _gap_operators_supported(base: dict, added: dict, identities: set[tuple], endpoint, kept_ops=None) -> bool:
     """Only an operator between claims in the review or S2 can prove recovery."""
     operators = _section_list(added, "operators")
@@ -7534,21 +7617,25 @@ def _gap_operators_supported(base: dict, added: dict, identities: set[tuple], en
                    or ("op", dst, src, other) in identities for other in incompatible)
 
     for op in operators:
-        if kept_ops is not None and _merge_key("operators", op) not in kept_ops:
-            continue
+        kept = kept_ops is None or _merge_key("operators", op) in kept_ops
         kind = op["op_type"].upper()
-        src, dst = endpoint(op["src"]), endpoint(op["dst"])
-        if not linked(src, dst):
-            return False
-        if kind in ("IMPL", "NAND", "COHERENCE"):
-            if conflicts(src, dst, kind):
-                return False
+        if not kept and kind != "MITIGATES":
             continue
-        if kind != "MITIGATES":
-            return False
+        if kept:
+            src, dst = endpoint(op["src"]), endpoint(op["dst"])
+            if not linked(src, dst):
+                return False
+            if kind in ("IMPL", "NAND", "COHERENCE"):
+                if conflicts(src, dst, kind):
+                    return False
+                continue
+            if kind != "MITIGATES":
+                return False
         mechanism, src, dst, refusal = _parse_mitigates_target(op)
         src, dst = endpoint(src), endpoint(dst)
-        if refusal or not linked(src, dst) or conflicts(src, dst, mechanism):
+        if refusal or not linked(src, dst):
+            return False
+        if kept and conflicts(src, dst, mechanism):
             return False
         # S5 may materialize an absent IMPL, but cannot invent coherence.
         carried = {kind for kind in ("IMPL", "COHERENCE")
@@ -24801,7 +24888,8 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
             if proposal.write_check is not None:
                 result = _gap_written_extension(
                     typed_copy(prefix, s2_assignments), typed, embed_list,
-                    proposal.write_check, edus, sdk, gap_stage_stats)
+                    proposal.write_check, edus, sdk, gap_stage_stats,
+                    held_names=proposal.absent_names or None)
             if result is None and proposal.entities:
                 pending_ids = {id(row) for row in proposal.entities}
                 candidates, existing = [], []
