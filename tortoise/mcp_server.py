@@ -5757,6 +5757,7 @@ _SERVER_MANAGED_PROPS = frozenset({  # #3947: envelope capture directive (not a 
     # the MCP boundary prevents provenance rewriting from exposing private-scope
     # aliases or forging a merge receipt.
     "aliasSources", "alias_sources", "externalIdSources", "external_id_sources",
+    "canonicalSources", "canonical_sources",
     "mergeHistory", "_mergeHistory",
     "mergeReceipt", "_mergeReceipt",
     "_merge_history", "_merge_receipt",
@@ -6679,7 +6680,7 @@ def tortoise_query_points_by_tag(tag: str) -> list[dict]:
     # #15429: the accessor returns `properties(p)`, so this response carried the
     # same raw vectors the `mode="tag"` container did — this alias is the OTHER
     # door those rows leave by, and a leak fixed on one door is not fixed.
-    return [_drop_vector_props(r) for r in page]
+    return [_drop_vector_props(r, entity_fields=False) for r in page]
 
 
 def _is_entity_payload_visible(
@@ -6745,7 +6746,6 @@ def _read_point_served(id: str) -> dict:
     from tortoise.ep_visibility import (
         is_id_visible,
         resolve_visible_ids,
-        strip_internal_ep_props,
     )
     from tortoise.residency import RESIDENCY_FIELD
 
@@ -6763,7 +6763,7 @@ def _read_point_served(id: str) -> dict:
         return {RESIDENCY_FIELD: marker, **served} if marker else {}
     if vis is not None and not _is_entity_payload_visible(sdk, id, out, vis):
         return {}
-    return {**strip_internal_ep_props(out, visible_ids=vis), **served}
+    return {**out, **served}
 
 
 def tortoise_get_point(id: str) -> dict:

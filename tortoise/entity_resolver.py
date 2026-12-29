@@ -137,6 +137,7 @@ from .entity_visibility import (
     receipt_visible,
     sources_visible,
 )
+from .ep_visibility import internal_entity_write_scope
 
 _logger = logging.getLogger(__name__)
 
@@ -712,9 +713,24 @@ def _read_entities(
         if not _entity_visible(node_id, vis):
             continue
         folded = _stored_or_name_fold(name, canonical)
+        if isinstance(raw_never_merge, str):
+            _raw_nm = raw_never_merge
+            try:
+                _parsed_nm = json.loads(_raw_nm)
+                raw_never_merge = (
+                    _parsed_nm if isinstance(_parsed_nm, list)
+                    else ([_raw_nm] if _raw_nm else [])
+                )
+            except Exception:
+                raw_never_merge = [_raw_nm] if _raw_nm else []
+        elif not isinstance(raw_never_merge, (list, tuple, set, frozenset)):
+            raw_never_merge = []
+        else:
+            raw_never_merge = list(raw_never_merge)
         probe = {
             "id": str(node_id),
             "externalIds": raw_external_ids,
+            "never_merge_with": raw_never_merge,
             "dedup_target_id": reviewed_target,
             "dedup_rejected_targets": rejected_targets,
             "dedup_reviewed": reviewed or "",
@@ -729,13 +745,7 @@ def _read_entities(
             probe["merge_receipt"] = row[13]
         filtered = filter_scoped_entity_payload(probe, visible_ids=vis, entity=True)
         decoded_ext = _decode_external_ids(filtered.get("externalIds"))
-        never_merge = raw_never_merge
-        if isinstance(never_merge, str):
-            try:
-                parsed_nm = json.loads(never_merge)
-                never_merge = parsed_nm if isinstance(parsed_nm, list) else [never_merge]
-            except Exception:
-                never_merge = [never_merge]
+        never_merge = filtered.get("never_merge_with")
         out.append({
             "id": str(node_id),
             "label": label,
@@ -2007,9 +2017,15 @@ def get_merge_receipt(
     return None
 
 
+def _internal_entity_update(sdk, entity_id: str, **props) -> dict:
+    """Internal graph-maintenance write that may target a hidden entity."""
+    with internal_entity_write_scope():
+        return sdk.update_knowledge(entity_id, **props)
+
+
 def _write_merge_provenance(sdk, entity_id: str, **props) -> dict:
     """Write server-managed merge_receipt/merge_history through the internal door."""
-    with internal_entity_provenance_write_scope():
+    with internal_entity_write_scope(), internal_entity_provenance_write_scope():
         writer = getattr(sdk, "_update_merge_provenance", None)
         if writer is not None:
             return writer(entity_id, **props)
@@ -2429,8 +2445,9 @@ def apply_entity_merge(sdk, candidate_id: str, survivor_id: str, *,
     # spelling — repair it so the collision is not preserved forever (#17487).
     if not survivor_canonical or _is_stale_canonical_name(
             survivor_name, survivor_canonical):
-        sdk.update_knowledge(survivor_id,
-                          canonical_name=normalize_entity_name(survivor_name))
+        _internal_entity_update(
+            sdk, survivor_id,
+            canonical_name=normalize_entity_name(survivor_name))
     survivor_props: dict = {
         "aliases": alias_list,
         _MERGE_HISTORY_PROP: _encode_json_scalar(history),
@@ -2458,7 +2475,7 @@ def apply_entity_merge(sdk, candidate_id: str, survivor_id: str, *,
         if str(survivor_id) not in new_guard:
             new_guard.append(str(survivor_id))
         if new_guard != prior_guard:
-            sdk.update_knowledge(gid, never_merge_with=new_guard)
+            _internal_entity_update(sdk, gid, never_merge_with=new_guard)
     if repointed_edges:
         _repoint_entity_edges(
             graph, candidate_label, candidate_id, survivor_id,
@@ -2491,7 +2508,7 @@ def apply_entity_merge(sdk, candidate_id: str, survivor_id: str, *,
     # THIS verb creates exceeds one hop (a pre-existing legacy chain is left to
     # the fold's bounded walk, which grades cannot-answer).
     for dependent_id in dependents:
-        sdk.update_knowledge(dependent_id, resolved_from=survivor_id)
+        _internal_entity_update(sdk, dependent_id, resolved_from=survivor_id)
     _write_merge_provenance(sdk, candidate_id, **_candidate_props)
     if hasattr(sdk, "_emit_event"):
         sdk._emit_event("EntityMerged", id=merge_id, **receipt)
@@ -2846,8 +2863,8 @@ def reverse_entity_merge(
         if rec_merged_id not in restored_guard:
             restored_guard.append(rec_merged_id)
         if restored_guard != cur_guard:
-            sdk.update_knowledge(
-                gid, never_merge_with=restored_guard or None)
+            _internal_entity_update(
+                sdk, gid, never_merge_with=restored_guard or None)
 
     # 2. Restore repointed incident edges back onto merged_id.
     repointed_edges = list(receipt.get("repointed_edges") or [])
@@ -2861,7 +2878,8 @@ def reverse_entity_merge(
         dep_row = _identity_row(
             graph, str(dep_id), "d", "RETURN d.resolved_from")
         if dep_row and str(dep_row[0] or "") == rec_survivor_id:
-            sdk.update_knowledge(str(dep_id), resolved_from=rec_merged_id)
+            _internal_entity_update(
+                sdk, str(dep_id), resolved_from=rec_merged_id)
             restored_dependents.append(str(dep_id))
 
     # 4. Restore merged_id to live and record rejected_pair so resolver does

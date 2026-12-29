@@ -17238,6 +17238,22 @@ def _filter_scoped_entity_search_ids(
     return out
 
 
+def _read_entity_props_primary_first(
+    graph, label: str, id_val: str,
+) -> dict | None:
+    """Read one node's props by primary key, then label secondary keys."""
+    from .projection import secondary_entity_id_props
+    keys = (_ENTITY_ID_PROP.get(label, "id"), *secondary_entity_id_props(label))
+    for key in keys:
+        rows = graph.ro_query(
+            f"MATCH (n:{label} {{{key}:$id}}) RETURN properties(n) LIMIT 1",
+            params={"id": id_val},
+        ).result_set
+        if rows:
+            return dict(rows[0][0] or {}) if rows[0] and rows[0][0] else {}
+    return None
+
+
 def _publish_entity_payload(payload):
     """Final read-boundary filter for an entity echo (EP + scoped identity fields)."""
     if not isinstance(payload, dict):
@@ -17251,6 +17267,7 @@ def _drop_vector_props(
     row: dict,
     *,
     visible_ids: set[str] | frozenset[str] | None = None,
+    entity_fields: bool = True,
 ) -> dict:
     """#15429: the WIRE shape of a served row — no stored vector reaches a caller.
 
@@ -17277,7 +17294,9 @@ def _drop_vector_props(
         _stripped = {k: v for k, v in row.items() if k not in _ROW_VECTOR_PROPS}
     # Strip internal EP props AND scope-filter entity identity fields
     # (aliases/_aliasText/targets/receipts) for every served row shape (#17495).
-    return strip_internal_ep_props(_stripped, visible_ids=visible_ids)
+    return strip_internal_ep_props(
+        _stripped, visible_ids=visible_ids, entity_fields=entity_fields,
+    )
 
 
 #: `read_ledger.ENTITY_TYPE_TO_LABEL` mirrored for the two aliases that are not
@@ -21502,6 +21521,47 @@ class TortoiseSDK:
                             k: v for k, v in edge.items() if k != "edge_props"
                         })
                     out["repointed_edges"] = kept_edges
+                for key in ("prior_survivor_never_merge", "propagated_guard_ids"):
+                    if isinstance(out.get(key), list):
+                        out[key] = [
+                            gid for gid in out[key]
+                            if isinstance(gid, str) and is_id_visible(gid, _vis)
+                        ]
+                if isinstance(out.get("guard_partner_prior"), list):
+                    kept_partners = []
+                    for entry in out["guard_partner_prior"]:
+                        if not isinstance(entry, dict):
+                            continue
+                        gid = entry.get("id")
+                        if not (isinstance(gid, str) and is_id_visible(gid, _vis)):
+                            continue
+                        clean_entry = dict(entry)
+                        if isinstance(clean_entry.get("prior_never_merge_with"), list):
+                            clean_entry["prior_never_merge_with"] = [
+                                g for g in clean_entry["prior_never_merge_with"]
+                                if isinstance(g, str) and is_id_visible(g, _vis)
+                            ]
+                        kept_partners.append(clean_entry)
+                    out["guard_partner_prior"] = kept_partners
+                if isinstance(out.get("never_merge_guard"), dict):
+                    g_out = dict(out["never_merge_guard"])
+                    pair = g_out.get("pair")
+                    if isinstance(pair, (list, tuple)):
+                        g_out["pair"] = [
+                            p for p in pair
+                            if isinstance(p, str) and is_id_visible(p, _vis)
+                        ]
+                    nmw = g_out.get("never_merge_with")
+                    if isinstance(nmw, dict):
+                        g_out["never_merge_with"] = {
+                            str(k): [
+                                t for t in (v or [])
+                                if isinstance(t, str) and is_id_visible(t, _vis)
+                            ]
+                            for k, v in nmw.items()
+                            if isinstance(k, str) and is_id_visible(k, _vis)
+                        }
+                    out["never_merge_guard"] = g_out
                 return out
             return None
 
@@ -23026,6 +23086,11 @@ class TortoiseSDK:
         key_only: bool = False,
     ) -> tuple[str, dict] | None:
         """Resolve key-first then content dedup from the authoritative truth store."""
+        try:
+            from .ep_visibility import resolve_visible_ids
+            _vis = resolve_visible_ids()
+        except Exception:
+            _vis = frozenset()
         pg_scope = self._pg_record_scope()
         if pg_scope is not None:
             org_id, graph_id = pg_scope
@@ -23043,6 +23108,8 @@ class TortoiseSDK:
                     key_only=key_only,
                 )
                 if hit_key is None:
+                    return None
+                if _vis is not None and str(hit_key) not in _vis:
                     return None
                 snap = record_serve.read_node(
                     conn, org_id=org_id, graph_id=graph_id, label="Point", key=hit_key,
@@ -23065,6 +23132,11 @@ class TortoiseSDK:
             snap = dict(rec_props)
             snap.setdefault("id", pid_val)
             candidates.append((pid_val, snap))
+        if _vis is not None:
+            candidates = [
+                (pid_val, snap) for pid_val, snap in candidates
+                if str(pid_val) in _vis
+            ]
         if isinstance(key, str) and key.strip():
             key_terms = set(_key_seek_terms(key))
             for pid_val, snap in candidates:
@@ -26446,6 +26518,40 @@ class TortoiseSDK:
         # replay cannot resurrect it. Gated against `proj`'s graph — the write
         # TARGET — not this SDK's bound graph (see the reader's docstring).
         self._refuse_unapproved_kinds_in_record(event, getattr(proj, "g", None))
+        _ev_label = {
+            "ObjectRegistered": "Object",
+            "SubjectAdded": "Subject",
+            "EventRecorded": "Event",
+            "DocumentCreated": "Source",
+        }.get(str(event.get("type") or ""))
+        if _ev_label is not None:
+            from .entity_visibility import (
+                CANONICAL_BINDING_PROPS,
+                CANONICAL_SOURCE_PROP,
+                stamp_entity_provenance_props,
+            )
+            if (CANONICAL_SOURCE_PROP not in event
+                    and any(k in event for k in CANONICAL_BINDING_PROPS)):
+                _ev_id = (
+                    event.get("id") or event.get("eventId")
+                    or event.get("url")
+                )
+                if _ev_id is not None:
+                    _ev_existing: dict = {}
+                    _ev_read_ok = True
+                    try:
+                        _ev_props = _read_entity_props_primary_first(
+                            proj.g, _ev_label, str(_ev_id),
+                        )
+                        if _ev_props is not None:
+                            _ev_existing = _ev_props
+                    except Exception:
+                        _ev_read_ok = False
+                    if _ev_read_ok:
+                        event.update(stamp_entity_provenance_props(
+                            proj.g, label=_ev_label, node_id=str(_ev_id),
+                            props=event, existing_props=_ev_existing,
+                        ))
         if event.get("type") == "EventRecorded":
             # #12949: the fold (`_upsert_event`) writes these six defaults; stamp
             # them on the payload before journaling so the record row carries
@@ -27931,7 +28037,7 @@ class TortoiseSDK:
                     if not _survivor.get("id"):
                         _survivor = {**_survivor, "id": pid}
                     return _with_end_receipt({
-                        **_survivor,
+                        **_publish_entity_payload(_survivor),
                         **_dedup_fields,
                         **_merge_advisories(
                             self._temporal_not_applied_advisory(pid),
@@ -28398,7 +28504,8 @@ class TortoiseSDK:
                 if not _survivor.get("id"):
                     _survivor = {**_survivor, "id": pid}
                 return _with_end_receipt(
-                    {**_survivor, **_revision_applied,
+                    {**_publish_entity_payload(_survivor),
+                     **_revision_applied,
                      **_dedup_fields,
                      # `_merge_advisories`, never a second `**` splat: BOTH the
                      # kind↔layer note and the #10368 refusal ride the one
@@ -28591,6 +28698,28 @@ class TortoiseSDK:
         # wrapping only the CREATE would leave this path unretried, making the
         # retry dead code in the failure mode it targets (#7405 review P0). Both
         # writes therefore go through the helper, on the same (stateless) handle.
+        from .entity_visibility import (
+            CANONICAL_BINDING_PROPS,
+            is_internal_entity_provenance_write,
+            stamp_entity_provenance_props,
+        )
+        if (not is_internal_entity_provenance_write()
+                and any(k in props for k in CANONICAL_BINDING_PROPS)):
+            _pt_extracted = props.get("extractedFrom")
+            _pt_source_url = (
+                _pt_extracted
+                if isinstance(_pt_extracted, str) and _pt_extracted
+                else None
+            )
+            _pt_source_urls = (
+                [u for u in _pt_extracted if isinstance(u, str) and u]
+                if isinstance(_pt_extracted, (list, tuple)) else None
+            )
+            props = stamp_entity_provenance_props(
+                self._get_proj().g, label="Point", node_id=str(pid),
+                props=props, source_url=_pt_source_url,
+                source_urls=_pt_source_urls,
+            )
         _epv = self._advance_ep_version()
         _create_params: dict = {"id": pid, "c": content, "k": kind, "st": status,
                                 "now": now, "embedding": embedding,
@@ -29256,6 +29385,7 @@ class TortoiseSDK:
             from .exceptions import WriteNotLandedError
             raise WriteNotLandedError(pid, getattr(proj, "graph_name", None),
                                       record_committed=bool(_record_committed))
+        _snapshot = _publish_entity_payload(_snapshot)
         # ── #8171: the write-time provenance advisory, CLAIM door ────────
         # The ruling: an agent asserting something without research is a WEAK
         # source, and the source is the agent-session transcript. `audit`'s
@@ -35809,7 +35939,10 @@ class TortoiseSDK:
             if _cur_status and _cur_status[0][0] == 'live':
                 if len(props) == 1:
                     # status-only: a true no-op — no write, no event.
-                    return _with_end_receipt(self._get_point(id), _end_receipt)
+                    return _with_end_receipt(
+                        _publish_entity_payload(self._get_point(id)),
+                        _end_receipt,
+                    )
                 # Other props still belong to the caller; drop only the
                 # already-satisfied status and let the non-status write path
                 # below apply them (never silently discard caller data).
@@ -36568,7 +36701,10 @@ class TortoiseSDK:
                     # through to the tail would run `_mark_dirty`, advancing
                     # the graph-wide EP epoch and persisting `ep_dirty` for a
                     # promote that matched nothing (#8854 review r9 P2).
-                    return _with_end_receipt(self._get_point(id), _end_receipt)
+                    return _with_end_receipt(
+                        _publish_entity_payload(self._get_point(id)),
+                        _end_receipt,
+                    )
                 # LANDED: record it HERE, before the tag sync and `_mark_dirty`
                 # below can strand it (#7951 2b — see `_record_promote`).
                 _record_promote()
@@ -36621,7 +36757,10 @@ class TortoiseSDK:
                     # #1088: see the :Object arm above — the same idempotent
                     # no-op, answered with no writes rather than through the
                     # tail's `_mark_dirty` EP advance.
-                    return _with_end_receipt(self._get_point(id), _end_receipt)
+                    return _with_end_receipt(
+                        _publish_entity_payload(self._get_point(id)),
+                        _end_receipt,
+                    )
                 # LANDED: see the `:Object` arm above — same commit point, same
                 # reason (#7951 2b).
                 _record_promote()
@@ -36787,7 +36926,7 @@ class TortoiseSDK:
                         "after PointRevised landed (%s: %s)",
                         id, type(_tag_exc).__name__, _tag_exc,
                     )
-            return self._get_point(id)
+            return _publish_entity_payload(self._get_point(id))
 
         # Tag sync (#485): keep TAGGED edges consistent with the n.tags
         # property — update_point previously set the property but left edges
@@ -36882,7 +37021,7 @@ class TortoiseSDK:
             )
         # Dreaming (#85): property mutations can affect confidence.
         self._mark_dirty([id])
-        result = self._get_point(id)
+        result = _publish_entity_payload(self._get_point(id))
         # The PROMOTE arm's record is NOT emitted here any more (#7951 2b): it
         # commits where the promote lands, inside the arm, so the tag sync and
         # `_mark_dirty` below it cannot strand a landed promotion. The unguarded
@@ -43310,7 +43449,7 @@ class TortoiseSDK:
         _disclosure = _cache_fold_disclosure_payload()
         if _skip_readback:
             return _merge_cache_fold_disclosure(result, _disclosure)
-        _fetched = self._get_point(pid)
+        _fetched = _publish_entity_payload(self._get_point(pid))
         if _fetched and _fetched.get("id"):
             for _k in ("warnings", "relation_declaration"):
                 if _k in result:
@@ -43461,13 +43600,13 @@ class TortoiseSDK:
                     "annotate_operator: the DERIVED cache DECLINED %s (#16385) — %s. "
                     "The record holds OperatorAnnotated; FalkorDB update skipped.",
                     id, getattr(_cache_denial, "detail", _cache_denial))
-                return {
+                return _publish_entity_payload({
                     **point,
                     "annotator_bias": bias,
                     "annotator_precision": precision,
                     "annotator_consistency": consistency,
                     "annotator_directness": directness,
-                }
+                })
             return self._update_point(id,
                 annotator_bias=bias, annotator_precision=precision,
                 annotator_consistency=consistency, annotator_directness=directness)
@@ -43788,7 +43927,9 @@ class TortoiseSDK:
                             "(#16385) — %s. The record holds PointRevised; FalkorDB skipped.",
                             mid, getattr(_cache_denial, "detail", _cache_denial))
                     _merged = {**existing_pt, **_reply_overlay}
-                    return {k: v for k, v in _merged.items() if v is not None}
+                    return _publish_entity_payload(
+                        {k: v for k, v in _merged.items() if v is not None}
+                    )
                 self._update_point(mid, content=f"[MITIGATION] {reason}",
                                   mitigation_strength=strength, **_decl)
                 if author_prior is not None:
@@ -43809,7 +43950,7 @@ class TortoiseSDK:
                         _stamp_system_default=True)
                     self._stamp_authored_word(mid, system_default=True)
                 self._mark_dirty([mid])
-                return self._get_point(mid)
+                return _publish_entity_payload(self._get_point(mid))
             # Create new mitigation Point — RECORD-FIRST (#16385)
             mid = ulid()
             from datetime import datetime, timezone
@@ -43883,7 +44024,7 @@ class TortoiseSDK:
                     "mitigate_operator: the DERIVED cache DECLINED %s (#16385) — %s. "
                     "The record holds PointAdded + OperatorAdded; FalkorDB skipped.",
                     mid, getattr(_cache_denial, "detail", _cache_denial))
-                return dict(_mit_intended)
+                return _publish_entity_payload(dict(_mit_intended))
             if _mit_has_kcid:
                 self._ensure_type_schemes_seeded()
             _mit_create_cypher = (
@@ -43937,7 +44078,7 @@ class TortoiseSDK:
                 else:
                     self._stamp_authored_word(mid, system_default=True)
                 self._mark_dirty([mid])
-            return self._get_point(mid)
+            return _publish_entity_payload(self._get_point(mid))
 
     # ── Query ─────────────────────────────────────────────────────
 
@@ -44477,7 +44618,10 @@ class TortoiseSDK:
             # hole (#8877); the right fix is a seam that separates the two, not a hook
             # that counts every internal check as a caller read.
             from .ep_visibility import strip_internal_ep_props
-            return strip_internal_ep_props(props) if props else {}
+            return (
+                strip_internal_ep_props(props, entity_fields=False)
+                if props else {}
+            )
 
         # ── the CALLER-FACING read (#12941) — opt-in, so an unarmed caller and
         # every mid-write caller above keep the pre-#12941 shape exactly.
@@ -45283,9 +45427,13 @@ class TortoiseSDK:
                 _etype_norm,
                 tenant_id=_sdk_read_tenant_id(self),  # #7983: the served page
             )
-            return {"results": [_drop_vector_props(r) for r in page],
-                    "total": len(rows),
-                    "hasMore": offset + (limit or 100) < len(rows)}
+            return {
+                "results": [
+                    _drop_vector_props(r, entity_fields=False) for r in page
+                ],
+                "total": len(rows),
+                "hasMore": offset + (limit or 100) < len(rows),
+            }
         if mode == "sessions":
             if not query:
                 raise ValueError(
@@ -47708,9 +47856,18 @@ class TortoiseSDK:
         # create_direct_edge) mid-write: partial mutation. Rows sharing a
         # key resolve deterministically: an id-owner row (node_id == key)
         # wins over a row matched by another property.
+        try:
+            from .ep_visibility import resolve_visible_ids
+            _vis = resolve_visible_ids()
+        except Exception:
+            _vis = frozenset()
         out: dict[str, dict] = {}
         for (key, label, name, is_op, status, outdated, node_id, event_id,
              url) in rows:
+            if _vis is not None and (
+                not isinstance(node_id, str) or node_id not in _vis
+            ):
+                continue
             entry = {"label": label, "name": name, "is_operator": bool(is_op),
                      "status": status, "outdated": bool(outdated),
                      "id": node_id}
@@ -47878,6 +48035,13 @@ class TortoiseSDK:
         when ANY key holder is terminal rather than betting on which one the
         writer folds onto."""
         proj = self._get_proj()
+        try:
+            from .ep_visibility import resolve_visible_ids
+            _vis = resolve_visible_ids()
+        except Exception:
+            _vis = frozenset()
+        if _vis is not None and not _vis:
+            return None
         if isinstance(key, str) and key.strip():
             # #8400: key-first, exactly as the writer resolves. A key HIT is
             # the dedup resolution (whatever the content), so return from here
@@ -47892,6 +48056,9 @@ class TortoiseSDK:
             if key_hits:
                 return terminal
         base_clauses, base_params = self._dedup_match_clauses(point_kind=kind)
+        if _vis is not None:
+            base_clauses = [*base_clauses, "n.id IN $visible_dedup_ids"]
+            base_params = {**base_params, "visible_dedup_ids": sorted(_vis)}
         status_clauses = (_terminal_expression("n"),)
         rows = proj.g.query(
             "MATCH (n:Point {content_hash:$ch}) WHERE "
@@ -47926,6 +48093,13 @@ class TortoiseSDK:
                     point_kind=kind,
                     extra_clauses=("n.content_hash IS NULL",
                                    "n.content = $content"))
+                if _vis is not None:
+                    fallback_clauses = [
+                        *fallback_clauses, "n.id IN $visible_dedup_ids"]
+                    fallback_params = {
+                        **fallback_params,
+                        "visible_dedup_ids": sorted(_vis),
+                    }
                 fallback_clauses = [*fallback_clauses, *status_clauses]
                 rows = proj.g.query(
                     "MATCH (n:Point) WHERE "
@@ -48017,6 +48191,16 @@ class TortoiseSDK:
         wanted_hashes = {content: _content_hash(content) for content, _ in wanted}
         hashes = sorted(set(wanted_hashes.values()))
         clauses, params = self._dedup_match_clauses()
+        try:
+            from .ep_visibility import resolve_visible_ids
+            _vis = resolve_visible_ids()
+        except Exception:
+            _vis = frozenset()
+        if _vis is not None:
+            if not _vis:
+                return {}, set(), {}, set(), {}, {}
+            clauses = [*clauses, "n.id IN $visible_dedup_ids"]
+            params = {**params, "visible_dedup_ids": sorted(_vis)}
         terminal_by_hash: dict[tuple[str, str], str] = {}
         present_by_hash: set[tuple[str, str]] = set()
         terminal_hashless: dict[tuple[str, str], str] = {}
@@ -64940,6 +65124,16 @@ class TortoiseSDK:
         """
         clauses, params = self._dedup_match_clauses(
             point_kind=pointKind, exclude_id=exclude_id)
+        try:
+            from .ep_visibility import resolve_visible_ids
+            _vis = resolve_visible_ids()
+        except Exception:
+            _vis = frozenset()
+        if _vis is not None:
+            if not _vis:
+                return []
+            clauses.append("n.id IN $visible_dedup_ids")
+            params["visible_dedup_ids"] = sorted(_vis)
         terms = _key_seek_terms(key)
         if len(terms) == 1:
             clauses.append("n.key = $key")
@@ -65416,6 +65610,13 @@ class TortoiseSDK:
         snapshot (the hash-less point's content is intact).
         """
         proj = self._get_proj()
+        try:
+            from .ep_visibility import resolve_visible_ids
+            _vis = resolve_visible_ids()
+        except Exception:
+            _vis = frozenset()
+        if _vis is not None and not _vis:
+            return ([], []) if _all else None
         # Non-operator predicate (#2949 review): defined ONCE in
         # ``_dedup_match_clauses`` and shared with the Phase-1 ingest guard
         # (``_find_terminal_dedup_hit``) so the writer and the guard can never
@@ -65425,6 +65626,9 @@ class TortoiseSDK:
         # latter and minted a DUPLICATE on idempotent re-write).
         clauses, hash_params = self._dedup_match_clauses(
             point_kind=pointKind, exclude_id=exclude_id)
+        if _vis is not None:
+            clauses.append("n.id IN $visible_dedup_ids")
+            hash_params["visible_dedup_ids"] = sorted(_vis)
         hash_params["ch"] = _content_hash(content)
         rows = proj.g.query(
             f"MATCH (n:Point {{content_hash:$ch}}) WHERE "
@@ -65445,6 +65649,9 @@ class TortoiseSDK:
         fallback_clauses, fallback_params = self._dedup_match_clauses(
             point_kind=pointKind, exclude_id=exclude_id,
             extra_clauses=("n.content_hash IS NULL", "n.content = $content"))
+        if _vis is not None:
+            fallback_clauses.append("n.id IN $visible_dedup_ids")
+            fallback_params["visible_dedup_ids"] = sorted(_vis)
         fallback_params["content"] = content
         frows = proj.g.query(
             f"MATCH (n:Point) WHERE {' AND '.join(fallback_clauses)} "
@@ -79378,28 +79585,32 @@ class TortoiseSDK:
             if isinstance(_ent_name, str) and _ent_name:
                 from .entity_resolver import normalize_entity_name
                 props["canonical_name"] = normalize_entity_name(_ent_name)
-        if label in ("Object", "Subject"):
+        _stamp_label = label
+        if _stamp_label in ("Object", "Subject", "Event"):
             from .entity_visibility import (
+                CANONICAL_BINDING_PROPS,
                 is_internal_entity_provenance_write,
                 stamp_entity_provenance_props,
             )
 
-            if not is_internal_entity_provenance_write():
+            _stamp_needed = any(
+                k in props for k in ("aliases", "externalIds",
+                                     *CANONICAL_BINDING_PROPS)
+            )
+            if _stamp_needed and not is_internal_entity_provenance_write():
                 _stamp_existing = None
                 _stamp_read_ok = True
                 try:
-                    _stamp_rows = self._get_proj().g.ro_query(
-                        f"MATCH (n:{label} {{id:$id}}) RETURN properties(n)",
-                        params={"id": str(id_val)},
-                    ).result_set
-                    if _stamp_rows and _stamp_rows[0] and _stamp_rows[0][0]:
-                        _stamp_existing = dict(_stamp_rows[0][0])
+                    _stamp_existing = _read_entity_props_primary_first(
+                        self._get_proj().g, _stamp_label, str(id_val),
+                    )
                 except Exception:
                     _stamp_read_ok = False
                 if _stamp_read_ok:
                     props = stamp_entity_provenance_props(
-                        self._get_proj().g, label=label, node_id=str(id_val),
-                        props=props, existing_props=_stamp_existing,
+                        self._get_proj().g, label=_stamp_label,
+                        node_id=str(id_val), props=props,
+                        existing_props=_stamp_existing,
                         source_url=_provenance_source_url,
                     )
         event = {"type": event_type, "id": id_val, **props}
@@ -81360,7 +81571,11 @@ class TortoiseSDK:
                        _stamp_updated_at: bool = False,
                        _delete_action: bool = False,
                        **props) -> dict:
-        from .ep_visibility import require_action, resolve_visible_ids
+        from .ep_visibility import (
+            is_internal_entity_write,
+            require_action,
+            resolve_visible_ids,
+        )
 
         _archive_via_delete = (
             _delete_action
@@ -81374,7 +81589,7 @@ class TortoiseSDK:
             raise ValueError(
                 f"update_knowledge: id must be a str, got {type(id_val).__name__}")
         _vis = resolve_visible_ids()
-        if _vis is not None:
+        if _vis is not None and not is_internal_entity_write():
             _candidates: list[dict] = [
                 row.get("properties") or {}
                 for row in (self._get_proj()._resolve_entity(
@@ -81811,30 +82026,36 @@ class TortoiseSDK:
         _validate_external_ids(props.get("externalIds"), door="update_entity")
         _encode_entity_json_record_props(props)
         from .entity_visibility import (
+            CANONICAL_BINDING_PROPS,
             is_internal_entity_provenance_write,
             stamp_entity_provenance_props,
         )
 
+        _stamp_has_canonical = any(
+            k in props for k in CANONICAL_BINDING_PROPS
+        )
+        _stamp_keys = ("aliases", "externalIds", *CANONICAL_BINDING_PROPS)
         if (not is_internal_entity_provenance_write()
-                and any(k in props for k in ("aliases", "externalIds"))):
+                and any(k in props for k in _stamp_keys)):
             _stamp_g = self._get_proj().g
-            if self._label_reachable_by(_stamp_g, "Object", id_val):
-                _stamp_label = "Object"
-            elif self._label_reachable_by(_stamp_g, "Subject", id_val):
-                _stamp_label = "Subject"
-            else:
-                _stamp_label = None
+            _stamp_labels = (
+                ("Object", "Subject", "Event", "Point", "Source")
+                if _stamp_has_canonical else ("Object", "Subject")
+            )
+            _stamp_label = next(
+                (lbl for lbl in _stamp_labels
+                 if self._label_reachable_by(_stamp_g, lbl, id_val)),
+                None,
+            )
             if _stamp_label is not None:
                 _existing_props = {}
                 _stamp_read_ok = True
                 try:
-                    _stamp_existing_rows = _stamp_g.ro_query(
-                        f"MATCH (n:{_stamp_label} {{id:$id}}) RETURN properties(n)",
-                        params={"id": id_val},
-                    ).result_set
-                    if (_stamp_existing_rows and _stamp_existing_rows[0]
-                            and _stamp_existing_rows[0][0]):
-                        _existing_props = dict(_stamp_existing_rows[0][0])
+                    _stamp_props = _read_entity_props_primary_first(
+                        _stamp_g, _stamp_label, id_val,
+                    )
+                    if _stamp_props is not None:
+                        _existing_props = _stamp_props
                 except Exception:
                     _stamp_read_ok = False
                 if _stamp_read_ok:
@@ -84875,7 +85096,7 @@ class TortoiseSDK:
                                     proj, _lbl, _mp, _tid, _lp, _ks, _uf, by_url=_bu,
                                 )
                                 if _f_status != "matched":
-                                    return self._get_entity(_pid)
+                                    return _publish_entity_payload(self._get_entity(_pid))
                             else:
                                 _wres = proj.g.query(
                                     f"MATCH (n:{_lbl} {{{_mp}:$id}}) "
@@ -84914,7 +85135,7 @@ class TortoiseSDK:
                                     emit=True, concept_map=_cm_eff,
                                 )
                             self._mark_dirty(self._belief_point_ids([_lt]))
-                            return self._get_entity(_pid)
+                            return _publish_entity_payload(self._get_entity(_pid))
 
                         _defer_applies_ue.append(_apply_update_to_cache)
                         continue
