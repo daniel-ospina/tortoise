@@ -4169,7 +4169,7 @@ def connector_list_by_sync_eligible(cp) -> list[dict]:
     return rows
 
 
-# ── Connector sync job queue (migration 20261229040000, #2639) ──────────────
+# ── Connector sync job queue (migration 20261229060000, #2639) ──────────────
 #
 # Durable Postgres lease queue for the connector sync engine (AD-1: SELECT ...
 # FOR UPDATE SKIP LOCKED — no Temporal / Inngest / Redis). Every RPC is
@@ -7869,9 +7869,9 @@ def metering_get_usage(cp, org_id: str, period_start: str) -> dict:
     }
 
 
-def metering_get_capture_usage(cp, org_id: str, period_start: str) -> dict:
+def metering_get_capture_usage(cp, org_id: str, period_start: str | None) -> dict:
     """Capture (extractor) usage for an org's window starting at
-    *period_start* — the supabase-mode READ path for
+    *period_start* (None for lifetime) — the supabase-mode READ path for
     ``metering.get_capture_usage`` (#4051, #5331).
 
     Returns the ``capture_*`` columns plus the PRESENCE fact, on ONE name:
@@ -7895,28 +7895,43 @@ def metering_get_capture_usage(cp, org_id: str, period_start: str) -> dict:
 
     #3825: keyed on ``period_start``, not the derived month label.
     """
-    rows = cp.query(
-        "metering_records",
-        select=["capture_calls", "capture_tokens_in", "capture_tokens_out",
-                "capture_cost_usd"],
-        filters=[("org_id", "eq", org_id),
-                 ("period_start", "eq", period_start)],
-    )
+    columns = ["capture_calls", "capture_tokens_in", "capture_tokens_out",
+               "capture_cost_usd"]
+    if period_start is None:
+        # Starter tokens never renew. A truncated page would silently grant
+        # more capacity. Each period_start is unique within one org.
+        rows, complete = cp.query_all(
+            "metering_records", select=[*columns, "period_start"],
+            filters=[("org_id", "eq", org_id)], cursor="period_start")
+        if not complete:
+            raise RuntimeError("Incomplete capture ledger")
+    else:
+        rows = cp.query(
+            "metering_records", select=columns,
+            filters=[("org_id", "eq", org_id), ("period_start", "eq", period_start)],
+        )
     if not rows:
         # A successful read that returns NO row is an ABSENCE, not a zero
         # reading: the MERGE only creates the record on the first write.
         return {"measured": False, "unmeasured_reason": "absent",
                 "capture_calls": 0, "capture_tokens_in": 0,
                 "capture_tokens_out": 0, "capture_cost_usd": 0.0}
-    row = rows[0]
+    # Both counters are NOT NULL bigint. Validate before summing so a
+    # malformed row cannot disappear into a valid-looking lifetime total.
+    for row in rows:
+        for column in ("capture_tokens_in", "capture_tokens_out"):
+            if type(row[column]) is not int or row[column] < 0:
+                raise ValueError("Unreadable capture token counter")
     return {
         "measured": True,
         "unmeasured_reason": None,
-        "capture_calls": int(row.get("capture_calls") or 0),
-        "capture_tokens_in": int(row.get("capture_tokens_in") or 0),
-        "capture_tokens_out": int(row.get("capture_tokens_out") or 0),
-        "capture_cost_usd": float(row.get("capture_cost_usd") or 0.0),
+        "capture_calls": sum(int(row.get("capture_calls") or 0) for row in rows),
+        "capture_tokens_in": sum(row["capture_tokens_in"] for row in rows),
+        "capture_tokens_out": sum(row["capture_tokens_out"] for row in rows),
+        "capture_cost_usd": sum(float(row.get("capture_cost_usd") or 0.0) for row in rows),
     }
+
+
 def metering_increment_ask(cp, org_id: str, period_start: str,
                            period_end: str, *, calls: int = 1,
                            tokens_in: int = 0, tokens_out: int = 0,
@@ -8295,7 +8310,9 @@ def metering_unmetered_for_org(cp, org_id: str) -> list[dict]:
     org must produce.
     """
     rows = cp.rpc_value("metering_unmetered_for_org", {"p_org_id": org_id})
-    return [dict(r) for r in (rows or [])]
+    if not isinstance(rows, list):
+        raise RuntimeError("Missing unmetered increments response")
+    return [dict(r) for r in rows]
 
 
 def metering_unmetered_total(cp, org_ids: list[str]) -> int:

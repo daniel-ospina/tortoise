@@ -556,6 +556,9 @@ _POINT_FIELDS = {
     "sessionId": "t.props->'sessionId'",
     "session_id": "t.props->'session_id'",
     "quote": "t.quote",
+    # Search can span Spaces. Carry the item's own scope through both hit reads.
+    "space_id": "coalesce(nullif(t.props->>'scope_id', ''), nullif(t.props->>'space_id', ''), "
+                "nullif(t.props->>'scopeId', ''), nullif(t.props->>'spaceId', ''))",
     "source_turn_id": "t.source_turn_id",
     "span_start": "t.span_start",
     "span_end": "t.span_end",
@@ -1095,7 +1098,9 @@ def _hit_detail(entity_type: str, include_hit_props: bool) -> tuple[str, tuple]:
                 "public.record_item_allowed_by_space(t.org_id, coalesce(t.id, t.node_key), "
                 "%s::text[], %s::text)")
             namespace = current_graph_namespace()
-            params = (sorted(frame.raw_source_allowed_spaces) if namespace else [], namespace)
+            # A blank grant must not match a blank binding via SQL ANY.
+            grants = filter(frame.raw_allowed, frame.raw_source_allowed_spaces)
+            params = (sorted(grants) if namespace else [], namespace)
     return (f", {', '.join(fields.values())}" if fields else ""), params
 
 

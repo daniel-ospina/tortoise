@@ -4846,7 +4846,8 @@ class TestStallWatchdog:
 
         # ── the facts the prose depends on, checked against the code.
         for lane in ("sdk._extract_session_llm", "sdk._extract_session_v2"):
-            assert f"await _run_capture_bounded( slot, {lane}" in api_flat, (
+            assert (f"await _run_capture_bounded( slot, {lane}" in api_flat
+                    or f"await _run_capture_bounded( slot, _capture_worker({lane}" in api_flat), (
                 f"{lane} is no longer submitted off-loop — the derivation's "
                 "premise (and the #3060 invariant) no longer hold, so the "
                 "prose must be re-derived, not silently kept")
@@ -4862,6 +4863,51 @@ class TestStallWatchdog:
         assert shipped >= 5 * worst_on_loop, (
             f"the armed ceiling ({shipped:.0f}s) is no longer 5x the worst "
             f"bounded on-loop operation ({worst_on_loop:.0f}s): re-derive it")
+
+    @pytest.mark.parametrize("lane", ["m2", "v2"])
+    def test_deferred_capture_starts_and_extracts_off_the_event_loop(
+            self, monkeypatch, tmp_path, force_sparse_tfidf, lane):
+        """The watchdog bound assumes even a deferred retry leaves the loop."""
+        import asyncio
+
+        from tests.test_13134_capture_cache_fold import _drive_door
+        from tortoise import hosted_api as ha
+        from tortoise.sdk import TortoiseSDK
+
+        seen = []
+        start = ha._start_deferred_capture
+
+        def observe(step):
+            try:
+                loop = asyncio.get_running_loop()
+            except RuntimeError:
+                loop = None
+            seen.append((step, threading.current_thread(), loop))
+
+        def mark(*args, **kwargs):
+            observe("start")
+            return start(*args, **kwargs)
+
+        def extract(*args, **kwargs):
+            observe("extract")
+            return [], {"mode": lane, "errors": []}
+
+        monkeypatch.setenv("TORTOISE_SESSION_EXTRACTOR", lane)
+        monkeypatch.setattr(ha, "_start_deferred_capture", mark)
+        target = "_extract_session_llm" if lane == "m2" else "_extract_session_v2"
+        monkeypatch.setattr(TortoiseSDK, target, extract)
+
+        sid = f"deferred-{lane}"
+        denied = _drive_door(monkeypatch, tmp_path, session_id=sid, record_tenant=True)
+        assert denied.receipt["extraction_mode"] == "deferred"
+        assert seen == []
+
+        _drive_door(monkeypatch, tmp_path, session_id=sid, record_tenant=True,
+                    used=1, instance=denied.sdk, seam=denied.seam)
+        assert [step for step, _, _ in seen] == ["start", "extract"]
+        for step, thread, loop in seen:
+            assert loop is None, (step, seen)
+            assert thread in ha._CAPTURE_EXECUTOR._threads, (step, seen)
 
     def test_a_hard_ceiling_below_the_floor_is_reported_as_unclamped(
             self, monkeypatch, caplog):

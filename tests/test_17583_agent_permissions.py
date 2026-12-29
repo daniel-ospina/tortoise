@@ -3446,7 +3446,16 @@ def test_api_key_patch_reuses_pre_fetched_key_row_without_post_write_reread(
 
     wrote_grant = False
     post_write_api_key_patches = 0
+    rpc_audit_ids: list[str] = []
     real_query = cp.query
+    real_rpc = cp.rpc
+
+    def spy_rpc(fn, body=None, **kwargs):
+        if fn == "patch_connected_agent_grant" and isinstance(body, dict):
+            aud = body.get("p_audit_event")
+            if isinstance(aud, dict) and aud.get("id"):
+                rpc_audit_ids.append(aud["id"])
+        return real_rpc(fn, body, **kwargs)
 
     def spy_query(table, *args, **kwargs):
         nonlocal wrote_grant, post_write_api_key_patches
@@ -3460,13 +3469,16 @@ def test_api_key_patch_reuses_pre_fetched_key_row_without_post_write_reread(
             wrote_grant = True
         return res
 
+    cp.rpc = spy_rpc
     cp.query = spy_query
 
     res = api_tc.patch(f"/v1/me/agents/{aid}", json={"status": "paused"})
     assert res.status_code == 200, res.text
     assert res.json()["agent"]["status"] == "paused"
     assert post_write_api_key_patches == 0
+    assert len(rpc_audit_ids) == 1
     assert len(audited) == 1 and audited[0]["action"] == "agent_scope_update"
+    assert audited[0].get("event_id") == rpc_audit_ids[0]
 
 
 def test_upsert_agent_grant_patch_failure_raises_without_200_or_audit(
@@ -3510,6 +3522,45 @@ def test_upsert_agent_grant_patch_failure_raises_without_200_or_audit(
     assert listing.status_code == 200, listing.text
     agents = [a for a in listing.json()["agents"] if a["agent_id"] == aid]
     assert len(agents) == 1 and agents[0]["status"] == "active"
+
+
+def test_upsert_agent_grant_helper_propagates_400_and_rejects_zero_row_patch():
+    """Direct guard on `ap.upsert_agent_grant` (used by OAuth consent):
+    an HTTP 400 PATCH error must propagate (never swallowed as drift) and a
+    zero-row PATCH result must raise instead of silently claiming success."""
+    cp = _seed_cp()
+    aid = _seed_grant(
+        cp, kind="oauth", org_id=ORG_A, user_id=ADMIN_A,
+        client_id=CLIENT_ID, capabilities=["read", "write"],
+        graph_scope={"mode": "all"}, status="active")
+
+    real_query = cp.query
+
+    def fail_400(table, *args, **kwargs):
+        if table == "agent_grants" and kwargs.get("method") == "PATCH":
+            err = RuntimeError("Supabase control-plane query failed (agent_grants): HTTP 400")
+            err.status_code = 400
+            raise err
+        return real_query(table, *args, **kwargs)
+
+    cp.query = fail_400
+    with pytest.raises(RuntimeError, match="HTTP 400"):
+        ap.upsert_agent_grant(
+            cp, agent_id=aid, org_id=ORG_A, user_id=ADMIN_A,
+            credential_kind="oauth", client_id=CLIENT_ID,
+            capabilities=["read"], graph_scope={"mode": "all"}, status="active")
+
+    def empty_patch(table, *args, **kwargs):
+        if table == "agent_grants" and kwargs.get("method") == "PATCH":
+            return []
+        return real_query(table, *args, **kwargs)
+
+    cp.query = empty_patch
+    with pytest.raises(RuntimeError, match="matched 0 rows"):
+        ap.upsert_agent_grant(
+            cp, agent_id=aid, org_id=ORG_A, user_id=ADMIN_A,
+            credential_kind="oauth", client_id=CLIENT_ID,
+            capabilities=["read"], graph_scope={"mode": "all"}, status="active")
 
 
 def test_delete_only_delegated_api_key_works_over_mcp_and_rest(env):
@@ -3933,22 +3984,41 @@ def test_api_key_patch_rollback_preserves_concurrent_label_and_last_used_at(
     assert grant["label"] == "Concurrent Rename"
     assert grant["last_used_at"] == concurrent_ts
 
-    # Succeeding capability PATCH also preserves label and last_used_at.
-    ok = api_tc.patch(f"/v1/me/agents/{aid}", json={"capabilities": ["read"]})
+    # Succeeding capability PATCH also preserves a CONCURRENT label rename
+    # that lands after find_connected_agent read the stale label.
+    renamed_before_commit = False
+
+    def rename_concurrently_before_rpc(fn, body=None, *, representation=False):
+        nonlocal renamed_before_commit
+        if fn == "patch_connected_agent_grant" and not renamed_before_commit:
+            renamed_before_commit = True
+            assert (body or {}).get("p_label") == "Concurrent Rename"
+            for row in cp.tables["agent_grants"]:
+                if row["agent_id"] == aid:
+                    row["label"] = "Concurrent Rename 2"
+        return real_rpc(fn, body, representation=representation)
+
+    cp.rpc = rename_concurrently_before_rpc
+    try:
+        ok = api_tc.patch(f"/v1/me/agents/{aid}", json={"capabilities": ["read"]})
+    finally:
+        cp.rpc = real_rpc
     assert ok.status_code == 200, ok.text
+    assert renamed_before_commit is True
     grant_after = ap.get_agent_grant(
         cp, org_id=ORG_A, user_id=ADMIN_A, credential_kind="api_key",
         key_id="key-occ-rb")
     assert grant_after["capabilities"] == ["read"]
-    assert grant_after["label"] == "Concurrent Rename"
+    assert grant_after["label"] == "Concurrent Rename 2"
     assert grant_after["last_used_at"] == concurrent_ts
 
 
 def test_oauth_patch_partial_token_failure_rolls_back_grant_and_access_token(
     env, monkeypatch,
 ):
-    """If oauth_refresh_tokens PATCH fails mid-way, OAuth PATCH must roll back
-    both oauth_access_tokens and agent_grants and emit zero audit records."""
+    """If the oauth_access_tokens PATCH fails after the oauth_refresh_tokens
+    writes were staged, OAuth PATCH must roll back both oauth_access_tokens and
+    agent_grants and emit zero audit records."""
     api_tc, _, cp, _ = env
     access_tok = _access_token_fixture("p")
     _seed_oauth_token(cp, user_id=ADMIN_A, token=access_tok,
@@ -3975,15 +4045,41 @@ def test_oauth_patch_partial_token_failure_rolls_back_grant_and_access_token(
     monkeypatch.setattr(ha, "_async_audit", capture_audit)
 
     real_query = cp.query
+    staged_refresh_updates: dict[str, str] = {}
 
-    def fail_refresh_patch(table, *args, **kwargs):
+    # Lock/write order inside patch_connected_agent_grant updates
+    # oauth_refresh_tokens BEFORE oauth_access_tokens (and before persisting
+    # agent_grants); verifying >= 2 distinct refresh IDs received narrowed
+    # staged scopes before the access-token fault proves staged writes ran and
+    # were rolled back cleanly.
+    def fail_access_patch(table, *args, **kwargs):
+        if table == "oauth_access_tokens" and kwargs.get("method") == "PATCH":
+            raise RuntimeError("injected access-token PATCH outage")
+        res = real_query(table, *args, **kwargs)
         if table == "oauth_refresh_tokens" and kwargs.get("method") == "PATCH":
-            raise RuntimeError("injected refresh-token PATCH outage")
-        return real_query(table, *args, **kwargs)
+            row_id = next(
+                (v for col, op, v in (kwargs.get("filters") or [])
+                 if col == "id" and op == "eq"),
+                None,
+            )
+            if row_id is not None:
+                tx = getattr(cp._tx_local, "tx", None)
+                staged_row = next(
+                    (r for r in (tx or {}).get("tables", {}).get(
+                        "oauth_refresh_tokens", [])
+                     if r.get("id") == row_id),
+                    None,
+                )
+                if staged_row is not None:
+                    staged_refresh_updates[row_id] = staged_row["scope"]
+        return res
 
-    cp.query = fail_refresh_patch
-    with pytest.raises(RuntimeError, match="injected refresh-token PATCH outage"):
+    cp.query = fail_access_patch
+    with pytest.raises(RuntimeError, match="injected access-token PATCH outage"):
         api_tc.patch(f"/v1/me/agents/{aid}", json={"capabilities": ["read"]})
+    assert len(staged_refresh_updates) >= 2
+    assert all(sc == "mcp:read offline_access"
+               for sc in staged_refresh_updates.values())
     assert audited == []
 
     cp.query = real_query
@@ -3995,10 +4091,12 @@ def test_oauth_patch_partial_token_failure_rolls_back_grant_and_access_token(
         r for r in cp.tables["oauth_access_tokens"]
         if r["client_id"] == CLIENT_ID and r["user_id"] == ADMIN_A)
     assert access_row["scope"] == "mcp:read mcp:write offline_access"
-    refresh_row = next(
+    refresh_rows = [
         r for r in cp.tables["oauth_refresh_tokens"]
-        if r["id"] == "rt-partial-1")
-    assert refresh_row["scope"] == "mcp:read mcp:write offline_access"
+        if r["client_id"] == CLIENT_ID and r["user_id"] == ADMIN_A
+    ]
+    assert len(refresh_rows) >= 2
+    assert all(r["scope"] == "mcp:read mcp:write offline_access" for r in refresh_rows)
 
 
 def test_query_by_ids_rejects_oversized_singleton_and_splits_long_cursor():
@@ -4164,12 +4262,39 @@ def test_patch_rpc_preserves_concurrent_pause_and_grant_creation_on_failure(env)
     assert g1["status"] == "paused"
     assert sorted(g1["capabilities"]) == ["delete", "read", "write"]
 
-    # Succeeding capability-only PATCH preserves the concurrent pause.
-    res_ok = api_tc.patch(
-        f"/v1/me/agents/{aid1}", json={"capabilities": ["read"]})
+    # Succeeding capability-only PATCH preserves a CONCURRENT pause that lands
+    # AFTER find_connected_agent observed status="active" (so p_status="active",
+    # p_update_status=False reaches the RPC).
+    for row in cp.tables["agent_grants"]:
+        if row["agent_id"] == aid1:
+            row["status"] = "active"
+    paused_concurrently = False
+
+    def pause_concurrently_before_ok_rpc(fn, body=None, *, representation=False):
+        nonlocal paused_concurrently
+        if fn == "patch_connected_agent_grant" and not paused_concurrently:
+            paused_concurrently = True
+            assert (body or {}).get("p_status") == "active"
+            assert (body or {}).get("p_update_status") is False
+            for row in cp.tables["agent_grants"]:
+                if row["agent_id"] == aid1:
+                    row["status"] = "paused"
+        return real_rpc(fn, body, representation=representation)
+
+    cp.rpc = pause_concurrently_before_ok_rpc
+    try:
+        res_ok = api_tc.patch(
+            f"/v1/me/agents/{aid1}", json={"capabilities": ["read"]})
+    finally:
+        cp.rpc = real_rpc
     assert res_ok.status_code == 200, res_ok.text
+    assert paused_concurrently is True
     assert res_ok.json()["agent"]["status"] == "paused"
     assert res_ok.json()["agent"]["capabilities"] == ["read"]
+    g1_after = ap.get_agent_grant(
+        cp, org_id=ORG_A, user_id=ADMIN_A, credential_kind="api_key",
+        key_id="key-conc-1")
+    assert g1_after["status"] == "paused"
 
     # 2. No initial grant: concurrent pause creates the grant row; outer
     # failing PATCH must NOT delete that concurrently created grant.
@@ -4225,11 +4350,13 @@ def test_patch_rpc_atomic_on_after_mutation_faults_and_oauth_400_errors(env):
     assert key_row["scopes"] == ["graphs:read", "graphs:write"]
     assert sorted(grant_row["capabilities"]) == ["delete", "read", "write"]
 
-    # 2. OAuth refresh-token after_mutation=True AND PGRST204/HTTP 400 both
-    # abort atomically with zero divergence between grant, access, and refresh.
+    # 2. OAuth refresh-token after_mutation=True, second-row mid-loop failure,
+    # AND PGRST204/HTTP 400 all abort atomically with zero divergence across
+    # grant, access, and EVERY refresh row (deterministic IDs rt-atomic-0 < rt-atomic-1).
     access_tok = _access_token_fixture("q")
     _seed_oauth_token(cp, user_id=ADMIN_A, token=access_tok,
                       scope="mcp:read mcp:write offline_access", org_id=ORG_A)
+    cp.tables["oauth_refresh_tokens"][-1]["id"] = "rt-atomic-0"
     cp.tables["oauth_refresh_tokens"].append({
         "id": "rt-atomic-1",
         "token_hash": oauth._sha256("ort_" + "q" * 44),
@@ -4261,11 +4388,48 @@ def test_patch_rpc_atomic_on_after_mutation_faults_and_oauth_400_errors(env):
             client_id=CLIENT_ID)
         at_row = next(r for r in cp.tables["oauth_access_tokens"]
                       if r["client_id"] == CLIENT_ID)
-        rt_row = next(r for r in cp.tables["oauth_refresh_tokens"]
-                      if r["id"] == "rt-atomic-1")
+        rt_rows = sorted(
+            [r for r in cp.tables["oauth_refresh_tokens"]
+             if r["client_id"] == CLIENT_ID],
+            key=lambda r: r["id"],
+        )
         assert sorted(g_o["capabilities"]) == ["read", "write"]
         assert at_row["scope"] == "mcp:read mcp:write offline_access"
-        assert rt_row["scope"] == "mcp:read mcp:write offline_access"
+        assert [r["id"] for r in rt_rows] == ["rt-atomic-0", "rt-atomic-1"]
+        assert all(r["scope"] == "mcp:read mcp:write offline_access" for r in rt_rows)
+
+    # Also fail deterministically on the SECOND refresh token (rt-atomic-1)
+    # AFTER rt-atomic-0 was mutated in-tx, proving rt-atomic-0 rolls back too.
+    real_q = cp.query
+    first_refresh_updated = False
+
+    def fail_second_refresh(table, *args, **kwargs):
+        nonlocal first_refresh_updated
+        if table == "oauth_refresh_tokens" and kwargs.get("method") == "PATCH":
+            filters = kwargs.get("filters") or []
+            if ("id", "eq", "rt-atomic-1") in filters:
+                raise RuntimeError("injected failure on second refresh row")
+            res = real_q(table, *args, **kwargs)
+            if ("id", "eq", "rt-atomic-0") in filters:
+                first_refresh_updated = True
+            return res
+        return real_q(table, *args, **kwargs)
+
+    cp.query = fail_second_refresh
+    try:
+        with pytest.raises(RuntimeError, match="second refresh row"):
+            api_tc.patch(f"/v1/me/agents/{aid_o}",
+                         json={"capabilities": ["read"]})
+    finally:
+        cp.query = real_q
+    assert first_refresh_updated is True
+    rt_rows = sorted(
+        [r for r in cp.tables["oauth_refresh_tokens"]
+         if r["client_id"] == CLIENT_ID],
+        key=lambda r: r["id"],
+    )
+    assert [r["id"] for r in rt_rows] == ["rt-atomic-0", "rt-atomic-1"]
+    assert all(r["scope"] == "mcp:read mcp:write offline_access" for r in rt_rows)
 
     # 3. Seam-level RPC lost response AFTER commit: ALL tables committed together.
     cp.fail_rpc("patch_connected_agent_grant", after_commit=True,
@@ -4277,23 +4441,24 @@ def test_patch_rpc_atomic_on_after_mutation_faults_and_oauth_400_errors(env):
         client_id=CLIENT_ID)
     at_row = next(r for r in cp.tables["oauth_access_tokens"]
                   if r["client_id"] == CLIENT_ID)
-    rt_row = next(r for r in cp.tables["oauth_refresh_tokens"]
-                  if r["id"] == "rt-atomic-1")
+    rt_rows = [r for r in cp.tables["oauth_refresh_tokens"]
+               if r["client_id"] == CLIENT_ID]
     assert g_o["capabilities"] == ["read"]
     assert at_row["scope"] == "mcp:read offline_access"
-    assert rt_row["scope"] == "mcp:read offline_access"
+    assert len(rt_rows) == 2
+    assert all(r["scope"] == "mcp:read offline_access" for r in rt_rows)
 
 
-def test_long_1926_char_cimd_url_works_for_list_patch_and_delete(env):
-    """A valid 1,926-character CIMD URL (whose GET query string would exceed
-    2,048 bytes) must work cleanly across list, PATCH, and DELETE via the
-    get_oauth_clients_by_ids POST RPC."""
+def test_long_2048_char_cimd_url_works_for_list_patch_and_delete(env):
+    """A valid 2,048-character CIMD URL (whose GET query string would exceed
+    2,048 bytes) must resolve client metadata and work cleanly across list,
+    PATCH, and DELETE via the get_oauth_clients_by_ids POST RPC."""
     api_tc, _, cp, _ = env
-    long_cid = "https://long-cimd.example.com/" + ("a" * 1896)
-    assert len(long_cid) == 1926
+    long_cid = "https://long-cimd.example.com/" + ("a" * 2018)
+    assert len(long_cid) == 2048
     cp.tables["oauth_clients"].append({
         "id": long_cid,
-        "client_name": "Long CIMD Client",
+        "client_name": "long-cimd.example.com",
         "redirect_uris": [REDIRECT],
         "grant_types": ["authorization_code"],
         "response_types": ["code"],
@@ -4311,7 +4476,11 @@ def test_long_1926_char_cimd_url_works_for_list_patch_and_delete(env):
     r_list = api_tc.get("/v1/me/agents")
     assert r_list.status_code == 200, r_list.text
     listed = [a for a in r_list.json()["agents"] if a["agent_id"] == aid]
-    assert len(listed) == 1 and listed[0]["client_id"] == long_cid
+    assert len(listed) == 1
+    assert listed[0]["client_id"] == long_cid
+    # Proves get_oauth_clients_by_ids returned the CIMD row (otherwise label
+    # degrades to the raw 2,048-char URL instead of the CIMD origin host).
+    assert listed[0]["label"] == "long-cimd.example.com"
 
     r_patch = api_tc.patch(
         f"/v1/me/agents/{aid}", json={"capabilities": ["read"]})
@@ -4558,6 +4727,14 @@ def test_concurrent_readwrite_patch_cannot_diverge_from_narrowed_credentials(
             r_ro = api_tc.patch(
                 f"/v1/me/agents/{aid_o}", json={"capabilities": ["read"]})
             assert r_ro.status_code == 200, r_ro.text
+            # Verify BOTH access and refresh rows actually narrowed on disk
+            # before the outer Read+Write PATCH runs and widens them back.
+            at_mid = next(r for r in cp.tables["oauth_access_tokens"]
+                          if r["client_id"] == CLIENT_ID)
+            rt_mid = next(r for r in cp.tables["oauth_refresh_tokens"]
+                          if r["client_id"] == CLIENT_ID)
+            assert at_mid["scope"] == "mcp:read"
+            assert rt_mid["scope"] == "mcp:read offline_access"
         return real_rpc(fn, body, **kwargs)
 
     cp.rpc = race_oauth_shrink
@@ -4826,14 +5003,30 @@ def test_full_explicit_graph_matrix_collapsed_to_all_still_rejects_stale_narrowe
 
 
 def test_first_graph_edit_preserves_initial_graph_scope_in_audit_before_snapshot(
-    env,
+    env, monkeypatch,
 ):
     """Round-4 Finding 3: when no agent_grants row exists yet, the first graph
-    narrowing edit must record the original mode='all' scope in audit_events
-    `before.graph_scope` and the narrowed scope in `after.graph_scope`."""
+    narrowing edit must pass `p_initial_graph_scope` explicitly to the RPC,
+    record that exact initial scope (both mode='all' and non-all selected key
+    bindings) in audit_events `before.graph_scope`, and pass the same `event_id`
+    to `_async_audit`."""
     api_tc, _, cp, _ = env
+    rpc_bodies: list[dict] = []
+    audited: list[dict] = []
+    real_rpc = cp.rpc
 
-    # 1. API-key agent with no prior agent_grants row
+    def spy_rpc(fn, body=None, **kwargs):
+        if fn == "patch_connected_agent_grant" and isinstance(body, dict):
+            rpc_bodies.append(dict(body))
+        return real_rpc(fn, body, **kwargs)
+
+    async def capture_audit(request, org_id, action, **kwargs):
+        audited.append({"org_id": org_id, "action": action, **kwargs})
+
+    cp.rpc = spy_rpc
+    monkeypatch.setattr(ha, "_async_audit", capture_audit)
+
+    # 1. API-key agent with no prior agent_grants row (initial mode='all')
     raw_key = _api_key_fixture("b")
     _seed_key(cp, key_id="key-first-edit", plaintext=raw_key,
               owner_user_id=ADMIN_A,
@@ -4847,6 +5040,8 @@ def test_first_graph_edit_preserves_initial_graph_scope_in_audit_before_snapshot
                               "graphs": {GA_DEFAULT: ["read", "write"]}}},
     )
     assert r_k.status_code == 200, r_k.text
+    assert rpc_bodies[-1].get("p_initial_graph_scope") == {"mode": "all"}
+    assert audited[-1].get("event_id") == rpc_bodies[-1]["p_audit_event"]["id"]
     aud_k = [
         e for e in cp.tables.get("audit_events", [])
         if e.get("resource_id") == aid_k and e.get("operation") == "agent_scope_update"
@@ -4857,7 +5052,7 @@ def test_first_graph_edit_preserves_initial_graph_scope_in_audit_before_snapshot
         "mode": "selected", "graphs": {GA_DEFAULT: ["read", "write"]},
     }
 
-    # 2. OAuth agent with no prior agent_grants row
+    # 2. OAuth agent with no prior agent_grants row (initial mode='all')
     tok = _access_token_fixture("b")
     _seed_oauth_token(cp, user_id=ADMIN_A, token=tok,
                       scope="mcp:read mcp:write", org_id=ORG_A)
@@ -4869,6 +5064,8 @@ def test_first_graph_edit_preserves_initial_graph_scope_in_audit_before_snapshot
                               "graphs": {GA_CUSTOM: ["read", "write"]}}},
     )
     assert r_o.status_code == 200, r_o.text
+    assert rpc_bodies[-1].get("p_initial_graph_scope") == {"mode": "all"}
+    assert audited[-1].get("event_id") == rpc_bodies[-1]["p_audit_event"]["id"]
     aud_o = [
         e for e in cp.tables.get("audit_events", [])
         if e.get("resource_id") == aid_o and e.get("operation") == "agent_scope_update"
@@ -4877,6 +5074,37 @@ def test_first_graph_edit_preserves_initial_graph_scope_in_audit_before_snapshot
     assert aud_o[0]["detail"]["before"]["graph_scope"] == {"mode": "all"}
     assert aud_o[0]["detail"]["after"]["graph_scope"] == {
         "mode": "selected", "graphs": {GA_CUSTOM: ["read", "write"]},
+    }
+
+    # 3. Single-graph bound API key (no prior agent_grants row, initial scope
+    #    is NON-ALL selected): proves `p_initial_graph_scope` is genuinely used
+    #    rather than falling back to {"mode": "all"}.
+    raw_key_sel = _api_key_fixture("s")
+    _seed_key(cp, key_id="key-first-edit-sel", plaintext=raw_key_sel,
+              owner_user_id=ADMIN_A, graph_id=GA_CUSTOM,
+              scopes=["graphs:read", "graphs:write"])
+    aid_sel = ap.agent_id_for(
+        kind="api_key", org_id=ORG_A, user_id=ADMIN_A,
+        subject_id="key-first-edit-sel")
+    expected_init = {
+        "mode": "selected", "graphs": {GA_CUSTOM: ["read", "write", "delete"]},
+    }
+    r_sel = api_tc.patch(
+        f"/v1/me/agents/{aid_sel}",
+        json={"graph_scope": {"mode": "selected",
+                              "graphs": {GA_CUSTOM: ["read"]}}},
+    )
+    assert r_sel.status_code == 200, r_sel.text
+    assert rpc_bodies[-1].get("p_initial_graph_scope") == expected_init
+    assert audited[-1].get("event_id") == rpc_bodies[-1]["p_audit_event"]["id"]
+    aud_sel = [
+        e for e in cp.tables.get("audit_events", [])
+        if e.get("resource_id") == aid_sel and e.get("operation") == "agent_scope_update"
+    ]
+    assert len(aud_sel) == 1, aud_sel
+    assert aud_sel[0]["detail"]["before"]["graph_scope"] == expected_init
+    assert aud_sel[0]["detail"]["after"]["graph_scope"] == {
+        "mode": "selected", "graphs": {GA_CUSTOM: ["read"]},
     }
 
 
@@ -5042,3 +5270,127 @@ def test_oauth_code_redemption_after_grant_revoke_burns_code_and_mints_no_tokens
     assert cp.tables["oauth_refresh_tokens"] == []
     assert cp.tables["oauth_access_tokens"] == []
     assert cp.tables["oauth_codes"][0]["redemption_state"] == "burned"
+
+    # Deliberate re-authorization reactivates agent_grants at consent time and
+    # permits exchange_auth_code to mint; if the active grant is subsequently
+    # narrowed before code redemption, both the token response and stored rows
+    # clamp cleanly to the locked grant ceiling.
+    verifier2, challenge2 = _pkce()
+    code2, _ = oauth.issue_auth_code(
+        cp,
+        client_id=CLIENT_ID,
+        user_id=ADMIN_A,
+        redirect_uri=REDIRECT,
+        code_challenge=challenge2,
+        state="st-reauth",
+        scope="mcp:read mcp:write offline_access",
+        base=TEST_BASE,
+        resource=None,
+    )
+    # Narrow the active grant before redeeming code2.
+    for row in cp.tables["agent_grants"]:
+        if row["agent_id"] == aid:
+            assert row["status"] == "active"
+            row["capabilities"] = ["read"]
+    minted = oauth.exchange_auth_code(
+        cp,
+        {
+            "grant_type": "authorization_code",
+            "code": code2,
+            "client_id": CLIENT_ID,
+            "redirect_uri": REDIRECT,
+            "code_verifier": verifier2,
+        },
+        base=TEST_BASE,
+    )
+    assert minted["scope"] == "mcp:read offline_access"
+    assert len(cp.tables["oauth_refresh_tokens"]) == 1
+    assert len(cp.tables["oauth_access_tokens"]) == 1
+    assert cp.tables["oauth_refresh_tokens"][0]["scope"] == "mcp:read offline_access"
+    assert cp.tables["oauth_access_tokens"][0]["scope"] == "mcp:read offline_access"
+
+    # Asymmetric partial overlap without offline_access: code requests
+    # `mcp:read mcp:write` (no offline_access) while locked grant has
+    # `["read", "delete"]` -> true intersection mints exact `mcp:read`
+    # (neither whole-grant `mcp:read mcp:delete`, nor unclamped code, nor
+    # unconditional `offline_access`).
+    verifier2b, challenge2b = _pkce()
+    code2b, _ = oauth.issue_auth_code(
+        cp,
+        client_id=CLIENT_ID,
+        user_id=ADMIN_A,
+        redirect_uri=REDIRECT,
+        code_challenge=challenge2b,
+        state="st-asym",
+        scope="mcp:read mcp:write",
+        base=TEST_BASE,
+        resource=None,
+    )
+    for row in cp.tables["agent_grants"]:
+        if row["agent_id"] == aid:
+            row["capabilities"] = ["read", "delete"]
+    minted_asym = oauth.exchange_auth_code(
+        cp,
+        {
+            "grant_type": "authorization_code",
+            "code": code2b,
+            "client_id": CLIENT_ID,
+            "redirect_uri": REDIRECT,
+            "code_verifier": verifier2b,
+        },
+        base=TEST_BASE,
+    )
+    assert minted_asym["scope"] == "mcp:read"
+    assert len(cp.tables["oauth_refresh_tokens"]) == 2
+    assert len(cp.tables["oauth_access_tokens"]) == 2
+    assert cp.tables["oauth_refresh_tokens"][-1]["scope"] == "mcp:read"
+    assert cp.tables["oauth_access_tokens"][-1]["scope"] == "mcp:read"
+
+    # Zero-overlap narrowing: code authorized Delete-only, locked grant narrowed
+    # to Read-only -> RPC returns {"status": "burned"}, exchange refuses 400,
+    # and zero additional token rows are minted.
+    verifier3, challenge3 = _pkce()
+    code3, _ = oauth.issue_auth_code(
+        cp,
+        client_id=CLIENT_ID,
+        user_id=ADMIN_A,
+        redirect_uri=REDIRECT,
+        code_challenge=challenge3,
+        state="st-disjoint",
+        scope="mcp:delete offline_access",
+        base=TEST_BASE,
+        resource=None,
+    )
+    for row in cp.tables["agent_grants"]:
+        if row["agent_id"] == aid:
+            row["capabilities"] = ["read"]
+    disjoint_rpc_results: list[object] = []
+    real_rpc_value = cp.rpc_value
+
+    def spy_rpc_value(fn, body=None, **kwargs):
+        out = real_rpc_value(fn, body, **kwargs)
+        if fn == "redeem_oauth_code":
+            disjoint_rpc_results.append(out)
+        return out
+
+    cp.rpc_value = spy_rpc_value
+    try:
+        with pytest.raises(oauth.OAuthError) as exc3:
+            oauth.exchange_auth_code(
+                cp,
+                {
+                    "grant_type": "authorization_code",
+                    "code": code3,
+                    "client_id": CLIENT_ID,
+                    "redirect_uri": REDIRECT,
+                    "code_verifier": verifier3,
+                },
+                base=TEST_BASE,
+            )
+    finally:
+        cp.rpc_value = real_rpc_value
+    assert disjoint_rpc_results == [{"status": "burned"}]
+    assert exc3.value.status == 400
+    assert len(cp.tables["oauth_refresh_tokens"]) == 2
+    assert len(cp.tables["oauth_access_tokens"]) == 2
+    assert cp.tables["oauth_codes"][-1]["redemption_state"] == "burned"

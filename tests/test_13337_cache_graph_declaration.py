@@ -1380,10 +1380,16 @@ def test_BOTH_DOORS_write_ONE_cache_graph_and_reconcile_CLEAN_on_it(
         _restore_control_plane(table)
     out = capsys.readouterr()
     assert code == 0, f"clean on the READ name: {out.out}\n{out.err}"
-    assert '"checked": 2' in out.out, out.out
-    assert '"missing_in_cache": 0' in out.out, out.out
-    assert '"extra_in_cache": 0' in out.out, out.out
-    assert '"cache_graph_source": "control_plane"' in out.out, out.out
+    payload = json.loads(out.out)
+    assert payload["verdict"] == "clean", out.out
+    assert payload["divergent"] == 0, out.out
+    assert payload["divergent_keys"] == [], out.out
+    assert payload["missing_in_cache"] == 0, out.out
+    assert payload["extra_in_cache"] == 0, out.out
+    assert payload["cache_graph_source"] == "control_plane", out.out
+    # `checked` aggregates the two seeded objects plus the SKOS vocabulary
+    # edges (#16580) — assert it covers at least the writes, not a fixed total.
+    assert payload["checked"] >= 2, out.out
 
     # (b) the SAME name, STATED — the two credentials agree about it
     table = {}

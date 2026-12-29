@@ -1736,6 +1736,7 @@ def test_cmd_session_capture_replayed_is_not_reported_as_not_extracted(
     monkeypatch.setenv("TORTOISE_CAPTURE", "1")
     # #3963: spool isolation (see the mode-error test above).
     monkeypatch.setenv("TORTOISE_CAPTURE_SPOOL_DIR", str(tmp_path / "spool"))
+    monkeypatch.setenv("TORTOISE_IMPORT_RECEIPT_DIR", str(tmp_path / "receipts"))
 
     def _run(mode, tag):
         # A DISTINCT transcript per run. The session id is derived from the
@@ -1776,6 +1777,12 @@ def test_cmd_session_capture_replayed_is_not_reported_as_not_extracted(
     # is the SAME not-extracted state and must be disclosed under its own mode
     # (narrowing the store-only tuple back to no-provider only REDs this).
     assert "Extraction: extraction-disabled" in _run("extraction-disabled", "c")
+    # #17656: a capture deferred by the graph_storage hard stop is the same
+    # not-extracted state and must be disclosed, not reported as a success.
+    assert "Extraction: deferred" in _run("deferred", "d")
+    from tortoise import capture_backlog
+    assert any(r.get("reason") == "deferred"
+               for r in capture_backlog.sessions())
 
 
 # ── #4258: the per-org "capture also extracts into memory" user setting ──────

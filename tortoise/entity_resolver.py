@@ -3145,3 +3145,31 @@ def wire_holds_role(sdk, holder: str, role_id: str) -> dict:
     # for every other caller: wiring a self edge is a category error either way.
     refuse_role_self_edge(holder_id, role_id)
     return sdk._create_edge("holdsRole", holder_id, role_id)
+
+
+def _propose_identities(unmatched: list[dict], existing: list[dict], narrative: str) -> dict:
+    """Eval-only proposals. Only the extractor's verified resolution path binds IDs."""
+    from .s2_decision_seam import classify_tail
+
+    candidates = {f"candidate_{i}": {k: e.get(k) for k in ("name", "kind", "aliases")}
+                  for i, e in enumerate(existing)}
+    targets = {key: e["id"] for key, e in zip(candidates, existing, strict=True)}
+    rows = []
+    for i, mention in enumerate(unmatched):
+        # A name-only response cannot disambiguate same-name mentions across kinds.
+        if sum(u["name"] == mention["name"] for u in unmatched) != 1:
+            continue
+        state = {"mention": mention, "candidates": candidates, "source": narrative}
+        offered = [*targets, "hold"]
+        if mention["mode"] == "none":
+            offered.append("new")
+        rows.append((str(i), json.dumps(state, ensure_ascii=False), offered))
+    choices, stats = classify_tail(
+        rows, _dispatch_questions={key: "Which candidate is the same entity, including an "
+                                   "alias? Choose new only for a distinct entity. Hold if unsure."
+                                   for key, _, _ in rows})
+    if stats.get("window_trimmed"):
+        return {}
+    return {"resolutions": [{"name": unmatched[int(i)]["name"], "resolves_to": targets[v]}
+                            for i, v in choices.items() if v in targets],
+            "new": [unmatched[int(i)]["name"] for i, v in choices.items() if v == "new"]}
