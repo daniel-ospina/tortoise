@@ -2266,14 +2266,20 @@ def _direct_environ_sites(src: str, node: ast.AST):
     if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
         if node.func.attr not in {"pop", "setdefault"}:
             return
+        first = next(_positional_args(node.args), None)
+        if first is None or _literal_string(first) != "TORTOISE_DB_URI":
+            return
         targets = (node.func,)
-    elif isinstance(node, (ast.Assign, ast.Delete)):
+    elif isinstance(node, (ast.Assign, ast.Delete, ast.AnnAssign, ast.AugAssign)):
+        roots = node.targets if isinstance(node, (ast.Assign, ast.Delete)) else (node.target,)
         # A tuple can contain a direct target alongside unrelated names.
         targets = (
             part
-            for target in node.targets
+            for target in roots
             for part in ast.walk(target)
-            if isinstance(part, ast.Subscript) and isinstance(part.ctx, (ast.Store, ast.Del))
+            if isinstance(part, ast.Subscript)
+            and isinstance(part.ctx, (ast.Store, ast.Del))
+            and _literal_string(part.slice) == "TORTOISE_DB_URI"
         )
     else:
         return
@@ -2281,6 +2287,12 @@ def _direct_environ_sites(src: str, node: ast.AST):
     for target in targets:
         receiver = target.value
         if not (isinstance(receiver, ast.Attribute) and receiver.attr == "environ"):
+            continue
+        base = receiver.value
+        if not (
+            (isinstance(base, ast.Name) and base.id.endswith("os"))
+            or (isinstance(base, ast.Attribute) and base.attr.endswith("os"))
+        ):
             continue
         # Start at the target even in a chained or tuple assignment. A call ends at
         # its own closing parenthesis, before any sibling expression.
@@ -2293,15 +2305,14 @@ def _direct_environ_sites(src: str, node: ast.AST):
         site = _without_comments(site)
         if isinstance(node, ast.Delete):
             site = "del " + site
-        if _MUTATION_RE.match(site.removeprefix("_")):
-            yield target.lineno, target.col_offset, site, True
+        yield target.lineno, target.col_offset, site, True
 
 
 def _module_mutation_sites(key: str, src: str):
     """Collect both kinds of sites in source order, including calls on the same line."""
     sites = []
     for node in ast.walk(ast.parse(src, filename=key)):
-        if isinstance(node, (ast.Assign, ast.Delete, ast.Call)):
+        if isinstance(node, (ast.Assign, ast.Delete, ast.AnnAssign, ast.AugAssign, ast.Call)):
             sites.extend(_direct_environ_sites(src, node))
         if not (
             isinstance(node, ast.Call)
@@ -2409,11 +2420,31 @@ def test_landing_direct_environ_declarations(tmp_path):
         f"""os.environ.pop("TORTOISE_DB_URI", '{allowed}')""",
         f"{allowed}; {pop}",
         'other, os.environ["TORTOISE_DB_URI"] = values',
+        'os.environ["TORTOISE_DB_URI"], a = "other", 1',
+        'a, (os.environ["TORTOISE_DB_URI"], b) = 1, ("other", 2)',
+        '(a, os.environ["TORTOISE_DB_URI"]) = (1, "other")',
+        f'a, (b, os.environ["TORTOISE_DB_URI"]) = 1, (2, "other")  # {allowed}',
+        '''os.environ['TORTOISE_DB_URI'] = "other"''',
+        'os.environ["TORTOISE_DB_URI"]: str = "other"',
+        'os.environ["TORTOISE_DB_URI"] += "other"',
+        'ctx.local_os.environ.pop(*[f"TORTOISE_DB_URI"], None)',
+        'os.environ.setdefault(*("TORTOISE_" + "DB_URI", "other"))',
     ):
         audit.write_text(source)
         rejected = check()
         assert rejected.returncode == 1, (source, rejected)
         assert "test_audit.py:1:" in rejected.stdout + rejected.stderr
+
+    for mutation in (
+        'local_os.environ.pop("TORTOISE_DB_URI", None)',
+        'local_os.environ["TORTOISE_DB_URI"] = "other"',
+        'local_os.environ.setdefault("TORTOISE_DB_URI", "other")',
+        'del local_os.environ["TORTOISE_DB_URI"]',
+    ):
+        audit.write_text(f"import os as local_os\n{mutation}")
+        rejected = check()
+        assert rejected.returncode == 1, (mutation, rejected)
+        assert "test_audit.py:2:" in rejected.stdout + rejected.stderr
 
     audit.unlink()
     (tmp_path / "tests/test_hnsw_vector_index.py").write_text(f"_{pop}")
