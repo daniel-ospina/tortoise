@@ -2343,6 +2343,10 @@ def _has_intervening_predicate(
     raw_clause: str, before: Sequence[str], prep_idx: int, last_coord_end: int
 ) -> bool:
     """True when an intervening coordinated conjunct carries an unrecognized predicate (R18-2)."""
+    if set(before[:prep_idx]) & (
+        _FOLLOWUP_NEGATIONS | _FAST_STOP_WORDS | _FOLLOWUP_OBLIGATION_CUES | _DEPENDENCY_MODIFIERS
+    ):
+        return False
     segs, cur, i = [], [], prep_idx + 1
     while i < last_coord_end:
         if before[i] in _NP_COORDINATORS:
@@ -2368,10 +2372,10 @@ def _has_intervening_predicate(
             had_det = had_det or seg[p] in _OPT_QUAL_DETS
             p += 1
         rest = seg[p:]
-        if len(rest) >= 2 and rest[0] not in cap_words and (
-            (had_mod and not had_det) or rest[1] in cap_words or rest[1] in _OPT_QUAL_DETS
-        ):
-            return True
+        if len(rest) >= 2 and rest[0] not in cap_words:
+            is_verb = rest[0].endswith(("s", "ed")) and not rest[0].endswith(("ss", "us", "is", "ous", "ics"))
+            if rest[1] in cap_words or rest[1] in _OPT_QUAL_DETS or (had_mod and not had_det and is_verb):
+                return True
     return False
 
 
@@ -2934,26 +2938,23 @@ _ADV_BIGRAMS: frozenset[tuple[str, str]] = frozenset({
 })
 _DEMON_PRONOUN_FOLLOWERS: frozenset[str] = (
     _QUALIFYING_PREPS | _FOLLOWUP_PREPS
-    | frozenset({"without", "until", "since", "while", "when", "unless", "if", "as"})
+    | frozenset({"without", "until", "since", "while", "when", "unless", "if", "as", "this", "that", "these", "those"})
 )
 _TIME_DETS: frozenset[str] = frozenset({"this", "next", "last", "every", "each", "all"})
+_TIME_MODS: frozenset[str] = frozenset({"fiscal", "calendar", "coming", "upcoming", "following", "billing", "business", "working", "early", "late", "mid", "full", "whole", "entire"})
 _TIME_UNITS: frozenset[str] = frozenset({
-    "day", "days", "week", "weeks", "month", "months", "quarter", "quarters", "year", "years",
-    "weekend", "weekends", "morning", "afternoon", "evening", "night",
-    "monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday",
+    "day", "days", "week", "weeks", "month", "months", "quarter", "quarters", "year", "years", "time", "cycle", "cycles", "sprint", "sprints", "release", "releases", "season", "seasons", "half", "term", "period",
+    "weekday", "weekdays", "weekend", "weekends", "morning", "mornings", "afternoon", "afternoons", "evening", "evenings", "night", "nights", "noon", "midnight",
+    "monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday", "spring", "summer", "fall", "autumn", "winter", "q1", "q2", "q3", "q4",
+    "january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november", "december",
+    "jan", "feb", "mar", "apr", "jun", "jul", "aug", "sep", "sept", "oct", "nov", "dec",
 })
-_PP_BOUNDARY_STOPS: frozenset[str] = (
-    _CLAUSE_PRED_STOPS | (_ACTIVE_TRANS_VERBS - {"including"})
-    | frozenset({
-        "apply", "applies", "comply", "imply", "multiply", "rely", "reply", "supply",
-        "has", "have", "had", "belong", "belongs", "requires", "require", "required",
-        "costs", "cost", "charges", "charge", "charged", "pays", "pay", "paid", "buys",
-        "buy", "bought", "needs", "need", "sold", "billed", "priced", "uses", "use",
-        "works", "work", "runs", "run", "i", "we", "he", "she", "it", "they", "who",
-        "which", "what", "where", "how", "there", "then", "from", "with", "by", "into",
-        "unlike", "instead", "rather", "though", "although", "whereas", "cannot", "as",
-    })
-)
+_PP_BOUNDARY_STOPS: frozenset[str] = _CLAUSE_PRED_STOPS | (_ACTIVE_TRANS_VERBS - {"including"}) | frozenset({
+    "apply", "applies", "comply", "imply", "multiply", "rely", "reply", "supply", "has", "have", "had", "belong", "belongs", "requires", "require", "required",
+    "costs", "cost", "charges", "charge", "charged", "pays", "pay", "paid", "buys", "buy", "bought", "needs", "need", "sold", "billed", "priced", "uses", "use",
+    "works", "work", "runs", "run", "i", "we", "he", "she", "it", "they", "who", "which", "what", "where", "how", "there", "then",
+    "from", "with", "by", "into", "unlike", "instead", "rather", "though", "although", "whereas", "cannot", "as",
+})
 
 
 def _consume_adverbs(seq: Sequence[str], idx: int) -> int:
@@ -2961,11 +2962,16 @@ def _consume_adverbs(seq: Sequence[str], idx: int) -> int:
     while idx < n:
         if seq[idx] in _OBJ_ADVERBS or _is_ly_adverb(seq[idx]):
             idx += 1
-        elif idx + 1 < n and (
-            (seq[idx], seq[idx + 1]) in _ADV_BIGRAMS
-            or (seq[idx] in _TIME_DETS and seq[idx + 1] in _TIME_UNITS)
-        ):
+        elif idx + 1 < n and (seq[idx], seq[idx + 1]) in _ADV_BIGRAMS:
             idx += 2
+        elif idx + 1 < n and seq[idx] in _TIME_DETS:
+            t = idx + 1 + (1 if idx + 2 < n and seq[idx + 1] in _TIME_MODS else 0)
+            if t < n and seq[t] in _TIME_UNITS:
+                while t < n and seq[t] in _TIME_UNITS:
+                    t += 1
+                idx = t
+            else:
+                break
         elif idx + 2 < n and seq[idx] == "any" and seq[idx + 1] in {"time", "day"} and seq[idx + 2] in {"soon", "now"}:
             idx += 3
         else:
