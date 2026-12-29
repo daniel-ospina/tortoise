@@ -2531,7 +2531,7 @@ class TestPackApprovalGateOnKindWrites5475:
         gate — the approval set is the catalog union, so the write is
         admitted exactly as it was before #5475."""
         r = client.post("/v1/objects",
-                        json={"name": "pre-records", "objectKind": "marketing:contentBrief"})
+                        json={"name": "pre-records", "objectKind": "marketing:campaign"})
         assert r.status_code == 200, r.text
 
     def test_historical_data_namespace_stays_writable(self, client):

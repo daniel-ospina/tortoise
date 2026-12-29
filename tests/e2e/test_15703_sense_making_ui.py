@@ -185,7 +185,7 @@ def e2e_server(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Generator[dic
     arch_dec = sdk.create_entity("event", "Adopt circuit breaker for Checkout API", eventKind="decision")["node"]["id"]
     sdk.link_entities("dependsOn", svc_api, db_orders)
     sdk.link_entities("ownedBy", svc_api, team_plat)
-    sdk.link_entities("addresses", svc_api, root_goal, direction="->")
+    sdk.link_entities("related", svc_api, root_goal)
     sdk.link_entities("consideredIn", svc_api, arch_dec)
 
     # Seed planning cycle, dated work with non-blocking drift advisory, dependency arrow & unscheduled item (#17153)

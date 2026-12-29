@@ -965,9 +965,15 @@ def test_ro_resolve_entity_preserves_graph_local_skos_behavior_values(sdk_factor
             },
         )
         sdk._get_proj()._topic_snapshot = None
-        obj_id = sdk.create_entity(
-            "object", "Custom Widget Alpha", objectKind="custom:widget"
-        )["node"]["id"]
+        # `custom:widget` is a graph-local historical kind, not a pack-declared
+        # Object type; seed the row directly so the projection read is measured.
+        obj_id = "obj-custom-widget-alpha"
+        sdk._get_proj()._upsert_object({
+            "id": obj_id,
+            "name": "Custom Widget Alpha",
+            "objectKind": "custom:widget",
+            "object_kind": "custom:widget",
+        })
         _write(
             sdk,
             "MATCH (o:Object {id:$oid}) SET o.customWidgetScore = 99",
