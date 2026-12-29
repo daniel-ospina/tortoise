@@ -182,6 +182,23 @@ def test_install_gemini_writes_before_agent_merges_and_uninstalls(tmp_path):
     assert len(after["hooks"]["BeforeTool"]) == 1
 
 
+@pytest.mark.parametrize(
+    ("harness", "component"),
+    [("gemini", ".gemini"), ("opencode", ".opencode"), ("opencode", ".opencode/plugins")],
+)
+def test_install_refuses_blocked_directory(tmp_path, harness, component):
+    blocker = tmp_path / component
+    blocker.parent.mkdir(parents=True, exist_ok=True)
+    blocker.write_text("keep me", encoding="utf-8")
+    env = {**os.environ, "HOME": str(tmp_path / "home")}
+    for flags in (["--dry-run"], []):
+        result = _run(["install", harness, "--dir", str(tmp_path), *flags], env)
+        assert result.returncode == 1
+        assert f"{blocker} is not a directory" in result.stderr
+        assert "Move the file aside" in result.stderr
+        assert blocker.read_text(encoding="utf-8") == "keep me"
+
+
 def test_install_gemini_refuses_symlink_escape(tmp_path):
     env = {
         **os.environ,
@@ -432,16 +449,61 @@ def test_parse_gemini_jsonl_replay_and_legacy_json(tmp_path):
             }
         ),
         json.dumps({"id": "m3", "type": "info", "content": "banner ignored"}),
-        json.dumps({"$patch": {"id": "m2", "content": [{"text": "Via GitHub Actions on main."}]}}),
         json.dumps({"id": "m4", "type": "user", "content": "Mistaken turn"}),
         json.dumps({"id": "m5", "type": "gemini", "content": "Mistaken reply"}),
         json.dumps({"$rewindTo": "m4"}),
+        json.dumps({"id": "m6", "type": "user", "content": "Draft question"}),
+        json.dumps(
+            {
+                "id": "m7",
+                "type": "gemini",
+                "content": [
+                    {"text": "hidden thought", "thought": True},
+                    {"text": "main"},
+                ],
+            }
+        ),
+        json.dumps({"id": "m8", "type": "user", "content": "Remove me"}),
+        # Batched history patch: updates + removeIds + orderIds (the form
+        # chatRecordingService.updateMessagesFromHistory actually emits).
+        json.dumps(
+            {
+                "$patch": {
+                    "updates": [
+                        {"id": "m2", "content": [{"text": "Via GitHub Actions on main."}]},
+                        {"id": "m6", "content": "Which branch?"},
+                    ],
+                    "removeIds": ["m8"],
+                    # Unlisted messages (m6) stay before the reordered suffix.
+                    "orderIds": ["m7", "m1", "m2"],
+                }
+            }
+        ),
     ]
     jsonl.write_text("\n".join(lines) + "\n", encoding="utf-8")
     turns = parse_gemini(jsonl)
     assert turns == [
+        {"role": "user", "content": "Which branch?"},
+        {"role": "assistant", "content": "main"},
         {"role": "user", "content": "How does CI deploy?"},
         {"role": "assistant", "content": "Via GitHub Actions on main."},
+    ]
+
+    # `$set` replaces the conversation with its messages list.
+    rewritten = tmp_path / "session-set.jsonl"
+    snapshot = [
+        {"id": "y1", "type": "user", "content": "Reset prompt"},
+        {"id": "y2", "type": "gemini", "content": "Reset reply"},
+    ]
+    records = [
+        {"id": "x1", "type": "user", "content": "old"},
+        {"$set": {"messages": snapshot}},
+        {"$patch": {"id": "y2", "content": "Reset reply edited"}},
+    ]
+    rewritten.write_text("\n".join(map(json.dumps, records)) + "\n", encoding="utf-8")
+    assert parse_gemini(rewritten) == [
+        {"role": "user", "content": "Reset prompt"},
+        {"role": "assistant", "content": "Reset reply edited"},
     ]
 
     # Legacy single-JSON ConversationRecord snapshot.
@@ -501,8 +563,15 @@ def test_parse_opencode_v2_v1_selector_and_wal_safety(tmp_path):
         "INSERT INTO session_message VALUES ('m_old_1', 'ses_old', 'user', 1, ?)",
         (json.dumps({"text": "Old question"}),),
     )
+    # Inline content after session_part rows is appended (history.ts::withParts);
+    # reasoning parts must never be imported as assistant text.
+    inline = [
+        {"type": "reasoning", "text": "old secret"},
+        {"type": "text", "text": "Inline tail"},
+    ]
     conn.execute(
-        "INSERT INTO session_message VALUES ('m_old_2', 'ses_old', 'assistant', 2, '{}')"
+        "INSERT INTO session_message VALUES ('m_old_2', 'ses_old', 'assistant', 2, ?)",
+        (json.dumps({"content": inline}),),
     )
     conn.execute(
         "INSERT INTO session_part VALUES ('m_old_2', 'ses_old', 0, 'text', ?)",
@@ -523,6 +592,16 @@ def test_parse_opencode_v2_v1_selector_and_wal_safety(tmp_path):
         "INSERT INTO session_part VALUES ('m_new_2', 'ses_new', 1, 'text', ?)",
         (json.dumps({"type": "text", "text": "New answer"}),),
     )
+    reasoning = {"type": "reasoning", "text": "SECRET REASONING"}
+    visible = {"type": "text", "text": "visible answer"}
+    conn.execute(
+        "INSERT INTO session_message VALUES ('m_new_3', 'ses_new', 'assistant', 3, ?)",
+        (json.dumps({"content": [reasoning, visible]}),),
+    )
+    conn.execute(
+        "INSERT INTO session_message VALUES ('m_new_4', 'ses_new', 'assistant', 4, ?)",
+        (json.dumps({"content": [reasoning]}),),
+    )
     conn.commit()
     conn.close()
 
@@ -536,10 +615,11 @@ def test_parse_opencode_v2_v1_selector_and_wal_safety(tmp_path):
     assert parse_opencode(v2_dir) == [
         {"role": "user", "content": "New question"},
         {"role": "assistant", "content": "New answer"},
+        {"role": "assistant", "content": "visible answer"},
     ]
     assert parse_opencode(f"{db_v2}::ses_old") == [
         {"role": "user", "content": "Old question"},
-        {"role": "assistant", "content": "Old answer"},
+        {"role": "assistant", "content": "Old answer\nInline tail"},
     ]
     assert sorted(p.name for p in v2_dir.iterdir()) == before_entries
 
@@ -570,11 +650,27 @@ def test_parse_opencode_v2_v1_selector_and_wal_safety(tmp_path):
         "INSERT INTO part VALUES ('p2', 'm2', 's1', 2, ?)",
         (json.dumps({"type": "text", "text": "V1 reply"}),),
     )
+    # V1 can store parts separately, inline, or both on the same message.
+    c1.execute(
+        "INSERT INTO part VALUES ('p3', 'm2', 's1', 3, ?)",
+        (json.dumps(reasoning),),
+    )
+    for seq, content in enumerate(([reasoning], [reasoning, visible], inline), start=3):
+        c1.execute(
+            "INSERT INTO message VALUES (?, 's1', ?, ?)",
+            (f"m{seq}", seq, json.dumps({"role": "assistant", "content": content})),
+        )
+    c1.execute(
+        "INSERT INTO part VALUES ('p4', 'm5', 's1', 4, ?)",
+        (json.dumps({"type": "text", "text": "Stored answer"}),),
+    )
     c1.commit()
     c1.close()
     assert parse_transcript(db_v1, "opencode") == [
         {"role": "user", "content": "V1 prompt"},
         {"role": "assistant", "content": "V1 reply"},
+        {"role": "assistant", "content": "visible answer"},
+        {"role": "assistant", "content": "Stored answer\nInline tail"},
     ]
 
 

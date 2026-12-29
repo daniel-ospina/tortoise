@@ -10449,6 +10449,16 @@ def _install_read_hook_impl(args) -> int:
               "to authorize on first connect (`hermes mcp login tortoise`).")
         return 0
 
+    # Check every directory the real install would create before reporting a dry run.
+    if not uninstall and harness in {"gemini", "opencode"}:
+        parents = (root / ".opencode", target.parent) if harness == "opencode" else (target.parent,)
+        for parent in parents:
+            if (parent.exists() or parent.is_symlink()) and not parent.is_dir():
+                print(f"Install failed: {parent} is not a directory, so {target} "
+                      "cannot be created. Move the file aside or point --dir at "
+                      "another project.", file=_sys.stderr)
+                return 1
+
     # ── opencode: OpenCode V2 native plugin directory (`.opencode/plugins/
     #    tortoise/`), verified against anomalyco/opencode@v2.6.7. Ownership is
     #    the shipped `tortoise-opencode-plugin` marker line inside `index.js`:
