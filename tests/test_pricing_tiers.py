@@ -178,9 +178,10 @@ class TestPricingLoader:
             for tier, spec in data["tiers"].items():
                 if name == "product/pricing.json" and tier == "anon":
                     continue
-                assert ("included_ingest_tokens_per_month" in spec
-                        or "included_ingest_tokens" in spec), (
-                    f"{name}: tier {tier!r} declares no extraction grant")
+                field = ("included_ingest_tokens" if tier == "free"
+                         else "included_ingest_tokens_per_month")
+                assert field in spec, (
+                    f"{name}: tier {tier!r} declares no {field}")
 
     def test_no_max_teams_field(self):
         # Per-team billing: multi-team is a user capability, NOT a tier field
