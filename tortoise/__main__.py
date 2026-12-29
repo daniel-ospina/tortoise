@@ -14792,6 +14792,7 @@ def _cmd_sessions_import(args) -> int:
             key_fingerprint,
             outcome_unrecorded,
             read_spool_meta,
+            read_spool_turns,
             spool_dir,
         )
 
@@ -14801,6 +14802,7 @@ def _cmd_sessions_import(args) -> int:
         dest = dict(_destination_import)
         if not dest.get("org_id") or dest.get("org_asserted") is False:
             dest["credential_fingerprint"] = key_fingerprint(api_key)
+        pi_dests = [dest]
         digest = content_digest(turns)
         pi_key = capture_backlog.pi_import_key(session_id, dest, digest)
         pi_scope = {"destination": dest, "turn_digest": digest, "import_key": pi_key}
@@ -14810,6 +14812,7 @@ def _cmd_sessions_import(args) -> int:
         # before configuration. Its key cannot match another bound credential.
         if not dest.get("org_id"):
             unbound = {**dest, "credential_fingerprint": None}
+            pi_dests.append(unbound)
             pi_keys.add(capture_backlog.pi_import_key(session_id, unbound, digest))
         pending = receipt.parent / "pi-pending" / pi_key
         # A manual retry may precede the first backlog read. Inspect the
@@ -14821,6 +14824,29 @@ def _cmd_sessions_import(args) -> int:
         spool_pending = (spool_dest and meta.get("content_digest") == digest
                          and capture_backlog.pi_import_key(session_id, spool_dest, digest) in pi_keys
                          and (outcome_unrecorded(meta) or deferred))
+        record = capture_backlog.pi_record(session_id)
+        spool_turns = None
+        if (isinstance(meta.get("backlog_receipt"), dict)
+                and spool_dest and meta.get("content_digest")):
+            spool_turns = read_spool_turns(spool_dir(), session_id)
+            if spool_turns and content_digest(spool_turns) != meta.get("content_digest"):
+                spool_turns = None
+        for candidate in pi_dests:
+            covered = capture_backlog.pi_covered_key(session_id, record, candidate, turns)
+            if covered:
+                pi_keys.add(covered)
+            if spool_turns:
+                filing_record = {
+                    "session_id": session_id,
+                    "status": capture_backlog.STATUS_NOT_PROCESSED,
+                    "destination": spool_dest,
+                    "turn_digest": meta["content_digest"],
+                    "turns": len(spool_turns),
+                }
+                covered = capture_backlog.pi_covered_key(
+                    session_id, filing_record, candidate, turns)
+                if covered:
+                    pi_keys.add(covered)
         pi_recovery = (getattr(args, "_suppress_backlog_offer", False) or pending.exists()
                        or spool_pending or capture_backlog.pi_pending(session_id, pi_keys, pi_source))
         if _import_completed(session_id, pi_key, require_extraction=pi_recovery):

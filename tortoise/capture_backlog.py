@@ -486,6 +486,29 @@ def pi_record_key(record: dict) -> str | None:
     return None
 
 
+def pi_covered_key(session_id: str, record: dict, destination: dict,
+                   turns: list[dict]) -> str | None:
+    """Key of a prior Pi offer whose whole window this import covers."""
+    from tortoise.capture_spool import content_digest
+
+    if not record or record.get("status") == STATUS_PROCESSED:
+        return None
+    if record.get("session_id") != session_id:
+        return None
+    key = pi_record_key(record)
+    digest = record.get("turn_digest")
+    count = record.get("turns") or 0
+    if not key or not digest or not isinstance(count, int) or count <= 0:
+        return None
+    if count > len(turns):
+        return None
+    if pi_import_key(session_id, destination, digest) != key:
+        return None
+    if content_digest(turns[:count]) != digest:
+        return None
+    return key
+
+
 def refresh_pi_path(session_id: str, import_keys: set[str], transcript: Path) -> None:
     """An absorbed filing will not be drained again to recover a moved file."""
     with pi_receipt_lock():

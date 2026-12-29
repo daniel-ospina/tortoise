@@ -2346,6 +2346,37 @@ def test_pi_import_scope_preserves_original_offer(places, monkeypatch, picked_up
     assert not backlog.summary()["not_processed"]
 
 
+@pytest.mark.parametrize("picked_up", [False, True])
+@pytest.mark.parametrize("copy", [False, True])
+def test_pi_explicit_growth_import_retires_covered_offer(places, monkeypatch, picked_up, copy):
+    from tortoise import capture_spool as spool
+
+    home, _ = places
+    root, snap, path = _pi_spool(home, monkeypatch, {"extraction_mode": "no-provider"})
+    sid = snap.session_id
+    if picked_up:
+        main.main(["sessions", "backlog"])
+        assert backlog.summary()["not_processed"]
+        _transcript(home, path.name, turns=5)
+        snap.turns = [json.loads(line)["message"] for line in path.read_text().splitlines()]
+        spool.write_spool_entry(root, snap)
+    else:
+        _transcript(home, path.name, turns=5)
+    target = path
+    if copy:
+        target = home / "copy.jsonl"
+        target.write_text(path.read_text(), encoding="utf-8")
+    urlopen, posted = _posting(lambda p: _extracted_body(sid))
+    with mock.patch("urllib.request.urlopen", urlopen):
+        assert main.main(["sessions", "import", "--harness", "pi", "--file", str(target),
+                          "--session-id", sid]) == 0
+    assert len(posted) == 1
+    main.main(["sessions", "backlog"])
+    assert backlog.summary()["not_processed"] == []
+    if picked_up:
+        assert backlog.summary()["counts"][backlog.STATUS_PROCESSED] == 1
+
+
 @pytest.mark.parametrize("history", ["deferred", "queued", "store_only", "spool", "replay", "first"])
 def test_pi_id_only_is_not_recovery_evidence(places, monkeypatch, history):
     home, receipts = places
