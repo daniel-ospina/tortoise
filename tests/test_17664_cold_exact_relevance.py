@@ -41,8 +41,6 @@ def cold_search(sdk_factory, monkeypatch):
                 # Decode only the fields that production record lookup actually selects.
                 values = [point.get(key) for key in record_lexical._POINT_FIELDS]
                 rows[pid] = record_lexical._hit_properties("point", values)
-                if "_aliasText" in point:
-                    rows[pid]["_aliasText"] = point["_aliasText"]
             return rows
 
         def score(payload, **kwargs):
@@ -140,7 +138,8 @@ def test_raw_quote_policy(cold_search, monkeypatch, allow_raw, spaces, space_id,
         monkeypatch.setenv(seam.SEARCH_RELEVANCE_POOL_ENV, "26")
         seen.clear()
         hits = sdk._tortoise_fts_query(_QUERY, limit=1)
-        assert seen == [*vectors, quote if allowed else "A note"]
+        # Scoped eligibility rejects a denied quote-only hit before scoring.
+        assert seen == ([*vectors, quote] if allowed else vectors)
         assert [hit["id"] for hit in hits] == (["target"] if allowed else [])
 
 
@@ -158,6 +157,19 @@ def test_combining_mark_boundary(cold_search, query, partial):
     hits = sdk._tortoise_fts_query(query, limit=1)
     assert seen == [f"Unrelated v{i}" for i in range(24)] + [answer]
     assert [hit["id"] for hit in hits] == ["target"]
+
+
+@pytest.mark.parametrize("field", ["_aliasText", "search_keys"])
+def test_visible_index_field_can_displace_vector(cold_search, field):
+    evidence = "Answer: ZirconAnchor"
+    target = {"content": "A note", field: evidence}
+    if field == "_aliasText":
+        target.update(aliases=[evidence], aliasSources={evidence: ["public"]})
+    sdk, seen = cold_search(25, {"target": target})
+    with ep_visibility_scope({"target", "public", *(f"v{i}" for i in range(25))}):
+        hits = sdk._tortoise_fts_query(_QUERY, limit=1)
+    assert seen == [f"Unrelated v{i}" for i in range(24)] + [evidence]
+    assert [(hit["id"], hit["content"]) for hit in hits] == [("target", "A note")]
 
 
 def test_private_alias_cannot_displace_vector(cold_search, monkeypatch):
@@ -252,7 +264,7 @@ def test_request_space_cannot_authorize_another_point(cold_search, space_id, res
     frame = VisibilityFrame(raw_source_allowed_spaces=frozenset({"here"}))
     with bind_request_ep_visibility({"headers": {"x-tortoise-scope": "here"}}, pre_resolved=frame):
         hits = sdk._tortoise_fts_query(_QUERY, limit=2)
-    assert seen == ["Unrelated v0", "Answer: ZirconAnchor", "A note"]
+    assert seen == ["Unrelated v0", "Answer: ZirconAnchor"]
     assert [hit["id"] for hit in hits] == ["retained"]
     assert "quote" not in hits[0]
 

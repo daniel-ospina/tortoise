@@ -1639,16 +1639,6 @@ def _enqueue_rehydration(sdk, *, org_id: str, graph_id: str, label: str,
         _logger.debug("cache rehydrate enqueue failed", exc_info=True)
 
 
-def _visible_point_hit_props(props: dict) -> dict:
-    from .ep_visibility import strip_raw_source_fields
-
-    # A search can span Spaces. None would inherit the request's target Space
-    # and could authorize an unrelated hit whose own Space is unknown.
-    space = (props.get("scope_id") or props.get("space_id")
-             or props.get("scopeId") or props.get("spaceId") or "")
-    return strip_raw_source_fields(props, space_id=space)
-
-
 def _fault_in_missing(sdk, entity_type: str, missing_ids: list[str], *,
                       hit_props: dict | None = None) -> dict:
     """The hits the GRAPH could not describe, read from the RECORD — the fault-in (#13103).
@@ -1731,7 +1721,6 @@ def _fault_in_missing(sdk, entity_type: str, missing_ids: list[str], *,
                           "eventId": props.get("eventId") or "", "sourcePath": props.get("sourcePath") or ""}
             return entry
 
-        props = _visible_point_hit_props(props)
         # Ranking interprets a bare string as a name.
         successor = props.get("superseded_by")
         return {"content": props.get("content") or "",
@@ -17013,7 +17002,10 @@ def _filter_scoped_entity_search_ids(
         quote = props.get("quote") if label == "Point" else None
         raw_allowed = record_quote_permissions.get(eid)
         if quote and raw_allowed is None:
-            raw_allowed = "quote" in strip_raw_source_fields(props)
+            # Unknown item Space must not inherit the request's target Space.
+            space = (props.get("scope_id") or props.get("space_id")
+                     or props.get("scopeId") or props.get("spaceId") or "")
+            raw_allowed = "quote" in strip_raw_source_fields(props, space_id=space)
         if quote and raw_allowed and visible_quotes is not None:
             visible_quotes[eid] = quote
         # Kind-only enumeration still needs the per-Point quote decision.
@@ -71564,6 +71556,12 @@ class TortoiseSDK:
         _visible_quotes = {} if entity_type == "point" and frame and not frame.allow_raw_sources else None
         _check_visibility = _vis_ids is not None or _visible_quotes is not None
 
+        def verified_quote(pid, props):
+            # Scoring and hydration must agree on the exact value verified
+            # against the record binding, even if stored Space props are stale.
+            quote = props.get("quote", "")
+            return quote if _visible_quotes is None or quote == _visible_quotes.get(pid) else ""
+
         def scoped_point_ids(ids, *, expansion_terms=None):
             ids = [pid for pid in ids if _is_id_visible(pid, _vis_ids)]
             if not ids:
@@ -72489,23 +72487,25 @@ class TortoiseSDK:
                 search_relevance_pool_width as _rel_pool_width,
             )
 
-            def _exact_point_passage(props: dict) -> str | None:
+            def _exact_point_passage(pid: str) -> str | None:
                 from .entity_visibility import filter_scoped_entity_payload
                 from .sparse import POINT_INDEX_TEXT_FIELDS, index_text
 
-                # Raw-source access can be restricted even when every ID is visible.
-                props = _visible_point_hit_props(props)
+                props = _hit_props[pid]
+                if props.get("quote"):
+                    props = {**props, "quote": verified_quote(pid, props)}
                 if _vis_ids is not None:
                     props = filter_scoped_entity_payload(props, visible_ids=_vis_ids, entity=True)
                 return exact_relevance_passage(
                     query, [index_text(props.get(field)) for field in POINT_INDEX_TEXT_FIELDS],
                 )
 
-            def _cold_hit_text(props: dict | None) -> str:
+            def _cold_hit_text(pid: str) -> str:
+                props = _hit_props.get(pid)
                 if not props:
                     return ""
                 if entity_type == "point":
-                    return _exact_point_passage(props) or str(props.get("content") or "")
+                    return _exact_point_passage(pid) or str(props.get("content") or "")
                 if entity_type == "event":
                     return str(props.get("name") or "").strip() or str(props.get("subject") or "")
                 if entity_type in ("source", "document"):
@@ -72550,7 +72550,7 @@ class TortoiseSDK:
                             if len(_extras) >= _slots:
                                 break
                             if (pid in _lexical_only_ids
-                                    and pid in _hit_props and _exact_point_passage(_hit_props[pid])):
+                                    and pid in _hit_props and _exact_point_passage(pid)):
                                 _extras.append(pid)
                         if _extras:
                             _displaced = set(_replaceable[-len(_extras):])
@@ -72560,7 +72560,7 @@ class TortoiseSDK:
                         for pid in _rel_ids:
                             _etext = (
                                 (entity_data.get(pid) or {}).get("content")
-                                or _cold_hit_text(_hit_props.get(pid))
+                                or _cold_hit_text(pid)
                             )
                             if _etext and str(_etext).strip():
                                 _rel_texts[pid] = str(_etext)
@@ -72572,7 +72572,7 @@ class TortoiseSDK:
                         if _rel_cold and _record_entities:
                             load_cold_props(_rel_cold)
                             for _cpid in _rel_cold:
-                                _ctext = _cold_hit_text(_hit_props.get(_cpid))
+                                _ctext = _cold_hit_text(_cpid)
                                 if _ctext and _ctext.strip():
                                     _rel_texts[_cpid] = _ctext
                     else:
@@ -72591,7 +72591,7 @@ class TortoiseSDK:
                             ]
                         if _rel_cold:
                             for _cpid in _rel_cold:
-                                _ctext = _cold_hit_text(_hit_props.get(_cpid))
+                                _ctext = _cold_hit_text(_cpid)
                                 if _ctext and _ctext.strip():
                                     _rel_texts[_cpid] = _ctext
                             _still_cold = [
@@ -72605,7 +72605,7 @@ class TortoiseSDK:
                             ):
                                 load_cold_props(_still_cold)
                                 for _cpid in _still_cold:
-                                    _ctext = _cold_hit_text(_hit_props.get(_cpid))
+                                    _ctext = _cold_hit_text(_cpid)
                                     if _ctext and _ctext.strip():
                                         _rel_texts[_cpid] = _ctext
                     _scorable_ids = [
@@ -74031,8 +74031,7 @@ class TortoiseSDK:
                 # #8658: the Point's verbatim provenance when the fetch found
                 # it — absent keys ⇒ the dataclass defaults ⇒ ``to_dict`` emits
                 # nothing, so an unprovenanced hit is byte-identical.
-                quote=(pt.get("quote", "") if _visible_quotes is None
-                       or pt.get("quote") == _visible_quotes.get(pid) else ""),
+                quote=verified_quote(pid, pt),
                 source_turn_id=pt.get("source_turn_id"),
                 span_start=pt.get("span_start"),
                 span_end=pt.get("span_end"),

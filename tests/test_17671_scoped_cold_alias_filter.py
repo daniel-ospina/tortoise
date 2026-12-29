@@ -99,8 +99,10 @@ async def test_scoped_search_doors_only_score_visible_cold_points(monkeypatch, c
                 mcp_server._transport_mode.reset(token)
             assert not isinstance(reply, mcp_server._SafeError), reply
             hits = reply.structured_content["result"]
-    assert sorted(scored) == ["Harbor charter", "Port charter"], scopes
+    # The scorer sees the visible matching passage, hydration keeps the body.
+    assert sorted(scored) == ["Harbor", "Harbor charter"], scopes
     assert sorted(hit["id"] for hit in hits) == ["allowed", "public-alias"]
+    assert {hit["content"] for hit in hits} == {"Harbor charter", "Port charter"}
     assert scopes and all(scope == (["space-a"], "request-graph") for scope in scopes)
     for hidden in ("wrong-space", "hidden-id", "private-alias", "Private wording", "aliasSources",
                    "Restricted verbatim text"):
@@ -542,7 +544,7 @@ def test_postgres_alias_projection_through_scoring_and_hydration(pg_search, labe
     leg = "point_eligibility" if label == "Point" else "entity_eligibility"
     hits, scored, trace, trunc = pg_search.search(label, "harbor", records)
     assert any(e["reason"] == "record_text" and e["count"] == 2 for e in trace), trace
-    assert scored == ["Port allowed"]
+    assert scored == ["Harbor" if label == "Point" else "Port allowed"]
     assert [(hit["id"], hit["content"]) for hit in hits] == [("allowed", "Port allowed")]
     assert not trunc["truncated"] and not any(e["leg"] == leg for e in trace)
 
@@ -562,7 +564,8 @@ def test_postgres_only_absent_sources_use_legacy_provenance(pg_search, label):
         records[f"bad-{i}"] = ("Other", {**props, "aliasSources": [{**entry, "sources": value}]})
     pg_search.seed(label, records)
     hits, scored, trace, trunc = pg_search.search(label, "harbor", records)
-    assert scored == ["Port"] and [hit["id"] for hit in hits] == ["legacy"]
+    assert scored == ["Harbor" if label == "Point" else "Port"]
+    assert [(hit["id"], hit["content"]) for hit in hits] == [("legacy", "Port")]
     leg = "point_eligibility" if label == "Point" else "entity_eligibility"
     assert trunc["truncated"] and any(e["leg"] == leg and e["degraded"] for e in trace)
 
@@ -584,7 +587,7 @@ def test_postgres_numeric_alias_requires_indexed_literal(pg_search, label):
     pg_search.seed(label, records)
     hits, scored, trace, trunc = pg_search.search(label, "1.23", records)
     assert any(e["reason"] == "record_text" and e["count"] == len(records) - 1 for e in trace), str(trace)
-    assert sorted(scored) == ["Authorized", "Box 1.23"]
+    assert sorted(scored) == ["1.23" if label == "Point" else "Authorized", "Box 1.23"]
     assert {hit["id"] for hit in hits} == {"literal", "authorized"}
     assert not trunc["truncated"]
 
@@ -671,8 +674,9 @@ def test_postgres_quote_requires_raw_visibility(pg_search, allow_raw):
         cur.execute("UPDATE public.point SET quote = 'Quayside' WHERE org_id = %s AND graph_id = %s", pg_search.tenant)
     hits, scored, trace, trunc = pg_search.search("Point", "quayside", records, allow_raw=allow_raw)
     assert any(e["reason"] == "record_text" and e["count"] == 2 for e in trace), trace
-    assert scored == (["Public description"] * 2 if allow_raw else [])
+    assert scored == (["Quayside"] * 2 if allow_raw else [])
     assert {hit["id"] for hit in hits} == (set(records) if allow_raw else set())
+    assert all(hit["content"] == "Public description" for hit in hits)
     assert not trunc["truncated"]
 
     hits, scored, _, _ = pg_search.search("Point", "description", records, allow_raw=allow_raw)
@@ -693,7 +697,8 @@ def test_postgres_quote_visibility_follows_each_item_space(pg_search, all_items)
     spaces = frozenset({"team"})
     ids = None if all_items else records
     hits, scored, _, trunc = pg_search.search("Point", "quayside", ids, raw_spaces=spaces)
-    assert scored == ["Port A"] and [hit["id"] for hit in hits] == ["a"]
+    assert scored == ["Quayside"]
+    assert [(hit["id"], hit["content"], hit.get("quote")) for hit in hits] == [("a", "Port A", "Quayside")]
     assert not trunc["truncated"]
     hits, _, _, _ = pg_search.search("Point", "port", ids, raw_spaces=spaces)
     assert {h["id"]: h.get("quote") for h in hits} == {"a": "Quayside", "b": None}
@@ -706,6 +711,19 @@ def test_postgres_quote_visibility_follows_each_item_space(pg_search, all_items)
             SimpleNamespace(ro_query=lambda *a, **kw: SimpleNamespace(result_set=[[[]]])),
             "Point", list(records), "quayside", frame.visible_ids, load_cold_props=lambda ids: props,
         ) == ["a"]
+
+
+def test_postgres_denied_quote_cannot_supply_matching_passage(pg_search):
+    # Both words are public, but only the denied quote has the exact phrase.
+    # The stored property is stale. The record's Space binding is authoritative.
+    records = {"p": ("Harbor north", {"space_id": "other"})}
+    pg_search.seed("Point", records)
+    with pg_search.db.cursor() as cur:
+        cur.execute("UPDATE public.point SET quote = 'North Harbor PRIVATE' WHERE org_id = %s AND graph_id = %s",
+                    pg_search.tenant)
+    hits, scored, _, _ = pg_search.search("Point", "north harbor", records, raw_spaces=frozenset({"other"}))
+    assert scored == ["Harbor north"]
+    assert [hit["id"] for hit in hits] == ["p"] and "quote" not in hits[0]
 
 
 def test_resident_quote_visibility_follows_each_item_space():
@@ -759,7 +777,8 @@ def test_postgres_authorized_search_key_survives_denied_quote(pg_search):
                     "search_keys = CASE WHEN id = 'key' THEN 'Quayside' END "
                     "WHERE org_id = %s AND graph_id = %s", pg_search.tenant)
     hits, scored, _, _ = pg_search.search("Point", "quayside", records)
-    assert scored == ["Port"] and [hit["id"] for hit in hits] == ["key"]
+    assert scored == ["Quayside"]
+    assert [(hit["id"], hit["content"]) for hit in hits] == [("key", "Port")]
     assert "quote" not in hits[0]
 
 
@@ -802,5 +821,6 @@ def test_postgres_search_key_path_does_not_prove_private_identifier(pg_search):
             cur.execute("UPDATE public.point SET search_keys = %s WHERE org_id = %s AND graph_id = %s AND id = %s",
                         (value, *pg_search.tenant, key))
     hits, scored, _, trunc = pg_search.search("Point", "err4032", keys)
-    assert scored == ["literal"] and [hit["id"] for hit in hits] == ["literal"]
+    assert scored == ["err4032"]
+    assert [(hit["id"], hit["content"]) for hit in hits] == [("literal", "literal")]
     assert not trunc["truncated"]
