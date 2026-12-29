@@ -1734,7 +1734,7 @@ def score(rows: list[dict], embed_list: dict, threshold: float, *,
     # edge and must not credit connectivity (round-5 review). The predicate is fed the
     # PAYLOAD spelling, because `is_subject_kind` is a RAW comparison: the bare/lowered
     # form answered True for `Core:Team`, where both write doors answer False.
-    from tortoise.kind_fallbacks import is_specific_kind, kinds_conflict
+    from tortoise.kind_fallbacks import bare_kind, is_specific_kind
     from tortoise.kind_guards import resolve as _guard_resolve
     from tortoise.subject_binding import _normalize_kind
     from tortoise.subject_binding import is_subject_kind as _is_subject_kind
@@ -1759,22 +1759,32 @@ def score(rows: list[dict], embed_list: dict, threshold: float, *,
         kind = guard.kind if guard.changed and guard.kind else payload_kind
         return guard.layer, _normalize_kind(kind)
 
-    # On a fresh graph, kind_conflict_holds withholds different specific
-    # kinds. Same-bare-kind writes share a node, whose last kind the binder sees.
+    # Capture checks siblings on the declared label before a guard can move
+    # a Subject onto the same Object as an independent declaration.
+    declarations = []
+    sibling_kinds: dict[tuple[str, str], set[str]] = {}
+    for entity in slot_entities:
+        name, kind = _item_name(entity), _entity_payload_kind(entity)
+        label = "subject" if _is_subject_kind(kind) else "object"
+        declared = (normalize_entity_name(name) or name, label)
+        declarations.append((name, kind, declared))
+        if is_specific_kind(kind):
+            sibling_kinds.setdefault(declared, set()).add(bare_kind(kind))
+
+    # Surviving writes share the landed node in capture order. A fallback
+    # carries no classification and cannot overwrite a stored kind.
     slot_targets: dict[tuple[str, str], str | None] = {}
+    for name, payload_kind, declared in declarations:
+        if len(sibling_kinds.get(declared, ())) > 1:
+            slot_targets.setdefault(declared, None)
+            continue
+        role, kind = _landed_slot_target(name, payload_kind)
+        target = (declared[0], role)
+        if target not in slot_targets or is_specific_kind(kind):
+            slot_targets[target] = kind
     subject_names = {
         _item_name(e) for e in entity_items
         if _landed_slot_target(_item_name(e), _entity_payload_kind(e))[0] == "subject"}
-    for entity in slot_entities:
-        name = _item_name(entity)
-        role, kind = _landed_slot_target(name, _entity_payload_kind(entity))
-        target = (normalize_entity_name(name) or name, role)
-        if target not in slot_targets:
-            slot_targets[target] = kind
-        elif kinds_conflict(slot_targets[target], kind):
-            slot_targets[target] = None
-        elif slot_targets[target] is not None and is_specific_kind(kind):
-            slot_targets[target] = kind
     referenced = _entity_ref_keys(embed_list, emitted_slot_keys, master, subject_names,
                                   slot_targets)
     dangling_refs = _unresolved_about_refs(embed_list, emitted_names)

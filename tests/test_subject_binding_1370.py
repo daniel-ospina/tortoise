@@ -1034,6 +1034,22 @@ class TestCaptureSeam:
         emitted = [("Acme Corp", actor), ("Acme Corp", other)]
         self._check_actor(journal_sdk, monkeypatch, emitted, "object", actor, None)
 
+    @pytest.mark.parametrize("kind", ["core:tool", "core:workflow"])
+    @pytest.mark.parametrize("person_first", [True, False])
+    def test_repo_redirect_capture_and_probe(self, journal_sdk, monkeypatch, kind, person_first):
+        """The repo guard redirects the person after sibling conflicts have been checked."""
+        name = "sample/repo"
+        emitted = [(name, "core:naturalPerson"), (name, kind)]
+        if not person_first:
+            emitted.reverse()
+        slots = {"object": [{"name": name, "kind": kind, "confidence": 0.93}]}
+        self._check_actor(journal_sdk, monkeypatch, emitted, "object", kind,
+                          kind if person_first else None, slots=slots)
+        sdk, _ = journal_sdk
+        stored = sdk._get_proj().g.query(
+            "MATCH (o:Object {name:$name}) RETURN o.objectKind", params={"name": name})
+        assert stored.result_set == [[kind if person_first else "core:Project"]]
+
     def _check_actor(self, journal_sdk, monkeypatch, emitted, role, actor, expected, *,
                      slots=None):
         from tools import operating_model_probe as probe
