@@ -5422,6 +5422,7 @@ jobs:
             tests/test_record_serve_live.py::test_source_trust_replays_on_the_provenance_source_only \
             tests/test_record_serve_live.py::test_keyword_evidence_and_current_answer_survive_eviction \
             tests/test_record_serve_live.py::test_keyword_windows_and_corrections_follow_the_selected_point \
+            tests/test_17671_scoped_cold_alias_filter.py::test_postgres_blank_space_never_grants_quote \
             -v --timeout=300 -p no:cacheprovider -r fEs \
             --junitxml="$SCRATCH/junit-13337.xml" -o junit_family=xunit1 \
             2>&1 | tee "$SCRATCH/pytest-13337.log"

@@ -330,9 +330,11 @@ def test_nonempty_item_space_required(cold_search, resident, known):
 
 @pytest.mark.parametrize("policy", [VisibilityExtras, VisibilityFrame])
 def test_malformed_space_cannot_grant_raw_access(policy):
-    grants = policy(raw_source_allowed_spaces=frozenset({"here", ""}))
+    grants = policy(raw_source_allowed_spaces=frozenset({"here", "", "   ", "\t"}))
     assert grants.raw_allowed("here")
     assert not grants.raw_allowed("")
+    assert not grants.raw_allowed("   ")
+    assert not grants.raw_allowed("\t")
     assert not grants.raw_allowed(["here"])
 
 

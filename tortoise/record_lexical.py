@@ -1012,7 +1012,9 @@ def _hit_detail(entity_type: str, include_hit_props: bool) -> tuple[str, tuple]:
                 "public.record_item_allowed_by_space(t.org_id, coalesce(t.id, t.node_key), "
                 "%s::text[], %s::text)")
             namespace = current_graph_namespace()
-            params = (sorted(frame.raw_source_allowed_spaces) if namespace else [], namespace)
+            # A blank grant must not match a blank binding via SQL ANY.
+            grants = filter(frame.raw_allowed, frame.raw_source_allowed_spaces)
+            params = (sorted(grants) if namespace else [], namespace)
     return (f", {', '.join(fields.values())}" if fields else ""), params
 
 
