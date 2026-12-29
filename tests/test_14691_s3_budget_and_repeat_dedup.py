@@ -882,10 +882,10 @@ def test_write_path_goal_dedup_renames_refs_preserves_supersedes_and_mints_new(m
         assert ind_gt_out["payload"]["points"][0]["about_entities"] == [
             "target 40 restaurant accounts by December milestone"
         ]
-        assert ind_gt_out["payload"]["points"][0]["slots"]["subject"][0]["name"] == (
-            "target 40 restaurant accounts by December milestone"
-        )
-        assert "object" not in (ind_gt_out["payload"]["points"][0].get("slots") or {})
+        assert ind_gt_out["payload"]["points"][0]["slots"] == {"object": [{
+            "name": "target 40 restaurant accounts by December milestone",
+            "kind": "core:target", "confidence": 0.0,
+        }]}
         assert any(
             h["ref"] == "forty accounts by the end of December" and h["reason"] == v2.HOLD_VETOED
             for h in ind_gt_out["held"]

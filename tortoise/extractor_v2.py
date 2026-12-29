@@ -2795,6 +2795,10 @@ def _relation_narrowing_sentence() -> str:
         f"  hasPart = {gloss['hasPart']}{has_part_rule}\n"
         f"  authoredBy = {gloss['authoredBy']}{authored_rule}\n"
         f"  participatesIn = {gloss['participatesIn']}{participates_rule}\n"
+        "Check directed endpoint pairs. Unless explicitly declared, omit "
+        "workflow -> serves -> product and workflow or issue -> addresses -> "
+        "standard. managedBy requires a Subject as manager, never another tool. "
+        "Never reverse a claim to fit a permitted pair.\n"
     )
 
 
@@ -3118,9 +3122,10 @@ CONDENSED SEMANTIC CORE (from the how-to-use-tortoise skill)
   Spine; NEVER promote Daily Ops chatter (`ops`: flaky CI, standup notes, PR
   mechanics, ad-hoc bug triage) into Business Spine kinds.
 - PARTICIPANT SLOTS (typed roles, #1418): for EVERY point AND event emit
-  "slots" naming its participants BY ROLE: subject = the acting/held entity
-  the claim is about; object = the affected/targeted entity; event = an
-  EVENT this content is ABOUT (event-as-content). Each slot entry is
+  "slots" by declared kind. Use subject only for SUBJECTS. Use object for
+  Objects (including tools, workflows and issues), even when they act or
+  are the topic of the sentence. Use event for an EVENT this content is
+  ABOUT (event-as-content). Each slot entry is
   {"name", "kind", "confidence"} — name/kind from the MASTER LIST vocabulary
   (no minted kinds; subject kinds from SUBJECTS, object kinds from OBJECTS,
   event kinds from EVENTS), confidence ∈ [0,1] = your certainty the role is
@@ -6432,7 +6437,8 @@ Rules:
 - PARTICIPANT SLOTS (typed roles, #1418): keep/correct every "slots" block
   from S2 (subject/object/event roles, each entry {"name", "kind",
   "confidence"}) and ADD missing slots where the search results identify
-  the participant. Kind from the MASTER LIST — no minted kinds. subject/
+  the participant. Check roles against the MASTER LIST: only SUBJECTS go
+  in subject. Keep Objects in object even when they act. No minted kinds. subject/
   object names MUST reference an entity in the entities[] of THIS output
   (unresolvable refs are dropped at execution). The event slot is event-as-
   content (#1417): an event the content is ABOUT, never a provenance/
@@ -9518,6 +9524,27 @@ def _clean_slots(raw, warnings: list[str], ctx: str,
                          "confidence": min(1.0, max(0.0, conf))})
         if refs:
             out[role] = refs
+    if "subject" in out:
+        from tortoise.kind_layers import entity_route
+
+        # A grammatical actor can be an Object. Keep the explicit object
+        # confidence when the model also supplied that participant there.
+        installed = master.get("_installed_namespaces")
+        seen = {(r["name"], r["kind"].removeprefix("core:"))
+                for r in out.get("object", [])}
+        subjects = []
+        for ref in out["subject"]:
+            if entity_route(ref["kind"], installed_namespaces=installed) != "object":
+                subjects.append(ref)
+                continue
+            key = (ref["name"], ref["kind"].removeprefix("core:"))
+            if key not in seen:
+                out.setdefault("object", []).append(ref)
+                seen.add(key)
+        if subjects:
+            out["subject"] = subjects
+        else:
+            del out["subject"]
     for k in raw:
         if k not in ("subject", "object", "event"):
             warnings.append(f"{ctx}: unknown slot role {k!r} dropped")

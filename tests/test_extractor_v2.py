@@ -3218,6 +3218,20 @@ class TestParticipantSlots:
                                              "kind": "core:plan",
                                              "confidence": 0.9}]
 
+    def test_object_actor_keeps_explicit_confidence_and_other_participants(self):
+        embed = json.loads(json.dumps(SLOTS_FIXTURE))
+        tool = {"name": "Review console", "kind": "core:tool"}
+        embed["entities"].append(tool)
+        for item in (embed["points"][0], embed["events"][0]):
+            slots = item["slots"]
+            slots["subject"].extend([dict(slots["object"][0], confidence=1.0),
+                                     dict(tool, confidence=0.2)])
+        payload = v2.execute_embed(embed, {}, session_id="mixed")["payload"]
+        for bucket in ("points", "events"):
+            original = SLOTS_FIXTURE[bucket][0]["slots"]
+            assert payload[bucket][0]["slots"] == {
+                **original, "object": [*original["object"], dict(tool, confidence=0.2)]}
+
     def test_slots_payload_passes_layer1(self):
         from tortoise.commit_schema import validate_payload_dict
         result = v2.execute_embed(SLOTS_FIXTURE, {}, session_id="s1")
@@ -4623,7 +4637,7 @@ class TestClassifyStage:
             {"subject": [{"name": "the retry fix", "kind": "core:workitem",
                            "confidence": 0.9}]},
             [], "ctx", master=v2.build_master_list())
-        assert slots["subject"][0]["kind"] == "core:WorkItem"
+        assert slots["object"][0]["kind"] == "core:WorkItem"
 
     def test_5202_every_declared_entity_kind_is_admitted_by_the_door(self):
         """#5202 alignment: the extractor's declared spellings and the
@@ -5106,7 +5120,7 @@ class TestClassifyStage:
                               "confidence": 0.9}]}}]}
         res = v2.execute_embed(embed, {}, session_id="s1")
         pt = res["payload"]["points"][0]
-        assert pt["slots"]["subject"][0]["kind"] == "dev:apiSpec", \
+        assert pt["slots"]["object"][0]["kind"] == "dev:apiSpec", \
             "the slot kind survives _clean_slots + _resolve_slot_refs"
         assert not any("minted slot kind" in w for w in res["warnings"]), \
             res["warnings"]

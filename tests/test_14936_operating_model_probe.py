@@ -572,6 +572,11 @@ def test_a_reference_the_writer_refuses_is_not_connectivity():
         assert res["dangling_entity_refs"] == [entry], (entry, res)
         assert res["unbound_refs"] == [], (entry, res)
 
+    actor = {"name": "Retention", "kind": "core:target", "confidence": 0.9}
+    recovered = probe.score([row], {**emitted, "points": [
+        {**point, "slots": {"subject": [actor]}}]}, 0.45, menu=MENU)
+    assert recovered["items"][0]["linked"] and not recovered["unbound_refs"]
+
     # ── DROPPED refs: the session commits, the row just loses the edge ──────────
     dropped = (
         # no emitted entity by that name
@@ -580,9 +585,9 @@ def test_a_reference_the_writer_refuses_is_not_connectivity():
         # kind disagrees with the emitted entity's
         {"slots": {"object": [{"name": "Retention", "kind": "core:other",
                                "confidence": 0.9}]}},
-        # `subject` role demands a §5 Subject kind — `core:target` is not one
+        # Correcting the actor's role cannot raise its confidence.
         {"slots": {"subject": [{"name": "Retention", "kind": "core:target",
-                                "confidence": 0.9}]}},
+                                "confidence": 0.2}]}},
         # a confidence that does not BIND (`decide_binding` tau_hi)
         {"slots": {"object": [{"name": "Retention", "kind": "core:target",
                                "confidence": 0.2}]}},
@@ -813,14 +818,13 @@ def test_a_refused_slot_does_not_block_the_other_routes():
     assert res["dangling_entity_refs"] == [], res
     assert res["unbound_refs"], res
 
-    # the OTHER refusal arm — a slot the binder refuses on its kind gate (subject role,
-    # an object kind), which `_resolve_slot_refs` does NOT drop — must not block the
-    # operator route either
+    # An untyped participant cannot authorize a role correction.
     kind_refused = {**embed,
+                    "entities": [{"name": "Retention", "kind": "core:other"}],
                     "points": [{"content": "retention is ninety days",
                                 "pointKind": "statement",
                                 "slots": {"subject": [{"name": "Retention",
-                                                       "kind": "core:target",
+                                                       "kind": "core:other",
                                                        "confidence": 0.9}]}}]}
     res = probe.score(rows, kind_refused, 0.45, menu=MENU)
     assert res["items"][0]["linked"] is True, res["items"][0]

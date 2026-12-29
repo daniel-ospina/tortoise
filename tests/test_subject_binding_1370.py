@@ -623,6 +623,27 @@ class TestBindFailClosed:
             params={"p": pid}).result_set
         assert r[0][0] is False
 
+    def test_extracted_object_actors_bind_without_inventing_subjects(self, sdk):
+        from tortoise.extractor_v2 import execute_embed
+
+        kinds = ("core:tool", "dev:issue", "core:standard", "product-strategy:component",
+                 "core:workflow", "core:rule", "core:indicator", "dev:bug", "marketing:content")
+        entities = [{"name": f"Fixture {i}", "kind": kind} for i, kind in enumerate(kinds)]
+        for entity in entities:
+            sdk.create_entity("object", entity["name"], objectKind=entity["kind"])
+        actors = [dict(e, confidence=0.9) for e in entities]
+        point = {"content": "The fixtures passed review.", "pointKind": "statement",
+                 "slots": {"subject": actors}}
+        payload = execute_embed({"entities": entities, "points": [point]}, {},
+                                session_id="object-actors")["payload"]
+        pid = sdk._create_point("statement", point["content"])["id"]
+        _bind(sdk, pid=pid, slots=payload["points"][0]["slots"])
+        assert _edge(sdk, pid) == []
+        rows = sdk._get_proj().g.query(
+            "MATCH (:Point {id:$p})-[r:aboutObject]->(o:Object) RETURN o.name, r.confidence",
+            params={"p": pid}).result_set
+        assert dict(rows) == {e["name"]: 0.9 for e in entities}
+
     def test_object_slot_binds_about_object_not_subject(self, sdk):
         """(1) Fails if an object slot writes aboutSubject instead of
         aboutObject (the D6 entity-type-agnostic claim). (2) Fixture row:
