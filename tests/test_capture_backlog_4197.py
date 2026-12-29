@@ -148,6 +148,16 @@ def _store_only_body(session_id: str, turns: int = 4) -> dict:
     }
 
 
+def _deferred_body(session_id: str, turns: int = 4) -> dict:
+    return {
+        "session_id": session_id, "turns": turns, "extracted": 0, "points": [],
+        "status": "partial", "extraction_mode": "deferred",
+        "warnings": ["Transcript stored. Extraction deferred by graph_storage. "
+                     "Retry this session when storage is available."],
+        "errors": [], "ok": False,
+    }
+
+
 def _extracted_body(session_id: str, turns: int = 4) -> dict:
     body = _store_only_body(session_id, turns)
     body.update({"extraction_mode": "llm:mock", "extracted": 3, "ok": True,
@@ -195,6 +205,27 @@ def test_store_only_import_records_the_backlog_and_writes_no_receipt(places,
     assert record["reason"] == "no-provider", \
         "the recorded reason is `_deferral_reason`, the same value capture/drain " \
         "write for this body — not a second spelling minted here"
+
+
+def test_storage_deferred_import_records_the_backlog_and_writes_no_receipt(
+        places, tmp_path, capsys):
+    """#17656: the host reports `extraction_mode: deferred` under the
+    graph_storage hard stop. It is the same deferral class as store-only —
+    a receipt would make every later re-import skip the POST."""
+    _, receipts = places
+    transcript = _transcript(tmp_path)
+    with mock.patch("urllib.request.urlopen",
+                    _posting(lambda payload: _deferred_body("imp_def1"))[0]):
+        rc = main._cmd_sessions_import(main.argparse.Namespace(
+            file=str(transcript), harness="pi", session_id="imp_def1"))
+
+    assert rc == 0, "a storage-deferred 2xx is a deferral, not a failure"
+    assert not receipts.exists() or not list(receipts.glob("*.json")), \
+        "a storage-deferred capture must write NO receipt"
+    records = backlog.sessions()
+    assert [r["session_id"] for r in records] == ["imp_def1"]
+    assert records[0]["reason"] == "deferred"
+    assert "graph storage" in capsys.readouterr().err
 
 
 def test_summary_reports_all_three_states_with_cost(places):
