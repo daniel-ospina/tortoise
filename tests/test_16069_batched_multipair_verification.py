@@ -318,3 +318,95 @@ class TestBatchedMultiPairVerification:
         assert verdict.get("budget_exhausted") is True
         assert verdict["choice"].get("budget_exhausted") is True
         assert out["stats"]["escalate_budget_exhausted"] is True
+
+    def test_r8_3_confirm_batch_enforces_confirm_budget_gate_and_cancellation(self) -> None:
+        """Batched confirmations honor active reservation, pre-cancel binding, and mid-flight cancel."""
+        nli_labels = ["contradiction", "entailment", "neutral", "replacement"]
+
+        class _CountingModel(_BatchModel):
+            def __init__(self, *, cancel_holder: list[object] | None = None) -> None:
+                super().__init__()
+                self.cancel_holder = cancel_holder
+
+            def complete(self, *, system: str, user: str, max_tokens: int) -> str:
+                self.calls.append({"system": system, "user": user, "max_tokens": max_tokens})
+                if self.cancel_holder and self.cancel_holder[0] is not None:
+                    self.cancel_holder[0].cancel()
+                return (
+                    '{"P1":{"newer":"B","kind":"contradiction","label":"contradiction"},'
+                    '"P2":{"newer":"B","kind":"contradiction","label":"contradiction"},'
+                    '"P3":{"newer":"B","kind":"contradiction","label":"contradiction"},'
+                    '"P4":{"newer":"B","kind":"contradiction","label":"contradiction"},'
+                    '"P5":{"newer":"B","kind":"contradiction","label":"contradiction"}}'
+                )
+
+        # 4 rows (single fallback) and 5 rows (structured batch) both stop at 0 model calls.
+        for count in (4, 5):
+            reserve_calls = 0
+
+            def _deny() -> bool:
+                nonlocal reserve_calls
+                reserve_calls += 1
+                return False
+
+            model = _CountingModel()
+            items = [(f"nli:{i}", f"A{i}\nB{i}", nli_labels, "contradiction") for i in range(count)]
+            with llm_choice.confirm_budget_gate(_deny):
+                out = llm_choice.confirm_batch(items, model=model)
+            assert model.calls == [], count
+            assert reserve_calls >= 1, count
+            assert all(ans is None and meta.get("confirm_held") is True for ans, meta in out.values())
+
+        # Worker bound before cancellation executes 5-row confirm_batch after exit: 0 calls.
+        model_late = _CountingModel()
+        items5 = [(f"nli:{i}", f"A{i}\nB{i}", nli_labels, "contradiction") for i in range(5)]
+        with llm_choice.confirm_budget_gate(lambda: True):
+            bound = llm_choice.bind_confirm_budget_context(
+                lambda: llm_choice.confirm_batch(items5, model=model_late)
+            )
+        out_late = bound()
+        assert model_late.calls == []
+        assert all(ans is None and meta.get("confirm_held") is True for ans, meta in out_late.values())
+
+        # Mid-flight cancellation during batch call discards reply and holds all 5 rows.
+        holder: list[object] = [None]
+        model_mid = _CountingModel(cancel_holder=holder)
+        with llm_choice.confirm_budget_gate(lambda: True) as gate:
+            holder[0] = gate
+            out_mid = llm_choice.confirm_batch(items5, model=model_mid)
+        assert len(model_mid.calls) == 1
+        assert all(ans is None and meta.get("confirm_held") is True for ans, meta in out_mid.values())
+
+    def test_r8_4_batch_apis_honor_grounded_choice_precedence(self) -> None:
+        """Batch APIs use is_nli_question(labels, iid) so grounded choices confirm properly."""
+
+        class _GroundedStub(_BatchModel):
+            def complete(self, *, system: str, user: str, max_tokens: int) -> str:
+                self.calls.append({"system": system, "user": user, "max_tokens": max_tokens})
+                if "OFFERED-LABELS" in user and "PROPOSED-LABEL" not in user:
+                    return "neutral"
+                return "REASON: Not supported by source.\nLABEL: none"
+
+        stub1 = _GroundedStub()
+        out1 = llm_choice.confirm_batch(
+            [("part_of:X", "passage", ["Basic", "none"], "Basic")],
+            model=stub1,
+        )
+        assert len(stub1.calls) == 1
+        assert out1["part_of:X"][0] == "none"
+
+        # Five part_of rows offering NLI words + none must route through grounded single-row ask+confirm.
+        nli_plus_none = ["contradiction", "entailment", "neutral", "replacement", "none"]
+        stub2 = _GroundedStub()
+        items5 = [(f"part_of:{i}", f"passage {i}", nli_plus_none, None) for i in range(5)]
+        out2 = llm_choice.ask_batch(
+            [(iid, txt, lbls) for iid, txt, lbls, _ in items5],
+            model=stub2,
+        )
+        # Each row does 1 Stage-1 ask + 1 Stage-2 grounded confirm = 10 calls total (never NLI batch).
+        assert len(stub2.calls) == 10
+        assert all(
+            "PAIR_IDS" not in c["system"] and "P1:" not in c["user"]
+            for c in stub2.calls
+        )
+        assert all(ans == "none" for ans, _meta in out2.values())

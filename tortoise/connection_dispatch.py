@@ -2095,7 +2095,7 @@ def _contiguous_entity_spans(
 
 
 _PLAIN_ENTITY_NAME_RE = re.compile(r"^[a-z0-9\s'-]+$")
-_SYMBOL_IN_TEXT_RE = re.compile(r"[+#/\\@$&*~^|=<>]")
+_LOSSLESS_TEXT_RE = re.compile(r"^[a-z0-9\s'-]+$")
 _INITIALISM_FULL_RE = re.compile(_INITIALISM_PATTERN, re.IGNORECASE)
 
 
@@ -2124,14 +2124,13 @@ def _validated_entity_spans(
     norm_chunk = _norm_ws_fold(chunk)
     if not norm_name or not norm_chunk:
         return []
-    if (
-        _PLAIN_ENTITY_NAME_RE.fullmatch(norm_name)
-        and not _SYMBOL_IN_TEXT_RE.search(norm_chunk)
-        and "." not in norm_chunk.rstrip(".")
-    ):
-        return spans
     if not _chunk_contains_entity_surface(chunk, entity_name):
         return []
+    if (
+        _PLAIN_ENTITY_NAME_RE.fullmatch(norm_name)
+        and _LOSSLESS_TEXT_RE.fullmatch(norm_chunk.rstrip(".;)!]"))
+    ):
+        return spans
     scan_chunk = (
         norm_chunk
         if _INITIALISM_FULL_RE.fullmatch(norm_name)
@@ -2436,7 +2435,37 @@ def _is_followup_continuation(
             colon_pos = m_col.start()
             header = clow[:colon_pos].strip()
             if header not in {"correction", "update", "note"}:
-                return False
+                if for_disclosure:
+                    return False
+                c_rem_raw = chunk.strip()
+                c_rem_low = clow
+                for adv in _DISCOURSE_ADVERBS:
+                    if _starts_with_opener(c_rem_low, (adv,)):
+                        after_low = c_rem_low[len(adv):].lstrip(" ,;:-—–")
+                        if not _strip_sent_punct(after_low):
+                            return False
+                        if _normalize_width_and_fold(c_rem_raw[:len(adv)]) != adv:
+                            return False
+                        c_rem_low = after_low
+                        c_rem_raw = c_rem_raw[len(adv):].lstrip(" ,;:-—–")
+                        break
+                if _starts_with_opener(c_rem_low, _CONDITIONAL_OPENERS) and pos_ok:
+                    for op in _CONDITIONAL_OPENERS:
+                        if _starts_with_opener(c_rem_low, (op,)):
+                            cond_rem = c_rem_low[len(op):].lstrip(" ,;:-—–")
+                            if _strip_sent_punct(cond_rem):
+                                return True
+                            break
+                c_stoks = _raw_token_seq(c_rem_raw)
+                c_s = c_rem_raw.strip()
+                c_oblig = {t for t in c_stoks if t in _FOLLOWUP_OBLIGATION_CUES}
+                return bool(
+                    c_s
+                    and c_s[0].isalpha()
+                    and c_oblig
+                    and c_stoks
+                    and c_stoks[0] in _ELLIPTICAL_FOLLOWUP_STARTS
+                )
             body = clow[colon_pos + 1:].strip()
             if not body or _has_colon_like(body):
                 return False
@@ -2530,12 +2559,28 @@ def _is_followup_continuation(
             name and _contains_anchor(chunk, name) for name in other_entities
         ):
             return False
-        if (
-            _starts_with_opener(rem_low, _BARE_ANAPHOR_OPENERS)
-            and pos_ok
-            and _followup_has_signal(rem_low, extra_cues, exact_cues=for_disclosure)
-        ):
-            return True
+        if _starts_with_opener(rem_low, _BARE_ANAPHOR_OPENERS) and pos_ok:
+            if _followup_has_signal(rem_low, extra_cues, exact_cues=for_disclosure):
+                return True
+            if not for_disclosure:
+                has_cue = any(
+                    t in _FOLLOWUP_SIGNAL_WORDS
+                    or any(_cue_prefix_match(t, c) for c in extra_cues)
+                    for t in stoks
+                )
+                has_neg = any(t in _FOLLOWUP_NEGATIONS for t in stoks)
+                has_non_neg_stop = any(
+                    t in (_FAST_STOP_WORDS - _FOLLOWUP_NEGATIONS) for t in stoks
+                )
+                has_dep_oblig = (
+                    (bool(set(stoks) & _DEPENDENCY_MODIFIERS) or "$" in rem_raw)
+                    and (
+                        bool(oblig_hits)
+                        or any(t in _ELLIPTICAL_FOLLOWUP_STARTS for t in stoks)
+                    )
+                )
+                if (has_neg and has_cue) or has_non_neg_stop or has_dep_oblig:
+                    return True
         if _strip_sent_punct(rem_low) in _BARE_FRAGMENT_PHRASES and pos_ok:
             return True
         if (
@@ -4252,7 +4297,7 @@ def _dispatch_part_of(
                 continue
             item_sents = [
                 (sc, sd, _raw_token_seq(sc))
-                for sc, sd in _split_sentences(text_val)
+                for sc, sd in _split_sentences(text_val, protected_names=dotted_entity_names)
                 if sc.strip()
             ]
             item_matched: set[str] = set()
@@ -4266,13 +4311,13 @@ def _dispatch_part_of(
                     continue
                 if not stoks or any(t in _FAST_STOP_WORDS for t in stoks):
                     continue
-                p_spans = _contiguous_entity_spans(stoks, part_name)
+                p_spans = _validated_entity_spans(chunk, stoks, part_name)
                 if not p_spans:
                     continue
                 cand_rows = [
                     (_fold(c["name"]), spans)
                     for c in cross_cands
-                    if (spans := _contiguous_entity_spans(stoks, c["name"]))
+                    if (spans := _validated_entity_spans(chunk, stoks, c["name"]))
                 ]
 
                 def _keep_disjoint(
@@ -4358,10 +4403,10 @@ def _dispatch_part_of(
                 if any(
                     sum(
                         1
-                        for _sc, _sd, st in item_sents
+                        for sc_m, _sd, st in item_sents
                         if (st
-                            and _contiguous_entity_spans(st, part_name)
-                            and _contiguous_entity_spans(st, cand_name_by_fold[cf]))
+                            and _validated_entity_spans(sc_m, st, part_name)
+                            and _validated_entity_spans(sc_m, st, cand_name_by_fold[cf]))
                     ) >= 2
                     for cf in item_matched
                 ):
@@ -5170,7 +5215,7 @@ CONTAINMENT_ANAPHORA: frozenset[str] = frozenset({"it", "itself", "its"})
 
 
 def _offered_predicate_cue_tokens(offered: Sequence[str]) -> frozenset[str]:
-    """Exact normalized tokens (plus singular/base-verb form) for offered predicates."""
+    """Exact normalized tokens (plus validated base-verb forms) for offered predicates."""
     tokens: set[str] = set()
     for pred_name in offered:
         split_text = re.sub(
@@ -5181,15 +5226,25 @@ def _offered_predicate_cue_tokens(offered: Sequence[str]) -> frozenset[str]:
             *_raw_token_seq(_normalize_width_and_fold(split_text)),
             *_raw_token_seq(_normalize_width_and_fold(compact_text)),
         ):
+            if tok in _STOPWORDS:
+                continue
             tokens.add(tok)
             if not tok.isalpha():
                 continue
-            if tok.endswith(("shes", "ches", "xes", "zes", "sses")) and len(tok) > 4:
-                tokens.add(tok[:-2])
-            elif tok.endswith("ies") and len(tok) > 4:
-                tokens.add(tok[:-3] + "y")
-            elif tok.endswith("s") and not tok.endswith("ss") and len(tok) > 3:
-                tokens.add(tok[:-1])
+            stem = ""
+            if tok.endswith(("shes", "ches", "xes", "zes", "sses")) and len(tok) >= 6:
+                stem = tok[:-2]
+            elif (
+                (tok.endswith(("ves", "ces", "ges", "tes", "des", "res")) and len(tok) >= 6)
+                or (
+                    tok.endswith("s")
+                    and not tok.endswith(("ss", "us", "is", "as", "os", "es"))
+                    and len(tok) >= 5
+                )
+            ):
+                stem = tok[:-1]
+            if len(stem) >= 4 and stem not in _STOPWORDS:
+                tokens.add(stem)
     return frozenset(tokens)
 
 
