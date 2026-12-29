@@ -60,6 +60,42 @@ BEGIN
   PERFORM tests.assert(v_rt = 'mcp:read offline_access' AND v_at = 'mcp:read offline_access',
     '17700: both minted token rows carry clamped scope');
 
+  -- 1b. Asymmetric partial overlap without offline_access: locked grant has
+  --     ["read","delete"] while code has `mcp:read mcp:write` (no offline_access).
+  --     True intersection must mint exact `mcp:read` (neither whole-grant
+  --     `mcp:read mcp:delete`, nor unclamped `mcp:read mcp:write`, nor
+  --     unconditional `offline_access`).
+  UPDATE public.agent_grants
+     SET capabilities = '["read","delete"]'::jsonb
+   WHERE agent_id = 'agt_17700_oauth';
+
+  INSERT INTO public.oauth_codes (
+    code_hash, client_id, user_id, org_id, redirect_uri,
+    code_challenge, scope, expires_at
+  ) VALUES (
+    'ch-17700-asym', 'cid-17700', 'usr-17700', 'org-17700',
+    'http://127.0.0.1/cb', 'cc-17700-1b', 'mcp:read mcp:write',
+    now() + interval '10 minutes'
+  );
+  v_res := public.redeem_oauth_code(
+    (SELECT id FROM public.oauth_codes WHERE code_hash = 'ch-17700-asym'),
+    'ch-17700-asym', 'cid-17700', 'usr-17700', 'org-17700',
+    'mcp:read mcp:write', 'red-17700-1b',
+    'rt-17700-asym', 'rth-17700-1b', 'at-17700-asym', 'ath-17700-1b',
+    now(), now() + interval '1 day', now() + interval '1 hour', false
+  );
+  PERFORM tests.assert(v_res->>'status' = 'minted', '17700: asymmetric overlap mints');
+  PERFORM tests.assert(v_res->>'scope' = 'mcp:read',
+    '17700: asymmetric overlap returns true intersection without offline_access');
+  SELECT scope INTO v_rt FROM public.oauth_refresh_tokens WHERE id = 'rt-17700-asym';
+  SELECT scope INTO v_at FROM public.oauth_access_tokens WHERE id = 'at-17700-asym';
+  PERFORM tests.assert(v_rt = 'mcp:read' AND v_at = 'mcp:read',
+    '17700: asymmetric overlap persists true intersection without offline_access');
+
+  UPDATE public.agent_grants
+     SET capabilities = '["read"]'::jsonb
+   WHERE agent_id = 'agt_17700_oauth';
+
   -- 2. Zero overlap: code requests Delete-only, locked grant is Read-only -> burns code, 0 minted tokens.
   INSERT INTO public.oauth_codes (
     code_hash, client_id, user_id, org_id, redirect_uri,

@@ -624,20 +624,22 @@ def test_pg16_concurrent_rotation_and_patch_never_lose_write(pg_control_plane_ds
 
     # ── Case 6: PATCH-first narrowing starts first (uncommitted) while waiting
     #    redeem_oauth_code blocks on shared `_oauth_agent_xact_lock`, PATCH
-    #    commits Read-only, and waiting redeem_oauth_code mints ONLY narrowed
-    #    `mcp:read offline_access` (zero wide `mcp:write` tokens). Also covers
-    #    deliberate re-authorization after Case 5's revocation. ──
+    #    commits `["read","delete"]`, and waiting redeem_oauth_code with
+    #    `mcp:read mcp:write` (no offline_access) mints exact intersection
+    #    `mcp:read` while holding an exclusive `FOR UPDATE` row lock on
+    #    `agent_grants` (verified via `FOR KEY SHARE NOWAIT`). Also verifies
+    #    conditional `offline_access` preservation on a second code. ──
     seed_narrow = _connect()
     try:
         with seed_narrow.cursor() as cur:
             # Deliberate re-authorization reactivates the revoked grant at
-            # consent time before inserting the new code.
+            # consent time before inserting the new codes.
             cur.execute(
                 """
                 UPDATE public.agent_grants
                    SET status = 'active',
                        revoked_at = NULL,
-                       capabilities = '["read","write"]'::jsonb
+                       capabilities = '["read","write","delete"]'::jsonb
                  WHERE agent_id = 'agt_pg16_redeem'
                 """
             )
@@ -648,11 +650,23 @@ def test_pg16_concurrent_rotation_and_patch_never_lose_write(pg_control_plane_ds
                      code_challenge, scope, expires_at)
                 VALUES ('ch-race-narrow', 'cid-pg16-redeem', 'usr-pg16', 'org-pg16',
                         'http://127.0.0.1/cb', 'cc-race-narrow',
-                        'mcp:read mcp:write offline_access', now() + interval '10 minutes')
+                        'mcp:read mcp:write', now() + interval '10 minutes')
                 RETURNING id
                 """
             )
             narrow_code_id = cur.fetchone()[0]
+            cur.execute(
+                """
+                INSERT INTO public.oauth_codes
+                    (code_hash, client_id, user_id, org_id, redirect_uri,
+                     code_challenge, scope, expires_at)
+                VALUES ('ch-race-narrow-off', 'cid-pg16-redeem', 'usr-pg16', 'org-pg16',
+                        'http://127.0.0.1/cb', 'cc-race-narrow-off',
+                        'mcp:read mcp:write offline_access', now() + interval '10 minutes')
+                RETURNING id
+                """
+            )
+            narrow_off_code_id = cur.fetchone()[0]
         seed_narrow.commit()
     finally:
         seed_narrow.close()
@@ -669,12 +683,12 @@ def test_pg16_concurrent_rotation_and_patch_never_lose_write(pg_control_plane_ds
                 cur,
                 agent_id="agt_pg16_redeem",
                 client_id="cid-pg16-redeem",
-                capabilities=["read"],
+                capabilities=["read", "delete"],
                 update_capabilities=True,
                 update_graph_scope=False,
                 update_status=False,
             )
-            assert pn_res["capabilities"] == ["read"]
+            assert pn_res["capabilities"] == ["read", "delete"]
 
         red_n_pid = conn_red_n.get_backend_pid()
 
@@ -685,7 +699,7 @@ def test_pg16_concurrent_rotation_and_patch_never_lose_write(pg_control_plane_ds
                         """
                         SELECT public.redeem_oauth_code(
                             %s, 'ch-race-narrow', 'cid-pg16-redeem', 'usr-pg16', 'org-pg16',
-                            'mcp:read mcp:write offline_access', 'red-race-narrow',
+                            'mcp:read mcp:write', 'red-race-narrow',
                             'rt-narrow-mint', 'rth-nm', 'at-narrow-mint', 'ath-nm',
                             now(), now() + interval '1 day', now() + interval '1 hour', false
                         )
@@ -705,8 +719,10 @@ def test_pg16_concurrent_rotation_and_patch_never_lose_write(pg_control_plane_ds
         _wait_for_advisory_waiter(pg_control_plane_dsn, red_n_pid)
         conn_patch_n.commit()
         assert redeem_holding_lock.wait(timeout=5.0), "redeem_oauth_code did not finish"
-        # Prove `redeem_oauth_code` holds a row-level `FOR UPDATE` lock on
-        # `agent_grants` (not merely the advisory lock) until transaction commit.
+        # Prove `redeem_oauth_code` holds an EXCLUSIVE row-level `FOR UPDATE`
+        # lock on `agent_grants` (not merely the advisory lock or a weaker
+        # `FOR SHARE`/`FOR KEY SHARE`/`FOR NO KEY UPDATE` lock — only
+        # `FOR UPDATE` conflicts with `FOR KEY SHARE NOWAIT`).
         probe_lock = _connect()
         try:
             with (
@@ -715,7 +731,7 @@ def test_pg16_concurrent_rotation_and_patch_never_lose_write(pg_control_plane_ds
             ):
                 pcur.execute(
                     "SELECT agent_id FROM public.agent_grants "
-                    "WHERE agent_id = 'agt_pg16_redeem' FOR UPDATE NOWAIT"
+                    "WHERE agent_id = 'agt_pg16_redeem' FOR KEY SHARE NOWAIT"
                 )
             assert lock_exc.value.pgcode == "55P03"
             probe_lock.rollback()
@@ -726,7 +742,7 @@ def test_pg16_concurrent_rotation_and_patch_never_lose_write(pg_control_plane_ds
         assert not t6.is_alive()
         assert not red_n_err, red_n_err
         assert red_n_out["res"]["status"] == "minted"
-        assert red_n_out["res"]["scope"] == "mcp:read offline_access"
+        assert red_n_out["res"]["scope"] == "mcp:read"
     finally:
         probe_done.set()
         conn_patch_n.close()
@@ -738,11 +754,35 @@ def test_pg16_concurrent_rotation_and_patch_never_lose_write(pg_control_plane_ds
             cur.execute(
                 "SELECT scope FROM public.oauth_refresh_tokens WHERE id = 'rt-narrow-mint'"
             )
-            assert cur.fetchone()[0] == "mcp:read offline_access"
+            assert cur.fetchone()[0] == "mcp:read"
             cur.execute(
                 "SELECT scope FROM public.oauth_access_tokens WHERE id = 'at-narrow-mint'"
             )
+            assert cur.fetchone()[0] == "mcp:read"
+            # Confirm conditional `offline_access` preservation when present on the code.
+            cur.execute(
+                """
+                SELECT public.redeem_oauth_code(
+                    %s, 'ch-race-narrow-off', 'cid-pg16-redeem', 'usr-pg16', 'org-pg16',
+                    'mcp:read mcp:write offline_access', 'red-race-narrow-off',
+                    'rt-narrow-off', 'rth-nmo', 'at-narrow-off', 'ath-nmo',
+                    now(), now() + interval '1 day', now() + interval '1 hour', false
+                )
+                """,
+                (narrow_off_code_id,),
+            )
+            off_res = cur.fetchone()[0]
+            assert off_res["status"] == "minted"
+            assert off_res["scope"] == "mcp:read offline_access"
+            cur.execute(
+                "SELECT scope FROM public.oauth_refresh_tokens WHERE id = 'rt-narrow-off'"
+            )
             assert cur.fetchone()[0] == "mcp:read offline_access"
+            cur.execute(
+                "SELECT scope FROM public.oauth_access_tokens WHERE id = 'at-narrow-off'"
+            )
+            assert cur.fetchone()[0] == "mcp:read offline_access"
+        verify_narrow.commit()
     finally:
         verify_narrow.close()
 

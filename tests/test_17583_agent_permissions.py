@@ -4044,25 +4044,41 @@ def test_oauth_patch_partial_token_failure_rolls_back_grant_and_access_token(
     monkeypatch.setattr(ha, "_async_audit", capture_audit)
 
     real_query = cp.query
-    refresh_patches = 0
+    staged_refresh_updates: dict[str, str] = {}
 
     # Lock/write order inside patch_connected_agent_grant updates
     # oauth_refresh_tokens BEFORE oauth_access_tokens (and before persisting
-    # agent_grants); confirming refresh_patches >= 2 before the access-token
-    # fault proves earlier staged refresh writes actually ran and rolled back.
+    # agent_grants); verifying >= 2 distinct refresh IDs received narrowed
+    # staged scopes before the access-token fault proves staged writes ran and
+    # were rolled back cleanly.
     def fail_access_patch(table, *args, **kwargs):
-        nonlocal refresh_patches
         if table == "oauth_access_tokens" and kwargs.get("method") == "PATCH":
             raise RuntimeError("injected access-token PATCH outage")
         res = real_query(table, *args, **kwargs)
         if table == "oauth_refresh_tokens" and kwargs.get("method") == "PATCH":
-            refresh_patches += 1
+            row_id = next(
+                (v for col, op, v in (kwargs.get("filters") or [])
+                 if col == "id" and op == "eq"),
+                None,
+            )
+            if row_id is not None:
+                tx = getattr(cp._tx_local, "tx", None)
+                staged_row = next(
+                    (r for r in (tx or {}).get("tables", {}).get(
+                        "oauth_refresh_tokens", [])
+                     if r.get("id") == row_id),
+                    None,
+                )
+                if staged_row is not None:
+                    staged_refresh_updates[row_id] = staged_row["scope"]
         return res
 
     cp.query = fail_access_patch
     with pytest.raises(RuntimeError, match="injected access-token PATCH outage"):
         api_tc.patch(f"/v1/me/agents/{aid}", json={"capabilities": ["read"]})
-    assert refresh_patches >= 2
+    assert len(staged_refresh_updates) >= 2
+    assert all(sc == "mcp:read offline_access"
+               for sc in staged_refresh_updates.values())
     assert audited == []
 
     cp.query = real_query
@@ -5292,8 +5308,46 @@ def test_oauth_code_redemption_after_grant_revoke_burns_code_and_mints_no_tokens
     assert cp.tables["oauth_refresh_tokens"][0]["scope"] == "mcp:read offline_access"
     assert cp.tables["oauth_access_tokens"][0]["scope"] == "mcp:read offline_access"
 
+    # Asymmetric partial overlap without offline_access: code requests
+    # `mcp:read mcp:write` (no offline_access) while locked grant has
+    # `["read", "delete"]` -> true intersection mints exact `mcp:read`
+    # (neither whole-grant `mcp:read mcp:delete`, nor unclamped code, nor
+    # unconditional `offline_access`).
+    verifier2b, challenge2b = _pkce()
+    code2b, _ = oauth.issue_auth_code(
+        cp,
+        client_id=CLIENT_ID,
+        user_id=ADMIN_A,
+        redirect_uri=REDIRECT,
+        code_challenge=challenge2b,
+        state="st-asym",
+        scope="mcp:read mcp:write",
+        base=TEST_BASE,
+        resource=None,
+    )
+    for row in cp.tables["agent_grants"]:
+        if row["agent_id"] == aid:
+            row["capabilities"] = ["read", "delete"]
+    minted_asym = oauth.exchange_auth_code(
+        cp,
+        {
+            "grant_type": "authorization_code",
+            "code": code2b,
+            "client_id": CLIENT_ID,
+            "redirect_uri": REDIRECT,
+            "code_verifier": verifier2b,
+        },
+        base=TEST_BASE,
+    )
+    assert minted_asym["scope"] == "mcp:read"
+    assert len(cp.tables["oauth_refresh_tokens"]) == 2
+    assert len(cp.tables["oauth_access_tokens"]) == 2
+    assert cp.tables["oauth_refresh_tokens"][-1]["scope"] == "mcp:read"
+    assert cp.tables["oauth_access_tokens"][-1]["scope"] == "mcp:read"
+
     # Zero-overlap narrowing: code authorized Delete-only, locked grant narrowed
-    # to Read-only -> exchange burns the code and mints zero additional tokens.
+    # to Read-only -> RPC returns {"status": "burned"}, exchange refuses 400,
+    # and zero additional token rows are minted.
     verifier3, challenge3 = _pkce()
     code3, _ = oauth.issue_auth_code(
         cp,
@@ -5309,19 +5363,33 @@ def test_oauth_code_redemption_after_grant_revoke_burns_code_and_mints_no_tokens
     for row in cp.tables["agent_grants"]:
         if row["agent_id"] == aid:
             row["capabilities"] = ["read"]
-    with pytest.raises(oauth.OAuthError) as exc3:
-        oauth.exchange_auth_code(
-            cp,
-            {
-                "grant_type": "authorization_code",
-                "code": code3,
-                "client_id": CLIENT_ID,
-                "redirect_uri": REDIRECT,
-                "code_verifier": verifier3,
-            },
-            base=TEST_BASE,
-        )
+    disjoint_rpc_results: list[object] = []
+    real_rpc_value = cp.rpc_value
+
+    def spy_rpc_value(fn, body=None, **kwargs):
+        out = real_rpc_value(fn, body, **kwargs)
+        if fn == "redeem_oauth_code":
+            disjoint_rpc_results.append(out)
+        return out
+
+    cp.rpc_value = spy_rpc_value
+    try:
+        with pytest.raises(oauth.OAuthError) as exc3:
+            oauth.exchange_auth_code(
+                cp,
+                {
+                    "grant_type": "authorization_code",
+                    "code": code3,
+                    "client_id": CLIENT_ID,
+                    "redirect_uri": REDIRECT,
+                    "code_verifier": verifier3,
+                },
+                base=TEST_BASE,
+            )
+    finally:
+        cp.rpc_value = real_rpc_value
+    assert disjoint_rpc_results == [{"status": "burned"}]
     assert exc3.value.status == 400
-    assert len(cp.tables["oauth_refresh_tokens"]) == 1
-    assert len(cp.tables["oauth_access_tokens"]) == 1
+    assert len(cp.tables["oauth_refresh_tokens"]) == 2
+    assert len(cp.tables["oauth_access_tokens"]) == 2
     assert cp.tables["oauth_codes"][-1]["redemption_state"] == "burned"
