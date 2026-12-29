@@ -465,6 +465,8 @@ class MeterReading:
     #: org-wide gauge).
     per_graph_mb: Mapping[str, float] | None = None
     period_end: str | None = None
+    period_start: str | None = None
+    period_label: str | None = None
 
 
 @dataclass(frozen=True)
@@ -1206,6 +1208,8 @@ def _extraction_tokens(org_id: str, *, lifetime=False, check_drops=False):
     return MeterReading(
         used=float(total), period_end=usage.get("period_end"),
         note="tokens in + out, as reported by the extraction provider",
+        period_start=usage.get("period_start"),
+        period_label=usage.get("period"),
     )
 
 

@@ -2077,12 +2077,27 @@ def _record_capture_usage_locked(org_id: str, period: MeteringPeriod,
             from tortoise.supabase_control import (  # noqa: I001
                 get_control_plane, metering_increment_capture_cost,
             )
-            metering_increment_capture_cost(get_control_plane(), org_id,
-                                            period.start_iso, period.end_iso,
-                                            calls=calls,
-                                            tokens_in=tokens_in,
-                                            tokens_out=tokens_out,
-                                            cost_usd=cost_usd)
+            from uuid import uuid4
+
+            from tortoise.credit_ledger import paid_allowance, paid_cap_armed
+
+            cp = get_control_plane()
+            included = paid_allowance(org_id) if paid_cap_armed() else None
+            if included is not None:
+                # One id per provider attempt (including a real re-extraction).
+                # A transport retry reuses the same RPC body.
+                cp.rpc("credit_meter_capture", {
+                    "p_org": org_id, "p_period": period.start_iso,
+                    "p_end": period.end_iso, "p_calls": calls,
+                    "p_input": tokens_in, "p_output": tokens_out,
+                    "p_cost": cost_usd, "p_included": included,
+                    "p_attempt": str(uuid4()),
+                })
+            else:
+                metering_increment_capture_cost(cp, org_id,
+                                                period.start_iso, period.end_iso,
+                                                calls=calls, tokens_in=tokens_in,
+                                                tokens_out=tokens_out, cost_usd=cost_usd)
             return {"period": period.label,
                     "period_start": period.start_iso,
                     "period_end": period.end_iso,

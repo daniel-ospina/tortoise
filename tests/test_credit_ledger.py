@@ -1,0 +1,276 @@
+"""Capacity wallet #14245. All Stripe and control-plane I/O is fake."""
+
+from concurrent.futures import ThreadPoolExecutor
+from unittest.mock import Mock
+from uuid import uuid4
+
+import pytest
+
+from tools.grant_credit import main
+from tortoise import billing, metering, quota
+from tortoise import credit_ledger as credit
+from tortoise import supabase_control as sb
+
+
+@pytest.fixture
+def wallet(monkeypatch):
+    ledger = credit.MemoryLedger()
+    ledger.control = Mock()
+    monkeypatch.setattr(credit.Ledger, "hosted", lambda: ledger)
+    return ledger
+
+
+def test_precision_and_five_states():
+    assert [credit.token_cost(n) for n in (0, 1, 2, 1_000_000)] == [0, 1, 3, 1_500_000]
+    for balance, cap, spent, included, state, stop in [
+        (0, None, 0, True, "A_included", 0),
+        (6, None, 4, False, "B_balance", 6),
+        (0, 10, 1, False, "C_overdraft", 4),
+        (30, 10, 10, False, "D_cap", 10),
+        (0, 0, 0, False, "D_cap", 0),
+        (-4, 10, 7, False, "E_exhausted", 0),
+        (-1, None, 0, False, "E_exhausted", 0),
+    ]:
+        v = credit.evaluate(balance=balance, spent=spent, cap=cap, allowance=10, included=included)
+        assert (v.state, v.hard_stop_microusd) == (state, stop)
+
+
+def test_atomic_fungible_balance(wallet):
+    org = str(uuid4())
+    wallet.post(org, "comped_internal", 12, "grant", "test")
+    with pytest.raises(ValueError):
+        wallet.post(org, "comped_internal", 13, "grant", "test")
+
+    def debit(n):
+        return wallet.post(
+            org,
+            "overage_debit",
+            -3,
+            str(n),
+            "test",
+            period="window",
+            dimension=credit.DIMENSIONS[n % 3],
+        )
+
+    with ThreadPoolExecutor(8) as pool:
+        results = list(pool.map(debit, range(16)))
+    assert sum(results) == 4
+    assert debit(results.index(True))
+    assert wallet.summary(org, "next") == dict(balance=0, spent=0, cap=None)
+
+
+def test_operator_and_gate(monkeypatch, wallet):
+    org = str(uuid4())
+    args = [
+        "--org-id",
+        org,
+        "--amount-usd",
+        "1.50",
+        "--idempotency-key",
+        "test",
+        "--reason",
+        "test",
+    ]
+    main(args)
+    assert not wallet.entries
+    monkeypatch.setattr(sb, "is_supabase_enabled", lambda: True)
+    monkeypatch.setattr(
+        quota,
+        "resolve_org_limits",
+        lambda _: dict(tier="solo", _extraction_token_allowance=2500000),
+    )
+    monkeypatch.setattr(
+        metering,
+        "get_capture_usage",
+        lambda _: dict(measured=True, period_start="window", capture_tokens_total=2500000),
+    )
+    monkeypatch.delenv("TORTOISE_ARM_PAID_EXTRACTION_CAP", raising=False)
+    assert not credit.check_paid_capture(org)
+    monkeypatch.setenv("TORTOISE_ARM_PAID_EXTRACTION_CAP", "1")
+    assert credit.check_paid_capture(org)
+    main([*args, "--apply"])
+    main([*args, "--apply"])
+    assert not credit.check_paid_capture(org)
+    assert wallet.post(
+        org,
+        "overage_debit",
+        -credit.token_cost(1_000_000),
+        "use",
+        "test",
+        period="window",
+        dimension=credit.INGEST,
+    )
+    assert credit.check_paid_capture(org)
+    monkeypatch.setattr(quota, "resolve_org_limits", lambda _: dict(tier="free"))
+    assert not credit.check_paid_capture(org)
+
+
+def test_subscription_gross_credit_and_isolation(monkeypatch, wallet):
+    org = str(uuid4())
+    price = str(uuid4())
+    monkeypatch.setenv("STRIPE_OVERAGE_MONTHLY_PRICE_ID", price)
+    monkeypatch.setattr(sb, "org_id_for_stripe_customer", lambda *_: org)
+    meta = dict(funding="stripe_overage_sub", org_id=org)
+    line = dict(subtotal=1200, pricing={"price_details": {"price": price}})
+    data = dict(
+        id="invoice",
+        customer="customer",
+        status="paid",
+        currency="usd",
+        amount_paid=0,
+        billing_reason="subscription_cycle",
+        lines={"data": [line]},
+        parent={"subscription_details": {"metadata": meta}},
+    )
+    for _ in range(2):
+        assert billing._apply_credit_event(dict(type="invoice.paid", data={"object": data}))
+    assert wallet.summary(org, "next")["balance"] == 12_000_000
+    assert billing._apply_credit_event(dict(type="invoice.payment_failed", data={"object": data}))
+    sub = dict(status="active", metadata=meta)
+    assert billing._select_current_subscription([sub]) is None
+    assert billing._apply_credit_event(
+        dict(type="customer.subscription.deleted", data={"object": sub})
+    )
+    data["lines"]["data"] = []
+    with pytest.raises(billing.BillingError):
+        billing._apply_credit_event(dict(type="invoice.paid", data={"object": data}))
+
+
+def test_topup_paid_once(monkeypatch, wallet):
+    org = str(uuid4())
+    price = str(uuid4())
+    monkeypatch.setenv("STRIPE_CREDIT_TOPUP_PRICE_ID", price)
+    monkeypatch.setattr(sb, "org_id_for_stripe_customer", lambda *_: org)
+    data = dict(
+        metadata=dict(funding="stripe_topup", funding_price=price, org_id=org),
+        customer="customer",
+        currency="usd",
+        id="session",
+        amount_subtotal=500,
+        mode="payment",
+        payment_status="unpaid",
+        client_reference_id=org,
+    )
+    event = dict(type="checkout.session.completed", data={"object": data})
+    assert billing._apply_credit_event(event)
+    assert not wallet.entries
+    data["payment_status"] = "paid"
+    assert billing._apply_credit_event(event)
+    event["type"] = "checkout.session.async_payment_succeeded"
+    assert billing._apply_credit_event(event)
+    assert wallet.summary(org, "next")["balance"] == 5_000_000
+    data["client_reference_id"] = str(uuid4())
+    with pytest.raises(billing.BillingError):
+        billing._apply_credit_event(event)
+
+
+def test_checkout_defaults_to_once(monkeypatch, wallet):
+    org = str(uuid4())
+    client = Mock()
+    monkeypatch.setattr(billing, "StripeClient", lambda: client)
+    monkeypatch.setattr(sb, "owner_user_id", lambda *_: "owner")
+    monkeypatch.setattr(credit, "paid_allowance", lambda _: 1)
+    monkeypatch.setattr(
+        billing, "org_billing_identity", lambda *_: dict(stripe_customer_id="customer")
+    )
+    kwargs = dict(success_url="success", cancel_url="cancel", request_id="request")
+    monkeypatch.delenv("STRIPE_CREDIT_TOPUP_PRICE_ID", raising=False)
+    with pytest.raises(billing.BillingConfigError):
+        billing._create_credit_checkout(org, "owner", **kwargs)
+    monkeypatch.setenv("STRIPE_CREDIT_TOPUP_PRICE_ID", str(uuid4()))
+    monkeypatch.setenv("STRIPE_OVERAGE_MONTHLY_PRICE_ID", str(uuid4()))
+    with pytest.raises(billing.BillingError):
+        billing._create_credit_checkout(org, "member", **kwargs)
+    client._request.return_value = dict(url="checkout", data=[])
+    for settings, expected in [({}, "payment"), ({"monthly": True}, "subscription")]:
+        assert billing._create_credit_checkout(org, "owner", **settings, **kwargs) == "checkout"
+        assert client._request.call_args.kwargs["params"]["mode"] == expected
+    client._request.return_value = dict(data=[dict(metadata=dict(funding="stripe_overage_sub"))])
+    with pytest.raises(billing.BillingError):
+        billing._create_credit_checkout(org, "owner", monthly=True, **kwargs)
+
+
+def test_subscription_pagination_and_recover_open_checkout(monkeypatch, wallet):
+    client = billing.StripeClient(secret_key="unused")
+    meta = dict(funding="stripe_overage_sub")
+    fetch = Mock(
+        side_effect=[
+            dict(data=[dict(id="funding", metadata=meta)], has_more=True),
+            dict(data=[dict(id="plan")], has_more=False),
+        ]
+    )
+    monkeypatch.setattr(client, "_request", fetch)
+    assert client.list_subscriptions("customer") == [{"id": "plan"}]
+    assert fetch.call_args.kwargs["params"]["starting_after"] == "funding"
+
+    org = str(uuid4())
+    price = str(uuid4())
+    monkeypatch.setenv("STRIPE_OVERAGE_MONTHLY_PRICE_ID", price)
+    monkeypatch.setattr(billing, "StripeClient", lambda: client)
+    monkeypatch.setattr(sb, "owner_user_id", lambda *_: "owner")
+    monkeypatch.setattr(credit, "paid_allowance", lambda _: 1)
+    monkeypatch.setattr(
+        billing, "org_billing_identity", lambda *_: dict(stripe_customer_id="customer")
+    )
+    meta.update(request="retry", funding_price=price, org_id=org, quantity="1")
+    fetch.side_effect = [
+        dict(data=[dict(id="base")], has_more=True),
+        dict(data=[]),
+        dict(data=[dict(id="other")], has_more=True),
+        dict(data=[dict(metadata=meta, url="open")]),
+    ]
+    assert (
+        billing._create_credit_checkout(
+            org,
+            "owner",
+            monthly=True,
+            request_id="retry",
+            success_url="success",
+            cancel_url="cancel",
+        )
+        == "open"
+    )
+
+
+def test_pause_is_deferred():
+    from tortoise.__main__ import _deferral_reason
+    from tortoise.sdk import _capture_filing_block
+
+    assert _deferral_reason({"extraction_mode": "credit-paused"}) == "credit-paused"
+    assert (
+        _capture_filing_block(None, "session", [], {"mode": "credit-paused"})["verdict"]
+        == "not_applicable"
+    )
+
+
+def test_paid_meter_uses_single_rpc(monkeypatch):
+    org = str(uuid4())
+    cp = Mock()
+    monkeypatch.setenv("TORTOISE_ARM_PAID_EXTRACTION_CAP", "1")
+    monkeypatch.setattr(metering, "_supabase_mode", lambda: True)
+    monkeypatch.setattr(sb, "get_control_plane", lambda: cp)
+    monkeypatch.setattr(credit, "paid_allowance", lambda _: 2500000)
+    period = metering._calendar_month_period()
+    metering._record_capture_usage_locked(
+        org, period, "", calls=1, cost_usd=0, tokens_in=1, tokens_out=2, pending=[]
+    )
+    cp.rpc.assert_called_once()
+    name, args = cp.rpc.call_args.args
+    assert name == "credit_meter_capture"
+    assert args["p_input"] + args["p_output"] == 3
+    assert args["p_period"] == period.start_iso
+    assert args["p_included"] == 2500000
+
+
+def test_paid_document_can_cross_allowance(monkeypatch, wallet):
+    from tortoise import document_budget
+    from tortoise.allowance_gate import MeterReading
+
+    org = str(uuid4())
+    monkeypatch.setenv("TORTOISE_ARM_PAID_EXTRACTION_CAP", "1")
+    monkeypatch.setattr(sb, "is_supabase_enabled", lambda: True)
+    reading = MeterReading(used=2499999, period_start="window")
+    monkeypatch.setattr(document_budget, "_extraction_tokens", lambda _: reading)
+    limits = dict(tier="solo", _extraction_token_allowance=2500000)
+    wallet.post(org, "comped_internal", 1500, "grant", "test")
+    assert document_budget.remaining_document_tokens(org, limits) == 1001

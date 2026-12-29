@@ -851,6 +851,7 @@ const suites = [
   // against concurrently narrowed agent_grants (and burning on zero overlap).
   // NOTE: this list is EXPLICIT, not a glob.
   '20261229050000_redeem_oauth_code_grant_clamp.sql',  // #17700
+  '20261229070000_org_credit_ledger.sql',  // #14245
   // #4492 — the Postgres storage footprint + per-org analytics row growth,
   // driven against the REAL SQL functions. NOTE: this list is EXPLICIT, not a
   // glob — a suite file that is not named here never runs, and "the suite

@@ -8929,3 +8929,23 @@ def test_the_filing_failure_arm_has_the_same_shape_as_the_success_arm(sdk):
     for key in ("verdict", "points", "operators", "objects", "subjects",
                 "sources", "edges", "reason", "measured"):
         assert key in captured and key in replay
+
+
+def test_credit_pause_stores_turns_and_retries(consent_client, monkeypatch):
+    from tortoise import credit_ledger
+    _opt_in()
+    monkeypatch.setenv("TORTOISE_ARM_PAID_EXTRACTION_CAP", "1")
+    monkeypatch.setattr(credit_ledger, "check_paid_capture", lambda _: True)
+    body = {"conversation": _CONV, "session_id": "credit-pause", "harness": "claude"}
+    response = consent_client.post("/v1/sessions", json=body)
+    assert response.status_code == 200, response.text
+    assert response.json()["extraction_mode"] == "credit-paused"
+    assert _session_count() == 1
+    monkeypatch.setattr(credit_ledger, "check_paid_capture", lambda _: False)
+    with monkeypatch.context() as patch:
+        patch.setenv("TORTOISE_SESSION_EXTRACTOR", "m2")
+        replay = consent_client.post("/v1/sessions", json=body)
+        assert replay.json()["extraction_mode"] == "m2-retry-deferred"
+    response = consent_client.post("/v1/sessions", json=body)
+    assert response.status_code == 200, response.text
+    assert response.json()["extraction_mode"].startswith("llm")

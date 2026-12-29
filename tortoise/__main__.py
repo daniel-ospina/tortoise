@@ -14026,8 +14026,8 @@ def _deferral_reason(body) -> str | None:
     if _CAPTURE_KEYLESS_UPGRADE_REFUSED_WARNING in _warns:
         return "upgrade refused: no provider key"
     _mode = body.get("extraction_mode")
-    if _mode in (_CAPTURE_NO_PROVIDER_MODE, _CAPTURE_EXTRACTION_DISABLED_MODE,
-                 SESSION_DEFERRED_LANE):
+    if _mode in ("credit-paused", "m2-retry-deferred", _CAPTURE_NO_PROVIDER_MODE,
+                 _CAPTURE_EXTRACTION_DISABLED_MODE, SESSION_DEFERRED_LANE):
         return _mode
     return _degraded_extraction(body)
 
@@ -15365,6 +15365,12 @@ def _cmd_sessions_import(args) -> int:
             _why = ("extraction deferred because graph storage is over its "
                     "hard stop")
             _remedy = "re-run this import once graph storage is available."
+        elif _capture_mode == "m2-retry-deferred":
+            _why = _capture_mode
+            _remedy = ""
+        elif _capture_mode == "credit-paused":
+            _why = _capture_mode
+            _remedy = "Add capacity"
         elif _setting_off and _keyless:
             _why = ("no LLM provider key, and extraction into memory is "
                     "turned OFF for this team (capture_extract)")
