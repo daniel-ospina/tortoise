@@ -876,7 +876,9 @@ _COMPARISON = (
     r"at (?:least|most))\b)"
 )
 _READING_PREDICATE = re.compile(
-    r"\b(?:hit|reached|measured|exceeded|averaged|totaled|(?:rose|fell|dropped|grew) to)"
+    r"\b(?:hit|reached|measured|exceeded|averaged|totaled|(?:rose|fell|dropped|grew) to|"
+    r"(?:peaked|came in|measured|landed|settled|spiked|clocked|closed|averaged|stood|"
+    r"sat|ran|dropped|rose|fell|capped|held|topped out|bottomed out) at\b)"
     rf"\s*(?:{_COMPARISON}\s*)?{_QUANTITY}\s*{_READING_UNIT}(?=\s|$)"
 )
 _INDICATOR_READING = re.compile(
@@ -886,7 +888,9 @@ _INDICATOR_READING = re.compile(
 _TRAILING_DURATION = re.compile(rf"(?<!\w){_QUANTITY}\s*{_DURATION_UNIT}$")
 _THRESHOLD = re.compile(rf"{_COMPARISON}\s*{_QUANTITY}\s*{_READING_UNIT}$")
 _OBSERVATION_PREFIX = re.compile(
-    r"\b(?:observed|measured|recorded|reported|saw|see|noted|found|logged|showed)(?: at)? $"
+    r"\b(?:observed|measured|recorded|reported|saw|see|noted|found|logged|showed|"
+    r"detected|noticed|spotted|witnessed|experienced)\b"
+    r"(?: at)?(?: that)?(?: (?:the following|an?|the))?(?: ?[:,\-] ?| )$"
 )
 _DEFINITION_SUFFIX = re.compile(r" as (?:\w+ )*(?:metric|indicator|kpi)\b")
 _WINDOW_QUALIFIER = re.compile(
