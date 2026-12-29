@@ -349,7 +349,8 @@ def test_armed_ledger_owns_paid_overage_from_resolved_limits(monkeypatch, wallet
 
 
 def test_website_seed_keeps_the_armed_ledger_allowance(monkeypatch, wallet):
-    from tortoise import document_budget, supabase_control as cp
+    from tortoise import document_budget
+    from tortoise import supabase_control as cp
     from tortoise import website_seed_routes as seed
 
     org = str(uuid4())
