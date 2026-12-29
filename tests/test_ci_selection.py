@@ -18807,36 +18807,53 @@ def _github_env_updates(path: Path) -> dict[str, str]:
     return updates
 
 
-def _trace_invokes_uv(line: str) -> bool:
-    command = re.sub(r"^_+XTRACE__ ", "", line)
-    args = shlex.split(command)
-    while args and (re.match(r"^\w+=", args[0]) or args[0] in {"builtin", "exec"}):
-        args.pop(0)
-    if args and args[0] == "command":
-        args.pop(0)
-        while args and args[0].startswith("-"):
-            if "v" in args[0].lower():
-                return False
-            args.pop(0)
-    if not args:
-        return False
-    executable = Path(args[0]).name
-    if executable == "env":
-        for option, value in itertools.pairwise(args[1:]):
-            if option in {"-S", "--split-string"} and _trace_invokes_uv(value):
-                return True
-        return any(Path(arg).name == "uv" for arg in args[1:])
-    # A new shell does not inherit the parent's xtrace or command-not-found hook.
-    if executable in {"sh", "bash", "dash"}:
-        for option, payload in itertools.pairwise(args[1:]):
-            if not option.startswith("-"):
+def _assert_missing_uv_trace(lines: list[str]) -> None:
+    assert (lines and lines[0] == "__XTRACE__ : __XTRACE_START__"
+            and "__XTRACE__ : __XTRACE_END__" in lines), "Incomplete trace"
+    # Child interpreters can run untraced commands. Reject them regardless of payload.
+    forbidden = {"uv", "sh", "bash", "dash", "zsh", "ksh", "eval", "python",
+                 "python3", "perl", "ruby", "node"}
+    for line in lines[1:]:
+        args = shlex.split(re.sub(r"^_+XTRACE__ ", "", line))
+        while args and (re.match(r"^\w+=", args[0]) or args[0] in {"builtin", "exec", "command"}):
+            wrapper = args.pop(0)
+            if wrapper == "command" and args and args[0] in {"-v", "-V", "-pv", "-vp", "-pV", "-Vp"}:
+                args = []
                 break
-            if "c" in option:
-                return _trace_invokes_uv(payload)
-    return executable == "uv"
+            while wrapper in {"command", "exec"} and args and args[0].startswith("-"):
+                args.pop(0)
+        if not args:
+            continue
+        if Path(args[0]).name == "env":
+            # Include split-string invocations such as env -S 'uv cache prune'.
+            assert not any(Path(word).name in forbidden for arg in args[1:]
+                           for word in shlex.split(arg.removeprefix("--split-string=").removeprefix("-S"))), (
+                f"Missing uv: {line}"
+            )
+        assert Path(args[0]).name not in forbidden, f"Missing uv: {line}"
+
+
+def _cache_step_enabled(condition, event_name: str) -> bool:
+    if condition is None or isinstance(condition, bool):
+        return condition is not False
+    condition = str(condition).strip()
+    if condition.startswith("${{") and condition.endswith("}}"):
+        condition = condition[3:-2].strip()
+    if condition in {"", "true", "success()", "always()", "!cancelled()", "always() && !cancelled()"}:
+        return True
+    if condition == "false":
+        return False
+    event = re.fullmatch(r"github\.event_name\s*==\s*'(push|pull_request)'", condition)
+    assert event, f"Unsupported condition: {condition}"
+    return event[1] == event_name
 
 
 def _check_fast_shard_cache(wf: dict, tmp_path: Path) -> None:
+    for event_name in ("push", "pull_request"):
+        _run_fast_shard_cache(wf, tmp_path / event_name, event_name)
+
+
+def _run_fast_shard_cache(wf: dict, tmp_path: Path, event_name: str) -> None:
     """Run the cache steps and their consumers with a non-installing toolchain."""
     stub_bin = tmp_path / "bin"
     stub_bin.mkdir(parents=True)
@@ -18891,15 +18908,13 @@ with open({str(log)!r}, "a") as calls:
     job = wf["jobs"]["test"]
     expressions = {
         "matrix.files": "test_smoke", "matrix.half": "a", "matrix.watchdog_minutes": "5",
-        "github.event_name": "push", "github.workspace": str(tmp_path),
+        "github.event_name": event_name, "github.workspace": str(tmp_path),
+        "steps.pip-cache.outputs.cache-hit": "false", "steps.uv-cache.outputs.cache-hit": "false",
         "needs.changes.outputs.full": "false",
     }
 
     def run_step(index: int, step: dict, carried: dict, *, tracing=False) -> dict:
-        condition = str(step.get("if", "")).strip()
-        if condition.startswith("${{") and condition.endswith("}}"):
-            condition = condition[3:-2].strip()
-        if condition not in {"", "success()", "always()", "!cancelled()", "always() && !cancelled()"}:
+        if not _cache_step_enabled(step.get("if"), event_name):
             return {}
 
         def setting(key):
@@ -18923,6 +18938,8 @@ with open({str(log)!r}, "a") as calls:
             assert key in expressions, f"Unsupported expression: {key}"
             return expressions[key]
 
+        effective = {key: re.sub(r"\$\{\{(.*?)\}\}", expand, value, flags=re.S)
+                     for key, value in effective.items()}
         step_info.write_text(json.dumps({"step_idx": index, "step_name": step.get("name")}))
         script = re.sub(r"\$\{\{(.*?)\}\}", expand, step["run"], flags=re.S)
         script = re.sub(r"""(?<![^\s'"])[^\s"'=]*/uv(?=['"]?\s+['"]?(?:sync|cache|-))""", "uv", script)
@@ -18948,8 +18965,8 @@ with open({str(log)!r}, "a") as calls:
         }
         with tempfile.TemporaryFile(mode="w+") as trace:
             if tracing:
-                environment["BASH_XTRACEFD"] = str(trace.fileno())
-                prelude += "PS4='__XTRACE__ '\nset -x\n"
+                prelude += f"exec 9>&{trace.fileno()}\nBASH_XTRACEFD=9\nPS4='__XTRACE__ '\nset -x\n"
+                script = f": __XTRACE_START__\n{script}\nstatus=$?\n: __XTRACE_END__\nexit \"$status\""
             result = subprocess.run(
                 ["/bin/bash", *flags, "-c", prelude + script],
                 cwd=step_cwd, capture_output=True, text=True, timeout=10,
@@ -18958,7 +18975,7 @@ with open({str(log)!r}, "a") as calls:
             assert result.returncode == 0, (index, step.get("name"), result.returncode, result.stderr)
             if tracing:
                 trace.seek(0)
-                assert not any(_trace_invokes_uv(line) for line in trace), "Missing uv invoked"
+                _assert_missing_uv_trace(trace.read().splitlines())
         assert not path_file.read_text(), "Unsupported GITHUB_PATH write"
         return _github_env_updates(env_file)
 
@@ -19044,7 +19061,7 @@ def _assert_frozen_uv_sync(args: list[str]) -> dict[str, str]:
 def _assert_fast_shard_cache(calls: list[dict], starts: dict[str, int]) -> int:
     syncs = [c for c in calls if _uv_subcommand(c["argv"])[:1] == ["sync"]]
     prunes = [c for c in calls if _uv_subcommand(c["argv"])[:2] == ["cache", "prune"]]
-    assert len(prunes) == 1, prunes
+    assert len(prunes) == 1, f"Expected one prune, got {prunes}"
     prune = prunes[0]
     assert syncs and starts.keys() == {"collected", "tested"}, "Expected a sync, manifest collection and pytest"
     assert all(c["step_idx"] < prune["step_idx"] for c in syncs), "Prune after every sync"
@@ -19113,7 +19130,20 @@ def test_fast_shards_reclaim_uv_cache_before_pytest(tmp_path):
     ("/bin/sh -c 'uv cache prune'", "Missing uv"),
     ("/bin/bash -c 'uv cache prune'", "Missing uv"),
     ("env -S 'uv cache prune'", "Missing uv"),
+    ("conditional-cache", "Cache or config mismatch"),
+    ("push-cache", "Cache or config mismatch"),
+    ("pr-cache", "Cache or config mismatch"),
+    ("unknown-condition", "Unsupported condition"),
+    ("false-condition", None),
+    ("push-prune", "Expected one prune"),
+    ("env-root", "Cache or config mismatch"),
+    ("unknown-env", "Unsupported expression"),
+    ("/bin/sh -c 'echo attempt; uv cache prune'", "Missing uv"),
+    ("python3 -c 'pass'", "Missing uv"),
+    *[(f"{disable}; /bin/sh -c 'uv cache prune'", "Incomplete trace")
+      for disable in ("set +x", "unset BASH_XTRACEFD", "BASH_XTRACEFD=2", "exec 9>/dev/null")],
     ("github-path", "GITHUB_PATH"),
+    ("conditional-path", "GITHUB_PATH"),
     ("UV_LOCK_TIMEOUT=11", None),
     ("step-wins", None),
 ])
@@ -19140,9 +19170,28 @@ def test_fast_shard_cache_step_execution(tmp_path, mutation, error):
         prune["run"] = "false | true\n" + prune["run"]
     elif mutation == "cwd":
         prune["working-directory"] = "tools"
-    elif error == "Missing uv":
+    elif mutation == "push-prune":
+        prune["run"] = 'if [[ "${{ github.event_name }}" == push ]]; then ' + prune["run"] + "; fi"
+    elif mutation == "env-root":
+        job["env"] = {"ROOT": "/a"}
+        sync["env"] = prune["env"] = {"UV_CACHE_DIR": "${{ env.ROOT }}"}
+        between["run"] = 'echo ROOT=/b >> "$GITHUB_ENV"'
+    elif mutation == "unknown-env":
+        job["env"]["UV_CACHE_DIR"] = "${{ secrets.CACHE }}"
+    elif mutation in {"conditional-cache", "push-cache", "pr-cache", "unknown-condition", "false-condition"}:
+        between["if"] = {
+            "conditional-cache": "${{ true }}",
+            "push-cache": "github.event_name == 'push'",
+            "pr-cache": "${{ github.event_name == 'pull_request' }}",
+            "unknown-condition": "inputs.enabled",
+            "false-condition": False,
+        }[mutation]
+        between["run"] = 'echo UV_CACHE_DIR=/b >> "$GITHUB_ENV"'
+    elif error in {"Missing uv", "Incomplete trace"}:
         prune["run"] = prune["run"].removesuffix("fi") + f"else {mutation} 2>/dev/null || true; fi"
-    elif mutation == "github-path":
+    elif mutation in {"github-path", "conditional-path"}:
+        if mutation == "conditional-path":
+            between["if"] = "${{ true }}"
         between["run"] = 'echo /other >> "$GITHUB_PATH"'
     elif mutation == "step-wins":
         between["run"] = 'echo "UV_CACHE_DIR<<EOF\n/b\nEOF" >> "$GITHUB_ENV"'
