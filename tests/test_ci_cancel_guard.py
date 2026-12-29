@@ -1236,6 +1236,26 @@ def test_sweep_ignores_unhashable_events(fixture, queued_event, pending_event):
     payload = json.loads(r.stdout)
     assert payload["candidates"] == 0, payload
     assert payload["evaluated"] == 0, payload
+    assert fixture.cancelled() == []
+
+
+def test_sweep_keeps_good_rows_when_malformed_events_share_the_feed(fixture):
+    """Malformed rows are SKIPPED, not a reason to discard the rest of the feed:
+    the valid superseded holder beside them is still the candidate released."""
+    fixture.apply("prs.json", pr(PR_HEAD_MOVED))
+    _seed_sweep(fixture,
+                [_run_row(5001, event={"x": 1}), _run_row(5002, sha=HEAD_OLD)],
+                [_live_pending(),
+                 dict(_live_pending(5901), event=["pull_request"])])
+    fixture.apply("run-5002.json", dict(_run_meta(sha=HEAD_OLD), id=5002))
+    fixture.apply("jobs-5002.json", {"total_count": 0, "jobs": []})
+    fixture.touch("complete-on-cancel")
+    r = guard(fixture, "--sweep", "--apply", "--json")
+    assert r.returncode == 0, r.stdout + r.stderr
+    payload = json.loads(r.stdout)
+    assert payload["candidates"] == 1, payload
+    assert payload["cancelled"] == [5002], payload
+    assert fixture.cancelled() == ["5002"]
 
 
 def test_sweep_treats_a_terminal_cancel_refusal_as_reported_not_a_post_failure(fixture):
