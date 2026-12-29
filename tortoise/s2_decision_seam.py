@@ -1058,9 +1058,11 @@ def _parse_response(spec: Provider, raw: Any,
         raise Unavailable("decision answer keys differ from the requested elements")
     if spec.name == "perplexity":
         tokens = _finite(usage.get("input_tokens"))
-        # Never price the requested model when the response names another one.
+        # Price the requested route only when the response does not name a
+        # different model, and never overwrite a provider-reported charge.
         if (tokens is not None and tokens >= 0 and tokens.is_integer()
-                and (served is None or served == spec.model)):
+                and "cost_usd" not in usage and "cost" not in usage
+                and (served is None or _served_is_version_of(spec.model, served))):
             from .token_rates import lookup_rate
             rate = lookup_rate(spec.name, spec.model)
             if rate:
@@ -1183,6 +1185,35 @@ def _next_window_budget(budget: int | None) -> int:
     if budget is None:
         return MAX_QUESTION_TOKENS
     return min(MAX_QUESTION_TOKENS, budget // 2)
+
+
+def _served_is_version_of(requested: str, served: str) -> bool:
+    """Whether ``served`` names a build of the route ``requested``.
+
+    :data:`MODEL` and the eval routes are vendor ALIASES, and
+    :func:`_record_served` already records the concrete version the alias
+    resolved to (:data:`MODEL`'s owner ruling, 2026-10-27). So an echo of
+    ``jev-1.14.0`` for ``jev-latest``, or a dated build extending the id
+    (``qwen4-35b-a3b-preview`` for ``qwen4-35b-a3b``), is the requested route
+    answering, not a substitution: pricing and attribution stay on the route.
+    A different model (``deepseek-pro`` for ``deepseek-flash``) shares only a
+    vendor prefix and is NOT a version of it; callers must treat that as
+    unknown pricing.
+    """
+    if type(requested) is not str or type(served) is not str or not served:
+        return False
+    if served == requested:
+        return True
+    for sep in ("-", "_", ".", ":", "/", "@"):
+        if served.startswith(requested + sep):
+            return True
+    for tag in ("-latest", "/latest", ":latest", "-auto"):
+        if requested.endswith(tag):
+            stem = requested[: -len(tag)]
+            rest = served[len(stem):] if served.startswith(stem) else ""
+            if rest[:1] in ("-", "_", ".", "/") and rest[1:2].isdigit():
+                return True
+    return False
 
 
 def _record_served(stats: dict, served: str | None) -> None:

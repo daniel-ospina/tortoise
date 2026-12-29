@@ -12,6 +12,37 @@ from tortoise import s2_decision_seam as seam
 from tortoise.model_adapters import EXTRACTION_EVAL_MODELS
 from tortoise.token_rates import price_tokens
 
+#: Literal expectation for the paired screen's pinned environment: the screen's
+#: control arm must not move with ambient flags (issue #16175 packed control).
+EXPECTED_PINNED_ENV = {
+    "TORTOISE_EXTRACTOR_PROMPT": "",
+    "TORTOISE_EXTRACTOR_MAX_TOKENS": "",
+    "TORTOISE_EXTRACTOR_ESCALATION_TOKENS": "",
+    "TORTOISE_EXTRACTOR_CHUNK_TOKENS": "8000",
+    "TORTOISE_EXTRACTOR_CHUNK_MIN_TURNS": "3",
+    "TORTOISE_EXTRACTOR_CHUNK_MAX_TURNS": "50",
+    "TORTOISE_EXTRACTOR_DOCUMENT_PIECE_TOKENS": "1500",
+    "TORTOISE_PARTIAL_GAP_FILL": "1",
+    "TORTOISE_STATE_VALUE_VERBATIM": "1",
+    "TORTOISE_REFERENTIALITY": "0",
+    "TORTOISE_VET": "0",
+    "TORTOISE_VALUE_GATE": "1",
+    "TORTOISE_CLASSIFY_LATER": "0",
+    "TORTOISE_S2_DECISION_SEAM": "0",
+    "TORTOISE_S3_DISPATCH_JEV": "0",
+    "TORTOISE_S3_DISPATCH_ESCALATE": "1",
+    "TORTOISE_S3_DISPATCH_STAGE1": "1",
+    "TORTOISE_JSON_MODE": "1",
+    "TORTOISE_S4_EMBED_JSON": "",
+    "TORTOISE_SESSION_LLM_MOCK": "",
+    "TORTOISE_OPENROUTER_ZDR": "0",
+    "TORTOISE_OPENROUTER_PROVIDER_ROUTING": "",
+    "TORTOISE_RENARRATE_KEEP_RATE": "",
+    "TORTOISE_DEDUP_ADJUDICATOR": "",
+    "TORTOISE_LABEL_ORDER": "",
+    "TORTOISE_LABEL_ORDER_SEED": "",
+}
+
 
 def test_routes_and_cache_prices(monkeypatch):
     monkeypatch.setenv("DASHSCOPE_WORKSPACE_ID", "ws-test")
@@ -186,6 +217,10 @@ def test_ambient_switches_cannot_move_an_arm(monkeypatch):
     monkeypatch.setenv("TORTOISE_STATE_VALUE_VERBATIM", "0")
     monkeypatch.setenv("TORTOISE_S3_DISPATCH_ESCALATE", "0")
     monkeypatch.setenv("TORTOISE_S3_DISPATCH_STAGE1", "0")
+    monkeypatch.setenv("TORTOISE_JSON_MODE", "0")
+    monkeypatch.setenv("TORTOISE_OPENROUTER_ZDR", "1")
+    monkeypatch.setenv("TORTOISE_SESSION_LLM_MOCK", "1")
+    monkeypatch.setenv("TORTOISE_S4_EMBED_JSON", "compact")
     monkeypatch.delenv("TORTOISE_EXTRACTOR_EXPERIMENT", raising=False)
     case = {"id": "flags", "conversation": [{"role": "user", "content": "Retry 12."}],
             "protected": {}, "forbidden": {}, "bad_merges": []}
@@ -201,26 +236,97 @@ def test_ambient_switches_cannot_move_an_arm(monkeypatch):
             return "{}"
 
     row = pair._run(case, "option_a", Model(), "perplexity")
-    assert seen == pair.PINNED_ENV
+    # A literal expectation, not PINNED_ENV compared with itself: dropping a key
+    # or drifting a default must fail here.
+    assert EXPECTED_PINNED_ENV == pair.PINNED_ENV
+    assert seen == EXPECTED_PINNED_ENV
     assert row["env"]["TORTOISE_EXTRACTOR_EXPERIMENT"] == "option_a"
-    assert {key: row["env"][key] for key in pair.PINNED_ENV} == pair.PINNED_ENV
+    assert {key: row["env"][key] for key in EXPECTED_PINNED_ENV} == EXPECTED_PINNED_ENV
 
 
-def test_served_substitution_and_incomplete_tokens_stop_the_run(monkeypatch):
+def test_transient_retry_and_recovered_truncation_keep_a_measured_row(monkeypatch):
+    monkeypatch.setenv("TORTOISE_VALUE_GATE", "0")
+    text = "Retry 12."
+    case = {"id": "retry", "input_tokens": 3,
+            "conversation": [{"role": "user", "content": text}],
+            "protected": {"retry": ["points", {"content": text}]},
+            "forbidden": {}, "bad_merges": []}
+    monkeypatch.setattr(v2, "_default_kind_classifier", lambda *a, **kw: object())
+
+    class Model:
+        last_served_model = "deepseek-flash"
+        provider = "deepseek-direct-peak"
+        id = "deepseek-flash"
+
+        def __init__(self):
+            self.failed = False
+
+        def complete(self, *, system, user, max_tokens=None):
+            if "GRAPH MAPPER" in system and not self.failed:
+                self.failed = True
+                raise TimeoutError("transient")
+            self.usage_sink(provider=self.provider, model_id=self.id,
+                            usage={"prompt_tokens": 100, "completion_tokens": 10})
+            if "GRAPH MAPPER" in system:
+                return json.dumps({"points": [{"content": text, "quote": text,
+                                                "pointKind": "statement"}]})
+            return "{}"
+
+    row = pair._run(case, "option_a", Model(), "perplexity")
+    assert row["retries"] >= 1 and row["cost_usd"] and not row["served_mismatches"]
+    assert not row["errors"] and not pair._incomplete(row)
+    # A recovered truncation is disclosed, not an abort reason.
+    assert not pair._incomplete(dict(row, truncated=1))
+
+
+def test_served_version_echo_keeps_its_price_and_a_different_model_does_not(monkeypatch):
+    # A vendor alias resolving to a concrete version is the route answering.
+    for requested, served in (("jev-latest", "jev-1.14.0"),
+                              ("qwen4-35b-a3b", "qwen4-35b-a3b-preview"),
+                              ("pplx-decider-flash-v1.3", "pplx-decider-flash-v1.3-20261201")):
+        assert seam._served_is_version_of(requested, served)
+    assert not seam._served_is_version_of("deepseek-flash", "deepseek-v4-pro")
+    assert not seam._served_is_version_of("deepseek-flash", "deepseek-pro")
+
+    alias = pair._charge("typesafe", "jev-latest", {"input_tokens": 600},
+                         served="jev-1.14.0")
+    assert alias["usd"] is not None and alias["source"] == "rate_book"
+    assert alias["served"] == "jev-1.14.0"
+    dated = pair._charge("deepseek-direct-peak", "deepseek-flash",
+                         {"prompt_tokens": 100, "completion_tokens": 10},
+                         served="deepseek-flash-2026-12-01")
+    assert dated["usd"] == "0.000042"
     flash = {"prompt_tokens": 100, "completion_tokens": 10}
     requested = pair._charge("deepseek-direct-peak", "deepseek-flash", flash,
                              served="deepseek-flash")
     assert requested["usd"] == "0.000042" and requested["served"] == "deepseek-flash"
     substituted = pair._charge("deepseek-direct-peak", "deepseek-flash", flash,
-                               served="deepseek-pro")
-    assert substituted["served"] == "deepseek-pro" and substituted["usd"] is None
+                               served="deepseek-v4-pro")
+    assert substituted["served"] == "deepseek-v4-pro" and substituted["usd"] is None
+
+    # Perplexity cost injection follows the same rule and never overwrites a
+    # charge the provider itself reported.
+    spec = seam.resolve_provider("perplexity")
+    questions = {"q": {"type": "noul", "instructions": "is it?"}}
+    for model_echo, priced in (("pplx-decider-flash-v1.3", True),
+                               ("pplx-decider-flash-v1.3-20261201", True),
+                               ("pplx-decider-flash-v2", False)):
+        raw = {"answers": {"q": {"type": "noul", "noul": 0.5}},
+               "usage": {"input_tokens": 600}, "model": model_echo}
+        _, usage, _ = seam._parse_response(spec, raw, questions)
+        assert ("cost_usd" in usage) is priced, model_echo
+    reported = {"answers": {"q": {"type": "noul", "noul": 0.5}},
+                "usage": {"input_tokens": 600, "cost_usd": 0.5},
+                "model": "pplx-decider-flash-v1.3"}
+    assert seam._parse_response(spec, reported, questions)[1]["cost_usd"] == 0.5
+
     # A cost-only usage block (OpenRouter without token counts) leaves the token
     # totals unknown, and the stop condition refuses it rather than passing.
     cost_only = pair._charge("openrouter", "qwen/qwen3-32b", {"cost": 0.01})
     assert cost_only["usd"] == "0.01" and cost_only["prompt"] is None
-    good = {"errors": [], "cost_usd": "0.1", "truncated": False, "schema_rejects": 0,
-            "total_tokens": 30, "input_tokens": 10, "amplification": 3.0,
-            "served_mismatches": []}
+    good = {"errors": [], "cost_usd": "0.1", "truncated": 0, "retries": 0,
+            "schema_rejects": 0, "total_tokens": 30, "input_tokens": 10,
+            "amplification": 3.0, "served_mismatches": []}
     assert not pair._incomplete(good)
     assert pair._incomplete(dict(good, total_tokens=None))
     assert pair._incomplete(dict(good, amplification=None))
@@ -237,6 +343,26 @@ def test_served_substitution_and_incomplete_tokens_stop_the_run(monkeypatch):
     monkeypatch.setattr(model._session, "post", Mock(return_value=response))
     assert model.complete(system="ping", user="ping") == "ok"
     assert model.last_served_model == "qwen4-35b-a3b-preview"
+
+
+def test_a_chat_substitution_reaches_the_row_and_stops_the_run(monkeypatch):
+    class Model:
+        last_served_model = "deepseek-v4-pro"
+        provider = "deepseek-direct-peak"
+        id = "deepseek-flash"
+
+        def complete(self, *, system, user, max_tokens=None):
+            self.usage_sink(provider=self.provider, model_id=self.id,
+                            usage={"prompt_tokens": 100, "completion_tokens": 10})
+            return "{}"
+
+    row = pair._run({"id": "swap", "conversation": [{"role": "user", "content": "x"}],
+                     "protected": {}, "forbidden": {}, "bad_merges": []},
+                    "option_a", Model(), "perplexity")
+    assert row["calls"] and row["calls"][0]["served"] == "deepseek-v4-pro"
+    assert row["calls"][0]["usd"] is None
+    assert row["served_mismatches"] == [("deepseek-flash", "deepseek-v4-pro")]
+    assert row["cost_usd"] is None and pair._incomplete(row)
 
 
 def test_grounded_document_repair_and_negative_controls(monkeypatch):

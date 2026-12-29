@@ -31,9 +31,11 @@ from tortoise.token_rates import RATE_TABLE_VERSION, lookup_rate
 ARMS = ("option_a", "option_b", "option_bc")
 MODELS = ("deepseek-v4.1-flash", "qwen4-35b-a3b", "qwen3-32b")
 
-#: Every extractor behaviour switch is pinned here, at its shipped production
-#: default, for the whole screen and echoed on each row: an ambient flag must
-#: never be what separates one arm from another.
+#: Every extractor behaviour switch this screen's path reads is pinned here, at
+#: its shipped production default, for the whole screen and echoed on each row:
+#: an ambient flag must never be what separates one arm from another. The local
+#: Stage-1 NLI backend knobs (TORTOISE_S3_DISPATCH_STAGE1_BACKEND/_MODEL/
+#: _ONNX_PATH) resolve per machine and are deliberately not pinned.
 PINNED_ENV = {
     "TORTOISE_EXTRACTOR_PROMPT": "",
     "TORTOISE_EXTRACTOR_MAX_TOKENS": "",
@@ -52,6 +54,11 @@ PINNED_ENV = {
     "TORTOISE_S3_DISPATCH_JEV": "0",
     "TORTOISE_S3_DISPATCH_ESCALATE": "1",
     "TORTOISE_S3_DISPATCH_STAGE1": "1",
+    "TORTOISE_JSON_MODE": "1",
+    "TORTOISE_S4_EMBED_JSON": "",
+    "TORTOISE_SESSION_LLM_MOCK": "",
+    "TORTOISE_OPENROUTER_ZDR": "0",
+    "TORTOISE_OPENROUTER_PROVIDER_ROUTING": "",
     "TORTOISE_RENARRATE_KEEP_RATE": "",
     "TORTOISE_DEDUP_ADJUDICATOR": "",
     "TORTOISE_LABEL_ORDER": "",
@@ -75,7 +82,10 @@ def _diagnose(case, result):
         "bad_merges": [[r["name"], r["resolves_to"]] for r in result.get("resolution", [])
                        if [r["name"], r["resolves_to"]] in case["bad_merges"]],
         "held": len(result.get("resolution_held", [])),
-        "truncated": llm["truncated"], "errors": result["errors"],
+        # Disclosure only: a truncation recovered by the escalation rung stays
+        # recorded here and is not a reason to abort a fully measured row.
+        "truncated": llm["truncated"], "retries": llm.get("retries", 0),
+        "errors": result["errors"],
         "failed_chunks": stats["failed_chunks"], "failed_pieces": stats["document_pieces_failed"],
         "repair": stats.get("partial_gap_fill"), "shadow": stats.get("shadow_salience"),
         "by_stage": llm["by_stage"], "classify_enabled": result["classify_later"]["enabled"],
@@ -86,14 +96,17 @@ def _diagnose(case, result):
 def _charge(provider, model, usage, served=None):
     """USD without per-call rounding. Missing measurements propagate to the total.
 
-    ``served`` is the model id the response echoed. A response naming a model
-    other than the route that was requested cannot be priced from the requested
-    route's rate row, so its charge stays unknown while the served identity is
-    kept on the row for the trace.
+    ``served`` is the model id the response echoed. A versioned build of the
+    requested route (``jev-latest`` → ``jev-1.14.0``, ``qwen4-35b-a3b`` →
+    ``qwen4-35b-a3b-preview``) is the route answering and keeps its price; a
+    different model cannot be priced from the requested route's rate row, so its
+    rate-book charge stays unknown. A charge the provider itself reported is real
+    spend for the call that was made and is kept either way. ``served`` rides on
+    every row so the concrete model is never lost.
     """
     usage = usage if isinstance(usage, dict) else {}
     served = served if isinstance(served, str) and served.strip() else None
-    substituted = served is not None and served != model
+    substituted = served is not None and not decisions._served_is_version_of(model, served)
     prompt = usage.get("prompt_tokens", usage.get("input_tokens"))
     output = usage.get("completion_tokens", usage.get("output_tokens"))
     details = usage.get("prompt_tokens_details") or {}
@@ -173,8 +186,11 @@ def _run(case, arm, model, provider):
             extract_mode=case.get("mode", "session"), session_date=case.get("session_date"))
     trace = _diagnose(case, result)
     chat_calls = sum("stage" not in x for x in charges)
+    # Completeness is a property of the CHARGE ROWS: every billed call priced and
+    # present. A recovered truncation or a transient retry is disclosed on the
+    # row (`truncated`, `retries`) and does not make a measured row unusable.
     complete = (chat_calls > 0 and all(x["usd"] is not None for x in charges)
-                and not result["errors"] and not result["stats"]["llm"].get("retries"))
+                and not result["errors"])
     trace["schema_rejects"] = sum(bool(x.get("schema_reject")) for x in charges)
     trace["cost_source"] = sorted({x["source"] for x in charges})
     counts = [n for x in charges for n in (x["prompt"], x["output"])]
@@ -187,7 +203,8 @@ def _run(case, arm, model, provider):
                               and trace["total_tokens"] is not None else None)
     total = str(sum(Decimal(x["usd"]) for x in charges)) if complete else None
     substitutions = sorted({(x["model"], x["served"]) for x in charges
-                            if x["served"] is not None and x["served"] != x["model"]})
+                            if x["served"] is not None
+                            and not decisions._served_is_version_of(x["model"], x["served"])})
     return dict(trace, calls=charges, cost_usd=total, rate_book=RATE_TABLE_VERSION,
                 env=dict(env), served_mismatches=substitutions,
                 elapsed_s=time.monotonic() - started)
@@ -195,9 +212,8 @@ def _run(case, arm, model, provider):
 
 def _incomplete(row):
     """A row whose measurement cannot be trusted; a live run stops on any of these."""
-    return bool(row["errors"] or row["cost_usd"] is None or row["truncated"]
-                or row["schema_rejects"] or row["total_tokens"] is None
-                or row["served_mismatches"]
+    return bool(row["errors"] or row["cost_usd"] is None or row["schema_rejects"]
+                or row["total_tokens"] is None or row["served_mismatches"]
                 or (row["input_tokens"] is not None and row["amplification"] is None))
 
 
