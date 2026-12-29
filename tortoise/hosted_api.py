@@ -5046,6 +5046,7 @@ async def _run_capture_bounded(slot, fn, /, *args, attempt=None, **kwargs):
     # until submission is confirmed to have returned.
     _submitted = False
     _handoff_done = False
+    _bound = False
     _interrupted: BaseException | None = None
     while True:
         try:
@@ -5053,6 +5054,24 @@ async def _run_capture_bounded(slot, fn, /, *args, attempt=None, **kwargs):
                 cfut = _submit_off_loop(_CAPTURE_EXECUTOR, _dispatch)
                 _submitted = True
                 _handoff_done = True
+            if _submitted and slot is not None and not _bound:
+                # Bind the slot to the submitted future BEFORE the gate opens:
+                # an interruption anywhere between opening the gate and
+                # installing these would leave the armed worker running
+                # extraction untracked — its capacity and session key released
+                # behind it, and a still-unbound `worker_bound()` reading the
+                # run as `never_ran` and writing a false abandonment
+                # (#17733 review P1).
+                slot.hand_off()  # before any await: only the worker frees it now
+                # #14232: the flag and the callback are set together — see
+                # `mark_worker_bound`. Anything that dies BEFORE this line has
+                # no future to report, so its releaser must know it is the last
+                # one.
+                slot.mark_worker_bound()
+                # The watchdog can return capacity even though the worker still
+                # runs. Cancellation must not release that session or its lease.
+                slot.hold_until(cfut)
+                _bound = True
             guard.release(armed=_submitted)
             break
         except BaseException as exc:
@@ -5071,14 +5090,6 @@ async def _run_capture_bounded(slot, fn, /, *args, attempt=None, **kwargs):
     _evicted_by_deadline = False
     _deadline = 0.0
     if slot is not None:
-        slot.hand_off()  # before any await: only the worker frees it now
-        # #14232: the flag and the callback are set together — see
-        # `mark_worker_bound`. Anything that dies BEFORE this line has no future
-        # to report, so its releaser must know it is the last one.
-        slot.mark_worker_bound()
-        # The watchdog can return capacity even though the worker still
-        # runs. Cancellation must not release that session or its lease.
-        slot.hold_until(cfut)
         cfut.add_done_callback(slot.worker_done)
         # #16804: a stalled provider/extraction worker must not pin the
         # capture slot forever. The worker thread cannot be cancelled, so the
