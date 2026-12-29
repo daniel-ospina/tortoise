@@ -1,4 +1,7 @@
-// tortoise-hook-version: 47
+// tortoise-hook-version: 48
+// Generation 48 (#11674) covers the storage-deferred and processing-paused
+// backlog modes from #17698 (05d55bc804).
+//
 // tortoise-capture — the in-repo Pi capture extension (#3575, #1727 T1).
 //
 // The `tortoise-hook-version` marker above is the install-contract generation
