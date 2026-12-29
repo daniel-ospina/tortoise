@@ -6484,6 +6484,45 @@ def _record_capture_status(root: Path, summary: FlushSummary, *,
 PostFn = Callable[[dict], PostOutcome]
 
 
+def _normalise_min_idle_seconds(value: float) -> float:
+    """Return a finite positive idle threshold in seconds, else 0.0 (disabled)."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return 0.0
+    if not math.isfinite(value) or value <= 0:
+        return 0.0
+    return float(value)
+
+
+def _is_idle_held(meta: dict, *, now_ms: float,
+                  only_session_id: str | None,
+                  min_idle_seconds: float) -> bool:
+    """True when an untargeted drain should wait for a session to settle.
+
+    Uses ``meta["updated_at"]`` (advanced only on new/changed turns and frozen
+    across identical re-spools and retry/backoff writes). Fail-open on missing,
+    unparseable, or far-future (>60s skew) timestamps so corrupt metadata can
+    never strand an entry.
+    """
+    if only_session_id:
+        return False
+    threshold_s = _normalise_min_idle_seconds(min_idle_seconds)
+    if threshold_s <= 0.0:
+        return False
+    raw = meta.get("updated_at")
+    if not isinstance(raw, str) or not raw.strip():
+        return False
+    try:
+        parsed = datetime.fromisoformat(raw.strip().replace("Z", "+00:00"))
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=UTC)
+        updated_ms = parsed.timestamp() * 1000.0
+    except (ValueError, TypeError, OverflowError):
+        return False
+    if not math.isfinite(updated_ms) or updated_ms > now_ms + 60_000.0:
+        return False
+    return (now_ms - updated_ms) < threshold_s * 1000.0
+
+
 def flush_spool(
     root: Path,
     post: PostFn,
@@ -6491,6 +6530,7 @@ def flush_spool(
     now: float | None = None,
     only_session_id: str | None = None,
     exclude_session_id: str | None = None,
+    min_idle_seconds: float = 0.0,
     bounds: Bounds = DEFAULT_BOUNDS,
     claim_ttl_s: float | None = None,
     sleep: Callable[[float], None] | None = None,
@@ -6634,6 +6674,7 @@ def flush_spool(
             root, post, summary, now_ms=now_ms,
             only_session_id=only_session_id,
             exclude_session_id=exclude_session_id,
+            min_idle_seconds=min_idle_seconds,
             bounds=bounds, claim=claim,
             sleep=time.sleep if sleep is None else sleep,
             destination_resolver=destination_resolver)
@@ -6651,6 +6692,7 @@ def _flush_claimed(
     now_ms: float,
     only_session_id: str | None,
     exclude_session_id: str | None,
+    min_idle_seconds: float = 0.0,
     bounds: Bounds,
     claim,
     sleep: Callable[[float], None],
@@ -6673,7 +6715,11 @@ def _flush_claimed(
                 return False
             if _terminal_marker(meta) is not None:
                 return False
-            return not _entry_is_filed(meta)
+            if _entry_is_filed(meta):
+                return False
+            return not _is_idle_held(
+                meta, now_ms=now_ms, only_session_id=only_session_id,
+                min_idle_seconds=min_idle_seconds)
 
         # Only entries that would actually be attempted may be counted as held
         # for a missing destination/credential. Already-filed, terminal, probe,
@@ -6780,7 +6826,8 @@ def _flush_claimed(
         try:
             _flush_one(root, meta, sid, summary, batch_post or post, now_ms,
                        only_session_id, exclude_session_id, bounds,
-                       batch_destination=batch_destination)
+                       batch_destination=batch_destination,
+                       min_idle_seconds=min_idle_seconds)
         except Exception as exc:
             # A per-entry bug must never WEDGE the drain — one bad entry used to
             # make `flush_spool` raise for every later opportunity, forever.
@@ -6985,7 +7032,8 @@ def _remember_pi_receipt(fresh: dict, body: dict, posted_key: str) -> None:
 def _flush_one(root: Path, meta: dict, sid: str, summary: FlushSummary, post: PostFn,
                now_ms: float, only_session_id: str | None,
                exclude_session_id: str | None, bounds: Bounds,
-               *, batch_destination: dict | None = None) -> None:
+               *, batch_destination: dict | None = None,
+               min_idle_seconds: float = 0.0) -> None:
     """Attempt ONE spool entry. Extracted so `flush_spool` can guard every entry."""
     if only_session_id and sid != only_session_id:
         return
@@ -7044,6 +7092,10 @@ def _flush_one(root: Path, meta: dict, sid: str, summary: FlushSummary, post: Po
         # so a stored falsy lane agrees with the `None` the payload drops
         # rather than re-POSTing the whole transcript on every drain.
         summary.skipped += 1
+        return
+    if _is_idle_held(meta, now_ms=now_ms, only_session_id=only_session_id,
+                     min_idle_seconds=min_idle_seconds):
+        summary.held_back += 1
         return
     window = _backoff_ms(meta)
     if window > now_ms + RETRY_MAX_SECONDS * 1000:

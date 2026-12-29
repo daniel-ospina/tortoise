@@ -7181,7 +7181,8 @@ _EXPECTED_INSTALL_CONTRACT = {
     # per-turn recall (`volunteer-turn.sh`), so all
     # three Antigravity hooks bump together.
     # #17734 moves 4→5 for wrapped turn prompts.
-    "antigravity": 5,
+    # #17757 moved 5→6 for local Stop spooling and idle-debounced drain.
+    "antigravity": 6,
     "pi": 49,
 }
 

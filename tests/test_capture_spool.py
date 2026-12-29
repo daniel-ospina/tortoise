@@ -6571,3 +6571,73 @@ def test_a_duplicate_meta_counts_each_session_log_once_in_saturation_and_prune(t
     prune_spool(evict_root, None, Bounds(max_entries=1, max_total_bytes=1 << 30))
     assert read_spool_meta(evict_root, newer) is not None, (
         "the disagreeing meta added a count slot and evicted a real filed entry")
+
+
+def test_flush_spool_min_idle_seconds_holds_recent_and_fails_open_on_bad_timestamps(
+        tmp_path):
+    """#17757: untargeted `flush_spool(..., min_idle_seconds=900)` holds back
+    recently updated entries without charging `attempts` or setting backoff,
+    excludes them from unresolved-destination counts, releases them once idle
+    or targeted, and fails open on missing/unparseable/future (>60s) timestamps."""
+    from datetime import UTC, datetime
+
+    root = tmp_path / "spool"
+    sid = "17757-idle-session"
+    write_spool_entry(root, _snapshot(sid))
+    meta = read_spool_meta(root, sid)
+    updated_ms = datetime.fromisoformat(
+        meta["updated_at"].replace("Z", "+00:00")).timestamp() * 1000.0
+    srv = _Server()
+
+    # Too recent (60s < 900s): held back, zero attempts, no backoff, not miscounted
+    # as unresolved destination.
+    s_recent = flush_spool(
+        root, srv.post, now=updated_ms + 60_000.0,
+        min_idle_seconds=900.0,
+        destination_resolver=lambda _d: srv.post,
+    )
+    assert s_recent.held_back == 1
+    assert s_recent.attempted == 0
+    assert s_recent.held_unresolved_destination == 0
+    assert s_recent.held_unresolved_credential == 0
+    meta_after = read_spool_meta(root, sid)
+    assert meta_after["attempts"] == 0
+    assert meta_after["next_attempt_at_ms"] == 0
+    assert srv.posts == 0
+
+    # Targeted pass bypasses min_idle_seconds (for `session capture` / probes).
+    s_targeted = flush_spool(
+        root, srv.post, now=updated_ms + 60_000.0,
+        only_session_id=sid, min_idle_seconds=900.0,
+    )
+    assert s_targeted.filed == 1 and srv.posts == 1
+
+    # New entry aged >= 900s files on untargeted drain.
+    sid2 = "17757-settled-session"
+    write_spool_entry(root, _snapshot(sid2))
+    meta2 = read_spool_meta(root, sid2)
+    updated2_ms = datetime.fromisoformat(
+        meta2["updated_at"].replace("Z", "+00:00")).timestamp() * 1000.0
+    s_settled = flush_spool(
+        root, srv.post, now=updated2_ms + 901_000.0, min_idle_seconds=900.0)
+    assert s_settled.filed == 1 and srv.posts == 2
+
+    # Missing, unparseable, and far-future (>60s skew) updated_at fail open.
+    for label, bad_ts in (
+        ("missing", None),
+        ("garbage", "not-a-timestamp"),
+        ("future", datetime.fromtimestamp(
+            (updated2_ms + 3_600_000.0) / 1000.0, tz=UTC).isoformat()),
+    ):
+        bsid = f"17757-bad-{label}"
+        write_spool_entry(root, _snapshot(bsid))
+        bmeta = read_spool_meta(root, bsid)
+        if bad_ts is None:
+            bmeta.pop("updated_at", None)
+        else:
+            bmeta["updated_at"] = bad_ts
+        (root / "entries" / f"{entry_key(bsid)}.meta.json").write_text(
+            json.dumps(bmeta), encoding="utf-8")
+        res = flush_spool(root, srv.post, now=updated2_ms + 1_000.0,
+                          min_idle_seconds=900.0)
+        assert res.filed == 1, (label, res)

@@ -12082,7 +12082,24 @@ def _spool_transcript(args, api_url: str | None = None,
         })
         return {"rc": 1}
 
-    turns = _parse_transcript(text)
+    harness = getattr(args, "harness", None) or "claude"
+    _parser_harness = {"desktop": "claude-desktop"}.get(harness, harness)
+    from tortoise.session_import import (
+        PARSERS as _IMPORT_PARSERS,
+    )
+    from tortoise.session_import import (
+        parse_transcript as _parse_harness_transcript,
+    )
+    turns = []
+    if (_parser_harness in _IMPORT_PARSERS
+            and _parser_harness not in ("hermes", "opencode")):
+        try:
+            turns = _parse_harness_transcript(str(transcript_path), _parser_harness)
+        except ValueError as exc:
+            print(f"Transcript parse failed: {exc}", file=_sys.stderr)
+            return {"rc": 1}
+    if not turns:
+        turns = _parse_transcript(text)
 
     if not turns:
         print("No conversation turns found in transcript.", file=_sys.stderr)
@@ -12127,7 +12144,6 @@ def _spool_transcript(args, api_url: str | None = None,
     # form now derives a CONTENT-ADDRESSED id (#3963) instead of letting the
     # server mint a random one — so a replay of the same transcript is
     # idempotent even without the hook's metadata.
-    harness = getattr(args, "harness", None) or "claude"
     # Without an explicit `--session-id`, derive one anchored to the TRANSCRIPT
     # PATH — NOT to the content (#3963 review P2). A content-addressed id changes
     # on every snapshot of a growing conversation, so the per-turn spool created
@@ -12556,7 +12572,8 @@ def _cmd_session_drain_best_effort(args) -> int:
         try:
             return _cmd_session_drain(api_key, api_url,
                                       getattr(args, "exclude_session_id", None),
-                                      getattr(args, "retry_terminal", False))
+                                      getattr(args, "retry_terminal", False),
+                                      min_idle_seconds=getattr(args, "min_idle_seconds", 0.0))
         finally:
             _PENDING_DRAIN_CONFIG = None
     except Exception as e:
@@ -12840,7 +12857,8 @@ def _record_drain_deferrals(root, summary) -> None:
 def _cmd_session_drain(api_key: str | None, api_url: str | None,
                        exclude_session_id: str | None = None,
                        retry_terminal: bool = False,
-                       *, config: dict | None = None) -> int:
+                       *, config: dict | None = None,
+                       min_idle_seconds: float = 0.0) -> int:
     """Replay every spooled session that has not been filed (#3963).
 
     This is the "next opportunity" the SessionStart hook wires in: an
@@ -12936,6 +12954,7 @@ def _cmd_session_drain(api_key: str | None, api_url: str | None,
     summary = flush_spool(
         root, _session_post(api_key or "", api_url or ""),
         exclude_session_id=exclude_session_id,
+        min_idle_seconds=min_idle_seconds,
         destination_resolver=_destination_resolver)
     # #14350 (D1): the two states that are NOT a failure of any entry, printed
     # even when nothing else happened — a pass that refused to run, and a pass the
@@ -23023,6 +23042,11 @@ def main(argv: list[str] | None = None) -> int:
              "#7708) on every spooled entry and retry it now. The supported "
              "exit for a capture stranded by a refusal a fix has since made "
              "fileable; the transcript is always kept)")
+    session_drain.add_argument(
+        "--min-idle-seconds", type=float, default=0.0,
+        help="Hold back entries updated more recently than this many seconds "
+             "during an untargeted drain so active multi-turn sessions settle "
+             "before extraction (#17757; 0 disables)")
     # #3963: the CHEAP per-turn capture. The Claude Code `UserPromptSubmit` hook
     # calls this: spool the transcript locally, no network. Filing is deferred
     # to the drain (SessionStart) or the final flush (session capture).

@@ -248,15 +248,34 @@ def _transcript(tmp_path: Path) -> Path:
     return path
 
 
+def _wait_for_call(log: Path, prefix: list[str],
+                   timeout: float = _WORKER_DEADLINE_S) -> list[str]:
+    """Wait until `_fake_tortoise` records an invocation starting with `prefix`."""
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if log.exists():
+            chunks = log.read_text(encoding="utf-8").split("DONE\n")
+            for chunk in chunks[:-1]:
+                argv = [line for line in chunk.splitlines() if line]
+                if argv[:len(prefix)] == prefix:
+                    return argv
+        time.sleep(0.05)
+    raw = log.read_text(encoding="utf-8") if log.exists() else "<missing>"
+    raise AssertionError(f"call {prefix!r} never reached {log}; saw:\n{raw}")
+
+
 def test_the_installed_stop_hook_files_with_the_documented_payload(tmp_path):
     """The load-bearing test: the INSTALLED artifact, a documented payload, the
     argv the capture step receives.
 
-    Mutation: drop `--harness antigravity` (or pass another harness) from the
-    worker's argv — the capture would post under a harness whose receipt key
-    the session was not filed against, and this REDs. Drop `--session-id` and a
-    re-filed conversation is de-duplicated by content hash instead of by its
-    real id.
+    #17757: Antigravity has no `SessionEnd` event — `Stop` fires after every
+    agent turn, so normal conversations take the cheap local spool (`session
+    spool`) rather than `sessions import` (which wrote a content-blind receipt
+    on Turn 1 and silently dropped Turns 2..N, or churned `imp_<hash>` when
+    `conversationId` was omitted).
+
+    Mutation: switch back to `sessions import`, drop `--harness antigravity`, or
+    drop `--session-id` — this REDs.
     """
     home = tmp_path / "home"
     install = install_capture("antigravity", home=home)
@@ -271,7 +290,7 @@ def test_the_installed_stop_hook_files_with_the_documented_payload(tmp_path):
     assert proc.returncode == 0, proc.stderr
     _wait_for(log, "DONE")
     argv = log.read_text().split()
-    assert argv[:2] == ["sessions", "import"], argv
+    assert argv[:2] == ["session", "spool"], argv
     assert "--harness" in argv and argv[argv.index("--harness") + 1] == (
         "antigravity"), argv
     assert "--file" in argv and argv[argv.index("--file") + 1] == str(
@@ -725,30 +744,35 @@ def test_the_session_start_hook_fires_the_install_probe_and_injects_nothing(
     # is neither a `.agents` seam nor `$HOME/.gemini/config`, so it keeps the
     # legacy UNSCOPED probe — never claims a machine-wide `global` scope it
     # cannot prove.
-    proc, log = _run(START_HOOK, payload, home=home, tmp_path=tmp_path / "g")
+    proc, log = _run(START_HOOK, payload, home=home, tmp_path=tmp_path / "g",
+                     extra_env={"TORTOISE_INJECT": "0"})
     assert proc.returncode == 0, proc.stderr
     assert json.loads(proc.stdout) == {"injectSteps": []}, (
         f"SessionStart must emit the empty injection list and nothing else: "
         f"{proc.stdout!r}")
-    _wait_for(log, "DONE")
-    argv = log.read_text().split()
+    argv = _wait_for_call(log, ["session", "probe"])
     assert argv[:2] == ["session", "probe"], argv
     assert argv[argv.index("--harness") + 1] == "antigravity"
     assert "--scope" not in argv, argv
     assert "--dir" not in argv, argv
+    drain_argv = _wait_for_call(log, ["session", "drain"])
+    assert "--min-idle-seconds" in drain_argv, drain_argv
+    assert drain_argv[drain_argv.index("--min-idle-seconds") + 1] == "900", drain_argv
+    assert "--exclude-session-id" in drain_argv, drain_argv
+    assert drain_argv[drain_argv.index("--exclude-session-id") + 1] == "conv-1", drain_argv
 
     # GLOBAL: an installed global seam (`$HOME/.gemini/config/hooks/`) probes
     # `--scope global` and no `--dir`.
     g_hook = home / ".gemini" / "config" / "hooks" / "session-start.sh"
     g_hook.parent.mkdir(parents=True)
     shutil.copy(START_HOOK, g_hook)
-    proc_g, log_g = _run(g_hook, payload, home=home, tmp_path=tmp_path / "g2")
+    proc_g, log_g = _run(g_hook, payload, home=home, tmp_path=tmp_path / "g2",
+                         extra_env={"TORTOISE_INJECT": "0"})
     assert proc_g.returncode == 0, proc_g.stderr
     assert json.loads(proc_g.stdout) == {"injectSteps": []}, (
         f"SessionStart must emit the empty injection list and nothing else: "
         f"{proc_g.stdout!r}")
-    _wait_for(log_g, "DONE")
-    argv_g = log_g.read_text().split()
+    argv_g = _wait_for_call(log_g, ["session", "probe"])
     assert argv_g[:2] == ["session", "probe"], argv_g
     assert argv_g[argv_g.index("--scope") + 1] == "global", argv_g
     assert "--dir" not in argv_g, argv_g
@@ -758,13 +782,13 @@ def test_the_session_start_hook_fires_the_install_probe_and_injects_nothing(
     ws_hook = tmp_path / "wsrepo" / ".agents" / "hooks" / "session-start.sh"
     ws_hook.parent.mkdir(parents=True)
     shutil.copy(START_HOOK, ws_hook)
-    proc2, log2 = _run(ws_hook, payload, home=home, tmp_path=tmp_path / "w")
+    proc2, log2 = _run(ws_hook, payload, home=home, tmp_path=tmp_path / "w",
+                       extra_env={"TORTOISE_INJECT": "0"})
     assert proc2.returncode == 0, proc2.stderr
     assert json.loads(proc2.stdout) == {"injectSteps": []}, (
         f"SessionStart must emit the empty injection list and nothing else: "
         f"{proc2.stdout!r}")
-    _wait_for(log2, "DONE")
-    argv2 = log2.read_text().split()
+    argv2 = _wait_for_call(log2, ["session", "probe"])
     assert argv2[:2] == ["session", "probe"], argv2
     assert argv2[argv2.index("--scope") + 1] == "workspace", argv2
     assert argv2[argv2.index("--dir") + 1] == str(ws_hook.parent.parent), argv2
@@ -1555,7 +1579,7 @@ def test_the_session_verify_probe_drives_this_harness_end_to_end(tmp_path):
     assert proc.returncode == 0, proc.stderr
     _wait_for(log, "DONE")
     argv = log.read_text().split()
-    assert argv[:2] == ["sessions", "import"], argv
+    assert argv[:2] == ["session", "capture"], argv
     assert argv[argv.index("--file") + 1] == str(transcript), argv
     assert argv[argv.index("--harness") + 1] == "antigravity", argv
     assert argv[argv.index("--session-id") + 1] == "verify-1", argv
@@ -2467,3 +2491,158 @@ def test_pre_invocation_volunteer_turn_gates_on_invocation_zero_and_supports_mar
     assert sm["metadata"]["user_markdown"] == "*Tortoise recalled 1 memory*"
     assert "--harness antigravity" in calls_log.read_text()
     assert json.loads(window.read_text()) == expected
+
+
+# ── #17757: growing Antigravity transcripts spool under one stable id ──────
+
+
+def test_growing_antigravity_transcript_spools_under_one_id_with_and_without_conv_id(
+        tmp_path, monkeypatch):
+    """#17757: re-spooling a growing live Antigravity JSONL transcript across
+    Turns 1 -> 2 -> 3 preserves ALL 6 turns under ONE stable session id both
+    with and without `--session-id` (zero Turn 2..3 drops from early receipts,
+    zero per-turn `imp_<hash>` churn), prefers `transcript_full.jsonl`, and
+    drains in ONE POST once settled."""
+    from types import SimpleNamespace
+
+    import tortoise.__main__ as cli
+    from tortoise.capture_spool import (
+        PostOutcome,
+        flush_spool,
+        list_spool_metas,
+        read_spool_turns,
+    )
+
+    # Case 1: explicit conversationId; Case 2: absent conversationId (path-anchored)
+    for case_name, conv_id in (("with-id", "conv-grow-1"), ("without-id", None)):
+        spool_root = tmp_path / f"spool-{case_name}"
+        tdir = tmp_path / f"logs-{case_name}"
+        tdir.mkdir()
+        transcript = tdir / "transcript.jsonl"
+        full_transcript = tdir / "transcript_full.jsonl"
+        monkeypatch.setenv("TORTOISE_CAPTURE_SPOOL_DIR", str(spool_root))
+        monkeypatch.setattr(cli, "_project_routing_for_capture", lambda: None)
+
+        records: list[dict] = []
+        for turn_idx in (1, 2, 3):
+            records.append({
+                "type": "USER_INPUT",
+                "content": f"<USER_REQUEST>\nQuestion {turn_idx}\n</USER_REQUEST>",
+            })
+            records.append({
+                "type": "PLANNER_RESPONSE",
+                "content": f"Full answer {turn_idx}",
+            })
+            transcript.write_text(
+                "\n".join(json.dumps(r) for r in records) + "\n", encoding="utf-8")
+            # Compact stub truncated vs full sibling; parser must pick full sibling.
+            full_transcript.write_text(
+                "\n".join(json.dumps(r) for r in records) + "\n", encoding="utf-8")
+            rc = cli._cmd_session_spool(SimpleNamespace(
+                file=str(transcript),
+                harness="antigravity",
+                session_id=conv_id,
+                model=None,
+            ))
+            assert rc == 0
+
+        metas, discards = list_spool_metas(spool_root)
+        assert discards == []
+        assert len(metas) == 1, f"{case_name} must stay in ONE spool entry: {metas}"
+        sid = metas[0]["session_id"]
+        if conv_id is not None:
+            assert sid == conv_id
+        else:
+            assert not sid.startswith("imp_"), sid
+        turns = read_spool_turns(spool_root, sid)
+        assert len(turns) == 6, turns
+        assert [t["content"] for t in turns] == [
+            "Question 1", "Full answer 1",
+            "Question 2", "Full answer 2",
+            "Question 3", "Full answer 3",
+        ]
+
+        posts: list[dict] = []
+
+        def _post(payload: dict, _sink: list[dict] = posts) -> PostOutcome:
+            _sink.append(payload)
+            return PostOutcome(ok=True, status=200, body={"extracted": 3})
+
+        summary = flush_spool(
+            spool_root, _post,
+            now=time.time() * 1000.0 + 1_000_000.0,
+            min_idle_seconds=900.0,
+        )
+        assert summary.filed == 1 and len(posts) == 1
+        assert len(posts[0]["conversation"]) == 6
+
+
+def test_spool_transcript_desktop_alias_and_plain_fallback_and_value_error(
+        tmp_path, monkeypatch):
+    """#17757: `_spool_transcript` normalizes `--harness desktop` to
+    `claude-desktop`, falls back to plain `User:/Assistant:` text when an
+    Antigravity file is not JSONL, and catches `ValueError` from
+    `parse_transcript` without breaking `session spool`'s exit-0 contract."""
+    from types import SimpleNamespace
+
+    import tortoise.__main__ as cli
+    import tortoise.session_import as si
+    from tortoise.capture_spool import read_discards, read_spool_turns
+
+    spool_root = tmp_path / "spool"
+    monkeypatch.setenv("TORTOISE_CAPTURE_SPOOL_DIR", str(spool_root))
+    monkeypatch.setattr(cli, "_project_routing_for_capture", lambda: None)
+
+    # Plain User:/Assistant: fallback on --harness antigravity
+    plain = tmp_path / "plain.txt"
+    plain.write_text("User: hello\nAssistant: world\n", encoding="utf-8")
+    assert cli._cmd_session_spool(SimpleNamespace(
+        file=str(plain), harness="antigravity", session_id="plain-1", model=None
+    )) == 0
+    assert [t["role"] for t in read_spool_turns(spool_root, "plain-1")] == [
+        "user", "assistant"]
+
+    # --harness desktop normalizes to claude-desktop in PARSERS
+    desk = tmp_path / "desktop.jsonl"
+    desk.write_text(
+        json.dumps({"message": {"role": "user", "content": "hi desktop"}}) + "\n"
+        + json.dumps({"message": {"role": "assistant", "content": "hi back"}}) + "\n",
+        encoding="utf-8",
+    )
+    assert cli._cmd_session_spool(SimpleNamespace(
+        file=str(desk), harness="desktop", session_id="desk-1", model=None
+    )) == 0
+    assert [t["content"] for t in read_spool_turns(spool_root, "desk-1")] == [
+        "hi desktop", "hi back"]
+
+    # Unreadable/torn UTF-8 records transcript_unreadable discard and exits 0
+    bad_utf8 = tmp_path / "torn.jsonl"
+    bad_utf8.write_bytes(b"\xff\xfe\x00broken")
+    assert cli._cmd_session_spool(SimpleNamespace(
+        file=str(bad_utf8), harness="antigravity", session_id="torn-1", model=None
+    )) == 0
+    assert any(d["reason"] == "transcript_unreadable" for d in read_discards(spool_root))
+
+    # ValueError from parse_transcript returns rc=1 inside _spool_transcript and exit 0 in CLI
+    def _boom(_path: str, _harness: str) -> list[dict]:
+        raise ValueError("simulated corrupt JSON")
+
+    monkeypatch.setattr(si, "parse_transcript", _boom)
+    assert cli._cmd_session_spool(SimpleNamespace(
+        file=str(plain), harness="antigravity", session_id="boom-1", model=None
+    )) == 0
+    assert read_spool_turns(spool_root, "boom-1") == []
+
+
+def test_session_start_drain_omits_exclude_without_conv_id(tmp_path):
+    """#17757: SessionStart omits `--exclude-session-id` when `conversationId`
+    is absent, still passing `--min-idle-seconds 900`."""
+    home = tmp_path / "home"
+    payload = json.dumps({"hookEventName": "SessionStart", "cwd": str(tmp_path)})
+    proc, log = _run(START_HOOK, payload, home=home, tmp_path=tmp_path / "s",
+                     extra_env={"TORTOISE_INJECT": "0"})
+    assert proc.returncode == 0
+    drain_argv = _wait_for_call(log, ["session", "drain"])
+    assert "--min-idle-seconds" in drain_argv, drain_argv
+    assert drain_argv[drain_argv.index("--min-idle-seconds") + 1] == "900", drain_argv
+    assert "--exclude-session-id" not in drain_argv, drain_argv

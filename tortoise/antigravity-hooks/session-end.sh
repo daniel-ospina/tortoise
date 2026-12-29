@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# tortoise-hook-version: 5
+# tortoise-hook-version: 6
 # Tortoise session capture for Google Antigravity — Stop hook (#15607).
 #
 # The `tortoise-hook-version` marker above is the install-contract generation
@@ -561,14 +561,23 @@ print(s(d.get("conversationId")))
     fi
   fi
 
-  # `sessions import --harness antigravity` is the canonical capture step: it
-  # parses the transcript with the harness-aware `parse_transcript` dispatcher,
-  # POSTs the SAME `/v1/sessions` payload the other seams send (harness + the
-  # REAL conversation id as the idempotency key), and stages the parsed session
-  # locally. Fail-open stays: a capture failure is a `capture-failure`
-  # breadcrumb, never a non-zero exit and never a silent swallow.
-  ARGS=(sessions import --file "$TRANSCRIPT_PATH" --harness antigravity)
-  [ -n "$CONVERSATION_ID" ] && ARGS+=(--session-id "$CONVERSATION_ID")
+  # #3963 / #17757: Antigravity has NO SessionEnd event — `Stop` fires after
+  # every agent turn. Normal conversations therefore take the cheap local spool
+  # (`session spool`: NO network call, NO early `_import_receipt_for` drop on
+  # Turn 1, and a path-anchored stable id instead of per-turn `imp_<hash>`
+  # churn when `conversationId` is absent); `session-start.sh` drains settled
+  # sessions once idle. Synthetic `session verify` probes (`verify-*`, matching
+  # `capture_spool.PROBE_SESSION_ID_PREFIX`) take `session capture` so the
+  # verifier still exercises parsing and filing end-to-end. Fail-open stays: a
+  # capture failure is a `capture-failure` breadcrumb, never a non-zero exit and
+  # never a silent swallow.
+  case "$CONVERSATION_ID" in
+    verify-*) ARGS=(session capture --file "$TRANSCRIPT_PATH" --harness antigravity --session-id "$CONVERSATION_ID") ;;
+    *)
+      ARGS=(session spool --file "$TRANSCRIPT_PATH" --harness antigravity)
+      [ -n "$CONVERSATION_ID" ] && ARGS+=(--session-id "$CONVERSATION_ID")
+      ;;
+  esac
   if [ -n "$TORTOISE_BIN" ]; then
     if ! _CAPTURE_ERR="$("$TORTOISE_BIN" "${ARGS[@]}" 2>&1)"; then
       _record_breadcrumb antigravity "capture failed: ${_CAPTURE_ERR:-no output}" capture-failure

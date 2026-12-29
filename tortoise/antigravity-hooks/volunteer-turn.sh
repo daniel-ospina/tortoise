@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# tortoise-hook-version: 5
+# tortoise-hook-version: 6
 # Tortoise per-turn volunteering-memory injection for Google Antigravity — PreInvocation hook (#15820).
 #
 # Live-verified Antigravity PreInvocation contract (agy-customizations/docs/hooks.md):
