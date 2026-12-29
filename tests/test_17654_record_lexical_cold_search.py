@@ -1686,3 +1686,256 @@ def test_shared_url_visibility_uses_winning_node(cold_sdk, rpc_cursor):
 
     assert [(h["id"], h["content"]) for h in visible_to("wanted")] == [("shared", "Wanted")]
     assert visible_to("other") == []
+
+
+@pytest.fixture(params=["source", "document"])
+def url_search(request, source_store, monkeypatch):
+    """One physical winner and, optionally, a sibling at its public URL."""
+    entity = request.param
+    kind, other = ("T1", "T0") if entity == "source" else ("research", "meetingNotes")
+    url = "https://example.test/history"
+    monkeypatch.setenv("TORTOISE_BM25_LEXICAL", "0")
+
+    def row(key, value, title, address=url):
+        if entity == "document":
+            return dict(source_row(key, "document", title, address), documentKind=value)
+        return source_row(key, value, title, address)
+
+    def setup(*, sibling="other", legacy=False, resident=False, peer=False):
+        wanted = row("wanted", kind, "Ridge maple ridge maple ridge maple")
+        records = [] if resident == "only" else [wanted]
+        residents = []
+        if sibling:
+            # Let the wanted ID sort first even if a URL lookup drops its
+            # uniqueness check and returns the lexicographically first ID.
+            key = url if legacy else ("z-sibling" if sibling == "unmatched" else "sibling")
+            item = row(key, kind if sibling == "same" else other, "Ridge maple")
+            if sibling == "moved-resident":
+                residents.append(item | {"url": "moved-url", "title": "Unrelated", "_searchText": "Unrelated"})
+            elif sibling in ("unmatched", "moved"):
+                records.append(item | {"title": "Unrelated", "_searchText": "Unrelated",
+                                       "url": "moved-url" if sibling == "moved" else url})
+            else:
+                records.append(item)
+                residents.append(item | {"title": "Resident sibling", "createdAt": "2099-01-01"})
+        if resident:
+            residents.append(wanted | {"title": "Current winner", "createdAt": "2001-01-01"})
+        if peer:
+            second = row("peer", kind, "Ridge maple ridge maple", "peer-url")
+            records.append(second)
+            residents.append(second | {"createdAt": "2010-01-01"})
+        store = source_store(records, residents)
+
+        def search(visible, *, query="ridge maple", lexical=True, **kwargs):
+            with ep_visibility.ep_visibility_scope(visible):
+                return store._tortoise_fts_query(
+                    query, entity_type=entity, kind=kwargs.pop("kind", kind), limit=2, _lexical_only=lexical,
+                    threshold=kwargs.pop("threshold", 0.4 if lexical else 0), **kwargs)
+
+        return search, url, wanted["title"]
+
+    return setup
+
+
+@pytest.mark.parametrize("search_sdk", ["embedded", "server"], indirect=True)
+def test_legacy_url_visibility_before_scoring(monkeypatch, url_search):
+    from tortoise import s2_decision_seam
+
+    search, url, title = url_search(legacy=True)
+    scored = []
+
+    def score(query, docs, **kwargs):
+        scored.extend(docs)
+        return [2.5] * len(docs), {}
+
+    monkeypatch.setenv("TORTOISE_SEARCH_RELEVANCE_FILTER", "1")
+    monkeypatch.setattr(s2_decision_seam, "score_relevance", score)
+    denied = search({url}, _relevance_filter=True)
+    assert scored == []
+    assert denied == []
+    hits = search({"wanted"}, _relevance_filter=True)
+    assert scored == [title]
+    assert [(h["id"], h["content"], h["scores"]["fts"]) for h in hits] == [(url, title, 0.5)]
+
+
+@pytest.mark.parametrize("search_sdk", ["embedded", "server"], indirect=True)
+def test_legacy_url_visibility_after_hydration(monkeypatch, url_search):
+    search, url, _ = url_search(legacy=True)
+    assert search({url}) == []
+    # Exercise the final check independently. Admit the winner at the early
+    # check and withdraw its physical grant before the page is materialized.
+    visible = {"wanted", url}
+    monkeypatch.setattr(ep_visibility, "resolve_visible_ids", lambda: visible)
+    original = sdk._fault_in_missing
+    hydrated = []
+
+    def withdraw(*args, **kwargs):
+        data = original(*args, **kwargs)
+        hydrated.extend(data)
+        visible.discard("wanted")
+        return data
+
+    monkeypatch.setattr(sdk, "_fault_in_missing", withdraw)
+    hits = search(visible)
+    assert hydrated == [url]
+    assert hits == []
+
+
+@pytest.mark.parametrize("search_sdk", ["embedded", "server"], indirect=True)
+def test_unambiguous_url_still_visible(url_search):
+    search, url, title = url_search(sibling=None)
+    assert [(h["id"], h["content"]) for h in search({url})] == [(url, title)]
+
+
+def test_unambiguous_url_lookup_failure_is_closed(monkeypatch, url_search):
+    search, url, title = url_search(sibling=None)
+    lookup = Mock(side_effect=TimeoutError)
+    monkeypatch.setattr(record_lexical, "_read_hit_props", lookup)
+    trunc = {}
+    assert search({url}, _truncation_out=trunc) == []
+    assert trunc["truncated"]
+    assert [(h["id"], h["content"]) for h in search({"wanted"})] == [(url, title)]
+    lookup.assert_called_once()
+
+
+@pytest.mark.parametrize("search_sdk", ["embedded", "server"], indirect=True)
+def test_selected_graph_anchor_uses_visible_sibling(monkeypatch, url_search):
+    from tortoise import s2_decision_seam
+
+    search, url, _ = url_search(sibling="same", resident=True)
+    monkeypatch.setattr(sdk, "_record_lexical_searcher", lambda *a, **kw: None)
+    monkeypatch.setattr(sdk, "_record_vector_searcher", lambda *a, **kw: None)
+    monkeypatch.setenv("TORTOISE_SEARCH_RELEVANCE_FILTER", "1")
+    scored = []
+
+    def score(query, docs, **kwargs):
+        scored.extend(docs)
+        return [2.5] * len(docs), {}
+
+    monkeypatch.setattr(s2_decision_seam, "score_relevance", score)
+    for node, expected in [("wanted", "Current winner"), ("sibling", "Resident sibling")]:
+        scored.clear()
+        hits = search({node}, threshold=0, _relevance_filter=True)
+        assert scored == [expected]
+        assert [(h["id"], h["content"]) for h in hits] == [(url, expected)]
+
+
+@pytest.mark.parametrize("search_sdk", ["embedded", "server"], indirect=True)
+@pytest.mark.parametrize("sibling, legacy", [("unmatched", True), ("moved", True), ("unmatched", False)])
+def test_unmatched_legacy_url_sibling_is_still_an_identity(url_search, sibling, legacy):
+    # Neither the FTS window nor the resident graph includes this sibling.
+    search, url, title = url_search(sibling=sibling, legacy=legacy)
+    assert search({url}) == []
+    assert [(h["id"], h["content"]) for h in search({"wanted"})] == [(url, title)]
+
+
+@pytest.mark.parametrize("search_sdk", ["embedded", "server"], indirect=True)
+def test_legacy_url_visibility_without_kind(url_search):
+    search, url, title = url_search(legacy=True)
+    assert search({url}, kind=None) == []
+    assert [(h["id"], h["content"]) for h in search({"wanted"}, kind=None)] == [(url, title)]
+
+
+@pytest.mark.parametrize("search_sdk", ["embedded", "server"], indirect=True)
+@pytest.mark.parametrize("lexical", [True, False], ids=["lexical", "multi"])
+def test_selected_passages_relevance(monkeypatch, url_search, lexical):
+    from tortoise import s2_decision_seam
+
+    search, url, title = url_search(sibling="same")
+    scored = []
+
+    def score(query, docs, **kwargs):
+        scored.extend(docs)
+        return [2.5 if doc == title else 0.0 for doc in docs], {}
+
+    monkeypatch.setenv("TORTOISE_SEARCH_RELEVANCE_FILTER", "1")
+    monkeypatch.setattr(s2_decision_seam, "score_relevance", score)
+    trace = []
+    hits = search({"wanted"}, lexical=lexical, _relevance_filter=True, leg_trace=trace)
+    assert scored == [title]
+    assert any(e["leg"] == "relevance_filter" and e["count"] == 1 for e in trace)
+    assert [(h["id"], h["content"], h["scores"]["fts"]) for h in hits] == [(url, title, 0.5)]
+
+
+@pytest.mark.parametrize("search_sdk", ["embedded", "server"], indirect=True)
+@pytest.mark.parametrize("resident", [False, True], ids=["cold", "current"])
+def test_selected_passages_rerank(monkeypatch, url_search, resident):
+    search, url, title = url_search(sibling="same", resident=resident)
+    passages = []
+
+    def rerank(query, rows, *, pool):
+        passages.extend(row["content"] for row in rows)
+        return rows, {"applied": True, "scored": len(rows), "unscored": 0}
+
+    monkeypatch.setenv("TORTOISE_FUSED_RERANK", "1")
+    monkeypatch.setattr(sdk, "rerank_pool", rerank)
+    hits = search({"wanted"})
+    expected = "Current winner" if resident else title
+    assert passages == [expected]
+    assert [(h["id"], h["content"]) for h in hits] == [(url, expected)]
+
+
+@pytest.mark.parametrize("search_sdk", ["embedded", "server"], indirect=True)
+def test_selected_recency_ignores_sibling(url_search):
+    search, url, _ = url_search(sibling="same", peer=True)
+    hits = search({"wanted", "peer"}, threshold=0, recency_field="createdAt", recency_boost=1.0)
+    assert [h["id"] for h in hits] == [url, "peer-url"]
+    assert hits[0]["scores"]["rrf"] == 0.5
+
+
+@pytest.mark.parametrize("search_sdk", ["embedded", "server"], indirect=True)
+def test_selected_recency_still_boosts_resident_peer(url_search):
+    search, url, _ = url_search(sibling="same", resident=True, peer=True)
+    hits = search({"wanted", "peer"}, threshold=0, recency_field="createdAt", recency_boost=1.0)
+    assert [h["id"] for h in hits] == ["peer-url", url]
+    assert hits[0]["scores"]["rrf"] == 2 * hits[0]["scores"]["fts"]
+
+
+@pytest.mark.parametrize("search_sdk", ["embedded", "server"], indirect=True)
+def test_unambiguous_url_vector_only(monkeypatch, url_search):
+    search, url, title = url_search(sibling=None)
+    monkeypatch.setattr(sdk, "_record_lexical_searcher", lambda *a, **kw: None)
+    vector = Mock(return_value=[(url, 0.1, None)])
+    monkeypatch.setattr(sdk, "_record_vector_searcher", lambda *a, **kw: vector)
+    for scope in ({url}, {"wanted"}, {"unrelated"}):
+        hits = search(scope, lexical=False, _disable_structural=True,
+                      _query_vec_cache={"ridge maple": [1.0, 0.0]})
+        assert vector.called
+        expected = [] if "unrelated" in scope else [(url, title, 0.9)]
+        assert [(h["id"], h["content"], h["scores"]["vector"]) for h in hits] == expected
+
+
+@pytest.mark.parametrize("search_sdk", ["embedded", "server"], indirect=True)
+@pytest.mark.parametrize("graph_only", [False, True], ids=["cold", "graph"])
+def test_moved_resident_still_owns_legacy_id(monkeypatch, url_search, graph_only):
+    search, url, title = url_search(sibling="moved-resident", legacy=True, resident=graph_only)
+    if graph_only:
+        monkeypatch.setattr(sdk, "_record_lexical_searcher", lambda *a, **kw: None)
+        monkeypatch.setattr(sdk, "_record_vector_searcher", lambda *a, **kw: None)
+        title = "Current winner"
+    assert search({url}, threshold=0) == []
+    assert [(h["id"], h["content"]) for h in search({"wanted"}, threshold=0)] == [(url, title)]
+
+
+@pytest.mark.parametrize("search_sdk", ["embedded", "server"], indirect=True)
+def test_unambiguous_url_before_record_replay(url_search):
+    search, url, _ = url_search(sibling=None, resident="only")
+    assert [(h["id"], h["content"]) for h in search({"wanted"}, threshold=0)] == [(url, "Current winner")]
+    assert [(h["id"], h["content"]) for h in search({url}, threshold=0)] == [(url, "Current winner")]
+
+
+@pytest.mark.parametrize("search_sdk", ["embedded", "server"], indirect=True)
+@pytest.mark.parametrize("structural", [False, True], ids=["lexical", "kind-only"])
+def test_url_ownership_without_asking_record_leg(monkeypatch, url_search, structural):
+    search, url, _ = url_search(sibling="moved", legacy=True, resident=True)
+    unused = Mock()
+    monkeypatch.setattr(sdk, "_record_lexical_searcher", lambda *a, **kw: unused if structural else None)
+    monkeypatch.setattr(sdk, "_record_vector_searcher", lambda *a, **kw: None if structural else unused)
+    trace = []
+    options = dict(query=None if structural else "ridge maple", lexical=not structural,
+                   threshold=0, leg_trace=trace)
+    assert search({url}, **options) == []
+    hits = search({"wanted"}, **options)
+    assert [(h["id"], h["content"]) for h in hits] == [(url, "Current winner")]
+    unused.assert_not_called()
+    assert not any(e.get("provenance") == "record_lexical" for e in trace)

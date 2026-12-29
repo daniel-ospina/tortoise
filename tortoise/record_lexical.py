@@ -664,7 +664,7 @@ def _search_rows(cur: Any, sql: str, params: tuple) -> list:
 
 
 def _read_hit_props(entity_type: str, ids: list[str], *, carried: tuple[str, str] | None,
-                    timeout_ms: int) -> dict[str, dict]:
+                    timeout_ms: int, source_owners: dict[str, str | None] | None = None) -> dict[str, dict]:
     """Read the bounded set of cold candidates absent from the text response."""
     from .ep_visibility import _bind_record_space_scope
     from .record_projection import scope_connection
@@ -691,6 +691,22 @@ def _read_hit_props(entity_type: str, ids: list[str], *, carried: tuple[str, str
         folded = entity_type in ("object", "subject")
         with contextlib.closing(open_record(statement_timeout_ms=timeout_ms, consistent_read=folded)) as conn:
             cur = scope_connection(conn, scope.org_id)
+            if source_owners is not None:
+                # Check the proposed anchors across both families, including
+                # rows outside the text window. A unique graph owner can
+                # precede its replay. A legacy ID survives a change of URL.
+                rows = _search_rows(
+                    cur,
+                    "SELECT a.url, a.id FROM unnest(%s::text[], %s::text[]) AS a(url, id) "
+                    "WHERE NOT EXISTS (SELECT 1 FROM public.source s "
+                    "WHERE s.org_id = %s AND s.graph_id = %s AND s.node_key = a.url) "
+                    "AND NOT EXISTS (SELECT 1 FROM public.source s "
+                    "WHERE s.org_id = %s AND s.graph_id = %s AND s.url = a.url "
+                    "AND s.node_key IS DISTINCT FROM a.id)",
+                    (ids, [source_owners[url] for url in ids],
+                     scope.org_id, scope.graph_id, scope.org_id, scope.graph_id),
+                )
+                return {url: {"id": node_id} for url, node_id in rows}
             if folded:
                 # A vector-only nomination or a refill race has no lexical
                 # snapshot. Fold only the bounded candidate IDs via the PK
