@@ -2117,18 +2117,14 @@ def test_the_note_leaves_the_description_and_stays_reachable_from_the_published_
         ROUTING_POINTER,
         ROUTING_URL,
     )
-    from tortoise.tool_registry import RETIRED_TOOL_REGISTRY, TOOL_REGISTRY
+    from tortoise.tool_registry import TOOL_REGISTRY
 
     live = {t.name: t for t in TOOL_REGISTRY}
-    retired = {t.name: t for t in RETIRED_TOOL_REGISTRY}
-    assert "tortoise_search_knowledge" in live, (
+    assert "tortoise_search" in live, (
         "the live search door moved — this pin, the served pointer's own text and "
         "`ROUTING_DOC` all name it")
-    assert "tortoise_search" in retired, (
-        "`tortoise_search` is live again — then the pointer belongs on it too (it is "
-        "the door this issue's measurements were taken through)")
 
-    served = live["tortoise_search_knowledge"].description
+    served = live["tortoise_search"].description
     assert ROUTING_POINTER.strip() in served, (
         "the served description no longer carries `ROUTING_POINTER`, so a caller "
         "cannot tell a DECLINED state question from 'nothing has ended' — the "
@@ -2621,7 +2617,7 @@ def test_the_commitments_remedy_names_a_door_that_actually_resolves():
         "`tortoise_fts_query` is a REMOVED public SDK method (it sits in "
         "sdk_retired.REMOVED_SDK_METHODS with an empty destination) — naming it is "
         "the dead-door defect this test exists to stop")
-    assert any(t.name == "tortoise_search_knowledge" for t in TOOL_REGISTRY), (
+    assert any(t.name == "tortoise_search" for t in TOOL_REGISTRY), (
         "the MCP half of the remedy must be a registered tool too")
 
 
@@ -3104,7 +3100,7 @@ def test_an_explicit_current_is_served_on_every_arm(monkeypatch):
     # Every arm's TERMINAL call, stubbed: what this test measures is the GUARD, so
     # nothing may fail below it (a missing `_proj` would prove only that the read
     # has no graph, not that the value was accepted).
-    sdk.list_knowledge = lambda *a, **kw: []
+    sdk._list_knowledge = lambda *a, **kw: []
     sdk._search_sessions = lambda *a, **kw: []
     sdk._suggest_entry_points = lambda *a, **kw: []
     sdk._issue_insight = lambda *a, **kw: []
@@ -3284,7 +3280,7 @@ def test_the_uncertainty_line_appears_only_where_its_remedy_works(monkeypatch):
         # forwards `scope` and the ARM refuses it, so the stub (which never raises)
         # would read as "served" and silently retire this half.
         real = TortoiseSDK.__new__(TortoiseSDK)
-        real.list_knowledge = lambda *a, **kw: []
+        real._list_knowledge = lambda *a, **kw: []
         real._search_sessions = lambda *a, **kw: []
         real._suggest_entry_points = lambda *a, **kw: []
         real._issue_insight = lambda *a, **kw: []
@@ -4559,7 +4555,7 @@ def test_a_materialised_default_is_served_on_the_arms_without_scope():
     from tortoise.sdk import TortoiseSDK
     from tortoise.state_intent import SCOPE_CURRENT, SCOPE_HISTORY
 
-    for mode, stub, extra in (("full_text", "list_knowledge", {}),
+    for mode, stub, extra in (("full_text", "_list_knowledge", {}),
                               ("tag", "_query_points_by_tag", {"tag": "launch"})):
         landed: list[tuple] = []
         sdk = TortoiseSDK.__new__(TortoiseSDK)

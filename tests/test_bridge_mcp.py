@@ -80,11 +80,17 @@ def _warm_daemon() -> None:
 
     for attempt in range(_WARM_ATTEMPTS):
         try:
-            call_tool("tortoise_create_point", {
-                "kind": "event",
-                "content": "daemon warm-up (test fixture)",
-                "authoredBy": "test-warmup",
-                "dedup": True,
+            call_tool("tortoise_admin_tool", {
+                "name": "create_entity",
+                "arguments": {
+                    "type": "point",
+                    "name": "daemon warm-up (test fixture)",
+                    "props": {
+                        "pointKind": "event",
+                        "authoredBy": "test-warmup",
+                        "dedup": True,
+                    },
+                },
             })
             return
         except Exception:  # the legible refusal is what this absorbs

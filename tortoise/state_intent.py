@@ -1581,7 +1581,7 @@ MISSED_ROUTE_COMMITMENTS_HINT = (
     "commitment population itself, re-read with entity_type='object' AND, if you "
     "passed a `kind` filter, with it omitted or set to one of "
     "strategy/plan/goal/target through the "
-    "`tortoise_search_knowledge` tool or the SDK's "
+    "`tortoise_search` tool or the SDK's "
     "`search_knowledge(entity_type='object')`; the hosted `GET /v1/search` "
     "route takes no entity_type, so asking again there returns this same notice. "
     "Every row then carries the kind and the stage it stands on."

@@ -610,7 +610,7 @@ def test_mcp_ui_enrichment_skipped_when_deadline_near_and_reads_use_read_pool(
         tok = mcp_server._WAIT_BOUND_DEADLINE.set(time.monotonic() + 0.2)
         try:
             res = await mcp_server._dispatch_with_ui_enrichment_inner(
-                "tortoise_get_entity", {"id": "p_1"})
+                "tortoise_get", {"id_or_url": "p_1"})
             assert res is sample_result
         finally:
             mcp_server._WAIT_BOUND_DEADLINE.reset(tok)
@@ -623,7 +623,7 @@ def test_mcp_ui_enrichment_skipped_when_deadline_near_and_reads_use_read_pool(
     components = getattr(provider, "_components", {})
     read_tool = next(
         comp for comp in components.values()
-        if getattr(comp, "name", None) == "tortoise_check_connection"
+        if getattr(comp, "name", None) == "tortoise_search"
     )
     seen_threads: list[str] = []
     orig_fn = read_tool.fn
@@ -649,15 +649,15 @@ def test_mcp_ui_enrichment_skipped_when_deadline_near_and_reads_use_read_pool(
     finally:
         monkeypatch.setattr(read_tool, "fn", orig_fn)
 
-    assert "tortoise_choices" in mcp_server._MCP_INTERACTIVE_WRITE_TOOLS
-    assert "tortoise_choices" not in mcp_server._MCP_INTERACTIVE_READ_TOOLS
-    assert "tortoise_check_confidence" in mcp_server._MCP_INTERACTIVE_WRITE_TOOLS
-    assert "tortoise_check_confidence" not in mcp_server._MCP_INTERACTIVE_READ_TOOLS
-    check_conf = next(
+    assert "tortoise_write_tool" in mcp_server._MCP_INTERACTIVE_WRITE_TOOLS
+    assert "tortoise_write_tool" not in mcp_server._MCP_INTERACTIVE_READ_TOOLS
+    assert "tortoise_admin_tool" in mcp_server._MCP_INTERACTIVE_WRITE_TOOLS
+    assert "tortoise_admin_tool" not in mcp_server._MCP_INTERACTIVE_READ_TOOLS
+    admin_tool = next(
         comp for comp in components.values()
-        if getattr(comp, "name", None) == "tortoise_check_confidence"
+        if getattr(comp, "name", None) == "tortoise_admin_tool"
     )
-    assert check_conf.__class__.__name__ == "_WriteLaneFunctionTool"
+    assert admin_tool.__class__.__name__ == "_WriteLaneFunctionTool"
 
 
 def test_mcp_ui_enrichment_timeout_clamped_inside_deadline(monkeypatch):
@@ -688,7 +688,7 @@ def test_mcp_ui_enrichment_timeout_clamped_inside_deadline(monkeypatch):
         tok = mcp_server._WAIT_BOUND_DEADLINE.set(time.monotonic() + 1.5)
         try:
             res = await mcp_server._dispatch_with_ui_enrichment_inner(
-                "tortoise_get_entity", {"id": "p_1"})
+                "tortoise_get", {"id_or_url": "p_1"})
             assert res is sample_result
         finally:
             mcp_server._WAIT_BOUND_DEADLINE.reset(tok)
@@ -706,11 +706,11 @@ def test_mcp_bulkheads_clamp_to_deadline_and_read_refusal_shape(monkeypatch):
     components = getattr(provider, "_components", {})
     read_tool = next(
         comp for comp in components.values()
-        if getattr(comp, "name", None) == "tortoise_check_connection"
+        if getattr(comp, "name", None) == "tortoise_search"
     )
     write_tool = next(
         comp for comp in components.values()
-        if getattr(comp, "name", None) == "tortoise_choices"
+        if getattr(comp, "name", None) == "tortoise_write_tool"
     )
     calls: list[dict] = []
 
@@ -725,7 +725,7 @@ def test_mcp_bulkheads_clamp_to_deadline_and_read_refusal_shape(monkeypatch):
         tok_dl = mcp_server._WAIT_BOUND_DEADLINE.set(time.monotonic() + 1.0)
         try:
             await read_tool.run({})
-            await write_tool.run({})
+            await write_tool.run({"name": "manage_choices", "arguments": {}})
         finally:
             mcp_server._WAIT_BOUND_DEADLINE.reset(tok_dl)
             mcp_auth._transport_mode.reset(tok_mode)
@@ -733,8 +733,8 @@ def test_mcp_bulkheads_clamp_to_deadline_and_read_refusal_shape(monkeypatch):
     asyncio.run(_run_both())
     read_call = next(c for c in calls if c["pool"] == "read")
     write_call = next(c for c in calls if c["pool"] == "write")
-    assert read_call["op"] == "mcp.read.tortoise_check_connection"
-    assert write_call["op"] == "mcp.write.tortoise_choices"
+    assert read_call["op"] == "mcp.read.tortoise_search"
+    assert write_call["op"] == "mcp.write.tortoise_write_tool"
     assert read_call["timeout"] is not None and read_call["timeout"] <= 0.6, read_call
     assert write_call["timeout"] is not None and write_call["timeout"] <= 0.6, write_call
 
@@ -746,7 +746,7 @@ def test_mcp_bulkheads_clamp_to_deadline_and_read_refusal_shape(monkeypatch):
         tok_dl = mcp_server._WAIT_BOUND_DEADLINE.set(time.monotonic() - 1.0)
         try:
             await read_tool.run({})
-            await write_tool.run({})
+            await write_tool.run({"name": "manage_choices", "arguments": {}})
         finally:
             mcp_server._WAIT_BOUND_DEADLINE.reset(tok_dl)
             mcp_auth._transport_mode.reset(tok_mode)

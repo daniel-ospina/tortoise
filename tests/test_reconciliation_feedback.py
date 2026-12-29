@@ -295,9 +295,9 @@ def test_proposed_merge_requires_a_new_receipt(rest_env, stale):
             now_iso="2026-12-27T00:00:00Z",
         )
         if stale == "candidate":
-            sdk.approve_merge(candidate, target_id=other)
+            sdk._approve_merge(candidate, target_id=other)
         elif stale == "survivor":
-            sdk.approve_merge(survivor, target_id=other)
+            sdk._approve_merge(survivor, target_id=other)
         response = client.post(
             URL + "/feedback",
             json={

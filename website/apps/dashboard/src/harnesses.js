@@ -686,7 +686,7 @@ chmod +x .claude/hooks/session-start.sh .claude/hooks/session-end.sh .claude/hoo
   // issue (Anthropic's "Request headers" field is beta and absent on many
   // accounts). The `key` argument is kept so every caller keeps one signature.
   'claude-desktop': () =>
-    `Tortoise — Claude Desktop (OAuth, no API key)\nClaude Desktop reaches a remote MCP server through the Connectors UI:\n1. Open Claude Desktop → Settings → Connectors → Add custom connector.\n2. Name: Tortoise\n3. Server URL: ${CANONICAL_MCP_URL}\n4. Leave Request headers empty — no API key is needed. Claude opens\n   Tortoise's sign-in page on the first connection: sign in, pick the\n   Organization you're onboarding (the page names it, or asks you to choose when\n   your account can use more than one), then click Authorize.\n5. Start a new chat and paste the Tortoise workflows prompt — it gives Claude\n   the Tortoise workflows. Then say "Set up Tortoise" so the agent calls\n   tortoise_check_connection to verify, and click "I've connected it — Continue" in the\n   dashboard connect step (the click only advances — the connection itself is\n   confirmed by your agent's first successful write).`,
+    `Tortoise — Claude Desktop (OAuth, no API key)\nClaude Desktop reaches a remote MCP server through the Connectors UI:\n1. Open Claude Desktop → Settings → Connectors → Add custom connector.\n2. Name: Tortoise\n3. Server URL: ${CANONICAL_MCP_URL}\n4. Leave Request headers empty — no API key is needed. Claude opens\n   Tortoise's sign-in page on the first connection: sign in, pick the\n   Organization you're onboarding (the page names it, or asks you to choose when\n   your account can use more than one), then click Authorize.\n5. Start a new chat and paste the Tortoise workflows prompt — it gives Claude\n   the Tortoise workflows. Then say "Set up Tortoise" so the agent calls\n   tortoise_read_tool(name="check_connection") to verify, and click "I've connected it — Continue" in the\n   dashboard connect step (the click only advances — the connection itself is\n   confirmed by your agent's first successful write).`,
   'claude-web': () => {
     const base = WORKFLOWS_PROMPT
     // The session-filing paragraph is gated on HARNESS_CAPTURE_SUPPORT — the
@@ -717,7 +717,7 @@ ${PI_CAPTURE_INSTALL}
    warning at all. ('/reload' re-scans configs, skills, and MCP
    registrations, and tortoise connects eagerly at startup — the config
    doesn't mark it lazy — so no separate connect step is needed.)
-   Then call tortoise_check_connection — when it passes, tell me "Tortoise is
+   Then call tortoise_read_tool(name="check_connection") — when it passes, tell me "Tortoise is
    connected". The first time you write a memory or file a decision,
    onboarding auto-completes (no separate ceremony needed).`,
   // #1701: ChatGPT — key-less OAuth harness. Copy = WORKFLOWS_PROMPT only;
@@ -889,7 +889,7 @@ chmod +x .claude/hooks/session-start.sh .claude/hooks/session-end.sh .claude/hoo
 // pinnable. It is `''` at render while HARNESS_CAPTURE_SUPPORT['claude-web'] is
 // false, so no rendered-value assertion and no snapshot can reach it.
 export const CLAUDE_WEB_FILING =
-  `4) Session filing — nothing is filed unless you call it, and your team's Agent sessions toggle (Data sources > Agent sessions; default ON, ToS-covered, #1927) can refuse the file with a 409 — this path has no automatic capture. At the end of a conversation, call tortoise_session_capture(conversation=<this conversation>, harness='claude-web') to file it. If the call fails (disabled, quota, or provider limits), tell me it wasn't filed and don't retry.`
+  `4) Session filing — nothing is filed unless you call it, and your team's Agent sessions toggle (Data sources > Agent sessions; default ON, ToS-covered, #1927) can refuse the file with a 409 — this path has no automatic capture. At the end of a conversation, call tortoise_write_tool(name="capture_session", arguments={"conversation": <this conversation>, "harness": "claude-web"}) to file it. If the call fails (disabled, quota, or provider limits), tell me it wasn't filed and don't retry.`
 
 // #1728 Slice 3 (Task 16/17): per-harness disabled-with-reason copy for the
 // sessions rows — pinned in the plan (web = "session capture for web is in
@@ -1203,8 +1203,8 @@ export function analyticsHarnessOf(leaf) {
 //   • every harness reaching a connected state verifiable through an ADVERTISED
 //     tool — pinned on the RENDERED step-2 prompt for all NINE harnesses
 //     (harnesses.test.js). Every harness now calls
-//     `tortoise_graph_overview(section="health")` and
-//     `tortoise_create_entity(type="point", ...)` (wizardPrompts.js
+//     `tortoise_read_tool(name="graph_overview", arguments={"section": "summary"})` and
+//     `tortoise_admin_tool(name="create_entity", arguments={"type": "point", ...)` (wizardPrompts.js
 //     ADVERTISED_VERIFY_FILE_STEP_TEXT / WIZARD_STEP2_TEXT). The workflows prompt is
 //     asserted too, but it embeds
 //     that same step-2 text, so it is a restatement, not second coverage;

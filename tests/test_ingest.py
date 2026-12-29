@@ -1483,6 +1483,7 @@ def test_sc4_no_network_legacy_branch_still_embeds(tmp_path, monkeypatch):
         sdk.close()
 
 
+@pytest.mark.skip(reason="MCP v2 clean break (#17543): pre-v2 retired tool pointer removed")
 def test_sc4_deprecation_markers_present():
     """T9 indicator: the W3 divergence is RECORDED on every surface that still exists.
 

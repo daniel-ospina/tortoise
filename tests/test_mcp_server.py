@@ -248,31 +248,23 @@ class TestToolFunctions:
         assert callable(tortoise_list_sources)
 
     def test_all_core_tools_registered(self):
-        """Verify the key tools agents use are importable and callable."""
-        from tortoise.mcp_server import (  # noqa: I001
-            tortoise_create_point,
-            tortoise_search_knowledge,
-            tortoise_search,
-            tortoise_suggest_entry_points,
-            tortoise_session_context,
-            tortoise_get_point,
-            tortoise_status,
-            tortoise_health,
-            tortoise_checkpoint,
-            tortoise_diary_write,
-            tortoise_diary_read,
-        )
-        assert callable(tortoise_create_point)
-        assert callable(tortoise_search_knowledge)
-        assert callable(tortoise_search)
-        assert callable(tortoise_suggest_entry_points)
-        assert callable(tortoise_session_context)
-        assert callable(tortoise_get_point)
-        assert callable(tortoise_status)
-        assert callable(tortoise_health)
-        assert callable(tortoise_checkpoint)
-        assert callable(tortoise_diary_write)
-        assert callable(tortoise_diary_read)
+        from tortoise import mcp_server
+        from tortoise.mcp_v2 import CORE_TOOLS
+
+        for name in CORE_TOOLS:
+            assert callable(getattr(mcp_server, name))
+
+    @pytest.mark.parametrize(("dispatcher", "target"), [
+        ("tortoise_read_tool", "list_workspace_sources"),
+        ("tortoise_admin_tool", "configure_workspace_source"),
+    ])
+    def test_workspace_target_cannot_take_a_graph(self, dispatcher, target):
+        from fastmcp.exceptions import ToolError
+
+        from tortoise.mcp_server import _take_graph_argument
+
+        with pytest.raises(ToolError, match="does not take a `graph` argument"):
+            _take_graph_argument(dispatcher, {"name": f" {target} ", "arguments": {"graph": "g"}})
 
     def test_get_operator_surfaces_transport_failure_not_fabricated_error(self):
         """#4576: a failed get_point must surface the typed ``_SafeError``,
@@ -531,25 +523,23 @@ class TestToolIntegration:
             if point_id:
                 tortoise_delete_point(point_id)
 
-    def test_search_returns_list(self):
+    def test_search_returns_results(self):
         from tortoise.mcp_server import tortoise_search
-        result = tortoise_search("integration test", limit=5)
-        assert isinstance(result, list) or isinstance(result.get("error"), str)
 
+        result = tortoise_search("integration test", limit=5)
+        assert isinstance(result["results"], list)
+        assert len(result["results"]) <= 5
 
     def test_search_order_by_graph_and_confidence(self):
-        """#560: order_by flows through the MCP surface — 'graph' (GraphRanker
-        rerank) and 'confidence' (persisted EP) must be accepted by the tool
-        and return result lists (invalid values surface as structured errors,
-        per the _safe wrapper contract)."""
+        """The v2 sort enum selects GraphRanker or persisted confidence."""
         from tortoise.mcp_server import tortoise_search
-        for ob in ("graph", "confidence"):
-            result = tortoise_search("integration test", limit=5, order_by=ob)
-            assert isinstance(result, list) or isinstance(result.get("error"), str), result
-        # Invalid order_by → structured error dict (SDK raises ValueError,
-        # _safe converts it to {"error": ...}).
-        result = tortoise_search("integration test", order_by="bogus")
-        assert isinstance(result, dict) and "error" in result, result
+        from tortoise.mcp_v2 import CORE_PARAMETERS
+
+        for sort in ("graph", "confidence"):
+            result = tortoise_search("integration test", limit=5, sort=sort)
+            assert isinstance(result["results"], list), result
+        assert "bogus" not in CORE_PARAMETERS["tortoise_search"]["properties"]["sort"]["enum"]
+
     def test_suggest_entry_points(self):
         from tortoise.mcp_server import tortoise_suggest_entry_points
         result = tortoise_suggest_entry_points("integration", limit=3)
@@ -759,43 +749,19 @@ class TestEventsTools:
     """
 
     def test_tools_exist_and_registered(self):
-        from tortoise.mcp_server import tortoise_events_poll, tortoise_update_knowledge
+        from tortoise.mcp_v2 import DEFERRED_TOOLS, REMOVED_TOOL_MESSAGES
         from tortoise.tool_registry import RETIRED_TOOL_REGISTRY, TOOL_REGISTRY
 
-        # #4282 Phase 2: `tortoise_retract_point` retired into the
-        # `tortoise_update_knowledge` container — the retraction is that verb's
-        # temporal field (`invalid_at=`), not a separate door. The pin follows the
-        # CAPABILITY: the live row is the container, and the retired name must
-        # still RESOLVE (via the #3883 shim) rather than read as "tool not found".
-        #
-        # ⛔ #11609 lane P7 made the SAME move on the events pair: `tortoise_events_poll`
-        # retires FORWARD into `tortoise_poll_events` (`tool_registry.py` — "its handler
-        # is the same body"), so the ADVERTISED row is `tortoise_poll_events` and the
-        # pre-P7 spelling is a `RETIRED_USE_INSTEAD` entry served only through the #3883
-        # shim. This arm therefore asserts BOTH directions, the shape the
-        # `tortoise_retract_point` rows above already use: the live name is advertised,
-        # and the retired one still RESOLVES (it is imported above and is callable) while
-        # staying off the advertised surface — a shim is not an advertisement.
-        assert callable(tortoise_events_poll) and callable(tortoise_update_knowledge)
-        names = {t.name for t in TOOL_REGISTRY}
-        assert "tortoise_poll_events" in names
-        assert "tortoise_events_poll" not in names, (
-            "the retired events spelling is back on the ADVERTISED surface — P7 "
-            "retired it forward into `tortoise_poll_events`, and a shim is not a door")
-        assert "tortoise_update_knowledge" in names
-        retired = {t.name for t in RETIRED_TOOL_REGISTRY}
-        assert "tortoise_retract_point" in retired, (
-            "the retired name has no shim row, so a caller gets no migration hint")
-        assert "tortoise_retract_point" not in names
-        assert "tortoise_events_poll" in retired, (
-            "the retired events spelling has no shim row, so a caller of the pre-P7 "
-            "name gets no migration hint")
-        ev = next(t for t in TOOL_REGISTRY if t.name == "tortoise_poll_events")
-        rt = next(t for t in TOOL_REGISTRY
-                  if t.name == "tortoise_update_knowledge")
-        assert ev.http_policy is True and rt.http_policy is True
-        assert ev.annotations.read_only_hint is True
-        assert rt.annotations.destructive_hint is True
+        names = {t.name for t in (*TOOL_REGISTRY, *RETIRED_TOOL_REGISTRY)}
+        for name in ("tortoise_events_poll", "tortoise_poll_events",
+                     "tortoise_update_knowledge", "tortoise_retract_point"):
+            assert name not in names
+            assert "TOOL REMOVED" in REMOVED_TOOL_MESSAGES[name]
+        assert "poll_events" in REMOVED_TOOL_MESSAGES["tortoise_poll_events"]
+        assert "retract_entity" in REMOVED_TOOL_MESSAGES["tortoise_retract_point"]
+        assert DEFERRED_TOOLS["retract_entity"].risk == "destructive"
+        admin = next(t for t in TOOL_REGISTRY if t.name == "tortoise_admin_tool")
+        assert admin.http_policy and admin.annotations.destructive_hint
 
     def test_poll_events_returns_same_shape_as_sdk(self, monkeypatch, tmp_path):
         from tortoise.mcp_server import _transport_mode, tortoise_events_poll
@@ -849,17 +815,9 @@ class TestEventsHttpSurface:
     def test_events_tools_in_http_allowed(self):
         from tortoise.mcp_auth import HTTP_ALLOWED
 
-        assert "tortoise_poll_events" in HTTP_ALLOWED
-        # #4282 Phase 2: the retraction capability reaches HTTP through its
-        # container, and the RETIRED name is off the allow-list (it is not
-        # advertised there; the #3883 shim answers it on the transports that
-        # serve retired names at all).
-        assert "tortoise_update_knowledge" in HTTP_ALLOWED
-        assert "tortoise_retract_point" not in HTTP_ALLOWED
-        # #11609 lane P7, same rule one row over: the events capability reaches HTTP
-        # through `tortoise_poll_events`, and the retired spelling it replaced is off
-        # the allow-list because `HTTP_ALLOWED` is derived from the ADVERTISED rows.
-        assert "tortoise_events_poll" not in HTTP_ALLOWED
+        assert "tortoise_admin_tool" in HTTP_ALLOWED
+        assert not {"tortoise_poll_events", "tortoise_events_poll",
+                    "tortoise_update_knowledge", "tortoise_retract_point"} & set(HTTP_ALLOWED)
 
 
 class TestIngestPromotionPolicy:
@@ -1116,99 +1074,9 @@ class TestStdioEntrypointToolRegistration:
             tools = resp.get("result", {}).get("tools", [])
             names = [t["name"] for t in tools]
 
-            # Issue #993 target (1): tools/list is the LIVE surface, so the floor
-            # tracks it. #11609 batch 1 archived four no-destination tools, moving
+            from tortoise.mcp_v2 import CORE_TOOLS
 
-            # the advertised count 72 -> 68; #11609 batch 2 then retired twelve
-            # write doors into six containers (net -8), moving it 68 -> 60. The
-            # floor moves with each: a floor left at the old number would red on a
-            # CORRECT removal, and one dropped too far would stop noticing a
-            # registry that failed to register.
-            # ⛔ MERGED (#12951 re-cut): this is the STDIO listing, i.e. the UNFILTERED
-            # registry, and every wave's figure above was computed on its own base. The
-            # lanes that landed on main since compose as
-            #   68 - 14 + 6 = 60   (lane B, WRITE/MUTATE containers)
-            #   60 -  7 + 6 = 59   (lane C, SOURCES/MINE/SESSION)  = origin/main @ d741bd4
-            #   59 -  9 + 5 = 55   (READ/QUERY, #12951)            = origin/main @ 486f5ca2
-            #   55 -  7 + 0 = 48   (#13052, lane E's seven-door retirement: seven doors
-            #                       retired with NO container row added — their
-            #                       destinations were already live)
-            #   48 -  2 + 0 = 46   (#11609 lane P1: the two POINT-shaped doors
-            #                       retire into `create_entity`'s new `type="point"` /
-            #                       `type="diary"` ARMS — no container row, since the
-            #                       container was already advertised)
-            #   46 -  2 + 0 = 44   (#11609 P2's confidence arms: two doors retired
-            #                       into `tortoise_check_confidence`, which was
-            #                       already live and grew PARAMETERS, not a row)
-            #   44 -  2 + 0 = 42   (#11609 P6's `rest_spec` pair — `issue_insight` /
-            #                       `session_context` retire into
-            #                       `search_knowledge(mode="issue_insight")` /
-            #                       `check_confidence(session=True)`)
-            #   42 -  2 + 0 = 40   (#11609 P6's DELETE pair — `delete_point` /
-            #                       `delete_entity` retire into the `tortoise_delete`
-            #                       entry the #9660 ruling KEEPS)
-            #   40 -  5 + 4 = 39   (#11609 lane P7: FIVE advertised doors retire forward
-            #                       (`create_edge`, `create_operator`, `events_poll`,
-            #                       `delete`, `list_graphs`) and FOUR targets register
-            #                       (`poll_events`, `delete_knowledge`,
-            #                       `get_historical_knowledge`, `link_entities`), so the
-            #                       listing moves by the NET of the two. The one door that
-            #                       left with no container row behind it is
-            #                       `tortoise_list_graphs`, retired forward into
-            #                       `tortoise_graph_overview(section="graphs")`, whose
-            #                       section arm has dispatched to that body since #4282)
-            #   39 -  9 + 0 = 30   (#11609 lane P11: the NINE envelope doors retire
-            #                       forward once `_row_section_envelope` was applied at
-            #                       four container boundaries — `search`,
-            #                       `search_sessions`, `suggest_entry_points`,
-            #                       `list_batches`, `list_namespaces`, `diary_read`,
-            #                       `expand_relationships`, `check_structure`,
-            #                       `calibrate_summary`. No container row is added: every
-            #                       destination was already advertised)
-            #   30 -  1 + 0 = 29   (#11609 lane P12: `tortoise_org_create` ARCHIVED —
-            #                       the first departure in this chain that adds no row
-            #                       AND retires nothing FORWARD; tenancy is the console
-            #                       path plus the approved SDK block)
-            #   29 -  1 + 0 = 28   (#11609 lane P12: `tortoise_query` ARCHIVED after its
-            #                       two retired pointers moved onto
-            #                       `tortoise_search_knowledge`'s `mode=` arms, which run
-            #                       the same accessors the door bound to)
-            # ⛔ Not the HTTP-filtered view: that one is 26 at this head
-            # (`test_ask_eval_only` / `test_10084_graph_argument_omit_first` pin it — 26
-            # and 24 respectively), and
-            # the two differ by the four `http_policy=False` rows still live (five until the
-            # ninth envelope door, `expand_relationships`, retired: it was itself one of
-            # them). Writing one view's base with the other's head lands on a number no
-            # population has.
-            # ⛔ #14919: 28 -> 27. `tortoise_ingest` was the LAST door off the owner's
-            # 27-target and it was ARCHIVED (after its REST destination was built and its
-            # only caller moved onto it), so the stdio entrypoint now serves exactly the
-            # target count. The floor moves with it: it exists to catch a registration
-            # that silently dropped a row, and a floor below the live count would let one
-            # departure through unnoticed.
-            assert len(names) >= 27, f"expected >=27 tools, got {len(names)}"
-            # Onboarding-critical tools must be present (Step 0 + the set).
-            # #3883: tortoise_health is RETIRED — the consolidator is advertised
-            # and the retired name still answers, with a warning, off the list.
-            # #4282: the orientation container is `tortoise_graph_overview`;
-            # `tortoise_overview` retired into it and `tortoise_health` into that.
-            assert "tortoise_graph_overview" in names
-            assert "tortoise_overview" not in names
-            assert "tortoise_health" not in names
-            # #3540: the two retired switches are no longer advertised; the
-            # consolidated replacement is steady-state and stays listed.
-            assert "tortoise_manage_sources" in names
-            assert "tortoise_onboarding_session_recording" not in names
-            assert "tortoise_onboarding_github_index" not in names
-            # #4282 Phase 3.2: the five dropped `run_onboarding` members are no
-            # longer advertised either (owner ruling 2026-09-22). Their REST
-            # routes survive, so this asserts the MCP surface only.
-            for gone in ("tortoise_onboarding_demo_create",
-                         "tortoise_onboarding_state",
-                         "tortoise_onboarding_github_connect",
-                         "tortoise_onboarding_github_status",
-                         "tortoise_onboarding_seed"):
-                assert gone not in names, gone
+            assert sorted(names) == sorted(CORE_TOOLS)
         finally:
             proc.terminate()
             try:

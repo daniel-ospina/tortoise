@@ -277,8 +277,9 @@ def test_mcp_write_tools_run_on_write_lane_under_saturated_anyio_and_default_poo
             # Interactive MCP create_entity STILL completes via mcp.call_tool on tortoise-write!
             res_a = await asyncio.wait_for(
                 mcp_server.mcp.call_tool(
-                    "tortoise_create_entity",
-                    {"type": "object", "name": "ServiceBulkhead"},
+                    "tortoise_admin_tool",
+                    {"name": "create_entity", "arguments": {
+                        "type": "object", "name": "ServiceBulkhead"}},
                 ),
                 timeout=3.0,
             )
@@ -294,8 +295,9 @@ def test_mcp_write_tools_run_on_write_lane_under_saturated_anyio_and_default_poo
             for i in range(5):
                 r = await asyncio.wait_for(
                     mcp_server.mcp.call_tool(
-                        "tortoise_create_entity",
-                        {"type": "object", "name": f"BulkheadTarget{i}"},
+                        "tortoise_admin_tool",
+                        {"name": "create_entity", "arguments": {
+                            "type": "object", "name": f"BulkheadTarget{i}"}},
                     ),
                     timeout=3.0,
                 )
@@ -306,8 +308,10 @@ def test_mcp_write_tools_run_on_write_lane_under_saturated_anyio_and_default_poo
             link_results = await asyncio.wait_for(
                 asyncio.gather(*[
                     mcp_server.mcp.call_tool(
-                        "tortoise_link_entities",
-                        {"relation": "dependsOn", "from_id": src_id, "to_id": tid},
+                        "tortoise_write_tool",
+                        {"name": "link_entities", "arguments": {
+                            "relation": "dependsOn", "from_id": src_id,
+                            "to_id": tid}},
                     )
                     for tid in targets
                 ]),
@@ -322,17 +326,14 @@ def test_mcp_write_tools_run_on_write_lane_under_saturated_anyio_and_default_poo
             # write_question also succeeds through mcp.call_tool under full saturation.
             q_res = await asyncio.wait_for(
                 mcp_server.mcp.call_tool(
-                    "tortoise_write_question",
-                    {
-                        "options": ["Option Alpha", "Option Beta"],
-                        "evidence": ["Alpha survives contention"],
-                        "choice": 0,
-                    },
+                    "tortoise_admin_tool",
+                    {"name": "update_entity", "arguments": {
+                        "id": src_id, "props": {"content": "updated under contention"}}},
                 ),
                 timeout=5.0,
             )
             assert not getattr(q_res, "is_error", False)
-            assert (q_res.structured_content or {}).get("decision_id")
+            assert "error" not in (q_res.structured_content or {})
         finally:
             mcp_auth._transport_mode.reset(tok_mode)
             anyio_release.set()
@@ -670,7 +671,7 @@ def test_mcp_create_entity_and_write_question_share_org_row_memo_with_onboarding
         def create_entity(self, type, name, **props):
             return {"node": {"id": "p_1", "pointKind": "statement"}, "nudges": []}
 
-        def write_question(self, options, evidence, choice=None, **kw):
+        def _write_question(self, options, evidence, choice=None, **kw):
             return {"decision_id": "d_1", "outcome": "o_1",
                     "option_ids": ["o_1"], "evidence_ids": ["e_1"]}
 
@@ -1445,7 +1446,7 @@ def test_read_lane_counts_only_wait_bound_expiry_as_mcp_breach(monkeypatch):
     components = getattr(provider, "_components", {})
     read_tool = next(
         comp for comp in components.values()
-        if getattr(comp, "name", None) == "tortoise_check_connection"
+        if getattr(comp, "name", None) == "tortoise_read_tool"
     )
 
     async def _drive(exc):
@@ -1456,7 +1457,7 @@ def test_read_lane_counts_only_wait_bound_expiry_as_mcp_breach(monkeypatch):
         tok_mode = mcp_auth._transport_mode.set("http")
         tok_dl = mcp_server._WAIT_BOUND_DEADLINE.set(time.monotonic() + 5.0)
         try:
-            return await read_tool.run({})
+            return await read_tool.run({"name": "graph_overview", "arguments": {}})
         finally:
             mcp_server._WAIT_BOUND_DEADLINE.reset(tok_dl)
             mcp_auth._transport_mode.reset(tok_mode)
@@ -1478,7 +1479,7 @@ def test_write_lane_counts_only_wait_bound_expiry_as_mcp_breach(monkeypatch):
     components = getattr(provider, "_components", {})
     write_tool = next(
         comp for comp in components.values()
-        if getattr(comp, "name", None) == "tortoise_write_question"
+        if getattr(comp, "name", None) == "tortoise_write_tool"
     )
 
     async def _drive(exc):
@@ -1489,7 +1490,7 @@ def test_write_lane_counts_only_wait_bound_expiry_as_mcp_breach(monkeypatch):
         tok_mode = mcp_auth._transport_mode.set("http")
         tok_dl = mcp_server._WAIT_BOUND_DEADLINE.set(time.monotonic() + 5.0)
         try:
-            return await write_tool.run({})
+            return await write_tool.run({"name": "link_entities", "arguments": {}})
         finally:
             mcp_server._WAIT_BOUND_DEADLINE.reset(tok_dl)
             mcp_auth._transport_mode.reset(tok_mode)
@@ -1545,7 +1546,7 @@ def test_write_question_batches_operator_subwrites_and_preserves_rebuild_parity(
 
         journal_before = len(journal.read_text().splitlines())
         evidence_texts = ["evidence one", "evidence two", "evidence three"]
-        result = sdk.write_question(
+        result = sdk._write_question(
             ["Alpha", "Beta", "Gamma"],
             [{"option_index": 0, "text": evidence_texts[0]},
              {"option_index": 1, "text": evidence_texts[1]},

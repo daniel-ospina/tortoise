@@ -48,7 +48,7 @@ def test_sdk_refuses_malformed_option_labels_before_any_write(
     try:
         before = _counts(sdk)
         with pytest.raises(ValueError) as excinfo:
-            sdk.write_question(options, [], choice=0)
+            sdk._write_question(options, [], choice=0)
         msg = str(excinfo.value)
         assert f"options[{bad_index}]" in msg
         assert "non-empty string" in msg
@@ -71,7 +71,7 @@ def test_sdk_refuses_malformed_labels_when_option_entities_are_given(sdk_factory
         ]
         before = _counts(sdk)
         with pytest.raises(ValueError, match=r"options\[1\].*non-empty string"):
-            sdk.write_question(
+            sdk._write_question(
                 ["Valid label", {"label": "1", "text": "bad"}],
                 [],
                 choice=0,
@@ -85,7 +85,7 @@ def test_sdk_refuses_malformed_labels_when_option_entities_are_given(sdk_factory
 def test_sdk_valid_string_options_pass_unchanged(sdk_factory):
     sdk = sdk_factory()
     try:
-        out = sdk.write_question(["JSON", "YAML"], ["JSON is simpler"], choice=0)
+        out = sdk._write_question(["JSON", "YAML"], ["JSON is simpler"], choice=0)
         assert len(out["option_ids"]) == 2
         names = {
             row[0]

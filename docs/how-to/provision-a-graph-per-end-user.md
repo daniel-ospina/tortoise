@@ -97,7 +97,7 @@ Store both **`key_plaintext`** (shown once and never retrievable again) and **`g
 If you need to look up a graph ID later from your backend:
 
 - **`GET /v1/team/keys`** returns every key's `graph_id`, `scopes`, and status (requires your full-access key or a key with `keys:manage`).
-- The MCP tool **`tortoise_graph_overview(section="graphs")`** lists your account's graph names.
+- The MCP tool **`tortoise_read_tool(name="graph_overview", arguments={"section": "graphs"})`** lists your account's graph names.
 
 > **Use `POST /v1/organizations/{org_id}/graphs`, not `POST /v1/graphs`.** `POST /v1/graphs` is for Dashboard browser sessions; calling it with an API key returns `403 PROVISION_VIA_ORG_ENDPOINT`.
 
@@ -143,7 +143,7 @@ Credential-scope errors on the provisioning endpoints return HTTP `403` with `{"
 | `403 PROVISION_VIA_ORG_ENDPOINT` | Called `POST /v1/graphs` with an API key | Call `POST /v1/organizations/{org_id}/graphs` |
 | `403 PROVISION_REQUIRES_ORG_KEY` | Called provisioning with a graph-scoped `tk_` key | Provision from your backend using an account-level key |
 | `403 PROVISION_SCOPE_REQUIRED` | Account key lacks `graphs:create` | Use a full-access key or mint one with `graphs:create` |
-| `403 GRAPH_LISTING_VIA_SESSION` | Called `GET /v1/graphs` with an API key | Save `graph.id` from the `201` response, read `GET /v1/team/keys`, or call MCP `tortoise_graph_overview(section="graphs")` |
+| `403 GRAPH_LISTING_VIA_SESSION` | Called `GET /v1/graphs` with an API key | Save `graph.id` from the `201` response, read `GET /v1/team/keys`, or call MCP `tortoise_read_tool(name="graph_overview", arguments={"section": "graphs"})` |
 | `403 GRAPH_SCOPED_TEAM_SURFACE` | Graph-scoped key called a team/account route | Expected isolation boundary; call graph data routes instead |
 | `402` + `X-Upgrade-CTA: pro` | Account is on `free` / `anon` | Upgrade to `solo`, Builder (`pro`), or `team` |
 | `409` + `X-Graph-Quota` | Custom graph quota reached | Upgrade plan or delete an unused graph |

@@ -296,12 +296,12 @@ class TestDiary:
         assert p["authoredBy"] == "pi-agent"
         assert p["wing"] == "test_wing"  # #49: wing replaces context
 
-        entries = sdk.list_knowledge("diary", agent="pi-agent", limit=10, wing="test_wing")
+        entries = sdk._list_knowledge("diary", agent="pi-agent", limit=10, wing="test_wing")
         assert len(entries) == 1
         assert entries[0]["pointKind"] == "diary"
 
     def test_read_empty(self, sdk):
-        entries = sdk.list_knowledge("diary", agent="nobody", limit=5)
+        entries = sdk._list_knowledge("diary", agent="nobody", limit=5)
         assert entries == []
 
     # flake: known redislite lifecycle issue (#176)
@@ -309,8 +309,8 @@ class TestDiary:
         sdk._diary_write("agent-a", "entry a1")
         sdk._diary_write("agent-b", "entry b1")
 
-        a_entries = sdk.list_knowledge("diary", agent="agent-a", limit=10)
-        b_entries = sdk.list_knowledge("diary", agent="agent-b", limit=10)
+        a_entries = sdk._list_knowledge("diary", agent="agent-a", limit=10)
+        b_entries = sdk._list_knowledge("diary", agent="agent-b", limit=10)
 
         assert len(a_entries) == 1
         assert len(b_entries) == 1
@@ -320,7 +320,7 @@ class TestDiary:
     def test_read_respects_last_n(self, sdk):
         for i in range(5):
             sdk._diary_write("agent-c", f"entry {i}")
-        entries = sdk.list_knowledge("diary", agent="agent-c", limit=3)
+        entries = sdk._list_knowledge("diary", agent="agent-c", limit=3)
         assert len(entries) == 3
 
 

@@ -412,7 +412,7 @@ def _pin_upstream(monkeypatch, manifest, head: str, payloads: dict[str, bytes],
     """
     at_head = payloads if head_payloads is None else head_payloads
     pinned = manifest["upstream"]["commit"]
-    default_listing = _upstream_dirs(manifest)
+    default_listing = _expected_listing(manifest)
     monkeypatch.setattr(sp, "remote_head", lambda *a, **k: head)
     monkeypatch.setattr(
         sp, "fetch_raw",
@@ -1343,6 +1343,11 @@ def _upstream_dirs(manifest: dict) -> list[str]:
                    for e in manifest["skills"].values()})
 
 
+def _expected_listing(manifest):
+    """Model a matching upstream, including intentionally unserved skills."""
+    return sorted(set(_upstream_dirs(manifest)) | set(manifest.get("out_of_scope", [])))
+
+
 def test_4643_an_upstream_addition_is_reported_not_invisible(monkeypatch, tmp_path):
     """Review finding (P2), measured: add an upstream `skills/newcapability/`
     and NOTHING reds — not the mirror arm (it iterates the pin), not the
@@ -1351,7 +1356,7 @@ def test_4643_an_upstream_addition_is_reported_not_invisible(monkeypatch, tmp_pa
     root = _mirror_root(tmp_path, manifest)
     payloads = _payloads(manifest)
     _pin_upstream(monkeypatch, manifest, "f" * 40, payloads, dict(payloads),
-                  head_listing=[*sorted(manifest["skills"]), "newcapability"])
+                  head_listing=[*_expected_listing(manifest), "newcapability"])
 
     problems = sp.check_upstream(manifest, root)
     assert len(problems) == 1, problems
@@ -1369,7 +1374,7 @@ def test_4643_an_upstream_removal_is_reported_as_stale_not_as_a_404(
     manifest = sp.load_manifest(MANIFEST)
     root = _mirror_root(tmp_path, manifest)
     payloads = _payloads(manifest)
-    listing = [n for n in sorted(manifest["skills"]) if n != "tortoise-decide"]
+    listing = [n for n in _expected_listing(manifest) if n != "tortoise-decide"]
     _pin_upstream(monkeypatch, manifest, "f" * 40, payloads, dict(payloads),
                   head_listing=listing)
 
@@ -1392,7 +1397,7 @@ def test_4643_a_pin_that_names_a_skill_its_own_commit_lacks_reds(
     manifest = sp.load_manifest(MANIFEST)
     root = _mirror_root(tmp_path, manifest)
     payloads = _payloads(manifest)
-    listing = [n for n in sorted(manifest["skills"]) if n != "tortoise-decide"]
+    listing = [n for n in _expected_listing(manifest) if n != "tortoise-decide"]
     _pin_upstream(monkeypatch, manifest, "f" * 40, payloads, dict(payloads),
                   pin_listing=listing, head_listing=listing)
 
@@ -1461,7 +1466,7 @@ def test_4643_out_of_scope_covers_a_skill_added_after_the_pin(monkeypatch, tmp_p
     root = _mirror_root(tmp_path, manifest)
     payloads = _payloads(manifest)
     _pin_upstream(monkeypatch, manifest, "f" * 40, payloads, dict(payloads),
-                  head_listing=[*_upstream_dirs(manifest), "research-domain"])
+                  pin_listing=_upstream_dirs(manifest), head_listing=_expected_listing(manifest))
 
     assert sp.check_upstream(manifest, root) == [], (
         "a declared out_of_scope skill that appeared upstream AFTER the pin is a "
@@ -1477,7 +1482,8 @@ def test_4643_a_stale_out_of_scope_declaration_reds(monkeypatch, tmp_path):
     manifest["out_of_scope"] = ["gone-skill"]
     root = _mirror_root(tmp_path, manifest)
     payloads = _payloads(manifest)
-    _pin_upstream(monkeypatch, manifest, manifest["upstream"]["commit"], payloads)
+    _pin_upstream(monkeypatch, manifest, manifest["upstream"]["commit"], payloads,
+                  pin_listing=_upstream_dirs(manifest))
 
     problems = sp.check_upstream(manifest, root)
     assert len(problems) == 1, problems
@@ -1487,7 +1493,7 @@ def test_4643_a_stale_out_of_scope_declaration_reds(monkeypatch, tmp_path):
     # be dropped from the declaration, or `out_of_scope:` widens the expected
     # set with names nothing can match.
     _pin_upstream(monkeypatch, manifest, "f" * 40, payloads, dict(payloads),
-                  pin_listing=[*sorted(manifest["skills"]), "gone-skill"])
+                  pin_listing=_expected_listing(manifest), head_listing=_upstream_dirs(manifest))
     head_problems = sp.check_upstream(manifest, root)
     assert len(head_problems) == 1, head_problems
     assert "gone-skill" in head_problems[0] and "HEAD" in head_problems[0]
@@ -1562,7 +1568,7 @@ def test_4643_a_drift_survives_an_unreadable_side(monkeypatch, tmp_path, capsys)
     monkeypatch.setattr(sp, "remote_head", lambda *a, **k: "f" * 40)
     monkeypatch.setattr(sp, "fetch_raw", _fetch)
     monkeypatch.setattr(sp, "list_upstream_skills",
-                        lambda *a, **k: _upstream_dirs(manifest))
+                        lambda *a, **k: _expected_listing(manifest))
 
     report = tmp_path / "report.md"
     rc = sp.main(["--check-upstream", "--root", str(root),

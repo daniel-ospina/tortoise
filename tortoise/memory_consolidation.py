@@ -11,7 +11,7 @@ Implements the Owner-ratified D3 Option A + Autonomous Foundation architecture:
      - *Near-Duplicate Entity Detector*: detects high-similarity Spine/Execution
        entity pairs (case/token overlap + shared neighbors) and queues high-value
        merge candidates for ``Clarify`` using reversible non-destructive merge
-       semantics (``sdk.approve_merge``) — never silently hard-deleting nodes.
+       semantics (``sdk._approve_merge``) — never silently hard-deleting nodes.
      - *Unlinked High-Signal Claim Promoter*: detects corroborated raw ``:Point``
        claims mentioning a Spine entity without an ``:aboutObject`` /
        ``:aboutSubject`` edge and wires the link citing the consolidation agent
@@ -1081,7 +1081,7 @@ def _apply_clarify_action(
         surv_id = str(payload.get("survivor_id") or "")
         if not cand_id or not surv_id:
             raise ValueError("merge_entities payload missing candidate_id or survivor_id")
-        res = sdk.approve_merge(cand_id, action="merge", target_id=surv_id)
+        res = sdk._approve_merge(cand_id, action="merge", target_id=surv_id)
         if res.get("already_reviewed") or not res.get("merge_id"):
             raise ValueError("This proposal no longer identifies a pending entity merge")
         return {"action": "merge_entities", "candidate_id": cand_id, "survivor_id": surv_id, "result": res}
@@ -2436,7 +2436,7 @@ def run_retrospective_reconciliation(
                     fold_record["source_fold_error"] = f"{type(exc).__name__}: {exc}"
                     defer_watermark = True
                 try:
-                    sdk.approve_merge(fid, action="merge", target_id=sid)
+                    sdk._approve_merge(fid, action="merge", target_id=sid)
                     fold_record["written"] = True
                     folded_ids.add(fid)
                     stats["duplicates_folded"] += 1

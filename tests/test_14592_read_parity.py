@@ -321,7 +321,7 @@ def test_sources_list_imposes_a_TOTAL_order_the_callee_does_not_guarantee(
         return [dict(rows[0]), *[dict(r) for r in ties]]
 
     with _graph(str(tmp_path / "g.db")) as _ha, _rest_client() as client:
-        monkeypatch.setattr(TortoiseSDK, "list_knowledge", _callee)
+        monkeypatch.setattr(TortoiseSDK, "_list_knowledge", _callee)
         body = client.get("/v1/sources", params={"limit": 50}).json()
         assert [r["url"] for r in body["sources"]] == [
             "https://example.test/mm",
@@ -653,7 +653,7 @@ def test_sources_list_is_the_mcp_doors_own_population(tmp_path):
         try:
             sdk._create_point("statement", "extracted", extractedFrom=(
                 "https://example.test/doc-14592"))
-            expected = sdk.list_knowledge(kind="source")
+            expected = sdk._list_knowledge(kind="source")
         finally:
             sdk.close()
         body = client.get("/v1/sources").json()
@@ -2903,7 +2903,7 @@ def test_the_CALLEE_delegation_arm_filters_so_every_door_inherits_it(tmp_path):
                 "statement", "a claim with a documented author",
                 authoredBy=subj["id"])
 
-            out = sdk.check_confidence(
+            out = sdk._check_confidence(
                 point["id"], include_provenance=True,
                 # The seed has one evidence point and no calibration run; this
                 # row grades the PROVENANCE arm, not the calibration governor.
