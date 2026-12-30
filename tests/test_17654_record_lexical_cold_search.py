@@ -1550,6 +1550,45 @@ def source_row(key, tier, text, url=None):
     return dict(id=key, url=url or key, sourceKind=tier, title=text, _searchText=text)
 
 
+@pytest.mark.parametrize("sibling", [False, True], ids=["single", "shared-url"])
+@pytest.mark.parametrize("eligibility", ["kind", "concept"], ids=["kind", "concept-id"])
+def test_bm25_source_tier_before_scoring(monkeypatch, search_sdk, sibling, eligibility):
+    from tortoise import bm25
+
+    monkeypatch.setenv("TORTOISE_BM25_LEXICAL", "1")
+    monkeypatch.setenv("TORTOISE_RECORD_TEXT_LEG", "0")
+    tier = "T1" if eligibility == "kind" else "T2"
+    wanted = source_row("wanted", tier, "Ridge maple forest", "shared")
+    if eligibility == "concept":
+        # Eligible by kindConceptId alone; the requested kind is T1.
+        wanted["kindConceptId"] = "custom"
+        monkeypatch.setattr(
+            search_sdk, "_resolve_filter_kind_concept_ids", lambda *a, **kw: ["custom"])
+    rows = [wanted]
+    if sibling:
+        rows.append(source_row("other", "T0", "Ridge ridge ridge", "shared"))
+    graph = search_sdk._get_proj().g
+    graph._query("UNWIND $rows AS row CREATE (s:Source) SET s=row", {"rows": rows})
+    search_sdk._mark_cache_skipped_write()
+
+    ranked = []
+    rank = bm25.bm25_rank
+
+    def capture(*args, **kwargs):
+        result = rank(*args, **kwargs)
+        ranked.extend(result)
+        return result
+
+    monkeypatch.setattr(bm25, "bm25_rank", capture)
+    hits = search_sdk._tortoise_fts_query(
+        "ridge", entity_type="source", kind="T1", limit=1, _lexical_only=True
+    )
+    assert ranked == rank("ridge", [("wanted", wanted["title"])])
+    assert [(h["id"], h["content"], h["point_kind"]) for h in hits] == [
+        ("shared", wanted["title"], tier)
+    ]
+
+
 @pytest.mark.parametrize("pool_size", [2, None], ids=["small", "default"])
 def test_promoted_source_survives_full_bm25_window(monkeypatch, source_store, pool_size):
     from tortoise.retrieval import DEFAULT_POOL_SIZE
