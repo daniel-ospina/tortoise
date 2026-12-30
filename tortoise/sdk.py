@@ -25121,6 +25121,7 @@ class TortoiseSDK:
     def _probe_direct_edge_endpoints(
         self, proj, source_id: str, target_id: str, *,
         endpoint_kinds: dict[str, str | None] | None = None,
+        by_label: bool = False,
     ) -> tuple[dict[str, tuple[str, bool, str | None, bool]], dict[str, set[str]]]:
         """Read-only endpoint + claimClass lookup across ``EPISTEMIC_LABELS`` (#16385).
 
@@ -25141,11 +25142,12 @@ class TortoiseSDK:
                 params={"ids": [source_id, target_id]},
             ).result_set
             for r in rows:
-                found.setdefault(r[0], (_label, bool(r[1]), r[2], bool(r[3])))
+                key = _label if by_label else r[0]
+                found.setdefault(key, (_label, bool(r[1]), r[2], bool(r[3])))
                 if endpoint_kinds is not None:
                     raw_k = r[5] if len(r) > 5 else None
                     endpoint_kinds.setdefault(
-                        r[0],
+                        key,
                         raw_k.strip() if isinstance(raw_k, str) and raw_k.strip() else None,
                     )
                 if _label == "Point":
@@ -47355,7 +47357,7 @@ class TortoiseSDK:
             params={"k": key, "cu": normalize_source_url(key)},
         ).result_set
 
-    def _bundle_source_addresses(self, bundle: dict) -> dict[str, tuple[str, int]]:
+    def _bundle_source_addresses(self, bundle: dict, document_addresses: dict) -> dict[str, tuple[str, int]]:
         """Reserve Source addresses before resolving occurrence keys in either order."""
         from .source_identity import normalize_source_url
 
@@ -47363,11 +47365,11 @@ class TortoiseSDK:
         source_refs = {item["ref"] for item in bundle.get("sources") or []
                        if isinstance(item, dict) and isinstance(item.get("ref"), str)}
 
-        def reserve(origin, value, refs=()):
+        def reserve(origin, value, refs=(), *, into=addresses):
             for url in value if isinstance(value, (tuple, list)) else [value]:
                 if isinstance(url, str) and url.strip() and url not in refs:
-                    addresses.setdefault(url, origin)
-                    addresses.setdefault(normalize_source_url(url), origin)
+                    into.setdefault(url, origin)
+                    into.setdefault(normalize_source_url(url), origin)
 
         for section in ("sources", "points", "entities"):
             for i, item in enumerate(bundle.get(section) or []):
@@ -47379,7 +47381,7 @@ class TortoiseSDK:
                     continue
                 depth = _item_flatten_depth(item, section)
                 if section == "entities" and _item_type_text(item) == "document":
-                    reserve((section, i), _item_prop_at_depth(item, "url", depth)[1])
+                    reserve((section, i), _item_prop_at_depth(item, "url", depth)[1], into=document_addresses)
                 reserve((section, i), _item_prop_at_depth(item, "extractedFrom", depth)[1],
                         source_refs if section == "points" else ())
         local = self._bundle_local_refs(bundle)
@@ -47406,7 +47408,14 @@ class TortoiseSDK:
                 if isinstance(key, str) and key:
                     keys.add(key)
         landings = _BundleLandings()
-        source_addresses = self._bundle_source_addresses(bundle)
+        document_addresses = {}
+        source_addresses = self._bundle_source_addresses(bundle, document_addresses)
+        point_addresses = {}
+        for i, item in enumerate(bundle.get("points") or []):
+            if isinstance(item, dict):
+                pid = _item_prop_at_depth(item, "id", 1)[1]
+                if isinstance(pid, str) and pid:
+                    point_addresses[pid] = ("points", i)
         local_refs = self._bundle_local_refs(bundle)
         endpoints = {}
         for i, conn in enumerate(bundle.get("connections") or []):
@@ -47416,27 +47425,35 @@ class TortoiseSDK:
             for value in [conn.get("from"), *(targets if isinstance(targets, list) else [targets])]:
                 if isinstance(value, str) and value not in local_refs:
                     endpoints.setdefault(value, ("connections", i))
-        existing = {}
-        probes = keys | source_addresses.keys() | endpoints.keys()
+        origins = endpoints | source_addresses | document_addresses | point_addresses
+        owners = {}
+        source_urls = {}
+        probes = keys | origins.keys()
         if probes:
             query = " UNION ALL ".join(
                 f"MATCH (n:{label}) WHERE n.{prop} IN $keys "
-                f"RETURN n.{prop} AS address, '{label}' AS carrier, n.id AS node_id"
+                f"RETURN n.{prop} AS address, '{label}' AS carrier, "
+                f"coalesce(n.id, n.eventId, n.url) AS node_id, '{prop}' AS field"
                 for label, prop in (*proj._RESOLVE_BRANCHES, ("Document", "id")))
-            for address, carrier, node_id in proj.g.query(query, params={"keys": sorted(probes)}).result_set:
-                existing.setdefault(address, set()).add("Source" if carrier == "Document" else carrier)
-                landings.external[address] = ("id", node_id or address, carrier)
-        for address in source_addresses:
-            existing.setdefault(address, set()).add("Source")
-        for address, labels in existing.items():
-            origin = source_addresses.get(address) or endpoints.get(address)
-            if origin and len(labels) > 1:
-                violations.append({"section": origin[0], "index": origin[1],
-                                   "message": f"ingest: ambiguous physical address {address!r}"})
+            for address, carrier, node_id, field in proj.g.query(
+                    query, params={"keys": sorted(probes)}).result_set:
+                token = ("id", node_id or address, carrier)
+                owners.setdefault(address, set()).add(token)
+                landings.external[address] = token
+                if field == "url":
+                    source_urls[normalize_source_url(address)] = token
 
-        landings.events = read_nodes(proj, [address for address, labels in existing.items()
-                                            if "Event" in labels])
-        nodes, addresses = {}, {}
+        # Source registration and extraction reuse a URL holder. A Document
+        # CREATE has its own identity even when its URL equals another id.
+        for address in source_addresses:
+            canonical = normalize_source_url(address)
+            token = source_urls.setdefault(canonical, ("source", canonical))
+            owners.setdefault(address, set()).add(token)
+        for pid in point_addresses:
+            owners.setdefault(pid, set()).add(("id", pid, "Point"))
+        landings.events = read_nodes(proj, [key for key, token in landings.external.items()
+                                            if token[2] == "Event"])
+        nodes = {}
         document_urls = {}
         for section in ("sources", "points", "entities"):
             for i, item in enumerate(bundle.get(section) or []):
@@ -47451,10 +47468,10 @@ class TortoiseSDK:
                 kind = _item_type_text(item) if section == "entities" else None
                 if section == "sources":
                     url = item.get("url")
-                    if not isinstance(url, str) or not url:
+                    if not isinstance(url, str) or not url.strip():
                         continue
                     canonical = normalize_source_url(url)
-                    identity = landings.external.get(url, ("source", canonical))
+                    identity = source_urls[canonical]
                     aliases = [url, canonical]
                 elif kind in ("object", "subject"):
                     raw = {k: v for k, v in item.items() if k not in ("ref", "name", "type")}
@@ -47466,16 +47483,10 @@ class TortoiseSDK:
                     hits = []
                     key = item.get("key") or item.get("eventId")
                     if isinstance(key, str) and key:
-                        # The structural writer resolves id, eventId and url
-                        # without a label. Reject ambiguous addresses up front.
-                        prior = addresses.get(key) or addresses.get(normalize_source_url(key))
-                        allowed = {"Source", "Document"} if kind == "document" else {"Event"}
-                        if ((prior and not allowed.intersection(prior.labels))
-                                or existing.get(key, set()) - allowed):
-                            violations.append({"section": section, "index": i,
-                                               "message": "ingest: ambiguous occurrence key"})
-                            continue
-                        identity = landings.external.get(key, ("id", key, label))
+                        origins.setdefault(key, (section, i))
+                        identity = ("id", key, "Source" if kind == "document" else "Event")
+                        if kind == "event" and key in landings.events:
+                            identity = ("id", landings.events[key].id, "Event")
                         aliases = [key]
                         if kind == "document":
                             hits = self._bundle_document_rows(key)
@@ -47485,19 +47496,17 @@ class TortoiseSDK:
                                     label = "Source"
                             elif key in document_urls:
                                 identity = document_urls[key]
-                            elif prior and "Source" in prior.labels:
-                                identity = ("source", normalize_source_url(key))
+                            elif normalize_source_url(key) in source_urls:
+                                identity = source_urls[normalize_source_url(key)]
+                                label = "Source"
                     # A keyed Document can reuse an earlier URL holder. In
                     # reverse order a later CREATE would assign that same
                     # address to a second node, even though both are Sources.
                     url = _item_prop_at_depth(item, "url", _item_flatten_depth(item, section))[1]
                     if (kind == "document" and isinstance(url, str) and url
                             and identity not in nodes and not hits):
-                        if url in keys and url in addresses:
-                            violations.append({"section": section, "index": i,
-                                               "message": "ingest: ambiguous Document address"})
                         document_urls[url] = identity
-                        aliases.append(url)
+                        aliases.extend((url, normalize_source_url(url)))
                 if section != "sources":
                     depth = _item_flatten_depth(item, section)
                     props = {k: _item_prop_at_depth(item, k, depth)[1] for k in
@@ -47525,10 +47534,16 @@ class TortoiseSDK:
                     nodes[identity] = stored or NodeInfo(node_id, (label,), props)
                 node = nodes[identity]
                 for address in aliases:
-                    addresses.setdefault(address, node)
+                    owners.setdefault(address, set()).add(identity)
                 if ref:
                     landings.local[ref] = node
                     landings.identities[ref] = identity
+        # Unlabelled structural lookups must have exactly one physical
+        # destination. Compare only after every writer has claimed addresses.
+        for address, origin in origins.items():
+            if len(owners.get(address, ())) > 1:
+                violations.append({"section": origin[0], "index": origin[1],
+                                   "message": f"ingest: ambiguous physical address {address!r}"})
         return landings
 
     def _check_refs(self, bundle: dict, violations: list[dict], landings: _BundleLandings) -> dict:
@@ -52980,6 +52995,7 @@ class TortoiseSDK:
 
     def _validate_bundle(self, bundle: dict, *,
                          promotion_policy: str = "gated",
+                         _ref_labels: dict | None = None,
                          _reserved_point_ids: dict[int, str] | None = None) -> list[dict]:
         """Phase-1 validation (epic #902 A1 — plan §5.2 checks 1-8).
 
@@ -53084,6 +53100,8 @@ class TortoiseSDK:
         for i, conn in enumerate(bundle.get("connections") or []):
             self._check_connection(i, conn, violations, effective_routes[i], landings.resolve)
         ref_labels = self._check_refs(bundle, violations, landings)
+        if _ref_labels is not None:
+            _ref_labels.update(ref_labels)
         self._check_endpoints(bundle, violations, effective_routes,
                               key_replay=key_replay, landings=landings)
         self._check_selected_in_targets(bundle, violations, landings)
@@ -53482,6 +53500,7 @@ class TortoiseSDK:
         # the A2 failure contract upgrades this to BundleValidationError with
         # ALL violations (.violations, .as_dict()).
         reserved_point_ids: dict[int, str] = {}
+        ref_labels = {}
         record_seeds: dict[str, set[str]] = {}
         seed_token = _INGEST_RECORD_SEEDS.set(record_seeds)
         try:
@@ -53489,6 +53508,7 @@ class TortoiseSDK:
                 bundle,
                 promotion_policy=promotion_policy,
                 _reserved_point_ids=reserved_point_ids,
+                _ref_labels=ref_labels,
             )
         finally:
             _INGEST_RECORD_SEEDS.reset(seed_token)
@@ -54265,6 +54285,7 @@ class TortoiseSDK:
                 if _route == "direct":
                     edge_res = self._create_direct_edge(
                         op_type, src, dsts[0],
+                        endpoint_labels=(ref_labels.get(conn["from"]), ref_labels.get(to_list[0])),
                         label=label,
                         direction=direction,
                         # #9749: the §8 attributes this route is the ONLY home
@@ -55343,6 +55364,7 @@ class TortoiseSDK:
     @_declares_live_write_lane("create_direct_edge")
     @_cache_fold_disclosing
     def _create_direct_edge(self, op_type: str, source_id: str, target_id: str, *,
+                           endpoint_labels: tuple[str | None, str | None] | None = None,
                            direction: str | None = None,
                            confidence: float | None = None,
                            weight: float | None = None,
@@ -55429,7 +55451,9 @@ class TortoiseSDK:
             raise ValueError(
                 f"create_direct_edge: op_type must be IMPL or NAND, got {op_type!r}"
             )
-        if source_id == target_id:
+        shared_id = source_id == target_id
+        if shared_id and (not endpoint_labels or endpoint_labels[0] == endpoint_labels[1]
+                          or not all(lbl in EPISTEMIC_LABELS for lbl in endpoint_labels)):
             raise ValueError("create_direct_edge: source_id and target_id must differ")
         if confidence is not None and not (0.0 <= float(confidence) <= 1.0):
             raise ValueError(
@@ -55469,9 +55493,12 @@ class TortoiseSDK:
         # label resolved each id so the MERGE below can anchor on it.
         _de_kinds: dict[str, str | None] = {}
         found, endpoint_classes = self._probe_direct_edge_endpoints(
-            proj, source_id, target_id, endpoint_kinds=_de_kinds)
+            proj, source_id, target_id, endpoint_kinds=_de_kinds, by_label=shared_id)
+        # A shared id does not identify either side. Keep the two typed
+        # probes separate through lifecycle, kind and journal checks.
+        src_key, tgt_key = endpoint_labels if shared_id else (source_id, target_id)
         _missing_de = [pid for pid in (source_id, target_id) if pid not in found]
-        if _missing_de:
+        if _missing_de and not shared_id:
             # #16385: endpoints created while the derived cache was over cap
             # live in the truth store (Postgres / journal) rather than FalkorDB.
             from tortoise.kind_pair_binding import extract_kind_from_props
@@ -55487,13 +55514,13 @@ class TortoiseSDK:
                 if _rlabel == "Point":
                     endpoint_classes.setdefault(_rid, set()).add(
                         _rprops.get("claimClass") or "asserted")
-        for pid in (source_id, target_id):
-            if pid not in found:
+        for pid, key in ((source_id, src_key), (target_id, tgt_key)):
+            if key not in found:
                 raise ValueError(
                     f"create_direct_edge: endpoint {pid!r} does not exist or "
                     f"is not an epistemic node (Point/Subject/Object/Event)"
                 )
-            _label, is_op, status, outdated = found[pid]
+            _label, is_op, status, outdated = found[key]
             if is_op:
                 raise ValueError(
                     f"create_direct_edge: endpoint {pid!r} is an operator — "
@@ -55517,8 +55544,8 @@ class TortoiseSDK:
         # The resolved labels anchor the id-filtered edge queries (#7902) so
         # the per-(label, id) index is kept — a bare `MATCH (a {id:$x})` would
         # full-scan. See live.epistemic_label_queries.
-        label_src = found[source_id][0]
-        label_tgt = found[target_id][0]
+        label_src = found[src_key][0]
+        label_tgt = found[tgt_key][0]
 
         # #2351: the override guard — a DERIVED source claim may not IMPL-cascade
         # above (or NAND-attack) an ASSERTED target. Raised AFTER the endpoint
@@ -55528,8 +55555,8 @@ class TortoiseSDK:
         # overridden nor override — skipping it is what keeps #7902's typed
         # wirings writable.
         _tgt_classes = (endpoint_classes.get(target_id)
-                        if found.get(target_id, (None,))[0] == "Point" else None)
-        if (found.get(source_id, (None,))[0] == "Point" and _tgt_classes
+                        if found.get(tgt_key, (None,))[0] == "Point" else None)
+        if (found.get(src_key, (None,))[0] == "Point" and _tgt_classes
                 and _claim_class.direction_blocks_create(
                     direction,
                     endpoint_classes.get(source_id),
@@ -55579,8 +55606,8 @@ class TortoiseSDK:
             )
             enforce_kind_pair(
                 predicate=label,
-                from_kind=_de_kinds.get(source_id),
-                to_kind=_de_kinds.get(target_id),
+                from_kind=_de_kinds.get(src_key),
+                to_kind=_de_kinds.get(tgt_key),
                 from_label=label_src,
                 to_label=label_tgt,
                 bound_ns=_bound_ns,

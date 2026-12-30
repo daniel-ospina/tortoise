@@ -699,3 +699,61 @@ def test_equivalent_event_aliases_are_one_direct_target(sdk):
         "connections": [{"from": "o", "to": ["e", "same"], "operator": "IMPL"}],
     })
     assert _count(sdk, "MATCH (:Object)-[r:IMPL]-(:Event) RETURN count(r)") == 1
+
+
+@pytest.mark.parametrize("collision", [
+    "new_document", "stored_documents", "point_event", "point_document", "point_extraction",
+])
+def test_physical_address_collision_aborts_before_derivation(sdk, collision):
+    url = "https://example.org/brief"
+    doc = {"type": "document", "name": "Second", "documentKind": "report", "url": url}
+    bundle = {"entities": [{"ref": "o", "type": "object", "name": "Oak"}],
+              "connections": [{"from": "o", "to": url, "relation": "wasDerivedFrom"}]}
+    if collision in ("new_document", "stored_documents"):
+        sdk.write_knowledge_batch({"entities": [dict(doc, name="First", key=url,
+                                                      url="https://example.org/other")]})
+        if collision == "stored_documents":
+            sdk._create_document("Second", "report", url=url)
+        else:
+            bundle["entities"].append(doc)
+    else:
+        bundle["points"] = [{"id": url, "content": "Explicit claim."}]
+        if collision == "point_event":
+            sdk.write_knowledge_batch({"entities": [
+                {"type": "event", "name": "Pick", "eventKind": "decision", "key": url}]})
+        elif collision == "point_document":
+            bundle["entities"].append(doc)
+        else:
+            bundle["points"].append({"content": "Another claim.", "extractedFrom": [url]})
+    before = _count(sdk, "MATCH (n) RETURN count(n)")
+    with pytest.raises(BundleValidationError, match="ambiguous"):
+        sdk.write_knowledge_batch(bundle)
+    assert _count(sdk, "MATCH (n) RETURN count(n)") == before
+    assert not _rows(sdk, "MATCH ()-[r:wasDerivedFrom]->() RETURN r")
+
+
+def test_direct_edge_binds_same_id_to_distinct_labels(sdk):
+    for label in ("Subject", "Object"):
+        _rows(sdk, f"CREATE (:{label} {{id:'Gamma', name:'Gamma', status:'live'}})")
+    bundle = {"entities": [{"ref": "s", "type": "subject", "name": "Gamma"},
+                           {"ref": "o", "type": "object", "name": "Gamma"},
+                           {"type": "object", "name": "Maple"}],
+              "connections": [{"from": "s", "to": "o", "operator": "IMPL", "confidence": 0.7}]}
+    assert sdk.write_knowledge_batch(bundle)["created"]["connections"] == 1
+    assert sdk.write_knowledge_batch(bundle)["deduped"]["connections"] == 1
+    assert _rows(sdk, "MATCH (a)-[r:IMPL]->(b) RETURN labels(a), labels(b), r.confidence") == [
+        [["Subject"], ["Object"], 0.7]]
+    assert _count(sdk, "MATCH (:Object {name:'Maple'}) RETURN count(*)") == 1
+
+
+def test_one_document_can_hold_both_addresses_on_replay(sdk):
+    url = "https://example.org/brief"
+    bundle = {
+        "entities": [{"ref": "d", "type": "document", "name": "Brief",
+                      "documentKind": "report", "key": url, "url": url},
+                     {"ref": "o", "type": "object", "name": "Oak"}],
+        "connections": [{"from": "o", "to": "d", "relation": "wasDerivedFrom"}],
+    }
+    assert sdk.write_knowledge_batch(bundle)["created"]["connections"] == 1
+    assert sdk.write_knowledge_batch(bundle)["deduped"]["connections"] == 1
+    assert _count(sdk, "MATCH (:Source)-[r:wasDerivedFrom]->(:Object) RETURN count(r)") == 1
