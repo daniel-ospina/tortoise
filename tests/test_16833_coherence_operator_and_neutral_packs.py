@@ -7162,3 +7162,46 @@ def test_duplicate_intermediate_holder(sdk_factory):
         assert _entity_graph_snapshot(g) == before
     finally:
         sdk.close()
+
+
+@pytest.mark.parametrize("sid, canonical", [("a", "c"), (None, "c++"), (None, "c")])
+@pytest.mark.parametrize("holder", ["c++", "C"])
+def test_name_fill_canonical_holder(sdk_factory, sid, canonical, holder):
+    from tortoise.exceptions import BundleValidationError
+
+    sdk = sdk_factory()
+    try:
+        g = sdk._get_proj().g
+        g.query(
+            "CREATE (:Subject {id:$sid,canonical_name:$canonical,aliases:['c++']})",
+            params={"sid": sid, "canonical": canonical},
+        )
+        bundle = {
+            "entities": [
+                dict(type="object", name="Prefix"),
+                dict(type="subject", name="C++", aliases=["newalias"]),
+                dict(type="subject", name="Chair", subjectKind="role", roleHolder=holder),
+            ]
+        }
+        before = _entity_graph_snapshot(g)
+        violations = sdk._validate_bundle(bundle)
+        # A NULL-ID row matching only by alias cannot be adopted.
+        alias_only = sid is None and canonical == "c"
+        if holder == "C" or alias_only:
+            assert [v["index"] for v in violations] == [2]
+            with pytest.raises(BundleValidationError):
+                sdk._ingest(bundle)
+            assert _entity_graph_snapshot(g) == before
+        else:
+            assert violations == []
+            sdk._ingest(bundle)
+            rows = g.query(
+                "MATCH (s:Subject)-[:holdsRole]->(r:Subject) "
+                "RETURN s.id,s.name,s.canonical_name,s.aliases,r.name"
+            ).result_set
+            assert len(rows) == 1
+            actual_id = rows[0][0]
+            assert actual_id and (sid is None or actual_id == sid)
+            assert rows == [[actual_id, "C++", canonical, ["newalias"], "Chair"]]
+    finally:
+        sdk.close()

@@ -51916,11 +51916,13 @@ class TortoiseSDK:
             ent_direct_ineligible: set[tuple[str, str]] = set()
 
             ent_stored_name: dict[tuple[str, str], Any] = {}
-            # Only id-less rows can replace a key. Remember their exact buckets so
-            # repair leaves other holders (including resolved carriers) untouched.
-            adoption_buckets: dict[tuple[str, str], list[set[tuple[str, str]]]] = {}
+            # Filling a name can change the fold even when the stored key stays
+            # the same. Retire only this carrier's previous memberships.
+            canon_buckets: dict[tuple[str, str], list[set[tuple[str, str]]]] = {}
 
             def _index_canonical(label, tok, stored_name, canonical):
+                for old_bucket in canon_buckets.pop(tok, ()):
+                    old_bucket.discard(tok)
                 if not isinstance(canonical, str) or not canonical:
                     return
                 # A probe must find the literal key before either fold can qualify it.
@@ -51937,8 +51939,7 @@ class TortoiseSDK:
                     buckets.append(ent_by_canon[label].setdefault(canonical, set()))
                 for bucket in buckets:
                     bucket.add(tok)
-                if tok[0] == "idless":
-                    adoption_buckets[tok] = buckets
+                canon_buckets[tok] = buckets
 
             def _follow_hop(ent_lbl: str, start_id: str) -> str:
                 nodes = hop_nodes_by_label[ent_lbl]
@@ -52199,6 +52200,9 @@ class TortoiseSDK:
                         for alias in caliases:
                             if isinstance(alias, str):
                                 alias_owners.setdefault(alias, set()).add(physical)
+                    if physical[0] == "row":
+                        ent_stored_name[physical] = cname
+                        ent_canon_value[physical] = ccanon
                     ent_stored_name.setdefault(tok, cname)
                     if position:
                         positions[ent_label][physical] = tuple(position)
@@ -52398,8 +52402,6 @@ class TortoiseSDK:
                             or (legacy and canonical == legacy)
                             or _is_stale_canonical_name(ent_stored_name[hit_tok], canonical)
                         ):
-                            for bucket in adoption_buckets.pop(hit_tok, ()):
-                                bucket.discard(hit_tok)
                             ent_canon_value[hit_tok] = folded
                             _index_canonical(ent_label, hit_tok, ent_stored_name[hit_tok], folded)
                         write_tok = hit_tok
@@ -52453,10 +52455,15 @@ class TortoiseSDK:
                         ent_phys_lookup_tok[write_tok] = lookup_tok
                     # ON MATCH coalesces only NULL names. The new spelling
                     # survives even when alias normalization drops it below.
-                    if ent_stored_name.get(write_tok) is None:
-                        ent_stored_name[write_tok] = name
+                    for carrier in (write_tok, *position_rows[ent_label].get(write_tok, ())):
+                        if ent_stored_name.get(carrier) is not None:
+                            continue
+                        ent_stored_name[carrier] = name
                         if lookup_tok is not None and write_tok not in ent_direct_ineligible:
-                            by_name.setdefault(name, set()).add(write_tok)
+                            by_name.setdefault(name, set()).add(carrier)
+                            existing_cn = ent_canon_value.get(carrier)
+                            if isinstance(existing_cn, str) and existing_cn:
+                                _index_canonical(ent_label, carrier, name, existing_cn)
                     if ent_canon_value.get(write_tok) is None and write_cn is not None:
                         ent_canon_value[write_tok] = write_cn
                         if (
