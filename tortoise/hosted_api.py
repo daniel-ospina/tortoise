@@ -72095,6 +72095,7 @@ def _patch_connected_agent_sync(cp, user_id: str, agent_id: str,
     key_row = None
     bound_gid = None
     key_graph_ceiling = None
+    key_ceiling = None
     if agent["kind"] == "api_key":
         krows = cp.query(
             "api_keys",
@@ -72103,30 +72104,16 @@ def _patch_connected_agent_sync(cp, user_id: str, agent_id: str,
             filters=[("id", "eq", agent.get("key_id")),
                      ("org_id", "eq", org_id)])
         key_row = krows[0] if krows else {}
-        k_scopes = key_row.get("scopes")
-        k_legacy = (key_row.get("delegation_depth") is None
-                    and not k_scopes)
-        key_actions = ap.actions_from_api_scopes(
-            k_scopes, legacy_full_access=k_legacy)
+        key_ceiling = ap.compute_api_key_ceiling(cp, key_row, org_id)
+        key_actions = key_ceiling["actions"]
         if req_caps is not None:
             if new_caps - set(key_actions):
                 return "forbidden", (
                     "Requested capabilities exceed this API key's scope ceiling.")
         else:
             new_caps &= set(key_actions)
-        bound_gid = key_row.get("graph_id")
-        if not isinstance(bound_gid, str) or not bound_gid or bound_gid == "default":
-            bound_gid = None
-        key_graph_ceiling = ap._derived_key_graph_scope(
-            cp,
-            {
-                "org_id": org_id,
-                "graph_id": bound_gid,
-                "read_scope_mode": key_row.get("read_scope_mode") or "legacy",
-                "read_graph_ids": key_row.get("read_graph_ids") or [],
-            },
-            key_actions,
-        )
+        bound_gid = key_ceiling["bound_gid"]
+        key_graph_ceiling = key_ceiling["graph_scope"]
     initial_graph_scope = ap.normalize_graph_scope(agent.get("graph_scope"))
     explicit_scope = "graph_scope" in body
     clamp_explicit_scope = False
@@ -72293,6 +72280,7 @@ def _patch_connected_agent_sync(cp, user_id: str, agent_id: str,
             "graph_scope": saved_grant["graph_scope"],
         },
         caps_info,
+        key_ceiling=key_ceiling,
     )
     before_snap = saved_grant.get("before")
     if not isinstance(before_snap, dict):

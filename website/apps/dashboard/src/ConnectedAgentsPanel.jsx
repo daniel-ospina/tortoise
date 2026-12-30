@@ -207,13 +207,26 @@ export function ConnectedAgentsPanel({
 
   const ceilingForAgent = useCallback((agent) => {
     const base = userCeilingForRole(roleByOrg.get(agent.org_id))
-    const graphIds = Array.isArray(agent?.allowed_graph_ids)
+    const actions = Array.isArray(agent?.allowed_actions)
+      ? base.actions.filter((a) => agent.allowed_actions.includes(a))
+      : base.actions
+    const graphActions = agent?.allowed_graph_actions && typeof agent.allowed_graph_actions === 'object'
+      ? agent.allowed_graph_actions
+      : null
+    let graphIds = Array.isArray(agent?.allowed_graph_ids)
       ? agent.allowed_graph_ids
       : base.graphIds
+    if (graphActions) {
+      const gaKeys = Object.keys(graphActions)
+      graphIds = Array.isArray(graphIds)
+        ? graphIds.filter((gid) => Object.prototype.hasOwnProperty.call(graphActions, gid))
+        : gaKeys
+    }
     const spaces = agent?.allowed_spaces && typeof agent.allowed_spaces === 'object'
       ? agent.allowed_spaces
       : null
-    return { ...base, graphIds, spaces }
+    const allowAllGraphs = agent?.allow_all_graphs !== false
+    return { ...base, actions, graphIds, graphActions, spaces, allowAllGraphs }
   }, [roleByOrg])
 
   const isOrgAdvanced = useCallback((orgId) => {
@@ -288,7 +301,7 @@ export function ConnectedAgentsPanel({
     // When an agent already uses `mode: 'all'` and the user stays in `mode: 'all'`
     // (capability-only edit), omit `graph_scope` on PATCH so the server preserves
     // `mode: 'all'` instead of expanding into catalog Spaces the human may not hold.
-    const preserveAllMode = origMode === 'all' && matrix?.mode === 'all'
+    const preserveAllMode = origMode === 'all' && matrix?.mode === 'all' && ceiling.allowAllGraphs !== false
     return { orgGraphs, orgSpaces, ceiling, includeSpaces, origMode, preserveAllMode }
   }
 
@@ -639,7 +652,7 @@ export function ConnectedAgentsPanel({
                               graphs={ctx.orgGraphs}
                               spacesByGraph={ctx.orgSpaces}
                               advanced={advanced || ctx.includeSpaces}
-                              allowAllGraphs={agent.kind !== 'api_key' || agent.graph_scope?.mode === 'all'}
+                              allowAllGraphs={ctx.ceiling.allowAllGraphs !== false && (agent.kind !== 'api_key' || agent.graph_scope?.mode === 'all' || agent.allow_all_graphs === true)}
                               disabled={isBusy}
                               userCeiling={agentCeiling}
                               ariaLabel={`Permissions for ${agent.label || agent.agent_id}`}

@@ -185,7 +185,7 @@ export function graphColumnState(matrix, graphId, column, spacesForGraph = []) {
  *   - turning off `read` also turns off `allow_raw_sources` (Raw Source requires Read)
  *   - turning on `write` automatically turns on `read` (Write implies Read)
  */
-export function applyCapsToggle(caps, column, nextChecked, ceilingActions = null) {
+export function applyCapsToggle(caps, column, nextChecked, ceilingActions = null, allowRaw = true) {
   const allowed = ceilingActions ? new Set(ceilingActions) : null
   const canSet = (action) => !allowed || allowed.has(action)
   const next = { ...(caps || emptyCaps()) }
@@ -200,7 +200,7 @@ export function applyCapsToggle(caps, column, nextChecked, ceilingActions = null
     return next
   }
   if (column === 'allow_raw_sources') {
-    next.allow_raw_sources = Boolean(nextChecked && next.read)
+    next.allow_raw_sources = Boolean(nextChecked && next.read && allowRaw)
     return next
   }
   if (!canSet(column) && nextChecked) return next
@@ -213,6 +213,83 @@ export function applyCapsToggle(caps, column, nextChecked, ceilingActions = null
     next.write = false
   }
   return next
+}
+
+/**
+ * Determine whether a graph is accessible under `userCeiling` (global graphIds,
+ * per-graph API key bindings, and Space-enforced `allowed_spaces`).
+ */
+export function isGraphAllowedByCeiling(userCeiling, gid) {
+  if (!gid) return false
+  if (!userCeiling) return true
+  if (Array.isArray(userCeiling.graphIds) && !userCeiling.graphIds.includes(gid)) return false
+  if (userCeiling.graphActions && typeof userCeiling.graphActions === 'object') {
+    const ga = userCeiling.graphActions[gid]
+    if (!Array.isArray(ga) || ga.length === 0) return false
+  }
+  if (userCeiling.spaces && typeof userCeiling.spaces === 'object') {
+    const sm = userCeiling.spaces[gid]
+    if (!sm || typeof sm !== 'object' || Object.keys(sm).length === 0) return false
+  }
+  return true
+}
+
+/**
+ * Resolve the allowed action list for a graph under `userCeiling` (or `null` when uncapped).
+ */
+export function allowedActionsForGraph(userCeiling, gid, fallbackCeilingActions = null) {
+  if (!userCeiling) return Array.isArray(fallbackCeilingActions) ? fallbackCeilingActions : null
+  if (!isGraphAllowedByCeiling(userCeiling, gid)) return []
+  let allowed = Array.isArray(userCeiling.actions)
+    ? new Set(userCeiling.actions)
+    : (Array.isArray(fallbackCeilingActions) ? new Set(fallbackCeilingActions) : new Set(MATRIX_ACTIONS))
+  if (userCeiling.graphActions && typeof userCeiling.graphActions === 'object') {
+    const ga = userCeiling.graphActions[gid]
+    const gaSet = new Set(Array.isArray(ga) ? ga : [])
+    allowed = new Set([...allowed].filter((a) => gaSet.has(a)))
+  }
+  if (userCeiling.spaces && typeof userCeiling.spaces === 'object') {
+    const sm = userCeiling.spaces[gid]
+    const union = new Set()
+    if (sm && typeof sm === 'object') {
+      for (const rule of Object.values(sm)) {
+        for (const a of (Array.isArray(rule?.actions) ? rule.actions : [])) union.add(a)
+      }
+    }
+    allowed = new Set([...allowed].filter((a) => union.has(a)))
+  }
+  return MATRIX_ACTIONS.filter((a) => allowed.has(a))
+}
+
+/**
+ * Resolve the effective action list & raw-source flag for a Space under `userCeiling`.
+ */
+export function ceilingForSpace(userCeiling, gid, sid, fallbackCeilingActions = null) {
+  if (!userCeiling) {
+    const acts = Array.isArray(fallbackCeilingActions) ? fallbackCeilingActions : null
+    return { allowed: true, actions: acts, allowRaw: !acts || acts.includes('read') }
+  }
+  if (!isGraphAllowedByCeiling(userCeiling, gid)) {
+    return { allowed: false, actions: [], allowRaw: false }
+  }
+  const graphActs = new Set(allowedActionsForGraph(userCeiling, gid, fallbackCeilingActions) || MATRIX_ACTIONS)
+  if (userCeiling.spaces && typeof userCeiling.spaces === 'object') {
+    const sMap = userCeiling.spaces[gid]
+    if (!sMap || !Object.prototype.hasOwnProperty.call(sMap, sid)) {
+      return { allowed: false, actions: [], allowRaw: false }
+    }
+    const rule = sMap[sid]
+    const sActs = Array.isArray(rule?.actions)
+      ? MATRIX_ACTIONS.filter((a) => graphActs.has(a) && rule.actions.includes(a))
+      : MATRIX_ACTIONS.filter((a) => graphActs.has(a))
+    return {
+      allowed: sActs.length > 0,
+      actions: sActs,
+      allowRaw: sActs.includes('read') && Boolean(rule?.allow_raw_sources),
+    }
+  }
+  const acts = MATRIX_ACTIONS.filter((a) => graphActs.has(a))
+  return { allowed: acts.length > 0, actions: acts, allowRaw: acts.includes('read') }
 }
 
 /**
@@ -232,9 +309,11 @@ function recomputeGraphFromSpaces(spaceMap, spaceList) {
 
 /**
  * Expand `mode === 'all'` into explicit per-graph entries so a user can edit
- * one graph or space without losing the others.
+ * one graph or space without losing the others. When `userCeiling` is supplied,
+ * inaccessible graphs/spaces and ceiling-exceeding actions are omitted so
+ * narrowing an accessible graph never leaves an inaccessible graph checked.
  */
-export function materializeSelectedMode(matrix, graphs = [], spacesByGraph = {}) {
+export function materializeSelectedMode(matrix, graphs = [], spacesByGraph = {}, userCeiling = null) {
   if (!matrix || matrix.mode !== 'all') return matrix
   const base = { ...(matrix.allCaps || emptyCaps()) }
   const nextGraphs = {}
@@ -242,13 +321,41 @@ export function materializeSelectedMode(matrix, graphs = [], spacesByGraph = {})
   for (const g of graphs) {
     const gid = canonicalGraphId(g)
     if (!gid || g.restricted) continue
-    nextGraphs[gid] = { ...base }
+    if (userCeiling && !isGraphAllowedByCeiling(userCeiling, gid)) continue
     const sList = spacesByGraph[gid] || []
     if (sList.length > 0) {
-      nextSpaces[gid] = {}
+      const sMap = {}
       for (const s of sList) {
-        nextSpaces[gid][s.scope_id] = { ...base }
+        if (userCeiling) {
+          const scLimit = ceilingForSpace(userCeiling, gid, s.scope_id)
+          if (!scLimit.allowed) continue
+          const clamped = emptyCaps()
+          for (const a of MATRIX_ACTIONS) {
+            if (base[a] && (!scLimit.actions || scLimit.actions.includes(a))) clamped[a] = true
+          }
+          clamped.allow_raw_sources = Boolean(clamped.read && base.allow_raw_sources && scLimit.allowRaw)
+          sMap[s.scope_id] = clamped
+        } else {
+          sMap[s.scope_id] = { ...base }
+        }
       }
+      if (Object.keys(sMap).length > 0) {
+        nextSpaces[gid] = sMap
+        nextGraphs[gid] = recomputeGraphFromSpaces(
+          sMap,
+          Object.keys(sMap).map((scope_id) => ({ scope_id })),
+        )
+      }
+    } else if (userCeiling) {
+      const gActs = allowedActionsForGraph(userCeiling, gid)
+      const clamped = emptyCaps()
+      for (const a of MATRIX_ACTIONS) {
+        if (base[a] && (!gActs || gActs.includes(a))) clamped[a] = true
+      }
+      clamped.allow_raw_sources = Boolean(clamped.read && base.allow_raw_sources)
+      if (actionListFromCaps(clamped).length > 0) nextGraphs[gid] = clamped
+    } else {
+      nextGraphs[gid] = { ...base }
     }
   }
   return {
@@ -275,15 +382,16 @@ export function toggleAllGraphsColumn(matrix, column, nextChecked, ceilingAction
 /**
  * Switch between "All graphs" mode and explicit per-graph selection.
  */
-export function setMatrixAllGraphsMode(matrix, useAll, graphs = [], spacesByGraph = {}) {
+export function setMatrixAllGraphsMode(matrix, useAll, graphs = [], spacesByGraph = {}, userCeiling = null) {
   if (useAll) {
+    if (userCeiling?.allowAllGraphs === false) return matrix
     const union = unionCapabilities(matrix)
     const fallback = actionListFromCaps(union).length > 0
       ? union
       : { ...emptyCaps(), read: true }
     return { mode: 'all', allCaps: fallback, graphs: {}, spaces: {} }
   }
-  return materializeSelectedMode(matrix, graphs, spacesByGraph)
+  return materializeSelectedMode(matrix, graphs, spacesByGraph, userCeiling)
 }
 
 /**
@@ -293,30 +401,35 @@ export function toggleGraphCell(matrix, graphId, column, nextChecked, {
   graphs = [],
   spacesByGraph = {},
   ceilingActions = null,
+  userCeiling = null,
 } = {}) {
   const base = matrix?.mode === 'all'
-    ? materializeSelectedMode(matrix, graphs, spacesByGraph)
+    ? materializeSelectedMode(matrix, graphs, spacesByGraph, userCeiling)
     : {
         mode: 'selected',
         allCaps: { ...(matrix?.allCaps || emptyCaps()) },
         graphs: { ...(matrix?.graphs || {}) },
         spaces: { ...(matrix?.spaces || {}) },
       }
+  if (userCeiling && !isGraphAllowedByCeiling(userCeiling, graphId)) return base
   const sList = spacesByGraph[graphId] || []
   if (sList.length > 0) {
     const hadExplicitSpaces = Boolean(base.spaces[graphId])
     const existingSpaces = { ...(base.spaces[graphId] || {}) }
     for (const s of sList) {
+      const scLimit = ceilingForSpace(userCeiling, graphId, s.scope_id, ceilingActions)
+      if (!scLimit.allowed) continue
       const current = existingSpaces[s.scope_id] || (hadExplicitSpaces ? emptyCaps() : (base.graphs[graphId] || emptyCaps()))
-      existingSpaces[s.scope_id] = applyCapsToggle(current, column, nextChecked, ceilingActions)
+      existingSpaces[s.scope_id] = applyCapsToggle(current, column, nextChecked, scLimit.actions, scLimit.allowRaw)
     }
     base.spaces = { ...base.spaces, [graphId]: existingSpaces }
     base.graphs = { ...base.graphs, [graphId]: recomputeGraphFromSpaces(existingSpaces, sList) }
   } else {
+    const gActs = allowedActionsForGraph(userCeiling, graphId, ceilingActions)
     const current = base.graphs[graphId] || emptyCaps()
     base.graphs = {
       ...base.graphs,
-      [graphId]: applyCapsToggle(current, column, nextChecked, ceilingActions),
+      [graphId]: applyCapsToggle(current, column, nextChecked, gActs),
     }
   }
   return base
@@ -329,15 +442,18 @@ export function toggleSpaceCell(matrix, graphId, scopeId, column, nextChecked, {
   graphs = [],
   spacesByGraph = {},
   ceilingActions = null,
+  userCeiling = null,
 } = {}) {
   const base = matrix?.mode === 'all'
-    ? materializeSelectedMode(matrix, graphs, spacesByGraph)
+    ? materializeSelectedMode(matrix, graphs, spacesByGraph, userCeiling)
     : {
         mode: 'selected',
         allCaps: { ...(matrix?.allCaps || emptyCaps()) },
         graphs: { ...(matrix?.graphs || {}) },
         spaces: { ...(matrix?.spaces || {}) },
       }
+  const scLimit = ceilingForSpace(userCeiling, graphId, scopeId, ceilingActions)
+  if (!scLimit.allowed && nextChecked) return base
   const sList = spacesByGraph[graphId] || []
   const hadExplicitSpaces = Boolean(base.spaces[graphId])
   const existingSpaces = { ...(base.spaces[graphId] || {}) }
@@ -351,7 +467,7 @@ export function toggleSpaceCell(matrix, graphId, scopeId, column, nextChecked, {
     }
   }
   const current = existingSpaces[scopeId] || emptyCaps()
-  existingSpaces[scopeId] = applyCapsToggle(current, column, nextChecked, ceilingActions)
+  existingSpaces[scopeId] = applyCapsToggle(current, column, nextChecked, scLimit.actions, scLimit.allowRaw)
   base.spaces = { ...base.spaces, [graphId]: existingSpaces }
   base.graphs = { ...base.graphs, [graphId]: recomputeGraphFromSpaces(existingSpaces, sList) }
   return base
@@ -392,15 +508,36 @@ export function computeCeilingConstraints(matrix, userCeiling, declaredCapabilit
   }
   const cappedActions = MATRIX_ACTIONS.filter((a) => union[a] && !allowedActions.has(a))
   const cappedGraphs = []
-  if (allowedGraphs && matrix?.mode === 'selected') {
+  let cappedSpacesOrRaw = false
+  if (matrix?.mode === 'selected') {
     for (const [gid, gc] of Object.entries(matrix.graphs || {})) {
-      if (actionListFromCaps(gc).length > 0 && !allowedGraphs.has(gid)) {
+      if (actionListFromCaps(gc).length === 0) continue
+      if ((allowedGraphs && !allowedGraphs.has(gid)) || !isGraphAllowedByCeiling(userCeiling, gid)) {
         cappedGraphs.push(gid)
+        continue
+      }
+      const gAllowed = allowedActionsForGraph(userCeiling, gid)
+      if (Array.isArray(gAllowed) && actionListFromCaps(gc).some((a) => !gAllowed.includes(a))) {
+        cappedSpacesOrRaw = true
+      }
+      const mSpaces = matrix.spaces?.[gid]
+      if (mSpaces && typeof mSpaces === 'object') {
+        for (const [sid, sc] of Object.entries(mSpaces)) {
+          if (actionListFromCaps(sc).length === 0) continue
+          const sLimit = ceilingForSpace(userCeiling, gid, sid)
+          if (
+            !sLimit.allowed
+            || (Array.isArray(sLimit.actions) && actionListFromCaps(sc).some((a) => !sLimit.actions.includes(a)))
+            || (sc.read && sc.allow_raw_sources && !sLimit.allowRaw)
+          ) {
+            cappedSpacesOrRaw = true
+          }
+        }
       }
     }
   }
   return {
-    capped: cappedActions.length > 0 || cappedGraphs.length > 0,
+    capped: cappedActions.length > 0 || cappedGraphs.length > 0 || cappedSpacesOrRaw,
     cappedActions,
     cappedGraphs,
   }
@@ -462,12 +599,21 @@ export function clampMatrixToCeiling(matrix, userCeiling, graphs = [], spacesByG
   const allowedSpaces = userCeiling.spaces && typeof userCeiling.spaces === 'object'
     ? userCeiling.spaces
     : null
+  const allowedGraphActions = userCeiling.graphActions && typeof userCeiling.graphActions === 'object'
+    ? userCeiling.graphActions
+    : null
 
-  const clampCaps = (caps, spaceRule = null) => {
+  const clampCaps = (caps, spaceRule = null, graphActList = null) => {
     const spaceAllowed = Array.isArray(spaceRule?.actions) ? new Set(spaceRule.actions) : null
+    const graphAllowed = Array.isArray(graphActList) ? new Set(graphActList) : null
     const next = emptyCaps()
     for (const a of MATRIX_ACTIONS) {
-      if (caps?.[a] && allowedActions.has(a) && (!spaceAllowed || spaceAllowed.has(a))) {
+      if (
+        caps?.[a]
+        && allowedActions.has(a)
+        && (!graphAllowed || graphAllowed.has(a))
+        && (!spaceAllowed || spaceAllowed.has(a))
+      ) {
         next[a] = true
       }
     }
@@ -478,18 +624,21 @@ export function clampMatrixToCeiling(matrix, userCeiling, graphs = [], spacesByG
 
   if (matrix.mode === 'all') {
     const clampedAll = clampCaps(matrix.allCaps || emptyCaps())
-    if (allowedGraphs && graphs.length > 0 && !userCeiling.preserveAllMode) {
+    const mustMaterialize = (allowedGraphs && graphs.length > 0 && !userCeiling.preserveAllMode)
+      || (userCeiling.allowAllGraphs === false && graphs.length > 0)
+    if (mustMaterialize) {
       const nextGraphs = {}
       const nextSpaces = {}
       for (const g of graphs) {
         const gid = canonicalGraphId(g)
-        if (!gid || g.restricted || !allowedGraphs.has(gid)) continue
+        if (!gid || g.restricted || !isGraphAllowedByCeiling(userCeiling, gid)) continue
+        const gActLimit = allowedGraphActions ? allowedGraphActions[gid] : null
         if (actionListFromCaps(clampedAll).length === 0) continue
         if (allowedSpaces) {
           const allowedForG = allowedSpaces[gid] || {}
           const sMap = {}
           for (const [sid, rule] of Object.entries(allowedForG)) {
-            const sc = clampCaps(clampedAll, rule)
+            const sc = clampCaps(clampedAll, rule, gActLimit)
             if (actionListFromCaps(sc).length > 0) sMap[sid] = sc
           }
           if (Object.keys(sMap).length > 0) {
@@ -501,11 +650,13 @@ export function clampMatrixToCeiling(matrix, userCeiling, graphs = [], spacesByG
             if (actionListFromCaps(union).length > 0) nextGraphs[gid] = union
           }
         } else {
-          nextGraphs[gid] = { ...clampedAll }
+          const cg = clampCaps(clampedAll, null, gActLimit)
+          if (actionListFromCaps(cg).length === 0) continue
+          nextGraphs[gid] = cg
           const sList = spacesByGraph[gid] || []
           if (sList.length > 0) {
             nextSpaces[gid] = {}
-            for (const s of sList) nextSpaces[gid][s.scope_id] = { ...clampedAll }
+            for (const s of sList) nextSpaces[gid][s.scope_id] = { ...cg }
           }
         }
       }
@@ -518,7 +669,8 @@ export function clampMatrixToCeiling(matrix, userCeiling, graphs = [], spacesByG
   const nextSpaces = {}
   for (const [gid, gc] of Object.entries(matrix.graphs || {})) {
     if (!gid || gid === 'default') continue
-    if (allowedGraphs && !allowedGraphs.has(gid)) continue
+    if (!isGraphAllowedByCeiling(userCeiling, gid)) continue
+    const gActLimit = allowedGraphActions ? allowedGraphActions[gid] : null
     const sList = spacesByGraph[gid] || []
     const srcSpaces = matrix.spaces?.[gid]
     const allowedForG = allowedSpaces ? (allowedSpaces[gid] || {}) : null
@@ -526,7 +678,7 @@ export function clampMatrixToCeiling(matrix, userCeiling, graphs = [], spacesByG
       const clampedSpaceMap = {}
       for (const [sid, sc] of Object.entries(srcSpaces)) {
         if (allowedForG && !Object.prototype.hasOwnProperty.call(allowedForG, sid)) continue
-        const c = clampCaps(sc, allowedForG ? allowedForG[sid] : null)
+        const c = clampCaps(sc, allowedForG ? allowedForG[sid] : null, gActLimit)
         if (actionListFromCaps(c).length > 0) clampedSpaceMap[sid] = c
       }
       if (Object.keys(clampedSpaceMap).length > 0) {
@@ -540,7 +692,7 @@ export function clampMatrixToCeiling(matrix, userCeiling, graphs = [], spacesByG
     } else if (allowedForG) {
       const clampedSpaceMap = {}
       for (const [sid, rule] of Object.entries(allowedForG)) {
-        const c = clampCaps(gc, rule)
+        const c = clampCaps(gc, rule, gActLimit)
         if (actionListFromCaps(c).length > 0) clampedSpaceMap[sid] = c
       }
       if (Object.keys(clampedSpaceMap).length > 0) {
@@ -552,7 +704,7 @@ export function clampMatrixToCeiling(matrix, userCeiling, graphs = [], spacesByG
         if (actionListFromCaps(union).length > 0) nextGraphs[gid] = union
       }
     } else {
-      const c = clampCaps(gc)
+      const c = clampCaps(gc, null, gActLimit)
       if (actionListFromCaps(c).length > 0) nextGraphs[gid] = c
     }
   }
@@ -639,7 +791,7 @@ export function prepareConnectedAgentMatrix(
     : ceiling
   let effective = clampMatrixToCeiling(matrix, effectiveCeiling, graphs, spacesByGraph)
   if (includeSpaces && !preserveAllMode && effective?.mode === 'all' && Array.isArray(graphs) && graphs.length > 0) {
-    effective = materializeSelectedMode(effective, graphs, spacesByGraph)
+    effective = materializeSelectedMode(effective, graphs, spacesByGraph, effectiveCeiling)
     if (effectiveCeiling) {
       effective = clampMatrixToCeiling(effective, effectiveCeiling, graphs, spacesByGraph)
     }
@@ -657,9 +809,15 @@ export function validateConnectedAgentMatrix(matrix, options = {}) {
   if (!matrix) {
     return { ok: true, error: '' }
   }
+  if (options?.ceiling?.allowAllGraphs === false && matrix.mode === 'all') {
+    return {
+      ok: false,
+      error: 'This API key is bound to specific graphs and cannot use "All graphs".',
+    }
+  }
   if (matrix.mode === 'selected') {
     const defCaps = matrix.graphs?.default
-    if (defCaps && actionListFromCaps(defCaps).length > 0) {
+    if (defCaps && actionListFromCaps(defCaps).length > 0 && isGraphAllowedByCeiling(options?.ceiling, 'default')) {
       return {
         ok: false,
         error: 'The Default graph cannot be targeted individually without a stable graph ID. Enable "All graphs" or deselect Default before saving.',
@@ -671,7 +829,7 @@ export function validateConnectedAgentMatrix(matrix, options = {}) {
     const rawGraphs = Array.isArray(options.graphs) ? options.graphs : []
     const rawSpacesByGraph = options.spacesByGraph || {}
     if (options.includeSpaces && !preserveAllMode && matrix.mode === 'all' && rawGraphs.length > 0) {
-      const materialized = materializeSelectedMode(matrix, rawGraphs, rawSpacesByGraph)
+      const materialized = materializeSelectedMode(matrix, rawGraphs, rawSpacesByGraph, options.ceiling)
       const matDefCaps = materialized.graphs?.default
       if (matDefCaps && actionListFromCaps(matDefCaps).length > 0) {
         return {
@@ -690,8 +848,16 @@ export function validateConnectedAgentMatrix(matrix, options = {}) {
         }
       }
       if (options.includeSpaces && !preserveAllMode) {
+        const ceilingGraphSet = Array.isArray(options.ceiling?.graphIds)
+          ? new Set(options.ceiling.graphIds)
+          : null
         const selectedGids = Object.entries(matrix.mode === 'selected' ? (matrix.graphs || {}) : (effective.graphs || {}))
-          .filter(([gid, gc]) => gid && gid !== 'default' && actionListFromCaps(gc).length > 0)
+          .filter(([gid, gc]) => (
+            gid
+            && gid !== 'default'
+            && actionListFromCaps(gc).length > 0
+            && (!ceilingGraphSet || ceilingGraphSet.has(gid))
+          ))
           .map(([gid]) => gid)
         for (const gid of selectedGids) {
           const effSpacesForG = effective.spaces?.[gid]

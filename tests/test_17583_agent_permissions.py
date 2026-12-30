@@ -5600,3 +5600,61 @@ def test_patch_agent_removing_final_space_succeeds_and_fails_closed(env):
     restored = r_restore.json()["agent"]
     assert restored["capabilities"] == ["read"]
     assert restored["graph_scope"]["spaces"][GA_CUSTOM]["alpha"]["actions"] == ["read"]
+
+
+def test_personal_api_key_ceiling_fields_match_server_enforcement(env):
+    """Round 21 P2: GET and PATCH /v1/me/agents expose immutable personal API key
+    scope and graph-binding ceilings (`allowed_actions`, `allowed_graph_ids`,
+    `allowed_graph_actions`, `allow_all_graphs`) matching server PATCH 403 limits.
+    """
+    api_tc, _, cp, _ = env
+    token = _api_key_fixture("r21key")
+    _seed_key(
+        cp,
+        key_id="key-r21-work-ro",
+        plaintext=token,
+        owner_user_id=ADMIN_A,
+        scopes=["graphs:read"],
+        graph_id=GA_CUSTOM,
+        name="Work Read-Only Key",
+    )
+    aid = ap.agent_id_for(kind="api_key", org_id=ORG_A, user_id=ADMIN_A, subject_id="key-r21-work-ro")
+
+    listed = api_tc.get("/v1/me/agents")
+    assert listed.status_code == 200, listed.text
+    key_agent = next(a for a in listed.json()["agents"] if a["agent_id"] == aid)
+    assert key_agent["allowed_actions"] == ["read"]
+    assert key_agent["allowed_graph_ids"] == [GA_CUSTOM]
+    assert key_agent["allowed_graph_actions"] == {GA_CUSTOM: ["read"]}
+    assert key_agent["allow_all_graphs"] is False
+
+    # Server rejects widening beyond key scope or graph binding, and accepts
+    # narrowing within it while returning the exact same immutable key ceiling.
+    r_widen_cap = api_tc.patch(
+        f"/v1/me/agents/{aid}",
+        json={
+            "capabilities": ["read", "write"],
+            "graph_scope": {"mode": "selected", "graphs": {GA_CUSTOM: ["read", "write"]}},
+        },
+    )
+    assert r_widen_cap.status_code == 403, r_widen_cap.text
+
+    r_widen_graph = api_tc.patch(
+        f"/v1/me/agents/{aid}",
+        json={
+            "capabilities": ["read"],
+            "graph_scope": {"mode": "selected", "graphs": {GA_DEFAULT: ["read"], GA_CUSTOM: ["read"]}},
+        },
+    )
+    assert r_widen_graph.status_code == 403, r_widen_graph.text
+
+    r_narrow = api_tc.patch(
+        f"/v1/me/agents/{aid}",
+        json={"capabilities": [], "graph_scope": {"mode": "selected", "graphs": {}}},
+    )
+    assert r_narrow.status_code == 200, r_narrow.text
+    saved = r_narrow.json()["agent"]
+    assert saved["allowed_actions"] == ["read"]
+    assert saved["allowed_graph_ids"] == [GA_CUSTOM]
+    assert saved["allowed_graph_actions"] == {GA_CUSTOM: ["read"]}
+    assert saved["allow_all_graphs"] is False

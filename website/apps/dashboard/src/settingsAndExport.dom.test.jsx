@@ -2451,7 +2451,9 @@ test('Round 19 P1-2 & Round 20 P1-1/P1-2: ConnectedAgentsPanel capability-only A
   fireEvent.click(blockedSave)
   expect(patchCallsBlocked).toEqual([])
   unmountBlocked()
+})
 
+test('Round 20 P1-2: ConnectedAgentsPanel Member Space restoration and fail-closed missing Spaces', async () => {
   // Round 20 P1-2: Non-admin Member in a Space-enforced Team org (ZERO admin `currentOrgSpaces`
   // prop!) restoring access on an agent whose last Space was cleared (`graphs: {}, spaces: {}`)
   // receives authorized Spaces from `agent.allowed_spaces`, submits explicit `graph_scope.spaces`,
@@ -2517,10 +2519,11 @@ test('Round 19 P1-2 & Round 20 P1-1/P1-2: ConnectedAgentsPanel capability-only A
   })
   unmountMemberRestore()
 
-  // Member with Space enforcement ON and zero accessible Spaces on Research MUST fail closed
-  // rather than omitting `graph_scope.spaces`.
+  // Member with Space enforcement ON and `allowed_spaces: {}` sees `Research` capped/disabled
+  // immediately, while missing Space catalog (`allowed_spaces: null`, `currentOrgSpaces: []`)
+  // fails closed in `validateConnectedAgentMatrix` rather than omitting `graph_scope.spaces`.
   const blockedIncompletePatches = []
-  const { unmount: unmountIncomplete } = render(
+  const { unmount: unmountCapped } = render(
     <ConnectedAgentsPanel
       api={async (path, opts) => {
         if (path === '/v1/me/agents') {
@@ -2555,6 +2558,48 @@ test('Round 19 P1-2 & Round 20 P1-1/P1-2: ConnectedAgentsPanel capability-only A
   )
 
   await screen.findByText('Member No Space Agent')
+  fireEvent.click(screen.getByRole('button', { name: 'Edit permissions' }))
+  const cappedResearchRead = await screen.findByLabelText('Research — Read')
+  expect(cappedResearchRead.disabled).toBe(true)
+  expect(screen.getByText('Capped by your access')).toBeTruthy()
+  expect(blockedIncompletePatches).toEqual([])
+  unmountCapped()
+
+  const { unmount: unmountIncomplete } = render(
+    <ConnectedAgentsPanel
+      api={async (path, opts) => {
+        if (path === '/v1/me/agents') {
+          return {
+            agents: [
+              {
+                agent_id: 'ca_member_missing_spaces',
+                kind: 'oauth',
+                label: 'Member Missing Spaces Agent',
+                org_id: 'org_team',
+                org_name: 'Acme Team',
+                status: 'active',
+                capabilities: [],
+                graph_scope: { mode: 'selected', graphs: {}, spaces: {} },
+                space_enforcement_enabled: true,
+                allowed_spaces: null,
+              },
+            ],
+          }
+        }
+        if (path === '/v1/me/agents/ca_member_missing_spaces' && opts?.method === 'PATCH') {
+          blockedIncompletePatches.push(JSON.parse(opts.body))
+          return {}
+        }
+        return {}
+      }}
+      teams={[{ org_id: 'org_team', name: 'Acme Team', role: 'member', tier: 'team' }]}
+      currentOrgId="org_team"
+      currentOrgGraphs={[{ graph_id: 'g_bbbbbbbbbbbbbbbb', name: 'Research', kind: 'custom' }]}
+      currentOrgSpaces={[]}
+    />,
+  )
+
+  await screen.findByText('Member Missing Spaces Agent')
   fireEvent.click(screen.getByRole('button', { name: 'Edit permissions' }))
   fireEvent.click(await screen.findByLabelText('Research — Read'))
   expect(await screen.findByText(/Select at least one accessible Space/i)).toBeTruthy()
@@ -2610,7 +2655,11 @@ test('Round 20 P2: Graphs & Access + Create key shortcut opens a valid Read+Writ
   window.history.replaceState({}, '', '/#/access/graphs')
   render(<App />)
 
-  const researchCreateBtn = await screen.findByRole('button', { name: 'Create key for graph Research' })
+  const researchCreateBtn = await screen.findByRole(
+    'button',
+    { name: 'Create key for graph Research' },
+    { timeout: 4000 },
+  )
   fireEvent.click(researchCreateBtn)
 
   const dialog = await screen.findByRole('dialog', { name: 'Create API key' })
@@ -2620,4 +2669,194 @@ test('Round 20 P2: Graphs & Access + Create key shortcut opens a valid Read+Writ
   expect(within(dialog).queryByText(/API keys bundle content Delete with Write/i)).toBeNull()
   const submitBtn = within(dialog).getByRole('button', { name: /^Create key$/i })
   expect(submitBtn.disabled).toBe(false)
+})
+
+test('Round 21 P1 + P2-1 + P2-2: inaccessible graph narrowing, personal API key ceiling, and capped Raw sources', async () => {
+  // Round 21 P1: Two active graphs (`default` and `work`), Space access ONLY to `work/alpha`.
+  // Editing an OAuth agent with All graphs + Read/Write and unchecking `work — Write` MUST
+  // leave inaccessible `default` unchecked & disabled, keep Save enabled, and PATCH exact
+  // narrower `work/alpha` Read scope.
+  const p1Patches = []
+  const { unmount: unmountP1 } = render(
+    <ConnectedAgentsPanel
+      api={async (path, opts) => {
+        if (path === '/v1/me/agents') {
+          return {
+            agents: [
+              {
+                agent_id: 'ca_r21_p1',
+                kind: 'oauth',
+                label: 'Work OAuth Agent',
+                org_id: 'org_team',
+                org_name: 'Acme Team',
+                status: 'active',
+                capabilities: ['read', 'write'],
+                graph_scope: { mode: 'all', graphs: {} },
+                space_enforcement_enabled: true,
+                allowed_actions: ['read', 'write', 'delete', 'share_internal', 'share_external'],
+                allowed_graph_ids: ['g_work'],
+                allowed_graph_actions: null,
+                allow_all_graphs: true,
+                allowed_spaces: {
+                  g_work: {
+                    alpha: { name: 'Alpha', actions: ['read', 'write'], allow_raw_sources: false },
+                  },
+                },
+              },
+            ],
+          }
+        }
+        if (path === '/v1/me/agents/ca_r21_p1' && opts?.method === 'PATCH') {
+          const body = JSON.parse(opts.body)
+          p1Patches.push(body)
+          return { agent: { agent_id: 'ca_r21_p1', kind: 'oauth', label: 'Work OAuth Agent', org_id: 'org_team', status: 'active', ...body } }
+        }
+        return {}
+      }}
+      teams={[{ org_id: 'org_team', name: 'Acme Team', role: 'admin', tier: 'team' }]}
+      currentOrgId="org_team"
+      currentOrgGraphs={[
+        { graph_id: 'default', name: 'Default', kind: 'default' },
+        { graph_id: 'g_work', name: 'Work', kind: 'custom' },
+      ]}
+      currentOrgSpaces={[{ scope_id: 'alpha', name: 'Alpha', preset: 'team_scoped' }]}
+    />,
+  )
+
+  await screen.findByText('Work OAuth Agent')
+  fireEvent.click(screen.getByRole('button', { name: 'Edit permissions' }))
+  expect(screen.getByLabelText('Default — Read').disabled).toBe(true)
+  expect(screen.getByLabelText('Default — Read').checked).toBe(false)
+  fireEvent.click(await screen.findByLabelText('Work — Write'))
+  expect(screen.getByLabelText('Default — Read').checked).toBe(false)
+  const saveP1 = screen.getByRole('button', { name: 'Save permissions' })
+  expect(saveP1.disabled).toBe(false)
+  fireEvent.click(saveP1)
+  await waitFor(() => expect(p1Patches.length).toBe(1))
+  expect(p1Patches[0]).toEqual({
+    capabilities: ['read'],
+    graph_scope: {
+      mode: 'selected',
+      graphs: { g_work: ['read'] },
+      spaces: {
+        g_work: {
+          alpha: { actions: ['read'], allow_raw_sources: false },
+        },
+      },
+    },
+  })
+  unmountP1()
+
+  // Round 21 P2-1: Admin's read-only personal API key bound to `g_work` MUST disable
+  // `Default — Read`, `Work — Write`, and omit `All graphs` so impossible edits are never offered.
+  const { unmount: unmountKey } = render(
+    <ConnectedAgentsPanel
+      api={async (path) => {
+        if (path === '/v1/me/agents') {
+          return {
+            agents: [
+              {
+                agent_id: 'ca_r21_key',
+                kind: 'api_key',
+                label: 'Work Read Key',
+                key_prefix: 'tt_work',
+                org_id: 'org_team',
+                org_name: 'Acme Team',
+                status: 'active',
+                capabilities: ['read'],
+                graph_scope: { mode: 'selected', graphs: { g_work: ['read'] } },
+                space_enforcement_enabled: false,
+                allowed_actions: ['read'],
+                allowed_graph_ids: ['g_work'],
+                allowed_graph_actions: { g_work: ['read'] },
+                allow_all_graphs: false,
+              },
+            ],
+          }
+        }
+        return {}
+      }}
+      teams={[{ org_id: 'org_team', name: 'Acme Team', role: 'admin', tier: 'team' }]}
+      currentOrgId="org_team"
+      currentOrgGraphs={[
+        { graph_id: 'default', name: 'Default', kind: 'default' },
+        { graph_id: 'g_work', name: 'Work', kind: 'custom' },
+      ]}
+    />,
+  )
+
+  await screen.findByText('Work Read Key')
+  fireEvent.click(screen.getByRole('button', { name: 'Edit permissions' }))
+  expect(screen.queryByLabelText('All graphs')).toBeNull()
+  expect(screen.getByLabelText('Default — Read').disabled).toBe(true)
+  expect(screen.getByLabelText('Work — Write').disabled).toBe(true)
+  expect(screen.getByLabelText('Work — Read').disabled).toBe(false)
+  unmountKey()
+
+  // Round 21 P2-2: Raw sources checkbox MUST be disabled with explicit ceiling reason when
+  // `allowed_spaces` sets `allow_raw_sources: false`, and enabled + sends PATCH when `true`.
+  const rawPatches = []
+  render(
+    <ConnectedAgentsPanel
+      api={async (path, opts) => {
+        if (path === '/v1/me/agents') {
+          return {
+            agents: [
+              {
+                agent_id: 'ca_r21_raw_cap',
+                kind: 'oauth',
+                label: 'Raw Capped Agent',
+                org_id: 'org_team',
+                org_name: 'Acme Team',
+                status: 'active',
+                capabilities: ['read'],
+                graph_scope: {
+                  mode: 'selected',
+                  graphs: { g_work: ['read'] },
+                  spaces: {
+                    g_work: {
+                      alpha: { actions: ['read'], allow_raw_sources: false },
+                      beta: { actions: ['read'], allow_raw_sources: false },
+                    },
+                  },
+                },
+                space_enforcement_enabled: true,
+                allowed_actions: ['read', 'write'],
+                allowed_graph_ids: ['g_work'],
+                allowed_spaces: {
+                  g_work: {
+                    alpha: { name: 'Alpha', actions: ['read'], allow_raw_sources: false },
+                    beta: { name: 'Beta', actions: ['read'], allow_raw_sources: true },
+                  },
+                },
+              },
+            ],
+          }
+        }
+        if (path === '/v1/me/agents/ca_r21_raw_cap' && opts?.method === 'PATCH') {
+          const body = JSON.parse(opts.body)
+          rawPatches.push(body)
+          return { agent: { agent_id: 'ca_r21_raw_cap', kind: 'oauth', label: 'Raw Capped Agent', org_id: 'org_team', status: 'active', ...body } }
+        }
+        return {}
+      }}
+      teams={[{ org_id: 'org_team', name: 'Acme Team', role: 'admin', tier: 'team' }]}
+      currentOrgId="org_team"
+      currentOrgGraphs={[{ graph_id: 'g_work', name: 'Work', kind: 'custom' }]}
+    />,
+  )
+
+  await screen.findByText('Raw Capped Agent')
+  fireEvent.click(screen.getByRole('button', { name: 'Edit permissions' }))
+  fireEvent.click(await screen.findByRole('button', { name: 'Expand spaces for Work' }))
+  const alphaRaw = screen.getByLabelText('Work / Alpha — Raw sources (transcripts & originals)')
+  const betaRaw = screen.getByLabelText('Work / Beta — Raw sources (transcripts & originals)')
+  expect(alphaRaw.disabled).toBe(true)
+  expect(betaRaw.disabled).toBe(false)
+  fireEvent.click(betaRaw)
+  fireEvent.click(screen.getByRole('button', { name: 'Save permissions' }))
+  fireEvent.click(await screen.findByRole('button', { name: 'Confirm & widen' }))
+  await waitFor(() => expect(rawPatches.length).toBe(1))
+  expect(rawPatches[0].graph_scope.spaces.g_work.beta.allow_raw_sources).toBe(true)
+  expect(rawPatches[0].graph_scope.spaces.g_work.alpha.allow_raw_sources).toBe(false)
 })

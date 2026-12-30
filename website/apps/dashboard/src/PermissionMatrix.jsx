@@ -15,12 +15,15 @@ import {
   SEARCH_THRESHOLD,
   SHARE_SUB_COLUMNS,
   STANDARD_COLUMNS,
+  allowedActionsForGraph,
   canonicalGraphId,
   canonicalGraphName,
+  ceilingForSpace,
   computeCeilingConstraints,
   emptyCaps,
   filterMatrixGraphs,
   graphColumnState,
+  isGraphAllowedByCeiling,
   setMatrixAllGraphsMode,
   shareTriState,
   spaceCapsFor,
@@ -119,7 +122,36 @@ export function PermissionMatrix({
     return !ceilingActionSet.has(action)
   }
 
-  const isGraphCapped = (gid) => Boolean(ceilingGraphSet && !ceilingGraphSet.has(gid))
+  const isGraphCapped = (gid) => Boolean(userCeiling && !isGraphAllowedByCeiling(userCeiling, gid))
+
+  const isGraphActionCapped = (gid, action) => {
+    if (isGraphCapped(gid) || isActionCapped(action)) return true
+    if (!userCeiling) return false
+    const allowed = allowedActionsForGraph(userCeiling, gid, ceilingActions)
+    if (!Array.isArray(allowed)) return false
+    if (action === 'share') {
+      return !allowed.includes('share_internal') && !allowed.includes('share_external')
+    }
+    return !allowed.includes(action)
+  }
+
+  const isSpaceActionCapped = (gid, sid, action) => {
+    if (isGraphActionCapped(gid, action)) return true
+    if (!userCeiling) return false
+    const lim = ceilingForSpace(userCeiling, gid, sid, ceilingActions)
+    if (!lim.allowed) return true
+    if (!Array.isArray(lim.actions)) return false
+    if (action === 'share') {
+      return !lim.actions.includes('share_internal') && !lim.actions.includes('share_external')
+    }
+    return !lim.actions.includes(action)
+  }
+
+  const isSpaceRawCapped = (gid, sid) => {
+    if (!userCeiling) return false
+    const lim = ceilingForSpace(userCeiling, gid, sid, ceilingActions)
+    return !lim.allowed || !lim.allowRaw
+  }
 
   const toggleExpandGraph = (gid) => {
     setExpandedGraphs((prev) => {
@@ -132,7 +164,7 @@ export function PermissionMatrix({
 
   const handleToggleAllMode = (useAll) => {
     if (disabled || typeof onChange !== 'function') return
-    onChange(setMatrixAllGraphsMode(value, useAll, activeGraphs, spacesByGraph))
+    onChange(setMatrixAllGraphsMode(value, useAll, activeGraphs, spacesByGraph, userCeiling))
   }
 
   const handleAllColumn = (col, nextChecked) => {
@@ -146,6 +178,7 @@ export function PermissionMatrix({
       graphs: activeGraphs,
       spacesByGraph,
       ceilingActions,
+      userCeiling,
     }))
   }
 
@@ -155,6 +188,7 @@ export function PermissionMatrix({
       graphs: activeGraphs,
       spacesByGraph,
       ceilingActions,
+      userCeiling,
     }))
   }
 
@@ -352,8 +386,10 @@ export function PermissionMatrix({
                       </div>
                     </td>
                     {STANDARD_COLUMNS.map((col) => {
-                      const st = graphColumnState(value, gid, col.id, gSpaces)
-                      const colDisabled = rowDisabled || isActionCapped(col.id)
+                      const colCapped = isGraphActionCapped(gid, col.id)
+                      const rawSt = graphColumnState(value, gid, col.id, gSpaces)
+                      const st = value?.mode === 'all' && colCapped ? 'unchecked' : rawSt
+                      const colDisabled = rowDisabled || colCapped
                       return (
                         <td key={col.id} className="pm-cell">
                           <TriCheckbox
@@ -367,21 +403,28 @@ export function PermissionMatrix({
                         </td>
                       )
                     })}
-                    {advanced && !shareExpanded && (
-                      <td className="pm-cell">
-                        <TriCheckbox
-                          state={graphColumnState(value, gid, 'share', gSpaces)}
-                          disabled={rowDisabled || isActionCapped('share')}
-                          ariaLabel={`${gName} — Share`}
-                          title={rowDisabled || isActionCapped('share') ? 'Capped by your access' : undefined}
-                          dataCol="share"
-                          onChange={(next) => handleGraphColumn(gid, 'share', next)}
-                        />
-                      </td>
-                    )}
+                    {advanced && !shareExpanded && (() => {
+                      const shareCapped = isGraphActionCapped(gid, 'share')
+                      const rawSt = graphColumnState(value, gid, 'share', gSpaces)
+                      const st = value?.mode === 'all' && shareCapped ? 'unchecked' : rawSt
+                      return (
+                        <td className="pm-cell">
+                          <TriCheckbox
+                            state={st}
+                            disabled={rowDisabled || shareCapped}
+                            ariaLabel={`${gName} — Share`}
+                            title={rowDisabled || shareCapped ? 'Capped by your access' : undefined}
+                            dataCol="share"
+                            onChange={(next) => handleGraphColumn(gid, 'share', next)}
+                          />
+                        </td>
+                      )
+                    })()}
                     {advanced && shareExpanded && SHARE_SUB_COLUMNS.map((sc) => {
-                      const st = graphColumnState(value, gid, sc.id, gSpaces)
-                      const colDisabled = rowDisabled || isActionCapped(sc.id)
+                      const colCapped = isGraphActionCapped(gid, sc.id)
+                      const rawSt = graphColumnState(value, gid, sc.id, gSpaces)
+                      const st = value?.mode === 'all' && colCapped ? 'unchecked' : rawSt
+                      const colDisabled = rowDisabled || colCapped
                       return (
                         <td key={sc.id} className="pm-cell">
                           <TriCheckbox
@@ -401,7 +444,9 @@ export function PermissionMatrix({
                     const sid = sp.scope_id
                     const sName = sp.name || sid
                     const sc = spaceCapsFor(value, gid, sid)
-                    const rawDisabled = rowDisabled || !sc.read
+                    const spaceRawCapped = isSpaceRawCapped(gid, sid)
+                    const effectiveRead = Boolean(sc.read && !(value?.mode === 'all' && isSpaceActionCapped(gid, sid, 'read')))
+                    const rawDisabled = rowDisabled || spaceRawCapped || !effectiveRead
                     return (
                       <React.Fragment key={`${gid}:${sid}`}>
                         <tr
@@ -415,53 +460,71 @@ export function PermissionMatrix({
                               {sp.preset && <span className="badge">{sp.preset}</span>}
                             </div>
                           </td>
-                          {STANDARD_COLUMNS.map((col) => (
-                            <td key={col.id} className="pm-cell">
-                              <TriCheckbox
-                                state={sc[col.id] ? 'checked' : 'unchecked'}
-                                disabled={rowDisabled || isActionCapped(col.id)}
-                                ariaLabel={`${gName} / ${sName} — ${col.label}`}
-                                dataCol={col.id}
-                                onChange={(next) => handleSpaceColumn(gid, sid, col.id, next)}
-                              />
-                            </td>
-                          ))}
-                          {advanced && !shareExpanded && (
-                            <td className="pm-cell">
-                              <TriCheckbox
-                                state={shareTriState(sc)}
-                                disabled={rowDisabled || isActionCapped('share')}
-                                ariaLabel={`${gName} / ${sName} — Share`}
-                                dataCol="share"
-                                onChange={(next) => handleSpaceColumn(gid, sid, 'share', next)}
-                              />
-                            </td>
-                          )}
-                          {advanced && shareExpanded && SHARE_SUB_COLUMNS.map((scCol) => (
-                            <td key={scCol.id} className="pm-cell">
-                              <TriCheckbox
-                                state={sc[scCol.id] ? 'checked' : 'unchecked'}
-                                disabled={rowDisabled || isActionCapped(scCol.id)}
-                                ariaLabel={`${gName} / ${sName} — ${scCol.fullLabel}`}
-                                dataCol={scCol.id}
-                                onChange={(next) => handleSpaceColumn(gid, sid, scCol.id, next)}
-                              />
-                            </td>
-                          ))}
+                          {STANDARD_COLUMNS.map((col) => {
+                            const spCapped = isSpaceActionCapped(gid, sid, col.id)
+                            const spState = value?.mode === 'all' && spCapped ? 'unchecked' : (sc[col.id] ? 'checked' : 'unchecked')
+                            return (
+                              <td key={col.id} className="pm-cell">
+                                <TriCheckbox
+                                  state={spState}
+                                  disabled={rowDisabled || spCapped}
+                                  ariaLabel={`${gName} / ${sName} — ${col.label}`}
+                                  title={rowDisabled || spCapped ? 'Capped by your access' : undefined}
+                                  dataCol={col.id}
+                                  onChange={(next) => handleSpaceColumn(gid, sid, col.id, next)}
+                                />
+                              </td>
+                            )
+                          })}
+                          {advanced && !shareExpanded && (() => {
+                            const spShareCapped = isSpaceActionCapped(gid, sid, 'share')
+                            const spState = value?.mode === 'all' && spShareCapped ? 'unchecked' : shareTriState(sc)
+                            return (
+                              <td className="pm-cell">
+                                <TriCheckbox
+                                  state={spState}
+                                  disabled={rowDisabled || spShareCapped}
+                                  ariaLabel={`${gName} / ${sName} — Share`}
+                                  title={rowDisabled || spShareCapped ? 'Capped by your access' : undefined}
+                                  dataCol="share"
+                                  onChange={(next) => handleSpaceColumn(gid, sid, 'share', next)}
+                                />
+                              </td>
+                            )
+                          })()}
+                          {advanced && shareExpanded && SHARE_SUB_COLUMNS.map((scCol) => {
+                            const spCapped = isSpaceActionCapped(gid, sid, scCol.id)
+                            const spState = value?.mode === 'all' && spCapped ? 'unchecked' : (sc[scCol.id] ? 'checked' : 'unchecked')
+                            return (
+                              <td key={scCol.id} className="pm-cell">
+                                <TriCheckbox
+                                  state={spState}
+                                  disabled={rowDisabled || spCapped}
+                                  ariaLabel={`${gName} / ${sName} — ${scCol.fullLabel}`}
+                                  title={rowDisabled || spCapped ? 'Capped by your access' : undefined}
+                                  dataCol={scCol.id}
+                                  onChange={(next) => handleSpaceColumn(gid, sid, scCol.id, next)}
+                                />
+                              </td>
+                            )
+                          })}
                         </tr>
                         <tr className="pm-row pm-row-raw" data-pm-raw={`${gid}:${sid}`}>
                           <td className="pm-scope-cell pm-indent-raw" colSpan={colCount}>
                             <label className="pm-raw-toggle">
                               <input
                                 type="checkbox"
-                                checked={Boolean(sc.read && sc.allow_raw_sources)}
+                                checked={Boolean(!spaceRawCapped && effectiveRead && sc.allow_raw_sources)}
                                 disabled={rawDisabled}
+                                title={spaceRawCapped ? 'Capped by your access' : (!effectiveRead ? 'Requires Read' : undefined)}
                                 aria-label={`${gName} / ${sName} — Raw sources (transcripts & originals)`}
                                 onChange={(e) => handleSpaceColumn(gid, sid, 'allow_raw_sources', e.target.checked)}
                               />
                               <span className="small">
                                 Raw sources (transcripts &amp; uploaded originals)
-                                {!sc.read && <span className="dim"> — requires Read</span>}
+                                {!effectiveRead
+                                  ? <span className="dim"> — requires Read</span>
+                                  : spaceRawCapped && <span className="dim"> — Capped by your access</span>}
                               </span>
                             </label>
                           </td>
