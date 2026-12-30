@@ -5150,6 +5150,13 @@ def test_entity_sanitizer_stops_at_writer_depth(sdk_factory):
             {"type": "object", "name": "Sledge", "props": nested},
             {"type": "subject", "name": "Mallet", "props": nested},
             {"type": "document", "name": "Manual", "documentKind": "guide", **nested},
+            {
+                "type": "event",
+                "name": "Meeting",
+                "eventKind": "sessionCaptured",
+                "props": nested,
+                "event": {"discarded": 2**65},
+            },
         ]
         assert sdk._validate_bundle({"entities": entities}) == []
     finally:

@@ -52768,11 +52768,17 @@ class TortoiseSDK:
             write_props = {k: v for k, v in _raw_items(item) if k not in excluded}
             for _ in range(_ENTITY_ITEM_FLATTEN_DEPTH.get(etype, 1)):
                 _coerce_props(write_props)
-            if etype == "event":
-                # create_entity extracts these links after both folds.
-                for key in ("aboutSubject", "aboutObject", "aboutPoint", "aboutDocument"):
-                    write_props.pop(key, None)
             try:
+                if etype == "subject":
+                    write_props.pop("roleHolder", None)
+                    write_props.pop("role_holder", None)
+                elif etype == "event":
+                    # The writer checks connector coordinates before discarding a shadow payload.
+                    _refuse_connector_coords_in_event_maps(write_props)
+                    for key in [k for k in write_props if _key_matches(k, "event")]:
+                        write_props.pop(key)
+                    for key in ("aboutSubject", "aboutObject", "aboutPoint", "aboutDocument"):
+                        write_props.pop(key, None)
                 _sanitize_props(
                     write_props, reject_id=True, reject_belief_props=True, status_lands=False
                 )
