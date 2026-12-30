@@ -5008,7 +5008,7 @@ test('Round 30 P1-1 & P1-2: adding Space permission preserves JIT lifetime regar
       scope_id: 'alpha',
       graph_id: 'g_main',
       grant_source: 'jit',
-      expires_at: '2026-12-31T23:59:59Z',
+      expires_at: new Date(Date.now() + 3600_000).toISOString(),
       status: 'active',
       can_read: true,
       can_write: true,
@@ -5151,4 +5151,149 @@ test('Round 30 P1-1 & P1-2: adding Space permission preserves JIT lifetime regar
   await waitFor(() => expect(patches).toHaveLength(2))
   expect(patches[0]).toEqual({ capabilities: ['read', 'delete'] })
   expect(patches[1]).toEqual({ capabilities: ['read'] })
+}, 15000)
+
+test('Round 31 P1-1 & P2-1: failed post-Resume reconciliation retains committed Active status and blocks contradictory toggles, and Space grant expiring mid-edit aborts save and reloads', async () => {
+  // P1-1: Seed paused OAuth agent -> click Resume (held) -> Refresh returns stale paused ->
+  // Resume resolves active -> follow-up reconciliation GET fails 503 ->
+  // row MUST reflect committed Active status (not Paused), disable Pause/Resume & Edit until
+  // a subsequent Refresh succeeds, and NEVER emit a contradictory Resume PATCH!
+  let resolveHeldResume
+  let r31ListCount = 0
+  let r31FailFollowup = true
+  const statusPatches = []
+  const pausedAgent = {
+    agent_id: 'ca_r31_resume',
+    kind: 'oauth',
+    label: 'Resume Reconcile Agent',
+    org_id: 'org_solo',
+    org_name: 'Solo Org',
+    status: 'paused',
+    capabilities: ['read', 'write'],
+    graph_scope: { mode: 'all' },
+    space_enforcement_enabled: false,
+    allow_all_graphs: true,
+  }
+  const { unmount: unmountResume } = render(
+    <ConnectedAgentsPanel
+      api={async (path, opts) => {
+        if (path === '/v1/me/agents') {
+          r31ListCount += 1
+          if (r31ListCount <= 2) return { agents: [pausedAgent] }
+          if (r31FailFollowup) {
+            const err = new Error('Control plane unavailable (503)')
+            err.status = 503
+            throw err
+          }
+          return { agents: [{ ...pausedAgent, status: 'active' }] }
+        }
+        if (path === '/v1/me/agents/ca_r31_resume' && opts?.method === 'PATCH') {
+          const body = JSON.parse(opts.body)
+          statusPatches.push(body)
+          return new Promise((resolve) => {
+            resolveHeldResume = () => resolve({
+              agent: { ...pausedAgent, status: body.status },
+            })
+          })
+        }
+        return {}
+      }}
+      teams={[{ org_id: 'org_solo', name: 'Solo Org', role: 'owner', tier: 'solo' }]}
+      currentOrgId="org_solo"
+      currentOrgGraphs={[{ graph_id: 'g_default', name: 'Default', kind: 'default' }]}
+    />,
+  )
+
+  await screen.findByText('Resume Reconcile Agent')
+  fireEvent.click(screen.getByRole('button', { name: 'Resume' }))
+  await waitFor(() => expect(typeof resolveHeldResume).toBe('function'))
+
+  // Overlapping Refresh completes BEFORE Resume with stale Paused snapshot
+  fireEvent.click(screen.getByRole('button', { name: 'Refresh' }))
+  await waitFor(() => expect(r31ListCount).toBe(2))
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Refresh' }).disabled).toBe(false))
+
+  // Resume succeeds (active), then follow-up reconciliation Refresh fails with 503
+  resolveHeldResume()
+  expect(await screen.findByText(/Control plane unavailable \(503\)/i)).toBeTruthy()
+  expect(await screen.findByText(/Could not reconcile latest permissions after refresh/i)).toBeTruthy()
+  // Row reflects committed Active status (button is Pause, NOT Resume) AND is disabled pending reconciliation!
+  expect(screen.queryByRole('button', { name: 'Resume' })).toBeNull()
+  const pauseBtn = screen.getByRole('button', { name: 'Pause' })
+  expect(pauseBtn.disabled).toBe(true)
+  expect(screen.getByRole('button', { name: 'Edit permissions' }).disabled).toBe(true)
+  expect(statusPatches).toEqual([{ status: 'active' }])
+
+  // Subsequent successful Refresh clears unreconciled guard and re-enables Pause & Edit
+  r31FailFollowup = false
+  fireEvent.click(screen.getByRole('button', { name: 'Refresh' }))
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Pause' }).disabled).toBe(false))
+  expect(screen.getByRole('button', { name: 'Edit permissions' }).disabled).toBe(false)
+  unmountResume()
+
+  // P2-1: Group has a temporary Read grant expiring mid-edit. Using deterministic Date.now spy:
+  // grant is live at load (t=1000, expires at t=2000), clock advances past expiry (t=3000) before
+  // Save -> Save MUST send 0 PATCHes, surface an expiry reload error (NOT fake "Saved"), and
+  // reload the matrix with Read & Delete unchecked!
+  let fakeNow = Date.parse('2026-12-30T12:00:00.000Z')
+  const nowSpy = vi.spyOn(Date, 'now').mockImplementation(() => fakeNow)
+  try {
+    const expiringGrant = {
+      grant_id: 'sg_expiring_jit',
+      principal_type: 'group',
+      principal_id: 'grp_eng',
+      scope_id: 'alpha',
+      graph_id: 'g_main',
+      grant_source: 'jit',
+      expires_at: '2026-12-30T12:00:01.000Z',
+      status: 'active',
+      can_read: true,
+      can_write: false,
+      can_delete: false,
+      can_share_internal: false,
+      can_share_external: false,
+      allow_raw_sources: false,
+    }
+    const writeCalls = []
+    render(
+      <PeopleGroupsMatrixPanel
+        permRequest={async (path, opts = {}) => {
+          const method = opts.method || 'GET'
+          if (path.startsWith('/v1/permissions/groups')) {
+            return { groups: [{ group_id: 'grp_eng', name: 'Engineering', member_count: 1 }] }
+          }
+          if (path.startsWith('/v1/permissions/space-grants') && method === 'GET') {
+            return { grants: [{ ...expiringGrant }] }
+          }
+          writeCalls.push({ method, path, body: opts.body ? JSON.parse(opts.body) : null })
+          return { ok: true }
+        }}
+        orgId="org_team"
+        graphs={[{ graph_id: 'g_main', kind: 'default', name: 'Main' }]}
+        graphsStatus="ok"
+        members={[]}
+        spaces={[{ scope_id: 'alpha', name: 'Alpha', preset: 'team_scoped' }]}
+      />,
+    )
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Expand spaces for Main' }))
+    expect((await screen.findByLabelText('Main / Alpha — Read')).checked).toBe(true)
+    fireEvent.click(screen.getByLabelText('Main / Alpha — Delete'))
+    expect(screen.getByLabelText('Main / Alpha — Delete').checked).toBe(true)
+
+    // Advance wall clock past grant expiry before clicking Save
+    fakeNow = Date.parse('2026-12-30T12:00:02.000Z')
+    fireEvent.click(screen.getByRole('button', { name: 'Save Space permissions' }))
+    expect(await screen.findByText(/temporary Space grant expired while you were editing/i)).toBeTruthy()
+    expect(screen.queryByText(/Saved Space permissions/i)).toBeNull()
+    expect(writeCalls).toEqual([])
+    const expandBtn = screen.queryByRole('button', { name: 'Expand spaces for Main' })
+    if (expandBtn) fireEvent.click(expandBtn)
+    await waitFor(() => {
+      expect(screen.getByLabelText('Main / Alpha — Read').checked).toBe(false)
+      expect(screen.getByLabelText('Main / Alpha — Delete').checked).toBe(false)
+    })
+  } finally {
+    nowSpy.mockRestore()
+  }
 }, 15000)

@@ -116,6 +116,15 @@ function isPermanentGrant(row) {
   return Boolean(row && !row.expires_at && row.grant_source !== 'jit')
 }
 
+function isGrantCurrentlyActive(row, nowMs = Date.now()) {
+  if (!row || row.status !== 'active' || row.revoked_at) return false
+  if (row.expires_at != null && row.expires_at !== '') {
+    const expMs = Date.parse(row.expires_at)
+    if (!Number.isFinite(expMs) || expMs <= nowMs) return false
+  }
+  return true
+}
+
 function matchingGrantsForSpace(grants, graph, gid, scopeId) {
   return grants.filter(
     (r) => r.scope_id === scopeId && (
@@ -511,6 +520,7 @@ export function PeopleGroupsMatrixPanel({
   const activeOrgRef = useRef(orgId)
   activeOrgRef.current = orgId
   const lastHydrationSigRef = useRef('')
+  const hydratedGrantsRef = useRef([])
 
   useEffect(() => {
     mountedRef.current = true
@@ -519,6 +529,7 @@ export function PeopleGroupsMatrixPanel({
 
   useEffect(() => {
     lastHydrationSigRef.current = ''
+    hydratedGrantsRef.current = []
     setSelectedPrincipalKey('')
     setSelectedGroupForMember('')
     setMemberToAdd('')
@@ -615,16 +626,19 @@ export function PeopleGroupsMatrixPanel({
   useEffect(() => {
     if (!activePrincipalKey) {
       lastHydrationSigRef.current = ''
+      hydratedGrantsRef.current = []
       setDraftMatrix(null)
       return
     }
+    const nowMs = Date.now()
     const matching = spaceGrants.filter(
-      (g) => g.status === 'active'
+      (g) => isGrantCurrentlyActive(g, nowMs)
         && g.principal_id === activePrincipalId
         && (g.principal_type || 'user') === activePrincipalType,
     )
     const graphMap = {}
     const spaceMap = {}
+    const contributing = []
     for (const g of activeGraphs) {
       const gid = canonicalGraphId(g)
       if (!gid) continue
@@ -632,6 +646,7 @@ export function PeopleGroupsMatrixPanel({
       const union = emptyCaps()
       for (const sp of spaces) {
         const hits = matchingGrantsForSpace(matching, g, gid, sp.scope_id)
+        for (const h of hits) contributing.push(h)
         const c = hits.length > 0 ? unionPermissionCaps(hits) : emptyCaps()
         spaceMap[gid][sp.scope_id] = c
         for (const k of Object.keys(union)) if (c[k]) union[k] = true
@@ -648,6 +663,7 @@ export function PeopleGroupsMatrixPanel({
     })
     if (hydrationSig === lastHydrationSigRef.current) return
     lastHydrationSigRef.current = hydrationSig
+    hydratedGrantsRef.current = contributing
     setDraftMatrix(nextMatrix)
   }, [orgId, activePrincipalKey, activePrincipalType, activePrincipalId, spaceGrants, activeGraphs, spaces])
 
@@ -745,11 +761,25 @@ export function PeopleGroupsMatrixPanel({
       return
     }
     const targetOrg = orgId
+    const saveNowMs = Date.now()
+    if (hydratedGrantsRef.current.some((g) => !isGrantCurrentlyActive(g, saveNowMs))) {
+      setBusy(true); setError(''); setNotice('')
+      try {
+        lastHydrationSigRef.current = ''
+        await loadAll({ preserveError: true })
+        if (mountedRef.current && activeOrgRef.current === targetOrg) {
+          setError('A temporary Space grant expired while you were editing. Permissions were reloaded — review and save again.')
+        }
+      } finally {
+        if (mountedRef.current) setBusy(false)
+      }
+      return
+    }
     setBusy(true); setError(''); setNotice('')
     let attemptedWrites = 0
     try {
       const existing = spaceGrants.filter(
-        (g) => g.status === 'active'
+        (g) => isGrantCurrentlyActive(g, saveNowMs)
           && g.principal_id === activePrincipal.principalId
           && (g.principal_type || 'user') === activePrincipal.principalType,
       )

@@ -982,6 +982,10 @@ export function ConnectedAgentsPanel({
   }
 
   const handleTogglePause = async (agent) => {
+    if (unreconciledIdsRef.current.has(agent.agent_id)) {
+      setError('Could not reconcile latest permissions after refresh. Click Refresh before changing status.')
+      return
+    }
     if (!beginAgentOp(agent.agent_id)) return
     const nextStatus = agent.status === 'paused' ? 'active' : 'paused'
     const mStart = nextTick()
@@ -1008,12 +1012,18 @@ export function ConnectedAgentsPanel({
         reconcileOpenEditor(updated)
       } else if (updated && newerRefreshApplied && !deletedAfterStart) {
         // A newer Refresh already applied fresher permissions/conflict state for
-        // this agent; never overwrite it or clear a detected conflict with an
-        // older status-toggle snapshot. Re-fetch only if status still diverges.
+        // this agent; never overwrite permission fields or clear a detected
+        // conflict with an older status-toggle snapshot. If status diverges,
+        // retain ONLY the committed status on the row and trigger authoritative
+        // reconciliation while blocking contradictory edits/toggles until it succeeds.
         if (
           agentStatusRef.current.has(agent.agent_id)
           && agentStatusRef.current.get(agent.agent_id) !== updated.status
         ) {
+          agentStatusRef.current.set(agent.agent_id, updated.status)
+          setAgents((prev) => prev.map((a) => (
+            a.agent_id === agent.agent_id ? { ...a, status: updated.status } : a
+          )))
           markAgentUnreconciled(agent.agent_id)
           await loadAgents({ keepError: true })
         }
@@ -1194,7 +1204,7 @@ export function ConnectedAgentsPanel({
                           <button
                             type="button"
                             className="ghost small"
-                            disabled={isBusy}
+                            disabled={isBusy || unreconciledIds.has(agent.agent_id)}
                             onClick={() => handleTogglePause(agent)}
                           >
                             {isPaused ? 'Resume' : 'Pause'}
@@ -1232,7 +1242,7 @@ export function ConnectedAgentsPanel({
 
                         {unreconciledIds.has(agent.agent_id) && (
                           <p className="error small" role="alert" style={{ marginTop: 6 }}>
-                            Could not reconcile latest permissions after refresh. Click Refresh before editing again.
+                            Could not reconcile latest permissions after refresh. Click Refresh before editing or changing status.
                           </p>
                         )}
 
