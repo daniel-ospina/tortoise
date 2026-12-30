@@ -121,6 +121,7 @@ CLIENT_IMAGES = ("mirror.gcr.io/postgres:16", "postgres:16")
 #: populated `journal_event` and an allocator that restarts at 1 (round-1 B3).
 RECORD_TABLES_DECLARED = (
     "capture_intake",
+    "extraction_checkpoints",
     "concept",
     "concept_scheme",
     "event",

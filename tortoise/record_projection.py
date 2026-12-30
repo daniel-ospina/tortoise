@@ -586,6 +586,7 @@ RECORD_MIGRATIONS: tuple[str, ...] = (
     # halfvec HNSW indexes are valid and serving.
     "20261227015000_record_drop_legacy_float32_hnsw.sql",
     "20261228020000_record_lexical_space_prefilter.sql",
+    "20261229070000_record_extraction_checkpoints.sql",
     # #17571 Stage 1 — dedicated append-only Postgres table for talking-point
     # outcome receipts (`public.outcome_sink_receipts`) plus unified
     # `public.record_table_is_append_only()` trigger function shared with
@@ -814,6 +815,8 @@ THE_RECORD_TABLES: tuple[str, ...] = (
     # accepted-but-unprocessed capture. Listed here so the dump/restore, the RLS
     # posture read, the pre-backup counts and `table_columns()` all know it.
     "capture_intake",
+    # Per-session v2 extraction progress and fenced writer leases (#16215).
+    "extraction_checkpoints",
     # #13632 — persisted dense-leg vector coverage verdicts (org_id, graph_id,
     # label). Not a node table: stores substantive coverage verdicts so cold
     # workers re-hydrate the contract across deploys (#16052). Listed here so

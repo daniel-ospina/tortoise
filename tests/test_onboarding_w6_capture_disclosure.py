@@ -374,16 +374,26 @@ class TestDeleteDuringCapture:
             # once the capture MERGEs its Session, delete it from under the
             # in-flight capture (the real Settings user action)
             deleted = False
+            deferred_delete = False
             while t.is_alive():
                 if not deleted and _count(proj,
                         "MATCH (s:Session {id:$sid}) RETURN count(s)",
                         {"sid": sid}) > 0:
                     r = tc.delete(f"/v1/sessions/{sid}")
-                    assert r.status_code == 200, r.text
-                    deleted = True
+                    if r.status_code == 409:
+                        # #16215 serializes deletion on the capture lease;
+                        # the refusal is the safe outcome, retried below.
+                        deferred_delete = True
+                        deleted = True
+                    else:
+                        assert r.status_code == 200, r.text
+                        deleted = True
                 t.join(timeout=0.05)
             assert statuses and statuses[0] == 200, \
                 "the capture itself still 200s (it was valid)"
+            if deferred_delete:
+                r = tc.delete(f"/v1/sessions/{sid}")
+                assert r.status_code == 200, r.text
             sess = _count(proj, "MATCH (s:Session {id:$sid}) RETURN count(s)",
                           {"sid": sid})
             receipt = bool(_get_onboarding_state(org_id).get(

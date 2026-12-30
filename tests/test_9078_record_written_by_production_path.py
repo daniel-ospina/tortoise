@@ -623,6 +623,8 @@ RECORD_REAPPLY_STEPS: list[tuple[Path, str | None]] = [
     # #17582 — upgrade the lexical RPCs after older steps reinstall legacy overloads.
     (REPO_ROOT / "supabase" / "migrations"
      / "20261228020000_record_lexical_space_prefilter.sql", None),
+    (REPO_ROOT / "supabase" / "migrations"
+     / "20261229070000_record_extraction_checkpoints.sql", "public.extraction_checkpoints"),
     # #17571 Stage 1 — dedicated append-only `public.outcome_sink_receipts`
     # table + unified `public.record_table_is_append_only()` trigger function.
     # Re-apply safe (`IF NOT EXISTS` / `CREATE OR REPLACE` / `DROP POLICY IF

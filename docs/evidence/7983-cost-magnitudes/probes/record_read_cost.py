@@ -264,6 +264,7 @@ MIGRATIONS = [
     # #17475 contract — drop the five legacy float32 HNSW indexes.
     "20261227015000_record_drop_legacy_float32_hnsw.sql",
     "20261228020000_record_lexical_space_prefilter.sql",
+    "20261229070000_record_extraction_checkpoints.sql",
     "20261230000000_record_outcome_sink_receipts.sql",
 ]
 
