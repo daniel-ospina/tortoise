@@ -15,6 +15,7 @@ import {
   SEARCH_THRESHOLD,
   SHARE_SUB_COLUMNS,
   STANDARD_COLUMNS,
+  actionListFromCaps,
   allowedActionsForGraph,
   canonicalGraphId,
   canonicalGraphName,
@@ -24,6 +25,7 @@ import {
   filterMatrixGraphs,
   graphColumnState,
   isGraphAllowedByCeiling,
+  materializeSelectedMode,
   setMatrixAllGraphsMode,
   shareTriState,
   spaceCapsFor,
@@ -89,10 +91,43 @@ export function PermissionMatrix({
   )
 
   const showFilterBar = showSearch === true || (showSearch !== false && activeGraphs.length > SEARCH_THRESHOLD)
+  const effectiveQuery = showFilterBar ? query : ''
+  const effectiveSelectedOnly = showFilterBar ? selectedOnly : false
+  useEffect(() => {
+    if (!showFilterBar) {
+      if (query) setQuery('')
+      if (selectedOnly) setSelectedOnly(false)
+    }
+  }, [showFilterBar, query, selectedOnly])
+
   const filteredGraphs = useMemo(
-    () => filterMatrixGraphs(activeGraphs, { query, selectedOnly, matrix: value }),
-    [activeGraphs, query, selectedOnly, value],
+    () => filterMatrixGraphs(activeGraphs, {
+      query: effectiveQuery,
+      selectedOnly: effectiveSelectedOnly,
+      matrix: value,
+    }),
+    [activeGraphs, effectiveQuery, effectiveSelectedOnly, value],
   )
+
+  const canSwitchToSelected = useMemo(() => {
+    if (activeGraphs.length === 0) return false
+    const hasEligible = activeGraphs.some((g) => {
+      const gid = canonicalGraphId(g)
+      if (!gid || g.restricted) return false
+      if (userCeiling && !isGraphAllowedByCeiling(userCeiling, gid)) return false
+      const sList = spacesByGraph[gid] || []
+      if (userCeiling && sList.length > 0) {
+        return sList.some((s) => ceilingForSpace(userCeiling, gid, s.scope_id).allowed)
+      }
+      return true
+    })
+    if (!hasEligible) return false
+    if (value?.mode === 'all' && actionListFromCaps(value.allCaps || emptyCaps()).length > 0) {
+      const mat = materializeSelectedMode(value, activeGraphs, spacesByGraph, userCeiling)
+      return Object.keys(mat.graphs || {}).length > 0
+    }
+    return true
+  }, [activeGraphs, spacesByGraph, userCeiling, value])
 
   const ceilingActions = Array.isArray(userCeiling?.actions) ? userCeiling.actions : null
   const ceilingActionSet = useMemo(
@@ -202,8 +237,8 @@ export function PermissionMatrix({
             <input
               type="checkbox"
               checked={value?.mode === 'all'}
-              disabled={disabled || (value?.mode === 'all' && activeGraphs.length === 0)}
-              title={value?.mode === 'all' && activeGraphs.length === 0 ? 'Per-graph catalog unavailable for this Organization' : undefined}
+              disabled={disabled || (value?.mode === 'all' && !canSwitchToSelected)}
+              title={value?.mode === 'all' && !canSwitchToSelected ? 'No eligible graphs available to switch to Selected mode' : undefined}
               onChange={(e) => handleToggleAllMode(e.target.checked)}
             />
             <span>All graphs</span>

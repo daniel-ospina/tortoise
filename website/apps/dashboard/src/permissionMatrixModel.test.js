@@ -656,10 +656,30 @@ test('#17585 Round 23 P1-2, P2-1, P2-2: disabled Space enforcement strips stale 
   assert.equal(dirtyPrepared.graphs.g_work.write, false)
   assert.deepEqual(dirtyPrepared.spaces, {})
 
-  // P2-1: setMatrixAllGraphsMode refuses to wipe mode='all' when no active graphs exist
+  // P2-1 & Round 24 P1-1: setMatrixAllGraphsMode refuses to wipe mode='all' when no eligible graphs exist
   const allRead = { mode: 'all', allCaps: { ...emptyCaps(), read: true }, graphs: {}, spaces: {} }
   assert.equal(setMatrixAllGraphsMode(allRead, false, []).mode, 'all')
   assert.equal(setMatrixAllGraphsMode(allRead, false, [{ graph_id: 'g_arch', status: 'archived' }]).mode, 'all')
+  assert.equal(
+    setMatrixAllGraphsMode(
+      allRead,
+      false,
+      [{ graph_id: 'g_work', name: 'Work', status: 'active' }],
+      {},
+      { actions: ['read', 'write'], graphIds: [], spaces: {} },
+    ).mode,
+    'all',
+  )
+  assert.equal(
+    setMatrixAllGraphsMode(
+      allRead,
+      false,
+      [{ graph_id: 'g_secret', name: 'Secret', restricted: true, status: 'active' }],
+      {},
+      userCeilingForRole('owner'),
+    ).mode,
+    'all',
+  )
 
   // P2-2: activeGraphIds reconciles archived/deleted graphs out of matrixFromConnectedAgent & prepareConnectedAgentMatrix
   const staleAgent = {

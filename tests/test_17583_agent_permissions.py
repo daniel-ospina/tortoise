@@ -5836,3 +5836,55 @@ def test_stale_catalog_collapse_guard_and_available_graphs_contract(env):
     )
     assert r_ok.status_code == 200, r_ok.text
     assert r_ok.json()["agent"]["graph_scope"] == {"mode": "all"}
+
+
+def test_deleted_secondary_read_graph_excluded_from_personal_key_ceiling(env):
+    """Round 24 P2-1: when a personal API key is bound to GA_DEFAULT with
+    GA_CUSTOM as an additional selected read graph and GA_CUSTOM is deleted,
+    GET and PATCH /v1/me/agents must exclude GA_CUSTOM from available_graphs,
+    allowed_graph_ids, and allowed_graph_actions so saving active-graph edits
+    succeeds cleanly instead of returning HTTP 400.
+    """
+    api_tc, _, cp, _ = env
+    token = _api_key_fixture("r24del")
+    _seed_key(
+        cp,
+        key_id="key-r24-del-read",
+        plaintext=token,
+        owner_user_id=ADMIN_A,
+        scopes=["graphs:read", "graphs:write"],
+        graph_id=GA_DEFAULT,
+        name="Bound + Deleted Secondary Key",
+    )
+    krow = next(r for r in cp.tables["api_keys"] if r["id"] == "key-r24-del-read")
+    krow["read_scope_mode"] = "selected"
+    krow["read_graph_ids"] = [GA_CUSTOM]
+
+    # Mark secondary read graph deleted.
+    for g in cp.tables["graphs"]:
+        if g["id"] == GA_CUSTOM:
+            g["status"] = "deleted"
+
+    aid = ap.agent_id_for(
+        kind="api_key", org_id=ORG_A, user_id=ADMIN_A, subject_id="key-r24-del-read",
+    )
+    listed = api_tc.get("/v1/me/agents")
+    assert listed.status_code == 200, listed.text
+    key_view = next(a for a in listed.json()["agents"] if a["agent_id"] == aid)
+    assert [g["graph_id"] for g in key_view["available_graphs"]] == [GA_DEFAULT]
+    assert key_view["allowed_graph_ids"] == [GA_DEFAULT]
+    assert list((key_view["allowed_graph_actions"] or {}).keys()) == [GA_DEFAULT]
+    assert GA_CUSTOM not in key_view["allowed_graph_ids"]
+
+    # Clearing Write on GA_DEFAULT succeeds with HTTP 200 and preserves ceiling exclusion.
+    r_patch = api_tc.patch(
+        f"/v1/me/agents/{aid}",
+        json={
+            "capabilities": ["read", "delete"],
+            "graph_scope": {"mode": "selected", "graphs": {GA_DEFAULT: ["read", "delete"]}},
+        },
+    )
+    assert r_patch.status_code == 200, r_patch.text
+    saved = r_patch.json()["agent"]
+    assert saved["allowed_graph_ids"] == [GA_DEFAULT]
+    assert list((saved["allowed_graph_actions"] or {}).keys()) == [GA_DEFAULT]

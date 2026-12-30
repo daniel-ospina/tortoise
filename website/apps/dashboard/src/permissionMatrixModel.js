@@ -430,7 +430,25 @@ export function setMatrixAllGraphsMode(matrix, useAll, graphs = [], spacesByGrap
     (g) => g && (!g.status || g.status === 'active') && canonicalGraphId(g),
   )
   if (active.length === 0) return matrix
-  return materializeSelectedMode(matrix, active, spacesByGraph, userCeiling)
+  const hasEligible = active.some((g) => {
+    const gid = canonicalGraphId(g)
+    if (!gid || g.restricted) return false
+    if (userCeiling && !isGraphAllowedByCeiling(userCeiling, gid)) return false
+    const sList = spacesByGraph[gid] || []
+    if (userCeiling && sList.length > 0) {
+      return sList.some((s) => ceilingForSpace(userCeiling, gid, s.scope_id).allowed)
+    }
+    return true
+  })
+  if (!hasEligible) return matrix
+  const materialized = materializeSelectedMode(matrix, active, spacesByGraph, userCeiling)
+  if (
+    Object.keys(materialized.graphs || {}).length === 0
+    && actionListFromCaps(matrix?.allCaps || emptyCaps()).length > 0
+  ) {
+    return matrix
+  }
+  return materialized
 }
 
 /**

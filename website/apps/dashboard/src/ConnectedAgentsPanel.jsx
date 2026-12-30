@@ -226,6 +226,7 @@ export function ConnectedAgentsPanel({
     }
     for (const gid of authoritativeExtraIds) {
       if (seen.has(gid) || inactiveBaseIds.has(gid)) continue
+      if (serverAvailIds && !serverAvailIds.has(gid)) continue
       seen.add(gid)
       const baseMeta = baseMetaById.get(gid)
       out.push({

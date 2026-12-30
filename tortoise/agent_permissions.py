@@ -1670,12 +1670,23 @@ def attach_user_ceiling_fields(
         bound_gid is not None
         or (isinstance(key_scope, Mapping) and key_scope.get("mode") == "selected")
     )
+    raw_active_gids = caps_info.get("active_graph_ids")
+    active_gid_set = (
+        {
+            gid for gid in raw_active_gids
+            if isinstance(gid, str) and gid and gid != "default"
+        }
+        if isinstance(raw_active_gids, (list, tuple, set, frozenset))
+        else None
+    )
     user_gids = caps_info.get("graph_ids")
     if key_selected:
         raw_kgraphs = (key_scope or {}).get("graphs") or {}
         eff_graph_actions: dict[str, list[str]] | None = {}
         for gid, k_acts in raw_kgraphs.items():
             if not isinstance(gid, str) or not gid:
+                continue
+            if active_gid_set is not None and gid not in active_gid_set:
                 continue
             if user_gids is not None and gid not in user_gids:
                 continue
@@ -1707,16 +1718,12 @@ def attach_user_ceiling_fields(
                 g: acts for g, acts in eff_graph_actions.items() if g in space_gids
             }
 
-    raw_active_gids = caps_info.get("active_graph_ids")
     has_restricted = bool(caps_info.get("has_restricted_graphs"))
     if (allow_all_graphs
             and spaces is None
             and not has_restricted
-            and isinstance(raw_active_gids, (list, tuple, set, frozenset))):
-        collapse_set = {
-            gid for gid in raw_active_gids
-            if isinstance(gid, str) and gid and gid != "default"
-        }
+            and active_gid_set is not None):
+        collapse_set = set(active_gid_set)
         if eff_graph_ids is not None:
             collapse_set &= set(eff_graph_ids)
         collapse_ids: list[str] | None = (
