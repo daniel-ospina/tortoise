@@ -1856,7 +1856,12 @@ export function PeopleGroupsMatrixPanel({
         <h3 style={{ margin: '0 0 8px', fontSize: 16 }}>Groups</h3>
         {loading ? <p className="dim small">Loading groups…</p> : (
           <>
-            {visibleGroups.length === 0 ? (
+            {loadStatus === 'error' && visibleGroups.length === 0 ? (
+              <div className="row" style={{ gap: 8, alignItems: 'center' }}>
+                <p className="dim small" style={{ margin: 0 }}>Groups could not be loaded — try again.</p>
+                <button type="button" className="ghost small" onClick={() => loadAll()}>Retry</button>
+              </div>
+            ) : visibleGroups.length === 0 ? (
               <p className="dim small">No groups yet. Create a group (e.g., Engineering, Finance, Leadership) to grant Space access once for everyone on the team.</p>
             ) : (
               <ul className="adv-list">
@@ -2057,6 +2062,7 @@ export function OrgAgentsDirectoryPanel({
 }) {
   const [agents, setAgents] = useState([])
   const [loading, setLoading] = useState(true)
+  const [loadStatus, setLoadStatus] = useState('loading')
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
   const [busyAgentIds, setBusyAgentIds] = useState(() => new Set())
@@ -2090,6 +2096,7 @@ export function OrgAgentsDirectoryPanel({
   useEffect(() => {
     lastOrgAgentsVersionRef.current = orgAgentsVersionRef.current
     setAgents([])
+    setLoadStatus('loading')
     setSelectedPubSpaces([])
     setPubSlug('')
     setPubLabel('')
@@ -2104,16 +2111,20 @@ export function OrgAgentsDirectoryPanel({
     const seq = ++reqSeqRef.current
     const targetOrg = orgId
     const readStartedAt = typeof startOrgAgentsRead === 'function' ? startOrgAgentsRead() : 0
-    setLoading(true); setError('')
+    setLoading(true); setLoadStatus('loading'); setError('')
     try {
       const data = await reqRef.current(PERM_ROOT + 'agents' + qs({ org_id: targetOrg }))
       if (!mountedRef.current || reqSeqRef.current !== seq || activeOrgRef.current !== targetOrg) return
       if (readStartedAt > 0) reconcileOrgAgentsRead?.(targetOrg, readStartedAt)
       setAgents(Array.isArray(data?.agents) ? data.agents : [])
+      setLoadStatus('ok')
     } catch (ex) {
       if (!mountedRef.current || reqSeqRef.current !== seq || activeOrgRef.current !== targetOrg) return
       if (ex?.status !== 404 && ex?.status !== 501) {
+        setLoadStatus('error')
         setError(ex?.message || 'Could not load organization agents.')
+      } else {
+        setLoadStatus('ok')
       }
     } finally {
       if (mountedRef.current && reqSeqRef.current === seq && activeOrgRef.current === targetOrg) {
@@ -2323,7 +2334,9 @@ export function OrgAgentsDirectoryPanel({
           <button type="button" className="ghost small" onClick={loadAgents} disabled={loading}>Refresh</button>
         </div>
 
-        {loading && agents.length === 0 ? <p className="dim small">Loading agents…</p> : agents.length === 0 ? (
+        {loading && agents.length === 0 ? <p className="dim small">Loading agents…</p> : loadStatus === 'error' && agents.length === 0 ? (
+          <p className="dim small">Organization agents could not be loaded — click Refresh to try again.</p>
+        ) : agents.length === 0 ? (
           <p className="dim small">No registered agents in this Organization yet.</p>
         ) : (
           <ul className="adv-list">
@@ -2543,6 +2556,7 @@ export function AccessActivityPanel({
   const [previewResult, setPreviewResult] = useState(null)
   const [previewBusy, setPreviewBusy] = useState(false)
   const [previewError, setPreviewError] = useState('')
+  const [agentsError, setAgentsError] = useState('')
 
   const reqRef = useRef(permRequest)
   reqRef.current = permRequest
@@ -2576,6 +2590,7 @@ export function AccessActivityPanel({
     setPreviewBusy(false)
     setPreviewResult(null)
     setPreviewError('')
+    setAgentsError('')
     setError('')
     setNotice('')
   }, [orgId])
@@ -2617,12 +2632,18 @@ export function AccessActivityPanel({
     if (!orgId || typeof reqRef.current !== 'function') return
     const seq = ++reqSeqRef.current
     const targetOrg = orgId
-    setLoading(true); setActivityStatus('loading'); setError('')
+    setLoading(true); setActivityStatus('loading'); setError(''); setAgentsError('')
     try {
+      let agentsFailedMsg = ''
       const [qRes, aRes, agRes] = await Promise.all([
         reqRef.current(PERM_ROOT + 'quarantine' + qs({ org_id: targetOrg, status: 'pending' })),
         reqRef.current(PERM_ROOT + 'audit' + qs({ org_id: targetOrg, limit: 50, event_type: auditFilter })),
-        reqRef.current(PERM_ROOT + 'agents' + qs({ org_id: targetOrg })).catch(() => ({ agents: [] })),
+        reqRef.current(PERM_ROOT + 'agents' + qs({ org_id: targetOrg })).catch((err) => {
+          if (err?.status !== 404 && err?.status !== 501) {
+            agentsFailedMsg = err?.message || 'Could not refresh organization agents.'
+          }
+          return null
+        }),
       ])
       if (!mountedRef.current || reqSeqRef.current !== seq || activeOrgRef.current !== targetOrg) return
       const serverItems = Array.isArray(qRes?.items) ? qRes.items : []
@@ -2634,7 +2655,12 @@ export function AccessActivityPanel({
         }),
       )
       setAuditEvents(Array.isArray(aRes?.events) ? aRes.events : [])
-      setAgents(Array.isArray(agRes?.agents) ? agRes.agents : [])
+      if (agRes !== null) {
+        setAgents(Array.isArray(agRes?.agents) ? agRes.agents : [])
+        setAgentsError('')
+      } else if (agentsFailedMsg) {
+        setAgentsError(agentsFailedMsg)
+      }
       setActivityStatus('ok')
     } catch (ex) {
       if (!mountedRef.current || reqSeqRef.current !== seq || activeOrgRef.current !== targetOrg) return
@@ -2804,6 +2830,7 @@ export function AccessActivityPanel({
           </button>
         </form>
 
+        {agentsError && <p className="error small" role="alert" style={{ marginTop: 8 }}>{agentsError}</p>}
         {previewError && <p className="error" role="alert" style={{ marginTop: 8 }}>{previewError}</p>}
         {previewResult && (
           <div className="effective-preview-result" role="status" style={{ marginTop: 10 }}>

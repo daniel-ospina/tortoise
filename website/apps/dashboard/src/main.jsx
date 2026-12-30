@@ -772,7 +772,6 @@ function SettingsTab(props) {
     if (
       settingsTabSection === 'integrations'
       && activeConfigPanel === 'github'
-      && !githubCardUnavailable
       && typeof githubPanelRenderedRef.current === 'function'
     ) {
       githubPanelRenderedRef.current()
@@ -3352,6 +3351,10 @@ function claimIntentInFlight() {
     if (!route) return
     if (route.tab !== tab) { deepLinkRef.current = null; return }
     if (focusDeepLinkTarget(document, route.sectionId)) deepLinkRef.current = null
+    else if (
+      route.sectionId === 'settings-github-heading'
+      && focusDeepLinkTarget(document, 'settings-github-unavailable-heading')
+    ) deepLinkRef.current = null
   }, [tab, team, checking, authed, welcomeMode, deepLinkTick])
   const sessionTokenRef = React.useRef(null)
   // #1680: the session user metadata is captured at mount for component-

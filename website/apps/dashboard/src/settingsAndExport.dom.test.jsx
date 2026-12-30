@@ -7872,3 +7872,176 @@ test('Round 42 P2: initial /v1/permissions/config 503 surfaces error and Retry o
   await screen.findByText(/Organization & Member-Connected Agents/i, {}, { timeout: 15000 })
   expect(screen.getByRole('heading', { name: 'Public Read Endpoints' })).toBeTruthy()
 }, 30000)
+
+test('Round 43 P2-1: AccessActivityPanel keeps selected preview agent and reports error when /v1/permissions/agents fails on filter change', async () => {
+  window.history.replaceState({}, '', '/#/access/activity')
+  let failAgents = false
+  const previewRequests = []
+  const { fetchMock } = makeFullAppFetch({
+    permConfigHandler: async (url) => {
+      if (url.includes('/v1/permissions/config')) {
+        return {
+          status: 200,
+          data: {
+            org_id: 'org-r8',
+            entitled: true,
+            enabled: true,
+            mode: 'enforce',
+            spaces: [{ scope_id: 'sp-eng', name: 'Engineering', preset: 'team_scoped' }],
+            public_endpoints: [],
+            pending_quarantine_count: 0,
+          },
+        }
+      }
+      if (url.includes('/v1/permissions/quarantine')) {
+        return { status: 200, data: { items: [] } }
+      }
+      if (url.includes('/v1/permissions/audit')) {
+        return { status: 200, data: { events: [] } }
+      }
+      if (url.includes('/v1/permissions/agents')) {
+        if (failAgents) {
+          return { status: 503, data: { detail: 'Organization agents refresh failed' } }
+        }
+        return {
+          status: 200,
+          data: {
+            agents: [{ agent_id: 'ag_narrow_r43', name: 'Narrow Bot', status: 'active', harness: 'claude' }],
+          },
+        }
+      }
+      if (url.includes('/v1/permissions/effective')) {
+        previewRequests.push(url)
+        const hasAgent = url.includes('agent_id=ag_narrow_r43')
+        return {
+          status: 200,
+          data: {
+            can_read: true,
+            can_write: !hasAgent,
+            can_delete: false,
+            can_share_internal: false,
+            can_share_external: false,
+            allow_raw_sources: false,
+            reason: hasAgent ? 'agent_narrowed' : 'owner_direct',
+          },
+        }
+      }
+      return null
+    },
+  })
+  vi.stubGlobal('fetch', fetchMock)
+
+  render(<App />)
+  const agentSelect = await screen.findByLabelText('Preview agent', {}, { timeout: 15000 })
+  await waitFor(() => {
+    expect(agentSelect.querySelector('option[value="ag_narrow_r43"]')).toBeTruthy()
+  }, { timeout: 10000 })
+
+  // Select the narrow agent and run initial preview -> Write: Denied
+  fireEvent.change(agentSelect, { target: { value: 'ag_narrow_r43' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Preview access' }))
+  await screen.findByText('Write: Denied', {}, { timeout: 10000 })
+
+  // Fail /v1/permissions/agents and change the audit event filter
+  failAgents = true
+  const auditFilter = screen.getByLabelText('Filter audit events')
+  fireEvent.change(auditFilter, { target: { value: 'policy_denied' } })
+
+  await screen.findByText(/Organization agents refresh failed/i, {}, { timeout: 10000 })
+  // Selected agent MUST remain ag_narrow_r43 (NEVER reset to "" / Human direct!)
+  expect(agentSelect.value).toBe('ag_narrow_r43')
+
+  // Clicking Preview access MUST still send agent_id=ag_narrow_r43 and keep Write: Denied
+  fireEvent.click(screen.getByRole('button', { name: 'Preview access' }))
+  await waitFor(() => expect(previewRequests.length).toBe(2), { timeout: 10000 })
+  expect(previewRequests[1]).toContain('agent_id=ag_narrow_r43')
+  expect(screen.getByText('Write: Denied')).toBeTruthy()
+}, 30000)
+
+test('Round 43 P2-2: cold #settings-github-heading deep link focuses unavailable GitHub card heading on fast onboarding 503', async () => {
+  window.history.replaceState({}, '', '/#settings-github-heading')
+  const { fetchMock: baseFetch } = makeFullAppFetch()
+  vi.stubGlobal('fetch', vi.fn(async (url, opts = {}) => {
+    const u = String(url)
+    if (u.includes('/v1/onboarding/state')) {
+      const data = { detail: 'onboarding state unavailable' }
+      return {
+        ok: false,
+        status: 503,
+        headers: { get: (k) => (String(k).toLowerCase() === 'content-type' ? 'application/json' : null) },
+        json: async () => data,
+        text: async () => JSON.stringify(data),
+      }
+    }
+    if (u.includes('/v1/team') && !u.includes('/keys') && !u.includes('/alerts')) {
+      await new Promise((r) => setTimeout(r, 40))
+    }
+    return baseFetch(url, opts)
+  }))
+
+  render(<App />)
+  await waitFor(() => {
+    const heading = document.getElementById('settings-github-unavailable-heading')
+    expect(heading).toBeTruthy()
+    expect(document.activeElement).toBe(heading)
+  }, { timeout: 15000 })
+}, 30000)
+
+test('Round 43 P2-3: initial 503 errors on Connected Agents, Org Agents, and Groups never display misleading empty-state claims', async () => {
+  const { fetchMock } = makeFullAppFetch({
+    meAgentsHandler: async (url) => {
+      if (url.includes('/v1/me/agents')) {
+        return { status: 503, data: { detail: 'Personal agents unavailable' } }
+      }
+      return null
+    },
+    permConfigHandler: async (url) => {
+      if (url.includes('/v1/permissions/config')) {
+        return {
+          status: 200,
+          data: {
+            org_id: 'org-r8',
+            entitled: true,
+            enabled: true,
+            mode: 'enforce',
+            spaces: [{ scope_id: 'sp-eng', name: 'Engineering', preset: 'team_scoped' }],
+            public_endpoints: [],
+            pending_quarantine_count: 0,
+          },
+        }
+      }
+      if (url.includes('/v1/permissions/agents')) {
+        return { status: 503, data: { detail: 'Org agents directory unavailable' } }
+      }
+      if (url.includes('/v1/permissions/groups')) {
+        return { status: 503, data: { detail: 'Groups directory unavailable' } }
+      }
+      if (url.includes('/v1/permissions/space-grants')) {
+        return { status: 200, data: { grants: [] } }
+      }
+      return null
+    },
+  })
+  vi.stubGlobal('fetch', fetchMock)
+
+  // 1. Profile -> Connected Agents
+  window.history.replaceState({}, '', '/#/profile/agents')
+  const first = render(<App />)
+  await screen.findByText(/Personal agents unavailable/i, {}, { timeout: 15000 })
+  expect(screen.queryByText(/No connected agents yet/i)).toBeNull()
+  first.unmount()
+
+  // 2. Access -> Agents & Keys
+  window.history.replaceState({}, '', '/#/access/agents')
+  const second = render(<App />)
+  await screen.findByText(/Org agents directory unavailable/i, {}, { timeout: 15000 })
+  expect(screen.queryByText(/No registered agents in this Organization yet/i)).toBeNull()
+  second.unmount()
+
+  // 3. Access -> People & Groups
+  window.history.replaceState({}, '', '/#/access/people')
+  const third = render(<App />)
+  await screen.findByText(/Groups directory unavailable/i, {}, { timeout: 15000 })
+  expect(screen.queryByText(/No groups yet\./i)).toBeNull()
+  third.unmount()
+}, 30000)

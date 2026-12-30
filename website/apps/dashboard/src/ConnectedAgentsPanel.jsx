@@ -1333,11 +1333,13 @@ export function ConnectedAgentsPanel({
           Connected-agent self-service requires the hosted control plane.
         </p>
       ) : groups.length === 0 ? (
-        <div className="card">
-          <p className="dim small">
-            No connected agents yet. Connect Claude, Cursor, Codex, or another MCP client via OAuth or a personal API key and it will appear here grouped by Organization.
-          </p>
-        </div>
+        error ? null : (
+          <div className="card">
+            <p className="dim small">
+              No connected agents yet. Connect Claude, Cursor, Codex, or another MCP client via OAuth or a personal API key and it will appear here grouped by Organization.
+            </p>
+          </div>
+        )
       ) : (
         <div className="ca-org-groups">
           {groups.map((grp) => {
