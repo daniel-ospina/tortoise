@@ -160,8 +160,36 @@ class MemoryLedger(Ledger):
             return True
 
 
+# The pre-ledger flag also arms the legacy hard cap. During a rolling
+# deployment keep that cap and its meter together for the worker's lifetime.
+_ledger_missing = False
+
+
 def paid_cap_armed():
-    return env_flag("TORTOISE_ARM_PAID_EXTRACTION_CAP", default=False)
+    return env_flag("TORTOISE_ARM_PAID_EXTRACTION_CAP", default=False) and not _ledger_missing
+
+
+def check_ledger_rollout():
+    """Probe the atomic migration without reading any tenant's balance."""
+    from tortoise.supabase_control import is_supabase_enabled
+
+    global _ledger_missing
+    if not env_flag("TORTOISE_ARM_PAID_EXTRACTION_CAP", default=False) or not is_supabase_enabled():
+        return
+    try:
+        Ledger.hosted().summary(None, None)
+    except RuntimeError as exc:
+        # Only a missing function justifies the old metering path. Never
+        # downgrade a live wallet on a timeout, auth failure or server error.
+        if "RPC failed (credit_summary): HTTP 404" not in str(exc):
+            raise
+        _ledger_missing = True
+        logging.getLogger(__name__).error(
+            "credit_summary missing; retaining the paid hard cap and legacy meter "
+            "until the ledger migration is applied and the worker restarted"
+        )
+    else:
+        _ledger_missing = False
 
 
 def paid_allowance(org):

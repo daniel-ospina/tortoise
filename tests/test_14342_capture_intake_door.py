@@ -835,10 +835,11 @@ def test_a_processing_paused_capture_is_not_deleted_as_a_completed_turn(
         "the staged body was unlinked — the durable copy of the turn is gone")
 
 
+@pytest.mark.parametrize("mode", ["credit-paused", "m2-retry-deferred"])
 def test_a_credit_paused_receipt_is_deferred_not_deleted(
-    monkeypatch: pytest.MonkeyPatch, intake, intake_clock,
+    monkeypatch: pytest.MonkeyPatch, intake, intake_clock, mode,
 ) -> None:
-    """P1: a returned `credit-paused` receipt skipped extraction, so the queue
+    """P1: a deferred receipt skipped extraction, so the queue
     must keep the row and staged body for a retry rather than finish() them."""
     import os
 
@@ -850,8 +851,8 @@ def test_a_credit_paused_receipt_is_deferred_not_deleted(
     async def _paused(_body, _request, _org, slot=None, state=None,
                       deferred_resume=False, gate_only=False,
                       ingest_charged=False):
-        return {"status": "ok", "extraction_mode": "credit-paused",
-                "errors": [], "warnings": [], "credit_pause_reason": "cap"}
+        return {"status": "ok", "extraction_mode": mode,
+                "errors": [], "warnings": []}
 
     async def _fail(org, item, exc):
         q = ci.CaptureIntake(store=intake,
@@ -869,7 +870,7 @@ def test_a_credit_paused_receipt_is_deferred_not_deleted(
     rows = intake.rows()
     assert len(rows) == 1, "a credit pause deleted the queue row"
     assert rows[0].state == "queued" and rows[0].attempts == 1
-    assert "credit-paused" in (rows[0].last_error or "")
+    assert mode in (rows[0].last_error or "")
     assert os.path.exists(staged_path), "the staged body was unlinked"
 
 

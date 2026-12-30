@@ -12469,7 +12469,8 @@ def _cmd_session_capture(args, api_key: str, api_url: str, *,
     # than the locally-derived `session_id`.
     _capture_mode = _deferral_reason(body)
     if _capture_mode:
-        print(f"  Extraction: {_capture_mode} — the turns were STORED but no "
+        from tortoise.capture_backlog import _display_reason
+        print(f"  Extraction: {_display_reason(_capture_mode)} — the turns were STORED but no "
               "memory points were extracted", file=_sys.stderr)
         # #4197: this is a STORE-ONLY capture of a transcript the machine still
         # has — record it in the saved-backlog ledger so the user can later be
@@ -13988,13 +13989,14 @@ def _credit_pause_remedy(body) -> str:
     send the user to a purchase that cannot lift a fail-closed read error.
     """
     reason = body.get("credit_pause_reason") if isinstance(body, dict) else None
-    if reason == "unavailable":
-        return "retry this import once billing usage can be read."
     if reason == "cap":
-        return "raise the spending cap, or wait for the next billing cycle."
+        return ("You've reached the overage cap you set for processing. Nothing new is "
+                "extracted from your data sources. It resumes at the start of the next "
+                "billing cycle, or you can raise your spending cap and add credits to resume now.")
     if reason == "balance":
-        return "Add capacity"
-    return "retry this import once extraction can resume."
+        return ("Nothing new is extracted from your data sources. It resumes at the start "
+                "of the next billing cycle, or you can add credits to resume now.")
+    return "Re-run this import when processing is available."
 
 
 def _deferral_reason(body) -> str | None:
@@ -15390,12 +15392,11 @@ def _cmd_sessions_import(args) -> int:
             _why = ("extraction deferred because graph storage is over its "
                     "hard stop")
             _remedy = "re-run this import once graph storage is available."
-        elif _capture_mode == "m2-retry-deferred":
-            _why = _capture_mode
-            _remedy = ""
-        elif _capture_mode == "credit-paused":
-            _why = _capture_mode
-            _remedy = _credit_pause_remedy(result)
+        elif _capture_mode in ("credit-paused", "m2-retry-deferred"):
+            from tortoise.capture_backlog import _display_reason
+            _why = _display_reason(_capture_mode)
+            _remedy = (_credit_pause_remedy(result) if _capture_mode == "credit-paused"
+                       else "Re-run this import when processing is available.")
         elif _setting_off and _keyless:
             _why = ("no LLM provider key, and extraction into memory is "
                     "turned OFF for this team (capture_extract)")

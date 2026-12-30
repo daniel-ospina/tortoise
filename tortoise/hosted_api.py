@@ -7912,6 +7912,12 @@ async def _lifespan(app):
     # with no durable DB" posture.
     assert_multi_worker_admissible()
 
+    from tortoise.credit_ledger import check_ledger_rollout
+    from tortoise.env_truthy import env_flag
+
+    if env_flag("TORTOISE_ARM_PAID_EXTRACTION_CAP", default=False):
+        await asyncio.to_thread(check_ledger_rollout)
+
     # ── #2850: every app instance starts from a clean health-probe state.
     # A probe worker wedged during a previous app instance (TestClient reuse
     # in-process, or an in-process reload) must not survive into this one.
@@ -71483,8 +71489,8 @@ async def webhooks_stripe(request: Request):
     try:
         if await asyncio.to_thread(_apply_credit_event, event):
             return JSONResponse(status_code=200, content={"ok": True})
-    except Exception:
-        _logger.error("credit webhook failed")
+    except Exception as exc:
+        _logger.error("credit webhook failed (%s)", type(exc).__name__)
         return JSONResponse(status_code=500, content={"ok": False})
     org_id = data.get("client_reference_id")
     if not org_id and etype in ("customer.subscription.updated", "customer.subscription.deleted",

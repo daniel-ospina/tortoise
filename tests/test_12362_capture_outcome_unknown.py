@@ -171,7 +171,7 @@ def test_an_unrecorded_outcome_never_retires_an_existing_deferral(places, tmp_pa
 def test_a_confirmed_credit_pause_keeps_its_mode_after_a_504(
         places, tmp_path, capsys):
     """P2: a 504 followed by a confirmed credit-paused session must report
-    `credit-paused`, not fold into `no-provider`."""
+    a processing pause without exposing the wire mode."""
     transcript = _text_transcript(tmp_path)
 
     def _detail(turns):
@@ -182,7 +182,8 @@ def test_a_confirmed_credit_pause_keeps_its_mode_after_a_504(
     rc = _run_capture(places, transcript, _detail)
     err = capsys.readouterr().err
     assert rc == 0
-    assert "Extraction: credit-paused" in err, err
+    assert "Extraction: processing is paused" in err, err
+    assert "credit-paused" not in err
     assert "no-provider" not in err, err
 
 

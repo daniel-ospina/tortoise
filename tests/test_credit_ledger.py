@@ -35,6 +35,24 @@ def test_precision_and_five_states():
         assert (v.state, v.hard_stop_microusd) == (state, stop)
 
 
+def test_funded_wallet_cannot_exceed_remaining_cap():
+    v = credit.evaluate(balance=30, spent=9, cap=10, allowance=10)
+    assert v.available_microusd == 1
+
+
+def test_invalid_debit_and_unconfirmed_grant():
+    cp = Mock()
+    ledger = credit.Ledger(cp)
+    org = str(uuid4())
+    with pytest.raises(ValueError, match="invalid debit"):
+        ledger.post(org, "overage_debit", 1, "debit", "test",
+                    dimension=credit.INGEST, period="window")
+    cp.rpc_value.assert_not_called()
+    cp.rpc_value.return_value = False
+    with pytest.raises(RuntimeError, match="unconfirmed credit posting"):
+        ledger.post(org, "comped_internal", 1, "grant", "test")
+
+
 def test_atomic_fungible_balance(wallet):
     org = str(uuid4())
     wallet.post(org, "comped_internal", 12, "grant", "test")
@@ -143,6 +161,11 @@ def test_subscription_gross_credit_and_isolation(monkeypatch, wallet):
     assert billing._apply_credit_event(
         dict(type="customer.subscription.deleted", data={"object": sub})
     )
+    for proration in ({"proration": True},
+                      {"parent": {"subscription_item_details": {"proration": True}}}):
+        data["lines"]["data"] = [{**line, **proration}]
+        with pytest.raises(billing.BillingError, match="proration"):
+            billing._apply_credit_event(dict(type="invoice.paid", data={"object": data}))
     data["lines"]["data"] = []
     with pytest.raises(billing.BillingError):
         billing._apply_credit_event(dict(type="invoice.paid", data={"object": data}))
@@ -244,13 +267,14 @@ def test_subscription_pagination_and_recover_open_checkout(monkeypatch, wallet):
     )
 
 
-def test_pause_is_deferred():
+@pytest.mark.parametrize("mode", ["credit-paused", "m2-retry-deferred"])
+def test_pause_is_deferred(mode):
     from tortoise.__main__ import _credit_pause_remedy, _deferral_reason
     from tortoise.sdk import _capture_filing_block
 
-    assert _deferral_reason({"extraction_mode": "credit-paused"}) == "credit-paused"
+    assert _deferral_reason({"extraction_mode": mode}) == mode
     assert (
-        _capture_filing_block(None, "session", [], {"mode": "credit-paused"})["verdict"]
+        _capture_filing_block(None, "session", [], {"mode": mode})["verdict"]
         == "not_applicable"
     )
     assert "cap" in _credit_pause_remedy({"credit_pause_reason": "cap"})
@@ -283,6 +307,40 @@ def test_pause_reason_distinguishes_cap_from_meter_fault(monkeypatch, wallet):
         lambda *_, **__: dict(measured=False, unmeasured_reason="unavailable"),
     )
     assert credit.check_paid_capture(org) == "unavailable"
+
+
+def test_missing_migration_keeps_cap_and_meter_together(monkeypatch):
+    cp = Mock()
+    monkeypatch.setattr(credit, "_ledger_missing", False)
+    monkeypatch.setattr(sb, "is_supabase_enabled", lambda: True)
+    monkeypatch.setattr(sb, "get_control_plane", lambda: cp)
+    monkeypatch.setattr(metering, "_supabase_mode", lambda: True)
+    monkeypatch.delenv("TORTOISE_ARM_PAID_EXTRACTION_CAP", raising=False)
+    credit.check_ledger_rollout()
+    cp.rpc_value.assert_not_called()
+    monkeypatch.setenv("TORTOISE_ARM_PAID_EXTRACTION_CAP", "1")
+    cp.rpc_value.side_effect = RuntimeError("Supabase control-plane RPC failed (credit_summary): HTTP 404")
+    credit.check_ledger_rollout()
+    limits = {"org_id": str(uuid4())}
+    quota._arm_extraction(limits, "solo")
+    assert limits["max_extraction_tokens"] == 2_500_000
+    legacy = Mock()
+    monkeypatch.setattr(sb, "metering_increment_capture_cost", legacy)
+    pending = []
+    metering._record_capture_usage_locked(
+        limits["org_id"], metering._calendar_month_period(), "", calls=1,
+        cost_usd=0, tokens_in=1, tokens_out=2, pending=pending,
+    )
+    assert not pending
+    legacy.assert_called_once()
+    cp.rpc.assert_not_called()
+    cp.rpc_value.side_effect = None
+    credit.check_ledger_rollout()
+    assert quota.extraction_overage_available(limits["org_id"])
+    cp.rpc_value.side_effect = RuntimeError("timeout")
+    with pytest.raises(RuntimeError, match="timeout"):
+        credit.check_ledger_rollout()
+    assert credit.paid_cap_armed()
 
 
 def test_paid_meter_uses_single_rpc(monkeypatch):
@@ -318,6 +376,12 @@ def test_paid_document_can_cross_allowance(monkeypatch, wallet):
     assert document_budget.remaining_document_tokens(org, limits) == 2501000
     usage.update(measured=True, capture_tokens_total=2499999)
     assert document_budget.remaining_document_tokens(org, limits) == 1001
+    # One microdollar buys the first odd token but cannot finish a pair.
+    wallet.post(org, "adjustment", -1499, "correction", "test")
+    usage.update(capture_tokens_total=2500000)
+    assert document_budget.remaining_document_tokens(org, limits) == 1
+    usage.update(capture_tokens_total=2500001)
+    assert document_budget.remaining_document_tokens(org, limits) == 0
     usage.update(capture_tokens_total=-1)
     assert document_budget.remaining_document_tokens(org, limits) == 0
 

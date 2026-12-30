@@ -2855,7 +2855,7 @@ class TestWebhook:
         response = self._post(billing_client["client"], event)
         assert response.status_code == 500
         assert response.json() == {"ok": False}
-        assert "credit webhook failed" in caplog.text
+        assert "credit webhook failed (RuntimeError)" in caplog.text
         assert "opaque-provider-marker" not in caplog.text
 
     def test_webhook_failure_log_redacts_secret(self, monkeypatch, billing_client, caplog):

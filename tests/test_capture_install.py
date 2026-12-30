@@ -7881,6 +7881,7 @@ _GENERATION_DIGESTS = {
     47: "f5faaacf554329a635563f3ca0f7045d33a239d90d5a3a0c917a95e123c7b1ec",
     # Generation 48 (#11674): Backlog modes from #17698.
     48: "03f0077bd2956aace5a2ecd0802574d3b60bcb3cafbb7f212b6706dedba9e9ea",
+    # Generation 49 (#14245): preserve credit and deferred retries in the backlog.
     49: "f3bf85829456ced6bedd698c64e7ca82673fbe7b1723e386f922d0a1800d97b4",
     3: "1f653d9b93775149c93838e6c9fbf70b44702341ac94e12f67ddb6480a8f0580",
     4: "cc8e496c03449d28f229cb1474e68c789f81d4d473c3f3a25156e1981ddaf498",

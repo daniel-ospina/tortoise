@@ -207,6 +207,27 @@ def test_store_only_import_records_the_backlog_and_writes_no_receipt(places,
         "write for this body — not a second spelling minted here"
 
 
+@pytest.mark.parametrize(("mode", "reason", "action"), [
+    ("credit-paused", "cap", "raise your spending cap"),
+    ("credit-paused", "balance", "add credits to resume now"),
+    ("credit-paused", "unavailable", "Re-run this import when processing is available."),
+    ("m2-retry-deferred", None, "Re-run this import when processing is available."),
+])
+def test_paused_import_keeps_wire_reason_out_of_display(
+        places, tmp_path, capsys, mode, reason, action):
+    transcript = _transcript(tmp_path)
+    body = dict(_store_only_body("paused"), extraction_mode=mode,
+                credit_pause_reason=reason, warnings=[])
+    with mock.patch("urllib.request.urlopen", _posting(lambda _: body)[0]):
+        assert main._cmd_sessions_import(main.argparse.Namespace(
+            file=str(transcript), harness="pi", session_id="paused")) == 0
+    err = capsys.readouterr().err
+    assert action in err and mode not in err
+    assert backlog.sessions()[0]["reason"] == mode
+    report = backlog.format_report(backlog.summary())
+    assert "processing is paused" in report and mode not in report
+
+
 def test_storage_deferred_import_records_the_backlog_and_writes_no_receipt(
         places, tmp_path, capsys):
     """#17656: the host reports `extraction_mode: deferred` under the
