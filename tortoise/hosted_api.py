@@ -33590,7 +33590,10 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
         try:
             return _capture_turn_embeddings(texts, proj.required_embedding_dim)
         finally:
-            write_ms["embedding"] = round((time.monotonic() - start) * 1000, 1)
+            # "embedding_run" keeps the leg/_run shape the other writes use.
+            # A bare "embedding" key is the vector-property name the
+            # writer census reads as a stored vector (#11641 row 2).
+            write_ms["embedding_run"] = round((time.monotonic() - start) * 1000, 1)
 
     def _log_slow_record(pending=None):
         if attempt is None or not attempt.transport_refused():
