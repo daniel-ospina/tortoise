@@ -6818,8 +6818,10 @@ def _deleted_point_payload(id: str) -> dict:
 #      names, not as a licence.
 #
 # KNOWN DEVIATIONS in this tree (recorded, not concealed):
-# `TortoiseSDK._create_entity`'s Object/Subject/Event registration blocks are
-# apply-first although their payload (`event`) is fully built BEFORE the fold,
+# Strict durable writes journal before applying (#16575). Over-cap record-only
+# writes skip the cache entirely (#16385).
+# On the default cached path, `TortoiseSDK._create_entity`'s Object/Subject/Event
+# registration blocks are apply-first although their payload (`event`) is fully built BEFORE the fold,
 # so they qualify for neither exception; they also fold regardless of a FAILED
 # append (`_emit_event` is best-effort). They are left as-is in this increment
 # because reordering them rides the #2194/#2295/#2309 first-registration
@@ -39024,7 +39026,8 @@ class TortoiseSDK:
                "valid_to": _win_to}
         if _prob_meta is not None:
             stamp_settled_supersession(
-                proj, old_id, new_id, _prob_meta, sdk=self, label=label)
+                proj, old_id, new_id, _prob_meta, sdk=self, label=label,
+                cache_denial=_published_cache_fold_denial())
             out.update({
                 "band": _prob_meta["band"],
                 "band_label": _prob_meta["band_label"],
@@ -40243,6 +40246,10 @@ class TortoiseSDK:
                                 edge_type=_srel, **_eprops,
                             )
                     _sup_transferred += 1
+            if _prob_point_meta is not None:
+                stamp_settled_supersession(
+                    proj, old_id, new_id, _prob_point_meta, sdk=self,
+                    label="Point", cache_denial=_sup_denial)
             self._mark_cache_skipped_write()
             _logger.warning(
                 "supersede_point: the DERIVED cache DECLINED %s->%s (#16385) — %s. "
@@ -86912,6 +86919,18 @@ class TortoiseSDK:
             # Step D — unresolved: do nothing (never mint, never raise).
         return resolved, idless_object_probes, record_targets
 
+    @staticmethod
+    def _wire_idless_event_objects(proj, eid: str, idless_object_probes) -> None:
+        """Legacy cache-only links have no target ID for EntityLinked."""
+        for where_clause, where_params in idless_object_probes:
+            proj.g._query(
+                "MATCH (e:Event {id:$eid}), (o:Object) "
+                f"WHERE ({where_clause}) "
+                "AND (o.id IS NULL OR o.id = '') "
+                "MERGE (e)-[:aboutObject]->(o)",
+                params={"eid": eid, **where_params},
+            )
+
     def _wire_event_about_entities(
         self, proj, eid: str, resolved, idless_object_probes, *,
         scope_denial=None,
@@ -86956,14 +86975,7 @@ class TortoiseSDK:
                         emit_entity_linked(
                             self, source_label="Event", source_id=eid,
                             target_id=tid, target_label=tlabel, edge_type=rel)
-                for where_clause, where_params in idless_object_probes:
-                    proj.g._query(
-                        "MATCH (e:Event {id:$eid}), (o:Object) "
-                        f"WHERE ({where_clause}) "
-                        "AND (o.id IS NULL OR o.id = '') "
-                        "MERGE (e)-[:aboutObject]->(o)",
-                        params={"eid": eid, **where_params},
-                    )
+                self._wire_idless_event_objects(proj, eid, idless_object_probes)
         else:
             for tlabel, tid, rel in resolved:
                 emit_entity_linked(
