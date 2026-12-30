@@ -9782,32 +9782,13 @@ def _dream_recovery_targets() -> list[dict]:
     import logging
 
     from tortoise.backup_sweep import _sweep_graph_list, enumerate_orgs
+    from tortoise.record_writer import record_tenant_for
+    from tortoise.supabase_control import is_supabase_enabled
 
     # Keep control-plane identifiers and exception payloads out of recovery logs.
     _log = logging.getLogger("tortoise.api")
     global _DREAM_RECOVERY_CURSOR
     cap = _dream_recovery_max_graphs()
-    default_row_tenants: dict[str, tuple[str, str] | None] = {}
-
-    def _default_row_tenant(org_id: str) -> tuple[str, str] | None:
-        if org_id in default_row_tenants:
-            return default_row_tenants[org_id]
-        resolved: tuple[str, str] | None = None
-        try:
-            from tortoise.supabase_control import (
-                default_graph_id_for,
-                get_control_plane,
-                is_supabase_enabled,
-            )
-            if is_supabase_enabled():
-                gid = default_graph_id_for(get_control_plane(), org_id)
-                if gid:
-                    resolved = (org_id, gid)
-        except Exception:  # noqa: BLE001, RUF100
-            _log.warning("dream recovery sweep: could not name the default graph record tenant")
-        default_row_tenants[org_id] = resolved
-        return resolved
-
     data_sdk, db = _data_plane_db()
     try:
         try:
@@ -9821,7 +9802,9 @@ def _dream_recovery_targets() -> list[dict]:
         except RuntimeError:
             _log.warning("dream recovery sweep: org enumeration failed")
             return []
+        hosted = is_supabase_enabled()
         candidates = {}
+        tenant_names = {}
         for org_id in org_ids:
             if not org_id:
                 continue
@@ -9832,8 +9815,28 @@ def _dream_recovery_targets() -> list[dict]:
                 continue
             for row in graphs:
                 name = row.get("graph_name")
-                if not row.get("_invalid") and name and name in existing:
-                    candidates[name] = (org_id, row.get("graph_id"))
+                if not name or name not in existing:
+                    continue
+                # The sweep validates locators and carries the default's stable
+                # row id as an alias. A later default lookup can cross promotion.
+                gid = row.get("graph_id")
+                ids = set(row.get("alias_ids") or ())
+                ids.update(v for v in (gid, row.get("stable_id")) if v and v != "default")
+                stable = next(iter(ids)) if len(ids) == 1 else None
+                tenant = record_tenant_for(
+                    {"org_id": org_id, "graph_id": stable}, control_plane_ids=hosted)
+                if (row.get("_invalid") or row.get("namespace", name) != name
+                        or (hosted and (not tenant or stable == "default"))):
+                    candidates[name] = None
+                    continue
+                if tenant:
+                    prior = tenant_names.setdefault(tenant, name)
+                    if prior != name:
+                        candidates[prior] = candidates[name] = None
+                        continue
+                candidate = (org_id, gid, tenant)
+                if candidates.setdefault(name, candidate) != candidate:
+                    candidates[name] = None
 
         # Persistent hot spots must not consume the entire budget every pass.
         # Start after the last attempted graph, wrapping once per sweep.
@@ -9842,7 +9845,9 @@ def _dream_recovery_targets() -> list[dict]:
             if len(targets) >= cap:
                 break
             _DREAM_RECOVERY_CURSOR = gname
-            org_id, gid = candidates[gname]
+            if candidates[gname] is None:
+                continue
+            org_id, gid, tenant = candidates[gname]
             try:
                 dirty = _graph_has_persisted_dirty_roots(
                     db.select_graph(gname))
@@ -9851,13 +9856,6 @@ def _dream_recovery_targets() -> list[dict]:
                 continue
             if not dirty:
                 continue
-            if gid and gid != "default":
-                tenant = _resolve_record_tenant(
-                    {"org_id": org_id, "graph_id": gid})
-            elif gid == "default":
-                tenant = _default_row_tenant(org_id)
-            else:
-                tenant = None
             targets.append({
                 "org_id": org_id,
                 "graph_name": gname,
@@ -9880,7 +9878,6 @@ async def _dream_recovery_sweep_pass() -> dict:
     cancelled at shutdown).
     """
     import logging
-
 
     _log = logging.getLogger("tortoise.api")
     summary = {"enabled": False, "targets": 0, "passes": 0,
@@ -9915,7 +9912,8 @@ async def _dream_recovery_sweep_pass() -> dict:
                 try:
                     sdk._bind_record_tenant(*_tenant)
                 except Exception:  # noqa: BLE001, RUF100
-                    _log.warning("dream recovery sweep: could not bind the record tenant")
+                    sdk.close()
+                    raise
             return sdk
 
         def _drain(sdk, _key=key):

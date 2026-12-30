@@ -787,3 +787,87 @@ def test_recovery_logs_only_failure_stage_and_continues(monkeypatch, caplog):
     assert "graph list failed" in caplog.text
     assert "dirty read failed" in caplog.text
     assert all(value not in caplog.text for value in (tenant, graph, detail))
+
+
+def test_recovery_pins_enumerated_default_through_promotion(monkeypatch, caplog):
+    from tortoise import supabase_control as sc
+
+    class Control:
+        current = "old"
+
+        def query(self, table, **kwargs):
+            if table == "organizations":
+                return [{"id": "t1", "graph_name": f"org_t1_{self.current}"}]
+            if ("kind", "eq", "custom") in kwargs["filters"]:
+                raise RuntimeError("private-custom-canary")
+            if self.current == "missing":
+                raise RuntimeError("private-default-canary")
+            return [{"id": self.current, "namespace": f"org_t1_{self.current}"}]
+
+    cp = Control()
+    probed = []
+
+    def probe(name):
+        probed.append(name)
+        cp.current = "new"
+        return SimpleNamespace(query=lambda *a, **kw: SimpleNamespace(result_set=[[1]]))
+
+    db = SimpleNamespace(list_graphs=lambda: ["org_t1_old", "org_t1_missing"], select_graph=probe)
+    monkeypatch.setattr(ha, "_data_plane_db", lambda: (SimpleNamespace(close=lambda: None), db))
+    monkeypatch.setattr(ha, "_control_plane_source_on_worker", lambda: cp)
+    monkeypatch.setattr(backup_sweep, "enumerate_orgs", lambda _: ["t1"])
+    monkeypatch.setattr(sc, "is_supabase_enabled", lambda: True)
+    monkeypatch.setattr(sc, "get_control_plane", lambda: cp)
+    drained = []
+
+    class Worker:
+        def __init__(self, graph_name):
+            self.name = graph_name
+
+        def _bind_record_tenant(self, org, graph):
+            self.tenant = (org, graph)
+
+        def _hydrate_dirty_roots(self):
+            self._dirty_roots = {"root"}
+
+        def _dream(self, **kwargs):
+            drained.append((self.name, self.tenant))
+            return {"converged": True}
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(ha, "_make_sdk", Worker)
+    monkeypatch.setattr(ha, "_precompute_why_blocks", lambda *args: None)
+    assert asyncio.run(ha._dream_recovery_sweep_pass())["passes"] == 1
+    assert drained == [("org_t1_old", ("t1", "old"))]
+    cp.current = "missing"
+    assert sc.default_graph_row_for(cp, "t1") is None
+    assert ha._dream_recovery_targets() == []
+    assert probed == ["org_t1_old"]
+    assert "private-custom-canary" not in caplog.text
+    assert "private-default-canary" not in caplog.text
+
+
+def test_recovery_refuses_inconsistent_snapshot_before_probing(monkeypatch):
+    from tortoise import supabase_control as sc
+
+    rows = [
+        {"graph_name": "unbound", "graph_id": "default"},
+        {"graph_name": "multiple", "graph_id": "default", "alias_ids": ["a", "b"]},
+        {"graph_name": "conflict", "graph_id": "x", "stable_id": "y"},
+        {"graph_name": "first", "graph_id": "shared"},
+        {"graph_name": "second", "graph_id": "shared"},
+        {"graph_name": "duplicate", "graph_id": "one"},
+        {"graph_name": "duplicate", "graph_id": "two"},
+    ]
+    probed = []
+    db = SimpleNamespace(list_graphs=lambda: [r["graph_name"] for r in rows],
+                         select_graph=probed.append)
+    monkeypatch.setattr(ha, "_data_plane_db", lambda: (SimpleNamespace(close=lambda: None), db))
+    monkeypatch.setattr(ha, "_control_plane_source_on_worker", object)
+    monkeypatch.setattr(sc, "is_supabase_enabled", lambda: True)
+    monkeypatch.setattr(backup_sweep, "enumerate_orgs", lambda _: ["t1"])
+    monkeypatch.setattr(backup_sweep, "_sweep_graph_list", lambda *_: rows)
+    assert ha._dream_recovery_targets() == []
+    assert probed == []

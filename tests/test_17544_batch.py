@@ -785,3 +785,34 @@ def test_url_only_stub_is_distinct_from_document_with_matching_id(sdk):
             "connections": [{"from": "o", "to": url, "relation": "wasDerivedFrom"}]})
     assert _count(sdk, "MATCH (n) RETURN count(n)") == before
     assert not _rows(sdk, "MATCH ()-[r:wasDerivedFrom]->() RETURN r")
+
+
+@pytest.mark.parametrize("attrs", [
+    {"annotation": {"bias": 0.1, "precision": 0.9, "consistency": 0.8, "directness": 0.7}},
+    {"mitigation": {"reason": "Small sample", "strength": 0.5}},
+    {"reify": True},
+])
+@pytest.mark.parametrize("reverse", [False, True])
+def test_operator_rejects_ambiguous_local_identity_before_writes(sdk, attrs, reverse):
+    for label in ("Subject", "Object"):
+        _rows(sdk, f"CREATE (:{label} {{id:'Gamma', name:'Gamma', status:'live'}})")
+    src, dst = ("m", "g") if reverse else ("g", "m")
+    bundle = {"entities": [{"ref": "g", "type": "object", "name": "Gamma"},
+                           {"ref": "m", "type": "object", "name": "Maple"}],
+              "connections": [{"from": src, "to": dst, "operator": "IMPL", **attrs}]}
+    before = _count(sdk, "MATCH (n) RETURN count(n)")
+    with pytest.raises(BundleValidationError, match="ambiguous"):
+        sdk.write_knowledge_batch(bundle)
+    assert _count(sdk, "MATCH (n) RETURN count(n)") == before
+    assert not _rows(sdk, "MATCH ()-[r]->() RETURN r")
+
+
+def test_ambiguous_point_cannot_promote_typed_direct_edge_to_bare_operator(sdk):
+    _rows(sdk, "CREATE (:Point {id:'Gamma', status:'live'}), "
+               "(:Object {id:'Gamma', name:'Gamma', status:'live'})")
+    with pytest.raises(BundleValidationError, match="ambiguous"):
+        sdk.write_knowledge_batch({
+            "entities": [{"ref": "g", "type": "object", "name": "Gamma"},
+                         {"ref": "m", "type": "object", "name": "Maple"}],
+            "connections": [{"from": "g", "to": "m", "operator": "IMPL"}]})
+    assert not _rows(sdk, "MATCH (:Object {name:'Maple'}) RETURN 1")

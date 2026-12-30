@@ -12500,6 +12500,7 @@ class _BundleLandings:
     def __init__(self):
         self.local = {}
         self.identities = {}
+        self.ambiguous = set()
         self.external = {}
         self.events = {}
 
@@ -47440,6 +47441,10 @@ class TortoiseSDK:
         owners = {}
         stored_owners = {}
         source_urls = {}
+        # Operator writers consume bare ids even for typed local refs.
+        # Include their existing landings in the same physical-owner probe.
+        if bundle.get("connections"):
+            keys.update(token[1] for token in positions.values() if token[0] == "id")
         probes = keys | origins.keys()
         if probes:
             query = " UNION ALL ".join(
@@ -47557,8 +47562,9 @@ class TortoiseSDK:
                     landings.identities[ref] = identity
         # Unlabelled structural lookups must have exactly one physical
         # destination. Compare only after every writer has claimed addresses.
+        landings.ambiguous = {address for address, tokens in owners.items() if len(tokens) > 1}
         for address, origin in origins.items():
-            if len(owners.get(address, ())) > 1:
+            if address in landings.ambiguous:
                 violations.append({"section": origin[0], "index": origin[1],
                                    "message": f"ingest: ambiguous physical address {address!r}"})
         return landings
@@ -50941,7 +50947,9 @@ class TortoiseSDK:
         conns = bundle.get("connections") or []
         routes = [self._connection_route(c) if isinstance(c, dict) else "relation"
                   for c in conns]
-        external: set[str] = set()
+        # Phase 2 probes bare ids for Point mediation. Include a typed
+        # landing whose id also belongs to another node in that same probe.
+        external = set(landings.ambiguous)
         for conn, route in zip(conns, routes, strict=True):
             if route != "direct":
                 continue
@@ -50959,9 +50967,9 @@ class TortoiseSDK:
             tos = conn.get("to")
             vals = [conn.get("from"), *(tos if isinstance(tos, list) else [tos])]
             mediated = any(
-                isinstance(v, str) and ("Point" in landings.local[v].labels
-                                        if v in landings.local
-                                        else v in external_points)
+                isinstance(v, str) and (
+                    ("Point" in landings.local[v].labels or landings.local[v].id in external_points)
+                    if v in landings.local else v in external_points)
                 for v in vals
             )
             effective.append("operator" if mediated else "direct")
@@ -53116,6 +53124,16 @@ class TortoiseSDK:
         effective_routes = self._effective_connection_routes(bundle, landings)
         for i, conn in enumerate(bundle.get("connections") or []):
             self._check_connection(i, conn, violations, effective_routes[i], landings.resolve)
+            if effective_routes[i] == "operator" and landings.ambiguous:
+                targets = conn.get("to")
+                for ref in [conn.get("from"), *(targets if isinstance(targets, list) else [targets])]:
+                    if not isinstance(ref, str):
+                        continue
+                    token = landings.resolve(ref)
+                    if token[0] == "id" and token[1] in landings.ambiguous:
+                        violations.append({"section": "connections", "index": i,
+                                           "message": f"ingest: ambiguous physical address {token[1]!r}"})
+                        break
         ref_labels = self._check_refs(bundle, violations, landings)
         if _ref_labels is not None:
             _ref_labels.update(ref_labels)

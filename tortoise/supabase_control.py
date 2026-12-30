@@ -1881,13 +1881,12 @@ def _default_graph_row_with_status(
                 row = dict(rows[0])
                 row.setdefault("auto_inject", None)
                 return (row, False)
-            except Exception as e2:
-                _logger.warning(
-                    "graphs default-row drift-retry failed — fail-closed: %s", e2)
+            except Exception:
+                _logger.warning("graphs default-row drift-retry failed — fail-closed")
                 return (None, True)
         _logger.warning(
             "graphs default-row read failed — the record tenant stays unnamed "
-            "(fail-closed; migration 20261028000001 applied?): %s", e)
+            "(fail-closed; migration 20261028000001 applied?)")
         return (None, True)
 
 
@@ -6449,10 +6448,8 @@ def graph_metadata(cp, org_id: str) -> list[dict]:
                          ("status", "eq", "active")],
                 order="created_at",
             )
-    except Exception as e:
-        _logger.warning(
-            "graphs table read failed — default-only list (migration "
-            "20260901000001 applied?): %s", e)
+    except Exception:
+        _logger.warning("graphs table read failed — default-only list (migration 20260901000001 applied?)")
         return [default]
     out = [default]
     for r in custom:
