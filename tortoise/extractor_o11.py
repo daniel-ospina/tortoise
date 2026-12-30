@@ -588,8 +588,10 @@ def normalize_o11_relations(
 def _quote_grounded(quote: str, norm_source: str) -> bool:
     norm_q = " ".join(str(quote or "").split()).lower()
     # A 4-character fragment ("cost", "the api") is a substring of almost any
-    # source, so it would ground an invented claim. Require a real span.
-    if len(norm_q) < 12 or len(norm_q.split()) < 2:
+    # source, so it would ground an invented claim. Require a real span; counted
+    # per character so an unspaced CJK/kana/Thai quote or a long identifier is
+    # still accepted when it is verbatim in the source.
+    if len(norm_q) < 12:
         return False
     return norm_q in norm_source
 

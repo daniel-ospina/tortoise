@@ -259,6 +259,28 @@ def test_validate_o11_entities_and_claims_rejects_role_kinds_and_ungrounded():
     assert stats["forbidden_kinds_dropped"] == 5
     assert stats["ungrounded_dropped"] == 2
 
+    # A verbatim span with no inner whitespace (unspaced script or a long
+    # identifier) is still a real grounding quote, not a short fragment.
+    unspaced, unspaced_stats = o11.validate_o11_entities_and_claims(
+        {
+            "points": [
+                {
+                    "content": "Retention up",
+                    "pointKind": "statement",
+                    "quote": "第一季度的留存率提升到94%",
+                },
+                {
+                    "content": "Renamed",
+                    "pointKind": "statement",
+                    "quote": "extract_session_v2",
+                },
+            ],
+        },
+        "第一季度的留存率提升到94%，表现很好。We renamed it to extract_session_v2 last week.",
+    )
+    assert len(unspaced["points"]) == 2
+    assert unspaced_stats["ungrounded_dropped"] == 0
+
 
 def test_check_numeric_constraints_handles_units_scales_and_abstains():
     constraints = [
