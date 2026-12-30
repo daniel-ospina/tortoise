@@ -432,7 +432,12 @@ def test_restore_rejects_dangling_edge():
 # ── pipeline (MemoryStorage) ─────────────────────────────────────────────────
 
 
-def test_create_backup_list_and_restore_swap(monkeypatch):
+@pytest.mark.parametrize("legacy", [False, True], ids=["stream", "legacy"])
+def test_create_backup_list_and_restore_swap(monkeypatch, legacy):
+    from tortoise import hosted_backup as hb
+
+    monkeypatch.setattr(hb, "_DUMP_PAGE_SIZE", 2)
+    monkeypatch.setattr(hb, "_BACKUP_CHUNK_SIZE", 64)
     _set_env_key(monkeypatch)
     with tempfile.TemporaryDirectory() as tmp:
         proj = _make_proj(tmp)
@@ -457,6 +462,24 @@ def test_create_backup_list_and_restore_swap(monkeypatch):
         # sha256 matches the stored blob (not just key presence)
         dump_key = [k for k in objs if k.endswith("dump.enc")][0]  # noqa: RUF015
         assert manifest["sha256"] == hashlib.sha256(store.download(dump_key)).hexdigest()
+        if legacy:
+            # Reproduce the old uncompressed, single-message archive and manifest.
+            blob = encrypt_backup(json.dumps(source_dump).encode())
+            store.upload(dump_key, blob)
+            manifest_key = dump_key.replace("dump.enc", "manifest.json")
+            old = json.loads(store.download(manifest_key))
+            old["sha256"] = hashlib.sha256(blob).hexdigest()
+            store.upload(manifest_key, json.dumps(old).encode())
+            store.delete(dump_key.replace("dump.enc", "ledger.json"))
+        else:
+            blob = store.download(dump_key)
+            assert blob.startswith(b"TB2")
+            assert len(blob) > hb._STREAM_HEADER_LEN + 2 * (64 + 16)
+            payload = json.loads(decrypt_backup(blob))
+            assert payload["nodes"] == source_dump["nodes"]
+            assert payload["edges"] == source_dump["edges"]
+            assert {edge["type"] for edge in payload["edges"]} == {"IMPL", "ABOUT"}
+            assert sum(edge["props"] == {"weight": 0.8} for edge in payload["edges"]) == 4
         # registry stamped
         row = registry.query(
             "MATCH (t:Team {id:'team_x'}) RETURN t.backup_latest_at"
@@ -1476,12 +1499,7 @@ def test_restore_live_check_fail_closed_when_list_graphs_fails(monkeypatch):
         real_list = type(proj.db).list_graphs
 
         def _boom_live_query(self, cypher, *a, **k):
-            # Epic #1647 P4 (Task 10): the live-check query is the #1625
-            # NON-SKIP count — `labels(n), properties(n)` — NOT the historical
-            # `RETURN count(n)` shape; the boom must intercept the CURRENT
-            # query or the fail-closed path can never be exercised (pre-existing
-            # test drift: the old trigger stopped matching when #1625 landed).
-            if "labels(n), properties(n)" in cypher and self.name == "tortoise":
+            if self.name == "tortoise":
                 raise ConnectionError("connection died")
             return real_query(self, cypher, *a, **k)
 

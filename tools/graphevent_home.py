@@ -158,31 +158,10 @@ def _strip_noise(statement: str) -> str:
 #: `:GraphEvent` label — including the three `ensure_event_schema` DDL statements,
 #: because a re-home has to recreate the schema they describe (the `event_id` dedupe
 #: index and the `seq` range index `read_after` scans), plus the sites of the
-#: label-agnostic whole-graph scan in the RESTORE path, which carries the label
-#: WITHOUT naming it. That is the inclusion rule, stated rather than implied: **one
-#: row per censused site, because a re-home must reason about each site and two
-#: sites can share one statement's text: the sites whose statement names the label,
-#: plus the sites of the label-agnostic scan, which would therefore carry the label
-#: into (or drop it from) a new home.** ⚠️ The UNIT is the site, not the statement
-#: text (#14183 review round 11, verified): that scan's text occurs FOUR times in
-#: `hosted_backup.py` — the two restore decisions censused here (`:1382` pre-check,
-#: `:1583` node-count verification), the live read inside
-#: `_restore_into_temp_verify_swap` (`:3683`) and a docstring mention — and those
-#: two rows pin the EXACT count in `occurrences`, so the third CODE occurrence is
-#: covered by that pin rather than by a row of its own.
-#:
-#: ⚠️ It is the table `#13094`'s PR carries, made checkable:
-#: `tests/test_13094_graphevent_home.py` asserts every `snippets` entry still
-#: appears in its `file` (whitespace-collapsed, so a re-indent is not a false red
-#: while a reword is a real one) and `min_occurrences` where one file holds the
-#: same statement twice. ⛔ WHERE THAT WORKS AND WHERE IT DOES NOT: the
-#: `event_store.py` dedupe pair is the ONLY two occurrences of its text in that
-#: file, so deleting one reds the census; the two restore-side scans share their
-#: text with two more occurrences in `hosted_backup.py` (four in total), so those
-#: rows pin the EXACT count in `occurrences` — deleting ANY of the four reds, which
-#: a bare `min_occurrences` floor did NOT do (measured: deleting both censused
-#: sites left two and stayed green). What no pin can do is say WHICH occurrence a
-#: row addresses: the `line` is that address and nothing grades it.
+#: label-agnostic restore reads. Count each query site once. The restore and
+#: pre-swap counts share a query, so its row also identifies both callers.
+#: Keep the Cypher visible to graph_capability and include the executable
+#: pre-check so a docstring mentioning the same query cannot satisfy the row.
 #:
 #: CLASSIFICATION — the three classes, and what each one can justify:
 #:
@@ -351,7 +330,7 @@ READERS: tuple[dict[str, Any], ...] = (
     },
     {
         "file": "tortoise/hosted_backup.py",
-        "line": "892",
+        "line": "1236",
         "reader": "_restore_event_meta",
         "snippets": ("MATCH (e:GraphEvent) RETURN max(e.seq), min(e.seq)",),
         "needs": "aggregate (max, min)",
@@ -360,44 +339,34 @@ READERS: tuple[dict[str, Any], ...] = (
     },
     {
         "file": "tortoise/hosted_backup.py",
-        "line": "1382",
+        "line": "1902",
         "reader": "whole-graph scan (restore's dirty-target pre-check)",
-        "snippets": ("MATCH (n) RETURN labels(n), properties(n)",),
-        "min_occurrences": 2,
-        "occurrences": 4,
-        "needs": "a full label-agnostic read of the target graph",
+        "snippets": (
+            "MATCH (n) RETURN labels(n), properties(n)",
+            'g.query("MATCH (n) RETURN labels(n), properties(n)")',
+        ),
+        "needs": "a label-agnostic read of the target graph",
         "class": "maintenance",
-        "why": "this is `restore_graph`'s pre-check (`hosted_backup.py:1382`, inside "
-               "`def restore_graph` at `:1147`), NOT the export: it refuses a dirty target "
-               "before the rebuild, so a re-home must keep it reading every node whatever "
-               "shape it carries. ⚠️ It is censused because the restore must decide what "
-               "it does with a `:GraphEvent` node, not because it reads one. ⚠️ NEITHER "
-               "EXPORT-SIDE READER IS IN THIS CENSUS: the paged dump's node statement is "
-               "`_DUMP_NODE_PAGE_QUERY` (`hosted_backup.py:454`, consumed by `dump_graph` "
-               "at `:647`), and the export endpoint's own whole-graph scan is "
-               "`hosted_api._export_graph_snapshot` (its `\"GraphEvent\" in labels` "
-               "branch and its `events.append(d)` — a "
-               "SERVING reader under this census's own class rule, so the `serving: 1` "
-               "count in this file excludes it). No row carries either (#14204). ⚠️ This "
-               "statement occurs FOUR times in `hosted_backup.py` — `:1382`, `:1583`, the "
-               "live read at `:3683` (`_restore_into_temp_verify_swap`) and a docstring "
-               "mention at `:3522` — and the exact count is pinned, so deleting any of "
-               "them reds. What the pin cannot do is say WHICH occurrence a row addresses: "
-               "the `line` is that address and nothing grades it.",
+        "why": "restore_graph refuses a target with existing content, including GraphEvent "
+        "nodes. The paged dump and hosted_api._export_graph_snapshot remain outside "
+        "this restore census (#14204).",
     },
     {
         "file": "tortoise/hosted_backup.py",
-        "line": "1583",
-        "reader": "whole-graph scan (restore's node-count verification)",
-        "snippets": ("MATCH (n) RETURN labels(n), properties(n)",),
-        "min_occurrences": 2,
-        "occurrences": 4,
-        "needs": "a full label-agnostic read of the graph",
+        "line": "4213",
+        "reader": "_data_node_count (restore verification and live graph check)",
+        "snippets": (
+            "MATCH (n) WHERE {_CONTENT_NODE_PREDICATE} RETURN count(n)",
+            "g.query( _COUNT_DATA_NODES_QUERY,",
+            "actual_nodes = _data_node_count(g)",
+            "live_nodes = _data_node_count(live_g)",
+        ),
+        "occurrences": 1,
+        "needs": "aggregate (count of content nodes)",
         "class": "maintenance",
-        "why": "the second restore-side scan (the restore's `actual_nodes` verification, "
-               "`hosted_backup.py:1582-1583`): "
-               "the same statement shape as the line above, so both rows require two "
-               "occurrences — see the residual noted on that row.",
+        "why": "restore_graph verifies the rebuilt node count and _restore_into_temp_verify_swap "
+        "checks the live graph before replacing it. Both include GraphEvent nodes and "
+        "exclude bookkeeping. A single aggregate row avoids result-set truncation.",
     },
 )
 
