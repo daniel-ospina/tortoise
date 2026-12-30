@@ -62,6 +62,78 @@ function samePermissionBooleans(a, b) {
     && Boolean(a.allow_raw_sources) === Boolean(b.allow_raw_sources)
 }
 
+function hasAnyPermissionBoolean(p) {
+  return Boolean(
+    p && (
+      p.can_read
+      || p.can_write
+      || p.can_delete
+      || p.can_share_internal
+      || p.can_share_external
+    ),
+  )
+}
+
+function intersectPermissionBooleans(a, b) {
+  const can_read = Boolean(a?.can_read && b?.can_read)
+  return {
+    can_read,
+    can_write: Boolean(a?.can_write && b?.can_write),
+    can_delete: Boolean(a?.can_delete && b?.can_delete),
+    can_share_internal: Boolean(a?.can_share_internal && b?.can_share_internal),
+    can_share_external: Boolean(a?.can_share_external && b?.can_share_external),
+    allow_raw_sources: Boolean(can_read && a?.allow_raw_sources && b?.allow_raw_sources),
+  }
+}
+
+function unionPermissionBooleans(list) {
+  let can_read = false
+  let can_write = false
+  let can_delete = false
+  let can_share_internal = false
+  let can_share_external = false
+  let allow_raw_sources = false
+  for (const p of list) {
+    if (!p) continue
+    if (p.can_read) can_read = true
+    if (p.can_write) can_write = true
+    if (p.can_delete) can_delete = true
+    if (p.can_share_internal) can_share_internal = true
+    if (p.can_share_external) can_share_external = true
+    if (p.can_read && p.allow_raw_sources) allow_raw_sources = true
+  }
+  return {
+    can_read,
+    can_write,
+    can_delete,
+    can_share_internal,
+    can_share_external,
+    allow_raw_sources: Boolean(can_read && allow_raw_sources),
+  }
+}
+
+function matchingGrantsForSpace(grants, graph, gid, scopeId) {
+  return grants.filter(
+    (r) => r.scope_id === scopeId && (
+      r.graph_id === gid
+      || r.graph_id === graph.graph_id
+      || (graph.kind === 'default' && r.graph_id === 'default')
+    ),
+  )
+}
+
+function unionPermissionCaps(rows) {
+  const out = emptyCaps()
+  for (const row of rows) {
+    const c = capsFromPermissionBooleans(row)
+    for (const k of Object.keys(out)) {
+      if (c[k]) out[k] = true
+    }
+  }
+  if (!out.read) out.allow_raw_sources = false
+  return out
+}
+
 /**
  * Shared hook loading the Team/Enterprise permissions snapshot for `Graphs & Access`.
  */
@@ -555,14 +627,8 @@ export function PeopleGroupsMatrixPanel({
       spaceMap[gid] = {}
       const union = emptyCaps()
       for (const sp of spaces) {
-        const hit = matching.find(
-          (r) => r.scope_id === sp.scope_id && (
-            r.graph_id === gid
-            || r.graph_id === g.graph_id
-            || (g.kind === 'default' && r.graph_id === 'default')
-          ),
-        )
-        const c = hit ? capsFromPermissionBooleans(hit) : emptyCaps()
+        const hits = matchingGrantsForSpace(matching, g, gid, sp.scope_id)
+        const c = hits.length > 0 ? unionPermissionCaps(hits) : emptyCaps()
         spaceMap[gid][sp.scope_id] = c
         for (const k of Object.keys(union)) if (c[k]) union[k] = true
       }
@@ -691,25 +757,61 @@ export function PeopleGroupsMatrixPanel({
           const desired = draftMatrix.spaces?.[gid]?.[sp.scope_id] || emptyCaps()
           const anyOn = desired.read || desired.write || desired.delete
             || desired.share_internal || desired.share_external
-          const prior = existing.find(
-            (r) => r.scope_id === sp.scope_id && (
-              r.graph_id === gid
-              || r.graph_id === g.graph_id
-              || (g.kind === 'default' && r.graph_id === 'default')
-            ),
-          )
+          const priors = matchingGrantsForSpace(existing, g, gid, sp.scope_id)
           const capsPayload = permissionBooleansFromCaps(desired)
-          const priorPayload = prior ? permissionBooleansFromCaps(capsFromPermissionBooleans(prior)) : null
-          if (anyOn && prior) {
-            // Skip untouched Spaces so saving one Space never overwrites a
-            // concurrent administrator's edit to another Space.
-            if (samePermissionBooleans(capsPayload, priorPayload)) continue
-            attemptedWrites += 1
-            await reqRef.current(PERM_ROOT + `space-grants/${encodeURIComponent(prior.grant_id)}`, {
-              method: 'PATCH',
-              body: JSON.stringify({ org_id: targetOrg, ...capsPayload }),
+          const priorUnionPayload = permissionBooleansFromCaps(unionPermissionCaps(priors))
+          // Skip untouched Spaces (including existing all-false grants) so saving
+          // one Space never overwrites or deletes a concurrent admin's edit.
+          if (samePermissionBooleans(capsPayload, priorUnionPayload)) continue
+
+          if (anyOn && priors.length > 0) {
+            // Two-pass plan across ALL matching active grants (e.g. preset + jit)
+            // so the server-side union matches `capsPayload` exactly with at most
+            // one PATCH or DELETE per grant row.
+            const planned = priors.map((prior) => {
+              const before = permissionBooleansFromCaps(capsFromPermissionBooleans(prior))
+              const clamped = intersectPermissionBooleans(before, capsPayload)
+              return {
+                prior,
+                before,
+                next: hasAnyPermissionBoolean(clamped) ? clamped : null,
+              }
             })
-          } else if (anyOn && !prior) {
+            let anchor = planned.find((p) => p.next !== null) || planned[0]
+            if (anchor.next === null) {
+              anchor.next = { ...capsPayload }
+            }
+            const survivingUnion = unionPermissionBooleans(
+              planned.filter((p) => p.next !== null).map((p) => p.next),
+            )
+            if (!samePermissionBooleans(survivingUnion, capsPayload)) {
+              const merged = { ...anchor.next }
+              for (const k of Object.keys(capsPayload)) {
+                if (capsPayload[k]) merged[k] = true
+              }
+              merged.allow_raw_sources = Boolean(merged.can_read && merged.allow_raw_sources)
+              anchor.next = merged
+            }
+            for (const step of planned) {
+              if (!mountedRef.current || activeOrgRef.current !== targetOrg) return
+              if (step.next === null) {
+                attemptedWrites += 1
+                await reqRef.current(
+                  PERM_ROOT + `space-grants/${encodeURIComponent(step.prior.grant_id)}` + qs({ org_id: targetOrg }),
+                  { method: 'DELETE' },
+                )
+              } else if (!samePermissionBooleans(step.next, step.before)) {
+                attemptedWrites += 1
+                await reqRef.current(
+                  PERM_ROOT + `space-grants/${encodeURIComponent(step.prior.grant_id)}`,
+                  {
+                    method: 'PATCH',
+                    body: JSON.stringify({ org_id: targetOrg, ...step.next }),
+                  },
+                )
+              }
+            }
+          } else if (anyOn && priors.length === 0) {
             attemptedWrites += 1
             await reqRef.current(PERM_ROOT + 'space-grants', {
               method: 'POST',
@@ -722,11 +824,15 @@ export function PeopleGroupsMatrixPanel({
                 ...capsPayload,
               }),
             })
-          } else if (!anyOn && prior) {
-            attemptedWrites += 1
-            await reqRef.current(PERM_ROOT + `space-grants/${encodeURIComponent(prior.grant_id)}` + qs({ org_id: targetOrg }), {
-              method: 'DELETE',
-            })
+          } else if (!anyOn && priors.length > 0) {
+            for (const prior of priors) {
+              if (!mountedRef.current || activeOrgRef.current !== targetOrg) return
+              attemptedWrites += 1
+              await reqRef.current(
+                PERM_ROOT + `space-grants/${encodeURIComponent(prior.grant_id)}` + qs({ org_id: targetOrg }),
+                { method: 'DELETE' },
+              )
+            }
           }
         }
       }

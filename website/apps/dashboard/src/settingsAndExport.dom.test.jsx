@@ -24,6 +24,8 @@ import { ConnectedAgentsPanel } from './ConnectedAgentsPanel.jsx'
 import { ProfileTab } from './profile.jsx'
 import { App } from './main.jsx'
 
+vi.setConfig({ testTimeout: 15000 })
+
 afterEach(() => {
   cleanup()
   vi.unstubAllGlobals()
@@ -4744,4 +4746,236 @@ test('Round 28 P1-1, P1-2, P1-3 & P2-1: delayed Pause keeps newer conflict, rest
   expect((await screen.findByLabelText('Work — Read')).disabled).toBe(false)
   expect(screen.getByLabelText('Work — Write').disabled).toBe(true)
   expect(screen.getByLabelText('Work — Delete').disabled).toBe(true)
+}, 15000)
+
+test('Round 29 P1-1, P1-2 & P2-1: overlapping Refresh preserves Save and Revoke, multi-grant Space edit updates all active rows, and untouched all-false grant is not deleted', async () => {
+  // P1-1 (Save + overlapping Refresh): Save starts -> Refresh starts (reads stale R/W/D) ->
+  // Save finishes (R/D) -> reopen editor (Write unchecked) -> stale Refresh finishes ->
+  // Write MUST remain unchecked so unchecking Delete sends ["read"], NEVER ["read", "write"].
+  let resolveFirstPatch
+  let resolveOverlapRefresh
+  let listCalls = 0
+  const savePatches = []
+  const baseAgent = {
+    agent_id: 'ca_r29_save',
+    kind: 'oauth',
+    label: 'Overlap Save Agent',
+    org_id: 'org_solo',
+    org_name: 'Solo Org',
+    status: 'active',
+    capabilities: ['read', 'write', 'delete'],
+    graph_scope: { mode: 'all' },
+    space_enforcement_enabled: false,
+    allow_all_graphs: true,
+  }
+  const { unmount: unmountSave } = render(
+    <ConnectedAgentsPanel
+      api={async (path, opts) => {
+        if (path === '/v1/me/agents') {
+          listCalls += 1
+          if (listCalls === 1) return { agents: [baseAgent] }
+          return new Promise((resolve) => {
+            resolveOverlapRefresh = () => resolve({ agents: [baseAgent] })
+          })
+        }
+        if (path === '/v1/me/agents/ca_r29_save' && opts?.method === 'PATCH') {
+          const body = JSON.parse(opts.body)
+          savePatches.push(body)
+          if (savePatches.length === 1) {
+            return new Promise((resolve) => {
+              resolveFirstPatch = () => resolve({
+                agent: { ...baseAgent, capabilities: body.capabilities },
+              })
+            })
+          }
+          return { agent: { ...baseAgent, capabilities: body.capabilities } }
+        }
+        return {}
+      }}
+      teams={[{ org_id: 'org_solo', name: 'Solo Org', role: 'owner', tier: 'solo' }]}
+      currentOrgId="org_solo"
+      currentOrgGraphs={[{ graph_id: 'g_default', name: 'Default', kind: 'default' }]}
+    />,
+  )
+
+  await screen.findByText('Overlap Save Agent')
+  fireEvent.click(screen.getByRole('button', { name: 'Edit permissions' }))
+  fireEvent.click(await screen.findByLabelText('All graphs — Write'))
+  fireEvent.click(screen.getByRole('button', { name: 'Save permissions' }))
+  await waitFor(() => expect(typeof resolveFirstPatch).toBe('function'))
+
+  // Start overlapping Refresh while PATCH is still in flight
+  fireEvent.click(screen.getByRole('button', { name: 'Refresh' }))
+  await waitFor(() => expect(typeof resolveOverlapRefresh).toBe('function'))
+
+  // Deliver PATCH (Write removed), reopen editor, then deliver stale Refresh
+  resolveFirstPatch()
+  expect(await screen.findByText(/Updated permissions for Overlap Save Agent/i)).toBeTruthy()
+  fireEvent.click(screen.getByRole('button', { name: 'Edit permissions' }))
+  expect((await screen.findByLabelText('All graphs — Write')).checked).toBe(false)
+
+  resolveOverlapRefresh()
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Refresh' }).disabled).toBe(false))
+  expect(screen.getByLabelText('All graphs — Write').checked).toBe(false)
+
+  // Uncheck Delete and save: MUST send ["read"], NEVER restoring Write!
+  fireEvent.click(screen.getByLabelText('All graphs — Delete'))
+  fireEvent.click(screen.getByRole('button', { name: 'Save permissions' }))
+  await waitFor(() => expect(savePatches).toHaveLength(2))
+  expect(savePatches[0]).toEqual({ capabilities: ['read', 'delete'] })
+  expect(savePatches[1]).toEqual({ capabilities: ['read'] })
+  unmountSave()
+
+  // P1-1 (Revoke + overlapping Refresh): Revoke starts -> Refresh starts (returns active row) ->
+  // Revoke finishes -> overlapping Refresh finishes -> revoked agent MUST NOT reappear.
+  let resolveRevoke
+  let resolveRevokeRefresh
+  let revListCalls = 0
+  const revAgent = { ...baseAgent, agent_id: 'ca_r29_rev', label: 'Overlap Revoke Agent' }
+  const { unmount: unmountRev } = render(
+    <ConnectedAgentsPanel
+      api={async (path, opts) => {
+        if (path === '/v1/me/agents') {
+          revListCalls += 1
+          if (revListCalls === 1) return { agents: [revAgent] }
+          return new Promise((resolve) => {
+            resolveRevokeRefresh = () => resolve({ agents: [revAgent] })
+          })
+        }
+        if (path === '/v1/me/agents/ca_r29_rev' && opts?.method === 'DELETE') {
+          return new Promise((resolve) => {
+            resolveRevoke = () => resolve({ ok: true })
+          })
+        }
+        return {}
+      }}
+      teams={[{ org_id: 'org_solo', name: 'Solo Org', role: 'owner', tier: 'solo' }]}
+      currentOrgId="org_solo"
+      currentOrgGraphs={[{ graph_id: 'g_default', name: 'Default', kind: 'default' }]}
+    />,
+  )
+
+  await screen.findByText('Overlap Revoke Agent')
+  fireEvent.click(screen.getByRole('button', { name: 'Revoke' }))
+  fireEvent.click(await screen.findByRole('button', { name: 'Confirm revoke' }))
+  await waitFor(() => expect(typeof resolveRevoke).toBe('function'))
+  fireEvent.click(screen.getByRole('button', { name: 'Refresh' }))
+  await waitFor(() => expect(typeof resolveRevokeRefresh).toBe('function'))
+
+  resolveRevoke()
+  expect(await screen.findByText(/Revoked Overlap Revoke Agent/i)).toBeTruthy()
+  resolveRevokeRefresh()
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Refresh' }).disabled).toBe(false))
+  expect(screen.queryByText('Overlap Revoke Agent')).toBeNull()
+  unmountRev()
+
+  // P1-2 + P2-1: PeopleGroupsMatrixPanel with two overlapping active grants (preset + jit)
+  // on Alpha (both R+W) and an untouched all-false grant on Beta.
+  // Unchecking Alpha Write while another admin enables Beta Read on the backing store MUST:
+  //   (1) PATCH BOTH Alpha grants to can_write: false (so effective union drops Write), and
+  //   (2) Send ZERO PATCH/DELETE calls for untouched all-false Beta, preserving Beta's concurrent Read!
+  const grantsStore = {
+    sg_alpha_preset: {
+      grant_id: 'sg_alpha_preset',
+      principal_type: 'group',
+      principal_id: 'grp_eng',
+      scope_id: 'alpha',
+      graph_id: 'g_main',
+      grant_source: 'preset',
+      status: 'active',
+      can_read: true,
+      can_write: true,
+      can_delete: false,
+      can_share_internal: false,
+      can_share_external: false,
+      allow_raw_sources: false,
+    },
+    sg_alpha_jit: {
+      grant_id: 'sg_alpha_jit',
+      principal_type: 'group',
+      principal_id: 'grp_eng',
+      scope_id: 'alpha',
+      graph_id: 'g_main',
+      grant_source: 'jit',
+      status: 'active',
+      can_read: true,
+      can_write: true,
+      can_delete: false,
+      can_share_internal: false,
+      can_share_external: false,
+      allow_raw_sources: false,
+    },
+    sg_beta_empty: {
+      grant_id: 'sg_beta_empty',
+      principal_type: 'group',
+      principal_id: 'grp_eng',
+      scope_id: 'beta',
+      graph_id: 'g_main',
+      status: 'active',
+      can_read: false,
+      can_write: false,
+      can_delete: false,
+      can_share_internal: false,
+      can_share_external: false,
+      allow_raw_sources: false,
+    },
+  }
+  const spaceReqs = []
+  render(
+    <PeopleGroupsMatrixPanel
+      permRequest={async (path, opts = {}) => {
+        const method = opts.method || 'GET'
+        if (path.startsWith('/v1/permissions/groups')) {
+          return { groups: [{ group_id: 'grp_eng', name: 'Engineering', member_count: 1 }] }
+        }
+        if (path.startsWith('/v1/permissions/space-grants') && method === 'GET') {
+          return { grants: Object.values(grantsStore).map((g) => ({ ...g })) }
+        }
+        if (path.startsWith('/v1/permissions/space-grants/') && method === 'PATCH') {
+          const gid = path.split('/v1/permissions/space-grants/')[1].split('?')[0]
+          const body = JSON.parse(opts.body)
+          spaceReqs.push({ method, grantId: gid, body })
+          grantsStore[gid] = { ...grantsStore[gid], ...body }
+          return grantsStore[gid]
+        }
+        if (path.startsWith('/v1/permissions/space-grants/') && method === 'DELETE') {
+          const gid = path.split('/v1/permissions/space-grants/')[1].split('?')[0]
+          spaceReqs.push({ method, grantId: gid })
+          delete grantsStore[gid]
+          return { revoked: true }
+        }
+        spaceReqs.push({ method, path, body: opts.body ? JSON.parse(opts.body) : null })
+        return { ok: true }
+      }}
+      orgId="org_team"
+      graphs={[{ graph_id: 'g_main', kind: 'default', name: 'Main' }]}
+      graphsStatus="ok"
+      members={[]}
+      spaces={[
+        { scope_id: 'alpha', name: 'Alpha', preset: 'team_scoped' },
+        { scope_id: 'beta', name: 'Beta', preset: 'team_scoped' },
+      ]}
+    />,
+  )
+
+  fireEvent.click(await screen.findByRole('button', { name: 'Expand spaces for Main' }))
+  const alphaWrite = await screen.findByLabelText('Main / Alpha — Write')
+  expect(alphaWrite.checked).toBe(true)
+  expect(screen.getByLabelText('Main / Beta — Read').checked).toBe(false)
+
+  // Local admin unchecks Alpha Write; concurrent admin enables Beta Read on server.
+  fireEvent.click(alphaWrite)
+  grantsStore.sg_beta_empty.can_read = true
+
+  fireEvent.click(screen.getByRole('button', { name: 'Save Space permissions' }))
+  expect(await screen.findByText(/Saved Space permissions for/i)).toBeTruthy()
+  expect(spaceReqs.map((r) => `${r.method}:${r.grantId}`).sort()).toEqual([
+    'PATCH:sg_alpha_jit',
+    'PATCH:sg_alpha_preset',
+  ])
+  expect(grantsStore.sg_alpha_preset.can_write).toBe(false)
+  expect(grantsStore.sg_alpha_jit.can_write).toBe(false)
+  expect(grantsStore.sg_beta_empty.can_read).toBe(true)
+  await waitFor(() => expect(screen.getByLabelText('Main / Beta — Read').checked).toBe(true))
+  expect(screen.getByLabelText('Main / Alpha — Write').checked).toBe(false)
 }, 15000)

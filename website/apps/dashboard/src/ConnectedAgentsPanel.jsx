@@ -143,11 +143,17 @@ export function ConnectedAgentsPanel({
   const [pendingRefresh, setPendingRefresh] = useState(null)
   const busyIdsRef = useRef(new Set())
   const pendingRefreshRef = useRef(null)
-  const mutationSeqRef = useRef(0)
-  const agentMutSeqRef = useRef(new Map())
-  const agentLoadSeqRef = useRef(new Map())
+  const clockRef = useRef(0)
+  const nextTick = () => {
+    clockRef.current += 1
+    return clockRef.current
+  }
+  const agentPermMutEndRef = useRef(new Map())
+  const agentStatusMutStartRef = useRef(new Map())
+  const agentStatusMutEndRef = useRef(new Map())
+  const agentLoadStartRef = useRef(new Map())
   const agentStatusRef = useRef(new Map())
-  const deletedMutSeqRef = useRef(new Map())
+  const deletedMutEndRef = useRef(new Map())
   const editingIdRef = useRef(null)
   const draftMatrixRef = useRef(null)
   const draftBaselineMatrixRef = useRef(null)
@@ -163,11 +169,25 @@ export function ConnectedAgentsPanel({
   const editSessionRef = useRef(0)
   const mountedRef = useRef(true)
 
+  const shouldRefreshSkipAgent = useCallback((agentId, rStart, itemStatus = undefined) => {
+    if (!agentId) return false
+    if ((deletedMutEndRef.current.get(agentId) || 0) > rStart) return true
+    if ((agentPermMutEndRef.current.get(agentId) || 0) > rStart) return true
+    const statusEnd = agentStatusMutEndRef.current.get(agentId) || 0
+    if (statusEnd > rStart) {
+      const statusStart = agentStatusMutStartRef.current.get(agentId) || 0
+      if (statusStart > rStart) return true
+      if (itemStatus === undefined) return false
+      if (itemStatus !== agentStatusRef.current.get(agentId)) return true
+    }
+    return false
+  }, [])
+
   const isRefreshPendingForAgent = useCallback((agentId) => {
     const pr = pendingRefreshRef.current
     if (!pr || !agentId) return false
-    return (agentMutSeqRef.current.get(agentId) || 0) <= pr.startedMutSeq
-  }, [])
+    return !shouldRefreshSkipAgent(agentId, pr.rStart)
+  }, [shouldRefreshSkipAgent])
 
   const beginAgentOp = (agentId) => {
     if (busyIdsRef.current.has(agentId)) return false
@@ -591,8 +611,8 @@ export function ConnectedAgentsPanel({
   const loadAgents = useCallback(async ({ keepError = false } = {}) => {
     if (typeof api !== 'function') return
     const seq = ++loadSeqRef.current
-    const startedMutSeq = mutationSeqRef.current
-    const pr = { seq, startedMutSeq }
+    const rStart = nextTick()
+    const pr = { seq, rStart }
     pendingRefreshRef.current = pr
     setPendingRefresh(pr)
     setLoading(true)
@@ -602,23 +622,20 @@ export function ConnectedAgentsPanel({
       const data = await api('/v1/me/agents', { useSession: true })
       if (!mountedRef.current || loadSeqRef.current !== seq) return
       const incoming = Array.isArray(data?.agents) ? data.agents : []
-      const incomingIds = new Set()
+      const incomingById = new Map()
       for (const item of incoming) {
         if (!item || !item.agent_id) continue
         const id = item.agent_id
-        incomingIds.add(id)
-        if ((deletedMutSeqRef.current.get(id) || 0) > startedMutSeq) continue
-        if ((agentMutSeqRef.current.get(id) || 0) <= startedMutSeq) {
-          agentLoadSeqRef.current.set(id, Math.max(agentLoadSeqRef.current.get(id) || 0, seq))
+        incomingById.set(id, item)
+        if (!shouldRefreshSkipAgent(id, rStart, item.status)) {
+          agentLoadStartRef.current.set(id, Math.max(agentLoadStartRef.current.get(id) || 0, rStart))
           agentStatusRef.current.set(id, item.status)
         }
       }
       for (const existingId of [...agentStatusRef.current.keys()]) {
-        if (incomingIds.has(existingId)) continue
-        const delSeq = deletedMutSeqRef.current.get(existingId) || 0
-        const mutSeq = agentMutSeqRef.current.get(existingId) || 0
-        if (delSeq <= startedMutSeq && mutSeq <= startedMutSeq) {
-          agentLoadSeqRef.current.set(existingId, Math.max(agentLoadSeqRef.current.get(existingId) || 0, seq))
+        if (incomingById.has(existingId)) continue
+        if (!shouldRefreshSkipAgent(existingId, rStart, null)) {
+          agentLoadStartRef.current.set(existingId, Math.max(agentLoadStartRef.current.get(existingId) || 0, rStart))
           agentStatusRef.current.delete(existingId)
         }
       }
@@ -628,8 +645,8 @@ export function ConnectedAgentsPanel({
         for (const item of incoming) {
           if (!item || !item.agent_id) continue
           const id = item.agent_id
-          if ((deletedMutSeqRef.current.get(id) || 0) > startedMutSeq) continue
-          if ((agentMutSeqRef.current.get(id) || 0) > startedMutSeq && prevById.has(id)) {
+          if ((deletedMutEndRef.current.get(id) || 0) > rStart) continue
+          if (shouldRefreshSkipAgent(id, rStart, item.status) && prevById.has(id)) {
             merged.push(prevById.get(id))
           } else {
             merged.push(item)
@@ -637,15 +654,15 @@ export function ConnectedAgentsPanel({
         }
         return merged
       })
-      setConfirmWiden((cur) => (
-        cur && (agentMutSeqRef.current.get(cur.agentId) || 0) <= startedMutSeq ? null : cur
-      ))
+      setConfirmWiden((cur) => {
+        if (!cur) return null
+        const fresh = incomingById.get(cur.agentId) || null
+        return shouldRefreshSkipAgent(cur.agentId, rStart, fresh ? fresh.status : null) ? cur : null
+      })
       const activeEditId = editingIdRef.current
       if (activeEditId) {
-        const delSeq = deletedMutSeqRef.current.get(activeEditId) || 0
-        const mutSeq = agentMutSeqRef.current.get(activeEditId) || 0
-        if (delSeq <= startedMutSeq && mutSeq <= startedMutSeq) {
-          const fresh = incoming.find((a) => a && a.agent_id === activeEditId) || null
+        const fresh = incomingById.get(activeEditId) || null
+        if (!shouldRefreshSkipAgent(activeEditId, rStart, fresh ? fresh.status : null)) {
           reconcileOpenEditor(fresh)
         }
       }
@@ -664,7 +681,7 @@ export function ConnectedAgentsPanel({
         setLoading(false)
       }
     }
-  }, [api, reconcileOpenEditor])
+  }, [api, reconcileOpenEditor, shouldRefreshSkipAgent])
 
   useEffect(() => {
     loadAgents()
@@ -765,8 +782,7 @@ export function ConnectedAgentsPanel({
     }
     if (!beginAgentOp(agent.agent_id)) return
     const sessionAtStart = editSessionRef.current
-    const mutSeq = ++mutationSeqRef.current
-    const startLoadSeq = loadSeqRef.current
+    const mStart = nextTick()
     const clamped = prepareConnectedAgentMatrix(matrix, {
       ceiling,
       graphs: orgGraphs,
@@ -796,16 +812,14 @@ export function ConnectedAgentsPanel({
       })
       if (!mountedRef.current) return
       const updated = data?.agent
-      const newerRefreshApplied = (agentLoadSeqRef.current.get(agent.agent_id) || 0) > startLoadSeq
-      const newerMutationApplied = (agentMutSeqRef.current.get(agent.agent_id) || 0) > mutSeq
-      agentMutSeqRef.current.set(
-        agent.agent_id,
-        Math.max(agentMutSeqRef.current.get(agent.agent_id) || 0, mutSeq),
-      )
+      const mEnd = nextTick()
+      const newerRefreshApplied = (agentLoadStartRef.current.get(agent.agent_id) || 0) > mStart
+      const deletedAfterStart = (deletedMutEndRef.current.get(agent.agent_id) || 0) > mStart
+      agentPermMutEndRef.current.set(agent.agent_id, mEnd)
       setLoading(false)
       setNotice(`Updated permissions for ${agent.label || agent.agent_id}.`)
       const sameSession = editingIdRef.current === agent.agent_id && editSessionRef.current === sessionAtStart
-      if (updated && !newerRefreshApplied && !newerMutationApplied) {
+      if (updated && !newerRefreshApplied && !deletedAfterStart) {
         agentStatusRef.current.set(agent.agent_id, updated.status)
         setAgents((prev) => prev.map((a) => (a.agent_id === agent.agent_id ? updated : a)))
         if (sameSession) {
@@ -815,7 +829,7 @@ export function ConnectedAgentsPanel({
         }
       } else {
         if (sameSession) closeEditor()
-        if (!newerMutationApplied) {
+        if (!deletedAfterStart) {
           await loadAgents({ keepError: true })
         }
       }
@@ -919,8 +933,7 @@ export function ConnectedAgentsPanel({
   const handleTogglePause = async (agent) => {
     if (!beginAgentOp(agent.agent_id)) return
     const nextStatus = agent.status === 'paused' ? 'active' : 'paused'
-    const mutSeq = ++mutationSeqRef.current
-    const startLoadSeq = loadSeqRef.current
+    const mStart = nextTick()
     setError('')
     setNotice('')
     try {
@@ -932,18 +945,17 @@ export function ConnectedAgentsPanel({
       })
       if (!mountedRef.current) return
       const updated = data?.agent
-      const newerRefreshApplied = (agentLoadSeqRef.current.get(agent.agent_id) || 0) > startLoadSeq
-      const newerMutationApplied = (agentMutSeqRef.current.get(agent.agent_id) || 0) > mutSeq
-      agentMutSeqRef.current.set(
-        agent.agent_id,
-        Math.max(agentMutSeqRef.current.get(agent.agent_id) || 0, mutSeq),
-      )
+      const mEnd = nextTick()
+      const newerRefreshApplied = (agentLoadStartRef.current.get(agent.agent_id) || 0) > mStart
+      const deletedAfterStart = (deletedMutEndRef.current.get(agent.agent_id) || 0) > mStart
+      agentStatusMutStartRef.current.set(agent.agent_id, mStart)
+      agentStatusMutEndRef.current.set(agent.agent_id, mEnd)
       setLoading(false)
-      if (updated && !newerRefreshApplied && !newerMutationApplied) {
+      if (updated && !newerRefreshApplied && !deletedAfterStart) {
         agentStatusRef.current.set(agent.agent_id, updated.status)
         setAgents((prev) => prev.map((a) => (a.agent_id === agent.agent_id ? updated : a)))
         reconcileOpenEditor(updated)
-      } else if (updated && newerRefreshApplied && !newerMutationApplied) {
+      } else if (updated && newerRefreshApplied && !deletedAfterStart) {
         // A newer Refresh already applied fresher permissions/conflict state for
         // this agent; never overwrite it or clear a detected conflict with an
         // older status-toggle snapshot. Re-fetch only if status still diverges.
@@ -953,7 +965,7 @@ export function ConnectedAgentsPanel({
         ) {
           await loadAgents({ keepError: true })
         }
-      } else if (!updated && !newerMutationApplied) {
+      } else if (!updated && !deletedAfterStart) {
         await loadAgents({ keepError: true })
       }
       setNotice(
@@ -971,7 +983,6 @@ export function ConnectedAgentsPanel({
 
   const handleRevoke = async (agent) => {
     if (!beginAgentOp(agent.agent_id)) return
-    const mutSeq = ++mutationSeqRef.current
     setError('')
     setNotice('')
     try {
@@ -980,14 +991,9 @@ export function ConnectedAgentsPanel({
         useSession: true,
       })
       if (!mountedRef.current) return
-      deletedMutSeqRef.current.set(
-        agent.agent_id,
-        Math.max(deletedMutSeqRef.current.get(agent.agent_id) || 0, mutSeq),
-      )
-      agentMutSeqRef.current.set(
-        agent.agent_id,
-        Math.max(agentMutSeqRef.current.get(agent.agent_id) || 0, mutSeq),
-      )
+      const mEnd = nextTick()
+      deletedMutEndRef.current.set(agent.agent_id, mEnd)
+      agentPermMutEndRef.current.set(agent.agent_id, mEnd)
       agentStatusRef.current.delete(agent.agent_id)
       setLoading(false)
       setAgents((prev) => prev.filter((a) => a.agent_id !== agent.agent_id))
@@ -1175,7 +1181,7 @@ export function ConnectedAgentsPanel({
                           const isStaleConflict = staleDraftAgentId === agent.agent_id
                           const isAgentRefreshPending = Boolean(
                             pendingRefresh
-                            && (agentMutSeqRef.current.get(agent.agent_id) || 0) <= pendingRefresh.startedMutSeq,
+                            && !shouldRefreshSkipAgent(agent.agent_id, pendingRefresh.rStart),
                           )
                           const draftValidation = validateConnectedAgentMatrix(draftMatrix, {
                             ceiling: ctx.ceiling,
