@@ -370,7 +370,8 @@ def test_token_rates_and_venice_qwen4_adapter(monkeypatch):
     assert adapter.disable_reasoning is True
     body: dict[str, Any] = {}
     adapter._apply_reasoning_suppression(body)
-    assert body["venice_parameters"] == {"disable_thinking": True}
+    assert body["venice_parameters"]["disable_thinking"] is True
+    assert body["venice_parameters"]["include_venice_system_prompt"] is False
     assert "reasoning" not in body
 
 
