@@ -542,6 +542,17 @@ def test_hosted_lifespan_runs_and_stops_recovery(db_path, monkeypatch):
         asyncio.run(exercise())
 
 
+@pytest.fixture
+def isolated_dream_queues(monkeypatch):
+    # asyncio.run owns a new loop. A previous hosted lifespan may have
+    # scheduled tasks on another loop, which this test must never await.
+    monkeypatch.setattr(ha, "_DREAM_ENQUEUE_LOOP", None)
+    for name in ("_DREAM_TASKS", "_DREAM_QUEUES", "_DREAM_DRAIN_GRAPHS",
+                 "_DREAM_RECORD_TENANTS", "_DREAM_LAST_WRITE"):
+        monkeypatch.setattr(ha, name, {})
+
+
+@pytest.mark.usefixtures("isolated_dream_queues")
 def test_default_graph_recovery_serializes_with_explicit_mcp_write(monkeypatch):
     from tortoise import mcp_auth
 
@@ -741,6 +752,7 @@ def test_health_keeps_actual_retirement_count_after_epoch_race(db_path, monkeypa
     assert asyncio.run(ha.dream_health(org))["region_attempts"][root] == 4
 
 
+@pytest.mark.usefixtures("isolated_dream_queues")
 def test_default_promotion_keeps_pending_drains_with_original_tenants(monkeypatch):
     drains = []
 
