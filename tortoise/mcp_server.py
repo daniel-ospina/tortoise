@@ -13616,6 +13616,7 @@ def tortoise_session_capture(conversation: list[dict],
         model = sanitize_attribution_field(model, max_length=128)
 
     from tortoise.hosted_api import (
+        _CAPTURE_HARNESS_UNAVAILABLE,
         _CAPTURE_MARKER_EXECUTOR,
         SessionRequest,
         _capture_abandoned_marker,
@@ -13799,12 +13800,17 @@ def tortoise_session_capture(conversation: list[dict],
             # last-error write is the SYNC bounded twin, so one slow onboarding
             # CAS cannot hold the refusal past its bookkeeping budget.
             with contextlib.suppress(Exception):
-                _record_capture_last_error_sync_bounded(
-                    org_id,
-                    _observed_capture_harness(
-                        org, harness,
-                        asyncio.run(_stored_session_harness(org, session_id))),
-                    detail)
+                _stored_harness = asyncio.run(
+                    _stored_session_harness(
+                        org, session_id, refusal_state=_state))
+                if _stored_harness is not _CAPTURE_HARNESS_UNAVAILABLE:
+                    # #17882 review P1: an unavailable lookup fails CLOSED —
+                    # never attribute the failure to the caller's claim.
+                    _record_capture_last_error_sync_bounded(
+                        org_id,
+                        _observed_capture_harness(
+                            org, harness, _stored_harness),
+                        detail, refusal_state=_state)
         # #17882 review P2: the refusal's own clock, on EVERY refusal arm — the
         # capacity 429 and in-flight 409 included (they carry the Outcome B
         # clock too), and stamped HERE when nothing inside
@@ -13861,13 +13867,16 @@ def tortoise_session_capture(conversation: list[dict],
             surface="mcp_session_capture", raw=e, org_id=org_id,
             session_id=session_id, exc_info=True)
         with contextlib.suppress(Exception):
-            _record_capture_last_error_sync_bounded(
-                org_id,
-                _observed_capture_harness(
-                    org, harness,
-                    asyncio.run(_stored_session_harness(org, session_id))),
-                f"internal capture error ({ref}) — quote this reference if "
-                f"you report this")
+            _stored_harness = asyncio.run(
+                _stored_session_harness(
+                    org, session_id, refusal_state=_state))
+            if _stored_harness is not _CAPTURE_HARNESS_UNAVAILABLE:
+                _record_capture_last_error_sync_bounded(
+                    org_id,
+                    _observed_capture_harness(
+                        org, harness, _stored_harness),
+                    f"internal capture error ({ref}) — quote this reference if "
+                    f"you report this", refusal_state=_state)
         _stamp_capture_refusal_clock(_state, e)
         _refusal_ms = _capture_refusal_elapsed_ms(_state)
         if _refusal_ms is not None:

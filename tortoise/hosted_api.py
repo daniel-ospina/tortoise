@@ -18359,8 +18359,17 @@ def _observed_capture_harness(org: dict, claimed: str | None,
     return stored or claimed
 
 
+#: #17882 review P1: `None` from `_stored_session_harness` is CONFIRMED ABSENCE
+#: (the session has no stored harness). This sentinel is "the lookup could not
+#: answer inside its bound": attributing an error to the caller's CLAIM in that
+#: state relabels an existing session's failure onto another harness, so the
+#: refusal bookkeeping fails closed and writes nothing for the key instead.
+_CAPTURE_HARNESS_UNAVAILABLE = object()
+
+
 async def _stored_session_harness(org: dict,
-                                  session_id: str | None) -> str | None:
+                                  session_id: str | None,
+                                  *, refusal_state: dict | None = None) -> str | None:
     """The SERVER's recorded harness for an existing session, or None (#3681).
 
     The capture ERROR paths live in ``capture_session`` — outside
@@ -18399,10 +18408,13 @@ async def _stored_session_harness(org: dict,
             _CAPTURE_REFUSAL_EXECUTOR, _read_stored_session_harness,
             org, session_id)
     except Exception:
-        return None
+        return _CAPTURE_HARNESS_UNAVAILABLE
     ok, value = await _await_bounded(
-        cfut, _CAPTURE_REFUSAL_LOOKUP_BOUND_S)
-    return value if ok else None
+        cfut,
+        _bounded_by_deadline(
+            _CAPTURE_REFUSAL_LOOKUP_BOUND_S,
+            refusal_state))
+    return value if ok else _CAPTURE_HARNESS_UNAVAILABLE
 
 
 def _read_stored_session_harness(org: dict, session_id: str) -> str | None:
@@ -32836,13 +32848,23 @@ async def capture_session(body: SessionRequest, request: Request, org: dict = De
                          and e.detail.get("code")
                          == "capture_intake_unavailable")):
             try:
-                await _record_capture_last_error_off_loop(
-                    org["org_id"],
-                    _observed_capture_harness(
-                        org, body.harness,
-                        await _stored_session_harness(
-                            org, _resolved_session_id)),
-                    e.detail)
+                _stored_harness = await _stored_session_harness(
+                    org, _resolved_session_id, refusal_state=_state)
+                if _stored_harness is _CAPTURE_HARNESS_UNAVAILABLE:
+                    # #17882 review P1: an UNAVAILABLE lookup is not "the
+                    # session has no harness" — attributing to the caller's
+                    # claim here would relabel a stored session's failure onto
+                    # another harness's key. Fail closed (write nothing).
+                    _logger.info(
+                        "capture last-error write skipped: stored-harness "
+                        "lookup unavailable inside its bound")
+                else:
+                    await _record_capture_last_error_off_loop(
+                        org["org_id"],
+                        _observed_capture_harness(
+                            org, body.harness, _stored_harness),
+                        e.detail,
+                        refusal_state=_state)
             except Exception:
                 logging.getLogger("tortoise.api").exception(
                     "capture last-error state write failed (non-fatal)")
@@ -32871,15 +32893,22 @@ async def capture_session(body: SessionRequest, request: Request, org: dict = De
             surface="session_capture_unexpected", raw=e,
             org_id=org.get("org_id"), session_id=_resolved_session_id,
             exc_info=True)
+        _stamp_capture_refusal_clock(_state, e)
         try:
-            await _record_capture_last_error_off_loop(
-                org["org_id"],
-                _observed_capture_harness(
-                    org, body.harness,
-                    await _stored_session_harness(
-                        org, _resolved_session_id)),
-                f"internal capture error ({_ref}) — quote this reference if "
-                f"you report this")
+            _stored_harness = await _stored_session_harness(
+                org, _resolved_session_id, refusal_state=_state)
+            if _stored_harness is _CAPTURE_HARNESS_UNAVAILABLE:
+                _logger.info(
+                    "capture last-error write skipped: stored-harness lookup "
+                    "unavailable inside its bound")
+            else:
+                await _record_capture_last_error_off_loop(
+                    org["org_id"],
+                    _observed_capture_harness(
+                        org, body.harness, _stored_harness),
+                    f"internal capture error ({_ref}) — quote this reference if "
+                    f"you report this",
+                    refusal_state=_state)
         except Exception:
             logging.getLogger("tortoise.api").exception(
                 "capture last-error state write failed (non-fatal)")
@@ -33021,19 +33050,49 @@ async def _capture_enforce_cohort_cost_cap(org: dict) -> None:
 
 
 async def _capture_file_cohort_cost_incident(
-        org_id: str, detail: dict | None) -> bool:
+        org_id: str, detail: dict | None,
+        *, refusal_state: dict | None = None) -> bool:
     """File the cohort-cap incident on the refusal lane, under the bound.
 
     Observability must never hold a 402 past its response budget: missing the
     bound abandons the AWAIT, never the filing (it finishes on its worker).
+    #17882 review P1: the bound is clamped to the refusal's remaining DEADLINE,
+    # so this step plus the later lookup/last-error writes share one 500 ms
+    # budget instead of adding three independent waits.
     """
     from tortoise.cohort_cost import file_cohort_cost_incident
 
     cfut = _submit_off_loop(
         _CAPTURE_REFUSAL_EXECUTOR, file_cohort_cost_incident, org_id, detail)
     ok, value = await _await_bounded(
-        cfut, _CAPTURE_REFUSAL_BOOKKEEPING_BOUND_S)
+        cfut,
+        _bounded_by_deadline(
+            _CAPTURE_REFUSAL_BOOKKEEPING_BOUND_S, refusal_state))
     return bool(value) if ok else False
+
+
+#: #17882 review P1: ONE absolute deadline for the whole refusal tail. The
+#: component bounds above are per-step ceilings; awaited in sequence they add
+#: up (250 ms incident + 100 ms lookup + 250 ms last-error = 600 ms measured).
+#: The clock stamped at the refusal site also sets `t0 + this`, and every
+#: subsequent step takes the SMALLER of its own bound and what is left.
+_CAPTURE_REFUSAL_DEADLINE_S = 0.5
+
+
+def _capture_refusal_remaining(state: dict | None) -> float | None:
+    """Seconds left on a refusal's frozen bookkeeping deadline, or None."""
+    if not isinstance(state, dict):
+        return None
+    deadline = state.get("capture_refusal_deadline")
+    if deadline is None:
+        return None
+    return max(0.0, float(deadline) - time.monotonic())
+
+
+def _bounded_by_deadline(component: float, state: dict | None) -> float:
+    """`component`, clamped to the refusal's remaining bookkeeping budget."""
+    remaining = _capture_refusal_remaining(state)
+    return component if remaining is None else min(component, remaining)
 
 
 def _consume_abandoned_exception(fut) -> None:
@@ -33378,6 +33437,10 @@ def _stamp_capture_refusal_clock(state: dict | None,
         state.setdefault("capture_refusal_t0", time.monotonic())
         state.setdefault("capture_refusal_status",
                          getattr(exc, "status_code", None))
+        # #17882 review P1: ONE deadline from that instant for the whole tail.
+        state.setdefault(
+            "capture_refusal_deadline",
+            float(state["capture_refusal_t0"]) + _CAPTURE_REFUSAL_DEADLINE_S)
     except Exception:  # pragma: no cover - a clock must never change a refusal
         pass
 
@@ -34078,9 +34141,14 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
             # bookkeeping bound (#17817): a slow alert transport must never
             # hold the 402 refusal past its response budget. Missing the bound
             # abandons the AWAIT; the filing still completes on its worker.
+            # #17882 review P1: the refusal CLOCK starts at this determination
+            # site (not when the HTTPException finally leaves the frame), and
+            # the incident, the later lookup and the last-error write all share
+            # that one absolute deadline.
+            _stamp_capture_refusal_clock(state, e)
             try:
                 await _capture_file_cohort_cost_incident(
-                    org["org_id"], e.incident_detail)
+                    org["org_id"], e.incident_detail, refusal_state=state)
             except Exception:
                 logging.getLogger("tortoise.api").warning(
                     "cohort cost incident could not be dispatched (non-fatal)")
@@ -37048,8 +37116,69 @@ def _record_capture_last_error(org_id: str, harness: str | None,
     _update_onboarding_state(org_id, _echo=False, **{key: detail})
 
 
+#: #17882 review P1: A BOUNDED AWAIT ABANDONS THE AWAIT, NEVER THE WRITE — so
+#: an error write submitted by a refusal can land AFTER a later capture cleared
+#: the same key, advertising a failure that is already over. Every write takes
+#: a per-(org, harness) GENERATION at the moment the request decides it (a
+#: success clear bumps it too), and the worker drops a write whose generation
+#: is no longer current.
+#: `(generation, detail)` per key — the LATEST decided intent for that key.
+_CAPTURE_LAST_ERROR_INTENT: dict[tuple[str, str | None],
+                                 tuple[int, str | None]] = {}
+_CAPTURE_LAST_ERROR_INTENT_LOCK = threading.Lock()
+_CAPTURE_LAST_ERROR_INTENT_MAX_KEYS = 4096
+
+
+def _capture_last_error_generation(org_id: str, harness: str | None,
+                                   detail: str | None = None) -> int:
+    """Bump the generation and record this request's INTENT for the key."""
+    key = (str(org_id), harness)
+    with _CAPTURE_LAST_ERROR_INTENT_LOCK:
+        if (key not in _CAPTURE_LAST_ERROR_INTENT and
+                len(_CAPTURE_LAST_ERROR_INTENT)
+                >= _CAPTURE_LAST_ERROR_INTENT_MAX_KEYS):
+            # Bounded state: drop the oldest entry (dicts keep insertion order).
+            _CAPTURE_LAST_ERROR_INTENT.pop(
+                next(iter(_CAPTURE_LAST_ERROR_INTENT)), None)
+        generation = _CAPTURE_LAST_ERROR_INTENT.get(key, (0, None))[0] + 1
+        _CAPTURE_LAST_ERROR_INTENT[key] = (generation, detail)
+        return generation
+
+
+def _fenced_capture_last_error_write(org_id: str, harness: str | None,
+                                     detail: str | None,
+                                     generation: int) -> None:
+    """The worker body of a last-error write — CONVERGES on the newest intent.
+
+    #17882 review P1: dropping a stale write is not enough (the worker may
+    already be inside the slow CAS when a newer request decides the key), so
+    the worker writes whatever the LATEST decided intent is, and re-writes if
+    another intent landed while it was writing. The key therefore always
+    converges on the newest request: a delayed refusal write can no longer
+    restore a failure a later success already cleared.
+    """
+    key = (str(org_id), harness)
+    written_gen = -1
+    while True:
+        with _CAPTURE_LAST_ERROR_INTENT_LOCK:
+            current = _CAPTURE_LAST_ERROR_INTENT.get(key)
+        if current is None:
+            target = (generation, detail)
+        elif current[0] >= generation:
+            target = current
+        else:
+            target = (generation, detail)
+        if target[0] != written_gen:
+            _record_capture_last_error(org_id, harness, target[1])
+            written_gen = target[0]
+        with _CAPTURE_LAST_ERROR_INTENT_LOCK:
+            if _CAPTURE_LAST_ERROR_INTENT.get(key, (0, None))[0] <= written_gen:
+                return
+
+
 async def _record_capture_last_error_off_loop(
-        org_id: str, harness: str | None, detail: str | None) -> None:
+        org_id: str, harness: str | None, detail: str | None,
+        *, refusal_state: dict | None = None) -> None:
     """Run the per-capture last-error onboarding write off the event loop.
 
     #13722: `_record_capture_last_error` is a synchronous PostgREST/graph CAS
@@ -37064,18 +37193,24 @@ async def _record_capture_last_error_off_loop(
     # the `asyncio.run()` default executor. Missing the bound abandons the
     # AWAIT only: the write still finishes on its worker, so bookkeeping stays
     # durable while the refusal's response is released inside the budget.
+    #17882 review P1: the write is FENCED by a generation taken here (so an
+    # abandoned write can never re-create a failure after a later success), and
+    # its bound is clamped to the refusal's remaining deadline.
     """
+    generation = _capture_last_error_generation(org_id, harness, detail)
     try:
         cfut = _submit_off_loop(
-            _CAPTURE_REFUSAL_EXECUTOR, _record_capture_last_error,
-            org_id, harness, detail)
+            _CAPTURE_REFUSAL_EXECUTOR, _fenced_capture_last_error_write,
+            org_id, harness, detail, generation)
     except Exception:  # pragma: no cover - pool shut down
         _logger.warning(
             "capture last-error write could not be dispatched (non-fatal)"
         )
         return
     ok, _ = await _await_bounded(
-        cfut, _CAPTURE_REFUSAL_BOOKKEEPING_BOUND_S)
+        cfut,
+        _bounded_by_deadline(
+            _CAPTURE_REFUSAL_BOOKKEEPING_BOUND_S, refusal_state))
     if not ok:
         _logger.warning(
             "capture last-error write exceeded its %.0f ms bound \u2014 the "
@@ -37085,7 +37220,8 @@ async def _record_capture_last_error_off_loop(
 
 def _record_capture_last_error_sync_bounded(
         org_id: str, harness: str | None, detail: str | None,
-        *, timeout: float | None = None) -> bool:
+        *, timeout: float | None = None,
+        refusal_state: dict | None = None) -> bool:
     """The SYNCHRONOUS (MCP tool thread) twin of the bounded offload above.
 
     #17817 (AT3): the MCP capture tool is a sync callable, so its refusal
@@ -37097,10 +37233,14 @@ def _record_capture_last_error_sync_bounded(
     the refusal PROMPT. Returns True when the write landed inside the bound.
     """
     bound = _CAPTURE_REFUSAL_BOOKKEEPING_BOUND_S if timeout is None else timeout
+    # #17882 review P1: generation-fenced like the async twin, and clamped to
+    # the refusal's remaining deadline.
+    bound = _bounded_by_deadline(bound, refusal_state)
+    generation = _capture_last_error_generation(org_id, harness, detail)
     try:
         cfut = _submit_off_loop(
-            _CAPTURE_REFUSAL_EXECUTOR, _record_capture_last_error,
-            org_id, harness, detail)
+            _CAPTURE_REFUSAL_EXECUTOR, _fenced_capture_last_error_write,
+            org_id, harness, detail, generation)
     except Exception:  # pragma: no cover - pool shut down
         return False
     try:

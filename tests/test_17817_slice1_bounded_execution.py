@@ -200,9 +200,10 @@ def test_stored_harness_lookup_is_bounded_and_off_the_default_executor(
     finally:
         gate.set()
 
-    assert result is None, (
-        "a lookup that misses the bound must fail OPEN to None (the same "
-        "direction a failed lookup takes)"
+    assert result is ha._CAPTURE_HARNESS_UNAVAILABLE, (
+        "a lookup that misses the bound must report UNAVAILABLE — not the "
+        "same None a confirmed absent harness returns, or the error would be "
+        "attributed to the caller's claim"
     )
     assert elapsed < ha._CAPTURE_REFUSAL_LOOKUP_BOUND_S + 0.35, elapsed
     assert elapsed < 0.5, (
@@ -260,6 +261,74 @@ def test_sync_bounded_last_error_returns_within_the_bookkeeping_bound(
         gate.set()
     assert ok is False
     assert elapsed < ha._CAPTURE_REFUSAL_BOOKKEEPING_BOUND_S + 0.2, elapsed
+
+
+def test_bookkeeping_bound_shrinks_to_the_refusal_deadline() -> None:
+    """One absolute 500 ms deadline shared by every step of the tail.
+
+    Two independent 250 ms waits (incident + last error) used to add up to a
+    600 ms refusal-to-log; with a stamped clock each step takes the smaller of
+    its own bound and what is LEFT.
+    """
+    assert ha._bounded_by_deadline(0.25, None) == 0.25
+
+    fresh: dict = {}
+    ha._stamp_capture_refusal_clock(fresh, RuntimeError("x"))
+    assert fresh["capture_refusal_deadline"] == (
+        fresh["capture_refusal_t0"] + ha._CAPTURE_REFUSAL_DEADLINE_S)
+
+    # A tail that already spent 400 ms leaves 100 ms (not another 250).
+    spent = {"capture_refusal_deadline": time.monotonic() - 0.4 + 0.5}
+    remaining = ha._capture_refusal_remaining(spent)
+    assert remaining is not None and 0.05 < remaining < 0.15, remaining
+    assert ha._bounded_by_deadline(0.25, spent) < 0.15
+
+    # Past the deadline: nothing is waited for (the work still runs).
+    expired = {"capture_refusal_deadline": time.monotonic() - 1.0}
+    assert ha._bounded_by_deadline(0.25, expired) == 0.0
+
+
+def test_abandoned_error_write_cannot_revive_a_cleared_failure(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A delayed refusal write must not land after a later success cleared it."""
+    gate = threading.Event()
+    landed: list[tuple] = []
+
+    def _write(org_id, harness, detail):
+        if detail is not None:
+            gate.wait(3.0)
+        landed.append((org_id, harness, detail))
+
+    monkeypatch.setattr(ha, "_record_capture_last_error", _write)
+
+    async def _run() -> None:
+        # The refusal's write is abandoned at its bound ...
+        await ha._record_capture_last_error_off_loop("org-1", "pi", "boom")
+        # ... a newer success CLEARS the same key ...
+        await ha._record_capture_last_error_off_loop("org-1", "pi", None)
+        # ... and only then does the abandoned worker finish.
+        gate.set()
+        deadline = time.monotonic() + 3.0
+        while time.monotonic() < deadline:
+            await asyncio.sleep(0.02)
+            with ha._CAPTURE_LAST_ERROR_INTENT_LOCK:
+                written = [
+                    g for g in ha._CAPTURE_LAST_ERROR_INTENT.values()
+                ]
+            if written and max(g for g, _ in written) == 2:
+                await asyncio.sleep(0.1)
+                break
+
+    try:
+        asyncio.run(_run())
+    finally:
+        gate.set()
+    assert landed, "the bookkeeping write never ran"
+    assert landed[-1] == ("org-1", "pi", None), (
+        "a delayed refusal write restored a failure after the success clear: "
+        f"{landed!r}")
+    assert ("org-1", "pi", None) in landed
 
 
 def test_rejection_clock_starts_at_the_original_refusal_site() -> None:
