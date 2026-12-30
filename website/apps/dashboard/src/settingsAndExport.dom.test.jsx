@@ -10858,3 +10858,195 @@ test('Round 51 P2-7: dismissed GitHub configuration from #settings-github-headin
   fireEvent(window, new HashChangeEvent('hashchange'))
   expect(await screen.findByRole('button', { name: 'Done' }, { timeout: 10000 })).toBeTruthy()
 }, 30000)
+
+test('Round 52 P1: temporary endpoint omission in a stale config refresh never discards an unacknowledged one-time key', async () => {
+  let createdEndpoint = null
+  let postCreateConfigReads = 0
+  const { fetchMock } = makeFullAppFetch({
+    permConfigHandler: async (url, init = {}) => {
+      const method = init.method || 'GET'
+      if (url.includes('/v1/permissions/config') && method === 'GET') {
+        let eps = []
+        if (createdEndpoint) {
+          postCreateConfigReads += 1
+          // 1st post-create read: active; 2nd read: temporary omission []; 3rd+ read: active again
+          eps = postCreateConfigReads === 2 ? [] : [{ ...createdEndpoint }]
+        }
+        return {
+          status: 200,
+          data: {
+            org_id: 'org-r8',
+            entitled: true,
+            enabled: true,
+            mode: 'enforce',
+            default_space_id: 'docs',
+            spaces: [{ scope_id: 'docs', name: 'Public Docs', preset: 'org_open', is_public_queryable: true }],
+            public_endpoints: eps,
+          },
+        }
+      }
+      if (url.includes('/v1/permissions/public-endpoints') && method === 'POST') {
+        const body = JSON.parse(init.body || '{}')
+        createdEndpoint = {
+          key_id: 'pk_r52_temp_omit',
+          public_slug: body.public_slug,
+          label: body.label,
+          graph_id: body.graph_id || 'default',
+          allowed_scope_ids: body.allowed_scope_ids,
+          query_url: `https://api.example.com/public/${body.public_slug}`,
+          revoked_at: null,
+        }
+        return { status: 200, data: { ...createdEndpoint, api_key: 'demo-key-666' } }
+      }
+      if (url.includes('/v1/permissions/agents') && method === 'GET') return { status: 200, data: { agents: [] } }
+      return null
+    },
+  })
+  vi.stubGlobal('fetch', fetchMock)
+  window.history.replaceState({}, '', '/#/access/agents')
+
+  render(<App />)
+  fireEvent.click(await screen.findByLabelText('Public Docs', {}, { timeout: 15000 }))
+  fireEvent.change(screen.getByPlaceholderText('product'), { target: { value: 'docs-r52' } })
+  fireEvent.change(screen.getByPlaceholderText('Public Docs API'), { target: { value: 'Docs R52 API' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Create endpoint' }))
+
+  await screen.findByText('demo-key-666', {}, { timeout: 10000 })
+  await waitFor(() => expect(postCreateConfigReads).toBeGreaterThanOrEqual(1), { timeout: 10000 })
+
+  // Switch graphs twice: 2nd read omits endpoint, 3rd read returns it active again
+  fireEvent.click(screen.getByRole('tab', { name: 'Graphs & Spaces' }))
+  const graphSel = await screen.findByLabelText('Spaces graph filter', {}, { timeout: 10000 })
+  const firstGraph = graphSel.value
+  const secondGraph = Array.from(graphSel.options).find((o) => o.value !== firstGraph).value
+  fireEvent.change(graphSel, { target: { value: secondGraph } })
+  await waitFor(() => expect(postCreateConfigReads).toBeGreaterThanOrEqual(2), { timeout: 10000 })
+
+  fireEvent.change(graphSel, { target: { value: firstGraph } })
+  await waitFor(() => expect(postCreateConfigReads).toBeGreaterThanOrEqual(3), { timeout: 10000 })
+
+  // Return to Agents & Keys: both endpoint AND unacknowledged one-time key MUST remain!
+  fireEvent.click(screen.getByRole('tab', { name: 'Agents & Keys' }))
+  await screen.findByText('Docs R52 API', { selector: 'strong' }, { timeout: 10000 })
+  expect(screen.getByText('demo-key-666')).toBeTruthy()
+}, 30000)
+
+test('Round 52 P2-1: subsequent endpoint revocation notice supersedes an earlier agent disable notice on Agents & Keys', async () => {
+  let orgAgents = [
+    { agent_id: 'ag_r52_n', name: 'Notice Bot', status: 'active', harness: 'codex' },
+  ]
+  let endpoints = [
+    {
+      key_id: 'pk_r52_n',
+      public_slug: 'notice-ep',
+      label: 'Notice Endpoint',
+      graph_id: 'default',
+      allowed_scope_ids: ['docs'],
+      query_url: 'https://api.example.com/public/notice-ep',
+      revoked_at: null,
+    },
+  ]
+  const { fetchMock } = makeFullAppFetch({
+    permConfigHandler: async (url, init = {}) => {
+      const method = init.method || 'GET'
+      if (url.includes('/v1/permissions/config') && method === 'GET') {
+        return {
+          status: 200,
+          data: {
+            org_id: 'org-r8',
+            entitled: true,
+            enabled: true,
+            mode: 'enforce',
+            spaces: [{ scope_id: 'docs', name: 'Public Docs', preset: 'org_open', is_public_queryable: true }],
+            public_endpoints: endpoints.map((e) => ({ ...e })),
+          },
+        }
+      }
+      if (url.includes('/v1/permissions/agents/ag_r52_n/disable') && method === 'POST') {
+        orgAgents = orgAgents.map((a) => ({ ...a, status: 'disabled' }))
+        return { status: 200, data: { status: 'disabled' } }
+      }
+      if (url.includes('/v1/permissions/agents/ag_r52_n/revoke') && method === 'POST') {
+        orgAgents = orgAgents.map((a) => ({ ...a, status: 'revoked' }))
+        return { status: 200, data: { status: 'revoked' } }
+      }
+      if (url.includes('/v1/permissions/agents') && method === 'GET') {
+        return { status: 200, data: { agents: orgAgents.map((a) => ({ ...a })) } }
+      }
+      if (url.includes('/v1/permissions/public-endpoints/pk_r52_n') && method === 'DELETE') {
+        endpoints = []
+        return { status: 200, data: { revoked: true } }
+      }
+      return null
+    },
+  })
+  vi.stubGlobal('fetch', fetchMock)
+  window.history.replaceState({}, '', '/#/access/agents')
+
+  render(<App />)
+  const agRow = (await screen.findByText('Notice Bot', { selector: 'strong' }, { timeout: 15000 })).closest('.adv-list-row')
+  fireEvent.click(within(agRow).getByRole('button', { name: 'Disable (Kill-Switch)' }))
+  await screen.findByText(/Disabled agent "Notice Bot"/i, {}, { timeout: 10000 })
+
+  // Without leaving Agents & Keys, revoke the public endpoint -> latest revocation notice MUST win!
+  const epRow = screen.getByText('Notice Endpoint', { selector: 'strong' }).closest('.adv-list-row')
+  fireEvent.click(within(epRow).getByRole('button', { name: 'Revoke' }))
+  fireEvent.click(await within(epRow).findByRole('button', { name: 'Confirm revoke' }))
+
+  await waitFor(() => {
+    expect(screen.queryByText('Notice Endpoint', { selector: 'strong' })).toBeNull()
+    expect(screen.getByText(/Public endpoint revoked\./i)).toBeTruthy()
+    expect(screen.queryByText(/Disabled agent "Notice Bot"/i)).toBeNull()
+  }, { timeout: 10000 })
+
+  // A subsequent agent revoke supersedes the endpoint revocation notice too!
+  const agRow2 = screen.getByText('Notice Bot', { selector: 'strong' }).closest('.adv-list-row')
+  fireEvent.click(within(agRow2).getByRole('button', { name: 'Revoke' }))
+  await waitFor(() => {
+    expect(screen.getByText(/Revoked agent "Notice Bot"/i)).toBeTruthy()
+    expect(screen.queryByText(/Public endpoint revoked\./i)).toBeNull()
+  }, { timeout: 10000 })
+}, 30000)
+
+test('Round 52 P2-2: delayed Setup exit teams reload does not overwrite a newer Settings sub-section URL', async () => {
+  window.history.replaceState({}, '', '/#/settings/billing')
+  let delayNextTeams = false
+  let resolveDelayedTeams = null
+  const { fetchMock: baseFetch } = makeFullAppFetch()
+  vi.stubGlobal('fetch', vi.fn(async (url, init = {}) => {
+    const u = String(url)
+    if (delayNextTeams && u.includes('/v1/organizations') && (!init.method || init.method === 'GET')) {
+      delayNextTeams = false
+      await new Promise((resolve) => { resolveDelayedTeams = resolve })
+    }
+    return baseFetch(url, init)
+  }))
+
+  render(<App />)
+  await waitFor(() => {
+    const billingTab = screen.getByRole('tab', { name: 'Billing & Usage' })
+    expect(billingTab.getAttribute('aria-selected')).toBe('true')
+  }, { timeout: 15000 })
+  expect(window.location.hash).toBe('#/settings/billing')
+
+  // Enter Setup, arm delayed /v1/teams, then exit Setup via "Open my dashboard →"
+  fireEvent.click(screen.getByRole('button', { name: 'Setup' }))
+  const exitBtn = await screen.findByRole('button', { name: /Open my dashboard/i }, { timeout: 10000 })
+  delayNextTeams = true
+  fireEvent.click(exitBtn)
+  await waitFor(() => expect(typeof resolveDelayedTeams).toBe('function'), { timeout: 10000 })
+
+  // Navigate to General & Policies while delayed Setup reload is still in flight
+  const generalTab = await screen.findByRole('tab', { name: 'General & Policies' }, { timeout: 10000 })
+  fireEvent.click(generalTab)
+  await waitFor(() => {
+    expect(screen.getByRole('tab', { name: 'General & Policies' }).getAttribute('aria-selected')).toBe('true')
+    expect(window.location.hash).toBe('#/settings/general')
+  }, { timeout: 10000 })
+
+  // Release delayed Setup reload -> URL MUST remain #/settings/general (never revert to #/settings/billing)!
+  resolveDelayedTeams()
+  await new Promise((r) => setTimeout(r, 80))
+  expect(screen.getByRole('tab', { name: 'General & Policies' }).getAttribute('aria-selected')).toBe('true')
+  expect(window.location.hash).toBe('#/settings/general')
+}, 30000)

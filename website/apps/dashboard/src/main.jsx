@@ -5873,6 +5873,16 @@ function claimIntentInFlight() {
   // the just-revealed key. Idempotent: the Round-8 pin guards on
   // orgIdRef.current, so a call when currentOrgId is already set never
   // re-fires the currentOrgId effect (no duplicated members/graphs loads);
+  const liveRouteRef = React.useRef(null)
+  liveRouteRef.current = {
+    tab,
+    accessSubTab,
+    settingsSection,
+    profileSection,
+    mapRoute,
+    welcomeMode,
+  }
+
   function currentRouteHash(tabOverride) {
     const targetTab = tabOverride || tab
     if (tabOverride && tabOverride !== tab) {
@@ -5893,6 +5903,12 @@ function claimIntentInFlight() {
 
   // the setTeams refresh + loadBackups re-fetch are harmless.
   async function finishWelcomeLoads(tabOverride) {
+    const startHash = typeof window !== 'undefined' ? window.location.hash : ''
+    const expectedNorm = tabOverride ? normalizeNavTarget(tabOverride) : null
+    const expectedTab = expectedNorm?.tab || tabOverride || tab
+    const expectedAccessSubTab = expectedNorm?.accessSubTab || accessSubTab
+    const expectedSettingsSection = expectedNorm?.settingsSection || settingsSection
+    const expectedProfileSection = expectedNorm?.profileSection || profileSection
     await loadTeams().catch(() => {})
     loadBackups('').catch(() => {})
     // #1906: the first-timer path never ran loadAll (keys+sessions) — the
@@ -5911,10 +5927,22 @@ function claimIntentInFlight() {
     refreshTeam('', undefined, teamRefreshSeqRef.current).catch(() => {})
     // #2528 / #17585: sync the URL hash to the canonical target route — exits
     // from welcome preserve active sub-sections (#/settings/billing,
-    // #/access/agents, #/map/sources) instead of truncating to #/<tab>.
+    // #/access/agents, #/map/sources) instead of truncating to #/<tab>, while
+    // never overwriting navigation that happened while loadTeams() was in flight.
+    const curRoute = liveRouteRef.current
+    const routeUnchanged = Boolean(
+      curRoute
+      && !curRoute.welcomeMode
+      && curRoute.tab === expectedTab
+      && curRoute.accessSubTab === expectedAccessSubTab
+      && curRoute.settingsSection === expectedSettingsSection
+      && curRoute.profileSection === expectedProfileSection,
+    )
     const tabToUse = tabOverride || tab
     const targetHash = currentRouteHash(tabOverride)
-    if (tabToUse === 'map' && parseMapHash(window.location.hash)) {
+    if (!routeUnchanged || (typeof window !== 'undefined' && window.location.hash !== startHash)) {
+      // User navigated or re-entered Setup while finishWelcomeLoads was in flight.
+    } else if (tabToUse === 'map' && parseMapHash(window.location.hash)) {
       // Preserve map deep-link route on post-setup exit.
     } else if (window.location.hash !== targetHash) {
       window.history.replaceState({ tab: tabToUse }, '', targetHash)
@@ -10461,48 +10489,32 @@ function claimIntentInFlight() {
       : baseAccessSubTabs
   )
 
-  // Reconcile persisted one-time Public API key when its backing endpoint is
-  // revoked (after having been observed active on the server) or loses its
-  // last published Space (e.g. deleted under Graphs & Spaces).
-  const observedIssuedActiveRef = React.useRef({})
+  // Reconcile persisted one-time Public API key only when its backing endpoint
+  // is explicitly revoked or loses all of its published Spaces (e.g. deleted
+  // under Graphs & Spaces). Transient omissions in a stale config snapshot
+  // never discard an unacknowledged one-time key.
   React.useEffect(() => {
     const orgId = permissionsOrgId
     if (!orgId) return
     const issued = publicApiKeysByOrg[orgId]
-    if (!issued) {
-      delete observedIssuedActiveRef.current[orgId]
-      return
-    }
+    if (!issued) return
     const cfg = permData.config
     if (!cfg || (cfg.org_id && cfg.org_id !== orgId)) return
     const cfgSpaces = Array.isArray(cfg.spaces) ? cfg.spaces : []
     const issuedScopes = Array.isArray(issued.allowed_scope_ids) ? issued.allowed_scope_ids : []
     const lostAllSpaces = issuedScopes.length > 0 && !issuedScopes.some((sid) => cfgSpaces.some((s) => s.scope_id === sid))
     if (lostAllSpaces) {
-      delete observedIssuedActiveRef.current[orgId]
       setPublicApiKeysByOrg((prev) => withIssuedKey(prev, orgId, null))
       permData.clearEndpointFeedback?.('create')
       return
     }
-    const issuedIdentity = `${issued.key_id || ''}:${issued.slug || ''}`
     const serverSnap = permData.serverEndpointsSnapshot
     if (serverSnap && !permData.loading && !permData.mutating && !permData.error) {
       const explicitlyRevoked = Boolean(
         (issued.key_id && serverSnap.revokedKeyIds?.has(issued.key_id))
         || (!issued.key_id && issued.slug && serverSnap.revokedSlugs?.has(issued.slug)),
       )
-      const presentOnServer = Boolean(
-        (issued.key_id && serverSnap.keyIds.has(issued.key_id))
-        || (!issued.key_id && issued.slug && serverSnap.slugs.has(issued.slug)),
-      )
       if (explicitlyRevoked) {
-        delete observedIssuedActiveRef.current[orgId]
-        setPublicApiKeysByOrg((prev) => withIssuedKey(prev, orgId, null))
-        permData.clearEndpointFeedback?.('create')
-      } else if (presentOnServer) {
-        observedIssuedActiveRef.current[orgId] = issuedIdentity
-      } else if (observedIssuedActiveRef.current[orgId] === issuedIdentity) {
-        delete observedIssuedActiveRef.current[orgId]
         setPublicApiKeysByOrg((prev) => withIssuedKey(prev, orgId, null))
         permData.clearEndpointFeedback?.('create')
       }
