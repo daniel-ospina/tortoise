@@ -4424,14 +4424,17 @@ def test_rejected_abandonment_cannot_overwrite_successful_retry(client, monkeypa
 
     async def wait_after_write_starts(task, timeout, **kwargs):
         await _wait_event(entered)
+        assert timeout == 10
         return await wait(task, timeout, **kwargs)
 
     async def refuse():
         async with httpx.AsyncClient(
             transport=httpx.ASGITransport(app=ha.app), base_url="http://test"
         ) as ac:
+            started = time.monotonic()
             response = await ac.post("/v1/sessions", json=payload)
             assert response.status_code == 504
+            assert time.monotonic() - started >= 9.99
             assert response.json()["stage"] == "capture_write"
             assert entered.is_set() and _key_held(sid)
             release_write.set()
