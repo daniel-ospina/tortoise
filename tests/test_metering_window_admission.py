@@ -83,7 +83,7 @@ from tests._http_fixtures import patched_tortoise_sdk
 from tests.fake_control_plane import FakeControlPlane
 from tests.test_metering_period_window import _anchor, reg_org  # noqa: F401
 
-#: The ten swallow sites → the lane token each must report. The inventory is
+#: The declared swallow sites → the lane token each must report. The inventory is
 #: asserted against source in
 #: ``test_the_declared_swallow_sites_are_the_declared_lanes``.
 SITE_LANES: dict[str, str] = {
@@ -127,6 +127,10 @@ SITE_LANES: dict[str, str] = {
     # attribute it. Declared here because the route landed without it, which left
     # `main` red in this arm (#15164's residue).
     "ingest_write_op": "tortoise/hosted_api.py",
+    # The document upload meters the committed write and separately reports
+    # failures of the surrounding accounting and audit work.
+    "document_ingest_op": "tortoise/hosted_api.py",
+    "document_ingest_metering": "tortoise/hosted_api.py",
 }
 
 _SUPABASE_URL = "https://n3981.test.supabase.co"
@@ -640,8 +644,8 @@ def test_the_declared_swallow_sites_are_the_declared_lanes():
     above it and cannot fail). The scan covers every lane token passed through
     the two lane-carrying helpers — ``_alert_unmetered("<lane>", ...)`` and
     ``report_unmetered_increment(lane="<lane>", ...)``; the (file, lane) pairs
-    actually emitted must equal the declared set (ten since #15164 added the
-    REST ingest route's site; nine since #14219 added the batch lane). A site
+    actually emitted must equal the declared set (including the REST ingest and
+    document upload lanes). A site
     routed through
     either helper, a renamed token, or a deleted alert turns this RED.
 
@@ -653,7 +657,7 @@ def test_the_declared_swallow_sites_are_the_declared_lanes():
     opposite of the intent.)
 
     (A silent swallow reusing an EXISTING lane token is not detectable by this
-    fence; it is caught by review, and the ten lanes above are the declared
+    fence; it is caught by review, and the lanes above are the declared
     surface.)
     """
     root = Path(__file__).resolve().parents[1]

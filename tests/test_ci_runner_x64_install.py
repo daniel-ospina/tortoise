@@ -4387,21 +4387,21 @@ _WALL_CLOCK_CITATION_ANCHORS: tuple[tuple[str, tuple[str, ...]], ...] = (
     # the new base — so the doc's own prose (`.[test,postgres]`, `install-cpu-torch`
     # + `.[test,embeddings]`) still names what it points at and is not reworded with
     # the flag.
-    ("python-ci.yml:4895",
+    ("python-ci.yml:4898",
      ("pip install -c .github/ci-constraints.txt -e '.[test,postgres]'",)),
-    ("python-ci.yml:2969-2976",
+    ("python-ci.yml:2972-2979",
      ("install-cpu-torch",
       "pip install -c .github/ci-constraints.txt -e '.[test,embeddings]'")),
-    ("python-ci.yml:4885-4887", ("path: ~/.cache/pip", "key: pip-${{ runner.os }}-", "restore-keys:")),
-    ("python-ci.yml:3256", ("cache: pip",)),
+    ("python-ci.yml:4888-4890", ("path: ~/.cache/pip", "key: pip-${{ runner.os }}-", "restore-keys:")),
+    ("python-ci.yml:3259", ("cache: pip",)),
     # #11273 review (P1): the three citations that PR's correction ADDED. A citation outside this
     # register is an unchecked claim — the doc's arms only ever resolved the registered ones — so
     # adding it here is what puts a new citation under the pin instead of beside it. Each span is
     # anchored on `path:` as well as `uses:`, so a bare `uses: actions/cache@v4` line (there are
     # several in this workflow) cannot satisfy it from the wrong step.
-    ("python-ci.yml:2961-2965", ("actions/cache/restore@v4", "path: ~/.cache/pip")),
-    ("python-ci.yml:3007-3009", ("actions/cache@v4", "path: ~/.cache/huggingface")),
-    ("python-ci.yml:3580-3582", ("actions/cache@v4", "path: ~/.cache/huggingface")),
+    ("python-ci.yml:2964-2968", ("actions/cache/restore@v4", "path: ~/.cache/pip")),
+    ("python-ci.yml:3010-3012", ("actions/cache@v4", "path: ~/.cache/huggingface")),
+    ("python-ci.yml:3583-3585", ("actions/cache@v4", "path: ~/.cache/huggingface")),
 )
 
 #: The citation shape the completeness arm below reads — a line number or a line RANGE.
