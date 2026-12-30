@@ -1728,8 +1728,17 @@ def test_the_derived_pair_moves_with_the_measurements():
                        / "measurements.jsonl")
     receipts = (_REPO_ROOT / "tests" / "eval" / "write_path" / "receipts"
                 / "7947-arms-2026-10-18")
-    plain = m.decompose(rows, receipts=receipts)["source_transcript"]
-    bumped_rows = copy.deepcopy(rows)
+    # Lift the synthetic corpus above the current static S2 prompt size so
+    # `max(0.0, pc2 - s2_sys - clause)` operates in its strictly linear region
+    # (the metamorphic delta still kills any hardcoded literal).
+    base_lift = 6000.0
+    base_rows = copy.deepcopy(rows)
+    for row in base_rows:
+        s2 = (row.get("stages") or {}).get("s2")
+        if s2 and s2.get("calls"):
+            s2["prompt_tokens"] += int(base_lift * s2["calls"])
+    plain = m.decompose(base_rows, receipts=receipts)["source_transcript"]
+    bumped_rows = copy.deepcopy(base_rows)
     for row in bumped_rows:
         s2 = (row.get("stages") or {}).get("s2")
         if s2 and s2.get("calls"):
@@ -1737,6 +1746,7 @@ def test_the_derived_pair_moves_with_the_measurements():
             s2["prompt_tokens"] += int(delta * s2["calls"])
     bumped = m.decompose(bumped_rows, receipts=receipts)["source_transcript"]
     for field in ("story_with_the_tail", "story_after_the_subtraction"):
+        assert plain[field] > 0.0, plain
         assert bumped[field] - plain[field] == pytest.approx(delta, abs=0.11), (
             f"`source_transcript.{field}` did not move with the corpus: "
             f"{plain[field]} -> {bumped[field]} for a {delta:+.1f}/call bump. "
