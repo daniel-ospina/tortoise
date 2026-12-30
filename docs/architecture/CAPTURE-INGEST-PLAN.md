@@ -299,6 +299,22 @@ already makes for a cancelled request, extended to a queued one.
 
 ---
 
+### Incremental extraction and replay (#16215)
+
+The v2 capture paths keep the full turn window for storage and stale-turn cleanup.
+Extraction receives a separate positional copy. Completed occurrences are blank
+so that quotes still address the original turn indices. Up to three preceding
+turns supply redacted context only. A changed message is evidence, and does
+not by itself establish a correction.
+
+A session lease serializes the shared turn slots. Progress is scoped by graph,
+session, branch and extractor version. The record deployment uses the private
+Postgres `extraction_checkpoints` table. Embedded capture keeps a SQLite sidecar
+beside its database. Successful S1 chunks and S2 mappings survive a failed gap
+review. A complete proposal can resume graph integration after a failed write.
+Only successful integration advances the completed window. M2 retains its
+existing replay rule because its claim IDs cannot safely converge on retry.
+
 ## 5. Falsifiers — what would show this plan wrong
 
 1. **A burst of N > `_CAPTURE_MAX_IN_FLIGHT` is refused** → the refusal was not removed. (Test: the burst

@@ -35,9 +35,7 @@ them; claims carry the `file:line` that refutes them if wrong.
 Produced by `uv run python tools/graphevent_home.py readers` (`readers.json` beside this file).
 **16 rows — one per censused statement SITE —** in `tortoise/` read or maintain the `:GraphEvent`
 label — including the three `ensure_event_schema` DDL statements, because a re-home has to recreate the
-schema they describe, and the two whole-graph scans in the restore path, which carry the label without
-naming it (that scan's text occurs four times in `hosted_backup.py`; the two rows pin the exact count in
-`occurrences`, which covers the live read in `_restore_into_temp_verify_swap`).
+schema they describe, and two label-agnostic restore queries that include GraphEvent nodes.
 
 | # | reader | `file:line` (this head) | what it needs | class |
 |---|---|---|---|---|
@@ -54,20 +52,14 @@ naming it (that scan's text occurs four times in `hosted_backup.py`; the two row
 | 11 | `reestablish_watermark` (the POST-wipe re-establishment; the pre-wipe capture reads `:GraphEventMeta`) | `event_store.py:645` | aggregate `max, min` | maintenance |
 | 12 | `_refresh_first_seq` | `event_store.py:1266` | aggregate `min` inside an RMW on the **sibling** label | maintenance |
 | 13 | `webhook_delivery._events_head` | `webhook_delivery.py:1068` | aggregate `max` | maintenance |
-| 14 | `_restore_event_meta` | `hosted_backup.py:892` | aggregate `max, min` | maintenance |
-| 15 | whole-graph scan (restore's dirty-target pre-check) | `hosted_backup.py:1382` | a label-agnostic read of the target graph | maintenance |
-| 16 | whole-graph scan (restore's node-count verification) | `hosted_backup.py:1583` | a label-agnostic read of the graph | maintenance |
+| 14 | `_restore_event_meta` | `hosted_backup._restore_event_meta` | aggregate `max, min` | maintenance |
+| 15 | dirty-target pre-check | `hosted_backup.restore_graph` | a label-agnostic read of the target graph | maintenance |
+| 16 | restored and live node counts | `hosted_backup._data_node_count` | aggregate count of content nodes | maintenance |
 
-⚠️ **Rows 15–16 are re-derived by CONTENT here, not by shifting the census's addresses.** As merged,
-`#13083` cited `:1182`/`:1383` for them; that row has since been re-cut to this head's
-`:1382`/`:1583`, which is where these rows point. The addresses are MEASURED at this head, not
-shifted: `hosted_backup.py`'s drift above them accumulates in **four offset steps** — the two `+2`
-import lines land after the pin's `:58` and `:59`, then `+60` after `:1035` (`@@ -1035,0 +1038,60 @@`),
-`+89` after `:1175` (`@@ -1175,0 +1238,89 @@`), and `+49` from `#14596` (three hunks between `:1044`
-and `:1122`, all inside `_require_served_restore_labels`/`_restore_retires_vector`) — i.e.
-cumulative `+2` / `+62` / `+151` / `+200`. The flat `+134` an earlier draft applied lands at
-`:1316`/`:1517`, which are NOT the statements — the pair has to be re-read at the head it is quoted
-at, not derived from a delta.
+The pre-check inspects labels and properties to reject a graph containing existing content.
+After rebuilding, `restore_graph` verifies the node count with a server-side aggregate.
+`_restore_into_temp_verify_swap` uses the same query to check the live graph before replacement.
+Both counts fit in one result row even when the graph exceeds the server's result limit.
 
 **Verdict: `record_only`-shaped.** Not one reader needs a graph capability — no traversal, no adjacency
 walk, no fulltext query, no EP walk, no vector query. Every one is a key lookup, an ordered range scan,
@@ -84,17 +76,9 @@ home. A re-home must re-point it too.
 * `tests/test_13094_graphevent_home.py::test_every_declared_reader_still_names_its_statement_in_the_tree`
   — every row's statements must still resolve **in its file** (content-matched, whitespace-collapsed, so
   a re-indent is not a false red while a reword is a real one), and `min_occurrences` is asserted where
-  one file holds the same statement twice. ⛔ **Where that is a proof and where it is not**: the
-  `event_store.py` dedupe pair is the ONLY two occurrences of its text in that file, so deleting one reds
-  the census; the two `hosted_backup.py` restore-side scans share their text with four occurrences in
-  that file (one more live read at `:3683`, plus a docstring mention at `:3522`), so those rows pin the
-  EXACT count — deleting any of the four reds (`occurrences`), which a `min_occurrences` floor did not
-  do: measured, deleting BOTH censused sites left 2 and stayed green. What the pin still cannot do is
-  say WHICH occurrence a row addresses — the `line` is that address and nothing grades it. ⚠️ Both of
-  those rows are in `restore_graph`; **the export side is not censused at all** — the paged dump's node
-  statement is `_DUMP_NODE_PAGE_QUERY` (`hosted_backup.py:454`) and the export endpoint's own
-  whole-graph scan is `hosted_api._export_graph_snapshot` (its `:GraphEvent` branch and its
-  `events.append(d)`), and no row carries either (`#14204`).
+  one file holds the same statement twice. The restore rows check the executable pre-check
+  separately from its docstring and identify both callers of the shared count query.
+  The paged dump and the export endpoint remain outside this census (#14204).
 * `…::test_the_census_covers_the_labels_schema_as_well_as_its_readers` — the three DDL rows exist and are
   `maintenance`; an earlier cut of this census omitted them, which is how a re-home ships a store with no
   indexes.
@@ -427,11 +411,10 @@ remaining scope** (its comment 7065026251), in the order the constraints force:
    delete a row unless the census proves coverage in the same process (the `#13610`/`#13796` pattern
    already used for vectors: a gate that is **measured, never asserted**).
 4. **Re-point the four maintenance readers** that reach the label directly rather than through
-   `read_after`: `_events_head` (`webhook_delivery.py:1068`), `_restore_event_meta`
-   (`hosted_backup.py:892`), and the two restore-side scans (`:1382`/`:1583`). ⚠️ Neither is an
-   export scan — both are in `restore_graph`, and the export side is NOT censused at all
-   (`hosted_backup._DUMP_NODE_PAGE_QUERY` and `hosted_api._export_graph_snapshot`, #14204), so a re-point driven by this census
-   alone would leave the export endpoint reading the old home.
+   `read_after`. These are `webhook_delivery._events_head`, `hosted_backup._restore_event_meta`,
+   the dirty-target scan in `restore_graph` and the shared `_data_node_count` aggregate.
+   Account separately for `hosted_backup._DUMP_NODE_PAGE_QUERY` and
+   `hosted_api._export_graph_snapshot`, which are outside this census (#14204).
 5. **Prove it on a scratch tenant** with the `superset` verb before and after, and only then strip.
 6. **Falsifiers, stated up front:** (a) with the record short of the graph, the cutover REFUSES and
    names both counts; (b) a payload-only emit after the cutover still reaches `poll_events` (the

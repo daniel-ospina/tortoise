@@ -14796,8 +14796,8 @@ def test_the_opt_in_reaches_every_matrix_emitter_in_the_changes_job():
     with no event qualification — and the failure mode is the worst kind: the
     run looks exactly as if nobody had set the variable.
 
-    The env is asserted through `_effective_step_env` (job + step, merged per
-    step) and additionally, at STEP scope alone, by
+    The env is asserted through `_effective_step_env` (workflow, job and step)
+    and additionally, at STEP scope alone, by
     `test_the_changes_job_carries_no_job_scope_env` —
     job scope is barred by that same test; the emitter set is DISCOVERED from
     the run commands rather than named, so a THIRD emitter added later cannot
@@ -17280,10 +17280,10 @@ def _load_python_ci() -> dict:
     return yaml.safe_load(wf_path.read_text())
 
 
-def _effective_step_env(wf: dict, job_id: str, step: dict) -> dict:
+def _effective_step_env(wf: dict, job_id: str, step: dict, carried: dict | None = None) -> dict:
     """The env a STEP actually sees, as GitHub Actions composes it.
 
-    Workflow -> `jobs.<id>.env` -> `jobs.<id>.steps[*].env`, each scope
+    Workflow -> `jobs.<id>.env` -> carried GITHUB_ENV -> `jobs.<id>.steps[*].env`, each scope
     overriding the one above (`docs.github.com` -> "Store information in
     variables": "The scope of a custom variable set by this method is limited to
     the element in which it is defined"). A test that reads only
@@ -17291,9 +17291,11 @@ def _effective_step_env(wf: dict, job_id: str, step: dict) -> dict:
     WHERE the variable is written instead of THAT it reaches the step, which is
     how #10186 shipped a lever wired to one of two emitters.
     """
-    merged = {k: str(v) for k, v in (wf["jobs"][job_id].get("env") or {}).items()}
-    merged.update({k: str(v) for k, v in (step.get("env") or {}).items()})
-    return merged
+    return {
+        key: str(value)
+        for scope in (wf, wf["jobs"][job_id], {"env": carried}, step)
+        for key, value in (scope.get("env") or {}).items()
+    }
 
 
 def test_expect_uri_gated_iff_uri():
@@ -18778,6 +18780,517 @@ def _cross_family_restore_keys(step: dict) -> list:
     own_root = own[0]
     return [rk for rk in roots["restore-keys"]
             if rk and not (rk == own_root or rk.startswith(own_root))]
+
+
+def _github_env_updates(path: Path) -> dict[str, str]:
+    updates = {}
+    lines = iter(path.read_text().splitlines())
+    for line in lines:
+        if not line:
+            continue
+        key, sep, value = line.partition("=")
+        if "<<" in key:
+            key, delimiter = line.split("<<", 1)
+            assert delimiter
+            body = []
+            for part in lines:
+                if part == delimiter:
+                    break
+                body.append(part)
+            else:
+                pytest.fail(f"Unterminated GITHUB_ENV value for {key}")
+            value = "\n".join(body)
+        else:
+            assert sep, line
+        assert key and key != "PATH", line
+        updates[key] = value
+    return updates
+
+
+def _assert_missing_uv_trace(lines: list[str]) -> None:
+    assert (lines and lines[0] == "__XTRACE__ : __XTRACE_START__"
+            and "__XTRACE__ : __XTRACE_END__" in lines), "Incomplete trace"
+    # Child interpreters can run untraced commands. Reject them regardless of payload.
+    forbidden = {"uv", "sh", "bash", "dash", "zsh", "ksh", "eval", "python",
+                 "python3", "perl", "ruby", "node"}
+    for line in lines[1:]:
+        args = shlex.split(re.sub(r"^_+XTRACE__ ", "", line))
+        while args and (re.match(r"^\w+=", args[0]) or args[0] in {"builtin", "exec", "command"}):
+            wrapper = args.pop(0)
+            if wrapper == "command" and args and args[0] in {"-v", "-V", "-pv", "-vp", "-pV", "-Vp"}:
+                args = []
+                break
+            while wrapper in {"command", "exec"} and args and args[0].startswith("-"):
+                args.pop(0)
+        if not args:
+            continue
+        if Path(args[0]).name == "env":
+            # Include split-string invocations such as env -S 'uv cache prune'.
+            assert not any(Path(word).name in forbidden for arg in args[1:]
+                           for word in shlex.split(arg.removeprefix("--split-string=").removeprefix("-S"))), (
+                f"Missing uv: {line}"
+            )
+        assert Path(args[0]).name not in forbidden, f"Missing uv: {line}"
+
+
+def _cache_step_enabled(condition, event_name: str) -> bool:
+    if condition is None or isinstance(condition, bool):
+        return condition is not False
+    condition = str(condition).strip()
+    if condition.startswith("${{") and condition.endswith("}}"):
+        condition = condition[3:-2].strip()
+    if condition in {"", "true", "success()", "always()", "!cancelled()", "always() && !cancelled()"}:
+        return True
+    if condition == "false":
+        return False
+    event = re.fullmatch(r"github\.event_name\s*==\s*'(push|pull_request)'", condition)
+    assert event, f"Unsupported condition: {condition}"
+    return event[1] == event_name
+
+
+def _check_fast_shard_cache(wf: dict, tmp_path: Path) -> None:
+    for event_name in ("push", "pull_request"):
+        _run_fast_shard_cache(wf, tmp_path / event_name, event_name)
+
+
+def _run_fast_shard_cache(wf: dict, tmp_path: Path, event_name: str) -> None:
+    """Run the cache steps and their consumers with a non-installing toolchain."""
+    stub_bin = tmp_path / "bin"
+    stub_bin.mkdir(parents=True)
+    scripts = tmp_path / ".github" / "scripts"
+    scripts.mkdir(parents=True)
+    for name in ("pip-wedge.sh", "fix-python-runpath.py", "pytest-attribution.sh"):
+        (scripts / name).touch()
+    for name in ("pip", "rm", "du"):
+        (stub_bin / name).symlink_to("/bin/true")
+
+    # Keep provenance outside the environment: env -i and exec -c can clear it.
+    log = tmp_path / "uv.jsonl"
+    log.touch()
+    step_info = tmp_path / "step.json"
+    uv = stub_bin / "uv"
+    uv.write_text(f"""#!{sys.executable} -IS
+import json, os, sys
+with open({str(step_info)!r}) as step:
+    call = json.load(step)
+call.update(argv=sys.argv[1:], cwd=os.getcwd())
+for key in ("UV_CACHE_DIR", "XDG_CACHE_HOME", "UV_CONFIG_FILE", "UV_NO_CACHE",
+            "UV_LOCK_TIMEOUT", "HOME", "UV_WORKING_DIR", "UV_PROJECT", "UV_NO_CONFIG",
+            "XDG_CONFIG_HOME", "XDG_CONFIG_DIRS"):
+    call[key] = os.environ.get(key)
+with open({str(log)!r}, "a") as calls:
+    print(json.dumps(call), file=calls)
+""")
+    uv.chmod(0o755)
+    # Observe actual collection and test starts, including behind timeout and stdbuf.
+    python = stub_bin / "python"
+    python.write_text(
+        '#!/bin/sh\n'
+        'case "${0##*/} $1 $2" in\n'
+        '  python*" tools/skip-guard.py --emit-manifest") : > collected ;;\n'
+        '  "pytest "*|python*" -m pytest") : > tested ;;\n'
+        'esac\n'
+    )
+    python.chmod(0o755)
+    for name in ("python3", "pytest"):
+        (stub_bin / name).symlink_to(python)
+
+    # Bash handles a missing command itself, but env reports it via exit 127.
+    missing = tmp_path / "missing"
+    env = stub_bin / "env"
+    env.write_text(
+        '#!/bin/sh\n/usr/bin/env "$@"\nstatus=$?\n'
+        f'if [ "$status" -eq 127 ]; then : > {shlex.quote(str(missing))}; fi\n'
+        'exit "$status"\n'
+    )
+    env.chmod(0o755)
+
+    job = wf["jobs"]["test"]
+    expressions = {
+        "matrix.files": "test_smoke", "matrix.half": "a", "matrix.watchdog_minutes": "5",
+        "github.event_name": event_name, "github.workspace": str(tmp_path),
+        "steps.pip-cache.outputs.cache-hit": "false", "steps.uv-cache.outputs.cache-hit": "false",
+        "needs.changes.outputs.full": "false",
+    }
+
+    def run_step(index: int, step: dict, carried: dict, *, tracing=False) -> dict:
+        if not _cache_step_enabled(step.get("if"), event_name):
+            return {}
+
+        def setting(key):
+            return (step.get(key) or job.get("defaults", {}).get("run", {}).get(key)
+                    or wf.get("defaults", {}).get("run", {}).get(key))
+
+        shell = setting("shell")
+        assert shell in (None, "bash"), f"Unsupported shell: {shell}"
+        flags = ["--noprofile", "--norc", "-eo", "pipefail"] if shell else ["-e"]
+        wd = Path(setting("working-directory") or ".")
+        step_cwd = (tmp_path / wd).resolve()
+        assert not wd.is_absolute() and step_cwd.is_relative_to(tmp_path), wd
+        step_cwd.mkdir(parents=True, exist_ok=True)
+        effective = _effective_step_env(wf, "test", step, carried)
+        assert "PATH" not in effective, "Unsupported PATH override"
+
+        def expand(match):
+            key = match[1].strip()
+            if re.fullmatch(r"env\.\w+", key):
+                return effective.get(key[4:], "")
+            assert key in expressions, f"Unsupported expression: {key}"
+            return expressions[key]
+
+        effective = {key: re.sub(r"\$\{\{(.*?)\}\}", expand, value, flags=re.S)
+                     for key, value in effective.items()}
+        step_info.write_text(json.dumps({"step_idx": index, "step_name": step.get("name")}))
+        script = re.sub(r"\$\{\{(.*?)\}\}", expand, step["run"], flags=re.S)
+        script = re.sub(r"""(?<![^\s'"])[^\s"'=]*/uv(?=['"]?\s+['"]?(?:sync|cache|-))""", "uv", script)
+        script = re.sub(r"""(?<![^\s'"])[^\s"'=]*/env(?=['"]?\s)""", "env", script)
+        # Never launch a host pytest. Route the project's explicit entry points
+        # through the same recording stubs as bare commands.
+        def pytest_stub(match):
+            path = Path(match[0])
+            assert path.parent == Path(".venv/bin"), f"Unsupported pytest path: {path}"
+            return str(stub_bin / path.name)
+
+        script = re.sub(
+            r"""(?<![^\s'"])[^\s'"]*/(?:pytest|python3?(?=['"]?\s+-m\s+pytest\b))(?=['"]?(?:\s|$))""",
+            pytest_stub, script,
+        )
+        prelude = (
+            'date() { echo 0; }\n'
+            'awk() { :; }\n'
+            'sleep() { exit 0; }\n'
+            'command() { case "$1" in -p) shift ;; -pv|-vp|-pV|-Vp) set -- "${1/p/}" "${@:2}" ;; esac; '
+            'builtin command "$@"; }\n'
+            f'command_not_found_handle() {{ : > {shlex.quote(str(missing))}; return 127; }}\n'
+        )
+        env_file = tmp_path / f"env-{index}"
+        path_file = tmp_path / f"path-{index}"
+        env_file.write_text("")
+        path_file.write_text("")
+        environment = {
+            "HOME": str(tmp_path), "RUNNER_TEMP": str(tmp_path),
+            "GITHUB_OUTPUT": str(tmp_path / "output"),
+            **effective,
+            "GITHUB_ENV": str(env_file), "GITHUB_PATH": str(path_file),
+            "PATH": str(stub_bin) if tracing else f"{stub_bin}:/usr/bin:/bin",
+        }
+        with tempfile.TemporaryFile(mode="w+") as trace:
+            if tracing:
+                prelude += f"exec 9>&{trace.fileno()}\nBASH_XTRACEFD=9\nPS4='__XTRACE__ '\nset -x\n"
+                script = f": __XTRACE_START__\n{script}\nstatus=$?\n: __XTRACE_END__\nexit \"$status\""
+            result = subprocess.run(
+                ["/bin/bash", *flags, "-c", prelude + script],
+                cwd=step_cwd, capture_output=True, text=True, timeout=10,
+                env=environment, pass_fds=(trace.fileno(),) if tracing else (),
+            )
+            assert result.returncode == 0, (index, step.get("name"), result.returncode, result.stderr)
+            if tracing:
+                trace.seek(0)
+                _assert_missing_uv_trace(trace.read().splitlines())
+        assert not path_file.read_text(), "Unsupported GITHUB_PATH write"
+        return _github_env_updates(env_file)
+
+    steps = job["steps"]
+    starts = {}
+    carried_env = {}
+    before = {}
+    for index, step in enumerate(steps):
+        script = step.get("run", "")
+        if (any(token in script for token in ("uv", "--emit-manifest", "GITHUB_ENV", "GITHUB_PATH"))
+                or re.search(r"""(?:^|[\s/'"])pytest(?=['"]?(?:\s|$))""", script)):
+            before[index] = carried_env.copy()
+            carried_env.update(run_step(index, step, carried_env))
+            for marker in ("collected", "tested"):
+                if (tmp_path / marker).exists():
+                    starts.setdefault(marker, index)
+    calls = [json.loads(line) for line in log.read_text().splitlines()]
+    prune_idx = _assert_fast_shard_cache(calls, starts)
+    uv.unlink()
+    missing.unlink(missing_ok=True)
+    run_step(prune_idx, steps[prune_idx], before[prune_idx], tracing=True)
+    assert not missing.exists(), "Missing uv must be skipped without attempting to invoke it"
+
+
+def _uv_subcommand(args: list[str]) -> list[str]:
+    """Skip global options and their values before the uv subcommand."""
+    options = iter(enumerate(args))
+    for index, arg in options:
+        if not arg.startswith("-"):
+            return args[index:]
+        if arg in {"--cache-dir", "--color", "--allow-insecure-host",
+                   "--directory", "--project", "--config-file"}:
+            next(options, None)
+    return []
+
+
+def _assert_frozen_uv_sync(args: list[str]) -> dict[str, str]:
+    """Validate an install and return CLI overrides for uv's config discovery."""
+    blocked = {
+        "--cache-dir", "--no-cache", "--dry-run", "--help", "--version", "--check", "--no-sync",
+        "--config-file", "--no-config",
+    }
+    takes_value = {
+        "--color", "--allow-insecure-host", "--extra", "--no-extra",
+        "--group", "--no-group", "--only-group", "--package", "--script", "--python-platform",
+        "--index", "--default-index", "--index-url", "--extra-index-url", "--find-links",
+        "--index-strategy", "--keyring-provider", "--upgrade-package", "--upgrade-group",
+        "--resolution", "--prerelease", "--prerelease-package", "--fork-strategy", "--exclude-newer",
+        "--exclude-newer-package", "--reinstall-package", "--link-mode", "--config-setting",
+        "--config-settings-package", "--no-build-isolation-package", "--no-build-package",
+        "--no-binary-package", "--refresh-package", "--python", "--no-sources-package",
+        "--output-format", "--no-editable-package", "--no-install-package",
+    }
+    options = iter(args)
+    overrides = {}
+    frozen = False
+    for arg in options:
+        if arg == "--":
+            break
+        if arg.startswith("--"):
+            option, sep, value = arg.partition("=")
+            assert option not in blocked, f"Invalid uv sync option: {arg}"
+            if option in ("--directory", "--project"):
+                key = "UV_WORKING_DIR" if option == "--directory" else "UV_PROJECT"
+                overrides[key] = value if sep else next(options, "")
+                assert overrides[key], f"Missing value for {option}"
+            elif arg in takes_value:
+                next(options, None)
+            elif arg == "--frozen":
+                frozen = True
+        elif arg.startswith("-"):
+            for i, flag in enumerate(arg[1:], 1):
+                assert flag not in "nhV", f"Invalid uv sync option: -{flag}"
+                # These options consume the rest of the bundle or the next word.
+                if flag in "ifPCp":
+                    if i == len(arg) - 1:
+                        next(options, None)
+                    break
+    assert frozen, f"Missing --frozen in uv {args}"
+    return overrides
+
+
+def _assert_fast_shard_cache(calls: list[dict], starts: dict[str, int]) -> int:
+    syncs = [c for c in calls if _uv_subcommand(c["argv"])[:1] == ["sync"]]
+    prunes = [c for c in calls if _uv_subcommand(c["argv"])[:2] == ["cache", "prune"]]
+    assert len(prunes) == 1, f"Expected one prune, got {prunes}"
+    prune = prunes[0]
+    assert syncs and starts.keys() == {"collected", "tested"}, "Expected a sync, manifest collection and pytest"
+    assert all(c["step_idx"] < prune["step_idx"] for c in syncs), "Prune after every sync"
+    assert prune["step_idx"] < min(starts.values()), "Prune before collection and pytest"
+    assert prune["argv"] == ["cache", "prune"] and prune["UV_LOCK_TIMEOUT"] == "10", prune
+
+    def cache_inputs(call: dict, *, explicit_cache: bool) -> tuple:
+        false_values = {"0", "false", "f", "no", "n", "off"}
+        disabled = call["UV_NO_CACHE"]
+        assert disabled is None or disabled.lower() in false_values, call
+        # uv changes directory before resolving relative paths. Without an
+        # explicit config, it also searches from the selected project root.
+        cwd = Path(call["cwd"]) / (call["UV_WORKING_DIR"] or ".")
+
+        def xdg_home(key: str, default: str) -> Path:
+            import pwd
+
+            value = call[key]
+            if value and os.path.isabs(value):
+                return Path(value)
+            # env -i removes HOME. uv then uses the account's home, not cwd.
+            home = call["HOME"] or pwd.getpwuid(os.getuid()).pw_dir
+            return cwd / home / default
+
+        cache_dir = call["UV_CACHE_DIR"]
+        cache = cwd / cache_dir if cache_dir else xdg_home("XDG_CACHE_HOME", ".cache") / "uv"
+        no_config = (call["UV_NO_CONFIG"] or "0").lower() not in false_values
+        if config := call["UV_CONFIG_FILE"]:
+            return cache, no_config, cwd / config
+        if no_config:
+            return cache, no_config
+        project = cwd / (call["UV_PROJECT"] or ".")
+        # UV_CACHE_DIR wins over cache-dir in user and system uv.toml files.
+        # Otherwise even identical XDG cache roots can hide different configs.
+        if explicit_cache:
+            return cache, no_config, project
+        user = xdg_home("XDG_CONFIG_HOME", ".config")
+        system = tuple(cwd / path for path in (call["XDG_CONFIG_DIRS"] or "/etc/xdg").split(":"))
+        return cache, no_config, project, user, system
+
+    for sync in syncs:
+        overrides = _assert_frozen_uv_sync(sync["argv"])
+        explicit = bool(sync["UV_CACHE_DIR"] and prune["UV_CACHE_DIR"])
+        expected = cache_inputs(prune, explicit_cache=explicit)
+        assert cache_inputs(sync | overrides, explicit_cache=explicit) == expected, (
+            f"Cache or config mismatch in {sync}"
+        )
+    return prune["step_idx"]
+
+
+def test_fast_shards_reclaim_uv_cache_before_pytest(tmp_path):
+    """#17695: a post-suite prune leaves tmp_path competing with stale wheels."""
+    _check_fast_shard_cache(_load_python_ci(), tmp_path)
+
+
+@pytest.mark.parametrize("command", [
+    "pytest", ".venv/bin/pytest", "./.venv/bin/pytest",
+    ".venv/bin/python -m pytest", ".venv/bin/python3 -m pytest",
+    "/usr/local/bin/pytest",
+])
+def test_fast_shard_rejects_early_pr_pytest(tmp_path, command):
+    wf = _load_python_ci()
+    steps = wf["jobs"]["test"]["steps"]
+    prune = next(i for i, step in enumerate(steps) if "uv cache prune" in step.get("run", ""))
+    steps.insert(prune, {
+        "if": "${{ github.event_name == 'pull_request' }}",
+        "run": f"{command} tests/test_ci_selection.py",
+    })
+    error = "Unsupported pytest path" if command.startswith("/") else "Prune before collection and pytest"
+    with pytest.raises(AssertionError, match=error):
+        _check_fast_shard_cache(wf, tmp_path)
+
+
+@pytest.mark.parametrize(("mutation", "error"), [
+    ("path", "PATH override"),
+    ("shell", "Unsupported shell"),
+    ("skip-install", "Expected a sync"),
+    ("expression", "Unsupported expression"),
+    ("pipefail", "prune"),
+    ("cwd", "Cache or config mismatch"),
+    ("UV_CACHE_DIR=/b", "Cache or config mismatch"),
+    ("UV_CONFIG_FILE=./other.toml", "Cache or config mismatch"),
+    ("/usr/bin/env uv cache prune", "Missing uv"),
+    ("/bin/sh -c 'uv cache prune'", "Missing uv"),
+    ("/bin/bash -c 'uv cache prune'", "Missing uv"),
+    ("env -S 'uv cache prune'", "Missing uv"),
+    ("conditional-cache", "Cache or config mismatch"),
+    ("push-cache", "Cache or config mismatch"),
+    ("pr-cache", "Cache or config mismatch"),
+    ("unknown-condition", "Unsupported condition"),
+    ("false-condition", None),
+    ("push-prune", "Expected one prune"),
+    ("env-root", "Cache or config mismatch"),
+    ("unknown-env", "Unsupported expression"),
+    ("/bin/sh -c 'echo attempt; uv cache prune'", "Missing uv"),
+    ("python3 -c 'pass'", "Missing uv"),
+    *[(f"{disable}; /bin/sh -c 'uv cache prune'", "Incomplete trace")
+      for disable in ("set +x", "unset BASH_XTRACEFD", "BASH_XTRACEFD=2", "exec 9>/dev/null")],
+    ("github-path", "GITHUB_PATH"),
+    ("conditional-path", "GITHUB_PATH"),
+    ("UV_LOCK_TIMEOUT=11", None),
+    ("step-wins", None),
+])
+def test_fast_shard_cache_step_execution(tmp_path, mutation, error):
+    sync = {"run": "uv sync --frozen"}
+    between = {"run": ""}
+    prune = {"name": "prune", "if": "always() && !cancelled()",
+             "run": "if command -pv uv; then UV_LOCK_TIMEOUT=10 uv cache prune; fi"}
+    job = {"env": {"UV_CACHE_DIR": ".cache/uv"}, "steps": [
+        sync, between, prune, {"run": "python3 tools/skip-guard.py --emit-manifest"},
+        {"run": "python -m pytest tests/"},
+    ]}
+    wf = {"jobs": {"test": job}}
+    if mutation == "path":
+        prune["env"] = {"PATH": "/missing"}
+    elif mutation == "shell":
+        prune["shell"] = "python"
+    elif mutation == "skip-install":
+        sync["if"] = "${{ false }}"
+    elif mutation == "expression":
+        prune["run"] = 'if [[ "${{ false }}" == 1 ]]; then ' + prune["run"] + "; fi"
+    elif mutation == "pipefail":
+        job["defaults"] = {"run": {"shell": "bash"}}
+        prune["run"] = "false | true\n" + prune["run"]
+    elif mutation == "cwd":
+        prune["working-directory"] = "tools"
+    elif mutation == "push-prune":
+        prune["run"] = 'if [[ "${{ github.event_name }}" == push ]]; then ' + prune["run"] + "; fi"
+    elif mutation == "env-root":
+        job["env"] = {"ROOT": "/a"}
+        sync["env"] = prune["env"] = {"UV_CACHE_DIR": "${{ env.ROOT }}"}
+        between["run"] = 'echo ROOT=/b >> "$GITHUB_ENV"'
+    elif mutation == "unknown-env":
+        job["env"]["UV_CACHE_DIR"] = "${{ secrets.CACHE }}"
+    elif mutation in {"conditional-cache", "push-cache", "pr-cache", "unknown-condition", "false-condition"}:
+        between["if"] = {
+            "conditional-cache": "${{ true }}",
+            "push-cache": "github.event_name == 'push'",
+            "pr-cache": "${{ github.event_name == 'pull_request' }}",
+            "unknown-condition": "inputs.enabled",
+            "false-condition": False,
+        }[mutation]
+        between["run"] = 'echo UV_CACHE_DIR=/b >> "$GITHUB_ENV"'
+    elif error in {"Missing uv", "Incomplete trace"}:
+        prune["run"] = prune["run"].removesuffix("fi") + f"else {mutation} 2>/dev/null || true; fi"
+    elif mutation in {"github-path", "conditional-path"}:
+        if mutation == "conditional-path":
+            between["if"] = "${{ true }}"
+        between["run"] = 'echo /other >> "$GITHUB_PATH"'
+    elif mutation == "step-wins":
+        between["run"] = 'echo "UV_CACHE_DIR<<EOF\n/b\nEOF" >> "$GITHUB_ENV"'
+        prune["env"] = {"UV_CACHE_DIR": ".cache/uv"}
+    else:
+        between["run"] = f'echo {mutation} >> "$GITHUB_ENV"'
+
+    if error:
+        with pytest.raises(AssertionError, match=error):
+            _check_fast_shard_cache(wf, tmp_path)
+    else:
+        _check_fast_shard_cache(wf, tmp_path)
+
+
+def test_fast_shard_prune_requires_a_command_in_the_setup_window(tmp_path):
+    sync = {"run": "uv sync --frozen"}
+    extra = {"run": 'env -S "UV_CACHE_DIR=/b uv" sync --frozen'}
+    prune = {"run": "if command -v uv; then UV_LOCK_TIMEOUT=10 uv cache prune; fi"}
+    query = {"run": 'command -pv uv; echo "uv sync --frozen"'}
+    collect = {"run": "python3 tools/skip-guard.py --emit-manifest"}
+    run = {"run": "python -m pytest tests/"}
+    job = {"steps": [sync, extra, prune, query, collect, run], "env": {"UV_CACHE_DIR": "/a"}}
+    wf = {"jobs": {"test": job}}
+    with pytest.raises(AssertionError, match="Cache or config mismatch"):
+        _check_fast_shard_cache(wf, tmp_path / "different")
+    extra["run"] = "env -v uv --directory . sync --frozen --project=."
+    _check_fast_shard_cache(wf, tmp_path / "matching")
+    extra["run"] = 'env -i PATH="$PATH" UV_CACHE_DIR=/a uv sync --frozen'
+    _check_fast_shard_cache(wf, tmp_path / "explicit")
+    del job["env"]
+    extra["run"] = 'XDG_CONFIG_HOME="$HOME/.config" XDG_CONFIG_DIRS=/etc/xdg uv sync --frozen'
+    _check_fast_shard_cache(wf, tmp_path / "defaults")
+    for i, command in enumerate((
+        "UV_CONFIG_FILE=./other.toml uv sync --frozen",
+        "UV_NO_CONFIG=1 uv sync --frozen",
+        "UV_PROJECT=client uv sync --frozen",
+        "UV_WORKING_DIR=client uv sync --frozen",
+        "XDG_CONFIG_HOME=/other uv sync --frozen",
+        "XDG_CONFIG_DIRS=/other uv sync --frozen",
+        'env HOME=/other XDG_CACHE_HOME="$HOME/.cache" uv sync --frozen',
+        "env -u HOME uv sync --frozen",
+        'env -i PATH="$PATH" uv sync --frozen',
+        'env -u HOME XDG_CACHE_HOME="$HOME/.cache" uv sync --frozen',
+        "uv --project client sync --frozen",
+        "uv sync --frozen --directory=client",
+    )):
+        extra["run"] = command
+        with pytest.raises(AssertionError, match="Cache or config mismatch"):
+            _check_fast_shard_cache(wf, tmp_path / f"config-{i}")
+    late = {"run": "if true; then uv sync --frozen; fi"}
+    job["steps"] = [sync, prune, late, collect, run]
+    with pytest.raises(AssertionError, match="Prune after every sync"):
+        _check_fast_shard_cache(wf, tmp_path / "late")
+    for first, last in ((collect, run), (run, collect)):
+        job["steps"] = [sync, first, prune, last]
+        with pytest.raises(AssertionError, match="Prune before collection and pytest"):
+            _check_fast_shard_cache(wf, tmp_path / first["run"].split()[0])
+
+
+def test_fast_shard_sync_requires_a_real_install_with_persistent_cache():
+    sync = ["sync", "--frozen"]
+    for option in ("--dry-run", "--help", "--version", "--check", "--no-sync", "--no-config",
+                   "--config-file=other.toml", "--cache-dir=/b", "--no-cache", "-vqn", "-qh", "-qV"):
+        with pytest.raises(AssertionError, match="Invalid uv sync option"):
+            _assert_frozen_uv_sync([*sync, option])
+    _assert_frozen_uv_sync(["-q", *sync, "--extra", "test", "-Ckey=/tmp/new", "-p", "python"])
+    _assert_frozen_uv_sync(["-v", *sync, "--", "-nhV"])
+    for option in ("-p", "--python", "--"):
+        with pytest.raises(AssertionError, match="Missing --frozen"):
+            _assert_frozen_uv_sync(["sync", option, "--frozen"])
 
 
 def test_the_test_job_carries_no_unbounded_cache_post_step():

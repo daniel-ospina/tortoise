@@ -754,10 +754,15 @@ def test_turn_recapture_with_the_embedder_down_keeps_the_journalled_vector(
             assert first[0].get("embedding") is not None, (
                 "premise: capture 1 journalled the vector it stored")
 
-            # Capture 2 — identical content, embedder DOWN.
+            # Capture 2 — the window grew by one turn, embedder DOWN. An
+            # identical re-delivery would be a checkpoint replay (#16215) and
+            # write nothing, leaving the preserved-vector write unexercised.
             with mock.patch("tortoise.embeddings.encode_batch_for_store",
                             _embedder_down):
-                sdk._capture_session(conv, session_id=sid)
+                sdk._capture_session(
+                    [*conv, {"role": "user",
+                             "content": "one more turn changes the delivery window"}],
+                    session_id=sid)
 
             # The LIVE write preserved the prior vector (this is the trap).
             assert _vector(sdk, pid) == live_before, (
@@ -980,6 +985,10 @@ def test_a_preserved_turn_vector_is_not_attested_to_the_active_model(
     vector the write PRESERVED — computed by whatever model ran the FIRST
     capture. Stamping the active model on it records a false origin, and hides
     a model change entirely whenever the original record is gone.
+
+    #16215: an IDENTICAL re-delivery is a completed-delivery replay and writes
+    nothing, so the second capture grows the window by one turn — the write
+    still lands while turn 0's text, and therefore its vector, is unchanged.
     """
     monkeypatch.setenv("TORTOISE_SESSION_LLM_MOCK", "1")
     events = tmp_path / "events"
@@ -1004,7 +1013,10 @@ def test_a_preserved_turn_vector_is_not_attested_to_the_active_model(
 
             with mock.patch("tortoise.embeddings.encode_batch_for_store",
                             _embedder_down):
-                sdk._capture_session(conv, session_id=sid)
+                sdk._capture_session(
+                    [*conv, {"role": "assistant",
+                             "content": "a reply that changes the window"}],
+                    session_id=sid)
 
             recs = [e["point"] for e in _events(events)
                     if e.get("type") == "PointAdded"
