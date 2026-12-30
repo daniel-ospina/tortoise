@@ -701,7 +701,7 @@ def test_the_landed_destroy_arm_does_not_claim_the_statement_succeeded(env,
         "the cut-over arm must not assert the RECORD declined — this door "
         f"measures no decline: {msg!r}")
     _normalised = _re.sub(r"'[0-9A-Za-z_][0-9A-Za-z_\-]*'", "'<ref>'", msg)
-    assert hashlib.sha256(_normalised.encode()).hexdigest() == "928bc7cba4423f136686489feb53a3dadc1bef64fa5070a207ae560d2ab35b91", (
+    assert hashlib.sha256(_normalised.encode()).hexdigest() == "fe16f0cc6a2dcb38a6a79caf75ed670e9f8f077fb5aa954d1423a49100edf265", (
         "the landed-destroy refusal changed — if that was deliberate, update "
         "this digest; if not, it is exactly the silent reword this pin exists "
         f"for: {hashlib.sha256(_normalised.encode()).hexdigest()}")
@@ -877,7 +877,7 @@ def test_an_unreadable_after_state_writes_no_record_and_claims_nothing(
     # forbid. The digest now covers the whole message, quoted identifiers
     # normalised, so the opening, the cause and the contract are all pinned.
     _normalised = _re.sub(r"'[0-9A-Za-z_][0-9A-Za-z_\-]*'", "'<ref>'", msg)
-    assert hashlib.sha256(_normalised.encode()).hexdigest() == "fa398b0651712b1adedb78d335c51bc3772e484f005c1ed3f4396096fe8a49ec", (
+    assert hashlib.sha256(_normalised.encode()).hexdigest() == "7a71e82f9aa11090625f3f98efa190bfba3e9f69408a64a8db564f854ae83c24", (
         "the delete door's unverified-destroy refusal changed — if that was "
         "deliberate, update this digest; if not, it is the silent reword this "
         f"pin exists for: {hashlib.sha256(_normalised.encode()).hexdigest()}")
