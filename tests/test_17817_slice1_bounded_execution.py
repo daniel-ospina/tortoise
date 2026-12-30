@@ -1046,6 +1046,39 @@ def test_read_staged_meta_treats_non_utf8_and_nested_headers_as_unreadable(
         ci.read_staged_meta(str(nested))
 
 
+def test_deferred_retry_never_rewinds_the_persisted_cursor(
+    tmp_path: Path,
+) -> None:
+    """A deferred (older) body re-attempted must not move `after` backwards."""
+    _stage(tmp_path, 3)
+    root = str(tmp_path / "stage")
+    listing = ci.staged_body_paths(root)
+    # The cursor is AHEAD of the first body; that body is still deferred and
+    # keeps failing its tenant index.
+    cursor = {
+        "after": [float(listing[2][1]), listing[2][0]],
+        "deferred": [[float(listing[0][1]), listing[0][0]]],
+    }
+    rows: list[dict] = []
+    before = list(cursor["after"])
+
+    ci.enrol_staged_bodies(
+        root,
+        rows.append,
+        now=1_800_010_000.0,
+        grace_s=0,
+        cursor=cursor,
+        existing_ids=lambda org_id, graph: None,
+        max_scan=4,
+    )
+
+    assert tuple(cursor["after"]) >= tuple(before), (
+        "retrying an older deferred body rewound the cursor — the next slice "
+        "would re-walk the whole backlog"
+    )
+    assert any(e[1].endswith("item-0000.body") for e in cursor["deferred"])
+
+
 def test_recovery_cursor_is_persisted_under_the_stage_root(
     tmp_path: Path,
 ) -> None:

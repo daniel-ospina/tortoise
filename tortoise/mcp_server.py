@@ -13802,6 +13802,11 @@ def tortoise_session_capture(conversation: list[dict],
             # so this `asyncio.run` teardown cannot block on it — and the
             # last-error write is the SYNC bounded twin, so one slow onboarding
             # CAS cannot hold the refusal past its bookkeeping budget.
+            # #17882 review P1: the refusal clock starts HERE, before the
+            # bookkeeping below, so the shared 0.5 s deadline covers it and the
+            # logged elapsed_ms includes the tail (the REST arm stamps at the
+            # same point).
+            _stamp_capture_refusal_clock(_state, e)
             with contextlib.suppress(Exception):
                 _stored_harness = asyncio.run(
                     _stored_session_harness(
@@ -13869,6 +13874,8 @@ def tortoise_session_capture(conversation: list[dict],
         ref = record_hosted_fault(
             surface="mcp_session_capture", raw=e, org_id=org_id,
             session_id=session_id, exc_info=True)
+        # #17882 review P1: stamp before the bookkeeping, as in the refusal arm.
+        _stamp_capture_refusal_clock(_state, e)
         with contextlib.suppress(Exception):
             _stored_harness = asyncio.run(
                 _stored_session_harness(

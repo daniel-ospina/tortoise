@@ -219,6 +219,10 @@ CAPTURE_RECOVERY_MAX_HEADER_BYTES = 64 * 1024   # header bytes read per file
 CAPTURE_RECOVERY_MAX_HASH_BYTES = 64 * 1024 * 1024  # bytes hashed per slice
 CAPTURE_RECOVERY_MAX_DB_ROWS = 256     # index rows read per slice query
 CAPTURE_RECOVERY_MAX_WALL_S = 2.0      # wall-clock budget per slice
+#: How many blocked bodies the cursor remembers before rewinding to the
+#: earliest dropped one. Bounded so the cursor file cannot grow without
+#: limit (#17882 review P1).
+_DEFERRED_KEEP_MAX = 1024
 
 
 def rearm_delay_s(rearms: int) -> float:
@@ -715,12 +719,12 @@ def enrol_staged_bodies(root: str, put: Callable[[dict], None], *,
     # cursor and the `max_scan` window forever, hiding every newer body). Its
     # `(mtime, path)` is remembered in `cursor["deferred"]` and prepended to the
     # next slice's work list, bounded to `CAPTURE_RECOVERY_MAX_SCAN`.
-    deferred_in: list[tuple[str, float]] = []
+    all_deferred_in: list[tuple[str, float]] = []
     if cursor is not None:
         for entry in list(cursor.get("deferred") or []):
             try:
                 m, p = entry
-                deferred_in.append((str(p), float(m)))
+                all_deferred_in.append((str(p), float(m)))
             except Exception:
                 continue
     # ⛔ A DEFERRED RETRY NEVER SPENDS THE FORWARD WINDOW (#17882 review P1).
@@ -729,8 +733,13 @@ def enrol_staged_bodies(root: str, put: Callable[[dict], None], *,
     # bodies pin every slice to re-scanning only themselves — no forward
     # progress, no new body ever enrolled, and the sweep spinning at the fast
     # cadence forever.
+    #
+    # The ones NOT re-attempted this slice are CARRIED FORWARD on the cursor
+    # (review P1): dropping them lost their retry record while the cursor had
+    # already moved past them.
     _slice_budget = int(max_scan) if max_scan is not None else 64
-    deferred_in = deferred_in[: max(0, _slice_budget // 2)]
+    deferred_in = all_deferred_in[: max(0, _slice_budget // 2)]
+    deferred_carry = all_deferred_in[max(0, _slice_budget // 2):]
     deferred_paths = {p for p, _m in deferred_in}
     if deferred_in:
         seen_paths = {p for p, _m in paths}
@@ -799,8 +808,7 @@ def enrol_staged_bodies(root: str, put: Callable[[dict], None], *,
             # Permanently unreadable header / malformed envelope: settled
             # (never enrolled, retrying it forever would wedge the slice).
             settled += 1
-            if cursor is not None:
-                cursor["after"] = [float(mtime), path]
+            _cursor_advance(cursor, mtime, path)
             continue
         # ⛔ THE WALL BUDGET IS CHECKED BEFORE THE EXISTENCE TEST (review P1):
         # the already-indexed branch (which may run a per-id DB probe) used to
@@ -819,21 +827,18 @@ def enrol_staged_bodies(root: str, put: Callable[[dict], None], *,
                 # this entry, remember it for the next slice, and keep going.
                 truncated = True
                 deferred_out.append([float(mtime), path])
-                if cursor is not None:
-                    cursor["after"] = [float(mtime), path]
+                _cursor_advance(cursor, mtime, path)
                 continue
             try:
                 already = item_id in known
             except IdIndexUnavailable:
                 truncated = True
                 deferred_out.append([float(mtime), path])
-                if cursor is not None:
-                    cursor["after"] = [float(mtime), path]
+                _cursor_advance(cursor, mtime, path)
                 continue
             if already:
                 settled += 1
-                if cursor is not None:
-                    cursor["after"] = [float(mtime), path]
+                _cursor_advance(cursor, mtime, path)
                 continue
         if len(enrolled) >= cap:
             truncated = True
@@ -843,8 +848,7 @@ def enrol_staged_bodies(root: str, put: Callable[[dict], None], *,
                 _size = os.path.getsize(path)
             except OSError:
                 settled += 1
-                if cursor is not None:
-                    cursor["after"] = [float(mtime), path]
+                _cursor_advance(cursor, mtime, path)
                 continue
             # One over-budget file is still allowed when nothing has been hashed
             # yet, so a body larger than the whole slice budget can never wedge
@@ -856,8 +860,7 @@ def enrol_staged_bodies(root: str, put: Callable[[dict], None], *,
         content_sha256 = _sha256_of_file(path)
         if not content_sha256:
             settled += 1
-            if cursor is not None:
-                cursor["after"] = [float(mtime), path]
+            _cursor_advance(cursor, mtime, path)
             continue
         row = {
             "item_id": item_id,
@@ -876,20 +879,74 @@ def enrol_staged_bodies(root: str, put: Callable[[dict], None], *,
         put(row)
         enrolled.append(meta)
         settled += 1
-        if cursor is not None:
-            cursor["after"] = [float(mtime), path]
+        _cursor_advance(cursor, mtime, path)
     if cursor is not None:
-        if deferred_out:
-            # Bounded: an entry deferred once stays deferred until it settles or
-            # the cap drops it (the next full pass re-discovers it anyway).
-            cursor["deferred"] = deferred_out[
-                : max(0, int(max_scan or 64) // 2)]
+        # Newly blocked entries FIRST (this slice's), then the deferred ones
+        # this slice did not have budget to re-attempt.
+        combined: list[list] = list(deferred_out)
+        known_deferred = {(round(float(e[0]), 6), str(e[1]))
+                          for e in deferred_out if len(e) == 2}
+        for p, m in deferred_carry:
+            if (round(float(m), 6), str(p)) not in known_deferred:
+                combined.append([float(m), str(p)])
+                known_deferred.add((round(float(m), 6), str(p)))
+        if combined:
+            # Bounded so the cursor file cannot grow without limit. If the cap
+            # ever drops an entry, the cursor is REWOUND to the earliest dropped
+            # one so the next slice re-discovers it instead of stranding it
+            # behind the cursor (review P1).
+            keep = max(1, int(_DEFERRED_KEEP_MAX))
+            if len(combined) > keep:
+                dropped = combined[keep:]
+                combined = combined[:keep]
+                try:
+                    earliest = min(
+                        [float(e[0]), str(e[1])] for e in dropped)
+                    _cursor_rewind(cursor, earliest[0], earliest[1])
+                except Exception:
+                    cursor.pop("after", None)
+            cursor["deferred"] = combined
         else:
             cursor.pop("deferred", None)
-        cursor["truncated"] = bool(truncated) or bool(deferred_out)
-        if not truncated and not deferred_out:
+        cursor["truncated"] = bool(truncated) or bool(combined)
+        if not truncated and not combined:
             cursor.pop("after", None)
     return enrolled
+
+
+def _cursor_advance(cursor: dict | None, mtime: float, path: str) -> None:
+    """Advance the persisted slice cursor MONOTONICALLY (#17882 review P1).
+
+    A deferred retry is an entry from BEFORE the cursor, so assigning the
+    cursor from it rewound the slice to an older position and made every later
+    slice re-walk the whole backlog. This only ever moves the cursor forward.
+    """
+    if cursor is None:
+        return
+    key = [float(mtime), str(path)]
+    current = cursor.get("after")
+    try:
+        if (isinstance(current, (list, tuple)) and len(current) == 2
+                and [float(current[0]), str(current[1])] > key):
+            return
+    except (TypeError, ValueError):
+        pass
+    cursor["after"] = key
+
+
+def _cursor_rewind(cursor: dict | None, mtime: float, path: str) -> None:
+    """Move the persisted slice cursor BACK to an entry that must be redone."""
+    if cursor is None:
+        return
+    key = [float(mtime), str(path)]
+    current = cursor.get("after")
+    try:
+        if (isinstance(current, (list, tuple)) and len(current) == 2
+                and [float(current[0]), str(current[1])] < key):
+            return
+    except (TypeError, ValueError):
+        pass
+    cursor["after"] = key
 
 
 def bounded_item_ids(store: Any, limit: int) -> set[str]:

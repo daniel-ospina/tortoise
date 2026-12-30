@@ -4759,9 +4759,15 @@ def _capture_intake_enrol_sync() -> int:
     #: first row that was not written); `None` means "back to the head".
     _REWIND_UNSET = object()
     rewind_to: object = _REWIND_UNSET
+    #: Rows whose `put_row` did NOT land (or never got the chance to run).
+    #: They are re-added to the cursor's deferred list below so a failed write
+    #: can never strand an accepted turn behind the cursor.
+    failed_rows: list[dict] = []
 
     def _note_failed_row(row: dict | None) -> None:
         nonlocal rewind_to
+        if row is not None:
+            failed_rows.append(row)
         if rewind_to is not _REWIND_UNSET:
             return
         rewind_to = rewind_at.get(id(row)) if row is not None else None
@@ -4788,6 +4794,12 @@ def _capture_intake_enrol_sync() -> int:
                 total += 1
         except Exception as exc:  # noqa: BLE001, RUF100 - one tenant must not end the pass
             write_failed = True
+            # An SDK/policy failure BEFORE the first `put_row` leaves
+            # `rewind_to` unset; without this the cursor went back to the HEAD
+            # and a persistently failing tenant starved every body sorted after
+            # it (#17882 review P1). Note the tenant's first row instead.
+            if rewind_to is _REWIND_UNSET and rows:
+                _note_failed_row(rows[0])
             if _note_capture_intake_overload(
                     exc, f"enrolment write ({org_id})"):
                 break
@@ -4822,6 +4834,28 @@ def _capture_intake_enrol_sync() -> int:
             cursor.pop("after", None)
         else:
             cursor["after"] = [float(target[0]), str(target[1])]
+        # ⛔ AND THE UNWRITTEN ROWS ARE DEFERRED (#17882 review P1). For a row
+        # that came from the cursor's deferred list the recorded rewind target
+        # sits AHEAD of it, so the rewind alone would strand it; deferring each
+        # failed row guarantees it is re-attempted on the next slice.
+        deferred = list(cursor.get("deferred") or [])
+        known = {(round(float(e[0]), 6), str(e[1]))
+                 for e in deferred if isinstance(e, (list, tuple)) and len(e) == 2}
+        for row in failed_rows:
+            path = str(row.get("staged_path") or "")
+            if not path:
+                continue
+            try:
+                mtime = float(os.path.getmtime(path))
+            except OSError:
+                mtime = 0.0
+            key = (round(mtime, 6), path)
+            if key in known:
+                continue
+            known.add(key)
+            deferred.append([mtime, path])
+        if deferred:
+            cursor["deferred"] = deferred
         cursor["truncated"] = True
     _capture_recovery_store_cursor(root, cursor)
     # ⛔ ADMIT EVERY TENANT THAT STILL HAS A STAGED BODY, not only the ones whose
@@ -37201,8 +37235,17 @@ def _fenced_capture_last_error_write(org_id: str, harness: str | None,
         _record_capture_last_error(org_id, harness, target[1])
         written_gen = target[0]
         with _CAPTURE_LAST_ERROR_INTENT_LOCK:
-            if _CAPTURE_LAST_ERROR_INTENT.get(key, (0, None))[0] <= written_gen:
-                return
+            current = _CAPTURE_LAST_ERROR_INTENT.get(key, (0, None))
+        if current[0] <= written_gen:
+            return
+    # ⛔ A NEWER INTENT LANDED DURING THE FINAL BOUNDED WRITE (#17882 review
+    # P1): write the newest observed intent ONCE more so the key cannot be left
+    # holding the stale value this worker just wrote. Bounded at 3 writes in
+    # total; a still-newer request writes its own intent itself.
+    with _CAPTURE_LAST_ERROR_INTENT_LOCK:
+        latest = _CAPTURE_LAST_ERROR_INTENT.get(key)
+    if latest is not None and latest[0] > written_gen:
+        _record_capture_last_error(org_id, harness, latest[1])
 
 
 async def _record_capture_last_error_off_loop(
