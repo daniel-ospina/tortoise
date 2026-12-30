@@ -46002,18 +46002,66 @@ class TortoiseSDK:
             node_id = hits[0]["id"] if isinstance(hits[0], dict) else hits[0]
             if node_id and isinstance(node_id, dict):  # pragma: no cover - shape guard
                 node_id = node_id.get("id")
+        # A positive confidence floor needs the graph's persisted beliefs.
+        # PostgreSQL deliberately omits them (§17.5). The content view has
+        # never applied this filter.
+        from . import record_serve as rs
+
+        mode = rs.serve_mode()
+        fallback_reason = None
+        if mode != rs.MODE_OFF and (
+            include_content or confidence_min is None or confidence_min <= 0
+        ):
+            from .decision_connections import explore_decision
+
+            try:
+                result = explore_decision(
+                    getattr(self, "_record_tenant", None),
+                    node_id,
+                    mode=mode,
+                    hops=hops,
+                    include_content=include_content,
+                    point_kind=point_kind,
+                )
+            except rs.RecordUnavailable as exc:
+                if mode != rs.MODE_PREFER:
+                    raise
+                from .lifecycle_vocabulary import names_a_decision
+                from .navigation import _resolve_root
+
+                label, anchor, _, _ = _resolve_root(self._get_proj().g, node_id)
+                # A missing cache anchor may be a cold decision. A resident
+                # decision can also have cold neighbours.
+                if label is None or (
+                    label == "Event" and names_a_decision(anchor.get("eventKind"))
+                ):
+                    raise
+                fallback_reason = (
+                    rs.FALLBACK_RECORD_BOUND_MISS
+                    if isinstance(exc.__cause__, rs.RecordReadBoundMiss)
+                    else rs.FALLBACK_RECORD_UNAVAILABLE
+                )
+            else:
+                if result is not None:
+                    return result
         if include_content:
-            # #15097: `hops` reaches the expand arm too — the structural leg is
-            # bounded by it. Before this, `include_content=True` silently dropped
-            # the argument, so `hops=5` and `hops=2` answered the same thing.
-            return self._expand_relationships(node_id, hops=hops)
-        from .navigation import entityProfile
-        proj = self._get_proj()
-        return entityProfile(
-            proj.db,
-            getattr(proj, "graph_name", "tortoise"),
-            node_id, hops=hops, pointKind=point_kind,
-            confidenceMin=confidence_min)
+            # #15097: the structural leg of expansion is also bounded by hops.
+            result = self._expand_relationships(node_id, hops=hops)
+        else:
+            from .navigation import entityProfile
+
+            proj = self._get_proj()
+            result = entityProfile(
+                proj.db,
+                getattr(proj, "graph_name", "tortoise"),
+                node_id,
+                hops=hops,
+                pointKind=point_kind,
+                confidenceMin=confidence_min,
+            )
+        if fallback_reason:
+            rs.note_fallback(fallback_reason)
+        return result
 
     #: The `kind=` values :meth:`review_link_candidates` dispatches on.
     REVIEW_LINK_CANDIDATE_KINDS = ("connections", "dedup", "cross_lens")
@@ -75625,7 +75673,7 @@ class TortoiseSDK:
         # which would declare this read door http_policy=False and fail
         # `test_tool_registry.py::test_http_policy_exclusions`. The alias is the
         # fix, not a widening of that list.
-        from .navigation import is_operator_node, neighbour_facts
+        from .navigation import expand_entries, is_operator_node, neighbour_facts
         from .navigation import walk as walk_graph
         from .search_engine import get_relationships
 
@@ -75654,59 +75702,7 @@ class TortoiseSDK:
         wanted.extend(n.identity for n in structural)
         facts = neighbour_facts(graph, wanted)
 
-        def _fact(rid: Any) -> dict:
-            # A non-scalar `related_id` (a replayed-JSONL diagnostic) is
-            # unhashable: it must cost that one entry its decoration, never the
-            # whole read (D1 — a decoration never fails the read).
-            try:
-                return facts.get(rid) or {}
-            except TypeError:
-                return {}
-
-        entries: list[dict] = []
-        for rel in epistemic:
-            fact = _fact(rel.get("related_id"))
-            entry = dict(rel)
-            entry["related_content"] = (fact.get("content")
-                                        or rel.get("related_content") or "")
-            entry["related_kind"] = (fact.get("kind")
-                                      or rel.get("related_kind") or "")
-            entry["related_status"] = fact.get("status", "")
-            entry["related_type"] = fact.get("type", "")
-            entry["bucket"] = fact.get("bucket") or "points"
-            entry["relationship"] = rel.get("mechanism", "")
-            # 1 hop for a direct edge, 2 through the operator that mediates it.
-            entry["depth"] = 2 if rel.get("operator_id") else 1
-            entries.append(entry)
-
-        for walked_node in structural:
-            fact = _fact(walked_node.identity)
-            endpoints = (walked_node.from_id, walked_node.to_id)
-            entries.append({
-                "predicate": walked_node.edge_label or walked_node.relationship or "",
-                "mechanism": walked_node.relationship or "",
-                "related_id": walked_node.identity,
-                "related_kind": fact.get("kind", ""),
-                "related_content": fact.get("content", ""),
-                # Relative to the ROOT only when the edge touches it; deeper
-                # hops state the edge's own endpoints (`from`/`to`) instead, as
-                # #14852 requires (a token relative to an unlisted node is
-                # unreadable at depth).
-                "direction": (
-                    None if point_id not in endpoints
-                    else ("outgoing" if walked_node.from_id == point_id
-                          else "incoming")),
-                "operator_id": "",
-                "related_status": fact.get("status", ""),
-                "related_type": fact.get("type", ""),
-                "bucket": fact.get("bucket", "other"),
-                "relationship": walked_node.relationship or "",
-                "from": walked_node.from_id,
-                "to": walked_node.to_id,
-                "depth": walked_node.depth,
-            })
-
-        return entries
+        return expand_entries(point_id, walked, epistemic, facts)
 
     # ── Point-in-time restore (E6 #1538, D6) ─────────────────────────
 

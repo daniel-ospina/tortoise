@@ -54,14 +54,10 @@ consumer must NOT hard-code this list):
 **Not served, with the reason** — a decision that does not name its exclusions
 in the same artifact is indistinguishable from an omission:
 
-* ``anchored-neighbours`` — the anchor's edges. The record shape exists
-  (``public.relation``) but the cache's answer to it includes operator nodes and
-  an ``idx`` convention that a record row cannot reproduce without re-deciding
-  it. Serving it now would pin parity to an answer this unit cannot show is the
-  same one, so it is deferred *by name*, not forgotten. (The cache read also had
-  a real defect in this family — #6976, an operator-hop requirement that hid
-  operator-less direct edges; fixed by #8991. It is the reason this module
-  treats an unbound anchor as an error rather than a plausible answer.)
+* ``anchored-neighbours`` — general graph traversal remains deferred. The
+  narrow exception is ``explore_connections`` for a complete decision by ID
+  (#17795, ``decision_connections``). A profile with a positive confidence
+  floor still requires the graph's stored beliefs.
 * ``anchored-ep-scalars`` — a read whose answer IS the epistemic scalars
   (``confidence`` / ``ep_*`` / ``posterior_*``), e.g. an EP ranking. These are
   **recomputed from the structure** and the record REFUSES them as columns and as
@@ -569,42 +565,10 @@ ANCHORED_READS: dict[str, AnchoredRead] = {
     "anchored-neighbours": AnchoredRead(
         name="anchored-neighbours",
         status=NOT_SERVED,
-        # ⚠️ NOT a query — this field states the read this unit REFUSES, and nothing
-        # executes an `AnchoredRead.cypher` at all: the registry's only two readers
-        # (`served_reads` / `not_served_reads`) enumerate its names and statuses.
-        # It is written in WORDS because the Cypher sketch it carried was wrong
-        # twice over. `MATCH (a {id:$id})-[r]-(op) ... RETURN …` reads as an
-        # ALL-TYPE walk, while the cache read it meant
-        # (`search_engine.get_relationships`, reached by `sdk.expand_relationships`)
-        # BINDS its types — `:IMPL|NAND|hasPart` off the anchor to an operator node,
-        # `:IMPL|NAND|hasPart` on to the related claim, plus a direct `:IMPL|NAND`
-        # leg — so the sketch OVERSTATED the read it described. And a pseudo-query
-        # sitting in a prose field WAS a false positive for `#7948`'s census (that
-        # gate is deleted — see below), which
-        # derived an all-type walk from any governed `MATCH … -[r]- …` string and
-        # would have had to carry this documentation string as an `EMPTY_PATTERN`
-        # EXCLUSION — a register whose three legal grounds all excuse a REAL read
-        # site by a fact about the pattern's schema (type-restricted, endpoints
-        # outside every `aboutObject` triple, structural degree/existence test),
-        # stated in §13 of `docs/architecture/STORAGE-ARCHITECTURE.md`. A fourth,
-        # prose-based ground ("this string is never executed") would widen a gate to
-        # accommodate a comment; §13 enumerates real readers and this entry is not one
-        # of them. ⚠️ The census gate and its `_about_call_time_census.py` derivation
-        # were deleted by `#14948` (#15732) — they measured the document, not the
-        # product — so §13's table is now prose, un-gated.
-        cypher="not a query — the cache's neighbour answer is a two-leg operator "
-               "hop over `IMPL|NAND|hasPart` edges plus a direct `IMPL|NAND` leg, "
-               "labelled from the operator node's `op_type`/`label` and an `idx` "
-               "convention a record row cannot reproduce without re-deciding it "
-               "(see `reason`)",
-        reason="the record shape exists (public.relation) but the cache's "
-               "answer includes operator nodes and an idx convention a record "
-               "row cannot reproduce without re-deciding it. Pinning parity to "
-               "an answer this unit cannot show is the same one would freeze a "
-               "decision it has not made. (#6976 — an operator-hop requirement "
-               "that returned [] for points that had edges, fixed by #8991 — is "
-               "the historical member of this defect family, and the reason an "
-               "unbound anchor is an error rather than a plausible answer.)",
+        cypher="general anchored neighbourhoods, including epistemic edges",
+        reason="Only explore_connections for complete decisions by ID is "
+        "covered (#17795). Positive confidence floors require the "
+        "graph. Other anchors and general traversal remain unserved.",
     ),
     "anchored-ep-scalars": AnchoredRead(
         name="anchored-ep-scalars",
@@ -799,8 +763,8 @@ class AnchorDidNotBind(RecordServeError):
 class RecordUnavailable(RecordServeError):
     """The record is armed for serving but could not be reached or read.
 
-    Raised only in :data:`MODE_RECORD`, where a fallback is not permitted. In
-    :data:`MODE_PREFER` the same condition is a *named* fallback instead.
+    Raised in :data:`MODE_RECORD` and on prefer-mode reads where an answer
+    from the cache cannot establish completeness.
     """
 
 
@@ -2739,6 +2703,23 @@ def serve_point(*, tenant: tuple[str, str], point_id: str,
                         # fallback carries the real set from the cache read
                         # (via `answered_by_cache`).
                         labels=("Point",) if props is not None else ())
+
+
+def servable_decision_event(props: Mapping[str, Any], key: str) -> bool:
+    """#16385: admit only the decision rows that already carry the live fold.
+
+    #15940 still applies to Event as a class. Never synthesize a field that an
+    older writer omitted or a later mutation explicitly cleared.
+    """
+    from .lifecycle_vocabulary import names_a_decision
+    from .live import EVENT_FOLD_DEFAULTS
+
+    return (
+        props.get("id") == key
+        and props.get("eventId") == key
+        and names_a_decision(props.get("eventKind"))
+        and all(props.get(k) is not None for k in EVENT_FOLD_DEFAULTS)
+    )
 
 
 def serve_entity(*, tenant: tuple[str, str], id_val: str,
