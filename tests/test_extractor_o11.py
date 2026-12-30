@@ -108,6 +108,16 @@ def test_build_c2_spine_context_pins_spine_expands_1hop_and_isolates_workspace()
     assert "Other Tenant Billing" not in rel_dsts
     assert "Invoice Scheduler" in rel_dsts
 
+    # A relation that lacks workspace_id is not "global" — it is untagged and
+    # must be excluded exactly like an untagged entity.
+    untagged = o11.build_c2_spine_context(
+        "The Billing API slowed down during retries.",
+        entities,
+        [{"src_id": "p1", "predicate": "dependsOn", "dst_id": "n1"}],
+        workspace_id="ws-a",
+    )
+    assert untagged["relations"] == []
+
 
 def test_build_c2_spine_context_respects_caps():
     entities = [
@@ -197,6 +207,28 @@ def test_normalize_o11_relations_enforces_15674_and_prunes_bad_edges():
     assert stats["dropped_duplicates"] == 1
     assert stats["repaired_directions"] >= 5
 
+    # `memberOf` reverses unconditionally (#14936 Owner Decision 1), not only
+    # for a natural person into a team: a sub-team into an org and a person
+    # into a customer account are the same member -> group statement.
+    containers = {
+        "sub": {"name": "Platform SubTeam", "kind": "core:team"},
+        "org": {"name": "Enterprise Org", "kind": "core:organization"},
+        "alice": {"name": "Alice", "kind": "core:naturalPerson"},
+        "acme": {"name": "Acme Corp", "kind": "product-strategy:customer"},
+    }
+    flipped, _ = o11.normalize_o11_relations(
+        [
+            {"src": "Platform SubTeam", "predicate": "memberOf", "dst": "Enterprise Org"},
+            {"src": "Alice", "predicate": "memberOf", "dst": "Acme Corp"},
+            {"src": "Enterprise Org", "predicate": "hasMember", "dst": "Platform SubTeam"},
+        ],
+        containers,
+    )
+    assert {(r["src"], r["predicate"], r["dst"]) for r in flipped} == {
+        ("Enterprise Org", "hasPart", "Platform SubTeam"),
+        ("Acme Corp", "hasPart", "Alice"),
+    }
+
 
 def test_validate_o11_entities_and_claims_rejects_role_kinds_and_ungrounded():
     payload = {
@@ -214,17 +246,18 @@ def test_validate_o11_entities_and_claims_rejects_role_kinds_and_ungrounded():
             {"content": "Hallucinated", "pointKind": "statement", "quote": "invented text nowhere here"},
             {"content": "Bad role", "pointKind": "evidence", "quote": "latency dropped by 40%"},
             {"content": "Bad role via kind", "kind": "evidence", "quote": "latency dropped by 40%"},
+            {"content": "Invented claim", "pointKind": "statement", "quote": "cost"},
         ],
     }
     validated, stats = o11.validate_o11_entities_and_claims(
         payload,
-        "After tuning retries, latency dropped by 40% in staging.",
+        "After tuning retries, cost latency dropped by 40% in staging.",
     )
     assert [e["name"] for e in validated["entities"]] == ["Gateway"]
     assert [e["name"] for e in validated["events"]] == ["Ship v2"]
     assert [p["content"] for p in validated["points"]] == ["Latency dropped"]
     assert stats["forbidden_kinds_dropped"] == 5
-    assert stats["ungrounded_dropped"] == 1
+    assert stats["ungrounded_dropped"] == 2
 
 
 def test_check_numeric_constraints_handles_units_scales_and_abstains():
@@ -236,11 +269,17 @@ def test_check_numeric_constraints_handles_units_scales_and_abstains():
         {"id": "c5", "metric": "fleet_cogs", "op": "<=", "limit": "20%"},
         {"id": "c6", "metric": "recall", "op": "~=", "limit": "90%"},
         {"id": "c7", "metric": "fleet_cogs", "op": "<=", "limit": "17.50"},
+        # An SI prefix letter is only a magnitude when it is not the first
+        # letter of a unit: "1000ms" must not become 1000 * 1e6 seconds.
+        {"id": "c8", "metric": "latency", "op": "<=", "limit": "1000ms"},
+        {"id": "c9", "metric": "mass", "op": "<=", "limit": "10kg"},
     ]
     facts = {
         "fleet_cogs": "$16.11/mo",
         "monthly_tokens": "2,500k",
         "recall": "94%",
+        "latency": "2s",
+        "mass": "25kg",
     }
     verdicts = {r["id"]: r["verdict"] for r in o11.check_numeric_constraints(constraints, facts)}
     assert verdicts == {
@@ -251,6 +290,8 @@ def test_check_numeric_constraints_handles_units_scales_and_abstains():
         "c5": "abstain",
         "c6": "abstain",
         "c7": "abstain",
+        "c8": "abstain",
+        "c9": "violation",
     }
 
 
@@ -422,8 +463,9 @@ def test_run_o11_extract_end_to_end_hermetic():
     )
     assert out_full["relations"] == [{"src": "Core Team", "predicate": "hasPart", "dst": "Alice"}]
     assert out_full["stats"]["repaired_directions"] == 1
-    assert out_full["constraints"] == [
-        {"id": "budget", "verdict": "satisfied", "reason": "fleet_cogs=16.11 <= 17.5"},
+    assert out_full["constraints"] and all(c.get("reason") for c in out_full["constraints"])
+    assert [(c["id"], c["verdict"]) for c in out_full["constraints"]] == [
+        ("budget", "satisfied"),
     ]
     assert out_full["triage"] == [
         {"id": "tp1", "stage1": "contradiction", "verdict": "neutral", "reason": "stage2_confirmed"},

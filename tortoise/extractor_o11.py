@@ -80,9 +80,12 @@ _SALVAGE_SECTIONS: tuple[str, ...] = (
 
 _TOKEN_RE = re.compile(r"[a-z0-9]+")
 _FENCE_RE = re.compile(r"^```(?:json)?\s*|\s*```$", re.IGNORECASE)
+# The magnitude suffix only binds when it is NOT the first letter of a unit:
+# otherwise "500ms" parses as 500 * 1e6 "s" and "10kg" as 10 * 1e3 "g",
+# which turns a real violation into a false "satisfied".
 _NUM_UNIT_RE = re.compile(
     r"^\s*(?P<curr>[$€£])?\s*(?P<num>[+-]?\d+(?:,\d{3})*(?:\.\d+)?)\s*"
-    r"(?P<scale>[kmbKMB])?\s*(?P<pct>%)?\s*(?P<unit>[a-zA-Z/]+)?\s*$"
+    r"(?:(?P<scale>[kmbKMB])(?![a-zA-Z]))?\s*(?P<pct>%)?\s*(?P<unit>[a-zA-Z/]+)?\s*$"
 )
 _SCALE_FACTORS: dict[str, float] = {
     "k": 1_000.0,
@@ -215,11 +218,7 @@ def build_c2_spine_context(
     for rel in existing_relations:
         if not isinstance(rel, Mapping):
             continue
-        if (
-            workspace_id is not None
-            and rel.get("workspace_id") is not None
-            and str(rel.get("workspace_id")) != str(workspace_id)
-        ):
+        if not _workspace_matches(rel, workspace_id):
             continue
         src_k = _resolve_ref(rel.get("src_id") or rel.get("from_id") or rel.get("src"))
         dst_k = _resolve_ref(rel.get("dst_id") or rel.get("to_id") or rel.get("dst"))
@@ -535,8 +534,13 @@ def normalize_o11_relations(
         dk = _entity_kind(dst_ent)
 
         if pred in ("memberOf", "hasMember"):
+            # #14936 Owner Decision 1 (tortoise/relation_write.py): `memberOf`
+            # (member -> group) ALWAYS reverses onto `hasPart` (group -> member),
+            # whatever the endpoint kinds; `hasMember` already states
+            # group -> member and keeps its order.
+            stated_member_of = pred == "memberOf"
             pred = "hasPart"
-            if sk == "core:naturalPerson" and _looks_like_team(dst_name, dk):
+            if stated_member_of:
                 src_ent, dst_ent = dst_ent, src_ent
                 src_name, dst_name = dst_name, src_name
                 sk, dk = dk, sk
@@ -583,7 +587,9 @@ def normalize_o11_relations(
 
 def _quote_grounded(quote: str, norm_source: str) -> bool:
     norm_q = " ".join(str(quote or "").split()).lower()
-    if len(norm_q) < 4:
+    # A 4-character fragment ("cost", "the api") is a substring of almost any
+    # source, so it would ground an invented claim. Require a real span.
+    if len(norm_q) < 12 or len(norm_q.split()) < 2:
         return False
     return norm_q in norm_source
 

@@ -24462,6 +24462,10 @@ def _ground_model_containment_proposals(
 
 def _o11_enabled() -> bool:
     """Opt-in switch for the bounded O11 executive delta extractor (#16175)."""
+    # Cheap gate first: importing extractor_o11 pulls in the decision seam
+    # (~120 ms), so the default (unset) path must stay free of it.
+    if not is_truthy(os.environ.get("TORTOISE_EXTRACTOR_O11")):
+        return False
     from .extractor_o11 import o11_enabled
     return o11_enabled()
 
