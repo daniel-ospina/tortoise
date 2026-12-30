@@ -971,16 +971,31 @@ def test_capture_redactions_survives_a_journal_only_replay(tmp_path, monkeypatch
 # ── AC4: one control site, at the shared stored-text definition ────────────
 
 def _functions_calling(path: Path, name: str) -> set[str]:
-    """Enclosing function names of every call to ``name`` in ``path``."""
-    tree = ast.parse(path.read_text())
+    """Qualified function names of the closest enclosing defs for calls to name."""
     owners: set[str] = set()
-    for node in ast.walk(tree):
-        if not isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
-            continue
-        for sub in ast.walk(node):
-            if (isinstance(sub, ast.Call) and isinstance(sub.func, ast.Name)
-                    and sub.func.id == name):
-                owners.add(node.name)
+
+    class CallOwners(ast.NodeVisitor):
+        def __init__(self):
+            self.scope: list[str] = []
+
+        def visit_ClassDef(self, node):
+            self.scope.append(node.name)
+            self.generic_visit(node)
+            self.scope.pop()
+
+        def visit_FunctionDef(self, node):
+            self.scope.append(node.name)
+            self.generic_visit(node)
+            self.scope.pop()
+
+        visit_AsyncFunctionDef = visit_FunctionDef
+
+        def visit_Call(self, node):
+            if isinstance(node.func, ast.Name) and node.func.id == name:
+                owners.add(".".join(self.scope) or "<module>")
+            self.generic_visit(node)
+
+    CallOwners().visit(ast.parse(path.read_text()))
     return owners
 
 
@@ -1018,11 +1033,11 @@ def test_control_lives_at_the_single_stored_text_chokepoint():
                                   "_redact_turn_contents")
     assert consumers == {
         "_capture_turn_texts_with_redactions",   # the stored turn text
-        "_materialize_session_source",           # the session :Source sink
-        "_extract_session_llm",                  # the M2 extraction leg
-        "_extract_session_v2",                   # the v2 extraction leg
-        "_commit_session_v2",                    # the public commit sibling
-        "_commit_session_v1",                    # ... and its v1 sibling
+        "TortoiseSDK._materialize_session_source",           # the session :Source sink
+        "TortoiseSDK._extract_session_llm",                  # the M2 extraction leg
+        "TortoiseSDK._extract_session_v2.propose",                   # the v2 extraction leg
+        "TortoiseSDK._commit_session_v2",                    # the public commit sibling
+        "TortoiseSDK._commit_session_v1",                    # ... and its v1 sibling
     }, consumers
 
     secret = "sk-proj-" + _fill(64)

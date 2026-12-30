@@ -47,7 +47,7 @@ def workspace(tmp_path, monkeypatch):
                              status:'live'})-[:extractedFrom]->
                  (:Source {id:'sb', url:'https://b.example', name:'B', sourceDate:'2026-10-04',
                            credibilityTier:'T2',contentHash:'same'})
-            CREATE (a)-[:supports]->(:Point {id:'goal',content:'Deliver'})
+            CREATE (a)-[:IMPL]->(:Point {id:'goal',content:'Deliver'})
             CREATE (:Point {id:'c',embedding:[0.9,-0.5],content:'Launch',is_operator:false,status:'live'})
             CREATE (:Object {id:'old',name:'Earlier',supersessionBand:'unverified_challenge',
                              supersessionCandidateId:'new',supersessionConfidence:0.43})
