@@ -7205,3 +7205,43 @@ def test_name_fill_canonical_holder(sdk_factory, sid, canonical, holder):
             assert rows == [[actual_id, "C++", canonical, ["newalias"], "Chair"]]
     finally:
         sdk.close()
+
+
+def test_bundle_inline_source_kind_refused_before_prefix(sdk_factory, monkeypatch):
+    from tortoise import pack_state
+    from tortoise.exceptions import BundleValidationError
+
+    sdk = sdk_factory()
+    try:
+        pack_state.set_graph_packs(
+            sdk, packs=[{"namespace": "dev"}], expected_revision=0, updated_by="test"
+        )
+        g = sdk._get_proj().g
+        scans = []
+        scan = pack_state.graph_kind_namespaces
+
+        def count_scan(graph):
+            scans.append(1)
+            return scan(graph)
+
+        monkeypatch.setattr(pack_state, "graph_kind_namespaces", count_scan)
+        bundle = {
+            "entities": [
+                dict(type="object", name="Prefix", objectKind="dev:code"),
+                dict(
+                    type="event",
+                    name="Reading",
+                    eventKind="occurrence",
+                    source={"url": "https://example.test/reading", "sourceKind": "blocked:kind"},
+                ),
+            ]
+        }
+        before = _entity_graph_snapshot(g)
+        with pytest.raises(BundleValidationError) as exc:
+            sdk._ingest(bundle)
+        assert [v["index"] for v in exc.value.violations] == [1]
+        assert "sourceKind" in str(exc.value)
+        assert len(scans) == 1
+        assert _entity_graph_snapshot(g) == before
+    finally:
+        sdk.close()

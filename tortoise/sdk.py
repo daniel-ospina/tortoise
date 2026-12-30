@@ -42,7 +42,6 @@ import stat
 import unicodedata
 from collections.abc import Callable, Mapping, Sequence
 from contextvars import ContextVar
-from dataclasses import dataclass
 from time import monotonic as _monotonic
 from typing import Any, ClassVar
 
@@ -18514,6 +18513,18 @@ def _bind_bundle_entity(item: dict, refs: dict) -> tuple:
     for key in ("authoredBy", "ownedBy", "managedBy", *_EVENT_ABOUT_KEYS):
         if isinstance(item.get(key), str) and item[key] in refs:
             item[key] = refs[item[key]]
+    # A broken advisory kind renderer cannot decide the landing layer.
+    # Use the same fallback for validation and for the subsequent write.
+    if layer in ("subject", "object"):
+        key = f"{layer}Kind"
+        value = item.get(key)
+        if value is not None and type(value) is not str:
+            try:
+                item[key] = named_kind(value)
+            except (ValueError, TypeError):
+                raise
+            except Exception:
+                item.pop(key)
     return ref, layer, name, item
 
 
@@ -18523,7 +18534,9 @@ _BIND_ONLY = object()
 class _EntityPreflight:
     """Overlay earlier declarations on read-only holder lookups, using replay identities."""
 
-    def __init__(self) -> None:
+    def __init__(self, sdk=None) -> None:
+        # One lazy read shared by routing, guard redirects and payload checks.
+        self.installed = functools.cache(lambda: _installed_namespaces_for_gate(sdk))
         self.index = 0
         self.pending: dict[int, dict] = {}
         self.prepared: dict[int, _PreparedEntity] = {}
@@ -18533,6 +18546,14 @@ class _EntityPreflight:
         self.landings: dict[int, tuple[str, str]] = {}
         self.holders: dict[int, dict[tuple[str, str], tuple[str, str]]] = {}
         self.updates: set[int] = set()
+
+    def check_kinds(self, payload, refusal):
+        from .pack_state import payload_names_pack
+
+        for prop, kind in payload_names_pack(payload):
+            error = refusal(prop, kind, self.installed())
+            if error is not None:
+                raise error
 
     def goal_view(self, sdk, label: str) -> dict:
         token = self.landings[self.index]
@@ -18614,6 +18635,9 @@ class _EntityPreflight:
 
         holders, _ = _live_holders_same_entity(sdk._get_proj().g, "Object", name)
         return not holders
+
+
+from dataclasses import dataclass  # noqa: E402
 
 
 @dataclass
@@ -51835,7 +51859,11 @@ class TortoiseSDK:
                         legacy_by_label.setdefault(label, set()).add(legacy)
                 return folded, legacy
 
-            _bundle_gate_cache: list = []
+            bundle_gate = (
+                _entity_replay.installed
+                if _entity_replay is not None
+                else functools.cache(lambda: _advisory_installed_namespaces(self))
+            )
             for ent_idx, item in enumerate(entity_items):
                 if not isinstance(item, dict):
                     continue
@@ -51854,14 +51882,8 @@ class TortoiseSDK:
                     relayed = {}
                     try:
                         relayed = _door_relayed_props(etype, props)
-                        _item_names_pack = _props_name_pack_kind(relayed)
+                        _ig = bundle_gate() if _props_name_pack_kind(relayed) else None
                     except Exception:  # noqa: BLE001, RUF100 — probe only, never refuses
-                        _item_names_pack = False
-                    if _item_names_pack:
-                        if not _bundle_gate_cache:
-                            _bundle_gate_cache.append(_advisory_installed_namespaces(self))
-                        _ig = _bundle_gate_cache[0]
-                    else:
                         _ig = None
                     ent_label = _landing_entity_label(etype, props, installed_namespaces=_ig)
                     if ent_label not in ("Object", "Subject"):
@@ -52279,7 +52301,7 @@ class TortoiseSDK:
 
                     try:
                         prepared = self._bind_create_entity(
-                            True,
+                            _entity_replay,
                             ambiguous_target,
                             pe["layer"],
                             name,
@@ -53044,7 +53066,7 @@ class TortoiseSDK:
 
     def _prepare_bundle_entities(self, bundle: dict, violations: list[dict]) -> _EntityPreflight:
         """Bind writer arguments now, deferring layer decisions until ordered replay."""
-        simulation = _EntityPreflight()
+        simulation = _EntityPreflight(self)
         violated_indices = {v["index"] for v in violations if v.get("section") == "entities"}
         refs = {
             point["ref"]: "pending"
@@ -53057,7 +53079,10 @@ class TortoiseSDK:
             try:
                 ref, layer, name, item = _bind_bundle_entity(raw, refs)
                 if layer == "document":
-                    self._prepare_document_props(name, item.pop("documentKind", None), **item)
+                    payload = self._prepare_document_props(
+                        name, item.pop("documentKind", None), **item
+                    )
+                    simulation.check_kinds(payload, self._unapproved_kind_refusal)
                 else:
                     if layer == "subject":
                         kwargs = self._bind_subject_result_args(name, **item)
@@ -53069,7 +53094,7 @@ class TortoiseSDK:
                         continue
                     if layer == "event" or not isinstance(name, str) or not name:
                         simulation.prepared[i] = self._bind_create_entity(
-                            True, None, layer, name, **kwargs
+                            simulation, None, layer, name, **kwargs
                         )
                     else:
                         simulation.pending[i] = kwargs
@@ -80118,7 +80143,6 @@ class TortoiseSDK:
         _skip_sanitize: bool = False,
     ) -> dict:
         """Apply the same pre-write guards to a simulated or actual node."""
-        self._refuse_unapproved_kinds_in_props(props)
         _refuse_unpaired_narrative(
             props,
             door=f"create_{label.lower()}",
@@ -80184,6 +80208,7 @@ class TortoiseSDK:
         interleave — could swap each other's captured pre-write state and lose
         a real version transition.
         """
+        self._refuse_unapproved_kinds_in_props(props)
         props = self._validate_entity_create_payload(
             label, props, status_lands=_status_lands, _skip_sanitize=_skip_sanitize
         )
@@ -86804,6 +86829,9 @@ class TortoiseSDK:
 
         simulation: _EntityPreflight = _dry_run
         prepared = simulation.prepared[simulation.index]
+        simulation.check_kinds(prepared.payload, self._unapproved_kind_refusal)
+        if prepared.source_spec:
+            simulation.check_kinds(prepared.source_spec, self._unapproved_kind_refusal)
         if prepared.role_holder is not None:
             simulation.check_holder(self, prepared.role_holder, name)
         payload = self._validate_entity_create_payload(
@@ -86821,7 +86849,7 @@ class TortoiseSDK:
 
     def _bind_create_entity(
         self,
-        _dry_run: bool,
+        _dry_run: _EntityPreflight | bool,
         _ambiguous_target,
         /,
         type: str,
@@ -86940,7 +86968,11 @@ class TortoiseSDK:
                     name,
                     props,
                     intent,
-                    installed_provider=lambda: _graph_installed_namespaces(self),
+                    installed_provider=(
+                        _dry_run.installed
+                        if _dry_run
+                        else lambda: _graph_installed_namespaces(self)
+                    ),
                     ambiguous_target=_ambiguous_target
                     or (lambda label: bool(_ambiguous_holder_ids(self._get_proj().g, label, name))),
                 )
@@ -86960,9 +86992,11 @@ class TortoiseSDK:
         # landed before it existed (see `kind_layers.section_of`, whose spec
         # compile is a real source of such a raise).
         try:
-            _layer_gate = (
-                _advisory_installed_namespaces(self)
-                if _props_name_pack_kind(props) else None)
+            _layer_gate = None
+            if _props_name_pack_kind(props):
+                _layer_gate = (
+                    _dry_run.installed() if _dry_run else _advisory_installed_namespaces(self)
+                )
             t, _layer_note = _kind_layer_note(
                 t, props, installed_namespaces=_layer_gate)
         except Exception as _layer_exc:  # noqa: BLE001, RUF100 — advisory must never raise
@@ -87136,23 +87170,6 @@ class TortoiseSDK:
                     raise ValueError(
                         f"create_entity(type='event'): {rel} must be a str, got {value.__class__.__name__}"
                     )
-            # #16631: carry an inline `source` URL onto `sourceUrl` on the
-            # EventRecorded payload so `_upsert_event` ->
-            # `_materialize_connector_source` preserves
-            # `(Source)-[:references]->(Event)` across `rebuild_all` (otherwise
-            # `_wire_inline_source`'s `_link_source_to_entity` is live-only).
-            if _source_spec and not props.get("sourceUrl"):
-                _inline_sk = _source_spec.get("sourceKind")
-                _inline_sk_ok = True
-                if _inline_sk:
-                    try:
-                        self._refuse_unapproved_kind("sourceKind", _inline_sk)
-                    except Exception:
-                        _inline_sk_ok = False
-                if _inline_sk_ok:
-                    props["sourceUrl"] = _source_spec["url"]
-                    if _inline_sk and not props.get("sourceKind"):
-                        props["sourceKind"] = _inline_sk
             prepared.payload = {
                 "eventId": eid or "pending",
                 "name": name,
@@ -87551,6 +87568,23 @@ class TortoiseSDK:
             if props.get("createdAt") is None:
                 props["createdAt"] = _now_iso()
             event_payload = prepared.payload
+            # #16631: carry an inline `source` URL onto `sourceUrl` on the
+            # EventRecorded payload so `_upsert_event` ->
+            # `_materialize_connector_source` preserves
+            # `(Source)-[:references]->(Event)` across `rebuild_all` (otherwise
+            # `_wire_inline_source`'s `_link_source_to_entity` is live-only).
+            if _source_spec and not event_payload.get("sourceUrl"):
+                _inline_sk = _source_spec.get("sourceKind")
+                _inline_sk_ok = True
+                if _inline_sk:
+                    try:
+                        self._refuse_unapproved_kind("sourceKind", _inline_sk)
+                    except Exception:
+                        _inline_sk_ok = False
+                if _inline_sk_ok:
+                    event_payload["sourceUrl"] = _source_spec["url"]
+                    if _inline_sk and not event_payload.get("sourceKind"):
+                        event_payload["sourceKind"] = _inline_sk
             event_payload["eventId"] = props.get("eventId", eid)
             event_payload["createdAt"] = props["createdAt"]
             proj = self._get_proj()
