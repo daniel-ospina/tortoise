@@ -160,7 +160,7 @@ from .live import ending_axes  # #13450: the ONE currency rule — both axes, na
 from .live import _live_only  # #6597 dream coverage closure mirrors EP liveness
 from .live import decay_clause, _terminal_excluded  # #2490 vacuity decay + terminal predicate
 from .live import _current_status_clause  # #4058 canonical current-status allow-list
-from .live import same_mitigation_assertion  # #9962 redelivery vs re-assertion
+from .live import mitigation_content, same_mitigation_assertion  # #9962 redelivery vs re-assertion
 from .live import epistemic_label_queries  # #7853 epistemic-label id sweep
 from .live import epistemic_labels_of, epistemic_sweep  # #7927 epistemic-label sweep (labels PRESENT)
 from .live import epistemic_disjunction  # #7853 epistemic-label traversal clause
@@ -12317,6 +12317,34 @@ def _item_effective_status(item: dict, depth: int = 1) -> object:
     """
     declares, value = _item_prop_at_depth(item, "status", depth)
     return value if declares else None
+
+
+def _item_claim_class(item: dict) -> str | None:
+    """Match the explicit create-point argument's precedence over claimClass."""
+    depth = _item_flatten_depth(item, "points")
+    declared = _item_prop_at_depth(item, "claim_class", depth)[1]
+    if declared is None:
+        declared = _item_prop_at_depth(item, _claim_class.PROP, depth)[1]
+    return declared
+
+
+def _point_write_props(item: dict) -> dict:
+    """Pass provenance only as a create argument. A residual nested spelling
+    would otherwise leak through a second flatten on a dedup update.
+    """
+    declared = _item_claim_class(item)
+    if declared is None:
+        return item
+    props = _materialize_exact_dicts(item, detach=True)
+    scope = props
+    for _ in range(_item_flatten_depth(item, "points") + 1):
+        scope.pop(_claim_class.PROP, None)
+        scope.pop("claim_class", None)
+        scope = scope.get("props")
+        if not isinstance(scope, dict):
+            break
+    props["claim_class"] = declared
+    return props
 
 
 def _item_declared_status(item: dict, depth: int = 1) -> tuple[bool, object]:
@@ -24831,7 +24859,7 @@ class TortoiseSDK:
         self, op_id: str, *, reason: str | None = None,
     ) -> list[list[str]]:
         """Return ``[[mid]]`` for a live (non-terminal) mitigation on *op_id* in the truth store (#16385)."""
-        target_content = f"[MITIGATION] {reason}" if reason is not None else None
+        target_content = mitigation_content(reason) if reason is not None else None
         pg_scope = self._pg_record_scope()
         if pg_scope is not None:
             org_id, graph_id = pg_scope
@@ -25333,7 +25361,7 @@ class TortoiseSDK:
         relevance arguments attach side-by-side without overwriting each other.
         """
         if reason is not None:
-            target_content = f"[MITIGATION] {reason}"
+            target_content = mitigation_content(reason)
             rows = proj.g.ro_query(
                 "MATCH (op:Point {id:$id})-[r:mitigated_by]->(m:Point) "
                 f"WHERE {_terminal_excluded('m.status')} "
@@ -44314,7 +44342,7 @@ class TortoiseSDK:
                         existing_pt = dict(_rec_mit[1]) if _rec_mit is not None else {"id": mid}
                         existing_pt.setdefault("id", mid)
                     rev_props: dict[str, Any] = {
-                        "content": f"[MITIGATION] {reason}",
+                        "content": mitigation_content(reason),
                         "mitigation_strength": strength,
                         **_decl,
                     }
@@ -44412,7 +44440,7 @@ class TortoiseSDK:
                     return _publish_entity_payload(
                         {k: v for k, v in _merged.items() if v is not None}
                     )
-                self._update_point(mid, content=f"[MITIGATION] {reason}",
+                self._update_point(mid, content=mitigation_content(reason),
                                   mitigation_strength=strength, **_decl)
                 if author_prior is not None:
                     _mit_label = canonical_tier(credibility)
@@ -44450,7 +44478,7 @@ class TortoiseSDK:
             _mit_has_kcid = isinstance(_mit_kcid, str) and bool(_mit_kcid.strip())
             _mit_intended: dict[str, Any] = {
                 "id": mid,
-                "content": f"[MITIGATION] {reason}",
+                "content": mitigation_content(reason),
                 "pointKind": "statement",
                 "mitigation_strength": strength,
                 "is_operator": False,
@@ -44516,7 +44544,7 @@ class TortoiseSDK:
                 "createdAt:$now, updatedAt:$now})"
             )
             _mit_create_params: dict[str, Any] = {
-                "id": mid, "c": f"[MITIGATION] {reason}", "s": strength, "now": now,
+                "id": mid, "c": mitigation_content(reason), "s": strength, "now": now,
             }
             if _mit_has_kcid:
                 _mit_create_params["kcid"] = _mit_kcid
@@ -47754,6 +47782,12 @@ class TortoiseSDK:
         for i, conn in enumerate(bundle.get("connections") or []):
             if not isinstance(conn, dict):
                 continue
+            # Reified operators have no display text. Their modifiers do,
+            # and become name holders before the next delivery.
+            mitigation = conn.get("mitigation")
+            if isinstance(mitigation, dict) and isinstance(mitigation.get("reason"), str):
+                name = mitigation_content(mitigation["reason"]).strip().lower()
+                landings.choice_names.setdefault(name, set()).add(("mitigation", i))
             targets = conn.get("to")
             for value in [conn.get("from"), *(targets if isinstance(targets, list) else [targets])]:
                 if isinstance(value, str) and value not in local_refs:
@@ -47847,8 +47881,13 @@ class TortoiseSDK:
                         if not _item_prop_at_depth(item, "eventKind", depth)[0]:
                             props["eventKind"] = _item_prop_at_depth(item, "event_kind", depth)[1]
                         props["is_operator"] = _item_is_operator(item, depth)
-                    if section == "points" and promotion_policy == "gated":
-                        props["status"] = "draft"
+                    if section == "points":
+                        try:
+                            props[_claim_class.PROP] = _claim_class.validate(_item_claim_class(item))
+                        except ValueError as exc:
+                            violations.append({"section": section, "index": i, "message": str(exc)})
+                        if promotion_policy == "gated":
+                            props["status"] = "draft"
                 # Legacy carriers of different labels can share an id string.
                 # Preserve the label on both replayed and external identities.
                 if identity[0] == "id" and len(identity) == 2:
@@ -48391,9 +48430,10 @@ class TortoiseSDK:
     def _check_choice_sets(self, bundle: dict, violations: list[dict],
                            landings: _BundleLandings,
                            planned: dict, ref_labels: dict,
-                           external_ids: dict[str, str] | None) -> None:
+                           choice_plans: dict | None) -> None:
         """Check the choice writer's grammar before committing any bundle item."""
         from . import choice_sets as choices
+        from .canonical import canonical_json, resolve_refs
 
         items = bundle.get("choice_sets")
         if items is None:
@@ -48412,8 +48452,16 @@ class TortoiseSDK:
             reject(0, "requires an event journal for membership replay")
 
         proj = self._get_proj()
-        sets = choices.fold_journal(choices.read_journal(proj))
+        rows = choices.read_journal(proj)
+        sets = choices.fold_journal(rows)
+        # The batch hash sorts ref-expanded choice sets. Use the same order
+        # for slots, even if a caller reordered items or renamed local refs.
+        resolved_items = resolve_refs(bundle)["choice_sets"]
+        order = sorted(range(len(items)), key=lambda i: canonical_json(resolved_items[i]))
+        slots = {index: slot for slot, index in enumerate(order)}
+        bindings = choices._batch_bindings(rows, derive_batch_id(bundle))
         additions = {}
+
         def choice_key(token, node):
             # Keep ordered-replay mint tokens distinct from all stored id
             # strings, even when a local ref spells another node's id.
@@ -48465,28 +48513,34 @@ class TortoiseSDK:
             if any(ref_labels.get(t) in ("Document", "Source") for t in [source, *members]):
                 reject(i, "Documents and Sources cannot be choice endpoints")
                 continue
-            anchor = resolve(source)
-            nodes = [resolve(token) for token in members]
-            if not anchor or not all(nodes):
+            tokens = [source, *members]
+            bound = bindings.get(slots[i])
+            resolved = (choices._bound_nodes(proj, bound) if bound is not None
+                        else [resolve(token) for token in tokens])
+            if len(resolved) != len(tokens) or not all(resolved):
                 reject(i, "source and members must resolve unambiguously")
                 continue
             # Local refs can hide a shared id. An external name can also
             # resolve to a shared id even when the name itself is unique.
-            endpoints = list(zip([source, *members], [anchor, *nodes], strict=True))
+            anchor = resolved[0]
+            endpoints = list(zip(tokens, resolved, strict=True))
             endpoint_ids = {node.id for token, node in endpoints
-                if token not in landings.local or landings.resolve(token)[0] == "id"}
+                if bound is not None or token not in landings.local or landings.resolve(token)[0] == "id"}
             landings.probe(proj, endpoint_ids)
             if endpoint_ids & landings.ambiguous:
                 reject(i, "ambiguous physical address for source or member")
                 continue
-            if any(shadowed(token, node) for token, node in endpoints):
+            if bound is None and any(shadowed(token, node) for token, node in endpoints):
                 reject(i, "ambiguous choice name after bundle writes")
                 continue
-            if external_ids is not None:
-                external_ids.update((token, node.id) for token, node in endpoints
-                                    if token not in landings.local)
-            anchor_id = choice_key(source, anchor)
-            by_id = {choice_key(token, node): node for token, node in endpoints[1:]}
+            if choice_plans is not None:
+                choice_plans[i] = (slots[i], [
+                    node.id if bound is not None or token not in landings.local else None
+                    for token, node in endpoints])
+            keys = [node.id if bound is not None else choice_key(token, node)
+                    for token, node in endpoints]
+            anchor_id = keys[0]
+            by_id = dict(zip(keys[1:], resolved[1:], strict=True))
             if anchor_id in by_id:
                 reject(i, "a source cannot be its own member")
                 continue
@@ -48516,6 +48570,18 @@ class TortoiseSDK:
             combined |= by_id
             own = set(state.inventory) if state else set()
             pair_nodes = {anchor_id: anchor, **combined}
+            # Drafts price no pairs yet, but promotion cannot make a
+            # derived-over-asserted coupling valid. Check provenance now.
+            drafts = {key for key, node in pair_nodes.items()
+                      if "Point" in node.labels and node.props.get("status") == "draft"}
+            if drafts:
+                claims = [key for key, node in combined.items() if "Point" in node.labels]
+                for pair in choices._pairs_for_charge(charge, anchor_id, claims):
+                    if drafts.intersection(pair):
+                        refusal = choices._claim_pair_refusal(pair, charge, pair_nodes)
+                        if refusal:
+                            reject(i, refusal[0])
+                            break
             for pair in choices._pairs_to_add(proj, charge, anchor_id, combined, pair_nodes, own):
                 pair_key = frozenset(pair)
                 prior = planned.get(pair_key)
@@ -51357,7 +51423,6 @@ class TortoiseSDK:
         violations: list[dict] | None = None,
         _reserved_point_ids: dict[int, str] | None = None,
         _positions: dict | None = None,
-        _replay_through: int = -1,
         _key_replay: _PointKeyReplay | None = None,
         _entity_replay: _EntityPreflight | None = None,
     ) -> dict[str, tuple[str, str]]:
@@ -51366,7 +51431,7 @@ class TortoiseSDK:
         Batch-preloads candidate Points (hash arm, gated A10 hash-less arm,
         key arm, paraphrase candidate arm, physical sibling expansion, and
         explicit-ID collision probe) plus Sources in plain Cypher queries and
-        fails closed on lookup errors. Replays the referenced ``points`` prefix
+        fails closed on lookup errors. Replays all items in write order
         (including explicit IDs and reused identities) in memory by physical node
         identity, mirroring ``_create_point`` / ``_resolve_dedup_hit``
         key-first precedence, index-aware padded-key matching, hash-tier-first
@@ -51376,10 +51441,6 @@ class TortoiseSDK:
         """
         if _positions is None:
             _positions = {}
-        entity_items = bundle.get("entities") or []
-        replay_entities = len(entity_items) >= 2 or bool(_entity_replay and _entity_replay.pending)
-        if not names and _replay_through < 0 and not replay_entities:
-            return {}
 
         from tortoise.dedup_service import (
             _TERMINAL_STATUSES,
@@ -51512,21 +51573,12 @@ class TortoiseSDK:
             return False
 
         points_items = bundle.get("points") or []
-        last_point_ref_idx = -1
-        for idx, item in enumerate(points_items):
-            if not isinstance(item, dict):
-                continue
-            raw_ref = dict(_raw_items(item)).get("ref")
-            if isinstance(raw_ref, str) and raw_ref and raw_ref in names:
-                last_point_ref_idx = idx
-        last_point_idx = max(last_point_ref_idx, _replay_through)
-
         parsed_points: list[dict[str, Any]] = []
         # Changing operator eligibility can also remove a hashed candidate
         # and expose a hashless sibling, even with no kind or text edit.
         mut_keys = {"pointKind", "content", "is_operator", "op_type", *_kind_aliases}
         has_padded_key = False
-        for idx, item in enumerate(points_items[: last_point_idx + 1]):
+        for idx, item in enumerate(points_items):
             if not isinstance(item, dict):
                 continue
             sim = _materialize_exact_dicts(dict(_raw_items(item)))
@@ -52558,14 +52610,8 @@ class TortoiseSDK:
             if isinstance(ref, str) and ref and ref in names:
                 out[ref] = node_resolved[token]
 
-        # Every declaration can see earlier mints, even beyond the last endpoint.
-        if replay_entities or any(
-            isinstance(item, dict)
-            and isinstance(ref := dict(_raw_items(item)).get("ref"), str)
-            and ref
-            and ref in names
-            for item in entity_items
-        ):
+        entity_items = bundle.get("entities") or []
+        if entity_items:
             from tortoise.alias_policy import union_entity_aliases
 
             _entity_terminal_statuses = frozenset({
@@ -53352,12 +53398,8 @@ class TortoiseSDK:
             for item in source_items
             if isinstance(item, dict)
             for raw in (dict(_raw_items(item)),)
-            for s_ref in (raw.get("ref"),)
             for s_url in (raw.get("url"),)
-            if isinstance(s_ref, str)
-            and s_ref
-            and s_ref in names
-            and isinstance(s_url, str)
+            if isinstance(s_url, str)
             and s_url
         })
         source_ids_by_url: dict[str, list[Any]] = {}
@@ -53589,7 +53631,7 @@ class TortoiseSDK:
     def _validate_bundle(self, bundle: dict, *,
                          promotion_policy: str = "gated",
                          _ref_labels: dict | None = None,
-                         _choice_external_ids: dict[str, str] | None = None,
+                         _choice_plans: dict | None = None,
                          _reserved_point_ids: dict[int, str] | None = None) -> list[dict]:
         """Phase-1 validation (epic #902 A1 — plan §5.2 checks 1-8).
 
@@ -53689,7 +53731,6 @@ class TortoiseSDK:
             bundle, self._bundle_local_refs(bundle), violations=duplicate_violations,
             _entity_replay=entity_replay,
             _reserved_point_ids=_reserved_point_ids,
-            _replay_through=len(bundle.get("points") or []) - 1,
             _key_replay=key_replay, _positions=positions)
         landings = self._bundle_landings(bundle, positions, promotion_policy, violations, entity_replay)
         effective_routes = self._effective_connection_routes(bundle, landings)
@@ -53726,7 +53767,7 @@ class TortoiseSDK:
         planned = {}
         self._check_pair_mechanisms(bundle, violations, landings, planned)
         self._check_choice_sets(bundle, violations, landings, planned, ref_labels,
-                                _choice_external_ids)
+                                _choice_plans)
         self._check_gated_status(bundle, promotion_policy, violations)
         self._check_point_sanitize(bundle, violations)
         self._check_entity_writer_preflight(bundle, violations, entity_replay)
@@ -54179,7 +54220,7 @@ class TortoiseSDK:
         # the A2 failure contract upgrades this to BundleValidationError with
         # ALL violations (.violations, .as_dict()).
         reserved_point_ids: dict[int, str] = {}
-        choice_external_ids: dict[str, str] = {}
+        choice_plans = {}
         ref_labels = {}
         record_seeds: dict[str, set[str]] = {}
         seed_token = _INGEST_RECORD_SEEDS.set(record_seeds)
@@ -54188,7 +54229,7 @@ class TortoiseSDK:
                 bundle,
                 promotion_policy=promotion_policy,
                 _reserved_point_ids=reserved_point_ids,
-                _choice_external_ids=choice_external_ids,
+                _choice_plans=choice_plans,
                 _ref_labels=ref_labels,
             )
         finally:
@@ -54599,7 +54640,7 @@ class TortoiseSDK:
                 {content: record_seeds[content].union(ids["points"])}
                 if content in record_seeds else None)
             try:
-                point = self._create_point(kind, content, dedup=True, **write_item)
+                point = self._create_point(kind, content, dedup=True, **_point_write_props(write_item))
             finally:
                 _INGEST_RECORD_SEEDS.reset(seed_token)
                 _INGEST_RESERVED_POINT_ID.reset(_res_tok)
@@ -55610,14 +55651,14 @@ class TortoiseSDK:
         # `_choice_set_write` door the MCP manage_choices verb uses, so the
         # journal, set identity and couplings are never bypassed by a bare
         # `hasMember` edge.
-        def choice_id(token: str) -> str:
-            return choice_external_ids[token] if token in choice_external_ids else refs[token]
-
         for i, item in enumerate(bundle.get("choice_sets") or []):
+            slot, pinned = choice_plans[i]
+            tokens = [item["source"], *item["members"]]
+            source_id, *member_ids = [key if key is not None else refs[token]
+                                      for key, token in zip(pinned, tokens, strict=True)]
             result = self._choice_set_write(
-                word=item["word"], source=choice_id(item["source"]),
-                promote_source=(promotion_policy == "auto"),
-                members=[choice_id(member) for member in item["members"]])
+                word=item["word"], source=source_id, members=member_ids,
+                promote_source=(promotion_policy == "auto"), batch_key=(batch_id, slot))
             if not result.get("ok"):
                 raise Phase2Error(
                     f"ingest: choice_sets[{i}] refused — {result['receipt']}",
@@ -100386,7 +100427,8 @@ class TortoiseSDK:
                           members: list[str] | None = None,
                           retire: list[str] | None = None,
                           set: str | None = None,
-                          promote_source: bool = True) -> dict:
+                          promote_source: bool = True,
+                          batch_key: tuple[str, int] | None = None) -> dict:
         # ⛔ The parameter NAME is `set` because that is the design's name for it
         # (§7.1), so the builtin is shadowed deliberately and locally rather than
         # renamed into a second spelling a caller would have to learn.
@@ -100394,7 +100436,8 @@ class TortoiseSDK:
         from .choice_sets import set_write
 
         return set_write(self, operation=operation, word=word, source=source,
-                         members=members, retire=retire, set_id=set, promote_source=promote_source)
+                         members=members, retire=retire, set_id=set, promote_source=promote_source,
+                         batch_key=batch_key)
 
     def _choice_set_read(self, *, read: str, source: str | None = None,
                          set: str | None = None,

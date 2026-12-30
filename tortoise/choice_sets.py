@@ -164,7 +164,7 @@ JOURNAL_TYPES: tuple[str, ...] = (SET_CREATED, MEMBER_ADDED, MEMBER_RETIRED)
 #: them from the JSONL record, so the two cannot disagree about the shape.
 JOURNAL_FIELDS: dict[str, tuple[str, ...]] = {
     SET_CREATED: ("source", "word", "charge"),
-    MEMBER_ADDED: ("member", "operator_ids"),
+    MEMBER_ADDED: ("member", "operator_ids", "choiceBinding"),
     MEMBER_RETIRED: ("member",),
 }
 
@@ -398,6 +398,32 @@ def read_journal(proj, *, conn=None, cur=None) -> list[JournalRow]:
         out.append(JournalRow(seq=int(seq or 0), event_id=str(event_id or ""),
                               type=str(type_), payload=payload))
     return out
+
+
+def _batch_bindings(rows: Iterable[JournalRow], batch_id: str) -> dict[int, list]:
+    """Keep the first committed binding per canonical item, independent of
+    later membership snapshots, including retirements and other batches.
+    """
+    bindings = {}
+    for row in rows:
+        binding = row.payload.get("choiceBinding")
+        if row.type == MEMBER_ADDED and binding and binding["batch"] == batch_id:
+            bindings.setdefault(binding["index"], binding["endpoints"])
+    return bindings
+
+
+def _bound_nodes(proj, endpoints: list) -> list[NodeInfo]:
+    """Look up canonical IDs only. A former name or Event alias may now
+    belong to a different node, and a terminal node cannot be rebound.
+    """
+    nodes = read_nodes(proj, [key for key, _ in endpoints])
+    result = []
+    for key, label in endpoints:
+        node = nodes.get(key)
+        if not node or node.id != key or label not in node.labels or not _currency(node)[0]:
+            return []
+        result.append(node)
+    return result
 
 
 def _emit_journal(sdk, kind: str, set_id: str, **fields) -> None:
@@ -1364,6 +1390,36 @@ def _epistemic_label(node: NodeInfo | None) -> str | None:
     return None
 
 
+def _claim_pair_refusal(pair, charge, nodes, classes=None):
+    """Use stored provenance when present, including on dedup hits. Mint
+    tokens and cold record-only Points have only the planned node to consult.
+    """
+    from . import claim_class as _claim_class
+
+    a, b = pair
+    if classes is None:
+        classes = {}
+    for key in pair:
+        node = (nodes or {}).get(key)
+        if key not in classes and node and "Point" in node.labels:
+            classes[key] = {_claim_class.normalize(node.props.get(_claim_class.PROP))}
+    # #2351 — a DERIVED claim may not be coupled to an ASSERTED one on a flowing
+    # leg. Asked with the actual direction this writer uses (`<-` for coherence /
+    # hasPart so asserted -> derived is permitted; `<->` for mutuallyExclusive).
+    if _claim_class.direction_blocks_create(
+            _word_direction("", charge), classes.get(a), classes.get(b)):
+        return (
+            _refusal(
+                REFUSAL_DERIVED_OVER_ASSERTED,
+                f"one end of {[a, b]} is a derived claim and the other an "
+                f"asserted one, on a flowing leg (#2351)",
+                "couple it to an object or an asserted claim instead — a derived "
+                "claim cannot bear a set coupling"),
+            "a derived claim cannot be coupled to an asserted one (#2351)",
+        )
+    return None
+
+
 def _pair_refusal(sdk, proj, pair: tuple[str, str], charge: str,
                   own_operator_ids: set[str],
                   sets: dict[str, SetState],
@@ -1391,7 +1447,6 @@ def _pair_refusal(sdk, proj, pair: tuple[str, str], charge: str,
     coupled to an asserted one (#2351)``). Deriving the reason from the refusal's
     body produced a sentence where the design pins a phrase.
     """
-    from . import claim_class as _claim_class
     from .enforcement import emit_violation
     from .kind_pair_binding import (
         extract_kind_from_props,
@@ -1442,21 +1497,9 @@ def _pair_refusal(sdk, proj, pair: tuple[str, str], charge: str,
                 repair),
             reason,
         )
-    # #2351 — a DERIVED claim may not be coupled to an ASSERTED one on a flowing
-    # leg. Asked with the actual direction this writer uses (`<-` for coherence /
-    # hasPart so asserted -> derived is permitted; `<->` for mutuallyExclusive).
-    classes = _claim_classes(proj, stored)
-    if _claim_class.direction_blocks_create(
-            _word_direction("", charge), classes.get(a), classes.get(b)):
-        return (
-            _refusal(
-                REFUSAL_DERIVED_OVER_ASSERTED,
-                f"one end of {[a, b]} is a derived claim and the other an "
-                f"asserted one, on a flowing leg (#2351)",
-                "couple it to an object or an asserted claim instead — a derived "
-                "claim cannot bear a set coupling"),
-            "a derived claim cannot be coupled to an asserted one (#2351)",
-        )
+    refusal = _claim_pair_refusal(pair, charge, nodes, _claim_classes(proj, stored))
+    if refusal:
+        return refusal
     # #11656 / #15195 — mirror `sdk._create_operator`'s endpoint-kind binding
     # gate BEFORE any journal row or `hasMember` edge is written. Uses full
     # namespaced kinds from `extract_kind_from_props`, never `NodeInfo.kind`.
@@ -1848,7 +1891,8 @@ def _mint_missing_pairs(
 def _record_snapshots(sdk, proj, state: SetState,
                       members: Iterable[str] | None = None,
                       extra_ops: Iterable[str] = (),
-                      exclude_ops: Iterable[str] = ()) -> None:
+                      exclude_ops: Iterable[str] = (),
+                      binding: dict | None = None) -> None:
     """Re-record ``memberAdded`` for these members with their CURRENT ids.
 
     §6.4: a write that creates ZERO new pairs still re-records the unmodified
@@ -1870,11 +1914,14 @@ def _record_snapshots(sdk, proj, state: SetState,
     ]
     snapshots = _snapshot_members(proj, state.source, list(state.live),
                                   state.charge, owned)
+    # One existing snapshot carries the whole request, preserving member
+    # order and duplicates without exposing metadata on any node or edge.
     for member in live:
         ids = snapshots.get(member, [])
         state.live[member] = ids
         _emit_journal(sdk, MEMBER_ADDED, state.set_id, member=member,
-                      operator_ids=ids)
+                      operator_ids=ids, **({"choiceBinding": binding} if binding else {}))
+        binding = None
 
 
 def set_write(sdk, **kwargs) -> dict:
@@ -1914,7 +1961,8 @@ def _with_echo(result: dict, echo: dict) -> dict:
 def _set_write(sdk, *, operation: str = "add", word: str | None = None,
               source: str | None = None, members: list[str] | None = None,
               retire: list[str] | None = None,
-              set_id: str | None = None, promote_source: bool = True) -> dict:
+              set_id: str | None = None, promote_source: bool = True,
+              batch_key: tuple[str, int] | None = None) -> dict:
     """The ``set`` verb (§6). One function, so the MCP layer can call it later.
 
     Returns ``{"ok": bool, "receipt": str}``. A refusal is a VALUE, not an
@@ -2078,6 +2126,7 @@ def _set_write(sdk, *, operation: str = "add", word: str | None = None,
                 f"own member (a self-pair)",
                 "drop it from the list")}
         resolved.append(member_id)
+    requested = resolved
     resolved = list(dict.fromkeys(resolved))
     if not resolved:
         # A write that resolves NO members writes NOTHING: no setCreated row, no
@@ -2093,8 +2142,20 @@ def _set_write(sdk, *, operation: str = "add", word: str | None = None,
     if operation == "merge":
         return _with_echo(_merge(sdk, proj, source_id, word, charge, resolved,
                                  retire, candidates, sets, unresolved), _echo)
+    binding = None
+    if batch_key:
+        batch_id, index = batch_key
+        endpoints = [[source_id, _epistemic_label(source_node)],
+                     *[[key, _epistemic_label(member_kinds.get(key))] for key in requested]]
+        previous = _batch_bindings(rows, batch_id).get(index)
+        if (unresolved or source_id != source or requested != members
+                or (previous is not None and previous != endpoints)):
+            return {"ok": False, "receipt": "source and members must resolve unambiguously"}
+        if previous is None:
+            binding = {"batch": batch_id, "index": index, "endpoints": endpoints}
     return _with_echo(_add(sdk, proj, source_id, word, charge, resolved,
-                           candidates, sets, unresolved, promote_source=promote_source), _echo)
+                           candidates, sets, unresolved, promote_source=promote_source,
+                           binding=binding, replay=bool(batch_key and not binding)), _echo)
 
 
 def _unknown_set(addressed: str, word: str | None) -> str:
@@ -2209,7 +2270,8 @@ def _pairs_to_add(proj, charge: str, source_id: str, members: Iterable[str],
 def _add(sdk, proj, source_id: str, word: str, charge: str,
          resolved: list[str], candidates: list[SetState],
          sets: dict[str, SetState], unresolved: list[str], *,
-         promote_source: bool = True) -> dict:
+         promote_source: bool = True, binding: dict | None = None,
+         replay: bool = False) -> dict:
     """``add`` — mint or reuse, then expand (§6.1, §6.3)."""
     from .projection import _cache_write_authorized
 
@@ -2258,7 +2320,8 @@ def _add(sdk, proj, source_id: str, word: str, charge: str,
             # newly added member's `member↔member` pairs are incident to members that
             # are not in `resolved`, and their snapshots must name them or a later
             # retirement leaves an operator with a deleted input (§6.4).
-            _record_snapshots(sdk, proj, state, extra_ops=created_ops)
+            if not replay or added or created_ops:
+                _record_snapshots(sdk, proj, state, extra_ops=created_ops, binding=binding)
         except BaseException:
             if not _membership_committed and _new_edges:
                 committed = set(_committed_members)

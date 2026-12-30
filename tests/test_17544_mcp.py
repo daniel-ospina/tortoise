@@ -268,3 +268,160 @@ def test_choice_endpoints_keep_validated_identity(request, monkeypatch, tmp_path
         "RETURN o.id, collect(n.id)").result_set
     assert sorted(sorted(row[1]) for row in pairs) == sorted(
         sorted(pair) for pair in combinations([source, *members], 2))
+
+
+@pytest.fixture(params=["sdk", "http"])
+def choice_client(request, monkeypatch, tmp_path):
+    monkeypatch.setenv("TORTOISE_EVENT_LOG_BASE_DIR", str(tmp_path / "events"))
+    if request.param == "http":
+        door, _, client = request.getfixturevalue("seeded")
+
+        def commit(bundle, **kwargs):
+            return _commit(door, bundle, **kwargs)
+    else:
+        client = request.getfixturevalue("batch_sdk")
+        commit = client.write_knowledge_batch
+    return client, client._get_proj().g, commit
+
+
+def _refused_twice(graph, commit, bundle, reason, **kwargs):
+    from tortoise.exceptions import BundleValidationError
+
+    counts = "MATCH (n) OPTIONAL MATCH (n)-[r]->() RETURN count(DISTINCT n), count(r)"
+    before = graph.ro_query(counts).result_set
+    for _ in range(2):
+        try:
+            result = commit(bundle, **kwargs)
+        except BundleValidationError as exc:
+            assert reason in str(exc.violations)
+        else:
+            assert reason in str(result.get("violations")), result
+            assert "batch_id" not in result
+        assert graph.ro_query(counts).result_set == before
+
+
+def _choice_bundle(name="Gamma"):
+    return {
+        "entities": [{"ref": "d", "type": "event", "name": "Pick", "eventKind": "decision",
+                      "key": "pick-1"},
+                     {"ref": "m", "type": "object", "name": "Maple"}],
+        "choice_sets": [{"source": "d", "word": "mutuallyExclusive", "members": [name, "m"]}],
+    }
+
+
+@pytest.mark.parametrize("derived,stored", [
+    (0, None), (1, None), (0, 1), (1, 0), (0, 0), (1, 1),
+])
+def test_choice_claim_class_preflight(choice_client, derived, stored):
+    client, graph, commit = choice_client
+    points = [{"ref": "a", "kind": "statement", "content": "First computed metric."},
+              {"ref": "b", "kind": "statement", "content": "Second user assertion."}]
+    if stored is not None:
+        client.write_knowledge_batch({"points": [
+            {**points[stored], "claimClass": "derived" if stored == derived else "asserted"}
+        ]}, promotion_policy="auto")
+    if stored != derived:
+        points[derived].update({"claimClass": "derived"} if derived == 0 else {"claim_class": "derived"})
+    else:
+        points[derived]["claimClass"] = "asserted"  # replay cannot change provenance
+    bundle = {"points": points, "choice_sets": [
+        {"source": "a", "word": "mutuallyExclusive", "members": ["b"]}]}
+    for policy in ("auto", "gated"):
+        _refused_twice(graph, commit, bundle, "derived", promotion_policy=policy)
+
+
+def test_choice_generated_mitigation_preflight(choice_client):
+    _, graph, commit = choice_client
+    name = "[MITIGATION] Seasonal"
+    graph.query("CREATE (:Object {id:'g-real', name:$name, status:'live'}), "
+                "(:Object {id:'oak', name:'Oak', status:'live'})", params={"name": name})
+    bundle = _choice_bundle(name)
+    bundle["connections"] = [{"operator": "IMPL", "from": "oak", "to": "m", "reify": True,
+                              "mitigation": {"reason": "Seasonal", "strength": 0.5}}]
+    _refused_twice(graph, commit, bundle, "ambiguous")
+
+
+@pytest.mark.parametrize("label", ["Object", "Subject"])
+@pytest.mark.parametrize("position", [1, 2])
+def test_choice_unreferenced_upsert(choice_client, label, position):
+    _, graph, commit = choice_client
+    graph.query(f"CREATE (:{label} {{id:'g-real', name:'Gamma', status:'live'}})")
+    bundle = _choice_bundle()
+    bundle["entities"].insert(position, {"type": label.lower(), "name": "Gamma"})
+    first = commit(bundle)
+    assert commit(bundle)["batch_id"] == first["batch_id"]
+    assert graph.ro_query("MATCH ()-[:hasMember]->(m {id:'g-real'}) RETURN count(m)").result_set == [[1]]
+
+
+@pytest.mark.parametrize("word", ["mutuallyExclusive", "hasPart", "hasMember"])
+@pytest.mark.parametrize("external_source", [False, True])
+def test_choice_binding_survives_rename(choice_client, word, external_source):
+    client, graph, commit = choice_client
+    graph.query("CREATE (:Object {id:'g-real', name:'Gamma', status:'live'})")
+    bundle = _choice_bundle()
+    choice = bundle["choice_sets"][0]
+    choice["word"] = word
+    if external_source:
+        choice.update(source="Gamma", members=["m"])
+    elif word != "mutuallyExclusive":
+        bundle["entities"][0] = {"type": "object", "name": "Oak", "ref": "d"}
+    first = commit(bundle)
+    assert "batch_id" in first, first
+    edges = "MATCH (s)-[:hasMember]->(m) RETURN coalesce(s.id,s.eventId), m.id ORDER BY m.id"
+    pairs = ("MATCH (o:Point {label:$word}) WHERE o.is_operator = true "
+             "RETURN o.id, o.status ORDER BY o.id")
+    before = graph.ro_query(edges).result_set
+    operators = graph.ro_query(pairs, params={"word": word}).result_set
+    assert len(before) == len(choice["members"])
+    assert any("g-real" in row for row in before)
+    if word == "mutuallyExclusive":
+        assert [status for _, status in operators] == ["draft"] * (1 if external_source else 3)
+    client.update_knowledge("g-real", name="Changed")
+    graph.query("CREATE (:Subject {id:'imposter', name:'Gamma', status:'live'})")
+    # A different batch touching exactly the same edges must not erase the first binding.
+    other = {**bundle, "choice_sets": [{**choice, **(
+        {"source": "g-real"} if external_source else {"members": ["g-real", "m"]})}]}
+    assert commit(other)["batch_id"] != first["batch_id"]
+    retry = commit(bundle)
+    assert retry["batch_id"] == first["batch_id"]
+    assert graph.ro_query(edges).result_set == before
+    assert graph.ro_query(pairs, params={"word": word}).result_set == operators
+    graph.query("MATCH (g:Object {id:'g-real'}) " + (
+        "DETACH DELETE g" if external_source else "SET g.status='retracted'"))
+    _refused_twice(graph, commit, bundle, "resolve unambiguously")
+
+
+def test_choice_binding_canonical_order_without_item_writes(choice_client):
+    client, graph, commit = choice_client
+    graph.query("CREATE (:Object {id:'east', name:'East', status:'live'}), "
+                "(:Object {id:'west', name:'West', status:'live'}), "
+                "(:Object {id:'north', name:'North', status:'live'})")
+    both = [{"source": "East", "word": "participants", "members": ["West", "West"]},
+            {"source": "North", "word": "hasMember", "members": ["East"]}]
+    first = commit({"choice_sets": both})
+    assert "batch_id" in first, first
+    client.update_knowledge("east", name="Elsewhere")
+    graph.query("CREATE (:Subject {id:'new-east', name:'East', status:'live'})")
+    counts = "MATCH (n) OPTIONAL MATCH (n)-[r]->() RETURN count(DISTINCT n), count(r)"
+    before = graph.ro_query(counts).result_set
+    assert commit({"choice_sets": both[::-1]})["batch_id"] == first["batch_id"]
+    assert graph.ro_query(counts).result_set == before
+    edges = "MATCH (s)-[:hasMember]->(m) RETURN s.id, m.id ORDER BY s.id"
+    assert graph.ro_query(edges).result_set == [["east", "west"], ["north", "east"]]
+
+
+def test_choice_nested_claim_provenance(choice_client):
+    _, graph, commit = choice_client
+    points = [{"ref": "a", "content": "A measurement of pollen.", "kind": "statement",
+               "props": {"claim_class": "derived"}},
+              {"ref": "b", "content": "The wind speed.", "kind": "statement"}]
+    bundle = {"points": points, "choice_sets": [
+        {"source": "a", "word": "mutuallyExclusive", "members": ["b"]}]}
+    _refused_twice(graph, commit, bundle, "derived", promotion_policy="auto")
+    points[1]["props"] = {"props": {"claimClass": "derived"}}
+    first = commit(bundle, promotion_policy="auto")
+    assert commit(bundle, promotion_policy="auto")["batch_id"] == first["batch_id"]
+    assert graph.ro_query(
+        "MATCH (p:Point) WHERE p.content IN $texts RETURN p.claimClass",
+        params={"texts": [point["content"] for point in points]},
+    ).result_set == [["derived"], ["derived"]]
