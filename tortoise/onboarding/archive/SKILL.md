@@ -1381,9 +1381,9 @@ than importing raw historical transcripts, and ingest each one with
 
 ### The off-switch is ONE shared fact, never re-typed
 
-Recorded at `Settings → Data sources → Agent sessions` (the
+Recorded at `Settings → Integrations → Agent sessions` (the
 `id="settings-memory-heading"` home of the four source toggles) — NOT
-`Settings → Captured sessions`, which is the view/delete home and holds no
+`Knowledge → Sources → Captured sessions`, which is the view/delete home and holds no
 toggle. The label is declared once, in the disclosure's single source of truth
 (`tortoise/config/capture_disclosure.json`, `destinations.off_switch`), and is
 rendered from there by both this prompt and the dashboard; the same file names
@@ -1418,7 +1418,7 @@ doing the wrong one is a silent, org-wide or machine-local surprise:
   recording via `tortoise inject status|on|off|set --harness <harness>`, a
   restrict-only `<repo>/.tortoise-settings.json`, or `export TORTOISE_INJECT=0`
   for a single session. Organization owners/admins can also enforce a server-side
-  Organization → Graph ceiling in Settings → Data sources and the Graphs tab
+  Organization → Graph ceiling in Settings → Integrations and the Graphs & Access tab
   (Org-OFF overrides Graph-ON; manual CLI/API reads and MCP tools stay
   available).
 - **`tortoise record on --harness <harness>`** is its inverse: installs the
@@ -1459,7 +1459,7 @@ The hosted wizard asks this at step 3, before `done`. The self-hosted prompt
 asks the **same question, in the same order**, so the two surfaces expose
 **equivalent** capture behaviour. Ask it as a setting, not
 a consent gate — every source is optional and reversible, and the user can
-change it any time from `Settings → Data sources`.
+change it any time from `Settings → Integrations`.
 
 > **Self-hosted caveat:** the question is asked the same way, and the FIRST tile
 > (`session_recording`, section 5) is a **real, observable switch** on a
@@ -1514,8 +1514,8 @@ connect** — turning issues off never disconnects GitHub for documents (the
   above is **coming soon**: say so plainly, honour a "yes" as interest rather
   than as a setup step, and **never** present it as available or connect it.
 - **The delete path is named, never promised blind.** Captured sessions are
-  viewed and deleted in `Settings → Captured sessions` (the
-  `id="settings-capture-heading"` home). Print that path; do not describe a
+  viewed and deleted in `Knowledge → Sources → Captured sessions` (the
+  `id="knowledge-captured-sessions-heading"` home). Print that path; do not describe a
   deletion route that does not exist.
 
 ## 7. Next steps (do NOT do them in this session unless asked)
@@ -1737,7 +1737,7 @@ At the user's FIRST capture —
 the first time a session/conversation is filed to the graph — the agent says
 ONE line, non-blocking:
 
-> "Heads up: I'll remember this session so you can recall it later. View/delete in Settings → Captured sessions."
+> "Heads up: I'll remember this session so you can recall it later. View/delete in Knowledge → Sources → Captured sessions."
 
 **That line is rendered from the disclosure's single source of truth**
 (`tortoise/config/capture_disclosure.json`, `templates.first_capture_line`)
@@ -1805,9 +1805,9 @@ Contract notes:
   opt-in (`"cloud": true` in `~/.pi/agent/tortoise-config.json`).
 - **Timing:** first capture only, in-conversation, one line, non-blocking.
   The off-switch stays quiet-409 (no re-gate).
-- **Destination:** `Settings → Captured sessions` — the capture
-  view/delete home (`<h3 id="settings-capture-heading">`). NOT
-  `Settings → Data sources`, which is the SIBLING home holding the four
+- **Destination:** `Knowledge → Sources → Captured sessions` — the capture
+  view/delete home (`<h3 id="knowledge-captured-sessions-heading">`). NOT
+  `Settings → Integrations`, which is the SIBLING home holding the four
   source toggles: it lists no sessions and offers no delete.
 - **Checkpoint:** the announcement's completion writes the `capture-disclosed`
   NODE CHECKPOINT (`{"step":"capture-disclosed"}` via the checkpoint

@@ -5453,3 +5453,115 @@ def test_oauth_code_redemption_after_grant_revoke_burns_code_and_mints_no_tokens
     assert len(cp.tables["oauth_refresh_tokens"]) == 2
     assert len(cp.tables["oauth_access_tokens"]) == 2
     assert cp.tables["oauth_codes"][-1]["redemption_state"] == "burned"
+
+
+def test_patch_agent_removing_final_space_succeeds_and_fails_closed(env):
+    """#17585 Round 10 P1-2: clearing the last Space on a Space-enforced org
+    must succeed via PATCH /v1/me/agents with explicit empty `spaces: {}`,
+    fail closed at resolve/visibility time, and still reject omitted `spaces`
+    or forbidden Space selections with 403."""
+    api_tc, _, cp, _ = env
+    from tortoise.supabase_control import resolve_api_key
+
+    token = _api_key_fixture("z")
+    _seed_key(
+        cp,
+        key_id="key-last-space",
+        plaintext=token,
+        owner_user_id=ADMIN_A,
+        scopes=["graphs:read", "graphs:write"],
+    )
+    cp.tables["org_permission_settings"].append(
+        {"org_id": ORG_A, "enabled": True, "mode": "enforce"},
+    )
+    grant_row = {
+        "grant_id": "g-last-space",
+        "org_id": ORG_A,
+        "principal_id": ADMIN_A,
+        "principal_type": "user",
+        "scope_id": "alpha",
+        "grant_kind": "steward",
+        "status": "active",
+        "expires_at": None,
+    }
+    cp.tables["org_permission_grants"].append(grant_row)
+    cp.seed(
+        "org_space_grants",
+        [{**grant_row, "graph_id": GA_CUSTOM, "can_read": True, "can_write": False}],
+    )
+    aid = _seed_grant(
+        cp,
+        kind="api_key",
+        org_id=ORG_A,
+        user_id=ADMIN_A,
+        key_id="key-last-space",
+        capabilities=["read"],
+        graph_scope={
+            "mode": "selected",
+            "graphs": {GA_CUSTOM: ["read"]},
+            "spaces": {
+                GA_CUSTOM: {"alpha": {"actions": ["read"], "allow_raw_sources": False}},
+            },
+        },
+    )
+
+    # Sanity: apply_space_ceiling preserves explicit empty spaces={} on enforced orgs
+    # while still dropping forbidden space selections.
+    live_spaces = ap.user_capabilities(cp, ADMIN_A, ORG_A)["spaces"]
+    empty_req = {"mode": "selected", "graphs": {}, "spaces": {}}
+    assert ap.apply_space_ceiling(empty_req, live_spaces, {}) == empty_req
+    vis = ap.agent_visibility(empty_req, GA_CUSTOM, "read", capabilities=[])
+    assert vis is not None
+    assert vis.all_spaces is False
+    assert vis.allowed_space_ids == frozenset()
+
+    # Forbidden Space selection must still fail closed with 403.
+    r_forbidden = api_tc.patch(
+        f"/v1/me/agents/{aid}",
+        json={
+            "capabilities": ["read"],
+            "graph_scope": {
+                "mode": "selected",
+                "graphs": {GA_CUSTOM: ["read"]},
+                "spaces": {
+                    GA_CUSTOM: {
+                        "secret_space": {"actions": ["read"], "allow_raw_sources": False},
+                    },
+                },
+            },
+        },
+    )
+    assert r_forbidden.status_code == 403, r_forbidden.text
+
+    # Omitting `spaces` on a Space-enforced org must still fail closed with 403.
+    r_omitted = api_tc.patch(
+        f"/v1/me/agents/{aid}",
+        json={
+            "capabilities": [],
+            "graph_scope": {"mode": "selected", "graphs": {}},
+        },
+    )
+    assert r_omitted.status_code == 403, r_omitted.text
+
+    # Removing the final Space with explicit `spaces: {}` succeeds (200) and
+    # removes all effective access from the agent immediately.
+    r_clear = api_tc.patch(
+        f"/v1/me/agents/{aid}",
+        json={
+            "capabilities": [],
+            "graph_scope": {"mode": "selected", "graphs": {}, "spaces": {}},
+        },
+    )
+    assert r_clear.status_code == 200, r_clear.text
+    saved = r_clear.json()["agent"]
+    assert saved["capabilities"] == []
+    assert saved["graph_scope"]["mode"] == "selected"
+    assert saved["graph_scope"]["graphs"] == {}
+
+    org = resolve_api_key(cp, token)
+    assert org is not None
+    assert org["agent_capabilities"] == []
+    assert org["agent_graph_scope"]["graphs"] == {}
+    with pytest.raises(HTTPException) as exc:
+        ha._require_action(org, "read", "t", graph_id=GA_CUSTOM)
+    assert exc.value.status_code == 403

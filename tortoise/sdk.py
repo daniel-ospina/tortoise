@@ -2164,7 +2164,7 @@ _CAPTURE_EXTRACTION_DISABLED_WARNING = (
     "extraction into memory is turned OFF for this team "
     "('capture_extract'); the session's turns were STORED and remain "
     "searchable, but LLM extraction into memory points was skipped — turn "
-    "extraction back on (dashboard: Data sources > Extract sessions into "
+    "extraction back on (dashboard: Settings → Integrations > Extract sessions into "
     "memory) and re-capture the session to extract"
 )
 

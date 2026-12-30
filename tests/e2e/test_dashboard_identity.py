@@ -623,8 +623,9 @@ def test_members_heading_and_nav(page: Page):
     _wire(page, inv=_inventory(login_methods=1))
     page.goto(DASHBOARD_URL)
     expect(page.locator("nav").get_by_role("button", name="Profile")).to_have_count(0)
-    page.get_by_role("button", name="Members").click()
-    expect(page.get_by_role("heading", name="Members", exact=True)).to_be_visible()
+    # #17585: legacy #/members hash redirects into Graphs & Access -> Collaborators
+    page.goto(f"{DASHBOARD_URL.rstrip('/')}/#/members")
+    expect(page.get_by_role("heading", name="Collaborators", exact=True)).to_be_visible()
 
 
 def test_billing_team_context(page: Page):
@@ -648,7 +649,8 @@ def test_billing_team_context(page: Page):
     team_reads: list = []
     _wire(page, inv=_inventory(login_methods=1), teams=teams, team_reads=team_reads)
     page.goto(DASHBOARD_URL)
-    page.get_by_role("button", name="Billing").click()
+    page.locator('[data-tab="settings"]').click()
+    page.locator('[data-settings-section="billing"]').click()
     expect(page.get_by_role("heading", name="Billing — Alpha")).to_be_visible()
     expect(page.get_by_text("free plan")).to_be_visible()
     # #2809: the control's aria-label is "Billing organization"
@@ -671,7 +673,8 @@ def test_billing_team_context_single_team(page: Page):
     _seed(page)
     _wire(page, inv=_inventory(login_methods=1))
     page.goto(DASHBOARD_URL)
-    page.get_by_role("button", name="Billing").click()
+    page.locator('[data-tab="settings"]').click()
+    page.locator('[data-settings-section="billing"]').click()
     expect(page.get_by_role("heading", name="Billing — E2E")).to_be_visible()
     # #2809: the selector's aria-label is "Billing organization"; asserting the
     # retired string "Billing team" was vacuous — it matched nothing, so the
@@ -757,7 +760,8 @@ def test_no_horizontal_scroll_narrow_viewport(page: Page):
     # (main.jsx:2675), which is what a user at this width would reach for.
     page.keyboard.press("Escape")
     expect(page.locator(".account-menu")).to_have_count(0)
-    page.get_by_role("button", name="Billing").click()
+    page.locator('[data-tab="settings"]').click()
+    page.locator('[data-settings-section="billing"]').click()
     scroll_w = page.evaluate("document.documentElement.scrollWidth")
     client_w = page.evaluate("document.documentElement.clientWidth")
     assert scroll_w <= client_w + 1, f"horizontal overflow on Billing: {scroll_w} > {client_w}"
@@ -1320,8 +1324,9 @@ def test_durable_create_on_selected_team_lands_on_selected_team(page: Page) -> N
     # select Bravo (≠ first membership Alpha) — session-only (zero keys)
     _switch_to(page, "Bravo")
     expect(page.get_by_role("button", name=re.compile(r"Account menu"))).to_contain_text("Bravo", timeout=15_000)
-    # open the API Keys tab and create a durable key
-    page.locator('[data-tab="keys"]').click()
+    # open Graphs & Access -> Agents & Keys and create a durable key
+    page.locator('[data-tab="access"]').click()
+    page.locator('[data-access-subtab="agents"]').click()
     expect(page.get_by_role("button", name="+ New key")).to_be_visible(timeout=10_000)
     # #2809: "+ New key" opens the key dialog (form stage); the POST fires from
     # its "Create key" primary (main.jsx:10181-10186). The spec used to assert

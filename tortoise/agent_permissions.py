@@ -770,7 +770,7 @@ def apply_space_ceiling(scope: dict, live: dict | None, selected: dict | None) -
         if gid in spaces:
             result["graphs"][gid] = [a for a in actions if any(
                 a in r["actions"] for r in spaces[gid].values())]
-    if spaces:
+    if spaces or (live is not None and selected == {} and not result["graphs"]):
         result["spaces"] = spaces
     return result
 

@@ -1,0 +1,280 @@
+// permissionMatrixModel.test.js — Stage 5 (#17585) unit tests for the reusable
+// 4-column permission matrix state model, User ∩ Agent ceiling enforcement,
+// narrow-vs-widen delta classification, wire payloads, and 150-graph filter speed.
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import {
+  agentPatchFromMatrix,
+  apiKeyPayloadFromMatrix,
+  clampMatrixToCeiling,
+  classifyScopeDelta,
+  computeCeilingConstraints,
+  emptyCaps,
+  filterMatrixGraphs,
+  graphColumnState,
+  matrixFromConnectedAgent,
+  summarizeMatrix,
+  toggleGraphCell,
+  toggleSpaceCell,
+  userCeilingForRole,
+  validateApiKeyMatrix,
+} from './permissionMatrixModel.js'
+
+const GRAPHS = [
+  { graph_id: 'g_prod', name: 'Product' },
+  { graph_id: 'g_eng', name: 'Engineering' },
+  { graph_id: 'g_sales', name: 'Sales' },
+]
+
+const SPACES = {
+  g_eng: [
+    { scope_id: 'core', name: 'Core' },
+    { scope_id: 'infra', name: 'Infra' },
+  ],
+}
+
+test('#17585: Graph -> Space -> Raw Source toggles compute indeterminate parent states', () => {
+  let m = { mode: 'selected', allCaps: emptyCaps(), graphs: {}, spaces: {} }
+  // Grant Read across all 3 graphs
+  for (const g of GRAPHS) {
+    m = toggleGraphCell(m, g.graph_id, 'read', true, { graphs: GRAPHS, spacesByGraph: SPACES })
+  }
+  assert.equal(graphColumnState(m, 'g_eng', 'read', SPACES.g_eng), 'checked')
+  assert.equal(graphColumnState(m, 'g_eng', 'write', SPACES.g_eng), 'unchecked')
+
+  // Grant Write + Delete only on Engineering / Core space -> parent becomes mixed ([–])
+  m = toggleSpaceCell(m, 'g_eng', 'core', 'write', true, { graphs: GRAPHS, spacesByGraph: SPACES })
+  m = toggleSpaceCell(m, 'g_eng', 'core', 'delete', true, { graphs: GRAPHS, spacesByGraph: SPACES })
+
+  assert.equal(graphColumnState(m, 'g_eng', 'write', SPACES.g_eng), 'mixed')
+  assert.equal(graphColumnState(m, 'g_eng', 'delete', SPACES.g_eng), 'mixed')
+  assert.equal(graphColumnState(m, 'g_eng', 'share', SPACES.g_eng), 'unchecked')
+
+  // Raw Source requires Read: turning Read off clears allow_raw_sources
+  m = toggleSpaceCell(m, 'g_eng', 'core', 'allow_raw_sources', true, { graphs: GRAPHS, spacesByGraph: SPACES })
+  assert.equal(m.spaces.g_eng.core.allow_raw_sources, true)
+  m = toggleSpaceCell(m, 'g_eng', 'core', 'read', false, { graphs: GRAPHS, spacesByGraph: SPACES })
+  assert.equal(m.spaces.g_eng.core.allow_raw_sources, false)
+  assert.equal(m.spaces.g_eng.core.write, false)
+})
+
+test('#17585: User ∩ Agent ceiling enforces role caps and flags capped grants', () => {
+  const viewerCeiling = userCeilingForRole('viewer')
+  const memberCeiling = userCeilingForRole('member')
+  assert.deepEqual(viewerCeiling.actions, ['read'])
+  assert.equal(memberCeiling.actions.includes('share_external'), false)
+  assert.equal(memberCeiling.actions.includes('share_internal'), true)
+
+  const stored = matrixFromConnectedAgent({
+    capabilities: ['read', 'write', 'share_external'],
+    graph_scope: { mode: 'all' },
+  }, GRAPHS)
+
+  const viewerCheck = computeCeilingConstraints(stored, viewerCeiling)
+  assert.equal(viewerCheck.capped, true)
+  assert.deepEqual(viewerCheck.cappedActions, ['write', 'share_external'])
+
+  const memberCheck = computeCeilingConstraints(stored, memberCeiling)
+  assert.equal(memberCheck.capped, true)
+  assert.deepEqual(memberCheck.cappedActions, ['share_external'])
+
+  const ownerCheck = computeCeilingConstraints(stored, userCeilingForRole('owner'))
+  assert.equal(ownerCheck.capped, false)
+})
+
+test('#17585: classifyScopeDelta distinguishes narrowing vs widening accurately', () => {
+  const before = matrixFromConnectedAgent({
+    capabilities: ['read', 'write'],
+    graph_scope: { mode: 'selected', graphs: { g_prod: ['read', 'write'], g_eng: ['read'] } },
+  }, GRAPHS)
+
+  // Narrowing: removing write from g_prod
+  const narrowed = toggleGraphCell(before, 'g_prod', 'write', false, { graphs: GRAPHS })
+  assert.equal(classifyScopeDelta(before, narrowed, GRAPHS).kind, 'narrowing')
+
+  // Widening: adding delete on g_prod
+  const widened = toggleGraphCell(before, 'g_prod', 'delete', true, { graphs: GRAPHS })
+  assert.equal(classifyScopeDelta(before, widened, GRAPHS).kind, 'widening')
+
+  // Unchanged
+  assert.equal(classifyScopeDelta(before, before, GRAPHS).kind, 'unchanged')
+})
+
+test('#17585: wire serializers match /v1/me/agents and /v1/team/keys contracts', () => {
+  let m = { mode: 'selected', allCaps: emptyCaps(), graphs: {}, spaces: {} }
+  m = toggleGraphCell(m, 'g_prod', 'write', true, { graphs: GRAPHS })
+  m = toggleGraphCell(m, 'g_eng', 'read', true, { graphs: GRAPHS })
+
+  const agentPatch = agentPatchFromMatrix(m)
+  assert.deepEqual(agentPatch, {
+    capabilities: ['read', 'write'],
+    graph_scope: {
+      mode: 'selected',
+      graphs: {
+        g_prod: ['read', 'write'],
+        g_eng: ['read'],
+      },
+    },
+  })
+
+  const keyPayload = apiKeyPayloadFromMatrix(m, GRAPHS)
+  assert.deepEqual(keyPayload, {
+    graph_id: 'g_prod',
+    scopes: ['graphs:read', 'graphs:write'],
+    read_scope_mode: 'selected',
+    read_graph_ids: ['g_eng'],
+  })
+})
+
+test('#17585: Builder 150-graph filter stays well under 50ms and summary reads cleanly', () => {
+  const manyGraphs = Array.from({ length: 150 }, (_, i) => ({
+    graph_id: `g_cust_${String(i).padStart(3, '0')}`,
+    name: `Customer ${i} Workspace`,
+  }))
+  const t0 = performance.now()
+  const hits = filterMatrixGraphs(manyGraphs, { query: 'customer 14' })
+  const elapsedMs = performance.now() - t0
+  assert.ok(hits.length > 0, 'matching graphs found')
+  assert.ok(elapsedMs < 50, `expected < 50ms filter time, got ${elapsedMs.toFixed(2)}ms`)
+
+  let m = { mode: 'selected', allCaps: emptyCaps(), graphs: {}, spaces: {} }
+  m = toggleGraphCell(m, 'g_prod', 'read', true, { graphs: GRAPHS, spacesByGraph: SPACES })
+  m = toggleGraphCell(m, 'g_sales', 'read', true, { graphs: GRAPHS, spacesByGraph: SPACES })
+  m = toggleGraphCell(m, 'g_eng', 'read', true, { graphs: GRAPHS, spacesByGraph: SPACES })
+  m = toggleSpaceCell(m, 'g_eng', 'core', 'write', true, { graphs: GRAPHS, spacesByGraph: SPACES })
+  m = toggleSpaceCell(m, 'g_eng', 'core', 'delete', true, { graphs: GRAPHS, spacesByGraph: SPACES })
+  const line = summarizeMatrix(m, GRAPHS, { advanced: true, spacesByGraph: SPACES })
+  assert.match(line, /Engineering \/ Core \(Read, Write, Delete\)/)
+  assert.match(line, /Raw sources off/)
+  assert.match(line, /Share off/)
+})
+
+test('#17585 review P0/P1/P2: apiKeyPayloadFromMatrix fails closed on empty/multi-write and uses _OWNER_SCOPE_ALLOWLIST only', () => {
+  // Empty All-graphs must NEVER return { scopes: [] } (which POST /v1/team/keys treats as unrestricted tt_ owner key)
+  const emptyAll = { mode: 'all', allCaps: emptyCaps(), graphs: {}, spaces: {} }
+  assert.equal(validateApiKeyMatrix(emptyAll, GRAPHS).ok, false)
+  assert.ok(apiKeyPayloadFromMatrix(emptyAll, GRAPHS).__invalid, 'empty all-graphs must return __invalid')
+
+  // Empty Selected must fail closed too
+  const emptySelected = { mode: 'selected', allCaps: emptyCaps(), graphs: {}, spaces: {} }
+  assert.equal(validateApiKeyMatrix(emptySelected, GRAPHS).ok, false)
+  assert.ok(apiKeyPayloadFromMatrix(emptySelected, GRAPHS).__invalid, 'empty selected must return __invalid')
+
+  // Delete emits allowlisted 'graphs:delete' (NEVER unallowlisted 'graphs:delete_content' or 'graphs:share_*')
+  const withDelete = {
+    mode: 'selected',
+    allCaps: emptyCaps(),
+    graphs: {
+      g_prod: { ...emptyCaps(), read: true, write: true, delete: true, share_internal: true, share_external: true },
+    },
+    spaces: {},
+  }
+  const delPayload = apiKeyPayloadFromMatrix(withDelete, GRAPHS)
+  assert.deepEqual(delPayload, {
+    graph_id: 'g_prod',
+    scopes: ['graphs:read', 'graphs:write', 'graphs:delete'],
+  })
+
+  // Multiple write graphs must fail closed instead of silently widening to all org graphs
+  const multiWrite = {
+    mode: 'selected',
+    allCaps: emptyCaps(),
+    graphs: {
+      g_prod: { ...emptyCaps(), read: true, write: true },
+      g_eng: { ...emptyCaps(), read: true, write: true },
+    },
+    spaces: {},
+  }
+  assert.equal(validateApiKeyMatrix(multiWrite, GRAPHS).ok, false)
+  assert.ok(apiKeyPayloadFromMatrix(multiWrite, GRAPHS).__invalid, 'multi-write must fail closed')
+})
+
+test('#17585 review P1/P2: clampMatrixToCeiling strips ceiling-exceeding caps, spaces serialize completely, and selected->all with empty graphs classifies as widening', () => {
+  const capped = {
+    mode: 'all',
+    allCaps: { ...emptyCaps(), read: true, write: true, delete: true, share_external: true },
+    graphs: {},
+    spaces: {},
+  }
+  const clampedViewer = clampMatrixToCeiling(capped, userCeilingForRole('viewer'), GRAPHS)
+  assert.deepEqual(agentPatchFromMatrix(clampedViewer), {
+    capabilities: ['read'],
+    graph_scope: { mode: 'all' },
+  })
+
+  const clampedMember = clampMatrixToCeiling(capped, userCeilingForRole('member'), GRAPHS)
+  assert.equal(agentPatchFromMatrix(clampedMember).capabilities.includes('share_external'), false)
+
+  // Spaces serialization populates every selected graph when includeSpaces is true
+  const selectedWithSpaces = {
+    mode: 'selected',
+    allCaps: emptyCaps(),
+    graphs: { g_eng: { ...emptyCaps(), read: true, write: true } },
+    spaces: {},
+  }
+  const spacePatch = agentPatchFromMatrix(selectedWithSpaces, {
+    includeSpaces: true,
+    spacesByGraph: SPACES,
+  })
+  assert.deepEqual(spacePatch.graph_scope.spaces, {
+    g_eng: {
+      core: { actions: ['read', 'write'], allow_raw_sources: false },
+      infra: { actions: ['read', 'write'], allow_raw_sources: false },
+    },
+  })
+
+  // selected -> all with empty graphs array MUST classify as 'widening', never 'narrowing'
+  const sel = { mode: 'selected', allCaps: emptyCaps(), graphs: { g_eng: { ...emptyCaps(), read: true } }, spaces: {} }
+  const allWide = { mode: 'all', allCaps: { ...emptyCaps(), read: true, write: true }, graphs: {}, spaces: {} }
+  assert.equal(classifyScopeDelta(sel, allWide, []).kind, 'widening')
+
+  // Round 13 P1-2: selected -> all on a secondary org (where only the agent's existing graph is known)
+  // MUST classify as 'widening' both when dropping write AND when retaining read unchanged!
+  const secondaryGraph = [{ graph_id: 'g_sec', name: 'g_sec' }]
+  const secBeforeRW = { mode: 'selected', allCaps: emptyCaps(), graphs: { g_sec: { ...emptyCaps(), read: true, write: true } }, spaces: {} }
+  const secAfterAllRead = { mode: 'all', allCaps: { ...emptyCaps(), read: true }, graphs: {}, spaces: {} }
+  assert.equal(classifyScopeDelta(secBeforeRW, secAfterAllRead, secondaryGraph).kind, 'widening')
+  const secBeforeR = { mode: 'selected', allCaps: emptyCaps(), graphs: { g_sec: { ...emptyCaps(), read: true } }, spaces: {} }
+  assert.equal(classifyScopeDelta(secBeforeR, secAfterAllRead, secondaryGraph).kind, 'widening')
+  // Narrowing all -> selected on a single known graph is 'narrowing', never silently 'unchanged'
+  assert.equal(classifyScopeDelta(secAfterAllRead, secBeforeR, secondaryGraph).kind, 'narrowing')
+
+  // Round 10 P1-2: removing the final Space on a Space-enforced org MUST emit
+  // explicit `spaces: {}` alongside `graphs: {}` so PATCH /v1/me/agents accepts it.
+  const emptySpacesMatrix = { mode: 'selected', allCaps: emptyCaps(), graphs: {}, spaces: {} }
+  assert.deepEqual(
+    agentPatchFromMatrix(emptySpacesMatrix, { includeSpaces: true, spacesByGraph: SPACES }),
+    {
+      capabilities: [],
+      graph_scope: { mode: 'selected', graphs: {}, spaces: {} },
+    },
+  )
+
+  // Round 16 P1-2: hydrating and clamping an asymmetric per-graph agent MUST preserve
+  // explicit write+delete without synthesizing `read` onto an untouched graph.
+  const asymmetric = matrixFromConnectedAgent({
+    capabilities: ['read', 'write', 'delete'],
+    graph_scope: {
+      mode: 'selected',
+      graphs: {
+        g_prod: ['read', 'write', 'delete'],
+        g_eng: ['write', 'delete'],
+      },
+    },
+  }, GRAPHS)
+  assert.equal(asymmetric.graphs.g_eng.read, false)
+  assert.equal(asymmetric.graphs.g_eng.write, true)
+  assert.equal(asymmetric.graphs.g_eng.delete, true)
+  const editedProd = toggleGraphCell(asymmetric, 'g_prod', 'delete', false, { graphs: GRAPHS })
+  const clampedAsym = clampMatrixToCeiling(editedProd, userCeilingForRole('owner'), GRAPHS)
+  assert.deepEqual(agentPatchFromMatrix(clampedAsym), {
+    capabilities: ['read', 'write', 'delete'],
+    graph_scope: {
+      mode: 'selected',
+      graphs: {
+        g_prod: ['read', 'write'],
+        g_eng: ['write', 'delete'],
+      },
+    },
+  })
+})

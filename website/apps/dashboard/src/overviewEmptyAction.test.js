@@ -157,8 +157,8 @@ test('#3890 wiring: the D5 empty state renders the guarded action (no inline des
     'the hash router must consult the section resolver at all four sites')
   // …and each site individually, because each one breaks a DIFFERENT path
   // (the count alone leaves any single deletion green):
-  assert.match(mainJsx, /const section = resolveSectionHash\(h\)\n\s*if \(section\) return section\.tab/,
-    'initialTab must resolve a section hash (middle-click / new-tab / shared URL)')
+  assert.match(mainJsx, /const section = resolveSectionHash\(h\)\n\s*if \(section\) return \{ tab: section\.tab/,
+    'initialNav must resolve a section hash (middle-click / new-tab / shared URL)')
   // The account-switch browser flow checks actual focus on a cold section link
   // and navigation away from it before the dashboard changes accounts.
   assert.match(mainJsx, /const section = resolveSectionHash\(window\.location\.hash\)\n\s*if \(section && section\.tab === tab\) return/,

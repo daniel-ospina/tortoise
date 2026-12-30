@@ -110,10 +110,10 @@ function params(values) {
 
 // The dashboard's api function is recreated on render. Only a change of
 // resource or an explicit refresh should repeat a read.
-function useRead(api, path, version = 0) {
+function useRead(permRequest, path, version = 0) {
   const [result, setResult] = useState({})
   const [attempt, setAttempt] = useState(0)
-  const read = useEffectEvent((signal) => api(ROOT + path, { signal }))
+  const read = useEffectEvent((signal) => permRequest(ROOT + path, { signal }))
   useEffect(() => {
     const controller = new AbortController()
     const { signal } = controller
@@ -448,7 +448,7 @@ function KeyReveal({ issued, dismiss }) {
   </div>
 }
 
-function TestQuery({ api, orgId, slug }) {
+function TestQuery({ permRequest, orgId, slug }) {
   const [query, setQuery] = useState('')
   const [pending, setPending] = useState(false)
   const [result, setResult] = useState(null)
@@ -465,7 +465,7 @@ function TestQuery({ api, orgId, slug }) {
     setResult(null)
     setError('')
     try {
-      const data = await api(`${ROOT}public-endpoints/${encodeURIComponent(slug)}/test`, {
+      const data = await permRequest(`${ROOT}public-endpoints/${encodeURIComponent(slug)}/test`, {
         method: 'POST', body: JSON.stringify({ ...(orgId ? { org_id: orgId } : {}), query: query.trim(), limit: 5 }),
       })
       if (activeRef.current) setResult(data)
@@ -496,7 +496,7 @@ function TestQuery({ api, orgId, slug }) {
   </>
 }
 
-function PublicApi({ api, orgId, endpoints, spaces, graphId, graphName, mutate, issued, setIssued, onEndpointRevoked, version }) {
+function PublicApi({ permRequest, orgId, endpoints, spaces, graphId, graphName, mutate, issued, setIssued, onEndpointRevoked, version }) {
   const safe = spaces.filter(isPublicPublishable)
   const active = endpoints.filter(ep => !ep.revoked_at)
   const [selected, setSelected] = useState([])
@@ -540,7 +540,7 @@ function PublicApi({ api, orgId, endpoints, spaces, graphId, graphName, mutate, 
             }
           }} />
       </div>
-      <TestQuery key={`${ep.public_slug}:${(ep.allowed_scope_ids || []).join(',')}:${version}`} api={api} orgId={orgId} slug={ep.public_slug} />
+      <TestQuery key={`${ep.public_slug}:${(ep.allowed_scope_ids || []).join(',')}:${version}`} permRequest={permRequest} orgId={orgId} slug={ep.public_slug} />
     </div>)}
     {!safe.length ? <p className="dim">Create a Public API Safe space to publish an endpoint.</p> :
       <form onSubmit={create}>
@@ -615,13 +615,13 @@ function Disclosure({ title, children }) {
 }
 
 function GraphPermissions({
-  api, orgId, graphId, graphName, graphPicker, graphCount, otherGraphsHaveUntagged,
+  api: permRequest, orgId, graphId, graphName, graphPicker, graphCount, otherGraphsHaveUntagged,
   recordUntagged, members, onBilling, issued, setIssued, graphsStatus, onRetryGraphs,
 }) {
   const { pending, version } = useOrgMutationState(orgId)
   const [error, setError] = useState('')
   const [message, setMessage] = useState('')
-  const request = useRead(api, 'config' + params({ org_id: orgId, graph_id: graphId }), version)
+  const request = useRead(permRequest, 'config' + params({ org_id: orgId, graph_id: graphId }), version)
   const { data: config, dataVersion, error: failure, loading } = request
   const wrongOrg = isWrongOrg(orgId, config)
   useEffect(() => {
@@ -678,7 +678,7 @@ function GraphPermissions({
       const payload = body === undefined
         ? undefined
         : (orgId ? { org_id: orgId, ...body } : body)
-      const result = await api(ROOT + cleanPath, {
+      const result = await permRequest(ROOT + cleanPath, {
         method,
         ...(payload !== undefined ? { body: JSON.stringify(payload) } : {}),
       })
@@ -749,17 +749,17 @@ function GraphPermissions({
             <Rollout {...{ config, spaces, graphId, graphCount, otherGraphsHaveUntagged, mutate }}
               key={JSON.stringify([config.enabled, config.mode, config.default_space_id])} />
             <Spaces spaces={spaces} graphName={graphName} mutate={mutate} setIssued={setIssued} onSpaceDeleted={markSpaceDeleted} />
-            <Assignment {...{ api, orgId, spaces, graphId, graphName, version, mutate }} />
+            <Assignment {...{ api: permRequest, orgId, spaces, graphId, graphName, version, mutate }} />
             <Grants spaces={spaces} grants={visibleGrants} members={members} mutate={mutate} onGrantRevoked={markGrantRevoked} />
-            <PublicApi {...{ api, orgId, graphId, graphName, spaces, mutate, issued, setIssued, version }}
+            <PublicApi {...{ permRequest, orgId, graphId, graphName, spaces, mutate, issued, setIssued, version }}
               endpoints={visibleEndpoints} onEndpointRevoked={markEndpointRevoked} />
           </fieldset>
           <fieldset disabled={busy || !!failure} className="perm-controls">
             <Disclosure title={`Quarantine · ${config.pending_quarantine_count} pending writes`}>
-              <Activity {...{ api, orgId, version, mutate }} />
+              <Activity {...{ api: permRequest, orgId, version, mutate }} />
             </Disclosure>
             <Disclosure title="Audit log and shadow checks">
-              <Activity api={api} orgId={orgId} version={version} audit />
+              <Activity api={permRequest} orgId={orgId} version={version} audit />
             </Disclosure>
           </fieldset>
         </>}

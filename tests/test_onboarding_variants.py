@@ -1536,7 +1536,7 @@ def test_skill_capture_announcement_copy_contract_present():
     copy must be in the archived SKILL.md (W6 consumes it; a wording drift must fail)."""
     skill = LIVE_SKILL.read_text(encoding="utf-8")
     assert "I'll remember this session so you can recall it later" in skill
-    assert "View/delete in Settings" in skill
+    assert "View/delete in Knowledge → Sources → Captured sessions" in skill
 
 
 # ── wizard copy ref tests (issue #967 contract, updated #1730) ─────────────

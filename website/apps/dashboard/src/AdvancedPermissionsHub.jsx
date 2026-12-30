@@ -1,0 +1,1605 @@
+// AdvancedPermissionsHub.jsx — Stage 5 (#17585):
+// Team & Enterprise Advanced Permission Management panels inside
+// `Graphs & Access` sub-tabs:
+//   - Graphs & Spaces: Rollout + Spaces + Space-level agent guardrails
+//   - People & Groups: Groups CRUD + reusable 4-column PermissionMatrix for
+//     Member & Group Space grants (/v1/permissions/groups, /space-grants)
+//   - Agents & Keys: Org & member-connected agents directory + Admin Kill-Switch
+//     (/v1/permissions/agents, /grants, /disable, /revoke) + Public Read Endpoints
+//   - Activity: Pending Quarantine queue + Dual-identity Audit Log +
+//     "Preview Effective Access" (User ∩ Agent) checker (/v1/permissions/effective)
+//
+// Retires internal migration plumbing ("untagged items", manual "Backfill
+// untagged items", comma-separated item-ID inputs) from primary customer UX.
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { PermissionMatrix } from './PermissionMatrix.jsx'
+import {
+  canonicalGraphId,
+  capsFromPermissionBooleans,
+  emptyCaps,
+  permissionBooleansFromCaps,
+} from './permissionMatrixModel.js'
+import { graphLabel, selectorGraphs } from './packs.js'
+import { revealablePlaintext } from './sessionKey.js'
+
+const PERM_ROOT = '/v1/permissions/'
+const RESTRICTED_PRESET = 'restricted_exec_hr_finance'
+
+const PRESET_LABELS = Object.freeze({
+  org_open: 'Org Open',
+  team_scoped: 'Team Scoped',
+  [RESTRICTED_PRESET]: 'Restricted',
+})
+
+const AUDIT_LABELS = Object.freeze({
+  policy_shadow_would_deny: 'Would be blocked in Enforce mode',
+  policy_denied: 'Blocked by policy',
+  agent_disabled: 'Agent disabled (kill-switch)',
+  agent_revoked: 'Agent revoked (kill-switch)',
+  agent_scope_update: 'Agent permissions updated',
+})
+
+function qs(values) {
+  const sp = new URLSearchParams()
+  for (const [k, v] of Object.entries(values)) {
+    if (v !== undefined && v !== null && v !== '') sp.set(k, String(v))
+  }
+  const s = sp.toString()
+  return s ? `?${s}` : ''
+}
+
+function isPublicPublishableSpace(s) {
+  return Boolean(s && s.is_public_queryable === true && s.preset !== RESTRICTED_PRESET)
+}
+
+/**
+ * Shared hook loading the Team/Enterprise permissions snapshot for `Graphs & Access`.
+ */
+export function usePermissionsData({ permRequest, orgId, graphId, enabled }) {
+  const [config, setConfig] = useState(null)
+  const [loading, setLoading] = useState(false)
+  const [unsupported, setUnsupported] = useState(false)
+  const [error, setError] = useState('')
+  const [version, setVersion] = useState(0)
+  const reqRef = useRef(permRequest)
+  reqRef.current = permRequest
+  const mountedRef = useRef(true)
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => { mountedRef.current = false }
+  }, [])
+
+  const reload = useCallback(() => setVersion((v) => v + 1), [])
+
+  useEffect(() => {
+    if (!enabled || !orgId || typeof reqRef.current !== 'function') {
+      setConfig(null)
+      setLoading(false)
+      return undefined
+    }
+    const ctrl = new AbortController()
+    setLoading(true)
+    setError('')
+    setUnsupported(false)
+    reqRef.current(
+      PERM_ROOT + 'config' + qs({ org_id: orgId, graph_id: graphId || undefined }),
+      { signal: ctrl.signal },
+    )
+      .then((data) => {
+        if (!ctrl.signal.aborted && mountedRef.current) {
+          if (data?.org_id && data.org_id !== orgId) {
+            setError('Permissions loaded for another organization. Reload to continue.')
+            setConfig(null)
+          } else {
+            setConfig(data)
+          }
+          setLoading(false)
+        }
+      })
+      .catch((err) => {
+        if (!ctrl.signal.aborted && mountedRef.current) {
+          if (err?.status === 404 || err?.status === 501 || err?.upstreamStatus === 501) {
+            setUnsupported(true)
+            setConfig(null)
+          } else {
+            setError(err?.message || 'Could not load permissions configuration.')
+          }
+          setLoading(false)
+        }
+      })
+    return () => ctrl.abort()
+  }, [enabled, orgId, graphId, version])
+
+  const mutate = useCallback(async (path, body, method = 'POST') => {
+    if (typeof reqRef.current !== 'function') throw new Error('Permissions client unavailable')
+    const target = method === 'DELETE'
+      ? path + (path.includes('?') ? '&' : '?') + (orgId ? new URLSearchParams({ org_id: orgId }).toString() : '')
+      : path
+    const clean = target.endsWith('?') || target.endsWith('&') ? target.slice(0, -1) : target
+    const payload = body === undefined ? undefined : (orgId ? { org_id: orgId, ...body } : body)
+    const res = await reqRef.current(PERM_ROOT + clean, {
+      method,
+      ...(payload !== undefined ? { body: JSON.stringify(payload) } : {}),
+    })
+    reload()
+    return res
+  }, [orgId, reload])
+
+  return { config, loading, unsupported, error, version, reload, mutate }
+}
+
+/**
+ * 1. Graphs & Spaces — Rollout controls + Space catalog + Space-level guardrails.
+ *    Zero migration/untagged/backfill plumbing in primary customer UX.
+ */
+export function SpacesAccessPanel({
+  config,
+  loading,
+  error,
+  graphs = [],
+  graphsStatus = 'ok',
+  selectedGraphId,
+  onSelectGraph,
+  mutate,
+  onReload,
+}) {
+  const rows = selectorGraphs(graphs)
+  const spaces = config?.spaces || []
+  const [mode, setMode] = useState(config?.enabled ? config.mode : 'off')
+  const [defaultSpace, setDefaultSpace] = useState(config?.default_space_id || '')
+  const [confirmedEnforce, setConfirmedEnforce] = useState(false)
+  const [preset, setPreset] = useState('team_scoped')
+  const [busy, setBusy] = useState(false)
+  const [msg, setMsg] = useState('')
+  const [err, setErr] = useState('')
+
+  useEffect(() => {
+    setMode(config?.enabled ? (config.mode || 'off') : 'off')
+    setDefaultSpace(config?.default_space_id || '')
+    setConfirmedEnforce(false)
+  }, [config?.enabled, config?.mode, config?.default_space_id])
+
+  if (loading && !config) return <p className="dim small" role="status">Loading Spaces &amp; access rules…</p>
+  if (error) {
+    return (
+      <div className="card">
+        <p className="error" role="alert">{error}</p>
+        <button type="button" className="ghost small" onClick={onReload}>Retry</button>
+      </div>
+    )
+  }
+  if (!config || config.entitled === false) return null
+  if (config.schema_pending) {
+    return (
+      <div className="card">
+        <h4>Permissions storage is provisioning</h4>
+        <p className="dim small">Database tables for Spaces and access policies are finishing setup.</p>
+        <button type="button" className="ghost small" onClick={onReload}>Check status</button>
+      </div>
+    )
+  }
+
+  const enabled = mode !== 'off'
+  const effectiveGraphId = rows.length > 0
+    ? (rows.some((g) => g.graph_id === selectedGraphId) ? selectedGraphId : rows[0].graph_id)
+    : (graphsStatus === 'ok' ? 'default' : (selectedGraphId || 'default'))
+  const needsEnforceConfirm = (
+    mode === 'enforce'
+    && (rows.length > 1 || graphsStatus !== 'ok')
+    && !(config.enabled && config.mode === 'enforce')
+  )
+
+  async function saveRollout(e) {
+    e.preventDefault()
+    if (busy || (needsEnforceConfirm && !confirmedEnforce)) return
+    setBusy(true); setErr(''); setMsg('')
+    try {
+      await mutate('config', {
+        enabled,
+        mode,
+        default_space_id: defaultSpace || null,
+        graph_id: effectiveGraphId,
+      }, 'PUT')
+      setMsg('Access rules saved.')
+    } catch (ex) {
+      setErr(ex?.message || 'Could not save access rules.')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function createSpace(e) {
+    e.preventDefault()
+    if (busy) return
+    const form = e.currentTarget
+    const fd = new FormData(form)
+    const scopeId = String(fd.get('scope_id') || '').trim().toLowerCase()
+    const name = String(fd.get('name') || '').trim()
+    const description = String(fd.get('description') || '').trim()
+    if (!scopeId || !name) return
+    if (spaces.some((s) => String(s.scope_id || '').toLowerCase() === scopeId)) {
+      setErr(`Space ID "${scopeId}" already exists.`)
+      return
+    }
+    setBusy(true); setErr(''); setMsg('')
+    try {
+      await mutate('spaces', {
+        scope_id: scopeId,
+        name,
+        preset,
+        description,
+        is_public_queryable: preset !== RESTRICTED_PRESET && fd.has('public'),
+      }, 'POST')
+      form.reset()
+      setPreset('team_scoped')
+      setMsg(`Space "${name}" created.`)
+    } catch (ex) {
+      setErr(ex?.message || 'Could not create Space.')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function deleteSpace(space) {
+    if (busy) return
+    setBusy(true); setErr(''); setMsg('')
+    try {
+      await mutate(`spaces/${encodeURIComponent(space.scope_id)}`, undefined, 'DELETE')
+      setMsg(`Space "${space.name || space.scope_id}" removed.`)
+    } catch (ex) {
+      setErr(ex?.message || 'Could not delete Space.')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <div className="adv-spaces-wrap" style={{ marginTop: 20 }}>
+      <div className="row" style={{ marginBottom: 10 }}>
+        <div>
+          <h3 style={{ margin: 0, fontSize: 16 }}>Spaces &amp; Access Rules</h3>
+          <p className="dim small">Organize knowledge inside your graphs into Spaces with Space-level agent guardrails.</p>
+        </div>
+        {rows.length > 0 && (
+          <label className="small" style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+            <span className="dim">Active graph</span>
+            <select
+              aria-label="Spaces graph filter"
+              value={effectiveGraphId}
+              onChange={(e) => onSelectGraph?.(e.target.value)}
+            >
+              {rows.map((g) => <option key={g.graph_id} value={g.graph_id}>{graphLabel(g)}</option>)}
+            </select>
+          </label>
+        )}
+      </div>
+
+      {msg && <p className="live small" role="status" style={{ marginBottom: 8 }}>{msg}</p>}
+      {err && <p className="error" role="alert" style={{ marginBottom: 8 }}>{err}</p>}
+
+      <form className="card" onSubmit={saveRollout} style={{ marginBottom: 14 }}>
+        <div className="perm-line">
+          <strong>Enforcement rollout</strong>
+          <label>
+            <span className="dim small">Mode</span>
+            <select
+              aria-label="Rollout mode"
+              value={mode}
+              disabled={busy}
+              onChange={(e) => { setMode(e.target.value); setConfirmedEnforce(false) }}
+            >
+              <option value="off">Off</option>
+              <option value="shadow">Shadow — audit only</option>
+              <option value="enforce">Enforce — active</option>
+            </select>
+          </label>
+          <label>
+            <span className="dim small">Default space</span>
+            <select
+              aria-label="Default space"
+              value={defaultSpace}
+              disabled={busy}
+              onChange={(e) => setDefaultSpace(e.target.value)}
+            >
+              <option value="">No default</option>
+              {spaces.map((s) => <option key={s.scope_id} value={s.scope_id}>{s.name || s.scope_id}</option>)}
+            </select>
+          </label>
+          <button type="submit" className="small" disabled={busy || (needsEnforceConfirm && !confirmedEnforce)}>
+            {busy ? 'Saving…' : 'Save rules'}
+          </button>
+        </div>
+        {needsEnforceConfirm && (
+          <label className="perm-check" style={{ marginTop: 8 }}>
+            <input
+              type="checkbox"
+              checked={confirmedEnforce}
+              onChange={(e) => setConfirmedEnforce(e.target.checked)}
+            />
+            <span className="small">Confirm organization-wide enforcement across all graphs</span>
+          </label>
+        )}
+        {mode === 'shadow' && (
+          <p className="dim small" style={{ marginTop: 6 }}>
+            Shadow mode logs every request that would be denied in Activity → Audit log without blocking users or agents.
+          </p>
+        )}
+      </form>
+
+      <div className="card">
+        <h4 style={{ marginBottom: 8 }}>Spaces ({spaces.length})</h4>
+        {spaces.length === 0 ? (
+          <p className="dim small">Create a Space to partition team knowledge and set per-Space agent guardrails.</p>
+        ) : (
+          <ul className="adv-list">
+            {spaces.map((s) => (
+              <li key={s.scope_id} className="adv-list-row">
+                <div>
+                  <strong>{s.name || s.scope_id}</strong> <code>{s.scope_id}</code>
+                  <span className="badge">{PRESET_LABELS[s.preset] || s.preset}</span>
+                  {isPublicPublishableSpace(s) && <span className="badge perm-safe">Public API Safe</span>}
+                  {s.preset === RESTRICTED_PRESET && (
+                    <span className="badge pm-capped-badge">Agent guardrail: explicit opt-in only</span>
+                  )}
+                  {s.description && <p className="dim small">{s.description}</p>}
+                </div>
+                <div className="adv-row-actions">
+                  <span className="dim small">{s.item_count ?? 0} items</span>
+                  <button
+                    type="button"
+                    className="ghost small"
+                    disabled={busy}
+                    onClick={() => deleteSpace(s)}
+                  >
+                    Delete
+                  </button>
+                </div>
+              </li>
+            ))}
+          </ul>
+        )}
+
+        <form className="perm-line" onSubmit={createSpace} style={{ marginTop: 12 }}>
+          <label>
+            <span className="dim small">Space name</span>
+            <input required name="name" placeholder="Engineering" disabled={busy} />
+          </label>
+          <label>
+            <span className="dim small">Space ID</span>
+            <input required name="scope_id" placeholder="engineering" pattern="[a-zA-Z0-9_\-]+" disabled={busy} />
+          </label>
+          <label>
+            <span className="dim small">Access guardrail</span>
+            <select value={preset} disabled={busy} onChange={(e) => setPreset(e.target.value)}>
+              {Object.entries(PRESET_LABELS).map(([id, label]) => (
+                <option key={id} value={id}>{label}</option>
+              ))}
+            </select>
+          </label>
+          <label>
+            <span className="dim small">Description</span>
+            <input name="description" placeholder="Optional description" disabled={busy} />
+          </label>
+          <label className="perm-check">
+            <input type="checkbox" name="public" disabled={busy || preset === RESTRICTED_PRESET} />
+            <span className="small">Public API Safe</span>
+          </label>
+          <button type="submit" className="small" disabled={busy}>+ Create Space</button>
+        </form>
+      </div>
+    </div>
+  )
+}
+
+/**
+ * 2. People & Groups — Group management + reusable 4-column PermissionMatrix
+ *    for Member & Group Space grants (/v1/permissions/groups + /space-grants).
+ */
+export function PeopleGroupsMatrixPanel({
+  permRequest,
+  orgId,
+  graphs = [],
+  graphsStatus = 'ok',
+  spaces = [],
+  members = [],
+  version = 0,
+}) {
+  const [groups, setGroups] = useState([])
+  const [spaceGrants, setSpaceGrants] = useState([])
+  const [loading, setLoading] = useState(true)
+  const [loadStatus, setLoadStatus] = useState('loading')
+  const [error, setError] = useState('')
+  const [notice, setNotice] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [newGroupName, setNewGroupName] = useState('')
+  const [newGroupDesc, setNewGroupDesc] = useState('')
+  const [selectedPrincipalKey, setSelectedPrincipalKey] = useState('')
+  const [selectedGroupForMember, setSelectedGroupForMember] = useState('')
+  const [memberToAdd, setMemberToAdd] = useState('')
+  const [draftMatrix, setDraftMatrix] = useState(null)
+  const reqRef = useRef(permRequest)
+  reqRef.current = permRequest
+  const mountedRef = useRef(true)
+  const reqSeqRef = useRef(0)
+  const activeOrgRef = useRef(orgId)
+  activeOrgRef.current = orgId
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => { mountedRef.current = false }
+  }, [])
+
+  useEffect(() => {
+    setSelectedPrincipalKey('')
+    setSelectedGroupForMember('')
+    setMemberToAdd('')
+    setGroups([])
+    setSpaceGrants([])
+    setLoadStatus('loading')
+    setDraftMatrix(null)
+    setError('')
+    setNotice('')
+  }, [orgId])
+
+  const activeGraphs = useMemo(() => selectorGraphs(graphs), [graphs])
+  const spacesByGraph = useMemo(() => {
+    const map = {}
+    for (const g of activeGraphs) {
+      const gid = canonicalGraphId(g)
+      if (gid) map[gid] = spaces
+    }
+    return map
+  }, [activeGraphs, spaces])
+
+  const loadAll = useCallback(async ({ preserveError = false } = {}) => {
+    if (!orgId || typeof reqRef.current !== 'function') return
+    const seq = ++reqSeqRef.current
+    const targetOrg = orgId
+    setLoading(true); setLoadStatus('loading')
+    if (!preserveError) setError('')
+    try {
+      const [gRes, sRes] = await Promise.all([
+        reqRef.current(PERM_ROOT + 'groups' + qs({ org_id: targetOrg })),
+        reqRef.current(PERM_ROOT + 'space-grants' + qs({ org_id: targetOrg })),
+      ])
+      if (!mountedRef.current || reqSeqRef.current !== seq || activeOrgRef.current !== targetOrg) return
+      setGroups(Array.isArray(gRes?.groups) ? gRes.groups : [])
+      setSpaceGrants(Array.isArray(sRes?.grants) ? sRes.grants : [])
+      setLoadStatus('ok')
+    } catch (ex) {
+      if (!mountedRef.current || reqSeqRef.current !== seq || activeOrgRef.current !== targetOrg) return
+      setLoadStatus('error')
+      if (!preserveError) {
+        if (ex?.status === 404 || ex?.status === 501) {
+          setError('Space permissions are not available for this organization yet.')
+        } else {
+          setError(ex?.message || 'Could not load groups and space grants.')
+        }
+      }
+    } finally {
+      if (mountedRef.current && reqSeqRef.current === seq && activeOrgRef.current === targetOrg) {
+        setLoading(false)
+      }
+    }
+  }, [orgId])
+
+  useEffect(() => { loadAll() }, [loadAll, version])
+
+  const principalOptions = useMemo(() => {
+    const opts = []
+    for (const g of groups) {
+      opts.push({
+        key: `group:${g.group_id}`,
+        principalType: 'group',
+        principalId: g.group_id,
+        label: `Group · ${g.name || g.group_id}`,
+      })
+    }
+    for (const m of members.filter((x) => x.user_id && x.status !== 'invited')) {
+      opts.push({
+        key: `user:${m.user_id}`,
+        principalType: 'user',
+        principalId: m.user_id,
+        label: `Member · ${m.email || m.user_id}`,
+      })
+    }
+    return opts
+  }, [groups, members])
+
+  const activePrincipal = useMemo(
+    () => principalOptions.find((p) => p.key === selectedPrincipalKey) || principalOptions[0] || null,
+    [principalOptions, selectedPrincipalKey],
+  )
+
+  // Hydrate matrix whenever active principal or spaceGrants changes
+  useEffect(() => {
+    if (!activePrincipal) {
+      setDraftMatrix(null)
+      return
+    }
+    const matching = spaceGrants.filter(
+      (g) => g.status === 'active'
+        && g.principal_id === activePrincipal.principalId
+        && (g.principal_type || 'user') === activePrincipal.principalType,
+    )
+    const graphMap = {}
+    const spaceMap = {}
+    for (const g of activeGraphs) {
+      const gid = canonicalGraphId(g)
+      if (!gid) continue
+      spaceMap[gid] = {}
+      const union = emptyCaps()
+      for (const sp of spaces) {
+        const hit = matching.find(
+          (r) => r.scope_id === sp.scope_id && (
+            r.graph_id === gid
+            || r.graph_id === g.graph_id
+            || (g.kind === 'default' && r.graph_id === 'default')
+          ),
+        )
+        const c = hit ? capsFromPermissionBooleans(hit) : emptyCaps()
+        spaceMap[gid][sp.scope_id] = c
+        for (const k of Object.keys(union)) if (c[k]) union[k] = true
+      }
+      graphMap[gid] = union
+    }
+    setDraftMatrix({ mode: 'selected', allCaps: emptyCaps(), graphs: graphMap, spaces: spaceMap })
+  }, [activePrincipal, spaceGrants, activeGraphs, spaces])
+
+  async function createGroup(e) {
+    e.preventDefault()
+    if (!newGroupName.trim() || busy) return
+    setBusy(true); setError(''); setNotice('')
+    try {
+      await reqRef.current(PERM_ROOT + 'groups', {
+        method: 'POST',
+        body: JSON.stringify({ org_id: orgId, name: newGroupName.trim(), description: newGroupDesc.trim() }),
+      })
+      setNewGroupName(''); setNewGroupDesc('')
+      setNotice('Group created.')
+      await loadAll()
+    } catch (ex) {
+      setError(ex?.message || 'Could not create group.')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function deleteGroup(groupId) {
+    if (busy) return
+    setBusy(true); setError(''); setNotice('')
+    try {
+      await reqRef.current(PERM_ROOT + `groups/${encodeURIComponent(groupId)}` + qs({ org_id: orgId }), {
+        method: 'DELETE',
+      })
+      setNotice('Group deleted.')
+      await loadAll()
+    } catch (ex) {
+      setError(ex?.message || 'Could not delete group.')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function addMemberToGroup(e) {
+    e.preventDefault()
+    if (!selectedGroupForMember || !memberToAdd || busy) return
+    setBusy(true); setError(''); setNotice('')
+    try {
+      await reqRef.current(PERM_ROOT + `groups/${encodeURIComponent(selectedGroupForMember)}/members`, {
+        method: 'POST',
+        body: JSON.stringify({ org_id: orgId, user_id: memberToAdd }),
+      })
+      setMemberToAdd('')
+      setNotice('Member added to group.')
+      await loadAll()
+    } catch (ex) {
+      setError(ex?.message || 'Could not add member to group.')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function saveMatrixGrants() {
+    if (!activePrincipal || !draftMatrix || busy) return
+    if (loadStatus !== 'ok') {
+      setError('Groups and Space grants must finish loading before saving Space permissions.')
+      setNotice('')
+      return
+    }
+    if (graphsStatus !== 'ok' || activeGraphs.length === 0) {
+      setError('Graphs must finish loading before saving Space permissions.')
+      setNotice('')
+      return
+    }
+    if (spaces.length === 0) {
+      setError('Create a Space under Graphs & Spaces before assigning Space permissions.')
+      setNotice('')
+      return
+    }
+    setBusy(true); setError(''); setNotice('')
+    let attemptedWrites = 0
+    try {
+      const existing = spaceGrants.filter(
+        (g) => g.status === 'active'
+          && g.principal_id === activePrincipal.principalId
+          && (g.principal_type || 'user') === activePrincipal.principalType,
+      )
+      for (const g of activeGraphs) {
+        const gid = canonicalGraphId(g)
+        if (!gid) continue
+        for (const sp of spaces) {
+          const desired = draftMatrix.spaces?.[gid]?.[sp.scope_id] || emptyCaps()
+          const anyOn = desired.read || desired.write || desired.delete
+            || desired.share_internal || desired.share_external
+          const prior = existing.find(
+            (r) => r.scope_id === sp.scope_id && (
+              r.graph_id === gid
+              || r.graph_id === g.graph_id
+              || (g.kind === 'default' && r.graph_id === 'default')
+            ),
+          )
+          const capsPayload = permissionBooleansFromCaps(desired)
+          if (anyOn && prior) {
+            attemptedWrites += 1
+            await reqRef.current(PERM_ROOT + `space-grants/${encodeURIComponent(prior.grant_id)}`, {
+              method: 'PATCH',
+              body: JSON.stringify({ org_id: orgId, ...capsPayload }),
+            })
+          } else if (anyOn && !prior) {
+            attemptedWrites += 1
+            await reqRef.current(PERM_ROOT + 'space-grants', {
+              method: 'POST',
+              body: JSON.stringify({
+                org_id: orgId,
+                principal_id: activePrincipal.principalId,
+                principal_type: activePrincipal.principalType,
+                scope_id: sp.scope_id,
+                graph_id: gid,
+                ...capsPayload,
+              }),
+            })
+          } else if (!anyOn && prior) {
+            attemptedWrites += 1
+            await reqRef.current(PERM_ROOT + `space-grants/${encodeURIComponent(prior.grant_id)}` + qs({ org_id: orgId }), {
+              method: 'DELETE',
+            })
+          }
+        }
+      }
+      setNotice(`Saved Space permissions for ${activePrincipal.label}.`)
+      await loadAll()
+    } catch (ex) {
+      const saveErr = ex?.message || 'Could not save Space permissions.'
+      if (attemptedWrites > 0) {
+        await loadAll({ preserveError: true })
+        if (mountedRef.current) setError(saveErr)
+      } else {
+        setError(saveErr)
+      }
+    } finally {
+      if (mountedRef.current) setBusy(false)
+    }
+  }
+
+  const activeMembers = members.filter((m) => m.user_id && m.status !== 'invited')
+
+  return (
+    <div className="adv-groups-wrap" style={{ marginTop: 20 }}>
+      {notice && <p className="live small" role="status" style={{ marginBottom: 8 }}>{notice}</p>}
+      {error && <p className="error" role="alert" style={{ marginBottom: 8 }}>{error}</p>}
+
+      <div className="card" style={{ marginBottom: 16 }}>
+        <h3 style={{ margin: '0 0 8px', fontSize: 16 }}>Groups</h3>
+        {loading ? <p className="dim small">Loading groups…</p> : (
+          <>
+            {groups.length === 0 ? (
+              <p className="dim small">No groups yet. Create a group (e.g., Engineering, Finance, Leadership) to grant Space access once for everyone on the team.</p>
+            ) : (
+              <ul className="adv-list">
+                {groups.map((g) => (
+                  <li key={g.group_id} className="adv-list-row">
+                    <div>
+                      <strong>{g.name}</strong> <code>{g.group_id}</code>
+                      <span className="badge">{g.member_count ?? 0} members</span>
+                      {g.description && <p className="dim small">{g.description}</p>}
+                    </div>
+                    <button
+                      type="button"
+                      className="ghost small"
+                      disabled={busy}
+                      onClick={() => deleteGroup(g.group_id)}
+                    >
+                      Delete
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+
+            <form className="perm-line" onSubmit={createGroup} style={{ marginTop: 10 }}>
+              <label>
+                <span className="dim small">Group name</span>
+                <input
+                  placeholder="Engineering"
+                  value={newGroupName}
+                  disabled={busy}
+                  onChange={(e) => setNewGroupName(e.target.value)}
+                />
+              </label>
+              <label>
+                <span className="dim small">Description</span>
+                <input
+                  placeholder="Optional description"
+                  value={newGroupDesc}
+                  disabled={busy}
+                  onChange={(e) => setNewGroupDesc(e.target.value)}
+                />
+              </label>
+              <button type="submit" className="small" disabled={busy || !newGroupName.trim()}>
+                + Create group
+              </button>
+            </form>
+
+            {groups.length > 0 && activeMembers.length > 0 && (
+              <form className="perm-line" onSubmit={addMemberToGroup} style={{ marginTop: 10 }}>
+                <label>
+                  <span className="dim small">Assign member to group</span>
+                  <select
+                    aria-label="Target group"
+                    value={selectedGroupForMember}
+                    disabled={busy}
+                    onChange={(e) => setSelectedGroupForMember(e.target.value)}
+                  >
+                    <option value="">Choose group…</option>
+                    {groups.map((g) => <option key={g.group_id} value={g.group_id}>{g.name}</option>)}
+                  </select>
+                </label>
+                <label>
+                  <span className="dim small">Member</span>
+                  <select
+                    aria-label="Member to add to group"
+                    value={memberToAdd}
+                    disabled={busy}
+                    onChange={(e) => setMemberToAdd(e.target.value)}
+                  >
+                    <option value="">Choose member…</option>
+                    {activeMembers.map((m) => (
+                      <option key={m.user_id} value={m.user_id}>{m.email || m.user_id}</option>
+                    ))}
+                  </select>
+                </label>
+                <button
+                  type="submit"
+                  className="ghost small"
+                  disabled={busy || !selectedGroupForMember || !memberToAdd}
+                >
+                  Add to group
+                </button>
+              </form>
+            )}
+          </>
+        )}
+      </div>
+
+      <div className="card">
+        <div className="row" style={{ marginBottom: 10 }}>
+          <div>
+            <h3 style={{ margin: 0, fontSize: 16 }}>Permission Matrix (People &amp; Groups)</h3>
+            <p className="dim small">Configure Read, Write, Delete, and Share (Internal / External) permissions across Graphs, Spaces, and Raw Sources.</p>
+          </div>
+          {principalOptions.length > 0 && (
+            <label className="small" style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+              <span className="dim">Editing</span>
+              <select
+                aria-label="Select person or group"
+                value={activePrincipal?.key || ''}
+                onChange={(e) => setSelectedPrincipalKey(e.target.value)}
+              >
+                {principalOptions.map((p) => (
+                  <option key={p.key} value={p.key}>{p.label}</option>
+                ))}
+              </select>
+            </label>
+          )}
+        </div>
+
+        {!activePrincipal ? (
+          <p className="dim small">Invite a member or create a group above to assign Space permissions.</p>
+        ) : loadStatus === 'error' ? (
+          <p className="error" role="alert">Couldn&apos;t load existing Space grants — refresh before editing Space permissions.</p>
+        ) : loadStatus === 'loading' ? (
+          <p className="dim small">Loading Space permissions…</p>
+        ) : graphsStatus === 'error' ? (
+          <p className="error" role="alert">Couldn&apos;t load graphs — retry loading graphs before editing Space permissions.</p>
+        ) : graphsStatus === 'denied' ? (
+          <p className="dim small">Graph list is only visible to members.</p>
+        ) : graphsStatus === 'loading' ? (
+          <p className="dim small">Loading graphs…</p>
+        ) : activeGraphs.length === 0 ? (
+          <p className="dim small">No active graphs available yet. Create a graph under Graphs &amp; Spaces before assigning Space permissions here.</p>
+        ) : spaces.length === 0 ? (
+          <p className="dim small">No Spaces configured yet. Create a Space under Graphs &amp; Spaces before assigning Space permissions here.</p>
+        ) : draftMatrix && (
+          <>
+            <PermissionMatrix
+              value={draftMatrix}
+              onChange={setDraftMatrix}
+              graphs={activeGraphs}
+              spacesByGraph={spacesByGraph}
+              advanced
+              allowAllGraphs={false}
+              disabled={busy}
+              ariaLabel={`Space permissions for ${activePrincipal.label}`}
+              idPrefix="pg-matrix"
+            />
+            <div style={{ marginTop: 10 }}>
+              <button type="button" className="small" disabled={busy} onClick={saveMatrixGrants}>
+                {busy ? 'Saving…' : 'Save Space permissions'}
+              </button>
+            </div>
+          </>
+        )}
+      </div>
+    </div>
+  )
+}
+
+/**
+ * 3. Organization & Member-Connected Agents Directory + Admin Kill-Switch
+ *    + Public Read Endpoints (inside Agents & Keys on Team/Enterprise).
+ */
+export function OrgAgentsDirectoryPanel({
+  permRequest,
+  orgId,
+  graphs = [],
+  graphsStatus = 'ok',
+  selectedGraphId = '',
+  onSelectGraph = null,
+  spaces = [],
+  endpoints = [],
+  issued,
+  setIssued,
+  mutateConfig,
+  version = 0,
+}) {
+  const [agents, setAgents] = useState([])
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState('')
+  const [notice, setNotice] = useState('')
+  const [busyAgentIds, setBusyAgentIds] = useState(() => new Set())
+  const busyAgentIdsRef = useRef(new Set())
+  const [selectedPubSpaces, setSelectedPubSpaces] = useState([])
+  const [pubGraphId, setPubGraphId] = useState(selectedGraphId || '')
+  const [pubBusy, setPubBusy] = useState(false)
+  const [revokingEndpointIds, setRevokingEndpointIds] = useState(() => new Set())
+  const revokingIdsRef = useRef(new Set())
+  const reqRef = useRef(permRequest)
+  reqRef.current = permRequest
+
+  useEffect(() => {
+    if (selectedGraphId) setPubGraphId(selectedGraphId)
+  }, [selectedGraphId])
+  const mountedRef = useRef(true)
+  const reqSeqRef = useRef(0)
+  const activeOrgRef = useRef(orgId)
+  activeOrgRef.current = orgId
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => { mountedRef.current = false }
+  }, [])
+
+  useEffect(() => {
+    setAgents([])
+    setSelectedPubSpaces([])
+    revokingIdsRef.current = new Set()
+    setRevokingEndpointIds(new Set())
+    setError('')
+    setNotice('')
+  }, [orgId])
+
+  const loadAgents = useCallback(async () => {
+    if (!orgId || typeof reqRef.current !== 'function') return
+    const seq = ++reqSeqRef.current
+    const targetOrg = orgId
+    setLoading(true); setError('')
+    try {
+      const data = await reqRef.current(PERM_ROOT + 'agents' + qs({ org_id: targetOrg }))
+      if (!mountedRef.current || reqSeqRef.current !== seq || activeOrgRef.current !== targetOrg) return
+      setAgents(Array.isArray(data?.agents) ? data.agents : [])
+    } catch (ex) {
+      if (!mountedRef.current || reqSeqRef.current !== seq || activeOrgRef.current !== targetOrg) return
+      if (ex?.status !== 404 && ex?.status !== 501) {
+        setError(ex?.message || 'Could not load organization agents.')
+      }
+    } finally {
+      if (mountedRef.current && reqSeqRef.current === seq && activeOrgRef.current === targetOrg) {
+        setLoading(false)
+      }
+    }
+  }, [orgId])
+
+  useEffect(() => { loadAgents() }, [loadAgents, version])
+
+  async function killSwitch(agent, action) {
+    const agentId = agent?.agent_id
+    if (!agentId || busyAgentIdsRef.current.has(agentId)) return
+    const targetOrg = orgId
+    const nextBusy = new Set(busyAgentIdsRef.current)
+    nextBusy.add(agentId)
+    busyAgentIdsRef.current = nextBusy
+    setBusyAgentIds(nextBusy)
+    setError(''); setNotice('')
+    try {
+      const res = await reqRef.current(PERM_ROOT + `agents/${encodeURIComponent(agentId)}/${action}`, {
+        method: 'POST',
+        body: JSON.stringify({ org_id: targetOrg }),
+      })
+      if (!mountedRef.current || activeOrgRef.current !== targetOrg) return
+      const nextStatus = res?.status || (action === 'disable' ? 'disabled' : 'revoked')
+      reqSeqRef.current += 1
+      setAgents((prev) => prev.map((row) => (
+        row.agent_id === agentId ? { ...row, status: nextStatus } : row
+      )))
+      setNotice(
+        action === 'disable'
+          ? `Disabled agent "${agent.name || agentId}" immediately (policy epoch bumped).`
+          : `Revoked agent "${agent.name || agentId}" permanently (policy epoch bumped).`,
+      )
+      await loadAgents()
+    } catch (ex) {
+      if (mountedRef.current && activeOrgRef.current === targetOrg) {
+        setError(ex?.message || `Could not ${action} agent.`)
+      }
+    } finally {
+      if (busyAgentIdsRef.current.has(agentId)) {
+        const after = new Set(busyAgentIdsRef.current)
+        after.delete(agentId)
+        busyAgentIdsRef.current = after
+        if (mountedRef.current) setBusyAgentIds(after)
+      }
+    }
+  }
+
+  const safeSpaces = spaces.filter(isPublicPublishableSpace)
+  const activeEndpoints = (endpoints || []).filter((ep) => !ep.revoked_at)
+  const availableGraphs = selectorGraphs(graphs)
+  const effectivePubGraphId = (
+    availableGraphs.some((g) => g.graph_id === pubGraphId)
+      ? pubGraphId
+      : (availableGraphs.some((g) => g.graph_id === selectedGraphId)
+        ? selectedGraphId
+        : (availableGraphs[0]?.graph_id || 'default'))
+  )
+  const prevPubGraphRef = useRef(effectivePubGraphId)
+  useEffect(() => {
+    if (prevPubGraphRef.current !== effectivePubGraphId) {
+      prevPubGraphRef.current = effectivePubGraphId
+      setSelectedPubSpaces([])
+    }
+  }, [effectivePubGraphId])
+
+  async function createPublicEndpoint(e) {
+    e.preventDefault()
+    if (graphsStatus !== 'ok' || availableGraphs.length === 0) {
+      setError('Graphs must finish loading before creating a public endpoint.')
+      setNotice('')
+      return
+    }
+    const validSelectedSpaces = selectedPubSpaces.filter((sid) => safeSpaces.some((s) => s.scope_id === sid))
+    if (!validSelectedSpaces.length || issued || pubBusy) return
+    const form = e.currentTarget
+    const fd = new FormData(form)
+    const slug = String(fd.get('slug') || '').trim().toLowerCase()
+    const label = String(fd.get('label') || '').trim()
+    if (!slug || !label) return
+    setPubBusy(true); setError(''); setNotice('')
+    try {
+      const res = await mutateConfig('public-endpoints', {
+        public_slug: slug,
+        label,
+        graph_id: effectivePubGraphId,
+        allowed_scope_ids: validSelectedSpaces,
+      }, 'POST')
+      const key = revealablePlaintext(res?.api_key)
+      if (key) {
+        setIssued?.({
+          api_key: key,
+          slug: res?.public_slug || slug,
+          key_id: res?.key_id || null,
+          allowed_scope_ids: validSelectedSpaces,
+        })
+      }
+      form.reset()
+      setSelectedPubSpaces([])
+      setNotice(`Public endpoint "${slug}" created.`)
+    } catch (ex) {
+      setError(ex?.message || 'Could not create public endpoint.')
+    } finally {
+      setPubBusy(false)
+    }
+  }
+
+  async function revokePublicEndpoint(ep) {
+    if (!ep?.key_id || revokingIdsRef.current.has(ep.key_id)) return
+    const keyId = ep.key_id
+    revokingIdsRef.current.add(keyId)
+    setRevokingEndpointIds((prev) => {
+      const next = new Set(prev)
+      next.add(keyId)
+      return next
+    })
+    setError(''); setNotice('')
+    try {
+      await mutateConfig(`public-endpoints/${encodeURIComponent(keyId)}`, undefined, 'DELETE')
+      setIssued?.((cur) => (
+        cur && (
+          (cur.key_id && cur.key_id === keyId)
+          || (!cur.key_id && cur.slug && cur.slug === ep.public_slug)
+        )
+          ? null
+          : cur
+      ))
+      setNotice(`Public endpoint "${ep.public_slug || ep.label || keyId}" revoked.`)
+    } catch (ex) {
+      setError(ex?.message || 'Could not revoke public endpoint.')
+    } finally {
+      revokingIdsRef.current.delete(keyId)
+      if (mountedRef.current) {
+        setRevokingEndpointIds((prev) => {
+          if (!prev.has(keyId)) return prev
+          const next = new Set(prev)
+          next.delete(keyId)
+          return next
+        })
+      }
+    }
+  }
+
+  return (
+    <div className="adv-agents-wrap" style={{ marginTop: 20 }}>
+      {notice && <p className="live small" role="status" style={{ marginBottom: 8 }}>{notice}</p>}
+      {error && <p className="error" role="alert" style={{ marginBottom: 8 }}>{error}</p>}
+
+      <div className="card" style={{ marginBottom: 16 }}>
+        <div className="row" style={{ marginBottom: 8 }}>
+          <div>
+            <h3 style={{ margin: 0, fontSize: 16 }}>Organization &amp; Member-Connected Agents</h3>
+            <p className="dim small">Directory of registered agents across this Organization with immediate Admin Kill-Switch controls.</p>
+          </div>
+          <button type="button" className="ghost small" onClick={loadAgents} disabled={loading}>Refresh</button>
+        </div>
+
+        {loading && agents.length === 0 ? <p className="dim small">Loading agents…</p> : agents.length === 0 ? (
+          <p className="dim small">No registered agents in this Organization yet.</p>
+        ) : (
+          <ul className="adv-list">
+            {agents.map((a) => {
+              const busy = busyAgentIds.has(a.agent_id)
+              const isInactive = a.status === 'disabled' || a.status === 'revoked'
+              return (
+                <li key={a.agent_id} className="adv-list-row" data-org-agent={a.agent_id}>
+                  <div>
+                    <strong>{a.name || a.agent_id}</strong> <code>{a.agent_id}</code>
+                    {a.harness && <span className="badge">{a.harness}</span>}
+                    <span className={`ca-status-pill ${isInactive ? 'paused' : 'active'}`}>
+                      {a.status || 'active'}
+                    </span>
+                    {a.owner_user_id && <p className="dim small">Owner: <code>{a.owner_user_id}</code></p>}
+                  </div>
+                  <div className="adv-row-actions">
+                    {a.status !== 'disabled' && a.status !== 'revoked' && (
+                      <button
+                        type="button"
+                        className="ghost small"
+                        disabled={busy}
+                        onClick={() => killSwitch(a, 'disable')}
+                      >
+                        Disable (Kill-Switch)
+                      </button>
+                    )}
+                    {a.status !== 'revoked' && (
+                      <button
+                        type="button"
+                        className="ghost small"
+                        style={{ color: 'var(--red, #f87171)' }}
+                        disabled={busy}
+                        onClick={() => killSwitch(a, 'revoke')}
+                      >
+                        Revoke
+                      </button>
+                    )}
+                  </div>
+                </li>
+              )
+            })}
+          </ul>
+        )}
+      </div>
+
+      <div className="card">
+        <h3 style={{ margin: '0 0 6px', fontSize: 16 }}>Public Read Endpoints</h3>
+        <p className="dim small" style={{ marginBottom: 10 }}>
+          Publish non-sensitive Public API Safe Spaces as read-only endpoints while Enforce mode is active.
+        </p>
+        {issued && (
+          <div className="perm-key" style={{ marginBottom: 12 }}>
+            <strong>One-time Public API key ({issued.slug})</strong>
+            <code>{issued.api_key}</code>
+            <button type="button" className="ghost small" onClick={() => setIssued?.(null)}>
+              I’ve saved the key
+            </button>
+          </div>
+        )}
+        {activeEndpoints.length === 0 ? (
+          <p className="dim small">No active public read endpoints.</p>
+        ) : (
+          <ul className="adv-list">
+            {activeEndpoints.map((ep) => (
+              <li key={ep.key_id} className="adv-list-row">
+                <div>
+                  <strong>{ep.label}</strong> <code>{ep.public_slug}</code>
+                  <p className="dim small">{ep.graph_id || 'Default graph'} · {(ep.allowed_scope_ids || []).join(', ')}</p>
+                  <code className="small">{ep.query_url}</code>
+                </div>
+                <button
+                  type="button"
+                  className="ghost small"
+                  disabled={revokingEndpointIds.has(ep.key_id)}
+                  onClick={() => revokePublicEndpoint(ep)}
+                >
+                  {revokingEndpointIds.has(ep.key_id) ? 'Revoking…' : 'Revoke'}
+                </button>
+              </li>
+            ))}
+          </ul>
+        )}
+
+        {safeSpaces.length > 0 && (
+          graphsStatus === 'error' ? (
+            <p className="error" role="alert" style={{ marginTop: 12 }}>
+              Couldn&apos;t load graphs — retry loading graphs before creating a public endpoint.
+            </p>
+          ) : graphsStatus === 'loading' ? (
+            <p className="dim small" style={{ marginTop: 12 }}>Loading graphs…</p>
+          ) : graphsStatus === 'denied' ? (
+            <p className="dim small" style={{ marginTop: 12 }}>Graph list is only visible to members.</p>
+          ) : availableGraphs.length === 0 ? (
+            <p className="dim small" style={{ marginTop: 12 }}>
+              Create an active graph under Graphs &amp; Spaces before creating a public endpoint.
+            </p>
+          ) : (
+            <form onSubmit={createPublicEndpoint} style={{ marginTop: 12 }}>
+              <div className="perm-line" style={{ marginBottom: 8 }}>
+                {safeSpaces.map((s) => (
+                  <label key={s.scope_id} className="perm-check">
+                    <input
+                      type="checkbox"
+                      checked={selectedPubSpaces.includes(s.scope_id)}
+                      onChange={(e) => setSelectedPubSpaces((prev) => (
+                        e.target.checked ? [...prev, s.scope_id] : prev.filter((x) => x !== s.scope_id)
+                      ))}
+                    />
+                    <span className="small">{s.name || s.scope_id}</span>
+                  </label>
+                ))}
+              </div>
+              <div className="perm-line">
+                <label>
+                  <span className="dim small">Graph</span>
+                  <select
+                    aria-label="Public endpoint graph"
+                    value={effectivePubGraphId}
+                    disabled={pubBusy}
+                    onChange={(e) => {
+                      setPubGraphId(e.target.value)
+                      onSelectGraph?.(e.target.value)
+                    }}
+                  >
+                    {availableGraphs.map((g) => (
+                      <option key={g.graph_id} value={g.graph_id}>
+                        {g.name || g.graph_id}{g.kind === 'default' && (g.name || g.graph_id) !== g.graph_id ? ' (default)' : ''}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label>
+                  <span className="dim small">Public slug</span>
+                  <input required name="slug" placeholder="product" pattern="[a-zA-Z0-9_\-]+" />
+                </label>
+                <label>
+                  <span className="dim small">Label</span>
+                  <input required name="label" placeholder="Public Docs API" />
+                </label>
+                <button type="submit" className="small" disabled={!selectedPubSpaces.length || !!issued || pubBusy}>
+                  Create endpoint
+                </button>
+              </div>
+            </form>
+          )
+        )}
+      </div>
+    </div>
+  )
+}
+
+/**
+ * 4. Activity sub-tab — Pending Quarantine queue + Dual-identity Audit Log +
+ *    "Preview Effective Access" (User ∩ Agent) checker.
+ */
+export function AccessActivityPanel({
+  permRequest,
+  orgId,
+  graphs = [],
+  members = [],
+  pendingQuarantineCount = 0,
+  mutateConfig,
+  version = 0,
+}) {
+  const [quarantine, setQuarantine] = useState([])
+  const [auditEvents, setAuditEvents] = useState([])
+  const [auditFilter, setAuditFilter] = useState('')
+  const [agents, setAgents] = useState([])
+  const [loading, setLoading] = useState(true)
+  const [activityStatus, setActivityStatus] = useState('loading')
+  const [error, setError] = useState('')
+  const [notice, setNotice] = useState('')
+  const [busyQuarantineIds, setBusyQuarantineIds] = useState(() => new Set())
+  const busyQuarantineIdsRef = useRef(new Set())
+
+  // Preview Effective Access (User ∩ Agent) state
+  const [previewUserId, setPreviewUserId] = useState('')
+  const [previewAgentId, setPreviewAgentId] = useState('')
+  const [previewGraphId, setPreviewGraphId] = useState('')
+  const [previewResult, setPreviewResult] = useState(null)
+  const [previewBusy, setPreviewBusy] = useState(false)
+  const [previewError, setPreviewError] = useState('')
+
+  const reqRef = useRef(permRequest)
+  reqRef.current = permRequest
+  const mountedRef = useRef(true)
+  const reqSeqRef = useRef(0)
+  const previewSeqRef = useRef(0)
+  const activeOrgRef = useRef(orgId)
+  activeOrgRef.current = orgId
+  const resolvedQuarantineIdsRef = useRef(new Set())
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => { mountedRef.current = false }
+  }, [])
+
+  useEffect(() => {
+    resolvedQuarantineIdsRef.current = new Set()
+    setQuarantine([])
+    setAuditEvents([])
+    setAgents([])
+    setActivityStatus('loading')
+    setPreviewUserId('')
+    setPreviewAgentId('')
+    setPreviewGraphId('')
+    setPreviewBusy(false)
+    setPreviewResult(null)
+    setPreviewError('')
+    setError('')
+    setNotice('')
+  }, [orgId])
+
+  const activeGraphs = useMemo(() => selectorGraphs(graphs), [graphs])
+  const activeMembers = useMemo(
+    () => members.filter((m) => m.user_id && m.status !== 'invited'),
+    [members],
+  )
+
+  useEffect(() => {
+    if (activeGraphs.length > 0 && (!previewGraphId || !activeGraphs.some((g) => canonicalGraphId(g) === previewGraphId))) {
+      setPreviewGraphId(canonicalGraphId(activeGraphs[0]))
+    }
+  }, [activeGraphs, previewGraphId])
+
+  useEffect(() => {
+    if (activeMembers.length > 0 && (!previewUserId || !activeMembers.some((m) => m.user_id === previewUserId))) {
+      setPreviewUserId(activeMembers[0].user_id)
+    }
+  }, [activeMembers, previewUserId])
+
+  useEffect(() => {
+    if (previewAgentId && !agents.some((a) => a.agent_id === previewAgentId)) {
+      setPreviewAgentId('')
+    }
+  }, [agents, previewAgentId])
+
+  // Clear stale effective-access preview results whenever any selector changes
+  // and invalidate any in-flight preview request targeting the previous tuple.
+  useEffect(() => {
+    previewSeqRef.current += 1
+    setPreviewBusy(false)
+    setPreviewResult(null)
+    setPreviewError('')
+  }, [orgId, previewUserId, previewAgentId, previewGraphId])
+
+  const loadActivity = useCallback(async () => {
+    if (!orgId || typeof reqRef.current !== 'function') return
+    const seq = ++reqSeqRef.current
+    const targetOrg = orgId
+    setLoading(true); setActivityStatus('loading'); setError('')
+    try {
+      const [qRes, aRes, agRes] = await Promise.all([
+        reqRef.current(PERM_ROOT + 'quarantine' + qs({ org_id: targetOrg, status: 'pending' })),
+        reqRef.current(PERM_ROOT + 'audit' + qs({ org_id: targetOrg, limit: 50, event_type: auditFilter })),
+        reqRef.current(PERM_ROOT + 'agents' + qs({ org_id: targetOrg })).catch(() => ({ agents: [] })),
+      ])
+      if (!mountedRef.current || reqSeqRef.current !== seq || activeOrgRef.current !== targetOrg) return
+      const serverItems = Array.isArray(qRes?.items) ? qRes.items : []
+      setQuarantine(
+        serverItems.filter((item) => !resolvedQuarantineIdsRef.current.has(String(item.quarantine_id ?? item.id))),
+      )
+      setAuditEvents(Array.isArray(aRes?.events) ? aRes.events : [])
+      setAgents(Array.isArray(agRes?.agents) ? agRes.agents : [])
+      setActivityStatus('ok')
+    } catch (ex) {
+      if (!mountedRef.current || reqSeqRef.current !== seq || activeOrgRef.current !== targetOrg) return
+      setQuarantine([])
+      setAuditEvents([])
+      if (ex?.status === 404 || ex?.status === 501) {
+        setActivityStatus('unavailable')
+        setError('Access activity (quarantine queue and audit log) is unavailable for this organization.')
+      } else {
+        setActivityStatus('error')
+        setError(ex?.message || 'Could not load access activity.')
+      }
+    } finally {
+      if (mountedRef.current && reqSeqRef.current === seq && activeOrgRef.current === targetOrg) {
+        setLoading(false)
+      }
+    }
+  }, [orgId, auditFilter])
+
+  useEffect(() => { loadActivity() }, [loadActivity, version])
+
+  async function decideQuarantine(id, decision) {
+    const key = String(id)
+    if (id == null || busyQuarantineIdsRef.current.has(key) || resolvedQuarantineIdsRef.current.has(key)) return
+    const targetOrg = orgId
+    const nextBusy = new Set(busyQuarantineIdsRef.current)
+    nextBusy.add(key)
+    busyQuarantineIdsRef.current = nextBusy
+    setBusyQuarantineIds(nextBusy)
+    setError(''); setNotice('')
+    try {
+      await mutateConfig(`quarantine/${encodeURIComponent(id)}/decision`, { decision }, 'POST')
+      if (!mountedRef.current || activeOrgRef.current !== targetOrg) return
+      resolvedQuarantineIdsRef.current.add(key)
+      reqSeqRef.current += 1
+      setQuarantine((prev) => prev.filter((item) => String(item.quarantine_id ?? item.id) !== key))
+      setNotice(decision === 'approve' ? 'Quarantined write approved.' : 'Quarantined write rejected.')
+      await loadActivity()
+    } catch (ex) {
+      if (mountedRef.current && activeOrgRef.current === targetOrg) {
+        setError(ex?.message || 'Could not resolve quarantined write.')
+      }
+    } finally {
+      if (busyQuarantineIdsRef.current.has(key)) {
+        const after = new Set(busyQuarantineIdsRef.current)
+        after.delete(key)
+        busyQuarantineIdsRef.current = after
+        if (mountedRef.current) setBusyQuarantineIds(after)
+      }
+    }
+  }
+
+  async function runEffectivePreview(e) {
+    e.preventDefault()
+    if (!previewUserId || previewBusy) return
+    const pSeq = ++previewSeqRef.current
+    setPreviewBusy(true); setPreviewError(''); setPreviewResult(null)
+    try {
+      const data = await reqRef.current(
+        PERM_ROOT + 'effective' + qs({
+          org_id: orgId,
+          graph_id: previewGraphId || undefined,
+          user_id: previewUserId,
+          agent_id: previewAgentId || undefined,
+          principal_type: 'user',
+        }),
+      )
+      if (!mountedRef.current || previewSeqRef.current !== pSeq) return
+      setPreviewResult(data)
+    } catch (ex) {
+      if (!mountedRef.current || previewSeqRef.current !== pSeq) return
+      setPreviewError(ex?.message || 'Could not preview effective access.')
+    } finally {
+      if (mountedRef.current && previewSeqRef.current === pSeq) {
+        setPreviewBusy(false)
+      }
+    }
+  }
+
+  return (
+    <div className="adv-activity-wrap">
+      {notice && <p className="live small" role="status" style={{ marginBottom: 8 }}>{notice}</p>}
+      {error && <p className="error" role="alert" style={{ marginBottom: 8 }}>{error}</p>}
+
+      {/* Preview Effective Access (User ∩ Agent) */}
+      <div className="card" style={{ marginBottom: 16 }}>
+        <h3 style={{ margin: '0 0 6px', fontSize: 16 }}>Preview Effective Access (User ∩ Agent)</h3>
+        <p className="dim small" style={{ marginBottom: 10 }}>
+          Verify the exact effective capabilities for any member — alone or acting through a specific agent — on any graph.
+        </p>
+        <form className="perm-line" onSubmit={runEffectivePreview}>
+          <label>
+            <span className="dim small">Member</span>
+            {activeMembers.length > 0 ? (
+              <select
+                aria-label="Preview member"
+                value={previewUserId}
+                onChange={(e) => setPreviewUserId(e.target.value)}
+              >
+                {activeMembers.map((m) => (
+                  <option key={m.user_id} value={m.user_id}>{m.email || m.user_id}</option>
+                ))}
+              </select>
+            ) : (
+              <input
+                aria-label="Preview member ID"
+                placeholder="User UUID"
+                value={previewUserId}
+                onChange={(e) => setPreviewUserId(e.target.value)}
+              />
+            )}
+          </label>
+          <label>
+            <span className="dim small">Acting agent (optional)</span>
+            <select
+              aria-label="Preview agent"
+              value={previewAgentId}
+              onChange={(e) => setPreviewAgentId(e.target.value)}
+            >
+              <option value="">Human direct (no agent)</option>
+              {agents.map((a) => (
+                <option key={a.agent_id} value={a.agent_id}>{a.name || a.agent_id}</option>
+              ))}
+            </select>
+          </label>
+          <label>
+            <span className="dim small">Graph</span>
+            <select
+              aria-label="Preview graph"
+              value={previewGraphId}
+              onChange={(e) => setPreviewGraphId(e.target.value)}
+            >
+              {activeGraphs.map((g) => (
+                <option key={canonicalGraphId(g)} value={canonicalGraphId(g)}>{graphLabel(g)}</option>
+              ))}
+            </select>
+          </label>
+          <button type="submit" className="small" disabled={previewBusy || !previewUserId}>
+            {previewBusy ? 'Checking…' : 'Preview access'}
+          </button>
+        </form>
+
+        {previewError && <p className="error" role="alert" style={{ marginTop: 8 }}>{previewError}</p>}
+        {previewResult && (
+          <div className="effective-preview-result" role="status" style={{ marginTop: 10 }}>
+            <div className="effective-caps-row">
+              {[
+                ['Read', previewResult.can_read],
+                ['Write', previewResult.can_write],
+                ['Delete', previewResult.can_delete],
+                ['Share (Internal)', previewResult.can_share_internal],
+                ['Share (External)', previewResult.can_share_external],
+                ['Raw sources', previewResult.allow_raw_sources],
+              ].map(([label, allowed]) => (
+                <span key={label} className={`badge ${allowed ? 'perm-safe' : ''}`}>
+                  {label}: {allowed ? 'Allowed' : 'Denied'}
+                </span>
+              ))}
+            </div>
+            {previewResult.reason && (
+              <p className="dim small" style={{ marginTop: 6 }}>
+                Resolution: <code>{previewResult.reason}</code>
+                {Array.isArray(previewResult.allowed_scope_ids) && previewResult.allowed_scope_ids.length > 0
+                  ? ` · Spaces: ${previewResult.allowed_scope_ids.join(', ')}`
+                  : ''}
+              </p>
+            )}
+          </div>
+        )}
+      </div>
+
+      {/* Pending Quarantine Queue */}
+      <div className="card" style={{ marginBottom: 16 }}>
+        <h3 style={{ margin: '0 0 8px', fontSize: 16 }}>
+          Pending Quarantine{' '}
+          {activityStatus === 'ok' && <span className="badge">{quarantine.length || pendingQuarantineCount}</span>}
+        </h3>
+        {loading && quarantine.length === 0 ? <p className="dim small">Loading pending writes…</p> : activityStatus === 'unavailable' ? (
+          <p className="dim small">Pending quarantine queue is unavailable.</p>
+        ) : activityStatus === 'error' ? (
+          <p className="dim small">Could not load pending quarantined writes.</p>
+        ) : quarantine.length === 0 ? (
+          <p className="dim small">No pending quarantined writes.</p>
+        ) : (
+          <ul className="adv-list">
+            {quarantine.map((item, idx) => {
+              const id = item.quarantine_id ?? item.id
+              const busy = busyQuarantineIds.has(String(id))
+              return (
+                <li key={id ?? idx} className="adv-list-row">
+                  <div>
+                    <strong>{item.item_id || id}</strong>{' '}
+                    {item.created_at && <span className="dim small">{new Date(item.created_at).toLocaleString()}</span>}
+                    <p className="dim small">
+                      {[item.principal_id, item.agent_id ? `via ${item.agent_id}` : null, item.scope_id, item.reason]
+                        .filter(Boolean).join(' · ')}
+                    </p>
+                  </div>
+                  <div className="adv-row-actions">
+                    <button type="button" className="small" disabled={busy || id == null} onClick={() => decideQuarantine(id, 'approve')}>
+                      Approve
+                    </button>
+                    <button type="button" className="ghost small" disabled={busy || id == null} onClick={() => decideQuarantine(id, 'reject')}>
+                      Reject
+                    </button>
+                  </div>
+                </li>
+              )
+            })}
+          </ul>
+        )}
+      </div>
+
+      {/* Dual-Identity Audit Log */}
+      <div className="card">
+        <div className="row" style={{ marginBottom: 8 }}>
+          <h3 style={{ margin: 0, fontSize: 16 }}>Dual-Identity Audit Log</h3>
+          <label className="small" style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+            <span className="dim">Event filter</span>
+            <select
+              aria-label="Filter audit events"
+              value={auditFilter}
+              onChange={(e) => setAuditFilter(e.target.value)}
+            >
+              <option value="">All events</option>
+              {Object.entries(AUDIT_LABELS).map(([k, v]) => (
+                <option key={k} value={k}>{v}</option>
+              ))}
+            </select>
+          </label>
+        </div>
+        {loading ? <p className="dim small">Loading audit log…</p> : activityStatus === 'unavailable' ? (
+          <p className="dim small">Audit log is unavailable.</p>
+        ) : activityStatus === 'error' ? (
+          <p className="dim small">Could not load audit log.</p>
+        ) : auditEvents.length === 0 ? (
+          <p className="dim small">No matching audit events.</p>
+        ) : (
+          <ul className="adv-list">
+            {auditEvents.map((ev, idx) => (
+              <li key={ev.event_id ?? idx} className="adv-list-row">
+                <div>
+                  <strong>{AUDIT_LABELS[ev.event_type] || ev.event_type}</strong>{' '}
+                  {ev.created_at && <span className="dim small">{new Date(ev.created_at).toLocaleString()}</span>}
+                  <p className="dim small">
+                    {[
+                      ev.actor_user_id || ev.principal_id ? `User: ${ev.actor_user_id || ev.principal_id}` : null,
+                      ev.agent_id ? `Agent: ${ev.agent_id}` : null,
+                      ev.scope_id ? `Space: ${ev.scope_id}` : null,
+                      ev.reason,
+                    ].filter(Boolean).join(' · ')}
+                  </p>
+                </div>
+                <details>
+                  <summary className="small">Details</summary>
+                  <pre className="small">{JSON.stringify(ev, null, 2)}</pre>
+                </details>
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
+    </div>
+  )
+}

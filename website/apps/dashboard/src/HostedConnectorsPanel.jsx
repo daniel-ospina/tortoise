@@ -1059,6 +1059,7 @@ export function HostedConnectorsPanel({
   initialReturnReason = null,
   initialOAuthPayload = null,
   onClearReturn = null,
+  onCatalogChange = null,
 }) {
   const [connectors, setConnectors] = useState(null)
   const [failure, setFailure] = useState(null)
@@ -1070,6 +1071,8 @@ export function HostedConnectorsPanel({
   const panelRef = useRef(null)
   const mountedRef = useRef(true)
   const apiRef = useRef(api)
+  const onCatalogChangeRef = useRef(onCatalogChange)
+  onCatalogChangeRef.current = onCatalogChange
   const catalogReqIdRef = useRef(0)
 
   useEffect(() => {
@@ -1086,13 +1089,16 @@ export function HostedConnectorsPanel({
     try {
       const data = await apiRef.current(withOrgQuery(CONNECTOR_CATALOG_PATH, orgId), { useSession: true })
       if (!mountedRef.current || reqId !== catalogReqIdRef.current) return
+      const nextList = Array.isArray(data?.connectors) ? data.connectors : []
       setFailure(null)
-      setConnectors(Array.isArray(data?.connectors) ? data.connectors : [])
+      setConnectors(nextList)
+      onCatalogChangeRef.current?.(nextList)
     } catch (err) {
       if (!mountedRef.current || reqId !== catalogReqIdRef.current) return
       if (!preserveOnError) {
         setFailure(err)
         setConnectors(null)
+        onCatalogChangeRef.current?.([])
       }
       if (throwOnError) throw err
     }

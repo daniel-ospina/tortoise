@@ -1,0 +1,615 @@
+// ConnectedAgentsPanel.jsx — Stage 5 (#17585):
+// Personal `Profile → Connected Agents` surface available to ALL authenticated
+// users (owners, admins, members, and viewers).
+//
+// Backed by Stage 3 endpoints:
+//   GET    /v1/me/agents
+//   PATCH  /v1/me/agents/{agent_id}
+//   DELETE /v1/me/agents/{agent_id}
+//
+// Groups connected agents cleanly by Organization (current org first), shows
+// honest `Capped by your access` badges (`User ∩ Agent`), supports live
+// narrowing immediately, and requires a single confirmation before widening
+// inside the user's own access ceiling (no OAuth re-connect needed).
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { PermissionMatrix } from './PermissionMatrix.jsx'
+import {
+  agentPatchFromMatrix,
+  clampMatrixToCeiling,
+  classifyScopeDelta,
+  computeCeilingConstraints,
+  materializeSelectedMode,
+  matrixFromConnectedAgent,
+  summarizeMatrix,
+  userCeilingForRole,
+} from './permissionMatrixModel.js'
+import { formatRelativeTime } from './memorySourcesStatus.js'
+import { PROFILE_AGENTS_SECTION_ID } from './dashboardNav.js'
+
+function groupAgentsByOrg(agents = [], currentOrgId = '') {
+  const map = new Map()
+  for (const agent of Array.isArray(agents) ? agents : []) {
+    if (!agent || !agent.agent_id) continue
+    const orgId = agent.org_id || 'unknown'
+    if (!map.has(orgId)) {
+      map.set(orgId, {
+        orgId,
+        orgName: agent.org_name || orgId,
+        agents: [],
+      })
+    }
+    map.get(orgId).agents.push(agent)
+  }
+  const groups = [...map.values()]
+  groups.sort((a, b) => {
+    if (a.orgId === currentOrgId && b.orgId !== currentOrgId) return -1
+    if (b.orgId === currentOrgId && a.orgId !== currentOrgId) return 1
+    return String(a.orgName).localeCompare(String(b.orgName))
+  })
+  return groups
+}
+
+function formatLastUsed(iso) {
+  if (!iso) return 'Never used'
+  const rel = formatRelativeTime(iso, Date.now())
+  return rel ? `Active ${rel}` : `Active ${iso}`
+}
+
+export function ConnectedAgentsPanel({
+  api,
+  currentOrgId = '',
+  teams = [],
+  graphsByOrg = {},
+  currentOrgGraphs = [],
+  spacesByOrg = {},
+  currentOrgSpaces = [],
+  advancedByOrg = {},
+}) {
+  const [agents, setAgents] = useState([])
+  const [loading, setLoading] = useState(true)
+  const [unsupported, setUnsupported] = useState(false)
+  const [error, setError] = useState('')
+  const [notice, setNotice] = useState('')
+  const [editingId, setEditingId] = useState(null)
+  const [draftMatrix, setDraftMatrix] = useState(null)
+  const [confirmWiden, setConfirmWiden] = useState(null)
+  const [confirmRevokeId, setConfirmRevokeId] = useState(null)
+  const [busyIds, setBusyIds] = useState(() => new Set())
+  const busyIdsRef = useRef(new Set())
+  const editingIdRef = useRef(null)
+  const editSessionRef = useRef(0)
+  const mountedRef = useRef(true)
+
+  const beginAgentOp = (agentId) => {
+    if (busyIdsRef.current.has(agentId)) return false
+    const next = new Set(busyIdsRef.current)
+    next.add(agentId)
+    busyIdsRef.current = next
+    setBusyIds(next)
+    return true
+  }
+
+  const endAgentOp = (agentId) => {
+    if (!busyIdsRef.current.has(agentId)) return
+    const next = new Set(busyIdsRef.current)
+    next.delete(agentId)
+    busyIdsRef.current = next
+    if (mountedRef.current) setBusyIds(next)
+  }
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => { mountedRef.current = false }
+  }, [])
+
+  const roleByOrg = useMemo(() => {
+    const m = new Map()
+    for (const t of Array.isArray(teams) ? teams : []) {
+      if (t && t.org_id) m.set(t.org_id, t.role || '')
+    }
+    return m
+  }, [teams])
+
+  const tierByOrg = useMemo(() => {
+    const m = new Map()
+    for (const t of Array.isArray(teams) ? teams : []) {
+      if (t && t.org_id) m.set(t.org_id, t.tier || '')
+    }
+    return m
+  }, [teams])
+
+  const graphsForOrg = useCallback((orgId, agent = null) => {
+    const base = (graphsByOrg && Array.isArray(graphsByOrg[orgId]))
+      ? graphsByOrg[orgId]
+      : (orgId === currentOrgId && Array.isArray(currentOrgGraphs) ? currentOrgGraphs : [])
+    const scopeGraphs = agent?.graph_scope?.graphs
+    if (!scopeGraphs || typeof scopeGraphs !== 'object') return base
+    const seen = new Set(base.map((g) => g?.stable_id || g?.graph_id || g?.id).filter(Boolean))
+    const extras = Object.keys(scopeGraphs)
+      .filter((gid) => gid && gid !== 'default' && !seen.has(gid))
+      .map((gid) => ({ graph_id: gid, stable_id: gid, name: gid, status: 'active' }))
+    return extras.length ? [...base, ...extras] : base
+  }, [graphsByOrg, currentOrgId, currentOrgGraphs])
+
+  const spacesForOrg = useCallback((orgId, agent = null, orgGraphs = []) => {
+    const map = {}
+    const fromOrg = spacesByOrg && spacesByOrg[orgId]
+    if (fromOrg && !Array.isArray(fromOrg) && typeof fromOrg === 'object') {
+      for (const [gid, list] of Object.entries(fromOrg)) {
+        if (Array.isArray(list) && list.length > 0) map[gid] = [...list]
+      }
+    } else {
+      const flat = Array.isArray(fromOrg)
+        ? fromOrg
+        : (orgId === currentOrgId && Array.isArray(currentOrgSpaces) ? currentOrgSpaces : [])
+      if (flat.length > 0) {
+        for (const g of orgGraphs) {
+          const gid = g?.stable_id || g?.graph_id || g?.id
+          if (gid && gid !== 'default') map[gid] = flat
+        }
+      }
+    }
+    const rawSpaces = agent?.graph_scope?.spaces
+    if (rawSpaces && typeof rawSpaces === 'object') {
+      for (const [gid, sMap] of Object.entries(rawSpaces)) {
+        if (!sMap || typeof sMap !== 'object') continue
+        const existing = Array.isArray(map[gid]) ? map[gid] : []
+        const seen = new Set(existing.map((s) => s?.scope_id).filter(Boolean))
+        const extras = Object.keys(sMap)
+          .filter((sid) => sid && !seen.has(sid))
+          .map((sid) => ({ scope_id: sid, name: sid }))
+        if (extras.length > 0) map[gid] = [...existing, ...extras]
+      }
+    }
+    return map
+  }, [spacesByOrg, currentOrgId, currentOrgSpaces])
+
+  const ceilingForAgent = useCallback((agent) => {
+    const base = userCeilingForRole(roleByOrg.get(agent.org_id))
+    const graphIds = Array.isArray(agent?.allowed_graph_ids)
+      ? agent.allowed_graph_ids
+      : base.graphIds
+    return { ...base, graphIds }
+  }, [roleByOrg])
+
+  const isOrgAdvanced = useCallback((orgId) => {
+    if (advancedByOrg && typeof advancedByOrg[orgId] === 'boolean') return advancedByOrg[orgId]
+    const tier = String(tierByOrg.get(orgId) || '').toLowerCase()
+    return tier === 'team' || tier === 'enterprise'
+  }, [advancedByOrg, tierByOrg])
+
+  const loadSeqRef = useRef(0)
+
+  const loadAgents = useCallback(async () => {
+    if (typeof api !== 'function') return
+    const seq = ++loadSeqRef.current
+    setLoading(true)
+    setError('')
+    setUnsupported(false)
+    try {
+      const data = await api('/v1/me/agents', { useSession: true })
+      if (!mountedRef.current || loadSeqRef.current !== seq) return
+      setAgents(Array.isArray(data?.agents) ? data.agents : [])
+    } catch (err) {
+      if (!mountedRef.current || loadSeqRef.current !== seq) return
+      if (err?.status === 501 || err?.upstreamStatus === 501 || err?.status === 404) {
+        setUnsupported(true)
+        setAgents([])
+      } else {
+        setError(err?.message || 'Could not load connected agents — try again.')
+      }
+    } finally {
+      if (mountedRef.current && loadSeqRef.current === seq) setLoading(false)
+    }
+  }, [api])
+
+  useEffect(() => {
+    loadAgents()
+  }, [loadAgents])
+
+  const groups = useMemo(
+    () => groupAgentsByOrg(agents, currentOrgId),
+    [agents, currentOrgId],
+  )
+
+  const openEditor = (agent) => {
+    const orgGraphs = graphsForOrg(agent.org_id, agent)
+    const orgSpaces = spacesForOrg(agent.org_id, agent, orgGraphs)
+    editSessionRef.current += 1
+    editingIdRef.current = agent.agent_id
+    setEditingId(agent.agent_id)
+    setDraftMatrix(matrixFromConnectedAgent(agent, orgGraphs, orgSpaces))
+    setConfirmWiden(null)
+    setNotice('')
+    setError('')
+  }
+
+  const closeEditor = () => {
+    editSessionRef.current += 1
+    editingIdRef.current = null
+    setEditingId(null)
+    setDraftMatrix(null)
+    setConfirmWiden(null)
+  }
+
+  const commitScopePatch = async (agent, matrix) => {
+    if (!beginAgentOp(agent.agent_id)) return
+    const sessionAtStart = editSessionRef.current
+    const orgGraphs = graphsForOrg(agent.org_id, agent)
+    const orgSpaces = spacesForOrg(agent.org_id, agent, orgGraphs)
+    const ceiling = ceilingForAgent(agent)
+    let clamped = clampMatrixToCeiling(matrix, ceiling, orgGraphs, orgSpaces)
+    const hasActiveSpaces = Boolean(agent?.graph_scope?.spaces) || Object.keys(orgSpaces).length > 0
+    const includeSpaces = isOrgAdvanced(agent.org_id) && hasActiveSpaces
+    // When Space enforcement is active (`includeSpaces`), `mode: 'all'` cannot
+    // carry `graph_scope.spaces` on the backend, so materialize to `selected`
+    // across accessible non-restricted graphs + spaces before serializing.
+    if (includeSpaces && clamped?.mode === 'all' && orgGraphs.length > 0) {
+      clamped = materializeSelectedMode(clamped, orgGraphs, orgSpaces)
+    }
+    const patch = agentPatchFromMatrix(clamped, {
+      includeSpaces,
+      spacesByGraph: orgSpaces,
+    })
+    // When graph_scope stays at `mode: 'all'` without active local space metadata
+    // (e.g., a non-admin member narrowing capabilities on an org-wide OAuth agent),
+    // omit `graph_scope` so PATCH updates capabilities without requiring space data.
+    const origMode = agent?.graph_scope?.mode || 'all'
+    if (!includeSpaces && origMode === 'all' && patch.graph_scope?.mode === 'all') {
+      delete patch.graph_scope
+    }
+    setError('')
+    setNotice('')
+    try {
+      const data = await api(`/v1/me/agents/${encodeURIComponent(agent.agent_id)}`, {
+        method: 'PATCH',
+        useSession: true,
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(patch),
+      })
+      if (!mountedRef.current) return
+      loadSeqRef.current += 1
+      const updated = data?.agent
+      if (updated) {
+        setLoading(false)
+        setAgents((prev) => prev.map((a) => (a.agent_id === agent.agent_id ? updated : a)))
+      } else {
+        await loadAgents()
+      }
+      setNotice(`Updated permissions for ${agent.label || agent.agent_id}.`)
+      if (editingIdRef.current === agent.agent_id && editSessionRef.current === sessionAtStart) {
+        closeEditor()
+      }
+    } catch (err) {
+      if (!mountedRef.current) return
+      setError(err?.message || 'Could not update agent permissions.')
+    } finally {
+      endAgentOp(agent.agent_id)
+    }
+  }
+
+  const handleSavePermissions = async (agent) => {
+    if (!draftMatrix) return
+    const orgGraphs = graphsForOrg(agent.org_id, agent)
+    const orgSpaces = spacesForOrg(agent.org_id, agent, orgGraphs)
+    const ceiling = ceilingForAgent(agent)
+    const beforeMatrix = matrixFromConnectedAgent(agent, orgGraphs, orgSpaces)
+    const beforeEffective = clampMatrixToCeiling(beforeMatrix, ceiling, orgGraphs, orgSpaces)
+    const afterEffective = clampMatrixToCeiling(draftMatrix, ceiling, orgGraphs, orgSpaces)
+    const delta = classifyScopeDelta(beforeEffective, afterEffective, orgGraphs, orgSpaces)
+    if (delta.kind === 'unchanged') {
+      closeEditor()
+      return
+    }
+    if (delta.kind === 'widening' && confirmWiden?.agentId !== agent.agent_id) {
+      setConfirmWiden({
+        agentId: agent.agent_id,
+        addedCount: delta.added.length,
+        summary: summarizeMatrix(afterEffective, orgGraphs, {
+          advanced: isOrgAdvanced(agent.org_id),
+          spacesByGraph: orgSpaces,
+          userCeiling: ceiling,
+        }),
+      })
+      return
+    }
+    await commitScopePatch(agent, afterEffective)
+  }
+
+  const handleTogglePause = async (agent) => {
+    if (!beginAgentOp(agent.agent_id)) return
+    const nextStatus = agent.status === 'paused' ? 'active' : 'paused'
+    setError('')
+    setNotice('')
+    try {
+      const data = await api(`/v1/me/agents/${encodeURIComponent(agent.agent_id)}`, {
+        method: 'PATCH',
+        useSession: true,
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ status: nextStatus }),
+      })
+      if (!mountedRef.current) return
+      loadSeqRef.current += 1
+      const updated = data?.agent
+      if (updated) {
+        setLoading(false)
+        setAgents((prev) => prev.map((a) => (a.agent_id === agent.agent_id ? updated : a)))
+      } else {
+        await loadAgents()
+      }
+      setNotice(
+        nextStatus === 'paused'
+          ? `Paused ${agent.label || agent.agent_id}.`
+          : `Resumed ${agent.label || agent.agent_id}.`,
+      )
+    } catch (err) {
+      if (!mountedRef.current) return
+      setError(err?.message || 'Could not change agent status.')
+    } finally {
+      endAgentOp(agent.agent_id)
+    }
+  }
+
+  const handleRevoke = async (agent) => {
+    if (!beginAgentOp(agent.agent_id)) return
+    setError('')
+    setNotice('')
+    try {
+      await api(`/v1/me/agents/${encodeURIComponent(agent.agent_id)}`, {
+        method: 'DELETE',
+        useSession: true,
+      })
+      if (!mountedRef.current) return
+      loadSeqRef.current += 1
+      setLoading(false)
+      setAgents((prev) => prev.filter((a) => a.agent_id !== agent.agent_id))
+      if (editingIdRef.current === agent.agent_id) closeEditor()
+      setConfirmRevokeId((cur) => (cur === agent.agent_id ? null : cur))
+      setNotice(`Revoked ${agent.label || agent.agent_id}. Its credentials stopped working immediately.`)
+    } catch (err) {
+      if (!mountedRef.current) return
+      setError(err?.message || 'Could not revoke connected agent.')
+    } finally {
+      endAgentOp(agent.agent_id)
+    }
+  }
+
+  return (
+    <section
+      className="connected-agents-section"
+      aria-labelledby={PROFILE_AGENTS_SECTION_ID}
+    >
+      <div className="row" style={{ marginBottom: 8 }}>
+        <div>
+          <h2 id={PROFILE_AGENTS_SECTION_ID} tabIndex={-1} style={{ marginBottom: 4 }}>
+            Connected Agents
+          </h2>
+          <p className="dim small">
+            Interactive agents you authorized across your Organizations. Effective access is always bounded by your current role (User ∩ Agent).
+          </p>
+        </div>
+        <button type="button" className="ghost small" onClick={loadAgents} disabled={loading}>
+          Refresh
+        </button>
+      </div>
+
+      {notice && <p className="live small" role="status" style={{ marginBottom: 10 }}>{notice}</p>}
+      {error && (
+        <div className="error-state" role="alert" style={{ marginBottom: 10 }}>
+          <p className="error">{error}</p>
+          <button type="button" className="ghost small" onClick={loadAgents}>Try again</button>
+        </div>
+      )}
+
+      {loading && agents.length === 0 ? (
+        <p className="dim" role="status">Loading connected agents…</p>
+      ) : unsupported ? (
+        <p className="dim small">
+          Connected-agent self-service requires the hosted control plane.
+        </p>
+      ) : groups.length === 0 ? (
+        <div className="card">
+          <p className="dim small">
+            No connected agents yet. Connect Claude, Cursor, Codex, or another MCP client via OAuth or a personal API key and it will appear here grouped by Organization.
+          </p>
+        </div>
+      ) : (
+        <div className="ca-org-groups">
+          {groups.map((grp) => {
+            const role = roleByOrg.get(grp.orgId) || ''
+            const ceiling = userCeilingForRole(role)
+            const orgGraphs = graphsForOrg(grp.orgId)
+            const advanced = isOrgAdvanced(grp.orgId)
+            return (
+              <div
+                key={grp.orgId}
+                className="card ca-org-group"
+                data-agent-org-group={grp.orgId}
+              >
+                <div className="ca-org-head">
+                  <div>
+                    <strong>{grp.orgName}</strong>
+                    {grp.orgId === currentOrgId && <span className="badge">Current</span>}
+                    {role && <span className="badge">{role}</span>}
+                  </div>
+                  <span className="dim small">
+                    {grp.agents.length} connected {grp.agents.length === 1 ? 'agent' : 'agents'}
+                  </span>
+                </div>
+
+                <ul className="ca-agent-list">
+                  {grp.agents.map((agent) => {
+                    const isEditing = editingId === agent.agent_id
+                    const isBusy = busyIds.has(agent.agent_id)
+                    const isPaused = agent.status === 'paused'
+                    const agentGraphs = graphsForOrg(grp.orgId, agent)
+                    const agentSpaces = spacesForOrg(grp.orgId, agent, agentGraphs)
+                    const agentCeiling = ceilingForAgent(agent)
+                    const storedMatrix = matrixFromConnectedAgent(agent, agentGraphs, agentSpaces)
+                    const constraints = computeCeilingConstraints(storedMatrix, agentCeiling, agent.capabilities)
+                    const isCapped = Boolean(agent.capped_by_user_access || constraints.capped)
+                    const summary = summarizeMatrix(storedMatrix, agentGraphs, {
+                      advanced,
+                      spacesByGraph: agentSpaces,
+                      userCeiling: agentCeiling,
+                    })
+
+                    return (
+                      <li
+                        key={agent.agent_id}
+                        className={`ca-agent-row${isPaused ? ' ca-agent-paused' : ''}`}
+                        data-agent-id={agent.agent_id}
+                      >
+                        <div className="ca-agent-main">
+                          <div className="ca-agent-title-line">
+                            <strong>{agent.label || agent.agent_id}</strong>
+                            <span className="badge">{agent.kind === 'oauth' ? 'OAuth' : 'API key'}</span>
+                            {agent.key_prefix && <code>{agent.key_prefix}</code>}
+                            <span className={`ca-status-pill ${isPaused ? 'paused' : 'active'}`}>
+                              {isPaused ? 'Paused' : 'Active'}
+                            </span>
+                            {isCapped && (
+                              <span
+                                className="badge pm-capped-badge"
+                                data-capped-by-access="true"
+                                title="Your current role in this Organization limits this agent's effective permissions (User ∩ Agent)."
+                              >
+                                Capped by your access
+                              </span>
+                            )}
+                          </div>
+                          <p className="dim small ca-agent-summary">{summary}</p>
+                          <p className="dim small ca-agent-meta">
+                            {formatLastUsed(agent.last_used_at)}
+                            {agent.expires_at ? ` · Expires ${new Date(agent.expires_at).toLocaleDateString()}` : ''}
+                          </p>
+                        </div>
+
+                        <div className="ca-agent-actions">
+                          <button
+                            type="button"
+                            className="ghost small"
+                            disabled={isBusy}
+                            aria-expanded={isEditing}
+                            onClick={() => (isEditing ? closeEditor() : openEditor(agent))}
+                          >
+                            {isEditing ? 'Close' : 'Edit permissions'}
+                          </button>
+                          <button
+                            type="button"
+                            className="ghost small"
+                            disabled={isBusy}
+                            onClick={() => handleTogglePause(agent)}
+                          >
+                            {isPaused ? 'Resume' : 'Pause'}
+                          </button>
+                          {confirmRevokeId === agent.agent_id ? (
+                            <span className="ca-inline-confirm">
+                              <button
+                                type="button"
+                                className="small danger"
+                                disabled={isBusy}
+                                onClick={() => handleRevoke(agent)}
+                              >
+                                Confirm revoke
+                              </button>
+                              <button
+                                type="button"
+                                className="ghost small"
+                                disabled={isBusy}
+                                onClick={() => setConfirmRevokeId(null)}
+                              >
+                                Cancel
+                              </button>
+                            </span>
+                          ) : (
+                            <button
+                              type="button"
+                              className="ghost small"
+                              disabled={isBusy}
+                              onClick={() => setConfirmRevokeId(agent.agent_id)}
+                            >
+                              Revoke
+                            </button>
+                          )}
+                        </div>
+
+                        {isEditing && draftMatrix && (
+                          <div className="ca-editor" data-agent-editor={agent.agent_id}>
+                            <PermissionMatrix
+                              value={draftMatrix}
+                              onChange={(next) => {
+                                setDraftMatrix(next)
+                                setConfirmWiden(null)
+                              }}
+                              graphs={agentGraphs}
+                              spacesByGraph={agentSpaces}
+                              advanced={advanced}
+                              allowAllGraphs={agent.kind !== 'api_key' || agent.graph_scope?.mode === 'all'}
+                              disabled={isBusy}
+                              userCeiling={agentCeiling}
+                              ariaLabel={`Permissions for ${agent.label || agent.agent_id}`}
+                              idPrefix={`ca-${agent.agent_id}`}
+                            />
+
+                            {confirmWiden && confirmWiden.agentId === agent.agent_id && (
+                              <div className="ca-widen-confirm" role="alert">
+                                <p className="small">
+                                  <strong>Widen access for {agent.label || agent.agent_id}?</strong>{' '}
+                                  This expands permissions within your current access ceiling ({confirmWiden.summary}) immediately — no OAuth re-connect required.
+                                </p>
+                                <div className="ca-editor-actions">
+                                  <button
+                                    type="button"
+                                    className="small"
+                                    disabled={isBusy}
+                                    onClick={() => commitScopePatch(agent, draftMatrix)}
+                                  >
+                                    {isBusy ? 'Saving…' : 'Confirm & widen'}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    className="ghost small"
+                                    disabled={isBusy}
+                                    onClick={() => setConfirmWiden(null)}
+                                  >
+                                    Cancel
+                                  </button>
+                                </div>
+                              </div>
+                            )}
+
+                            {(!confirmWiden || confirmWiden.agentId !== agent.agent_id) && (
+                              <div className="ca-editor-actions">
+                                <button
+                                  type="button"
+                                  className="small"
+                                  disabled={isBusy}
+                                  onClick={() => handleSavePermissions(agent)}
+                                >
+                                  {isBusy ? 'Saving…' : 'Save permissions'}
+                                </button>
+                                <button
+                                  type="button"
+                                  className="ghost small"
+                                  disabled={isBusy}
+                                  onClick={closeEditor}
+                                >
+                                  Cancel
+                                </button>
+                              </div>
+                            )}
+                          </div>
+                        )}
+                      </li>
+                    )
+                  })}
+                </ul>
+              </div>
+            )
+          })}
+        </div>
+      )}
+    </section>
+  )
+}

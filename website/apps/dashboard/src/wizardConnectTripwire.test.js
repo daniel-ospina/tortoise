@@ -403,17 +403,22 @@ test('#2710: every wizard exit path clears the shared modal (per-path, not a glo
     'the wizard header exit must clear keyModalOpen (#2710 stray-modal leak)',
   )
   // Path 3 — and NOTHING in the wizard may QUEUE it: the only live
-  // `setKeyModalOpen(true)` in main.jsx is the API-Keys tab's "+ New key"
-  // button (the deleted auto-open effect was the original leak site, which sat
-  // ABOVE the connect-step slice).
+  // `setKeyModalOpen(true)` in main.jsx lives inside `openNewKeyModal` (called
+  // from Agents & Keys `+ New key` and per-graph `+ Create key` actions —
+  // never from the wizard connect step).
   const strippedJsx = stripBlockAndWholeLineComments(mainJsx)
   const queued = [...strippedJsx.matchAll(/setKeyModalOpen\(true\)/g)]
   assert.equal(queued.length, 1,
-    'exactly ONE setKeyModalOpen(true) call site may exist (the keys-tab + New key button)')
+    'exactly ONE setKeyModalOpen(true) call site may exist (inside openNewKeyModal)')
   assert.match(
-    strippedJsx.slice(queued[0].index - 200, queued[0].index + 160),
-    /\+ New key/,
-    'the only queue site must be the keys-tab + New key handler',
+    strippedJsx.slice(Math.max(0, queued[0].index - 900), queued[0].index + 40),
+    /function openNewKeyModal\(/,
+    'the only setKeyModalOpen(true) call must live inside openNewKeyModal',
+  )
+  assert.doesNotMatch(
+    connectStep(),
+    /openNewKeyModal\(/,
+    'the wizard connect step must never invoke openNewKeyModal (#2710)',
   )
 })
 

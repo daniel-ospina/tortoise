@@ -1,0 +1,486 @@
+// PermissionMatrix.jsx — Stage 5 (#17585 / D16 / D17 / D18):
+// The single reusable collapsible permission matrix component used across:
+//   - Graphs & Access → Agents & Keys (API keys + Org agents)
+//   - Graphs & Access → People & Groups (Member + Group space grants)
+//   - Profile → Connected Agents (user self-service scope narrowing/widening)
+//
+// Adapts automatically by tier:
+//   - Free / Solo / Builder (`advanced=false`): 3 columns (Read | Write | Delete)
+//   - Team / Enterprise (`advanced=true`): 4 columns (Read | Write | Delete | Share ▾)
+//     where Share expands inline into Internal & External, and Graph rows
+//     collapse/expand into Space → Raw Source rows with indeterminate [–] parents.
+// Scales smoothly past 100+ graphs with auto-search (> 10 graphs) and "All graphs".
+import React, { useEffect, useMemo, useRef, useState } from 'react'
+import {
+  SEARCH_THRESHOLD,
+  SHARE_SUB_COLUMNS,
+  STANDARD_COLUMNS,
+  canonicalGraphId,
+  canonicalGraphName,
+  computeCeilingConstraints,
+  emptyCaps,
+  filterMatrixGraphs,
+  graphColumnState,
+  setMatrixAllGraphsMode,
+  shareTriState,
+  spaceCapsFor,
+  summarizeMatrix,
+  toggleAllGraphsColumn,
+  toggleGraphCell,
+  toggleSpaceCell,
+  triStateOf,
+} from './permissionMatrixModel.js'
+
+function TriCheckbox({
+  state = 'unchecked', // 'checked' | 'unchecked' | 'mixed'
+  disabled = false,
+  ariaLabel,
+  title,
+  onChange,
+  dataCol,
+}) {
+  const ref = useRef(null)
+  useEffect(() => {
+    if (ref.current) {
+      ref.current.indeterminate = state === 'mixed'
+    }
+  }, [state])
+  const checked = state === 'checked'
+  return (
+    <input
+      ref={ref}
+      type="checkbox"
+      className="pm-checkbox"
+      checked={checked}
+      aria-checked={state === 'mixed' ? 'mixed' : checked}
+      aria-label={ariaLabel}
+      title={title}
+      disabled={disabled}
+      data-col={dataCol}
+      onChange={(e) => onChange(e.target.checked)}
+    />
+  )
+}
+
+export function PermissionMatrix({
+  value,
+  onChange,
+  graphs = [],
+  spacesByGraph = {},
+  advanced = false,
+  allowAllGraphs = true,
+  disabled = false,
+  userCeiling = null,
+  showSearch = null,
+  ariaLabel = 'Permission matrix',
+  idPrefix = 'pm',
+}) {
+  const [shareExpanded, setShareExpanded] = useState(false)
+  const [expandedGraphs, setExpandedGraphs] = useState(() => new Set())
+  const [query, setQuery] = useState('')
+  const [selectedOnly, setSelectedOnly] = useState(false)
+
+  const activeGraphs = useMemo(
+    () => (Array.isArray(graphs) ? graphs : []).filter((g) => g && (g.status || 'active') === 'active' && canonicalGraphId(g)),
+    [graphs],
+  )
+
+  const showFilterBar = showSearch === true || (showSearch !== false && activeGraphs.length > SEARCH_THRESHOLD)
+  const filteredGraphs = useMemo(
+    () => filterMatrixGraphs(activeGraphs, { query, selectedOnly, matrix: value }),
+    [activeGraphs, query, selectedOnly, value],
+  )
+
+  const ceilingActions = Array.isArray(userCeiling?.actions) ? userCeiling.actions : null
+  const ceilingActionSet = useMemo(
+    () => (ceilingActions ? new Set(ceilingActions) : null),
+    [ceilingActions],
+  )
+  const ceilingGraphSet = useMemo(
+    () => (Array.isArray(userCeiling?.graphIds) ? new Set(userCeiling.graphIds) : null),
+    [userCeiling?.graphIds],
+  )
+
+  const constraints = useMemo(
+    () => computeCeilingConstraints(value, userCeiling),
+    [value, userCeiling],
+  )
+
+  const summaryLine = useMemo(
+    () => summarizeMatrix(value, activeGraphs, { advanced, spacesByGraph, userCeiling }),
+    [value, activeGraphs, advanced, spacesByGraph, userCeiling],
+  )
+
+  const isActionCapped = (action) => {
+    if (!ceilingActionSet) return false
+    if (action === 'share') {
+      return !ceilingActionSet.has('share_internal') && !ceilingActionSet.has('share_external')
+    }
+    return !ceilingActionSet.has(action)
+  }
+
+  const isGraphCapped = (gid) => Boolean(ceilingGraphSet && !ceilingGraphSet.has(gid))
+
+  const toggleExpandGraph = (gid) => {
+    setExpandedGraphs((prev) => {
+      const next = new Set(prev)
+      if (next.has(gid)) next.delete(gid)
+      else next.add(gid)
+      return next
+    })
+  }
+
+  const handleToggleAllMode = (useAll) => {
+    if (disabled || typeof onChange !== 'function') return
+    onChange(setMatrixAllGraphsMode(value, useAll, activeGraphs, spacesByGraph))
+  }
+
+  const handleAllColumn = (col, nextChecked) => {
+    if (disabled || typeof onChange !== 'function') return
+    onChange(toggleAllGraphsColumn(value, col, nextChecked, ceilingActions))
+  }
+
+  const handleGraphColumn = (gid, col, nextChecked) => {
+    if (disabled || typeof onChange !== 'function') return
+    onChange(toggleGraphCell(value, gid, col, nextChecked, {
+      graphs: activeGraphs,
+      spacesByGraph,
+      ceilingActions,
+    }))
+  }
+
+  const handleSpaceColumn = (gid, sid, col, nextChecked) => {
+    if (disabled || typeof onChange !== 'function') return
+    onChange(toggleSpaceCell(value, gid, sid, col, nextChecked, {
+      graphs: activeGraphs,
+      spacesByGraph,
+      ceilingActions,
+    }))
+  }
+
+  const colCount = 1 + STANDARD_COLUMNS.length + (advanced ? (shareExpanded ? SHARE_SUB_COLUMNS.length : 1) : 0)
+
+  return (
+    <div className="pm-root" data-tier-mode={advanced ? 'advanced' : 'standard'}>
+      <div className="pm-toolbar">
+        {allowAllGraphs && (
+          <label className="pm-all-toggle">
+            <input
+              type="checkbox"
+              checked={value?.mode === 'all'}
+              disabled={disabled}
+              onChange={(e) => handleToggleAllMode(e.target.checked)}
+            />
+            <span>All graphs</span>
+          </label>
+        )}
+        {showFilterBar && (
+          <div className="pm-filter-controls">
+            <input
+              type="search"
+              className="pm-search-input"
+              aria-label="Filter graphs"
+              placeholder={`Filter ${activeGraphs.length} graphs…`}
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+            />
+            <label className="pm-selected-only">
+              <input
+                type="checkbox"
+                checked={selectedOnly}
+                onChange={(e) => setSelectedOnly(e.target.checked)}
+              />
+              <span>Selected only</span>
+            </label>
+          </div>
+        )}
+        {constraints.capped && (
+          <span
+            className="badge pm-capped-badge"
+            data-capped-by-access="true"
+            title="Effective permissions are always bounded by User ∩ Agent. Columns or graphs beyond your current role are capped."
+          >
+            Capped by your access
+          </span>
+        )}
+      </div>
+
+      <div className="pm-table-wrap">
+        <table className="pm-table" aria-label={ariaLabel}>
+          <thead>
+            <tr>
+              <th scope="col" className="pm-scope-col">
+                {advanced ? 'Graph / Space' : 'Graph'}
+              </th>
+              {STANDARD_COLUMNS.map((col) => (
+                <th scope="col" key={col.id} className="pm-col-head">
+                  <span>{col.label}</span>
+                  {isActionCapped(col.id) && (
+                    <span className="pm-cap-hint" title="Capped by your access">· capped</span>
+                  )}
+                </th>
+              ))}
+              {advanced && !shareExpanded && (
+                <th scope="col" className="pm-col-head pm-share-head">
+                  <button
+                    type="button"
+                    className="ghost small pm-share-toggle"
+                    aria-expanded="false"
+                    onClick={() => setShareExpanded(true)}
+                  >
+                    Share ▾
+                  </button>
+                </th>
+              )}
+              {advanced && shareExpanded && SHARE_SUB_COLUMNS.map((sc, idx) => (
+                <th scope="col" key={sc.id} className="pm-col-head pm-share-subhead">
+                  {idx === 0 ? (
+                    <button
+                      type="button"
+                      className="ghost small pm-share-toggle"
+                      aria-expanded="true"
+                      onClick={() => setShareExpanded(false)}
+                      title="Collapse Share columns"
+                    >
+                      {sc.fullLabel} ▴
+                    </button>
+                  ) : (
+                    <span>{sc.fullLabel}</span>
+                  )}
+                  {isActionCapped(sc.id) && (
+                    <span className="pm-cap-hint" title="Capped by your access">· capped</span>
+                  )}
+                </th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {allowAllGraphs && value?.mode === 'all' && (
+              <tr className="pm-row pm-row-all" data-pm-row="all">
+                <td className="pm-scope-cell">
+                  <strong>All graphs</strong>
+                  <span className="dim small"> Applies across every accessible graph</span>
+                </td>
+                {STANDARD_COLUMNS.map((col) => (
+                  <td key={col.id} className="pm-cell">
+                    <TriCheckbox
+                      state={value.allCaps?.[col.id] ? 'checked' : 'unchecked'}
+                      disabled={disabled || isActionCapped(col.id)}
+                      ariaLabel={`All graphs — ${col.label}`}
+                      title={isActionCapped(col.id) ? 'Capped by your access' : undefined}
+                      dataCol={col.id}
+                      onChange={(next) => handleAllColumn(col.id, next)}
+                    />
+                  </td>
+                ))}
+                {advanced && !shareExpanded && (
+                  <td className="pm-cell">
+                    <TriCheckbox
+                      state={shareTriState(value.allCaps)}
+                      disabled={disabled || isActionCapped('share')}
+                      ariaLabel="All graphs — Share"
+                      title={isActionCapped('share') ? 'Capped by your access' : undefined}
+                      dataCol="share"
+                      onChange={(next) => handleAllColumn('share', next)}
+                    />
+                  </td>
+                )}
+                {advanced && shareExpanded && SHARE_SUB_COLUMNS.map((sc) => (
+                  <td key={sc.id} className="pm-cell">
+                    <TriCheckbox
+                      state={value.allCaps?.[sc.id] ? 'checked' : 'unchecked'}
+                      disabled={disabled || isActionCapped(sc.id)}
+                      ariaLabel={`All graphs — ${sc.fullLabel}`}
+                      title={isActionCapped(sc.id) ? 'Capped by your access' : undefined}
+                      dataCol={sc.id}
+                      onChange={(next) => handleAllColumn(sc.id, next)}
+                    />
+                  </td>
+                ))}
+              </tr>
+            )}
+
+            {filteredGraphs.length === 0 && (
+              <tr>
+                <td colSpan={colCount} className="dim small pm-empty-cell">
+                  {activeGraphs.length === 0
+                    ? 'No active graphs available.'
+                    : 'No graphs match your filter.'}
+                </td>
+              </tr>
+            )}
+
+            {filteredGraphs.map((g) => {
+              const gid = canonicalGraphId(g)
+              const gName = canonicalGraphName(g)
+              const gSpaces = advanced && Array.isArray(spacesByGraph[gid]) ? spacesByGraph[gid] : []
+              const hasSpaces = gSpaces.length > 0
+              const isOpen = hasSpaces && expandedGraphs.has(gid)
+              const graphCapped = isGraphCapped(gid) || Boolean(g.restricted)
+              const rowDisabled = disabled || graphCapped
+
+              return (
+                <React.Fragment key={gid}>
+                  <tr
+                    className={`pm-row pm-row-graph${graphCapped ? ' pm-row-capped' : ''}`}
+                    data-pm-graph={gid}
+                  >
+                    <td className="pm-scope-cell">
+                      <div className="pm-scope-label">
+                        {hasSpaces ? (
+                          <button
+                            type="button"
+                            className="ghost small pm-expand-btn"
+                            aria-expanded={isOpen}
+                            aria-controls={`${idPrefix}-spaces-${gid}`}
+                            aria-label={`${isOpen ? 'Collapse' : 'Expand'} spaces for ${gName}`}
+                            onClick={() => toggleExpandGraph(gid)}
+                          >
+                            {isOpen ? '▾' : '▸'}
+                          </button>
+                        ) : (
+                          <span className="pm-expand-spacer" aria-hidden="true" />
+                        )}
+                        <span className="pm-graph-name">{gName}</span>
+                        {g.kind === 'default' && <span className="badge">default</span>}
+                        {hasSpaces && <span className="dim small">({gSpaces.length} spaces)</span>}
+                        {graphCapped && (
+                          <span className="badge pm-capped-badge" data-capped-by-access="true">
+                            {g.restricted ? 'Restricted' : 'Capped by your access'}
+                          </span>
+                        )}
+                      </div>
+                    </td>
+                    {STANDARD_COLUMNS.map((col) => {
+                      const st = graphColumnState(value, gid, col.id, gSpaces)
+                      const colDisabled = rowDisabled || isActionCapped(col.id)
+                      return (
+                        <td key={col.id} className="pm-cell">
+                          <TriCheckbox
+                            state={st}
+                            disabled={colDisabled}
+                            ariaLabel={`${gName} — ${col.label}`}
+                            title={colDisabled ? 'Capped by your access' : undefined}
+                            dataCol={col.id}
+                            onChange={(next) => handleGraphColumn(gid, col.id, next)}
+                          />
+                        </td>
+                      )
+                    })}
+                    {advanced && !shareExpanded && (
+                      <td className="pm-cell">
+                        <TriCheckbox
+                          state={graphColumnState(value, gid, 'share', gSpaces)}
+                          disabled={rowDisabled || isActionCapped('share')}
+                          ariaLabel={`${gName} — Share`}
+                          title={rowDisabled || isActionCapped('share') ? 'Capped by your access' : undefined}
+                          dataCol="share"
+                          onChange={(next) => handleGraphColumn(gid, 'share', next)}
+                        />
+                      </td>
+                    )}
+                    {advanced && shareExpanded && SHARE_SUB_COLUMNS.map((sc) => {
+                      const st = graphColumnState(value, gid, sc.id, gSpaces)
+                      const colDisabled = rowDisabled || isActionCapped(sc.id)
+                      return (
+                        <td key={sc.id} className="pm-cell">
+                          <TriCheckbox
+                            state={st}
+                            disabled={colDisabled}
+                            ariaLabel={`${gName} — ${sc.fullLabel}`}
+                            title={colDisabled ? 'Capped by your access' : undefined}
+                            dataCol={sc.id}
+                            onChange={(next) => handleGraphColumn(gid, sc.id, next)}
+                          />
+                        </td>
+                      )
+                    })}
+                  </tr>
+
+                  {isOpen && gSpaces.map((sp) => {
+                    const sid = sp.scope_id
+                    const sName = sp.name || sid
+                    const sc = spaceCapsFor(value, gid, sid)
+                    const rawDisabled = rowDisabled || !sc.read
+                    return (
+                      <React.Fragment key={`${gid}:${sid}`}>
+                        <tr
+                          id={`${idPrefix}-spaces-${gid}`}
+                          className="pm-row pm-row-space"
+                          data-pm-space={`${gid}:${sid}`}
+                        >
+                          <td className="pm-scope-cell pm-indent-space">
+                            <div className="pm-scope-label">
+                              <span className="pm-space-name">{sName}</span>
+                              {sp.preset && <span className="badge">{sp.preset}</span>}
+                            </div>
+                          </td>
+                          {STANDARD_COLUMNS.map((col) => (
+                            <td key={col.id} className="pm-cell">
+                              <TriCheckbox
+                                state={sc[col.id] ? 'checked' : 'unchecked'}
+                                disabled={rowDisabled || isActionCapped(col.id)}
+                                ariaLabel={`${gName} / ${sName} — ${col.label}`}
+                                dataCol={col.id}
+                                onChange={(next) => handleSpaceColumn(gid, sid, col.id, next)}
+                              />
+                            </td>
+                          ))}
+                          {advanced && !shareExpanded && (
+                            <td className="pm-cell">
+                              <TriCheckbox
+                                state={shareTriState(sc)}
+                                disabled={rowDisabled || isActionCapped('share')}
+                                ariaLabel={`${gName} / ${sName} — Share`}
+                                dataCol="share"
+                                onChange={(next) => handleSpaceColumn(gid, sid, 'share', next)}
+                              />
+                            </td>
+                          )}
+                          {advanced && shareExpanded && SHARE_SUB_COLUMNS.map((scCol) => (
+                            <td key={scCol.id} className="pm-cell">
+                              <TriCheckbox
+                                state={sc[scCol.id] ? 'checked' : 'unchecked'}
+                                disabled={rowDisabled || isActionCapped(scCol.id)}
+                                ariaLabel={`${gName} / ${sName} — ${scCol.fullLabel}`}
+                                dataCol={scCol.id}
+                                onChange={(next) => handleSpaceColumn(gid, sid, scCol.id, next)}
+                              />
+                            </td>
+                          ))}
+                        </tr>
+                        <tr className="pm-row pm-row-raw" data-pm-raw={`${gid}:${sid}`}>
+                          <td className="pm-scope-cell pm-indent-raw" colSpan={colCount}>
+                            <label className="pm-raw-toggle">
+                              <input
+                                type="checkbox"
+                                checked={Boolean(sc.read && sc.allow_raw_sources)}
+                                disabled={rawDisabled}
+                                aria-label={`${gName} / ${sName} — Raw sources (transcripts & originals)`}
+                                onChange={(e) => handleSpaceColumn(gid, sid, 'allow_raw_sources', e.target.checked)}
+                              />
+                              <span className="small">
+                                Raw sources (transcripts &amp; uploaded originals)
+                                {!sc.read && <span className="dim"> — requires Read</span>}
+                              </span>
+                            </label>
+                          </td>
+                        </tr>
+                      </React.Fragment>
+                    )
+                  })}
+                </React.Fragment>
+              )
+            })}
+          </tbody>
+        </table>
+      </div>
+
+      <p className="pm-summary dim small" data-pm-summary="true" role="status" aria-live="polite">
+        {summaryLine}
+      </p>
+    </div>
+  )
+}
+
+export { triStateOf }
