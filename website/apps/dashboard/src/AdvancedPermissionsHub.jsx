@@ -499,6 +499,8 @@ export function usePermissionsData({ permRequest, orgId, graphId, enabled }) {
     orgAgentClockRef.current += 1
     return orgAgentClockRef.current
   }, [])
+  const quarantineSyncClockRef = useRef(0)
+  const quarantineSyncByOrgRef = useRef({})
 
   useEffect(() => {
     mountedRef.current = true
@@ -520,6 +522,7 @@ export function usePermissionsData({ permRequest, orgId, graphId, enabled }) {
       return undefined
     }
     const ctrl = new AbortController()
+    const loadStartClock = ++quarantineSyncClockRef.current
     setLoading(true)
     setError('')
     setUnsupported(false)
@@ -533,7 +536,11 @@ export function usePermissionsData({ permRequest, orgId, graphId, enabled }) {
             setError('Permissions loaded for another organization. Reload to continue.')
             setConfig(null)
           } else {
-            setConfig(data)
+            const synced = quarantineSyncByOrgRef.current[orgId]
+            const nextData = (data && synced && synced.clock > loadStartClock)
+              ? { ...data, pending_quarantine_count: synced.count }
+              : data
+            setConfig(nextData)
           }
           setLoading(false)
         }
@@ -991,6 +998,8 @@ export function usePermissionsData({ permRequest, orgId, graphId, enabled }) {
   const syncPendingQuarantineCount = useCallback((targetOrg, count) => {
     if (!mountedRef.current || !targetOrg || activeOrgRef.current !== targetOrg) return
     if (typeof count !== 'number' || !Number.isFinite(count) || count < 0) return
+    const syncClock = ++quarantineSyncClockRef.current
+    quarantineSyncByOrgRef.current[targetOrg] = { count, clock: syncClock }
     setConfig((prev) => {
       if (!prev || (prev.org_id && prev.org_id !== targetOrg)) return prev
       if (prev.pending_quarantine_count === count) return prev
@@ -1379,6 +1388,7 @@ export function PeopleGroupsMatrixPanel({
   const [groupsStatus, setGroupsStatus] = useState('loading')
   const [grantsStatus, setGrantsStatus] = useState('loading')
   const [loadedOrgId, setLoadedOrgId] = useState('')
+  const [grantsLoadedOrgId, setGrantsLoadedOrgId] = useState('')
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
   const [busy, setBusy] = useState(false)
@@ -1426,6 +1436,7 @@ export function PeopleGroupsMatrixPanel({
     setGroupsStatus('loading')
     setGrantsStatus('loading')
     setLoadedOrgId('')
+    setGrantsLoadedOrgId('')
     setDraftMatrix(null)
     setError('')
     setNotice('')
@@ -1485,6 +1496,7 @@ export function PeopleGroupsMatrixPanel({
         setSpaceGrants(Array.isArray(sRes.value?.grants) ? sRes.value.grants : [])
         grantsStatusRef.current = 'ok'
         setGrantsStatus('ok')
+        setGrantsLoadedOrgId(targetOrg)
       } else {
         grantsStatusRef.current = 'error'
         setGrantsStatus('error')
@@ -1581,12 +1593,14 @@ export function PeopleGroupsMatrixPanel({
   const activePrincipalType = activePrincipal?.principalType || ''
   const activePrincipalId = activePrincipal?.principalId || ''
 
-  // Once groups/grants finish loading for the active org, pin the resolved
-  // default principal so creating the first group later cannot silently switch
-  // away from a member with unsaved matrix edits, while still re-resolving if
-  // the currently selected principal disappears.
+  // Once groups/grants settle for the active org, pin the resolved default
+  // principal so creating a group or retrying a failed groups fetch later
+  // cannot silently switch away from a member with unsaved matrix edits, while
+  // still re-resolving if the currently selected principal disappears.
   useEffect(() => {
-    if (groupsStatus !== 'ok' || loadedOrgId !== orgId) return
+    const settledForOrg = (groupsStatus === 'ok' && loadedOrgId === orgId)
+      || (groupsStatus === 'error' && grantsStatus === 'ok' && grantsLoadedOrgId === orgId)
+    if (!settledForOrg) return
     if (!selectedPrincipalKey && activePrincipalKey) {
       setSelectedPrincipalKey(activePrincipalKey)
     } else if (
@@ -1596,7 +1610,7 @@ export function PeopleGroupsMatrixPanel({
     ) {
       setSelectedPrincipalKey(principalOptions[0].key)
     }
-  }, [groupsStatus, loadedOrgId, orgId, selectedPrincipalKey, activePrincipalKey, principalOptions])
+  }, [groupsStatus, grantsStatus, loadedOrgId, grantsLoadedOrgId, orgId, selectedPrincipalKey, activePrincipalKey, principalOptions])
 
   // Hydrate matrix only when the selected principal identity or underlying
   // server grants/graphs/spaces data genuinely changes — never when unrelated
@@ -1899,7 +1913,7 @@ export function PeopleGroupsMatrixPanel({
                     ? 'Groups could not be refreshed — shown list may be outdated.'
                     : 'Groups could not be loaded — try again.'}
                 </p>
-                <button type="button" className="ghost small" onClick={() => loadAll()}>Retry</button>
+                <button type="button" className="ghost small" onClick={() => loadAll({ keepLoaded: true })}>Retry</button>
               </div>
             ) : null}
             {groupsStatus === 'ok' && visibleGroups.length === 0 ? (
@@ -2030,7 +2044,7 @@ export function PeopleGroupsMatrixPanel({
         ) : grantsStatus === 'error' ? (
           <div>
             <p className="error" role="alert">Couldn&apos;t load existing Space grants — refresh before editing Space permissions.</p>
-            <button type="button" className="ghost small" onClick={() => loadAll()}>Retry</button>
+            <button type="button" className="ghost small" onClick={() => loadAll({ keepLoaded: true })}>Retry</button>
           </div>
         ) : !activePrincipal ? (
           <p className="dim small">Invite a member or create a group above to assign Space permissions.</p>
@@ -2050,7 +2064,12 @@ export function PeopleGroupsMatrixPanel({
           <>
             <PermissionMatrix
               value={draftMatrix}
-              onChange={setDraftMatrix}
+              onChange={(next) => {
+                if (!selectedPrincipalKey && activePrincipalKey) {
+                  setSelectedPrincipalKey(activePrincipalKey)
+                }
+                setDraftMatrix(next)
+              }}
               graphs={activeGraphs}
               spacesByGraph={spacesByGraph}
               advanced
@@ -2164,11 +2183,12 @@ export function OrgAgentsDirectoryPanel({
       setLoadStatus('ok')
     } catch (ex) {
       if (!mountedRef.current || reqSeqRef.current !== seq || activeOrgRef.current !== targetOrg) return
-      if (ex?.status !== 404 && ex?.status !== 501) {
+      if (ex?.status === 404 || ex?.status === 501) {
+        setAgents([])
+        setLoadStatus('unavailable')
+      } else {
         setLoadStatus('error')
         setError(ex?.message || 'Could not load organization agents.')
-      } else {
-        setLoadStatus('ok')
       }
     } finally {
       if (mountedRef.current && reqSeqRef.current === seq && activeOrgRef.current === targetOrg) {
@@ -2378,7 +2398,9 @@ export function OrgAgentsDirectoryPanel({
           <button type="button" className="ghost small" onClick={loadAgents} disabled={loading}>Refresh</button>
         </div>
 
-        {loading && agents.length === 0 ? <p className="dim small">Loading agents…</p> : loadStatus === 'error' && agents.length === 0 ? (
+        {loading && agents.length === 0 ? <p className="dim small">Loading agents…</p> : loadStatus === 'unavailable' ? (
+          <p className="dim small">Organization agent directory is unavailable for this organization.</p>
+        ) : loadStatus === 'error' && agents.length === 0 ? (
           <p className="dim small">Organization agents could not be loaded — click Refresh to try again.</p>
         ) : agents.length === 0 ? (
           <p className="dim small">No registered agents in this Organization yet.</p>
@@ -2589,8 +2611,11 @@ export function AccessActivityPanel({
   const [auditFilter, setAuditFilter] = useState('')
   const [agents, setAgents] = useState([])
   const [loading, setLoading] = useState(true)
-  const [activityStatus, setActivityStatus] = useState('loading')
-  const [activityLoadedOrgId, setActivityLoadedOrgId] = useState('')
+  const [quarantineStatus, setQuarantineStatus] = useState('loading')
+  const [quarantineLoadedOrgId, setQuarantineLoadedOrgId] = useState('')
+  const [quarantineLoadError, setQuarantineLoadError] = useState('')
+  const [auditStatus, setAuditStatus] = useState('loading')
+  const [auditLoadError, setAuditLoadError] = useState('')
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
   const [busyQuarantineIds, setBusyQuarantineIds] = useState(() => new Set())
@@ -2632,8 +2657,11 @@ export function AccessActivityPanel({
     setQuarantine([])
     setAuditEvents([])
     setAgents([])
-    setActivityStatus('loading')
-    setActivityLoadedOrgId('')
+    setQuarantineStatus('loading')
+    setQuarantineLoadedOrgId('')
+    setQuarantineLoadError('')
+    setAuditStatus('loading')
+    setAuditLoadError('')
     setPreviewUserId('')
     setPreviewAgentId('')
     setPreviewGraphId('')
@@ -2690,48 +2718,76 @@ export function AccessActivityPanel({
     if (!orgId || typeof reqRef.current !== 'function') return
     const seq = ++reqSeqRef.current
     const targetOrg = orgId
-    setLoading(true); setActivityStatus('loading'); setError(''); setAgentsError('')
+    setLoading(true)
+    setQuarantineStatus('loading')
+    setAuditStatus('loading')
+    setError('')
+    setQuarantineLoadError('')
+    setAuditLoadError('')
+    setAgentsError('')
     try {
-      let agentsFailedMsg = ''
-      const [qRes, aRes, agRes] = await Promise.all([
+      const [qRes, aRes, agRes] = await Promise.allSettled([
         reqRef.current(PERM_ROOT + 'quarantine' + qs({ org_id: targetOrg, status: 'pending' })),
         reqRef.current(PERM_ROOT + 'audit' + qs({ org_id: targetOrg, limit: 50, event_type: auditFilter })),
-        reqRef.current(PERM_ROOT + 'agents' + qs({ org_id: targetOrg })).catch((err) => {
-          if (err?.status !== 404 && err?.status !== 501) {
-            agentsFailedMsg = err?.message || 'Could not refresh organization agents.'
-          }
-          return null
-        }),
+        reqRef.current(PERM_ROOT + 'agents' + qs({ org_id: targetOrg })),
       ])
       if (!mountedRef.current || reqSeqRef.current !== seq || activeOrgRef.current !== targetOrg) return
-      const serverItems = Array.isArray(qRes?.items) ? qRes.items : []
-      setQuarantine(
-        serverItems.filter((item) => {
-          const itemKey = String(item.quarantine_id ?? item.id)
-          return !resolvedQuarantineIdsRef.current.has(itemKey)
-            && !sharedResolvedQuarantineRef.current?.has(itemKey)
-        }),
-      )
-      setAuditEvents(Array.isArray(aRes?.events) ? aRes.events : [])
-      if (agRes !== null) {
-        setAgents(Array.isArray(agRes?.agents) ? agRes.agents : [])
-        setAgentsError('')
-      } else if (agentsFailedMsg) {
-        setAgentsError(agentsFailedMsg)
-      }
-      setActivityLoadedOrgId(targetOrg)
-      setActivityStatus('ok')
-    } catch (ex) {
-      if (!mountedRef.current || reqSeqRef.current !== seq || activeOrgRef.current !== targetOrg) return
-      setQuarantine([])
-      setAuditEvents([])
-      setActivityLoadedOrgId('')
-      if (ex?.status === 404 || ex?.status === 501) {
-        setActivityStatus('unavailable')
-        setError('Access activity (quarantine queue and audit log) is unavailable for this organization.')
+      let qUnavailable = false
+      let aUnavailable = false
+      if (qRes.status === 'fulfilled') {
+        const serverItems = Array.isArray(qRes.value?.items) ? qRes.value.items : []
+        setQuarantine(
+          serverItems.filter((item) => {
+            const itemKey = String(item.quarantine_id ?? item.id)
+            return !resolvedQuarantineIdsRef.current.has(itemKey)
+              && !sharedResolvedQuarantineRef.current?.has(itemKey)
+          }),
+        )
+        setQuarantineLoadedOrgId(targetOrg)
+        setQuarantineStatus('ok')
+        setQuarantineLoadError('')
       } else {
-        setActivityStatus('error')
-        setError(ex?.message || 'Could not load access activity.')
+        const ex = qRes.reason
+        setQuarantine([])
+        setQuarantineLoadedOrgId('')
+        if (ex?.status === 404 || ex?.status === 501) {
+          qUnavailable = true
+          setQuarantineStatus('unavailable')
+        } else {
+          setQuarantineStatus('error')
+          setQuarantineLoadError(ex?.message || 'Could not load pending quarantined writes.')
+        }
+      }
+      if (aRes.status === 'fulfilled') {
+        setAuditEvents(Array.isArray(aRes.value?.events) ? aRes.value.events : [])
+        setAuditStatus('ok')
+        setAuditLoadError('')
+      } else {
+        const ex = aRes.reason
+        setAuditEvents([])
+        if (ex?.status === 404 || ex?.status === 501) {
+          aUnavailable = true
+          setAuditStatus('unavailable')
+        } else {
+          setAuditStatus('error')
+          setAuditLoadError(ex?.message || 'Could not load audit log.')
+        }
+      }
+      if (qUnavailable && aUnavailable) {
+        setError('Access activity (quarantine queue and audit log) is unavailable for this organization.')
+      } else if (qUnavailable) {
+        setQuarantineLoadError('Pending quarantine queue is unavailable for this organization.')
+      } else if (aUnavailable) {
+        setAuditLoadError('Audit log is unavailable for this organization.')
+      }
+      if (agRes.status === 'fulfilled') {
+        setAgents(Array.isArray(agRes.value?.agents) ? agRes.value.agents : [])
+        setAgentsError('')
+      } else {
+        const err = agRes.reason
+        if (err?.status !== 404 && err?.status !== 501) {
+          setAgentsError(err?.message || 'Could not refresh organization agents.')
+        }
       }
     } finally {
       if (mountedRef.current && reqSeqRef.current === seq && activeOrgRef.current === targetOrg) {
@@ -2758,12 +2814,12 @@ export function AccessActivityPanel({
   )
 
   useEffect(() => {
-    if (activityStatus === 'ok' && orgId && activityLoadedOrgId === orgId) {
+    if (quarantineStatus === 'ok' && orgId && quarantineLoadedOrgId === orgId) {
       onQuarantineCountChangeRef.current?.(orgId, visibleQuarantine.length)
     }
-  }, [activityStatus, activityLoadedOrgId, orgId, visibleQuarantine.length])
+  }, [quarantineStatus, quarantineLoadedOrgId, orgId, visibleQuarantine.length])
   const effectiveNotice = notice || quarantineFeedback?.notice || ''
-  const effectiveError = [error, quarantineFeedback?.error]
+  const effectiveError = [error, quarantineLoadError, auditLoadError, quarantineFeedback?.error]
     .filter(Boolean)
     .filter((msg, idx, arr) => arr.indexOf(msg) === idx)
     .join(' ')
@@ -2946,11 +3002,11 @@ export function AccessActivityPanel({
       <div className="card" style={{ marginBottom: 16 }}>
         <h3 style={{ margin: '0 0 8px', fontSize: 16 }}>
           Pending Quarantine{' '}
-          {activityStatus === 'ok' && <span className="badge">{visibleQuarantine.length}</span>}
+          {quarantineStatus === 'ok' && <span className="badge">{visibleQuarantine.length}</span>}
         </h3>
-        {loading && visibleQuarantine.length === 0 ? <p className="dim small">Loading pending writes…</p> : activityStatus === 'unavailable' ? (
+        {quarantineStatus === 'loading' && visibleQuarantine.length === 0 ? <p className="dim small">Loading pending writes…</p> : quarantineStatus === 'unavailable' ? (
           <p className="dim small">Pending quarantine queue is unavailable.</p>
-        ) : activityStatus === 'error' ? (
+        ) : quarantineStatus === 'error' ? (
           <p className="dim small">Could not load pending quarantined writes.</p>
         ) : visibleQuarantine.length === 0 ? (
           <p className="dim small">No pending quarantined writes.</p>
@@ -3003,9 +3059,9 @@ export function AccessActivityPanel({
             </select>
           </label>
         </div>
-        {loading ? <p className="dim small">Loading audit log…</p> : activityStatus === 'unavailable' ? (
+        {auditStatus === 'loading' ? <p className="dim small">Loading audit log…</p> : auditStatus === 'unavailable' ? (
           <p className="dim small">Audit log is unavailable.</p>
-        ) : activityStatus === 'error' ? (
+        ) : auditStatus === 'error' ? (
           <p className="dim small">Could not load audit log.</p>
         ) : auditEvents.length === 0 ? (
           <p className="dim small">No matching audit events.</p>

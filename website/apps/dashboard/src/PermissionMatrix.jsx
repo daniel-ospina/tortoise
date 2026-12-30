@@ -290,33 +290,28 @@ export function PermissionMatrix({
                   )}
                 </th>
               ))}
-              {advanced && !shareExpanded && (
-                <th scope="col" className="pm-col-head pm-share-head">
+              {advanced && (
+                <th
+                  scope="col"
+                  className={`pm-col-head ${shareExpanded ? 'pm-share-subhead' : 'pm-share-head'}`}
+                >
                   <button
                     type="button"
                     className="ghost small pm-share-toggle"
-                    aria-expanded="false"
-                    onClick={() => setShareExpanded(true)}
+                    aria-expanded={shareExpanded}
+                    onClick={() => setShareExpanded((prev) => !prev)}
+                    title={shareExpanded ? 'Collapse Share columns' : undefined}
                   >
-                    Share ▾
+                    {shareExpanded ? `${SHARE_SUB_COLUMNS[0].fullLabel} ▴` : 'Share ▾'}
                   </button>
+                  {shareExpanded && isActionCapped(SHARE_SUB_COLUMNS[0].id) && (
+                    <span className="pm-cap-hint" title="Capped by your access">· capped</span>
+                  )}
                 </th>
               )}
-              {advanced && shareExpanded && SHARE_SUB_COLUMNS.map((sc, idx) => (
+              {advanced && shareExpanded && SHARE_SUB_COLUMNS.slice(1).map((sc) => (
                 <th scope="col" key={sc.id} className="pm-col-head pm-share-subhead">
-                  {idx === 0 ? (
-                    <button
-                      type="button"
-                      className="ghost small pm-share-toggle"
-                      aria-expanded="true"
-                      onClick={() => setShareExpanded(false)}
-                      title="Collapse Share columns"
-                    >
-                      {sc.fullLabel} ▴
-                    </button>
-                  ) : (
-                    <span>{sc.fullLabel}</span>
-                  )}
+                  <span>{sc.fullLabel}</span>
                   {isActionCapped(sc.id) && (
                     <span className="pm-cap-hint" title="Capped by your access">· capped</span>
                   )}
