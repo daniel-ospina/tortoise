@@ -2007,6 +2007,14 @@ DELIBERATE_URI_MUTATIONS: dict[str, list[str]] = {
     "test_extractor_v4_s4_stage_claims.py": [
         r'^monkeypatch\.delenv\("TORTOISE_DB_URI", raising=False\)$',
     ],
+    # DELIBERATE_EMBEDDED_LANE: `_provision_tenant` binds the SDK to a throwaway
+    # record store (`TORTOISE_RECORD_DSN`) and therefore clears the graph URI, so
+    # the decision-exploration assertions read the tenant's record rows instead of
+    # an ambient FalkorDB graph. The delenv IS the lane switch; `monkeypatch`-scoped,
+    # so no lane state leaks.
+    "test_17795_decision_connections.py": [
+        r'^monkeypatch\.delenv\("TORTOISE_DB_URI", raising=False\)$',
+    ],
 }
 
 # Carve-out TEST-MODULE stems (Task 5 wires these into TEST_NO_REDIRECT_STEMS;
