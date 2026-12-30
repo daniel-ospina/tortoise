@@ -13620,13 +13620,14 @@ def tortoise_session_capture(conversation: list[dict],
         SessionRequest,
         _capture_abandoned_marker,
         _capture_lane,
+        _capture_refusal_elapsed_ms,
         _capture_session_impl,
         _capture_session_key,
         _count_capacity_refusal,
         _is_capture_capacity_refusal,
         _is_capture_in_flight_refusal,
         _observed_capture_harness,
-        _record_capture_last_error,
+        _record_capture_last_error_sync_bounded,
         _reserve_capture_slot,
         _stored_session_harness,
         _submit_off_loop,
@@ -13684,6 +13685,10 @@ def tortoise_session_capture(conversation: list[dict],
     except Exception as e:
         # Pydantic 422-equivalent (invalid harness / conversation shape).
         return _SafeError({"error": f"invalid capture payload: {e}", "status": 422})
+    # #17817 (AT3): hoisted before the admission reservation so the refusal
+    # clock stamped inside `_capture_session_impl` is readable on EVERY refusal
+    # arm, including a capacity/session refusal raised by the reservation itself.
+    _state: dict = {}
     try:
         import asyncio
         # #3060: the SAME admission reservation as the REST endpoint. This
@@ -13698,7 +13703,6 @@ def tortoise_session_capture(conversation: list[dict],
         # attempt starting and its outcome being recorded would leave the
         # Session at `capture_ok=NULL`, which the replay rule reads as
         # "presumed captured" (see hosted_api._capture_abandoned_marker).
-        _state: dict = {}
         try:
             return asyncio.run(_capture_session_impl(body, None, org,
                                                      slot=slot,
@@ -13788,13 +13792,23 @@ def tortoise_session_capture(conversation: list[dict],
             # returns `message` (#4614; `tortoise/quota.py:420-436` is the class
             # and its `__str__`) — so `str(detail)` already painted that one. The repr this
             # line fixes is the plain-dict arms above.
+            # #17817 (AT3): the stored-harness lookup is BOUNDED and off the
+            # loop's default executor (see hosted_api._stored_session_harness),
+            # so this `asyncio.run` teardown cannot block on it — and the
+            # last-error write is the SYNC bounded twin, so one slow onboarding
+            # CAS cannot hold the refusal past its bookkeeping budget.
             with contextlib.suppress(Exception):
-                _record_capture_last_error(
+                _record_capture_last_error_sync_bounded(
                     org_id,
                     _observed_capture_harness(
                         org, harness,
                         asyncio.run(_stored_session_harness(org, session_id))),
                     detail)
+            _refusal_ms = _capture_refusal_elapsed_ms(_state)
+            if _refusal_ms is not None:
+                _log.info(
+                    "capture_refusal_bookkeeping status=%s elapsed_ms=%.1f",
+                    status, _refusal_ms)
         # #3665: a 402 from the shared capture impl is ALWAYS a quota refusal
         # — the points-estimate gate, the cohort cost cap, or the
         # ``_check_org_limit(org, "sessions")`` limit — so carry the shared
@@ -13840,7 +13854,7 @@ def tortoise_session_capture(conversation: list[dict],
             surface="mcp_session_capture", raw=e, org_id=org_id,
             session_id=session_id, exc_info=True)
         with contextlib.suppress(Exception):
-            _record_capture_last_error(
+            _record_capture_last_error_sync_bounded(
                 org_id,
                 _observed_capture_harness(
                     org, harness,

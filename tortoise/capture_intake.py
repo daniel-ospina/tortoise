@@ -205,6 +205,23 @@ CAPTURE_INTAKE_REARM_FAST_TIERS = 3
 CAPTURE_INTAKE_REARM_BATCH = 16
 
 
+# #17817 (Task 7 / AT4): the BOUNDED recovery SLICE.
+#
+# A recovery slice is one bounded increment of index rebuild: it must finish in
+# a couple of seconds so the sweep can run at a `<= 6 s` start-to-start cadence
+# (>= 10 slices/min) under healthy recovery, instead of the 60 s pass that made
+# a large surviving backlog take tens of minutes to enumerate. Every cap below
+# is a hard per-slice bound; the cursor persists across slices AND restarts so
+# successive slices make forward progress over a backlog larger than one cap.
+CAPTURE_RECOVERY_MAX_ENROLL = 256      # rows a slice may write
+CAPTURE_RECOVERY_MAX_SCAN = 1024       # staged bodies a slice may examine
+CAPTURE_RECOVERY_MAX_HEADER_BYTES = 64 * 1024   # header bytes read per file
+CAPTURE_RECOVERY_MAX_HASH_BYTES = 64 * 1024 * 1024  # bytes hashed per slice
+CAPTURE_RECOVERY_MAX_DB_ROWS = 256     # index rows read per slice query
+CAPTURE_RECOVERY_MAX_WALL_S = 2.0      # wall-clock budget per slice
+CAPTURE_RECOVERY_MAX_DRIVERS = 1       # concurrent slices, process-wide
+
+
 def rearm_delay_s(rearms: int) -> float:
     """How long a parked row with this many re-arms waits before `rearm_failed`.
 
@@ -467,11 +484,20 @@ def read_staged_meta(path: str) -> dict:
     """
     try:
         with open(path, encoding="utf-8") as fh:
-            line = fh.readline()
+            # #17817 (AT4): `max_header` — the header is ONE small JSON line, so
+            # a file whose first "line" is the whole payload (no newline, a
+            # corrupt write, a foreign writer) must not be read into memory by
+            # a recovery pass. Read at most the cap plus one byte and treat a
+            # header that does not terminate inside it as unreadable.
+            line = fh.readline(CAPTURE_RECOVERY_MAX_HEADER_BYTES + 1)
     except OSError as exc:
         raise StagedBodyUnavailable(
             f"staged capture body {path!r} is unreadable: "
             f"{type(exc).__name__}: {exc}") from exc
+    if len(line) > CAPTURE_RECOVERY_MAX_HEADER_BYTES:
+        raise StagedBodyUnavailable(
+            f"staged capture body {path!r} carries no header line within "
+            f"{CAPTURE_RECOVERY_MAX_HEADER_BYTES} bytes")
     try:
         meta = json.loads(line)
     except ValueError as exc:
@@ -589,17 +615,26 @@ def staged_body_paths(root: str) -> list[tuple[str, float]]:
                         found.append((str(path), body.stat().st_mtime))
                     except OSError:
                         continue
-    found.sort(key=lambda pair: pair[1])
+    # #17817 (AT4): a TOTAL order (mtime, path). mtime alone is not one: two
+    # bodies written in the same filesystem tick compare equal, `scandir` order
+    # is arbitrary, and a slice CURSOR keyed on it would skip bodies on one
+    # slice and re-visit them on the next. Path is the deterministic tie-break
+    # the cursor's `after` comparison assumes.
+    found.sort(key=lambda pair: (pair[1], pair[0]))
     return found
 
 
 def enrol_staged_bodies(root: str, put: Callable[[dict], None], *,
                         now: float,
                         grace_s: float = CAPTURE_INTAKE_ENROL_GRACE_S,
-                        limit: int = 256,
+                        limit: int = CAPTURE_RECOVERY_MAX_ENROLL,
                         existing_ids: Callable[
-                            [str, str | None], set[str] | None] | None = None,
+                            [str, str | None], Any] | None = None,
                         seen: Callable[[dict], None] | None = None,
+                        cursor: dict | None = None,
+                        max_scan: int | None = None,
+                        max_hash_bytes: int | None = None,
+                        max_wall_s: float | None = None,
                         ) -> list[dict]:
     """Turn staged bodies that have no row back into queue rows.
 
@@ -646,15 +681,56 @@ def enrol_staged_bodies(root: str, put: Callable[[dict], None], *,
     cap = max(1, int(limit))
     enrolled: list[dict] = []
     entries: list[tuple[dict, str, str, str, str | None, float]] = []
-    for path, mtime in staged_body_paths(root):
+    truncated = False
+    paths = staged_body_paths(root)
+    # #17817 (AT4): a restart-persistent CURSOR. Slices walk the oldest-first
+    # listing in bounded increments; `cursor["after"] = [mtime, path]` is where
+    # the last SETTLED entry stopped, so a backlog larger than `max_scan` still
+    # finishes over successive slices (and across a restart, because the caller
+    # persists this dict). A slice that reaches the end of the listing CLEARS
+    # the cursor, so the next one starts again at the oldest body and picks up
+    # anything new.
+    #
+    # ⛔ THE CURSOR ADVANCES ONLY FOR AN ENTRY THIS SLICE FULLY SETTLED
+    # (enrolled, already-indexed, or permanently unreadable) — never for an
+    # entry it merely SCANNED, and never past one whose tenant index could not
+    # be read or whose row could not be written. Otherwise a truncated slice
+    # would skip bodies past the cursor and strand accepted turns until the
+    # whole listing wrapped (review P1).
+    if cursor is not None and cursor.get("after"):
+        try:
+            after_m, after_p = cursor["after"]
+            paths = [(p, m) for p, m in paths
+                     if (float(m), p) > (float(after_m), str(after_p))]
+        except Exception:
+            cursor.pop("after", None)
+    # The WALL budget starts after the listing: the directory walk is the
+    # caller's `staged_body_paths`, not the slice's work, and charging it here
+    # let a slow listing expire the budget before the first body was examined
+    # (a slice that then made no progress at all — review P1).
+    started = time.monotonic()
+    scanned = 0
+    for path, mtime in paths:
         if float(mtime) > cutoff:
-            continue
+            # Oldest-first: everything after this is younger than the grace
+            # window too, so the slice is done.
+            break
+        if max_scan is not None and scanned >= max(0, int(max_scan)):
+            truncated = True
+            break
+        if (max_wall_s is not None and scanned > 0
+                and (time.monotonic() - started) >= float(max_wall_s)):
+            truncated = True
+            break
+        scanned += 1
         try:
             meta = read_staged_meta(path)
         except StagedBodyUnavailable:
             # A body we cannot even read the header of is not enrolled — but it
             # is also NOT deleted: it stays on disk, where an operator can see
             # it, which is the safe direction for bytes that may be a turn.
+            # It IS settled for cursor purposes (retrying it forever would
+            # wedge the slice on one bad file).
             continue
         item_id = str(meta.get("item_id") or "")
         org_id = str(meta.get("org_id") or "")
@@ -671,17 +747,53 @@ def enrol_staged_bodies(root: str, put: Callable[[dict], None], *,
     if seen is not None:
         for meta, _path, _item_id, _org_id, _graph, _mtime in entries:
             seen(meta)
+    hashed_bytes = 0
+    settled = 0
     for meta, path, item_id, org_id, graph, mtime in entries:
         # ⛔ THE EXISTENCE CHECK COMES BEFORE THE BUDGET, THE HASH AND THE PUT:
         # an already-indexed body costs one header read and nothing else.
         if existing_ids is not None:
             known = existing_ids(org_id, graph)
-            if known is None or item_id in known:
+            if known is None:
+                # An UNREADABLE index is not a verdict — settle nothing past
+                # this point, leave the cursor where it is, and retry on the
+                # next slice (review P1).
+                truncated = True
+                break
+            if item_id in known:
+                settled += 1
+                if cursor is not None:
+                    cursor["after"] = [float(mtime), path]
                 continue
         if len(enrolled) >= cap:
+            truncated = True
             break
+        # At least ONE entry must settle per slice, or a wall budget that a
+        # single entry's DB round trip exceeds would repeat forever.
+        if (max_wall_s is not None and settled > 0
+                and (time.monotonic() - started) >= float(max_wall_s)):
+            truncated = True
+            break
+        if max_hash_bytes is not None:
+            try:
+                _size = os.path.getsize(path)
+            except OSError:
+                settled += 1
+                if cursor is not None:
+                    cursor["after"] = [float(mtime), path]
+                continue
+            # One over-budget file is still allowed when nothing has been hashed
+            # yet, so a body larger than the whole slice budget can never wedge
+            # the cursor on itself forever.
+            if hashed_bytes > 0 and (hashed_bytes + _size) > int(max_hash_bytes):
+                truncated = True
+                break
+            hashed_bytes += int(_size)
         content_sha256 = _sha256_of_file(path)
         if not content_sha256:
+            settled += 1
+            if cursor is not None:
+                cursor["after"] = [float(mtime), path]
             continue
         row = {
             "item_id": item_id,
@@ -699,7 +811,60 @@ def enrol_staged_bodies(root: str, put: Callable[[dict], None], *,
         }
         put(row)
         enrolled.append(meta)
+        settled += 1
+        if cursor is not None:
+            cursor["after"] = [float(mtime), path]
+    if cursor is not None:
+        cursor["truncated"] = bool(truncated)
+        if not truncated:
+            cursor.pop("after", None)
     return enrolled
+
+
+def bounded_item_ids(store: Any, limit: int) -> set[str]:
+    """A tenant's index ids, bounded to `limit` rows (#17817, AT4).
+
+    The three shipped stores all accept `limit=`. A test double or a foreign
+    implementation of the `IntakeStore` protocol that predates the bound is
+    called without it rather than failing the whole recovery pass — the bound is
+    a recovery-cost cap, never a correctness requirement of the caller.
+    """
+    try:
+        return set(store.item_ids(limit=limit))
+    except TypeError:
+        return set(store.item_ids())
+
+
+class BoundedIdIndex:
+    """Membership over a tenant's intake index without materializing all of it.
+
+    #17817 (AT4): the recovery slice reads at most
+    `CAPTURE_RECOVERY_MAX_DB_ROWS` ids (`item_ids(limit=...)`). A TRUNCATED
+    prefetch is not a "not indexed" verdict, so membership for an id outside it
+    falls back to the store's own bounded single-row probe (`has_item`, a
+    `SELECT 1 ... LIMIT 1` / `LIMIT 1` cypher). Without that fallback a tenant
+    with more rows than the cap would have every body past the cap re-hashed and
+    re-MERGE'd on every slice and counted as "enrolled".
+    """
+
+    __slots__ = ("_ids", "_probe", "_truncated")
+
+    def __init__(self, ids: set[str], probe: Callable[[str], bool] | None,
+                 truncated: bool = False) -> None:
+        self._ids = ids
+        self._probe = probe
+        self._truncated = truncated
+
+    def __contains__(self, item_id: object) -> bool:
+        key = str(item_id)
+        if key in self._ids:
+            return True
+        if not self._truncated or self._probe is None:
+            return False
+        try:
+            return bool(self._probe(key))
+        except Exception:
+            return False
 
 
 def _sha256_of_file(path: str) -> str:
@@ -785,7 +950,11 @@ class IntakeStore(Protocol):
 
     def put(self, item: CaptureIntakeItem) -> None: ...
 
-    def item_ids(self) -> set[str]: ...
+    def item_ids(self, limit: int | None = None) -> set[str]: ...
+
+    def has_item(self, item_id: str) -> bool: ...
+
+    def has_any_row(self) -> bool: ...
 
     def claim_next(self, now: float, *,
                    exclude_sessions: Sequence[str] = ()) -> CaptureIntakeItem | None: ...
@@ -836,10 +1005,21 @@ class MemoryIntakeStore:
         with self._lock:
             self._rows.setdefault(str(row["item_id"]), dict(row))
 
-    def item_ids(self) -> set[str]:
+    def item_ids(self, limit: int | None = None) -> set[str]:
         """Every item id that already has a row — the enrol pass's skip set."""
         with self._lock:
-            return set(self._rows)
+            ids = sorted(self._rows)
+            if limit is not None:
+                ids = ids[: max(0, int(limit))]
+            return set(ids)
+
+    def has_item(self, item_id: str) -> bool:
+        with self._lock:
+            return item_id in self._rows
+
+    def has_any_row(self) -> bool:
+        with self._lock:
+            return bool(self._rows)
 
     def claim_next(self, now: float, *,
                    exclude_sessions: Sequence[str] = ()) -> CaptureIntakeItem | None:
@@ -1029,7 +1209,17 @@ _PUT_CYPHER = (
 #: index already holds, read ONCE per pass instead of an existence read per
 #: staged body. One statement, no payload, no text.
 _ITEM_IDS_CYPHER = (
-    f"MATCH (i:{CAPTURE_INTAKE_LABEL}) RETURN i.item_id"
+    f"MATCH (i:{CAPTURE_INTAKE_LABEL}) RETURN i.item_id ORDER BY i.item_id ASC"
+)
+_ITEM_IDS_LIMIT_CYPHER = (
+    f"MATCH (i:{CAPTURE_INTAKE_LABEL}) RETURN i.item_id ORDER BY i.item_id ASC "
+    "LIMIT $limit"
+)
+_HAS_ITEM_CYPHER = (
+    f"MATCH (i:{CAPTURE_INTAKE_LABEL} {{item_id: $item_id}}) RETURN 1 LIMIT 1"
+)
+_HAS_ANY_ROW_CYPHER = (
+    f"MATCH (i:{CAPTURE_INTAKE_LABEL}) RETURN 1 LIMIT 1"
 )
 
 _COMPLETE_CYPHER = (
@@ -1166,15 +1356,28 @@ class GraphIntakeStore:
         """Insert a row IF ABSENT — never a reset (the enrol path's shape)."""
         self._run(_PUT_CYPHER, dict(row))
 
-    def item_ids(self) -> set[str]:
+    def item_ids(self, limit: int | None = None) -> set[str]:
         """Every item id that already has a row — the enrol pass's skip set.
 
         ⛔ ONE read per tenant per pass, not one per staged body: the index is
         the only thing that can say which bodies are already rows (#14707
-        review P2).
+        review P2). #17817 (AT4): a bounded read when `limit` is given — the
+        recovery pass caps it at `CAPTURE_RECOVERY_MAX_DB_ROWS` and resolves any
+        truncated membership through the bounded `has_item` probe.
         """
-        rows = self._run(_ITEM_IDS_CYPHER, {})
+        if limit is None:
+            rows = self._run(_ITEM_IDS_CYPHER, {})
+        else:
+            rows = self._run(_ITEM_IDS_LIMIT_CYPHER,
+                             {"limit": max(0, int(limit))})
         return {str(r[0]) for r in rows if r and r[0] is not None}
+
+    def has_item(self, item_id: str) -> bool:
+        rows = self._run(_HAS_ITEM_CYPHER, {"item_id": str(item_id)})
+        return bool(rows)
+
+    def has_any_row(self) -> bool:
+        return bool(self._run(_HAS_ANY_ROW_CYPHER, {}))
 
     def claim_next(self, now: float, *,
                    exclude_sessions: Sequence[str] = ()) -> CaptureIntakeItem | None:
@@ -1349,6 +1552,26 @@ _RECORD_PUT_SQL = (
 _RECORD_ITEM_IDS_SQL = (
     "SELECT item_id FROM public.capture_intake "
     "WHERE org_id = %s AND graph_id = %s"
+)
+# #17817 (AT4): a BOUNDED index read. `item_ids` is a recovery query, so it must
+# never materialize an unbounded id set on a tenant with a large surviving
+# backlog (`CAPTURE_RECOVERY_MAX_DB_ROWS`). `has_item` carries the per-body
+# probe that keeps the enrolment skip test exact when the prefetch is truncated.
+_RECORD_ITEM_IDS_LIMIT_SQL = (
+    "SELECT item_id FROM public.capture_intake "
+    "WHERE org_id = %s AND graph_id = %s "
+    "ORDER BY item_id ASC LIMIT %s"
+)
+_RECORD_HAS_ITEM_SQL = (
+    "SELECT 1 FROM public.capture_intake "
+    "WHERE org_id = %s AND graph_id = %s AND item_id = %s LIMIT 1"
+)
+# #17817 (AT4): "does this tenant hold ANY row" is `SELECT 1 LIMIT 1`, not a
+# full id-set materialization — the drain's forget-tenant gate asks it on every
+# pass, so it must not cost the size of the backlog.
+_RECORD_HAS_ANY_ROW_SQL = (
+    "SELECT 1 FROM public.capture_intake "
+    "WHERE org_id = %s AND graph_id = %s LIMIT 1"
 )
 
 _RECORD_CLAIM_SQL = (
@@ -1575,10 +1798,30 @@ class RecordIntakeStore:
              if row.get("next_attempt_at") is not None else None),
         ))
 
-    def item_ids(self) -> set[str]:
-        rows = self._execute(
-            _RECORD_ITEM_IDS_SQL, (self.org_id, self.graph_id), fetch_all=True)
+    def item_ids(self, limit: int | None = None) -> set[str]:
+        """Index ids, BOUNDED when `limit` is given (#17817, AT4)."""
+        if limit is None:
+            rows = self._execute(
+                _RECORD_ITEM_IDS_SQL, (self.org_id, self.graph_id),
+                fetch_all=True)
+        else:
+            rows = self._execute(
+                _RECORD_ITEM_IDS_LIMIT_SQL,
+                (self.org_id, self.graph_id, max(0, int(limit))),
+                fetch_all=True)
         return {str(r[0]) for r in rows if r and r[0] is not None}
+
+    def has_item(self, item_id: str) -> bool:
+        row = self._execute(
+            _RECORD_HAS_ITEM_SQL,
+            (self.org_id, self.graph_id, str(item_id)), fetch_one=True)
+        return bool(row)
+
+    def has_any_row(self) -> bool:
+        row = self._execute(
+            _RECORD_HAS_ANY_ROW_SQL, (self.org_id, self.graph_id),
+            fetch_one=True)
+        return bool(row)
 
     def claim_next(self, now: float, *,
                    exclude_sessions: Sequence[str] = ()) -> CaptureIntakeItem | None:
@@ -2016,8 +2259,16 @@ class CaptureIntake:
         worker died are all invisible to `claim_next(now)` — and all three are
         work this tenant still has. A caller asking "may I forget this tenant"
         is asking THIS question (#14707 review P1).
+
+        #17817 (AT4): asked as `SELECT 1 ... LIMIT 1` (`has_any_row`) rather
+        # than by materializing the whole id set. The drain asks this on EVERY
+        # loop iteration, so the old shape cost the size of the tenant's backlog
+        # per iteration — 3,100 rows on the measured box, times every slice.
         """
-        return bool(self.store.item_ids())
+        probe = getattr(self.store, "has_any_row", None)
+        if callable(probe):
+            return bool(probe())
+        return bool(self.store.item_ids(limit=1))
 
     def _safe_depth(self) -> int | None:
         try:

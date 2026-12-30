@@ -1,0 +1,698 @@
+"""#17817 Slice 1 — bounded rejection execution, AT2 physical permits, detail-GET
+bound, checkpoint timeout separation, and bounded recovery slices.
+
+Every test here grades the BEHAVIOUR the Slice 1 plan names (Tasks 2–7):
+
+* **AT2** — the logical admission slot (`_CAPTURE_IN_FLIGHT`) and a PHYSICAL
+  execution permit are separate accountings. The watchdog may reclaim the
+  logical slot; only the worker's own return releases the physical permit, and
+  `/health` publishes both (`physical_workers_active`).
+* **AT3 / Outcome B** — the rejection tail (stored-harness lookup, last-error
+  persistence, cohort-cost incident) runs on a dedicated bounded lane, never the
+  `asyncio.run()` default executor (Python 3.12's `shutdown_default_executor()`
+  joins it, so one slow lookup delayed the synchronous MCP return), under a
+  bound, with the rejection clock started at the original refusal site.
+* **Task 6** — the detail-GET's Record-turn read is bounded by the standard
+  record-read budget (it used to be ~81 s), and the checkpoint's Record bounds
+  stay separate from the live writer's 2.5 s lock / 5 s statement limits.
+* **Task 7 / AT4** — recovery is a bounded slice with hard per-slice caps and a
+  restart-persistent cursor; the index read and the drain's presence check are
+  bounded DB queries (`LIMIT`, `SELECT 1 ... LIMIT 1`); a mapping learned from
+  authoritative metadata resolves legacy bodies (no graph id) across slices and
+  restarts without a control-plane lookup; the cadence is `<= 6 s` while a
+  backlog remains and healthy, and stays at the caller's interval under host
+  pressure.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+import pytest
+
+from tortoise import capture_intake as ci
+from tortoise import extraction_checkpoint as ec
+from tortoise import hosted_api as ha
+from tortoise import record_writer as rw
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# AT2 — physical execution permits
+# ─────────────────────────────────────────────────────────────────────────────
+def test_capture_health_publishes_physical_workers_active_on_both_arms(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`physical_workers_active` is published beside `in_flight`, on both arms.
+
+    The degraded arm must carry the SAME key set — a key that exists only on the
+    healthy path is how a dashboard consumer binds to a field that vanishes in
+    exactly the failure it was meant to explain (`#12992 review P2`).
+    """
+    healthy = ha._capture_health()
+    assert "physical_workers_active" in healthy
+    assert healthy["error"] is None
+
+    class _BrokenExecutor:
+        # Inside the try block `_CAPTURE_EXECUTOR._max_workers` is read; removing
+        # it drives the degraded arm deterministically.
+        pass
+
+    monkeypatch.setattr(ha, "_CAPTURE_EXECUTOR", _BrokenExecutor())
+    degraded = ha._capture_health()
+    assert degraded["error"] is not None
+    assert set(degraded) == set(healthy)
+    assert degraded["physical_workers_active"] is None
+
+
+def test_watchdog_releases_logical_slot_but_not_the_physical_permit() -> None:
+    """A reclaimed slot must not pretend its pool thread is free (AT2).
+
+    Simulates the exact transition the plan separates: a worker is STILL running
+    when the watchdog calls `slot.worker_done()`. The logical capacity goes back
+    (another request may be admitted) while the PHYSICAL permit stays held until
+    the callable returns — and returns to zero when it does.
+    """
+    assert ha._capture_physical_active_count() == 0
+
+    class _FakeSlot:
+        def __init__(self) -> None:
+            self.worker_done_calls = 0
+
+        def mark_worker_bound(self) -> None:
+            pass
+
+        def reserve_hold(self) -> None:
+            pass
+
+        def release_hold(self) -> None:
+            pass
+
+        def worker_done(self) -> None:
+            self.worker_done_calls += 1
+
+    slot = _FakeSlot()
+    guard = ha._CaptureDispatchGuard(slot)
+    started = threading.Event()
+    release = threading.Event()
+
+    def _work() -> str:
+        started.set()
+        release.wait(5.0)
+        return "done"
+
+    pool = ThreadPoolExecutor(max_workers=1)
+    try:
+        cfut = ha._submit_off_loop(pool, guard, _work, (), {})
+        guard.release(armed=True)
+        assert started.wait(5.0), "the dispatched worker never started"
+        assert ha._capture_physical_active_count() == 1
+
+        # The watchdog: reclaims the LOGICAL slot while the worker still runs.
+        slot.worker_done()
+        assert slot.worker_done_calls == 1
+        assert ha._capture_physical_active_count() == 1, (
+            "the watchdog decremented the PHYSICAL permit — a still-running "
+            "pool thread must remain counted (AT2)"
+        )
+
+        release.set()
+        assert cfut.result(timeout=5.0) == "done"
+        assert ha._capture_physical_active_count() == 0
+    finally:
+        release.set()
+        pool.shutdown(wait=True)
+
+
+def test_refused_submission_never_takes_a_physical_permit() -> None:
+    """An executor refusal exits before the callable runs — no permit held."""
+    assert ha._capture_physical_active_count() == 0
+
+    class _Slot:
+        def __init__(self) -> None:
+            self.worker_done_calls = 0
+
+        def mark_worker_bound(self) -> None:  # pragma: no cover - not reached
+            raise AssertionError("a refused submission must not bind the slot")
+
+        def reserve_hold(self) -> None:  # pragma: no cover - not reached
+            raise AssertionError("a refused submission must not reserve a hold")
+
+        def release_hold(self) -> None:  # pragma: no cover - not reached
+            raise AssertionError("a refused submission must not release a hold")
+
+        def worker_done(self) -> None:
+            self.worker_done_calls += 1
+
+    slot = _Slot()
+    guard = ha._CaptureDispatchGuard(slot)
+    guard.release(armed=False)
+
+    def _never() -> str:  # pragma: no cover - the gate refuses before running
+        raise AssertionError("the extractor ran from a REFUSED submission")
+
+    assert guard(_never, (), {}) is None
+    assert slot.worker_done_calls == 1
+    assert ha._capture_physical_active_count() == 0
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# AT3 / Outcome B — the rejection lane is bounded and off the default executor
+# ─────────────────────────────────────────────────────────────────────────────
+def test_stored_harness_lookup_is_bounded_and_off_the_default_executor(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A 400 ms lookup must not delay a refusal past its ~100 ms lookup bound.
+
+    And it must not run on `asyncio.to_thread`'s default executor, which
+    `asyncio.run()` teardown JOINS — that is the mechanism by which a slow
+    lookup delayed the synchronous MCP tool return by its whole duration
+    (AT6 (ii), Outcome B).
+
+    The elapsed time is measured the way the plan grades it: around
+    `asyncio.run(...)`, INCLUDING loop teardown.
+    """
+    gate = threading.Event()
+
+    def _slow_lookup(org, session_id):
+        gate.wait(2.0)  # the injected 400 ms+ stall
+        return "pi"
+
+    monkeypatch.setattr(ha, "_read_stored_session_harness", _slow_lookup)
+
+    def _no_default_executor(*args, **kwargs):  # pragma: no cover - must not run
+        raise AssertionError(
+            "the refusal path used asyncio.to_thread — the shared default "
+            "executor that asyncio.run() teardown joins (AT3)"
+        )
+
+    monkeypatch.setattr(ha.asyncio, "to_thread", _no_default_executor)
+
+    started = time.monotonic()
+    try:
+        result = asyncio.run(ha._stored_session_harness({"org_id": "o"}, "sid"))
+        elapsed = time.monotonic() - started
+    finally:
+        gate.set()
+
+    assert result is None, (
+        "a lookup that misses the bound must fail OPEN to None (the same "
+        "direction a failed lookup takes)"
+    )
+    assert elapsed < ha._CAPTURE_REFUSAL_LOOKUP_BOUND_S + 0.35, elapsed
+    assert elapsed < 0.5, (
+        f"the bounded lookup + asyncio.run teardown took {elapsed:.3f}s — the "
+        "default executor was joined again"
+    )
+
+
+def test_last_error_offload_is_bounded_and_still_durable(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Missing the bookkeeping bound releases the REFUSAL, never drops the write."""
+    landed: list[tuple] = []
+    gate = threading.Event()
+
+    def _slow_write(org_id, harness, detail):
+        gate.wait(3.0)
+        landed.append((org_id, harness, detail))
+
+    monkeypatch.setattr(ha, "_record_capture_last_error", _slow_write)
+
+    async def _run() -> float:
+        t0 = time.monotonic()
+        await ha._record_capture_last_error_off_loop("org-1", "pi", "detail")
+        return time.monotonic() - t0
+
+    try:
+        elapsed = asyncio.run(_run())
+        assert elapsed < ha._CAPTURE_REFUSAL_BOOKKEEPING_BOUND_S + 0.2, elapsed
+        gate.set()
+        deadline = time.monotonic() + 3.0
+        while not landed and time.monotonic() < deadline:
+            time.sleep(0.02)
+    finally:
+        gate.set()
+    assert landed == [("org-1", "pi", "detail")], (
+        "the abandoned await dropped the last-error write — the refusal is "
+        "bounded, the bookkeeping stays durable"
+    )
+
+
+def test_sync_bounded_last_error_returns_within_the_bookkeeping_bound(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The MCP (sync) twin is bounded too — it just cannot 'abandon an await'."""
+    gate = threading.Event()
+
+    monkeypatch.setattr(ha, "_record_capture_last_error", lambda *a, **k: gate.wait(3.0))
+
+    started = time.monotonic()
+    try:
+        ok = ha._record_capture_last_error_sync_bounded("org-1", "pi", "detail")
+        elapsed = time.monotonic() - started
+    finally:
+        gate.set()
+    assert ok is False
+    assert elapsed < ha._CAPTURE_REFUSAL_BOOKKEEPING_BOUND_S + 0.2, elapsed
+
+
+def test_rejection_clock_starts_at_the_original_refusal_site(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The clock is stamped where the refusal was RAISED, and is setdefault."""
+
+    async def _refusing_core(*args, **kwargs):
+        raise ha.HTTPException(status_code=409, detail={"code": "c"})
+
+    monkeypatch.setattr(ha, "_capture_session_impl_core", _refusing_core)
+    state: dict = {}
+
+    async def _run():
+        with pytest.raises(ha.HTTPException):
+            await ha._capture_session_impl(None, None, {}, None, state=state)
+
+    asyncio.run(_run())
+    assert "capture_refusal_t0" in state
+    assert state["capture_refusal_status"] == 409
+    first = state["capture_refusal_t0"]
+
+    # A second (outer) forwarding of the same refusal must NOT reset the clock.
+    ha._stamp_capture_refusal_clock(state, ha.HTTPException(409, "again"))
+    assert state["capture_refusal_t0"] == first
+    assert ha._capture_refusal_elapsed_ms(state) >= 0.0
+    assert ha._capture_refusal_elapsed_ms(None) is None
+
+
+def test_cohort_cost_incident_and_gate_ride_their_own_lanes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The cohort incident/gate are off `asyncio.to_thread` and off each other.
+
+    The incident is filed on the bounded refusal lane; the gate (an UNBOUNDED
+    await on every fresh capture) runs on its own lane so an abandoned refusal
+    bound can never park every later capture's gate (review P1).
+    """
+    filed: list[str] = []
+    gated: list[str] = []
+
+    monkeypatch.setattr(
+        "tortoise.cohort_cost.file_cohort_cost_incident",
+        lambda org_id, detail: filed.append(org_id) or True,
+    )
+    monkeypatch.setattr(
+        "tortoise.cohort_cost.enforce_cohort_cost_cap",
+        lambda org: gated.append(org["org_id"]) or None,
+    )
+
+    def _no_default_executor(*args, **kwargs):  # pragma: no cover
+        raise AssertionError(
+            "the cohort path ran on asyncio.to_thread — the loop's shared "
+            "default executor joined by asyncio.run() teardown (AT3)"
+        )
+
+    monkeypatch.setattr(ha.asyncio, "to_thread", _no_default_executor)
+
+    assert asyncio.run(ha._capture_file_cohort_cost_incident("org-x", {"cap": 1})) is True
+    asyncio.run(ha._capture_enforce_cohort_cost_cap({"org_id": "org-x"}))
+
+    assert filed == ["org-x"]
+    assert gated == ["org-x"]
+    assert ha._CAPTURE_GATE_EXECUTOR is not ha._CAPTURE_REFUSAL_EXECUTOR
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Task 6 — detail-GET turn-read bound and checkpoint/live timeout separation
+# ─────────────────────────────────────────────────────────────────────────────
+def test_detail_get_turn_read_is_bounded_by_the_record_read_budget(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """It used to be ~81 s (connect + 5 x 15 s statements); it is the read budget."""
+    from tortoise import monitoring
+
+    bound = ha._session_record_read_timeout()
+    assert bound == monitoring.record_read_timeout_s()
+    assert bound < 10.0, "the detail-GET turn read must fit inside the 10 s bound"
+
+    # Resolved at CALL time, so a test (or operator) can shrink it.
+    monkeypatch.setattr(monitoring, "record_read_timeout_s", lambda: 2.5)
+    assert ha._session_record_read_timeout() == 2.5
+
+
+def test_checkpoint_record_bounds_are_separate_from_the_live_writer(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Neither bound may override the other (#17817, Task 6).
+
+    * checkpoint: `open_record`'s 15 s statement ceiling, no `lock_timeout`;
+    * live writer: 2.5 s lock / 5 s statement.
+    """
+    assert ec.CHECKPOINT_STATEMENT_TIMEOUT_MS == 15_000
+    assert ec.CHECKPOINT_LOCK_TIMEOUT_MS == 0
+    assert rw.LIVE_WRITE_STATEMENT_TIMEOUT_MS == 5000
+    assert rw.LIVE_WRITE_LOCK_TIMEOUT_MS == 2500
+    assert ec.CHECKPOINT_STATEMENT_TIMEOUT_MS != rw.LIVE_WRITE_STATEMENT_TIMEOUT_MS
+
+    calls: list[dict] = []
+
+    class _Cursor:
+        def execute(self, sql, args):
+            self.sql = sql
+
+        def fetchone(self):
+            return None
+
+        def close(self):
+            pass
+
+    class _Conn:
+        def commit(self):
+            pass
+
+        def close(self):
+            pass
+
+    def _spy_open_record(dsn=None, statement_timeout_ms=None, **kwargs):
+        calls.append({"dsn": dsn, "statement_timeout_ms": statement_timeout_ms})
+        return _Conn()
+
+    monkeypatch.setattr("tortoise.record_serve.open_record", _spy_open_record)
+    monkeypatch.setattr(
+        "tortoise.record_projection.scope_connection", lambda conn, org_id: _Cursor()
+    )
+
+    store = ec.Store.__new__(ec.Store)
+    store.dsn = "postgresql://example/db"
+    store.key = ("org", "graph", "sid")
+    store.execute("SELECT 1", ())
+
+    assert calls == [{"dsn": "postgresql://example/db", "statement_timeout_ms": 15_000}]
+    # The live writer's limits are module constants owned elsewhere: a checkpoint
+    # statement neither changes them nor is changed by them.
+    assert rw.LIVE_WRITE_STATEMENT_TIMEOUT_MS == 5000
+    assert rw.LIVE_WRITE_LOCK_TIMEOUT_MS == 2500
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Task 7 / AT4 — bounded recovery slices, cursor, DB bounds, cadence, tenancy
+# ─────────────────────────────────────────────────────────────────────────────
+def _stage(tmp_path: Path, n: int, *, body_extra: int = 0) -> list[Path]:
+    root = tmp_path / "stage"
+    root.mkdir()
+    paths: list[Path] = []
+    base = 1_800_000_000.0
+    for i in range(n):
+        item_id = f"item-{i:04d}"
+        path, _sha = ci.stage_body(
+            str(root),
+            item_id=item_id,
+            org_id="org-1",
+            graph="g",
+            session_id=f"s-{i}",
+            enqueued_at=base + i,
+            payload={"turns": ["x" * body_extra]},
+            graph_id="gid-1",
+        )
+        paths.append(Path(path))
+    return paths
+
+
+def test_recovery_slice_caps_scan_and_resumes_from_the_cursor(
+    tmp_path: Path,
+) -> None:
+    """Three bodies, `max_scan=2`: two slices enrol all three, cursor clears."""
+    _stage(tmp_path, 3)
+    root = str(tmp_path / "stage")
+    rows: list[dict] = []
+
+    cursor: dict = {}
+    now = 1_800_010_000.0
+    first = ci.enrol_staged_bodies(root, rows.append, now=now, grace_s=0, cursor=cursor, max_scan=2)
+    assert len(first) == 2
+    assert cursor["truncated"] is True
+    assert cursor["after"] is not None
+
+    second = ci.enrol_staged_bodies(
+        root, rows.append, now=now, grace_s=0, cursor=cursor, max_scan=2
+    )
+    assert len(second) == 1
+    assert cursor["truncated"] is False
+    assert "after" not in cursor, (
+        "a slice that reached the end of the listing must clear the cursor"
+    )
+
+    assert {r["item_id"] for r in rows} == {"item-0000", "item-0001", "item-0002"}
+    assert all(Path(r["staged_path"]).exists() for r in rows)
+
+
+def test_recovery_hash_budget_bounds_bodies_hashed_per_slice(
+    tmp_path: Path,
+) -> None:
+    """A hash budget splits the slice; the next slice makes forward progress."""
+    _stage(tmp_path, 3, body_extra=4096)
+    root = str(tmp_path / "stage")
+    rows: list[dict] = []
+    cursor: dict = {}
+    now = 1_800_010_000.0
+
+    first = ci.enrol_staged_bodies(
+        root, rows.append, now=now, grace_s=0, cursor=cursor, max_hash_bytes=4096 + 512
+    )
+    assert len(first) == 1, "the hash budget did not bound the slice"
+    assert cursor["truncated"] is True
+
+    rest = ci.enrol_staged_bodies(root, rows.append, now=now, grace_s=0, cursor=cursor)
+    assert len(rest) == 2
+    assert len({r["item_id"] for r in rows}) == 3
+
+
+def test_recovery_rejects_a_header_that_exceeds_the_header_cap(
+    tmp_path: Path,
+) -> None:
+    """`max_header = 64 KiB/file` — a payload-shaped first line is unreadable."""
+    bogus = tmp_path / "bogus.body"
+    bogus.write_text("x" * (ci.CAPTURE_RECOVERY_MAX_HEADER_BYTES + 64), encoding="utf-8")
+    with pytest.raises(ci.StagedBodyUnavailable):
+        ci.read_staged_meta(str(bogus))
+
+
+def test_bounded_id_index_resolves_truncated_membership_through_the_probe() -> None:
+    """A truncated prefetch must not read as 'not indexed'."""
+    index = ci.BoundedIdIndex({"a"}, lambda i: i == "b", truncated=True)
+    assert "a" in index
+    assert "b" in index  # answered by the bounded per-id probe
+    assert "c" not in index
+
+    unprobed = ci.BoundedIdIndex({"a"}, lambda i: i == "b", truncated=False)
+    assert "b" not in unprobed, "an untruncated prefetch is authoritative"
+
+
+def test_has_rows_asks_a_bounded_presence_probe() -> None:
+    """`has_rows()` is `SELECT 1 LIMIT 1`, never a full id-set materialization."""
+    calls: list[str] = []
+
+    class _Store:
+        def item_ids(self, limit=None):  # pragma: no cover - must not be used
+            raise AssertionError("has_rows materialized the id set instead of probing (AT4)")
+
+        def has_any_row(self):
+            calls.append("has_any_row")
+            return True
+
+    queue = ci.CaptureIntake(store=_Store())
+    assert queue.has_rows() is True
+    assert calls == ["has_any_row"]
+
+
+def test_record_store_queries_are_bounded(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`item_ids(limit=)`, `has_item`, `has_any_row` carry their LIMIT clauses."""
+    seen: list[tuple[str, tuple]] = []
+
+    class _Cursor:
+        def execute(self, sql, params):
+            seen.append((sql, tuple(params)))
+
+        def fetchall(self):
+            return [("item-1",)]
+
+        def fetchone(self):
+            return (1,)
+
+        def close(self):
+            pass
+
+    class _Conn:
+        def cursor(self):
+            return _Cursor()
+
+        def commit(self):
+            pass
+
+        def close(self):
+            pass
+
+    store = ci.RecordIntakeStore(
+        "org-1", "graph-1", connection=_Conn(), scope_fn=lambda conn, org_id: conn.cursor()
+    )
+
+    assert store.item_ids(limit=7) == {"item-1"}
+    sql, params = seen[-1]
+    assert "LIMIT %s" in sql and params == ("org-1", "graph-1", 7)
+
+    assert store.has_item("item-1") is True
+    sql, params = seen[-1]
+    assert sql.endswith("LIMIT 1") and params == ("org-1", "graph-1", "item-1")
+
+    assert store.has_any_row() is True
+    sql, params = seen[-1]
+    assert "SELECT 1 FROM public.capture_intake" in sql
+    assert sql.endswith("LIMIT 1") and params == ("org-1", "graph-1")
+
+
+def test_recovery_cadence_is_under_six_seconds_only_with_a_healthy_backlog(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`<= 6 s` start-to-start while healthy with a backlog; `interval` else."""
+    monkeypatch.setattr(ha, "_CAPTURE_RECOVERY_SLICE_BACKLOG", True)
+    monkeypatch.setattr(ha, "_capture_intake_host_overloaded", lambda: False)
+    assert ha._capture_recovery_next_delay(60.0) <= 6.0
+
+    monkeypatch.setattr(ha, "_capture_intake_host_overloaded", lambda: True)
+    assert ha._capture_recovery_next_delay(60.0) == 60.0, (
+        "host-pressure backoff must keep the 60 s interval"
+    )
+
+    monkeypatch.setattr(ha, "_CAPTURE_RECOVERY_SLICE_BACKLOG", False)
+    monkeypatch.setattr(ha, "_capture_intake_host_overloaded", lambda: False)
+    assert ha._capture_recovery_next_delay(60.0) == 60.0
+
+
+def test_learned_tenancy_resolves_a_legacy_body_without_the_control_plane(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A graph id learned from authoritative metadata persists across slices.
+
+    This is the cross-slice `#14712` legacy resolution (`#688` Issue #5): a
+    legacy body carries `org_id` + graph NAME only, so during a control-plane
+    outage it used to be skipped on every pass forever.
+    """
+    monkeypatch.setattr(ha, "_capture_intake_stage_root", lambda: str(tmp_path))
+    monkeypatch.setattr("tortoise.supabase_control.is_supabase_enabled", lambda: False)
+
+    # Nothing learned yet: a legacy body resolves to nothing.
+    assert ha._capture_intake_legacy_graph_ids("org-1", "ns-a") == {}
+
+    # A newer body for the same tenant carries the authoritative ids: a custom
+    # graph (name + id) and an org-wide body (default namespace + default id).
+    ha._capture_recovery_learn_tenancy("org-1", {"graph_id": "gid-a", "graph_namespace": "ns-a"})
+    ha._capture_recovery_learn_tenancy(
+        "org-1", {"default_graph_id": "gid-d", "graph_namespace": "ns-d"}
+    )
+
+    # A legacy body resolves from the LEARNED map with the control plane off.
+    assert ha._capture_intake_legacy_graph_ids("org-1", "ns-a") == {"graph_id": "gid-a"}
+    assert ha._capture_intake_legacy_graph_ids("org-1", "ns-d") == {"default_graph_id": "gid-d"}
+    assert ha._capture_intake_legacy_graph_ids("org-1", None) == {"default_graph_id": "gid-d"}
+    # A different graph name gets nothing rather than the wrong tenant.
+    assert ha._capture_intake_legacy_graph_ids("org-1", "ns-b") == {}
+
+
+def test_learned_tenancy_is_namespace_keyed_so_graphs_cannot_cross_bind(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A later org-wide body must not clobber a custom graph's learned id."""
+    monkeypatch.setattr(ha, "_capture_intake_stage_root", lambda: str(tmp_path))
+    ha._capture_recovery_learn_tenancy("org-1", {"graph_id": "gid-a", "graph_namespace": "ns-a"})
+    ha._capture_recovery_learn_tenancy(
+        "org-1", {"default_graph_id": "gid-d", "graph_namespace": "ns-d"}
+    )
+
+    learned = ha._capture_recovery_learned_tenancy("org-1")
+    assert learned["namespaces"] == {"ns-a": "gid-a"}
+    assert learned["default_graph_id"] == "gid-d"
+    assert learned["default_namespace"] == "ns-d"
+    assert ha._resolve_learned_tenancy(learned, "ns-a") == {"graph_id": "gid-a"}
+    assert ha._resolve_learned_tenancy(learned, "ns-d") == {"default_graph_id": "gid-d"}
+
+
+def test_learned_tenancy_is_persisted_across_a_restart(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The mapping lives under the stage root, so a new process reads it."""
+    monkeypatch.setattr(ha, "_capture_intake_stage_root", lambda: str(tmp_path))
+    ha._capture_recovery_learn_tenancy("org-1", {"graph_id": "gid-a", "graph_namespace": "ns-a"})
+
+    on_disk = json.loads((tmp_path / ha._CAPTURE_RECOVERY_TENANCY_FILE).read_text())
+    assert on_disk["org-1"]["namespaces"] == {"ns-a": "gid-a"}
+
+    # A fresh read (as a restarted process would do) sees the same mapping.
+    assert ha._capture_recovery_learned_tenancy("org-1") == {"namespaces": {"ns-a": "gid-a"}}
+
+
+def test_recovery_slice_does_not_advance_the_cursor_past_an_unreadable_index(
+    tmp_path: Path,
+) -> None:
+    """An unreadable tenant index settles NOTHING — the cursor must not move.
+
+    Advancing it here would skip those bodies on every following slice until
+    the listing wrapped, stranding accepted turns through a transient outage.
+    """
+    _stage(tmp_path, 3)
+    root = str(tmp_path / "stage")
+    rows: list[dict] = []
+    cursor: dict = {}
+
+    out = ci.enrol_staged_bodies(
+        root,
+        rows.append,
+        now=1_800_010_000.0,
+        grace_s=0,
+        cursor=cursor,
+        existing_ids=lambda org_id, graph: None,
+    )
+
+    assert out == []
+    assert "after" not in cursor
+    assert cursor["truncated"] is True
+
+
+def test_recovery_slice_makes_progress_even_under_an_expired_wall_budget(
+    tmp_path: Path,
+) -> None:
+    """The first entry always settles, so a slice can never livelock."""
+    _stage(tmp_path, 3)
+    root = str(tmp_path / "stage")
+    rows: list[dict] = []
+    cursor: dict = {}
+
+    out = ci.enrol_staged_bodies(
+        root,
+        rows.append,
+        now=1_800_010_000.0,
+        grace_s=0,
+        cursor=cursor,
+        max_wall_s=0.0,
+    )
+
+    assert len(out) == 1
+    assert cursor["after"] is not None
+    assert cursor["truncated"] is True
+
+
+def test_recovery_cursor_is_persisted_under_the_stage_root(
+    tmp_path: Path,
+) -> None:
+    """The slice cursor survives a restart (written atomically, readable back)."""
+    cursor = {"after": [1.0, "/x.body"], "truncated": True}
+    ha._capture_recovery_store_cursor(str(tmp_path), cursor)
+    assert ha._capture_recovery_load_cursor(str(tmp_path)) == cursor
+    assert (tmp_path / ha._CAPTURE_RECOVERY_CURSOR_FILE).exists()
