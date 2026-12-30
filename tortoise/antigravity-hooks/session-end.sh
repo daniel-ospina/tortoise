@@ -391,11 +391,13 @@ _record_breadcrumb() {
     # The CLI owns the live slot. Publish a complete fallback only if the
     # slot is empty, even if another worker writes while this one is running.
     # Require a fresh transcript observation before an older drain can clear it.
-    local pending
+    local pending observed_ns
+    observed_ns="$("$PARSE_PY" -I -c 'import time; print(time.time_ns())' 2>/dev/null)" || return 0
+    case "$observed_ns" in ""|*[!0-9]*) return 0 ;; esac
     pending="$(mktemp "${crumb_path%/*}/.antigravity-fallback.XXXXXX" 2>/dev/null)" || return 0
     {
-      if printf '{\n  "harness": "%s",\n  "detail": "%s",\n  "recorded_at": "%s",\n  "kind": "%s",\n  "phase": "transcript"%s\n}\n' \
-        "$esc_harness" "$esc" "$stamp" "$kind" "$sid_field" > "$pending"; then
+      if printf '{\n  "harness": "%s",\n  "detail": "%s",\n  "recorded_at": "%s",\n  "kind": "%s",\n  "phase": "transcript",\n  "recorded_at_ns": %s%s\n}\n' \
+        "$esc_harness" "$esc" "$stamp" "$kind" "$observed_ns" "$sid_field" > "$pending"; then
         ln "$pending" "$crumb_path" || true
       fi
       rm -f "$pending"

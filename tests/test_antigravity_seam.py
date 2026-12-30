@@ -2747,7 +2747,7 @@ def _wait_for_nohup_count(log: Path, count: int, timeout: float = 20.0) -> None:
     )
 
 
-def test_verify_probe_transcript_failure_keeps_the_cli_keyed_breadcrumb(tmp_path):
+def test_verify_probe_transcript_failure_keeps_the_cli_keyed_breadcrumb(tmp_path, monkeypatch):
     """#17757 review: on the synthetic `verify-*` path the hook runs
     `session capture`, which exits non-zero on an unusable transcript after
     writing its own keyed `phase="transcript"` breadcrumb. The shell fallback
@@ -2807,6 +2807,13 @@ def test_verify_probe_transcript_failure_keeps_the_cli_keyed_breadcrumb(tmp_path
     assert crumb2["kind"] == "capture-failure", crumb2
     assert crumb2["session_id"] == "verify-2", crumb2
     assert crumb2["phase"] == "transcript", crumb2
+    from tortoise.__main__ import _clear_capture_error
+
+    monkeypatch.setenv("HOME", str(home2))
+    _clear_capture_error(
+        "antigravity", session_id="verify-2", observed_at_ns=crumb2["recorded_at_ns"] - 1
+    )
+    assert (home2 / ".tortoise" / "capture-errors" / "antigravity.json").is_file()
 
     # A generic failure for a different probe cannot replace existing evidence.
     proc3 = subprocess.run(
