@@ -586,6 +586,11 @@ RECORD_MIGRATIONS: tuple[str, ...] = (
     # halfvec HNSW indexes are valid and serving.
     "20261227015000_record_drop_legacy_float32_hnsw.sql",
     "20261228020000_record_lexical_space_prefilter.sql",
+    # #17571 Stage 1 — dedicated append-only Postgres table for talking-point
+    # outcome receipts (`public.outcome_sink_receipts`) plus unified
+    # `public.record_table_is_append_only()` trigger function shared with
+    # `public.journal_event`. NOT a node table.
+    "20261230000000_record_outcome_sink_receipts.sql",
 )
 
 #: The tenancy GUC every record RLS policy reads (`*_read_org`, `*_app_tenant`).
@@ -820,6 +825,10 @@ THE_RECORD_TABLES: tuple[str, ...] = (
     # schema readers all cover them.
     "memory_injection_events",
     "memory_feedback_judgements",
+    # #17571 Stage 1 — dedicated append-only Postgres table for talking-point
+    # outcome receipts (Option B-tx). NOT a node table: listed so dump/restore,
+    # RLS posture, counts, tenancy checks, and schema readers all cover it.
+    "outcome_sink_receipts",
 )
 
 #: The per-layer node tables, and the canonical key column each one pins

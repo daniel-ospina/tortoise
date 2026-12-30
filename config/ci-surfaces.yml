@@ -4537,6 +4537,7 @@ surfaces:
   - test_17495_mixed_acl_reconciliation_isolation.py
   - test_17507_cold_structural_edges.py
   - test_17511_cold_endpoint_doors.py
+  - test_17571_outcome_receipts_migration.py
   - test_17582_permission_w2_enforcement.py
   - test_17642_memory_consolidation_schedule.py
   - test_17643_consolidation_scheduler.py
@@ -18719,6 +18720,7 @@ durations:
   test_17449_marketing_talking_point.py: 12.0
   test_17480_partial_resident_overlay_and_edges.py: 4.8
   test_17507_cold_structural_edges.py: 5.2
+  test_17571_outcome_receipts_migration.py: 1.0
   test_1843_github_issue_extraction.py: 33.4
   test_2124_devin_capture_seam.py: 1.5
   test_2124_gemini_opencode_cline_seams.py: 26.4
