@@ -5615,6 +5615,7 @@ def test_personal_api_key_ceiling_fields_match_server_enforcement(env):
         plaintext=token,
         owner_user_id=ADMIN_A,
         scopes=["graphs:read"],
+        delegation_depth=0,
         graph_id=GA_CUSTOM,
         name="Work Read-Only Key",
     )
@@ -5628,8 +5629,8 @@ def test_personal_api_key_ceiling_fields_match_server_enforcement(env):
     assert key_agent["allowed_graph_actions"] == {GA_CUSTOM: ["read"]}
     assert key_agent["allow_all_graphs"] is False
 
-    # Server rejects widening beyond key scope or graph binding, and accepts
-    # narrowing within it while returning the exact same immutable key ceiling.
+    # Server rejects widening beyond key scope or graph binding, and preserves
+    # the key ceiling on status-only PATCH while updating it on narrowing PATCH.
     r_widen_cap = api_tc.patch(
         f"/v1/me/agents/{aid}",
         json={
@@ -5648,15 +5649,27 @@ def test_personal_api_key_ceiling_fields_match_server_enforcement(env):
     )
     assert r_widen_graph.status_code == 403, r_widen_graph.text
 
+    r_pause = api_tc.patch(f"/v1/me/agents/{aid}", json={"status": "paused"})
+    assert r_pause.status_code == 200, r_pause.text
+    paused = r_pause.json()["agent"]
+    assert paused["allowed_actions"] == ["read"]
+    assert paused["allowed_graph_ids"] == [GA_CUSTOM]
+    assert paused["allowed_graph_actions"] == {GA_CUSTOM: ["read"]}
+    assert paused["allow_all_graphs"] is False
+    assert paused["all_graphs_equivalent_ids"] is None
+
     r_narrow = api_tc.patch(
         f"/v1/me/agents/{aid}",
         json={"capabilities": [], "graph_scope": {"mode": "selected", "graphs": {}}},
     )
     assert r_narrow.status_code == 200, r_narrow.text
     saved = r_narrow.json()["agent"]
-    assert saved["allowed_actions"] == ["read"]
-    assert saved["allowed_graph_ids"] == [GA_CUSTOM]
-    assert saved["allowed_graph_actions"] == {GA_CUSTOM: ["read"]}
+    after_get = next(
+        a for a in api_tc.get("/v1/me/agents").json()["agents"] if a["agent_id"] == aid
+    )
+    assert saved["allowed_actions"] == [] == after_get["allowed_actions"]
+    assert saved["allowed_graph_ids"] == [] == after_get["allowed_graph_ids"]
+    assert saved["allowed_graph_actions"] == {} == after_get["allowed_graph_actions"]
     assert saved["allow_all_graphs"] is False
     assert saved["all_graphs_equivalent_ids"] is None
 
@@ -5888,3 +5901,57 @@ def test_deleted_secondary_read_graph_excluded_from_personal_key_ceiling(env):
     saved = r_patch.json()["agent"]
     assert saved["allowed_graph_ids"] == [GA_DEFAULT]
     assert list((saved["allowed_graph_actions"] or {}).keys()) == [GA_DEFAULT]
+
+
+def test_api_key_patch_returns_committed_narrowed_ceiling(env):
+    """Round 28 P2-1: narrowing a personal Work-bound API key from Read/Write
+    to Read must immediately return the committed narrowed ceiling (`allowed_actions`,
+    `allowed_graph_actions`) on the PATCH response, matching the subsequent GET
+    instead of advertising stale Write/Delete capabilities that fail with 403.
+    """
+    api_tc, _, cp, _ = env
+    token = _api_key_fixture("r28narrow")
+    _seed_key(
+        cp,
+        key_id="key-r28-work-rw",
+        plaintext=token,
+        owner_user_id=ADMIN_A,
+        scopes=["graphs:read", "graphs:write"],
+        delegation_depth=0,
+        graph_id=GA_CUSTOM,
+        name="Work RW Key",
+    )
+    aid = ap.agent_id_for(
+        kind="api_key", org_id=ORG_A, user_id=ADMIN_A, subject_id="key-r28-work-rw",
+    )
+
+    initial = next(
+        a for a in api_tc.get("/v1/me/agents").json()["agents"] if a["agent_id"] == aid
+    )
+    assert initial["allowed_actions"] == ["read", "write", "delete"]
+    assert initial["allowed_graph_actions"] == {GA_CUSTOM: ["read", "write", "delete"]}
+
+    r_narrow = api_tc.patch(
+        f"/v1/me/agents/{aid}",
+        json={
+            "capabilities": ["read"],
+            "graph_scope": {"mode": "selected", "graphs": {GA_CUSTOM: ["read"]}},
+        },
+    )
+    assert r_narrow.status_code == 200, r_narrow.text
+    patched = r_narrow.json()["agent"]
+    after_get = next(
+        a for a in api_tc.get("/v1/me/agents").json()["agents"] if a["agent_id"] == aid
+    )
+    assert patched["allowed_actions"] == ["read"] == after_get["allowed_actions"]
+    assert patched["allowed_graph_ids"] == [GA_CUSTOM] == after_get["allowed_graph_ids"]
+    assert patched["allowed_graph_actions"] == {GA_CUSTOM: ["read"]} == after_get["allowed_graph_actions"]
+
+    r_restore = api_tc.patch(
+        f"/v1/me/agents/{aid}",
+        json={
+            "capabilities": ["read", "write"],
+            "graph_scope": {"mode": "selected", "graphs": {GA_CUSTOM: ["read", "write"]}},
+        },
+    )
+    assert r_restore.status_code == 403, r_restore.text

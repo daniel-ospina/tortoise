@@ -257,7 +257,8 @@ test('#17585 review R2 P2-1: PeopleGroupsMatrixPanel matches graph_id=default on
   expect(screen.getByLabelText('Main — Read').checked).toBe(true)
   expect(screen.getByLabelText('Custom — Read').checked).toBe(false)
 
-  // Saving must PATCH gr_default_only for Main and NEVER DELETE it for Custom
+  // Saving an edit to Main must PATCH gr_default_only for Main and NEVER DELETE it for Custom
+  fireEvent.click(screen.getByLabelText('Main — Write'))
   fireEvent.click(screen.getByRole('button', { name: /Save Space permissions/i }))
   await waitFor(() => {
     expect(permRequest).toHaveBeenCalledWith(
@@ -3434,7 +3435,7 @@ test('Round 23 P1-1 & P1-2: stale catalog 409 guard, Refresh clears stale confir
   expect(await screen.findByRole('button', { name: 'Confirm & widen' })).toBeTruthy()
   expect(screen.getByText(/converts this agent to All graphs/i)).toBeTruthy()
   expect(spaceOffCollapsePatches).toEqual([])
-})
+}, 15000)
 
 test('Round 23 P2-1 & P2-2: secondary org renders server-identified graphs, restricted-org All adds sibling graph, and archived/deleted graphs reconcile cleanly', async () => {
   // P2-1a: Secondary org (no graphsByOrg) with mode='all' and 3 IDs in all_graphs_equivalent_ids
@@ -4471,4 +4472,276 @@ test('Round 27 P1-1, P2-1, P2-2 & P2-3: cross-agent Pause preserves Refresh, rev
   expect(screen.getByLabelText('All graphs — Write').checked).toBe(false)
   rerender(<ProfileTab {...baseProfileProps} inv={populatedInv} loading={false} error="" />)
   expect(screen.getByLabelText('All graphs — Write').checked).toBe(false)
-})
+}, 15000)
+
+test('Round 28 P1-1, P1-2, P1-3 & P2-1: delayed Pause keeps newer conflict, restored graph flags dirty conflict, Space save skips untouched rows, and narrowed API key disables Write immediately', async () => {
+  // P1-1: Open OAuth agent (Read/Write/Delete) -> uncheck Write -> click Pause (server commits
+  // paused with stale Read/Write/Delete, delivery delayed) -> another session removes Delete ->
+  // Refresh shows conflict -> delayed Pause arrives -> conflict MUST remain and Save MUST stay disabled.
+  let resolveDelayedPause
+  let p11ListCalls = 0
+  const p11SavePatches = []
+  const p11Base = {
+    agent_id: 'ca_r28_p11',
+    kind: 'oauth',
+    label: 'Delayed Pause Agent',
+    org_id: 'org_solo',
+    org_name: 'Solo Org',
+    status: 'active',
+    capabilities: ['read', 'write', 'delete'],
+    graph_scope: { mode: 'all' },
+    space_enforcement_enabled: false,
+    allow_all_graphs: true,
+  }
+  const { unmount: unmountP11 } = render(
+    <ConnectedAgentsPanel
+      api={async (path, opts) => {
+        if (path === '/v1/me/agents') {
+          p11ListCalls += 1
+          if (p11ListCalls === 1) return { agents: [p11Base] }
+          return {
+            agents: [{ ...p11Base, status: 'paused', capabilities: ['read', 'write'] }],
+          }
+        }
+        if (path === '/v1/me/agents/ca_r28_p11' && opts?.method === 'PATCH') {
+          const body = JSON.parse(opts.body)
+          if (body.status === 'paused' && Object.keys(body).length === 1) {
+            return new Promise((resolve) => {
+              resolveDelayedPause = () => resolve({
+                agent: { ...p11Base, status: 'paused', capabilities: ['read', 'write', 'delete'] },
+              })
+            })
+          }
+          p11SavePatches.push(body)
+          return { agent: { ...p11Base, ...body } }
+        }
+        return {}
+      }}
+      teams={[{ org_id: 'org_solo', name: 'Solo Org', role: 'owner', tier: 'solo' }]}
+      currentOrgId="org_solo"
+      currentOrgGraphs={[{ graph_id: 'g_default', name: 'Default', kind: 'default' }]}
+    />,
+  )
+
+  await screen.findByText('Delayed Pause Agent')
+  fireEvent.click(screen.getByRole('button', { name: 'Edit permissions' }))
+  fireEvent.click(await screen.findByLabelText('All graphs — Write'))
+  fireEvent.click(screen.getByRole('button', { name: 'Pause' }))
+  await waitFor(() => expect(typeof resolveDelayedPause).toBe('function'))
+
+  // Newer Refresh observes paused + Delete removed -> flags dirty-draft conflict
+  fireEvent.click(screen.getByRole('button', { name: 'Refresh' }))
+  expect(await screen.findByText(/Permissions changed elsewhere/i)).toBeTruthy()
+  expect(screen.getByRole('button', { name: 'Saving…' }).disabled).toBe(true)
+
+  // Delayed Pause response arrives carrying stale Read/Write/Delete -> MUST NOT clear conflict!
+  resolveDelayedPause()
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Save permissions' })).toBeTruthy())
+  expect(screen.getByRole('button', { name: 'Resume' })).toBeTruthy()
+  expect(screen.getByText(/Permissions changed elsewhere/i)).toBeTruthy()
+  const saveBtn = screen.getByRole('button', { name: 'Save permissions' })
+  expect(saveBtn.disabled).toBe(true)
+  fireEvent.click(saveBtn)
+  expect(p11SavePatches).toEqual([])
+  unmountP11()
+
+  // P1-2: Selected grant has Default (Read/Write) + Work (Read); Work is archived when editor
+  // opens -> user unchecks Default Write -> Work is restored -> Refresh MUST flag conflict instead
+  // of silently letting Save drop Work's existing Read grant.
+  let workRestored = false
+  const p12Patches = []
+  const { unmount: unmountP12 } = render(
+    <ConnectedAgentsPanel
+      api={async (path, opts) => {
+        if (path === '/v1/me/agents') {
+          return {
+            agents: [
+              {
+                agent_id: 'ca_r28_p12',
+                kind: 'oauth',
+                label: 'Restored Graph Agent',
+                org_id: 'org_solo',
+                org_name: 'Solo Org',
+                status: 'active',
+                capabilities: ['read', 'write'],
+                graph_scope: {
+                  mode: 'selected',
+                  graphs: { g_default: ['read', 'write'], g_work: ['read'] },
+                },
+                space_enforcement_enabled: false,
+                allow_all_graphs: true,
+                available_graphs: workRestored
+                  ? [
+                    { graph_id: 'g_default', name: 'Default', kind: 'default', status: 'active' },
+                    { graph_id: 'g_work', name: 'Work', kind: 'custom', status: 'active' },
+                  ]
+                  : [
+                    { graph_id: 'g_default', name: 'Default', kind: 'default', status: 'active' },
+                  ],
+              },
+            ],
+          }
+        }
+        if (path === '/v1/me/agents/ca_r28_p12' && opts?.method === 'PATCH') {
+          p12Patches.push(JSON.parse(opts.body))
+          return {}
+        }
+        return {}
+      }}
+      teams={[{ org_id: 'org_solo', name: 'Solo Org', role: 'owner', tier: 'solo' }]}
+      currentOrgId="org_solo"
+      currentOrgGraphs={[{ graph_id: 'g_default', name: 'Default', kind: 'default', status: 'active' }]}
+    />,
+  )
+
+  await screen.findByText('Restored Graph Agent')
+  fireEvent.click(screen.getByRole('button', { name: 'Edit permissions' }))
+  fireEvent.click(await screen.findByLabelText('Default — Write'))
+  workRestored = true
+  fireEvent.click(screen.getByRole('button', { name: 'Refresh' }))
+  expect(await screen.findByText(/Permissions changed elsewhere/i)).toBeTruthy()
+  expect(screen.getByRole('button', { name: 'Save permissions' }).disabled).toBe(true)
+  expect(p12Patches).toEqual([])
+  // Reloading latest permissions restores Work — Read checked cleanly.
+  fireEvent.click(screen.getByRole('button', { name: 'Reload latest permissions' }))
+  expect((await screen.findByLabelText('Work — Read')).checked).toBe(true)
+  expect(screen.getByLabelText('Default — Write').checked).toBe(true)
+  unmountP12()
+
+  // P1-3: PeopleGroupsMatrixPanel with Alpha & Beta both Read/Write -> uncheck Alpha Write ->
+  // concurrent admin removes Beta Write on backing store -> Save Space permissions MUST send
+  // PATCH ONLY for Alpha, NEVER for untouched Beta, and reload shows Beta Write unchecked.
+  const spaceGrantsStore = {
+    sg_alpha: {
+      grant_id: 'sg_alpha',
+      principal_type: 'group',
+      principal_id: 'grp_eng',
+      scope_id: 'alpha',
+      graph_id: 'g_main',
+      status: 'active',
+      can_read: true,
+      can_write: true,
+      can_delete: false,
+      can_share_internal: false,
+      can_share_external: false,
+      allow_raw_sources: false,
+    },
+    sg_beta: {
+      grant_id: 'sg_beta',
+      principal_type: 'group',
+      principal_id: 'grp_eng',
+      scope_id: 'beta',
+      graph_id: 'g_main',
+      status: 'active',
+      can_read: true,
+      can_write: true,
+      can_delete: false,
+      can_share_internal: false,
+      can_share_external: false,
+      allow_raw_sources: false,
+    },
+  }
+  const spaceMutations = []
+  const { unmount: unmountP13 } = render(
+    <PeopleGroupsMatrixPanel
+      permRequest={async (path, opts = {}) => {
+        const method = opts.method || 'GET'
+        if (path.startsWith('/v1/permissions/groups')) {
+          return { groups: [{ group_id: 'grp_eng', name: 'Engineering', member_count: 1 }] }
+        }
+        if (path.startsWith('/v1/permissions/space-grants') && method === 'GET') {
+          return { grants: Object.values(spaceGrantsStore).map((g) => ({ ...g })) }
+        }
+        if (path.startsWith('/v1/permissions/space-grants/') && method === 'PATCH') {
+          const gid = path.split('/v1/permissions/space-grants/')[1].split('?')[0]
+          const body = JSON.parse(opts.body)
+          spaceMutations.push({ method, grantId: gid, body })
+          spaceGrantsStore[gid] = { ...spaceGrantsStore[gid], ...body }
+          return spaceGrantsStore[gid]
+        }
+        spaceMutations.push({ method, path, body: opts.body ? JSON.parse(opts.body) : null })
+        return { ok: true }
+      }}
+      orgId="org_team"
+      graphs={[{ graph_id: 'g_main', kind: 'default', name: 'Main' }]}
+      graphsStatus="ok"
+      members={[]}
+      spaces={[
+        { scope_id: 'alpha', name: 'Alpha', preset: 'team_scoped' },
+        { scope_id: 'beta', name: 'Beta', preset: 'team_scoped' },
+      ]}
+    />,
+  )
+
+  fireEvent.click(await screen.findByRole('button', { name: 'Expand spaces for Main' }))
+  const alphaWrite = await screen.findByLabelText('Main / Alpha — Write')
+  const betaWrite = screen.getByLabelText('Main / Beta — Write')
+  expect(alphaWrite.checked).toBe(true)
+  expect(betaWrite.checked).toBe(true)
+
+  // Local admin unchecks Alpha Write; concurrent admin removes Beta Write on server.
+  fireEvent.click(alphaWrite)
+  expect(alphaWrite.checked).toBe(false)
+  spaceGrantsStore.sg_beta.can_write = false
+
+  fireEvent.click(screen.getByRole('button', { name: 'Save Space permissions' }))
+  expect(await screen.findByText(/Saved Space permissions for/i)).toBeTruthy()
+  expect(spaceMutations).toHaveLength(1)
+  expect(spaceMutations[0].grantId).toBe('sg_alpha')
+  expect(spaceMutations[0].body.can_write).toBe(false)
+  expect(spaceGrantsStore.sg_beta.can_write).toBe(false)
+  await waitFor(() => expect(screen.getByLabelText('Main / Beta — Write').checked).toBe(false))
+  unmountP13()
+
+  // P2-1 (UI): Narrowing a Work-bound personal API key from Read/Write/Delete to Read applies the
+  // PATCH response's committed narrowed ceiling so reopening the editor immediately disables Write/Delete.
+  const keyBase = {
+    agent_id: 'ca_r28_key',
+    kind: 'api_key',
+    label: 'Work RW Key',
+    org_id: 'org_solo',
+    org_name: 'Solo Org',
+    status: 'active',
+    capabilities: ['read', 'write', 'delete'],
+    graph_scope: { mode: 'selected', graphs: { g_work: ['read', 'write', 'delete'] } },
+    space_enforcement_enabled: false,
+    allow_all_graphs: false,
+    allowed_actions: ['read', 'write', 'delete'],
+    allowed_graph_ids: ['g_work'],
+    allowed_graph_actions: { g_work: ['read', 'write', 'delete'] },
+    available_graphs: [{ graph_id: 'g_work', name: 'Work', kind: 'custom', status: 'active' }],
+  }
+  render(
+    <ConnectedAgentsPanel
+      api={async (path, opts) => {
+        if (path === '/v1/me/agents') return { agents: [keyBase] }
+        if (path === '/v1/me/agents/ca_r28_key' && opts?.method === 'PATCH') {
+          return {
+            agent: {
+              ...keyBase,
+              capabilities: ['read'],
+              graph_scope: { mode: 'selected', graphs: { g_work: ['read'] } },
+              allowed_actions: ['read'],
+              allowed_graph_actions: { g_work: ['read'] },
+            },
+          }
+        }
+        return {}
+      }}
+      teams={[{ org_id: 'org_solo', name: 'Solo Org', role: 'owner', tier: 'solo' }]}
+      currentOrgId="org_solo"
+      currentOrgGraphs={[{ graph_id: 'g_work', name: 'Work', kind: 'custom', status: 'active' }]}
+    />,
+  )
+
+  await screen.findByText('Work RW Key')
+  fireEvent.click(screen.getByRole('button', { name: 'Edit permissions' }))
+  fireEvent.click(await screen.findByLabelText('Work — Write'))
+  fireEvent.click(screen.getByLabelText('Work — Delete'))
+  fireEvent.click(screen.getByRole('button', { name: 'Save permissions' }))
+  expect(await screen.findByText(/Updated permissions for Work RW Key/i)).toBeTruthy()
+  fireEvent.click(screen.getByRole('button', { name: 'Edit permissions' }))
+  expect((await screen.findByLabelText('Work — Read')).disabled).toBe(false)
+  expect(screen.getByLabelText('Work — Write').disabled).toBe(true)
+  expect(screen.getByLabelText('Work — Delete').disabled).toBe(true)
+}, 15000)

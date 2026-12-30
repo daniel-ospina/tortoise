@@ -72110,7 +72110,8 @@ def _patch_connected_agent_sync(cp, user_id: str, agent_id: str,
             filters=[("id", "eq", agent.get("key_id")),
                      ("org_id", "eq", org_id)])
         key_row = krows[0] if krows else {}
-        key_ceiling = ap.compute_api_key_ceiling(cp, key_row, org_id)
+        key_ceiling = ap.compute_api_key_ceiling(
+            cp, key_row, org_id, org_graph_ids=caps_info.get("active_graph_ids"))
         key_actions = key_ceiling["actions"]
         if req_caps is not None:
             if new_caps - set(key_actions):
@@ -72286,6 +72287,39 @@ def _patch_connected_agent_sync(cp, user_id: str, agent_id: str,
     else:
         _invalidate_mcp_auth_cache(
             key_id=agent.get("key_id"), org_id=org_id, user_id=user_id)
+        # Derive the committed api_keys.scopes directly from the pre-fetched
+        # key_row + committed saved_grant["capabilities"] (mirroring the RPC's
+        # exact scope-update rule without issuing a post-write DB read that
+        # could fail after commit).
+        if isinstance(key_row, dict) and isinstance(key_ceiling, dict):
+            cur_scopes = list(key_row.get("scopes") or [])
+            was_legacy = (
+                key_row.get("delegation_depth") is None and not cur_scopes
+            )
+            final_caps = list(saved_grant["capabilities"])
+            raw_extras = [
+                s for s in cur_scopes
+                if isinstance(s, str) and s and s not in ap.DATA_ACTION_API_SCOPES
+            ]
+            kept_extras = raw_extras if allow_extra_key_scopes else []
+            if (req_caps is None
+                    and set(final_caps) == set(key_ceiling["actions"])
+                    and kept_extras == raw_extras):
+                committed_scopes = cur_scopes
+            elif (was_legacy and final_caps == ["read", "write", "delete"]
+                  and not kept_extras):
+                committed_scopes = []
+            else:
+                committed_scopes = (
+                    ap.api_scopes_for_actions(final_caps) + kept_extras
+                )
+            if committed_scopes != cur_scopes:
+                key_ceiling = ap.compute_api_key_ceiling(
+                    cp,
+                    {**key_row, "scopes": committed_scopes},
+                    org_id,
+                    org_graph_ids=caps_info.get("active_graph_ids"),
+                )
     updated = ap.attach_user_ceiling_fields(
         {
             **agent,

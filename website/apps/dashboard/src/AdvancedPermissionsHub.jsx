@@ -52,6 +52,16 @@ function isPublicPublishableSpace(s) {
   return Boolean(s && s.is_public_queryable === true && s.preset !== RESTRICTED_PRESET)
 }
 
+function samePermissionBooleans(a, b) {
+  if (!a || !b) return false
+  return Boolean(a.can_read) === Boolean(b.can_read)
+    && Boolean(a.can_write) === Boolean(b.can_write)
+    && Boolean(a.can_delete) === Boolean(b.can_delete)
+    && Boolean(a.can_share_internal) === Boolean(b.can_share_internal)
+    && Boolean(a.can_share_external) === Boolean(b.can_share_external)
+    && Boolean(a.allow_raw_sources) === Boolean(b.allow_raw_sources)
+}
+
 /**
  * Shared hook loading the Team/Enterprise permissions snapshot for `Graphs & Access`.
  */
@@ -664,6 +674,7 @@ export function PeopleGroupsMatrixPanel({
       setNotice('')
       return
     }
+    const targetOrg = orgId
     setBusy(true); setError(''); setNotice('')
     let attemptedWrites = 0
     try {
@@ -676,6 +687,7 @@ export function PeopleGroupsMatrixPanel({
         const gid = canonicalGraphId(g)
         if (!gid) continue
         for (const sp of spaces) {
+          if (!mountedRef.current || activeOrgRef.current !== targetOrg) return
           const desired = draftMatrix.spaces?.[gid]?.[sp.scope_id] || emptyCaps()
           const anyOn = desired.read || desired.write || desired.delete
             || desired.share_internal || desired.share_external
@@ -687,18 +699,22 @@ export function PeopleGroupsMatrixPanel({
             ),
           )
           const capsPayload = permissionBooleansFromCaps(desired)
+          const priorPayload = prior ? permissionBooleansFromCaps(capsFromPermissionBooleans(prior)) : null
           if (anyOn && prior) {
+            // Skip untouched Spaces so saving one Space never overwrites a
+            // concurrent administrator's edit to another Space.
+            if (samePermissionBooleans(capsPayload, priorPayload)) continue
             attemptedWrites += 1
             await reqRef.current(PERM_ROOT + `space-grants/${encodeURIComponent(prior.grant_id)}`, {
               method: 'PATCH',
-              body: JSON.stringify({ org_id: orgId, ...capsPayload }),
+              body: JSON.stringify({ org_id: targetOrg, ...capsPayload }),
             })
           } else if (anyOn && !prior) {
             attemptedWrites += 1
             await reqRef.current(PERM_ROOT + 'space-grants', {
               method: 'POST',
               body: JSON.stringify({
-                org_id: orgId,
+                org_id: targetOrg,
                 principal_id: activePrincipal.principalId,
                 principal_type: activePrincipal.principalType,
                 scope_id: sp.scope_id,
@@ -708,19 +724,25 @@ export function PeopleGroupsMatrixPanel({
             })
           } else if (!anyOn && prior) {
             attemptedWrites += 1
-            await reqRef.current(PERM_ROOT + `space-grants/${encodeURIComponent(prior.grant_id)}` + qs({ org_id: orgId }), {
+            await reqRef.current(PERM_ROOT + `space-grants/${encodeURIComponent(prior.grant_id)}` + qs({ org_id: targetOrg }), {
               method: 'DELETE',
             })
           }
         }
       }
-      setNotice(`Saved Space permissions for ${activePrincipal.label}.`)
+      if (!mountedRef.current || activeOrgRef.current !== targetOrg) return
+      setNotice(
+        attemptedWrites > 0
+          ? `Saved Space permissions for ${activePrincipal.label}.`
+          : 'No Space permission changes to save.',
+      )
       await loadAll()
     } catch (ex) {
+      if (!mountedRef.current || activeOrgRef.current !== targetOrg) return
       const saveErr = ex?.message || 'Could not save Space permissions.'
       if (attemptedWrites > 0) {
         await loadAll({ preserveError: true })
-        if (mountedRef.current) setError(saveErr)
+        if (mountedRef.current && activeOrgRef.current === targetOrg) setError(saveErr)
       } else {
         setError(saveErr)
       }

@@ -80,6 +80,39 @@ function hydrateSignature(agent, orgGraphs, orgSpaces, includeSpaces) {
   })
 }
 
+function mergeGraphLists(a = [], b = []) {
+  const out = []
+  const seen = new Set()
+  for (const list of [a, b]) {
+    for (const g of Array.isArray(list) ? list : []) {
+      const gid = canonicalGraphId(g)
+      if (!gid || seen.has(gid)) continue
+      seen.add(gid)
+      out.push(g)
+    }
+  }
+  return out
+}
+
+function mergeSpaceMaps(a = {}, b = {}) {
+  const out = {}
+  const gids = new Set([...Object.keys(a || {}), ...Object.keys(b || {})])
+  for (const gid of gids) {
+    const list = []
+    const seen = new Set()
+    for (const src of [a?.[gid], b?.[gid]]) {
+      for (const s of Array.isArray(src) ? src : []) {
+        const sid = s?.scope_id
+        if (!sid || seen.has(sid)) continue
+        seen.add(sid)
+        list.push(s)
+      }
+    }
+    if (list.length > 0) out[gid] = list
+  }
+  return out
+}
+
 function formatLastUsed(iso) {
   if (!iso) return 'Never used'
   const rel = formatRelativeTime(iso, Date.now())
@@ -112,12 +145,18 @@ export function ConnectedAgentsPanel({
   const pendingRefreshRef = useRef(null)
   const mutationSeqRef = useRef(0)
   const agentMutSeqRef = useRef(new Map())
+  const agentLoadSeqRef = useRef(new Map())
+  const agentStatusRef = useRef(new Map())
   const deletedMutSeqRef = useRef(new Map())
   const editingIdRef = useRef(null)
   const draftMatrixRef = useRef(null)
   const draftBaselineMatrixRef = useRef(null)
   const draftBaselineGraphsRef = useRef([])
   const draftBaselineSpacesRef = useRef({})
+  const draftBaselineIncludeSpacesRef = useRef(false)
+  const draftBaselineCeilingRef = useRef(null)
+  const draftBaselineOrigModeRef = useRef('all')
+  const draftBaselineActiveGraphIdsRef = useRef(null)
   const draftBaseSignatureRef = useRef(null)
   const draftBaseHydrateSigRef = useRef(null)
   const agentSaveContextRef = useRef(null)
@@ -422,6 +461,10 @@ export function ConnectedAgentsPanel({
       draftBaselineMatrixRef.current = null
       draftBaselineGraphsRef.current = []
       draftBaselineSpacesRef.current = {}
+      draftBaselineIncludeSpacesRef.current = false
+      draftBaselineCeilingRef.current = null
+      draftBaselineOrigModeRef.current = 'all'
+      draftBaselineActiveGraphIdsRef.current = null
       draftBaseSignatureRef.current = null
       draftBaseHydrateSigRef.current = null
       setEditingId(null)
@@ -443,29 +486,105 @@ export function ConnectedAgentsPanel({
     const hydrateChanged = Boolean(
       draftBaseHydrateSigRef.current && freshHydrateSig !== draftBaseHydrateSigRef.current,
     )
-    if (grantChanged || hydrateChanged) {
-      setConfirmWiden((cur) => (cur?.agentId === activeEditId ? null : cur))
-    }
-    if (isDraftPristine() && (grantChanged || hydrateChanged) && ctx) {
-      const nextMatrix = matrixFromConnectedAgent(fresh, ctx.orgGraphs, ctx.orgSpaces, {
+    const freshMatrix = ctx
+      ? matrixFromConnectedAgent(fresh, ctx.orgGraphs, ctx.orgSpaces, {
         includeSpaces: ctx.includeSpaces,
         activeGraphIds: ctx.activeGraphIds,
       })
-      draftMatrixRef.current = nextMatrix
-      draftBaselineMatrixRef.current = nextMatrix
-      draftBaselineGraphsRef.current = ctx.orgGraphs
-      draftBaselineSpacesRef.current = ctx.orgSpaces
-      draftBaseSignatureRef.current = freshGrantSig
-      draftBaseHydrateSigRef.current = freshHydrateSig
-      setDraftMatrix(nextMatrix)
+      : null
+    const mergedGraphs = ctx
+      ? mergeGraphLists(draftBaselineGraphsRef.current, ctx.orgGraphs)
+      : draftBaselineGraphsRef.current
+    const mergedSpaces = ctx
+      ? mergeSpaceMaps(draftBaselineSpacesRef.current, ctx.orgSpaces)
+      : draftBaselineSpacesRef.current
+    let baselineMatrixChanged = false
+    let preparedMatrixChanged = false
+    if (freshMatrix && draftBaselineMatrixRef.current) {
+      if (freshMatrix.mode !== draftBaselineMatrixRef.current.mode) {
+        baselineMatrixChanged = true
+      } else {
+        const baseDelta = classifyScopeDelta(
+          draftBaselineMatrixRef.current,
+          freshMatrix,
+          mergedGraphs,
+          mergedSpaces,
+        )
+        baselineMatrixChanged = baseDelta.kind !== 'unchanged'
+      }
+      if (ctx) {
+        const basePrepared = prepareConnectedAgentMatrix(draftBaselineMatrixRef.current, {
+          ceiling: draftBaselineCeilingRef.current,
+          graphs: draftBaselineGraphsRef.current,
+          spacesByGraph: draftBaselineSpacesRef.current,
+          includeSpaces: draftBaselineIncludeSpacesRef.current,
+          preserveAllMode: draftBaselineOrigModeRef.current === 'all'
+            && draftBaselineMatrixRef.current.mode === 'all'
+            && draftBaselineCeilingRef.current?.allowAllGraphs !== false,
+          activeGraphIds: draftBaselineActiveGraphIdsRef.current,
+        })
+        const freshPrepared = prepareConnectedAgentMatrix(freshMatrix, {
+          ceiling: ctx.ceiling,
+          graphs: ctx.orgGraphs,
+          spacesByGraph: ctx.orgSpaces,
+          includeSpaces: ctx.includeSpaces,
+          preserveAllMode: ctx.origMode === 'all'
+            && freshMatrix.mode === 'all'
+            && ctx.ceiling?.allowAllGraphs !== false,
+          activeGraphIds: ctx.activeGraphIds,
+        })
+        if (basePrepared?.mode !== freshPrepared?.mode) {
+          preparedMatrixChanged = true
+        } else {
+          const prepDelta = classifyScopeDelta(
+            basePrepared,
+            freshPrepared,
+            mergedGraphs,
+            mergedSpaces,
+          )
+          preparedMatrixChanged = prepDelta.kind !== 'unchanged'
+        }
+      }
+    }
+    const includeSpacesChanged = Boolean(
+      ctx && Boolean(ctx.includeSpaces) !== Boolean(draftBaselineIncludeSpacesRef.current),
+    )
+    const allToSelectedCatalogChanged = Boolean(
+      hydrateChanged
+      && fresh?.graph_scope?.mode === 'all'
+      && draftMatrixRef.current?.mode === 'selected',
+    )
+    if (grantChanged || hydrateChanged || baselineMatrixChanged || preparedMatrixChanged || includeSpacesChanged) {
+      setConfirmWiden((cur) => (cur?.agentId === activeEditId ? null : cur))
+    }
+    if (isDraftPristine()) {
+      if (
+        (grantChanged || hydrateChanged || baselineMatrixChanged || preparedMatrixChanged || includeSpacesChanged)
+        && ctx
+        && freshMatrix
+      ) {
+        draftMatrixRef.current = freshMatrix
+        draftBaselineMatrixRef.current = freshMatrix
+        draftBaselineGraphsRef.current = ctx.orgGraphs
+        draftBaselineSpacesRef.current = ctx.orgSpaces
+        draftBaselineIncludeSpacesRef.current = ctx.includeSpaces
+        draftBaselineCeilingRef.current = ctx.ceiling
+        draftBaselineOrigModeRef.current = ctx.origMode
+        draftBaselineActiveGraphIdsRef.current = ctx.activeGraphIds
+        draftBaseSignatureRef.current = freshGrantSig
+        draftBaseHydrateSigRef.current = freshHydrateSig
+        setDraftMatrix(freshMatrix)
+      }
       setStaleDraftAgentId((cur) => (cur === activeEditId ? null : cur))
     } else if (
       grantChanged
+      || baselineMatrixChanged
+      || preparedMatrixChanged
+      || includeSpacesChanged
+      || allToSelectedCatalogChanged
       || (hydrateChanged && ctx?.includeSpaces && !fresh?.graph_scope?.spaces)
     ) {
       setStaleDraftAgentId(activeEditId)
-    } else {
-      setStaleDraftAgentId((cur) => (cur === activeEditId ? null : cur))
     }
   }, [isDraftPristine])
 
@@ -483,6 +602,26 @@ export function ConnectedAgentsPanel({
       const data = await api('/v1/me/agents', { useSession: true })
       if (!mountedRef.current || loadSeqRef.current !== seq) return
       const incoming = Array.isArray(data?.agents) ? data.agents : []
+      const incomingIds = new Set()
+      for (const item of incoming) {
+        if (!item || !item.agent_id) continue
+        const id = item.agent_id
+        incomingIds.add(id)
+        if ((deletedMutSeqRef.current.get(id) || 0) > startedMutSeq) continue
+        if ((agentMutSeqRef.current.get(id) || 0) <= startedMutSeq) {
+          agentLoadSeqRef.current.set(id, Math.max(agentLoadSeqRef.current.get(id) || 0, seq))
+          agentStatusRef.current.set(id, item.status)
+        }
+      }
+      for (const existingId of [...agentStatusRef.current.keys()]) {
+        if (incomingIds.has(existingId)) continue
+        const delSeq = deletedMutSeqRef.current.get(existingId) || 0
+        const mutSeq = agentMutSeqRef.current.get(existingId) || 0
+        if (delSeq <= startedMutSeq && mutSeq <= startedMutSeq) {
+          agentLoadSeqRef.current.set(existingId, Math.max(agentLoadSeqRef.current.get(existingId) || 0, seq))
+          agentStatusRef.current.delete(existingId)
+        }
+      }
       setAgents((prev) => {
         const prevById = new Map(prev.map((a) => [a.agent_id, a]))
         const merged = []
@@ -548,6 +687,10 @@ export function ConnectedAgentsPanel({
     draftBaselineMatrixRef.current = initialMatrix
     draftBaselineGraphsRef.current = ctx.orgGraphs
     draftBaselineSpacesRef.current = ctx.orgSpaces
+    draftBaselineIncludeSpacesRef.current = ctx.includeSpaces
+    draftBaselineCeilingRef.current = ctx.ceiling
+    draftBaselineOrigModeRef.current = ctx.origMode
+    draftBaselineActiveGraphIdsRef.current = ctx.activeGraphIds
     draftBaseSignatureRef.current = grantSignature(agent)
     draftBaseHydrateSigRef.current = hydrateSignature(agent, ctx.orgGraphs, ctx.orgSpaces, ctx.includeSpaces)
     setEditingId(agent.agent_id)
@@ -565,6 +708,10 @@ export function ConnectedAgentsPanel({
     draftBaselineMatrixRef.current = null
     draftBaselineGraphsRef.current = []
     draftBaselineSpacesRef.current = {}
+    draftBaselineIncludeSpacesRef.current = false
+    draftBaselineCeilingRef.current = null
+    draftBaselineOrigModeRef.current = 'all'
+    draftBaselineActiveGraphIdsRef.current = null
     draftBaseSignatureRef.current = null
     draftBaseHydrateSigRef.current = null
     setEditingId(null)
@@ -618,6 +765,8 @@ export function ConnectedAgentsPanel({
     }
     if (!beginAgentOp(agent.agent_id)) return
     const sessionAtStart = editSessionRef.current
+    const mutSeq = ++mutationSeqRef.current
+    const startLoadSeq = loadSeqRef.current
     const clamped = prepareConnectedAgentMatrix(matrix, {
       ceiling,
       graphs: orgGraphs,
@@ -647,19 +796,28 @@ export function ConnectedAgentsPanel({
       })
       if (!mountedRef.current) return
       const updated = data?.agent
-      if (updated) {
-        const mseq = ++mutationSeqRef.current
-        agentMutSeqRef.current.set(agent.agent_id, mseq)
-        setLoading(false)
-        setAgents((prev) => prev.map((a) => (a.agent_id === agent.agent_id ? updated : a)))
-      } else {
-        await loadAgents()
-      }
+      const newerRefreshApplied = (agentLoadSeqRef.current.get(agent.agent_id) || 0) > startLoadSeq
+      const newerMutationApplied = (agentMutSeqRef.current.get(agent.agent_id) || 0) > mutSeq
+      agentMutSeqRef.current.set(
+        agent.agent_id,
+        Math.max(agentMutSeqRef.current.get(agent.agent_id) || 0, mutSeq),
+      )
+      setLoading(false)
       setNotice(`Updated permissions for ${agent.label || agent.agent_id}.`)
-      if (editingIdRef.current === agent.agent_id && editSessionRef.current === sessionAtStart) {
-        closeEditor()
-      } else if (updated) {
-        reconcileOpenEditor(updated)
+      const sameSession = editingIdRef.current === agent.agent_id && editSessionRef.current === sessionAtStart
+      if (updated && !newerRefreshApplied && !newerMutationApplied) {
+        agentStatusRef.current.set(agent.agent_id, updated.status)
+        setAgents((prev) => prev.map((a) => (a.agent_id === agent.agent_id ? updated : a)))
+        if (sameSession) {
+          closeEditor()
+        } else {
+          reconcileOpenEditor(updated)
+        }
+      } else {
+        if (sameSession) closeEditor()
+        if (!newerMutationApplied) {
+          await loadAgents({ keepError: true })
+        }
       }
     } catch (err) {
       if (!mountedRef.current) return
@@ -761,6 +919,8 @@ export function ConnectedAgentsPanel({
   const handleTogglePause = async (agent) => {
     if (!beginAgentOp(agent.agent_id)) return
     const nextStatus = agent.status === 'paused' ? 'active' : 'paused'
+    const mutSeq = ++mutationSeqRef.current
+    const startLoadSeq = loadSeqRef.current
     setError('')
     setNotice('')
     try {
@@ -772,14 +932,29 @@ export function ConnectedAgentsPanel({
       })
       if (!mountedRef.current) return
       const updated = data?.agent
-      if (updated) {
-        const mseq = ++mutationSeqRef.current
-        agentMutSeqRef.current.set(agent.agent_id, mseq)
-        setLoading(false)
+      const newerRefreshApplied = (agentLoadSeqRef.current.get(agent.agent_id) || 0) > startLoadSeq
+      const newerMutationApplied = (agentMutSeqRef.current.get(agent.agent_id) || 0) > mutSeq
+      agentMutSeqRef.current.set(
+        agent.agent_id,
+        Math.max(agentMutSeqRef.current.get(agent.agent_id) || 0, mutSeq),
+      )
+      setLoading(false)
+      if (updated && !newerRefreshApplied && !newerMutationApplied) {
+        agentStatusRef.current.set(agent.agent_id, updated.status)
         setAgents((prev) => prev.map((a) => (a.agent_id === agent.agent_id ? updated : a)))
         reconcileOpenEditor(updated)
-      } else {
-        await loadAgents()
+      } else if (updated && newerRefreshApplied && !newerMutationApplied) {
+        // A newer Refresh already applied fresher permissions/conflict state for
+        // this agent; never overwrite it or clear a detected conflict with an
+        // older status-toggle snapshot. Re-fetch only if status still diverges.
+        if (
+          agentStatusRef.current.has(agent.agent_id)
+          && agentStatusRef.current.get(agent.agent_id) !== updated.status
+        ) {
+          await loadAgents({ keepError: true })
+        }
+      } else if (!updated && !newerMutationApplied) {
+        await loadAgents({ keepError: true })
       }
       setNotice(
         nextStatus === 'paused'
@@ -796,6 +971,7 @@ export function ConnectedAgentsPanel({
 
   const handleRevoke = async (agent) => {
     if (!beginAgentOp(agent.agent_id)) return
+    const mutSeq = ++mutationSeqRef.current
     setError('')
     setNotice('')
     try {
@@ -804,9 +980,15 @@ export function ConnectedAgentsPanel({
         useSession: true,
       })
       if (!mountedRef.current) return
-      const mseq = ++mutationSeqRef.current
-      deletedMutSeqRef.current.set(agent.agent_id, mseq)
-      agentMutSeqRef.current.set(agent.agent_id, mseq)
+      deletedMutSeqRef.current.set(
+        agent.agent_id,
+        Math.max(deletedMutSeqRef.current.get(agent.agent_id) || 0, mutSeq),
+      )
+      agentMutSeqRef.current.set(
+        agent.agent_id,
+        Math.max(agentMutSeqRef.current.get(agent.agent_id) || 0, mutSeq),
+      )
+      agentStatusRef.current.delete(agent.agent_id)
       setLoading(false)
       setAgents((prev) => prev.filter((a) => a.agent_id !== agent.agent_id))
       if (editingIdRef.current === agent.agent_id) closeEditor()

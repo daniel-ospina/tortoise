@@ -1016,7 +1016,8 @@ def stamp_agent_principal(
 
 
 def _derived_key_graph_scope(
-    cp, org: dict, agent_actions: frozenset[str]
+    cp, org: dict, agent_actions: frozenset[str], *,
+    org_graph_ids: Iterable[str] | None = None,
 ) -> dict:
     """Best-effort graph matrix derived from an API key's legacy scope fields."""
     gid = org.get("graph_id")
@@ -1031,8 +1032,12 @@ def _derived_key_graph_scope(
             per[gid] = primary
         if "read" in agent_actions:
             if mode == "all":
-                for row in list_org_graphs(cp, org.get("org_id") or ""):
-                    gid_ = row.get("graph_id")
+                all_gids = (
+                    list(org_graph_ids)
+                    if org_graph_ids is not None
+                    else [row.get("graph_id") for row in list_org_graphs(cp, org.get("org_id") or "")]
+                )
+                for gid_ in all_gids:
                     if isinstance(gid_, str) and gid_ and gid_ != gid:
                         per.setdefault(gid_, ["read"])
             elif mode == "selected":
@@ -1048,8 +1053,11 @@ def _derived_key_graph_scope(
     if mode == "all" and not read_ids:
         return {"mode": "all"}
     if non_read_all:
-        org_graphs = [g["graph_id"] for g in list_org_graphs(
-            cp, org.get("org_id") or "")]
+        org_graphs = (
+            [gid_ for gid_ in org_graph_ids if isinstance(gid_, str) and gid_]
+            if org_graph_ids is not None
+            else [g["graph_id"] for g in list_org_graphs(cp, org.get("org_id") or "")]
+        )
         if not org_graphs:
             # No graph listing available: only the explicit read set is named
             # (never widen reads to graphs we could not enumerate).
@@ -1473,7 +1481,8 @@ def _oauth_agent_entries(
 
 
 def compute_api_key_ceiling(
-    cp, key_row: Mapping | None, org_id: str,
+    cp, key_row: Mapping | None, org_id: str, *,
+    org_graph_ids: Iterable[str] | None = None,
 ) -> dict:
     """Compute a personal API key's immutable capability and graph ceiling."""
     row = key_row or {}
@@ -1492,6 +1501,7 @@ def compute_api_key_ceiling(
             "read_graph_ids": row.get("read_graph_ids") or [],
         },
         key_actions,
+        org_graph_ids=org_graph_ids,
     )
     return {
         "actions": key_actions,
