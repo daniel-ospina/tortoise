@@ -400,7 +400,7 @@ def read_journal(proj, *, conn=None, cur=None) -> list[JournalRow]:
     return out
 
 
-def _batch_bindings(rows: Iterable[JournalRow], batch_id: str) -> dict[int, list]:
+def _batch_bindings(rows: Iterable[JournalRow], batch_id: str) -> dict[int, dict]:
     """Keep the first committed binding per canonical item, independent of
     later membership snapshots, including retirements and other batches.
     """
@@ -408,25 +408,33 @@ def _batch_bindings(rows: Iterable[JournalRow], batch_id: str) -> dict[int, list
     for row in rows:
         binding = row.payload.get("choiceBinding")
         if row.type == MEMBER_ADDED and binding and binding["batch"] == batch_id:
-            bindings.setdefault(binding["index"], binding["endpoints"])
+            bindings.setdefault(binding["index"], binding)
     return bindings
 
 
-def _bound_nodes(sdk, proj, endpoints: list) -> list[NodeInfo]:
-    """Look up canonical IDs only. A former name or Event alias may now
-    belong to a different node, and a terminal node cannot be rebound.
-    """
-    nodes = read_nodes(proj, [key for key, _ in endpoints])
+def _bound_nodes(sdk, proj, binding: dict, fresh: dict[int, NodeInfo]) -> list[NodeInfo]:
+    """Replay stable IDs only. Unkeyed Events belong to the current delivery."""
+    endpoints = binding["endpoints"]
+    if {i for i, endpoint in enumerate(endpoints) if endpoint is None} != fresh.keys():
+        return []
+    nodes = read_nodes(proj, [endpoint[0] for endpoint in endpoints if endpoint is not None])
     result = []
-    for key, label in endpoints:
+    for i, endpoint in enumerate(endpoints):
+        if endpoint is None:
+            result.append(fresh[i])
+            continue
+        key, label = endpoint
         node = nodes.get(key)
         if not node or node.id != key or label not in node.labels or not _currency(node)[0]:
             return []
         result.append(node)
-    # A physical deletion removes the carrier, even if another node later
-    # takes the same label and ID. Retirement alone leaves the carrier intact.
-    if result and any(not _member_edge_preexists(sdk, proj, result[0].id, member)
-                      for member in dict.fromkeys(node.id for node in result[1:])):
+    # Deletion severs the original carrier even if the ID is recycled.
+    # A fresh source cannot witness the first delivery's stable members.
+    source = binding["carrierSource"] if 0 in fresh else result[0].id
+    members = {endpoint[0] for endpoint in endpoints[1:] if endpoint is not None}
+    if not members and 0 not in fresh:
+        members.add(binding["carrierMember"])
+    if any(not _member_edge_preexists(sdk, proj, source, member) for member in members):
         return []
     return result
 
@@ -1967,7 +1975,8 @@ def _set_write(sdk, *, operation: str = "add", word: str | None = None,
               source: str | None = None, members: list[str] | None = None,
               retire: list[str] | None = None,
               set_id: str | None = None, promote_source: bool = True,
-              batch_key: tuple[str, int] | None = None) -> dict:
+              batch_key: tuple[str, int] | None = None,
+              fresh_positions: tuple[int, ...] = ()) -> dict:
     """The ``set`` verb (§6). One function, so the MCP layer can call it later.
 
     Returns ``{"ok": bool, "receipt": str}``. A refusal is a VALUE, not an
@@ -2152,12 +2161,18 @@ def _set_write(sdk, *, operation: str = "add", word: str | None = None,
         batch_id, index = batch_key
         endpoints = [[source_id, _epistemic_label(source_node)],
                      *[[key, _epistemic_label(member_kinds.get(key))] for key in requested]]
+        for position in fresh_positions:
+            endpoints[position] = None
         previous = _batch_bindings(rows, batch_id).get(index)
         if (unresolved or source_id != source or requested != members
-                or (previous is not None and previous != endpoints)):
+                or (previous is not None and previous["endpoints"] != endpoints)):
             return {"ok": False, "receipt": "source and members must resolve unambiguously"}
         if previous is None:
             binding = {"batch": batch_id, "index": index, "endpoints": endpoints}
+            if endpoints[0] is None:
+                binding["carrierSource"] = source_id
+            elif not any(endpoints[1:]):
+                binding["carrierMember"] = requested[0]
     return _with_echo(_add(sdk, proj, source_id, word, charge, resolved,
                            candidates, sets, unresolved, promote_source=promote_source,
                            binding=binding, replay=bool(batch_key and not binding)), _echo)

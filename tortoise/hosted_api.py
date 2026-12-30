@@ -8011,8 +8011,7 @@ async def _lifespan(app):
     # logger, so they only exist after init — wrap them here too (#16972).
     _disable_event_loop_traceback_source_reads()
 
-    async with mcp_http_app.lifespan(mcp_http_app):
-        _enter_capture_recovery_lifespan()
+    async with mcp_http_app.lifespan(mcp_http_app), _capture_recovery_lifespan():
         try:
             # ── #3284 Move A: pre-pay the first contacts, behind the listener.
             # Two bounded calls (JWKS + control plane) in one background task, so
@@ -8573,7 +8572,7 @@ async def _lifespan(app):
             # honest without the request path doing any I/O at all.
             _arm_health_probe_refresher(app)
             yield
-
+        finally:
             # ── shutdown: disarm the watchdog before the heartbeat task is
             # cancelled (see _stop_liveness), then cancel the loop tasks.
             # NOTE: the capture pool is deliberately NOT shut down here. See
@@ -8605,8 +8604,6 @@ async def _lifespan(app):
             # ── #17428: shut down the lifespan's default executor last, after
             # shutdown drain work, and leave the loop usable for re-entry.
             _shutdown_default_executor()
-        finally:
-            _exit_capture_recovery_lifespan()
 
 app = FastAPI(title="Tortoise Hosted API", version=tortoise.__version__, lifespan=_lifespan)
 

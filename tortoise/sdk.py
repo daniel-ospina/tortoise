@@ -48538,14 +48538,14 @@ class TortoiseSDK:
                 reject(i, "Documents and Sources cannot be choice endpoints")
                 continue
             tokens = [source, *members]
-            # Unkeyed Events mint a new occurrence on every delivery, so
-            # this item can neither consume nor publish a batch binding.
-            fresh_occurrence = any(
-                token in landings.local and "Event" in landings.node(token).labels
-                and landings.resolve(token)[0] != "id" for token in tokens)
-            slot = None if fresh_occurrence else slots[i]
-            bound = bindings.get(slot) if slot is not None else None
-            resolved = (choices._bound_nodes(self, proj, bound) if bound is not None
+            # Only unkeyed local Events are append-only. Keep every other
+            # position bound to its first delivery, even with a fresh source.
+            fresh = {j: landings.node(token) for j, token in enumerate(tokens)
+                     if token in landings.local and "Event" in landings.node(token).labels
+                     and landings.resolve(token)[0] != "id"}
+            slot = slots[i]
+            bound = bindings.get(slot)
+            resolved = (choices._bound_nodes(self, proj, bound, fresh) if bound is not None
                         else [resolve(token) for token in tokens])
             if len(resolved) != len(tokens) or not all(resolved):
                 reject(i, "source and members must resolve unambiguously")
@@ -48558,7 +48558,8 @@ class TortoiseSDK:
             # same physical identity through their own writer.
             if bound is not None and any(
                     landings.resolve(token) != ("id", node.id, node.labels[0])
-                    for token, node in endpoints if token in landings.local):
+                    for j, (token, node) in enumerate(endpoints)
+                    if token in landings.local and j not in fresh):
                 reject(i, "source and members must resolve unambiguously")
                 continue
             endpoint_ids = {node.id for token, node in endpoints
@@ -48571,11 +48572,10 @@ class TortoiseSDK:
                 reject(i, "ambiguous choice name after bundle writes")
                 continue
             if choice_plans is not None:
-                choice_plans[i] = (slot, [
+                choice_plans[i] = (slot, tuple(fresh), [
                     node.id if token not in landings.local else None
                     for token, node in endpoints])
-            keys = [node.id if bound is not None else choice_key(token, node)
-                    for token, node in endpoints]
+            keys = [choice_key(token, node) for token, node in endpoints]
             anchor_id = keys[0]
             by_id = dict(zip(keys[1:], resolved[1:], strict=True))
             if anchor_id in by_id:
@@ -55683,14 +55683,14 @@ class TortoiseSDK:
         # journal, set identity and couplings are never bypassed by a bare
         # `hasMember` edge.
         for i, item in enumerate(bundle.get("choice_sets") or []):
-            slot, pinned = choice_plans[i]
+            slot, fresh_positions, pinned = choice_plans[i]
             tokens = [item["source"], *item["members"]]
             source_id, *member_ids = [key if key is not None else refs[token]
                                       for key, token in zip(pinned, tokens, strict=True)]
             result = self._choice_set_write(
                 word=item["word"], source=source_id, members=member_ids,
                 promote_source=(promotion_policy == "auto"),
-                batch_key=(batch_id, slot) if slot is not None else None)
+                batch_key=(batch_id, slot), fresh_positions=fresh_positions)
             if not result.get("ok"):
                 raise Phase2Error(
                     f"ingest: choice_sets[{i}] refused — {result['receipt']}",
@@ -100535,7 +100535,8 @@ class TortoiseSDK:
                           retire: list[str] | None = None,
                           set: str | None = None,
                           promote_source: bool = True,
-                          batch_key: tuple[str, int] | None = None) -> dict:
+                          batch_key: tuple[str, int] | None = None,
+                          fresh_positions: tuple[int, ...] = ()) -> dict:
         # ⛔ The parameter NAME is `set` because that is the design's name for it
         # (§7.1), so the builtin is shadowed deliberately and locally rather than
         # renamed into a second spelling a caller would have to learn.
@@ -100544,7 +100545,7 @@ class TortoiseSDK:
 
         return set_write(self, operation=operation, word=word, source=source,
                          members=members, retire=retire, set_id=set, promote_source=promote_source,
-                         batch_key=batch_key)
+                         batch_key=batch_key, fresh_positions=fresh_positions)
 
     def _choice_set_read(self, *, read: str, source: str | None = None,
                          set: str | None = None,

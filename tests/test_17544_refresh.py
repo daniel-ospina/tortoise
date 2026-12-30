@@ -518,8 +518,10 @@ def test_status_terminalization_advances_epoch_without_stranding_root(db_path):
         sdk.close()
 
 
-def test_hosted_lifespan_runs_and_stops_recovery(db_path, monkeypatch):
+@pytest.mark.parametrize("failure", [None, "body", "startup"])
+def test_hosted_lifespan_runs_and_stops_recovery(db_path, monkeypatch, failure):
     from tests._http_fixtures import patched_tortoise_sdk
+    from tortoise.connectors import analytic_base
 
     async def exercise():
         ran = asyncio.Event()
@@ -534,9 +536,30 @@ def test_hosted_lifespan_runs_and_stops_recovery(db_path, monkeypatch):
 
         monkeypatch.setattr(ha, "_dream_recovery_interval_s", lambda: 0.01)
         monkeypatch.setattr(ha, "_dream_recovery_sweep_pass", sweep)
-        async with ha._lifespan(ha.app):
-            await asyncio.wait_for(ran.wait(), 3)
-        assert stopped.is_set()
+        error = RuntimeError("lifespan failure")
+
+        def fail_mount(app):
+            raise error
+
+        if failure == "startup":
+            monkeypatch.setattr(analytic_base, "mount_analytic_routers", fail_mount)
+        try:
+            async with ha._lifespan(ha.app):
+                assert ha._CAPTURE_LIFESPANS == 1
+                await asyncio.wait_for(ran.wait(), 3)
+                if failure == "body":
+                    raise error
+        except* RuntimeError as exc:
+            # FastMCP's task group wraps failures from the hosted lifespan.
+            assert failure and exc.exceptions == (error,)
+        else:
+            assert failure is None
+        assert ha._CAPTURE_LIFESPANS == 0
+        task = ha.app.state._dream_recovery_sweep_task
+        assert task.get_loop() is asyncio.get_running_loop()
+        assert task.done()
+        if failure != "startup":
+            assert stopped.is_set()
 
     with patched_tortoise_sdk(db_path):
         asyncio.run(exercise())

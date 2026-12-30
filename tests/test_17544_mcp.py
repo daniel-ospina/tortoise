@@ -1,6 +1,7 @@
 """Confidence reads and subgraph authoring through the HTTP MCP transport."""
 from __future__ import annotations
 
+import json
 import re
 import time
 from itertools import combinations
@@ -330,6 +331,67 @@ def test_choice_unkeyed_occurrence_uses_each_delivery(choice_client, as_member):
         "MATCH (s)-[:hasMember]->(m) RETURN coalesce(s.id,s.eventId), coalesce(m.id,m.eventId)"
     ).result_set
     assert sorted(map(tuple, edges)) == sorted(expected)
+
+
+@pytest.mark.parametrize("fresh_source", [False, True])
+@pytest.mark.parametrize("change", ["none", "rename", "delete", "recycle", "retract", "local"])
+def test_choice_partial_replay(choice_client, fresh_source, change):
+    client, graph, commit = choice_client
+    graph.query("CREATE (:Object {id:'g-real', name:'Gamma', status:'live'})")
+    bundle = _choice_bundle()
+    if fresh_source:
+        del bundle["entities"][0]["key"]
+    else:
+        bundle["entities"].append({"ref": "u", "type": "event", "name": "Occurrence",
+                                   "eventKind": "occurrence"})
+        bundle["choice_sets"][0]["members"].append("u")
+
+    first = commit(bundle)
+    refs = first.get("refs") or first["ids"]["refs"]
+    if change == "local":
+        client.update_knowledge(refs["m"], name="Renamed Maple")
+    elif change == "rename":
+        client.update_knowledge("g-real", name="Changed")
+    elif change == "retract":
+        graph.query("MATCH (g:Object {id:'g-real'}) SET g.status='retracted'")
+    elif change in ("delete", "recycle"):
+        graph.query("MATCH (g:Object {id:'g-real'}) DETACH DELETE g")
+        if change == "recycle":
+            graph.query("CREATE (:Object {id:'g-real', name:'Gamma', status:'live'})")
+    if change in ("rename", "delete", "retract"):
+        graph.query("CREATE (:Subject {id:'imp', name:'Gamma', status:'live'})")
+    if change not in ("none", "rename"):
+        _refused_twice(graph, commit, bundle, "resolve unambiguously")
+        return
+
+    # Only the occurrence and its operators may be added outside the journal.
+    counts = "MATCH (n) WHERE NOT n:GraphEvent RETURN count(n)"
+    deliveries = [refs]
+    for n in (2, 3):
+        before = graph.ro_query(counts).result_set[0][0]
+        retry = commit(bundle)
+        assert retry["batch_id"] == first["batch_id"]
+        current = retry.get("refs") or retry["ids"]["refs"]
+        assert current["m"] == refs["m"]
+        deliveries.append(current)
+        fresh = "d" if fresh_source else "u"
+        assert len({r[fresh] for r in deliveries}) == n
+        expected = {(r["d"], member) for r in deliveries for member in ("g-real", refs["m"])}
+        if not fresh_source:
+            assert current["d"] == refs["d"]
+            expected.update((refs["d"], r["u"]) for r in deliveries)
+            assert graph.ro_query(
+                "MATCH (o:Point {op_type:'NAND', label:'mutuallyExclusive'}) "
+                "RETURN o.status, count(o)").result_set == [["draft", 10 if n == 2 else 15]]
+        edges = graph.ro_query(
+            "MATCH (s)-[:hasMember]->(m) RETURN coalesce(s.id,s.eventId), coalesce(m.id,m.eventId)"
+        ).result_set
+        assert sorted(map(tuple, edges)) == sorted(expected)
+        added = graph.ro_query(counts).result_set[0][0] - before
+        assert added == 1 + (3 if fresh_source else n + 2)
+    profile = json.dumps(client.explore_connections(refs["d"], hops=2), default=str)
+    assert "choiceBinding" not in profile
+    assert first["batch_id"] not in profile
 
 
 @pytest.mark.parametrize("case", ["member", "source", "external_source", "new_holder", "unreferenced"])
