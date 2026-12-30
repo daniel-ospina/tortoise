@@ -1,4 +1,4 @@
-"""#1370 — write-time, confidence-gated, fail-closed Point→Subject binding.
+"""#1370 — write-time, confidence-gated, fail-closed Point and Event topic binding.
 
 **The contract (owner-locked, #1353 D10 + #1370 design comments):**
 
@@ -23,11 +23,8 @@ legacy ``about_entities`` channel is *topic annotation*, not attribution — it
 must not emit ``aboutSubject`` (an un-gated producer would bypass the gate and
 the #1353 read surface cannot tell the two apart). The capture seams therefore
 *skip* subject-kind names in their ``about_entities`` resolvers. That skip is
-DELIBERATE and applies to the hosted **Event** resolver too: an Event's
-``about_entities`` is dropped for subject-kind names because the only permitted
-Event→Subject writer would be an un-gated one (the gated binder reads a Point's
-``slots``, not an Event's ``about_entities``), so the attribution is
-intentionally not replaced. Recorded as a residual in the scoping doc.
+deliberate for Events too. Only an explicit, confidence-gated slot can
+supply an Event's Subject topic. Neither channel implies agency or choice.
 
 **Identity is resolved by the shared resolver.** A slot carries a NAME — a
 mutable natural key — so ``_resolve_target`` resolves it through
@@ -155,6 +152,8 @@ def _normalize_kind(kind: Any) -> str:
     folded onto a declared bare name (``acme:team`` ≠ ``core:team``), so a
     stored kind from an arbitrary namespace still registers as a mismatch.
     """
+    if kind is None:
+        return ""
     k = str(kind).strip()
     if k.lower().startswith("core:"):
         k = k.split(":", 1)[1]
@@ -313,7 +312,7 @@ def _entry_fields(entry: Any) -> tuple[str, str, Any]:
             getattr(entry, "confidence", None))
 
 
-def _journal_refusal(sdk, *, point_id: str, role: str, name: str, kind: str,
+def _journal_refusal(sdk, source_label: str, source_id: str, *, role: str, name: str, kind: str,
                      confidence: Any, outcome: str, reason: str) -> None:
     """Record an attempted-and-refused binding (D6: a tracked state, never a
     silent drop). Best-effort — journaling never sinks the commit."""
@@ -321,7 +320,8 @@ def _journal_refusal(sdk, *, point_id: str, role: str, name: str, kind: str,
         return
     try:
         sdk._emit_event(
-            "EntityBindingRefused", id=point_id, point_id=point_id,
+            "EntityBindingRefused", id=source_id, source_label=source_label,
+            source_id=source_id, **({"point_id": source_id} if source_label == "Point" else {}),
             role=role, name=name, kind=kind,
             # Fail-closed/honest: a NaN/inf/overflow/out-of-range value is
             # recorded as None, never as an unusable number.
@@ -329,7 +329,7 @@ def _journal_refusal(sdk, *, point_id: str, role: str, name: str, kind: str,
             outcome=outcome, reason=reason)
     except Exception:  # noqa: BLE001, RUF100 — journaling is best-effort
         logger.warning("subject_binding: refusal journal emit failed for %s",
-                       point_id, exc_info=True)
+                       source_id, exc_info=True)
 
 
 def _resolve_target(proj, label: str, name: str) -> tuple[str | None, str | None]:
@@ -409,150 +409,121 @@ def bind_point_subjects(proj, sdk, *, point_id: str, slots: Any,
     ``bound`` subject-kind (resp. object-kind) slot that resolves to an
     existing target; every other outcome is journaled as a refusal.
     """
+    return _bind_slots(proj, sdk, "Point", point_id, slots, tau_hi=tau_hi, tau_lo=tau_lo)
+
+
+def bind_event_slots(proj, sdk, *, event_id: str, slots: Any,
+                     from_record: bool = False) -> list[dict]:
+    """Bind topics on an Event already written by capture or hosted commit."""
+    return _bind_slots(proj, sdk, "Event", event_id, slots, from_record=from_record)
+
+
+def _record_target(sdk, label: str, name: str) -> tuple[str | None, str | None]:
+    """Read a unique live target from the authoritative record, never a stale cache."""
+    from tortoise.live import is_position_ended
+
+    tid = sdk._lookup_entity_id_by_name_in_record(label, name)
+    if not tid:
+        return None, None
+    props = sdk._lookup_nodes_by_label_in_record([tid], labels=(label,)).get((label, tid))
+    # The name lookup already excludes terminal statuses. Refuse closed positions
+    # and stale carriers rather than binding a name to a retired identity.
+    if not props or props.get("resolved_from") or is_position_ended(
+            is_closed=props.get("isClosed"), stage_slot=props.get("pipelineSlot")):
+        return None, None
+    return tid, props.get("subjectKind" if label == "Subject" else "objectKind")
+
+
+def _bind_slots(proj, sdk, source_label: str, source_id: str, slots: Any, *,
+                tau_hi: float | None = None, tau_lo: float | None = None,
+                from_record: bool = False) -> list[dict]:
+    from tortoise.allowance_gate import has_cache_fold_denial
+    from tortoise.ep_visibility import is_id_visible, resolve_visible_ids
     from tortoise.session_link import emit_entity_linked, link_entity
 
     hi, lo = resolve_thresholds(tau_hi, tau_lo)
     outcomes: list[dict] = []
-    if not point_id or slots is None:
+    if not source_id or slots is None:
         return outcomes
-    if not isinstance(slots, dict) and not any(
-            hasattr(slots, role) for role in _ROLE_TARGET):
-        # T4: a wrong container type (a bare list/scalar) reads no slots —
-        # warned, never a silent drop, and never a raise.
+    is_event = source_label == "Event"
+    roles = (*_ROLE_TARGET, "event") if is_event else tuple(_ROLE_TARGET)
+    if not isinstance(slots, dict) and not any(hasattr(slots, role) for role in roles):
         logger.warning(
             "subject_binding: slots payload for %s is %s — neither a dict "
-            "nor a slot model; no slots read", point_id, type(slots).__name__)
+            "nor a slot model; no slots read", source_id, type(slots).__name__)
         return outcomes
 
-    for role, (label, edge_type) in _ROLE_TARGET.items():
+    visible = resolve_visible_ids() if is_event else None
+    denied = from_record and has_cache_fold_denial()
+
+    def refuse(rec: dict, reason: str, outcome: str = UNBOUND, **details) -> None:
+        _journal_refusal(sdk, source_label, source_id, **rec, outcome=outcome, reason=reason)
+        rec.update(outcome=outcome, reason=reason, **details)
+
+    for role in roles:
         for entry in _role_entries(slots, role):
-            # T4 / D6: a malformed entry (non-dict/model, or a blank name) is
-            # REFUSED with a warning and a journaled record — never a silent
-            # drop, never a raise that could sink the commit.
-            if not _is_slot_entry(entry):
-                logger.warning(
-                    "subject_binding: %s slot entry for %s is %s, not a "
-                    "dict/model — refused", role, point_id,
-                    type(entry).__name__)
-                outcomes.append({"role": role, "name": "", "kind": "",
-                                 "confidence": None, "outcome": UNBOUND,
-                                 "reason": "malformed_entry"})
-                _journal_refusal(sdk, point_id=point_id, role=role, name="",
-                                 kind="", confidence=None, outcome=UNBOUND,
-                                 reason="malformed_entry")
-                continue
             name, kind, confidence = _entry_fields(entry)
-            if not name:
-                logger.warning(
-                    "subject_binding: %s slot entry for %s has a blank name "
-                    "— refused", role, point_id)
-                outcomes.append({"role": role, "name": "", "kind": kind,
-                                 "confidence": confidence,
-                                 "outcome": UNBOUND,
-                                 "reason": "malformed_entry"})
-                _journal_refusal(sdk, point_id=point_id, role=role, name="",
-                                 kind=kind, confidence=confidence,
-                                 outcome=UNBOUND, reason="malformed_entry")
+            rec = {"role": role, "name": name, "kind": kind, "confidence": confidence}
+            outcomes.append(rec)
+            if not _is_slot_entry(entry) or not name:
+                logger.warning("subject_binding: %s slot entry for %s %s — refused",
+                               role, source_id, "has a blank name" if _is_slot_entry(entry)
+                               else f"is {type(entry).__name__}, not a dict/model")
+                refuse(rec, "malformed_entry")
                 continue
-            rec = {"role": role, "name": name, "kind": kind,
-                   "confidence": confidence}
-
+            if role == "event":
+                # #1417 content references cannot become Event → Event edges.
+                refuse(rec, "unsupported_role")
+                continue
             if role == "subject" and not is_subject_kind(kind):
-                # D2: never invent a Subject from an undeclared kind.
-                rec.update(outcome=UNBOUND, reason="kind_not_subject")
-                outcomes.append(rec)
-                _journal_refusal(sdk, point_id=point_id, role=role, name=name,
-                                 kind=kind, confidence=confidence,
-                                 outcome=UNBOUND, reason="kind_not_subject")
+                refuse(rec, "kind_not_subject")
                 continue
-
             outcome = decide_binding(confidence, tau_hi=hi, tau_lo=lo)
             if outcome != BOUND:
-                rec.update(outcome=outcome,
-                           reason="confidence_band")
-                outcomes.append(rec)
-                _journal_refusal(sdk, point_id=point_id, role=role, name=name,
-                                 kind=kind, confidence=confidence,
-                                 outcome=outcome, reason="confidence_band")
+                refuse(rec, "confidence_band", outcome)
                 continue
 
-            target_id, stored_kind = _resolve_target(proj, label, name)
-            if not target_id:
-                rec.update(outcome=UNBOUND, reason="unresolved")
-                outcomes.append(rec)
-                _journal_refusal(sdk, point_id=point_id, role=role, name=name,
-                                 kind=kind, confidence=confidence,
-                                 outcome=UNBOUND, reason="unresolved")
+            label, edge_type = _ROLE_TARGET[role]
+            target_id, stored_kind = (_record_target(sdk, label, name) if from_record
+                                      else _resolve_target(proj, label, name))
+            if not target_id or not is_id_visible(target_id, visible):
+                refuse(rec, "unresolved")
                 continue
-            # F10: the resolved node's stored kind must agree with the slot's
-            # declared kind (normalized: `core:team` == bare `team`). A mismatch
-            # is refused fail-closed — the read surface would otherwise report
-            # a `kind` contradicting the very edge.
-            if stored_kind is not None \
-                    and _normalize_kind(stored_kind) != _normalize_kind(kind):
-                rec.update(outcome=UNBOUND, reason="kind_mismatch",
-                           target_id=target_id, stored_kind=stored_kind)
-                outcomes.append(rec)
-                _journal_refusal(sdk, point_id=point_id, role=role, name=name,
-                                 kind=kind, confidence=confidence,
-                                 outcome=UNBOUND, reason="kind_mismatch")
+            target_kind = _normalize_kind(stored_kind)
+            if ((is_event and not target_kind)
+                    or (stored_kind is not None and target_kind != _normalize_kind(kind))):
+                refuse(rec, "kind_mismatch", target_id=target_id, stored_kind=stored_kind)
                 continue
 
             c = _as_float(confidence)
-            created = link_entity(proj, "Point", point_id, target_id,
-                                  edge_type, label, sdk=sdk, confidence=c)
-            if created:
-                rec.update(outcome=BOUND, reason="linked", created=1,
-                           target_id=target_id)
-            else:
-                # F7/G1: `link_entity` returns 0 for TWO distinct states — (a)
-                # the edge ALREADY EXISTS (its pre-probe short-circuits) and
-                # (b) the endpoint pair was ABSENT so nothing was written (its
-                # documented "neither reported nor replayed" contract). Never
-                # infer (a) from `created == 0`: RE-PROBE the edge and take the
-                # already-present path ONLY when it is genuinely there. The old
-                # inference emitted a phantom `EntityLinked` for an edge that
-                # does not exist and reported `bound`/`already_present` —
-                # replay would then resurrect it.
-                present = proj.g.query(
-                    f"MATCH (s:Point {{id:$sid}})-[r:{edge_type}]->"
-                    f"(t:{label} {{id:$tid}}) RETURN count(r)",
-                    params={"sid": point_id, "tid": target_id},
-                ).result_set
-                if not (present and present[0][0]):
-                    # Identical disposition to an unresolvable target: refuse
-                    # fail-closed, journal the refusal, emit NO EntityLinked.
-                    rec.update(outcome=UNBOUND, reason="unresolved",
-                               target_id=target_id)
-                    outcomes.append(rec)
-                    _journal_refusal(sdk, point_id=point_id, role=role,
-                                     name=name, kind=kind,
-                                     confidence=confidence, outcome=UNBOUND,
-                                     reason="unresolved")
-                    continue
-                # The legacy `about_entities` channel may have written this
-                # edge BEFORE the binder ran (with no confidence).
-                # `link_entity` short-circuits on the pre-probe, so the
-                # confidence would be discarded. Apply it to the EXISTING edge
-                # and journal the same `EntityLinked` record the writer emits,
-                # so live == rebuild (the fold's conditional SET re-applies it).
-                if c is not None:
-                    proj.g.query(
-                        f"MATCH (s:Point {{id:$sid}})-[r:{edge_type}]->"
-                        f"(t:{label} {{id:$tid}}) SET r.confidence=$conf",
-                        params={"sid": point_id, "tid": target_id,
-                                "conf": c})
-                    emit_entity_linked(
-                        sdk, source_label="Point", source_id=point_id,
-                        target_id=target_id, target_label=label,
-                        edge_type=edge_type, confidence=c)
+            params = {"sid": source_id, "tid": target_id}
+            if not denied and link_entity(proj, source_label, source_id, target_id,
+                                          edge_type, label, sdk=sdk, confidence=c):
+                rec.update(outcome=BOUND, reason="linked", created=1, target_id=target_id)
+                continue
+
+            # A zero return can mean either an existing loose topic or a missing
+            # endpoint. Only an authoritative record can prove an uncached pair.
+            match = (f"MATCH (s:{source_label} {{id:$sid}})-[r:{edge_type}]->"
+                     f"(t:{label} {{id:$tid}}) ")
+            present = [] if denied else proj.g.query(
+                match + "RETURN r.confidence", params=params).result_set
+            if not present and not from_record:
+                refuse(rec, "unresolved", target_id=target_id)
+                continue
+            if present:
                 rec.update(outcome=BOUND, reason="already_present", created=0,
                            target_id=target_id)
-            outcomes.append(rec)
+                if is_event and present[0][0] == c:
+                    continue
+                proj.g.query(match + "SET r.confidence=$conf", params={**params, "conf": c})
+            else:
+                rec.update(outcome=BOUND, reason="record_only", created=1, target_id=target_id)
+            emit_entity_linked(sdk, source_label=source_label, source_id=source_id,
+                               target_id=target_id, target_label=label,
+                               edge_type=edge_type, confidence=c)
     return outcomes
 
-
-# ── Audit + quality gate (indicators 3 & 4) ──────────────────────────────
 
 def audit_subject_binding(graph, journal_path: str | None = None) -> dict:
     """Attribution audit: the bound / unbound / suspected fractions.
@@ -633,7 +604,7 @@ def audit_subject_binding(graph, journal_path: str | None = None) -> dict:
                         and ev.get("edge_type") == "aboutSubject"
                         and ev.get("source_label") == "Point"):
                     bound_journal += 1
-                elif t == "EntityBindingRefused":
+                elif t == "EntityBindingRefused" and ev.get("source_label", "Point") == "Point":
                     attempted += 1
                     outcome = ev.get("outcome")
                     if outcome == SUSPECTED:

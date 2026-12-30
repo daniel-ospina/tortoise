@@ -37259,7 +37259,7 @@ def _execute_commit_writes(
     partial until the write completes).
     """
     from tortoise.ids import content_hash
-    from tortoise.sdk import _current_actor_user_id
+    from tortoise.sdk import _current_actor_user_id, _landed_entity_facts
 
     proj = sdk._get_proj()
     now = datetime.now(UTC).isoformat()
@@ -37286,33 +37286,6 @@ def _execute_commit_writes(
     # condition. The #4021 refusal used to fire from `supersede_point` only
     # AFTER the successor had been minted, leaving a live orphan successor and
     # a commit no retry can complete.
-    # #1370 / #4934: the SAME kind→label routing + gated binder as the local
-    # capture seam (anti-drift — both call `subject_binding`). Subject-kind
-    # names are excluded from the legacy `about_entities` channel below: the
-    # binder is the only confidence-gated aboutSubject producer, and the raw
-    # `MERGE (:Object {name})` would otherwise re-mint the #4934 label leak.
-    # F6 (corrected, #12120 review round 3): the skip is EXACT (F6's rule — a
-    # legitimately-cased Object keeps its edge) and the fold is used only to
-    # NARROW the probe below: a spelling that merely FOLD-equals a declared
-    # subject-kind name may only be attributed to an Object whose own name is
-    # that exact spelling. The `aboutObject` anchor resolves over the writer's
-    # folded union, so without the narrowing a fold-equivalent spelling reached a
-    # fold-equal Object and wrote the un-gated edge #1370/#4934 forbids.
-    from tortoise.entity_resolver import normalize_entity_name as _fold
-    from tortoise.subject_binding import bind_point_subjects, is_subject_kind
-
-    # ⛔ The DECLARATION side is stripped, exactly as both sibling sites strip it
-    # (`sdk.py`'s subject-name set, `near_dup_merge.py`'s) and as every reference
-    # below now is. Comparing a stripped reference against a raw-padded set made a
-    # declared subject `" The Team "` unreachable: the reference missed the
-    # `#1370`/`#4934` drop and wrote the un-gated edge that `main` and the local
-    # path refuse (review round 18). `kind` is compared RAW — that is
-    # `is_subject_kind`'s contract.
-    subject_entity_names = {
-        str(er.entity.name).strip() for er in reconcile.entities
-        if is_subject_kind(er.entity.kind)
-    }
-    subject_entity_names_folded = {_fold(n) for n in subject_entity_names}
     # #11713: a supplied classification must never overwrite a stored kind of
     # another kind on the same name, and two same-name classifications of
     # different kinds must not collapse onto one id by payload order. Plan the
@@ -37321,7 +37294,9 @@ def _execute_commit_writes(
     # also not counted as created/merged or budgeted (the shared predicate as
     # the SDK capture seat).
     from tortoise.entity_identity import kind_conflict_holds as _kind_conflict_holds
+    from tortoise.entity_resolver import normalize_entity_name as _fold
     from tortoise.kind_fallbacks import writable_kind as _writable_kind
+    from tortoise.subject_binding import bind_event_slots, bind_point_subjects, is_subject_kind
 
     _reconcile_entities_all = list(reconcile.entities)
     _kind_refs = []
@@ -37333,6 +37308,9 @@ def _execute_commit_writes(
             "label": "Subject" if is_subject_kind(_rk) else "Object",
         })
     _kind_holds_by_index = _kind_conflict_holds(proj.g, _kind_refs)
+    # A held Subject has no write result. Still protect it from a same-name
+    # legacy Object on the ungated topic channel (#1370, #4934).
+    subject_entity_names: set[str] = set()
     if _kind_holds_by_index:
         _kept_entities = []
         for _ent_i, er in enumerate(_reconcile_entities_all):
@@ -37340,6 +37318,8 @@ def _execute_commit_writes(
             if _kind_conflict is None:
                 _kept_entities.append(er)
                 continue
+            if is_subject_kind(er.entity.kind):
+                subject_entity_names.add(str(er.entity.name).strip())
             _exc = (_kind_conflict.get("existing") or [{}])[0]
             _write_advisories.append({
                 "code": "entity_kind_conflict_held",
@@ -37633,12 +37613,6 @@ def _execute_commit_writes(
 
     # ── 3b. Extracted occurrences — Event NODES (issue #1013: never points
     # with pointKind event). Content-addressed ev_<sha> ids; MERGE-safe. ──
-    #: (eventId, Object name) pairs the events mention — wired in step 6a, after
-    #: step 6 has REGISTERED the entities (see the note at the append site).
-    # (event id, reference, exact_only) — `exact_only` marks a reference that
-    # only FOLD-equals a declared subject-kind name, so §6a resolves it by an
-    # exact-name match only (review round 6; the Point anchor's narrowing).
-    _deferred_about_objects: list[tuple[str, str, bool]] = []
     for ev in (payload.events or []):
         proj.g.query(
             # #15734: canonical `id` key, `eventId` mirrored beside it.
@@ -37668,58 +37642,6 @@ def _execute_commit_writes(
                 content=ev.content[:80],
                 target_scope_id=non_point_scope,
             )
-        for name in ev.about_entities:
-            _exact_only = False
-            # #12120 review: ONE spelling for the whole decision, stripped — the
-            # membership tests below are what keeps a subject-kind name off this
-            # channel (`#1370`/`#4934`), and the deferred resolver strips too, so
-            # deciding on the raw padding made `" The Team "` a NON-subject here
-            # and an EXACT match there: the un-gated `aboutObject` edge the drop
-            # exists to prevent, written on the hosted path only (the local twin
-            # and `near_dup_merge` both strip before deciding).
-            name = str(name).strip()
-            if name in subject_entity_names:
-                _subject_channel = True
-            elif _fold(name) in subject_entity_names_folded:
-                # Fold-equal only: an EXACT-name Object is still F6's carrier and
-                # keeps its edge; a fold-only one must not get it.
-                _subject_channel = False
-                _exact_only = True
-            else:
-                _subject_channel = False
-            if _subject_channel:
-                # #1370 (F5): the FOLD arm is required here (#12120 review round
-                # 4): this channel's resolver below (`resolve_fold_name`, §6a)
-                # is fold-WIDE, so an exact-only guard left a fold-equivalent
-                # spelling of a subject-kind name free to write the un-gated
-                # `aboutObject` edge the `#4934` rule forbids.
-                # ⛔ Round 6 corrects the round-4 reasoning: dropping here is NOT
-                # free. F6's case — a legitimately-cased Object whose name IS the
-                # reference — must keep its edge on every channel, and the three
-                # sibling sites narrow (`AND o.name = $exact`) instead of
-                # dropping. So the fold arm only marks the reference EXACT-ONLY
-                # (see the deferral below): the exact spelling still resolves, a
-                # fold-only carrier does not.
-                # DELIBERATE drop, not a hand-off. This loop writes
-                # `aboutObject` ONLY — the binder reads a Point's `slots`, not
-                # an Event's `about_entities`, so nothing replaces this edge.
-                # The attribution is intentionally not emitted because the only
-                # permitted Event→Subject writer would have to be UN-GATED
-                # (bypassing the fail-closed contract the issue exists for).
-                # No edge, no Object stub, no id-less `MERGE`. Residual recorded
-                # in the scoping doc.
-                continue
-            # P2-4 (#1272 review): entity creation runs in step 6, AFTER this
-            # event wiring — a MATCH-only Object lookup silently dropped the
-            # edge for NEW entities, so the write resolved-or-minted on demand.
-            # ⛔ #3590 removes the mint (a fold-time mint is not replay-
-            # deterministic, and an id may not be derived from a name — the
-            # projection is not the minter, D9), so the ORDER is now the whole
-            # fix: the reference is DEFERRED to step 6a, after step 6 has
-            # registered the entity with its real minted id. Resolving HERE
-            # found no holder for a name this payload introduces and dropped the
-            # edge for exactly the case P2-4 was filed about.
-            _deferred_about_objects.append((ev.id, name, _exact_only))
 
     # ── 4. Source bridge: the session Source (#4005 — the canonical
     # ``session:<session_id>`` identity ONTOLOGY §4.6 registers, the SAME url
@@ -38168,22 +38090,19 @@ def _execute_commit_writes(
         if _ekind is not None:
             _kind_kw = ({"subjectKind": _ekind} if is_subject_kind(_ekind)
                         else {"objectKind": _ekind})
-        if is_subject_kind(_ekind or ""):
-            _created_ent = sdk.create_entity(
-                "subject", er.entity.name,
-                **_kind_kw,
-                passes_frequency_gate=er.entity.passes_frequency_gate,
-                _provenance_source_url=_provenance_session_url,
-                is_episodic=False,
-            )
-        else:
-            _created_ent = sdk.create_entity(
-                "object", er.entity.name,
-                **_kind_kw,
-                passes_frequency_gate=er.entity.passes_frequency_gate,
-                _provenance_source_url=_provenance_session_url,
-                is_episodic=False,
-            )
+        layer = "subject" if is_subject_kind(_ekind or "") else "object"
+        _created_ent = sdk.create_entity(
+            layer, er.entity.name,
+            **_kind_kw,
+            passes_frequency_gate=er.entity.passes_frequency_gate,
+            _provenance_source_url=_provenance_session_url,
+            is_episodic=False,
+        )
+        # A guard can move the write across layers. Only the resulting Subject
+        # names are reserved for the confidence-gated binder (#12060).
+        landed_layer, _ = _landed_entity_facts(_created_ent, layer, _ekind)
+        if landed_layer == "subject":
+            subject_entity_names.add(str(er.entity.name).strip())
         if (
             _ep.get_ep_write_hook() is not None
             and isinstance(_created_ent, dict)
@@ -38232,16 +38151,14 @@ def _execute_commit_writes(
     # — uniformly `+17` (measured at `53e0be5f1b`: `:5800` / `:5909` / `:6312`).
     # That is precisely why they were dropped rather than corrected: the numbers
     # are a dated reading of a moving file, not a coordinate to navigate by.
-    for _eid, _name, _exact_only in _deferred_about_objects:
-        # #12120 review: strip ONCE, here. Both sibling sites strip before they
-        # compare (`sdk.py` `_n = name.strip()`, `near_dup_merge.py` the same),
-        # and the arm this one replaces (`resolve_fold_name`) folded — which
-        # strips. Comparing the raw payload spelling made `" The Team "` exact on
-        # the Point channel and on the local path but a MISS on this one, so an
-        # about-object edge that `main` wrote was silently dropped here.
-        _name = str(_name).strip()
-        if _exact_only:
-            # Fold-equal to a declared subject-kind name: attribute EXACT-name
+    subject_entity_names_folded = {_fold(n) for n in subject_entity_names}
+    event_topics = ((ev.id, str(name).strip()) for ev in payload.events or ()
+                    for name in ev.about_entities)
+    for _eid, _name in event_topics:
+        if _name in subject_entity_names:
+            continue
+        if _fold(_name) in subject_entity_names_folded:
+            # Fold-equal to a Subject name: attribute EXACT-name
             # Objects only (the `#4934` rule), never a fold-only carrier. The
             # resolver cannot express "exact spelling", so ask directly — but ask
             # the SAME other two questions the resolver it narrows
@@ -38310,6 +38227,15 @@ def _execute_commit_writes(
                 "MERGE (e)-[:aboutObject]->(o)",
                 params={"eid": _eid, "oid": _oid},
             )
+
+    # Step 3b wrote Events before their targets existed. Bind after step 6a
+    # so a loose Object topic can receive its slot confidence on the same edge.
+    for ev in payload.events or ():
+        if ev.slots:
+            try:
+                bind_event_slots(proj, sdk, event_id=ev.id, slots=ev.slots)
+            except Exception:  # noqa: BLE001, RUF100
+                _logger.warning("Event topic binding failed for %s", ev.id, exc_info=True)
 
     # ── 6b. Supersessions — client-derived records (the deterministic channel
     # for the Object status fold, #1350), applied via the SHARED
