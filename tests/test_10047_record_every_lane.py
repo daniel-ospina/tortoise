@@ -446,6 +446,13 @@ _NOT_A_LANE_OPENER = frozenset({
     "org_sdk_memo",
     "_invalidate_sdk_pack_cache",
     "_sdk_org_id",
+    # helpers that take an existing handle/graph and open no SDK lane:
+    # - _scope_id_from_sdk (outcome_sink.py): reads graph scope from sdk
+    # - _sdk_write_match_gids (sense_making_routes.py): runs a read probe on g
+    # - open_sdk (extraction_checkpoint.py): opens checkpoint work on existing sdk
+    "_scope_id_from_sdk",
+    "_sdk_write_match_gids",
+    "open_sdk",
 })
 
 #: The same, for CLASS-SCOPED opener methods. A method is scoped to its class, so
@@ -460,6 +467,12 @@ _NOT_A_LANE_OPENER_METHODS = frozenset({
     # returns a CONCEPT ID (`str | None`), not an SDK — the `_sdk_` in its name
     # is the subject it resolves, not a handle it hands back.
     "TortoiseSDK._resolve_sdk_kind_concept_id",
+    # ConnectorSyncWorker._assert_sdk_scope returns None (scope guard only);
+    # ConnectorSyncWorker._sdk_for is a pass-through returning caller-supplied
+    # `self.sdk` or `self._sdk_factory(org_id=..., graph_id=...)` (same class as
+    # `_resolve_count_sdk` above — constructs no SDK itself).
+    "ConnectorSyncWorker._assert_sdk_scope",
+    "ConnectorSyncWorker._sdk_for",
 })
 #: An SDK-SHAPED name — `…_sdk`, `_sdk…`, `sdk_…`. Broader than
 #: `endswith("_sdk")`, which silently excluded `_sdk_matches_env`-style helpers

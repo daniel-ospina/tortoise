@@ -830,20 +830,24 @@ def test_a_point_content_edit_derives_the_graphs_vector_unbounded(encoder):
     """`update_point(content=…)` re-encodes the graph node from raw `new_content`
     (#4208) and strips that derived vector from the journal, so the record must
     derive it or `public.point.embedding` stays NULL/stale — the GRAPH-ONLY
-    `[MITIGATION]` population of #15975. The graph's revise encode is UNBOUNDED
-    (no `bounded=True` in `_update_point`/`_revise_point`), so the record's must
-    be too: a bounded decline here would leave the record NULL while the graph
-    blocks and stores the vector."""
+    `[MITIGATION]` population of #15975. Since #16684, live `_update_point` and
+    `PointRevised` mirror each other on `bounded=True` by default while replay
+    (or explicit `bounded=False`) runs unbounded."""
     out = rw.derived_embedding_columns(
         {"type": "PointRevised", "id": "p1",
          "new_content": "[MITIGATION] because"})
     assert set(out.columns) == {"embedding"}
     assert out.columns["embedding"] == [0.125] * 384
     assert encoder.text == "[MITIGATION] because"
-    assert encoder.bounded == [False], (
-        "the PointRevised record derivation took the BOUNDED arm — a cold "
-        "window would then land the record at NULL while the graph's unbounded "
-        "revise encode stores the vector, which is #15975 again")
+    assert encoder.bounded == [True], (
+        "#16684 aligned PointRevised with sdk._update_point's bounded live "
+        f"encode; got bounded={encoder.bounded!r}")
+    out_unbounded = rw.derived_embedding_columns(
+        {"type": "PointRevised", "id": "p1",
+         "new_content": "[MITIGATION] because"},
+        bounded=False)
+    assert out_unbounded.columns["embedding"] == [0.125] * 384
+    assert encoder.bounded == [True, False]
 
 
 def test_a_point_revision_with_no_content_edit_derives_nothing(encoder):
