@@ -14337,6 +14337,8 @@ function claimIntentInFlight() {
                 reconcileOrgAgentsRead={permData.reconcileOrgAgentsRead}
                 pendingRevokeEndpointIds={permData.pendingRevokeEndpointIds}
                 creatingPublicEndpoint={permData.creatingPublicEndpoint}
+                endpointFeedback={permData.endpointFeedback}
+                onClearEndpointFeedback={permData.clearEndpointFeedback}
               />
             )}
           </section>

@@ -156,6 +156,8 @@ const EMPTY_MATRIX_SAVE = Object.freeze({
   completedVersion: 0,
 })
 const EMPTY_FEEDBACK = Object.freeze({ notice: '', error: '' })
+const BLANK_ENDPOINT_KEY_ERROR =
+  'Endpoint created, but no usable one-time API key was returned. Check the endpoint list and revoke/recreate it before using.'
 const EMPTY_SET = Object.freeze(new Set())
 const EMPTY_OBJ = Object.freeze({})
 
@@ -420,6 +422,7 @@ export function usePermissionsData({ permRequest, orgId, graphId, enabled }) {
   const [orgAgentFeedbackByOrg, setOrgAgentFeedbackByOrg] = useState(() => ({}))
   const [pendingRevokeEndpointsByOrg, setPendingRevokeEndpointsByOrg] = useState(() => ({}))
   const [creatingEndpointByOrg, setCreatingEndpointByOrg] = useState(() => ({}))
+  const [endpointFeedbackByOrg, setEndpointFeedbackByOrg] = useState(() => ({}))
   const [pendingQuarantineByOrg, setPendingQuarantineByOrg] = useState(() => ({}))
   const [resolvedQuarantineByOrg, setResolvedQuarantineByOrg] = useState(() => ({}))
   const [quarantineVersionByOrg, setQuarantineVersionByOrg] = useState(() => ({}))
@@ -548,6 +551,13 @@ export function usePermissionsData({ permRequest, orgId, graphId, enabled }) {
       if (revokeEndpointId !== null) {
         setPendingRevokeEndpointsByOrg((prev) => addIdToOrgSetMap(prev, targetOrg, revokeEndpointId))
       }
+      if (isCreateEndpoint || revokeEndpointId !== null) {
+        setEndpointFeedbackByOrg((prev) => {
+          if (!prev[targetOrg]) return prev
+          const { [targetOrg]: _removed, ...rest } = prev
+          return rest
+        })
+      }
       if (quarantineId !== null) {
         setPendingQuarantineByOrg((prev) => addIdToOrgSetMap(prev, targetOrg, quarantineId))
         setQuarantineFeedbackByOrg((prev) => {
@@ -564,6 +574,30 @@ export function usePermissionsData({ permRequest, orgId, graphId, enabled }) {
       })
       if (qKey) resolvedQuarantineRef.current.add(qKey)
       if (mountedRef.current) {
+        if (isCreateEndpoint) {
+          const key = revealablePlaintext(res?.api_key)
+          const slugLabel = String(res?.public_slug || body?.public_slug || '').trim()
+          setEndpointFeedbackByOrg((prev) => ({
+            ...prev,
+            [targetOrg]: key
+              ? {
+                notice: slugLabel ? `Public endpoint "${slugLabel}" created.` : 'Public endpoint created.',
+                error: '',
+              }
+              : {
+                notice: '',
+                error: BLANK_ENDPOINT_KEY_ERROR,
+              },
+          }))
+        } else if (revokeEndpointId !== null) {
+          setEndpointFeedbackByOrg((prev) => ({
+            ...prev,
+            [targetOrg]: {
+              notice: 'Public endpoint revoked.',
+              error: '',
+            },
+          }))
+        }
         if (quarantineId !== null) {
           setResolvedQuarantineByOrg((prev) => addIdToOrgSetMap(prev, targetOrg, quarantineId))
           setQuarantineVersionByOrg((prev) => ({ ...prev, [targetOrg]: (prev[targetOrg] || 0) + 1 }))
@@ -587,6 +621,23 @@ export function usePermissionsData({ permRequest, orgId, graphId, enabled }) {
           setSpaceMutErrorByOrg((prev) => ({
             ...prev,
             [targetOrg]: ex?.message || 'Could not update Spaces configuration.',
+          }))
+        }
+        if (isCreateEndpoint) {
+          setEndpointFeedbackByOrg((prev) => ({
+            ...prev,
+            [targetOrg]: {
+              notice: '',
+              error: ex?.message || 'Could not create public endpoint.',
+            },
+          }))
+        } else if (revokeEndpointId !== null) {
+          setEndpointFeedbackByOrg((prev) => ({
+            ...prev,
+            [targetOrg]: {
+              notice: '',
+              error: ex?.message || 'Could not revoke public endpoint.',
+            },
           }))
         }
         if (quarantineId !== null) {
@@ -800,6 +851,16 @@ export function usePermissionsData({ permRequest, orgId, graphId, enabled }) {
     })
   }, [])
 
+  const clearEndpointFeedback = useCallback(() => {
+    const targetOrg = activeOrgRef.current || ''
+    if (!mountedRef.current) return
+    setEndpointFeedbackByOrg((prev) => {
+      if (!prev[targetOrg]) return prev
+      const { [targetOrg]: _removed, ...rest } = prev
+      return rest
+    })
+  }, [])
+
   const clearQuarantineFeedback = useCallback(() => {
     const targetOrg = activeOrgRef.current || ''
     if (!mountedRef.current) return
@@ -891,6 +952,7 @@ export function usePermissionsData({ permRequest, orgId, graphId, enabled }) {
   const orgAgentFeedback = orgAgentFeedbackByOrg[orgKey] || EMPTY_FEEDBACK
   const pendingRevokeEndpointIds = pendingRevokeEndpointsByOrg[orgKey] || EMPTY_SET
   const creatingPublicEndpoint = Boolean(creatingEndpointByOrg[orgKey])
+  const endpointFeedback = endpointFeedbackByOrg[orgKey] || EMPTY_FEEDBACK
   const pendingQuarantineIds = pendingQuarantineByOrg[orgKey] || EMPTY_SET
   const resolvedQuarantineIds = resolvedQuarantineByOrg[orgKey] || EMPTY_SET
   const quarantineVersion = quarantineVersionByOrg[orgKey] || 0
@@ -921,6 +983,8 @@ export function usePermissionsData({ permRequest, orgId, graphId, enabled }) {
     reconcileOrgAgentsRead,
     pendingRevokeEndpointIds,
     creatingPublicEndpoint,
+    endpointFeedback,
+    clearEndpointFeedback,
     pendingQuarantineIds,
     resolvedQuarantineIds,
     quarantineVersion,
@@ -1272,6 +1336,7 @@ export function PeopleGroupsMatrixPanel({
   const [spaceGrants, setSpaceGrants] = useState([])
   const [loading, setLoading] = useState(true)
   const [loadStatus, setLoadStatus] = useState('loading')
+  const [loadedOrgId, setLoadedOrgId] = useState('')
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
   const [busy, setBusy] = useState(false)
@@ -1315,6 +1380,7 @@ export function PeopleGroupsMatrixPanel({
     setGroups([])
     setSpaceGrants([])
     setLoadStatus('loading')
+    setLoadedOrgId('')
     setDraftMatrix(null)
     setError('')
     setNotice('')
@@ -1375,6 +1441,7 @@ export function PeopleGroupsMatrixPanel({
         return
       }
       loadStatusRef.current = 'ok'
+      setLoadedOrgId(targetOrg)
       setLoadStatus('ok')
     } finally {
       if (mountedRef.current && reqSeqRef.current === seq && activeOrgRef.current === targetOrg) {
@@ -1452,6 +1519,23 @@ export function PeopleGroupsMatrixPanel({
   const activePrincipalKey = activePrincipal?.key || ''
   const activePrincipalType = activePrincipal?.principalType || ''
   const activePrincipalId = activePrincipal?.principalId || ''
+
+  // Once groups/grants finish loading for the active org, pin the resolved
+  // default principal so creating the first group later cannot silently switch
+  // away from a member with unsaved matrix edits, while still re-resolving if
+  // the currently selected principal disappears.
+  useEffect(() => {
+    if (loadStatus !== 'ok' || loadedOrgId !== orgId) return
+    if (!selectedPrincipalKey && activePrincipalKey) {
+      setSelectedPrincipalKey(activePrincipalKey)
+    } else if (
+      selectedPrincipalKey
+      && principalOptions.length > 0
+      && !principalOptions.some((p) => p.key === selectedPrincipalKey)
+    ) {
+      setSelectedPrincipalKey(principalOptions[0].key)
+    }
+  }, [loadStatus, loadedOrgId, orgId, selectedPrincipalKey, activePrincipalKey, principalOptions])
 
   // Hydrate matrix only when the selected principal identity or underlying
   // server grants/graphs/spaces data genuinely changes — never when unrelated
@@ -1938,6 +2022,8 @@ export function OrgAgentsDirectoryPanel({
   reconcileOrgAgentsRead = null,
   pendingRevokeEndpointIds = null,
   creatingPublicEndpoint = false,
+  endpointFeedback = null,
+  onClearEndpointFeedback = null,
 }) {
   const [agents, setAgents] = useState([])
   const [loading, setLoading] = useState(true)
@@ -2021,6 +2107,7 @@ export function OrgAgentsDirectoryPanel({
     if (!agentId || busyAgentIdsRef.current.has(agentId) || pendingOrgAgentIds?.has(agentId)) return
     const targetOrg = orgId
     onClearOrgAgentFeedback?.()
+    onClearEndpointFeedback?.()
     if (typeof runOrgAgentAction === 'function') {
       setError(''); setNotice('')
       const out = await runOrgAgentAction({
@@ -2093,8 +2180,8 @@ export function OrgAgentsDirectoryPanel({
   }, [effectivePubGraphId])
 
   const pubFormDisabled = pubBusy || Boolean(creatingPublicEndpoint) || Boolean(configLoading)
-  const effectiveNotice = notice || orgAgentFeedback?.notice || ''
-  const effectiveError = error || orgAgentFeedback?.error || ''
+  const effectiveNotice = notice || orgAgentFeedback?.notice || endpointFeedback?.notice || ''
+  const effectiveError = error || orgAgentFeedback?.error || endpointFeedback?.error || ''
 
   async function createPublicEndpoint(e) {
     e.preventDefault()
@@ -2114,6 +2201,7 @@ export function OrgAgentsDirectoryPanel({
     const label = String(pubLabel || '').trim()
     if (!slug || !label) return
     onClearOrgAgentFeedback?.()
+    onClearEndpointFeedback?.()
     setPubBusy(true); setError(''); setNotice('')
     try {
       const res = await mutateConfig('public-endpoints', {
@@ -2135,7 +2223,12 @@ export function OrgAgentsDirectoryPanel({
         setPubSlug('')
         setPubLabel('')
         setSelectedPubSpaces([])
-        setNotice(`Public endpoint "${slug}" created.`)
+        if (key) {
+          setNotice(`Public endpoint "${slug}" created.`)
+        } else {
+          setNotice('')
+          setError(BLANK_ENDPOINT_KEY_ERROR)
+        }
       }
     } catch (ex) {
       if (mountedRef.current) setError(ex?.message || 'Could not create public endpoint.')
@@ -2154,6 +2247,7 @@ export function OrgAgentsDirectoryPanel({
       return next
     })
     onClearOrgAgentFeedback?.()
+    onClearEndpointFeedback?.()
     setError(''); setNotice('')
     try {
       await mutateConfig(`public-endpoints/${encodeURIComponent(keyId)}`, undefined, 'DELETE')

@@ -6375,10 +6375,13 @@ test('Round 36 P2-1: ConnectedAgentsPanel 409 conflict refresh finally block nev
   expect(screen.getByRole('button', { name: 'Pause' }).disabled).toBe(true)
 
   // Complete the 409 conflict GET while Pause is STILL pending -> Pause MUST remain locked!
+  expect(screen.getByRole('button', { name: 'Refresh' }).disabled).toBe(true)
   resolveConflictGet()
-  await screen.findByText(/stale catalog conflict/i)
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Refresh' }).disabled).toBe(false))
+  await new Promise((resolve) => setTimeout(resolve, 0))
   const pauseBtnAfterConflictGet = screen.getByRole('button', { name: 'Pause' })
   expect(pauseBtnAfterConflictGet.disabled).toBe(true)
+  expect(screen.queryByText(/stale catalog conflict/i)).toBeNull()
   fireEvent.click(pauseBtnAfterConflictGet)
   await Promise.resolve()
   expect(patchSequence).toEqual(['save', 'paused'])
@@ -6493,3 +6496,259 @@ test('Round 36 P2-3: PeopleGroupsMatrixPanel creating an unrelated group preserv
   expect(screen.getByLabelText('Select person or group').value).toBe('group:grp_eng')
   expect(screen.getByLabelText('Default / Alpha — Read').checked).toBe(true)
 }, 20000)
+
+test('Round 37 P2-1: PeopleGroupsMatrixPanel creating the first group keeps the active member selected and preserves unsaved edits', async () => {
+  let groupsList = []
+  const { fetchMock } = makeFullAppFetch({
+    permConfigHandler: async (url, init = {}) => {
+      const method = init.method || 'GET'
+      if (url.includes('/v1/permissions/config') && method === 'GET') {
+        return {
+          status: 200,
+          data: {
+            org_id: 'org-r8',
+            entitled: true,
+            enabled: true,
+            mode: 'shadow',
+            default_space_id: null,
+            spaces: [{ scope_id: 'alpha', name: 'Alpha', preset: 'team_scoped' }],
+            public_endpoints: [],
+          },
+        }
+      }
+      if (url.includes('/v1/permissions/groups') && method === 'POST') {
+        const body = JSON.parse(init.body || '{}')
+        groupsList = [...groupsList, { group_id: 'grp_sales', name: body.name, member_count: 0 }]
+        return { status: 200, data: { group_id: 'grp_sales', name: body.name } }
+      }
+      if (url.includes('/v1/permissions/groups') && method === 'GET') {
+        return { status: 200, data: { groups: groupsList.map((g) => ({ ...g })) } }
+      }
+      if (url.includes('/v1/permissions/space-grants') && method === 'GET') {
+        return { status: 200, data: { grants: [] } }
+      }
+      return null
+    },
+  })
+  vi.stubGlobal('fetch', fetchMock)
+  window.history.replaceState({}, '', '/#/access/people')
+
+  render(<App />)
+  const expandBtn = await screen.findByRole('button', { name: 'Expand spaces for Default' }, { timeout: 5000 })
+  const principalSelect = screen.getByLabelText('Select person or group')
+  expect(principalSelect.value).toBe('user:11111111-1111-1111-1111-111111111111')
+  fireEvent.click(expandBtn)
+  const alphaRead = await screen.findByLabelText('Default / Alpha — Read')
+  expect(alphaRead.checked).toBe(false)
+  fireEvent.click(alphaRead)
+  expect(alphaRead.checked).toBe(true)
+
+  // Create the organization's first group ("Sales") while the member has an unsaved edit
+  fireEvent.change(screen.getByPlaceholderText('Engineering'), { target: { value: 'Sales' } })
+  fireEvent.click(screen.getByRole('button', { name: '+ Create group' }))
+  expect(await screen.findByText('Sales', { selector: 'strong' })).toBeTruthy()
+
+  // Member stays selected AND unsaved Alpha Read edit remains checked
+  expect(screen.getByLabelText('Select person or group').value).toBe('user:11111111-1111-1111-1111-111111111111')
+  expect(screen.getByLabelText('Default / Alpha — Read').checked).toBe(true)
+}, 20000)
+
+test('Round 37 P2-2: OrgAgentsDirectoryPanel persists public-endpoint create (400) and revoke (503) errors across tab switches', async () => {
+  let resolveCreate = null
+  let resolveRevoke = null
+  const { fetchMock } = makeFullAppFetch({
+    permConfigHandler: async (url, init = {}) => {
+      const method = init.method || 'GET'
+      if (url.includes('/v1/permissions/config') && method === 'GET') {
+        return {
+          status: 200,
+          data: {
+            org_id: 'org-r8',
+            entitled: true,
+            enabled: true,
+            mode: 'enforce',
+            default_space_id: null,
+            spaces: [
+              { scope_id: 'docs', name: 'Public Docs', preset: 'org_open', is_public_queryable: true },
+            ],
+            public_endpoints: [
+              {
+                key_id: 'pk_live',
+                public_slug: 'live-docs',
+                label: 'Live Docs',
+                graph_id: 'default',
+                allowed_scope_ids: ['docs'],
+                query_url: 'https://api.example.com/public/live-docs',
+                revoked_at: null,
+              },
+            ],
+          },
+        }
+      }
+      if (url.includes('/v1/permissions/public-endpoints') && method === 'POST') {
+        await new Promise((resolve) => { resolveCreate = resolve })
+        return { status: 400, data: { detail: 'Public slug "dup-slug" already exists.' } }
+      }
+      if (url.includes('/v1/permissions/public-endpoints/pk_live') && method === 'DELETE') {
+        await new Promise((resolve) => { resolveRevoke = resolve })
+        return { status: 503, data: { detail: 'Revoke upstream temporarily unavailable.' } }
+      }
+      if (url.includes('/v1/permissions/agents') && method === 'GET') {
+        return { status: 200, data: { agents: [] } }
+      }
+      return null
+    },
+  })
+  vi.stubGlobal('fetch', fetchMock)
+  window.history.replaceState({}, '', '/#/access/agents')
+
+  render(<App />)
+  const spaceBox = await screen.findByLabelText(/Public Docs/, {}, { timeout: 5000 })
+
+  // Part 1: Hold POST public-endpoints pending, switch tabs, reject with HTTP 400, return -> alert MUST appear!
+  fireEvent.click(spaceBox)
+  fireEvent.change(screen.getByPlaceholderText('product'), { target: { value: 'dup-slug' } })
+  fireEvent.change(screen.getByPlaceholderText('Public Docs API'), { target: { value: 'Dup Docs' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Create endpoint' }))
+  await waitFor(() => expect(typeof resolveCreate).toBe('function'))
+
+  fireEvent.click(screen.getByRole('tab', { name: 'Graphs & Spaces' }))
+  await screen.findByText('Spaces (1)')
+  resolveCreate()
+  await new Promise((resolve) => setTimeout(resolve, 0))
+
+  fireEvent.click(screen.getByRole('tab', { name: 'Agents & Keys' }))
+  const createAlert = await screen.findByRole('alert')
+  expect(createAlert.textContent).toMatch(/dup-slug.*already exists/i)
+
+  // Part 2: Hold DELETE public-endpoints/pk_live pending, switch tabs, reject with HTTP 503, return -> alert MUST appear!
+  const epRow = screen.getByText('Live Docs', { selector: 'strong' }).closest('.adv-list-row')
+  fireEvent.click(within(epRow).getByRole('button', { name: 'Revoke' }))
+  await waitFor(() => expect(typeof resolveRevoke).toBe('function'))
+
+  fireEvent.click(screen.getByRole('tab', { name: 'Graphs & Spaces' }))
+  await screen.findByText('Spaces (1)')
+  resolveRevoke()
+  await new Promise((resolve) => setTimeout(resolve, 0))
+
+  fireEvent.click(screen.getByRole('tab', { name: 'Agents & Keys' }))
+  const revokeAlert = await screen.findByRole('alert')
+  expect(revokeAlert.textContent).toMatch(/Revoke upstream temporarily unavailable/i)
+}, 20000)
+
+test('Round 37 P2-3: OrgAgentsDirectoryPanel shows recovery warning instead of fake success when endpoint create returns blank api_key', async () => {
+  const { fetchMock } = makeFullAppFetch({
+    permConfigHandler: async (url, init = {}) => {
+      const method = init.method || 'GET'
+      if (url.includes('/v1/permissions/config') && method === 'GET') {
+        return {
+          status: 200,
+          data: {
+            org_id: 'org-r8',
+            entitled: true,
+            enabled: true,
+            mode: 'enforce',
+            default_space_id: null,
+            spaces: [
+              { scope_id: 'docs', name: 'Public Docs', preset: 'org_open', is_public_queryable: true },
+            ],
+            public_endpoints: [],
+          },
+        }
+      }
+      if (url.includes('/v1/permissions/public-endpoints') && method === 'POST') {
+        return {
+          status: 200,
+          data: {
+            public_slug: 'blank-key-ep',
+            key_id: 'pk_blank',
+            api_key: '   ',
+          },
+        }
+      }
+      if (url.includes('/v1/permissions/agents') && method === 'GET') {
+        return { status: 200, data: { agents: [] } }
+      }
+      return null
+    },
+  })
+  vi.stubGlobal('fetch', fetchMock)
+  window.history.replaceState({}, '', '/#/access/agents')
+
+  render(<App />)
+  const spaceBox = await screen.findByLabelText(/Public Docs/, {}, { timeout: 5000 })
+  fireEvent.click(spaceBox)
+  fireEvent.change(screen.getByPlaceholderText('product'), { target: { value: 'blank-key-ep' } })
+  fireEvent.change(screen.getByPlaceholderText('Public Docs API'), { target: { value: 'Blank Key API' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Create endpoint' }))
+
+  const alert = await screen.findByRole('alert')
+  expect(alert.textContent).toMatch(/no usable one-time API key was returned/i)
+  expect(screen.queryByText(/Public endpoint "blank-key-ep" created/i)).toBeNull()
+  expect(screen.queryByText(/One-time Public API key/i)).toBeNull()
+}, 20000)
+
+test('Round 37 P2-4: ConnectedAgentsPanel stale 409 conflict refresh never overwrites a newer Pause failure alert', async () => {
+  const agentRow = {
+    agent_id: 'ag_err_r37',
+    org_id: 'org-1',
+    org_name: 'Acme',
+    kind: 'oauth',
+    label: 'Error Order Bot',
+    status: 'active',
+    capabilities: ['read', 'write'],
+    graph_scope: { mode: 'all' },
+    allowed_actions: ['read', 'write', 'delete'],
+    allow_all_graphs: true,
+    space_enforcement_enabled: false,
+  }
+  let getCount = 0
+  let resolveConflictGet = null
+
+  const api = vi.fn(async (url, opts = {}) => {
+    const method = opts.method || 'GET'
+    if (url === '/v1/me/agents' && method === 'GET') {
+      getCount += 1
+      if (getCount === 1) return { agents: [{ ...agentRow }] }
+      return new Promise((resolve) => {
+        resolveConflictGet = () => resolve({ agents: [{ ...agentRow }] })
+      })
+    }
+    if (url === '/v1/me/agents/ag_err_r37' && method === 'PATCH') {
+      const body = JSON.parse(opts.body || '{}')
+      if (body.status) {
+        throw new Error('Pause failed, retry')
+      }
+      const err = new Error('stale catalog conflict')
+      err.status = 409
+      throw err
+    }
+    return {}
+  })
+
+  render(
+    <ConnectedAgentsPanel
+      api={api}
+      currentOrgId="org-1"
+      teams={[{ org_id: 'org-1', name: 'Acme', role: 'owner', tier: 'team' }]}
+    />,
+  )
+  await screen.findByText('Error Order Bot')
+  fireEvent.click(screen.getByRole('button', { name: 'Edit permissions' }))
+  fireEvent.click(await screen.findByLabelText('All graphs — Write'))
+  fireEvent.click(screen.getByRole('button', { name: 'Save permissions' }))
+
+  // Wait for 409 conflict reconciliation GET to be held pending
+  await waitFor(() => expect(typeof resolveConflictGet).toBe('function'))
+
+  // Trigger Pause while conflict GET is still pending -> Pause fails immediately with its own error
+  fireEvent.click(screen.getByRole('button', { name: 'Pause' }))
+  expect(await screen.findByText('Pause failed, retry')).toBeTruthy()
+
+  // Complete the older 409 conflict GET -> Pause error MUST remain visible (never overwritten by stale 409)
+  resolveConflictGet()
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Refresh' }).disabled).toBe(false))
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  expect(screen.getByText('Pause failed, retry')).toBeTruthy()
+  expect(screen.queryByText(/stale catalog conflict/i)).toBeNull()
+}, 15000)
