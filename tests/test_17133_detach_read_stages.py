@@ -54,6 +54,11 @@ def test_background_spawn_sites_run_unbound_and_resolve_full_budget(monkeypatch)
             return True
 
     class _Slot:
+        # The intake drain settles slot ownership in a `finally` (#16215), so
+        # the drain's slot double answers the same release call.
+        def release(self) -> None:
+            pass
+
         def complete_tail(self) -> None:
             pass
 
