@@ -4156,7 +4156,24 @@ def test_interrupted_handoff_does_not_read_a_running_worker_as_cancelled(
     over a session whose worker is extracting right now. The normal arm below
     the handoff uses the same proof.
     """
-    Interrupt, _pool, fired, cleanup, occupier_gate = _interrupted_handoff_probe(monkeypatch)
+    submit = ha._submit_off_loop
+    Interrupt, pool, fired, cleanup, occupier_gate = _interrupted_handoff_probe(monkeypatch)
+    finalizer_ran = threading.Event()
+    finalizer_actions = []
+
+    def observe_finalizer(action):
+        finalizer_actions.append(action)
+        finalizer_ran.set()
+
+    monkeypatch.setattr(ha, "_clear_capture_phase", lambda *_: observe_finalizer("clear"))
+    monkeypatch.setattr(ha, "_capture_abandoned_marker", lambda *_: observe_finalizer("abandon"))
+    monkeypatch.setattr(
+        ha,
+        "_submit_off_loop",
+        lambda executor, fn, *args, **kwargs: submit(
+            pool if executor is ha._CAPTURE_EXECUTOR else executor, fn, *args, **kwargs
+        ),
+    )
     running, release_worker = threading.Event(), threading.Event()
 
     def extract():
@@ -4175,12 +4192,13 @@ def test_interrupted_handoff_does_not_read_a_running_worker_as_cancelled(
             slot,
             None,
             "s-17748-running-attempt",
-            {},
+            {"attempted": True},
             transport_state=types.SimpleNamespace(**{ha._WAIT_BOUND_REFUSED_STATE: True}),
         )
         with pytest.raises(Interrupt):
             await ha._run_capture_bounded(slot, extract, attempt=attempt)
         assert fired["v"], "the interruption never fired"
+        attempt.finish_inline()
         # let the armed worker actually START, then cancel the watcher the way
         # loop teardown does
         occupier_gate.set()
@@ -4194,6 +4212,8 @@ def test_interrupted_handoff_does_not_read_a_running_worker_as_cancelled(
         watcher.cancel()
         with contextlib.suppress(asyncio.CancelledError):
             await watcher
+        await _wait_event(finalizer_ran)
+        assert finalizer_actions == ["clear"]
         return attempt
 
     try:
