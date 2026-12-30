@@ -5735,3 +5735,104 @@ def test_all_graphs_equivalent_ids_matches_server_collapse_contract(env):
         a for a in listed_enforced.json()["agents"] if a["agent_id"] == aid
     )
     assert enforced_view["all_graphs_equivalent_ids"] is None
+
+
+def test_stale_catalog_collapse_guard_and_available_graphs_contract(env):
+    """Round 23 P1-1 & P2-1/P2-2: GET/PATCH expose active non-restricted
+    `available_graphs`, and `allow_all_graphs_collapse=False` rejects an
+    unconfirmed `selected -> all` collapse with HTTP 409 when a third graph
+    disappears between load and save while leaving DB state unchanged.
+    """
+    api_tc, _, cp, _ = env
+    third_gid = "g_17583athird00003"
+    cp.tables["graphs"].append({
+        "id": third_gid,
+        "org_id": ORG_A,
+        "name": "Third",
+        "kind": "custom",
+        "status": "active",
+        "namespace": "ns_third_r23",
+        "restricted": False,
+    })
+    cp.tables["graphs"].append({
+        "id": "g_17583aarchived04",
+        "org_id": ORG_A,
+        "name": "Archived Graph",
+        "kind": "custom",
+        "status": "archived",
+        "namespace": "ns_archived_r23",
+        "restricted": False,
+    })
+    _seed_oauth_token(
+        cp, token="tok-r23-guard", user_id=ADMIN_A,
+        client_id=CLIENT_ID, scope="mcp:read mcp:write", org_id=ORG_A,
+    )
+    aid = _seed_grant(
+        cp, kind="oauth", org_id=ORG_A, user_id=ADMIN_A,
+        client_id=CLIENT_ID, capabilities=["read", "write"],
+        graph_scope={
+            "mode": "selected",
+            "graphs": {GA_DEFAULT: ["read"], GA_CUSTOM: ["read", "write"]},
+        },
+    )
+
+    # Active graphs only in `available_graphs` (archived excluded).
+    listed = api_tc.get("/v1/me/agents")
+    assert listed.status_code == 200, listed.text
+    view = next(a for a in listed.json()["agents"] if a["agent_id"] == aid)
+    avail_ids = sorted(g["graph_id"] for g in view["available_graphs"])
+    assert avail_ids == sorted([GA_DEFAULT, GA_CUSTOM, third_gid])
+    assert "g_17583aarchived04" not in avail_ids
+
+    # Archive Third after the editor loaded; unconfirmed PATCH with
+    # allow_all_graphs_collapse=False MUST return HTTP 409 and NOT persist mode="all".
+    for g in cp.tables["graphs"]:
+        if g["id"] == third_gid:
+            g["status"] = "archived"
+
+    r_bad_type = api_tc.patch(
+        f"/v1/me/agents/{aid}",
+        json={"allow_all_graphs_collapse": "nope", "capabilities": ["read"]},
+    )
+    assert r_bad_type.status_code == 400, r_bad_type.text
+
+    r_conflict = api_tc.patch(
+        f"/v1/me/agents/{aid}",
+        json={
+            "capabilities": ["read"],
+            "graph_scope": {
+                "mode": "selected",
+                "graphs": {GA_DEFAULT: ["read"], GA_CUSTOM: ["read"]},
+            },
+            "allow_all_graphs_collapse": False,
+        },
+    )
+    assert r_conflict.status_code == 409, r_conflict.text
+    assert "All graphs" in r_conflict.json()["detail"]
+
+    # DB state MUST remain untouched at the original selected scope.
+    after_conflict = next(
+        a for a in api_tc.get("/v1/me/agents").json()["agents"] if a["agent_id"] == aid
+    )
+    assert after_conflict["graph_scope"] == {
+        "mode": "selected",
+        "graphs": {GA_DEFAULT: ["read"], GA_CUSTOM: ["read", "write"]},
+    }
+    assert sorted(g["graph_id"] for g in after_conflict["available_graphs"]) == sorted(
+        [GA_DEFAULT, GA_CUSTOM]
+    )
+
+    # Explicitly confirmed PATCH (allow_all_graphs_collapse=True) collapses cleanly.
+    r_ok = api_tc.patch(
+        f"/v1/me/agents/{aid}",
+        json={
+            "capabilities": ["read"],
+            "graph_scope": {
+                "mode": "selected",
+                "graphs": {GA_DEFAULT: ["read"], GA_CUSTOM: ["read"]},
+            },
+            "allow_all_graphs_collapse": True,
+        },
+    )
+    assert r_ok.status_code == 200, r_ok.text
+    assert r_ok.json()["agent"]["graph_scope"] == {"mode": "all"}

@@ -880,6 +880,17 @@ def user_capabilities(cp, user_id: str, org_id: str) -> dict | None:
         "spaces": spaces,
         "graph_namespaces": {g["graph_id"]: g["namespace"] for g in graph_rows},
         "active_graph_ids": [g["graph_id"] for g in graph_rows],
+        "active_graphs": [
+            {
+                "graph_id": g["graph_id"],
+                "name": g["name"],
+                "kind": g["kind"],
+                "status": "active",
+            }
+            for g in graph_rows
+            if not g.get("restricted")
+            and (graph_ids is None or g["graph_id"] in graph_ids)
+        ],
         "has_restricted_graphs": bool(restricted_ids),
         # Full human access (including restricted graphs) for display-only
         # consumers such as the consent preview; agent grants use graph_ids.
@@ -1644,6 +1655,7 @@ def attach_user_ceiling_fields(
         entry["allowed_graph_actions"] = {}
         entry["allow_all_graphs"] = False
         entry["all_graphs_equivalent_ids"] = None
+        entry["available_graphs"] = []
         return entry
     user_actions = set(caps_info.get("actions") or ())
     key_actions = (set(key_ceiling["actions"])
@@ -1713,6 +1725,24 @@ def attach_user_ceiling_fields(
     else:
         collapse_ids = None
 
+    raw_active_graphs = caps_info.get("active_graphs")
+    if isinstance(raw_active_graphs, list):
+        available_graphs: list[dict] | None = [
+            {
+                "graph_id": g["graph_id"],
+                "name": g.get("name") or g["graph_id"],
+                "kind": g.get("kind") or "custom",
+                "status": "active",
+            }
+            for g in raw_active_graphs
+            if isinstance(g, Mapping)
+            and isinstance(g.get("graph_id"), str)
+            and g["graph_id"]
+            and g["graph_id"] != "default"
+        ]
+    else:
+        available_graphs = None
+
     entry["space_enforcement_enabled"] = spaces is not None
     entry["allowed_spaces"] = serialized_spaces
     entry["allowed_graph_ids"] = eff_graph_ids
@@ -1720,6 +1750,7 @@ def attach_user_ceiling_fields(
     entry["allowed_graph_actions"] = eff_graph_actions
     entry["allow_all_graphs"] = allow_all_graphs
     entry["all_graphs_equivalent_ids"] = collapse_ids
+    entry["available_graphs"] = available_graphs
     return entry
 
 

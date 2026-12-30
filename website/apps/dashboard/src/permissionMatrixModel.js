@@ -426,7 +426,11 @@ export function setMatrixAllGraphsMode(matrix, useAll, graphs = [], spacesByGrap
       : { ...emptyCaps(), read: true }
     return { mode: 'all', allCaps: fallback, graphs: {}, spaces: {} }
   }
-  return materializeSelectedMode(matrix, graphs, spacesByGraph, userCeiling)
+  const active = (Array.isArray(graphs) ? graphs : []).filter(
+    (g) => g && (!g.status || g.status === 'active') && canonicalGraphId(g),
+  )
+  if (active.length === 0) return matrix
+  return materializeSelectedMode(matrix, active, spacesByGraph, userCeiling)
 }
 
 /**
@@ -465,6 +469,11 @@ export function toggleGraphCell(matrix, graphId, column, nextChecked, {
     base.graphs = {
       ...base.graphs,
       [graphId]: applyCapsToggle(current, column, nextChecked, gActs),
+    }
+    if (base.spaces && Object.prototype.hasOwnProperty.call(base.spaces, graphId)) {
+      const nextSpaces = { ...base.spaces }
+      delete nextSpaces[graphId]
+      base.spaces = nextSpaces
     }
   }
   return base
@@ -580,20 +589,33 @@ export function computeCeilingConstraints(matrix, userCeiling, declaredCapabilit
 
 /**
  * Build a Matrix state from a Stage 3 `/v1/me/agents` record.
+ * When `includeSpaces` is false (e.g. `space_enforcement_enabled === false`),
+ * historical `graph_scope.spaces` entries are ignored so graph-level edits are
+ * never overwritten by stale Space maps. When `activeGraphIds` is supplied,
+ * archived/deleted graph references are reconciled out.
  */
-export function matrixFromConnectedAgent(agent, graphs = [], spacesByGraph = {}) {
+export function matrixFromConnectedAgent(
+  agent,
+  graphs = [],
+  spacesByGraph = {},
+  { includeSpaces = true, activeGraphIds = null } = {},
+) {
   const caps = capsFromActionList(agent?.capabilities || [])
   const scope = agent?.graph_scope
   if (!scope || scope.mode === 'all') {
     return { mode: 'all', allCaps: caps, graphs: {}, spaces: {} }
   }
+  const activeSet = Array.isArray(activeGraphIds) ? new Set(activeGraphIds) : null
   const graphMap = {}
   const spaceMap = {}
   const rawGraphs = scope.graphs && typeof scope.graphs === 'object' ? scope.graphs : {}
-  const rawSpaces = scope.spaces && typeof scope.spaces === 'object' ? scope.spaces : {}
+  const rawSpaces = includeSpaces && scope.spaces && typeof scope.spaces === 'object'
+    ? scope.spaces
+    : {}
   for (const [gid, acts] of Object.entries(rawGraphs)) {
+    if (activeSet && !activeSet.has(gid)) continue
     graphMap[gid] = capsFromActionList(acts)
-    if (rawSpaces[gid] && typeof rawSpaces[gid] === 'object') {
+    if (includeSpaces && rawSpaces[gid] && typeof rawSpaces[gid] === 'object') {
       spaceMap[gid] = {}
       let anyRaw = false
       for (const [sid, srow] of Object.entries(rawSpaces[gid])) {
@@ -605,13 +627,15 @@ export function matrixFromConnectedAgent(agent, graphs = [], spacesByGraph = {})
     }
   }
   // Ensure spacesByGraph entries exist in spaceMap for graphs that have spaces.
-  for (const g of graphs) {
-    const gid = canonicalGraphId(g)
-    const sList = spacesByGraph[gid] || []
-    if (sList.length > 0 && graphMap[gid] && !spaceMap[gid]) {
-      spaceMap[gid] = {}
-      for (const s of sList) {
-        spaceMap[gid][s.scope_id] = { ...graphMap[gid] }
+  if (includeSpaces) {
+    for (const g of graphs) {
+      const gid = canonicalGraphId(g)
+      const sList = spacesByGraph[gid] || []
+      if (sList.length > 0 && graphMap[gid] && !spaceMap[gid]) {
+        spaceMap[gid] = {}
+        for (const s of sList) {
+          spaceMap[gid][s.scope_id] = { ...graphMap[gid] }
+        }
       }
     }
   }
@@ -819,12 +843,42 @@ export const MAX_API_KEY_READ_GRAPHS = 50
  */
 export function prepareConnectedAgentMatrix(
   matrix,
-  { ceiling = null, graphs = [], spacesByGraph = {}, includeSpaces = false, preserveAllMode = false } = {},
+  {
+    ceiling = null,
+    graphs = [],
+    spacesByGraph = {},
+    includeSpaces = false,
+    preserveAllMode = false,
+    activeGraphIds = null,
+  } = {},
 ) {
+  let prepared = matrix
+  if (prepared?.mode === 'selected') {
+    const activeSet = Array.isArray(activeGraphIds) ? new Set(activeGraphIds) : null
+    const stripSpaces = !includeSpaces && prepared.spaces && Object.keys(prepared.spaces).length > 0
+    const pruneGraphs = Boolean(
+      activeSet
+      && (
+        Object.keys(prepared.graphs || {}).some((gid) => !activeSet.has(gid))
+        || Object.keys(prepared.spaces || {}).some((gid) => !activeSet.has(gid))
+      ),
+    )
+    if (stripSpaces || pruneGraphs) {
+      const nextGraphs = activeSet
+        ? Object.fromEntries(Object.entries(prepared.graphs || {}).filter(([gid]) => activeSet.has(gid)))
+        : (prepared.graphs || {})
+      const nextSpaces = !includeSpaces
+        ? {}
+        : (activeSet
+            ? Object.fromEntries(Object.entries(prepared.spaces || {}).filter(([gid]) => activeSet.has(gid)))
+            : (prepared.spaces || {}))
+      prepared = { ...prepared, graphs: nextGraphs, spaces: nextSpaces }
+    }
+  }
   const effectiveCeiling = ceiling && preserveAllMode
     ? { ...ceiling, preserveAllMode: true }
     : ceiling
-  let effective = clampMatrixToCeiling(matrix, effectiveCeiling, graphs, spacesByGraph)
+  let effective = clampMatrixToCeiling(prepared, effectiveCeiling, graphs, spacesByGraph)
   if (includeSpaces && !preserveAllMode && effective?.mode === 'all' && Array.isArray(graphs) && graphs.length > 0) {
     effective = materializeSelectedMode(effective, graphs, spacesByGraph, effectiveCeiling)
     if (effectiveCeiling) {

@@ -202,7 +202,8 @@ export function PermissionMatrix({
             <input
               type="checkbox"
               checked={value?.mode === 'all'}
-              disabled={disabled}
+              disabled={disabled || (value?.mode === 'all' && activeGraphs.length === 0)}
+              title={value?.mode === 'all' && activeGraphs.length === 0 ? 'Per-graph catalog unavailable for this Organization' : undefined}
               onChange={(e) => handleToggleAllMode(e.target.checked)}
             />
             <span>All graphs</span>

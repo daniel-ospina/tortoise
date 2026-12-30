@@ -14,6 +14,8 @@ import {
   graphColumnState,
   matrixFromConnectedAgent,
   normalizeServerEquivalentAllMode,
+  prepareConnectedAgentMatrix,
+  setMatrixAllGraphsMode,
   shareTriState,
   summarizeMatrix,
   toggleGraphCell,
@@ -619,4 +621,78 @@ test('#17585 Round 22 P1 & P2: normalizeServerEquivalentAllMode predicts mode=al
   assert.equal(graphColumnState(mixedMatrix, 'g_work', 'write', mixedSpaces, mixedCeiling), 'checked')
   assert.equal(shareTriState({ ...emptyCaps(), share_internal: true }, ['read', 'share_internal']), 'checked')
   assert.equal(shareTriState({ ...emptyCaps(), share_internal: true }, ['read', 'share_internal', 'share_external']), 'mixed')
+})
+
+test('#17585 Round 23 P1-2, P2-1, P2-2: disabled Space enforcement strips stale spaces, incomplete catalog refuses destructive All->Selected, and inactive graphs reconcile out', () => {
+  // P1-2: Historical graph_scope.spaces with includeSpaces=false must NOT resurrect Write
+  const historicalAgent = {
+    capabilities: ['read', 'write'],
+    graph_scope: {
+      mode: 'selected',
+      graphs: { g_work: ['read', 'write'] },
+      spaces: { g_work: { alpha: { actions: ['read', 'write'], allow_raw_sources: false } } },
+    },
+  }
+  const hydrated = matrixFromConnectedAgent(historicalAgent, [{ graph_id: 'g_work', name: 'Work' }], {}, { includeSpaces: false })
+  assert.deepEqual(hydrated.spaces, {})
+  const narrowed = toggleGraphCell(hydrated, 'g_work', 'write', false, { graphs: [{ graph_id: 'g_work', name: 'Work' }] })
+  const prepared = prepareConnectedAgentMatrix(narrowed, {
+    ceiling: userCeilingForRole('owner'),
+    graphs: [{ graph_id: 'g_work', name: 'Work' }],
+    includeSpaces: false,
+  })
+  assert.equal(prepared.graphs.g_work.write, false)
+  assert.equal(prepared.graphs.g_work.read, true)
+  // Even if stale spaces lingered on an un-rehydrated matrix, prepareConnectedAgentMatrix strips them
+  const dirtyPrepared = prepareConnectedAgentMatrix(
+    {
+      mode: 'selected',
+      allCaps: emptyCaps(),
+      graphs: { g_work: { ...emptyCaps(), read: true, write: false } },
+      spaces: { g_work: { alpha: { ...emptyCaps(), read: true, write: true } } },
+    },
+    { ceiling: userCeilingForRole('owner'), graphs: [{ graph_id: 'g_work', name: 'Work' }], includeSpaces: false },
+  )
+  assert.equal(dirtyPrepared.graphs.g_work.write, false)
+  assert.deepEqual(dirtyPrepared.spaces, {})
+
+  // P2-1: setMatrixAllGraphsMode refuses to wipe mode='all' when no active graphs exist
+  const allRead = { mode: 'all', allCaps: { ...emptyCaps(), read: true }, graphs: {}, spaces: {} }
+  assert.equal(setMatrixAllGraphsMode(allRead, false, []).mode, 'all')
+  assert.equal(setMatrixAllGraphsMode(allRead, false, [{ graph_id: 'g_arch', status: 'archived' }]).mode, 'all')
+
+  // P2-2: activeGraphIds reconciles archived/deleted graphs out of matrixFromConnectedAgent & prepareConnectedAgentMatrix
+  const staleAgent = {
+    capabilities: ['read', 'write'],
+    graph_scope: {
+      mode: 'selected',
+      graphs: { g_default: ['read'], g_work: ['read', 'write'], g_third: ['read'] },
+    },
+  }
+  const reconciled = matrixFromConnectedAgent(
+    staleAgent,
+    [{ graph_id: 'g_default', name: 'Default' }, { graph_id: 'g_work', name: 'Work' }],
+    {},
+    { includeSpaces: false, activeGraphIds: ['g_default', 'g_work'] },
+  )
+  assert.deepEqual(Object.keys(reconciled.graphs).sort(), ['g_default', 'g_work'])
+  const prunedDraft = prepareConnectedAgentMatrix(
+    {
+      mode: 'selected',
+      allCaps: emptyCaps(),
+      graphs: {
+        g_default: { ...emptyCaps(), read: true },
+        g_work: { ...emptyCaps(), read: true },
+        g_third: { ...emptyCaps(), read: true },
+      },
+      spaces: {},
+    },
+    {
+      ceiling: userCeilingForRole('owner'),
+      graphs: [{ graph_id: 'g_default', name: 'Default' }, { graph_id: 'g_work', name: 'Work' }],
+      includeSpaces: false,
+      activeGraphIds: ['g_default', 'g_work'],
+    },
+  )
+  assert.deepEqual(Object.keys(prunedDraft.graphs).sort(), ['g_default', 'g_work'])
 })

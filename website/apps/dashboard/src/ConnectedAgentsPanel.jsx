@@ -15,6 +15,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { PermissionMatrix } from './PermissionMatrix.jsx'
 import {
   agentPatchFromMatrix,
+  canonicalGraphId,
   classifyScopeDelta,
   computeCeilingConstraints,
   matrixFromConnectedAgent,
@@ -48,6 +49,15 @@ function groupAgentsByOrg(agents = [], currentOrgId = '') {
     return String(a.orgName).localeCompare(String(b.orgName))
   })
   return groups
+}
+
+function isUniformNonEmptySelectedScope(graphScope) {
+  if (!graphScope || graphScope.mode !== 'selected' || 'spaces' in graphScope) return false
+  const entries = Object.entries(graphScope.graphs || {})
+    .filter(([, acts]) => Array.isArray(acts) && acts.length > 0)
+  if (entries.length === 0) return false
+  const first = entries[0][1]
+  return entries.every(([, acts]) => acts.length === first.length && acts.every((a, i) => a === first[i]))
 }
 
 function formatLastUsed(iso) {
@@ -119,24 +129,134 @@ export function ConnectedAgentsPanel({
     return m
   }, [teams])
 
-  const graphsForOrg = useCallback((orgId, agent = null) => {
-    const base = (graphsByOrg && Array.isArray(graphsByOrg[orgId]))
+  const resolveOrgGraphs = useCallback((orgId, agent = null) => {
+    const rawBase = (graphsByOrg && Array.isArray(graphsByOrg[orgId]))
       ? graphsByOrg[orgId]
       : (orgId === currentOrgId && Array.isArray(currentOrgGraphs) ? currentOrgGraphs : [])
-    const seen = new Set(base.map((g) => g?.stable_id || g?.graph_id || g?.id).filter(Boolean))
-    const extraIds = new Set()
-    const scopeGraphs = agent?.graph_scope?.graphs
-    if (scopeGraphs && typeof scopeGraphs === 'object') {
-      for (const gid of Object.keys(scopeGraphs)) if (gid && gid !== 'default') extraIds.add(gid)
+    const hasBaseCatalog = Boolean(
+      (graphsByOrg && Array.isArray(graphsByOrg[orgId]))
+      || (orgId === currentOrgId && Array.isArray(currentOrgGraphs) && currentOrgGraphs.length > 0),
+    )
+    const serverAvail = Array.isArray(agent?.available_graphs) ? agent.available_graphs : null
+    const serverCollapseIds = Array.isArray(agent?.all_graphs_equivalent_ids)
+      ? agent.all_graphs_equivalent_ids
+      : null
+    const serverAllowedIds = Array.isArray(agent?.allowed_graph_ids)
+      ? agent.allowed_graph_ids
+      : null
+    const serverGraphActions = agent?.allowed_graph_actions && typeof agent.allowed_graph_actions === 'object'
+      ? agent.allowed_graph_actions
+      : null
+    const serverAllowedSpaces = agent?.allowed_spaces && typeof agent.allowed_spaces === 'object'
+      ? agent.allowed_spaces
+      : null
+
+    const hasAuthoritativeCatalog = Boolean(
+      hasBaseCatalog
+      || serverAvail !== null
+      || serverCollapseIds !== null
+      || serverAllowedIds !== null
+      || serverGraphActions !== null
+      || serverAllowedSpaces !== null,
+    )
+
+    const serverAvailIds = serverAvail
+      ? new Set(serverAvail.map(canonicalGraphId).filter(Boolean))
+      : null
+    const serverCollapseSet = serverCollapseIds
+      ? new Set(serverCollapseIds.filter((id) => typeof id === 'string' && id))
+      : null
+
+    const baseMetaById = new Map()
+    const inactiveBaseIds = new Set()
+    const out = []
+    const seen = new Set()
+
+    for (const g of rawBase) {
+      const gid = canonicalGraphId(g)
+      if (!gid) continue
+      baseMetaById.set(gid, g)
+      if (g.status && g.status !== 'active') {
+        inactiveBaseIds.add(gid)
+        continue
+      }
+      if (
+        !g.restricted
+        && gid !== 'default'
+        && (
+          (serverCollapseSet && !serverCollapseSet.has(gid))
+          || (serverAvailIds && agent?.space_enforcement_enabled === false && !serverAvailIds.has(gid))
+        )
+      ) {
+        inactiveBaseIds.add(gid)
+        continue
+      }
+      if (!seen.has(gid)) {
+        seen.add(gid)
+        out.push(g)
+      }
     }
-    const allowedSpaces = agent?.allowed_spaces
-    if (allowedSpaces && typeof allowedSpaces === 'object') {
-      for (const gid of Object.keys(allowedSpaces)) if (gid && gid !== 'default') extraIds.add(gid)
+
+    if (serverAvail) {
+      for (const g of serverAvail) {
+        const gid = canonicalGraphId(g)
+        if (!gid || seen.has(gid)) continue
+        seen.add(gid)
+        const baseMeta = baseMetaById.get(gid)
+        out.push({
+          graph_id: gid,
+          stable_id: gid,
+          name: g.name || baseMeta?.name || gid,
+          kind: g.kind || baseMeta?.kind || 'custom',
+          status: 'active',
+        })
+      }
     }
-    const extras = [...extraIds]
-      .filter((gid) => !seen.has(gid))
-      .map((gid) => ({ graph_id: gid, stable_id: gid, name: gid, status: 'active' }))
-    return extras.length ? [...base, ...extras] : base
+
+    const authoritativeExtraIds = new Set()
+    for (const list of [serverCollapseIds, serverAllowedIds]) {
+      if (!Array.isArray(list)) continue
+      for (const gid of list) if (typeof gid === 'string' && gid && gid !== 'default') authoritativeExtraIds.add(gid)
+    }
+    if (serverGraphActions) {
+      for (const gid of Object.keys(serverGraphActions)) if (gid && gid !== 'default') authoritativeExtraIds.add(gid)
+    }
+    if (serverAllowedSpaces) {
+      for (const gid of Object.keys(serverAllowedSpaces)) if (gid && gid !== 'default') authoritativeExtraIds.add(gid)
+    }
+    for (const gid of authoritativeExtraIds) {
+      if (seen.has(gid) || inactiveBaseIds.has(gid)) continue
+      seen.add(gid)
+      const baseMeta = baseMetaById.get(gid)
+      out.push({
+        graph_id: gid,
+        stable_id: gid,
+        name: baseMeta?.name || gid,
+        kind: baseMeta?.kind || 'custom',
+        status: 'active',
+      })
+    }
+
+    if (!hasAuthoritativeCatalog) {
+      const scopeGraphs = agent?.graph_scope?.graphs
+      if (scopeGraphs && typeof scopeGraphs === 'object') {
+        for (const gid of Object.keys(scopeGraphs)) {
+          if (!gid || gid === 'default' || seen.has(gid) || inactiveBaseIds.has(gid)) continue
+          seen.add(gid)
+          out.push({ graph_id: gid, stable_id: gid, name: gid, status: 'active' })
+        }
+      }
+    }
+
+    const activeGraphIds = hasAuthoritativeCatalog
+      ? out.map(canonicalGraphId).filter(Boolean)
+      : null
+
+    return {
+      graphs: out,
+      hasFullGraphCatalog: hasBaseCatalog || serverAvail !== null || serverCollapseIds !== null,
+      activeGraphIds,
+    }
   }, [graphsByOrg, currentOrgId, currentOrgGraphs])
 
   const spacesForOrg = useCallback((orgId, agent = null, orgGraphs = []) => {
@@ -238,16 +358,17 @@ export function ConnectedAgentsPanel({
 
   const loadSeqRef = useRef(0)
 
-  const loadAgents = useCallback(async () => {
+  const loadAgents = useCallback(async ({ keepError = false } = {}) => {
     if (typeof api !== 'function') return
     const seq = ++loadSeqRef.current
     setLoading(true)
-    setError('')
+    if (!keepError) setError('')
     setUnsupported(false)
     try {
       const data = await api('/v1/me/agents', { useSession: true })
       if (!mountedRef.current || loadSeqRef.current !== seq) return
       setAgents(Array.isArray(data?.agents) ? data.agents : [])
+      setConfirmWiden(null)
     } catch (err) {
       if (!mountedRef.current || loadSeqRef.current !== seq) return
       if (err?.status === 501 || err?.upstreamStatus === 501 || err?.status === 404) {
@@ -271,12 +392,14 @@ export function ConnectedAgentsPanel({
   )
 
   const openEditor = (agent) => {
-    const orgGraphs = graphsForOrg(agent.org_id, agent)
-    const orgSpaces = spacesForOrg(agent.org_id, agent, orgGraphs)
+    const ctx = agentSaveContext(agent)
     editSessionRef.current += 1
     editingIdRef.current = agent.agent_id
     setEditingId(agent.agent_id)
-    setDraftMatrix(matrixFromConnectedAgent(agent, orgGraphs, orgSpaces))
+    setDraftMatrix(matrixFromConnectedAgent(agent, ctx.orgGraphs, ctx.orgSpaces, {
+      includeSpaces: ctx.includeSpaces,
+      activeGraphIds: ctx.activeGraphIds,
+    }))
     setConfirmWiden(null)
     setNotice('')
     setError('')
@@ -291,14 +414,14 @@ export function ConnectedAgentsPanel({
   }
 
   const agentSaveContext = (agent, matrix = null) => {
-    const orgGraphs = graphsForOrg(agent.org_id, agent)
+    const resolved = resolveOrgGraphs(agent.org_id, agent)
+    const orgGraphs = resolved.graphs
     const orgSpaces = spacesForOrg(agent.org_id, agent, orgGraphs)
     const ceiling = ceilingForAgent(agent)
-    const hasFullGraphCatalog = Boolean(
-      (graphsByOrg && Array.isArray(graphsByOrg[agent.org_id]))
-      || (agent.org_id === currentOrgId && Array.isArray(currentOrgGraphs) && currentOrgGraphs.length > 0),
-    )
-    const hasActiveSpaces = Boolean(agent?.graph_scope?.spaces) || Object.keys(orgSpaces).length > 0
+    const hasFullGraphCatalog = resolved.hasFullGraphCatalog
+    const activeGraphIds = resolved.activeGraphIds
+    const hasActiveSpaces = (agent?.space_enforcement_enabled !== false && Boolean(agent?.graph_scope?.spaces))
+      || Object.keys(orgSpaces).length > 0
     const includeSpaces = agent?.space_enforcement_enabled === true
       || (agent?.allowed_spaces != null && typeof agent.allowed_spaces === 'object')
       || (agent?.space_enforcement_enabled !== false && isOrgAdvanced(agent.org_id) && hasActiveSpaces)
@@ -307,17 +430,25 @@ export function ConnectedAgentsPanel({
     // (capability-only edit), omit `graph_scope` on PATCH so the server preserves
     // `mode: 'all'` instead of expanding into catalog Spaces the human may not hold.
     const preserveAllMode = origMode === 'all' && matrix?.mode === 'all' && ceiling.allowAllGraphs !== false
-    return { orgGraphs, orgSpaces, ceiling, hasFullGraphCatalog, includeSpaces, origMode, preserveAllMode }
+    return { orgGraphs, orgSpaces, ceiling, hasFullGraphCatalog, activeGraphIds, includeSpaces, origMode, preserveAllMode }
   }
 
-  const commitScopePatch = async (agent, matrix) => {
-    const { orgGraphs, orgSpaces, ceiling, includeSpaces, preserveAllMode } = agentSaveContext(agent, matrix)
+  const commitScopePatch = async (agent, matrix, { allowAllCollapse = false } = {}) => {
+    const {
+      orgGraphs,
+      orgSpaces,
+      ceiling,
+      activeGraphIds,
+      includeSpaces,
+      preserveAllMode,
+    } = agentSaveContext(agent, matrix)
     const valid = validateConnectedAgentMatrix(matrix, {
       ceiling,
       graphs: orgGraphs,
       spacesByGraph: orgSpaces,
       includeSpaces,
       preserveAllMode,
+      activeGraphIds,
     })
     if (!valid.ok) {
       setError(valid.error)
@@ -331,6 +462,7 @@ export function ConnectedAgentsPanel({
       spacesByGraph: orgSpaces,
       includeSpaces,
       preserveAllMode,
+      activeGraphIds,
     })
     const patch = agentPatchFromMatrix(clamped, {
       includeSpaces,
@@ -338,6 +470,9 @@ export function ConnectedAgentsPanel({
     })
     if (preserveAllMode && patch.graph_scope?.mode === 'all') {
       delete patch.graph_scope
+    }
+    if (!allowAllCollapse && isUniformNonEmptySelectedScope(patch.graph_scope)) {
+      patch.allow_all_graphs_collapse = false
     }
     setError('')
     setNotice('')
@@ -363,7 +498,13 @@ export function ConnectedAgentsPanel({
       }
     } catch (err) {
       if (!mountedRef.current) return
-      setError(err?.message || 'Could not update agent permissions.')
+      const msg = err?.message || 'Could not update agent permissions.'
+      if (err?.status === 409 || err?.upstreamStatus === 409) {
+        setConfirmWiden(null)
+        await loadAgents({ keepError: true })
+        if (!mountedRef.current) return
+      }
+      setError(msg)
     } finally {
       endAgentOp(agent.agent_id)
     }
@@ -376,6 +517,7 @@ export function ConnectedAgentsPanel({
       orgSpaces,
       ceiling,
       hasFullGraphCatalog,
+      activeGraphIds,
       includeSpaces,
       preserveAllMode,
     } = agentSaveContext(agent, draftMatrix)
@@ -385,18 +527,23 @@ export function ConnectedAgentsPanel({
       spacesByGraph: orgSpaces,
       includeSpaces,
       preserveAllMode,
+      activeGraphIds,
     })
     if (!valid.ok) {
       setError(valid.error)
       return
     }
-    const beforeMatrix = matrixFromConnectedAgent(agent, orgGraphs, orgSpaces)
+    const beforeMatrix = matrixFromConnectedAgent(agent, orgGraphs, orgSpaces, {
+      includeSpaces,
+      activeGraphIds,
+    })
     const beforeEffective = prepareConnectedAgentMatrix(beforeMatrix, {
       ceiling,
       graphs: orgGraphs,
       spacesByGraph: orgSpaces,
       includeSpaces,
       preserveAllMode: (agent?.graph_scope?.mode || 'all') === 'all' && beforeMatrix?.mode === 'all',
+      activeGraphIds,
     })
     const afterEffective = prepareConnectedAgentMatrix(draftMatrix, {
       ceiling,
@@ -404,6 +551,7 @@ export function ConnectedAgentsPanel({
       spacesByGraph: orgSpaces,
       includeSpaces,
       preserveAllMode,
+      activeGraphIds,
     })
     const rawDelta = classifyScopeDelta(beforeEffective, afterEffective, orgGraphs, orgSpaces)
     if (rawDelta.kind === 'unchanged') {
@@ -438,7 +586,7 @@ export function ConnectedAgentsPanel({
       })
       return
     }
-    await commitScopePatch(agent, afterEffective)
+    await commitScopePatch(agent, afterEffective, { allowAllCollapse: false })
   }
 
   const handleTogglePause = async (agent) => {
@@ -513,7 +661,7 @@ export function ConnectedAgentsPanel({
             Interactive agents you authorized across your Organizations. Effective access is always bounded by your current role (User ∩ Agent).
           </p>
         </div>
-        <button type="button" className="ghost small" onClick={loadAgents} disabled={loading}>
+        <button type="button" className="ghost small" onClick={() => loadAgents()} disabled={loading}>
           Refresh
         </button>
       </div>
@@ -522,7 +670,7 @@ export function ConnectedAgentsPanel({
       {error && (
         <div className="error-state" role="alert" style={{ marginBottom: 10 }}>
           <p className="error">{error}</p>
-          <button type="button" className="ghost small" onClick={loadAgents}>Try again</button>
+          <button type="button" className="ghost small" onClick={() => loadAgents()}>Try again</button>
         </div>
       )}
 
@@ -542,8 +690,6 @@ export function ConnectedAgentsPanel({
         <div className="ca-org-groups">
           {groups.map((grp) => {
             const role = roleByOrg.get(grp.orgId) || ''
-            const ceiling = userCeilingForRole(role)
-            const orgGraphs = graphsForOrg(grp.orgId)
             const advanced = isOrgAdvanced(grp.orgId)
             return (
               <div
@@ -567,10 +713,14 @@ export function ConnectedAgentsPanel({
                     const isEditing = editingId === agent.agent_id
                     const isBusy = busyIds.has(agent.agent_id)
                     const isPaused = agent.status === 'paused'
-                    const agentGraphs = graphsForOrg(grp.orgId, agent)
-                    const agentSpaces = spacesForOrg(grp.orgId, agent, agentGraphs)
-                    const agentCeiling = ceilingForAgent(agent)
-                    const storedMatrix = matrixFromConnectedAgent(agent, agentGraphs, agentSpaces)
+                    const agentCtx = agentSaveContext(agent)
+                    const agentGraphs = agentCtx.orgGraphs
+                    const agentSpaces = agentCtx.orgSpaces
+                    const agentCeiling = agentCtx.ceiling
+                    const storedMatrix = matrixFromConnectedAgent(agent, agentGraphs, agentSpaces, {
+                      includeSpaces: agentCtx.includeSpaces,
+                      activeGraphIds: agentCtx.activeGraphIds,
+                    })
                     const constraints = computeCeilingConstraints(storedMatrix, agentCeiling, agent.capabilities)
                     const isCapped = Boolean(agent.capped_by_user_access || constraints.capped)
                     const summary = summarizeMatrix(storedMatrix, agentGraphs, {
@@ -667,6 +817,7 @@ export function ConnectedAgentsPanel({
                             spacesByGraph: ctx.orgSpaces,
                             includeSpaces: ctx.includeSpaces,
                             preserveAllMode: ctx.preserveAllMode,
+                            activeGraphIds: ctx.activeGraphIds,
                           })
                           return (
                           <div className="ca-editor" data-agent-editor={agent.agent_id}>
@@ -706,7 +857,9 @@ export function ConnectedAgentsPanel({
                                     type="button"
                                     className="small"
                                     disabled={isBusy}
-                                    onClick={() => commitScopePatch(agent, draftMatrix)}
+                                    onClick={() => commitScopePatch(agent, draftMatrix, {
+                                      allowAllCollapse: Boolean(confirmWiden?.agentId === agent.agent_id && confirmWiden?.convertsToAll),
+                                    })}
                                   >
                                     {isBusy ? 'Saving…' : 'Confirm & widen'}
                                   </button>

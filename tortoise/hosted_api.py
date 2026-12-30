@@ -72058,10 +72058,16 @@ def _patch_connected_agent_sync(cp, user_id: str, agent_id: str,
     from tortoise.team_permissions import ROLE_BUNDLES
     from tortoise.team_permissions import Permission as _Perm
 
-    allowed = {"capabilities", "actions", "graph_scope", "status"}
+    allowed = {
+        "capabilities", "actions", "graph_scope", "status",
+        "allow_all_graphs_collapse",
+    }
     unknown = set(body) - allowed
     if unknown:
         return "bad_request", f"Unknown fields: {sorted(unknown)}"
+    allow_all_collapse = body.get("allow_all_graphs_collapse", True)
+    if not isinstance(allow_all_collapse, bool):
+        return "bad_request", "allow_all_graphs_collapse must be a boolean"
     if ("capabilities" in body and "actions" in body
             and body["capabilities"] != body["actions"]):
         return "bad_request", "capabilities and actions disagree"
@@ -72190,6 +72196,14 @@ def _patch_connected_agent_sync(cp, user_id: str, agent_id: str,
                 and ap.scope_equivalent_to_all(
                     new_scope, new_caps, allowed_graph_ids=allowed_ids,
                     org_graphs=list(org_graphs.values()))):
+            if (not clamp_explicit_scope
+                    and not allow_all_collapse
+                    and initial_graph_scope.get("mode") != "all"):
+                return "conflict", (
+                    "Saving uniform permissions across every remaining active "
+                    "graph would convert this agent to All graphs (including "
+                    "future graphs). Refresh and confirm widening to continue."
+                )
             # A matrix covering every accessible graph IS the "all graphs"
             # scope; store it as mode "all" so org-level surfaces stay open.
             new_scope = {"mode": "all"}
@@ -72423,6 +72437,8 @@ async def patch_my_agent(agent_id: str, request: Request, body: dict,
         raise HTTPException(status_code=400, detail=payload)
     if outcome == "forbidden":
         raise HTTPException(status_code=403, detail=payload)
+    if outcome == "conflict":
+        raise HTTPException(status_code=409, detail=payload)
     agent = payload["agent"]
     try:
         await _async_audit(

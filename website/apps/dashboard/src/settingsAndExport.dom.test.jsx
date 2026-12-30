@@ -2994,6 +2994,7 @@ test('Round 22 P2: graph-level Write & Share checkboxes clear cleanly under mixe
   expect(sharePatches[0]).toEqual({
     capabilities: ['read'],
     graph_scope: { mode: 'selected', graphs: { g_work: ['read'] } },
+    allow_all_graphs_collapse: false,
   })
 })
 
@@ -3191,4 +3192,378 @@ test('Round 22 P1: removing Write into uniform full-org selection requires All-g
   fireEvent.click(screen.getByRole('button', { name: 'Save permissions' }))
   await waitFor(() => expect(restrictedPatches.length).toBe(1))
   expect(screen.queryByRole('button', { name: 'Confirm & widen' })).toBeNull()
+})
+
+test('Round 23 P1-1 & P1-2: stale catalog 409 guard, Refresh clears stale confirmation, and disabled Space enforcement persists graph narrowing', async () => {
+  // P1-1: Three active graphs loaded; Third is archived/deleted before Save.
+  // Dashboard sends allow_all_graphs_collapse=false, server returns 409, dashboard
+  // refreshes catalog & surfaces error, then next Save requires All-graphs confirmation.
+  let thirdActive = true
+  const patchLog = []
+  const { unmount: unmountP11 } = render(
+    <ConnectedAgentsPanel
+      api={async (path, opts) => {
+        if (path === '/v1/me/agents') {
+          const activeIds = thirdActive ? ['g_default', 'g_work', 'g_third'] : ['g_default', 'g_work']
+          const avail = activeIds.map((id) => ({
+            graph_id: id,
+            name: id === 'g_default' ? 'Default' : id === 'g_work' ? 'Work' : 'Third',
+            kind: id === 'g_default' ? 'default' : 'custom',
+            status: 'active',
+          }))
+          return {
+            agents: [
+              {
+                agent_id: 'ca_r23_race',
+                kind: 'oauth',
+                label: 'Race Agent',
+                org_id: 'org_solo',
+                org_name: 'Solo Org',
+                status: 'active',
+                capabilities: ['read', 'write'],
+                graph_scope: {
+                  mode: 'selected',
+                  graphs: { g_default: ['read'], g_work: ['read', 'write'] },
+                },
+                space_enforcement_enabled: false,
+                allow_all_graphs: true,
+                all_graphs_equivalent_ids: activeIds,
+                available_graphs: avail,
+              },
+            ],
+          }
+        }
+        if (path === '/v1/me/agents/ca_r23_race' && opts?.method === 'PATCH') {
+          const body = JSON.parse(opts.body)
+          patchLog.push(body)
+          if (!thirdActive && body.allow_all_graphs_collapse === false) {
+            const err = new Error('Saving uniform permissions across every remaining active graph would convert this agent to All graphs (including future graphs).')
+            err.status = 409
+            throw err
+          }
+          return {
+            agent: {
+              agent_id: 'ca_r23_race',
+              kind: 'oauth',
+              label: 'Race Agent',
+              org_id: 'org_solo',
+              org_name: 'Solo Org',
+              status: 'active',
+              capabilities: body.capabilities,
+              graph_scope: { mode: 'all' },
+              space_enforcement_enabled: false,
+              allow_all_graphs: true,
+              all_graphs_equivalent_ids: ['g_default', 'g_work'],
+            },
+          }
+        }
+        return {}
+      }}
+      teams={[{ org_id: 'org_solo', name: 'Solo Org', role: 'owner', tier: 'solo' }]}
+      currentOrgId="org_solo"
+      currentOrgGraphs={[
+        { graph_id: 'g_default', name: 'Default', kind: 'default' },
+        { graph_id: 'g_work', name: 'Work', kind: 'custom' },
+        { graph_id: 'g_third', name: 'Third', kind: 'custom' },
+      ]}
+    />,
+  )
+
+  await screen.findByText('Race Agent')
+  fireEvent.click(screen.getByRole('button', { name: 'Edit permissions' }))
+  // First verify Refresh clears an open non-All widening confirmation when Third disappears
+  fireEvent.click(await screen.findByLabelText('Default — Write'))
+  fireEvent.click(screen.getByRole('button', { name: 'Save permissions' }))
+  expect(await screen.findByRole('button', { name: 'Confirm & widen' })).toBeTruthy()
+  expect(screen.queryByText(/converts this agent to All graphs/i)).toBeNull()
+  thirdActive = false
+  fireEvent.click(screen.getByRole('button', { name: 'Refresh' }))
+  await waitFor(() => expect(screen.queryByRole('button', { name: 'Confirm & widen' })).toBeNull())
+
+  // Now simulate stale catalog before refresh: restore thirdActive=true on load, then disappear before Save
+  thirdActive = true
+  fireEvent.click(screen.getByRole('button', { name: 'Refresh' }))
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Refresh' }).disabled).toBe(false))
+  fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+  fireEvent.click(screen.getByRole('button', { name: 'Edit permissions' }))
+  thirdActive = false
+  fireEvent.click(await screen.findByLabelText('Work — Write'))
+  fireEvent.click(screen.getByRole('button', { name: 'Save permissions' }))
+  expect(await screen.findByText(/convert this agent to All graphs/i)).toBeTruthy()
+  expect(patchLog.length).toBe(1)
+  expect(patchLog[0].allow_all_graphs_collapse).toBe(false)
+
+  // After automatic refresh from 409, Save permissions now prompts All-graphs confirmation
+  fireEvent.click(screen.getByRole('button', { name: 'Save permissions' }))
+  const confirmAllBtn = await screen.findByRole('button', { name: 'Confirm & widen' })
+  expect(screen.getByText(/converts this agent to All graphs/i)).toBeTruthy()
+  fireEvent.click(confirmAllBtn)
+  await waitFor(() => expect(patchLog.length).toBe(2))
+  expect(patchLog[1].allow_all_graphs_collapse).toBeUndefined()
+  unmountP11()
+
+  // P1-2: Disabling Space enforcement with historical graph_scope.spaces MUST persist
+  // graph-level Write removal cleanly via PATCH (never silently discarded as unchanged).
+  const spaceOffPatches = []
+  render(
+    <ConnectedAgentsPanel
+      api={async (path, opts) => {
+        if (path === '/v1/me/agents') {
+          return {
+            agents: [
+              {
+                agent_id: 'ca_r23_space_off',
+                kind: 'oauth',
+                label: 'Historical Space Agent',
+                org_id: 'org_team',
+                org_name: 'Acme Team',
+                status: 'active',
+                capabilities: ['read', 'write'],
+                graph_scope: {
+                  mode: 'selected',
+                  graphs: { g_work: ['read', 'write'] },
+                  spaces: {
+                    g_work: { alpha: { actions: ['read', 'write'], allow_raw_sources: false } },
+                  },
+                },
+                space_enforcement_enabled: false,
+                allowed_spaces: null,
+                allow_all_graphs: true,
+                all_graphs_equivalent_ids: ['g_default', 'g_work'],
+              },
+            ],
+          }
+        }
+        if (path === '/v1/me/agents/ca_r23_space_off' && opts?.method === 'PATCH') {
+          const body = JSON.parse(opts.body)
+          spaceOffPatches.push(body)
+          return {
+            agent: {
+              agent_id: 'ca_r23_space_off',
+              kind: 'oauth',
+              label: 'Historical Space Agent',
+              org_id: 'org_team',
+              org_name: 'Acme Team',
+              status: 'active',
+              capabilities: body.capabilities,
+              graph_scope: body.graph_scope,
+              space_enforcement_enabled: false,
+              allowed_spaces: null,
+              allow_all_graphs: true,
+              all_graphs_equivalent_ids: ['g_default', 'g_work'],
+            },
+          }
+        }
+        return {}
+      }}
+      teams={[{ org_id: 'org_team', name: 'Acme Team', role: 'owner', tier: 'team' }]}
+      currentOrgId="org_team"
+      currentOrgGraphs={[
+        { graph_id: 'g_default', name: 'Default', kind: 'default' },
+        { graph_id: 'g_work', name: 'Work', kind: 'custom' },
+      ]}
+    />,
+  )
+
+  await screen.findByText('Historical Space Agent')
+  fireEvent.click(screen.getByRole('button', { name: 'Edit permissions' }))
+  fireEvent.click(await screen.findByLabelText('Work — Write'))
+  fireEvent.click(screen.getByRole('button', { name: 'Save permissions' }))
+  await waitFor(() => expect(spaceOffPatches.length).toBe(1))
+  expect(spaceOffPatches[0]).toEqual({
+    capabilities: ['read'],
+    graph_scope: { mode: 'selected', graphs: { g_work: ['read'] } },
+    allow_all_graphs_collapse: false,
+  })
+})
+
+test('Round 23 P2-1 & P2-2: secondary org renders server-identified graphs, restricted-org All adds sibling graph, and archived/deleted graphs reconcile cleanly', async () => {
+  // P2-1a: Secondary org (no graphsByOrg) with mode='all' and 3 IDs in all_graphs_equivalent_ids
+  // renders all 3 graph rows and preserves Read when switching to Selected graphs.
+  const secAllPatches = []
+  const { unmount: unmountSecAll } = render(
+    <ConnectedAgentsPanel
+      api={async (path, opts) => {
+        if (path === '/v1/me/agents') {
+          return {
+            agents: [
+              {
+                agent_id: 'ca_r23_sec_all',
+                kind: 'oauth',
+                label: 'Secondary All Bot',
+                org_id: 'org_sec',
+                org_name: 'Secondary Org',
+                status: 'active',
+                capabilities: ['read'],
+                graph_scope: { mode: 'all' },
+                space_enforcement_enabled: false,
+                allow_all_graphs: true,
+                all_graphs_equivalent_ids: ['g_s1', 'g_s2', 'g_s3'],
+              },
+            ],
+          }
+        }
+        if (path === '/v1/me/agents/ca_r23_sec_all' && opts?.method === 'PATCH') {
+          const body = JSON.parse(opts.body)
+          secAllPatches.push(body)
+          return { agent: { agent_id: 'ca_r23_sec_all', kind: 'oauth', label: 'Secondary All Bot', org_id: 'org_sec', status: 'active', ...body } }
+        }
+        return {}
+      }}
+      teams={[
+        { org_id: 'org_cur', name: 'Current Org', role: 'owner', tier: 'solo' },
+        { org_id: 'org_sec', name: 'Secondary Org', role: 'owner', tier: 'solo' },
+      ]}
+      currentOrgId="org_cur"
+      currentOrgGraphs={[{ graph_id: 'g_cur', name: 'Current' }]}
+    />,
+  )
+
+  await screen.findByText('Secondary All Bot')
+  fireEvent.click(screen.getByRole('button', { name: 'Edit permissions' }))
+  expect(await screen.findByLabelText('g_s1 — Read')).toBeTruthy()
+  expect(screen.getByLabelText('g_s2 — Read')).toBeTruthy()
+  expect(screen.getByLabelText('g_s3 — Read')).toBeTruthy()
+  fireEvent.click(screen.getByLabelText('All graphs'))
+  expect(screen.getByLabelText('g_s1 — Read').checked).toBe(true)
+  expect(screen.getByLabelText('g_s2 — Read').checked).toBe(true)
+  expect(screen.getByLabelText('g_s3 — Read').checked).toBe(true)
+  // Uncheck g_s3 so the edit narrows instead of collapsing back to All
+  fireEvent.click(screen.getByLabelText('g_s3 — Read'))
+  fireEvent.click(screen.getByRole('button', { name: 'Save permissions' }))
+  await waitFor(() => expect(secAllPatches.length).toBe(1))
+  expect(secAllPatches[0].graph_scope.graphs).toEqual({ g_s1: ['read'], g_s2: ['read'] })
+  unmountSecAll()
+
+  // P2-1b: Secondary org with restricted third graph (all_graphs_equivalent_ids: null)
+  // and allowed_graph_ids: ['g_a1', 'g_a2'] switching from selected g_a1 -> All graphs
+  // prompts widening and adds g_a2 instead of silently closing unchanged.
+  const secRestrictedPatches = []
+  const { unmount: unmountSecRes } = render(
+    <ConnectedAgentsPanel
+      api={async (path, opts) => {
+        if (path === '/v1/me/agents') {
+          return {
+            agents: [
+              {
+                agent_id: 'ca_r23_sec_res',
+                kind: 'oauth',
+                label: 'Secondary Restricted Bot',
+                org_id: 'org_sec_res',
+                org_name: 'Restricted Secondary',
+                status: 'active',
+                capabilities: ['read'],
+                graph_scope: { mode: 'selected', graphs: { g_a1: ['read'] } },
+                space_enforcement_enabled: false,
+                allow_all_graphs: true,
+                allowed_graph_ids: ['g_a1', 'g_a2'],
+                all_graphs_equivalent_ids: null,
+              },
+            ],
+          }
+        }
+        if (path === '/v1/me/agents/ca_r23_sec_res' && opts?.method === 'PATCH') {
+          const body = JSON.parse(opts.body)
+          secRestrictedPatches.push(body)
+          return { agent: { agent_id: 'ca_r23_sec_res', kind: 'oauth', label: 'Secondary Restricted Bot', org_id: 'org_sec_res', status: 'active', ...body } }
+        }
+        return {}
+      }}
+      teams={[
+        { org_id: 'org_cur', name: 'Current Org', role: 'owner', tier: 'solo' },
+        { org_id: 'org_sec_res', name: 'Restricted Secondary', role: 'owner', tier: 'solo' },
+      ]}
+      currentOrgId="org_cur"
+      currentOrgGraphs={[{ graph_id: 'g_cur', name: 'Current' }]}
+    />,
+  )
+
+  await screen.findByText('Secondary Restricted Bot')
+  fireEvent.click(screen.getByRole('button', { name: 'Edit permissions' }))
+  expect(await screen.findByLabelText('g_a2 — Read')).toBeTruthy()
+  fireEvent.click(screen.getByLabelText('All graphs'))
+  fireEvent.click(screen.getByRole('button', { name: 'Save permissions' }))
+  fireEvent.click(await screen.findByRole('button', { name: 'Confirm & widen' }))
+  await waitFor(() => expect(secRestrictedPatches.length).toBe(1))
+  expect(secRestrictedPatches[0].graph_scope.graphs).toEqual({ g_a1: ['read'], g_a2: ['read'] })
+  unmountSecRes()
+
+  // P2-2: Archived and deleted third graph references are reconciled out before display,
+  // classification (triggering All-graphs confirmation), and PATCH serialization.
+  const reconciledPatches = []
+  render(
+    <ConnectedAgentsPanel
+      api={async (path, opts) => {
+        if (path === '/v1/me/agents') {
+          return {
+            agents: [
+              {
+                agent_id: 'ca_r23_reconcile',
+                kind: 'oauth',
+                label: 'Reconciled Agent',
+                org_id: 'org_solo',
+                org_name: 'Solo Org',
+                status: 'active',
+                capabilities: ['read', 'write'],
+                graph_scope: {
+                  mode: 'selected',
+                  graphs: {
+                    g_default: ['read'],
+                    g_work: ['read', 'write'],
+                    g_archived: ['read'],
+                    g_deleted: ['read'],
+                  },
+                },
+                space_enforcement_enabled: false,
+                allow_all_graphs: true,
+                all_graphs_equivalent_ids: ['g_default', 'g_work'],
+              },
+            ],
+          }
+        }
+        if (path === '/v1/me/agents/ca_r23_reconcile' && opts?.method === 'PATCH') {
+          const body = JSON.parse(opts.body)
+          reconciledPatches.push(body)
+          return {
+            agent: {
+              agent_id: 'ca_r23_reconcile',
+              kind: 'oauth',
+              label: 'Reconciled Agent',
+              org_id: 'org_solo',
+              org_name: 'Solo Org',
+              status: 'active',
+              capabilities: body.capabilities,
+              graph_scope: { mode: 'all' },
+              space_enforcement_enabled: false,
+              allow_all_graphs: true,
+              all_graphs_equivalent_ids: ['g_default', 'g_work'],
+            },
+          }
+        }
+        return {}
+      }}
+      teams={[{ org_id: 'org_solo', name: 'Solo Org', role: 'owner', tier: 'solo' }]}
+      currentOrgId="org_solo"
+      currentOrgGraphs={[
+        { graph_id: 'g_default', name: 'Default', kind: 'default', status: 'active' },
+        { graph_id: 'g_work', name: 'Work', kind: 'custom', status: 'active' },
+        { graph_id: 'g_archived', name: 'Archived', kind: 'custom', status: 'archived' },
+      ]}
+    />,
+  )
+
+  await screen.findByText('Reconciled Agent')
+  fireEvent.click(screen.getByRole('button', { name: 'Edit permissions' }))
+  expect(screen.queryByLabelText('Archived — Read')).toBeNull()
+  expect(screen.queryByLabelText('g_deleted — Read')).toBeNull()
+  fireEvent.click(await screen.findByLabelText('Work — Write'))
+  fireEvent.click(screen.getByRole('button', { name: 'Save permissions' }))
+  const confirmReconciled = await screen.findByRole('button', { name: 'Confirm & widen' })
+  expect(screen.getByText(/converts this agent to All graphs/i)).toBeTruthy()
+  fireEvent.click(confirmReconciled)
+  await waitFor(() => expect(reconciledPatches.length).toBe(1))
+  expect(reconciledPatches[0]).toEqual({
+    capabilities: ['read'],
+    graph_scope: { mode: 'selected', graphs: { g_default: ['read'], g_work: ['read'] } },
+  })
 })
