@@ -848,9 +848,15 @@ class TestRelationWriteVerdict:
         # `product —hasPart→ component`, `product —hasPart→ interface`, and
         # `product —hasPart→ core:workflow` so product composition has declared
         # pairs (the legacy `architecture` alias resolves through `component`).
+        # 155 -> 160 IS A NAMED ADDITION (#17650): product-strategy declares
+        # fractal `valueProposition —hasPart→ valueProposition` and
+        # `jobToBeDone —hasPart→ jobToBeDone` (many_to_many), plus
+        # `valueProposition —addresses→ jobToBeDone`,
+        # `capability —serves→ valueProposition`, and
+        # `feature —realises→ valueProposition`.
         # A FURTHER drop would be a deletion; a rise is a new declaration that must
         # be named here.
-        assert len(relations) == 155, (
+        assert len(relations) == 160, (
             "the declared relation population must not be reduced by deleting "
             "a declaration to make the verdict counts green, got "
             f"{len(relations)} — 36 before #11001's KIN-2 three goal "
@@ -864,7 +870,8 @@ class TestRelationWriteVerdict:
             "product-strategy `product -> product` `hasPart` for bundles, "
             "151 with #17200 WorkItem, plan and experiment testing a statement, "
             "152 with #17439 WorkItem -> WorkItem dependsOn, 155 with #17676 "
-            "product -> component/interface/core:workflow hasPart"
+            "product -> component/interface/core:workflow hasPart, 160 with "
+            "#17650 fractal VP/JTBD hasPart + VP/capability/feature links"
         )
         reported = {
             (r["pack"], r["predicate"])

@@ -515,11 +515,15 @@ class TestTheInventoryTheScopeCites:
         # `measuredBy` out of the pack-declared repeated set. The product bundle
         # row (`product → product` `hasPart`) moves `hasPart` to 16; #17676 adds
         # `product → component`, `product → interface` and `product → core:workflow`
-        # (`hasPart` to 19).
+        # (`hasPart` to 19); #17650 adds fractal `valueProposition → valueProposition`
+        # and `jobToBeDone → jobToBeDone` (`hasPart` to 21), plus
+        # `valueProposition → jobToBeDone` (`addresses` to 37),
+        # `capability → valueProposition` (`serves` to 9), and
+        # `feature → valueProposition` (`realises` to 7).
         assert repeated == {
-            "addresses": 36, "assignedTo": 2, "contains": 2, "dependsOn": 5,
-            "hasPart": 19, "ownedBy": 8, "partOfSprint": 2, "produces": 4,
-            "realises": 6, "related": 12, "serves": 8, "targets": 2}, repeated
+            "addresses": 37, "assignedTo": 2, "contains": 2, "dependsOn": 5,
+            "hasPart": 21, "ownedBy": 8, "partOfSprint": 2, "produces": 4,
+            "realises": 7, "related": 12, "serves": 9, "targets": 2}, repeated
 
         # ⛔ The part the NAME promises, for every repeated predicate: each one's rows name
         # DISTINCT pairs. Without this leg the count assertion alone would pass over a
@@ -533,7 +537,7 @@ class TestTheInventoryTheScopeCites:
                 f"pair(s) — a duplicate declaration, not a multiplicity case: {sorted(pairs)}")
 
         addresses = [r for r in bearing if r.get("predicate") == "addresses"]
-        assert len([r for r in addresses if r["_ns"] == "product-strategy"]) == 10
+        assert len([r for r in addresses if r["_ns"] == "product-strategy"]) == 11
 
     def test_the_declarations_a_naive_binding_test_would_disable(self):
         """D3 must bind the vocabulary a declaration NAMES, not only the declaring pack's.

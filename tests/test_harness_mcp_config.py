@@ -1534,8 +1534,8 @@ class TestDocsPageAndSkillConfig:
         # fails here instead of leaving the card naming a pack that is not
         # installed.
         from tortoise.pack_state import DEFAULT_STARTER_PACKS
-        assert len(DEFAULT_STARTER_PACKS) == 5, (
-            "the row names the five starter packs; DEFAULT_STARTER_PACKS is the "
+        assert len(DEFAULT_STARTER_PACKS) == 6, (
+            "the row names the six starter packs; DEFAULT_STARTER_PACKS is the "
             f"owner of that set: {DEFAULT_STARTER_PACKS}")
         for ns in DEFAULT_STARTER_PACKS:
             assert f"<code>{ns}</code>" in row, (
@@ -1597,7 +1597,7 @@ class TestDocsPageAndSkillConfig:
         assert union_arms, (
             "pack_state's union arm must keep requiring BOTH no records and no "
             "selection marker — that conjunction is the row's predicate")
-        assert "seeds the five starters" in row_norm, (
+        assert "seeds the six starters" in row_norm, (
             "the row points the user at Configured packs, and READING a "
             "record-less graph's set seeds the starters into it "
             "(pack_state.get_tenant_packs self-heal) — a silent narrowing the "
