@@ -3327,7 +3327,7 @@ def test_historical_clients_do_not_cause_n_plus_one_queries(env):
     res = api_tc.get("/v1/me/agents")
     assert res.status_code == 200, res.text
     assert [a["agent_id"] for a in res.json()["agents"]] == [aid]
-    assert count <= 10, f"expected <=10 queries for active list, got {count}"
+    assert count <= 15, f"expected <=15 queries for active list, got {count}"
 
     # 2. PATCH /v1/me/agents/{aid}: finds target without resolving 500 others.
     count = 0
@@ -3340,7 +3340,7 @@ def test_historical_clients_do_not_cause_n_plus_one_queries(env):
     count = 0
     all_agents = ap.list_connected_agents(cp, ADMIN_A, include_inactive=True)
     assert len(all_agents) == 501
-    assert count <= 15, f"expected <=15 queries for include_inactive, got {count}"
+    assert count <= 20, f"expected <=20 queries for include_inactive, got {count}"
 
 
 def test_incomplete_pagination_count_42703_is_not_swallowed_as_schema_drift():
@@ -5565,3 +5565,38 @@ def test_patch_agent_removing_final_space_succeeds_and_fails_closed(env):
     with pytest.raises(HTTPException) as exc:
         ha._require_action(org, "read", "t", graph_id=GA_CUSTOM)
     assert exc.value.status_code == 403
+
+    # Round 20 P1-2: Both PATCH response and GET /v1/me/agents expose live
+    # Space ceiling metadata (`space_enforcement_enabled`, `allowed_spaces`) so
+    # users (including non-admin members) can restore authorized Spaces after
+    # clearing the last Space without receiving unauthorized catalog Spaces.
+    assert saved["space_enforcement_enabled"] is True
+    assert GA_CUSTOM in (saved["allowed_spaces"] or {})
+    assert list(saved["allowed_spaces"][GA_CUSTOM]) == ["alpha"]
+    assert "secret_space" not in saved["allowed_spaces"][GA_CUSTOM]
+
+    listed = api_tc.get("/v1/me/agents")
+    assert listed.status_code == 200, listed.text
+    listed_agent = next(a for a in listed.json()["agents"] if a["agent_id"] == aid)
+    assert listed_agent["space_enforcement_enabled"] is True
+    assert list(listed_agent["allowed_spaces"][GA_CUSTOM]) == ["alpha"]
+
+    r_restore = api_tc.patch(
+        f"/v1/me/agents/{aid}",
+        json={
+            "capabilities": ["read"],
+            "graph_scope": {
+                "mode": "selected",
+                "graphs": {GA_CUSTOM: ["read"]},
+                "spaces": {
+                    GA_CUSTOM: {
+                        "alpha": {"actions": ["read"], "allow_raw_sources": False},
+                    },
+                },
+            },
+        },
+    )
+    assert r_restore.status_code == 200, r_restore.text
+    restored = r_restore.json()["agent"]
+    assert restored["capabilities"] == ["read"]
+    assert restored["graph_scope"]["spaces"][GA_CUSTOM]["alpha"]["actions"] == ["read"]

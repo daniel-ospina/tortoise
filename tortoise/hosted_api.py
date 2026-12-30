@@ -72285,12 +72285,15 @@ def _patch_connected_agent_sync(cp, user_id: str, agent_id: str,
     else:
         _invalidate_mcp_auth_cache(
             key_id=agent.get("key_id"), org_id=org_id, user_id=user_id)
-    updated = {
-        **agent,
-        "status": saved_grant["status"],
-        "capabilities": list(saved_grant["capabilities"]),
-        "graph_scope": saved_grant["graph_scope"],
-    }
+    updated = ap.attach_user_ceiling_fields(
+        {
+            **agent,
+            "status": saved_grant["status"],
+            "capabilities": list(saved_grant["capabilities"]),
+            "graph_scope": saved_grant["graph_scope"],
+        },
+        caps_info,
+    )
     before_snap = saved_grant.get("before")
     if not isinstance(before_snap, dict):
         before_snap = {

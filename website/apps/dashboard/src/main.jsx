@@ -8050,7 +8050,7 @@ function claimIntentInFlight() {
       setNewKeyMatrix({
         mode: 'selected',
         allCaps: emptyCaps(),
-        graphs: { [gid]: { ...emptyCaps(), read: true, write: true } },
+        graphs: { [gid]: { ...emptyCaps(), read: true, write: true, delete: true } },
         spaces: {},
       })
     } else {

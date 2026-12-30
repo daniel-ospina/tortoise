@@ -459,30 +459,54 @@ export function clampMatrixToCeiling(matrix, userCeiling, graphs = [], spacesByG
   const allowedGraphs = Array.isArray(userCeiling.graphIds)
     ? new Set(userCeiling.graphIds)
     : null
+  const allowedSpaces = userCeiling.spaces && typeof userCeiling.spaces === 'object'
+    ? userCeiling.spaces
+    : null
 
-  const clampCaps = (caps) => {
+  const clampCaps = (caps, spaceRule = null) => {
+    const spaceAllowed = Array.isArray(spaceRule?.actions) ? new Set(spaceRule.actions) : null
     const next = emptyCaps()
     for (const a of MATRIX_ACTIONS) {
-      if (caps?.[a] && allowedActions.has(a)) next[a] = true
+      if (caps?.[a] && allowedActions.has(a) && (!spaceAllowed || spaceAllowed.has(a))) {
+        next[a] = true
+      }
     }
-    next.allow_raw_sources = Boolean(next.read && caps?.allow_raw_sources)
+    const rawAllowed = spaceRule ? Boolean(spaceRule.allow_raw_sources) : true
+    next.allow_raw_sources = Boolean(next.read && caps?.allow_raw_sources && rawAllowed)
     return next
   }
 
   if (matrix.mode === 'all') {
     const clampedAll = clampCaps(matrix.allCaps || emptyCaps())
-    if (allowedGraphs && graphs.length > 0) {
+    if (allowedGraphs && graphs.length > 0 && !userCeiling.preserveAllMode) {
       const nextGraphs = {}
       const nextSpaces = {}
       for (const g of graphs) {
         const gid = canonicalGraphId(g)
         if (!gid || g.restricted || !allowedGraphs.has(gid)) continue
         if (actionListFromCaps(clampedAll).length === 0) continue
-        nextGraphs[gid] = { ...clampedAll }
-        const sList = spacesByGraph[gid] || []
-        if (sList.length > 0) {
-          nextSpaces[gid] = {}
-          for (const s of sList) nextSpaces[gid][s.scope_id] = { ...clampedAll }
+        if (allowedSpaces) {
+          const allowedForG = allowedSpaces[gid] || {}
+          const sMap = {}
+          for (const [sid, rule] of Object.entries(allowedForG)) {
+            const sc = clampCaps(clampedAll, rule)
+            if (actionListFromCaps(sc).length > 0) sMap[sid] = sc
+          }
+          if (Object.keys(sMap).length > 0) {
+            nextSpaces[gid] = sMap
+            const union = recomputeGraphFromSpaces(
+              sMap,
+              Object.keys(sMap).map((scope_id) => ({ scope_id })),
+            )
+            if (actionListFromCaps(union).length > 0) nextGraphs[gid] = union
+          }
+        } else {
+          nextGraphs[gid] = { ...clampedAll }
+          const sList = spacesByGraph[gid] || []
+          if (sList.length > 0) {
+            nextSpaces[gid] = {}
+            for (const s of sList) nextSpaces[gid][s.scope_id] = { ...clampedAll }
+          }
         }
       }
       return { mode: 'selected', allCaps: clampedAll, graphs: nextGraphs, spaces: nextSpaces }
@@ -497,10 +521,12 @@ export function clampMatrixToCeiling(matrix, userCeiling, graphs = [], spacesByG
     if (allowedGraphs && !allowedGraphs.has(gid)) continue
     const sList = spacesByGraph[gid] || []
     const srcSpaces = matrix.spaces?.[gid]
+    const allowedForG = allowedSpaces ? (allowedSpaces[gid] || {}) : null
     if (srcSpaces && typeof srcSpaces === 'object') {
       const clampedSpaceMap = {}
       for (const [sid, sc] of Object.entries(srcSpaces)) {
-        const c = clampCaps(sc)
+        if (allowedForG && !Object.prototype.hasOwnProperty.call(allowedForG, sid)) continue
+        const c = clampCaps(sc, allowedForG ? allowedForG[sid] : null)
         if (actionListFromCaps(c).length > 0) clampedSpaceMap[sid] = c
       }
       if (Object.keys(clampedSpaceMap).length > 0) {
@@ -509,6 +535,20 @@ export function clampMatrixToCeiling(matrix, userCeiling, graphs = [], spacesByG
           ? sList
           : Object.keys(clampedSpaceMap).map((scope_id) => ({ scope_id }))
         const union = recomputeGraphFromSpaces(clampedSpaceMap, listForRecompute)
+        if (actionListFromCaps(union).length > 0) nextGraphs[gid] = union
+      }
+    } else if (allowedForG) {
+      const clampedSpaceMap = {}
+      for (const [sid, rule] of Object.entries(allowedForG)) {
+        const c = clampCaps(gc, rule)
+        if (actionListFromCaps(c).length > 0) clampedSpaceMap[sid] = c
+      }
+      if (Object.keys(clampedSpaceMap).length > 0) {
+        nextSpaces[gid] = clampedSpaceMap
+        const union = recomputeGraphFromSpaces(
+          clampedSpaceMap,
+          Object.keys(clampedSpaceMap).map((scope_id) => ({ scope_id })),
+        )
         if (actionListFromCaps(union).length > 0) nextGraphs[gid] = union
       }
     } else {
@@ -572,8 +612,12 @@ export function agentPatchFromMatrix(matrix, { includeSpaces = false, spacesByGr
   }
   const capabilities = MATRIX_ACTIONS.filter((a) => unionSet.has(a))
   const graph_scope = { mode: 'selected', graphs: graphsOut }
-  if (includeSpaces && Object.keys(spacesOut).length === Object.keys(graphsOut).length) {
-    graph_scope.spaces = spacesOut
+  if (includeSpaces) {
+    if (Object.keys(graphsOut).length === 0) {
+      graph_scope.spaces = {}
+    } else if (Object.keys(spacesOut).length === Object.keys(graphsOut).length) {
+      graph_scope.spaces = spacesOut
+    }
   }
   return { capabilities, graph_scope }
 }
@@ -583,16 +627,22 @@ export const MAX_API_KEY_READ_GRAPHS = 50
 /**
  * Clamp a Connected Agent Matrix to the user's live ceiling and materialize
  * `mode: 'all'` into `selected` when Space enforcement (`includeSpaces`) is
- * active, matching the exact payload shape that `PATCH /v1/me/agents/{id}`
- * receives.
+ * active AND `preserveAllMode` is false, matching the exact payload shape that
+ * `PATCH /v1/me/agents/{id}` receives.
  */
 export function prepareConnectedAgentMatrix(
   matrix,
-  { ceiling = null, graphs = [], spacesByGraph = {}, includeSpaces = false } = {},
+  { ceiling = null, graphs = [], spacesByGraph = {}, includeSpaces = false, preserveAllMode = false } = {},
 ) {
-  let effective = clampMatrixToCeiling(matrix, ceiling, graphs, spacesByGraph)
-  if (includeSpaces && effective?.mode === 'all' && Array.isArray(graphs) && graphs.length > 0) {
+  const effectiveCeiling = ceiling && preserveAllMode
+    ? { ...ceiling, preserveAllMode: true }
+    : ceiling
+  let effective = clampMatrixToCeiling(matrix, effectiveCeiling, graphs, spacesByGraph)
+  if (includeSpaces && !preserveAllMode && effective?.mode === 'all' && Array.isArray(graphs) && graphs.length > 0) {
     effective = materializeSelectedMode(effective, graphs, spacesByGraph)
+    if (effectiveCeiling) {
+      effective = clampMatrixToCeiling(effective, effectiveCeiling, graphs, spacesByGraph)
+    }
   }
   return effective
 }
@@ -600,8 +650,8 @@ export function prepareConnectedAgentMatrix(
 /**
  * Validate whether a Matrix configuration can be safely represented by
  * `PATCH /v1/me/agents/{agent_id}` without silently discarding an unrepresentable
- * literal `default` graph (lacking a canonical `stable_id`) — either directly in
- * `selected` mode or after Space-scoped materialization of `mode: 'all'`.
+ * literal `default` graph (lacking a canonical `stable_id`) or omitting required
+ * `graph_scope.spaces` mappings in a Space-enforced Organization.
  */
 export function validateConnectedAgentMatrix(matrix, options = {}) {
   if (!matrix) {
@@ -616,7 +666,20 @@ export function validateConnectedAgentMatrix(matrix, options = {}) {
       }
     }
   }
+  const preserveAllMode = Boolean(options?.preserveAllMode)
   if (options && (options.includeSpaces || options.ceiling || (Array.isArray(options.graphs) && options.graphs.length > 0))) {
+    const rawGraphs = Array.isArray(options.graphs) ? options.graphs : []
+    const rawSpacesByGraph = options.spacesByGraph || {}
+    if (options.includeSpaces && !preserveAllMode && matrix.mode === 'all' && rawGraphs.length > 0) {
+      const materialized = materializeSelectedMode(matrix, rawGraphs, rawSpacesByGraph)
+      const matDefCaps = materialized.graphs?.default
+      if (matDefCaps && actionListFromCaps(matDefCaps).length > 0) {
+        return {
+          ok: false,
+          error: 'The Default graph cannot be targeted individually without a stable graph ID when Space permissions are active. Switch to "Selected graphs" and deselect Default before saving.',
+        }
+      }
+    }
     const effective = prepareConnectedAgentMatrix(matrix, options)
     if (effective?.mode === 'selected') {
       const effDefCaps = effective.graphs?.default
@@ -624,6 +687,26 @@ export function validateConnectedAgentMatrix(matrix, options = {}) {
         return {
           ok: false,
           error: 'The Default graph cannot be targeted individually without a stable graph ID when Space permissions are active. Switch to "Selected graphs" and deselect Default before saving.',
+        }
+      }
+      if (options.includeSpaces && !preserveAllMode) {
+        const selectedGids = Object.entries(matrix.mode === 'selected' ? (matrix.graphs || {}) : (effective.graphs || {}))
+          .filter(([gid, gc]) => gid && gid !== 'default' && actionListFromCaps(gc).length > 0)
+          .map(([gid]) => gid)
+        for (const gid of selectedGids) {
+          const effSpacesForG = effective.spaces?.[gid]
+          const hasExplicitSpace = Boolean(
+            effSpacesForG
+            && typeof effSpacesForG === 'object'
+            && Object.values(effSpacesForG).some((sc) => actionListFromCaps(sc).length > 0),
+          )
+          const hasFallbackSpace = !effSpacesForG && Array.isArray(rawSpacesByGraph[gid]) && rawSpacesByGraph[gid].length > 0
+          if (!hasExplicitSpace && !hasFallbackSpace) {
+            return {
+              ok: false,
+              error: 'Select at least one accessible Space for each selected graph before saving.',
+            }
+          }
         }
       }
     }

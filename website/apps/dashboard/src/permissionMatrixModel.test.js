@@ -359,6 +359,62 @@ test('#17585 review P0/P1/P2: apiKeyPayloadFromMatrix fails closed on empty/mult
     graphs: {},
     spaces: {},
   }).ok, true)
+
+  // Round 20 P1-1 & P1-2:
+  // (a) Preserving All graphs (`preserveAllMode: true`) keeps All graphs without materializing.
+  assert.equal(validateConnectedAgentMatrix({
+    mode: 'all',
+    allCaps: { ...emptyCaps(), read: true },
+    graphs: {},
+    spaces: {},
+  }, {
+    includeSpaces: true,
+    preserveAllMode: true,
+    graphs: graphsWithLiteralDefault,
+    spacesByGraph: {
+      g_bbbbbbbbbbbbbbbb: [{ scope_id: 'core', name: 'Core', preset: 'team_scoped' }],
+    },
+  }).ok, true)
+
+  // (b) Space-enforced selected-mode matrix MUST fail closed when a selected graph has zero
+  // accessible Spaces instead of silently omitting `graph_scope.spaces`.
+  assert.equal(validateConnectedAgentMatrix({
+    mode: 'selected',
+    allCaps: emptyCaps(),
+    graphs: { g_bbbbbbbbbbbbbbbb: { ...emptyCaps(), read: true } },
+    spaces: {},
+  }, {
+    includeSpaces: true,
+    graphs: [{ graph_id: 'g_bbbbbbbbbbbbbbbb', name: 'Research', kind: 'custom' }],
+    spacesByGraph: {},
+  }).ok, false)
+
+  // (c) clampMatrixToCeiling respects per-Space ceiling (`userCeiling.spaces`), dropping
+  // unauthorized catalog Spaces and clamping per-Space actions/raw access.
+  const clampedSpaces = clampMatrixToCeiling({
+    mode: 'selected',
+    allCaps: emptyCaps(),
+    graphs: { g_prod: { ...emptyCaps(), read: true, write: true } },
+    spaces: {
+      g_prod: {
+        core: { ...emptyCaps(), read: true, write: true, allow_raw_sources: true },
+        other: { ...emptyCaps(), read: true, write: true },
+      },
+    },
+  }, {
+    actions: ['read', 'write', 'delete', 'share_internal', 'share_external'],
+    graphIds: ['g_prod'],
+    spaces: {
+      g_prod: {
+        core: { name: 'Core', actions: ['read'], allow_raw_sources: false },
+      },
+    },
+  }, GRAPHS, SPACES)
+  assert.deepEqual(Object.keys(clampedSpaces.spaces.g_prod), ['core'])
+  assert.equal(clampedSpaces.spaces.g_prod.core.read, true)
+  assert.equal(clampedSpaces.spaces.g_prod.core.write, false)
+  assert.equal(clampedSpaces.spaces.g_prod.core.allow_raw_sources, false)
+  assert.equal(clampedSpaces.graphs.g_prod.write, false)
 })
 
 test('#17585 review P1/P2: clampMatrixToCeiling strips ceiling-exceeding caps, spaces serialize completely, and selected->all with empty graphs classifies as widening', () => {

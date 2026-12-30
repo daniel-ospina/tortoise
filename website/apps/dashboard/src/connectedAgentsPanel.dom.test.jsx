@@ -194,7 +194,7 @@ test('#17585 review P1: Team/Enterprise Space-enforced org loads spaces in edito
   })
 })
 
-test('#17585 review R2 P1-1: mode=all agent materializes selected+spaces when Space-enforced and omits graph_scope when non-admin narrows capabilities only', async () => {
+test('#17585 review R2/R20 P1-1: capability-only narrowing on mode=all omits graph_scope and preserves mode=all across admin and member views', async () => {
   const allAgent = {
     agent_id: 'ag_all_oauth',
     kind: 'oauth',
@@ -207,7 +207,8 @@ test('#17585 review R2 P1-1: mode=all agent materializes selected+spaces when Sp
     last_used_at: '2026-12-29T10:00:00Z',
   }
 
-  // Case 1: Space-enforced org with currentOrgSpaces -> materializes mode=all into selected + spaces
+  // Case 1: Space-enforced org with catalog spaces -> capability-only narrowing on mode=all
+  // omits graph_scope (preserving mode=all without expanding into unauthorized catalog spaces).
   const apiEnforced = vi.fn(async (path, opts = {}) => {
     if (path === '/v1/me/agents' && !opts.method) return { agents: [allAgent] }
     if (opts.method === 'PATCH') return { agent: { ...allAgent, ...JSON.parse(opts.body) } }
@@ -234,14 +235,8 @@ test('#17585 review R2 P1-1: mode=all agent materializes selected+spaces when Sp
     )
   })
   const patch1 = JSON.parse(apiEnforced.mock.calls.find(([p, o]) => o?.method === 'PATCH')[1].body)
-  expect(patch1).toEqual({
-    capabilities: ['read'],
-    graph_scope: {
-      mode: 'selected',
-      graphs: { g_eng: ['read'] },
-      spaces: { g_eng: { core: { actions: ['read'], allow_raw_sources: false } } },
-    },
-  })
+  expect(patch1).toEqual({ capabilities: ['read'] })
+  expect('graph_scope' in patch1).toBe(false)
   cleanup()
 
   // Case 2: Non-admin member without local space metadata narrowing capabilities on mode=all

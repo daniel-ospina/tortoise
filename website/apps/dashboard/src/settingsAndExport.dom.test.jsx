@@ -2323,9 +2323,85 @@ test('#17585 Round 18 P1-2 & P2-1: ConnectedAgentsPanel blocks saving literal De
   expect(memberPosts).toEqual([])
 })
 
-test('Round 19 P1-2 & P2-3: Space-enabled All-graphs blocks unrepresentable Default AND delayed members preserve group draft', async () => {
-  // P1-2: Team OAuth agent with All graphs + Read/Write + active Core space + literal Default (no stable_id) + Research:
-  // unchecking All graphs — Write must NOT silently drop Default from the PATCH!
+test('Round 19 P1-2 & Round 20 P1-1/P1-2: ConnectedAgentsPanel capability-only All-graphs, unrepresentable Default, and Member Space restoration', async () => {
+  // Round 20 P1-1: Admin in Space-enforced org with catalog [Core, Other] who only has access
+  // to Core unchecking All graphs — Write MUST omit `graph_scope` (preserving mode='all' and
+  // never expanding into unauthorized Other or dropping literal Default).
+  const capOnlyPatches = []
+  const { unmount: unmountCapOnly } = render(
+    <ConnectedAgentsPanel
+      api={async (path, opts) => {
+        if (path === '/v1/me/agents') {
+          return {
+            agents: [
+              {
+                agent_id: 'ca_team_all',
+                kind: 'oauth',
+                label: 'Team All Agent',
+                org_id: 'org_team',
+                org_name: 'Acme Team',
+                status: 'active',
+                capabilities: ['read', 'write'],
+                graph_scope: { mode: 'all', graphs: {} },
+                space_enforcement_enabled: true,
+                allowed_spaces: {
+                  g_bbbbbbbbbbbbbbbb: {
+                    core: { name: 'Core', actions: ['read', 'write'], allow_raw_sources: false },
+                  },
+                },
+              },
+            ],
+          }
+        }
+        if (path === '/v1/me/agents/ca_team_all' && opts?.method === 'PATCH') {
+          const body = JSON.parse(opts.body)
+          capOnlyPatches.push(body)
+          return {
+            agent: {
+              agent_id: 'ca_team_all',
+              kind: 'oauth',
+              label: 'Team All Agent',
+              org_id: 'org_team',
+              status: 'active',
+              capabilities: body.capabilities,
+              graph_scope: { mode: 'all', graphs: {} },
+              space_enforcement_enabled: true,
+              allowed_spaces: {
+                g_bbbbbbbbbbbbbbbb: {
+                  core: { name: 'Core', actions: ['read', 'write'], allow_raw_sources: false },
+                },
+              },
+            },
+          }
+        }
+        return {}
+      }}
+      teams={[{ org_id: 'org_team', name: 'Acme Team', role: 'admin', tier: 'team' }]}
+      currentOrgId="org_team"
+      currentOrgGraphs={[
+        { graph_id: 'default', name: 'Default', kind: 'default' },
+        { graph_id: 'g_bbbbbbbbbbbbbbbb', name: 'Research', kind: 'custom' },
+      ]}
+      currentOrgSpaces={[
+        { scope_id: 'core', name: 'Core', preset: 'team_scoped' },
+        { scope_id: 'other', name: 'Other', preset: 'team_scoped' },
+      ]}
+    />,
+  )
+
+  await screen.findByText('Team All Agent')
+  fireEvent.click(screen.getByRole('button', { name: 'Edit permissions' }))
+  fireEvent.click(await screen.findByLabelText('All graphs — Write'))
+  const capOnlySave = screen.getByRole('button', { name: 'Save permissions' })
+  expect(capOnlySave.disabled).toBe(false)
+  fireEvent.click(capOnlySave)
+  await waitFor(() => expect(capOnlyPatches.length).toBe(1))
+  expect(capOnlyPatches[0]).toEqual({ capabilities: ['read'] })
+  expect('graph_scope' in capOnlyPatches[0]).toBe(false)
+  unmountCapOnly()
+
+  // Round 19 P1-2: Switching a selected-mode agent TO All graphs when Space enforcement is
+  // active MUST still block unrepresentable literal Default (no stable_id).
   const patchCallsBlocked = []
   const { unmount: unmountBlocked } = render(
     <ConnectedAgentsPanel
@@ -2340,8 +2416,12 @@ test('Round 19 P1-2 & P2-3: Space-enabled All-graphs blocks unrepresentable Defa
                 org_id: 'org_team',
                 org_name: 'Acme Team',
                 status: 'active',
-                capabilities: ['read', 'write'],
-                graph_scope: { mode: 'all', graphs: {} },
+                capabilities: ['read'],
+                graph_scope: {
+                  mode: 'selected',
+                  graphs: { g_bbbbbbbbbbbbbbbb: ['read'] },
+                  spaces: { g_bbbbbbbbbbbbbbbb: { core: { actions: ['read'], allow_raw_sources: false } } },
+                },
               },
             ],
           }
@@ -2364,7 +2444,7 @@ test('Round 19 P1-2 & P2-3: Space-enabled All-graphs blocks unrepresentable Defa
 
   await screen.findByText('Team OAuth Agent')
   fireEvent.click(screen.getByRole('button', { name: 'Edit permissions' }))
-  fireEvent.click(await screen.findByLabelText('All graphs — Write'))
+  fireEvent.click(await screen.findByLabelText('All graphs'))
   expect(await screen.findByText(/Default graph cannot be targeted individually/i)).toBeTruthy()
   const blockedSave = screen.getByRole('button', { name: 'Save permissions' })
   expect(blockedSave.disabled).toBe(true)
@@ -2372,57 +2452,118 @@ test('Round 19 P1-2 & P2-3: Space-enabled All-graphs blocks unrepresentable Defa
   expect(patchCallsBlocked).toEqual([])
   unmountBlocked()
 
-  // With stable_id on Default, saving preserves BOTH Default and Research!
-  const patchCallsStable = []
-  const { unmount: unmountStable } = render(
+  // Round 20 P1-2: Non-admin Member in a Space-enforced Team org (ZERO admin `currentOrgSpaces`
+  // prop!) restoring access on an agent whose last Space was cleared (`graphs: {}, spaces: {}`)
+  // receives authorized Spaces from `agent.allowed_spaces`, submits explicit `graph_scope.spaces`,
+  // and fails closed if `allowed_spaces` is empty.
+  const memberRestorePatches = []
+  const { unmount: unmountMemberRestore } = render(
     <ConnectedAgentsPanel
       api={async (path, opts) => {
         if (path === '/v1/me/agents') {
           return {
             agents: [
               {
-                agent_id: 'ca_team_stable',
+                agent_id: 'ca_member_cleared',
                 kind: 'oauth',
-                label: 'Team Stable Agent',
+                label: 'Member Cleared Agent',
                 org_id: 'org_team',
                 org_name: 'Acme Team',
                 status: 'active',
-                capabilities: ['read', 'write'],
-                graph_scope: { mode: 'all', graphs: {} },
+                capabilities: [],
+                graph_scope: { mode: 'selected', graphs: {}, spaces: {} },
+                space_enforcement_enabled: true,
+                allowed_graph_ids: ['g_bbbbbbbbbbbbbbbb'],
+                allowed_spaces: {
+                  g_bbbbbbbbbbbbbbbb: {
+                    core: { name: 'Core', actions: ['read'], allow_raw_sources: false },
+                  },
+                },
               },
             ],
           }
         }
-        if (path === '/v1/me/agents/ca_team_stable' && opts?.method === 'PATCH') {
-          patchCallsStable.push(JSON.parse(opts.body))
-          return { agent: { agent_id: 'ca_team_stable', kind: 'oauth', label: 'Team Stable Agent', org_id: 'org_team', status: 'active', ...JSON.parse(opts.body) } }
+        if (path === '/v1/me/agents/ca_member_cleared' && opts?.method === 'PATCH') {
+          const body = JSON.parse(opts.body)
+          memberRestorePatches.push(body)
+          return { agent: { agent_id: 'ca_member_cleared', kind: 'oauth', label: 'Member Cleared Agent', org_id: 'org_team', status: 'active', ...body } }
         }
         return {}
       }}
-      teams={[{ org_id: 'org_team', name: 'Acme Team', role: 'owner', tier: 'team' }]}
+      teams={[{ org_id: 'org_team', name: 'Acme Team', role: 'member', tier: 'team' }]}
       currentOrgId="org_team"
-      currentOrgGraphs={[
-        { graph_id: 'default', stable_id: 'g_def_stable_123456', name: 'Default', kind: 'default' },
-        { graph_id: 'g_bbbbbbbbbbbbbbbb', name: 'Research', kind: 'custom' },
-      ]}
-      currentOrgSpaces={[{ scope_id: 'core', name: 'Core', preset: 'team_scoped' }]}
+      currentOrgGraphs={[{ graph_id: 'g_bbbbbbbbbbbbbbbb', name: 'Research', kind: 'custom' }]}
+      currentOrgSpaces={[]}
     />,
   )
 
-  await screen.findByText('Team Stable Agent')
+  await screen.findByText('Member Cleared Agent')
   fireEvent.click(screen.getByRole('button', { name: 'Edit permissions' }))
-  fireEvent.click(await screen.findByLabelText('All graphs — Write'))
-  const stableSave = screen.getByRole('button', { name: 'Save permissions' })
-  expect(stableSave.disabled).toBe(false)
-  fireEvent.click(stableSave)
-  await waitFor(() => expect(patchCallsStable.length).toBe(1))
-  expect(Object.keys(patchCallsStable[0].graph_scope.graphs).sort()).toEqual([
-    'g_bbbbbbbbbbbbbbbb',
-    'g_def_stable_123456',
-  ])
-  unmountStable()
+  fireEvent.click(await screen.findByLabelText('Research — Read'))
+  fireEvent.click(screen.getByRole('button', { name: 'Save permissions' }))
+  fireEvent.click(await screen.findByRole('button', { name: 'Confirm & widen' }))
+  await waitFor(() => expect(memberRestorePatches.length).toBe(1))
+  expect(memberRestorePatches[0]).toEqual({
+    capabilities: ['read'],
+    graph_scope: {
+      mode: 'selected',
+      graphs: { g_bbbbbbbbbbbbbbbb: ['read'] },
+      spaces: {
+        g_bbbbbbbbbbbbbbbb: {
+          core: { actions: ['read'], allow_raw_sources: false },
+        },
+      },
+    },
+  })
+  unmountMemberRestore()
 
-  // P2-3: Delayed members prop arriving in PeopleGroupsMatrixPanel must NOT wipe unsaved group draft!
+  // Member with Space enforcement ON and zero accessible Spaces on Research MUST fail closed
+  // rather than omitting `graph_scope.spaces`.
+  const blockedIncompletePatches = []
+  const { unmount: unmountIncomplete } = render(
+    <ConnectedAgentsPanel
+      api={async (path, opts) => {
+        if (path === '/v1/me/agents') {
+          return {
+            agents: [
+              {
+                agent_id: 'ca_member_nospace',
+                kind: 'oauth',
+                label: 'Member No Space Agent',
+                org_id: 'org_team',
+                org_name: 'Acme Team',
+                status: 'active',
+                capabilities: [],
+                graph_scope: { mode: 'selected', graphs: {}, spaces: {} },
+                space_enforcement_enabled: true,
+                allowed_spaces: {},
+              },
+            ],
+          }
+        }
+        if (path === '/v1/me/agents/ca_member_nospace' && opts?.method === 'PATCH') {
+          blockedIncompletePatches.push(JSON.parse(opts.body))
+          return {}
+        }
+        return {}
+      }}
+      teams={[{ org_id: 'org_team', name: 'Acme Team', role: 'member', tier: 'team' }]}
+      currentOrgId="org_team"
+      currentOrgGraphs={[{ graph_id: 'g_bbbbbbbbbbbbbbbb', name: 'Research', kind: 'custom' }]}
+      currentOrgSpaces={[]}
+    />,
+  )
+
+  await screen.findByText('Member No Space Agent')
+  fireEvent.click(screen.getByRole('button', { name: 'Edit permissions' }))
+  fireEvent.click(await screen.findByLabelText('Research — Read'))
+  expect(await screen.findByText(/Select at least one accessible Space/i)).toBeTruthy()
+  expect(screen.getByRole('button', { name: 'Save permissions' }).disabled).toBe(true)
+  expect(blockedIncompletePatches).toEqual([])
+  unmountIncomplete()
+})
+
+test('Round 19 P2-3: PeopleGroupsMatrixPanel delayed members prop preserves unsaved group draft', async () => {
   const graphsProp = [{ graph_id: 'g_res', name: 'Research' }]
   const spacesProp = [{ scope_id: 'core', name: 'Core' }]
   const permReq = async (path) => {
@@ -2461,4 +2602,22 @@ test('Round 19 P1-2 & P2-3: Space-enabled All-graphs blocks unrepresentable Defa
   )
 
   expect(screen.getByLabelText('Research — Read').checked).toBe(true)
+})
+
+test('Round 20 P2: Graphs & Access + Create key shortcut opens a valid Read+Write+Delete modal', async () => {
+  const { fetchMock } = makeFullAppFetch()
+  vi.stubGlobal('fetch', fetchMock)
+  window.history.replaceState({}, '', '/#/access/graphs')
+  render(<App />)
+
+  const researchCreateBtn = await screen.findByRole('button', { name: 'Create key for graph Research' })
+  fireEvent.click(researchCreateBtn)
+
+  const dialog = await screen.findByRole('dialog', { name: 'Create API key' })
+  expect(within(dialog).getByLabelText('Research — Read').checked).toBe(true)
+  expect(within(dialog).getByLabelText('Research — Write').checked).toBe(true)
+  expect(within(dialog).getByLabelText('Research — Delete').checked).toBe(true)
+  expect(within(dialog).queryByText(/API keys bundle content Delete with Write/i)).toBeNull()
+  const submitBtn = within(dialog).getByRole('button', { name: /^Create key$/i })
+  expect(submitBtn.disabled).toBe(false)
 })

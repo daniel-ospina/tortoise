@@ -1554,6 +1554,48 @@ def _api_key_agent_entries(
     return out
 
 
+def _serialize_allowed_spaces(spaces: dict | None) -> dict | None:
+    """Serialize live user Space grants for `/v1/me/agents` (non-restricted only)."""
+    if spaces is None:
+        return None
+    out: dict[str, dict[str, dict]] = {}
+    for gid, s_map in spaces.items():
+        if not isinstance(gid, str) or not gid or not isinstance(s_map, Mapping):
+            continue
+        allowed_for_gid: dict[str, dict] = {}
+        for sid, row in s_map.items():
+            if not isinstance(sid, str) or not sid or not isinstance(row, Mapping):
+                continue
+            if row.get("restricted"):
+                continue
+            acts = [a for a in ACTIONS if a in (row.get("actions") or ())]
+            if not acts:
+                continue
+            allowed_for_gid[sid] = {
+                "name": row.get("name") or sid,
+                "actions": acts,
+                "allow_raw_sources": bool("read" in acts and row.get("allow_raw_sources")),
+            }
+        if allowed_for_gid:
+            out[gid] = allowed_for_gid
+    return out
+
+
+def attach_user_ceiling_fields(entry: dict, caps_info: dict | None) -> dict:
+    """Attach the owning human's live Space/graph ceiling metadata to an agent view."""
+    if caps_info is None:
+        entry["space_enforcement_enabled"] = False
+        entry["allowed_spaces"] = None
+        entry["allowed_graph_ids"] = []
+        return entry
+    spaces = caps_info.get("spaces")
+    entry["space_enforcement_enabled"] = spaces is not None
+    entry["allowed_spaces"] = _serialize_allowed_spaces(spaces)
+    gids = caps_info.get("graph_ids")
+    entry["allowed_graph_ids"] = sorted(gids) if gids is not None else None
+    return entry
+
+
 def list_connected_agents(cp, user_id: str, *, include_inactive: bool = False) -> list[dict]:
     """The authenticated user's connected agents (OAuth grants + personal keys)."""
     if not isinstance(user_id, str) or not user_id:
@@ -1566,6 +1608,14 @@ def list_connected_agents(cp, user_id: str, *, include_inactive: bool = False) -
               + _api_key_agent_entries(cp, user_id, now,
                                        include_inactive=include_inactive,
                                        org_cache=org_cache))
+    caps_cache: dict[str, dict | None] = {}
+    for entry in agents:
+        oid = entry.get("org_id")
+        if not oid:
+            continue
+        if oid not in caps_cache:
+            caps_cache[oid] = user_capabilities(cp, user_id, oid)
+        attach_user_ceiling_fields(entry, caps_cache[oid])
     agents.sort(key=lambda a: (a["org_id"], a["kind"], a["agent_id"]))
     return agents
 
