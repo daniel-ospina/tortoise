@@ -5961,6 +5961,7 @@ def _entity_graph_snapshot(g):
 @pytest.mark.parametrize(
     "fields",
     [
+        {"type": "subject", "name": 123, "credibility": 0.9},
         {"type": "object", "intent": 2**65},
         {"type": "subject", "intent": 2**65},
         {"type": "event", "eventKind": 2**65},
@@ -6084,5 +6085,143 @@ def test_event_about_values_refused_before_direct_write(sdk_factory):
             with pytest.raises(ValueError, match=f"{rel} must be a str"):
                 sdk.create_entity("event", "Next", eventKind="sessionCaptured", **{rel: value})
         assert sdk._get_proj().g.query("MATCH (e:Event) RETURN count(e)").result_set == [[0]]
+    finally:
+        sdk.close()
+
+
+def _hammer_prefix(g):
+    _seed_canonical_holder(g, "idless", "Tooling", None, ["hammer"], "Object")
+    return [{"type": "object", "name": "hammer", "canonical_name": "other name"}]
+
+
+@pytest.mark.parametrize("collision", [{"aliases": ["ann"]}, {"canonical_name": "ann"}])
+@pytest.mark.parametrize("prefix", [False, True])
+def test_role_collision_keeps_resolved_holder(sdk_factory, collision, prefix):
+    sdk = sdk_factory()
+    try:
+        g = sdk._get_proj().g
+        entities = _hammer_prefix(g) if prefix else []
+        entities.extend(
+            [
+                {"type": "subject", "name": "Ann", "subjectKind": "naturalPerson"},
+                {
+                    "type": "subject",
+                    "name": "Chair",
+                    "subjectKind": "role",
+                    "roleHolder": "Ann",
+                    **collision,
+                },
+            ]
+        )
+        sdk._ingest({"entities": entities})
+        assert g.query("MATCH (s:Subject) RETURN s.name ORDER BY s.name").result_set == [
+            ["Ann"],
+            ["Chair"],
+        ]
+        assert g.query(
+            "MATCH (s:Subject)-[:holdsRole]->(r:Subject) RETURN s.name, r.name"
+        ).result_set == [["Ann", "Chair"]]
+    finally:
+        sdk.close()
+
+
+@pytest.mark.parametrize("label", ["Subject", "Object"])
+@pytest.mark.parametrize("origin", ["registered", "idless", "bundle", "single"])
+def test_goal_remention_refuses_before_mutation(sdk_factory, label, origin):
+    from tortoise.exceptions import BundleValidationError
+
+    sdk = sdk_factory()
+    try:
+        g = sdk._get_proj().g
+        entities = [] if origin == "single" else _hammer_prefix(g)
+        target = {"type": label.lower(), "name": "Finish"}
+        if origin == "bundle":
+            entities.append(target)
+        else:
+            _seed_canonical_holder(g, origin, "Finish", "finish", [], label)
+        ending = dict(target, status="archived", goalState="abandoned")
+        before = _entity_graph_snapshot(g)
+        for _ in range(2):
+            with pytest.raises(BundleValidationError) as exc:
+                sdk._ingest({"entities": [*entities, ending]})
+            assert any(
+                v["index"] == len(entities) and "RE-MENTION" in v["message"]
+                for v in exc.value.violations
+            )
+            assert _entity_graph_snapshot(g) == before
+        sdk._ingest({"entities": [*entities, target]})
+        assert g.query(f"MATCH (n:{label} {{name:'Finish'}}) RETURN n.id").result_set[0][0]
+    finally:
+        sdk.close()
+
+
+@pytest.mark.parametrize("layer", ["subject", "object"])
+def test_goal_remention_already_ended(sdk_factory, layer):
+    sdk = sdk_factory()
+    try:
+        g = sdk._get_proj().g
+        # An outdated survivor can still be reached through a live merged carrier.
+        g.query(
+            f"CREATE (:{layer.title()} {{name:'Finish', id:'old', resolved_from:'ended'}}), "
+            f"(:{layer.title()} {{name:'Finished', id:'ended', status:'outdated'}})"
+        )
+        ending = {"type": layer, "name": "Finish", "status": "archived", "goalState": "abandoned"}
+        sdk._ingest({"entities": [ending]})
+        assert g.query(
+            f"MATCH (n:{layer.title()}) RETURN n.id, n.status, n.goalState ORDER BY n.id"
+        ).result_set == [["ended", "outdated", "abandoned"], ["old", None, None]]
+    finally:
+        sdk.close()
+
+
+@pytest.mark.parametrize("stored", [False, True])
+def test_ordered_guard_abstains_on_alias_ambiguity(sdk_factory, stored):
+    sdk = sdk_factory()
+    try:
+        objects = [
+            {"type": "object", "name": name, "aliases": ["issue daniel ospina tortoise#12060"]}
+            for name in ("Alpha", "Beta")
+        ]
+        if stored:
+            sdk._ingest({"entities": [objects.pop(0)]})
+        issue = "issue:daniel-ospina/tortoise#12060"
+        sdk._ingest({"entities": [*objects, {"type": "subject", "name": issue}]})
+        g = sdk._get_proj().g
+        assert g.query("MATCH (o:Object) RETURN o.name ORDER BY o.name").result_set == [
+            ["Alpha"],
+            ["Beta"],
+        ]
+        assert g.query("MATCH (s:Subject) RETURN s.name").result_set == [[issue]]
+    finally:
+        sdk.close()
+
+
+def test_goal_remention_concurrent_adoption_refuses_before_write(sdk_factory, monkeypatch):
+    from tortoise.exceptions import BundleValidationError
+
+    sdk = sdk_factory()
+    try:
+        g = sdk._get_proj().g
+        entities = _hammer_prefix(g)
+        _seed_canonical_holder(g, "idless", "Finish", "finish", [], "Object")
+        entities.append(
+            {"type": "object", "name": "Finish", "status": "archived", "goalState": "abandoned"}
+        )
+        check = sdk._check_entity_writer_preflight
+
+        def adopt_then_check(*args):
+            g.query("MATCH (o:Object {name:'Finish'}) SET o.id='other-writer'")
+            return check(*args)
+
+        monkeypatch.setattr(sdk, "_check_entity_writer_preflight", adopt_then_check)
+        with pytest.raises(BundleValidationError) as exc:
+            sdk._ingest({"entities": entities})
+        assert [v["index"] for v in exc.value.violations] == [1]
+        assert g.query(
+            "MATCH (o:Object) RETURN o.name, o.id, o.goalState ORDER BY o.name"
+        ).result_set == [
+            ["Finish", "other-writer", None],
+            ["Tooling", None, None],
+        ]
     finally:
         sdk.close()

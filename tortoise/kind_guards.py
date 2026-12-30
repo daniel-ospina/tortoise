@@ -554,7 +554,7 @@ _PATTERN_CACHE_CAP = 256
 _PATTERN_LOCK = threading.Lock()
 
 
-def _compiled(pattern: str) -> re.Pattern[str] | None:
+def _compiled(pattern: str, *, preview: bool = False) -> re.Pattern[str] | None:
     """Compile (and cache) a guard pattern. ``None`` when it cannot compile.
 
     A malformed pack guard is a BROKEN INSTALL, not a broken write: this returns
@@ -574,6 +574,8 @@ def _compiled(pattern: str) -> re.Pattern[str] | None:
             "guard cannot fire, and no write is affected. Fix the pack manifest.",
             pattern, exc)
         return None
+    if preview:
+        return compiled
     with _PATTERN_LOCK:
         if len(_PATTERN_CACHE) >= _PATTERN_CACHE_CAP:
             _PATTERN_CACHE.clear()
@@ -581,7 +583,7 @@ def _compiled(pattern: str) -> re.Pattern[str] | None:
     return compiled
 
 
-def _matches(confusion: Confusion, name: Any) -> bool:
+def _matches(confusion: Confusion, name: Any, *, preview: bool = False) -> bool:
     if not isinstance(name, str) or not name:
         return False
     if confusion.when not in WHEN_PREDICATES:
@@ -594,7 +596,7 @@ def _matches(confusion: Confusion, name: Any) -> bool:
         # `a+b`), so the guard silently never fired and a validated manifest
         # read as a working rule (round-2 review P2, measured).
         return name.startswith(confusion.pattern)
-    compiled = _compiled(confusion.pattern)
+    compiled = _compiled(confusion.pattern, preview=preview)
     if compiled is None:
         return False
     return bool(compiled.match(name))
@@ -794,7 +796,7 @@ def resolve(name: Any, layer: str, declared_kind: Any = None, *,
     first_skip: GuardDecision | None = None
 
     for confusion in table:
-        if not _matches(confusion, name):
+        if not _matches(confusion, name, preview=_PREVIEW.get()):
             continue
         if _layer not in confusion.from_layers:
             continue

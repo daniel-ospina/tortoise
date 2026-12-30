@@ -8495,12 +8495,19 @@ def _refuse_ending_dropped_by_a_re_mention(proj, id_val: str, props: dict, *,
     — over-detecting is the safe direction here, because the CONTENT rendering
     is the one the durable journal keeps).
     """
+    _check_goal_remention(
+        props, surface, lambda: _stored_goal_ending_view(proj, id_val, label=label)
+    )
+
+
+def _check_goal_remention(props: dict, surface: str, landing_view) -> None:
+    """Only an incoming ending needs the status retained by the creation-only fold."""
     # ⛔ Read it the way the write FILES it, not the way the caller spelled it.
     goal_state = lifecycle_props_by_rendering(props, ("goalState",)).get(
         "goalState")
     if not _is_lifecycle_word(goal_state, GOAL_ENDING_STATES):
         return
-    view = _stored_goal_ending_view(proj, id_val, label=label) or {}
+    view = landing_view() or {}
     if not view:
         # A fresh id writes both fields.
         return
@@ -18518,12 +18525,37 @@ class _EntityPreflight:
 
     def __init__(self) -> None:
         self.index = 0
+        self.pending: dict[int, dict] = {}
         self.prepared: dict[int, _PreparedEntity] = {}
+        self.adopted_rows: dict[tuple[str, str], int] = {}
+        self.creation_status: dict[tuple[str, str], Any] = {}
         self.errors: dict[int, str] = {}
         self.landings: dict[int, tuple[str, str]] = {}
         self.holders: dict[int, set[tuple[str, str]]] = {}
         self.updates: set[int] = set()
         self.subjects: set[tuple[str, str]] = set()
+
+    def goal_view(self, sdk, label: str) -> dict:
+        token = self.landings[self.index]
+        if token[0] == "id":
+            return _stored_goal_ending_view(sdk._get_proj(), token[1], label=label)
+        if token in self.adopted_rows:
+            # Adoption stamps the id only in Phase 2. Read the exact row replay matched.
+            rows = (
+                sdk._get_proj()
+                .g.ro_query(
+                    f"MATCH (n:{label}) WHERE ID(n) = $row AND n.id IS NULL "
+                    "RETURN n.status, n.outdated, n.isClosed",
+                    params={"row": self.adopted_rows[token]},
+                )
+                .result_set
+            )
+            if not rows:
+                # A concurrent adoption invalidates the prediction. Never assume it ended.
+                return {"status": None}
+            status, outdated, closed = rows[0]
+            return {"status": status, "outdated": outdated, "isClosed": closed}
+        return {"status": self.creation_status[token]}
 
     def check_holder(self, sdk, holder: str, name: str) -> None:
         from .entity_identity import (
@@ -50530,7 +50562,8 @@ class TortoiseSDK:
         reused via ContextVar during Phase 2.
         """
         entity_items = bundle.get("entities") or []
-        if not names and _replay_through < 0 and len(entity_items) < 2:
+        replay_entities = len(entity_items) >= 2 or bool(_entity_replay and _entity_replay.pending)
+        if not names and _replay_through < 0 and not replay_entities:
             return {}
 
         from tortoise.dedup_service import (
@@ -51709,7 +51742,7 @@ class TortoiseSDK:
                 out[ref] = node_resolved[token]
 
         # Every declaration can see earlier mints, even beyond the last endpoint.
-        if len(entity_items) >= 2 or any(
+        if replay_entities or any(
             isinstance(item, dict)
             and isinstance(ref := dict(_raw_items(item)).get("ref"), str)
             and ref
@@ -51789,10 +51822,10 @@ class TortoiseSDK:
                 name = props.pop("name", None)
                 if etype not in ("subject", "object") or not isinstance(name, str) or not name:
                     continue
-                prepared = _entity_replay.prepared.get(ent_idx) if _entity_replay else None
-                if prepared is not None:
-                    relayed = prepared.props
-                    ent_label = _ENTITY_LAYER_LABEL.get(prepared.layer)
+                if _entity_replay is not None and ent_idx in _entity_replay.pending:
+                    # Either layer may win once earlier aliases have been replayed.
+                    labels = ("Subject", "Object")
+                    relayed = None
                 else:
                     relayed = {}
                     try:
@@ -51807,40 +51840,31 @@ class TortoiseSDK:
                     else:
                         _ig = None
                     ent_label = _landing_entity_label(etype, props, installed_namespaces=_ig)
-                if ent_label not in ("Object", "Subject"):
-                    continue
+                    if ent_label not in ("Object", "Subject"):
+                        continue
+                    labels = (ent_label,)
                 folded = normalize_entity_name(name)
-                has_explicit_canon = "canonical_name" in relayed
-                write_cn = relayed["canonical_name"] if has_explicit_canon else folded
-                incoming_aliases = relayed.get("aliases")
-                is_terminal_mint = _is_entity_terminal(
-                    relayed.get("status"),
-                    relayed.get("outdated"),
-                    relayed.get("isClosed"),
-                    relayed.get("pipelineSlot"),
-                )
-                sp_set = spellings_by_label.setdefault(ent_label, set())
-                sp_set.add(name)
                 legacy = _pre_17487_fold(name) if folded else None
                 if legacy == folded:
                     legacy = None
-                if folded:
-                    sp_set.add(folded)
-                    folded_by_label.setdefault(ent_label, set()).add(folded)
-                    if legacy:
-                        legacy_by_label.setdefault(ent_label, set()).add(legacy)
+                for label in labels:
+                    sp_set = spellings_by_label.setdefault(label, set())
+                    sp_set.add(name)
+                    if folded:
+                        sp_set.add(folded)
+                        folded_by_label.setdefault(label, set()).add(folded)
+                        if legacy:
+                            legacy_by_label.setdefault(label, set()).add(legacy)
                 parsed_entities.append(
                     {
                         "idx": ent_idx,
                         "ref": ref,
-                        "label": ent_label,
+                        "layer": etype,
+                        "label": labels[0],
                         "name": name,
                         "folded": folded,
                         "legacy": legacy,
-                        "write_cn": write_cn,
-                        "incoming_aliases": incoming_aliases,
-                        "holder": prepared.role_holder if prepared else None,
-                        "is_terminal_mint": is_terminal_mint,
+                        "props": relayed,
                     }
                 )
 
@@ -52187,9 +52211,49 @@ class TortoiseSDK:
                 name = pe["name"]
                 folded = pe["folded"]
                 legacy = pe["legacy"]
-                write_cn = pe["write_cn"]
-                incoming_aliases = pe["incoming_aliases"]
-                is_terminal_mint = pe["is_terminal_mint"]
+                holder = None
+                relayed = pe["props"]
+                if _entity_replay is not None and ent_idx in _entity_replay.pending:
+
+                    def ambiguous_target(label, name=name, folded=folded, legacy=legacy):
+                        _, matches = _lookup_holders(
+                            name,
+                            folded,
+                            legacy,
+                            ent_by_name[label],
+                            ent_by_canon[label],
+                            ent_by_fold_canon[label],
+                            ent_alias_owners[label],
+                        )
+                        return len(matches) > 1
+
+                    try:
+                        prepared = self._bind_create_entity(
+                            True,
+                            ambiguous_target,
+                            pe["layer"],
+                            name,
+                            **_entity_replay.pending[ent_idx],
+                        )
+                    except (ValueError, TypeError) as exc:
+                        _entity_replay.errors[ent_idx] = str(exc)
+                        continue
+                    _entity_replay.prepared[ent_idx] = prepared
+                    ent_label = _ENTITY_LAYER_LABEL.get(prepared.layer)
+                    if ent_label not in ("Subject", "Object"):
+                        continue
+                    relayed = prepared.props
+                    holder = prepared.role_holder
+                write_cn = relayed.get("canonical_name", folded)
+                incoming_aliases = relayed.get("aliases")
+                # Both ON CREATE clauses bind ev.get("status") by literal key.
+                creation_status = relayed.get("status")
+                is_terminal_mint = _is_entity_terminal(
+                    creation_status,
+                    relayed.get("outdated"),
+                    relayed.get("isClosed"),
+                    relayed.get("pipelineSlot"),
+                )
                 by_name = ent_by_name[ent_label]
                 by_canon = ent_by_canon[ent_label]
                 by_fold_canon = ent_by_fold_canon[ent_label]
@@ -52197,7 +52261,6 @@ class TortoiseSDK:
 
                 # Use the same ordered identity index as connection endpoints. Snapshot
                 # BEFORE this declaration, so a later Subject cannot satisfy a role.
-                holder = pe["holder"]
                 if _entity_replay is not None and isinstance(holder, str) and holder:
                     _, candidates = _lookup_holders(
                         holder,
@@ -52217,6 +52280,7 @@ class TortoiseSDK:
                     _ent_idx: int = ent_idx,
                     _write_cn: Any = write_cn,
                     _is_terminal_mint: bool = is_terminal_mint,
+                    _status: Any = creation_status,
                     _name: str = name,
                     _incoming_aliases: Any = incoming_aliases,
                     _ref: Any = ref,
@@ -52226,6 +52290,7 @@ class TortoiseSDK:
                     mint_tok = ("entity_mint", f"{_ent_label}:{_ent_idx}")
                     if _entity_replay is not None:
                         _entity_replay.landings[_ent_idx] = mint_tok
+                        _entity_replay.creation_status[mint_tok] = _status
                     ent_token_resolved[mint_tok] = mint_tok
                     ent_phys_lookup_tok[mint_tok] = mint_tok
                     ent_stored_name[mint_tok] = _name
@@ -52258,6 +52323,8 @@ class TortoiseSDK:
                             continue
                         adopted_tok = ("entity_mint", f"{ent_label}:{ent_idx}")
                         ent_token_resolved[hit_tok] = adopted_tok
+                        if _entity_replay is not None:
+                            _entity_replay.adopted_rows[adopted_tok] = int(hit_tok[1].split(":")[1])
                         canonical = ent_canon_value.get(hit_tok)
                         if (
                             canonical is None
@@ -52493,7 +52560,12 @@ class TortoiseSDK:
         # and an embedded alias can too — replay must not depend on a record DSN.
         if points:
             replay_through = len(points) - 1
-        if not ops and replay_through < 0 and len(bundle.get("entities") or ()) < 2:
+        if (
+            not ops
+            and replay_through < 0
+            and len(bundle.get("entities") or ()) < 2
+            and not (entity_replay and entity_replay.pending)
+        ):
             return {}
         # #8623: the label arm of the conflict predicate is DIRECT-edge-scoped,
         # so it must read the EFFECTIVE route the write loop will take — a
@@ -52863,7 +52935,7 @@ class TortoiseSDK:
         return violations
 
     def _prepare_bundle_entities(self, bundle: dict, violations: list[dict]) -> _EntityPreflight:
-        """Bind once before identity replay. Defer errors until earlier diagnostics are known."""
+        """Bind writer arguments now, deferring layer decisions until ordered replay."""
         simulation = _EntityPreflight()
         violated_indices = {v["index"] for v in violations if v.get("section") == "entities"}
         refs = {
@@ -52887,7 +52959,12 @@ class TortoiseSDK:
                         kwargs = self._bind_event_args(name, item.pop("eventKind", None), **item)
                     else:
                         continue
-                    simulation.prepared[i] = self._bind_create_entity(True, layer, name, **kwargs)
+                    if layer == "event" or not isinstance(name, str) or not name:
+                        simulation.prepared[i] = self._bind_create_entity(
+                            True, None, layer, name, **kwargs
+                        )
+                    else:
+                        simulation.pending[i] = kwargs
                 if isinstance(ref, str) and ref:
                     refs[ref] = "pending"
             except (ValueError, TypeError) as exc:
@@ -86608,7 +86685,7 @@ class TortoiseSDK:
         if _dry_run is _BIND_ONLY:
             return kwargs
         if _dry_run is False:
-            prepared = self._bind_create_entity(False, type, name, **kwargs)
+            prepared = self._bind_create_entity(False, None, type, name, **kwargs)
             if prepared.role_holder is not None:
                 from .entity_resolver import resolve_role_holder
 
@@ -86620,16 +86697,23 @@ class TortoiseSDK:
         prepared = simulation.prepared[simulation.index]
         if prepared.role_holder is not None:
             simulation.check_holder(self, prepared.role_holder, name)
-        self._validate_entity_create_payload(
+        payload = self._validate_entity_create_payload(
             prepared.layer.capitalize(),
             prepared.payload,
             status_lands=simulation.status_lands(self, prepared.layer, name, prepared.props),
         )
+        if prepared.layer in ("subject", "object") and simulation.index in simulation.updates:
+            _check_goal_remention(
+                payload,
+                f"create_{prepared.layer}",
+                lambda: simulation.goal_view(self, prepared.layer.capitalize()),
+            )
         return prepared
 
     def _bind_create_entity(
         self,
         _dry_run: bool,
+        _ambiguous_target,
         /,
         type: str,
         name: str,
@@ -86748,9 +86832,8 @@ class TortoiseSDK:
                     props,
                     intent,
                     installed_provider=lambda: _graph_installed_namespaces(self),
-                    ambiguous_target=lambda label: bool(
-                        _ambiguous_holder_ids(self._get_proj().g, label, name)
-                    ),
+                    ambiguous_target=_ambiguous_target
+                    or (lambda label: bool(_ambiguous_holder_ids(self._get_proj().g, label, name))),
                 )
         except Exception as _guard_exc:  # noqa: BLE001, RUF100 — never refuses a write
             _logger.warning(
@@ -87156,6 +87239,9 @@ class TortoiseSDK:
                     # so a refusal here leaves NOTHING behind.
                     if _holder_id is not None:
                         from .entity_resolver import refuse_role_self_edge
+
+                        if not isinstance(_holder_id, str) or not _holder_id:
+                            raise ValueError("holdsRole needs a holder (a Subject id or name)")
                         refuse_role_self_edge(_holder_id, _subject_id)
                     node = self._create_entity(
                         "Subject",
@@ -87182,7 +87268,11 @@ class TortoiseSDK:
                 # call failed — the atomicity rule `_update_entity` states for its
                 # own status change.
                 from .entity_resolver import wire_holds_role
-                wire_holds_role(self, _role_holder, _subject_id)
+
+                # The role's own aliases may now make the original spelling ambiguous.
+                wire_holds_role(
+                    self, _role_holder if _holder_id is None else _holder_id, _subject_id
+                )
         elif t == "object":
             # ⛔ #12869: this was the row's MINTING door and it carried NO status
             # check at all — not a vocabulary one (correctly: §4.3 leaves the

@@ -2922,3 +2922,24 @@ def test_bundle_preflight_uses_guarded_holder_without_counting_a_write(sdk, monk
         "MATCH (s:Subject)-[:holdsRole]->(r:Subject) RETURN s.name, r.name"
     ).result_set == [["org-4243", "Chair"]]
     assert [(row["outcome"], row["count"]) for row in kind_guard_counts()] == [("accepted", 1)]
+
+
+def test_preview_preserves_pattern_cache(monkeypatch):
+    monkeypatch.setattr(kg, "_PATTERN_CACHE", {})
+    with kg._preview_decisions():
+        assert (
+            resolve(ISSUE_NAME, "subject", None, pack_confusions=()).outcome
+            == GuardOutcome.REDIRECT
+        )
+    assert kg._PATTERN_CACHE == {}
+
+
+def test_preview_preserves_existing_abstention_and_redirect_counts():
+    resolve(ISSUE_NAME, "subject", None, pack_confusions=())
+    kg.abstain(resolve(ISSUE_NAME, "subject", None, pack_confusions=()), "probe")
+    before = kind_guard_counts()
+    assert {row["outcome"] for row in before} >= {"accepted", "skipped"}
+    with kg._preview_decisions():
+        decision = resolve(ISSUE_NAME, "subject", None, pack_confusions=())
+        assert kg.abstain(decision, "probe").outcome == GuardOutcome.SKIPPED
+    assert kind_guard_counts() == before
