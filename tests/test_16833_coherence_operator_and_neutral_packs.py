@@ -7208,6 +7208,30 @@ def test_name_fill_canonical_holder(sdk_factory, sid, canonical, holder):
 
 
 def test_bundle_inline_source_kind_refused_before_prefix(sdk_factory, monkeypatch):
+    entity = dict(
+        type="event",
+        name="Reading",
+        eventKind="occurrence",
+        source={"url": "https://example.test/reading", "sourceKind": "blocked:kind"},
+    )
+    _assert_blocked_bundle_kind(sdk_factory, monkeypatch, entity, "sourceKind")
+
+
+@pytest.mark.parametrize(
+    "layer, prop",
+    [
+        ("object", "objectKind"),
+        ("subject", "subjectKind"),
+        ("event", "eventKind"),
+        ("document", "documentKind"),
+    ],
+)
+def test_bundle_property_kind_refused_before_prefix(sdk_factory, monkeypatch, layer, prop):
+    entity = {"type": layer, "name": "Blocked", prop: "blocked:kind"}
+    _assert_blocked_bundle_kind(sdk_factory, monkeypatch, entity, prop)
+
+
+def _assert_blocked_bundle_kind(sdk_factory, monkeypatch, entity, prop):
     from tortoise import pack_state
     from tortoise.exceptions import BundleValidationError
 
@@ -7228,19 +7252,14 @@ def test_bundle_inline_source_kind_refused_before_prefix(sdk_factory, monkeypatc
         bundle = {
             "entities": [
                 dict(type="object", name="Prefix", objectKind="dev:code"),
-                dict(
-                    type="event",
-                    name="Reading",
-                    eventKind="occurrence",
-                    source={"url": "https://example.test/reading", "sourceKind": "blocked:kind"},
-                ),
+                entity,
             ]
         }
         before = _entity_graph_snapshot(g)
         with pytest.raises(BundleValidationError) as exc:
             sdk._ingest(bundle)
         assert [v["index"] for v in exc.value.violations] == [1]
-        assert "sourceKind" in str(exc.value)
+        assert prop in str(exc.value)
         assert len(scans) == 1
         assert _entity_graph_snapshot(g) == before
     finally:
