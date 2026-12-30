@@ -2276,7 +2276,7 @@ def test_two_live_carriers_of_one_name_are_refused_in_phase1(sdk):
         "connections": [{"from": "a", "to": "b", "operator": "IMPL"}],
     }
     msgs = [v["message"] for v in sdk._validate_bundle(bundle)]
-    assert any("2 LIVE entities" in m for m in msgs), msgs
+    assert sum("2 LIVE entities" in m for m in msgs) == 1, msgs
     with pytest.raises(BundleValidationError, match="LIVE entities"):
         sdk._ingest(bundle)
     assert _count(sdk, "MATCH (n:Point {content:'must-not-commit'}) "

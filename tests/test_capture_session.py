@@ -8929,3 +8929,390 @@ def test_the_filing_failure_arm_has_the_same_shape_as_the_success_arm(sdk):
     for key in ("verdict", "points", "operators", "objects", "subjects",
                 "sources", "edges", "reason", "measured"):
         assert key in captured and key in replay
+
+
+def test_incremental_capture_growing_snapshots(sdk, monkeypatch):
+    import tortoise.extractor_v2 as ev2
+
+    calls = []
+
+    def extract(model, conversation, **kwargs):
+        active = [(i, t["content"]) for i, t in enumerate(conversation) if t["content"]]
+        calls.append(active)
+        return {"payload": {"points": [{"id": f"claim_{i}", "source_turn_id": i, "content": text, "pointKind": "statement",
+                                         "about_entities": []} for i, text in active]},
+                "stats": {"llm": {"calls": 1}}}
+
+    monkeypatch.setattr(ev2, "extract_session_v2", extract)
+    turns = []
+    for i in range(5):
+        text = f"The revised crate capacity is {24 + i} jars."
+        turns.append({"role": "user", "content": text})
+        result = sdk.ingest_knowledge(conversation=turns, session_id="growing")
+        assert result["ok"] and result["extracted"] == 1, (i, calls, result)
+        assert calls[-1] == [(i, text)]
+        for _ in range(2):
+            replay = sdk.ingest_knowledge(conversation=turns, session_id="growing")
+            assert replay["extraction_mode"] == "replayed"
+            assert replay["points"] == []
+        assert len(calls) == i + 1
+    rows = sdk._get_proj().g.ro_query(
+        "MATCH (p:Point)-[r:extractedFrom]->(s:Source {url:'session:growing'}) "
+        "RETURN p.content, p.source_turn_id, r.sourceVersion").result_set
+    assert len({version for _, _, version in rows}) == 5
+    assert {(text, int(index)) for text, index, _ in rows} == {
+        (turn["content"], i) for i, turn in enumerate(turns)}
+
+
+def test_incremental_hosted_capture(consent_client, monkeypatch):
+    import tortoise.extractor_v2 as ev2
+
+    _opt_in()
+    calls = []
+
+    def extract(model, conversation, **kwargs):
+        from tortoise.extraction_checkpoint import prior_context
+
+        calls.append(([t["content"] for t in conversation], prior_context()))
+        return {"payload": {"points": [{"id": f"capacity_{len(calls)}",
+                                         "content": conversation[-1]["content"],
+                                         "pointKind": "statement"}]},
+                "stats": {"llm": {"calls": 1}}}
+
+    monkeypatch.setattr(ev2, "extract_session_v2", extract)
+    turns = []
+    for count in (24, 28):
+        turns.append({"role": "user", "content": f"Each crate now holds {count} jars."})
+        for _ in range(2):
+            response = consent_client.post("/v1/sessions", json={
+                "session_id": "hosted-growth", "conversation": turns})
+            assert response.status_code == 200, response.text
+    assert len(calls) == 2
+    assert calls[1][0] == ["", turns[1]["content"]]
+    assert turns[0]["content"] in calls[1][1]
+    rows = _graph().g.ro_query(
+        "MATCH (s:Session {id:'hosted-growth'})-[:CONTAINS]->(p:Point) "
+        "RETURN p.pointKind, p.content").result_set
+    assert {text for kind, text in rows if kind == "statement"} == {t["content"] for t in turns}
+    assert len([kind for kind, _ in rows if kind == "event"]) == 2
+
+
+def test_incremental_gap_failure(sdk, monkeypatch):
+    from tests.test_11534_partial_gap import _conv, _Model
+
+    model = _Model(gap_raises=True)
+    monkeypatch.setenv("TORTOISE_PARTIAL_GAP_FILL", "1")
+    monkeypatch.setattr("tortoise.sdk._V2SessionMock", lambda: model)
+    first = sdk._capture_session(_conv(), session_id="gap-retry")
+    assert not first["ok"] and "gap_fill" in model.calls
+    model.calls.clear()
+    model.gap_raises = False
+    second = sdk._capture_session(_conv(), session_id="gap-retry")
+    assert second["ok"], second["errors"]
+    assert "gap_fill" in model.calls
+    assert "s1" not in model.calls and "s2" not in model.calls
+
+
+def test_incremental_concurrent_capture(sdk, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+
+    import tortoise.extractor_v2 as ev2
+
+    calls = []
+    extract = ev2.extract_session_v2
+
+    def counted(*args, **kwargs):
+        calls.append(1)
+        return extract(*args, **kwargs)
+
+    monkeypatch.setattr(ev2, "extract_session_v2", counted)
+    with ThreadPoolExecutor(2) as pool:
+        results = list(pool.map(lambda _: sdk._capture_session(CONV, session_id="twice"), range(2)))
+    assert all(r["ok"] for r in results)
+    assert sum(r["extraction_mode"] == "replayed" for r in results) == 1
+    assert len(calls) == 1
+
+
+def test_incremental_late_commit_retry(sdk, monkeypatch):
+    import tortoise.extractor_v2 as ev2
+
+    stamp = sdk._stamp_capture_attempt_state
+    monkeypatch.setattr(sdk, "_stamp_capture_attempt_state",
+                        lambda *a, **kw: (_ for _ in ()).throw(RuntimeError("late failure")))
+    first = sdk._capture_session(CONV, session_id="retry-commit")
+    assert first["extracted"] > 0
+    assert any("state write failed" in w for w in first["warnings"])
+    monkeypatch.setattr(sdk, "_stamp_capture_attempt_state", stamp)
+    monkeypatch.setattr(ev2, "extract_session_v2", lambda *a, **kw: pytest.fail("re-extracted"))
+    retry = sdk._capture_session(CONV, session_id="retry-commit")
+    assert retry["ok"] and retry["stats"]["llm"]["calls"] == 0
+    assert sdk._capture_session(CONV, session_id="retry-commit")["extraction_mode"] == "replayed"
+
+
+def test_incremental_shift_compaction_and_reorder():
+    from tortoise.extraction_checkpoint import delta
+
+    turns = [{"role": "user", "content": f"Observation {i}."} for i in range(501)]
+    original = delta(turns[:500], [])[0]
+    moved, view, reused, _ = delta(turns[1:], original)
+    assert reused == set(range(499))
+    assert [(i, t["content"]) for i, t in enumerate(view) if t["content"]] == [
+        (499, "Observation 500.")]
+    compacted = [turns[4], turns[3], turns[500], {"role": "user", "content": "Revised."}]
+    _, view, reused, _ = delta(compacted, moved)
+    assert reused == {0, 1, 2} and view[3]["content"] == "Revised."
+    assert delta([turns[1], turns[1]], moved)[2] == {0}
+    assert delta([{**turns[1], "source_ref": "other"}], moved)[2] == set()
+
+
+def test_incremental_only_repeated_mechanical_poll_is_collapsed():
+    from tortoise.extraction_checkpoint import delta
+
+    messages = ["Build failed.", "Waiting for CI.", "Waiting for CI.",
+                "Build failed on packaging.", "Retrying CI.", "Retrying CI.",
+                "Retrying CI with 24 workers.", "Retrying CI with 24 workers.",
+                "Correction: use 28 workers.", "We decided to wait.", "CI passed."]
+    turns = [{"role": "assistant", "content": text} for text in messages]
+    turns.extend([{"role": "user", "content": "Waiting for CI."}] * 2)
+    _, view, _, skipped = delta(turns, [])
+    assert skipped == {2, 5}
+    assert [t for t in view if t["content"]] == [t for i, t in enumerate(turns) if i not in skipped]
+
+
+def test_incremental_pending_survives_old_replay(sdk):
+    from tortoise.extraction_checkpoint import Busy, Work, delete_session
+
+    def open_work():
+        return Work(sdk, "interleaved", 0)
+
+    work = open_work()
+    try:
+        with pytest.raises(Busy):
+            open_work()
+        with pytest.raises(Busy):
+            delete_session(sdk, "interleaved", lambda: pytest.fail("erased during capture"))
+        work.plan(CONV[:1], False, None)
+        work.begin()
+        work.commit()
+    finally:
+        work.store.close()
+    work = open_work()
+    try:
+        work.plan(CONV, True, "v2")
+        work.begin()
+        work.stage("s1", ["first"], lambda: "completed", {"prompt_tokens": 12})
+    finally:
+        work.store.close()
+    work = open_work()
+    try:
+        work.plan(CONV[:1], True, "v2")
+        assert work.complete and not work.continuation
+    finally:
+        work.store.close()
+    work = open_work()
+    try:
+        work.plan(CONV, True, "v2")
+        assert work.stage("s1", ["first"], lambda: pytest.fail("repeated"), {}) == "completed"
+        assert work.stats["reused_tokens"] == 12
+    finally:
+        work.store.close()
+
+
+@pytest.mark.parametrize("change", ["prepend", "reorder", "shorten"])
+def test_incremental_old_receipt_cannot_roll_back_newer_turns(sdk, change):
+    first = [{"role": "user", "content": "Each crate holds 24 jars."}]
+    revised = [{"role": "user", "content": "Each crate now holds 28 jars."}, *first]
+    if change == "reorder":
+        first = revised[::-1]
+    elif change == "shorten":
+        first, revised = revised, first
+    for turns in (first, revised):
+        assert sdk._capture_session(turns, session_id="delayed")["ok"]
+    from tortoise.extraction_checkpoint import Work
+
+    repeat = Work(sdk, "delayed", 0)
+    try:
+        repeat.plan(revised, True, "v2")
+        assert repeat.identical and not repeat.reframe
+    finally:
+        repeat.store.close()
+    replay = sdk._capture_session(first, session_id="delayed")
+    assert replay["extraction_mode"] == "replayed"
+    rows = sdk._get_proj().g.ro_query(
+        "MATCH (s:Session {id:'delayed'})-[:CONTAINS]->(t:Point {pointKind:'event'}) "
+        "RETURN t.content ORDER BY t.id").result_set
+    assert [text for (text,) in rows] == ["[user] " + t["content"] for t in revised]
+
+
+def test_incremental_replay_returns_carry_the_hosted_fold_keys(sdk):
+    """A checkpoint replay return carries the #17698 hosted receipt keys.
+
+    The hosted cache-fold denial arm and the deferred-lane arm read
+    `session_merged` and `session_recorded` on every writer return. A reduced
+    replay return raises `KeyError: 'session_merged'` on a delayed replay under
+    the denial (#16215 x #17698).
+    """
+    import tortoise.extraction_checkpoint as checkpoint
+    from tortoise.sdk import _write_session_and_turns
+
+    first = [{"role": "user", "content": "Each crate holds 24 jars."}]
+    grown = [*first, {"role": "user", "content": "Each crate now holds 28 jars."}]
+    assert sdk._capture_session(first, session_id="fold-keys")["ok"]
+    assert sdk._capture_session(grown, session_id="fold-keys")["ok"]
+
+    work = checkpoint.Work(sdk, "fold-keys", 0)
+    token = checkpoint._active.set(work)
+    try:
+        work.plan(first, True, "v2")
+        assert work.obsolete
+        result = _write_session_and_turns(
+            sdk._get_proj(), sdk, "fold-keys", first,
+            now="2026-12-29T00:00:00+00:00")
+        assert result["session_recorded"] is False
+        assert result["session_merged"] is False
+        assert result["prior_turns_held"] is None
+        assert result["turn_texts"] == []
+    finally:
+        checkpoint._active.reset(token)
+        work.store.close()
+
+
+@pytest.mark.parametrize("shift", [0, 1])
+def test_incremental_larger_success_retires_failed_subset(sdk, shift):
+    from tortoise.extraction_checkpoint import Work
+
+    for n in (1, 2, 3, 2):
+        work = Work(sdk, "superseded", 0)
+        try:
+            work.plan(CONV[shift:] if n == 3 else CONV[:n], n > 1, "v2")
+            if work.complete:
+                assert n == 2 and work.obsolete and not work.reframe
+                assert not work.data[work.scope]["pending"]
+                return
+            work.begin()
+            if n != 2:
+                work.commit()
+        finally:
+            work.store.close()
+    pytest.fail("failed subset was not retired")
+
+
+def test_incremental_superseded_partial_retry_cannot_sweep(sdk):
+    from tortoise.extraction_checkpoint import Superseded, Work
+
+    for turns in (CONV[:1], CONV, CONV[1:2]):
+        work = Work(sdk, "partial", 0)
+        try:
+            work.plan(turns, turns != CONV[:1], "v2")
+            work.begin()
+            if turns != CONV:
+                work.commit()
+        finally:
+            work.store.close()
+    work = Work(sdk, "partial", 0)
+    try:
+        with pytest.raises(Superseded):
+            work.plan(CONV, True, "v2")
+    finally:
+        work.store.close()
+
+
+def test_incremental_failed_prior_does_not_revive_stale_window(sdk):
+    from tortoise.extraction_checkpoint import Work
+
+    for label, plan in (("first", lambda w, t: w.plan(t, False, None)),
+                        ("failed", lambda w, t: w.plan(t, True, "v2"))):
+        work = Work(sdk, "stale-failed", 0)
+        try:
+            plan(work, CONV[:1] if label == "first" else CONV)
+            work.begin()
+            if label == "first":
+                work.commit()
+        finally:
+            work.store.close()
+
+    stale = Work(sdk, "stale-failed", 0)
+    try:
+        stale.plan(CONV[:1], True, "v2", failed_prior=True)
+        assert stale.obsolete and stale.complete and not stale.continuation
+    finally:
+        stale.store.close()
+    retry = Work(sdk, "stale-failed", 0)
+    try:
+        retry.plan(CONV, True, "v2", failed_prior=True, prior_capture_ok=False)
+        assert retry.pending is not None and retry.continuation
+    finally:
+        retry.store.close()
+
+
+def test_incremental_failed_prior_reextracts_current_window(sdk):
+    from tortoise.extraction_checkpoint import Work
+
+    work = Work(sdk, "failed-current", 0)
+    try:
+        work.plan(CONV[:1], False, None)
+        work.begin()
+        work.commit()
+    finally:
+        work.store.close()
+    retry = Work(sdk, "failed-current", 0)
+    try:
+        view = retry.plan(CONV[:1], True, "v2", failed_prior=True)
+        assert not retry.complete and retry.continuation
+        assert [t["content"] for t in view] == [CONV[0]["content"]]
+    finally:
+        retry.store.close()
+
+
+def test_incremental_checkpoint_save_failure_does_not_fail_capture(sdk, monkeypatch):
+    from tortoise.extraction_checkpoint import Store, Work
+
+    def fail(*args):
+        raise OSError("record unavailable")
+
+    monkeypatch.setattr(Store, "update", fail)
+    work = Work(sdk, "save-fail", 0)
+    try:
+        work.plan(CONV[:1], False, None)
+        work.begin()
+        work.commit()
+    finally:
+        work.store.close()
+
+
+@pytest.mark.parametrize("fault", ["acquire", "update"])
+def test_incremental_delete_requires_checkpoint_erasure(sdk, monkeypatch, fault):
+    from tortoise.extraction_checkpoint import Store, delete_session
+
+    def fail(*args):
+        raise OSError("record unavailable")
+
+    monkeypatch.setattr(Store, fault, fail)
+    with pytest.raises(OSError):
+        delete_session(sdk, "unavailable", lambda: pytest.fail("unsafe delete"))
+
+
+def test_incremental_existing_success_without_receipt(sdk, monkeypatch):
+    from tortoise import extraction_checkpoint
+    from tortoise import extractor_v2 as ev2
+
+    sid = "upgrade"
+    assert sdk._capture_session(CONV[:1], session_id=sid)["ok"]
+    extraction_checkpoint.Store(sdk, sid).discard_session()
+    seen = []
+    extract = ev2.extract_session_v2
+
+    def capture(model, turns, **kwargs):
+        seen.append([t["content"] for t in turns])
+        return extract(model, turns, **kwargs)
+
+    monkeypatch.setattr(ev2, "extract_session_v2", capture)
+    assert sdk._capture_session(CONV[:1], session_id=sid)["extraction_mode"] == "replayed"
+    sdk._capture_session(CONV, session_id=sid)
+    assert seen == [["", CONV[1]["content"], CONV[2]["content"]]]
+    assert sdk._capture_session(CONV[:1], session_id=sid)["extraction_mode"] == "replayed"
+    rows = sdk._get_proj().g.ro_query(
+        "MATCH (s:Session {id:'upgrade'})-[:CONTAINS]->(t:Point {pointKind:'event'}) "
+        "RETURN t.content ORDER BY t.id").result_set
+    assert [text for (text,) in rows] == [f"[{t['role']}] {t['content']}" for t in CONV]
+    assert len(seen) == 1

@@ -822,6 +822,7 @@ const suites = [
   // against the REAL SQL RPCs. NOTE: this list is EXPLICIT, not a glob — add
   // the entry in the same commit as the file.
   '20261229060000_connector_sync_jobs.sql',  // #2639
+  '20261229070000_record_extraction_checkpoints.sql',  // #16215
   // #17642 (#16956) — durable memory-consolidation schedule + fenced expiring
   // per-graph claims: argument validation, graph listing/identity revalidation,
   // first-claim due, live-lease refusal, expired-lease takeover, stale-token

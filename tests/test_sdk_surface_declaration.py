@@ -596,7 +596,11 @@ def test_loading_the_declaration_by_path_does_not_shadow_star_import():
     surface.load_declaration()  # the supported way to read it
     assert "__all__" not in vars(tortoise)
     # And the trap is real, not hypothetical — it is why the loader avoids the dotted name.
-    importlib.import_module("tortoise.__all__")
-    with pytest.raises(TypeError):
-        exec("from tortoise import *", {})  # proving the trap exists
-    delattr(tortoise, "__all__")
+    try:
+        importlib.import_module("tortoise.__all__")
+        with pytest.raises(TypeError):
+            exec("from tortoise import *", {})  # proving the trap exists
+    finally:
+        if "__all__" in vars(tortoise):
+            delattr(tortoise, "__all__")
+        sys.modules.pop("tortoise.__all__", None)

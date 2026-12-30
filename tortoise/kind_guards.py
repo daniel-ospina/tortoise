@@ -235,6 +235,7 @@ import re
 import threading
 import weakref
 from collections.abc import Callable, Iterable, Mapping
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -553,7 +554,7 @@ _PATTERN_CACHE_CAP = 256
 _PATTERN_LOCK = threading.Lock()
 
 
-def _compiled(pattern: str) -> re.Pattern[str] | None:
+def _compiled(pattern: str, *, preview: bool = False) -> re.Pattern[str] | None:
     """Compile (and cache) a guard pattern. ``None`` when it cannot compile.
 
     A malformed pack guard is a BROKEN INSTALL, not a broken write: this returns
@@ -573,6 +574,8 @@ def _compiled(pattern: str) -> re.Pattern[str] | None:
             "guard cannot fire, and no write is affected. Fix the pack manifest.",
             pattern, exc)
         return None
+    if preview:
+        return compiled
     with _PATTERN_LOCK:
         if len(_PATTERN_CACHE) >= _PATTERN_CACHE_CAP:
             _PATTERN_CACHE.clear()
@@ -580,7 +583,7 @@ def _compiled(pattern: str) -> re.Pattern[str] | None:
     return compiled
 
 
-def _matches(confusion: Confusion, name: Any) -> bool:
+def _matches(confusion: Confusion, name: Any, *, preview: bool = False) -> bool:
     if not isinstance(name, str) or not name:
         return False
     if confusion.when not in WHEN_PREDICATES:
@@ -593,7 +596,7 @@ def _matches(confusion: Confusion, name: Any) -> bool:
         # `a+b`), so the guard silently never fired and a validated manifest
         # read as a working rule (round-2 review P2, measured).
         return name.startswith(confusion.pattern)
-    compiled = _compiled(confusion.pattern)
+    compiled = _compiled(confusion.pattern, preview=preview)
     if compiled is None:
         return False
     return bool(compiled.match(name))
@@ -730,6 +733,19 @@ def _undo_text(layer: str, to_layer: str) -> str:
             f"you) — retire the stale node explicitly")
 
 
+_PREVIEW = ContextVar("kind_guard_preview", default=False)
+
+
+@contextlib.contextmanager
+def _preview_decisions():
+    """Evaluate routing without counting speculative decisions as writes."""
+    token = _PREVIEW.set(True)
+    try:
+        yield
+    finally:
+        _PREVIEW.reset(token)
+
+
 def resolve(name: Any, layer: str, declared_kind: Any = None, *,
             intent: Any = None,
             installed: frozenset[str] | None = None,
@@ -780,7 +796,7 @@ def resolve(name: Any, layer: str, declared_kind: Any = None, *,
     first_skip: GuardDecision | None = None
 
     for confusion in table:
-        if not _matches(confusion, name):
+        if not _matches(confusion, name, preview=_PREVIEW.get()):
             continue
         if _layer not in confusion.from_layers:
             continue
@@ -985,6 +1001,8 @@ def abstain(decision: GuardDecision, reason: str, *,
     # HAPPENED.
     if decision.outcome != GuardOutcome.REDIRECT:
         return decision
+    if _PREVIEW.get():
+        return _skip_redirect(decision, reason, _layer)
     _entry = _ABSTAINED.get(id(decision))
     if _entry is not None:
         if _entry[0]() is decision:
@@ -1011,13 +1029,9 @@ def abstain(decision: GuardDecision, reason: str, *,
             and _degraded_target != (decision.kind or ""):
         _unrecord(decision.rule or "", decision.declared_kind, _degraded_target,
                   GuardOutcome.SKIPPED)
-    skipped = {"rule": decision.rule, "target": decision.kind, "reason": reason}
     _record(decision.rule or "", decision.declared_kind, decision.kind or "",
             GuardOutcome.SKIPPED)
-    _replacement = GuardDecision(
-        outcome=GuardOutcome.SKIPPED, layer=_layer,
-        declared_kind=decision.declared_kind, declared_layer=_layer,
-        skipped=skipped, rule=decision.rule)
+    _replacement = _skip_redirect(decision, reason, _layer)
     # Remembered as `(ref to this decision, the REPLACEMENT)`, so a second
     # `abstain` on the same redirect answers with the abstention it already
     # produced instead of handing the caller back a redirect the door would then
@@ -1033,6 +1047,17 @@ def abstain(decision: GuardDecision, reason: str, *,
 
     _ABSTAINED[_key] = (weakref.ref(decision, _forget), _replacement)
     return _replacement
+
+
+def _skip_redirect(decision: GuardDecision, reason: str, layer: str) -> GuardDecision:
+    return GuardDecision(
+        outcome=GuardOutcome.SKIPPED,
+        layer=layer,
+        declared_kind=decision.declared_kind,
+        declared_layer=decision.declared_layer,
+        skipped={"rule": decision.rule, "target": decision.kind, "reason": reason},
+        rule=decision.rule,
+    )
 
 
 def subject_only_prop_abstention(
@@ -1552,6 +1577,8 @@ _ABSTAINED: dict[int, tuple[weakref.ref, GuardDecision]] = {}
 
 def _record(rule: str, from_kind: str | None, to_kind: str, outcome: str) -> None:
     """Tally one outcome. NEVER raises — the guard path must not fail a write."""
+    if _PREVIEW.get():
+        return
     try:
         label = _COUNT_LABEL.get(outcome)
         if label is None:

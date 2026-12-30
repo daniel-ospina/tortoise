@@ -404,10 +404,11 @@ def test_registry_and_live_surface_match_and_all_targets_resolve():
 
 def test_live_core_sdk_bindings_are_approved():
     """The per-handler consumption check lives in test_consumed_sdk_binding_3904."""
-    from tortoise.__all__ import __all__ as approved
+    from tools.sdk_surface_declaration import load_declaration
     from tortoise.sdk import TortoiseSDK
     from tortoise.tool_registry import TOOL_REGISTRY
 
+    approved = load_declaration()["__all__"]
     for t in TOOL_REGISTRY:
         if t.sdk_method:
             assert t.sdk_method in approved, t.name

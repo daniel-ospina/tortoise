@@ -66,6 +66,7 @@ from tortoise import (
 )
 from tortoise import embed_metering as _embed_metering  # #4488 encode measurement
 from tortoise import ep_visibility as _ep
+from tortoise import extraction_checkpoint as _checkpoint
 from tortoise import mcp_auth as _mcp_auth
 from tortoise import monitoring as _monitoring  # #2924: call-time bound read
 
@@ -1213,7 +1214,8 @@ def _start_deferred_capture(proj, sdk, session_id, lane):
 
 
 def _run_capture_terminal_write(proj, session_id: str, ok, extractor: str,
-                                diag, sdk, attempt) -> None:
+                                diag, sdk, attempt,
+                                work=None, journal_baseline=None) -> None:
     """Write the terminal capture outcome, then finalize and journal it (#14280).
 
     Runs on the capture pool as a tracked concurrent future. If the request
@@ -1251,6 +1253,16 @@ def _run_capture_terminal_write(proj, session_id: str, ok, extractor: str,
         # A cache failure must still reach the caller for phase cleanup and
         # disclosure, but cannot erase a completed extraction from the record.
         _record_capture_outcome(sdk, session_id, ok, extractor, diag)
+    # The checkpoint completion rides the same worker as the terminal write so
+    # an awaiter cancellation can no longer skip it and leave a pending window
+    # behind a landed success.
+    if (work is not None and ok and journal_baseline is not None
+            and sdk._journal_write_failures == journal_baseline):
+        try:
+            work.commit()
+        except Exception:  # pragma: no cover - bookkeeping hiccup
+            _logger.exception(
+                "capture checkpoint commit failed (session %s)", session_id)
 
 
 def _write_attempted_session(write_turns, proj, sdk, *args, **kwargs):
@@ -1935,7 +1947,7 @@ class _CaptureSlot:
         # one direction that leaks silently: capacity ratcheting to
         # `_CAPTURE_MAX_IN_FLIGHT` (every later capture 429) and the session id
         # 409-ing forever.
-        "_worker_bound",
+        "_worker_bound", "checkpoint",
     )
 
     def __init__(self, session_key: str | None = None) -> None:
@@ -1943,6 +1955,7 @@ class _CaptureSlot:
         self._handed_off = False
         self._session_key = session_key
         # Nothing to release, so both sides are trivially satisfied.
+        self.checkpoint = None
         self._session_released = session_key is None
         self._request_done = False
         # #3129/#14280: number of submitted status/cleanup futures still in
@@ -2088,6 +2101,10 @@ class _CaptureSlot:
             if self._handed_off and not self._done:
                 return
             self._session_released = True
+        if self.checkpoint is not None:
+            checkpoint = self.checkpoint
+            self.checkpoint = None
+            _checkpoint.submit_close(checkpoint.store)
         _capture_session_release(self._session_key)
 
 
@@ -4696,6 +4713,10 @@ async def _capture_intake_process_item(org: dict, key: str, item, slot: _Capture
         _logger.warning(
             "capture intake item %s %s after attempt %s: %r",
             item.item_id, state, item.attempts, exc)
+    finally:
+        # Settle ownership before exposing a completed task to the driver.
+        # The idempotent done callback also covers pre-start cancellation.
+        slot.release()
 
 
 class _CaptureIncomplete(RuntimeError):
@@ -21421,6 +21442,15 @@ async def _capture_session_probe_off_loop(org: dict, session_id: str):
     else:
         sdk = await _data_sdk_offloaded(org)
 
+    # Serialize before reading session state. A completed capture between a
+    # stale probe and lock acquisition would otherwise look like a first write.
+    try:
+        await _checkpoint.open_hosted(sdk, session_id)
+    except _checkpoint.Busy as exc:
+        raise HTTPException(
+            status_code=409, detail=_capture_session_in_flight_body(),
+            headers={"Retry-After": str(_CAPTURE_SESSION_IN_FLIGHT_RETRY_AFTER_S)}) from exc
+
     def _probe():
         proj = sdk._get_proj()
         return proj, proj.g.query(
@@ -32886,6 +32916,7 @@ def _background_capture_embeds_async(fn):
 
 @_background_capture_embeds_async
 @counts_capture_ops_async  # #3359: count graph ops for the whole capture
+@_checkpoint.hosted
 async def _capture_session_impl(body: SessionRequest, request: Request | None,
                                 org: dict, slot: _CaptureSlot,
                                 state: dict | None = None,
@@ -33314,13 +33345,35 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
             and os.environ.get("TORTOISE_SESSION_EXTRACTOR") != "m2"):
         retry_failed_capture = True
 
+    work = _checkpoint.current() if not store_only else None
+    if work:
+        branch = (body.metadata or {}).get("branch_id")
+        try:
+            extraction = await asyncio.to_thread(
+                work.plan, extraction, session_existed, prior_capture_extractor, branch,
+                legacy=(lambda turns: _checkpoint.legacy_window(proj, session_id, turns)) if (
+                    prior_capture_ok is True and prior_capture_extractor == "v2") else None,
+                failed_prior=retry_failed_capture,
+                prior_capture_ok=prior_capture_ok)
+        except _checkpoint.Superseded as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        session_existed = session_existed or work.complete
+        retry_failed_capture = (retry_failed_capture or work.continuation) and not work.complete
+
     # A paused capture mints no extracted points. Decide before either
     # extraction-only refusal, while retaining every storage gate below.
+    # The checkpoint plan above settles whether this delivery extracts at all
+    # (an unchanged or already-completed window does not), so the pause check
+    # reads the post-plan `session_existed` / `retry_failed_capture` state.
     capture_limits, processing_pause = await _capture_limits_and_pause(
         org, extracting=(not session_existed or retry_failed_capture) and not store_only,
         op="check_capture_limits", unavailable=_capture_control_plane_unavailable)
     if processing_pause:
         store_only = True
+        # A paused capture is store-only: nothing is extracted this attempt, so
+        # the checkpoint is neither begun nor committed. The Session records the
+        # retryable paused lane, and a later re-POST plans the delta again.
+        work = None
 
     # Extraction-aware estimate (pre-write, fail-closed count) — review P2,
     # PR #976: the points quota counts NON-episodic Points only, and turn
@@ -33348,7 +33401,7 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
     # binds fail-closed on `max_points` presence + the allowance dimensions;
     # the vacuous `max_sessions` check is gone (#4010).
     if (not session_existed or retry_failed_capture) and not store_only:
-        est = _session_extraction_estimate(windowed)
+        est = _session_extraction_estimate(extraction if work and work.continuation else windowed)
         from tortoise.quota import count_org_usage
         # #4625 leg 72: this read is a SYNC full-graph FalkorDB count, and the
         # SDK it needs was itself resolved with `_data_sdk(org)` — tenancy
@@ -33836,6 +33889,8 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
             kwargs["on_turn_persisted"] = _on_turn_persisted
             return _write_session_and_turns(*args, **kwargs)
 
+    if work and (not session_existed or retry_failed_capture):
+        await asyncio.to_thread(work.begin)
     # Preserve prior outcomes. In particular a partial v2 attempt must
     # never become eligible for a fresh M2 extraction.
     deferred_lane = None
@@ -33880,6 +33935,11 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
     if unstarted and _capture_write["session_recorded"]:
         # Only the confirmed replacement deferral retires this proof.
         await asyncio.to_thread(unstarted.unlink, missing_ok=True)
+    if work and work.reframe:
+        await _run_off_loop(
+            _CAPTURE_WRITE_EXECUTOR, sdk._materialize_session_source, session_id,
+            _session_capture_event_id(session_id), now, body.conversation)
+        await asyncio.to_thread(work.record_window)
     _turn_texts = _capture_write["turn_texts"]
     _capture_redactions = _capture_write["redacted_total"]
     held = _capture_write.get("prior_turns_held")
@@ -35706,7 +35766,8 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
                     cfut = attempt.submit_status(
                         _CAPTURE_WRITE_EXECUTOR, _run_capture_terminal_write,
                         proj, session_id, _capture_ok_record,
-                        _capture_extractor_record, _diag_text, sdk, attempt)
+                        _capture_extractor_record, _diag_text, sdk, attempt,
+                        work, _journal_failures_before)
                     await asyncio.wrap_future(cfut)
                 else:
                     # Direct/MCP callers without an attempt keep the legacy
@@ -35715,7 +35776,8 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
                     await _run_off_loop(
                         _CAPTURE_WRITE_EXECUTOR, _run_capture_terminal_write,
                         proj, session_id, _capture_ok_record,
-                        _capture_extractor_record, _diag_text, sdk, None)
+                        _capture_extractor_record, _diag_text, sdk, None,
+                        work, _journal_failures_before)
             except Exception as exc:  # pragma: no cover - graph hiccup
                 _terminal_written = False
                 extraction_warnings.append(
@@ -41693,7 +41755,13 @@ async def delete_session(session_id: str, org: dict = Depends(get_current_org_se
         cleaned = _reconcile_capture_receipts(proj, org_id)
         return {"found": True, "cleaned": cleaned}
 
-    out = await asyncio.to_thread(_delete_session_sync)
+    try:
+        out = await asyncio.to_thread(
+            _checkpoint.delete_session, sdk, session_id, _delete_session_sync)
+    except _checkpoint.Busy as exc:
+        raise HTTPException(
+            status_code=409, detail=_capture_session_in_flight_body(),
+            headers={"Retry-After": str(_CAPTURE_SESSION_IN_FLIGHT_RETRY_AFTER_S)}) from exc
     if not out["found"]:
         raise HTTPException(status_code=404, detail="Session not found")
     return {"deleted": True, "cleaned_receipts": out["cleaned"]}
