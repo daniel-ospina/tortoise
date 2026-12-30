@@ -1089,9 +1089,14 @@ export function validateConnectedAgentMatrix(matrix, options = {}) {
     if (
       matrix.mode === 'all'
       && !preserveAllMode
-      && actionListFromCaps(matrix.allCaps || emptyCaps()).length > 0
-      && effective?.mode === 'selected'
-      && !Object.values(effective.graphs || {}).some((gc) => actionListFromCaps(gc).length > 0)
+      && (
+        (options.includeSpaces && effective?.mode !== 'selected')
+        || (
+          actionListFromCaps(matrix.allCaps || emptyCaps()).length > 0
+          && effective?.mode === 'selected'
+          && !Object.values(effective.graphs || {}).some((gc) => actionListFromCaps(gc).length > 0)
+        )
+      )
     ) {
       return {
         ok: false,

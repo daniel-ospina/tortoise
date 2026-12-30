@@ -757,6 +757,19 @@ test('#17585 Round 25 P1-1 & P2-2: disjoint Space ceiling blocks All->Selected w
     }).ok,
     true,
   )
+  // Round 27 P2-2: Space-enforced non-preserved All-graphs draft with an empty accessible
+  // graph catalog (`graphs: []`) MUST fail validation instead of submitting unmaterialized mode='all'.
+  const readAll = { mode: 'all', allCaps: { ...emptyCaps(), read: true }, graphs: {}, spaces: {} }
+  assert.equal(
+    validateConnectedAgentMatrix(readAll, {
+      ceiling: { actions: ['read'], graphIds: [], spaces: {} },
+      graphs: [],
+      spacesByGraph: {},
+      includeSpaces: true,
+      preserveAllMode: false,
+    }).ok,
+    false,
+  )
 
   // P2-2: All-graphs Read+Write grant under Read-only Space ceiling reports capped=true and summary suffix
   const rwAll = { mode: 'all', allCaps: { ...emptyCaps(), read: true, write: true }, graphs: {}, spaces: {} }

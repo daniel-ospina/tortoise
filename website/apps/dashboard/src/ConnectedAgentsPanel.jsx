@@ -107,15 +107,28 @@ export function ConnectedAgentsPanel({
   const [staleDraftAgentId, setStaleDraftAgentId] = useState(null)
   const [confirmRevokeId, setConfirmRevokeId] = useState(null)
   const [busyIds, setBusyIds] = useState(() => new Set())
+  const [pendingRefresh, setPendingRefresh] = useState(null)
   const busyIdsRef = useRef(new Set())
-  const loadingRef = useRef(false)
+  const pendingRefreshRef = useRef(null)
+  const mutationSeqRef = useRef(0)
+  const agentMutSeqRef = useRef(new Map())
+  const deletedMutSeqRef = useRef(new Map())
   const editingIdRef = useRef(null)
-  const draftDirtyRef = useRef(false)
+  const draftMatrixRef = useRef(null)
+  const draftBaselineMatrixRef = useRef(null)
+  const draftBaselineGraphsRef = useRef([])
+  const draftBaselineSpacesRef = useRef({})
   const draftBaseSignatureRef = useRef(null)
   const draftBaseHydrateSigRef = useRef(null)
   const agentSaveContextRef = useRef(null)
   const editSessionRef = useRef(0)
   const mountedRef = useRef(true)
+
+  const isRefreshPendingForAgent = useCallback((agentId) => {
+    const pr = pendingRefreshRef.current
+    if (!pr || !agentId) return false
+    return (agentMutSeqRef.current.get(agentId) || 0) <= pr.startedMutSeq
+  }, [])
 
   const beginAgentOp = (agentId) => {
     if (busyIdsRef.current.has(agentId)) return false
@@ -385,13 +398,30 @@ export function ConnectedAgentsPanel({
 
   const loadSeqRef = useRef(0)
 
+  const isDraftPristine = useCallback(() => {
+    const cur = draftMatrixRef.current
+    const base = draftBaselineMatrixRef.current
+    if (!cur || !base) return true
+    if (cur.mode !== base.mode) return false
+    const delta = classifyScopeDelta(
+      base,
+      cur,
+      draftBaselineGraphsRef.current,
+      draftBaselineSpacesRef.current,
+    )
+    return delta.kind === 'unchanged'
+  }, [])
+
   const reconcileOpenEditor = useCallback((fresh) => {
     const activeEditId = editingIdRef.current
     if (!activeEditId) return
     if (!fresh) {
       editSessionRef.current += 1
       editingIdRef.current = null
-      draftDirtyRef.current = false
+      draftMatrixRef.current = null
+      draftBaselineMatrixRef.current = null
+      draftBaselineGraphsRef.current = []
+      draftBaselineSpacesRef.current = {}
       draftBaseSignatureRef.current = null
       draftBaseHydrateSigRef.current = null
       setEditingId(null)
@@ -416,38 +446,69 @@ export function ConnectedAgentsPanel({
     if (grantChanged || hydrateChanged) {
       setConfirmWiden((cur) => (cur?.agentId === activeEditId ? null : cur))
     }
-    if (!draftDirtyRef.current && (grantChanged || hydrateChanged) && ctx) {
-      setDraftMatrix(matrixFromConnectedAgent(fresh, ctx.orgGraphs, ctx.orgSpaces, {
+    if (isDraftPristine() && (grantChanged || hydrateChanged) && ctx) {
+      const nextMatrix = matrixFromConnectedAgent(fresh, ctx.orgGraphs, ctx.orgSpaces, {
         includeSpaces: ctx.includeSpaces,
         activeGraphIds: ctx.activeGraphIds,
-      }))
+      })
+      draftMatrixRef.current = nextMatrix
+      draftBaselineMatrixRef.current = nextMatrix
+      draftBaselineGraphsRef.current = ctx.orgGraphs
+      draftBaselineSpacesRef.current = ctx.orgSpaces
       draftBaseSignatureRef.current = freshGrantSig
       draftBaseHydrateSigRef.current = freshHydrateSig
+      setDraftMatrix(nextMatrix)
       setStaleDraftAgentId((cur) => (cur === activeEditId ? null : cur))
-    } else if (grantChanged) {
+    } else if (
+      grantChanged
+      || (hydrateChanged && ctx?.includeSpaces && !fresh?.graph_scope?.spaces)
+    ) {
       setStaleDraftAgentId(activeEditId)
     } else {
       setStaleDraftAgentId((cur) => (cur === activeEditId ? null : cur))
     }
-  }, [])
+  }, [isDraftPristine])
 
   const loadAgents = useCallback(async ({ keepError = false } = {}) => {
     if (typeof api !== 'function') return
     const seq = ++loadSeqRef.current
-    loadingRef.current = true
+    const startedMutSeq = mutationSeqRef.current
+    const pr = { seq, startedMutSeq }
+    pendingRefreshRef.current = pr
+    setPendingRefresh(pr)
     setLoading(true)
     if (!keepError) setError('')
     setUnsupported(false)
     try {
       const data = await api('/v1/me/agents', { useSession: true })
       if (!mountedRef.current || loadSeqRef.current !== seq) return
-      const nextAgents = Array.isArray(data?.agents) ? data.agents : []
-      setAgents(nextAgents)
-      setConfirmWiden(null)
+      const incoming = Array.isArray(data?.agents) ? data.agents : []
+      setAgents((prev) => {
+        const prevById = new Map(prev.map((a) => [a.agent_id, a]))
+        const merged = []
+        for (const item of incoming) {
+          if (!item || !item.agent_id) continue
+          const id = item.agent_id
+          if ((deletedMutSeqRef.current.get(id) || 0) > startedMutSeq) continue
+          if ((agentMutSeqRef.current.get(id) || 0) > startedMutSeq && prevById.has(id)) {
+            merged.push(prevById.get(id))
+          } else {
+            merged.push(item)
+          }
+        }
+        return merged
+      })
+      setConfirmWiden((cur) => (
+        cur && (agentMutSeqRef.current.get(cur.agentId) || 0) <= startedMutSeq ? null : cur
+      ))
       const activeEditId = editingIdRef.current
       if (activeEditId) {
-        const fresh = nextAgents.find((a) => a && a.agent_id === activeEditId) || null
-        reconcileOpenEditor(fresh)
+        const delSeq = deletedMutSeqRef.current.get(activeEditId) || 0
+        const mutSeq = agentMutSeqRef.current.get(activeEditId) || 0
+        if (delSeq <= startedMutSeq && mutSeq <= startedMutSeq) {
+          const fresh = incoming.find((a) => a && a.agent_id === activeEditId) || null
+          reconcileOpenEditor(fresh)
+        }
       }
     } catch (err) {
       if (!mountedRef.current || loadSeqRef.current !== seq) return
@@ -459,7 +520,8 @@ export function ConnectedAgentsPanel({
       }
     } finally {
       if (mountedRef.current && loadSeqRef.current === seq) {
-        loadingRef.current = false
+        pendingRefreshRef.current = null
+        setPendingRefresh(null)
         setLoading(false)
       }
     }
@@ -476,16 +538,20 @@ export function ConnectedAgentsPanel({
 
   const openEditor = (agent) => {
     const ctx = agentSaveContext(agent)
+    const initialMatrix = matrixFromConnectedAgent(agent, ctx.orgGraphs, ctx.orgSpaces, {
+      includeSpaces: ctx.includeSpaces,
+      activeGraphIds: ctx.activeGraphIds,
+    })
     editSessionRef.current += 1
     editingIdRef.current = agent.agent_id
-    draftDirtyRef.current = false
+    draftMatrixRef.current = initialMatrix
+    draftBaselineMatrixRef.current = initialMatrix
+    draftBaselineGraphsRef.current = ctx.orgGraphs
+    draftBaselineSpacesRef.current = ctx.orgSpaces
     draftBaseSignatureRef.current = grantSignature(agent)
     draftBaseHydrateSigRef.current = hydrateSignature(agent, ctx.orgGraphs, ctx.orgSpaces, ctx.includeSpaces)
     setEditingId(agent.agent_id)
-    setDraftMatrix(matrixFromConnectedAgent(agent, ctx.orgGraphs, ctx.orgSpaces, {
-      includeSpaces: ctx.includeSpaces,
-      activeGraphIds: ctx.activeGraphIds,
-    }))
+    setDraftMatrix(initialMatrix)
     setConfirmWiden(null)
     setStaleDraftAgentId(null)
     setNotice('')
@@ -495,7 +561,10 @@ export function ConnectedAgentsPanel({
   const closeEditor = () => {
     editSessionRef.current += 1
     editingIdRef.current = null
-    draftDirtyRef.current = false
+    draftMatrixRef.current = null
+    draftBaselineMatrixRef.current = null
+    draftBaselineGraphsRef.current = []
+    draftBaselineSpacesRef.current = {}
     draftBaseSignatureRef.current = null
     draftBaseHydrateSigRef.current = null
     setEditingId(null)
@@ -526,7 +595,7 @@ export function ConnectedAgentsPanel({
   agentSaveContextRef.current = agentSaveContext
 
   const commitScopePatch = async (agent, matrix, { allowAllCollapse = false } = {}) => {
-    if (loadingRef.current) return
+    if (isRefreshPendingForAgent(agent.agent_id)) return
     const {
       orgGraphs,
       orgSpaces,
@@ -577,10 +646,10 @@ export function ConnectedAgentsPanel({
         body: JSON.stringify(patch),
       })
       if (!mountedRef.current) return
-      loadSeqRef.current += 1
       const updated = data?.agent
       if (updated) {
-        loadingRef.current = false
+        const mseq = ++mutationSeqRef.current
+        agentMutSeqRef.current.set(agent.agent_id, mseq)
         setLoading(false)
         setAgents((prev) => prev.map((a) => (a.agent_id === agent.agent_id ? updated : a)))
       } else {
@@ -607,7 +676,7 @@ export function ConnectedAgentsPanel({
   }
 
   const handleSavePermissions = async (agent) => {
-    if (!draftMatrix || loadingRef.current) return
+    if (!draftMatrix || isRefreshPendingForAgent(agent.agent_id)) return
     if (staleDraftAgentId === agent.agent_id) {
       setError('Permissions changed elsewhere since you opened this editor. Reload latest permissions before saving.')
       return
@@ -702,10 +771,10 @@ export function ConnectedAgentsPanel({
         body: JSON.stringify({ status: nextStatus }),
       })
       if (!mountedRef.current) return
-      loadSeqRef.current += 1
       const updated = data?.agent
       if (updated) {
-        loadingRef.current = false
+        const mseq = ++mutationSeqRef.current
+        agentMutSeqRef.current.set(agent.agent_id, mseq)
         setLoading(false)
         setAgents((prev) => prev.map((a) => (a.agent_id === agent.agent_id ? updated : a)))
         reconcileOpenEditor(updated)
@@ -735,8 +804,9 @@ export function ConnectedAgentsPanel({
         useSession: true,
       })
       if (!mountedRef.current) return
-      loadSeqRef.current += 1
-      loadingRef.current = false
+      const mseq = ++mutationSeqRef.current
+      deletedMutSeqRef.current.set(agent.agent_id, mseq)
+      agentMutSeqRef.current.set(agent.agent_id, mseq)
       setLoading(false)
       setAgents((prev) => prev.filter((a) => a.agent_id !== agent.agent_id))
       if (editingIdRef.current === agent.agent_id) closeEditor()
@@ -921,6 +991,10 @@ export function ConnectedAgentsPanel({
                         {isEditing && draftMatrix && (() => {
                           const ctx = agentSaveContext(agent, draftMatrix)
                           const isStaleConflict = staleDraftAgentId === agent.agent_id
+                          const isAgentRefreshPending = Boolean(
+                            pendingRefresh
+                            && (agentMutSeqRef.current.get(agent.agent_id) || 0) <= pendingRefresh.startedMutSeq,
+                          )
                           const draftValidation = validateConnectedAgentMatrix(draftMatrix, {
                             ceiling: ctx.ceiling,
                             graphs: ctx.orgGraphs,
@@ -934,7 +1008,7 @@ export function ConnectedAgentsPanel({
                             <PermissionMatrix
                               value={draftMatrix}
                               onChange={(next) => {
-                                draftDirtyRef.current = true
+                                draftMatrixRef.current = next
                                 setDraftMatrix(next)
                                 setConfirmWiden(null)
                                 setError('')
@@ -985,7 +1059,7 @@ export function ConnectedAgentsPanel({
                                   <button
                                     type="button"
                                     className="small"
-                                    disabled={isBusy || loading}
+                                    disabled={isBusy || isAgentRefreshPending}
                                     onClick={() => commitScopePatch(agent, draftMatrix, {
                                       allowAllCollapse: Boolean(confirmWiden?.agentId === agent.agent_id && confirmWiden?.convertsToAll),
                                     })}
@@ -1009,7 +1083,7 @@ export function ConnectedAgentsPanel({
                                 <button
                                   type="button"
                                   className="small"
-                                  disabled={isBusy || loading || isStaleConflict || !draftValidation.ok}
+                                  disabled={isBusy || isAgentRefreshPending || isStaleConflict || !draftValidation.ok}
                                   onClick={() => handleSavePermissions(agent)}
                                 >
                                   {isBusy ? 'Saving…' : 'Save permissions'}

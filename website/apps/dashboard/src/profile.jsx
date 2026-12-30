@@ -215,92 +215,93 @@ export function ProfileTab({
   onResend, resendBusy,
   connectedAgentsProps = null,
 }) {
-  const renderConnectedAgents = () => (
-    connectedAgentsProps
-      ? (
-        <div className="profile-agents-wrap" style={{ marginTop: 28, paddingTop: 20, borderTop: '1px solid var(--border, rgba(255,255,255,0.12))' }}>
-          <ConnectedAgentsPanel {...connectedAgentsProps} />
-        </div>
-      )
-      : null
-  )
+  let identityBody = null
   if (loading) {
-    return (
-      <section className="profile-tab">
-        <p className="dim">Loading login methods…</p>
-        {renderConnectedAgents()}
-      </section>
+    identityBody = <p className="dim">Loading login methods…</p>
+  } else if (error) {
+    identityBody = (
+      <div className="error-state">
+        <p className="error">{error}</p>
+        <button className="ghost small" onClick={onRetry}>Try again</button>
+      </div>
     )
-  }
-  if (error) {
-    return (
-      <section className="profile-tab">
-        <div className="error-state">
-          <p className="error">{error}</p>
-          <button className="ghost small" onClick={onRetry}>Try again</button>
+  } else if (inv) {
+    const methods = inv.methods || []
+    const removeDisabled = (n) => !unlinkAllowed(n) || unlinkBusy
+    identityBody = (
+      <>
+        <h2>Login methods</h2>
+        {methods.length === 0 && <p className="dim">No login methods yet.</p>}
+        <div className="members-table-wrap" tabIndex={0} role="region" aria-label="Login methods table">
+        <table className="members-table">
+          <thead><tr><th>Method</th><th>Identifier</th><th>Status</th><th /></tr></thead>
+          <tbody>
+            {methods.map((m) => (
+              <tr key={`${m.provider}:${m.provider_id}`}>
+                <td>{m.provider === 'email' ? 'Email + password' : m.provider}</td>
+                <td>{m.login ?? '—'}</td>
+                <td>
+                  {m.provider === 'email' ? 'Password sign-in' : (inv.email_confirmed_at ? 'Connected' : 'Email unconfirmed')}
+                </td>
+                <td>
+                  {m.provider !== 'email' && (
+                    <button
+                      type="button" className="ghost small"
+                      disabled={removeDisabled(inv.login_methods)}
+                      onClick={() => {
+                        const keep = inv.login_methods - 1
+                        if (window.confirm(
+                          `Remove ${m.provider} login from your account? You'll still have ${keep} way(s) to sign in.`
+                        )) {
+                          onUnlink(m.id ?? m.provider_id)  // unlink by the IDENTITY ROW id
+                        }
+                      }}
+                    >
+                      Remove
+                    </button>
+                  )}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
         </div>
-        {renderConnectedAgents()}
-      </section>
+
+        <h3>Add a login method</h3>
+        {inv.linking_available ? (
+          <AddLoginMethodButtons busy={addBusy} onOAuth={onAddOAuth} onEmail={onAddEmail} error={addError} />
+        ) : (
+          <p className="dim">Adding login methods is not enabled yet — contact hello@premiselabs.co.</p>
+        )}
+
+        {!inv.email_confirmed_at && (
+          <button className="ghost small" onClick={onResend} disabled={resendBusy}>
+            {resendBusy ? 'Sending…' : 'Resend confirmation email'}
+          </button>
+        )}
+      </>
     )
   }
-  if (!inv) {
-    return connectedAgentsProps ? <section className="profile-tab">{renderConnectedAgents()}</section> : null
+
+  if (!identityBody && !connectedAgentsProps) {
+    return null
   }
-  const methods = inv.methods || []
-  const removeDisabled = (n) => !unlinkAllowed(n) || unlinkBusy
+
+  // Keep ConnectedAgentsPanel mounted at a stable child position across
+  // identity loading, error, and populated states so background identity
+  // refreshes (e.g. window focus) never reset open agent permission edits.
   return (
     <section className="profile-tab">
-      <h2>Login methods</h2>
-      {methods.length === 0 && <p className="dim">No login methods yet.</p>}
-      <div className="members-table-wrap" tabIndex={0} role="region" aria-label="Login methods table">
-      <table className="members-table">
-        <thead><tr><th>Method</th><th>Identifier</th><th>Status</th><th /></tr></thead>
-        <tbody>
-          {methods.map((m) => (
-            <tr key={`${m.provider}:${m.provider_id}`}>
-              <td>{m.provider === 'email' ? 'Email + password' : m.provider}</td>
-              <td>{m.login ?? '—'}</td>
-              <td>
-                {m.provider === 'email' ? 'Password sign-in' : (inv.email_confirmed_at ? 'Connected' : 'Email unconfirmed')}
-              </td>
-              <td>
-                {m.provider !== 'email' && (
-                  <button
-                    type="button" className="ghost small"
-                    disabled={removeDisabled(inv.login_methods)}
-                    onClick={() => {
-                      const keep = inv.login_methods - 1
-                      if (window.confirm(
-                        `Remove ${m.provider} login from your account? You'll still have ${keep} way(s) to sign in.`
-                      )) {
-                        onUnlink(m.id ?? m.provider_id)  // unlink by the IDENTITY ROW id
-                      }
-                    }}
-                  >
-                    Remove
-                  </button>
-                )}
-              </td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
-      </div>
-
-      <h3>Add a login method</h3>
-      {inv.linking_available ? (
-        <AddLoginMethodButtons busy={addBusy} onOAuth={onAddOAuth} onEmail={onAddEmail} error={addError} />
-      ) : (
-        <p className="dim">Adding login methods is not enabled yet — contact hello@premiselabs.co.</p>
+      <div className="profile-identity-wrap">{identityBody}</div>
+      {connectedAgentsProps && (
+        <div
+          key="connected-agents"
+          className="profile-agents-wrap"
+          style={{ marginTop: 28, paddingTop: 20, borderTop: '1px solid var(--border, rgba(255,255,255,0.12))' }}
+        >
+          <ConnectedAgentsPanel {...connectedAgentsProps} />
+        </div>
       )}
-
-      {!inv.email_confirmed_at && (
-        <button className="ghost small" onClick={onResend} disabled={resendBusy}>
-          {resendBusy ? 'Sending…' : 'Resend confirmation email'}
-        </button>
-      )}
-
-      {renderConnectedAgents()}
     </section>
   )
 }

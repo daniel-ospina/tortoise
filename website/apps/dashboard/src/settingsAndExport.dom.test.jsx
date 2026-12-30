@@ -21,6 +21,7 @@ import {
   usePermissionsData,
 } from './AdvancedPermissionsHub.jsx'
 import { ConnectedAgentsPanel } from './ConnectedAgentsPanel.jsx'
+import { ProfileTab } from './profile.jsx'
 import { App } from './main.jsx'
 
 afterEach(() => {
@@ -4212,4 +4213,262 @@ test('Round 26 P1-1, P2-1, P2-2 & P2-3: empty All-graphs save blocked, Refresh i
   expect(await screen.findByText(/Permissions changed elsewhere/i)).toBeTruthy()
   expect(screen.getByRole('button', { name: 'Save permissions' }).disabled).toBe(true)
   expect(p23Patches).toEqual([])
+})
+
+test('Round 27 P1-1, P2-1, P2-2 & P2-3: cross-agent Pause preserves Refresh, reverted draft rehydrates inherited Space, empty-catalog All-graphs blocked, and Profile focus keeps editor mounted', async () => {
+  // P1-1: Open agent A (dirty Write unchecked) -> Refresh pending -> Pause agent B completes ->
+  // Save on A stays disabled until Refresh resolves, then Refresh reconciles A (preserving B paused)
+  // and flags the dirty-draft conflict so concurrent server Delete on A is never lost.
+  let listCalls = 0
+  let resolveRefresh
+  const p11Patches = []
+  const agentABase = {
+    agent_id: 'ca_r27_a',
+    kind: 'oauth',
+    label: 'Agent A',
+    org_id: 'org_solo',
+    org_name: 'Solo Org',
+    status: 'active',
+    capabilities: ['read', 'write'],
+    graph_scope: { mode: 'all' },
+    space_enforcement_enabled: false,
+    allow_all_graphs: true,
+  }
+  const agentBBase = {
+    agent_id: 'ca_r27_b',
+    kind: 'oauth',
+    label: 'Agent B',
+    org_id: 'org_solo',
+    org_name: 'Solo Org',
+    status: 'active',
+    capabilities: ['read'],
+    graph_scope: { mode: 'all' },
+    space_enforcement_enabled: false,
+    allow_all_graphs: true,
+  }
+  const { unmount: unmountP11 } = render(
+    <ConnectedAgentsPanel
+      api={async (path, opts) => {
+        if (path === '/v1/me/agents') {
+          listCalls += 1
+          if (listCalls === 1) return { agents: [agentABase, agentBBase] }
+          return new Promise((resolve) => {
+            resolveRefresh = () => resolve({
+              agents: [
+                { ...agentABase, capabilities: ['read', 'write', 'delete'] },
+                { ...agentBBase, status: 'active' },
+              ],
+            })
+          })
+        }
+        if (opts?.method === 'PATCH') {
+          const body = JSON.parse(opts.body)
+          p11Patches.push({ path, body })
+          if (path === '/v1/me/agents/ca_r27_b') {
+            return { agent: { ...agentBBase, status: 'paused' } }
+          }
+          return {}
+        }
+        return {}
+      }}
+      teams={[{ org_id: 'org_solo', name: 'Solo Org', role: 'owner', tier: 'solo' }]}
+      currentOrgId="org_solo"
+      currentOrgGraphs={[{ graph_id: 'g_default', name: 'Default', kind: 'default' }]}
+    />,
+  )
+
+  await screen.findByText('Agent A')
+  const rowA = screen.getByText('Agent A').closest('li')
+  const rowB = screen.getByText('Agent B').closest('li')
+  fireEvent.click(within(rowA).getByRole('button', { name: 'Edit permissions' }))
+  fireEvent.click(await within(rowA).findByLabelText('All graphs — Write'))
+  fireEvent.click(screen.getByRole('button', { name: 'Refresh' }))
+  await waitFor(() => expect(typeof resolveRefresh).toBe('function'))
+
+  // Pausing B completes while Refresh is still pending -> B becomes Paused, Save on A stays disabled!
+  fireEvent.click(within(rowB).getByRole('button', { name: 'Pause' }))
+  await waitFor(() => expect(within(rowB).getByRole('button', { name: 'Resume' })).toBeTruthy())
+  expect(within(rowA).getByRole('button', { name: 'Save permissions' }).disabled).toBe(true)
+
+  // Refresh resolves -> A reconciles & shows conflict (0 PATCHes for A), while B stays Paused!
+  resolveRefresh()
+  expect(await within(rowA).findByText(/Permissions changed elsewhere/i)).toBeTruthy()
+  expect(within(rowA).getByRole('button', { name: 'Save permissions' }).disabled).toBe(true)
+  expect(within(rowB).getByRole('button', { name: 'Resume' })).toBeTruthy()
+  expect(p11Patches.filter((p) => p.path === '/v1/me/agents/ca_r27_a')).toEqual([])
+  unmountP11()
+
+  // P2-1: Unchecking & rechecking Alpha Read restores baseline -> Refresh rehydrates newly
+  // added inherited Space Beta and Save sends 0 PATCHes.
+  let hasBeta = false
+  const p21Patches = []
+  const { unmount: unmountP21 } = render(
+    <ConnectedAgentsPanel
+      api={async (path, opts) => {
+        if (path === '/v1/me/agents') {
+          return {
+            agents: [
+              {
+                agent_id: 'ca_r27_revert',
+                kind: 'oauth',
+                label: 'Reverted Draft Agent',
+                org_id: 'org_team',
+                org_name: 'Acme Team',
+                status: 'active',
+                capabilities: ['read'],
+                graph_scope: { mode: 'selected', graphs: { g_work: ['read'] } },
+                space_enforcement_enabled: true,
+                allow_all_graphs: true,
+                allowed_actions: ['read'],
+                allowed_graph_ids: ['g_work'],
+                allowed_spaces: {
+                  g_work: {
+                    alpha: { name: 'Alpha', actions: ['read'], allow_raw_sources: false },
+                    ...(hasBeta ? { beta: { name: 'Beta', actions: ['read'], allow_raw_sources: false } } : {}),
+                  },
+                },
+                available_graphs: [{ graph_id: 'g_work', name: 'Work', kind: 'custom', status: 'active' }],
+              },
+            ],
+          }
+        }
+        if (path === '/v1/me/agents/ca_r27_revert' && opts?.method === 'PATCH') {
+          p21Patches.push(JSON.parse(opts.body))
+          return {}
+        }
+        return {}
+      }}
+      teams={[{ org_id: 'org_team', name: 'Acme Team', role: 'admin', tier: 'team' }]}
+      currentOrgId="org_team"
+      currentOrgGraphs={[{ graph_id: 'g_work', name: 'Work', kind: 'custom', status: 'active' }]}
+    />,
+  )
+
+  await screen.findByText('Reverted Draft Agent')
+  fireEvent.click(screen.getByRole('button', { name: 'Edit permissions' }))
+  fireEvent.click(await screen.findByRole('button', { name: 'Expand spaces for Work' }))
+  const alphaRead = screen.getByLabelText('Work / Alpha — Read')
+  fireEvent.click(alphaRead)
+  fireEvent.click(alphaRead)
+  expect(alphaRead.checked).toBe(true)
+  hasBeta = true
+  fireEvent.click(screen.getByRole('button', { name: 'Refresh' }))
+  await waitFor(() => expect(screen.getByLabelText('Work / Beta — Read').checked).toBe(true))
+  fireEvent.click(screen.getByRole('button', { name: 'Save permissions' }))
+  expect(p21Patches).toEqual([])
+  unmountP21()
+
+  // P2-2: Secondary org with Space enforcement ON and `available_graphs: []` (0 accessible Spaces)
+  // selecting All graphs on a selected agent MUST disable Save with validation error & send 0 PATCHes.
+  const p22Patches = []
+  const { unmount: unmountP22 } = render(
+    <ConnectedAgentsPanel
+      api={async (path, opts) => {
+        if (path === '/v1/me/agents') {
+          return {
+            agents: [
+              {
+                agent_id: 'ca_r27_empty_cat',
+                kind: 'oauth',
+                label: 'Zero-Space Secondary Agent',
+                org_id: 'org_sec',
+                org_name: 'Secondary Org',
+                status: 'active',
+                capabilities: ['read'],
+                graph_scope: { mode: 'selected', graphs: { g_gone: ['read'] } },
+                space_enforcement_enabled: true,
+                allow_all_graphs: true,
+                allowed_actions: ['read'],
+                allowed_graph_ids: [],
+                allowed_spaces: {},
+                available_graphs: [],
+              },
+            ],
+          }
+        }
+        if (path === '/v1/me/agents/ca_r27_empty_cat' && opts?.method === 'PATCH') {
+          p22Patches.push(JSON.parse(opts.body))
+          return {}
+        }
+        return {}
+      }}
+      teams={[
+        { org_id: 'org_cur', name: 'Current Org', role: 'owner', tier: 'solo' },
+        { org_id: 'org_sec', name: 'Secondary Org', role: 'admin', tier: 'team' },
+      ]}
+      currentOrgId="org_cur"
+      currentOrgGraphs={[{ graph_id: 'g_cur', name: 'Current' }]}
+    />,
+  )
+
+  await screen.findByText('Zero-Space Secondary Agent')
+  fireEvent.click(screen.getByRole('button', { name: 'Edit permissions' }))
+  fireEvent.click(await screen.findByLabelText('All graphs'))
+  expect(await screen.findByText(/None of the selected permissions are permitted/i)).toBeTruthy()
+  expect(screen.getByRole('button', { name: 'Save permissions' }).disabled).toBe(true)
+  expect(p22Patches).toEqual([])
+  unmountP22()
+
+  // P2-3: ProfileTab keeps ConnectedAgentsPanel mounted across identity loading/error/success
+  // transitions (e.g. window-focus identity refresh) so open unsaved permission edits are never lost.
+  const stableApi = vi.fn(async (path) => {
+    if (path === '/v1/me/agents') {
+      return {
+        agents: [
+          {
+            agent_id: 'ca_r27_focus',
+            kind: 'oauth',
+            label: 'Focus Stable Agent',
+            org_id: 'org_solo',
+            org_name: 'Solo Org',
+            status: 'active',
+            capabilities: ['read', 'write'],
+            graph_scope: { mode: 'all' },
+          },
+        ],
+      }
+    }
+    return {}
+  })
+  const baseProfileProps = {
+    onRetry: () => {},
+    onUnlink: () => {},
+    unlinkBusy: false,
+    onAddOAuth: () => {},
+    onAddEmail: () => {},
+    addBusy: false,
+    addError: '',
+    onResend: () => {},
+    resendBusy: false,
+    connectedAgentsProps: {
+      api: stableApi,
+      currentOrgId: 'org_solo',
+      teams: [{ org_id: 'org_solo', name: 'Solo Org', role: 'owner', tier: 'solo' }],
+      currentOrgGraphs: [{ graph_id: 'g_default', name: 'Default', kind: 'default' }],
+    },
+  }
+  const populatedInv = {
+    methods: [{ id: 'id_1', provider: 'email', provider_id: 'u1', login: 'alice@acme.co' }],
+    login_methods: 1,
+    email_confirmed_at: '2026-12-01T00:00:00Z',
+    linking_available: true,
+  }
+  const { rerender } = render(
+    <ProfileTab {...baseProfileProps} inv={populatedInv} loading={false} error="" />,
+  )
+
+  await screen.findByText('Focus Stable Agent')
+  fireEvent.click(screen.getByRole('button', { name: 'Edit permissions' }))
+  const focusWrite = await screen.findByLabelText('All graphs — Write')
+  expect(focusWrite.checked).toBe(true)
+  fireEvent.click(focusWrite)
+  expect(focusWrite.checked).toBe(false)
+
+  // Simulate window-focus identity refresh: loading=true -> error -> populated
+  rerender(<ProfileTab {...baseProfileProps} inv={populatedInv} loading={true} error="" />)
+  expect(screen.getByLabelText('All graphs — Write').checked).toBe(false)
+  rerender(<ProfileTab {...baseProfileProps} inv={null} loading={false} error="Temporary outage" />)
+  expect(screen.getByLabelText('All graphs — Write').checked).toBe(false)
+  rerender(<ProfileTab {...baseProfileProps} inv={populatedInv} loading={false} error="" />)
+  expect(screen.getByLabelText('All graphs — Write').checked).toBe(false)
 })
