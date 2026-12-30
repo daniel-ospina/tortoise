@@ -22479,8 +22479,10 @@ class TortoiseSDK:
 
     def _has_unprojected_jsonl_writes(self) -> bool:
         """Return True iff local JSONL may hold writes not yet folded into FalkorDB (#16385)."""
-        if _has_pending_cache_fold_denial():
-            return True
+        return _has_pending_cache_fold_denial() or self._has_skipped_cache_writes()
+
+    def _has_skipped_cache_writes(self) -> bool:
+        """Read the committed skip marker independently of the current quota verdict."""
         if getattr(self, "_event_log_path", None):
             log = self._get_event_log()
             if log is not None:
@@ -98747,9 +98749,16 @@ class TortoiseSDK:
         # Fail closed BEFORE emitting any record if no non-self pair exists or
         # ANY resolved pair is not record-addressable — never silently drop
         # part of a multi-resolution write (#16385).
-        if not pairs or any(
-                not _record_addressable(s) or not _record_addressable(t)
-                for s, t in pairs):
+        def addressable(end):
+            # Only the token-bearing membership projection below matches
+            # legacy Events by eventId. Other descriptors still require id.
+            props = end.get("properties") or {}
+            return _record_addressable(end) or (
+                bool(carrier_token) and end["label"] == "Event"
+                and props.get("id") is None and props.get("eventId") == end["value"]
+            )
+
+        if not pairs or any(not addressable(s) or not addressable(t) for s, t in pairs):
             if _cache_denial is None:
                 return False
             _raise_cache_fold_quota_exceeded(_cache_denial)
@@ -98810,9 +98819,11 @@ class TortoiseSDK:
             # are resident, appending atomically for overlapping batches.
             for s, t in pairs:
                 rows = proj.g.query(
-                    f"MATCH (s:{s['label']} {{id:$src}}), (m:{t['label']} {{id:$tgt}}) "
+                    f"MATCH (s:{s['label']}), (m:{t['label']}) "
+                    "WHERE coalesce(s.id, s.eventId) = $src AND coalesce(m.id, m.eventId) = $tgt "
                     "MERGE (s)-[r:hasMember]->(m) "
-                    "SET r.carrierTokens = coalesce(r.carrierTokens, []) + [$token] "
+                    "SET r.carrierTokens = CASE WHEN $token IN coalesce(r.carrierTokens, []) "
+                    "THEN r.carrierTokens ELSE coalesce(r.carrierTokens, []) + [$token] END "
                     "RETURN count(r)",
                     params={"src": s["value"], "tgt": t["value"], "token": carrier_token},
                 ).result_set

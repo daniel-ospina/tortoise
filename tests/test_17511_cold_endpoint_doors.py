@@ -544,12 +544,67 @@ def test_cold_choice_batch_retry(journal_sdk, word, evict):
     before = _journal_events(sdk)
     assert sdk.write_knowledge_batch(bundle)["batch_id"] == first["batch_id"]
     assert _journal_events(sdk) == before
+    assert sdk._create_structural_edge_with_denial(source, member, "hasMember")
+    before = _journal_events(sdk)
+    assert sdk.write_knowledge_batch(bundle)["batch_id"] == first["batch_id"]
     sdk._get_proj().rebuild_all(str(Path(sdk._event_log_path).parent), confirm_destructive=True)
     assert sdk.write_knowledge_batch(bundle)["batch_id"] == first["batch_id"]
     assert _journal_events(sdk) == before
 
 
-@pytest.mark.parametrize("deleted", ["edge", "member", "source"])
+@pytest.mark.parametrize("denied", [False, True])
+def test_resident_choice_carrier_requires_cache_or_skipped_write(journal_sdk, denied):
+    from tortoise.allowance_gate import CacheFoldDenial, cache_fold_denial_scope
+    from tortoise.exceptions import BundleValidationError
+
+    sdk = journal_sdk
+    source, member = [sdk.create_entity("object", name, objectKind="core:concept")["node"]["id"]
+                      for name in ("Oak", "Gamma")]
+    bundle = {"choice_sets": [{"source": source, "word": "hasMember", "members": [member]}]}
+    denial = CacheFoldDenial("graph_storage", 200, 150, 100, False, "test")
+    with cache_fold_denial_scope(denial if denied else None):
+        first = sdk.write_knowledge_batch(bundle)
+    graph = sdk._get_proj().g
+    with _live_write_scope("test_resident_carrier"):
+        if not denied:
+            graph.query("MATCH ()-[r:hasMember]->() DELETE r")
+        assert graph.ro_query("MATCH (:Object)-[r:hasMember]->() RETURN count(r)").result_set == [[0]]
+        assert graph.ro_query("MATCH (o:Object) RETURN count(o)").result_set == [[2]]
+        before = _journal_events(sdk)
+        if denied:
+            assert sdk.write_knowledge_batch(bundle)["batch_id"] == first["batch_id"]
+            graph.query("MATCH (s:Object {id:$s}), (m:Object {id:$m}) CREATE (s)-[:hasMember]->(m)",
+                        params={"s": source, "m": member})
+        with pytest.raises(BundleValidationError):
+            sdk.write_knowledge_batch(bundle)
+        # A new quota verdict cannot explain a previously deleted edge.
+        with cache_fold_denial_scope(denial), pytest.raises(BundleValidationError):
+            sdk.write_knowledge_batch(bundle)
+        assert _journal_events(sdk) == before
+
+
+@pytest.mark.parametrize("as_source", [True, False])
+def test_legacy_event_choice_carrier(journal_sdk, as_source):
+    sdk = journal_sdk
+    graph = sdk._get_proj().g
+    event = sdk._create_event("Meeting", "meeting")["id"]
+    obj = sdk.create_entity("object", "Oak", objectKind="core:concept")["node"]["id"]
+    with _live_write_scope("test_legacy_event"):
+        graph.query("MATCH (e:Event) SET e.eventId=$key REMOVE e.id", params={"key": event})
+    source, member = (event, obj) if as_source else (obj, event)
+    bundle = {"choice_sets": [{"source": source, "word": "hasMember", "members": [member]}]}
+    first = sdk.write_knowledge_batch(bundle)
+    before = _journal_events(sdk)
+    token, = [e["carrierToken"] for e in before if e.get("carrierToken")]
+    assert sdk.write_knowledge_batch(bundle)["batch_id"] == first["batch_id"]
+    assert _journal_events(sdk) == before
+    assert sdk._create_structural_edge_with_denial(source, member, "hasMember", carrier_token=token)
+    assert graph.ro_query(
+        "MATCH (s)-[r:hasMember]->(m) RETURN coalesce(s.id,s.eventId), "
+        "coalesce(m.id,m.eventId), r.carrierTokens").result_set == [[source, member, [token]]]
+
+
+@pytest.mark.parametrize("deleted", ["edge", "member", "source", "same_birth"])
 def test_cold_choice_replay_rejects_replaced_carrier(journal_sdk, deleted):
     from tortoise.exceptions import BundleValidationError
 
@@ -566,11 +621,16 @@ def test_cold_choice_replay_rejects_replaced_carrier(journal_sdk, deleted):
     if deleted == "edge":
         sdk._delete_structural_edge(source, member, "hasMember")
     else:
+        birth = sdk._get_proj().g.ro_query(
+            "MATCH (n:Object {id:$key}) RETURN n.createdAt", params={"key": key}).result_set[0][0]
         _evict_from_falkor(sdk, [key])
         sdk._mark_cache_skipped_write()
         assert sdk.delete_knowledge(key)
         replacement = sdk.create_entity("object", "Replacement", _server_id=key,
-                                        objectKind="core:concept")
+                                        objectKind="core:concept",
+                                        **({"createdAt": birth} if deleted == "same_birth" else {}))
+        if deleted == "same_birth":
+            assert birth and replacement["node"]["createdAt"] == birth
         assert replacement["node"]["id"] == key
     _evict_from_falkor(sdk, [key])
     sdk._mark_cache_skipped_write()
@@ -1067,6 +1127,7 @@ def test_postgres_record_cold_doors_round_trip(tmp_path, monkeypatch):
             both = {"choice_sets": [dict(item, members=[opt_b, opt_c])]}
             first = sdk.write_knowledge_batch(one)
             second = sdk.write_knowledge_batch(both)
+            assert sdk._create_structural_edge_with_denial(anchor, opt_b, "hasMember")
             before = _journal_events(sdk)
             assert sdk.write_knowledge_batch(one)["batch_id"] == first["batch_id"]
             assert sdk.write_knowledge_batch(both)["batch_id"] == second["batch_id"]
@@ -1128,6 +1189,20 @@ def test_postgres_record_cold_doors_round_trip(tmp_path, monkeypatch):
             assert ("hasMember", evt, opt_b) in rels, rels
             assert ("hasMember", evt, opt_c) in rels, rels
             assert ("hasMember", anchor, opt_a) in rels, rels
+            # Exercise a nonempty plain props tail too. An empty tail is
+            # already contained by every object and hides a NULL append.
+            plain, = rp._relation_upsert_statement(
+                *tenant, rp.RelationUpsert(attrs=("note",)),
+                {"src": anchor, "tgt": opt_b, "edge_type": "hasMember",
+                 "source_label": "Subject", "target_label": "Object", "note": "plain"},
+                {"relation": frozenset()}, {})
+            cur.execute(plain.sql, plain.params)
+            cur.execute(
+                "SELECT props FROM public.relation WHERE org_id=%s AND graph_id=%s "
+                "AND src_key=%s AND tgt_key=%s AND rel_type='hasMember'",
+                (*tenant, anchor, opt_b))
+            props = cur.fetchone()[0]
+            assert props["note"] == "plain" and len(set(props["carrierTokens"])) == 2
     finally:
         sdk.close()
         clear_cache_fold_denial()

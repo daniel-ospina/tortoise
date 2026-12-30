@@ -7152,9 +7152,13 @@ def _relation_upsert_statement(
     # updated, so concurrent adds cannot overwrite one another's tokens.
     props_update = "props = EXCLUDED.props"
     if rel_type == "hasMember":
+        # Plain membership writes have no token array. Merge their other
+        # properties without replacing the existing array with SQL NULL.
         props_update = (
-            "props = CASE WHEN relation.props @> EXCLUDED.props THEN relation.props "
-            "ELSE jsonb_set(relation.props, '{carrierTokens}', "
+            "props = (COALESCE(relation.props, '{}'::jsonb) || (EXCLUDED.props - 'carrierTokens')) "
+            "|| CASE WHEN NOT (EXCLUDED.props ? 'carrierTokens') OR "
+            "(relation.props->'carrierTokens') @> (EXCLUDED.props->'carrierTokens') "
+            "THEN '{}'::jsonb ELSE jsonb_build_object('carrierTokens', "
             "COALESCE(relation.props->'carrierTokens', '[]'::jsonb) || "
             "(EXCLUDED.props->'carrierTokens')) END"
         )

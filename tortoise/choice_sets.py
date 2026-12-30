@@ -449,18 +449,23 @@ def _bound_nodes(sdk, proj, binding: dict, fresh: dict[int, NodeInfo]) -> list[N
     members = {endpoint[0] for endpoint in endpoints[1:] if endpoint is not None}
     if not members and 0 not in fresh:
         members.add(binding["carrierMember"])
-    # A missing edge between resident nodes is evidence of deletion. Only
-    # consult the record for pairs that the cache cannot possibly witness.
+    # A resident replacement is conclusive. Only absence can be explained
+    # by a skipped cache fold, in which case the record must prove continuity.
     hot = members & resident if source in resident else set()
+    witnessed = set()
     if hot:
         rows = proj.g.ro_query(
-            _CARRIER_MATCH + "AND $token IN coalesce(r.carrierTokens, []) "
-            "RETURN DISTINCT coalesce(m.id, m.eventId)",
+            _CARRIER_MATCH + "RETURN coalesce(m.id, m.eventId), "
+            "$token IN coalesce(r.carrierTokens, [])",
             params={"source": source, "members": list(hot), "token": token},
         ).result_set
-        if {row[0] for row in rows} != hot:
+        for member, matches in rows:
+            if not matches:
+                return []
+            witnessed.add(member)
+        if hot - witnessed and not sdk._has_skipped_cache_writes():
             return []
-    for member in members - hot:
+    for member in members - witnessed:
         if source not in nodes or member not in nodes or not sdk._has_edge_in_record(
                 source, member, "hasMember", carrier_token=token,
                 endpoint_labels=(_epistemic_label(nodes[source]), _epistemic_label(nodes[member]))):
