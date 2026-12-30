@@ -825,7 +825,7 @@ class _MissingNodeDriver(_StrictDriver):
     """``_StrictDriver`` whose existence probe answers "the node is missing"."""
 
     class _Result:
-        result_set: ClassVar[list[list[object]]] = [[False]]
+        result_set: ClassVar[list[list[object]]] = []
 
     def query(self, cypher, params=None, timeout=None):
         super().query(cypher, params=params, timeout=timeout)

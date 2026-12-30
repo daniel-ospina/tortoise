@@ -35,6 +35,7 @@ from decimal import Decimal, InvalidOperation
 from typing import Any
 
 from tortoise import supabase_control as sc
+from tortoise._record_errors import StaleSourceRevisionError
 from tortoise.exceptions import WriteNotLandedError
 from tortoise.live import _terminal_excluded, is_terminal_status
 from tortoise.money import PAYLOAD_MAX_DEPTH, refuse_malformed_money
@@ -182,10 +183,6 @@ _ALLOWED_PII_TREE_TYPES = (
 
 class StaleConfigGenerationError(RuntimeError):
     """A worker acting on an old ``connectors.config_generation`` was refused."""
-
-
-class StaleSourceRevisionError(RuntimeError):
-    """A fenced analytic write was refused because a newer source revision exists."""
 
 
 _RUN_SR_SUFFIX_RE = re.compile(r"\|sr=([1-9][0-9]*)\Z")
