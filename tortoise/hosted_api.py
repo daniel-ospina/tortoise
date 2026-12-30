@@ -4229,12 +4229,11 @@ def _capture_intake_legacy_graph_ids(
 
     if not org_id:
         return {}
-    learned = _resolve_learned_tenancy(
-        _capture_recovery_learned_tenancy(org_id), graph)
-    if learned:
-        return learned
     if not is_supabase_enabled():
-        return {}
+        # No control plane at all (embedded / graph-only dev): the learned map
+        # IS the only authority available.
+        return _resolve_learned_tenancy(
+            _capture_recovery_learned_tenancy(org_id), graph)
     cache_key = (org_id, graph)
     now = time.monotonic()
     cached = _CAPTURE_INTAKE_LEGACY_TENANT_CACHE.get(cache_key)
@@ -4275,14 +4274,31 @@ def _capture_intake_legacy_graph_ids(
                 # demoted one.
                 if row.get("namespace"):
                     resolved["graph_namespace"] = str(row["namespace"])
-    except Exception as exc:  # fail-closed, retried next pass
+    except Exception as exc:  # control plane unavailable — fall back below
         _logger.warning(
             "capture intake legacy tenant lookup failed for %s (graph %r): "
-            "%s", org_id, graph, type(exc).__name__)
-        return {}
+            "%s — falling back to the learned mapping", org_id, graph,
+            type(exc).__name__)
+        resolved = {}
     if resolved:
         _CAPTURE_INTAKE_LEGACY_TENANT_CACHE[cache_key] = (now, dict(resolved))
-    return resolved
+        # Re-persist an AUTHORITATIVE answer so a later control-plane outage
+        # still resolves this tenant from the learned map.
+        _capture_recovery_learn_tenancy(org_id, {
+            **({f: resolved[f] for f in ("graph_id", "default_graph_id")
+                if resolved.get(f)}),
+            **({"graph_namespace": graph}
+               if graph and resolved.get("graph_id") else {}),
+            **({"graph_namespace": resolved["graph_namespace"]}
+               if resolved.get("graph_namespace") else {}),
+        })
+        return resolved
+    # ⛔ THE LEARNED MAP IS A FALLBACK, NEVER A SHADOW (review P1). An
+    # authoritative control-plane row (exactly one active, `count_exact == 1`)
+    # wins every time; the persisted mapping only answers when the control
+    # plane is unavailable or carries no live row for this tenant.
+    return _resolve_learned_tenancy(
+        _capture_recovery_learned_tenancy(org_id), graph)
 
 
 def _capture_intake_recovered_org(org_id: str, graph: str | None,
@@ -4506,7 +4522,14 @@ def _resolve_learned_tenancy(learned: dict,
             return {"default_graph_id": learned["default_graph_id"]}
         return {}
     if learned.get("default_graph_id"):
-        return {"default_graph_id": learned["default_graph_id"]}
+        out = {"default_graph_id": learned["default_graph_id"]}
+        # ⛔ KEEP THE NAMESPACE (review P1): a promoted default (#10180) opens
+        # the graph its record tenant names. Without it the SDK opens the
+        # demoted `org_{id}` graph while the record row files under the
+        # promoted graph's tenant — turns in one graph, rows under another.
+        if learned.get("default_namespace"):
+            out["graph_namespace"] = learned["default_namespace"]
+        return out
     return {}
 
 
@@ -4639,10 +4662,22 @@ def _capture_intake_enrol_sync() -> int:
             # store's own bounded `has_item` probe (`BoundedIdIndex`).
             ids = _bounded_item_ids(store, _CAPTURE_RECOVERY_MAX_DB_ROWS)
             truncated = len(ids) >= _CAPTURE_RECOVERY_MAX_DB_ROWS
-            probe = getattr(store, "has_item", None)
-            ids = (_BoundedIdIndex(ids, probe if callable(probe) else None,
-                                   truncated=truncated)
-                   if truncated else ids)
+            if truncated and callable(getattr(store, "has_item", None)):
+                # ⛔ THE PROBE OPENS ITS OWN SDK (review P1): the SDK this read
+                # used is CLOSED in the `finally` below before
+                # `enrol_staged_bodies` ever calls `__contains__`, so a probe
+                # bound to that store would raise on a closed client (and a
+                # swallowed exception used to read as "not indexed").
+                def _probe(item_id: str, _recovered=recovered) -> bool:
+                    probe_sdk = _capture_intake_open_sdk(_recovered)
+                    try:
+                        return bool(_capture_intake_for_proj(
+                            probe_sdk._get_proj()).store.has_item(item_id))
+                    finally:
+                        with contextlib.suppress(Exception):
+                            probe_sdk.close()
+
+                ids = _BoundedIdIndex(ids, _probe, truncated=True)
         except Exception as exc:  # noqa: BLE001, RUF100 - retried next pass
             _note_capture_intake_overload(exc, f"enrolment read ({org_id})")
             _logger.exception(
@@ -32871,7 +32906,10 @@ _CAPTURE_REFUSAL_EXECUTOR = ThreadPoolExecutor(
 #: such workers would park every subsequent capture's gate forever. Its own
 #: small lane keeps a wedged control-plane read from starving either side.
 _CAPTURE_GATE_EXECUTOR = ThreadPoolExecutor(
-    max_workers=2, thread_name_prefix="tortoise-capture-gate")
+    # 4 workers: the lane fronts an UNBOUNDED await on every fresh capture, so
+    # its width is the capture path's concurrency headroom (review P1).
+    max_workers=max(1, min(_int_env("TORTOISE_CAPTURE_GATE_WORKERS", 4), 8)),
+    thread_name_prefix="tortoise-capture-gate")
 #: Bound on the INLINE stored-harness lookup a refusal may spend. Exceeding it
 #: fails OPEN to `None`, the same direction a failed lookup already takes
 #: (`_observed_capture_harness`: the claim only introduces a harness the server
@@ -33259,45 +33297,13 @@ def _background_capture_embeds_async(fn):
     return _wrapped
 
 
-@_background_capture_embeds_async
-@counts_capture_ops_async  # #3359: count graph ops for the whole capture
-@_checkpoint.hosted
-async def _capture_session_impl(body: SessionRequest, request: Request | None,
-                                org: dict, slot: _CaptureSlot,
-                                state: dict | None = None,
-                                _graph_ops: GraphOpsCounter | None = None,
-                                deferred_resume: bool = False,
-                                gate_only: bool = False,
-                                ingest_charged: bool = False) -> dict:
-    """Capture pipeline entry point — the REFUSAL-CLOCK seam (#17817, AT3).
-
-    What a refusal must be graded on is the caller's clock, and its start is
-    THIS frame's first refusal: the HTTPException the gates raise below. So the
-    monotonic instant is stamped the moment one leaves (any `raise` inside the
-    core, including the gate a `gate_only=True` preflight raises), on the same
-    `state` dict the wrapper already threads through for `resolved_session_id`
-    / `attempt`. Anything BEFORE that (auth, middleware, loop queueing) is
-    measured by the transport's own wait-bound timeline instead, and anything
-    AFTER it (stored-harness lookup, last-error persistence) is the bounded
-    bookkeeping the plane budgets at 250 ms (Outcome B).
-    """
-    try:
-        return await _capture_session_impl_core(
-            body, request, org, slot, state=state, _graph_ops=_graph_ops,
-            deferred_resume=deferred_resume, gate_only=gate_only,
-            ingest_charged=ingest_charged)
-    except HTTPException as exc:
-        _stamp_capture_refusal_clock(state, exc)
-        raise
-
-
 def _stamp_capture_refusal_clock(state: dict | None,
                                  exc: BaseException) -> None:
     """Start the rejection determination clock at the original refusal site.
 
     Idempotent by `.setdefault`: an inner refusal that is re-raised by an outer
     arm keeps the FIRST instant, so the number measures from the refusal
-    itself, never from the wrapper that forwards it.
+    itself, never from the frame that forwards it.
     """
     if state is None:
         return
@@ -33319,13 +33325,40 @@ def _capture_refusal_elapsed_ms(state: dict | None) -> float | None:
     return max(0.0, (time.monotonic() - float(t0)) * 1000.0)
 
 
-async def _capture_session_impl_core(body: SessionRequest, request: Request | None,
-                                     org: dict, slot: _CaptureSlot,
-                                     state: dict | None = None,
-                                     _graph_ops: GraphOpsCounter | None = None,
-                                     deferred_resume: bool = False,
-                                     gate_only: bool = False,
-                                     ingest_charged: bool = False) -> dict:
+def _capture_refusal_clock(fn):
+    """Stamp the rejection clock where an `HTTPException` leaves this frame.
+
+    #17817 (AT3). A DECORATOR, not a rename-plus-wrapper: `inspect.getsource`
+    unwraps it and the AST still sees the capture body inside
+    `_capture_session_impl`, so the contract pins that assert on that function
+    (`test_10000_turns_record_only`, `test_13084_ram_cap`,
+    `test_13829_cache_cap_at_fold`) keep naming the real door.
+    """
+    @functools.wraps(fn)
+    async def run(body, request, org, slot, *args, **kwargs):
+        state = kwargs.get("state")
+        if state is None and args:
+            # `state` is the 5th positional parameter (index 0 of `args`).
+            state = args[0]
+        try:
+            return await fn(body, request, org, slot, *args, **kwargs)
+        except HTTPException as exc:
+            _stamp_capture_refusal_clock(state, exc)
+            raise
+    return run
+
+
+@_background_capture_embeds_async
+@counts_capture_ops_async  # #3359: count graph ops for the whole capture
+@_checkpoint.hosted
+@_capture_refusal_clock
+async def _capture_session_impl(body: SessionRequest, request: Request | None,
+                                org: dict, slot: _CaptureSlot,
+                                state: dict | None = None,
+                                _graph_ops: GraphOpsCounter | None = None,
+                                deferred_resume: bool = False,
+                                gate_only: bool = False,
+                                ingest_charged: bool = False) -> dict:
     """The capture pipeline (gates + writes). Shared by the REST endpoint and
     the ``tortoise_session_capture`` MCP tool (mcp_server.py) so the two
     surfaces can never drift on gate order.

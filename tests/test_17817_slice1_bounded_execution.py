@@ -261,20 +261,23 @@ def test_sync_bounded_last_error_returns_within_the_bookkeeping_bound(
     assert elapsed < ha._CAPTURE_REFUSAL_BOOKKEEPING_BOUND_S + 0.2, elapsed
 
 
-def test_rejection_clock_starts_at_the_original_refusal_site(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """The clock is stamped where the refusal was RAISED, and is setdefault."""
+def test_rejection_clock_starts_at_the_original_refusal_site() -> None:
+    """The clock is stamped where the refusal was RAISED, and is setdefault.
 
-    async def _refusing_core(*args, **kwargs):
+    The decorator wraps the REAL `_capture_session_impl` (a rename-plus-wrapper
+    broke three contract pins that resolve that function's source/AST), so this
+    drives the decorator over a refusing inner function with the same shape.
+    """
+
+    @ha._capture_refusal_clock
+    async def _refusing_capture(body, request, org, slot, state=None, _graph_ops=None):
         raise ha.HTTPException(status_code=409, detail={"code": "c"})
 
-    monkeypatch.setattr(ha, "_capture_session_impl_core", _refusing_core)
     state: dict = {}
 
     async def _run():
         with pytest.raises(ha.HTTPException):
-            await ha._capture_session_impl(None, None, {}, None, state=state)
+            await _refusing_capture(None, None, {}, None, state=state)
 
     asyncio.run(_run())
     assert "capture_refusal_t0" in state
@@ -599,7 +602,10 @@ def test_learned_tenancy_resolves_a_legacy_body_without_the_control_plane(
     # A legacy body resolves from the LEARNED map with the control plane off.
     assert ha._capture_intake_legacy_graph_ids("org-1", "ns-a") == {"graph_id": "gid-a"}
     assert ha._capture_intake_legacy_graph_ids("org-1", "ns-d") == {"default_graph_id": "gid-d"}
-    assert ha._capture_intake_legacy_graph_ids("org-1", None) == {"default_graph_id": "gid-d"}
+    assert ha._capture_intake_legacy_graph_ids("org-1", None) == {
+        "default_graph_id": "gid-d",
+        "graph_namespace": "ns-d",
+    }
     # A different graph name gets nothing rather than the wrong tenant.
     assert ha._capture_intake_legacy_graph_ids("org-1", "ns-b") == {}
 
@@ -686,6 +692,67 @@ def test_recovery_slice_makes_progress_even_under_an_expired_wall_budget(
     assert len(out) == 1
     assert cursor["after"] is not None
     assert cursor["truncated"] is True
+
+
+def test_learned_tenancy_keeps_the_default_namespace_for_an_unnamed_body(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A promoted default (#10180) must open the graph its record tenant names."""
+    monkeypatch.setattr(ha, "_capture_intake_stage_root", lambda: str(tmp_path))
+    ha._capture_recovery_learn_tenancy(
+        "org-1", {"default_graph_id": "gid-d", "graph_namespace": "ns-d"}
+    )
+    resolved = ha._resolve_learned_tenancy(ha._capture_recovery_learned_tenancy("org-1"), None)
+    assert resolved == {
+        "default_graph_id": "gid-d",
+        "graph_namespace": "ns-d",
+    }
+
+
+def test_recovery_slice_keeps_enrolling_other_tenants_when_one_index_fails(
+    tmp_path: Path,
+) -> None:
+    """One unreadable tenant index must not head-of-line block the others.
+
+    The blocked tenant's bodies are NOT enrolled, and the cursor is frozen
+    before the first blocked entry so its body is retried on the next slice
+    while the other tenant's body is enrolled now.
+    """
+    root_path = tmp_path / "stage"
+    root_path.mkdir()
+    base = 1_800_000_000.0
+    for i, org in enumerate(("org-a", "org-b", "org-a")):
+        ci.stage_body(
+            str(root_path),
+            item_id=f"item-{i:04d}",
+            org_id=org,
+            graph="g",
+            session_id=f"s-{i}",
+            enqueued_at=base + i,
+            payload={"turns": ["x"]},
+            graph_id="gid-1",
+        )
+    rows: list[dict] = []
+    cursor: dict = {}
+
+    out = ci.enrol_staged_bodies(
+        str(root_path),
+        rows.append,
+        now=1_800_010_000.0,
+        grace_s=0,
+        cursor=cursor,
+        existing_ids=lambda org_id, graph: None if org_id == "org-b" else set(),
+    )
+
+    enrolled_ids = sorted(r["item_id"] for r in out)
+    assert enrolled_ids == ["item-0000", "item-0002"]
+    assert cursor["truncated"] is True
+    # The cursor never points PAST the blocked entry (order is (mtime, path)).
+    ordered = [path for path, _m in ci.staged_body_paths(str(root_path))]
+    blocked = next(path for path in ordered if path.endswith("item-0001.body"))
+    assert cursor["after"][1] != blocked
+    assert ordered.index(cursor["after"][1]) < ordered.index(blocked)
 
 
 def test_recovery_cursor_is_persisted_under_the_stage_root(

@@ -36,7 +36,10 @@ _CLOSE_EXECUTOR = ThreadPoolExecutor(
 # refusal/response by that stall (the same seam `_CLOSE_EXECUTOR` closed for
 # releases). Long-lived, bounded, and not joined by any loop teardown.
 _OPEN_EXECUTOR = ThreadPoolExecutor(
-    max_workers=2, thread_name_prefix="capture-checkpoint-open")
+    # 4 workers: a checkpoint open is an unbounded await (connect + statements),
+    # so the width is the capture path's concurrency headroom — 2 would
+    # serialize concurrent captures behind a slow open (review P1).
+    max_workers=4, thread_name_prefix="capture-checkpoint-open")
 
 # #17817 (Task 6): the checkpoint's Record bounds are SEPARATE from the live
 # Record writer's, deliberately.

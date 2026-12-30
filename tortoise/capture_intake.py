@@ -729,14 +729,18 @@ def enrol_staged_bodies(root: str, put: Callable[[dict], None], *,
             # A body we cannot even read the header of is not enrolled — but it
             # is also NOT deleted: it stays on disk, where an operator can see
             # it, which is the safe direction for bytes that may be a turn.
-            # It IS settled for cursor purposes (retrying it forever would
-            # wedge the slice on one bad file).
+            # It IS settled for cursor purposes, and it is carried into the
+            # SETTLEMENT loop (review P1) so the cursor crosses it IN ORDER:
+            # advancing during the scan would let the cursor jump past entries
+            # the settlement loop has not reached yet.
+            entries.append((None, path, "", "", None, mtime))
             continue
         item_id = str(meta.get("item_id") or "")
         org_id = str(meta.get("org_id") or "")
         graph = (str(meta["graph"]) if meta.get("graph") is not None
                  else None)
         if not item_id or not org_id:
+            entries.append((None, path, "", "", None, mtime))
             continue
         entries.append((meta, path, item_id, org_id, graph, mtime))
     # ⛔ SEEN BEFORE THE EXISTENCE CHECK — FOR THE WHOLE PASS (#14712). A caller
@@ -746,23 +750,45 @@ def enrol_staged_bodies(root: str, put: Callable[[dict], None], *,
     # names it. One header read per body, and one `seen` sweep before the walk.
     if seen is not None:
         for meta, _path, _item_id, _org_id, _graph, _mtime in entries:
-            seen(meta)
+            if meta is not None:
+                seen(meta)
     hashed_bytes = 0
     settled = 0
+    # ⛔ ONCE AN ENTRY CANNOT BE SETTLED (its tenant index is unreadable, or the
+    # membership probe could not answer) THE CURSOR STOPS ADVANCING for the
+    # rest of the slice — but the slice KEEPS ENROLLING other tenants' bodies
+    # (review P1). Breaking out entirely would head-of-line block every tenant
+    # behind one unreadable index; advancing past the unsettled entry would
+    # strand its body until the listing wrapped.
+    cursor_frozen = False
     for meta, path, item_id, org_id, graph, mtime in entries:
+        if meta is None:
+            # Permanently unreadable header / malformed envelope: settled
+            # (never enrolled, retrying it forever would wedge the slice).
+            settled += 1
+            if cursor is not None and not cursor_frozen:
+                cursor["after"] = [float(mtime), path]
+            continue
         # ⛔ THE EXISTENCE CHECK COMES BEFORE THE BUDGET, THE HASH AND THE PUT:
         # an already-indexed body costs one header read and nothing else.
         if existing_ids is not None:
             known = existing_ids(org_id, graph)
             if known is None:
                 # An UNREADABLE index is not a verdict — settle nothing past
-                # this point, leave the cursor where it is, and retry on the
-                # next slice (review P1).
+                # this point, leave the cursor where it is, keep going for
+                # other tenants, and retry on the next slice (review P1).
                 truncated = True
-                break
-            if item_id in known:
+                cursor_frozen = True
+                continue
+            try:
+                already = item_id in known
+            except IdIndexUnavailable:
+                truncated = True
+                cursor_frozen = True
+                continue
+            if already:
                 settled += 1
-                if cursor is not None:
+                if cursor is not None and not cursor_frozen:
                     cursor["after"] = [float(mtime), path]
                 continue
         if len(enrolled) >= cap:
@@ -779,7 +805,7 @@ def enrol_staged_bodies(root: str, put: Callable[[dict], None], *,
                 _size = os.path.getsize(path)
             except OSError:
                 settled += 1
-                if cursor is not None:
+                if cursor is not None and not cursor_frozen:
                     cursor["after"] = [float(mtime), path]
                 continue
             # One over-budget file is still allowed when nothing has been hashed
@@ -792,7 +818,7 @@ def enrol_staged_bodies(root: str, put: Callable[[dict], None], *,
         content_sha256 = _sha256_of_file(path)
         if not content_sha256:
             settled += 1
-            if cursor is not None:
+            if cursor is not None and not cursor_frozen:
                 cursor["after"] = [float(mtime), path]
             continue
         row = {
@@ -812,10 +838,10 @@ def enrol_staged_bodies(root: str, put: Callable[[dict], None], *,
         put(row)
         enrolled.append(meta)
         settled += 1
-        if cursor is not None:
+        if cursor is not None and not cursor_frozen:
             cursor["after"] = [float(mtime), path]
     if cursor is not None:
-        cursor["truncated"] = bool(truncated)
+        cursor["truncated"] = bool(truncated) or cursor_frozen
         if not truncated:
             cursor.pop("after", None)
     return enrolled
@@ -833,6 +859,10 @@ def bounded_item_ids(store: Any, limit: int) -> set[str]:
         return set(store.item_ids(limit=limit))
     except TypeError:
         return set(store.item_ids())
+
+
+class IdIndexUnavailable(RuntimeError):
+    """The bounded membership probe could not answer (review P1)."""
 
 
 class BoundedIdIndex:
@@ -863,8 +893,13 @@ class BoundedIdIndex:
             return False
         try:
             return bool(self._probe(key))
-        except Exception:
-            return False
+        except Exception as exc:
+            # ⛔ A PROBE THAT COULD NOT ANSWER IS NOT "not indexed" (review P1):
+            # `False` would re-hash and re-write the body on evidence we do not
+            # have. The slice treats this like an unreadable index.
+            raise IdIndexUnavailable(
+                f"capture intake membership probe failed for {key!r}: "
+                f"{type(exc).__name__}: {exc}") from exc
 
 
 def _sha256_of_file(path: str) -> str:
@@ -2268,7 +2303,9 @@ class CaptureIntake:
         probe = getattr(self.store, "has_any_row", None)
         if callable(probe):
             return bool(probe())
-        return bool(self.store.item_ids(limit=1))
+        # A pre-bound store (protocol without `has_any_row`/`limit`) keeps its
+        # old answer rather than raising TypeError on every drain iteration.
+        return bool(self.store.item_ids())
 
     def _safe_depth(self) -> int | None:
         try:
