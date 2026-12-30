@@ -18510,6 +18510,9 @@ def _bind_bundle_entity(item: dict, refs: dict) -> tuple:
     return ref, layer, name, item
 
 
+_BIND_ONLY = object()
+
+
 class _EntityPreflight:
     """Overlay earlier declarations on read-only holder lookups, using replay identities."""
 
@@ -52884,9 +52887,7 @@ class TortoiseSDK:
                         kwargs = self._bind_event_args(name, item.pop("eventKind", None), **item)
                     else:
                         continue
-                    simulation.prepared[i] = self._prepare_create_entity(
-                        True, layer, name, **kwargs
-                    )
+                    simulation.prepared[i] = self._bind_create_entity(True, layer, name, **kwargs)
                 if isinstance(ref, str) and ref:
                     refs[ref] = "pending"
             except (ValueError, TypeError) as exc:
@@ -52908,16 +52909,7 @@ class TortoiseSDK:
                 prepared = simulation.prepared.get(i)
                 if prepared is None:
                     continue
-                name = prepared.payload["name"]
-                if prepared.role_holder is not None:
-                    simulation.check_holder(self, prepared.role_holder, name)
-                self._validate_entity_create_payload(
-                    prepared.layer.capitalize(),
-                    prepared.payload,
-                    status_lands=simulation.status_lands(
-                        self, prepared.layer, name, prepared.props
-                    ),
-                )
+                self._prepare_create_entity(simulation, prepared.layer, prepared.payload["name"])
                 if prepared.layer == "subject" and i in simulation.landings:
                     simulation.subjects.add(simulation.landings[i])
             except (ValueError, TypeError) as exc:
@@ -86606,7 +86598,36 @@ class TortoiseSDK:
                     self, source_label="Event", source_id=eid,
                     target_id=tid, target_label=tlabel, edge_type=rel)
 
-    def _prepare_create_entity(
+    def _prepare_create_entity(self, _dry_run, /, type: str, name: str, **kwargs):
+        """Bind relay keywords once and validate when the destination identity is known.
+
+        The Event relay must cross the decorated public door before running guards.
+        Bundle replay already ran the guards to determine each effective layer.
+        Keep the mode positional-only so caller properties cannot select it.
+        """
+        if _dry_run is _BIND_ONLY:
+            return kwargs
+        if _dry_run is False:
+            prepared = self._bind_create_entity(False, type, name, **kwargs)
+            if prepared.role_holder is not None:
+                from .entity_resolver import resolve_role_holder
+
+                prepared.holder_id = resolve_role_holder(self, prepared.role_holder, required=True)
+            # Live payloads are validated under the identity lock in _create_entity.
+            return prepared
+
+        simulation: _EntityPreflight = _dry_run
+        prepared = simulation.prepared[simulation.index]
+        if prepared.role_holder is not None:
+            simulation.check_holder(self, prepared.role_holder, name)
+        self._validate_entity_create_payload(
+            prepared.layer.capitalize(),
+            prepared.payload,
+            status_lands=simulation.status_lands(self, prepared.layer, name, prepared.props),
+        )
+        return prepared
+
+    def _bind_create_entity(
         self,
         _dry_run: bool,
         /,
@@ -86864,10 +86885,6 @@ class TortoiseSDK:
                 if not isinstance(_role_holder, str) or not _role_holder.strip():
                     raise ValueError("holdsRole needs a holder (a Subject id or name)")
                 prepared.role_holder = _role_holder
-                if not _dry_run:
-                    from .entity_resolver import resolve_role_holder
-
-                    prepared.holder_id = resolve_role_holder(self, _role_holder, required=True)
         if t in ("subject", "object"):
             prepared.payload = _entity_door_props(
                 f"{t}Kind", name, _with_folded_entity_name(name, dict(props))
@@ -89282,7 +89299,10 @@ class TortoiseSDK:
         if is_episodic is not None:
             props["is_episodic"] = is_episodic  # server-managed (explicit param only)
         # Keep keyword binding here. A dict literal would silently overwrite a duplicate eventKind.
-        return dict(
+        return self._prepare_create_entity(
+            _BIND_ONLY,
+            "event",
+            name,
             eventKind=eventKind,
             _server_id=_server_id,
             _provenance_source_url=_provenance_source_url,

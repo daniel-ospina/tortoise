@@ -5990,6 +5990,10 @@ def test_writer_preflight_refuses_before_any_mint_on_retry(sdk_factory, fields):
         before = _entity_graph_snapshot(g)
         violations = sdk._validate_bundle(bundle)
         assert [(v["section"], v["index"]) for v in violations] == [("entities", 1)]
+        if "eventKind" in fields.get("props", {}):
+            with pytest.raises(TypeError, match=r"multiple values.*eventKind") as duplicate:
+                sdk._create_event("Wrench", fields["eventKind"], props=fields["props"])
+            assert violations[0]["message"] == f"ingest: entities[1] {duplicate.value}"
         for _ in range(2):
             with pytest.raises(BundleValidationError) as exc:
                 sdk._ingest(bundle)
