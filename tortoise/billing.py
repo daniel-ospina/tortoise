@@ -167,6 +167,7 @@ def _select_current_subscription(subs):
     in a FAILED row with its stored tier untouched and the run reds — loud and
     fail-closed, and never a downgrade recorded as a clean repair.
     """
+    subs = [s for s in subs if not _funding_subscription(s)]
     live = [s for s in subs if s.get("status") in _POINTER_CURRENT_STATUSES]
     live_now = [s for s in live if not s.get("cancel_at_period_end")]
     ending = [s for s in live if s.get("cancel_at_period_end")]
@@ -454,13 +455,16 @@ class StripeClient:
 
     # ── low-level ───────────────────────────────────────────────────
 
-    def _request(self, method: str, path: str, *, params: dict | None = None):
+    def _request(self, method: str, path: str, *, params: dict | None = None,
+                 idempotency_key: str | None = None):
         import httpx
 
         from .security import redact_error
 
         url = f"{self.BASE}/{path}"
         headers = {"Authorization": f"Bearer {self._secret_key}"}
+        if idempotency_key:
+            headers["Idempotency-Key"] = idempotency_key
         try:
             with httpx.Client(timeout=self._timeout) as client:
                 if method == "POST":
@@ -571,10 +575,8 @@ class StripeClient:
         return self._request("GET", f"subscriptions/{subscription_id}")
 
     def list_subscriptions(self, customer_id: str) -> list[dict]:
-        data = self._request(
-            "GET", "subscriptions", params={"customer": customer_id, "status": "all"}
-        )
-        return data.get("data", [])
+        return [s for s in _customer_rows(self, customer_id, "subscriptions", "all")
+                if not _funding_subscription(s)]
 
     def get_customer(self, customer_id: str) -> dict:
         return self._request("GET", f"customers/{customer_id}")
@@ -1657,3 +1659,165 @@ def reconcile_subscriptions(sdk=None, *, limit: int | None = None,
             summary["unchanged"], summary["unverified"], summary["skipped"],
             len(summary["failed"]), len(summary["unrepaired"]))
     return summary
+
+
+def _customer_rows(client, customer, path, status):
+    params = {"customer": customer, "status": status}
+    while True:
+        page = client._request("GET", path, params=params)
+        rows = page["data"]
+        yield from rows
+        if not page.get("has_more"):
+            return
+        if not rows or not rows[-1].get("id") or rows[-1]["id"] == params.get("starting_after"):
+            raise StripeAPIError("incomplete Stripe list")
+        params = {**params, "starting_after": rows[-1]["id"]}
+
+
+def _credit_price(monthly):
+    name = "STRIPE_OVERAGE_MONTHLY_PRICE_ID" if monthly else "STRIPE_CREDIT_TOPUP_PRICE_ID"
+    price = os.getenv(name, "").strip()
+    if not price:
+        raise BillingConfigError(f"{name} is required")
+    return price
+
+
+def _funding_subscription(sub):
+    meta = sub.get("metadata")
+    if isinstance(meta, dict) and meta.get("funding") == "stripe_overage_sub":
+        return True
+    price = os.getenv("STRIPE_OVERAGE_MONTHLY_PRICE_ID", "").strip()
+    return bool(price and any(isinstance(item, dict) and isinstance(item.get("price"), dict)
+                              and item["price"].get("id") == price
+                              for item in _subscription_items(sub)))
+
+
+def _create_credit_checkout(org_id, actor_id, *, success_url, cancel_url, request_id,
+                            monthly=False, quantity=1):
+    """Internal owner-only checkout. Quantity is the new total in Price units.
+
+    Monthly funding has one open checkout and one active subscription per
+    customer. Changes to existing commitments require a separate preview flow.
+    No coupon or price is accepted from a customer.
+    """
+    from tortoise.credit_ledger import Ledger, paid_allowance
+    from tortoise.supabase_control import owner_user_id
+
+    if type(monthly) is not bool or type(quantity) is not int or quantity <= 0 or not request_id:
+        raise BillingError("invalid funding selection")
+    price = _credit_price(monthly)
+    cp = Ledger.hosted().control
+    if not actor_id or owner_user_id(cp, org_id) != actor_id or paid_allowance(org_id) is None:
+        raise BillingError("funding requires a paid owner")
+    customer = org_billing_identity(None, org_id).get("stripe_customer_id")
+    if not customer:
+        raise BillingError("missing Stripe binding")
+    client = StripeClient()
+    kind = "stripe_overage_sub" if monthly else "stripe_topup"
+    params = {
+        "customer": customer, "client_reference_id": org_id,
+        "mode": "subscription" if monthly else "payment",
+        "line_items[0][price]": price, "line_items[0][quantity]": str(quantity),
+        "metadata[funding]": kind, "metadata[org_id]": org_id,
+        "metadata[funding_price]": price,
+        "success_url": success_url, "cancel_url": cancel_url,
+        "adaptive_pricing[enabled]": "false",
+    }
+    key = f"topup:{customer}:{request_id}"
+    if monthly:
+        previous = "new"
+        for path, status in (("subscriptions", "all"), ("checkout/sessions", "open")):
+            for row in _customer_rows(client, customer, path, status):
+                if not _funding_subscription(row):
+                    continue
+                if row.get("status") in ("canceled", "incomplete_expired"):
+                    if previous == "new":
+                        previous = row["id"]
+                    continue
+                meta = row.get("metadata") or {}
+                if (path == "checkout/sessions" and meta.get("request") == request_id
+                        and meta.get("funding_price") == price and meta.get("org_id") == org_id
+                        and meta.get("quantity") == str(quantity) and row.get("url")):
+                    return row["url"]
+                raise BillingError("funding subscription or checkout already exists")
+        # Concurrent attempts share a key for this subscription generation.
+        key = f"monthly:{customer}:{previous}"
+        params["metadata[request]"] = request_id
+        params["metadata[quantity]"] = str(quantity)
+        params["subscription_data[metadata][funding]"] = kind
+        params["subscription_data[metadata][org_id]"] = org_id
+    result = client._request("POST", "checkout/sessions", params=params, idempotency_key=key)
+    if not result.get("url"):
+        raise StripeAPIError("missing funding checkout URL")
+    return result["url"]
+
+
+def _invoice_funding(data):
+    parent = data.get("parent") or {}
+    details = parent.get("subscription_details") or data.get("subscription_details") or {}
+    meta = details.get("metadata") or {}
+    price = os.getenv("STRIPE_OVERAGE_MONTHLY_PRICE_ID", "").strip()
+    rows = (data.get("lines") or {}).get("data") or []
+    matches = []
+    for line in rows:
+        if not isinstance(line, dict):
+            continue
+        pricing = (line.get("pricing") or {}).get("price_details") or {}
+        legacy = line.get("price") or {}
+        if price and (pricing.get("price") or legacy.get("id")) == price:
+            matches.append(line)
+    return meta, matches
+
+
+def _apply_credit_event(event):
+    """Handle only signed funding events, before any base-plan mirror writes."""
+    from tortoise.credit_ledger import Ledger
+    from tortoise.supabase_control import org_id_for_stripe_customer
+
+    etype = event["type"]
+    data = event["data"]["object"]
+    if etype in ("customer.subscription.updated", "customer.subscription.deleted"):
+        return _funding_subscription(data)
+    if etype in ("invoice.paid", "invoice.payment_failed"):
+        meta, lines = _invoice_funding(data)
+        kind = "stripe_overage_sub"
+        if not lines and meta.get("funding") != kind:
+            return False
+        if etype == "invoice.payment_failed":
+            return True
+        _credit_price(True)
+        if (len(lines) != 1 or data["lines"].get("has_more")
+                or data.get("status") != "paid"
+                or data.get("billing_reason") not in ("subscription_create", "subscription_cycle")):
+            raise BillingError("unverified funding invoice")
+        line = lines[0]
+        details = (line.get("parent") or {}).get("subscription_item_details") or {}
+        if line.get("proration") or details.get("proration"):
+            raise BillingError("unexpected funding proration")
+        # Stripe subtotal precedes discounts, including a 100% operator coupon.
+        cents = line.get("subtotal", line.get("amount"))
+    elif etype in ("checkout.session.completed", "checkout.session.async_payment_succeeded"):
+        meta = data.get("metadata")
+        if not isinstance(meta, dict) or not meta.get("funding"):
+            return False
+        if meta["funding"] == "stripe_overage_sub":
+            return True  # invoice.paid alone funds subscriptions
+        kind = "stripe_topup"
+        if (meta["funding"] != kind or data.get("mode") != "payment"
+                or meta.get("funding_price") != _credit_price(False)):
+            raise BillingError("unverified funding checkout")
+        if data.get("payment_status") != "paid":
+            return True  # delayed payment, await async_payment_succeeded
+        cents = data.get("amount_subtotal")
+    else:
+        return False
+    if (type(cents) is not int or cents <= 0 or data.get("currency") != "usd"
+            or not data.get("id") or not data.get("customer")):
+        raise BillingError("invalid funding amount or identity")
+    ledger = Ledger.hosted()
+    org = org_id_for_stripe_customer(ledger.control, data["customer"])
+    if not org or meta.get("org_id", org) != org or data.get("client_reference_id", org) != org:
+        raise BillingError("funding customer mismatch")
+    ref = data["id"]
+    ledger.post(org, kind, cents * 10_000, f"{kind}:{ref}", ref)
+    return True

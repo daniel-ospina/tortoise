@@ -2252,6 +2252,22 @@ product path (#822) and there is no fallback, so with no key no memory points
 are produced. This section is the ops contract for making sure extraction is
 enabled.
 
+### Paid extraction rollout
+
+Keep `TORTOISE_ARM_PAID_EXTRACTION_CAP=0` until the `org_credit_ledger`
+migration has committed and the service role can reach `credit_summary`,
+`credit_month_usage` and `credit_meter_capture`. Restart all workers with
+the flag enabled together. A hosted worker that finds the summary RPC
+missing at startup retains the included hard cap and legacy meter until
+restart. Other probe failures block startup. Verify the migration before
+retrying. Keep funding disabled until all workers use the ledger.
+
+A `credit-paused` receipt stores turns without extracting. Inspect
+`credit_pause_reason` for `cap`, `balance` or `unavailable`. For
+`unavailable`, check usage reads and meter failures before retrying.
+A `m2-retry-deferred` receipt leaves the stored session pending another
+extraction attempt. Neither receipt confirms successful extraction.
+
 ### Env keys (set on `tortoise-y4mjjq`/Fly; GitHub Actions secrets are the source)
 
 | Key | Provider | Default model | Notes |

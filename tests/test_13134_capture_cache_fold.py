@@ -2180,3 +2180,23 @@ def test_17656_r11_repair_writes(sdk, monkeypatch, stage):
     assert result["session_record"] == (expected[-1] if landed else full)
     assert merged == ([] if landed else [full])
     assert counters == [{"capture_redactions": 0, **({"id": "repair"} if landed else full)}]
+
+
+def test_credit_pause_keeps_its_lane_through_the_cache_denial_branch(
+        monkeypatch, tmp_path, force_sparse_tfidf):
+    """A credit pause overlapping a graph-storage hard stop must not be
+    reported or recorded as the user turning extraction off."""
+    from tortoise import credit_ledger
+
+    monkeypatch.setenv("TORTOISE_ARM_PAID_EXTRACTION_CAP", "1")
+    monkeypatch.setattr(credit_ledger, "check_paid_capture", lambda _: "balance")
+    denied = _drive_door(monkeypatch, tmp_path,
+                         session_id="s-credit-paused-denied",
+                         record_tenant=True)
+    receipt = denied.receipt
+    assert receipt["extraction_mode"] == "credit-paused"
+    assert receipt["credit_pause_reason"] == "balance"
+    assert not any("capture_extract" in w or "turned OFF" in w
+                   for w in receipt.get("warnings", ()))
+    assert (denied.handoff["__kwargs__"].get("deferred_lane")
+            == "credit-paused")

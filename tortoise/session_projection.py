@@ -124,10 +124,11 @@ SESSION_EXTRACTION_STATES: tuple[str, ...] = (
 SESSION_EXTRACTION_PHASES: tuple[str, ...] = ("queued", "extracting")
 
 #: #3892 / #4258: the extractor lanes that mean "no extraction was ATTEMPTED".
-#: A keyless capture (`none`) and the team's extraction off-switch
-#: (`disabled`) both record `capture_ok=False` on the Session — but nothing
-#: FAILED, so reporting them as `stored-extraction-failed` would be a NEW
-#: false positive of exactly the class #3520 exists to remove. They are
+#: A keyless capture (`none`), the team's extraction off-switch (`disabled`),
+#: the capacity pause (`processing-paused`) and the #14245 paid-extraction cap
+#: pause (`credit-paused`) all record `capture_ok=False` on the Session — but
+#: nothing FAILED, so reporting them as `stored-extraction-failed` would be a
+#: NEW false positive of exactly the class #3520 exists to remove. They are
 #: "stored, and known not to have been processed" — the honest reading of the
 #: `stored` member with `outcome_known` true. The lane names are the ones
 #: `_CAPTURE_EXTRACTOR_LANES_RETRYABLE` carries (hosted_api), declared here so
@@ -135,7 +136,8 @@ SESSION_EXTRACTION_PHASES: tuple[str, ...] = ("queued", "extracting")
 #: including when the deployment uses M2 (#17656).
 SESSION_DEFERRED_LANE = "deferred"
 SESSION_STORE_ONLY_LANES: tuple[str, ...] = (
-    "none", "disabled", "processing-paused", SESSION_DEFERRED_LANE)
+    "none", "disabled", "processing-paused", "credit-paused",
+    SESSION_DEFERRED_LANE)
 
 
 def session_extraction_status(
@@ -156,8 +158,8 @@ def session_extraction_status(
     * ``capture_ok is False`` and the recorded lane RAN extraction
       (``v2`` / ``m2``) -> ``stored-extraction-failed``;
     * ``capture_ok is False`` on a store-only lane (extraction never
-      attempted, by the #3892 keyless ruling or the #4258 team toggle) ->
-      ``stored``;
+      attempted, by the #3892 keyless ruling, the #4258 team toggle or the
+      #14245 credit pause) -> ``stored``;
     * ``capture_ok is None`` -> ``stored`` with ``outcome_known False``.
 
     ``outcome_known`` is the pinned qualifier: ``capture_ok IS NOT NULL`` **and

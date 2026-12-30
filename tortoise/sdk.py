@@ -2202,7 +2202,7 @@ _CAPTURE_PAUSED_REPLAY_WARNING = (
 #: re-attempt converges. Shared (hosted + SDK) — see the lane constant above.
 _CAPTURE_EXTRACTOR_LANES_RETRYABLE = (
     "v2", "none", _CAPTURE_EXTRACTOR_LANE_DISABLED, _CAPTURE_EXTRACTOR_LANE_PAUSED,
-    SESSION_DEFERRED_LANE)
+    SESSION_DEFERRED_LANE, "credit-paused")
 
 
 def _session_llm_provider() -> str | None:
@@ -14343,7 +14343,8 @@ def _capture_filing_block(proj, session_id, extracted, meta) -> dict:
 
     try:
         mode = (meta or {}).get("mode")
-        if mode in ("replayed", SESSION_DEFERRED_LANE, _CAPTURE_NO_PROVIDER_MODE,
+        if mode in ("replayed", "credit-paused", "m2-retry-deferred",
+                    SESSION_DEFERRED_LANE, _CAPTURE_NO_PROVIDER_MODE,
                     _CAPTURE_EXTRACTION_DISABLED_MODE, _CAPTURE_EXTRACTOR_LANE_PAUSED):
             return _filing.receipt_block(_filing.FilingShape(
                 session_id=session_id, measured=False,

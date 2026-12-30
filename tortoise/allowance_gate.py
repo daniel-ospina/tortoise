@@ -465,6 +465,8 @@ class MeterReading:
     #: org-wide gauge).
     per_graph_mb: Mapping[str, float] | None = None
     period_end: str | None = None
+    period_start: str | None = None
+    period_label: str | None = None
 
 
 @dataclass(frozen=True)
@@ -1186,7 +1188,8 @@ def _describe_fault(reason: str) -> str:
     return f"the {reason} fault is on our side"
 
 
-def _extraction_tokens(org_id: str, *, lifetime=False, check_drops=False):
+def _extraction_tokens(org_id: str, *, lifetime=False, check_drops=False,
+                       keep_absent_period: bool = False):
     """Only a confirmed absence is zero. A broken ledger cannot grant capacity."""
     from .metering import get_capture_usage
 
@@ -1195,6 +1198,10 @@ def _extraction_tokens(org_id: str, *, lifetime=False, check_drops=False):
     if usage.get("measured") is not True:
         reason = usage.get("unmeasured_reason")
         if usage.get("measured") is False and reason == "absent":
+            if keep_absent_period:
+                # Funding and display need the renewed month before its first call.
+                return MeterReading(used=0, period_start=usage.get("period_start"),
+                                    period_label=usage.get("period"))
             return ABSENT
         raise MeterUnavailable(
             f"{_describe_fault(reason)} (capture usage could not be read), "
@@ -1206,6 +1213,8 @@ def _extraction_tokens(org_id: str, *, lifetime=False, check_drops=False):
     return MeterReading(
         used=float(total), period_end=usage.get("period_end"),
         note="tokens in + out, as reported by the extraction provider",
+        period_start=usage.get("period_start"),
+        period_label=usage.get("period"),
     )
 
 

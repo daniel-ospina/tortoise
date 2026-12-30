@@ -4859,6 +4859,10 @@ async def _capture_intake_process_item(org: dict, key: str, item, slot: _Capture
 class _CaptureIncomplete(RuntimeError):
     """The capture path RETURNED — did not raise — with a non-clean receipt."""
 
+    def __init__(self, message: str, *, code: str = "partial_extraction") -> None:
+        super().__init__(message)
+        self.code = code
+
 
 class _CapturePaused(_CaptureIncomplete):
     """The capture stored its turns but extraction was paused by capacity/metering."""
@@ -4883,12 +4887,20 @@ def _capture_incomplete_receipt(verb: object) -> _CaptureIncomplete | None:
     the receipt is `status: ok` with no errors, but extraction did not run and
     the client has no copy to re-POST. Finishing the item would drop the turn's
     extraction permanently, so it must stay queued for a later retry.
+
+    A returned deferral (`credit-paused` / `m2-retry-deferred`) is the same
+    class: the turns were stored but no extraction ran, so deleting the row
+    would remove the only retry path left after the client dropped its copy.
     """
     if not isinstance(verb, dict):
         return None
     if verb.get("extraction_mode") == _CAPTURE_EXTRACTOR_LANE_PAUSED:
         reason = verb.get("processing_pause_reason")
         return _CapturePaused(f"extraction paused ({reason or 'processing-paused'})")
+    mode = verb.get("extraction_mode")
+    if mode in ("credit-paused", "m2-retry-deferred"):
+        return _CaptureIncomplete(
+            f"extraction deferred ({mode})", code=mode.replace("-", "_"))
     status = verb.get("status")
     errors = verb.get("errors") or []
     if status in (None, _STATUS_OK) and not errors:
@@ -4920,7 +4932,7 @@ def _capture_intake_failure_class(exc: BaseException) -> tuple[str, int | None]:
     if isinstance(exc, _CapturePaused):
         return "processing_paused", None
     if isinstance(exc, _CaptureIncomplete):
-        return "partial_extraction", None
+        return exc.code, None
     raw_status = getattr(exc, "status_code", None)
     status: int | None
     try:
@@ -7899,6 +7911,12 @@ async def _lifespan(app):
     # that half-works. That matches `entrypoint.sh`'s existing "Refusing to start
     # with no durable DB" posture.
     assert_multi_worker_admissible()
+
+    from tortoise.credit_ledger import check_ledger_rollout
+    from tortoise.env_truthy import env_flag
+
+    if env_flag("TORTOISE_ARM_PAID_EXTRACTION_CAP", default=False):
+        await asyncio.to_thread(check_ledger_rollout)
 
     # ── #2850: every app instance starts from a clean health-probe state.
     # A probe worker wedged during a previous app instance (TestClient reuse
@@ -25716,25 +25734,31 @@ async def org_info(org: dict = Depends(get_current_org_session_ungated)):  # noq
             logging.getLogger("tortoise.api").warning(
                 "org_info graph storage usage unavailable (fail-soft): %s",
                 oid, exc_info=True)
+        # #17106: ingest-token usage — unreadable is None; an absent cumulative
+        # ledger row is a real zero (allowance_gate.absent_is_zero). The period
+        # travels with the reading so an empty renewal keeps its month label.
+        tokens = capture_period = None
+        try:
+            capture_usage = get_capture_usage(
+                oid, lifetime=org.get("tier", "free") in ("free", "anon"))
+            capture_period = capture_usage.get("period")
+            if capture_usage.get("measured"):
+                raw_tokens = capture_usage.get("capture_tokens_total")
+                if (type(raw_tokens) in (int, float)
+                        and math.isfinite(raw_tokens) and raw_tokens >= 0):
+                    tokens = int(raw_tokens)
+            elif capture_usage.get("unmeasured_reason") == "absent":
+                tokens = 0
+        except Exception:
+            _logger.warning("org_info extraction usage unavailable", exc_info=True)
         return (get_current_usage(oid), get_ask_usage(oid),
                 get_embedding_usage(oid), get_retrieval_usage(oid),
-                get_capture_usage(oid, lifetime=org.get("tier", "free") in ("free", "anon")),
-                graph_storage_mb)
+                tokens, capture_period, graph_storage_mb)
 
-    (usage, ask_usage, embed_usage, retrieval_usage, capture_usage,
+    (usage, ask_usage, embed_usage, retrieval_usage, ingest_tokens_used, capture_period,
      graph_storage_mb_used) = await _read_offload(
         _read_usage, op="org_info.metering", timeout=graph_offload_timeout_s())
 
-    # #17106: ingest-token usage — unreadable is None; an absent cumulative
-    # ledger row is a real zero (allowance_gate.absent_is_zero).
-    ingest_tokens_used: int | None = None
-    if capture_usage.get("measured"):
-        raw_tokens = capture_usage.get("capture_tokens_total")
-        if (type(raw_tokens) in (int, float)
-                and math.isfinite(raw_tokens) and raw_tokens >= 0):
-            ingest_tokens_used = int(raw_tokens)
-    elif capture_usage.get("unmeasured_reason") == "absent":
-        ingest_tokens_used = 0
 
     try:
         allowances = _billing_usage_allowances(org.get("tier") or "free")
@@ -25750,7 +25774,7 @@ async def org_info(org: dict = Depends(get_current_org_session_ungated)):  # noq
         }
     ingest_tokens_period = (
         "starter" if allowances["ingest_tokens_starter"]
-        else (capture_usage.get("period") or usage.get("period") or ""))
+        else (capture_period or usage.get("period") or ""))
 
     return OrgInfoResponse(
         org_id=org["org_id"],
@@ -32913,6 +32937,26 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
     # predicate every store-only decision below keys on, so the keyless and the
     # user-disabled cases can never drift apart.
     extract_enabled = _capture_extract_enabled(org, _onboard_state)
+    from tortoise.credit_ledger import (
+        PAUSE_UNAVAILABLE,
+        check_paid_capture,
+        paid_cap_armed,
+    )
+    _credit_pause = None
+    if extract_enabled and not no_provider and paid_cap_armed():
+        try:
+            _credit_pause = await _cp_offload(
+                lambda: check_paid_capture(org["org_id"]),
+                op="capture.credit_pause")
+        except Exception:
+            # A saturated or timed-out control-plane offload is a meter-read
+            # fault, not a spending cap: store-only with its own reason.
+            _credit_pause = PAUSE_UNAVAILABLE
+    credit_paused = bool(_credit_pause)
+    credit_pause_reason = (_credit_pause if isinstance(_credit_pause, str)
+                           else ("cap" if credit_paused else None))
+    if credit_paused:
+        extract_enabled = False  # reuse the retryable store-only lane
     store_only = no_provider or not extract_enabled
 
     if len(body.conversation) > MAX_SESSION_TURNS:
@@ -33830,7 +33874,8 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
     deferred_lane = None
     if _capture_cache_denial is not None and not session_existed:
         deferred_lane = (_CAPTURE_EXTRACTOR_LANE_PAUSED if processing_pause
-                         else _store_only_lane(no_provider, extract_enabled)
+                         else _store_only_lane(no_provider, extract_enabled,
+                                               credit_paused)
                          if store_only else SESSION_DEFERRED_LANE)
     elif record_enabled and not session_existed and not store_only and _capture_lane() == "v2":
         # The opening record must survive refusal of both terminal writes.
@@ -33951,6 +33996,8 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
             _append_replay_refusal(warnings)
         elif processing_pause:
             mode = _CAPTURE_EXTRACTOR_LANE_PAUSED
+        elif credit_paused:
+            mode = "credit-paused"
         elif not extract_enabled:
             mode = _CAPTURE_EXTRACTION_DISABLED_MODE
         else:
@@ -33958,7 +34005,7 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
             warnings.append(
                 "Transcript stored. Extraction deferred by graph_storage. "
                 "Retry this session when storage is available.")
-        if not extract_enabled:
+        if not extract_enabled and not credit_paused:
             warnings.append(_CAPTURE_EXTRACTION_DISABLED_WARNING)
         if processing_pause:
             warnings.append(_processing_pause_warning(*processing_pause))
@@ -33984,6 +34031,8 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
                 "held": [], "resolution_held": [], "first_capture": False,
                 **({"processing_pause_reason": processing_pause[0]}
                    if processing_pause else {}),
+                **({"credit_pause_reason": credit_pause_reason}
+                   if credit_paused and credit_pause_reason else {}),
                 "graph": {"id": tenant[1] if tenant else None,
                           "namespace": _data_graph_name(org)},
                 "filing": _capture_filing_block(proj, session_id, [], {"mode": mode}),
@@ -34270,7 +34319,7 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
                 state["proj"] = proj
                 # #4258: the SAME derivation as the durable record (see
                 # _store_only_lane) — the two lane writers cannot disagree.
-                state["lane"] = _store_only_lane(no_provider, extract_enabled)
+                state["lane"] = _store_only_lane(no_provider, extract_enabled, credit_paused)
             meta = {
                 "provider": None, "route": None, "failover_used": False,
                 "errors": [],
@@ -34294,8 +34343,10 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
             _replay_warnings = [
                 "session already captured (same session_id) — no new extraction"]
             _append_replay_refusal(_replay_warnings)
-            meta = {"errors": [], "warnings": _replay_warnings,
-                    "mode": "replayed",
+            prior_paused = prior_capture_ok is False and prior_capture_extractor == "credit-paused"
+            deferred_mode = "credit-paused" if credit_paused else "m2-retry-deferred"
+            meta = {"errors": [], "warnings": [] if prior_paused else _replay_warnings,
+                    "mode": deferred_mode if prior_paused else "replayed",
                     "route": None, "provider": None,
                     # #2335 WI-1a: hosted replayed carries no extractor_v2
                     # telemetry — stats always-present, empty on replay.
@@ -34326,12 +34377,12 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
                 state["attempted"] = True
                 state["proj"] = proj
                 # the SAME derivation as the durable record (see _store_only_lane)
-                state["lane"] = _store_only_lane(no_provider, extract_enabled)
+                state["lane"] = _store_only_lane(no_provider, extract_enabled, credit_paused)
             meta = {
                 "provider": None, "route": None, "failover_used": False,
                 "errors": [],
-                "warnings": [_CAPTURE_EXTRACTION_DISABLED_WARNING],
-                "mode": _CAPTURE_EXTRACTION_DISABLED_MODE,
+                "warnings": [] if credit_paused else [_CAPTURE_EXTRACTION_DISABLED_WARNING],
+                "mode": "credit-paused" if credit_paused else _CAPTURE_EXTRACTION_DISABLED_MODE,
                 # #2335 WI-1a: no extractor ran — stats stays ALWAYS-present
                 # (additive meta contract), empty here (not fabricated).
                 "stats": {},
@@ -35433,6 +35484,8 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
             effective_mode = _CAPTURE_NO_PROVIDER_MODE
         elif mode == _CAPTURE_EXTRACTOR_LANE_PAUSED:
             effective_mode = _CAPTURE_EXTRACTOR_LANE_PAUSED
+        elif mode in ("credit-paused", "m2-retry-deferred"):
+            effective_mode = mode
         elif mode == _CAPTURE_EXTRACTION_DISABLED_MODE:
             # #4258: the team turned extraction off — turns stored, extraction
             # skipped by the USER's setting. Its own name for the same reason the
@@ -35671,7 +35724,7 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
         # re-capture with extraction back ON still converges (#2335 TRUE retry).
         _capture_extractor_record = (
             _CAPTURE_EXTRACTOR_LANE_PAUSED if processing_pause else
-            _store_only_lane(no_provider, extract_enabled) if store_only
+            _store_only_lane(no_provider, extract_enabled, credit_paused) if store_only
             else ("m2" if os.environ.get("TORTOISE_SESSION_EXTRACTOR") == "m2"
                   else "v2"))
         # A paused attempt was due to extract (the replay branch above handles
@@ -35912,6 +35965,8 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
                 # #14131) — the trigger for the in-conversation announcement (SKILL.md
                 # §8 copy contract; the wording renders from capture_disclosure.json, #3517).
                 "first_capture": bool(first_capture)}
+        if credit_paused and credit_pause_reason:
+            resp["credit_pause_reason"] = credit_pause_reason
         # #10180: NAME THE GRAPH THIS CAPTURE LANDED IN. A capture must be
         # answerable with "which graph did this land in?" — shown, never inferred
         # (the UX requirement on the issue), and it stopped being inferable once the
@@ -57435,7 +57490,7 @@ def _capture_provenance_present(sdk, session_id: str) -> bool:
     return bool(rows and rows[0] and rows[0][0])
 
 
-def _store_only_lane(no_provider: bool, extract_enabled: bool) -> str:
+def _store_only_lane(no_provider: bool, extract_enabled: bool, credit_paused: bool = False) -> str:
     """#4258: the Session lane recorded for a STORE-ONLY capture.
 
     ONE derivation for BOTH writers of the lane — the durable
@@ -57446,6 +57501,8 @@ def _store_only_lane(no_provider: bool, extract_enabled: bool) -> str:
     would be a false statement, the defect this value exists to prevent). Both
     lanes are retry-eligible (see `_CAPTURE_EXTRACTOR_LANES_RETRYABLE`).
     """
+    if credit_paused:
+        return "credit-paused"
     if not extract_enabled:
         return _CAPTURE_EXTRACTOR_LANE_DISABLED
     # Reaching here means the ONLY store-only reason left is the missing key:
@@ -71428,6 +71485,13 @@ async def webhooks_stripe(request: Request):
     etype = event.get("type", "")
     event_id = event.get("id") or ""
     data = event.get("data", {}).get("object", {}) or {}
+    from tortoise.billing import _apply_credit_event
+    try:
+        if await asyncio.to_thread(_apply_credit_event, event):
+            return JSONResponse(status_code=200, content={"ok": True})
+    except Exception as exc:
+        _logger.error("credit webhook failed (%s)", type(exc).__name__)
+        return JSONResponse(status_code=500, content={"ok": False})
     org_id = data.get("client_reference_id")
     if not org_id and etype in ("customer.subscription.updated", "customer.subscription.deleted",
                                  "invoice.payment_failed"):
