@@ -132,8 +132,8 @@ def test_twophase_lexical_rpc_migration_preserves_16614_invariants_and_parity() 
 
 def test_volunteer_context_passes_bounded_pool_size(monkeypatch) -> None:
     """TortoiseSDK._volunteer_context overrides the 120-item LongMemEval pool
-    floor with `max(max_pointers * 10, 30)` so pgvector HNSW stays inside
-    ef_search=40."""
+    floor with `max(max_pointers * 6, 18)` so pgvector HNSW stays bounded to
+    the volunteer resolve pool."""
     from tortoise import volunteer as vol_mod
     from tortoise.sdk import TortoiseSDK
 
@@ -154,14 +154,14 @@ def test_volunteer_context_passes_bounded_pool_size(monkeypatch) -> None:
         [{"role": "user", "content": "What is our ZDR policy?"}],
         max_pointers=3,
     )
-    assert captured["_search_kwargs"]["pool_size"] == 30
+    assert captured["_search_kwargs"]["pool_size"] == 18
 
     TortoiseSDK._volunteer_context(
         fake_sdk,
         [{"role": "user", "content": "What is our ZDR policy?"}],
         max_pointers=5,
     )
-    assert captured["_search_kwargs"]["pool_size"] == 50
+    assert captured["_search_kwargs"]["pool_size"] == 30
 
 
 def test_point_search_tsv_migration_is_metadata_only_and_preserves_16614_invariants() -> None:

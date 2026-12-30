@@ -18666,6 +18666,9 @@ class TortoiseSDK:
         # closing). No weakref.finalize: the atexit bound method keeps the
         # SDK alive until exit, so a GC finalizer could never fire.
         self._t_closed = False
+        self._detached_close_lock = threading.Lock()
+        self._detached_workers = 0
+        self._close_pending = False
         # #1371: route the atexit seam through the fast-close wrapper (see
         # FalkorDB._atexit_close). _t_close/close/__exit__ are unchanged.
         # #1475 review (P2): register through the embedded_lifecycle wrapper —
@@ -46016,18 +46019,66 @@ class TortoiseSDK:
             node_id = hits[0]["id"] if isinstance(hits[0], dict) else hits[0]
             if node_id and isinstance(node_id, dict):  # pragma: no cover - shape guard
                 node_id = node_id.get("id")
+        # A positive confidence floor needs the graph's persisted beliefs.
+        # PostgreSQL deliberately omits them (§17.5). The content view has
+        # never applied this filter.
+        from . import record_serve as rs
+
+        mode = rs.serve_mode()
+        fallback_reason = None
+        if mode != rs.MODE_OFF and (
+            include_content or confidence_min is None or confidence_min <= 0
+        ):
+            from .decision_connections import explore_decision
+
+            try:
+                result = explore_decision(
+                    getattr(self, "_record_tenant", None),
+                    node_id,
+                    mode=mode,
+                    hops=hops,
+                    include_content=include_content,
+                    point_kind=point_kind,
+                )
+            except rs.RecordUnavailable as exc:
+                if mode != rs.MODE_PREFER:
+                    raise
+                from .lifecycle_vocabulary import names_a_decision
+                from .navigation import _resolve_root
+
+                label, anchor, _, _ = _resolve_root(self._get_proj().g, node_id)
+                # A missing cache anchor may be a cold decision. A resident
+                # decision can also have cold neighbours.
+                if label is None or (
+                    label == "Event" and names_a_decision(anchor.get("eventKind"))
+                ):
+                    raise
+                fallback_reason = (
+                    rs.FALLBACK_RECORD_BOUND_MISS
+                    if isinstance(exc.__cause__, rs.RecordReadBoundMiss)
+                    else rs.FALLBACK_RECORD_UNAVAILABLE
+                )
+            else:
+                if result is not None:
+                    return result
         if include_content:
-            # #15097: `hops` reaches the expand arm too — the structural leg is
-            # bounded by it. Before this, `include_content=True` silently dropped
-            # the argument, so `hops=5` and `hops=2` answered the same thing.
-            return self._expand_relationships(node_id, hops=hops)
-        from .navigation import entityProfile
-        proj = self._get_proj()
-        return entityProfile(
-            proj.db,
-            getattr(proj, "graph_name", "tortoise"),
-            node_id, hops=hops, pointKind=point_kind,
-            confidenceMin=confidence_min)
+            # #15097: the structural leg of expansion is also bounded by hops.
+            result = self._expand_relationships(node_id, hops=hops)
+        else:
+            from .navigation import entityProfile
+
+            proj = self._get_proj()
+            result = entityProfile(
+                proj.db,
+                getattr(proj, "graph_name", "tortoise"),
+                node_id,
+                hops=hops,
+                pointKind=point_kind,
+                confidenceMin=confidence_min,
+            )
+        if fallback_reason:
+            rs.note_fallback(fallback_reason)
+        return result
 
     #: The `kind=` values :meth:`review_link_candidates` dispatches on.
     REVIEW_LINK_CANDIDATE_KINDS = ("connections", "dedup", "cross_lens")
@@ -57901,11 +57952,54 @@ class TortoiseSDK:
         self._t_close()
         return False
 
+    def _register_detached_future(self, fut) -> None:
+        """Defer `close()` until an abandoned background read leg finishes.
+
+        Prevents `hosted_api`/`selfhost_api`'s `finally: sdk.close()` from
+        tearing down `self._proj` under a detached volunteer side-leg worker
+        (avoiding `_get_proj()` reopen leaks and spurious circuit-breaker
+        failures on non-shared projections).
+        """
+        lock = getattr(self, "_detached_close_lock", None)
+        if lock is None:
+            return
+        with lock:
+            if getattr(self, "_t_closed", False):
+                return
+            self._detached_workers = getattr(self, "_detached_workers", 0) + 1
+
+        def _done(_f) -> None:
+            should_close = False
+            with lock:
+                self._detached_workers = max(0, self._detached_workers - 1)
+                if self._detached_workers == 0 and self._close_pending:
+                    self._close_pending = False
+                    should_close = True
+            if should_close:
+                try:
+                    self.close()
+                except Exception:  # fail-safe background teardown
+                    _logger.debug(
+                        "deferred TortoiseSDK.close() failed", exc_info=True
+                    )
+
+        fut.add_done_callback(_done)
+
     def close(self) -> None:
         """Close the underlying database connection and audit logger."""
-        if getattr(self, "_t_closed", False):
-            return
-        self._t_closed = True
+        lock = getattr(self, "_detached_close_lock", None)
+        if lock is not None:
+            with lock:
+                if getattr(self, "_t_closed", False):
+                    return
+                if getattr(self, "_detached_workers", 0) > 0:
+                    self._close_pending = True
+                    return
+                self._t_closed = True
+        else:
+            if getattr(self, "_t_closed", False):
+                return
+            self._t_closed = True
         if self._audit_logger is not None:
             self._audit_logger.close()
             self._audit_logger = None
@@ -75596,7 +75690,7 @@ class TortoiseSDK:
         # which would declare this read door http_policy=False and fail
         # `test_tool_registry.py::test_http_policy_exclusions`. The alias is the
         # fix, not a widening of that list.
-        from .navigation import is_operator_node, neighbour_facts
+        from .navigation import expand_entries, is_operator_node, neighbour_facts
         from .navigation import walk as walk_graph
         from .search_engine import get_relationships
 
@@ -75625,59 +75719,7 @@ class TortoiseSDK:
         wanted.extend(n.identity for n in structural)
         facts = neighbour_facts(graph, wanted)
 
-        def _fact(rid: Any) -> dict:
-            # A non-scalar `related_id` (a replayed-JSONL diagnostic) is
-            # unhashable: it must cost that one entry its decoration, never the
-            # whole read (D1 — a decoration never fails the read).
-            try:
-                return facts.get(rid) or {}
-            except TypeError:
-                return {}
-
-        entries: list[dict] = []
-        for rel in epistemic:
-            fact = _fact(rel.get("related_id"))
-            entry = dict(rel)
-            entry["related_content"] = (fact.get("content")
-                                        or rel.get("related_content") or "")
-            entry["related_kind"] = (fact.get("kind")
-                                      or rel.get("related_kind") or "")
-            entry["related_status"] = fact.get("status", "")
-            entry["related_type"] = fact.get("type", "")
-            entry["bucket"] = fact.get("bucket") or "points"
-            entry["relationship"] = rel.get("mechanism", "")
-            # 1 hop for a direct edge, 2 through the operator that mediates it.
-            entry["depth"] = 2 if rel.get("operator_id") else 1
-            entries.append(entry)
-
-        for walked_node in structural:
-            fact = _fact(walked_node.identity)
-            endpoints = (walked_node.from_id, walked_node.to_id)
-            entries.append({
-                "predicate": walked_node.edge_label or walked_node.relationship or "",
-                "mechanism": walked_node.relationship or "",
-                "related_id": walked_node.identity,
-                "related_kind": fact.get("kind", ""),
-                "related_content": fact.get("content", ""),
-                # Relative to the ROOT only when the edge touches it; deeper
-                # hops state the edge's own endpoints (`from`/`to`) instead, as
-                # #14852 requires (a token relative to an unlisted node is
-                # unreadable at depth).
-                "direction": (
-                    None if point_id not in endpoints
-                    else ("outgoing" if walked_node.from_id == point_id
-                          else "incoming")),
-                "operator_id": "",
-                "related_status": fact.get("status", ""),
-                "related_type": fact.get("type", ""),
-                "bucket": fact.get("bucket", "other"),
-                "relationship": walked_node.relationship or "",
-                "from": walked_node.from_id,
-                "to": walked_node.to_id,
-                "depth": walked_node.depth,
-            })
-
-        return entries
+        return expand_entries(point_id, walked, epistemic, facts)
 
     # ── Point-in-time restore (E6 #1538, D6) ─────────────────────────
 
@@ -76512,6 +76554,7 @@ class TortoiseSDK:
             # Passed as a kwargs SEAM rather than at a call site, which is why
             # the AST census over ``.tortoise_fts_query(`` calls cannot see it.
             _search_fn=self._tortoise_fts_query,
+            _on_detached_future=getattr(self, "_register_detached_future", None),
             _search_kwargs={
                 "_rerank_candidates": False,
                 # #16914: explicit belt-and-suspenders opt-out so POST /v1/context
@@ -76524,12 +76567,13 @@ class TortoiseSDK:
                 "_skip_relationships": True,
                 "_skip_epistemic_state": True,
                 # Automatic memory injection returns at most `max_pointers` (default 3)
-                # under a 350 ms SLO. Sizing the retrieval pool to `max(max_pointers*10, 30)`
-                # instead of inheriting the 120-item LongMemEval floor keeps pgvector HNSW
-                # inside ef_search=40 (6-40 ms vs 1,100 ms iterative expansion on 256 MB
-                # shared_buffers) and cuts lexical PK hydration 4x without affecting
-                # explicit `search_knowledge` / LongMemEval depth.
-                "pool_size": max(max_pointers * 10, 30),
+                # under a 300 ms SLO, and `volunteer.py` caps the resolve pool at
+                # `max(8, min(24, max_pointers * 6))` (18 for default 3). Sizing
+                # `pool_size` to match (`max(max_pointers * 6, 18)`) avoids over-
+                # fetching and hydrating 30 rows only to slice them to 18 (measured
+                # on live 371k-point prod: cuts point leg from 1,476 ms to 366 ms)
+                # without affecting explicit `search_knowledge` / LongMemEval depth.
+                "pool_size": max(max_pointers * 6, 18),
             },
         )
 
