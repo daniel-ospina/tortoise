@@ -8276,11 +8276,11 @@ async def _lifespan(app):
             app.state._dream_recovery_sweep_task = \
                 asyncio.get_event_loop().create_task(
                     _dream_recovery_sweep_loop(_recovery_interval))
-        except Exception as exc:
+        except Exception:
             _logger.error(
                 "dream recovery sweep not started — persisted dirty roots "
                 "from before a restart stay stale until their tenant writes "
-                "again: %s", exc, exc_info=True)
+                "again.")
 
         # ── #16575: mount runtime-registered analytic-feed routers once per app.
         from tortoise.connectors.analytic_base import mount_analytic_routers
@@ -9782,8 +9782,8 @@ def _dream_recovery_targets() -> list[dict]:
     import logging
 
     from tortoise.backup_sweep import _sweep_graph_list, enumerate_orgs
-    from tortoise.security import redact_error
 
+    # Keep control-plane identifiers and exception payloads out of recovery logs.
     _log = logging.getLogger("tortoise.api")
     global _DREAM_RECOVERY_CURSOR
     cap = _dream_recovery_max_graphs()
@@ -9803,10 +9803,8 @@ def _dream_recovery_targets() -> list[dict]:
                 gid = default_graph_id_for(get_control_plane(), org_id)
                 if gid:
                     resolved = (org_id, gid)
-        except Exception as e:  # noqa: BLE001, RUF100
-            _log.warning(
-                "dream recovery sweep: could not name the default graph's "
-                "record tenant for %s: %s", org_id, redact_error(e))
+        except Exception:  # noqa: BLE001, RUF100
+            _log.warning("dream recovery sweep: could not name the default graph record tenant")
         default_row_tenants[org_id] = resolved
         return resolved
 
@@ -9814,18 +9812,14 @@ def _dream_recovery_targets() -> list[dict]:
     try:
         try:
             existing = set(db.list_graphs() or [])
-        except Exception as e:  # noqa: BLE001, RUF100
-            _log.warning(
-                "dream recovery sweep skipped: graph list probe failed: %s",
-                redact_error(e))
+        except Exception:  # noqa: BLE001, RUF100
+            _log.warning("dream recovery sweep: graph list probe failed")
             return []
         source = _control_plane_source_on_worker()
         try:
             org_ids = enumerate_orgs(source)
-        except RuntimeError as e:
-            _log.warning(
-                "dream recovery sweep skipped: org enumeration failed: %s",
-                redact_error(e))
+        except RuntimeError:
+            _log.warning("dream recovery sweep: org enumeration failed")
             return []
         candidates = {}
         for org_id in org_ids:
@@ -9833,10 +9827,8 @@ def _dream_recovery_targets() -> list[dict]:
                 continue
             try:
                 graphs = _sweep_graph_list(source, org_id)
-            except Exception as e:  # noqa: BLE001, RUF100
-                _log.warning(
-                    "dream recovery sweep: graph list failed for %s: %s",
-                    org_id, redact_error(e))
+            except Exception:  # noqa: BLE001, RUF100
+                _log.warning("dream recovery sweep: graph list failed")
                 continue
             for row in graphs:
                 name = row.get("graph_name")
@@ -9854,10 +9846,8 @@ def _dream_recovery_targets() -> list[dict]:
             try:
                 dirty = _graph_has_persisted_dirty_roots(
                     db.select_graph(gname))
-            except Exception as e:  # noqa: BLE001, RUF100
-                _log.warning(
-                    "dream recovery sweep: dirty read failed for %s: %s",
-                    gname, redact_error(e))
+            except Exception:  # noqa: BLE001, RUF100
+                _log.warning("dream recovery sweep: dirty read failed")
                 continue
             if not dirty:
                 continue
@@ -9891,7 +9881,6 @@ async def _dream_recovery_sweep_pass() -> dict:
     """
     import logging
 
-    from tortoise.security import redact_error
 
     _log = logging.getLogger("tortoise.api")
     summary = {"enabled": False, "targets": 0, "passes": 0,
@@ -9904,9 +9893,8 @@ async def _dream_recovery_sweep_pass() -> dict:
             _dream_recovery_targets, name="tortoise-dream-recovery-enum")
     except asyncio.CancelledError:
         raise
-    except Exception as e:  # noqa: BLE001, RUF100
-        _log.warning("dream recovery sweep: enumeration failed: %s",
-                     redact_error(e))
+    except Exception:  # noqa: BLE001, RUF100
+        _log.warning("dream recovery sweep: enumeration failed")
         return summary
     fresh = [t for t in targets if t["graph_name"] not in _DREAM_RECOVERY_INFLIGHT]
     summary["targets"] = len(fresh)
@@ -9927,9 +9915,7 @@ async def _dream_recovery_sweep_pass() -> dict:
                 try:
                     sdk._bind_record_tenant(*_tenant)
                 except Exception:  # noqa: BLE001, RUF100
-                    _log.warning(
-                        "dream recovery sweep: could not bind the record "
-                        "tenant for %s", _gname, exc_info=True)
+                    _log.warning("dream recovery sweep: could not bind the record tenant")
             return sdk
 
         def _drain(sdk, _key=key):
@@ -9950,9 +9936,8 @@ async def _dream_recovery_sweep_pass() -> dict:
             result = await _run_dream_on_pool(_drain, _open_sdk)
         except asyncio.CancelledError:
             raise
-        except Exception as e:  # noqa: BLE001, RUF100
-            _log.warning("dream recovery sweep failed for %s: %s",
-                         gname, redact_error(e))
+        except Exception:  # noqa: BLE001, RUF100
+            _log.warning("dream recovery sweep: refresh failed")
         else:
             if result.get("skipped"):
                 summary["skipped"] += 1

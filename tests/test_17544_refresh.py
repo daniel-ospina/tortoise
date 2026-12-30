@@ -762,3 +762,28 @@ def test_default_promotion_keeps_pending_drains_with_original_tenants(monkeypatc
 
     asyncio.run(promote())
     assert sorted(drains) == [(f"org_t1_{g}", ("t1", g), [f"{g}-root"]) for g in ("new", "old")]
+
+
+def test_recovery_logs_only_failure_stage_and_continues(monkeypatch, caplog):
+    tenant = "private-tenant-canary"
+    graph = "private-graph-canary"
+    detail = "private-error-canary"
+    db = SimpleNamespace(list_graphs=lambda: [graph])
+    monkeypatch.setattr(ha, "_data_plane_db", lambda: (SimpleNamespace(close=lambda: None), db))
+    monkeypatch.setattr(ha, "_control_plane_source_on_worker", object)
+    monkeypatch.setattr(backup_sweep, "enumerate_orgs", lambda _: [tenant, "next"])
+
+    def graphs(_, org):
+        if org == tenant:
+            raise RuntimeError(detail)
+        return [{"graph_name": graph, "graph_id": "custom"}]
+
+    def select(_):
+        raise RuntimeError(detail)
+
+    db.select_graph = select
+    monkeypatch.setattr(backup_sweep, "_sweep_graph_list", graphs)
+    assert ha._dream_recovery_targets() == []
+    assert "graph list failed" in caplog.text
+    assert "dirty read failed" in caplog.text
+    assert all(value not in caplog.text for value in (tenant, graph, detail))
