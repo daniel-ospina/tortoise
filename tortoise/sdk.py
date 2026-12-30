@@ -56478,9 +56478,10 @@ class TortoiseSDK:
                                     if isinstance(_src, str) and _writable_epistemic_id(_src):
                                         slot_edges.add((_idx, _src))
                 elif etype == "OperatorPromoted":
-                    # Match FalkorProjection.apply (projection/__init__.py:15243-15252):
-                    # fall through to the envelope id when the snapshot lacks a
-                    # writable id, while preserving the existence guard.
+                    # Match FalkorProjection.apply (OperatorPromoted arm in
+                    # tortoise/projection/__init__.py): fall through to the
+                    # envelope id when the snapshot lacks a writable id, while
+                    # preserving the existence guard.
                     pid = ev.get("id") or ev.get("event_id")
                     if _writable_id(pid) and _exists_at(pid, seq):
                         point_state.setdefault(pid, {})["status"] = "live"
@@ -96305,6 +96306,7 @@ class TortoiseSDK:
         rows = g.ro_query(
             source + "MATCH (op:Point)-[:NAND]->(p) "
             "WHERE (op.is_operator = true OR op.op_type IS NOT NULL) "
+            "WITH p, op "
             "MATCH (op)-[:NAND]->(q) "
             + projection
             + " UNION "
