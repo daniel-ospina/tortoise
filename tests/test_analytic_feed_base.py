@@ -2405,6 +2405,10 @@ def test_five_surface_erasure_scope_guard_paging_reconnect_and_concurrency(sdk_f
     assert conn_after["sync_cursor"]["keep"] == "cust_10"
     assert "cust_10" in conn_after["last_error"] and coord_1 not in conn_after["last_error"]
     assert sdk.get_entity(sibling_10["event_id"], cache_only=True).get("id") == sibling_10["event_id"]
+    assert sdk._get_proj().g.ro_query(
+        "MATCH (s:Source)-[:references]->(:Event {id: $eid}) RETURN s.url",
+        params={"eid": sibling_10["event_id"]},
+    ).result_set == [["https://feed.example.test/snapshots/1"]]
     assert sdk.get_entity(unrelated_src_res["event_id"], cache_only=True).get("id") == unrelated_src_res["event_id"]
     assert any(r["connector_id"] == other_conn["id"] for r in rows_table)
 

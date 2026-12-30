@@ -1723,6 +1723,7 @@ def fetch_entity_signals(
     rel_list = ", ".join(f"'{r}'" for r in _SIGNAL_REL_TYPES)
     rows = proj.g.ro_query(
         "MATCH (n) WHERE (n.id = $nid OR n.eventId = $nid OR n.url = $nid) "
+        "WITH n "  # Keep the identifier predicate bound across the traversal (#6976).
         "MATCH (n)-[r]-(m) "
         f"WHERE type(r) IN [{rel_list}] "
         "AND NOT m:Concept AND NOT m:ConceptScheme AND NOT m:Tag AND NOT m:GraphEvent "

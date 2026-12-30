@@ -253,6 +253,7 @@ MIGRATIONS = [
     # #17475 contract — drop the five legacy float32 HNSW indexes.
     "20261227015000_record_drop_legacy_float32_hnsw.sql",
     "20261228020000_record_lexical_space_prefilter.sql",
+    "20261229070000_record_extraction_checkpoints.sql",
 ]
 DSN = "postgresql://postgres:cap@127.0.0.1:15499/capstone"
 

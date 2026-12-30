@@ -3885,6 +3885,13 @@ def redact_secrets(text: str) -> tuple[str, dict[str, int]]:
     counts MATCHES, so a callable that returned the match unchanged would still
     be counted and would inflate ``capture_redactions`` on the second pass.
     """
+    return _redact_secrets(text)
+
+
+def _redact_secrets(
+    text: str, *, preserve_password_span: Callable[[str, int, int], bool] | None = None
+) -> tuple[str, dict[str, int]]:
+    """Run the shared rules, optionally deferring structural spans to an artifact parser."""
     if not isinstance(text, str):
         # #5472: the contract is ``tuple[str, dict]``, so the first element is
         # ALWAYS a ``str`` — a non-str argument used to be returned unchanged
@@ -3900,7 +3907,12 @@ def redact_secrets(text: str) -> tuple[str, dict[str, int]]:
         if isinstance(repl, str):
             out, n = pattern.subn(repl, out)
         else:
-            out, n = _replace_spans(out, repl(out, pattern), _REDACTION_VALUE.format(kind=kind))
+            spans = repl(out, pattern)
+            if kind == "password" and preserve_password_span is not None:
+                spans = (
+                    span for span in spans if not preserve_password_span(out, span.start, span.end)
+                )
+            out, n = _replace_spans(out, spans, _REDACTION_VALUE.format(kind=kind))
         if n:
             counts[kind] = counts.get(kind, 0) + n
     return out, counts

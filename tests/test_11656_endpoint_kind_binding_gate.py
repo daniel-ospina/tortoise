@@ -1165,6 +1165,21 @@ def test_r3_p2_1_ingest_partial_absorb_enforces_kind_pair(sdk):
     assert rows[0][0] == 0
 
 
+def test_narrative_relations_require_declared_directed_pairs():
+    reg = _load_shipped_registry()
+    product = "product-strategy:product"
+    for predicate, rejected, accepted in (
+        ("serves", ("core:workflow", product), ("product-strategy:component", product)),
+        ("addresses", ("core:workflow", "core:standard"), ("core:standard", "core:workflow")),
+        ("addresses", ("pm:issue", "core:standard"), ("core:standard", "pm:issue")),
+        ("managedBy", ("core:tool", "core:tool"), ("core:tool", "core:team")),
+    ):
+        for (src, dst), expected in ((rejected, "mismatch"), (accepted, "ok")):
+            verdict = kind_pair_verdict(predicate=predicate, from_kind=src,
+                                        to_kind=dst, registry=reg)
+            assert verdict.verdict == expected, verdict
+
+
 def test_17676_product_has_part_declares_composition_and_alias_pairs():
     reg = _load_shipped_registry()
     accepted = (
