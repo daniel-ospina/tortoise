@@ -158,6 +158,10 @@ export function usePermissionsData({ permRequest, orgId, graphId, enabled }) {
   const [version, setVersion] = useState(0)
   const reqRef = useRef(permRequest)
   reqRef.current = permRequest
+  const activeOrgRef = useRef(orgId)
+  activeOrgRef.current = orgId
+  const enabledRef = useRef(enabled)
+  enabledRef.current = enabled
   const mountedRef = useRef(true)
 
   useEffect(() => {
@@ -165,7 +169,13 @@ export function usePermissionsData({ permRequest, orgId, graphId, enabled }) {
     return () => { mountedRef.current = false }
   }, [])
 
-  const reload = useCallback(() => setVersion((v) => v + 1), [])
+  const reload = useCallback(() => {
+    if (!mountedRef.current) return
+    if (enabledRef.current && activeOrgRef.current && typeof reqRef.current === 'function') {
+      setLoading(true)
+    }
+    setVersion((v) => v + 1)
+  }, [])
 
   useEffect(() => {
     if (!enabled || !orgId || typeof reqRef.current !== 'function') {
@@ -208,16 +218,19 @@ export function usePermissionsData({ permRequest, orgId, graphId, enabled }) {
 
   const mutate = useCallback(async (path, body, method = 'POST') => {
     if (typeof reqRef.current !== 'function') throw new Error('Permissions client unavailable')
+    const targetOrg = orgId
     const target = method === 'DELETE'
-      ? path + (path.includes('?') ? '&' : '?') + (orgId ? new URLSearchParams({ org_id: orgId }).toString() : '')
+      ? path + (path.includes('?') ? '&' : '?') + (targetOrg ? new URLSearchParams({ org_id: targetOrg }).toString() : '')
       : path
     const clean = target.endsWith('?') || target.endsWith('&') ? target.slice(0, -1) : target
-    const payload = body === undefined ? undefined : (orgId ? { org_id: orgId, ...body } : body)
+    const payload = body === undefined ? undefined : (targetOrg ? { org_id: targetOrg, ...body } : body)
     const res = await reqRef.current(PERM_ROOT + clean, {
       method,
       ...(payload !== undefined ? { body: JSON.stringify(payload) } : {}),
     })
-    reload()
+    if (mountedRef.current && activeOrgRef.current === targetOrg) {
+      reload()
+    }
     return res
   }, [orgId, reload])
 
@@ -240,14 +253,30 @@ export function SpacesAccessPanel({
   onReload,
 }) {
   const rows = selectorGraphs(graphs)
-  const spaces = config?.spaces || []
+  const spaces = useMemo(() => (Array.isArray(config?.spaces) ? config.spaces : []), [config?.spaces])
+  const [removedSpaceIds, setRemovedSpaceIds] = useState(() => new Set())
+  const visibleSpaces = useMemo(
+    () => (removedSpaceIds.size === 0 ? spaces : spaces.filter((s) => !removedSpaceIds.has(s.scope_id))),
+    [spaces, removedSpaceIds],
+  )
   const [mode, setMode] = useState(config?.enabled ? config.mode : 'off')
   const [defaultSpace, setDefaultSpace] = useState(config?.default_space_id || '')
   const [confirmedEnforce, setConfirmedEnforce] = useState(false)
   const [preset, setPreset] = useState('team_scoped')
   const [busy, setBusy] = useState(false)
+  const busyRef = useRef(false)
+  const mountedRef = useRef(true)
   const [msg, setMsg] = useState('')
   const [err, setErr] = useState('')
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => { mountedRef.current = false }
+  }, [])
+
+  useEffect(() => {
+    setRemovedSpaceIds(new Set())
+  }, [config])
 
   useEffect(() => {
     setMode(config?.enabled ? (config.mode || 'off') : 'off')
@@ -256,10 +285,10 @@ export function SpacesAccessPanel({
   }, [config?.enabled, config?.mode, config?.default_space_id])
 
   useEffect(() => {
-    if (defaultSpace && !spaces.some((s) => s.scope_id === defaultSpace)) {
+    if (defaultSpace && !visibleSpaces.some((s) => s.scope_id === defaultSpace)) {
       setDefaultSpace('')
     }
-  }, [spaces, defaultSpace])
+  }, [visibleSpaces, defaultSpace])
 
   if (loading && !config) return <p className="dim small" role="status">Loading Spaces &amp; access rules…</p>
   if (error) {
@@ -282,7 +311,8 @@ export function SpacesAccessPanel({
   }
 
   const enabled = mode !== 'off'
-  const effectiveDefaultSpace = defaultSpace && spaces.some((s) => s.scope_id === defaultSpace)
+  const controlsDisabled = busy || Boolean(loading)
+  const effectiveDefaultSpace = defaultSpace && visibleSpaces.some((s) => s.scope_id === defaultSpace)
     ? defaultSpace
     : ''
   const effectiveGraphId = rows.length > 0
@@ -296,7 +326,8 @@ export function SpacesAccessPanel({
 
   async function saveRollout(e) {
     e.preventDefault()
-    if (busy || (needsEnforceConfirm && !confirmedEnforce)) return
+    if (controlsDisabled || busyRef.current || (needsEnforceConfirm && !confirmedEnforce)) return
+    busyRef.current = true
     setBusy(true); setErr(''); setMsg('')
     try {
       await mutate('config', {
@@ -305,27 +336,29 @@ export function SpacesAccessPanel({
         default_space_id: effectiveDefaultSpace || null,
         graph_id: effectiveGraphId,
       }, 'PUT')
-      setMsg('Access rules saved.')
+      if (mountedRef.current) setMsg('Access rules saved.')
     } catch (ex) {
-      setErr(ex?.message || 'Could not save access rules.')
+      if (mountedRef.current) setErr(ex?.message || 'Could not save access rules.')
     } finally {
-      setBusy(false)
+      busyRef.current = false
+      if (mountedRef.current) setBusy(false)
     }
   }
 
   async function createSpace(e) {
     e.preventDefault()
-    if (busy) return
+    if (controlsDisabled || busyRef.current) return
     const form = e.currentTarget
     const fd = new FormData(form)
     const scopeId = String(fd.get('scope_id') || '').trim().toLowerCase()
     const name = String(fd.get('name') || '').trim()
     const description = String(fd.get('description') || '').trim()
     if (!scopeId || !name) return
-    if (spaces.some((s) => String(s.scope_id || '').toLowerCase() === scopeId)) {
+    if (visibleSpaces.some((s) => String(s.scope_id || '').toLowerCase() === scopeId)) {
       setErr(`Space ID "${scopeId}" already exists.`)
       return
     }
+    busyRef.current = true
     setBusy(true); setErr(''); setMsg('')
     try {
       await mutate('spaces', {
@@ -335,26 +368,39 @@ export function SpacesAccessPanel({
         description,
         is_public_queryable: preset !== RESTRICTED_PRESET && fd.has('public'),
       }, 'POST')
-      form.reset()
-      setPreset('team_scoped')
-      setMsg(`Space "${name}" created.`)
+      if (mountedRef.current) {
+        form.reset()
+        setPreset('team_scoped')
+        setMsg(`Space "${name}" created.`)
+      }
     } catch (ex) {
-      setErr(ex?.message || 'Could not create Space.')
+      if (mountedRef.current) setErr(ex?.message || 'Could not create Space.')
     } finally {
-      setBusy(false)
+      busyRef.current = false
+      if (mountedRef.current) setBusy(false)
     }
   }
 
   async function deleteSpace(space) {
-    if (busy) return
+    if (controlsDisabled || busyRef.current) return
+    busyRef.current = true
     setBusy(true); setErr(''); setMsg('')
     try {
       await mutate(`spaces/${encodeURIComponent(space.scope_id)}`, undefined, 'DELETE')
-      setMsg(`Space "${space.name || space.scope_id}" removed.`)
+      if (mountedRef.current) {
+        setRemovedSpaceIds((prev) => {
+          const next = new Set(prev)
+          next.add(space.scope_id)
+          return next
+        })
+        setDefaultSpace((cur) => (cur === space.scope_id ? '' : cur))
+        setMsg(`Space "${space.name || space.scope_id}" removed.`)
+      }
     } catch (ex) {
-      setErr(ex?.message || 'Could not delete Space.')
+      if (mountedRef.current) setErr(ex?.message || 'Could not delete Space.')
     } finally {
-      setBusy(false)
+      busyRef.current = false
+      if (mountedRef.current) setBusy(false)
     }
   }
 
@@ -371,6 +417,7 @@ export function SpacesAccessPanel({
             <select
               aria-label="Spaces graph filter"
               value={effectiveGraphId}
+              disabled={busy}
               onChange={(e) => onSelectGraph?.(e.target.value)}
             >
               {rows.map((g) => <option key={g.graph_id} value={g.graph_id}>{graphLabel(g)}</option>)}
@@ -390,7 +437,7 @@ export function SpacesAccessPanel({
             <select
               aria-label="Rollout mode"
               value={mode}
-              disabled={busy}
+              disabled={controlsDisabled}
               onChange={(e) => { setMode(e.target.value); setConfirmedEnforce(false) }}
             >
               <option value="off">Off</option>
@@ -403,14 +450,14 @@ export function SpacesAccessPanel({
             <select
               aria-label="Default space"
               value={effectiveDefaultSpace}
-              disabled={busy}
+              disabled={controlsDisabled}
               onChange={(e) => setDefaultSpace(e.target.value)}
             >
               <option value="">No default</option>
-              {spaces.map((s) => <option key={s.scope_id} value={s.scope_id}>{s.name || s.scope_id}</option>)}
+              {visibleSpaces.map((s) => <option key={s.scope_id} value={s.scope_id}>{s.name || s.scope_id}</option>)}
             </select>
           </label>
-          <button type="submit" className="small" disabled={busy || (needsEnforceConfirm && !confirmedEnforce)}>
+          <button type="submit" className="small" disabled={controlsDisabled || (needsEnforceConfirm && !confirmedEnforce)}>
             {busy ? 'Saving…' : 'Save rules'}
           </button>
         </div>
@@ -419,6 +466,7 @@ export function SpacesAccessPanel({
             <input
               type="checkbox"
               checked={confirmedEnforce}
+              disabled={controlsDisabled}
               onChange={(e) => setConfirmedEnforce(e.target.checked)}
             />
             <span className="small">Confirm organization-wide enforcement across all graphs</span>
@@ -432,12 +480,12 @@ export function SpacesAccessPanel({
       </form>
 
       <div className="card">
-        <h4 style={{ marginBottom: 8 }}>Spaces ({spaces.length})</h4>
-        {spaces.length === 0 ? (
+        <h4 style={{ marginBottom: 8 }}>Spaces ({visibleSpaces.length})</h4>
+        {visibleSpaces.length === 0 ? (
           <p className="dim small">Create a Space to partition team knowledge and set per-Space agent guardrails.</p>
         ) : (
           <ul className="adv-list">
-            {spaces.map((s) => (
+            {visibleSpaces.map((s) => (
               <li key={s.scope_id} className="adv-list-row">
                 <div>
                   <strong>{s.name || s.scope_id}</strong> <code>{s.scope_id}</code>
@@ -453,7 +501,7 @@ export function SpacesAccessPanel({
                   <button
                     type="button"
                     className="ghost small"
-                    disabled={busy}
+                    disabled={controlsDisabled}
                     onClick={() => deleteSpace(s)}
                   >
                     Delete
@@ -467,15 +515,15 @@ export function SpacesAccessPanel({
         <form className="perm-line" onSubmit={createSpace} style={{ marginTop: 12 }}>
           <label>
             <span className="dim small">Space name</span>
-            <input required name="name" placeholder="Engineering" disabled={busy} />
+            <input required name="name" placeholder="Engineering" disabled={controlsDisabled} />
           </label>
           <label>
             <span className="dim small">Space ID</span>
-            <input required name="scope_id" placeholder="engineering" pattern="[a-zA-Z0-9_\-]+" disabled={busy} />
+            <input required name="scope_id" placeholder="engineering" pattern="[a-zA-Z0-9_\-]+" disabled={controlsDisabled} />
           </label>
           <label>
             <span className="dim small">Access guardrail</span>
-            <select value={preset} disabled={busy} onChange={(e) => setPreset(e.target.value)}>
+            <select value={preset} disabled={controlsDisabled} onChange={(e) => setPreset(e.target.value)}>
               {Object.entries(PRESET_LABELS).map(([id, label]) => (
                 <option key={id} value={id}>{label}</option>
               ))}
@@ -483,13 +531,13 @@ export function SpacesAccessPanel({
           </label>
           <label>
             <span className="dim small">Description</span>
-            <input name="description" placeholder="Optional description" disabled={busy} />
+            <input name="description" placeholder="Optional description" disabled={controlsDisabled} />
           </label>
           <label className="perm-check">
-            <input type="checkbox" name="public" disabled={busy || preset === RESTRICTED_PRESET} />
+            <input type="checkbox" name="public" disabled={controlsDisabled || preset === RESTRICTED_PRESET} />
             <span className="small">Public API Safe</span>
           </label>
-          <button type="submit" className="small" disabled={busy}>+ Create Space</button>
+          <button type="submit" className="small" disabled={controlsDisabled}>+ Create Space</button>
         </form>
       </div>
     </div>
@@ -516,6 +564,7 @@ export function PeopleGroupsMatrixPanel({
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
   const [busy, setBusy] = useState(false)
+  const busyRef = useRef(false)
   const [newGroupName, setNewGroupName] = useState('')
   const [newGroupDesc, setNewGroupDesc] = useState('')
   const [selectedPrincipalKey, setSelectedPrincipalKey] = useState('')
@@ -529,7 +578,7 @@ export function PeopleGroupsMatrixPanel({
   const activeOrgRef = useRef(orgId)
   activeOrgRef.current = orgId
   const lastHydrationSigRef = useRef('')
-  const hydratedGrantsRef = useRef([])
+  const hydratedGrantsRef = useRef({ orgId: '', principalKey: '', grants: [] })
 
   useEffect(() => {
     mountedRef.current = true
@@ -538,7 +587,7 @@ export function PeopleGroupsMatrixPanel({
 
   useEffect(() => {
     lastHydrationSigRef.current = ''
-    hydratedGrantsRef.current = []
+    hydratedGrantsRef.current = { orgId: '', principalKey: '', grants: [] }
     setSelectedPrincipalKey('')
     setSelectedGroupForMember('')
     setMemberToAdd('')
@@ -635,7 +684,7 @@ export function PeopleGroupsMatrixPanel({
   useEffect(() => {
     if (!activePrincipalKey) {
       lastHydrationSigRef.current = ''
-      hydratedGrantsRef.current = []
+      hydratedGrantsRef.current = { orgId: '', principalKey: '', grants: [] }
       setDraftMatrix(null)
       return
     }
@@ -673,7 +722,11 @@ export function PeopleGroupsMatrixPanel({
     // Always refresh contributing grant metadata (IDs, expirations, sources)
     // even when effective checkbox values are unchanged, so expiry checks use
     // the latest loaded rows without discarding pending unsaved draft edits.
-    hydratedGrantsRef.current = contributing
+    hydratedGrantsRef.current = {
+      orgId,
+      principalKey: activePrincipalKey,
+      grants: contributing,
+    }
     if (hydrationSig === lastHydrationSigRef.current) return
     lastHydrationSigRef.current = hydrationSig
     setDraftMatrix(nextMatrix)
@@ -681,7 +734,8 @@ export function PeopleGroupsMatrixPanel({
 
   async function createGroup(e) {
     e.preventDefault()
-    if (!newGroupName.trim() || busy) return
+    if (!newGroupName.trim() || busy || busyRef.current) return
+    busyRef.current = true
     setBusy(true); setError(''); setNotice('')
     try {
       await reqRef.current(PERM_ROOT + 'groups', {
@@ -694,7 +748,8 @@ export function PeopleGroupsMatrixPanel({
     } catch (ex) {
       setError(ex?.message || 'Could not create group.')
     } finally {
-      setBusy(false)
+      busyRef.current = false
+      if (mountedRef.current) setBusy(false)
     }
   }
 
@@ -713,8 +768,9 @@ export function PeopleGroupsMatrixPanel({
   }, [groups, selectedGroupForMember])
 
   async function deleteGroup(groupId) {
-    if (busy) return
+    if (busy || busyRef.current) return
     const targetOrg = orgId
+    busyRef.current = true
     setBusy(true); setError(''); setNotice('')
     try {
       await reqRef.current(PERM_ROOT + `groups/${encodeURIComponent(groupId)}` + qs({ org_id: targetOrg }), {
@@ -732,13 +788,15 @@ export function PeopleGroupsMatrixPanel({
         setError(ex?.message || 'Could not delete group.')
       }
     } finally {
+      busyRef.current = false
       if (mountedRef.current) setBusy(false)
     }
   }
 
   async function addMemberToGroup(e) {
     e.preventDefault()
-    if (!effectiveGroupForMember || !effectiveMemberToAdd || busy || loadStatus !== 'ok') return
+    if (!effectiveGroupForMember || !effectiveMemberToAdd || busy || busyRef.current || loadStatus !== 'ok') return
+    busyRef.current = true
     setBusy(true); setError(''); setNotice('')
     try {
       await reqRef.current(PERM_ROOT + `groups/${encodeURIComponent(effectiveGroupForMember)}/members`, {
@@ -751,12 +809,13 @@ export function PeopleGroupsMatrixPanel({
     } catch (ex) {
       setError(ex?.message || 'Could not add member to group.')
     } finally {
-      setBusy(false)
+      busyRef.current = false
+      if (mountedRef.current) setBusy(false)
     }
   }
 
   async function saveMatrixGrants() {
-    if (!activePrincipal || !draftMatrix || busy) return
+    if (!activePrincipal || !draftMatrix || busy || busyRef.current) return
     if (loadStatus !== 'ok') {
       setError('Groups and Space grants must finish loading before saving Space permissions.')
       setNotice('')
@@ -773,8 +832,20 @@ export function PeopleGroupsMatrixPanel({
       return
     }
     const targetOrg = orgId
+    const savePrincipal = activePrincipal
+    const saveDraft = draftMatrix
+    const saveGraphs = activeGraphs
+    const saveSpaces = spaces
+    const saveSpaceGrants = spaceGrants
+    const snapshotGrants = (
+      hydratedGrantsRef.current.orgId === targetOrg
+      && hydratedGrantsRef.current.principalKey === savePrincipal.key
+    )
+      ? [...hydratedGrantsRef.current.grants]
+      : []
     const saveNowMs = Date.now()
-    if (hydratedGrantsRef.current.some((g) => !isGrantCurrentlyActive(g, saveNowMs))) {
+    if (snapshotGrants.some((g) => !isGrantCurrentlyActive(g, saveNowMs))) {
+      busyRef.current = true
       setBusy(true); setError(''); setNotice('')
       try {
         lastHydrationSigRef.current = ''
@@ -783,15 +854,19 @@ export function PeopleGroupsMatrixPanel({
           setError('A temporary Space grant expired while you were editing. Permissions were reloaded — review and save again.')
         }
       } finally {
+        busyRef.current = false
         if (mountedRef.current) setBusy(false)
       }
       return
     }
+    busyRef.current = true
     setBusy(true); setError(''); setNotice('')
     let attemptedWrites = 0
+    let expiredDuringSave = false
     try {
       const assertGrantsStillLive = (nowMs) => {
-        if (hydratedGrantsRef.current.some((row) => !isGrantCurrentlyActive(row, nowMs))) {
+        if (snapshotGrants.some((row) => !isGrantCurrentlyActive(row, nowMs))) {
+          expiredDuringSave = true
           throw new Error(
             attemptedWrites > 0
               ? 'A temporary Space grant expired during save after earlier changes were applied. Permissions were reloaded — review and save again.'
@@ -799,19 +874,19 @@ export function PeopleGroupsMatrixPanel({
           )
         }
       }
-      for (const g of activeGraphs) {
+      for (const g of saveGraphs) {
         const gid = canonicalGraphId(g)
         if (!gid) continue
-        for (const sp of spaces) {
+        for (const sp of saveSpaces) {
           if (!mountedRef.current || activeOrgRef.current !== targetOrg) return
           const stepNowMs = Date.now()
           assertGrantsStillLive(stepNowMs)
-          const existing = spaceGrants.filter(
+          const existing = saveSpaceGrants.filter(
             (row) => isGrantCurrentlyActive(row, stepNowMs)
-              && row.principal_id === activePrincipal.principalId
-              && (row.principal_type || 'user') === activePrincipal.principalType,
+              && row.principal_id === savePrincipal.principalId
+              && (row.principal_type || 'user') === savePrincipal.principalType,
           )
-          const desired = draftMatrix.spaces?.[gid]?.[sp.scope_id] || emptyCaps()
+          const desired = saveDraft.spaces?.[gid]?.[sp.scope_id] || emptyCaps()
           const anyOn = desired.read || desired.write || desired.delete
             || desired.share_internal || desired.share_external
           const priors = matchingGrantsForSpace(existing, g, gid, sp.scope_id)
@@ -897,8 +972,8 @@ export function PeopleGroupsMatrixPanel({
               method: 'POST',
               body: JSON.stringify({
                 org_id: targetOrg,
-                principal_id: activePrincipal.principalId,
-                principal_type: activePrincipal.principalType,
+                principal_id: savePrincipal.principalId,
+                principal_type: savePrincipal.principalType,
                 scope_id: sp.scope_id,
                 graph_id: gid,
                 ...capsPayload,
@@ -920,14 +995,14 @@ export function PeopleGroupsMatrixPanel({
       if (!mountedRef.current || activeOrgRef.current !== targetOrg) return
       setNotice(
         attemptedWrites > 0
-          ? `Saved Space permissions for ${activePrincipal.label}.`
+          ? `Saved Space permissions for ${savePrincipal.label}.`
           : 'No Space permission changes to save.',
       )
       await loadAll()
     } catch (ex) {
       if (!mountedRef.current || activeOrgRef.current !== targetOrg) return
       const saveErr = ex?.message || 'Could not save Space permissions.'
-      if (attemptedWrites > 0) {
+      if (attemptedWrites > 0 || expiredDuringSave) {
         lastHydrationSigRef.current = ''
         await loadAll({ preserveError: true })
         if (mountedRef.current && activeOrgRef.current === targetOrg) setError(saveErr)
@@ -935,6 +1010,7 @@ export function PeopleGroupsMatrixPanel({
         setError(saveErr)
       }
     } finally {
+      busyRef.current = false
       if (mountedRef.current) setBusy(false)
     }
   }
@@ -1049,7 +1125,10 @@ export function PeopleGroupsMatrixPanel({
               <select
                 aria-label="Select person or group"
                 value={activePrincipal?.key || ''}
-                onChange={(e) => setSelectedPrincipalKey(e.target.value)}
+                disabled={busy}
+                onChange={(e) => {
+                  if (!busy && !busyRef.current) setSelectedPrincipalKey(e.target.value)
+                }}
               >
                 {principalOptions.map((p) => (
                   <option key={p.key} value={p.key}>{p.label}</option>

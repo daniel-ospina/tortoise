@@ -5517,3 +5517,214 @@ test('Round 32 P1-1, P2-1 & P2-2: unchanged-checkbox reload refreshes grant expi
     graph_id: 'g_main',
   })
 }, 15000)
+
+test('Round 33 P1-1 & P2-1: PeopleGroupsMatrixPanel locks principal switching and snapshots grants across mid-save reloads; SpacesAccessPanel clears deleted default Space and blocks Save rules until catalog reload resolves', async () => {
+  // P1-1: Principal selector is disabled during save AND saveMatrixGrants validates an immutable
+  // save-start snapshot of contributing grants even if a mid-save reload updates hydratedGrantsRef.
+  let fakeNow = Date.parse('2026-12-30T12:00:00.000Z')
+  const nowSpy = vi.spyOn(Date, 'now').mockImplementation(() => fakeNow)
+  try {
+    let resolveBetaPost
+    let grantGetCount = 0
+    const p11Store = [
+      {
+        grant_id: 'sg_alpha_short',
+        principal_type: 'group',
+        principal_id: 'grp_eng',
+        scope_id: 'alpha',
+        graph_id: 'g_main',
+        grant_source: 'jit',
+        expires_at: '2026-12-30T12:00:01.000Z',
+        status: 'active',
+        can_read: true,
+        can_write: false,
+        can_delete: false,
+        can_share_internal: false,
+        can_share_external: false,
+        allow_raw_sources: false,
+      },
+    ]
+    const p11Writes = []
+    const permRequest = async (path, opts = {}) => {
+      const method = opts.method || 'GET'
+      if (path.startsWith('/v1/permissions/groups')) {
+        return {
+          groups: [
+            { group_id: 'grp_eng', name: 'Engineering', member_count: 1 },
+            { group_id: 'grp_sales', name: 'Sales', member_count: 0 },
+          ],
+        }
+      }
+      if (path.startsWith('/v1/permissions/space-grants') && method === 'GET') {
+        grantGetCount += 1
+        return { grants: p11Store.map((g) => ({ ...g })) }
+      }
+      const body = opts.body ? JSON.parse(opts.body) : null
+      p11Writes.push({ method, path, body })
+      if (path === '/v1/permissions/space-grants' && method === 'POST') {
+        return new Promise((resolve) => {
+          resolveBetaPost = () => {
+            const created = { grant_id: 'sg_beta_new', status: 'active', ...body }
+            p11Store.push(created)
+            resolve(created)
+          }
+        })
+      }
+      return { ok: true }
+    }
+    const baseProps = {
+      permRequest,
+      orgId: 'org_team',
+      graphs: [{ graph_id: 'g_main', kind: 'default', name: 'Main' }],
+      graphsStatus: 'ok',
+      members: [],
+      spaces: [
+        { scope_id: 'beta', name: 'Beta', preset: 'team_scoped' },
+        { scope_id: 'alpha', name: 'Alpha', preset: 'team_scoped' },
+      ],
+    }
+
+    const { rerender, unmount: unmountP11 } = render(<PeopleGroupsMatrixPanel {...baseProps} version={0} />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Expand spaces for Main' }))
+    expect((await screen.findByLabelText('Main / Alpha — Read')).checked).toBe(true)
+
+    fireEvent.click(screen.getByLabelText('Main / Beta — Read'))
+    fireEvent.click(screen.getByRole('button', { name: 'Save Space permissions' }))
+    await waitFor(() => expect(typeof resolveBetaPost).toBe('function'))
+
+    // Principal selector MUST be disabled and ignore change attempts while saving
+    const principalSel = screen.getByLabelText('Select person or group')
+    expect(principalSel.disabled).toBe(true)
+    expect(principalSel.value).toBe('group:grp_eng')
+    fireEvent.change(principalSel, { target: { value: 'group:grp_sales' } })
+    expect(principalSel.value).toBe('group:grp_eng')
+
+    // Advance past Alpha's expiry AND trigger a mid-save version reload (which replaces
+    // hydratedGrantsRef.current with [] because Alpha is now expired!) before resolving Beta POST.
+    fakeNow = Date.parse('2026-12-30T12:00:02.000Z')
+    const getsBeforeVersionBump = grantGetCount
+    rerender(<PeopleGroupsMatrixPanel {...baseProps} version={1} />)
+    await waitFor(() => expect(grantGetCount).toBeGreaterThan(getsBeforeVersionBump))
+    // Wait for hydration effect after the mid-save reload to settle
+    await waitFor(() => expect(screen.queryByText('Loading Space permissions…')).toBeNull())
+
+    resolveBetaPost()
+    expect(await screen.findByText(/temporary Space grant expired during save after earlier changes were applied/i)).toBeTruthy()
+    expect(screen.queryByText(/Saved Space permissions/i)).toBeNull()
+    expect(p11Writes).toHaveLength(1)
+    expect(p11Writes[0].method).toBe('POST')
+    expect(p11Writes[0].body.scope_id).toBe('beta')
+    expect(screen.getByLabelText('Select person or group').disabled).toBe(false)
+
+    const expandAfter = screen.queryByRole('button', { name: 'Expand spaces for Main' })
+    if (expandAfter) fireEvent.click(expandAfter)
+    await waitFor(() => {
+      expect(screen.getByLabelText('Main / Beta — Read').checked).toBe(true)
+      expect(screen.getByLabelText('Main / Alpha — Read').checked).toBe(false)
+    })
+    unmountP11()
+  } finally {
+    nowSpy.mockRestore()
+  }
+
+  // P2-1: SpacesAccessPanel wired through real usePermissionsData — deleting unsaved default Space
+  // clears the selection immediately and keeps Save rules disabled (and rejects form submit) while
+  // the replacement GET /config is still pending; once reconciled, Save rules sends default_space_id: null.
+  let configGetCalls = 0
+  let resolveReloadConfig
+  const putConfigs = []
+  let serverSpaces = [{ scope_id: 'alpha', name: 'Alpha', preset: 'team_scoped' }]
+
+  function SpacesReloadHarness() {
+    const permRequest = React.useCallback(async (path, opts = {}) => {
+      const method = opts.method || 'GET'
+      if (path.startsWith('/v1/permissions/config') && method === 'GET') {
+        configGetCalls += 1
+        if (configGetCalls === 1) {
+          return {
+            org_id: 'org_team',
+            entitled: true,
+            enabled: true,
+            mode: 'shadow',
+            default_space_id: null,
+            spaces: serverSpaces.map((s) => ({ ...s })),
+          }
+        }
+        return new Promise((resolve) => {
+          resolveReloadConfig = () => resolve({
+            org_id: 'org_team',
+            entitled: true,
+            enabled: true,
+            mode: 'shadow',
+            default_space_id: null,
+            spaces: serverSpaces.map((s) => ({ ...s })),
+          })
+        })
+      }
+      if (path.startsWith('/v1/permissions/spaces/alpha') && method === 'DELETE') {
+        serverSpaces = []
+        return { deleted: true }
+      }
+      if (path === '/v1/permissions/config' && method === 'PUT') {
+        const body = JSON.parse(opts.body)
+        putConfigs.push(body)
+        return { ok: true }
+      }
+      return { ok: true }
+    }, [])
+    const permData = usePermissionsData({ permRequest, orgId: 'org_team', graphId: 'g_main', enabled: true })
+    return (
+      <SpacesAccessPanel
+        config={permData.config}
+        loading={permData.loading}
+        error={permData.error}
+        graphs={[{ graph_id: 'g_main', kind: 'default', name: 'Main' }]}
+        graphsStatus="ok"
+        selectedGraphId="g_main"
+        mutate={permData.mutate}
+        onReload={permData.reload}
+      />
+    )
+  }
+
+  render(<SpacesReloadHarness />)
+  const defaultSel = await screen.findByLabelText('Default space')
+  fireEvent.change(defaultSel, { target: { value: 'alpha' } })
+  expect(defaultSel.value).toBe('alpha')
+
+  fireEvent.click(screen.getByRole('button', { name: 'Delete' }))
+  expect(await screen.findByText(/Space "Alpha" removed/i)).toBeTruthy()
+  await waitFor(() => expect(typeof resolveReloadConfig).toBe('function'))
+
+  // While replacement GET /config is still pending:
+  // 1) Deleted Space is immediately cleared & removed from the Default space dropdown
+  // 2) Save rules is disabled AND direct form submission sends zero PUTs
+  const pendingDefaultSel = screen.getByLabelText('Default space')
+  expect(pendingDefaultSel.value).toBe('')
+  expect(pendingDefaultSel.disabled).toBe(true)
+  expect(Array.from(pendingDefaultSel.options).map((o) => o.value)).toEqual([''])
+  const saveBtn = screen.getByRole('button', { name: 'Save rules' })
+  expect(saveBtn.disabled).toBe(true)
+  fireEvent.submit(saveBtn.closest('form'))
+  await Promise.resolve()
+  expect(putConfigs).toEqual([])
+
+  // Resolve the catalog reload -> Save rules re-enables and sends default_space_id: null
+  const finishSecondGet = resolveReloadConfig
+  resolveReloadConfig = null
+  finishSecondGet()
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Save rules' }).disabled).toBe(false))
+  expect(screen.getByLabelText('Default space').value).toBe('')
+  fireEvent.click(screen.getByRole('button', { name: 'Save rules' }))
+  await waitFor(() => expect(putConfigs).toHaveLength(1))
+  expect(putConfigs[0]).toEqual({
+    org_id: 'org_team',
+    enabled: true,
+    mode: 'shadow',
+    default_space_id: null,
+    graph_id: 'g_main',
+  })
+  // Settle the post-PUT config reload cleanly
+  await waitFor(() => expect(typeof resolveReloadConfig).toBe('function'))
+  resolveReloadConfig()
+}, 15000)
