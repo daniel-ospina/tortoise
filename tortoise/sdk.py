@@ -42,6 +42,7 @@ import stat
 import unicodedata
 from collections.abc import Callable, Mapping, Sequence
 from contextvars import ContextVar
+from dataclasses import dataclass
 from time import monotonic as _monotonic
 from typing import Any, ClassVar
 
@@ -13330,10 +13331,10 @@ def _wire_about_value(proj, source_id: str, value, rel: str) -> bool:
     # `aboutSubject="acme"` landing on the Event whose eventId is "acme" and
     # dropping the intended Subject).
     target_label = STRUCTURAL_REL_LABELS.get(rel)
-    if proj.create_about_edge(source_id, value, rel, target_label=target_label):
-        return True
     if not isinstance(value, str):
         return False
+    if proj.create_about_edge(source_id, value, rel, target_label=target_label):
+        return True
     if _is_entity_id(value):
         _logger.warning(
             "create_entity: %s %r is handle-shaped but does not resolve to a "
@@ -18493,6 +18494,94 @@ class _RecordDedupOutcome:
 #: #17492 AD-3 derivation-neighborhood walk bounds (per cited-URL set).
 _SOURCE_DERIVATION_MAX_HOPS = 3
 _SOURCE_DERIVATION_MAX_NODES = 2000
+
+
+_EVENT_ABOUT_KEYS = ("aboutSubject", "aboutObject", "aboutPoint", "aboutDocument")
+
+
+def _bind_bundle_entity(item: dict, refs: dict) -> tuple:
+    item = dict(_raw_items(item))
+    ref = item.pop("ref", None)
+    layer = _type_text(item.pop("type", None))
+    name = item.pop("name", None)
+    for key in ("authoredBy", "ownedBy", "managedBy", *_EVENT_ABOUT_KEYS):
+        if isinstance(item.get(key), str) and item[key] in refs:
+            item[key] = refs[item[key]]
+    return ref, layer, name, item
+
+
+def _role_holder_value(props: dict):
+    holder = props.get("roleHolder")
+    return props.get("role_holder") if holder is None else holder
+
+
+class _EntityPreflight:
+    """Overlay earlier declarations on read-only holder lookups, using replay identities."""
+
+    def __init__(self) -> None:
+        self.index = 0
+        self.landings: dict[int, tuple[str, str]] = {}
+        self.holders: dict[int, set[tuple[str, str]]] = {}
+        self.updates: set[int] = set()
+        self.subjects: set[tuple[str, str]] = set()
+
+    def check_holder(self, sdk, holder: str, name: str) -> None:
+        from .entity_identity import (
+            AmbiguousEntityName,
+            _live_holders_same_entity,
+            resolve_entity_id_same_entity,
+        )
+        from .entity_resolver import follow_resolved_from, refuse_role_self_edge
+
+        g = sdk._get_proj().g
+
+        stored = resolve_entity_id_same_entity(g, "Subject", holder, record_misses=False)
+        matches = self.subjects.intersection(self.holders.get(self.index, ()))
+        if stored:
+            if stored == holder:
+                matches.clear()  # A literal id takes precedence over name matches.
+            matches.add(("id", follow_resolved_from(g, "Subject", stored)))
+        if not matches:
+            raise ValueError(
+                f"holdsRole holder {holder!r} matches no live :Subject — refusing to wire the role to a guess"
+            )
+        if len(matches) > 1:
+            raise AmbiguousEntityName("Subject", holder, sorted(k for _, k in matches))
+        role = self.landings.get(self.index)
+        if role is None:
+            # The role is created by name, even if that name looks like an id.
+            ids, _ = _live_holders_same_entity(g, "Subject", name)
+            if len(ids) == 1 and ids[0]:
+                role = ("id", ids[0])
+        (resolved,) = matches
+        if role and resolved[0] == role[0]:
+            refuse_role_self_edge(resolved[1], role[1])
+
+    def status_lands(self, sdk, layer: str, name: str, props: dict) -> bool | None:
+        if layer != "object" or not lifecycle_props_by_rendering(props, {"status"}):
+            return None
+        if self.index in self.landings:
+            return self.index not in self.updates
+        # A lone declaration needs no ordered replay. Include id-less adoptees.
+        from .entity_identity import _live_holders_same_entity
+
+        holders, _ = _live_holders_same_entity(sdk._get_proj().g, "Object", name)
+        return not holders
+
+
+@dataclass
+class _PreparedEntity:
+    layer: str
+    props: dict
+    guard: Any
+    layer_note: Any
+    source_spec: dict | None
+    source_gap: dict | None
+    source_envelope_applied: bool
+    payload: dict | None = None
+    role_holder: str | None = None
+    holder_id: str | None = None
+    about: dict | None = None
 
 
 class TortoiseSDK:
@@ -50430,6 +50519,7 @@ class TortoiseSDK:
         _reserved_point_ids: dict[int, str] | None = None,
         _replay_through: int = -1,
         _key_replay: _PointKeyReplay | None = None,
+        _entity_replay: _EntityPreflight | None = None,
     ) -> dict[str, tuple[str, str]]:
         """Map connection endpoint strings to resolved node/mint identities.
 
@@ -51751,6 +51841,7 @@ class TortoiseSDK:
                         "legacy": legacy,
                         "write_cn": write_cn,
                         "incoming_aliases": incoming_aliases,
+                        "holder": _role_holder_value(relayed),
                         "is_terminal_mint": is_terminal_mint,
                     }
                 )
@@ -52106,6 +52197,23 @@ class TortoiseSDK:
                 by_fold_canon = ent_by_fold_canon[ent_label]
                 alias_owners = ent_alias_owners[ent_label]
 
+                # Use the same ordered identity index as connection endpoints. Snapshot
+                # BEFORE this declaration, so a later Subject cannot satisfy a role.
+                holder = pe["holder"]
+                if _entity_replay is not None and isinstance(holder, str) and holder:
+                    _, candidates = _lookup_holders(
+                        holder,
+                        normalize_entity_name(holder),
+                        _pre_17487_fold(holder),
+                        ent_by_name["Subject"],
+                        ent_by_canon["Subject"],
+                        ent_by_fold_canon["Subject"],
+                        ent_alias_owners["Subject"],
+                    )
+                    _entity_replay.holders[ent_idx] = {
+                        ent_token_resolved.get(token, token) for token in candidates
+                    }
+
                 def _mint_fresh_entity(
                     _ent_label: str = ent_label,
                     _ent_idx: int = ent_idx,
@@ -52118,6 +52226,8 @@ class TortoiseSDK:
                     _alias_owners: dict[str, set[tuple[str, str]]] = alias_owners,
                 ) -> None:
                     mint_tok = ("entity_mint", f"{_ent_label}:{_ent_idx}")
+                    if _entity_replay is not None:
+                        _entity_replay.landings[_ent_idx] = mint_tok
                     ent_token_resolved[mint_tok] = mint_tok
                     ent_phys_lookup_tok[mint_tok] = mint_tok
                     ent_stored_name[mint_tok] = _name
@@ -52219,6 +52329,9 @@ class TortoiseSDK:
                                     alias_owners.setdefault(_a, set()).add(write_tok)
                     if isinstance(ref, str) and ref and ref in names:
                         out[ref] = ent_token_resolved[write_tok]
+                    if _entity_replay is not None:
+                        _entity_replay.landings[ent_idx] = ent_token_resolved[write_tok]
+                        _entity_replay.updates.add(ent_idx)
                 elif len(holders) == 0:
                     _mint_fresh_entity()
                 elif violations is not None:
@@ -52311,12 +52424,16 @@ class TortoiseSDK:
                 out[name] = ("id", name)
         return out
 
-    def _check_duplicates(self, bundle: dict, violations: list[dict],
-                          effective_routes: list[str] | None = None,
-                          *,
-                          key_replay: _PointKeyReplay,
-                          _reserved_point_ids: dict[int, str] | None = None,
-                          ) -> dict[str, tuple[str, str]]:
+    def _check_duplicates(
+        self,
+        bundle: dict,
+        violations: list[dict],
+        effective_routes: list[str] | None = None,
+        *,
+        key_replay: _PointKeyReplay,
+        entity_replay: _EntityPreflight | None = None,
+        _reserved_point_ids: dict[int, str] | None = None,
+    ) -> dict[str, tuple[str, str]]:
         """Check 7 — intra-bundle duplicate connections (§5.2.7).
 
         Identical duplicates (same from/to/operator with identical direction
@@ -52415,6 +52532,7 @@ class TortoiseSDK:
             _reserved_point_ids=_reserved_point_ids,
             _replay_through=replay_through,
             _key_replay=key_replay,
+            _entity_replay=entity_replay,
         )
 
         def _resolve(name: str) -> tuple[str, str]:
@@ -52718,10 +52836,12 @@ class TortoiseSDK:
         self._check_refs(bundle, violations)
         key_replay = _PointKeyReplay()
         duplicate_violations: list[dict] = []
+        entity_replay = _EntityPreflight()
         point_landings = self._check_duplicates(
             bundle,
             duplicate_violations,
             effective_routes,
+            entity_replay=entity_replay,
             key_replay=key_replay,
             _reserved_point_ids=_reserved_point_ids,
         )
@@ -52740,55 +52860,44 @@ class TortoiseSDK:
         )
         self._check_pair_mechanisms(bundle, violations, point_landings)
         self._check_gated_status(bundle, promotion_policy, violations)
-        self._check_entity_sanitizer_props(bundle, violations)
+        self._check_entity_writer_preflight(bundle, violations, entity_replay)
         return violations
 
-    def _check_entity_sanitizer_props(self, bundle: dict, violations: list[dict]) -> None:
-        """Catch entity writer refusals before any earlier bundle items commit."""
+    def _check_entity_writer_preflight(
+        self, bundle: dict, violations: list[dict], simulation: _EntityPreflight
+    ) -> None:
+        """Use the writer's argument binding and validation before any item commits."""
         violated_indices = {v["index"] for v in violations if v.get("section") == "entities"}
-        parameters = {
-            "subject": {"subjectKind", "intent"},
-            "object": {"objectKind", "intent", "_server_id"},
-            "event": {
-                "eventKind",
-                "is_episodic",
-                "_server_id",
-                "_provenance_source_url",
-                "_provenance_source_kind",
-            },
-            "document": {"documentKind"},
+        refs = {
+            point["ref"]: "pending"
+            for point in bundle.get("points") or []
+            if isinstance(point, dict) and isinstance(point.get("ref"), str) and point["ref"]
         }
-        for i, item in enumerate(bundle.get("entities") or []):
-            if i in violated_indices or not isinstance(item, dict):
+        for i, raw in enumerate(bundle.get("entities") or []):
+            if i in violated_indices or not isinstance(raw, dict):
                 continue
-            etype = _type_text(item.get("type"))
-            if etype not in _ENTITY_ITEM_LABELS:
-                continue
-            excluded = {"ref", "type", "name"} | parameters[etype]
-            write_props = {k: v for k, v in _raw_items(item) if k not in excluded}
-            for _ in range(_ENTITY_ITEM_FLATTEN_DEPTH.get(etype, 1)):
-                _coerce_props(write_props)
+            simulation.index = i
             try:
-                if etype == "subject":
-                    write_props.pop("roleHolder", None)
-                    write_props.pop("role_holder", None)
-                elif etype == "event":
-                    # The writer checks connector coordinates before discarding a shadow payload.
-                    _refuse_connector_coords_in_event_maps(write_props)
-                    for key in [k for k in write_props if _key_matches(k, "event")]:
-                        write_props.pop(key)
-                    for key in ("aboutSubject", "aboutObject", "aboutPoint", "aboutDocument"):
-                        write_props.pop(key, None)
-                _sanitize_props(
-                    write_props, reject_id=True, reject_belief_props=True, status_lands=False
-                )
-            except ValueError as exc:
+                ref, layer, name, item = _bind_bundle_entity(raw, refs)
+                if layer == "document":
+                    self._prepare_document_props(name, item.pop("documentKind", None), **item)
+                else:
+                    if layer == "subject":
+                        kwargs = self._bind_subject_result_args(name, **item)
+                    elif layer == "object":
+                        kwargs = self._bind_object_result_args(name, **item)
+                    elif layer == "event":
+                        kwargs = self._bind_event_args(name, item.pop("eventKind", None), **item)
+                    else:
+                        continue
+                    prepared = self._prepare_create_entity(simulation, layer, name, **kwargs)
+                    if prepared.layer == "subject" and i in simulation.landings:
+                        simulation.subjects.add(simulation.landings[i])
+                if isinstance(ref, str) and ref:
+                    refs[ref] = "pending"
+            except (ValueError, TypeError) as exc:
                 violations.append(
-                    {
-                        "section": "entities",
-                        "index": i,
-                        "message": f"ingest: entities[{i}] {exc}",
-                    }
+                    {"section": "entities", "index": i, "message": f"ingest: entities[{i}] {exc}"}
                 )
 
     def _check_pair_mechanisms(self, bundle: dict, violations: list[dict],
@@ -53657,17 +53766,7 @@ class TortoiseSDK:
             if viols:
                 raise Phase2Error(viols[0]["message"], batch_id=batch_id)
             # The correlation wrapper detached the raw entities before validation.
-            item = item.copy()
-            ref = item.pop("ref", None)
-            etype = _type_text(item.pop("type", None))
-            name = item.pop("name", None)
-            # Entity props that wire edges may address earlier bundle items
-            # by local ref (points + entities are registered by now).
-            for key in ("authoredBy", "ownedBy", "managedBy",
-                        "aboutSubject", "aboutObject", "aboutPoint",
-                        "aboutDocument"):
-                if isinstance(item.get(key), str) and item[key] in refs:
-                    item[key] = refs[item[key]]
+            ref, etype, name, item = _bind_bundle_entity(item, refs)
             ent_text, ent_scope = entity_scopes[i] if entity_scopes is not None else ("", None)
             existed = False  # Events and documents are append-only.
             with _ep.bind_ep_point_writer(ent_text, ent_scope, active=entity_scopes is not None):
@@ -79810,6 +79909,30 @@ class TortoiseSDK:
 
     # ── Entity CRUD (ONTOLOGY v2.5 §3, all 7 types) ──────────────────
 
+    def _validate_entity_create_payload(
+        self,
+        label: str,
+        props: dict,
+        *,
+        status_lands: bool | None = None,
+        _skip_sanitize: bool = False,
+    ) -> dict:
+        """Apply the same pre-write guards to a simulated or actual node."""
+        self._refuse_unapproved_kinds_in_props(props)
+        _refuse_unpaired_narrative(
+            props,
+            door=f"create_{label.lower()}",
+            label=label,
+            journal_armed=bool(self._event_log_path),
+        )
+        if not _skip_sanitize:
+            props = _sanitize_props(
+                props, reject_id=True, reject_belief_props=True, status_lands=status_lands
+            )
+        if label in _LIFECYCLE_CARRIER_LABELS:
+            _refuse_bare_lifecycle_carrier(props, label=label, surface="create_entity")
+        return props
+
     # ⛔ ONE ENCODE PER WRITE (#13447): this door runs the record write and the
     # fold in BOTH orders depending on the LABEL — its Object/Subject/Event blocks
     # fold before they journal (contract exception 2's neighbour), while
@@ -79861,62 +79984,11 @@ class TortoiseSDK:
         interleave — could swap each other's captured pre-write state and lose
         a real version transition.
         """
-        # ── #5475: the approved-pack gate — ONE site for every ENTITY write ──
-        # `create_entity` (subject/object/event/document) relays here,
-        # `create_document` and `create_source` reach this funnel directly, and
-        # the hosted commit door calls `create_entity` — so this is where all
-        # of them MEET. The check runs on exactly the properties
-        # `pack_state.graph_kind_namespaces` MINES the approval set from
-        # (`_KIND_PROP_KEYS`) plus the Event fold's `uses[].kind` leg, because
-        # a gate that skipped one of them would leave the widening leg it
-        # closes open under another name; and it runs BEFORE any write, so a
-        # refusal leaves the graph untouched.
-        self._refuse_unapproved_kinds_in_props(props)
-        # #10000 / §9.1: a narrative must NAME its session or it is stored
-        # nowhere — see `_refuse_unpaired_narrative`. This funnel is where every
-        # create door MEETS (`create_entity`, `create_event`, `create_document`,
-        # `create_source`), and the refusal runs BEFORE any write, so nothing is
-        # applied and nothing is journalled.
-        _refuse_unpaired_narrative(props, door=f"create_{label.lower()}",
-                                   label=label,
-                                   journal_armed=bool(self._event_log_path))
-        # ⛔ #9287: NOT gated here, deliberately (#9591 review cycle 3). This
-        # funnel only ever creates Subject/Object/Event/Document/Source —
-        # this funnel never receives a `:Point` write — since #11609 the
-        # `type="point"`/`"diary"` arms RELAY to `create_point` and never reach
-        # here at all, which is the same shape as before (they did not exist, and
-        # ``create_entity("Point", …)`` was an `unknown type`) — so a
-        # ``pointKind`` riding it is a stray property on a label the calibration
-        # gate never reads (``_CALIBRATION_GATED_LABELS = ("Point",)``), and
-        # refusing it failed an unrelated write (measured: ``create_object(...,
-        # props={'point_kind': padded})``) over a name this gate has no business
-        # with. The Point doors are where it belongs.
-        # #329: id + sourcePath/source_path are server-managed — reject.
-        # is_episodic is ALSO server-managed (#1486, quota discriminator) —
-        # NEVER popped here: the sanitizer's unconditional reject is the
-        # fail-closed backstop, and the ONLY way the flag is set is the
-        # explicit `is_episodic` parameter below (internal callers), merged
-        # into the event dict AFTER sanitize.
-        if not _skip_sanitize:
-            props = _sanitize_props(props, reject_id=True,
-                                    reject_belief_props=True,
-                                    status_lands=_status_lands)
+        props = self._validate_entity_create_payload(
+            label, props, status_lands=_status_lands, _skip_sanitize=_skip_sanitize
+        )
         if is_episodic is not None:
             props["is_episodic"] = is_episodic  # server-managed (explicit param only)
-        # #10192: the CREATE door is the SECOND way to write a lifecycle CARRIER
-        # without its status, and it is not merely a shape of its own: the fold
-        # behind it (`_upsert_object` / `_upsert_subject`) MERGEs, so an
-        # ON-MATCH re-create reaches an EXISTING node too — a guard on
-        # `update_entity` alone is bypassable in one call. The create door
-        # carries NO stored status for a status-less birth (#9974 R1: `props`
-        # holds only what the caller named), so a caller-supplied carrier is
-        # refused here unless the same call supplies `status='superseded'`;
-        # there is no stored status to consult (a born-superseded create that
-        # names the status stays writable). Nothing is written yet, so the
-        # refusal leaves the graph untouched and journals nothing.
-        if label in _LIFECYCLE_CARRIER_LABELS:
-            _refuse_bare_lifecycle_carrier(
-                props, label=label, surface="create_entity")
         proj = self._get_proj()
         # #13065 review round 5, finding 1 (P1): the fold behind this funnel
         # MERGEs on the id, so a re-mention CREATE re-uses an EXISTING node — and
@@ -86509,12 +86581,365 @@ class TortoiseSDK:
                     self, source_label="Event", source_id=eid,
                     target_id=tid, target_label=tlabel, edge_type=rel)
 
+    def _prepare_create_entity(
+        self,
+        _dry_run: _EntityPreflight | None,
+        /,
+        type: str,
+        name: str,
+        *,
+        is_episodic=None,
+        _server_id=None,
+        intent=None,
+        _provenance_source_url=None,
+        _provenance_source_kind=None,
+        **props,
+    ) -> _PreparedEntity:
+        """Bind the consolidated door without minting an id, emitting or writing.
+
+        The positional-only simulation cannot be selected by caller properties.
+        Live writes validate the final payload under the identity lock.
+        """
+        _coerce_props(props)  # accept MCP-style nested props= dict (#218)
+        _internal_merge_keys = _forbidden_merge_provenance_keys(props)
+        if _internal_merge_keys:
+            raise ValueError(
+                f"create_entity: {_internal_merge_keys} are internal merge "
+                "provenance and cannot be set directly — use approve_merge / "
+                "reverse_entity_merge")
+        if "enforcement" in props and props["enforcement"] is not None:
+            from .decide_wiring import normalize_enforcement
+            props["enforcement"] = normalize_enforcement(
+                props["enforcement"], door="create_entity"
+            )
+        # #8171 (review P1/P2): the ref must be shape-checked BEFORE any write
+        # — the one home is `_validate_extracted_from`, shared with
+        # `create_document` so the two doors cannot disagree. See its docstring
+        # for the three measured failure modes it closes.
+        _validate_extracted_from(props, door="create_entity")
+        # W5 Phase F (#2104, review r1): the explicit ``_server_id`` param must
+        # never be reachable through the props passthrough — the MCP boundary
+        # denylist catches top-level keys, this catches the nested-props
+        # flatten (a props={"props": {...}} dict would otherwise splat-bind the
+        # keyword-only param after _coerce_props).
+        if "_server_id" in props:
+            raise ValueError(
+                "'_server_id' is a server-managed field and cannot be set "
+                "via props.")
+        t = _type_text(type)
+        # ── #15144 / S3 RESOLVE: say WHICH the door did (I1) ────────────────
+        # The entity arms resolve before minting (`resolve_or_mint`), so the
+        # write already behaves per I1 — but it did so SILENTLY, which left the
+        # caller unable to tell an idempotent re-mention from a second node.
+        # `_identity` is filled by the arm that decided, and rides the shared
+        # reply below. `None` means the arm does not mint by name (event).
+        # ── #15144 / S6: the inline `source` envelope ───────────────────
+        # Popped BEFORE any arm runs, so a `source` mapping can never land on a
+        # node as a bare property. `_source_spec` is None when the caller
+        # supplied none — that is the case the structured `no_source` gap
+        # reports.
+        _source_spec, _source_gap = self._read_inline_source(props)
+        # Does the envelope reach the POINT arms' own `extractedFrom` slot on
+        # THIS write? The receipt in `_wire_inline_source` must describe what
+        # was actually wired, so the answer is measured here (where the
+        # translation happens) rather than re-derived from `props` later, where
+        # a caller-declared ref and a translated one are indistinguishable.
+        # ⛔ `False` on a point/diary write that declared its OWN
+        # `extractedFrom`: the block below is skipped, so NEITHER the envelope's
+        # url NOR its span reached the node (#15163 review P2-3).
+        _source_envelope_applied = False
+        if (_source_spec and not props.get("extractedFrom")
+                and t in ("point", "diary")):
+            _source_envelope_applied = True
+            # The POINT arms wire a declared `extractedFrom` themselves (#3263),
+            # so translating the envelope into that one slot is how the easy
+            # default reaches the existing materialisation instead of a second
+            # writer. Entity arms ignore this slot (`_ENTITY_SOURCE_LABELS`) and
+            # are wired AFTER the write, below.
+            props["extractedFrom"] = _source_spec["url"]
+            for _span_key in ("quote", "span_start", "span_end"):
+                if _span_key in _source_spec:
+                    props.setdefault(_span_key, _source_spec[_span_key])
+        # ── #12060: the KIND GUARD — redirect a mis-filed write, never refuse ──
+        # Runs BEFORE the kind<->layer routing below, because a guard decides
+        # WHICH KIND (and therefore which layer) the write belongs at, while
+        # `_kind_layer_note` only checks that the kind and the door agree. After
+        # the guard has rewritten the kind, the router sees a consistent write
+        # and stays silent — one decision, taken once.
+        #
+        # ⛔ PRECEDENCE (owner, #12060): the guard runs on rows that are ALREADY
+        # decided to be entities. This is the entity WRITE door, so it is only
+        # reached by a caller that made that decision; the extractor's capture
+        # spine reaches it after its own is-this-an-entity judgement, and the
+        # claim path (where a mention is recorded without minting) never reaches
+        # it at all. A guard here can therefore never redirect something that
+        # should never have existed — see `kind_guards`' module docstring.
+        #
+        # Fail-open (#1934): a guard that raised would refuse a write that
+        # landed before it existed, so every failure degrades to "no guard".
+        _guard = None
+        # ⛔ ONLY THE EXACT TOKEN IS A CONTROL; every other value stays a PROP.
+        # `intent` is a plausible data key (the battery envelopes carry one), and
+        # this door is reached by `**(props or {})` from the MCP tools and the
+        # ingest payloads — so making the name unconditionally reserved would
+        # SILENTLY DROP a legitimate property and neither store nor report it.
+        # Anything that is not `"as_declared"` is therefore put straight back
+        # where it came from, which makes this change byte-identical to the old
+        # behaviour for every existing caller (and, unlike a reserved-name
+        # refusal, it can never refuse a write — #1934).
+        if intent is not None and not (
+                isinstance(intent, str)
+                and intent.strip().lower() == _KIND_GUARD_INTENT_AS_DECLARED):
+            props.setdefault("intent", intent)
+            intent = None
+        try:
+            t, _guard = _apply_kind_guard(
+                t, name, props, intent,
+                installed_provider=lambda: _graph_installed_namespaces(self),
+                ambiguous_target=lambda _label: bool(_ambiguous_holder_ids(
+                    self._get_proj().g, _label, name)))
+        except Exception as _guard_exc:  # noqa: BLE001, RUF100 — never refuses a write
+            _logger.warning(
+                "create_entity: the kind guard could not be resolved (%s: %s) — "
+                "the write proceeds UNGUARDED and nothing is refused (#1934).",
+                _guard_exc.__class__.__name__,
+                _guard_exc,
+            )
+            _guard = None
+        # ── #9964: the KIND decides the layer, then REPORT the disagreement ───
+        # One authority answers which layer a kind is declared on; a kind that
+        # belongs exclusively to the other entity layer ROUTES this write there
+        # and a cross-axis kind is reported instead (warn-not-block, #1934).
+        # Fail-open (#1934): an advisory that raised would refuse a write that
+        # landed before it existed (see `kind_layers.section_of`, whose spec
+        # compile is a real source of such a raise).
+        try:
+            _layer_gate = (
+                _advisory_installed_namespaces(self)
+                if _props_name_pack_kind(props) else None)
+            t, _layer_note = _kind_layer_note(
+                t, props, installed_namespaces=_layer_gate)
+        except Exception as _layer_exc:  # noqa: BLE001, RUF100 — advisory must never raise
+            _logger.warning(
+                "create_entity: the kind<->layer advisory could not be "
+                "computed (%s: %s) — the write proceeds without the notice, AND "
+                "the kind<->layer ROUTING was skipped too, so the write kept the "
+                "door's label "
+                "(#1934: an advisory never refuses a write).",
+                _layer_exc.__class__.__name__,
+                _layer_exc,
+            )
+            _layer_note = None
+        # ⛔ #11824 S0 — THE LIFECYCLE WORD, ONCE FOR BOTH KNOWLEDGE KINDS.
+        # The create surface had TWO different answers: a `:Subject` was
+        # validated against its declared set, and an `:Object` was not validated
+        # AT ALL (`create_object(..., status='outdated')` stored the word and the
+        # read families then treated the row as current). One closed set of four
+        # is correct for both now, so the door is ONE call: a re-spelling or a
+        # declared synonym is normalised into `props` (the value the fold
+        # stores), and `outdated` / a position word is refused with the repair
+        # named. `:event` is untouched — `status` there is the decision lifecycle's.
+        if t in ("subject", "object"):
+            # ⛔ A write that names `status` TWICE is not a write this door can
+            # reason about, and guessing is a BYPASS — the same refusal the
+            # family WRITE door makes (`_update_entity`, #12786 review rounds
+            # 2-3), so create and update cannot disagree about which bags they
+            # accept. Measured WITHOUT this line, on a bag whose FIRST
+            # rendered value is the `None` delete sentinel:
+            #   create_object(props={K("zzz"): None, "status": "in_progress"})
+            # STORED `status='in_progress'` (and `'garbage'`) — the exemption
+            # below read only the first value, so the second key's word was
+            # never graded and never rewritten, while the identical bag through
+            # `update_entity` was refused as CONFLICTING. A position/junk word
+            # no read leg excludes is exactly the fail-open this door exists to
+            # close (#10371 / #11824), so it fails closed here.
+            if _status_write_is_ambiguous(props):
+                raise ValueError(
+                    f"create_entity refused a CONFLICTING status write for "
+                    f"{_refusal_repr(name)}: more than one key in this call renders as "
+                    f"`status`. A `str` subclass whose content and `__str__` "
+                    f"differ is filed under one name by the live write and the "
+                    f"other by the journal, so which word lands cannot be known "
+                    f"here. Pass `status` ONCE, as a plain str, with the word "
+                    f"you mean."
+                )
+            _lifecycle_keys = list(keys_rendering_as(props, {"status"}))
+            if _lifecycle_keys:
+                # An explicit ``None`` is the DELETE sentinel `_sanitize_props`
+                # documents, not a word to grade — the same exemption the
+                # family write door makes, so create and update agree.
+                # ⛔ The exemption is safe ONLY because the ambiguity refusal
+                # above leaves at most ONE status-rendering key: first-wins on a
+                # bag of one is that key's own value, so a `None` here is the
+                # caller's whole intent (a delete) and nothing else in the bag
+                # can carry an ungraded word.
+                _lifecycle_value = lifecycle_props_by_rendering(
+                    props, {"status"})["status"]
+                if _lifecycle_value is not None:
+                    _lifecycle_word = _read_caller_status(
+                        _lifecycle_value, kind=f":{t.capitalize()}")
+                    for _lifecycle_key in _lifecycle_keys:
+                        props[_lifecycle_key] = _lifecycle_word
+            # #15707 slice 2 & #16632 — `externalIds` is a list of RECORDS on the
+            # payload and ONE compact JSON scalar on both `:Subject` and `:Object`
+            # nodes (FalkorDB drops an array of maps, #7369). Validate at the
+            # DOOR before any lock/write so a refusal leaves no node behind, and
+            # encode before the write so the graph, the journal payload and the
+            # replay fold all carry the same spelling.
+            _validate_external_ids(props.get("externalIds"), door="create_entity")
+            _encode_entity_json_record_props(props)
+        if _provenance_source_url is not None and not isinstance(_provenance_source_url, str):
+            raise ValueError(
+                "create_entity: _provenance_source_url must be a str, got "
+                f"{_provenance_source_url.__class__.__name__}")
+        if _provenance_source_kind is not None and not isinstance(_provenance_source_kind, str):
+            raise ValueError(
+                "create_entity: _provenance_source_kind must be a str, got "
+                f"{_provenance_source_kind.__class__.__name__}")
+        prepared = _PreparedEntity(
+            t, props, _guard, _layer_note, _source_spec, _source_gap, _source_envelope_applied
+        )
+        if t == "subject":
+            # #12047: a role Subject may DECLARE who holds it. The prop is a write
+            # SHORTHAND for the sanctioned ``holdsRole`` edge (ONTOLOGY §3.6 —
+            # deliberately distinct from ``memberOf``, ``:206``), following the
+            # ``authoredBy``/``ownedBy``/``managedBy`` prop convention. It is
+            # popped here so it never lands on the node as a bare property: the
+            # edge is the record. ``#12047`` measured ZERO ``holdsRole`` edges in
+            # both hosted graphs — the predicate was declared and read but never
+            # produced, so a role floated free of its holder.
+            _role_holder = _role_holder_value(props)
+            props.pop("roleHolder", None)
+            props.pop("role_holder", None)
+            if _role_holder is not None:
+                # #12047 review F5: pre-flight, so a refusal writes nothing.
+                # ⛔ The kind is compared through `named_kind` — the SAME
+                # normaliser the door applies a few lines below. Comparing the
+                # raw prop refused `subjectKind=" role "` here while the identical
+                # call WITHOUT `roleHolder` succeeded and stored `subjectKind="role"`:
+                # two spellings of one rule, which is the divergence `named_kind`
+                # exists to prevent. Both PROPERTY spellings are read: a caller
+                # reaching `create_entity(type='subject', subject_kind='role')`
+                # was refused with "got None".
+                _kind = named_kind(props.get("subjectKind")
+                                   or props.get("subject_kind"))
+                if _kind != "role":
+                    raise ValueError(
+                        "roleHolder is only valid on a Subject of "
+                        f"subjectKind='role', got {_kind!r} for {name!r}")
+                if not isinstance(_role_holder, str) or not _role_holder.strip():
+                    raise ValueError("holdsRole needs a holder (a Subject id or name)")
+                prepared.role_holder = _role_holder
+                if _dry_run is None:
+                    from .entity_resolver import resolve_role_holder
+
+                    prepared.holder_id = resolve_role_holder(self, _role_holder, required=True)
+                else:
+                    _dry_run.check_holder(self, _role_holder, name)
+        if t in ("subject", "object"):
+            prepared.payload = _entity_door_props(
+                f"{t}Kind", name, _with_folded_entity_name(name, dict(props))
+            )
+        elif t == "event":
+            # Refuse connector replay coordinates hidden in a nested event map
+            # BEFORE stripping the map, so a caller cannot smuggle them past
+            # the SDK boundary through the door that pops `event` before
+            # `_sanitize_props` runs (#16527).
+            _refuse_connector_coords_in_event_maps(props)
+            _shadowing_event_prop = None
+            for _event_key in [k for k in props if _key_matches(k, "event")]:
+                _value = props.pop(_event_key, None)
+                if _value is not None:
+                    _shadowing_event_prop = _value
+            if _shadowing_event_prop is not None:
+                _logger.warning(
+                    "ignoring client-supplied 'event' on create_entity("
+                    "type='event') — it shadows the nested EventRecorded "
+                    "payload and would drop the record's about* links (#8398)"
+                )
+            eventKind = props.pop("eventKind", None)
+            if not eventKind:
+                # AX Rule 2 (#15144): the bare sentence said what failed and
+                # nothing about what to do. The corrective third part names the
+                # argument, the declared vocabulary, and where to read it.
+                _event_kinds = sorted(self._declared_kinds_for_layer("event"))
+                raise ValueError(
+                    "create_entity(type='event') requires eventKind — an Event "
+                    "is the one epistemic label whose kind is not optional "
+                    f"(ONTOLOGY §1). Resubmit with eventKind=<one of: "
+                    f"{', '.join(_event_kinds) or "the installed packs' event kinds"}>."
+                )
+            # #11825: the CREATE door is the other half of the same hole. A
+            # terminal status supplied HERE lands on the new node directly (the
+            # fold's extras lane is an open prop passer-by design, #2788), and
+            # `create_event` relays through this branch, so guarding only the
+            # update door would leave the half-state one call away — measured at
+            # #11825's head: `create_entity('event', …, status='superseded')`
+            # stored it. Refused BEFORE any write or journal emission, so a
+            # refused create leaves nothing behind (the Point/Subject doors'
+            # shape, #9287/#1423).
+            refuse_event_lifecycle_state(
+                props, door="create_entity(type='event')", event_kind=eventKind
+            )
+            eid = _server_id
+            if eid is not None and not isinstance(eid, str):
+                # #16297 review 6: a non-`str` `_server_id` must reach a named
+                # refusal, never be silently ignored and replaced by a fresh id.
+                # (`type` is shadowed by this method's `type` parameter.)
+                raise ValueError(
+                    f"create_entity: _server_id must be a str, got {eid.__class__.__name__}"
+                )
+            prepared.about = {key: props.pop(key, None) for key in _EVENT_ABOUT_KEYS}
+            for rel, value in prepared.about.items():
+                if value and not isinstance(value, str):
+                    raise ValueError(
+                        f"create_entity(type='event'): {rel} must be a str, got {value.__class__.__name__}"
+                    )
+            # #16631: carry an inline `source` URL onto `sourceUrl` on the
+            # EventRecorded payload so `_upsert_event` ->
+            # `_materialize_connector_source` preserves
+            # `(Source)-[:references]->(Event)` across `rebuild_all` (otherwise
+            # `_wire_inline_source`'s `_link_source_to_entity` is live-only).
+            if _source_spec and not props.get("sourceUrl"):
+                _inline_sk = _source_spec.get("sourceKind")
+                _inline_sk_ok = True
+                if _inline_sk:
+                    try:
+                        self._refuse_unapproved_kind("sourceKind", _inline_sk)
+                    except Exception:
+                        _inline_sk_ok = False
+                if _inline_sk_ok:
+                    props["sourceUrl"] = _source_spec["url"]
+                    if _inline_sk and not props.get("sourceKind"):
+                        props["sourceKind"] = _inline_sk
+            prepared.payload = {
+                "eventId": eid or "pending",
+                "name": name,
+                "eventKind": eventKind,
+                "eventStatus": "pending",
+                **props,
+            }
+        if _dry_run is not None and prepared.payload is not None:
+            self._validate_entity_create_payload(
+                t.capitalize(),
+                prepared.payload,
+                status_lands=_dry_run.status_lands(self, t, name, props),
+            )
+        return prepared
+
     @_embed_seam.mark_interactive_write
-    def create_entity(self, type: str, name: str, *, is_episodic: bool | None = None,
-                       _server_id: str | None = None, intent: str | None = None,
-                       _provenance_source_url: str | None = None,
-                       _provenance_source_kind: str | None = None,
-                       **props) -> dict:
+    def create_entity(
+        self,
+        type: str,
+        name: str,
+        *,
+        is_episodic: bool | None = None,
+        _server_id: str | None = None,
+        intent: str | None = None,
+        _provenance_source_url: str | None = None,
+        _provenance_source_kind: str | None = None,
+        **props,
+    ) -> dict:
         """Create an entity — consolidated surface (epic #888 W2, PR #912).
 
         ``type`` routes to the right entity kind:
@@ -86594,260 +87019,29 @@ class TortoiseSDK:
             from .ep_visibility import (
                 resolve_visible_ids as _ce_resolve_visible,
             )
+
             _ce_scope_vis = _ce_resolve_visible()
         except Exception:
             _ce_scope_vis = frozenset()
-        _coerce_props(props)  # accept MCP-style nested props= dict (#218)
-        _internal_merge_keys = _forbidden_merge_provenance_keys(props)
-        if _internal_merge_keys:
-            raise ValueError(
-                f"create_entity: {_internal_merge_keys} are internal merge "
-                "provenance and cannot be set directly — use approve_merge / "
-                "reverse_entity_merge")
-        if "enforcement" in props and props["enforcement"] is not None:
-            from .decide_wiring import normalize_enforcement
-            props["enforcement"] = normalize_enforcement(
-                props["enforcement"], door="create_entity"
-            )
-        # #8171 (review P1/P2): the ref must be shape-checked BEFORE any write
-        # — the one home is `_validate_extracted_from`, shared with
-        # `create_document` so the two doors cannot disagree. See its docstring
-        # for the three measured failure modes it closes.
-        _validate_extracted_from(props, door="create_entity")
-        # W5 Phase F (#2104, review r1): the explicit ``_server_id`` param must
-        # never be reachable through the props passthrough — the MCP boundary
-        # denylist catches top-level keys, this catches the nested-props
-        # flatten (a props={"props": {...}} dict would otherwise splat-bind the
-        # keyword-only param after _coerce_props).
-        if "_server_id" in props:
-            raise ValueError(
-                "'_server_id' is a server-managed field and cannot be set "
-                "via props.")
-        t = _type_text(type)
-        # ── #15144 / S3 RESOLVE: say WHICH the door did (I1) ────────────────
-        # The entity arms resolve before minting (`resolve_or_mint`), so the
-        # write already behaves per I1 — but it did so SILENTLY, which left the
-        # caller unable to tell an idempotent re-mention from a second node.
-        # `_identity` is filled by the arm that decided, and rides the shared
-        # reply below. `None` means the arm does not mint by name (event).
+        prepared = self._prepare_create_entity(
+            None,
+            type,
+            name,
+            is_episodic=is_episodic,
+            _server_id=_server_id,
+            intent=intent,
+            _provenance_source_url=_provenance_source_url,
+            _provenance_source_kind=_provenance_source_kind,
+            **props,
+        )
+        t, props = prepared.layer, prepared.props
+        _guard, _layer_note = prepared.guard, prepared.layer_note
+        _source_spec, _source_gap = prepared.source_spec, prepared.source_gap
+        _source_envelope_applied = prepared.source_envelope_applied
         _identity: dict | None = None
-        # ── #15144 / S6: the inline `source` envelope ───────────────────
-        # Popped BEFORE any arm runs, so a `source` mapping can never land on a
-        # node as a bare property. `_source_spec` is None when the caller
-        # supplied none — that is the case the structured `no_source` gap
-        # reports.
-        _source_spec, _source_gap = self._read_inline_source(props)
-        # Does the envelope reach the POINT arms' own `extractedFrom` slot on
-        # THIS write? The receipt in `_wire_inline_source` must describe what
-        # was actually wired, so the answer is measured here (where the
-        # translation happens) rather than re-derived from `props` later, where
-        # a caller-declared ref and a translated one are indistinguishable.
-        # ⛔ `False` on a point/diary write that declared its OWN
-        # `extractedFrom`: the block below is skipped, so NEITHER the envelope's
-        # url NOR its span reached the node (#15163 review P2-3).
-        _source_envelope_applied = False
-        if (_source_spec and not props.get("extractedFrom")
-                and t in ("point", "diary")):
-            _source_envelope_applied = True
-            # The POINT arms wire a declared `extractedFrom` themselves (#3263),
-            # so translating the envelope into that one slot is how the easy
-            # default reaches the existing materialisation instead of a second
-            # writer. Entity arms ignore this slot (`_ENTITY_SOURCE_LABELS`) and
-            # are wired AFTER the write, below.
-            props["extractedFrom"] = _source_spec["url"]
-            for _span_key in ("quote", "span_start", "span_end"):
-                if _span_key in _source_spec:
-                    props.setdefault(_span_key, _source_spec[_span_key])
-        # ── #12060: the KIND GUARD — redirect a mis-filed write, never refuse ──
-        # Runs BEFORE the kind<->layer routing below, because a guard decides
-        # WHICH KIND (and therefore which layer) the write belongs at, while
-        # `_kind_layer_note` only checks that the kind and the door agree. After
-        # the guard has rewritten the kind, the router sees a consistent write
-        # and stays silent — one decision, taken once.
-        #
-        # ⛔ PRECEDENCE (owner, #12060): the guard runs on rows that are ALREADY
-        # decided to be entities. This is the entity WRITE door, so it is only
-        # reached by a caller that made that decision; the extractor's capture
-        # spine reaches it after its own is-this-an-entity judgement, and the
-        # claim path (where a mention is recorded without minting) never reaches
-        # it at all. A guard here can therefore never redirect something that
-        # should never have existed — see `kind_guards`' module docstring.
-        #
-        # Fail-open (#1934): a guard that raised would refuse a write that
-        # landed before it existed, so every failure degrades to "no guard".
-        _guard = None
-        # ⛔ ONLY THE EXACT TOKEN IS A CONTROL; every other value stays a PROP.
-        # `intent` is a plausible data key (the battery envelopes carry one), and
-        # this door is reached by `**(props or {})` from the MCP tools and the
-        # ingest payloads — so making the name unconditionally reserved would
-        # SILENTLY DROP a legitimate property and neither store nor report it.
-        # Anything that is not `"as_declared"` is therefore put straight back
-        # where it came from, which makes this change byte-identical to the old
-        # behaviour for every existing caller (and, unlike a reserved-name
-        # refusal, it can never refuse a write — #1934).
-        if intent is not None and not (
-                isinstance(intent, str)
-                and intent.strip().lower() == _KIND_GUARD_INTENT_AS_DECLARED):
-            props.setdefault("intent", intent)
-            intent = None
-        try:
-            t, _guard = _apply_kind_guard(
-                t, name, props, intent,
-                installed_provider=lambda: _graph_installed_namespaces(self),
-                ambiguous_target=lambda _label: bool(_ambiguous_holder_ids(
-                    self._get_proj().g, _label, name)))
-        except Exception as _guard_exc:  # noqa: BLE001, RUF100 — never refuses a write
-            _logger.warning(
-                "create_entity: the kind guard could not be resolved (%s: %s) — "
-                "the write proceeds UNGUARDED and nothing is refused (#1934).",
-                type(_guard_exc).__name__, _guard_exc)
-            _guard = None
-        # ── #9964: the KIND decides the layer, then REPORT the disagreement ───
-        # One authority answers which layer a kind is declared on; a kind that
-        # belongs exclusively to the other entity layer ROUTES this write there
-        # and a cross-axis kind is reported instead (warn-not-block, #1934).
-        # Fail-open (#1934): an advisory that raised would refuse a write that
-        # landed before it existed (see `kind_layers.section_of`, whose spec
-        # compile is a real source of such a raise).
-        try:
-            _layer_gate = (
-                _advisory_installed_namespaces(self)
-                if _props_name_pack_kind(props) else None)
-            t, _layer_note = _kind_layer_note(
-                t, props, installed_namespaces=_layer_gate)
-        except Exception as _layer_exc:  # noqa: BLE001, RUF100 — advisory must never raise
-            _logger.warning(
-                "create_entity: the kind<->layer advisory could not be "
-                "computed (%s: %s) — the write proceeds without the notice, AND "
-                "the kind<->layer ROUTING was skipped too, so the write kept the "
-                "door's label "
-                "(#1934: an advisory never refuses a write).",
-                type(_layer_exc).__name__, _layer_exc)
-            _layer_note = None
-        # ⛔ #11824 S0 — THE LIFECYCLE WORD, ONCE FOR BOTH KNOWLEDGE KINDS.
-        # The create surface had TWO different answers: a `:Subject` was
-        # validated against its declared set, and an `:Object` was not validated
-        # AT ALL (`create_object(..., status='outdated')` stored the word and the
-        # read families then treated the row as current). One closed set of four
-        # is correct for both now, so the door is ONE call: a re-spelling or a
-        # declared synonym is normalised into `props` (the value the fold
-        # stores), and `outdated` / a position word is refused with the repair
-        # named. `:event` is untouched — `status` there is the decision lifecycle's.
-        if t in ("subject", "object"):
-            # ⛔ A write that names `status` TWICE is not a write this door can
-            # reason about, and guessing is a BYPASS — the same refusal the
-            # family WRITE door makes (`_update_entity`, #12786 review rounds
-            # 2-3), so create and update cannot disagree about which bags they
-            # accept. Measured WITHOUT this line, on a bag whose FIRST
-            # rendered value is the `None` delete sentinel:
-            #   create_object(props={K("zzz"): None, "status": "in_progress"})
-            # STORED `status='in_progress'` (and `'garbage'`) — the exemption
-            # below read only the first value, so the second key's word was
-            # never graded and never rewritten, while the identical bag through
-            # `update_entity` was refused as CONFLICTING. A position/junk word
-            # no read leg excludes is exactly the fail-open this door exists to
-            # close (#10371 / #11824), so it fails closed here.
-            if _status_write_is_ambiguous(props):
-                raise ValueError(
-                    f"create_entity refused a CONFLICTING status write for "
-                    f"{_refusal_repr(name)}: more than one key in this call renders as "
-                    f"`status`. A `str` subclass whose content and `__str__` "
-                    f"differ is filed under one name by the live write and the "
-                    f"other by the journal, so which word lands cannot be known "
-                    f"here. Pass `status` ONCE, as a plain str, with the word "
-                    f"you mean."
-                )
-            _lifecycle_keys = list(keys_rendering_as(props, {"status"}))
-            if _lifecycle_keys:
-                # An explicit ``None`` is the DELETE sentinel `_sanitize_props`
-                # documents, not a word to grade — the same exemption the
-                # family write door makes, so create and update agree.
-                # ⛔ The exemption is safe ONLY because the ambiguity refusal
-                # above leaves at most ONE status-rendering key: first-wins on a
-                # bag of one is that key's own value, so a `None` here is the
-                # caller's whole intent (a delete) and nothing else in the bag
-                # can carry an ungraded word.
-                _lifecycle_value = lifecycle_props_by_rendering(
-                    props, {"status"})["status"]
-                if _lifecycle_value is not None:
-                    _lifecycle_word = _read_caller_status(
-                        _lifecycle_value, kind=f":{t.capitalize()}")
-                    for _lifecycle_key in _lifecycle_keys:
-                        props[_lifecycle_key] = _lifecycle_word
-            # #15707 slice 2 & #16632 — `externalIds` is a list of RECORDS on the
-            # payload and ONE compact JSON scalar on both `:Subject` and `:Object`
-            # nodes (FalkorDB drops an array of maps, #7369). Validate at the
-            # DOOR before any lock/write so a refusal leaves no node behind, and
-            # encode before the write so the graph, the journal payload and the
-            # replay fold all carry the same spelling.
-            _validate_external_ids(props.get("externalIds"), door="create_entity")
-            _encode_entity_json_record_props(props)
-        if _provenance_source_url is not None and not isinstance(_provenance_source_url, str):
-            raise ValueError(
-                "create_entity: _provenance_source_url must be a str, got "
-                f"{_provenance_source_url.__class__.__name__}")
-        if _provenance_source_kind is not None and not isinstance(_provenance_source_kind, str):
-            raise ValueError(
-                "create_entity: _provenance_source_kind must be a str, got "
-                f"{_provenance_source_kind.__class__.__name__}")
         _event_create_rejected = False
         if t == "subject":
-            # #12047: a role Subject may DECLARE who holds it. The prop is a write
-            # SHORTHAND for the sanctioned ``holdsRole`` edge (ONTOLOGY §3.6 —
-            # deliberately distinct from ``memberOf``, ``:206``), following the
-            # ``authoredBy``/``ownedBy``/``managedBy`` prop convention. It is
-            # popped here so it never lands on the node as a bare property: the
-            # edge is the record. ``#12047`` measured ZERO ``holdsRole`` edges in
-            # both hosted graphs — the predicate was declared and read but never
-            # produced, so a role floated free of its holder.
-            _role_holder = props.pop("roleHolder", None)
-            # ⛔ BOTH pops run, unconditionally. The snake alias used to be popped
-            # only when the camel key was absent, so a caller supplying both left
-            # `role_holder` in `props` — and `_entity_door_props` copies the
-            # remainder onto the node, which is exactly what this block exists to
-            # prevent ("the edge is the record").
-            _role_holder_alias = props.pop("role_holder", None)
-            if _role_holder is None:
-                _role_holder = _role_holder_alias
-            # The PRE-FLIGHT's resolved holder id, kept (#12047 round-3 P1): the
-            # self-edge refusal needs it, and it must run before the write.
-            _holder_id = None
-            # ⛔ #1423's Subject VOCABULARY guard is now the shared lifecycle
-            # door above (#11824 S0): `SUBJECT_STATUS_VALUES` is the same four
-            # words as every other knowledge kind, and a re-spelling/synonym was
-            # already normalised INTO `props` there — so re-validating here would
-            # be a second spelling of one rule (and would refuse the un-named
-            # sentinel the old block validated for no reason). `roleHolder`
-            # validation below is unchanged and still runs before any write.
-            #
-            # ⛔ THAT DOOR, NOT THIS ONE, IS ALSO WHERE #12869's P1 WENT: the
-            # presence test it replaced (`props.get("status")`) hashed the literal
-            # name, so a key that only RENDERS as `status` passed unread and was
-            # written by the extra-props lane on `str(key)`; the shared door reads
-            # the renderer UNION (`keys_rendering_as` / `lifecycle_props_by_rendering`)
-            # and refuses a bag that names it twice, so re-stating either arm here
-            # would be the drift this file keeps paying for. The ambiguity refusal
-            # below is the CREATE-side one for both knowledge kinds, and it renders
-            # its `name` operand through `_refusal_repr` — a caller `__repr__` must
-            # not replace the promised `ValueError` (#12910 review P2-1).
-            if _role_holder is not None:
-                # #12047 review F5: pre-flight, so a refusal writes nothing.
-                # ⛔ The kind is compared through `named_kind` — the SAME
-                # normaliser the door applies a few lines below. Comparing the
-                # raw prop refused `subjectKind=" role "` here while the identical
-                # call WITHOUT `roleHolder` succeeded and stored `subjectKind="role"`:
-                # two spellings of one rule, which is the divergence `named_kind`
-                # exists to prevent. Both PROPERTY spellings are read: a caller
-                # reaching `create_entity(type='subject', subject_kind='role')`
-                # was refused with "got None".
-                _kind = named_kind(props.get("subjectKind")
-                                   or props.get("subject_kind"))
-                if _kind != "role":
-                    raise ValueError(
-                        "roleHolder is only valid on a Subject of "
-                        f"subjectKind='role', got {_kind!r} for {name!r}")
-                from .entity_resolver import resolve_role_holder
-                _holder_id = resolve_role_holder(self, _role_holder, required=True)
+            _role_holder, _holder_id = prepared.role_holder, prepared.holder_id
             # ⛔ #3590 review (finding 1): resolve AND write under ONE lock.
             # `resolve_or_mint` only closes the check-then-act window if the
             # write that makes the holder visible happens before the lock is
@@ -86923,13 +87117,14 @@ class TortoiseSDK:
                     node = self._create_entity(
                         "Subject",
                         _subject_id,
-                        _entity_door_props(
-                            "subjectKind", name, _with_folded_entity_name(name, props)),
-                        "SubjectAdded", is_episodic=is_episodic,
+                        prepared.payload,
+                        "SubjectAdded",
+                        is_episodic=is_episodic,
                         _release_entity_lock=_subject_lock.release,
                         _notify_ep_committed=_subject_created,
                         _provenance_source_url=_provenance_source_url,
-                        _provenance_source_kind=_provenance_source_kind)
+                        _provenance_source_kind=_provenance_source_kind,
+                    )
                 finally:
                     _subject_lock.release()
             if _role_holder is not None:
@@ -87088,126 +87283,32 @@ class TortoiseSDK:
                                    if _status_lands is not None
                                    else _np_lands))
                     node = self._create_entity(
-                        "Object", _obj_target,
-                        _entity_door_props(
-                            "objectKind", name, _with_folded_entity_name(name, props)),
-                        "ObjectRegistered", is_episodic=is_episodic,
+                        "Object",
+                        _obj_target,
+                        prepared.payload,
+                        "ObjectRegistered",
+                        is_episodic=is_episodic,
                         _status_lands=_status_lands,
                         _release_entity_lock=_obj_lock.release,
                         _notify_ep_committed=_obj_created,
                         _provenance_source_url=_provenance_source_url,
-                        _provenance_source_kind=_provenance_source_kind)
+                        _provenance_source_kind=_provenance_source_kind,
+                    )
                 finally:
                     _obj_lock.release()
         elif t == "event":
-            # ⛔ #8398 (5th review P2-1): a CALLER PROP named ``event`` is
-            # stripped HERE, at the Event door, because ``event`` is the
-            # NESTED-record key the fold unwraps (``entities.py::_upsert_event``
-            # — ``inner = event.get("event", event)``) and the replay reader
-            # now address-checks (``edges.py::replay_about_links``). A caller
-            # bag carrying ``event`` therefore SHADOWED the record in the fold
-            # and dropped every ``aboutLinks`` link on the record. MEASURED at
-            # 742ff7246: ``create_event("withprop", "event",
-            # event={"payload": "x"}, aboutObject=oid)`` wrote the record
-            # ``{"type": "EventRecorded", "id": "1a14…", "event":
-            # {"payload": "x"}, "aboutLinks": [{"rel": "aboutObject",
-            # "how": "id", "targets": ["obj-…"]}]}``, and the rebuild
-            # replayed NOTHING — no link, no failure, no warning.
-            #
-            # Strip-and-ignore, matching ``_RESERVED_EMIT_CALL_PROPS``
-            # (``aboutLinks``, #8398 review P1-1) and the reserved actor keys:
-            # ``event`` is NOT Event content. ``_EVENT_HANDLED`` already
-            # declares it an ENVELOPE field the fold must never persist
-            # (``entities.py``), so the caller prop was never stored on the node
-            # — it only ever reached the RECORD, where it does the damage. The
-            # delta is therefore a FIX, not a loss: the prop is dropped instead
-            # of costing the whole Event node (``_upsert_event`` skipped the
-            # MERGE outright, so ``create_event`` returned ``{}`` and
-            # ``MATCH (e:Event)`` was empty) AND its journaled links.
-            #
-            # ⛔ Deliberately NOT added to ``_RESERVED_EMIT_CALL_PROPS``: that
-            # set is stripped by the shared ``_sanitize_props`` intake, which
-            # ALSO serves ``create_point``/``update_point``/``update_entity``,
-            # where ``event`` is an ordinary free-form tenant prop this fix has
-            # no business dropping. The collision exists only where an
-            # ``EventRecorded`` payload is built — here. ``create_event`` (the
-            # documented alias) relays through this branch, and its own
-            # ``_drop_reserved_emit_props`` relay strip is the matching guard
-            # for the names that DO collide at a call.
-            # Refuse connector replay coordinates hidden in a nested event map
-            # BEFORE stripping the map, so a caller cannot smuggle them past
-            # the SDK boundary through the door that pops `event` before
-            # `_sanitize_props` runs (#16527).
-            _refuse_connector_coords_in_event_maps(props)
-            _shadowing_event_prop = None
-            for _event_key in [
-                    k for k in props if _key_matches(k, "event")]:
-                _value = props.pop(_event_key, None)
-                if _value is not None:
-                    _shadowing_event_prop = _value
-            if _shadowing_event_prop is not None:
-                _logger.warning(
-                    "ignoring client-supplied 'event' on create_entity("
-                    "type='event') — it shadows the nested EventRecorded "
-                    "payload and would drop the record's about* links (#8398)")
-            eventKind = props.pop("eventKind", None)
-            if not eventKind:
-                # AX Rule 2 (#15144): the bare sentence said what failed and
-                # nothing about what to do. The corrective third part names the
-                # argument, the declared vocabulary, and where to read it.
-                _event_kinds = sorted(self._declared_kinds_for_layer("event"))
-                raise ValueError(
-                    "create_entity(type='event') requires eventKind — an Event "
-                    "is the one epistemic label whose kind is not optional "
-                    f"(ONTOLOGY §1). Resubmit with eventKind=<one of: "
-                    f"{', '.join(_event_kinds) or 'the installed packs\' event kinds'}>."
-                )
-            # #11825: the CREATE door is the other half of the same hole. A
-            # terminal status supplied HERE lands on the new node directly (the
-            # fold's extras lane is an open prop passer-by design, #2788), and
-            # `create_event` relays through this branch, so guarding only the
-            # update door would leave the half-state one call away — measured at
-            # #11825's head: `create_entity('event', …, status='superseded')`
-            # stored it. Refused BEFORE any write or journal emission, so a
-            # refused create leaves nothing behind (the Point/Subject doors'
-            # shape, #9287/#1423).
-            refuse_event_lifecycle_state(props, door="create_entity(type='event')",
-                                         event_kind=eventKind)
+            eventKind = prepared.payload["eventKind"]
+            eid = _server_id or self._ulid()
+            about_object = prepared.about["aboutObject"]
             # #17485 — the Event arm never stamped a create time, so a fresh
             # Decision had no `createdAt` (and `startedAt` defaults to ""), and
             # the eviction admission window could not hold it. Stamped HERE so
             # the journaled record and the fold carry ONE instant.
             if props.get("createdAt") is None:
                 props["createdAt"] = _now_iso()
-            # Legacy create_event about* wiring — preserved verbatim (#888 W2).
-            # W5 Phase F (#2104, TOCTOU): an explicit deterministic id
-            # (server-ONLY channel via the ``_server_id`` keyword — the
-            # sessionCaptured capture mints pass
-            # ``_session_capture_event_id(session_id)`` so two concurrent
-            # fresh-session captures converge on ONE Event node) wins over
-            # the fresh ULID. The Event projection MERGEs on ``eventId``
-            # (``_upsert_event`` plain path), so a repeated id is an
-            # idempotent no-op — never a duplicate node, never a
-            # duplicate-key error. Mirrors the explicit ``is_episodic`` param
-            # convention (never the props passthrough): an ``id`` arriving via
-            # props is REJECTED fail-closed by ``_create_entity``'s
-            # ``_sanitize_props(reject_id=True)`` backstop — the MCP boundary
-            # rejects top-level server-managed props and the backstop catches
-            # nested-props flattens (pre-Phase F behavior restored).
-            eid = _server_id
-            if eid is not None and not isinstance(eid, str):
-                # #16297 review 6: a non-`str` `_server_id` must reach a named
-                # refusal, never be silently ignored and replaced by a fresh id.
-                # (`type` is shadowed by this method's `type` parameter.)
-                raise ValueError(
-                    f"create_entity: _server_id must be a str, got "
-                    f"{eid.__class__.__name__}")
-            if not isinstance(eid, str) or not eid:
-                eid = self._ulid()
-            about_subject = props.pop("aboutSubject", None)
-            about_object = props.pop("aboutObject", None)
-            about_point = props.pop("aboutPoint", None)
-            about_document = props.pop("aboutDocument", None)
+            event_payload = prepared.payload
+            event_payload["eventId"] = props.get("eventId", eid)
+            event_payload["createdAt"] = props["createdAt"]
             proj = self._get_proj()
             # #8398: these four are wired LIVE (below) as graph edges, so they
             # are popped before the fold and never reach the journaled
@@ -87232,12 +87333,7 @@ class TortoiseSDK:
             about_links: list[dict] = []
             #: (rel-or-pinned-link, value-or-internal-id) for the post-fold write.
             _about_writes: list[tuple[object, object]] = []
-            for _rel, _val in (
-                ("aboutSubject", about_subject),
-                ("aboutObject", about_object),
-                ("aboutPoint", about_point),
-                ("aboutDocument", about_document),
-            ):
+            for _rel, _val in prepared.about.items():
                 if not _val:
                     continue
                 _tlabel = _REL_LABELS.get(_rel)
@@ -87372,38 +87468,14 @@ class TortoiseSDK:
             else:
                 _about_entity_targets, _about_idless_probes = [], []
                 _about_record_targets = set()
-            # #16631: carry an inline `source` URL onto `sourceUrl` on the
-            # EventRecorded payload so `_upsert_event` ->
-            # `_materialize_connector_source` preserves
-            # `(Source)-[:references]->(Event)` across `rebuild_all` (otherwise
-            # `_wire_inline_source`'s `_link_source_to_entity` is live-only).
-            if _source_spec and not props.get("sourceUrl"):
-                _inline_sk = _source_spec.get("sourceKind")
-                _inline_sk_ok = True
-                if _inline_sk:
-                    try:
-                        self._refuse_unapproved_kind("sourceKind", _inline_sk)
-                    except Exception:
-                        _inline_sk_ok = False
-                if _inline_sk_ok:
-                    props["sourceUrl"] = _source_spec["url"]
-                    if _inline_sk and not props.get("sourceKind"):
-                        props["sourceKind"] = _inline_sk
-            if _provenance_source_url is not None and not isinstance(_provenance_source_url, str):
-                raise ValueError(
-                    "create_entity: _provenance_source_url must be a str, got "
-                    f"{_provenance_source_url.__class__.__name__}")
-            if _provenance_source_kind is not None and not isinstance(_provenance_source_kind, str):
-                raise ValueError(
-                    "create_entity: _provenance_source_kind must be a str, got "
-                    f"{_provenance_source_kind.__class__.__name__}")
             _defer_applies_ce = _deferred_graph_cache_applies.get()
             if _strict_durable_write_mode.get() and _scope_denial is None and (_about_writes or _defer_applies_ce is not None):
                 _ce_ev_rej = [False]
                 node, _apply_event_cache = self._create_entity(
-                    "Event", eid, {
-                        "eventId": eid, "name": name, "eventKind": eventKind,
-                        "eventStatus": "pending", **props}, "EventRecorded",
+                    "Event",
+                    eid,
+                    event_payload,
+                    "EventRecorded",
                     is_episodic=is_episodic,
                     _journal_extra={"aboutLinks": about_links} if about_links else None,
                     _defer_cache_apply=True,
@@ -87697,15 +87769,18 @@ class TortoiseSDK:
                     _event_create_rejected = bool(_ev_rejected_box[0])
             else:
                 _else_ev_rej = [False]
-                node = self._create_entity("Event", eid, {
-                    "eventId": eid, "name": name, "eventKind": eventKind,
-                    "eventStatus": "pending", **props}, "EventRecorded",
+                node = self._create_entity(
+                    "Event",
+                    eid,
+                    event_payload,
+                    "EventRecorded",
                     is_episodic=is_episodic,
                     _journal_extra={"aboutLinks": about_links} if about_links else None,
                     _provenance_source_url=_provenance_source_url,
                     _provenance_source_kind=_provenance_source_kind,
                     _notify_ep_committed=True,
-                    _event_rejected_out=_else_ev_rej)
+                    _event_rejected_out=_else_ev_rej,
+                )
                 _else_fence = _analytic_cache_apply_fence.get()
                 _else_repair_rejected = bool(
                     _else_ev_rej[0]
@@ -89036,6 +89111,12 @@ class TortoiseSDK:
 
     def _create_subject_result(self, name: str, subjectKind: str | None = None,
                                *, intent: str | None = None, **props) -> dict:
+        kwargs = self._bind_subject_result_args(name, subjectKind, intent=intent, **props)
+        return self.create_entity("subject", name, **kwargs)
+
+    def _bind_subject_result_args(
+        self, name: str, subjectKind=None, *, intent=None, **props
+    ) -> dict:
         _coerce_props(props)  # accept MCP-style nested props= dict (#218)
         _drop_reserved_emit_props(props)  # #2296: strip BEFORE the relay splat
         if "is_episodic" in props:  # #1486: server-managed (quota discriminator)
@@ -89055,7 +89136,7 @@ class TortoiseSDK:
         _kw = dict(props)
         if intent is not None:
             _kw["intent"] = intent
-        return self.create_entity("subject", name, **_kw)
+        return _kw
 
     def _create_object(self, name: str, objectKind: str | None = None,
                        *, intent: str | None = None,
@@ -89084,6 +89165,14 @@ class TortoiseSDK:
     def _create_object_result(self, name: str, objectKind: str | None = None,
                               *, intent: str | None = None,
                               _server_id: str | None = None, **props) -> dict:
+        kwargs = self._bind_object_result_args(
+            name, objectKind, intent=intent, _server_id=_server_id, **props
+        )
+        return self.create_entity("object", name, **kwargs)
+
+    def _bind_object_result_args(
+        self, name: str, objectKind=None, *, intent=None, _server_id=None, **props
+    ) -> dict:
         _coerce_props(props)  # accept MCP-style nested props= dict (#218)
         _drop_reserved_emit_props(props)  # #2296: strip BEFORE the relay splat
         if "is_episodic" in props:  # #1486: server-managed (quota discriminator)
@@ -89099,7 +89188,8 @@ class TortoiseSDK:
         _kw = dict(props)  # the same relay-collision guard as create_subject
         if intent is not None:
             _kw["intent"] = intent
-        return self.create_entity("object", name, _server_id=_server_id, **_kw)
+        _kw["_server_id"] = _server_id
+        return _kw
 
     def _create_event(self, name: str, eventKind: str, *, is_episodic: bool | None = None,
                       _server_id: str | None = None,
@@ -89116,6 +89206,28 @@ class TortoiseSDK:
           (Event)-[:aboutDocument]->(Source)   # D10: a document IS a :Source
         rather than stored as string properties.
         """
+        kwargs = self._bind_event_args(
+            name,
+            eventKind,
+            is_episodic=is_episodic,
+            _server_id=_server_id,
+            _provenance_source_url=_provenance_source_url,
+            _provenance_source_kind=_provenance_source_kind,
+            **props,
+        )
+        return self._flat_entity_result(self.create_entity("event", name, **kwargs))
+
+    def _bind_event_args(
+        self,
+        name: str,
+        eventKind: str,
+        *,
+        is_episodic=None,
+        _server_id=None,
+        _provenance_source_url=None,
+        _provenance_source_kind=None,
+        **props,
+    ) -> dict:
         _coerce_props(props)  # accept MCP-style nested props= dict (#218)
         _drop_reserved_emit_props(props)  # #2296: strip BEFORE the relay splat
         # Second-model gate P2: a single-nested props={"is_episodic": true}
@@ -89143,12 +89255,14 @@ class TortoiseSDK:
                 "server-managed fields and cannot be set via props.")
         if is_episodic is not None:
             props["is_episodic"] = is_episodic  # server-managed (explicit param only)
-        return self._flat_entity_result(
-            self.create_entity("event", name,
-                               eventKind=eventKind, _server_id=_server_id,
-                               _provenance_source_url=_provenance_source_url,
-                               _provenance_source_kind=_provenance_source_kind,
-                               **props))
+        # Keep keyword binding here. A dict literal would silently overwrite a duplicate eventKind.
+        return dict(
+            eventKind=eventKind,
+            _server_id=_server_id,
+            _provenance_source_url=_provenance_source_url,
+            _provenance_source_kind=_provenance_source_kind,
+            **props,
+        )
 
     def _analytic_fencing_graph_key(self) -> str:
         pg_scope = self._pg_record_scope()
@@ -93622,10 +93736,7 @@ class TortoiseSDK:
                     )
         return connected
 
-
-    def _create_document(self, title: str, documentKind: str, **props) -> dict:
-        """Thin alias for create_entity(type='document') — epic #888 W2."""
-        _clear_cache_fold_skipped()  # #17485 — only THIS write may disclose
+    def _prepare_document_props(self, title: str, documentKind: str, **props) -> dict:
         _coerce_props(props)  # accept MCP-style nested props= dict (#218)
         # #8171 (review P2): this door routes `extractedFrom` to the SAME
         # `_link_source` as `create_entity`, so it needs the SAME pre-write
@@ -93638,12 +93749,23 @@ class TortoiseSDK:
         # silent cases are what this guard is for on this door: a ref the door
         # cannot honour must not be accepted in silence.
         _validate_extracted_from(props, door="create_document")
+        payload = {"title": title, "documentKind": documentKind, **props}
+        return self._validate_entity_create_payload("Document", payload)
+
+    def _create_document(self, title: str, documentKind: str, **props) -> dict:
+        """Thin alias for create_entity(type='document') — epic #888 W2."""
+        _clear_cache_fold_skipped()  # #17485 — only THIS write may disclose
+        props = self._prepare_document_props(title, documentKind, **props)
 
         with _cache_fold_denial_scope() as _doc_denial:
             did = self._ulid()
             result = self._create_entity(
-                "Document", did, {"title": title, "documentKind": documentKind, **props},
-                "DocumentCreated", _notify_ep_committed=True,
+                "Document",
+                did,
+                props,
+                "DocumentCreated",
+                _skip_sanitize=True,
+                _notify_ep_committed=True,
             )
             _doc_report = _ep._QUESTION_EVIDENCE_WRITER.get()
             if _doc_report is not None and did:

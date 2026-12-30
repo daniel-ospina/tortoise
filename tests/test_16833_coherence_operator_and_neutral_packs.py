@@ -5947,3 +5947,130 @@ def test_r16f4_longer_merge_cycles_new_alias_and_terminal_hop(sdk_factory):
         assert res_term["ids"]["entities"][1] not in ("e0", "e1", "e2", "e3"), res_term["ids"]["entities"]
     finally:
         sdk_term.close()
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"type": "object", "intent": 2**65},
+        {"type": "subject", "intent": 2**65},
+        {"type": "event", "eventKind": 2**65},
+        {"type": "document", "documentKind": 2**65},
+        {"type": "subject", "subjectKind": "core:tool", "roleHolder": 2**65},
+        {"type": "subject", "subjectKind": "core:tool", "role_holder": 2**65},
+        {"type": "subject", "subjectKind": "naturalPerson", "roleHolder": "Ann"},
+        {"type": "subject", "subjectKind": "role", "roleHolder": "Missing"},
+        {"type": "subject", "subjectKind": "role", "roleHolder": ["Ann"]},
+        {"type": "event", "eventKind": "sessionCaptured", "aboutObject": 2**65},
+        {"type": "event", "eventKind": "sessionCaptured", "props": {"eventKind": "other"}},
+    ],
+)
+def test_writer_preflight_refuses_before_any_mint_on_retry(sdk_factory, fields):
+    from tortoise.exceptions import BundleValidationError
+
+    sdk = sdk_factory()
+    try:
+        g = sdk._get_proj().g
+        _seed_canonical_holder(g, "idless", "Tooling", None, ["hammer"], "Object")
+        bundle = {
+            "entities": [
+                {"type": "object", "name": "hammer", "canonical_name": "other name"},
+                {"name": "Wrench", **fields},
+            ]
+        }
+        snapshot = "MATCH (n) RETURN labels(n), properties(n) ORDER BY id(n)"
+        before = g.query(snapshot).result_set
+        violations = sdk._validate_bundle(bundle)
+        assert [(v["section"], v["index"]) for v in violations] == [("entities", 1)]
+        for _ in range(2):
+            with pytest.raises(BundleValidationError) as exc:
+                sdk._ingest(bundle)
+            assert exc.value.violations == violations
+            assert g.query(snapshot).result_set == before
+    finally:
+        sdk.close()
+
+
+@pytest.mark.parametrize("layer", ["subject", "object"])
+@pytest.mark.parametrize("field", ["as_declared", "ordinary", "kind"])
+def test_explicit_writer_argument_wins_over_nested_value(sdk_factory, layer, field):
+    sdk = sdk_factory()
+    try:
+        key = layer + "Kind" if field == "kind" else "intent"
+        kind = "naturalPerson" if layer == "subject" else "tool"
+        value = kind if field == "kind" else field
+        item = {"type": layer, "name": "Example", key: value, "props": {key: 2**65}}
+        sdk._ingest({"entities": [item]})
+        rows = (
+            sdk._get_proj()
+            .g.query(f"MATCH (n:{layer.title()} {{name:'Example'}}) RETURN n.{key}")
+            .result_set
+        )
+        assert rows == [[None if field == "as_declared" else value]]
+    finally:
+        sdk.close()
+
+
+@pytest.mark.parametrize("adopt", [False, True])
+def test_writer_preflight_resolves_earlier_subject(sdk_factory, adopt):
+    sdk = sdk_factory()
+    try:
+        if adopt:
+            _seed_canonical_holder(sdk._get_proj().g, "idless", "Ann", None, [], "Subject")
+        holder = {"type": "subject", "name": "Ann", "subjectKind": "naturalPerson"}
+        role = {"type": "subject", "name": "Chair", "subjectKind": "role", "roleHolder": "Ann"}
+        for _ in range(2):
+            sdk._ingest({"entities": [holder, role]})
+            assert sdk._get_proj().g.query(
+                "MATCH (s:Subject)-[:holdsRole]->(r:Subject) RETURN s.name, r.name"
+            ).result_set == [["Ann", "Chair"]]
+    finally:
+        sdk.close()
+
+
+@pytest.mark.parametrize("case", ["self", "ambiguous", "forward"])
+def test_writer_preflight_refuses_invalid_role_edges_on_retry(sdk_factory, case):
+    from tortoise.exceptions import BundleValidationError
+
+    sdk = sdk_factory()
+    try:
+        g = sdk._get_proj().g
+        holder = {"type": "subject", "name": "Ann", "aliases": ["annie"]}
+        role = {"type": "subject", "subjectKind": "role", "name": "Chair", "role_holder": "annie"}
+        entities = [holder, role]
+        if case == "self":
+            role["name"] = "Ann"
+        elif case == "ambiguous":
+            _seed_canonical_holder(g, "registered", "Annie", "annie", [], "Subject")
+        else:
+            entities.reverse()
+        snapshot = "MATCH (n) RETURN labels(n), properties(n) ORDER BY id(n)"
+        before = g.query(snapshot).result_set
+        for _ in range(2):
+            with pytest.raises(BundleValidationError) as exc:
+                sdk._ingest({"entities": entities})
+            assert [v["index"] for v in exc.value.violations] == [entities.index(role)]
+            assert {
+                "self": "cannot hold itself",
+                "ambiguous": "2 live carriers",
+                "forward": "matches no live",
+            }[case] in str(exc.value)
+            assert g.query(snapshot).result_set == before
+    finally:
+        sdk.close()
+
+
+def test_event_about_values_refused_before_direct_write(sdk_factory):
+    sdk = sdk_factory()
+    try:
+        for rel, value in (
+            ("aboutSubject", ["Ann"]),
+            ("aboutObject", 2**65),
+            ("aboutPoint", {"id": "p"}),
+            ("aboutDocument", True),
+        ):
+            with pytest.raises(ValueError, match=f"{rel} must be a str"):
+                sdk.create_entity("event", "Next", eventKind="sessionCaptured", **{rel: value})
+        assert sdk._get_proj().g.query("MATCH (e:Event) RETURN count(e)").result_set == [[0]]
+    finally:
+        sdk.close()
