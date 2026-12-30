@@ -734,6 +734,29 @@ test('#17585 Round 25 P1-1 & P2-2: disjoint Space ceiling blocks All->Selected w
     setMatrixAllGraphsMode(deleteAll, false, workGraphs, workSpaces, readOnlySpaceCeiling).mode,
     'all',
   )
+  // Round 26 P1-1: validateConnectedAgentMatrix rejects nonempty All-graphs draft when
+  // Space materialization yields zero surviving capabilities (preserveAllMode=false),
+  // while permitting capability-only preserveAllMode=true edits.
+  assert.equal(
+    validateConnectedAgentMatrix(deleteAll, {
+      ceiling: readOnlySpaceCeiling,
+      graphs: workGraphs,
+      spacesByGraph: workSpaces,
+      includeSpaces: true,
+      preserveAllMode: false,
+    }).ok,
+    false,
+  )
+  assert.equal(
+    validateConnectedAgentMatrix(deleteAll, {
+      ceiling: readOnlySpaceCeiling,
+      graphs: workGraphs,
+      spacesByGraph: workSpaces,
+      includeSpaces: true,
+      preserveAllMode: true,
+    }).ok,
+    true,
+  )
 
   // P2-2: All-graphs Read+Write grant under Read-only Space ceiling reports capped=true and summary suffix
   const rwAll = { mode: 'all', allCaps: { ...emptyCaps(), read: true, write: true }, graphs: {}, spaces: {} }

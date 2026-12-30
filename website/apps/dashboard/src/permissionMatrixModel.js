@@ -1086,6 +1086,18 @@ export function validateConnectedAgentMatrix(matrix, options = {}) {
       }
     }
     const effective = prepareConnectedAgentMatrix(matrix, options)
+    if (
+      matrix.mode === 'all'
+      && !preserveAllMode
+      && actionListFromCaps(matrix.allCaps || emptyCaps()).length > 0
+      && effective?.mode === 'selected'
+      && !Object.values(effective.graphs || {}).some((gc) => actionListFromCaps(gc).length > 0)
+    ) {
+      return {
+        ok: false,
+        error: 'None of the selected permissions are permitted on any accessible graph or Space. Choose permitted permissions before saving.',
+      }
+    }
     if (effective?.mode === 'selected') {
       const effDefCaps = effective.graphs?.default
       if (effDefCaps && actionListFromCaps(effDefCaps).length > 0) {

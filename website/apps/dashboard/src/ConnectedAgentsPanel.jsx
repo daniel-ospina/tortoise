@@ -67,6 +67,19 @@ function grantSignature(agent) {
   })
 }
 
+function hydrateSignature(agent, orgGraphs, orgSpaces, includeSpaces) {
+  const spaceKeys = {}
+  for (const [gid, list] of Object.entries(orgSpaces || {})) {
+    spaceKeys[gid] = (Array.isArray(list) ? list : []).map((s) => s?.scope_id).filter(Boolean).sort()
+  }
+  return JSON.stringify({
+    grant: grantSignature(agent),
+    includeSpaces: Boolean(includeSpaces),
+    graphs: (Array.isArray(orgGraphs) ? orgGraphs : []).map(canonicalGraphId).filter(Boolean).sort(),
+    spaces: spaceKeys,
+  })
+}
+
 function formatLastUsed(iso) {
   if (!iso) return 'Never used'
   const rel = formatRelativeTime(iso, Date.now())
@@ -95,9 +108,11 @@ export function ConnectedAgentsPanel({
   const [confirmRevokeId, setConfirmRevokeId] = useState(null)
   const [busyIds, setBusyIds] = useState(() => new Set())
   const busyIdsRef = useRef(new Set())
+  const loadingRef = useRef(false)
   const editingIdRef = useRef(null)
   const draftDirtyRef = useRef(false)
   const draftBaseSignatureRef = useRef(null)
+  const draftBaseHydrateSigRef = useRef(null)
   const agentSaveContextRef = useRef(null)
   const editSessionRef = useRef(0)
   const mountedRef = useRef(true)
@@ -370,9 +385,56 @@ export function ConnectedAgentsPanel({
 
   const loadSeqRef = useRef(0)
 
+  const reconcileOpenEditor = useCallback((fresh) => {
+    const activeEditId = editingIdRef.current
+    if (!activeEditId) return
+    if (!fresh) {
+      editSessionRef.current += 1
+      editingIdRef.current = null
+      draftDirtyRef.current = false
+      draftBaseSignatureRef.current = null
+      draftBaseHydrateSigRef.current = null
+      setEditingId(null)
+      setDraftMatrix(null)
+      setStaleDraftAgentId(null)
+      return
+    }
+    if (fresh.agent_id !== activeEditId) return
+    const ctx = typeof agentSaveContextRef.current === 'function'
+      ? agentSaveContextRef.current(fresh)
+      : null
+    const freshGrantSig = grantSignature(fresh)
+    const freshHydrateSig = ctx
+      ? hydrateSignature(fresh, ctx.orgGraphs, ctx.orgSpaces, ctx.includeSpaces)
+      : freshGrantSig
+    const grantChanged = Boolean(
+      draftBaseSignatureRef.current && freshGrantSig !== draftBaseSignatureRef.current,
+    )
+    const hydrateChanged = Boolean(
+      draftBaseHydrateSigRef.current && freshHydrateSig !== draftBaseHydrateSigRef.current,
+    )
+    if (grantChanged || hydrateChanged) {
+      setConfirmWiden((cur) => (cur?.agentId === activeEditId ? null : cur))
+    }
+    if (!draftDirtyRef.current && (grantChanged || hydrateChanged) && ctx) {
+      setDraftMatrix(matrixFromConnectedAgent(fresh, ctx.orgGraphs, ctx.orgSpaces, {
+        includeSpaces: ctx.includeSpaces,
+        activeGraphIds: ctx.activeGraphIds,
+      }))
+      draftBaseSignatureRef.current = freshGrantSig
+      draftBaseHydrateSigRef.current = freshHydrateSig
+      setStaleDraftAgentId((cur) => (cur === activeEditId ? null : cur))
+    } else if (grantChanged) {
+      setStaleDraftAgentId(activeEditId)
+    } else {
+      setStaleDraftAgentId((cur) => (cur === activeEditId ? null : cur))
+    }
+  }, [])
+
   const loadAgents = useCallback(async ({ keepError = false } = {}) => {
     if (typeof api !== 'function') return
     const seq = ++loadSeqRef.current
+    loadingRef.current = true
     setLoading(true)
     if (!keepError) setError('')
     setUnsupported(false)
@@ -384,33 +446,8 @@ export function ConnectedAgentsPanel({
       setConfirmWiden(null)
       const activeEditId = editingIdRef.current
       if (activeEditId) {
-        const fresh = nextAgents.find((a) => a && a.agent_id === activeEditId)
-        if (!fresh) {
-          editSessionRef.current += 1
-          editingIdRef.current = null
-          draftDirtyRef.current = false
-          draftBaseSignatureRef.current = null
-          setEditingId(null)
-          setDraftMatrix(null)
-          setStaleDraftAgentId(null)
-        } else {
-          const freshSig = grantSignature(fresh)
-          if (draftBaseSignatureRef.current && freshSig !== draftBaseSignatureRef.current) {
-            if (!draftDirtyRef.current && typeof agentSaveContextRef.current === 'function') {
-              const ctx = agentSaveContextRef.current(fresh)
-              setDraftMatrix(matrixFromConnectedAgent(fresh, ctx.orgGraphs, ctx.orgSpaces, {
-                includeSpaces: ctx.includeSpaces,
-                activeGraphIds: ctx.activeGraphIds,
-              }))
-              draftBaseSignatureRef.current = freshSig
-              setStaleDraftAgentId(null)
-            } else {
-              setStaleDraftAgentId(activeEditId)
-            }
-          } else {
-            setStaleDraftAgentId((cur) => (cur === activeEditId ? null : cur))
-          }
-        }
+        const fresh = nextAgents.find((a) => a && a.agent_id === activeEditId) || null
+        reconcileOpenEditor(fresh)
       }
     } catch (err) {
       if (!mountedRef.current || loadSeqRef.current !== seq) return
@@ -421,9 +458,12 @@ export function ConnectedAgentsPanel({
         setError(err?.message || 'Could not load connected agents — try again.')
       }
     } finally {
-      if (mountedRef.current && loadSeqRef.current === seq) setLoading(false)
+      if (mountedRef.current && loadSeqRef.current === seq) {
+        loadingRef.current = false
+        setLoading(false)
+      }
     }
-  }, [api])
+  }, [api, reconcileOpenEditor])
 
   useEffect(() => {
     loadAgents()
@@ -440,6 +480,7 @@ export function ConnectedAgentsPanel({
     editingIdRef.current = agent.agent_id
     draftDirtyRef.current = false
     draftBaseSignatureRef.current = grantSignature(agent)
+    draftBaseHydrateSigRef.current = hydrateSignature(agent, ctx.orgGraphs, ctx.orgSpaces, ctx.includeSpaces)
     setEditingId(agent.agent_id)
     setDraftMatrix(matrixFromConnectedAgent(agent, ctx.orgGraphs, ctx.orgSpaces, {
       includeSpaces: ctx.includeSpaces,
@@ -456,6 +497,7 @@ export function ConnectedAgentsPanel({
     editingIdRef.current = null
     draftDirtyRef.current = false
     draftBaseSignatureRef.current = null
+    draftBaseHydrateSigRef.current = null
     setEditingId(null)
     setDraftMatrix(null)
     setConfirmWiden(null)
@@ -484,6 +526,7 @@ export function ConnectedAgentsPanel({
   agentSaveContextRef.current = agentSaveContext
 
   const commitScopePatch = async (agent, matrix, { allowAllCollapse = false } = {}) => {
+    if (loadingRef.current) return
     const {
       orgGraphs,
       orgSpaces,
@@ -537,6 +580,7 @@ export function ConnectedAgentsPanel({
       loadSeqRef.current += 1
       const updated = data?.agent
       if (updated) {
+        loadingRef.current = false
         setLoading(false)
         setAgents((prev) => prev.map((a) => (a.agent_id === agent.agent_id ? updated : a)))
       } else {
@@ -545,6 +589,8 @@ export function ConnectedAgentsPanel({
       setNotice(`Updated permissions for ${agent.label || agent.agent_id}.`)
       if (editingIdRef.current === agent.agent_id && editSessionRef.current === sessionAtStart) {
         closeEditor()
+      } else if (updated) {
+        reconcileOpenEditor(updated)
       }
     } catch (err) {
       if (!mountedRef.current) return
@@ -561,7 +607,7 @@ export function ConnectedAgentsPanel({
   }
 
   const handleSavePermissions = async (agent) => {
-    if (!draftMatrix) return
+    if (!draftMatrix || loadingRef.current) return
     if (staleDraftAgentId === agent.agent_id) {
       setError('Permissions changed elsewhere since you opened this editor. Reload latest permissions before saving.')
       return
@@ -659,8 +705,10 @@ export function ConnectedAgentsPanel({
       loadSeqRef.current += 1
       const updated = data?.agent
       if (updated) {
+        loadingRef.current = false
         setLoading(false)
         setAgents((prev) => prev.map((a) => (a.agent_id === agent.agent_id ? updated : a)))
+        reconcileOpenEditor(updated)
       } else {
         await loadAgents()
       }
@@ -688,6 +736,7 @@ export function ConnectedAgentsPanel({
       })
       if (!mountedRef.current) return
       loadSeqRef.current += 1
+      loadingRef.current = false
       setLoading(false)
       setAgents((prev) => prev.filter((a) => a.agent_id !== agent.agent_id))
       if (editingIdRef.current === agent.agent_id) closeEditor()
@@ -936,7 +985,7 @@ export function ConnectedAgentsPanel({
                                   <button
                                     type="button"
                                     className="small"
-                                    disabled={isBusy}
+                                    disabled={isBusy || loading}
                                     onClick={() => commitScopePatch(agent, draftMatrix, {
                                       allowAllCollapse: Boolean(confirmWiden?.agentId === agent.agent_id && confirmWiden?.convertsToAll),
                                     })}
@@ -960,7 +1009,7 @@ export function ConnectedAgentsPanel({
                                 <button
                                   type="button"
                                   className="small"
-                                  disabled={isBusy || isStaleConflict || !draftValidation.ok}
+                                  disabled={isBusy || loading || isStaleConflict || !draftValidation.ok}
                                   onClick={() => handleSavePermissions(agent)}
                                 >
                                   {isBusy ? 'Saving…' : 'Save permissions'}

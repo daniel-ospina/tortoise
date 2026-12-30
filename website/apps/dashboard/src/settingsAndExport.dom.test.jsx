@@ -3961,3 +3961,255 @@ test('Round 25 P1-1, P2-1 & P2-2: disjoint Space blocks All-graphs exit, Refresh
   expect(within(row).getByText('Capped by your access')).toBeTruthy()
   expect(within(row).getByText(/All graphs: Read, Write; Share off \(capped by your access\)\./)).toBeTruthy()
 })
+
+test('Round 26 P1-1, P2-1, P2-2 & P2-3: empty All-graphs save blocked, Refresh inherits new Space, Pause reconciles draft, and pending Refresh blocks Save', async () => {
+  // P1-1: Selected Read agent on Space-enforced work/alpha (Read only) -> switch to All graphs,
+  // uncheck Read, check Delete -> Save MUST be disabled with validation alert and send 0 PATCHes.
+  const p11Patches = []
+  const { unmount: unmountP11 } = render(
+    <ConnectedAgentsPanel
+      api={async (path, opts) => {
+        if (path === '/v1/me/agents') {
+          return {
+            agents: [
+              {
+                agent_id: 'ca_r26_empty_all',
+                kind: 'oauth',
+                label: 'Space Read Agent',
+                org_id: 'org_team',
+                org_name: 'Acme Team',
+                status: 'active',
+                capabilities: ['read'],
+                graph_scope: {
+                  mode: 'selected',
+                  graphs: { g_work: ['read'] },
+                  spaces: { g_work: { alpha: { actions: ['read'], allow_raw_sources: false } } },
+                },
+                space_enforcement_enabled: true,
+                allow_all_graphs: true,
+                allowed_actions: ['read', 'write', 'delete', 'share_internal', 'share_external'],
+                allowed_graph_ids: ['g_work'],
+                allowed_spaces: {
+                  g_work: { alpha: { name: 'Alpha', actions: ['read'], allow_raw_sources: false } },
+                },
+                available_graphs: [{ graph_id: 'g_work', name: 'Work', kind: 'custom', status: 'active' }],
+              },
+            ],
+          }
+        }
+        if (path === '/v1/me/agents/ca_r26_empty_all' && opts?.method === 'PATCH') {
+          p11Patches.push(JSON.parse(opts.body))
+          return {}
+        }
+        return {}
+      }}
+      teams={[{ org_id: 'org_team', name: 'Acme Team', role: 'admin', tier: 'team' }]}
+      currentOrgId="org_team"
+      currentOrgGraphs={[{ graph_id: 'g_work', name: 'Work', kind: 'custom', status: 'active' }]}
+    />,
+  )
+
+  await screen.findByText('Space Read Agent')
+  fireEvent.click(screen.getByRole('button', { name: 'Edit permissions' }))
+  fireEvent.click(await screen.findByLabelText('All graphs'))
+  fireEvent.click(await screen.findByLabelText('All graphs — Read'))
+  fireEvent.click(await screen.findByLabelText('All graphs — Delete'))
+  expect(await screen.findByText(/None of the selected permissions are permitted/i)).toBeTruthy()
+  expect(screen.getByRole('button', { name: 'Save permissions' }).disabled).toBe(true)
+  expect(p11Patches).toEqual([])
+  unmountP11()
+
+  // P2-1: Selected graph-level Read (no explicit spaces) under Space enforcement -> new Space
+  // `beta` granted before Refresh -> pristine draft inherits BOTH alpha & beta and Save sends 0 PATCHes.
+  let includeBeta = false
+  const p21Patches = []
+  const { unmount: unmountP21 } = render(
+    <ConnectedAgentsPanel
+      api={async (path, opts) => {
+        if (path === '/v1/me/agents') {
+          const allowedSpaces = {
+            g_work: {
+              alpha: { name: 'Alpha', actions: ['read'], allow_raw_sources: false },
+              ...(includeBeta ? { beta: { name: 'Beta', actions: ['read'], allow_raw_sources: false } } : {}),
+            },
+          }
+          return {
+            agents: [
+              {
+                agent_id: 'ca_r26_inherit',
+                kind: 'oauth',
+                label: 'Inherited Space Agent',
+                org_id: 'org_team',
+                org_name: 'Acme Team',
+                status: 'active',
+                capabilities: ['read'],
+                graph_scope: { mode: 'selected', graphs: { g_work: ['read'] } },
+                space_enforcement_enabled: true,
+                allow_all_graphs: true,
+                allowed_actions: ['read'],
+                allowed_graph_ids: ['g_work'],
+                allowed_spaces: allowedSpaces,
+                available_graphs: [{ graph_id: 'g_work', name: 'Work', kind: 'custom', status: 'active' }],
+              },
+            ],
+          }
+        }
+        if (path === '/v1/me/agents/ca_r26_inherit' && opts?.method === 'PATCH') {
+          p21Patches.push(JSON.parse(opts.body))
+          return {}
+        }
+        return {}
+      }}
+      teams={[{ org_id: 'org_team', name: 'Acme Team', role: 'admin', tier: 'team' }]}
+      currentOrgId="org_team"
+      currentOrgGraphs={[{ graph_id: 'g_work', name: 'Work', kind: 'custom', status: 'active' }]}
+    />,
+  )
+
+  await screen.findByText('Inherited Space Agent')
+  fireEvent.click(screen.getByRole('button', { name: 'Edit permissions' }))
+  includeBeta = true
+  fireEvent.click(screen.getByRole('button', { name: 'Refresh' }))
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Refresh' }).disabled).toBe(false))
+  fireEvent.click(screen.getByRole('button', { name: 'Expand spaces for Work' }))
+  expect(screen.getByLabelText('Work / Alpha — Read').checked).toBe(true)
+  expect(screen.getByLabelText('Work / Beta — Read').checked).toBe(true)
+  fireEvent.click(screen.getByRole('button', { name: 'Save permissions' }))
+  expect(p21Patches).toEqual([])
+  unmountP21()
+
+  // P2-2: Pause returning newer server capabilities reconciles an open pristine draft so
+  // Save does NOT overwrite Write back to Read only.
+  const p22Patches = []
+  const { unmount: unmountP22 } = render(
+    <ConnectedAgentsPanel
+      api={async (path, opts) => {
+        if (path === '/v1/me/agents') {
+          return {
+            agents: [
+              {
+                agent_id: 'ca_r26_pause',
+                kind: 'oauth',
+                label: 'Pause Reconcile Agent',
+                org_id: 'org_solo',
+                org_name: 'Solo Org',
+                status: 'active',
+                capabilities: ['read'],
+                graph_scope: { mode: 'all' },
+                space_enforcement_enabled: false,
+                allow_all_graphs: true,
+              },
+            ],
+          }
+        }
+        if (path === '/v1/me/agents/ca_r26_pause' && opts?.method === 'PATCH') {
+          const body = JSON.parse(opts.body)
+          p22Patches.push(body)
+          if (body.status === 'paused') {
+            return {
+              agent: {
+                agent_id: 'ca_r26_pause',
+                kind: 'oauth',
+                label: 'Pause Reconcile Agent',
+                org_id: 'org_solo',
+                org_name: 'Solo Org',
+                status: 'paused',
+                capabilities: ['read', 'write'],
+                graph_scope: { mode: 'all' },
+                space_enforcement_enabled: false,
+                allow_all_graphs: true,
+              },
+            }
+          }
+          return {}
+        }
+        return {}
+      }}
+      teams={[{ org_id: 'org_solo', name: 'Solo Org', role: 'owner', tier: 'solo' }]}
+      currentOrgId="org_solo"
+      currentOrgGraphs={[{ graph_id: 'g_default', name: 'Default', kind: 'default' }]}
+    />,
+  )
+
+  await screen.findByText('Pause Reconcile Agent')
+  fireEvent.click(screen.getByRole('button', { name: 'Edit permissions' }))
+  expect((await screen.findByLabelText('All graphs — Write')).checked).toBe(false)
+  fireEvent.click(screen.getByRole('button', { name: 'Pause' }))
+  await waitFor(() => expect(screen.getByLabelText('All graphs — Write').checked).toBe(true))
+  fireEvent.click(screen.getByRole('button', { name: 'Save permissions' }))
+  expect(p22Patches).toEqual([{ status: 'paused' }])
+  unmountP22()
+
+  // P2-3: Pending Refresh disables Save until reconciliation finishes, then flags the
+  // dirty-draft conflict instead of overwriting concurrent server Delete.
+  let listCalls = 0
+  let resolveDelayedRefresh
+  const p23Patches = []
+  render(
+    <ConnectedAgentsPanel
+      api={async (path, opts) => {
+        if (path === '/v1/me/agents') {
+          listCalls += 1
+          if (listCalls === 1) {
+            return {
+              agents: [
+                {
+                  agent_id: 'ca_r26_pending',
+                  kind: 'oauth',
+                  label: 'Pending Refresh Agent',
+                  org_id: 'org_solo',
+                  org_name: 'Solo Org',
+                  status: 'active',
+                  capabilities: ['read', 'write'],
+                  graph_scope: { mode: 'all' },
+                  space_enforcement_enabled: false,
+                  allow_all_graphs: true,
+                },
+              ],
+            }
+          }
+          return new Promise((resolve) => {
+            resolveDelayedRefresh = () => resolve({
+              agents: [
+                {
+                  agent_id: 'ca_r26_pending',
+                  kind: 'oauth',
+                  label: 'Pending Refresh Agent',
+                  org_id: 'org_solo',
+                  org_name: 'Solo Org',
+                  status: 'active',
+                  capabilities: ['read', 'write', 'delete'],
+                  graph_scope: { mode: 'all' },
+                  space_enforcement_enabled: false,
+                  allow_all_graphs: true,
+                },
+              ],
+            })
+          })
+        }
+        if (path === '/v1/me/agents/ca_r26_pending' && opts?.method === 'PATCH') {
+          p23Patches.push(JSON.parse(opts.body))
+          return {}
+        }
+        return {}
+      }}
+      teams={[{ org_id: 'org_solo', name: 'Solo Org', role: 'owner', tier: 'solo' }]}
+      currentOrgId="org_solo"
+      currentOrgGraphs={[{ graph_id: 'g_default', name: 'Default', kind: 'default' }]}
+    />,
+  )
+
+  await screen.findByText('Pending Refresh Agent')
+  fireEvent.click(screen.getByRole('button', { name: 'Edit permissions' }))
+  fireEvent.click(await screen.findByLabelText('All graphs — Write'))
+  fireEvent.click(screen.getByRole('button', { name: 'Refresh' }))
+  await waitFor(() => expect(typeof resolveDelayedRefresh).toBe('function'))
+  const saveDuringRefresh = screen.getByRole('button', { name: 'Save permissions' })
+  expect(saveDuringRefresh.disabled).toBe(true)
+  fireEvent.click(saveDuringRefresh)
+  expect(p23Patches).toEqual([])
+  resolveDelayedRefresh()
+  expect(await screen.findByText(/Permissions changed elsewhere/i)).toBeTruthy()
+  expect(screen.getByRole('button', { name: 'Save permissions' }).disabled).toBe(true)
+  expect(p23Patches).toEqual([])
+})
