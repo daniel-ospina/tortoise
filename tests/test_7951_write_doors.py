@@ -180,16 +180,27 @@ _DOORS: dict[tuple[str, str], tuple[str, int]] = {
     # although their payload is built before the fold; they are left as-is in
     # the #8127 increment because reordering rides the #2194/#2295/#2309
     # first-registration hardening and its pinned tests.
-    ("tortoise/sdk.py", "TortoiseSDK._create_entity"): ("documented-deviation", 1),
+    ("tortoise/sdk.py", "TortoiseSDK._create_entity._apply_entity_to_cache"):
+        ("documented-deviation", 1),
+
+    # Temporal plans commit before applying the cached transition, including
+    # the pending-chain path delegated to _supersede_point.
+    ("tortoise/sdk.py", "TortoiseSDK._supersede_point"): ("journal-first-door", 1),
+    ("tortoise/temporal_reconciliation.py", "reconcile_point_supersession"):
+        ("journal-first-door", 2),
+
+    # A dedup hit can restore the existing record and its vocabulary to cache.
+    ("tortoise/sdk.py", "TortoiseSDK._create_point_locked"): ("exempt:replay", 3),
+    ("tortoise/sdk.py", "TortoiseSDK._replay_record_skos_for_point"): ("exempt:replay", 5),
 
     # ── EXEMPT: REPLAY — a fold driven by READING the journal must not journal
     ("tortoise/backup.py", "restore"): ("exempt:replay", 2),
     ("tortoise/consistency.py", "recover_from_log"): ("exempt:replay", 2),
     ("tortoise/__main__.py", "_cmd_reconcile"): ("exempt:replay", 1),
-    # Deterministic SKOS Type Scheme & Concept seeder (journals first when
-    # `journal` is supplied, or runs idempotently under `_replay_write_scope`).
+    # Both shipped seeds and retirements are journaled before either fold
+    # when a journal is supplied, or applied idempotently on replay.
     ("tortoise/skos_type_seeder.py", "seed_type_schemes_to_store"):
-        ("exempt:replay", 1),
+        ("exempt:replay", 2),
     # Custom-tenant pack manifest seeder (#16502), the custom-manifest sibling
     # of `seed_type_schemes_to_store`: journals first when a `journal` is
     # supplied, and otherwise folds the deterministic idempotent SKOS seed
@@ -1051,13 +1062,13 @@ def test_mining_emit_is_journal_first():
     )
 
 
-def test_create_entity_deviation_is_documented_in_the_contract():
+def test_create_entity_deviation_is_documented_in_the_contract(sdk_with_journal, monkeypatch):
     """`_create_entity` is a MIXED-order funnel: its Object/Subject/Event
     blocks fold apply-first, while the #2296 `DocumentCreated` arm journals
     FIRST. Both orders are a RECORDED deviation in the module-top contract,
     not a silent door. FAILS IF the documentation is deleted, if the
     Object/Subject/Event blocks stop folding first, or if the Document arm's
-    journal call stops preceding the fold (a reorder — this scan is
+    journal call stops preceding the fold (a reorder — this check is
     ORDER-ONLY; that the arm actually selects `DocumentCreated` is pinned
     behaviourally by tests/test_2296_document_created_journal.py)."""
     server = REPO_ROOT / "tortoise" / "sdk.py"
@@ -1087,34 +1098,29 @@ def test_create_entity_deviation_is_documented_in_the_contract():
         "the deviation no longer records the #2296 DocumentCreated arm's "
         "journal-first order"
     )
-    # The claim is CONDITIONAL on the CODE ORDER, so pin BOTH orders:
-    # documentation presence alone cannot tell whether the deviation is
-    # current, and a stale deviation is exactly the "records a past state and
-    # is never revalidated" failure class.
-    tree = ast.parse(source)
-    fn = next((n for n in ast.walk(tree)
-               if isinstance(n, ast.FunctionDef) and n.name == "_create_entity"),
-              None)
-    assert fn is not None, "`_create_entity` no longer exists"
+    # Strict durability (#16575) emits before the cache and over-cap
+    # writes skip it. Observe the default path instead of comparing lines
+    # across mutually exclusive branches.
+    sdk = sdk_with_journal
+    proj = sdk._get_proj()
+    apply = proj.apply
+    seen = []
 
-    def _calls(attr: str) -> list:
-        return [n for n in ast.walk(fn) if isinstance(n, ast.Call)
-                and isinstance(n.func, ast.Attribute) and n.func.attr == attr]
+    def observe(event, **kwargs):
+        seen.append((event["type"], _journal_line_types(sdk._journal_path_for_test)))
+        return apply(event, **kwargs)
 
-    applies = _calls("apply")
-    emits = _calls("_emit_event")
-    journal_first = _calls("_journal_entity_event")
-    assert applies and emits and journal_first, (
-        "`_create_entity` no longer folds, emits AND journal-first-creates — "
-        "revisit whether the KNOWN DEVIATIONS entry is still current"
-    )
-    first_fold = min(a.lineno for a in applies)
-    assert first_fold < min(e.lineno for e in emits), (
-        "`_create_entity`'s Object/Subject/Event blocks are no longer "
-        "apply-first — the KNOWN DEVIATIONS entry is stale and must be removed"
-    )
-    assert min(j.lineno for j in journal_first) < first_fold, (
-        "`_create_entity`'s DocumentCreated arm is no longer ordered "
-        "journal-first (a reorder) — the deviation's 'DocumentCreated arm "
-        "DOES append first' claim is false for this call site"
-    )
+    monkeypatch.setattr(proj, "apply", observe)
+    for label, record, props in (
+        ("Object", "ObjectRegistered", {"name": "Object 7951"}),
+        ("Subject", "SubjectAdded", {"name": "Subject 7951"}),
+        ("Event", "EventRecorded", {"name": "Event 7951", "eventKind": "meeting"}),
+        ("Document", "DocumentCreated", {"title": "Document 7951", "documentKind": "note"}),
+    ):
+        seen.clear()
+        before = _journal_line_types(sdk._journal_path_for_test).count(record)
+        sdk._create_entity(label, sdk._ulid(), props, record)
+        assert [lines.count(record) for kind, lines in seen if kind == record] == [
+            before + int(label == "Document")
+        ], label
+        assert _journal_line_types(sdk._journal_path_for_test).count(record) == before + 1

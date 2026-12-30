@@ -119,6 +119,10 @@ UNVERIFIABLE_SITES = {
     ("authAction", "path"): 1,
     ("fetch", "path"): 1,
     ("api", "url"): 1,
+    # PermissionsPanel probes config and hides itself on unsupported servers
+    # (404/501). Its read and mutation wrappers build the suffix at runtime.
+    ("api", "ROOT"): 2,
+    ("api", "/v1/permissions/public-endpoints/{}/test POST"): 1,
     # `fetch(`${API_BASE}${path}`)` — the `api()` wrapper's own body, forwarding the value
     # it was called with. A template whose path is built entirely from a single parameter has
     # no literal path to check; the call sites that supply it are checked.
@@ -550,6 +554,17 @@ def _is_forwarding(call: _Call) -> bool:
     return call.kind == "template" and bool(parts) and all(p == "" for p in parts)
 
 
+def _optional_permissions_call(source: Path, call: _Call) -> bool:
+    # A leading ROOT hole is a dynamic upstream prefix, not a Pages path.
+    return (
+        source == SRC / "PermissionsPanel.jsx"
+        and call.name == "api"
+        and call.kind == "template"
+        and call.segments[0] == ""
+        and call.holes[:1] == ["ROOT"]
+    )
+
+
 def _client_calls() -> list[_Call]:
     """Every server-reaching call site in the dashboard client whose path is a LITERAL.
 
@@ -569,32 +584,36 @@ def _client_calls() -> list[_Call]:
             method = _auth_action_method() if name == "authAction" else _http_method(text, end)
             line = text.count("\n", 0, offset) + 1
             call = _Call(name, segments, method, line, kind, holes)
-            if _is_api_call(call) and not _is_forwarding(call):
+            if _is_api_call(call) and not _is_forwarding(call) and not _optional_permissions_call(source, call):
                 calls.append(call)
     return calls
 
 
-def _unverifiable_sites() -> set[tuple[str, str]]:
+def _unverifiable_sites() -> list[tuple[str, str]]:
     """(seam, label) for every call site whose path cannot be read statically.
 
     Includes paths BUILT by concatenation and templates that forward their own parameter,
     which a literal-only reader would otherwise certify as their first fragment (#4446
     review).
     """
-    found: set[tuple[str, str]] = set()
+    found: list[tuple[str, str]] = []
     for source in _client_sources():
         text = source.read_text()
         for name, offset in _find_calls(text):
             kind, segments, holes, end = _first_argument(text, offset)
             if kind == "dynamic":
-                found.add((name, segments[0]))
+                found.append((name, segments[0]))
             elif kind == "concat":
-                found.add((name, f"{segments[0]} + …"))
+                found.append((name, f"{segments[0]} + …"))
             else:
                 method = _auth_action_method() if name == "authAction" else _http_method(text, end)
                 call = _Call(name, segments, method, 0, kind, holes)
-                if _is_api_call(call) and _is_forwarding(call):
-                    found.add((name, "forwarded path"))
+                if _optional_permissions_call(source, call):
+                    root = re.search(r"""^const\s+ROOT\s*=\s*['"]([^'"]+)['"]\s*;?\s*$""", text, re.M)
+                    assert root, f"unreadable permissions prefix in {source}"
+                    found.append((name, root[1] + call.path.removeprefix("{}") + " " + method))
+                elif _is_api_call(call) and _is_forwarding(call):
+                    found.append((name, "forwarded path"))
     return found
 
 

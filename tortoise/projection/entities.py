@@ -2487,7 +2487,7 @@ _SOURCE_OCCUPANCY = (
     "OPTIONAL MATCH (p:Meta {key:'skos:Source:' + $id}) "
     "OPTIONAL MATCH (s:Source {id:$id}) "
     "OPTIONAL MATCH (b:Meta {owner:$id}) WHERE b.key STARTS WITH 'skos:SourceEdit:' "
-    "WITH s,p,count(b) AS bindings "
+    "WITH s,p,count(b) AS bindings, collect(b.releasedSessionUrl) AS released "
 )
 
 
@@ -2593,8 +2593,9 @@ def _resolve_source_stub(
         if not document:
             occupied = _EntityHandlers._exec_skos_cypher(
                 g,
-                _SOURCE_OCCUPANCY + "RETURN s.id, p.key, bindings",
-                {"id": source.id},
+                _SOURCE_OCCUPANCY
+                + "RETURN s.id, p.key, bindings - size([url IN released WHERE url = $ref])",
+                {"id": source.id, "ref": ref},
             ).result_set
             if occupied and any(occupied[0]):
                 return SourceKey(id="", url=ref), normalized, _SourceType(), _SourceType()
@@ -9600,6 +9601,10 @@ class _EntityHandlers:
             k: inner.get(k) for k in _scope_keys
             if inner.get(k) is not None
         }
+        # Analytic readings share a snapshot URL across customers. The
+        # coordinate owns the measurement, not the snapshot it references.
+        if inner.get("eventKind") == "measurement" and inner.get("originKey"):
+            _scope_extra.pop("externalCoordinate", None)
         _scope_clause = ""
         _scope_params: dict = {}
         if _scope_extra:
@@ -10812,6 +10817,11 @@ class _EntityHandlers:
                     "collect(pinKey) AS keys WHERE size(nodes) <= 1 AND size(pins) <= 1 "
                     "WITH nodes[0] AS n, pins[0] AS p, keys[0] AS k "
                     "WHERE n IS NULL OR p IS NULL OR p.key = k "
+                    # Preserve edit receipts for retry detection. Only this
+                    # deleted address may reuse its former stub identity.
+                    "OPTIONAL MATCH (b:Meta) WHERE b.key STARTS WITH 'skos:SourceEdit:' "
+                    "AND 'skos:Source:' + b.owner = coalesce(k, p.key) "
+                    "SET b.releasedSessionUrl = $id WITH DISTINCT n, p "
                 )
             else:
                 guard = _UNIQUE_SOURCE_MATCH

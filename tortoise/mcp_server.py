@@ -12013,24 +12013,45 @@ def _get_auto_detect(id: str) -> dict:
     then AgentSession lookup by session_id/sessionId. Returns {} when the
     id matches nothing (same contract as get_point/get_entity).
 
-    ⚠️ RESIDUAL (#12941): this door reads the CACHE only and names no store, and
-    it is enumerated as its own `record_serve.ANCHORED_READS` exclusion
-    (`auto-detect-by-id`) rather than served — it resolves across five labels
-    with Point priority, so a record answer would have to re-decide the
-    resolution ORDER before it could claim parity. An agent verifying a
-    just-written POINT through this bare form therefore still reads `{}`; the
-    typed form (`tortoise_get(id, type="point")` → `tortoise_get_point`) honours
-    the seam.
+    In prefer mode, any resident match wins before consulting PostgreSQL.
+    Record mode skips resident entities. Within each store, resolution follows
+    projection order, so a cold Point beats a resident Object only in record mode.
+    Retained history stays addressable by ID even when excluded from listings.
     """
+    from tortoise import record_serve
     from tortoise.ep_visibility import resolve_visible_ids, strip_internal_ep_props
 
     vis = resolve_visible_ids()
     sdk = _get_org_sdk()
-    try:
-        resolved = sdk._get_proj()._resolve_entity(
-            id, by_id=True, by_eventId=True, by_url=True)
-    except Exception:
-        resolved = []
+    mode = record_serve.serve_mode()
+    resolved = []
+    fallback = {}
+    if mode != record_serve.MODE_RECORD:
+        try:
+            resolved = sdk._get_proj()._resolve_entity(id, by_id=True, by_eventId=True, by_url=True)
+        except Exception:
+            resolved = []
+    if not resolved and mode != record_serve.MODE_OFF:
+        from tortoise.ep_visibility import is_operator_payload
+        from tortoise.projection import FalkorProjection
+
+        answer = record_serve._auto_detect_in_record(
+            sdk._pg_record_scope(), id, FalkorProjection._RESOLVE_BRANCHES, mode
+        )
+        if answer.fallback_reason:
+            fallback = answer.absent_wire()
+        if answer.props is not None:
+            props = answer.props
+            # The projection cannot prove endpoint visibility for a cold operator.
+            if vis is not None and is_operator_payload(props, answer.labels):
+                return {}
+            if (
+                props.get("status") in ("deleted", "tombstoned")
+                or props.get("deletedAt")
+                or props.get("tombstonedAt")
+            ):
+                return {}
+            resolved = [{"properties": props, "labels": answer.labels}]
     if resolved:
         # ⛔ This arm applied no filter before (#14593 review P2, measured), so a
         # plain `:Source` — not only a hybrid — returned its stored map through
@@ -12056,7 +12077,7 @@ def _get_auto_detect(id: str) -> dict:
         if vis is not None and not _is_entity_payload_visible(sdk, id, session, vis):
             return {}
         return strip_internal_ep_props(session, visible_ids=vis)
-    return {}
+    return fallback
 
 
 def tortoise_get(id: str, type: str | None = None,

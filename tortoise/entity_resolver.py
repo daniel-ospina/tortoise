@@ -1806,9 +1806,13 @@ def _repoint_entity_edges(
       already owned pre-merge), and MERGE it back onto ``to_id`` (``merged_id``)
       with its recorded ``edge_props``.
     """
+    from .projection import _canonical_entity_label
+    from .security import validate_rel_type
+
+    # Validate the same plain strings that both Cypher statements interpolate.
+    label = _canonical_entity_label(label)
     if label not in ENTITY_LABELS or not repointed_edges:
         return 0
-    from .security import validate_rel_type
 
     moved = 0
     for entry in repointed_edges:
@@ -1818,11 +1822,19 @@ def _repoint_entity_edges(
         rel_type = entry.get("rel_type")
         peer_id = entry.get("peer_id")
         peer_label = entry.get("peer_label")
-        peer_id_prop = entry.get("peer_id_prop") or "id"
+        peer_id_prop = entry.get("peer_id_prop")
+        if peer_id_prop is None:
+            peer_id_prop = "id"
         if (direction not in ("in", "out")
-                or not isinstance(rel_type, str) or not rel_type
+                or not isinstance(rel_type, str)
                 or not isinstance(peer_id, str) or not peer_id
-                or peer_label not in _PEER_LABEL_PREFERENCE
+                or not isinstance(peer_label, str)
+                or not isinstance(peer_id_prop, str)):
+            continue
+        rel_type = str.__str__(rel_type)
+        peer_label = str.__str__(peer_label)
+        peer_id_prop = str.__str__(peer_id_prop) or "id"
+        if (peer_label not in _PEER_LABEL_PREFERENCE
                 or peer_id_prop not in _VALID_PEER_ID_PROPS):
             continue
         try:

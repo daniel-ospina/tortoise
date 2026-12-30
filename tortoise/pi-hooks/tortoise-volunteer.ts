@@ -1,4 +1,7 @@
-// tortoise-hook-version: 47
+// tortoise-hook-version: 49
+// Generation 48 (#11674) changes only this header to keep both Pi hooks
+// on the same install contract.
+//
 // Tortoise volunteering-memory seam for Pi — the per-turn READ half
 // (epic #2080, issue #2119).
 //

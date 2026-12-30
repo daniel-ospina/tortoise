@@ -33,7 +33,9 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import tempfile
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, Iterable  # noqa: UP035
 
 logger = logging.getLogger(__name__)
@@ -220,12 +222,25 @@ def serialize_ledger(ledger: dict[str, Any]) -> bytes:
     return json.dumps(ledger, indent=2, sort_keys=True).encode("utf-8")
 
 
+def object_digest(storage, key: str) -> tuple[int, str]:
+    """Read the destination independently, keeping large objects off the heap."""
+    download = getattr(storage, "download_to_file", None)
+    if key.endswith("/dump.enc") and callable(download):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "dump.enc"
+            download(key, path)
+            with path.open("rb") as data:
+                return path.stat().st_size, hashlib.file_digest(data, "sha256").hexdigest()
+    blob = storage.download(key)
+    return len(blob), hashlib.sha256(blob).hexdigest()
+
+
 def _verify_object(storage, obj: dict[str, Any]) -> ObjectVerification:
     key = str(obj.get("key") or "")
     if not key:
         return ObjectVerification(key, UNREADABLE, "ledger object has no key")
     try:
-        data = storage.download(key)
+        size, actual = object_digest(storage, key)
     except KeyError as e:
         return ObjectVerification(key, MISSING, f"KeyError: {e}")
     except Exception as e:
@@ -234,12 +249,11 @@ def _verify_object(storage, obj: dict[str, Any]) -> ObjectVerification:
         expected_bytes = int(obj.get("bytes"))
     except (TypeError, ValueError):
         expected_bytes = None
-    if expected_bytes is not None and len(data) != expected_bytes:
+    if expected_bytes is not None and size != expected_bytes:
         return ObjectVerification(
             key, MISMATCH,
-            f"byte length read back {len(data)} != ledger {expected_bytes}",
+            f"byte length read back {size} != ledger {expected_bytes}",
         )
-    actual = hashlib.sha256(data).hexdigest()
     expected_sha = str(obj.get("sha256") or "")
     if not expected_sha or actual != expected_sha:
         return ObjectVerification(

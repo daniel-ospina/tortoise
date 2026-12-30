@@ -29,6 +29,12 @@ ontology:
     # of the shipped pack; that pack has no `architecture` kind.
     - component
     - interface
+    # Cross-pack relation targets used by the shipped dev and marketing packs.
+    - capability
+    - customerProblem
+
+  subjectKinds:
+    - competitor
 
   subclassOf:
     feature: WorkItem

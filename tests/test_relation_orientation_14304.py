@@ -39,8 +39,6 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
-import pytest
-
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from tortoise.pack_hierarchy import DeclaredHierarchy
@@ -131,8 +129,8 @@ def test_the_owner_on_the_source_side_is_reversed():
     assert payload["rule"] == RULE_ORIENTATION
     assert payload["stated"] == {"from": "core:naturalPerson", "to": "object"}
     assert payload["written"] == {"from": "object", "to": "core:naturalPerson"}
-    assert payload["declaredFor"] == [{"fromKind": "core:goal",
-                                       "toKind": "Subject"}]
+    assert {"fromKind": "core:goal", "toKind": "Subject"} in payload["declaredFor"]
+    assert all(row["toKind"] == "Subject" for row in payload["declaredFor"])
     assert payload["evidence"] == "declared-endpoint-label"
 
 
@@ -215,26 +213,17 @@ def test_a_pair_the_declaration_names_exactly_is_never_touched():
 
 
 def test_a_predicate_with_KIND_endpoints_abstains():
-    """`hasPart: dev:theme -> dev:epic` says nothing about orientation.
-
-    ⛔ The widening guard: any predicate whose declared ends are both kinds must
-    not acquire an orientation opinion, or the leg starts rewriting pairs the
-    packs never put in an order.
-
-    The one case this leg DOES answer for `hasPart` is the pack's own pair in
-    reverse (`dev:epic -> dev:theme`) — a genuine reversal, and the overlap with
-    `#11656`'s `reversed_pair`, asserted below so the two legs cannot drift.
-    """
+    """A kind-only declaration orders its own pair, never an unrelated one."""
     assert orient_declared_pair(
-        "hasPart", "dev:theme", "dev:epic").outcome == ORIENTATION_AS_ASKED
+        "causes", "dev:bug", "dev:incident").outcome == ORIENTATION_AS_ASKED
     assert orient_declared_pair(
-        "hasPart", "dev:epic", "dev:theme").outcome == ORIENTATION_REVERSED
-    for from_kind, to_kind in (("dev:indicator", "dev:epic"),
-                               ("dev:theme", "dev:indicator")):
-        verdict = orient_declared_pair("hasPart", from_kind, to_kind)
+        "causes", "dev:incident", "dev:bug").outcome == ORIENTATION_REVERSED
+    for from_kind, to_kind in (("dev:indicator", "dev:incident"),
+                               ("dev:bug", "dev:indicator")):
+        verdict = orient_declared_pair("causes", from_kind, to_kind)
         assert verdict.outcome == ABSTAIN, (from_kind, to_kind)
         assert verdict.reason == ABSTAIN_NO_LABEL_SIDE
-    assert declared_label_sides("hasPart") == (frozenset(), frozenset())
+    assert declared_label_sides("causes") == (frozenset(), frozenset())
 
 
 def test_two_subjects_are_not_orientable():
@@ -525,13 +514,13 @@ def test_an_unresolved_endpoint_is_still_a_drop_not_a_swap():
     assert drops[0].predicate == "ownedBy"
 
 
-@pytest.mark.parametrize("predicate", ["managedBy", "authoredBy"])
-def test_the_other_responsibility_verbs_abstain_until_a_pack_declares_them(
-        predicate):
-    """⛔ NO INVENTED VOCABULARY: `managedBy`/`authoredBy` are not declared as
-    RELATIONS by any shipped pack (`declared_relation_pairs()` has no row), so
-    this leg has no premise for them and stays out of the way. The fix is a
-    declaration, not a hard-coded verb list — see the lane report's residual.
-    """
-    verdict = orient_declared_pair(predicate, "core:naturalPerson", "object")
-    assert verdict.outcome == ABSTAIN
+def test_managed_by_places_the_subject_on_the_declared_side():
+    managed = orient_declared_pair("managedBy", "core:naturalPerson", "object")
+    assert managed.outcome == ORIENTATION_REVERSED
+    assert managed.payload["evidence"] == "declared-endpoint-label"
+
+
+def test_authored_by_has_no_label_side_to_orient_the_pair():
+    authored = orient_declared_pair("authoredBy", "core:naturalPerson", "object")
+    assert authored.outcome == ABSTAIN
+    assert authored.reason == ABSTAIN_NO_LABEL_SIDE

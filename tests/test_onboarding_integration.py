@@ -128,14 +128,15 @@ class TestOnboardingJourney:
         assert "github_connected" in onboarding  # other fields preserved
 
     def test_e2e_onboarding_complete_accept_and_drop(self, client):
-        """#1997 (W1): accept-and-drop. This fixture's org is NODE-ABSENT
-        (sdk.team_create — node init is hosted-provision-only) → the legacy
-        jsonb writer is kept and a client PATCH onboarding_complete still
-        lands (grandfathered pre-backfill fallback). The node-present drop
-        branch is covered in the four test_onboarding_state_split_* modules."""
+        """#1997 (W1) + #2001/#16812: accept-and-drop on a node-present org.
+        `sdk._org_create` eagerly initializes the `OnboardingState` node on
+        `org_{tid}`, so a client PATCH `onboarding_complete=True` is accepted
+        (200) and dropped (wire stays False until server-gated completion).
+        The grandfathered node-absent fallback is covered in
+        `tests/test_onboarding_state_split_patch.py`."""
         r = client.patch("/v1/onboarding/state", json={"onboarding_complete": True})
         assert r.status_code == 200
-        assert r.json()["onboarding"]["onboarding_complete"] is True
+        assert r.json()["onboarding"]["onboarding_complete"] is False
 
     def test_e2e_github_not_connected_by_default(self, client):
         """E2E-3: GitHub status shows not-connected until OAuth."""

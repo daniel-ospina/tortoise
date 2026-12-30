@@ -723,3 +723,17 @@ def test_the_tolerant_predicate_matches_its_own_property_exhaustively():
                 assert _stored_is_raw_with_markers(
                     raw, stored, _BODY_REDACTION_MARKER) is reference(raw, stored), \
                     (raw, stored)
+
+
+def test_extraction_mode_keeps_every_store_only_lane():
+    from tortoise.session_confirm import extraction_mode
+
+    def detail(extractor):
+        return {"extraction": {"extractor": extractor}}
+
+    assert extraction_mode(detail(None)) == "no-provider"
+    assert extraction_mode(detail("none")) == "no-provider"
+    assert extraction_mode(detail("disabled")) == "extraction-disabled"
+    assert extraction_mode(detail("credit-paused")) == "credit-paused"
+    assert extraction_mode(detail("processing-paused")) == "processing-paused"
+    assert extraction_mode(detail("deferred")) == "deferred"

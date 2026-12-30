@@ -324,7 +324,8 @@ def _proofs(sdk, ids, visibility):
     affected = defaultdict(set)
     rows = _by_label(
         graph,
-        "MATCH (n)-[:supports|IMPL|NAND|dependsOn|aboutObject|aboutSubject]-(m) "
+        # "supports" is the semantics of IMPL, not a stored relationship type.
+        "MATCH (n)-[:IMPL|NAND|dependsOn|aboutObject|aboutSubject]-(m) "
         "WHERE coalesce(n.id,n.eventId,n.url) IN $ids "
         "RETURN DISTINCT coalesce(n.id,n.eventId,n.url), coalesce(m.id,m.eventId,m.url)",
         ids=list(ids),

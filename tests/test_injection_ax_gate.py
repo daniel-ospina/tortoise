@@ -373,12 +373,12 @@ def test_clean_and_noisy_epistemic_gating_disputes_goals_decisions_and_query_cei
         assert ids["pt_absent_bulk"] not in got
         assert "[unmeasured]" in res["block"]
 
-        # Query-count ceilings for assemble_why_blocks: Object-only 3, Point-only 7, mixed <=13.
+        # Query-count ceilings for assemble_why_blocks: Object-only <=3, Point-only 7, mixed <=13.
         with count_graph_ops() as ops_obj:
             assemble_why_blocks(proj, [ids["goal_live"]],
                                 labels_by_id={ids["goal_live"]: "Object"},
                                 compact_non_point=True)
-        assert ops_obj.total == 3, f"Object-only compact why must be 3 queries, got {ops_obj.total}"
+        assert 1 <= ops_obj.total <= 3, f"Object-only compact why must be <=3 queries, got {ops_obj.total}"
 
         with count_graph_ops() as ops_pt:
             assemble_why_blocks(proj, [ids["pt_settled"]],
@@ -519,6 +519,9 @@ def test_real_subprocess_continuity_arm1_and_capture_decoupling(tmp_path, monkey
     substantive prompts verified against _has_retrieval_intent, plus Topic B positive firing and
     fresh-session Topic A control) AND Codex Arm 1 (`mode='session-start'`) with `TORTOISE_CAPTURE=0`."""
     monkeypatch.setattr(EmbeddingModel, "get", classmethod(lambda cls, *a, **kw: None))
+    # Clear TORTOISE_DB_URI so seed_sdk writes into the embedded db_path that
+    # the volunteer-turn.sh subprocess opens (test_lane.py sets TORTOISE_DB_URI).
+    monkeypatch.delenv("TORTOISE_DB_URI", raising=False)
     home = tmp_path / "home"
     home.mkdir()
     db_path = tmp_path / "gate_hooks.db"

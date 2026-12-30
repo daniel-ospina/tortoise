@@ -553,6 +553,42 @@ def test_eval_track4_structural_contradiction_forms_and_clean_baseline(drift_env
         sdk.close()
 
 
+def test_signals_stay_with_the_requested_entity_and_visible_sources(drift_env):
+    """#17754: even a caller who sees both neighborhoods must get only one."""
+    from tortoise.projection_eviction import _graph_query
+
+    _, _, seed_sdk, _ = drift_env
+    with contextlib.closing(seed_sdk()) as sdk:
+        proj = sdk._get_proj()
+        fetch = canonical_drift.fetch_entity_signals
+        observed = "2025-01-01T00:00:00+00:00"
+        url = "https://signals.example.test/target"
+        _graph_query(
+            proj.g,
+            "CREATE (o:Object {id:'obj'})<-[:aboutObject]-(p:Point {id:'claim'}), "
+            "(p)-[:extractedFrom]->(:Source {id:'evidence', credibilityTier:'T1', sourceDate:$ts}), "
+            "(o)<-[:aboutObject]-(:Point {id:'private'}), "
+            "(o)<-[:aboutObject]-(:Point {id:'old', status:'retracted'}), "
+            "(:Event {id:'primary', eventId:'event'})<-[:aboutEvent]-(:Point {id:'other'}), "
+            "(:Source {id:'doc', url:$url})-[:mentions]->(:Point {id:'mentioned'})",
+            {"ts": observed, "url": url},
+        )
+
+        signals = {s["id"]: s for s in fetch(proj, "obj")}
+        assert set(signals) == {"claim", "private"}
+        assert signals["claim"]["credibility_tier"] == "T1"
+        assert signals["claim"]["observed_at"] == observed
+        assert [s["id"] for s in fetch(proj, "event")] == ["other"]
+        assert [s["id"] for s in fetch(proj, url)] == ["mentioned"]
+        assert fetch(proj, "missing") == []
+
+        visible = _StaticVisibility({"obj", "claim", "old", "other", "mentioned"})
+        [claim] = fetch(proj, "obj", visibility=visible)
+        assert claim["id"] == "claim"
+        assert claim["credibility_tier"] is None
+        assert claim["observed_at"] is None
+
+
 def test_eval_track4_provenance_source_clock_prevents_backfill_refresh(drift_env):
     """A late-backfilled Point/Event created after sync must be dated by its
     evidence clock (own or caller-visible provenance :Source.sourceDate), not

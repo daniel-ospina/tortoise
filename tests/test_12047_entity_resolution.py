@@ -135,6 +135,90 @@ class TestNormalizeEntityName:
         # fold spelling is an extra arm, filtered against the row's current fold).
         assert resolve_or_mint(g, "Object", "c++")[0] == "legacy-cpp"
 
+    @pytest.mark.parametrize("stored, declared", [("Hammer", "hammer"), ("C++", "c++")])
+    def test_alias_only_fold_match_preserves_idless_holder(self, sdk_factory, stored, declared):
+        sdk = sdk_factory()
+        g = sdk._get_proj().g
+        g.query(
+            "CREATE (:Object {name:$stored, aliases:[$declared], canonical_name:'other name'})",
+            params={"stored": stored, "declared": declared},
+        )
+
+        minted = sdk._create_object(declared, "other")["id"]
+        rows = g.query(
+            "MATCH (o:Object) WHERE o.name IN [$stored, $declared] "
+            "RETURN o.name, o.id, o.canonical_name ORDER BY o.name",
+            params={"stored": stored, "declared": declared},
+        ).result_set
+        assert rows == [[stored, None, "other name"], [declared, minted, declared]]
+
+    @pytest.mark.parametrize(
+        "stored, canonical, declared",
+        [
+            ("Hammer", None, "Hammer"),
+            ("hammer", None, "Hammer"),
+            ("Tool", "hammer", "Hammer"),
+            ("Tooling", "a hammer", "a-hammer"),
+            ("a-hammer", "a hammer", "a hammer"),
+            ("Tooling", "the hammer", "the-hammer"),
+        ],
+    )
+    def test_idless_name_adoption_requires_registration(
+        self, sdk_factory, stored, canonical, declared
+    ):
+        g = sdk_factory()._get_proj().g
+        g.query(
+            "CREATE (:Object {name:$stored, aliases:['hammer'], canonical_name:$canonical})",
+            params={"stored": stored, "canonical": canonical},
+        )
+        adopted, created = resolve_or_mint(g, "Object", declared)
+        assert created is True
+        assert g.query(
+            "MATCH (o:Object {name:$stored}) RETURN o.id", params={"stored": stored}
+        ).result_set == [[adopted]]
+
+    @pytest.mark.parametrize("aliases", [[], ["hammer"]])
+    @pytest.mark.parametrize(
+        "canonical, declared, adopted",
+        [
+            ("hammer", "hammer", True),
+            ("a hammer", "a-hammer", True),
+            ("the hammer", "the-hammer", True),
+            ("an hammer", "AN-HAMMER", True),
+            ("a hammer", "A.Hammer", True),
+            ("a hammer", "A/Hammer", True),
+            ("a hammer", "A—Hammer", True),
+            ("A-Hammer", "A-Hammer", True),
+            ("HAMMER", "hammer", False),
+            ("Hammer", "hammer", False),
+            ("the hammer", "hammer", False),
+            ("A-Hammer", "a hammer", False),
+            ("a-hammer", "a hammer", False),
+            ("the-hammer", "the hammer", False),
+        ],
+    )
+    def test_idless_canonical_lookup(self, sdk_factory, aliases, canonical, declared, adopted):
+        sdk = sdk_factory()
+        g = sdk._get_proj().g
+        g.query(
+            "CREATE (:Object {name:'Tooling', aliases:$aliases, canonical_name:$canonical})",
+            params={"aliases": aliases, "canonical": canonical},
+        )
+        entity_id = sdk._create_object(declared, "other", canonical_name="other name")["id"]
+        rows = g.query(
+            "MATCH (o:Object {id:$id}) RETURN o.name, o.canonical_name",
+            params={"id": entity_id},
+        ).result_set
+        assert rows == ([["Tooling", canonical]] if adopted else [[declared, "other name"]])
+
+    def test_alias_cannot_supply_a_missing_legacy_key_for_adoption(self, sdk_factory):
+        g = sdk_factory()._get_proj().g
+        g.query("CREATE (:Object {name:'C++', canonical_name:'c', aliases:['c++']})")
+        resolve_or_mint(g, "Object", "the the C++")
+        assert g.query(
+            "MATCH (o:Object {name:'C++'}) RETURN o.id, o.canonical_name"
+        ).result_set == [[None, "c"]]
+
     def test_an_idless_legacy_row_is_adopted_by_a_variant_of_its_current_fold(
             self, sdk_factory):
         """#17487: adopting a legacy id-less row must find it via the legacy arm.

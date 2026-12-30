@@ -621,6 +621,9 @@ SEAM_FILES_WITH_ALLOWED_LITERALS = {
         'host="example.invalid", port=6379',
     ],
     "tests/test_derived_names.py": [
+        # Source patterns for the bare-id refusal cases in test_15138_graph_topology.
+        r'from_uri\(f"docker://:pw@localhost:6379/\{bare\}"\)',
+        r'from_uri\(f"docker://:pw@localhost:6379/\{bare\}/"\)',
         # the from_uri census names test_projection's ValueError fixture
         # (a regex string, not a connection target)
         'from_uri\\(\\"localhost:6379',

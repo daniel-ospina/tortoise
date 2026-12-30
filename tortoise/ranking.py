@@ -329,7 +329,10 @@ DEFAULT_HALF_LIFE_DAYS = 30.0
 # unaffected: a larger ``d_gb`` only moves the requirement UP, never down.
 # A 2-row page is the worst PAGE because a page cannot hold fewer than the two
 # rows being ordered: it is a maximum, not the first term of a series.  Measured
-# on the bare 4-row E2E-1 fixture (dense leg live, re-measured 2026-10-18):
+# on the bare 4-row E2E-1 fixture (dense leg live, re-measured 2026-10-18 at the
+# pre-#16866 ``{"vector": 1.5}`` fusion weight; under #16866's ``{"vector": 10.0}``
+# default the mechanism is unchanged while the hash-seeded filler shifts the
+# fixture's limit=3/limit=10 numbers):
 # required total ``cb`` 1.4286 on a 2-row page (built from the fused rows — the
 # SDK's own ``limit=2`` read does not hold both twins), still 1.4286 at
 # ``limit=3`` (the twins occupy both ends of the span, so a third row buys

@@ -84,6 +84,7 @@ __all__ = [
     "UNKNOWN",
     "confirm_capture",
     "expected_turns",
+    "extraction_mode",
     "extraction_outcome_known",
     "raw_windowed_turns",
     "session_extracted",
@@ -264,6 +265,36 @@ def extraction_outcome_known(detail: Any) -> bool | None:
     return value if isinstance(value, bool) else None
 
 
+def extraction_mode(detail: Any) -> str:
+    """The receipt ``extraction_mode`` for a confirmed UNEXTRACTED capture.
+
+    Reads the lane the session recorded (``session_projection``'s extractor) so
+    a confirmed store-only lane keeps its own name; only the keyless lane (or a
+    legacy/absent extractor) is ``no-provider``.
+    """
+    from tortoise.sdk import (
+        _CAPTURE_EXTRACTION_DISABLED_MODE,
+        _CAPTURE_EXTRACTOR_LANE_PAUSED,
+        _CAPTURE_NO_PROVIDER_MODE,
+    )
+    from tortoise.session_projection import SESSION_DEFERRED_LANE
+
+    extractor = None
+    if isinstance(detail, dict):
+        block = detail.get("extraction")
+        if isinstance(block, dict):
+            extractor = block.get("extractor")
+    if extractor == "credit-paused":
+        return "credit-paused"
+    if extractor == "disabled":
+        return _CAPTURE_EXTRACTION_DISABLED_MODE
+    if extractor == _CAPTURE_EXTRACTOR_LANE_PAUSED:
+        return _CAPTURE_EXTRACTOR_LANE_PAUSED
+    if extractor == SESSION_DEFERRED_LANE:
+        return SESSION_DEFERRED_LANE
+    return _CAPTURE_NO_PROVIDER_MODE
+
+
 def _extraction_verdict(detail: Any) -> str:
     """FILED / PENDING / UNEXTRACTED for a detail whose turns we have proved.
 
@@ -418,6 +449,7 @@ def confirm_capture(
     read_timeout_s: float = DEFAULT_READ_TIMEOUT_S,
     sleep: Callable[[float], None] = time.sleep,
     headers: dict[str, str] | None = None,
+    on_match: Callable[[dict[str, Any]], None] | None = None,
 ) -> str:
     """Classify a refused-but-possibly-committed capture.
 
@@ -465,6 +497,8 @@ def confirm_capture(
         if detail is not None:
             have = turn_points(detail)
             if have == want:
+                if on_match is not None:
+                    on_match(detail)
                 return _extraction_verdict(detail)
             if have:
                 # #5394: the client's expectation is built from the client's
@@ -477,6 +511,8 @@ def confirm_capture(
                 if raw is None:
                     raw = raw_windowed_turns(session_id, rows)
                 if _turns_survive_redaction_skew(have, raw):
+                    if on_match is not None:
+                        on_match(detail)
                     return _extraction_verdict(detail)
                 # The server holds turns for this session but not these — a
                 # partial write, or a concurrent capture that grew / re-windowed

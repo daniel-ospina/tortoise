@@ -555,7 +555,7 @@ class TestProductionWiring:
 
         import tortoise.hosted_api as ha
 
-        for lane in (ha.get_current_org, ha._get_current_org_supabase):
+        for lane in (ha._get_current_org_registry, ha._get_current_org_supabase):
             src = inspect.getsource(lane)
             assert "request.state.org_id" in src, (
                 f"{lane.__name__} no longer publishes the resolved org to "

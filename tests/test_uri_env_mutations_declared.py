@@ -99,8 +99,10 @@ and the `empty-uri-default-ok:` marker.
 from __future__ import annotations
 
 import ast
+import io
 import re
 import sys
+import tokenize
 import warnings
 from pathlib import Path
 
@@ -134,6 +136,12 @@ def _scan_key(path: Path) -> str:
 # one declared regex. The regexes are site-CLASS patterns (robust to line
 # drift); the lane intent is documented per entry.
 DELIBERATE_URI_MUTATIONS: dict[str, list[str]] = {
+    # DELIBERATE_EMBEDDED_LANE (#17873): the continuity subprocess reads the
+    # same temporary embedded store that the test seeds.
+    "test_injection_ax_gate.py": [
+        r'^monkeypatch\.delenv\("TORTOISE_DB_URI", raising=False\)$',
+    ],
+
     # #15138: the census's open seam is driven through a FAKE projection
     # (`monkeypatch.setattr("tortoise.projection.FalkorProjection", _FakeProjection)`),
     # so the URI is NEVER dialled — it is the INPUT that selects `from_uri` over the
@@ -141,9 +149,11 @@ DELIBERATE_URI_MUTATIONS: dict[str, list[str]] = {
     # `via="path"`). DELIBERATE_URI intent: the fake IS the subject, so a real URI
     # would defeat the assertion rather than exercise anything; `monkeypatch`-scoped,
     # so no lane state leaks.
+    # Doctor also clears the ambient URI so its offline bare-graph check
+    # exercises the explicit --db input and fails if it attempts a probe.
     "test_15138_graph_topology.py": [
         r'monkeypatch\.setenv\(\s*"TORTOISE_DB_URI",\s*"redis://localhost:6379/0"',
-        r'monkeypatch\.delenv\(\s*"TORTOISE_DB_URI"',
+        r'^monkeypatch\.delenv\("TORTOISE_DB_URI", raising=False\)$',
     ],
 
     # #14919: the two TestClient FIXTURES force the embedded lane — the delenv IS the
@@ -382,12 +392,7 @@ DELIBERATE_URI_MUTATIONS: dict[str, list[str]] = {
     "test_10015_organisation_account.py": [
         # Pinned to the literal those sites spell (`raising=False` at `:49` and at
         # `:257`) rather than to a bare `delenv("TORTOISE_DB_URI"` arm, so a FUTURE
-        # BARE `delenv` in the same file is not authorized. ⛔ Do not claim more than
-        # that: this row does NOT inherit the "a future site is a DIFFERENT site and
-        # must be triaged" guarantee the `test_candidate_recall_11901.py` row BELOW
-        # gets. That row earns it from a line LAYOUT — its setenv arm requires the
-        # line-wrapped `…"TORTOISE_DB_URI",` at end of line, so the one-line form is
-        # a different site. A `delenv` has no such distinguishing tail to pin here:
+        # bare delenv in this file is not authorized.
         # `raising=False` is the DOMINANT spelling across `tests/` — an order of
         # magnitude more common than the key-only form — so a future site repeating
         # this exact literal is SILENCED by this arm and must be triaged BY HAND. No
@@ -485,13 +490,12 @@ DELIBERATE_URI_MUTATIONS: dict[str, list[str]] = {
     #   :1132 a behavioural `main()` test (DELIBERATE_URI): same scheme gate, with
     #         port `:1` deliberately dead and every query routed to `_Sdk` (the
     #         site's own comment says so).
-    # The setenv arm is bound to the line-wrapped form (`…"TORTOISE_DB_URI",`
-    # at end of line) on purpose, and it covers both setenv sites: a future
-    # one-line setenv in this file is a DIFFERENT site and must be triaged, not
-    # authorized by this entry.
+    # Match only the two reviewed continuation values.
     "test_candidate_recall_11901.py": [
         r'monkeypatch\.delenv\(\s*"TORTOISE_DB_URI"',
-        r'monkeypatch\.setenv\(\s*"TORTOISE_DB_URI",\s*$'],
+        r'^monkeypatch\.setenv\(\s*"TORTOISE_DB_URI",\s*\n\s*'
+        r'"docker://(?::falkordb@localhost:6379/recall_unit|:@127\.0\.0\.1:1/tortoise_test_matrix)"\)$',
+    ],
     # #12523/#12588: the published-artifact canary sets an AMBIENT `TORTOISE_DB_URI`
     # (and DB_PATH/FALKORDB_HOST) to prove the install-and-run child STRIPS it — the
     # mutation IS the point (DELIBERATE_URI): without a value in the parent env there
@@ -595,8 +599,11 @@ DELIBERATE_URI_MUTATIONS: dict[str, list[str]] = {
     # teardown (no lane leak).
     "test_10180_promote_default_graph.py": [
         r'monkeypatch\.delenv\(\s*"TORTOISE_DB_URI"'],
-    "test_audit.py": [r'monkeypatch\.delenv\(\s*"TORTOISE_DB_URI"',
-                       r'monkeypatch\.setenv\(\s*$'],
+    # The audit CLI error path supplies an unreachable URI to check redaction.
+    "test_audit.py": [
+        r'monkeypatch\.delenv\(\s*"TORTOISE_DB_URI"',
+        r'^monkeypatch\.setenv\(\s*"TORTOISE_DB_URI",\s*f"docker://:\{secret\}@127\.0\.0\.1:1/tortoise"\)$',
+    ],
     "test_billing.py": [r'monkeypatch\.delenv\(\s*"TORTOISE_DB_URI"'],
     # #7983: the read ledger's default path is keyed by the STORE TARGET (URI +
     # graph name), so this test drives two different URIs and the unset case to
@@ -616,20 +623,16 @@ DELIBERATE_URI_MUTATIONS: dict[str, list[str]] = {
     "test_github_index_lifecycle.py": [r'monkeypatch\.delenv\("TORTOISE_DB_URI"',
                                         r'monkeypatch\.setenv\("TORTOISE_DB_URI",\s*"docker:'],
     "test_commit_schema.py": [r'monkeypatch\.delenv\(\s*"TORTOISE_DB_URI"'],
-    "test_embedded_concurrency.py": [r'monkeypatch\.delenv\(\s*"TORTOISE_DB_URI"',
-                                      r"os\.environ\.pop\(\s*['\"]TORTOISE_DB_URI['\"]"],
     "test_ep_directed_nand.py": [r'monkeypatch\.delenv\(\s*"TORTOISE_DB_URI"'],  # MCP-tool + SDK shared-store contract (PR #1684)
     "test_ep_mitigation.py": [r'os\.environ\[\s*["\']TORTOISE_DB_URI["\']\]\s*=',
                                r'os\.environ\.pop\(\s*["\']TORTOISE_DB_URI["\']',
                                r'monkeypatch\.setenv\(\s*"TORTOISE_DB_URI"'],  # #2315: docker-lane EP mitigation tests force the URI (the setenv IS the point — live-EP delta + schema-reject assertions against the real server)
     "test_extractor_reliability.py": [r'monkeypatch\.delenv\(\s*"TORTOISE_DB_URI"'],
-    "test_hard_reject.py": [r'monkeypatch\.delenv\(\s*"TORTOISE_DB_URI"'],
-    "test_hosted_api.py": [r'monkeypatch\.delenv\(\s*"TORTOISE_DB_URI"',  # #1686: register/provision journal tests force the embedded lane (the delenv IS the point)
-                             r'monkeypatch\.setenv\(\s*$',  # #2251: URI-mode namespace-derivation envelope tests force the docker branch of _make_sdk/_registry_anchor with a RECORD-ONLY __init__ spy (the setenv IS the point — the (db_path=None, namespace=...) construction contract is pinned without touching a server)
-                             r'monkeypatch\.setenv\(\s*"TORTOISE_DB_URI",\s*$',  # #4661: the registry-probe connection-reuse tests force the URI branch, where the URI string IS the cache key (and `_make_sdk` is faked, so no server is contacted) — DELIBERATE_URI
-                             r'monkeypatch\.setenv\(\s*"TORTOISE_DB_URI",\s*\S'],  # #10962: the SAME registry-probe tests written with the value INLINE (`setenv("TORTOISE_DB_URI", uri_a)`). Declared by SHAPE-of-call, not by line wrapping: the #4661 arm above requires the value on the next line, so four single-line sites red-ed `test_uri_env_mutations_declared` on the required `test (g)` shard while the code was correct — a suppression keyed on source LAYOUT rather than on (file, mutation form), which is exactly the anti-pattern the tooling literature names (layout belongs to the formatter; the guard should triage by file + rule). The intent is byte-identical to #4661's: the URI string IS the cache key, `_make_sdk` is faked so no server is contacted, and every site takes the fixture-param `monkeypatch`, which pytest auto-undoes at teardown — no lane leak. `\s*\S` matches an inline value and nothing else: the next-line form is already the arm above, and no other inline-value `TORTOISE_DB_URI` setenv exists in this file (all 20 other sites are multi-line or `delenv`).
-    "test_index_cli.py": [r'os\.environ\.pop\(\s*["\']TORTOISE_DB_URI["\']'],  # embedded-file-contract module fixture (PR #1684)
-    "test_index_restore.py": [r'os\.environ\.pop\(\s*["\']TORTOISE_DB_URI["\']'],  # embedded-file-contract module fixture (PR #1684)
+    # The registry probes use the URI as a cache key, inline or wrapped.
+    "test_hosted_api.py": [
+        r'monkeypatch\.delenv\(\s*"TORTOISE_DB_URI"',
+        r'monkeypatch\.setenv\(\s*"TORTOISE_DB_URI",\s*\S',
+    ],
     "test_issue_4010_sessions_unlimited.py": [r'monkeypatch\.delenv\(\s*"TORTOISE_DB_URI"'],  # #4010: resolver/clearing unit tests force the embedded lane (db_path-pinned store; the delenv IS the point — no lane leak, monkeypatch auto-undo)
     "test_mcp_client.py": [r'monkeypatch\.setenv\(\s*"TORTOISE_DB_URI",\s*""'],
     # #10605: the bridge's real-daemon interop test forces the EMBEDDED lane for
@@ -637,8 +640,7 @@ DELIBERATE_URI_MUTATIONS: dict[str, list[str]] = {
     # must not retry-connect to a test container that is not running.
     "test_mcp_bridge.py": [r'monkeypatch\.setenv\(\s*"TORTOISE_DB_URI",\s*""'],
     "test_mcp_http.py": [r'monkeypatch\.delenv\(\s*"TORTOISE_DB_URI"'],
-    "test_mcp_server_auth_modes.py": [r'monkeypatch\.delenv\(\s*"TORTOISE_DB_URI"',
-                                          r'monkeypatch\.setenv\(\s*"TORTOISE_DB_URI"'],  # C2 #2111: tenant-mode MCP tests force the registry/embedded lane (delenv IS the point) + #2657 ask-exposure: per-test fresh-URI live probe (setenv IS the test input)
+    "test_mcp_server_auth_modes.py": [r'monkeypatch\.delenv\(\s*"TORTOISE_DB_URI"'],
     # #4488: the embed-metering tests force the EMBEDDED registry lane (the
     # delenv IS the point — the local ``reg_org`` fixture pins TORTOISE_DB_PATH
     # and drives the real writer+reader in ONE store, because ``metering._reg_sdk``
@@ -853,7 +855,6 @@ DELIBERATE_URI_MUTATIONS: dict[str, list[str]] = {
     "test_ingest.py": [r'os\.environ(?:\["TORTOISE_DB_URI"\]\s*=|\.pop\(\s*["\']TORTOISE_DB_URI["\']|del\s+os\.environ\[["\']TORTOISE_DB_URI["\']\])'],
     "test_integration_search.py": [r'os\.environ(?:\["TORTOISE_DB_URI"\]\s*=|\.pop\(\s*["\']TORTOISE_DB_URI["\']|del\s+os\.environ\[["\']TORTOISE_DB_URI["\']\])'],
     "test_search_engine.py": [r'os\.environ(?:\["TORTOISE_DB_URI"\]\s*=|\.pop\(\s*["\']TORTOISE_DB_URI["\']|del\s+os\.environ\[["\']TORTOISE_DB_URI["\']\])'],
-    "test_session_capture_e2e.py": [r'os\.environ(?:\["TORTOISE_DB_URI"\]\s*=|\.pop\(\s*["\']TORTOISE_DB_URI["\']|del\s+os\.environ\[["\']TORTOISE_DB_URI["\']\])'],
     # #9061: keyed by tests/-relative path — this module lives in tests/e2e/,
     # and a bare-name key matched it only because a lookup fallback stripped
     # the directory, which authorizes ANY same-named file in any directory (the
@@ -921,22 +922,17 @@ DELIBERATE_URI_MUTATIONS: dict[str, list[str]] = {
     # #3039: the ACL admin-client decode pin forces a docker:// URI so
     # `_admin_client` takes the redis path; redis.Redis is stubbed, never
     # connects. The setenv IS the test input (deliberate docker lane).
-    "test_from_uri_userinfo.py": [r'monkeypatch\.setenv\(\s*"TORTOISE_DB_URI"',
-                                     # :950 and :1012 write `monkeypatch.setenv(` and put the
-                                     # URI literal on the FOLLOWING line, so the site's own line
-                                     # matches only the trailing branch - the same multi-line
-                                     # shape and the same remedy as test_backup.py above.
-                                     r'monkeypatch\.setenv\(\s*$'],
-    "test_namespace_uri_mode.py": [r'os\.environ(?:\["TORTOISE_DB_URI"\]\s*=|\.pop\(\s*["\']TORTOISE_DB_URI["\']|del\s+os\.environ\[["\']TORTOISE_DB_URI["\']\])',
-                                     r'monkeypatch\.setenv\(\s*"TORTOISE_DB_URI"',
-                                     r'monkeypatch\.setenv\(\s*$'],
+    "test_from_uri_userinfo.py": [r'monkeypatch\.setenv\(\s*"TORTOISE_DB_URI"'],
+    "test_namespace_uri_mode.py": [
+        r'os\.environ(?:\["TORTOISE_DB_URI"\]\s*=|\.pop\(\s*["\']TORTOISE_DB_URI["\']|del\s+os\.environ\[["\']TORTOISE_DB_URI["\']\])',
+        r'monkeypatch\.setenv\(\s*"TORTOISE_DB_URI"',
+    ],
     # #7357: the ACL admin client only builds a client when a URI is present, so
     # this test FORCES a docker:// URI to reach `_admin_client()`, then replaces
     # `redis.Redis` with a dead stub — nothing connects and no server is touched.
     # The setenv IS the test input (deliberate docker lane), and the
     # fixture-param monkeypatch auto-restores at teardown (no lane leak).
-    "test_7357_transport_legibility.py": [r'monkeypatch\.setenv\(\s*"TORTOISE_DB_URI"',
-                                          r'monkeypatch\.setenv\(\s*$'],
+    "test_7357_transport_legibility.py": [r'monkeypatch\.setenv\(\s*"TORTOISE_DB_URI"'],
     "test_session_index_health.py": [r'monkeypatch\.setenv\(\s*"TORTOISE_DB_URI"'],
     "test_tortoise_client.py": [r'os\.environ(?:\["TORTOISE_DB_URI"\]\s*=|\.pop\(\s*["\']TORTOISE_DB_URI["\']|del\s+os\.environ\[["\']TORTOISE_DB_URI["\']\])'],
     "test_2206_confidence_surfaces.py": [r'os\.environ(?:\["TORTOISE_DB_URI"\]\s*=|\.pop\(\s*["\']TORTOISE_DB_URI["\']|del\s+os\.environ\[["\']TORTOISE_DB_URI["\']\])'],  # #2206: module-level live-FalkorDB probe + per-test isolated-graph fixture (set/restore, never leaves a mutation)
@@ -980,10 +976,6 @@ DELIBERATE_URI_MUTATIONS: dict[str, list[str]] = {
     "test_pipeline_cli.py": [r'monkeypatch\.(?:delenv|setenv)\(\s*"TORTOISE_DB_URI"'],
     "test_run_protocol.py": [r'monkeypatch\.(?:delenv|setenv)\(\s*"TORTOISE_DB_URI"'],
     "test_search_engine_gaps.py": [r'monkeypatch\.(?:delenv|setenv)\(\s*"TORTOISE_DB_URI"'],
-    # ── test_config: config-resolution unit surface (carve-out stem at Task
-    #    5; declared so the guard stays green in the interim) ────────────────
-    "test_config.py": [r'monkeypatch\.(?:delenv|setenv)\(\s*"TORTOISE_DB_URI"',
-                       r'os\.environ(?:\["TORTOISE_DB_URI"\]\s*=|\.pop\(\s*["\']TORTOISE_DB_URI["\']|del\s+os\.environ\[["\']TORTOISE_DB_URI["\']\])'],
     # ── Task 4 tripwire surface: the probe-flips unit test forces the
     #    docker lane via monkeypatch (DELIBERATE_URI — the env control IS
     #    the test input); the subprocess session tests pass env through
@@ -1005,11 +997,8 @@ DELIBERATE_URI_MUTATIONS: dict[str, list[str]] = {
     # DELIBERATE_EMBEDDED_LANE — dropping the env control to exercise the
     # embedded-mode `"skipped:"` path IS the point of that test. The single
     # file-level entry cannot express both labels; recorded here so the
-    # intent table is not read as claiming they are the same case. The
-    # trailing `setenv\(\s*$` branch covers the multi-line call at :209
-    # where the URI literal sits on the following line.
-    "test_backup.py": [r'monkeypatch\.(?:delenv|setenv)\(\s*"TORTOISE_DB_URI"',
-                       r'monkeypatch\.setenv\(\s*$'],
+    # intent table is not read as claiming they are the same case.
+    "test_backup.py": [r'monkeypatch\.(?:delenv|setenv)\(\s*"TORTOISE_DB_URI"'],
     # #7767: the restore-rollback suite forces the EMBEDDED lane for the same
     # reason #2944's wipe guard does — the behaviour under test is FILESYSTEM
     # rollback (the destination journal, DB and AOF dirs are renamed aside and
@@ -1103,13 +1092,7 @@ DELIBERATE_URI_MUTATIONS: dict[str, list[str]] = {
     # Three sites, one intent. DELIBERATE_URI.
     "test_11070_source_prose_repair.py": [
         r'monkeypatch\.setenv\(\s*"TORTOISE_DB_URI",\s*"docker://:x@127\.0\.0\.1:1/none"\)'],
-    "test_server_hygiene_gate.py": [r'monkeypatch\.setenv\(\s*"TORTOISE_DB_URI"',
-                                     # the URI literal sits on the FOLLOWING line at
-                                     # :251 (`setenv(` then the string), so the site's
-                                     # own line matches only the trailing branch — the
-                                     # same multi-line shape and the same remedy as
-                                     # `test_backup.py` above.
-                                     r'monkeypatch\.setenv\(\s*$'],
+    "test_server_hygiene_gate.py": [r'monkeypatch\.setenv\(\s*"TORTOISE_DB_URI"'],
     # #3815: the mitigation-weight-move suite runs a module-level live-FalkorDB
     # probe (set + try/finally restore at import) PLUS an autouse per-test
     # isolated-graph fixture whose monkeypatch.setenv IS the test input — the
@@ -1174,8 +1157,12 @@ DELIBERATE_URI_MUTATIONS: dict[str, list[str]] = {
     # `_FakeProj`, whose `db` only RECORDS calls, so no server is contacted; the
     # function-scoped `monkeypatch` restores the URI at teardown, so no lane can
     # leak into a later module. DELIBERATE_URI.
-    "test_projection.py": [r'monkeypatch\.setenv\(\s*"TORTOISE_DB_URI"',
-                           r'monkeypatch\.delenv\(\s*"TORTOISE_DB_URI"'],
+    "test_projection.py": [
+        r'monkeypatch\.setenv\(\s*"TORTOISE_DB_URI",\s*_live_utils\.docker_uri\('
+        r'"(?:tortoise_test_matrix|test_proj125_ab12cd34|test_proj125_cafebabe)"\)\)$',
+        r'monkeypatch\.setenv\("TORTOISE_DB_URI", "docker://\[::1/x"\)$',
+        r'monkeypatch\.delenv\(\s*"TORTOISE_DB_URI"',
+    ],
     # #8939/#8870: the lane-gate unit pins for the version-anchor live file. The
     # setenv is DELIBERATE_URI — a CONFIGURED docker URI is the test input, and
     # the assertion is that `_live_uri()` uses it AS-IS instead of probing a
@@ -1189,7 +1176,6 @@ DELIBERATE_URI_MUTATIONS: dict[str, list[str]] = {
     # MIXED INTENT: DELIBERATE_URI + DELIBERATE_EMBEDDED_LANE.
     "test_8870_version_anchor_write_order.py": [
         r'monkeypatch\.setenv\(\s*"TORTOISE_DB_URI"',
-        r'monkeypatch\.setenv\(\s*$',
         r'monkeypatch\.delenv\(\s*"TORTOISE_DB_URI"'],
     # ── #9061: sites the census did not previously scan at all. Keys are
     #    `tests/`-relative because these live in a subdirectory, so they can
@@ -1250,46 +1236,11 @@ DELIBERATE_URI_MUTATIONS: dict[str, list[str]] = {
     # `main()` writes the var. Function-scoped `monkeypatch` — auto-undone at
     # teardown, so no lane leaks into a later module.
     #
-    # The regex pins the CONTINUATION shape (`, <newline>`), which catches only
-    # what the census CAN catch: a same-line value, `setenv("TORTOISE_DB_URI",
-    # <uri>)`, no longer matches and reds. The honest LIMIT: `_is_declared`
-    # matches per PHYSICAL LINE, so a value split onto the next line
-    # (`monkeypatch.setenv("TORTOISE_DB_URI",` + a newline + `"docker://…")`) is
-    # still excused by this entry — the continuation line is not inspected. The
-    # narrow shape is a real improvement, not a bound.
-    # #9219 — the #9197 site (`b9d99c5e5`), declared late: it redded the required
-    # `test (e)` / `python-ci-gate` on `main` while the suite itself passed.
-    # SITE CLASS: RESTORATION RECORD, not a lane switch (the #2500 shape one entry
-    # up). `_run_indexer` (:451) records the CURRENT `TORTOISE_DB_URI` before
-    # calling `session_indexer.main()`, because `main()` writes its `--db` value
-    # straight into `os.environ` (:691, :714) — the fixture-param monkeypatch
-    # would then have nothing of its own to restore, and every later module would
-    # inherit a dead endpoint (the sdk_factory lane flip). So the recorded value
-    # is the AMBIENT one and this site forces NO lane; it is declared rather than
-    # exempted because the census counts every mutation line, and a mutation it
-    # cannot see is one nothing audits.
-    # LANE INTENT: DELIBERATE_URI — the mutation this record guards is `main()`'s
-    # write of the deliberately-UNREACHABLE docker probe
-    # `docker://:x@localhost:1/g` (the docstring's "deliberately-unreachable URI
-    # probes" class). Nothing connects to it: `indexer_sdk` (:427) replaces
-    # `TortoiseSDK` with a journal-backed fake and pre-builds the projection
-    # before `main()` writes the var. Function-scoped `monkeypatch` — auto-undone
-    # at teardown, so no lane leaks into a later module.
-    #
-    # ⛔ ONE ROW ONLY — this module had a FIRST, broad row
-    # (`[r'monkeypatch\.setenv\(\s*"TORTOISE_DB_URI"']`) further up the dict.
-    # Python's last-wins dict semantics made that broad row DEAD (it never applied),
-    # so removing it changes no exemption, while MERGING the two would silently
-    # re-widen the shape the entry below deliberately narrows. ⛔ `ruff`'s `F601`
-    # flagged the SURVIVING (narrow) row, not this dead one — see the `#9219` note
-    # further up this dict, which states it: following "which one did ruff flag"
-    # finds the row that WON, never the loser. ⛔ No line OFFSET is stated here on
-    # purpose: an offset rots on the next insertion above it (this one was "130
-    # lines up" and the block it meant sat 156 lines up), which is the same
-    # stale-figure defect class the `#12265` scan exists to close.
-    # Same behaviour, one row, no reading that says otherwise.
+    # Only the current endpoint may be recorded for restoration.
     "test_9079_event_writers_journal.py": [
-        r'monkeypatch\.setenv\(\s*"TORTOISE_DB_URI",\s*$'],
+        r'^monkeypatch\.setenv\("TORTOISE_DB_URI",\s*\n\s*'
+        r'__import__\("os"\)\.environ\.get\("TORTOISE_DB_URI", ""\)\)$',
+    ],
     # #13826: the write-gate file drives `tortoise.session_indexer.main()`, which
     # assigns `os.environ["TORTOISE_DB_URI"]` DIRECTLY — not through `monkeypatch`
     # — and `monkeypatch.undo()` restores only a key IT changed. So the site
@@ -1490,11 +1441,8 @@ DELIBERATE_URI_MUTATIONS: dict[str, list[str]] = {
     # auto-undone at teardown. The delenv arm is key-only, so read what it
     # AUTHORIZES: any `delenv("TORTOISE_DB_URI"…)` whose KEY is on the same
     # physical line — including one whose `raising=` kwarg wraps. A merely
-    # line-wrapped KEY is still censused (the census runs `_MUTATION_RE` over the
-    # whole source and `\s*` crosses newlines) and REDS at the
-    # `monkeypatch.delenv(` line, which no declaration can match. What escapes the
-    # census is a NON-WHITESPACE separator before the key (a comment, verified
-    # no-match) or an indirect call — a census limit, not this row's.
+    # line-wrapped key or intervening comment is still discovered by the AST,
+    # but does not match this same-line declaration.
     "test_rerank_calibration_12297.py": [
         r'monkeypatch\.setenv\(\s*"TORTOISE_DB_URI",\s*"docker://:@127\.0\.0\.1:1/',
         r'monkeypatch\.delenv\(\s*"TORTOISE_DB_URI"'],
@@ -2039,33 +1987,44 @@ DELIBERATE_URI_MUTATIONS: dict[str, list[str]] = {
         r'monkeypatch\.delenv\(\s*"TORTOISE_DB_URI"',
         r'monkeypatch\.setenv\(\s*"TORTOISE_DB_URI",\s*"bolt://user:pw@host:6379"\)',
     ],
-    # #17645 (main-red triage while the guard is touched here):
-    # `test_15138_graph_topology.py:1496` forces the embedded lane so the doctor
-    # probe cannot dial an ambient URI (DELIBERATE_EMBEDDED_LANE, monkeypatch-scoped).
-    # `test_17200_structural_tests_relationship.py:505` forces embedded for a
-    # tmp_path store (DELIBERATE_EMBEDDED_LANE, monkeypatch-scoped).
-    # `test_17317_asymmetric_enforcement.py` (331, 1331, 1742) forces embedded for
-    # tmp_path registry DBs (DELIBERATE_EMBEDDED_LANE, monkeypatch-scoped).
-    # `test_17486_messy_files_and_transcripts.py:363` forces embedded for the
-    # TestClient fixture's tmp store (DELIBERATE_EMBEDDED_LANE, monkeypatch-scoped).
-    # `test_17570_update_knowledge_projection_sync.py` (1325, 1329) sets URI
-    # values to compare mutation-clock scope canonicalization (DELIBERATE_URI).
-    # `test_extractor_v4_s4_stage_claims.py:101` forces embedded for the in-memory
-    # extractor fixture (DELIBERATE_EMBEDDED_LANE, monkeypatch-scoped).
+    # DELIBERATE_EMBEDDED_LANE: keep the cache-denial graph and its journal
+    # together in tmp_path while validating mixed batch writes.
     "test_17200_structural_tests_relationship.py": [
-        r'monkeypatch\.delenv\(\s*"TORTOISE_DB_URI"',
+        r'^monkeypatch\.delenv\("TORTOISE_DB_URI", raising=False\)$',
     ],
+    # DELIBERATE_EMBEDDED_LANE: The MCP client and both REST and MCP key checks must see
+    # the default graph in their own temporary registries.
     "test_17317_asymmetric_enforcement.py": [
-        r'monkeypatch\.delenv\(\s*"TORTOISE_DB_URI"',
+        r'^monkeypatch\.delenv\("TORTOISE_DB_URI", raising=False\)$',
     ],
+    # DELIBERATE_EMBEDDED_LANE: The upload TestClient pairs a fake control plane with a
+    # temporary upload.db.
     "test_17486_messy_files_and_transcripts.py": [
-        r'monkeypatch\.delenv\(\s*"TORTOISE_DB_URI"',
+        r'^monkeypatch\.delenv\("TORTOISE_DB_URI", raising=False\)$',
     ],
+    # DELIBERATE_URI: Compare the mutation clock for a URI path and an explicit graph name
+    # with different host casing.
     "test_17570_update_knowledge_projection_sync.py": [
-        r'monkeypatch\.setenv\(\s*$',
+        r'^monkeypatch\.setenv\(\s*"TORTOISE_DB_URI", "redis://:pw@Example\.COM:6379/tenant_a"\)$',
+        r'^monkeypatch\.setenv\(\s*"TORTOISE_DB_URI", "redis://:pw@example\.com:6379"\)$',
     ],
+    # DELIBERATE_EMBEDDED_LANE: The source-quote check clears both remote endpoints while
+    # running the mock extractor locally.
     "test_extractor_v4_s4_stage_claims.py": [
-        r'monkeypatch\.delenv\(\s*"TORTOISE_DB_URI"',
+        r'^monkeypatch\.delenv\("TORTOISE_DB_URI", raising=False\)$',
+    ],
+    # DELIBERATE_EMBEDDED_LANE: `_provision_tenant` binds the SDK to a throwaway
+    # record store (`TORTOISE_RECORD_DSN`) and therefore clears the graph URI, so
+    # the decision-exploration assertions read the tenant's record rows instead of
+    # an ambient FalkorDB graph. The delenv IS the lane switch; `monkeypatch`-scoped,
+    # so no lane state leaks.
+    "test_17795_decision_connections.py": [
+        r'^monkeypatch\.delenv\("TORTOISE_DB_URI", raising=False\)$',
+    ],
+    # DELIBERATE_EMBEDDED_LANE: the seed SDK and continuity hook subprocess
+    # must share the same temporary database file. monkeypatch restores the URI.
+    "test_injection_ax_gate.py": [
+        r'^monkeypatch\.delenv\("TORTOISE_DB_URI", raising=False\)$',
     ],
 }
 
@@ -2091,32 +2050,8 @@ _EXEMPT_FROM_ENV_MUTATION_GUARD = frozenset() | {
     "test_markers.py",
 }
 
-#: ⛔ `_MUTATION_RE` is applied to WHOLE MODULE SOURCE (`finditer` over `src`
-#: in `_uri_mutation_sites`), never to one stripped line — so a `$` in an arm
-#: anchors to end-of-string, not end-of-line, unless the pattern also carries
-#: `re.MULTILINE` … and MULTILINE here is the *worse* of the two errors:
-#: `monkeypatch\.setenv\(\s*$` has no URI specificity at all, so it matches
-#: ANY line-wrapped `setenv(` call. #12561 measured both directions on the
-#: 1356-module scanned population: as written that arm matched **0** sites
-#: (inert, while reading as the arm that catches a wrapped `setenv(`), and
-#: with MULTILINE it matched **21** — the 11 URI sites were already censused
-#: by the arm above at the same offset (`\s*` crosses newlines), and the
-#: other 10 set `TORTOISE_BACKUP_KEY`/`BILLING_SUCCESS_URL`/`SUPABASE_URL`/
-#: `TORTOISE_IMPORT_RECEIPT_DIR`. Those 10 are false URI mutations: NINE of
-#: them would go undeclared and red (23 → 32 measured), and the tenth
-#: (`test_hosted_api.py:6165`) is already covered — that file's declaration
-#: arm `monkeypatch\.setenv\(\s*$` matches the census line
-#: `monkeypatch.setenv(`, because DECLARATIONS are matched per stripped line
-#: where `$` correctly means end-of-line. So the repair does not merely
-#: over-report: it silently censuses a non-URI `setenv(` as a URI mutation,
-#: which is the #11083 hazard (a declaration authorizing more than it names)
-#: in its silent form, with no red to surface it.
-#: The arm is therefore DELETED, not repaired: its intended coverage is the
-#: arm above. `test_the_census_regex_carries_no_end_of_input_anchor` and
-#: `test_declaration_regex_census_surface` pin both halves.
+# Direct environment mutations. Fixture calls are matched by syntax below.
 _MUTATION_RE = re.compile(
-    r'monkeypatch\.delenv\(\s*"TORTOISE_DB_URI"'
-    r'|monkeypatch\.setenv\(\s*"TORTOISE_DB_URI"'
     # `=(?!=)` — an ASSIGNMENT, never the comparison `==`. Without the
     # lookahead this arm censused reads as mutations: a test that pins the
     # value it just set (`assert os.environ["TORTOISE_DB_URI"] == "…"`)
@@ -2126,7 +2061,7 @@ _MUTATION_RE = re.compile(
     # both: the new H10 restore assertion (red-ed `test (g)`) and
     # `test_4503`'s declaration arm, which matched nothing but its read.
     # The restoration guard's RAW regex already spells it this way.
-    r'|os\.environ\["TORTOISE_DB_URI"\]\s*=(?!=)'
+    r'os\.environ\["TORTOISE_DB_URI"\]\s*=(?!=)'
     r'|os\.environ\.pop\(\s*["\']TORTOISE_DB_URI["\']'
     # `setdefault` (#13177): a WRITE whenever the key is absent, which is
     # exactly the property the ambient-lane hazards key on — a test that
@@ -2151,7 +2086,7 @@ _MUTATION_RE = re.compile(
     # save/restore PAIR for every `setdefault` changes what that guard
     # DEMANDS rather than narrowing a census (#13190).
     r'|os\.environ\.setdefault\(\s*["\']TORTOISE_DB_URI["\']'
-    r'|del\s+os\.environ\[["\']TORTOISE_DB_URI["\']]'
+    r'|del\s+_?os\.environ\[["\']TORTOISE_DB_URI["\']]'
 )
 
 # ── Restoration guard (#2084) ─────────────────────────────────────────────
@@ -2200,11 +2135,20 @@ def _exempt_stems() -> frozenset[str]:
     test_markers/test_derived_names and conftest's TORTOISE_TEST_NO_REDIRECT
     export). Normalized to stems so the DOCUMENTED carve-out exemption
     actually fires (#2084 exemption decision — see the module docstring)."""
-    from tests._embedded import TEST_NO_REDIRECT_STEMS
+    # The required test-isolation job has only Python's standard library.
+    # Read the same literal without importing pytest and the SDK. Unpacking
+    # requires exactly one definition, so a missing registry fails the job.
+    tree = ast.parse((_TESTS_ROOT / "_embedded.py").read_text(encoding="utf-8"))
+    (registry,) = [
+        node.value
+        for node in tree.body
+        if isinstance(node, ast.AnnAssign)
+        and isinstance(node.target, ast.Name)
+        and node.target.id == "TEST_NO_REDIRECT_STEMS"
+    ]
     return frozenset(
-        name[:-3] if name.endswith(".py") else name
-        for name in _EXEMPT_FROM_ENV_MUTATION_GUARD) | frozenset(
-            TEST_NO_REDIRECT_STEMS)
+        name.removesuffix(".py") for name in _EXEMPT_FROM_ENV_MUTATION_GUARD
+    ) | frozenset(ast.literal_eval(registry))
 
 
 def _exempt_paths() -> frozenset[Path]:
@@ -2275,17 +2219,148 @@ def _scanned_modules():
         yield _scan_key(f), f.read_text(encoding="utf-8")
 
 
+def _literal_string(node: ast.expr) -> str | None:
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return node.value
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+        parts = (node.left, node.right)
+    elif isinstance(node, ast.JoinedStr):
+        parts = node.values
+    elif (
+        isinstance(node, ast.FormattedValue)
+        and node.conversion in (-1, ord("s"))
+        and node.format_spec is None
+    ):
+        return _literal_string(node.value)
+    else:
+        return None
+    strings = []
+    for part in parts:
+        value = _literal_string(part)
+        if value is None:
+            return None
+        strings.append(value)
+    return "".join(strings)
+
+
+def _positional_args(args):
+    for arg in args:
+        if isinstance(arg, ast.Starred) and isinstance(arg.value, (ast.Tuple, ast.List)):
+            yield from _positional_args(arg.value.elts)
+        else:
+            yield arg
+
+
+def _literal_items(node):
+    if isinstance(node, ast.Dict):
+        for key, value in zip(node.keys, node.values, strict=True):
+            if key is None:
+                yield from _literal_items(value)
+            else:
+                yield _literal_string(key), value
+
+
+def _mutation_name(call: ast.Call, *, keyword: str = "name") -> str | None:
+    first = next(_positional_args(call.args), None)
+    if first is not None:
+        return _literal_string(first)
+    for kw in call.keywords:
+        if kw.arg == keyword:
+            return _literal_string(kw.value)
+        if kw.arg is None:
+            name = dict(_literal_items(kw.value)).get(keyword)
+            if name is not None:
+                return _literal_string(name)
+    return None
+
+
+def _without_comments(source: str) -> str:
+    if "#" not in source:
+        return source
+    tokens = tokenize.generate_tokens(io.StringIO(source).readline)
+    return tokenize.untokenize(t for t in tokens if t.type != tokenize.COMMENT).strip()
+
+
+def _direct_environ_sites(src: str, node: ast.AST):
+    if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+        if node.func.attr not in {"pop", "setdefault"}:
+            return
+        if _mutation_name(node, keyword="key") != "TORTOISE_DB_URI":
+            return
+        targets = (node.func,)
+    elif isinstance(node, (ast.Assign, ast.Delete, ast.AugAssign)) or (
+        isinstance(node, ast.AnnAssign) and node.value is not None
+    ):
+        roots = node.targets if isinstance(node, (ast.Assign, ast.Delete)) else (node.target,)
+        # A tuple can contain a direct target alongside unrelated names.
+        targets = (
+            part
+            for target in roots
+            for part in ast.walk(target)
+            if isinstance(part, ast.Subscript)
+            and isinstance(part.ctx, (ast.Store, ast.Del))
+            and _literal_string(part.slice) == "TORTOISE_DB_URI"
+        )
+    else:
+        return
+
+    for target in targets:
+        receiver = target.value
+        if not (isinstance(receiver, ast.Attribute) and receiver.attr == "environ"):
+            continue
+        base = receiver.value
+        if not (
+            (isinstance(base, ast.Name) and base.id.endswith("os"))
+            or (isinstance(base, ast.Attribute) and base.attr.endswith("os"))
+        ):
+            continue
+        # Start at the target even in a chained or tuple assignment. A call ends at
+        # its own closing parenthesis, before any sibling expression.
+        span = target if isinstance(node, ast.Delete) else node
+        if isinstance(node, ast.Assign) and target is not node.targets[0]:
+            span = ast.copy_location(ast.Expr(value=target), node)
+            span.lineno, span.col_offset = target.lineno, target.col_offset
+        site = ast.get_source_segment(src, span)
+        assert site is not None
+        site = _without_comments(site)
+        if isinstance(node, ast.Delete):
+            site = "del " + site
+        yield target.lineno, target.col_offset, site, True
+
+
+def _module_mutation_sites(key: str, src: str):
+    """Collect both kinds of sites in source order, including calls on the same line."""
+    sites = []
+    for node in ast.walk(ast.parse(src, filename=key)):
+        if isinstance(node, (ast.Assign, ast.Delete, ast.AnnAssign, ast.AugAssign, ast.Call)):
+            sites.extend(_direct_environ_sites(src, node))
+        if not (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr in {"setenv", "delenv"}
+        ):
+            continue
+        recv = node.func.value
+        if not (
+            (isinstance(recv, ast.Name) and recv.id.endswith("monkeypatch"))
+            or (isinstance(recv, ast.Attribute) and recv.attr.endswith("monkeypatch"))
+        ):
+            continue
+        if _mutation_name(node) == "TORTOISE_DB_URI":
+            call = ast.get_source_segment(src, node)
+            assert call is not None
+            sites.append((node.lineno, node.col_offset, _without_comments(call), False))
+
+    return [(key, line, site, direct) for line, _, site, direct in sorted(sites)]
+
+
 def _uri_mutation_sites():
-    """Yield (key, line_number, line) for every mutation site in a
-    NON-allowlist (migrated) test file. The executable census — the plan's
-    Step 1 grep is the enumeration, this is its machine form."""
+    """Yield the module, starting line and source for each mutation."""
     for key, src in _scanned_modules():
-        for m in _MUTATION_RE.finditer(src):
-            line = src.count("\n", 0, m.start()) + 1
-            yield key, line, src.split("\n")[line - 1].strip()
+        yield from _module_mutation_sites(key, src)
 
 
-def _is_declared(fname: str, line: str) -> bool:
+def _is_declared(fname: str, line: str, *, direct_environ: bool = False) -> bool:
     """The declaration-guard matching logic (factored for pinning): a
     mutation line is declared when the file's DELIBERATE_URI_MUTATIONS
     entry exists and at least one declared regex matches the line.
@@ -2299,8 +2374,18 @@ def _is_declared(fname: str, line: str) -> bool:
     same-named file in any directory. `test_declaration_keys_are_unambiguous`
     keeps bare keys honest; `test_declaration_path_rejects_undeclared` pins that
     a same-named subdirectory module is NOT authorized."""
-    declared = DELIBERATE_URI_MUTATIONS.get(fname)
-    return bool(declared) and any(re.search(p, line) for p in declared)
+    declared = DELIBERATE_URI_MUTATIONS.get(fname, ())
+    if not direct_environ:
+        return any(re.match(p, line) for p in declared)
+
+    line = _without_comments(line.strip())
+    # The only receiver alias is _os. Never search in arguments or siblings.
+    canonical = re.sub(r"^(del\s+)?_os\.", r"\1os.", line)
+    return any(
+        (match := re.match(p, candidate)) and "environ" in match.group()
+        for candidate in {line, canonical}
+        for p in declared
+    )
 
 
 def test_uri_env_mutations_declared():
@@ -2309,13 +2394,197 @@ def test_uri_env_mutations_declared():
     a docker half silently constructs embedded and passes green (the #942
     vacuity vector). A NEW mutation in a migrated file reds until triaged."""
     undeclared = []
-    for fname, lineno, line in _uri_mutation_sites():
-        if not _is_declared(fname, line):
+    for fname, lineno, line, direct in _uri_mutation_sites():
+        if not _is_declared(fname, line, direct_environ=direct):
             undeclared.append(f"{fname}:{lineno}: {line}")
-    assert not undeclared, (
-        "undeclared TORTOISE_DB_URI mutation(s) — triage into "
-        "DELIBERATE_URI_MUTATIONS (DELIBERATE_URI or "
-        "DELIBERATE_EMBEDDED_LANE):\n" + "\n".join(undeclared))
+    if undeclared:
+        raise AssertionError(
+            "undeclared TORTOISE_DB_URI mutation(s) — triage into "
+            "DELIBERATE_URI_MUTATIONS (DELIBERATE_URI or "
+            "DELIBERATE_EMBEDDED_LANE):\n" + "\n".join(undeclared)
+        )
+
+
+def _landing_check(tmp_path):
+    """Exercise the required test-isolation job in a checkout without dependencies."""
+    import os
+    import shutil
+    import subprocess
+
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    subprocess.run(["git", "init", "-q"], cwd=tmp_path, env=env, check=True)
+    script = ".ci-checks/check-test-isolation.sh"
+    for rel in (script, "tests/_embedded.py", f"tests/{Path(__file__).name}"):
+        target = tmp_path / rel
+        target.parent.mkdir(exist_ok=True)
+        shutil.copyfile(_REPO_ROOT / rel, target)
+
+    def check():
+        return subprocess.run(
+            ["bash", script], cwd=tmp_path, env=env, capture_output=True, text=True
+        )
+
+    return check
+
+
+def test_landing_direct_environ_declarations(tmp_path):
+    check = _landing_check(tmp_path)
+    audit = tmp_path / "tests/test_audit.py"
+    allowed = 'monkeypatch.delenv("TORTOISE_DB_URI")'
+    pop = 'os.environ.pop("TORTOISE_DB_URI", None)'
+    multiline = 'os.environ.pop(\n    "TORTOISE_DB_URI", None)'
+    for source in (
+        f"{multiline}  # {allowed}",
+        multiline,
+        f"{pop}  # {allowed}",
+        f"""os.environ.pop("TORTOISE_DB_URI", '{allowed}')""",
+        f"{allowed}; {pop}",
+        'os.environ.pop(key="TORTOISE_DB_URI", default=None)',
+        'os.environ.setdefault(key="TORTOISE_DB_URI", value="other")',
+        'os.environ.pop(**{"key": "TORTOISE_DB_URI", "default": None})',
+        'os.environ.setdefault(**{"key": "TORTOISE_DB_URI", "value": "other"})',
+        'other, os.environ["TORTOISE_DB_URI"] = values',
+        'os.environ["TORTOISE_DB_URI"], a = "other", 1',
+        'a, (os.environ["TORTOISE_DB_URI"], b) = 1, ("other", 2)',
+        '(a, os.environ["TORTOISE_DB_URI"]) = (1, "other")',
+        f'a, (b, os.environ["TORTOISE_DB_URI"]) = 1, (2, "other")  # {allowed}',
+        '''os.environ['TORTOISE_DB_URI'] = "other"''',
+        'os.environ["TORTOISE_DB_URI"]: str = "other"',
+        'os.environ["TORTOISE_DB_URI"] += "other"',
+        'ctx.local_os.environ.pop(*[f"TORTOISE_DB_URI"], None)',
+        'os.environ.setdefault(*("TORTOISE_" + "DB_URI", "other"))',
+    ):
+        audit.write_text(source)
+        rejected = check()
+        assert rejected.returncode == 1, (source, rejected)
+        assert "test_audit.py:1:" in rejected.stdout + rejected.stderr
+
+    for mutation in (
+        'local_os.environ.pop("TORTOISE_DB_URI", None)',
+        'local_os.environ["TORTOISE_DB_URI"] = "other"',
+        'local_os.environ.setdefault("TORTOISE_DB_URI", "other")',
+        'del local_os.environ["TORTOISE_DB_URI"]',
+    ):
+        audit.write_text(f"import os as local_os\n{mutation}")
+        rejected = check()
+        assert rejected.returncode == 1, (mutation, rejected)
+        assert "test_audit.py:2:" in rejected.stdout + rejected.stderr
+
+    audit.write_text('os.environ["TORTOISE_DB_URI"]: str')
+    (tmp_path / "tests/test_hnsw_vector_index.py").write_text(f"_{pop}")
+    clean = check()
+    assert clean.returncode == 0, clean.stdout + clean.stderr
+
+
+def test_direct_environ_site_excludes_unrelated_source():
+    pop = 'os.environ.pop(\n    "TORTOISE_DB_URI", None)'
+    source = f'prefix(); {pop}; suffix()  # monkeypatch.delenv("TORTOISE_DB_URI")'
+    assert _module_mutation_sites("test_audit.py", source) == [("test_audit.py", 1, pop, True)]
+    annotated = 'os.environ.pop(  # ignored\n    "TORTOISE_DB_URI", "# literal")'
+    [(key, _, site, direct)] = _module_mutation_sites("test_audit.py", annotated)
+    assert "# ignored" not in site and "# literal" in site
+    assert not _is_declared(key, annotated, direct_environ=direct)
+
+
+def test_landing_rejects_monkeypatch_setenv(tmp_path):
+    check = _landing_check(tmp_path)
+    audit = tmp_path / "tests/test_audit.py"
+    for receiver in ("self.monkeypatch", "local_monkeypatch", "self.local_monkeypatch"):
+        for call in (
+            f'{receiver}.setenv("TORTOISE_DB_URI", "other")',
+            f"""{receiver}.setenv("TORTOISE_DB_URI", 'monkeypatch.delenv("TORTOISE_DB_URI")')""",
+            f'{receiver}.setenv(  # monkeypatch.delenv("TORTOISE_DB_URI")\n'
+            '    "TORTOISE_DB_URI", "other")',
+        ):
+            audit.write_text(call)
+            rejected = check()
+            assert rejected.returncode == 1, (call, rejected)
+            assert "test_audit.py:1:" in rejected.stdout + rejected.stderr
+
+
+def test_landing_rejects_monkeypatch_delenv(tmp_path):
+    check = _landing_check(tmp_path)
+    module = tmp_path / "tests/test_new.py"
+    for receiver in ("self.monkeypatch", "local_monkeypatch", "self.local_monkeypatch"):
+        module.write_text(f'{receiver}.delenv("TORTOISE_DB_URI")')
+        rejected = check()
+        assert rejected.returncode == 1, (receiver, rejected)
+        assert "test_new.py:1:" in rejected.stdout + rejected.stderr
+
+
+def test_landing_rejects_undeclared_uri_mutation(tmp_path):
+    check = _landing_check(tmp_path)
+    nested = tmp_path / "tests/nested"
+    nested.mkdir()
+    module = nested / "test_new.py"
+    for clean_source in (
+        'monkeypatch.delenv("OTHER_KEY", raising=False)',
+        '# monkeypatch.delenv("TORTOISE_DB_URI")',
+    ):
+        module.write_text(clean_source)
+        clean = check()
+        assert clean.returncode == 0, clean.stdout + clean.stderr
+
+    # A reviewed value in the same module must not authorize another.
+    module.unlink()
+    wrapped = 'monkeypatch.setenv(\n    "TORTOISE_DB_URI",\n    "redis://other")'
+    projection = "test_17570_update_knowledge_projection_sync.py"
+    embedded = """monkeypatch.setenv("TORTOISE_DB_URI", 'monkeypatch.delenv("TORTOISE_DB_URI")')"""
+    for path, call in (
+        (
+            "test_audit.py",
+            'monkeypatch.setenv(  # monkeypatch.delenv("TORTOISE_DB_URI")\n'
+            '    "TORTOISE_DB_URI",\n    "redis://other")',
+        ),
+        ("test_audit.py", embedded),
+        ("test_projection.py", embedded),
+        (
+            projection,
+            """monkeypatch.setenv("TORTOISE_DB_URI", 'monkeypatch.setenv("TORTOISE_DB_URI", "redis://:pw@example.com:6379")')""",
+        ),
+        ("test_audit.py", 'monkeypatch.setenv(f"TORTOISE_DB_URI", "other")'),
+        ("test_audit.py", """monkeypatch.setenv(f"{'TORTOISE_DB_URI'}", "other")"""),
+        ("test_audit.py", 'monkeypatch.setenv("TORTOISE_" + "DB_URI", "other")'),
+        ("test_audit.py", 'monkeypatch.setenv(*(), name="TORTOISE_DB_URI", value="other")'),
+        ("test_audit.py", 'monkeypatch.setenv(*("TORTOISE_DB_URI",), value="other")'),
+        ("test_audit.py", 'monkeypatch.setenv(*["TORTOISE_DB_URI", "other"])'),
+        ("test_audit.py", 'monkeypatch.setenv(**{"name": "TORTOISE_DB_URI", "value": "other"})'),
+        (
+            "test_audit.py",
+            'monkeypatch.setenv(**{**{"name": "TORTOISE_DB_URI"}, "value": "other"})',
+        ),
+        (projection, 'monkeypatch.setenv(\n    "TORTOISE_DB_URI", "redis://other")'),
+        (projection, wrapped),
+        ("test_audit.py", wrapped),
+        ("nested/test_new.py", 'monkeypatch.delenv("TORTOISE_DB_URI", raising=False)'),
+        ("nested/test_new.py", 'monkeypatch.setenv(name="TORTOISE_DB_URI", value="redis://other")'),
+        ("nested/test_new.py", 'monkeypatch.delenv(name="TORTOISE_DB_URI")'),
+        (
+            "nested/test_new.py",
+            'monkeypatch.setenv(  # use alternate endpoint\n    "TORTOISE_DB_URI", "redis://other")',
+        ),
+        ("nested/test_new.py", 'monkeypatch.delenv(("TORTOISE_DB_URI"))'),
+        ("nested/test_new.py", 'monkeypatch.delenv ("TORTOISE_DB_URI")'),
+        ("nested/test_new.py", 'monkeypatch.delenv("TORTOISE_" "DB_URI")'),
+        ("nested/test_new.py", wrapped),
+        ("nested/test_new.py", "monkeypatch.setenv(\n    'TORTOISE_DB_URI', 'redis://other')"),
+        ("nested/test_new.py", "monkeypatch.delenv(\n    'TORTOISE_DB_URI')"),
+    ):
+        target = tmp_path / "tests" / path
+        target.write_text(call)
+        rejected = check()
+        assert rejected.returncode == 1, (path, call, rejected)
+        assert f"{path}:1:" in rejected.stdout + rejected.stderr
+        target.unlink()
+
+    # A comment between arguments must not obscure a reviewed call either.
+    audit = tmp_path / "tests/test_audit.py"
+    audit.write_text(
+        'monkeypatch.setenv("TORTOISE_DB_URI",  # "redis://other"\n'
+        '    f"docker://:{secret}@127.0.0.1:1/tortoise")'
+    )
+    clean = check()
+    assert clean.returncode == 0, clean.stdout + clean.stderr
 
 
 def test_uri_mutations_declared_files_exist():
@@ -3890,8 +4159,9 @@ def test_the_census_regex_carries_no_end_of_input_anchor():
     should own.
 
     DELIBERATE_URI_MUTATIONS patterns are a DIFFERENT string: `_is_declared`
-    matches them with `re.search` against ONE stripped line, where `$` does
-    mean end-of-line. Several use `\s*$` and are correct — this pin is
+    matches them against the complete monkeypatch call or the stripped
+    source of a direct environment mutation. `$` marks the end of that site.
+    Several use `\s*$` and are correct — this pin is
     scoped to the census regex for exactly that reason.
     """
     pattern = _MUTATION_RE.pattern
@@ -3904,23 +4174,12 @@ def test_the_census_regex_carries_no_end_of_input_anchor():
         "of them non-URI setenv calls — false mutations; nine red, and the "
         "tenth silently censused through an existing declaration). Keep "
         "`$` for DELIBERATE_URI_MUTATIONS patterns, which are matched per "
-        "stripped line. (#12561)")
+        "mutation site. (#12561)"
+    )
 
 
 def test_declaration_regex_census_surface():
-    r"""#2084 review pin: the declaration census's _MUTATION_RE must match
-    every mutation form it claims to census — pop, delenv, setenv (incl.
-    the multiline continuation form), direct assignment, and del. A
-    regression that narrows the regex (e.g. dropping the pop alternative)
-    would silently blind the declaration guard while the repo census stays
-    green — this pins the regex surface directly.
-
-    The multiline form below is a REAL continuation (`setenv(` newline
-    `"TORTOISE_DB_URI"`), which the setenv arm censuses because `\s*`
-    crosses newlines (#12561). It used to be spelled `'monkeypatch.setenv('`
-    — a truncated string with no continuation, matched only by an
-    end-of-string `$` arm that fired on nothing in the repo, so this
-    docstring's claim was pinned by the arm that could never work."""
+    """#2084: each supported form must produce exactly one complete site."""
     forms = [
         'os.environ.pop("TORTOISE_DB_URI", None)',
         'monkeypatch.delenv("TORTOISE_DB_URI", raising=False)',
@@ -3928,13 +4187,12 @@ def test_declaration_regex_census_surface():
         'monkeypatch.setenv(\n    "TORTOISE_DB_URI",\n    uri,\n)',
         'os.environ["TORTOISE_DB_URI"] = _uri',
         'del os.environ["TORTOISE_DB_URI"]',
-        # _os alias: the declaration regex matches it via substring
-        # (os.environ appears inside _os.environ) — pin that too.
+        'del _os.environ["TORTOISE_DB_URI"]',
         '_os.environ["TORTOISE_DB_URI"] = _uri',
     ]
     for form in forms:
-        assert _MUTATION_RE.search(form), (
-            f"_MUTATION_RE must census the form {form!r}")
+        direct = not form.startswith("monkeypatch")
+        assert _module_mutation_sites("test_new.py", form) == [("test_new.py", 1, form, direct)]
     # …and it must NOT census a READ. `os.environ[...] == value` is a
     # comparison, not an assignment: before the `(?!=)` lookahead the
     # assignment arm matched its first `=`, so every test that pins the URI
@@ -3945,39 +4203,43 @@ def test_declaration_regex_census_surface():
     # (#11083: the H10 restore assertion red-ed the required `test (g)`
     # shard on correct code).
     for read_form in (
-            'assert os.environ["TORTOISE_DB_URI"] == "docker://h:6379/g",',
-            'assert os.environ["TORTOISE_DB_URI"] == \\',
-            'if os.environ["TORTOISE_DB_URI"] == uri:'):
+        'assert os.environ["TORTOISE_DB_URI"] == "docker://h:6379/g",',
+        'assert os.environ["TORTOISE_DB_URI"] == \\',
+        'if os.environ["TORTOISE_DB_URI"] == uri:',
+    ):
         assert not _MUTATION_RE.search(read_form), (
             f"_MUTATION_RE must not census the READ form {read_form!r} — a "
             "comparison is not a mutation (a declaration for it would "
-            "authorize a real assignment in the same file)")
-    # …and the setenv arm is URI-SPECIFIC: a wrapped `setenv(` of any other
-    # variable is not a TORTOISE_DB_URI mutation. This is what forbids the
-    # tempting repair of a dead end-of-line arm (`re.MULTILINE`), which
-    # #12561 measured matching 10 such calls across the scanned population
-    # — each a false mutation whose green remedy is a file declaration that
-    # would then authorize a real URI mutation in that file.
+            "authorize a real assignment in the same file)"
+        )
     for non_uri in (
-            'monkeypatch.setenv(\n    "TORTOISE_BACKUP_KEY",\n    key,\n)',
-            'monkeypatch.setenv(\n    "BILLING_SUCCESS_URL",\n    url,\n)',
-            'monkeypatch.setenv('):
-        assert not _MUTATION_RE.search(non_uri), (
-            f"_MUTATION_RE must not census the non-URI setenv form "
-            f"{non_uri!r} — the census is URI-specific, and a fragment "
-            "with no continuation is not a mutation of anything (#12561)")
+        'monkeypatch.setenv(\n    "TORTOISE_BACKUP_KEY",\n    key,\n)',
+        'monkeypatch.setenv(\n    "BILLING_SUCCESS_URL",\n    url,\n)',
+    ):
+        assert not _module_mutation_sites("test_new.py", non_uri)
+    # An incomplete call must fail the scan rather than silently skip a module.
+    import pytest
+
+    with pytest.raises(SyntaxError):
+        _module_mutation_sites("test_new.py", "monkeypatch.setenv(")
     # the assignment arm must still catch the assignment it is for, including
     # the augmented-looking neighbourhood (`_os` alias, keyword value).
-    for assign_form in ('os.environ["TORTOISE_DB_URI"] = "docker://h:6379/g"',
-                        'os.environ["TORTOISE_DB_URI"]=uri'):
+    for assign_form in (
+        'os.environ["TORTOISE_DB_URI"] = "docker://h:6379/g"',
+        'os.environ["TORTOISE_DB_URI"]=uri',
+    ):
         assert _MUTATION_RE.search(assign_form), (
-            f"_MUTATION_RE must census the ASSIGNMENT form {assign_form!r}")
+            f"_MUTATION_RE must census the ASSIGNMENT form {assign_form!r}"
+        )
     # and the restoration guard's RAW regex must NOT match the monkeypatch
     # fixture-param forms (auto-undoed by pytest, not raw leaks).
-    for form in ('monkeypatch.delenv("TORTOISE_DB_URI")',
-                 'monkeypatch.setenv("TORTOISE_DB_URI", uri)'):
+    for form in (
+        'monkeypatch.delenv("TORTOISE_DB_URI")',
+        'monkeypatch.setenv("TORTOISE_DB_URI", uri)',
+    ):
         assert not _RAW_URI_MUTATION_RE.search(form), (
-            f"_RAW_URI_MUTATION_RE must not flag the auto-undo form {form!r}")
+            f"_RAW_URI_MUTATION_RE must not flag the auto-undo form {form!r}"
+        )
     # Documented boundary (#2084 review P2): bare-instance call forms
     # (mp.delenv/mp.setenv — the #2073 fixed pattern in test_index_restore/
     # test_index_cli/test_export_cli/test_import_endpoint) are NOT censused
@@ -3985,11 +4247,11 @@ def test_declaration_regex_census_surface():
     # undo requirement instead. Pin the boundary so a future widening does
     # not silently red those files, and a new mp.-form file is understood
     # to be censused by the restoration guard only.
-    for form in ('mp.delenv("TORTOISE_DB_URI", raising=False)',
-                 'mp.setenv("TORTOISE_DB_URI", uri)'):
-        assert not _MUTATION_RE.search(form), (
-            f"_MUTATION_RE intentionally does not census the bare-instance "
-            f"call form {form!r} (restoration guard covers it)")
+    for form in (
+        'mp.delenv("TORTOISE_DB_URI", raising=False)',
+        'mp.setenv("TORTOISE_DB_URI", uri)',
+    ):
+        assert not _module_mutation_sites("test_new.py", form)
 
 
 def test_the_census_sees_the_setdefault_form():
@@ -4081,16 +4343,12 @@ def test_declaration_path_rejects_undeclared():
     assert not _is_declared(
         "test_unknown.py", 'os.environ["TORTOISE_DB_URI"] = _uri')
     # allowlisted patterns still match their file's mutation lines
-    assert _is_declared(
-        "test_index_restore.py", 'os.environ.pop("TORTOISE_DB_URI", None)')
-    assert _is_declared(
-        "test_hosted_api.py", 'monkeypatch.delenv("TORTOISE_DB_URI")')
+    assert _is_declared("test_ep_mitigation.py", 'os.environ.pop("TORTOISE_DB_URI", None)')
+    assert _is_declared("test_hosted_api.py", 'monkeypatch.delenv("TORTOISE_DB_URI")')
     # #10962: the registry-probe tests' INLINE setenv form is declared too.
     # The pre-fix declaration required the value on the next line (`,\s*$`),
-    # so the four single-line sites below were undeclared and red-ed the
-    # required `test (g)` shard on correct code. Pinned on the exact shapes
-    # the census produces (`_MUTATION_RE` yields the stripped LINE), so a
-    # future narrowing of this arm fails HERE rather than on CI.
+    # so the inline sites were undeclared and red-ed the
+    # required test shard on correct code.
     for inline in ('monkeypatch.setenv("TORTOISE_DB_URI", uri_a)',
                    'monkeypatch.setenv("TORTOISE_DB_URI", stable)',
                    'monkeypatch.setenv("TORTOISE_DB_URI", "docker://:pw@localhost:6379/spin-0")'):
@@ -4138,12 +4396,7 @@ def test_declaration_path_rejects_undeclared():
     # `test_unknown.py` lesson above. THREE independent widenings red the negatives, one
     # per end of the anchor plus the value: dropping the `^` makes the commented-out line
     # "declared"; loosening the value to a bare variable name makes a different
-    # expression pass; and dropping the `$` alone is the one that is easy to miss and
-    # worst — `_MUTATION_RE` is applied to WHOLE source and `_uri_mutation_sites` yields
-    # ONE STRIPPED LINE PER MATCH, so a single line carrying a second mutation
-    # (`monkeypatch.setenv(...); monkeypatch.delenv(...)`) yields that same line twice
-    # and an unanchored arm would declare BOTH, letting the `delenv` ride along silently
-    # (#11083). With `$` the row declares neither and both red, which is fail-closed.
+    # expression pass, and dropping the end anchor accepts trailing text.
     assert _is_declared(
         "test_13557_13558_reachable_reads.py",
         'monkeypatch.setenv("TORTOISE_DB_URI", _uri())')
@@ -4663,3 +4916,7 @@ def test_empty_default_uri_census_is_registered_on_every_surface_it_covers():
         f"{len(blind)} census-covered file(s) do NOT run {guard} on a change "
         "to them — the census would be blind to a dead-default read it covers "
         "(#3094):\n  " + "\n  ".join(blind))
+
+
+if __name__ == "__main__":
+    test_uri_env_mutations_declared()
