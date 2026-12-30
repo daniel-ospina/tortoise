@@ -2015,6 +2015,14 @@ DELIBERATE_URI_MUTATIONS: dict[str, list[str]] = {
     "test_17795_decision_connections.py": [
         r'^monkeypatch\.delenv\("TORTOISE_DB_URI", raising=False\)$',
     ],
+    # DELIBERATE_EMBEDDED_LANE: `test_real_subprocess_continuity_arm1_and_capture_decoupling`
+    # seeds a throwaway embedded `db_path` (`tmp_path / "gate_hooks.db"`) that the
+    # `volunteer-turn.sh` subprocess opens with `TORTOISE_DB_URI=""`; clearing the ambient
+    # URI ensures `seed_sdk` writes into that embedded DB rather than an ambient Docker
+    # FalkorDB graph. `monkeypatch`-scoped, so no lane state leaks.
+    "test_injection_ax_gate.py": [
+        r'^monkeypatch\.delenv\("TORTOISE_DB_URI", raising=False\)$',
+    ],
 }
 
 # Carve-out TEST-MODULE stems (Task 5 wires these into TEST_NO_REDIRECT_STEMS;
