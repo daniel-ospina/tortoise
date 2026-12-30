@@ -4122,7 +4122,12 @@ def test_capture_last_error_recording_runs_off_the_event_loop(
     kinds = {kind for _name, kind, _on_loop in seen}
     assert kinds == {"clear", "set"}, seen
     assert all(not on_loop for _name, _kind, on_loop in seen), seen
-    assert all(name.startswith("tortoise-capture-write")
-               for name, _kind, _on_loop in seen), seen
+    # #17817: the last-error write rides the dedicated REFUSAL lane (never the
+    # capture-write burst lane, which a capture burst parks for the whole
+    # stall); #13722's contract is unchanged — a dedicated capture pool, never
+    # the event loop.
+    assert all(
+        name.startswith(("tortoise-capture-write", "tortoise-capture-refusal"))
+        for name, _kind, _on_loop in seen), seen
     assert ha_mod._get_onboarding_state(TEST_ORG_ID).get(
         "session_capture_last_error_claude") == "quota boom"
