@@ -7105,3 +7105,60 @@ def test_pointerless_claimant_holder(sdk_factory):
         ).result_set == [["c", "Chair"]]
     finally:
         sdk.close()
+
+
+@pytest.mark.parametrize("stored", [None, "", "Ann"])
+def test_holder_name_fill_after_alias_removal(sdk_factory, stored):
+    from tortoise.exceptions import BundleValidationError
+
+    sdk = sdk_factory()
+    try:
+        g = sdk._get_proj().g
+        g.query(
+            "CREATE (:Subject {id:'a',name:$name,canonical_name:'ann',aliases:['annie']})",
+            params={"name": stored},
+        )
+        entities = [
+            dict(type="object", name="Prefix"),
+            dict(type="subject", name="Annie", aliases=["newalias"]),
+            dict(type="subject", name="Chair", subjectKind="role", roleHolder="Annie"),
+        ]
+        if stored is None:
+            sdk._ingest({"entities": entities})
+            assert g.query(
+                "MATCH (s:Subject)-[:holdsRole]->(r:Subject) RETURN s.id,r.name"
+            ).result_set == [["a", "Chair"]]
+        else:
+            before = _entity_graph_snapshot(g)
+            with pytest.raises(BundleValidationError, match="matches no live"):
+                sdk._ingest({"entities": entities})
+            assert _entity_graph_snapshot(g) == before
+            sdk._ingest({"entities": entities[:2]})
+        assert g.query("MATCH (s:Subject {id:'a'}) RETURN s.name,s.aliases").result_set == [
+            ["Annie" if stored is None else stored, ["newalias"]]
+        ]
+    finally:
+        sdk.close()
+
+
+def test_duplicate_intermediate_holder(sdk_factory):
+    from tortoise.exceptions import BundleValidationError
+
+    sdk = sdk_factory()
+    try:
+        g = sdk._get_proj().g
+        _seed_role_chain(g, 2)
+        g.query("CREATE (:Subject {id:'b',name:'Former',status:'archived'})")
+        bundle = {
+            "entities": [
+                dict(type="object", name="Prefix"),
+                dict(type="subject", name="Chair", subjectKind="role", roleHolder="Ann"),
+            ]
+        }
+        before = _entity_graph_snapshot(g)
+        assert [v["index"] for v in sdk._validate_bundle(bundle)] == [1]
+        with pytest.raises(BundleValidationError, match="2 live carriers"):
+            sdk._ingest(bundle)
+        assert _entity_graph_snapshot(g) == before
+    finally:
+        sdk.close()

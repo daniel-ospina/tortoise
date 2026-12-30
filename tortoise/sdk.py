@@ -52451,6 +52451,12 @@ class TortoiseSDK:
                             positions[ent_label][row] = positions[ent_label][write_tok]
                     if lookup_tok is not None:
                         ent_phys_lookup_tok[write_tok] = lookup_tok
+                    # ON MATCH coalesces only NULL names. The new spelling
+                    # survives even when alias normalization drops it below.
+                    if ent_stored_name.get(write_tok) is None:
+                        ent_stored_name[write_tok] = name
+                        if lookup_tok is not None and write_tok not in ent_direct_ineligible:
+                            by_name.setdefault(name, set()).add(write_tok)
                     if ent_canon_value.get(write_tok) is None and write_cn is not None:
                         ent_canon_value[write_tok] = write_cn
                         if (
