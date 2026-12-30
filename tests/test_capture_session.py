@@ -8870,10 +8870,14 @@ def test_gap_retry_keeps_a_grounded_entity_beside_an_absent_one(
     f"[{_GAP_FULL}\u00a0]",
     _GAP_FULL + '\nAdditional findings:\n{"points":[{"content":"Torn',
     _GAP_FULL + '\nAdditional findings: {"points":[{"content":"Torn',
+    _GAP_FULL + '\nSecond review: {}',
+    _GAP_FULL + '\nSecond review: [null,',
+    _GAP_FULL + '\nSecond review: [',
     f"```json\n{_GAP_FULL}\n```" + '\nAdditional findings:\n{"points":[{"content":"Torn',
 ], ids=["array-continuation", "second-fence", "quoted-tail", "invalid-array-prefix",
         "fenced-torn-array", "fenced-torn-object", "competing-review", "quoted-prefix",
-        "invalid-array-whitespace", "labelled-tail", "inline-labelled-tail",
+        "invalid-array-whitespace", "labelled-tail", "inline-labelled-tail", "second-empty-object",
+        "second-torn-array-with-member", "second-torn-array-without-member",
         "labelled-tail-after-fence"])
 def test_gap_retry_rejects_an_incomplete_envelope_around_a_complete_review(gap_model, reply):
     from tortoise.extractor_v2 import extract_session_v2

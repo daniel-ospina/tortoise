@@ -7131,7 +7131,9 @@ def _gap_tail_is_torn(tail: str) -> bool:
     # A prose label can precede a second JSON review. An inline brace in
     # ordinary prose does not by itself start another review.
     return tail[:1] in _GAP_TORN_TAIL or bool(
-        re.search(r'\{[ \t\r\n]*(?:"|$)', tail)
+        re.search(r'\{[ \t\r\n]*(?:["}]|$)'
+                  r'|(?:^|[:\n])[ \t]*\[[ \t\r\n]*(?:[\[\]{"0-9-]|true\b|false\b|null\b|$)',
+                  tail)
     )
 
 
