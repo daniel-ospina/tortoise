@@ -119,6 +119,17 @@ function formatLastUsed(iso) {
   return rel ? `Active ${rel}` : `Active ${iso}`
 }
 
+function combinedSessionError(s) {
+  const parts = []
+  if (s.error) parts.push(s.error)
+  if (s.agentErrors) {
+    for (const msg of s.agentErrors.values()) {
+      if (msg && !parts.includes(msg)) parts.push(msg)
+    }
+  }
+  return parts.join(' ')
+}
+
 export function createConnectedAgentsSession() {
   return {
     disposed: false,
@@ -127,8 +138,10 @@ export function createConnectedAgentsSession() {
     unsupported: false,
     notice: '',
     error: '',
+    agentErrors: new Map(),
     pendingError: false,
     errorToken: 0,
+    agentErrorTokens: new Map(),
     busyTokens: new Map(),
     busyIds: new Set(),
     unreconciledIds: new Set(),
@@ -184,7 +197,7 @@ export function ConnectedAgentsPanel({
   const [agents, setAgents] = useState(() => session.agents)
   const [loading, setLoading] = useState(() => !session.hasLoaded)
   const [unsupported, setUnsupported] = useState(() => session.unsupported)
-  const [error, setError] = useState(() => session.error)
+  const [error, setError] = useState(() => combinedSessionError(session))
   const [notice, setNotice] = useState(() => session.notice)
   const [editingId, setEditingId] = useState(null)
   const [draftMatrix, setDraftMatrix] = useState(null)
@@ -205,7 +218,18 @@ export function ConnectedAgentsPanel({
     if (next > s.errorToken) s.errorToken = next
     return next
   }, [nextTick])
+  const claimAgentErrorToken = useCallback((s, agentId, token = null) => {
+    const next = token != null ? token : nextTick()
+    if (agentId && next > (s.agentErrorTokens.get(agentId) || 0)) {
+      s.agentErrorTokens.set(agentId, next)
+    }
+    return next
+  }, [nextTick])
   const canWriteError = (s, token) => token != null && token >= s.errorToken
+  const canWriteAgentError = (s, agentId, token) => (
+    token != null
+    && token >= Math.max(s.errorToken, agentId ? (s.agentErrorTokens.get(agentId) || 0) : 0)
+  )
   const editingIdRef = useRef(null)
   const draftMatrixRef = useRef(null)
   const draftBaselineMatrixRef = useRef(null)
@@ -226,7 +250,7 @@ export function ConnectedAgentsPanel({
     const s = sessionRef.current
     setAgents(s.agents)
     setUnsupported(s.unsupported)
-    setError(s.error)
+    setError(combinedSessionError(s))
     setNotice(s.notice)
     setBusyIds(new Set(s.busyIds))
     setUnreconciledIds(new Set(s.unreconciledIds))
@@ -696,7 +720,7 @@ export function ConnectedAgentsPanel({
     }
   }, [isDraftPristine])
 
-  const loadAgents = useCallback(async ({ keepError = false, errorToken = null } = {}) => {
+  const loadAgents = useCallback(async ({ keepError = false, errorToken = null, errorAgentId = null } = {}) => {
     if (typeof apiRef.current !== 'function') return
     const s = sessionRef.current
     const seq = ++loadSeqRef.current
@@ -708,6 +732,7 @@ export function ConnectedAgentsPanel({
     setLoading(true)
     if (!keepError) {
       s.error = ''
+      s.agentErrors.clear()
       s.pendingError = false
     } else {
       s.pendingError = false
@@ -775,6 +800,11 @@ export function ConnectedAgentsPanel({
       if (err?.status === 501 || err?.upstreamStatus === 501 || err?.status === 404) {
         s.unsupported = true
         s.agents = []
+      } else if (errorAgentId) {
+        if (canWriteAgentError(s, errorAgentId, fbToken)) {
+          claimAgentErrorToken(s, errorAgentId, fbToken)
+          s.agentErrors.set(errorAgentId, err?.message || 'Could not load connected agents — try again.')
+        }
       } else if (canWriteError(s, fbToken)) {
         claimErrorToken(s, fbToken)
         s.error = err?.message || 'Could not load connected agents — try again.'
@@ -788,7 +818,7 @@ export function ConnectedAgentsPanel({
         setLoading(false)
       }
     }
-  }, [claimErrorToken, clearAgentUnreconciled, nextTick, reconcileOpenEditor, shouldRefreshSkipAgent])
+  }, [claimAgentErrorToken, claimErrorToken, clearAgentUnreconciled, nextTick, reconcileOpenEditor, shouldRefreshSkipAgent])
 
   useEffect(() => {
     const s = session
@@ -819,8 +849,8 @@ export function ConnectedAgentsPanel({
     const s = sessionRef.current
     if (s.busyIds.has(agent.agent_id)) return
     if (s.unreconciledIds.has(agent.agent_id)) {
-      claimErrorToken(s)
-      s.error = 'Could not reconcile latest permissions after refresh. Click Refresh before editing.'
+      claimAgentErrorToken(s, agent.agent_id)
+      s.agentErrors.set(agent.agent_id, 'Could not reconcile latest permissions after refresh. Click Refresh before editing.')
       s.emit()
       return
     }
@@ -845,9 +875,10 @@ export function ConnectedAgentsPanel({
     setDraftMatrix(initialMatrix)
     setConfirmWiden(null)
     setStaleDraftAgentId(null)
-    claimErrorToken(s)
+    claimAgentErrorToken(s, agent.agent_id)
     s.notice = ''
     s.error = ''
+    s.agentErrors.delete(agent.agent_id)
     s.pendingError = false
     s.emit()
   }
@@ -896,8 +927,8 @@ export function ConnectedAgentsPanel({
     const s = sessionRef.current
     if (isRefreshPendingForAgent(agent.agent_id)) return
     if (s.unreconciledIds.has(agent.agent_id)) {
-      claimErrorToken(s)
-      s.error = 'Could not reconcile latest permissions after refresh. Click Refresh before saving.'
+      claimAgentErrorToken(s, agent.agent_id)
+      s.agentErrors.set(agent.agent_id, 'Could not reconcile latest permissions after refresh. Click Refresh before saving.')
       s.emit()
       return
     }
@@ -918,8 +949,8 @@ export function ConnectedAgentsPanel({
       activeGraphIds,
     })
     if (!valid.ok) {
-      claimErrorToken(s)
-      s.error = valid.error
+      claimAgentErrorToken(s, agent.agent_id)
+      s.agentErrors.set(agent.agent_id, valid.error)
       s.emit()
       return
     }
@@ -945,8 +976,9 @@ export function ConnectedAgentsPanel({
     if (!allowAllCollapse && isUniformNonEmptySelectedScope(patch.graph_scope)) {
       patch.allow_all_graphs_collapse = false
     }
-    claimErrorToken(s, mStart)
+    claimAgentErrorToken(s, agent.agent_id, mStart)
     s.error = ''
+    s.agentErrors.delete(agent.agent_id)
     s.pendingError = false
     s.notice = ''
     s.emit()
@@ -964,6 +996,7 @@ export function ConnectedAgentsPanel({
       const deletedAfterStart = (s.deletedMutEnd.get(agent.agent_id) || 0) > mStart
       s.agentPermMutEnd.set(agent.agent_id, mEnd)
       s.activeClearLoading?.()
+      s.agentErrors.delete(agent.agent_id)
       s.notice = `Updated permissions for ${agent.label || agent.agent_id}.`
       const sameSession = mountedRef.current
         && editingIdRef.current === agent.agent_id
@@ -1005,24 +1038,24 @@ export function ConnectedAgentsPanel({
     } catch (err) {
       if (s.disposed) return
       const msg = err?.message || 'Could not update agent permissions.'
-      const errToken = claimErrorToken(s)
+      const errToken = claimAgentErrorToken(s, agent.agent_id)
       if (err?.status === 409 || err?.upstreamStatus === 409) {
         if (mountedRef.current) setConfirmWiden(null)
-        s.error = msg
+        s.agentErrors.set(agent.agent_id, msg)
         s.pendingError = !s.activeReload
         endAgentOp(s, agent.agent_id, opToken)
         if (typeof s.activeReload === 'function') {
-          await s.activeReload({ keepError: true, errorToken: errToken })
+          await s.activeReload({ keepError: true, errorToken: errToken, errorAgentId: agent.agent_id })
         }
         if (s.disposed) return
-        if (canWriteError(s, errToken)) {
-          s.error = s.error || msg
+        if (canWriteAgentError(s, agent.agent_id, errToken)) {
+          s.agentErrors.set(agent.agent_id, s.agentErrors.get(agent.agent_id) || msg)
           s.pendingError = !s.activeReload
           s.emit()
         }
         return
       }
-      s.error = msg
+      s.agentErrors.set(agent.agent_id, msg)
       s.pendingError = !s.activeReload
       s.emit()
     } finally {
@@ -1034,14 +1067,14 @@ export function ConnectedAgentsPanel({
     const s = sessionRef.current
     if (!draftMatrix || isRefreshPendingForAgent(agent.agent_id)) return
     if (s.unreconciledIds.has(agent.agent_id)) {
-      claimErrorToken(s)
-      s.error = 'Could not reconcile latest permissions after refresh. Click Refresh before saving.'
+      claimAgentErrorToken(s, agent.agent_id)
+      s.agentErrors.set(agent.agent_id, 'Could not reconcile latest permissions after refresh. Click Refresh before saving.')
       s.emit()
       return
     }
     if (staleDraftAgentId === agent.agent_id) {
-      claimErrorToken(s)
-      s.error = 'Permissions changed elsewhere since you opened this editor. Reload latest permissions before saving.'
+      claimAgentErrorToken(s, agent.agent_id)
+      s.agentErrors.set(agent.agent_id, 'Permissions changed elsewhere since you opened this editor. Reload latest permissions before saving.')
       s.emit()
       return
     }
@@ -1063,8 +1096,8 @@ export function ConnectedAgentsPanel({
       activeGraphIds,
     })
     if (!valid.ok) {
-      claimErrorToken(s)
-      s.error = valid.error
+      claimAgentErrorToken(s, agent.agent_id)
+      s.agentErrors.set(agent.agent_id, valid.error)
       s.emit()
       return
     }
@@ -1127,8 +1160,8 @@ export function ConnectedAgentsPanel({
   const handleTogglePause = async (agent) => {
     const s = sessionRef.current
     if (s.unreconciledIds.has(agent.agent_id)) {
-      claimErrorToken(s)
-      s.error = 'Could not reconcile latest permissions after refresh. Click Refresh before changing status.'
+      claimAgentErrorToken(s, agent.agent_id)
+      s.agentErrors.set(agent.agent_id, 'Could not reconcile latest permissions after refresh. Click Refresh before changing status.')
       s.emit()
       return
     }
@@ -1136,8 +1169,9 @@ export function ConnectedAgentsPanel({
     if (opToken == null) return
     const nextStatus = agent.status === 'paused' ? 'active' : 'paused'
     const mStart = nextTick()
-    claimErrorToken(s, mStart)
+    claimAgentErrorToken(s, agent.agent_id, mStart)
     s.error = ''
+    s.agentErrors.delete(agent.agent_id)
     s.pendingError = false
     s.notice = ''
     s.emit()
@@ -1156,6 +1190,7 @@ export function ConnectedAgentsPanel({
       s.agentStatusMutStart.set(agent.agent_id, mStart)
       s.agentStatusMutEnd.set(agent.agent_id, mEnd)
       s.activeClearLoading?.()
+      s.agentErrors.delete(agent.agent_id)
       s.notice = nextStatus === 'paused'
         ? `Paused ${agent.label || agent.agent_id}.`
         : `Resumed ${agent.label || agent.agent_id}.`
@@ -1199,8 +1234,8 @@ export function ConnectedAgentsPanel({
       }
     } catch (err) {
       if (s.disposed) return
-      claimErrorToken(s)
-      s.error = err?.message || 'Could not change agent status.'
+      claimAgentErrorToken(s, agent.agent_id)
+      s.agentErrors.set(agent.agent_id, err?.message || 'Could not change agent status.')
       s.pendingError = !s.activeReload
       s.emit()
     } finally {
@@ -1212,8 +1247,9 @@ export function ConnectedAgentsPanel({
     const s = sessionRef.current
     const opToken = beginAgentOp(agent.agent_id)
     if (opToken == null) return
-    claimErrorToken(s, opToken)
+    claimAgentErrorToken(s, agent.agent_id, opToken)
     s.error = ''
+    s.agentErrors.delete(agent.agent_id)
     s.pendingError = false
     s.notice = ''
     s.emit()
@@ -1229,6 +1265,7 @@ export function ConnectedAgentsPanel({
       s.agentStatus.delete(agent.agent_id)
       clearAgentUnreconciled(agent.agent_id, s)
       s.activeClearLoading?.()
+      s.agentErrors.delete(agent.agent_id)
       s.agents = s.agents.filter((a) => a.agent_id !== agent.agent_id)
       s.notice = `Revoked ${agent.label || agent.agent_id}. Its credentials stopped working immediately.`
       s.emit()
@@ -1238,8 +1275,8 @@ export function ConnectedAgentsPanel({
       }
     } catch (err) {
       if (s.disposed) return
-      claimErrorToken(s)
-      s.error = err?.message || 'Could not revoke connected agent.'
+      claimAgentErrorToken(s, agent.agent_id)
+      s.agentErrors.set(agent.agent_id, err?.message || 'Could not revoke connected agent.')
       s.pendingError = !s.activeReload
       s.emit()
     } finally {

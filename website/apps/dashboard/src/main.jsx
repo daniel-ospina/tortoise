@@ -730,7 +730,7 @@ function SettingsTab(props) {
     github, githubConnected, reposCount, onConnectGithub, githubError,
     githubDisconnect, onOpenGithubDisconnect, onCloseGithubDisconnect, onConfirmGithubDisconnect,
     githubDisconnectDialogRef,
-    sessions, sessionsOn,
+    sessions, sessionsOn, sessionsLoaded = false,
     memorySourcesProps,
     graphs, packs, hostedConnectors,
     billingContent = null,
@@ -821,13 +821,14 @@ function SettingsTab(props) {
   const extractOn = state ? state.capture_extract !== false : true
 
   const compactRows = buildCompactIntegrationRows({
-    githubConnected,
+    githubConnected: state ? Boolean(githubConnected) : null,
     issuesOn,
     docsOn,
     reposCount: settingsReposCount,
     sessionsOn,
+    sessionsLoading: loading,
     extractOn,
-    sessionsCount: Array.isArray(sessions) ? sessions.length : null,
+    sessionsCount: sessionsLoaded && Array.isArray(sessions) ? sessions.length : null,
     hostedConnectors: hostedCatalogRows,
   })
 
@@ -984,7 +985,7 @@ function SettingsTab(props) {
             <ConnectDataSourceModal
               open={connectModalOpen}
               onClose={closeConnectModal}
-              githubConnected={githubConnected}
+              githubConnected={state ? Boolean(githubConnected) : null}
               hostedConnectors={hostedCatalogRows}
               interestStates={pickerInterestStates}
               onSelectGithub={() => handleConfigureRow({ id: 'github' })}
@@ -3059,6 +3060,11 @@ function claimIntentInFlight() {
       setMapRoute({ kind: 'sources', id: null })
       deepLinkRef.current = { tab: 'map', sectionId: KNOWLEDGE_SOURCES_SECTION_ID }
       setDeepLinkTick((n) => n + 1)
+    } else if (norm.tab === 'map' && opts.mapRoute) {
+      setMapRoute(opts.mapRoute)
+      if (deepLinkRef.current && deepLinkRef.current.tab === 'map') {
+        deepLinkRef.current = null
+      }
     }
   }, [])
   // #3890: the section a deep link is waiting to focus, seeded from the
@@ -10587,8 +10593,10 @@ function claimIntentInFlight() {
     if (typeof window === 'undefined') return
     const norm = normalizeNavTarget(nextTab, opts)
     if (!norm) return
-    if (norm.tab === 'map' && !norm.knowledgeSources) return
-    const nextHash = buildDashboardHash(norm)
+    if (norm.tab === 'map' && !norm.knowledgeSources && !opts.mapRoute) return
+    const nextHash = (norm.tab === 'map' && opts.mapRoute)
+      ? buildMapHash(opts.mapRoute)
+      : buildDashboardHash(norm)
     if (window.location.hash === nextHash) return
     programmaticTabChangeRef.current = false
     window.history.pushState({ tab: norm.tab }, '', nextHash)
@@ -13953,7 +13961,7 @@ function claimIntentInFlight() {
               <OverviewNextActionCard state={onboarding} loading={onboardingLoading} onOpenSettings={() => setTab('settings')} />
             </div>
             <div className="overview-actions" style={{ marginTop: 12 }}>
-              <button type="button" className="ghost small" onClick={() => setTab('map')}>
+              <button type="button" className="ghost small" onClick={() => goTab('map', { mapRoute: { kind: 'index', id: null } })}>
                 Open Goal &amp; Decision Map →
               </button>
             </div>
@@ -13979,7 +13987,8 @@ function claimIntentInFlight() {
             onConfirmGithubDisconnect={disconnectGithub}
             githubDisconnectDialogRef={githubDisconnectDialogRef}
             sessions={sessions}
-            sessionsOn={!!(onboarding && onboarding.session_recording)}
+            sessionsOn={onboarding ? Boolean(onboarding.session_recording) : null}
+            sessionsLoaded={sessionsLoaded}
             memorySourcesProps={memorySourcesProps}
             graphs={graphs}
             orgId={currentOrgId}

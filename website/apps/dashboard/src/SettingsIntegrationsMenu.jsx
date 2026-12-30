@@ -47,17 +47,22 @@ export function buildCompactIntegrationRows({
   docsOn = false,
   reposCount = null,
   sessionsOn = false,
+  sessionsLoading = false,
   extractOn = true,
   sessionsCount = null,
   hostedConnectors = [],
 } = {}) {
   const rows = []
 
-  // Unified GitHub row (combines Connection + Issues + Docs in one row)
-  const ghActive = githubConnected && (issuesOn || docsOn)
-  const ghStatus = !githubConnected ? 'attention' : (ghActive ? 'active' : 'paused')
+  // Unified GitHub row (combines Connection + Issues + Docs in one row) —
+  // preserve unknown state when policy is loading or unavailable.
+  const githubKnown = typeof githubConnected === 'boolean'
+  const ghActive = githubKnown && githubConnected && (issuesOn || docsOn)
+  const ghStatus = !githubKnown ? 'attention' : (!githubConnected ? 'attention' : (ghActive ? 'active' : 'paused'))
   const ghParts = []
-  if (!githubConnected) {
+  if (!githubKnown) {
+    ghParts.push(sessionsLoading ? 'Loading GitHub status…' : 'GitHub status unavailable')
+  } else if (!githubConnected) {
     ghParts.push('Not connected — connect OAuth to sync issues & docs')
   } else {
     if (reposCount != null) ghParts.push(`${reposCount} ${reposCount === 1 ? 'repo' : 'repos'}`)
@@ -73,16 +78,20 @@ export function buildCompactIntegrationRows({
     logo: '/marks/github.svg',
     mark: 'Gh',
     status: ghStatus,
-    statusLabel: !githubConnected ? 'Not connected' : (ghActive ? 'Active' : 'Paused'),
+    statusLabel: !githubKnown ? (sessionsLoading ? 'Loading' : 'Unavailable') : (!githubConnected ? 'Not connected' : (ghActive ? 'Active' : 'Paused')),
     scopeSummary: ghParts.join(' · '),
-    actionLabel: githubConnected ? 'Configure' : 'Connect',
+    actionLabel: !githubKnown || githubConnected ? 'Configure' : 'Connect',
   })
 
-  // Agent session recording row
-  const sessParts = [
-    sessionsOn ? 'Recording on' : 'Recording paused',
-    sessionsOn ? (extractOn ? 'auto-extract on' : 'extract paused') : 'new sessions ignored',
-  ]
+  // Agent session recording row — preserve unknown state when policy is loading
+  // or unavailable so failed reads never claim recording is paused.
+  const sessionsKnown = typeof sessionsOn === 'boolean'
+  const sessParts = !sessionsKnown
+    ? [sessionsLoading ? 'Loading recording status…' : 'Recording status unavailable']
+    : [
+      sessionsOn ? 'Recording on' : 'Recording paused',
+      sessionsOn ? (extractOn ? 'auto-extract on' : 'extract paused') : 'new sessions ignored',
+    ]
   if (typeof sessionsCount === 'number') {
     sessParts.push(`${sessionsCount} captured`)
   }
@@ -93,8 +102,8 @@ export function buildCompactIntegrationRows({
     category: INTEGRATION_CATEGORY.WORK_DOCS,
     logo: null,
     mark: 'S',
-    status: sessionsOn ? 'active' : 'paused',
-    statusLabel: sessionsOn ? 'Active' : 'Paused',
+    status: !sessionsKnown ? 'attention' : (sessionsOn ? 'active' : 'paused'),
+    statusLabel: !sessionsKnown ? (sessionsLoading ? 'Loading' : 'Unavailable') : (sessionsOn ? 'Active' : 'Paused'),
     scopeSummary: sessParts.join(' · '),
     actionLabel: 'Configure',
     showSessionsLink: true,
@@ -181,7 +190,7 @@ export function ConnectDataSourceModal({
         logo: '/marks/github.svg',
         mark: 'Gh',
         desc: 'Sync repositories, issues, pull requests, and markdown docs.',
-        badge: githubConnected ? 'Connected' : 'Ready',
+        badge: typeof githubConnected !== 'boolean' ? 'Unavailable' : (githubConnected ? 'Connected' : 'Ready'),
         kind: 'github',
       },
       {

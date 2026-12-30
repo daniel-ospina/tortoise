@@ -7256,3 +7256,183 @@ test('Round 39 P2-4: Returning to Settings -> Integrations after visiting Billin
     else HTMLElement.prototype.scrollIntoView = origScrollIntoView
   }
 }, 20000)
+
+test('Round 40 P2-1: Settings -> Integrations shows unavailable status instead of paused when /v1/onboarding/state fails with 503', async () => {
+  window.history.replaceState({}, '', '/#/settings/integrations')
+  const { fetchMock: baseFetch } = makeFullAppFetch()
+  vi.stubGlobal('fetch', vi.fn(async (url, opts = {}) => {
+    const u = String(url)
+    const method = (opts.method || 'GET').toUpperCase()
+    if (u.includes('/v1/onboarding/state') && method === 'GET') {
+      const data = { detail: 'onboarding state unavailable' }
+      return {
+        ok: false,
+        status: 503,
+        headers: { get: (k) => (String(k).toLowerCase() === 'content-type' ? 'application/json' : null) },
+        json: async () => data,
+        text: async () => JSON.stringify(data),
+      }
+    }
+    return baseFetch(url, opts)
+  }))
+
+  render(<App />)
+  const sessRow = await waitFor(() => {
+    const el = document.querySelector('[data-integration-row="agent_sessions"]')
+    expect(el).toBeTruthy()
+    expect(el.textContent).toMatch(/Recording status unavailable/i)
+    return el
+  }, { timeout: 15000 })
+  expect(sessRow.textContent).not.toMatch(/Recording paused|new sessions ignored/i)
+
+  const ghRow = document.querySelector('[data-integration-row="github"]')
+  expect(ghRow).toBeTruthy()
+  expect(ghRow.textContent).toMatch(/GitHub status unavailable/i)
+  expect(ghRow.textContent).not.toMatch(/Not connected/i)
+}, 30000)
+
+test('Round 40 P2-2: Settings -> Integrations omits "0 captured" when /v1/sessions fails with 503', async () => {
+  window.history.replaceState({}, '', '/#/settings/integrations')
+  const { fetchMock: baseFetch } = makeFullAppFetch()
+  vi.stubGlobal('fetch', vi.fn(async (url, opts = {}) => {
+    const u = String(url)
+    const method = (opts.method || 'GET').toUpperCase()
+    if (u.includes('/v1/sessions') && method === 'GET') {
+      const data = { detail: 'sessions unavailable' }
+      return {
+        ok: false,
+        status: 503,
+        headers: { get: (k) => (String(k).toLowerCase() === 'content-type' ? 'application/json' : null) },
+        json: async () => data,
+        text: async () => JSON.stringify(data),
+      }
+    }
+    return baseFetch(url, opts)
+  }))
+
+  render(<App />)
+  const sessRow = await waitFor(() => {
+    const el = document.querySelector('[data-integration-row="agent_sessions"]')
+    expect(el).toBeTruthy()
+    expect(el.textContent).toMatch(/Recording on/i)
+    return el
+  }, { timeout: 15000 })
+  expect(sessRow.textContent).not.toMatch(/\b0 captured\b/i)
+}, 30000)
+
+test('Round 40 P2-3: ConnectedAgentsPanel preserves both concurrent personal-agent Pause failures without overwriting', async () => {
+  const agents = [
+    {
+      agent_id: 'ag_alpha_r40',
+      org_id: 'org-1',
+      org_name: 'Acme',
+      kind: 'oauth',
+      label: 'Alpha Bot',
+      status: 'active',
+      capabilities: ['read'],
+      graph_scope: { mode: 'all' },
+      allowed_actions: ['read', 'write'],
+      allow_all_graphs: true,
+      space_enforcement_enabled: false,
+    },
+    {
+      agent_id: 'ag_beta_r40',
+      org_id: 'org-1',
+      org_name: 'Acme',
+      kind: 'oauth',
+      label: 'Beta Bot',
+      status: 'active',
+      capabilities: ['read'],
+      graph_scope: { mode: 'all' },
+      allowed_actions: ['read', 'write'],
+      allow_all_graphs: true,
+      space_enforcement_enabled: false,
+    },
+  ]
+  let rejectAlpha = null
+  let rejectBeta = null
+
+  const api = vi.fn(async (url, opts = {}) => {
+    const method = opts.method || 'GET'
+    if (url === '/v1/me/agents' && method === 'GET') {
+      return { agents: agents.map((a) => ({ ...a })) }
+    }
+    if (url === '/v1/me/agents/ag_alpha_r40' && method === 'PATCH') {
+      return new Promise((_, reject) => {
+        rejectAlpha = () => reject(new Error('Alpha pause failed'))
+      })
+    }
+    if (url === '/v1/me/agents/ag_beta_r40' && method === 'PATCH') {
+      return new Promise((_, reject) => {
+        rejectBeta = () => reject(new Error('Beta pause failed'))
+      })
+    }
+    return {}
+  })
+
+  render(
+    <ConnectedAgentsPanel
+      api={api}
+      currentOrgId="org-1"
+      teams={[{ org_id: 'org-1', name: 'Acme', role: 'owner', tier: 'team' }]}
+    />,
+  )
+  await screen.findByText('Alpha Bot')
+  await screen.findByText('Beta Bot')
+
+  const pauseButtons = screen.getAllByRole('button', { name: 'Pause' })
+  expect(pauseButtons).toHaveLength(2)
+  fireEvent.click(pauseButtons[0])
+  fireEvent.click(pauseButtons[1])
+  await waitFor(() => {
+    expect(typeof rejectAlpha).toBe('function')
+    expect(typeof rejectBeta).toBe('function')
+  })
+
+  rejectAlpha()
+  await waitFor(() => {
+    const alert = screen.getByRole('alert')
+    expect(alert.textContent).toMatch(/Alpha pause failed/)
+  })
+
+  rejectBeta()
+  await waitFor(() => {
+    const alert = screen.getByRole('alert')
+    expect(alert.textContent).toMatch(/Beta pause failed/)
+    expect(alert.textContent).toMatch(/Alpha pause failed/)
+  })
+}, 15000)
+
+test('Round 40 P2-4: Overview "Open Goal & Decision Map ->" opens #/map index instead of stale #/map/sources', async () => {
+  window.history.replaceState({}, '', '/#/map/sources')
+  const { fetchMock: baseFetch } = makeFullAppFetch()
+  vi.stubGlobal('fetch', vi.fn(async (url, opts = {}) => {
+    const u = String(url)
+    if (u.includes('/v1/team') && !u.includes('/v1/team/keys') && !u.includes('/v1/team/alerts')) {
+      const res = await baseFetch(url, opts)
+      const data = await res.json()
+      const enriched = { ...data, point_count: 10, graph_ready: true }
+      return {
+        ...res,
+        json: async () => enriched,
+        text: async () => JSON.stringify(enriched),
+      }
+    }
+    return baseFetch(url, opts)
+  }))
+
+  render(<App />)
+  await waitFor(() => {
+    expect(document.getElementById('knowledge-sources-heading')).toBeTruthy()
+  }, { timeout: 15000 })
+
+  fireEvent.click(screen.getByRole('button', { name: 'Overview' }))
+  const openMapBtn = await screen.findByRole('button', { name: /Open Goal & Decision Map/i }, { timeout: 15000 })
+  expect(window.location.hash).toBe('#/overview')
+
+  fireEvent.click(openMapBtn)
+  await waitFor(() => {
+    expect(window.location.hash).toBe('#/map')
+    expect(document.getElementById('knowledge-sources-heading')).toBeNull()
+  }, { timeout: 15000 })
+}, 30000)
