@@ -33689,3 +33689,89 @@ class TestGatedStepsAreReachable:
                 "grading it is a false RED — the pipeline's left side is "
                 f"declared ungraded for this spelling; got "
                 f"{self._reach_disarms(before)!r}.")
+
+
+def test_blog_article_cover_scales_without_cropping():
+    """Exercise the rendered article in Chrome with both published cover ratios."""
+    import shutil
+
+    import pytest
+
+    chrome = shutil.which("chromium") or shutil.which("google-chrome")
+    node = shutil.which("node")
+    if not chrome or not node:
+        pytest.skip("Requires Chromium and Node with TypeScript stripping")
+    browser_api = pytest.importorskip("playwright.sync_api")
+
+    html = subprocess.check_output(
+        [
+            node, "--experimental-strip-types", "--input-type=module", "-e",
+            """
+            import { onRequestGet } from "./website/functions/blog/[[path]].ts";
+            globalThis.fetch = async () => Response.json([{
+              id: "1", slug: "cover-test", title: "Cover test", body: "Article text",
+              tags: [], cover_image_url: "https://example.com/cover.svg",
+              published_at: "2026-01-01T00:00:00Z",
+            }]);
+            const response = await onRequestGet({
+              request: new Request("https://premiselabs.co/blog/cover-test"),
+              env: {
+                SUPABASE_URL: "https://project.supabase.co",
+                ASSETS: { fetch: async () => new Response("", { status: 404 }) },
+              },
+              params: { path: ["cover-test"] },
+              waitUntil() {},
+            });
+            if (!response.ok) throw new Error(`Article status: ${response.status}`);
+            console.log(await response.text());
+            """,
+        ],
+        cwd=Path(__file__).resolve().parents[1],
+        text=True,
+    )
+    def svg_response(svg):
+        def respond(route):
+            route.fulfill(content_type="image/svg+xml", body=svg)
+
+        return respond
+
+    with browser_api.sync_playwright() as playwright:
+        browser = playwright.chromium.launch(executable_path=chrome)
+        try:
+            for natural_width, natural_height in ((1200, 675), (2400, 1260)):
+                page = browser.new_page()
+                page.route("**/*", lambda route: route.abort())
+                svg = (
+                    '<svg xmlns="http://www.w3.org/2000/svg" '
+                    f'width="{natural_width}" height="{natural_height}">'
+                    '<rect width="100%" height="100%" fill="teal"/></svg>'
+                )
+                page.route(
+                    "https://example.com/cover.svg",
+                    svg_response(svg),
+                )
+                for viewport in (320, 375, 390, 720, 1280):
+                    page.set_viewport_size({"width": viewport, "height": 900})
+                    page.set_content(html, wait_until="domcontentloaded")
+                    geometry = page.locator("img.cover-img").evaluate(
+                        """async image => {
+                            await image.decode();
+                            const article = image.closest(".art");
+                            const style = getComputedStyle(article);
+                            return {
+                                width: image.clientWidth,
+                                outerWidth: image.offsetWidth,
+                                height: image.clientHeight,
+                                articleWidth: article.clientWidth -
+                                    parseFloat(style.paddingLeft) - parseFloat(style.paddingRight),
+                                scrollWidth: document.documentElement.scrollWidth,
+                            };
+                        }"""
+                    )
+                    width, height = geometry["width"], geometry["height"]
+                    assert abs(geometry["outerWidth"] - geometry["articleWidth"]) <= 1
+                    assert abs(height - width * natural_height / natural_width) <= 1
+                    assert geometry["scrollWidth"] <= viewport
+                page.close()
+        finally:
+            browser.close()
