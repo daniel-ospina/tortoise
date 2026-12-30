@@ -414,7 +414,7 @@ def _bare_tool_path(bindir: Path) -> Path:
     bindir.mkdir(parents=True, exist_ok=True)
     _install_fake_nohup(bindir)
     for tool in ("bash", "cat", "dirname", "basename", "tr", "date",
-                 "mkdir", "rm", "mktemp", "sed"):
+                 "mkdir", "rm", "mktemp", "sed", "ln"):
         found = shutil.which(tool)
         assert found, f"this box has no {tool!r} to build a bare PATH from"
         (bindir / tool).symlink_to(found)
@@ -2806,6 +2806,20 @@ def test_verify_probe_transcript_failure_keeps_the_cli_keyed_breadcrumb(tmp_path
         .read_text(encoding="utf-8"))
     assert crumb2["kind"] == "capture-failure", crumb2
     assert crumb2["session_id"] == "verify-2", crumb2
+
+    # A generic failure for a different probe cannot replace existing evidence.
+    proc3 = subprocess.run(
+        ["/bin/bash", str(STOP_HOOK)],
+        input=_stop_payload(bad_transcript, conversation_id="verify-3"),
+        text=True, capture_output=True, env=env2, timeout=30,
+    )
+    assert proc3.returncode == 0, proc3.stderr
+    _wait_for_nohup_count(nohup_log2, 2)
+    assert json.loads(
+        (home2 / ".tortoise" / "capture-errors" / "antigravity.json")
+        .read_text(encoding="utf-8")
+    ) == crumb2
+
 
 
 def _antigravity_turns(*pairs: tuple[str, str]) -> str:

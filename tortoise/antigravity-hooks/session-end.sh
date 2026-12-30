@@ -387,6 +387,20 @@ _record_breadcrumb() {
     sid_field=", \"session_id\": \"$esc_sid\""
   fi
   mkdir -p "${crumb_path%/*}" 2>/dev/null || true
+  if [ "$kind" = "capture-failure" ]; then
+    # The CLI owns the live slot. Publish a complete fallback only if the
+    # slot is empty, even if another worker writes while this one is running.
+    local pending
+    pending="$(mktemp "${crumb_path%/*}/.antigravity-fallback.XXXXXX" 2>/dev/null)" || return 0
+    {
+      if printf '{\n  "harness": "%s",\n  "detail": "%s",\n  "recorded_at": "%s",\n  "kind": "%s"%s\n}\n' \
+        "$esc_harness" "$esc" "$stamp" "$kind" "$sid_field" > "$pending"; then
+        ln "$pending" "$crumb_path" || true
+      fi
+      rm -f "$pending"
+    } 2>/dev/null || true
+    return 0
+  fi
   # #5919: redirect the WHOLE write block. Bash opens redirections left to
   # right and reports a failed open of the STDOUT target BEFORE a trailing
   # `2>/dev/null` takes effect, so an unwritable target dir leaked the shell's
@@ -594,11 +608,7 @@ print(s(d.get("conversationId")))
   esac
   # Status 3 tells this worker the CLI handled transcript evidence, even
   # when a later observation superseded the failure and the slot stayed the same.
-  # Keep the snapshot check for older installed CLI versions.
   export TORTOISE_ANTIGRAVITY_STOP_WORKER=1
-  _CRUMB_PATH="$(_breadcrumb_path_for antigravity capture-failure)"
-  _CRUMB_BEFORE=""
-  [ -n "$_CRUMB_PATH" ] && [ -f "$_CRUMB_PATH" ] && _CRUMB_BEFORE="$(cat "$_CRUMB_PATH" 2>/dev/null || true)"
   _CAPTURE_RC=0
   if [ -n "$TORTOISE_BIN" ]; then
     _CAPTURE_ERR="$("$TORTOISE_BIN" "${ARGS[@]}" 2>&1)" || _CAPTURE_RC=$?
@@ -610,11 +620,7 @@ print(s(d.get("conversationId")))
       "$TORTOISE_MODULE" "${ARGS[@]}" 2>&1)" || _CAPTURE_RC=$?
   fi
   if [ "$_CAPTURE_RC" -ne 0 ] && [ "$_CAPTURE_RC" -ne 3 ]; then
-    _CRUMB_AFTER=""
-    [ -n "$_CRUMB_PATH" ] && [ -f "$_CRUMB_PATH" ] && _CRUMB_AFTER="$(cat "$_CRUMB_PATH" 2>/dev/null || true)"
-    if [ "$_CRUMB_AFTER" = "$_CRUMB_BEFORE" ]; then
-      _record_breadcrumb antigravity "capture failed: ${_CAPTURE_ERR:-no output}" capture-failure
-    fi
+    _record_breadcrumb antigravity "capture failed: ${_CAPTURE_ERR:-no output}" capture-failure
   fi
   exit 0
 }
