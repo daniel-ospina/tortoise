@@ -161,6 +161,13 @@ const BLANK_ENDPOINT_KEY_ERROR =
 const EMPTY_SET = Object.freeze(new Set())
 const EMPTY_OBJ = Object.freeze({})
 
+function isEndpointUnsupported(err) {
+  return err?.status === 404
+    || err?.status === 501
+    || err?.upstreamStatus === 404
+    || err?.upstreamStatus === 501
+}
+
 function addIdToOrgSetMap(prev, orgKey, id) {
   const cur = prev[orgKey]
   if (cur && cur.has(id)) return prev
@@ -260,6 +267,11 @@ function reconcileConfigAfterMutation(prev, targetOrg, path, method, body) {
       ...(body.mode !== undefined ? { mode: body.mode } : {}),
       ...(body.default_space_id !== undefined ? { default_space_id: body.default_space_id } : {}),
     }
+  }
+  if (method === 'POST' && /^quarantine\/[^/?]+\/decision(?:\?|$)/.test(path)) {
+    const curCount = Number(prev.pending_quarantine_count)
+    if (!Number.isFinite(curCount) || curCount <= 0) return prev
+    return { ...prev, pending_quarantine_count: curCount - 1 }
   }
   return prev
 }
@@ -478,6 +490,7 @@ export function usePermissionsData({ permRequest, orgId, graphId, enabled }) {
   const [resolvedQuarantineByOrg, setResolvedQuarantineByOrg] = useState(() => ({}))
   const [quarantineVersionByOrg, setQuarantineVersionByOrg] = useState(() => ({}))
   const [quarantineFeedbackByOrg, setQuarantineFeedbackByOrg] = useState(() => ({}))
+  const [quarantineCountByOrg, setQuarantineCountByOrg] = useState(() => ({}))
   const [unsupported, setUnsupported] = useState(false)
   const [error, setError] = useState('')
   const [version, setVersion] = useState(0)
@@ -537,6 +550,15 @@ export function usePermissionsData({ permRequest, orgId, graphId, enabled }) {
             setConfig(null)
           } else {
             const synced = quarantineSyncByOrgRef.current[orgId]
+            const rawCount = Number(data?.pending_quarantine_count)
+            const serverCount = Number.isFinite(rawCount) && rawCount >= 0 ? rawCount : 0
+            const nextCount = (synced && synced.clock > loadStartClock)
+              ? synced.count
+              : serverCount
+            if (!synced || synced.clock <= loadStartClock) {
+              quarantineSyncByOrgRef.current[orgId] = { count: nextCount, clock: loadStartClock }
+            }
+            setQuarantineCountByOrg((prev) => (prev[orgId] === nextCount ? prev : { ...prev, [orgId]: nextCount }))
             const nextData = (data && synced && synced.clock > loadStartClock)
               ? { ...data, pending_quarantine_count: synced.count }
               : data
@@ -547,9 +569,15 @@ export function usePermissionsData({ permRequest, orgId, graphId, enabled }) {
       })
       .catch((err) => {
         if (!ctrl.signal.aborted && mountedRef.current) {
-          if (err?.status === 404 || err?.status === 501 || err?.upstreamStatus === 501) {
+          if (isEndpointUnsupported(err)) {
             setUnsupported(true)
             setConfig(null)
+            delete quarantineSyncByOrgRef.current[orgId]
+            setQuarantineCountByOrg((prev) => {
+              if (!Object.prototype.hasOwnProperty.call(prev, orgId)) return prev
+              const { [orgId]: _removed, ...rest } = prev
+              return rest
+            })
           } else {
             setError(err?.message || 'Could not load permissions configuration.')
           }
@@ -649,6 +677,20 @@ export function usePermissionsData({ permRequest, orgId, graphId, enabled }) {
           ))
         }
         if (quarantineId !== null) {
+          const decClock = ++quarantineSyncClockRef.current
+          const known = quarantineSyncByOrgRef.current[targetOrg]
+          if (known && typeof known.count === 'number') {
+            const dec = Math.max(0, known.count - 1)
+            quarantineSyncByOrgRef.current[targetOrg] = { count: dec, clock: decClock }
+            setQuarantineCountByOrg((prev) => (prev[targetOrg] === dec ? prev : { ...prev, [targetOrg]: dec }))
+          } else {
+            setQuarantineCountByOrg((prev) => {
+              if (typeof prev[targetOrg] !== 'number') return prev
+              const dec = Math.max(0, prev[targetOrg] - 1)
+              quarantineSyncByOrgRef.current[targetOrg] = { count: dec, clock: decClock }
+              return { ...prev, [targetOrg]: dec }
+            })
+          }
           setResolvedQuarantineByOrg((prev) => addIdToOrgSetMap(prev, targetOrg, quarantineId))
           setQuarantineVersionByOrg((prev) => ({ ...prev, [targetOrg]: (prev[targetOrg] || 0) + 1 }))
           setQuarantineFeedbackByOrg((prev) => setOrgItemSuccessFeedback(
@@ -1000,6 +1042,7 @@ export function usePermissionsData({ permRequest, orgId, graphId, enabled }) {
     if (typeof count !== 'number' || !Number.isFinite(count) || count < 0) return
     const syncClock = ++quarantineSyncClockRef.current
     quarantineSyncByOrgRef.current[targetOrg] = { count, clock: syncClock }
+    setQuarantineCountByOrg((prev) => (prev[targetOrg] === count ? prev : { ...prev, [targetOrg]: count }))
     setConfig((prev) => {
       if (!prev || (prev.org_id && prev.org_id !== targetOrg)) return prev
       if (prev.pending_quarantine_count === count) return prev
@@ -1007,8 +1050,13 @@ export function usePermissionsData({ permRequest, orgId, graphId, enabled }) {
     })
   }, [])
 
+  const pendingQuarantineCount = Object.prototype.hasOwnProperty.call(quarantineCountByOrg, orgKey)
+    ? quarantineCountByOrg[orgKey]
+    : (config?.pending_quarantine_count || 0)
+
   return {
     config,
+    pendingQuarantineCount,
     loading,
     mutating,
     spaceMutating,
@@ -1483,11 +1531,17 @@ export function PeopleGroupsMatrixPanel({
         reqRef.current(PERM_ROOT + 'space-grants' + qs({ org_id: targetOrg })),
       ])
       if (!mountedRef.current || reqSeqRef.current !== seq || activeOrgRef.current !== targetOrg) return
+      const gUnsupported = gRes.status === 'rejected' && isEndpointUnsupported(gRes.reason)
+      const sUnsupported = sRes.status === 'rejected' && isEndpointUnsupported(sRes.reason)
       if (gRes.status === 'fulfilled') {
         setGroups(Array.isArray(gRes.value?.groups) ? gRes.value.groups : [])
         groupsStatusRef.current = 'ok'
         setGroupsStatus('ok')
         setLoadedOrgId(targetOrg)
+      } else if (gUnsupported) {
+        setGroups([])
+        groupsStatusRef.current = 'unavailable'
+        setGroupsStatus('unavailable')
       } else {
         groupsStatusRef.current = 'error'
         setGroupsStatus('error')
@@ -1497,21 +1551,30 @@ export function PeopleGroupsMatrixPanel({
         grantsStatusRef.current = 'ok'
         setGrantsStatus('ok')
         setGrantsLoadedOrgId(targetOrg)
+      } else if (sUnsupported) {
+        setSpaceGrants([])
+        grantsStatusRef.current = 'unavailable'
+        setGrantsStatus('unavailable')
       } else {
         grantsStatusRef.current = 'error'
         setGrantsStatus('error')
       }
       if (gRes.status === 'rejected' || sRes.status === 'rejected') {
-        const ex = gRes.status === 'rejected' ? gRes.reason : sRes.reason
         if (!preserveError) {
-          if (ex?.status === 404 || ex?.status === 501) {
+          const gErr = gRes.status === 'rejected' && !gUnsupported ? gRes.reason : null
+          const sErr = sRes.status === 'rejected' && !sUnsupported ? sRes.reason : null
+          if (gErr && sErr) {
+            setError(gErr?.message || sErr?.message || 'Could not load groups and space grants.')
+          } else if (gErr) {
+            setError(gErr?.message || 'Could not load groups.')
+          } else if (sErr) {
+            setError(sErr?.message || 'Could not load space grants.')
+          } else if (gUnsupported && sUnsupported) {
             setError('Space permissions are not available for this organization yet.')
-          } else if (gRes.status === 'rejected' && sRes.status === 'rejected') {
-            setError(ex?.message || 'Could not load groups and space grants.')
-          } else if (gRes.status === 'rejected') {
-            setError(ex?.message || 'Could not load groups.')
+          } else if (gUnsupported) {
+            setError('Groups are not available for this organization yet.')
           } else {
-            setError(ex?.message || 'Could not load space grants.')
+            setError('Space permissions are not available for this organization yet.')
           }
         }
         return
@@ -1599,7 +1662,7 @@ export function PeopleGroupsMatrixPanel({
   // still re-resolving if the currently selected principal disappears.
   useEffect(() => {
     const settledForOrg = (groupsStatus === 'ok' && loadedOrgId === orgId)
-      || (groupsStatus === 'error' && grantsStatus === 'ok' && grantsLoadedOrgId === orgId)
+      || ((groupsStatus === 'error' || groupsStatus === 'unavailable') && grantsStatus === 'ok' && grantsLoadedOrgId === orgId)
     if (!settledForOrg) return
     if (!selectedPrincipalKey && activePrincipalKey) {
       setSelectedPrincipalKey(activePrincipalKey)
@@ -1904,7 +1967,9 @@ export function PeopleGroupsMatrixPanel({
 
       <div className="card" style={{ marginBottom: 16 }}>
         <h3 style={{ margin: '0 0 8px', fontSize: 16 }}>Groups</h3>
-        {loading && groupsStatus === 'loading' ? <p className="dim small">Loading groups…</p> : (
+        {loading && groupsStatus === 'loading' ? <p className="dim small">Loading groups…</p> : groupsStatus === 'unavailable' ? (
+          <p className="dim small">Groups are not available for this organization yet.</p>
+        ) : (
           <>
             {groupsStatus === 'error' ? (
               <div className="row" style={{ gap: 8, alignItems: 'center', marginBottom: visibleGroups.length > 0 ? 8 : 0 }}>
@@ -2041,6 +2106,8 @@ export function PeopleGroupsMatrixPanel({
           </div>
         ) : configLoading ? (
           <p className="dim small">Refreshing Spaces configuration…</p>
+        ) : grantsStatus === 'unavailable' ? (
+          <p className="dim small">Space permissions are not available for this organization yet.</p>
         ) : grantsStatus === 'error' ? (
           <div>
             <p className="error" role="alert">Couldn&apos;t load existing Space grants — refresh before editing Space permissions.</p>
@@ -2183,7 +2250,7 @@ export function OrgAgentsDirectoryPanel({
       setLoadStatus('ok')
     } catch (ex) {
       if (!mountedRef.current || reqSeqRef.current !== seq || activeOrgRef.current !== targetOrg) return
-      if (ex?.status === 404 || ex?.status === 501) {
+      if (isEndpointUnsupported(ex)) {
         setAgents([])
         setLoadStatus('unavailable')
       } else {
@@ -2645,6 +2712,10 @@ export function AccessActivityPanel({
   const lastQuarantineVersionRef = useRef(quarantineVersion || 0)
   const onQuarantineCountChangeRef = useRef(onQuarantineCountChange)
   onQuarantineCountChangeRef.current = onQuarantineCountChange
+  const agentsRef = useRef(agents)
+  agentsRef.current = agents
+  const previewAgentIdRef = useRef(previewAgentId)
+  previewAgentIdRef.current = previewAgentId
 
   useEffect(() => {
     mountedRef.current = true
@@ -2750,7 +2821,7 @@ export function AccessActivityPanel({
         const ex = qRes.reason
         setQuarantine([])
         setQuarantineLoadedOrgId('')
-        if (ex?.status === 404 || ex?.status === 501) {
+        if (isEndpointUnsupported(ex)) {
           qUnavailable = true
           setQuarantineStatus('unavailable')
         } else {
@@ -2765,7 +2836,7 @@ export function AccessActivityPanel({
       } else {
         const ex = aRes.reason
         setAuditEvents([])
-        if (ex?.status === 404 || ex?.status === 501) {
+        if (isEndpointUnsupported(ex)) {
           aUnavailable = true
           setAuditStatus('unavailable')
         } else {
@@ -2785,7 +2856,13 @@ export function AccessActivityPanel({
         setAgentsError('')
       } else {
         const err = agRes.reason
-        if (err?.status !== 404 && err?.status !== 501) {
+        if (isEndpointUnsupported(err)) {
+          setAgentsError(
+            agentsRef.current.length > 0 || previewAgentIdRef.current
+              ? 'Organization agent directory is unavailable — previously loaded agent selection may be outdated.'
+              : 'Organization agent directory is unavailable for this organization.',
+          )
+        } else {
           setAgentsError(err?.message || 'Could not refresh organization agents.')
         }
       }

@@ -754,6 +754,7 @@ function SettingsTab(props) {
   const [hostedCatalogRows, setHostedCatalogRows] = React.useState([])
   const [openHostedSource, setOpenHostedSource] = React.useState(null)
   const connectRestoreFnRef = React.useRef(null)
+  const githubReturnElRef = React.useRef(null)
   const handledGithubSeqRef = React.useRef(requestedGithubSeq > 0 ? requestedGithubSeq : 0)
   const githubReqSeq = requestedGithubSeq || 0
   const settingsTabSection = section || 'integrations'
@@ -882,9 +883,15 @@ function SettingsTab(props) {
     }
   }
 
-  const handleConfigureRow = (row) => {
+  const handleConfigureRow = (row, triggerEl = null) => {
     if (!row) return
     if (row.id === 'github') {
+      const candidate = (triggerEl && typeof triggerEl.focus === 'function')
+        ? triggerEl
+        : (typeof document !== 'undefined' && document.activeElement && document.activeElement !== document.body
+          ? document.activeElement
+          : null)
+      githubReturnElRef.current = candidate
       setActiveConfigPanel('github')
       githubFocusCounterRef.current += 1
       setGithubFocusSeq(githubFocusCounterRef.current)
@@ -899,6 +906,21 @@ function SettingsTab(props) {
     if (row.sourceType) {
       setOpenHostedSource(row.sourceType)
     }
+  }
+
+  const closeGithubConfigPanel = () => {
+    const returnEl = githubReturnElRef.current
+    githubReturnElRef.current = null
+    if (returnEl && returnEl.isConnected && typeof returnEl.focus === 'function') {
+      returnEl.focus()
+    } else if (typeof document !== 'undefined') {
+      const fallbackEl = document.querySelector('[data-integration-row="github"] button')
+        || document.querySelector('[data-connect-data-source="true"]')
+      if (fallbackEl && typeof fallbackEl.focus === 'function') {
+        fallbackEl.focus()
+      }
+    }
+    setActiveConfigPanel(null)
   }
 
   return (
@@ -952,7 +974,7 @@ function SettingsTab(props) {
                 <div className="card" style={{ marginTop: 14 }}>
                   {activeConfigPanel === 'github' && (
                     <div className="row" style={{ marginBottom: 6, justifyContent: 'flex-end' }}>
-                      <button type="button" className="ghost small" onClick={() => setActiveConfigPanel(null)}>
+                      <button type="button" className="ghost small" onClick={closeGithubConfigPanel}>
                         Done
                       </button>
                     </div>
@@ -1038,7 +1060,10 @@ function SettingsTab(props) {
               githubConnected={state ? Boolean(githubConnected) : null}
               hostedConnectors={hostedCatalogRows}
               interestStates={pickerInterestStates}
-              onSelectGithub={() => handleConfigureRow({ id: 'github' })}
+              onSelectGithub={() => handleConfigureRow(
+                { id: 'github' },
+                typeof document !== 'undefined' ? document.querySelector('[data-connect-data-source="true"]') : null,
+              )}
               onSelectSessions={() => handleConfigureRow({ id: 'agent_sessions' })}
               onSelectUpload={() => onOpenKnowledgeSources?.()}
               onSelectHostedConnector={(srcType) => setOpenHostedSource(srcType)}
@@ -14230,7 +14255,7 @@ function claimIntentInFlight() {
             <div className="access-subnav" role="tablist" aria-label="Graphs and Access sections">
               {accessSubTabs.map((st) => {
                 const active = effectiveAccessSubTab === st.id
-                const qCount = st.id === 'activity' ? (permData.config?.pending_quarantine_count || 0) : 0
+                const qCount = st.id === 'activity' ? (permData.pendingQuarantineCount || 0) : 0
                 return (
                   <button
                     key={st.id}
@@ -15278,7 +15303,7 @@ function claimIntentInFlight() {
               graphs={graphs}
               graphsStatus={graphsStatus}
               members={membersStatus === 'ok' ? members : []}
-              pendingQuarantineCount={permData.config?.pending_quarantine_count || 0}
+              pendingQuarantineCount={permData.pendingQuarantineCount || 0}
               mutateConfig={permData.mutate}
               version={permData.version}
               pendingQuarantineIds={permData.pendingQuarantineIds}

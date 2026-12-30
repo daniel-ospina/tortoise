@@ -702,10 +702,12 @@ test('#17585 Round 10 P1-1: export 403 REAUTH_REQUIRED suspends ExportDialog so 
 
   // ExportDialog must close before ReauthDialog mounts so .dash-header is NOT inert.
   const reauthDialog = await screen.findByRole('dialog', { name: "Confirm it's you" })
-  expect(document.getElementById('export-modal-title')).toBeNull()
-  expect(reauthDialog.closest('[inert]')).toBeNull()
-  const header = document.querySelector('.dash-header')
-  expect(header?.hasAttribute('inert')).toBe(false)
+  await waitFor(() => {
+    expect(document.getElementById('export-modal-title')).toBeNull()
+    expect(reauthDialog.closest('[inert]')).toBeNull()
+    const header = document.querySelector('.dash-header')
+    expect(header?.hasAttribute('inert')).toBe(false)
+  })
 
   // Cancelling ReauthDialog cleanly restores ExportDialog and releases header inertness.
   fireEvent.click(screen.getByRole('button', { name: 'Close' }))
@@ -8471,4 +8473,297 @@ test('Round 45 P2-5: OrgAgentsDirectoryPanel shows unavailability instead of emp
     expect(screen.queryByText(/No registered agents in this Organization yet\./i)).toBeNull()
     view.unmount()
   }
+}, 30000)
+
+test('Round 46 P2-1: Activity tab quarantine badge stays authoritative on config 503 and after off-tab approval', async () => {
+  // Scenario A: /v1/permissions/config returns 503 while /v1/permissions/quarantine returns 1 item
+  window.history.replaceState({}, '', '/#/access/activity')
+  const { fetchMock: fetchA } = makeFullAppFetch({
+    permConfigHandler: async (url) => {
+      if (url.includes('/v1/permissions/config')) {
+        return { status: 503, data: { detail: 'config temporarily unavailable' } }
+      }
+      if (url.includes('/v1/permissions/quarantine')) {
+        return {
+          status: 200,
+          data: {
+            items: [{ quarantine_id: 'q_r46_a', item_id: 'Point Q46A', scope_id: 'sp-eng', reason: 'quarantine_write' }],
+          },
+        }
+      }
+      if (url.includes('/v1/permissions/audit')) return { status: 200, data: { events: [] } }
+      if (url.includes('/v1/permissions/agents')) return { status: 200, data: { agents: [] } }
+      return null
+    },
+  })
+  vi.stubGlobal('fetch', fetchA)
+
+  const viewA = render(<App />)
+  await screen.findByText('Point Q46A', {}, { timeout: 15000 })
+  await waitFor(() => {
+    const badge = screen.getByRole('tab', { name: /^Activity/i }).querySelector('.access-quarantine-badge')
+    expect(badge?.textContent).toBe('1')
+  })
+  viewA.unmount()
+
+  // Scenario B: Approve only pending item, switch to Graphs & Spaces, fail config refresh with 503 -> badge clears to 0
+  window.history.replaceState({}, '', '/#/access/activity')
+  let resolveDecision = null
+  let failConfigRefresh = false
+  const { fetchMock: fetchB } = makeFullAppFetch({
+    permConfigHandler: async (url, init = {}) => {
+      const method = init.method || 'GET'
+      if (url.includes('/v1/permissions/config')) {
+        if (failConfigRefresh) {
+          return { status: 503, data: { detail: 'config refresh failed' } }
+        }
+        return {
+          status: 200,
+          data: {
+            org_id: 'org-r8',
+            entitled: true,
+            enabled: true,
+            mode: 'enforce',
+            spaces: [{ scope_id: 'sp-eng', name: 'Engineering', preset: 'team_scoped' }],
+            public_endpoints: [],
+            pending_quarantine_count: 1,
+          },
+        }
+      }
+      if (url.includes('/v1/permissions/quarantine/q_r46_b/decision') && method === 'POST') {
+        await new Promise((resolve) => { resolveDecision = resolve })
+        return { status: 200, data: { ok: true } }
+      }
+      if (url.includes('/v1/permissions/quarantine')) {
+        return {
+          status: 200,
+          data: {
+            items: [{ quarantine_id: 'q_r46_b', item_id: 'Point Q46B', scope_id: 'sp-eng', reason: 'quarantine_write' }],
+          },
+        }
+      }
+      if (url.includes('/v1/permissions/audit')) return { status: 200, data: { events: [] } }
+      if (url.includes('/v1/permissions/agents')) return { status: 200, data: { agents: [] } }
+      return null
+    },
+  })
+  vi.stubGlobal('fetch', fetchB)
+
+  const viewB = render(<App />)
+  await screen.findByText('Point Q46B', {}, { timeout: 15000 })
+  await waitFor(() => {
+    expect(screen.getByRole('tab', { name: /^Activity/i }).querySelector('.access-quarantine-badge')?.textContent).toBe('1')
+  })
+
+  fireEvent.click(screen.getByRole('button', { name: 'Approve' }))
+  await waitFor(() => expect(typeof resolveDecision).toBe('function'))
+  fireEvent.click(screen.getByRole('tab', { name: 'Graphs & Spaces' }))
+  await screen.findByText('Spaces (1)', {}, { timeout: 10000 })
+
+  failConfigRefresh = true
+  resolveDecision()
+  await waitFor(() => {
+    expect(screen.getByRole('tab', { name: /^Activity/i }).querySelector('.access-quarantine-badge')).toBeNull()
+  }, { timeout: 10000 })
+  viewB.unmount()
+}, 30000)
+
+test('Round 46 P2-2: proxy-wrapped HTTP 503 with upstream_status 501 renders unavailable states across permission panels', async () => {
+  const proxy501 = () => ({
+    status: 503,
+    data: {
+      error: 'upstream_unavailable',
+      upstream_status: 501,
+      detail: 'RAW_UPSTREAM_501_DIAGNOSTIC',
+    },
+  })
+  const makeConfig = () => ({
+    status: 200,
+    data: {
+      org_id: 'org-r8',
+      entitled: true,
+      enabled: true,
+      mode: 'enforce',
+      spaces: [{ scope_id: 'sp-eng', name: 'Engineering', preset: 'team_scoped' }],
+      public_endpoints: [],
+      pending_quarantine_count: 0,
+    },
+  })
+  const { fetchMock } = makeFullAppFetch({
+    permConfigHandler: async (url) => {
+      if (url.includes('/v1/permissions/config')) return makeConfig()
+      if (url.includes('/v1/permissions/agents')) return proxy501()
+      if (url.includes('/v1/permissions/groups')) return proxy501()
+      if (url.includes('/v1/permissions/space-grants')) return proxy501()
+      if (url.includes('/v1/permissions/quarantine')) return proxy501()
+      if (url.includes('/v1/permissions/audit')) return proxy501()
+      return null
+    },
+  })
+  vi.stubGlobal('fetch', fetchMock)
+  window.history.replaceState({}, '', '/#/access/agents')
+
+  render(<App />)
+  await screen.findByText(/Organization agent directory is unavailable for this organization\./i, {}, { timeout: 15000 })
+  expect(screen.queryByText(/RAW_UPSTREAM_501_DIAGNOSTIC/i)).toBeNull()
+  expect(screen.queryByText(/click Refresh to try again/i)).toBeNull()
+
+  fireEvent.click(screen.getByRole('tab', { name: 'People & Groups' }))
+  await screen.findByText(/Groups are not available for this organization yet\./i, {}, { timeout: 10000 })
+  expect(screen.getAllByText(/Space permissions are not available for this organization yet\./i).length).toBeGreaterThan(0)
+  expect(screen.queryByText(/RAW_UPSTREAM_501_DIAGNOSTIC/i)).toBeNull()
+  expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull()
+
+  fireEvent.click(screen.getByRole('tab', { name: /^Activity/i }))
+  await screen.findByText('Pending quarantine queue is unavailable.', {}, { timeout: 10000 })
+  expect(screen.getByText('Audit log is unavailable.')).toBeTruthy()
+  expect(screen.queryByText(/RAW_UPSTREAM_501_DIAGNOSTIC/i)).toBeNull()
+}, 30000)
+
+test('Round 46 P2-3: AccessActivityPanel warns explicitly when /v1/permissions/agents returns 404 or 501 while an agent is selected', async () => {
+  for (const failStatus of [404, 501]) {
+    window.history.replaceState({}, '', '/#/access/activity')
+    let failAgents = false
+    const { fetchMock } = makeFullAppFetch({
+      permConfigHandler: async (url) => {
+        if (url.includes('/v1/permissions/config')) {
+          return {
+            status: 200,
+            data: {
+              org_id: 'org-r8',
+              entitled: true,
+              enabled: true,
+              mode: 'enforce',
+              spaces: [{ scope_id: 'sp-eng', name: 'Engineering', preset: 'team_scoped' }],
+              public_endpoints: [],
+              pending_quarantine_count: 0,
+            },
+          }
+        }
+        if (url.includes('/v1/permissions/quarantine')) return { status: 200, data: { items: [] } }
+        if (url.includes('/v1/permissions/audit')) return { status: 200, data: { events: [] } }
+        if (url.includes('/v1/permissions/agents')) {
+          if (failAgents) return { status: failStatus, data: { detail: 'unsupported' } }
+          return { status: 200, data: { agents: [{ agent_id: 'ag_r46', name: 'Agent R46', status: 'active' }] } }
+        }
+        return null
+      },
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    const view = render(<App />)
+    const agentSelect = await screen.findByLabelText('Preview agent', {}, { timeout: 15000 })
+    await waitFor(() => {
+      expect(Array.from(agentSelect.options).some((o) => o.value === 'ag_r46')).toBe(true)
+    })
+    fireEvent.change(agentSelect, { target: { value: 'ag_r46' } })
+    expect(agentSelect.value).toBe('ag_r46')
+
+    failAgents = true
+    fireEvent.change(screen.getByLabelText('Filter audit events'), { target: { value: 'policy_denied' } })
+
+    await screen.findByText(/Organization agent directory is unavailable — previously loaded agent selection may be outdated\./i, {}, { timeout: 10000 })
+    expect(screen.getByLabelText('Preview agent').value).toBe('ag_r46')
+    view.unmount()
+  }
+}, 30000)
+
+test('Round 46 P2-4: ConnectedAgentsPanel preserves keyboard focus across Revoke and Widen confirmation open and cancel', async () => {
+  const agentRow = {
+    agent_id: 'ag_focus_r46',
+    org_id: 'org-1',
+    org_name: 'Acme',
+    kind: 'oauth',
+    label: 'Focus Bot',
+    status: 'active',
+    capabilities: ['read'],
+    graph_scope: { mode: 'selected', graphs: { g_1: ['read'] } },
+    allowed_actions: ['read', 'write', 'delete'],
+    allow_all_graphs: true,
+    space_enforcement_enabled: false,
+  }
+  const api = vi.fn(async (path, opts = {}) => {
+    if (path === '/v1/me/agents' && (!opts.method || opts.method === 'GET')) {
+      return { agents: [agentRow] }
+    }
+    return {}
+  })
+
+  render(
+    <ConnectedAgentsPanel
+      api={api}
+      currentOrgId="org-1"
+      currentOrgName="Acme"
+      currentOrgGraphs={[{ graph_id: 'g_1', name: 'Main', status: 'active' }]}
+      teams={[{ org_id: 'org-1', org_name: 'Acme', role: 'owner', plan: 'free' }]}
+    />,
+  )
+
+  const revokeBtn = await screen.findByRole('button', { name: 'Revoke' }, { timeout: 10000 })
+  revokeBtn.focus()
+  fireEvent.click(revokeBtn)
+
+  await waitFor(() => {
+    const cancelBtn = screen.getByRole('button', { name: 'Cancel' })
+    expect(cancelBtn.closest('.ca-inline-confirm')).toBeTruthy()
+    expect(document.activeElement).toBe(cancelBtn)
+  })
+
+  fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+  await waitFor(() => {
+    const restoredRevoke = screen.getByRole('button', { name: 'Revoke' })
+    expect(document.activeElement).toBe(restoredRevoke)
+  })
+
+  // Open editor, widen from read -> read+write, click Save permissions -> focus moves into widen confirmation
+  fireEvent.click(screen.getByRole('button', { name: 'Edit permissions' }))
+  const writeBox = await screen.findByLabelText('Main — Write')
+  fireEvent.click(writeBox)
+  const saveBtn = screen.getByRole('button', { name: 'Save permissions' })
+  saveBtn.focus()
+  fireEvent.click(saveBtn)
+
+  await waitFor(() => {
+    const confirmBox = document.querySelector('.ca-widen-confirm')
+    expect(confirmBox).toBeTruthy()
+    expect(confirmBox.contains(document.activeElement)).toBe(true)
+    expect(document.activeElement).not.toBe(document.body)
+  })
+
+  const widenCancel = within(document.querySelector('.ca-widen-confirm')).getByRole('button', { name: 'Cancel' })
+  widenCancel.focus()
+  fireEvent.click(widenCancel)
+
+  await waitFor(() => {
+    const restoredSave = screen.getByRole('button', { name: 'Save permissions' })
+    expect(document.activeElement).toBe(restoredSave)
+  })
+}, 20000)
+
+test('Round 46 P2-5: GitHub configuration Done restores keyboard focus to the initiating directory control', async () => {
+  window.history.replaceState({}, '', '/#/settings/integrations')
+  const { fetchMock } = makeFullAppFetch()
+  vi.stubGlobal('fetch', fetchMock)
+
+  render(<App />)
+  const githubRow = await waitFor(() => {
+    const el = document.querySelector('[data-integration-row="github"]')
+    expect(el).toBeTruthy()
+    return el
+  }, { timeout: 15000 })
+  const dirBtn = within(githubRow).getByRole('button')
+  dirBtn.focus()
+  fireEvent.click(dirBtn)
+
+  const doneBtn = await screen.findByRole('button', { name: 'Done' }, { timeout: 10000 })
+  doneBtn.focus()
+  expect(document.activeElement).toBe(doneBtn)
+  fireEvent.click(doneBtn)
+
+  await waitFor(() => {
+    expect(screen.queryByRole('button', { name: 'Done' })).toBeNull()
+    expect(document.activeElement).toBe(dirBtn)
+  })
+  await new Promise((r) => setTimeout(r, 100))
+  expect(document.activeElement).toBe(dirBtn)
 }, 30000)

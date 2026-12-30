@@ -219,6 +219,30 @@ export function ConnectedAgentsPanel({
   const [confirmWiden, setConfirmWiden] = useState(null)
   const [staleDraftAgentId, setStaleDraftAgentId] = useState(null)
   const [confirmRevokeId, setConfirmRevokeId] = useState(null)
+  const revokeBtnRefs = useRef(new Map())
+  const revokeCancelBtnRefs = useRef(new Map())
+  const saveBtnRefs = useRef(new Map())
+  const widenCancelBtnRefs = useRef(new Map())
+  const pendingConfirmFocusRef = useRef(null)
+
+  useEffect(() => {
+    const intent = pendingConfirmFocusRef.current
+    if (!intent) return
+    let target = null
+    if (intent.kind === 'revoke-open' && confirmRevokeId === intent.agentId) {
+      target = revokeCancelBtnRefs.current.get(intent.agentId) || null
+    } else if (intent.kind === 'revoke-cancel' && confirmRevokeId !== intent.agentId) {
+      target = revokeBtnRefs.current.get(intent.agentId) || null
+    } else if (intent.kind === 'widen-open' && confirmWiden?.agentId === intent.agentId) {
+      target = widenCancelBtnRefs.current.get(intent.agentId) || null
+    } else if (intent.kind === 'widen-cancel' && confirmWiden?.agentId !== intent.agentId) {
+      target = saveBtnRefs.current.get(intent.agentId) || null
+    }
+    if (target && typeof target.focus === 'function') {
+      pendingConfirmFocusRef.current = null
+      target.focus()
+    }
+  }, [confirmRevokeId, confirmWiden])
   const [busyIds, setBusyIds] = useState(() => new Set(session.busyIds))
   const [unreconciledIds, setUnreconciledIds] = useState(() => new Set(session.unreconciledIds))
   const [pendingRefresh, setPendingRefresh] = useState(null)
@@ -1157,6 +1181,7 @@ export function ConnectedAgentsPanel({
       const convertsToAll = beforeEffective?.mode !== 'all'
         && afterEffective?.mode === 'selected'
         && afterServerEffective?.mode === 'all'
+      pendingConfirmFocusRef.current = { kind: 'widen-open', agentId: agent.agent_id }
       setConfirmWiden({
         agentId: agent.agent_id,
         addedCount: delta.added.length,
@@ -1449,20 +1474,34 @@ export function ConnectedAgentsPanel({
                                 Confirm revoke
                               </button>
                               <button
+                                ref={(el) => {
+                                  if (el) revokeCancelBtnRefs.current.set(agent.agent_id, el)
+                                  else revokeCancelBtnRefs.current.delete(agent.agent_id)
+                                }}
                                 type="button"
                                 className="ghost small"
                                 disabled={isBusy}
-                                onClick={() => setConfirmRevokeId(null)}
+                                onClick={() => {
+                                  pendingConfirmFocusRef.current = { kind: 'revoke-cancel', agentId: agent.agent_id }
+                                  setConfirmRevokeId(null)
+                                }}
                               >
                                 Cancel
                               </button>
                             </span>
                           ) : (
                             <button
+                              ref={(el) => {
+                                if (el) revokeBtnRefs.current.set(agent.agent_id, el)
+                                else revokeBtnRefs.current.delete(agent.agent_id)
+                              }}
                               type="button"
                               className="ghost small"
                               disabled={isBusy}
-                              onClick={() => setConfirmRevokeId(agent.agent_id)}
+                              onClick={() => {
+                                pendingConfirmFocusRef.current = { kind: 'revoke-open', agentId: agent.agent_id }
+                                setConfirmRevokeId(agent.agent_id)
+                              }}
                             >
                               Revoke
                             </button>
@@ -1558,10 +1597,17 @@ export function ConnectedAgentsPanel({
                                     {isBusy ? 'Saving…' : 'Confirm & widen'}
                                   </button>
                                   <button
+                                    ref={(el) => {
+                                      if (el) widenCancelBtnRefs.current.set(agent.agent_id, el)
+                                      else widenCancelBtnRefs.current.delete(agent.agent_id)
+                                    }}
                                     type="button"
                                     className="ghost small"
                                     disabled={isBusy}
-                                    onClick={() => setConfirmWiden(null)}
+                                    onClick={() => {
+                                      pendingConfirmFocusRef.current = { kind: 'widen-cancel', agentId: agent.agent_id }
+                                      setConfirmWiden(null)
+                                    }}
                                   >
                                     Cancel
                                   </button>
@@ -1572,6 +1618,10 @@ export function ConnectedAgentsPanel({
                             {(isStaleConflict || !confirmWiden || confirmWiden.agentId !== agent.agent_id || !draftValidation.ok) && (
                               <div className="ca-editor-actions">
                                 <button
+                                  ref={(el) => {
+                                    if (el) saveBtnRefs.current.set(agent.agent_id, el)
+                                    else saveBtnRefs.current.delete(agent.agent_id)
+                                  }}
                                   type="button"
                                   className="small"
                                   disabled={isBusy || isAgentRefreshPending || isStaleConflict || isUnreconciled || !draftValidation.ok}
