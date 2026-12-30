@@ -623,6 +623,54 @@ class TestBindFailClosed:
             params={"p": pid}).result_set
         assert r[0][0] is False
 
+    def test_extracted_object_actors_bind_without_inventing_subjects(self, sdk):
+        from tortoise.extractor_v2 import execute_embed
+
+        kinds = ("core:tool", "dev:issue", "core:standard", "product-strategy:component",
+                 "core:workflow", "core:rule", "core:indicator", "dev:bug", "marketing:content")
+        entities = [{"name": f"Fixture {i}", "kind": kind} for i, kind in enumerate(kinds)]
+        for entity in entities:
+            sdk.create_entity("object", entity["name"], objectKind=entity["kind"])
+        actors = [dict(e, confidence=0.9) for e in entities]
+        point = {"content": "The fixtures passed review.", "pointKind": "statement",
+                 "slots": {"subject": actors}}
+        payload = execute_embed({"entities": entities, "points": [point]}, {},
+                                session_id="object-actors")["payload"]
+        pid = sdk._create_point("statement", point["content"])["id"]
+        _bind(sdk, pid=pid, slots=payload["points"][0]["slots"])
+        assert _edge(sdk, pid) == []
+        rows = sdk._get_proj().g.query(
+            "MATCH (:Point {id:$p})-[r:aboutObject]->(o:Object) RETURN o.name, r.confidence",
+            params={"p": pid}).result_set
+        assert dict(rows) == {e["name"]: 0.9 for e in entities}
+
+    @pytest.mark.parametrize(("emitted", "actor"), [
+        ("pm:issue", "dev:issue"),
+        ("core:workflow", "product-strategy:workflow"),
+    ])
+    def test_cross_pack_actor_is_not_recovered_as_an_object(self, journal_sdk, emitted, actor):
+        """A same-name Object from another pack would turn a Subject refusal
+        into a stored-kind mismatch if recovery compared only bare kinds.
+        """
+        from tortoise.extractor_v2 import execute_embed
+
+        sdk, jpath = journal_sdk
+        entity = {"name": "Retention", "kind": emitted}
+        ref = {"name": entity["name"], "kind": actor, "confidence": 0.9}
+        point = {"content": "Retention passed review.", "pointKind": "statement",
+                 "slots": {"subject": [ref]}}
+        payload = execute_embed({"entities": [entity], "points": [point]}, {},
+                                session_id="cross-pack")["payload"]
+        sdk.create_entity("object", entity["name"], objectKind=emitted)
+        pid = sdk._create_point("statement", point["content"])["id"]
+        _bind(sdk, pid=pid, slots=payload["points"][0]["slots"])
+        _bind(sdk, pid=pid, slots={"object": [ref]})
+        assert [e["reason"] for e in _journal(jpath) if e["type"] == "EntityBindingRefused"] == [
+            "kind_not_subject", "kind_mismatch"]
+        assert _edge(sdk, pid) == []
+        assert not sdk._get_proj().g.query(
+            "MATCH (:Point {id:$p})-[:aboutObject]->(o) RETURN o", params={"p": pid}).result_set
+
     def test_object_slot_binds_about_object_not_subject(self, sdk):
         """(1) Fails if an object slot writes aboutSubject instead of
         aboutObject (the D6 entity-type-agnostic claim). (2) Fixture row:
@@ -868,6 +916,206 @@ class TestCaptureSeam:
         import tortoise.sdk as sdk_mod
         monkeypatch.setenv("TORTOISE_SESSION_LLM_MOCK", "1")
         monkeypatch.setattr(sdk_mod, "_V2SessionMock", _SlotsMock)
+
+    @pytest.mark.parametrize(("actor", "other", "same_bare_kind"), [
+        ("dev:issue", "pm:issue", True),
+        ("core:workflow", "product-strategy:workflow", True),
+        ("core:workflow", "core:tool", False),
+    ])
+    @pytest.mark.parametrize("actor_first", [True, False])
+    @pytest.mark.parametrize(("role", "other_name"), [
+        ("subject", "Acme Corp"),
+        ("subject", "Acme CORP"),
+        ("subject", "Acme-Corp"),
+        ("object", "Acme Corp"),
+        ("object", "Acme CORP"),
+        ("object", "Acme-Corp"),
+    ])
+    def test_ambiguous_actor_capture_and_probe(
+            self, journal_sdk, monkeypatch, actor, other, same_bare_kind, actor_first,
+            role, other_name):
+        """Only an explicit slot can bind, and only its actual target gets credit."""
+        emitted = [("Acme Corp", actor), (other_name, other)]
+        if not actor_first:
+            emitted.reverse()
+        binds = role == "object" and same_bare_kind and not actor_first
+        self._check_actor(journal_sdk, monkeypatch, emitted, role, actor,
+                          actor if binds else None)
+
+    @pytest.fixture(params=["default", "deferred"])
+    def classification_mode(self, request, monkeypatch):
+        if request.param == "deferred":
+            monkeypatch.setenv("TORTOISE_CLASSIFY_LATER", "1")
+        else:
+            monkeypatch.delenv("TORTOISE_CLASSIFY_LATER", raising=False)
+
+    @pytest.mark.usefixtures("classification_mode")
+    @pytest.mark.parametrize("reverse,slot_on_first", [(False, True), (True, True), (True, False)])
+    @pytest.mark.parametrize("variant", ["Acme-Corp", "Acme–Corp", "Acme—Corp", "Acme/Corp"])
+    def test_explicit_slot_uses_stored_namespace(
+            self, journal_sdk, monkeypatch, variant, reverse, slot_on_first):
+        """The exact reference can come from a different namespace than the final write."""
+        pack = "product-strategy:workflow"
+        emitted = [("Acme Corp", "core:workflow"), (variant, pack)]
+        if reverse:
+            emitted.reverse()
+        name, kind = (emitted[0][0], emitted[-1][1]) if slot_on_first else ("Acme Corp", pack)
+        slots = {"object": [{"name": name, "kind": kind, "confidence": 0.93}]}
+        self._check_actor(journal_sdk, monkeypatch, emitted, "object", kind,
+                          kind if slot_on_first else None, slots=slots)
+
+    @pytest.mark.usefixtures("classification_mode")
+    @pytest.mark.parametrize("variant", ["Acme CORP", "Acme  Corp"])
+    def test_corrected_slot_keeps_explicit_confidence(
+            self, journal_sdk, monkeypatch, variant):
+        kind = "core:workflow"
+        emitted = [("Acme Corp", kind), (variant, kind)]
+        slots = {"object": [{"name": "Acme Corp", "kind": kind, "confidence": 0.83}],
+                 "subject": [{"name": variant, "kind": kind, "confidence": 0.97}]}
+        self._check_actor(journal_sdk, monkeypatch, emitted, "object", kind, kind, slots=slots)
+
+    @pytest.mark.parametrize("actor", ["core:workflow", "product-strategy:workflow"])
+    @pytest.mark.parametrize("first,last", [
+        ("core:workflow", "workflow"),
+        ("workflow", "core:workflow"),
+    ])
+    def test_duplicate_core_actor_capture_and_probe(
+            self, journal_sdk, monkeypatch, actor, first, last):
+        """A duplicate spelling cannot displace the intervening pack's stored kind."""
+        pack = "product-strategy:workflow"
+        emitted = [("Acme Corp", kind) for kind in (first, pack, last)]
+        self._check_actor(journal_sdk, monkeypatch, emitted, "object", actor,
+                          pack if actor == pack else None)
+
+    @pytest.mark.usefixtures("classification_mode")
+    @pytest.mark.parametrize("reverse", [False, True])
+    @pytest.mark.parametrize("variant", [
+        "Acme Corp", "Acme-Corp", "Acme–Corp", "Acme—Corp", "Acme−Corp",
+        "Acme_Corp", "Acme/Corp", "Acme CORP", "Acme  Corp",
+    ])
+    def test_explicit_object_confidence_across_spellings(
+            self, journal_sdk, monkeypatch, variant, reverse):
+        """An actor alias cannot raise an explicit Object above the binding threshold."""
+        kind = "core:workflow"
+        emitted = [("Acme Corp", kind), (variant, kind)]
+        if reverse:
+            emitted.reverse()
+        slots = {"object": [{"name": "Acme Corp", "kind": kind, "confidence": 0.2}],
+                 "subject": [{"name": variant, "kind": kind, "confidence": 0.9}]}
+        self._check_actor(journal_sdk, monkeypatch, emitted, "object", kind, None,
+                          slots=slots)
+
+    @pytest.mark.parametrize("actor", ["core:workflow", "product-strategy:workflow"])
+    @pytest.mark.parametrize("first,last", [
+        ("workflow", "core:workflow"), ("core:workflow", "workflow"),
+    ])
+    @pytest.mark.parametrize("variant,merges", [
+        ("Acme CORP", True), ("Acme  Corp", True),
+        ("Acme-Corp", False), ("Acme/Corp", False),
+    ])
+    def test_spelling_namespace_capture_and_probe(
+            self, journal_sdk, monkeypatch, actor, first, last, variant, merges):
+        """Only an extractor duplicate keeps the first write position."""
+        pack = "product-strategy:workflow"
+        emitted = [(variant, first), ("Acme Corp", pack), ("Acme Corp", last)]
+        binds = actor == (pack if merges else "core:workflow")
+        stored = pack if merges else last
+        self._check_actor(journal_sdk, monkeypatch, emitted, "object", actor,
+                          stored if binds else None)
+
+    @pytest.mark.parametrize("actor,other", [
+        ("dev:issue", "pm:issue"),
+        ("core:workflow", "product-strategy:workflow"),
+    ])
+    def test_classify_later_preserves_explicit_slot_namespace(
+            self, journal_sdk, monkeypatch, actor, other):
+        """Rekeying the slot to the last pack would create an edge to the wrong Object."""
+        monkeypatch.setenv("TORTOISE_CLASSIFY_LATER", "1")
+        emitted = [("Acme Corp", actor), ("Acme Corp", other)]
+        self._check_actor(journal_sdk, monkeypatch, emitted, "object", actor, None)
+
+    @pytest.mark.parametrize("kind", ["core:tool", "core:workflow"])
+    @pytest.mark.parametrize("person_first", [True, False])
+    def test_repo_redirect_capture_and_probe(self, journal_sdk, monkeypatch, kind, person_first):
+        """The repo guard redirects the person after sibling conflicts have been checked."""
+        name = "sample/repo"
+        emitted = [(name, "core:naturalPerson"), (name, kind)]
+        if not person_first:
+            emitted.reverse()
+        slots = {"object": [{"name": name, "kind": kind, "confidence": 0.93}]}
+        self._check_actor(journal_sdk, monkeypatch, emitted, "object", kind,
+                          kind if person_first else None, slots=slots)
+        sdk, _ = journal_sdk
+        stored = sdk._get_proj().g.query(
+            "MATCH (o:Object {name:$name}) RETURN o.objectKind", params={"name": name})
+        assert stored.result_set == [[kind if person_first else "core:Project"]]
+
+    @pytest.mark.parametrize(("subject_kind", "canonical_subject", "object_kind"), [
+        ("core:naturalperson", "core:naturalPerson", "core:tool"),
+        ("core:naturalperson", "core:naturalPerson", "core:workflow"),
+        ("core:TEAM", "core:team", "core:workflow"),
+        ("core:team", "core:team", "core:workflow"),
+    ])
+    def test_case_corrected_subject_kind_capture_and_probe(
+            self, journal_sdk, monkeypatch, subject_kind, canonical_subject, object_kind):
+        """A recognized case variant is canonicalized before labels, conflicts and guards.
+
+        (1) Fails if the probe classifies the raw variant as an Object and holds both
+        sibling declarations, or if capture fails to bind the explicit Object slot.
+        (2) The fixture emits both declarations for a repo-slug name, covering the
+        three reported failing spellings and the already-canonical control.
+        """
+        name = "sample/repo"
+        emitted = [(name, subject_kind), (name, object_kind)]
+        slots = {"object": [{"name": name, "kind": object_kind, "confidence": 0.93}]}
+        self._check_actor(journal_sdk, monkeypatch, emitted, "object", object_kind,
+                          object_kind, slots=slots,
+                          row_kinds=[(name, canonical_subject), (name, object_kind)])
+        sdk, _ = journal_sdk
+        stored = sdk._get_proj().g.query(
+            "MATCH (o:Object {name:$name}) RETURN o.objectKind", params={"name": name})
+        assert stored.result_set == [[object_kind]]
+
+    def _check_actor(self, journal_sdk, monkeypatch, emitted, role, actor, expected, *,
+                     slots=None, row_kinds=None):
+        from tools import operating_model_probe as probe
+        from tortoise.extractor_v2 import build_master_list
+
+        sdk, jpath = journal_sdk
+        entities = [{"name": name, "kind": kind, "lifecycle": "created"}
+                    for name, kind in emitted]
+        ref = {"name": "Acme Corp", "kind": actor, "confidence": 0.9}
+        content = "Acme Corp will ship the plan"
+        point = {"content": content, "pointKind": "statement", "slots": slots or {role: [ref]}}
+        emission = {**_SLOTS_PAYLOAD, "entities": entities, "points": [point]}
+        monkeypatch.setattr("tortoise.sdk._V2SessionMock", _make_slots_mock(emission))
+        transcript = [*CONV, {"role": "user", "content": " and ".join(n for n, _ in emitted)}]
+        result = sdk._capture_session(transcript, session_id="ambiguous-actor")
+        assert result["ok"], result
+        graph = sdk._get_proj().g
+        [[pid]] = graph.query("MATCH (p:Point {content:$c}) RETURN p.id",
+                              params={"c": content}).result_set
+        assert not _edge(sdk, pid)
+        edges = graph.query("MATCH (:Point {id:$p})-[r:aboutObject]->(o:Object) "
+                            "RETURN o.objectKind, r.confidence", params={"p": pid}).result_set
+        # An explicit Object slot can bind only when the target survived
+        # the kind-conflict hold and its stored namespace matches the slot.
+        assert edges == ([[expected, point["slots"]["object"][0]["confidence"]]] if expected else [])
+        if role == "subject":
+            assert any(e["type"] == "EntityBindingRefused" and e["reason"] == "kind_not_subject"
+                       for e in _journal(jpath))
+
+        row_entities = row_kinds if row_kinds is not None else emitted[:2]
+        candidates = [(content, "statement"), *row_entities]
+        rows = [{"id": i, "lane": "A", "text": text, "kind": kind}
+                for i, (text, kind) in enumerate(candidates)]
+        score = probe.score(rows, emission, 0.45, menu={k: k for _, k in candidates},
+                            master=build_master_list())
+        assert all(item["kind_match"] for item in score["items"]), score["items"]
+        bound = {kind.removeprefix("core:") for kind, _ in edges}
+        assert [item["linked"] for item in score["items"]] == [
+            bool(edges), *(kind.removeprefix("core:") in bound for _, kind in row_entities)]
+        assert bool(score["unbound_refs"]) is not bool(edges)
 
     def test_capture_binds_subject_and_routes_kind_to_subject(self, journal_sdk):
         """(1) Fails if the capture seam drops the slots (no aboutSubject
