@@ -3141,7 +3141,9 @@ function claimIntentInFlight() {
   ))
   const mapRouteRef = React.useRef(mapRoute)
   React.useEffect(() => { mapRouteRef.current = mapRoute }, [mapRoute])
+  const fromHistoryPopRef = React.useRef(false)
   const setTab = React.useCallback((nextTab, opts = {}) => {
+    fromHistoryPopRef.current = false
     const norm = normalizeNavTarget(nextTab, opts)
     if (!norm) {
       setRawTab(nextTab)
@@ -3202,7 +3204,10 @@ function claimIntentInFlight() {
   const programmaticTabChangeRef = React.useRef(false)
   const popProcessingRef = React.useRef(false)
   React.useEffect(() => {
+    const fromHistoryPop = fromHistoryPopRef.current
+    fromHistoryPopRef.current = false
     if (!tabSyncRef.current) { tabSyncRef.current = true; return }
+    if (fromHistoryPop) return
     const hash = tab === 'map' && mapRoute
       ? buildMapHash(mapRoute)
       : buildDashboardHash({
@@ -3218,6 +3223,17 @@ function claimIntentInFlight() {
       if (section && section.tab === tab) return
       const currentAnchor = resolveDashboardHash(window.location.hash)
       if (currentAnchor && currentAnchor.sectionId && !currentAnchor.legacy && currentAnchor.tab === tab) return
+      if (
+        currentAnchor
+        && !currentAnchor.legacy
+        && currentAnchor.tab === tab
+        && tab !== 'map'
+        && (tab !== 'access' || (currentAnchor.accessSubTab || 'graphs') === (accessSubTab || 'graphs'))
+        && (tab !== 'settings' || (currentAnchor.settingsSection || 'integrations') === (settingsSection || 'integrations'))
+        && (tab !== 'profile' || (currentAnchor.profileSection || 'login') === (profileSection || 'login'))
+      ) {
+        return
+      }
       // pushState does NOT fire hashchange/popstate, so never arm
       // programmaticTabChangeRef here (would swallow the next real hashchange).
       window.history.pushState({ tab, accessSubTab, settingsSection, profileSection }, '', hash)
@@ -3231,6 +3247,7 @@ function claimIntentInFlight() {
       if (popProcessingRef.current) return
       popProcessingRef.current = true
       setTimeout(() => { popProcessingRef.current = false }, 0)
+      fromHistoryPopRef.current = true
       const h = window.location.hash
       if (h !== SETUP_HASH) setWelcomeMode(false)
       const section = resolveSectionHash(h)
@@ -10410,15 +10427,73 @@ function claimIntentInFlight() {
 
   const permissionsOrgId = currentOrgId || team?.org_id || team?.id
   const advancedPermissions = !permData.unsupported && isAdvancedPermissionsTier(team, permData.config?.entitled === true)
-  const accessSubTabs = accessSubTabsForTier(team, {
+  const baseAccessSubTabs = accessSubTabsForTier(team, {
     permEntitled: permData.config?.entitled === true,
     permUnsupported: !advancedPermissions && isAdvancedPermissionsTier(team, permData.config?.entitled === true),
     memberCount: Array.isArray(members) ? members.length : 0,
     isOwnerAdmin,
   })
-  const effectiveAccessSubTab = accessSubTabs.some((t) => t.id === accessSubTab)
+  const effectiveAccessSubTab = baseAccessSubTabs.some((t) => t.id === accessSubTab)
     ? accessSubTab
-    : (accessSubTab === 'people' ? 'people' : accessSubTabs[0].id)
+    : (accessSubTab === 'people' ? 'people' : baseAccessSubTabs[0].id)
+  const accessSubTabs = (
+    effectiveAccessSubTab === 'people' && !baseAccessSubTabs.some((t) => t.id === 'people')
+      ? [
+        baseAccessSubTabs[0],
+        { id: 'people', label: 'Collaborators' },
+        ...baseAccessSubTabs.slice(1),
+      ]
+      : baseAccessSubTabs
+  )
+
+  // Reconcile persisted one-time Public API key when its backing endpoint is
+  // revoked (after having been observed active on the server) or loses its
+  // last published Space (e.g. deleted under Graphs & Spaces).
+  const observedIssuedActiveRef = React.useRef({})
+  React.useEffect(() => {
+    const orgId = permissionsOrgId
+    if (!orgId) return
+    const issued = publicApiKeysByOrg[orgId]
+    if (!issued) {
+      delete observedIssuedActiveRef.current[orgId]
+      return
+    }
+    const cfg = permData.config
+    if (!cfg || (cfg.org_id && cfg.org_id !== orgId)) return
+    const cfgSpaces = Array.isArray(cfg.spaces) ? cfg.spaces : []
+    const issuedScopes = Array.isArray(issued.allowed_scope_ids) ? issued.allowed_scope_ids : []
+    const lostAllSpaces = issuedScopes.length > 0 && !issuedScopes.some((sid) => cfgSpaces.some((s) => s.scope_id === sid))
+    if (lostAllSpaces) {
+      delete observedIssuedActiveRef.current[orgId]
+      setPublicApiKeysByOrg((prev) => withIssuedKey(prev, orgId, null))
+      permData.clearEndpointFeedback?.('create')
+      return
+    }
+    const issuedIdentity = `${issued.key_id || ''}:${issued.slug || ''}`
+    const serverSnap = permData.serverEndpointsSnapshot
+    if (serverSnap && !permData.loading && !permData.mutating && !permData.error) {
+      const presentOnServer = Boolean(
+        (issued.key_id && serverSnap.keyIds.has(issued.key_id))
+        || (!issued.key_id && issued.slug && serverSnap.slugs.has(issued.slug)),
+      )
+      if (presentOnServer) {
+        observedIssuedActiveRef.current[orgId] = issuedIdentity
+      } else if (observedIssuedActiveRef.current[orgId] === issuedIdentity) {
+        delete observedIssuedActiveRef.current[orgId]
+        setPublicApiKeysByOrg((prev) => withIssuedKey(prev, orgId, null))
+        permData.clearEndpointFeedback?.('create')
+      }
+    }
+  }, [
+    permissionsOrgId,
+    publicApiKeysByOrg,
+    permData.config,
+    permData.serverEndpointsSnapshot,
+    permData.loading,
+    permData.mutating,
+    permData.error,
+    permData.clearEndpointFeedback,
+  ])
 
   const graphDeleteArmed = tab === 'access' && effectiveAccessSubTab === 'graphs' && roleIsOwnerAdmin() && !!confirmDeleteId
     && graphs.some((g) => g.graph_id === confirmDeleteId)
@@ -14135,7 +14210,7 @@ function claimIntentInFlight() {
             <div className="cards">
               <OverviewConnectionCard state={onboarding} loading={onboardingLoading} />
               <OverviewDigestCard points={team.point_count ?? 0} />
-              <OverviewNextActionCard state={onboarding} loading={onboardingLoading} onOpenSettings={() => setTab('settings')} />
+              <OverviewNextActionCard state={onboarding} loading={onboardingLoading} onOpenSettings={() => goTab('settings', { settingsSection: 'general' })} />
             </div>
             <div className="overview-actions" style={{ marginTop: 12 }}>
               <button type="button" className="ghost small" onClick={() => goTab('map', { mapRoute: { kind: 'index', id: null } })}>

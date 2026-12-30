@@ -194,7 +194,7 @@ test('#3245: the .cards whitelist is CLOSED — host elements and nested markup 
   // source text and must move the extracted list off the three components;
   // the pre-fix extractor (`/<([A-Z][A-Za-z0-9]*)/` + first `</div>`) returned
   // the three components for the lowercase/nested cases and fails this test.
-  const anchor = '<OverviewNextActionCard state={onboarding} loading={onboardingLoading} onOpenSettings={() => setTab(\'settings\')} />'
+  const anchor = '<OverviewNextActionCard state={onboarding} loading={onboardingLoading} onOpenSettings={() => goTab(\'settings\', { settingsSection: \'general\' })} />'
   assert.equal(src.split(anchor).length - 1, 1,
     'the third card anchor is unique (the mutation base resolves to one site)')
   const baseline = cardsBlock(src).children

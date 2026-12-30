@@ -226,11 +226,20 @@ export function ConnectedAgentsPanel({
   const revokeBtnRefs = useRef(new Map())
   const revokeCancelBtnRefs = useRef(new Map())
   const saveBtnRefs = useRef(new Map())
+  const reloadLatestBtnRefs = useRef(new Map())
   const editorCancelBtnRefs = useRef(new Map())
   const widenCancelBtnRefs = useRef(new Map())
   const refreshBtnRef = useRef(null)
   const headingRef = useRef(null)
   const pendingConfirmFocusRef = useRef(null)
+
+  const isFocusOwnedByAgentOrLost = (agentId) => {
+    if (typeof document === 'undefined') return false
+    const active = document.activeElement
+    if (!active || active === document.body) return true
+    const row = active.closest?.('[data-agent-id]')
+    return Boolean(row && row.getAttribute('data-agent-id') === agentId)
+  }
 
   useEffect(() => {
     const intent = pendingConfirmFocusRef.current
@@ -260,8 +269,10 @@ export function ConnectedAgentsPanel({
     } else if (intent.kind === 'widen-open' && confirmWiden?.agentId === intent.agentId) {
       focusIfReady(widenCancelBtnRefs.current.get(intent.agentId))
     } else if (intent.kind === 'widen-cancel' && confirmWiden?.agentId !== intent.agentId) {
-      const saveBtn = saveBtnRefs.current.get(intent.agentId)
-      if (!focusIfReady(saveBtn)) {
+      const targetBtn = staleDraftAgentId === intent.agentId
+        ? reloadLatestBtnRefs.current.get(intent.agentId)
+        : saveBtnRefs.current.get(intent.agentId)
+      if (!focusIfReady(targetBtn)) {
         if (!intent.interimEl) {
           const fallback = editorCancelBtnRefs.current.get(intent.agentId)
             || editBtnRefs.current.get(intent.agentId)
@@ -273,6 +284,13 @@ export function ConnectedAgentsPanel({
         }
       }
     } else if (intent.kind === 'save-done' && editingId !== intent.agentId) {
+      if (activeEl && activeEl !== document.body) {
+        const activeRowId = activeEl.closest?.('[data-agent-id]')?.getAttribute('data-agent-id')
+        if (activeRowId && activeRowId !== intent.agentId) {
+          pendingConfirmFocusRef.current = null
+          return
+        }
+      }
       const editBtn = editBtnRefs.current.get(intent.agentId)
       if (editBtn) {
         focusIfReady(editBtn)
@@ -283,12 +301,19 @@ export function ConnectedAgentsPanel({
         }
       }
     } else if (intent.kind === 'revoke-done' && !agents.some((a) => a.agent_id === intent.revokedAgentId)) {
+      if (activeEl && activeEl !== document.body) {
+        const activeRowId = activeEl.closest?.('[data-agent-id]')?.getAttribute('data-agent-id')
+        if (activeRowId && activeRowId !== intent.revokedAgentId) {
+          pendingConfirmFocusRef.current = null
+          return
+        }
+      }
       const nextBtn = intent.nextAgentId ? editBtnRefs.current.get(intent.nextAgentId) : null
       if (!focusIfReady(nextBtn) && !focusIfReady(refreshBtnRef.current)) {
         focusIfReady(headingRef.current)
       }
     }
-  }, [confirmRevokeId, confirmWiden, pendingRefresh, busyIds, editingId, agents, loading])
+  }, [confirmRevokeId, confirmWiden, staleDraftAgentId, pendingRefresh, busyIds, editingId, agents, loading])
   const pendingRefreshRef = useRef(null)
   const nextTick = useCallback(() => {
     const s = sessionRef.current
@@ -669,6 +694,9 @@ export function ConnectedAgentsPanel({
     const activeEditId = editingIdRef.current
     if (!activeEditId) return
     if (!fresh) {
+      if (isFocusOwnedByAgentOrLost(activeEditId)) {
+        pendingConfirmFocusRef.current = { kind: 'save-done', agentId: activeEditId }
+      }
       editSessionRef.current += 1
       editingIdRef.current = null
       draftMatrixRef.current = null
@@ -769,7 +797,15 @@ export function ConnectedAgentsPanel({
       && draftMatrixRef.current?.mode === 'selected',
     )
     if (grantChanged || hydrateChanged || baselineMatrixChanged || preparedMatrixChanged || includeSpacesChanged) {
-      setConfirmWiden((cur) => (cur?.agentId === activeEditId ? null : cur))
+      setConfirmWiden((cur) => {
+        if (cur?.agentId === activeEditId) {
+          if (isFocusOwnedByAgentOrLost(activeEditId)) {
+            pendingConfirmFocusRef.current = { kind: 'widen-cancel', agentId: activeEditId }
+          }
+          return null
+        }
+        return cur
+      })
     }
     if (isDraftPristine()) {
       if (
@@ -868,7 +904,10 @@ export function ConnectedAgentsPanel({
       setConfirmWiden((cur) => {
         if (!cur) return null
         const fresh = incomingById.get(cur.agentId) || null
-        return shouldRefreshSkipAgent(cur.agentId, rStart, fresh ? fresh.status : null) ? cur : null
+        if (!fresh && !shouldRefreshSkipAgent(cur.agentId, rStart, null)) {
+          return null
+        }
+        return cur
       })
       const activeEditId = editingIdRef.current
       if (activeEditId) {
@@ -1089,7 +1128,9 @@ export function ConnectedAgentsPanel({
         s.agents = s.agents.map((a) => (a.agent_id === agent.agent_id ? updated : a))
         s.emit()
         if (sameSession) {
-          pendingConfirmFocusRef.current = { kind: 'save-done', agentId: agent.agent_id }
+          if (isFocusOwnedByAgentOrLost(agent.agent_id)) {
+            pendingConfirmFocusRef.current = { kind: 'save-done', agentId: agent.agent_id }
+          }
           closeEditor()
         } else {
           s.activeReconcileEditor?.(updated)
@@ -1102,7 +1143,9 @@ export function ConnectedAgentsPanel({
           s.agents = s.agents.map((a) => (a.agent_id === agent.agent_id ? updated : a))
         }
         if (sameSession) {
-          pendingConfirmFocusRef.current = { kind: 'save-done', agentId: agent.agent_id }
+          if (isFocusOwnedByAgentOrLost(agent.agent_id)) {
+            pendingConfirmFocusRef.current = { kind: 'save-done', agentId: agent.agent_id }
+          }
           closeEditor()
         } else if (updated && !deletedAfterStart) {
           s.activeReconcileEditor?.(updated)
@@ -1124,7 +1167,17 @@ export function ConnectedAgentsPanel({
       const msg = err?.message || 'Could not update agent permissions.'
       const errToken = claimAgentErrorToken(s, agent.agent_id)
       if (err?.status === 409 || err?.upstreamStatus === 409) {
-        if (mountedRef.current) setConfirmWiden(null)
+        if (mountedRef.current) {
+          setConfirmWiden((cur) => {
+            if (cur?.agentId === agent.agent_id) {
+              if (isFocusOwnedByAgentOrLost(agent.agent_id)) {
+                pendingConfirmFocusRef.current = { kind: 'widen-cancel', agentId: agent.agent_id }
+              }
+              return null
+            }
+            return cur
+          })
+        }
         s.agentErrors.set(agent.agent_id, msg)
         s.pendingError = !s.activeReload
         endAgentOp(s, agent.agent_id, opToken)
@@ -1354,7 +1407,7 @@ export function ConnectedAgentsPanel({
       const revokedIdx = s.agents.findIndex((a) => a.agent_id === agent.agent_id)
       const remaining = s.agents.filter((a) => a.agent_id !== agent.agent_id)
       const nextAgent = remaining[revokedIdx] || remaining[revokedIdx - 1] || remaining[0] || null
-      if (mountedRef.current) {
+      if (mountedRef.current && isFocusOwnedByAgentOrLost(agent.agent_id)) {
         pendingConfirmFocusRef.current = {
           kind: 'revoke-done',
           revokedAgentId: agent.agent_id,
@@ -1619,6 +1672,10 @@ export function ConnectedAgentsPanel({
                                 </p>
                                 <div className="ca-editor-actions">
                                   <button
+                                    ref={(el) => {
+                                      if (el) reloadLatestBtnRefs.current.set(agent.agent_id, el)
+                                      else reloadLatestBtnRefs.current.delete(agent.agent_id)
+                                    }}
                                     type="button"
                                     className="small"
                                     disabled={isBusy || isUnreconciled}
