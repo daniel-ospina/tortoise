@@ -6225,3 +6225,84 @@ def test_goal_remention_concurrent_adoption_refuses_before_write(sdk_factory, mo
         ]
     finally:
         sdk.close()
+
+
+@pytest.mark.parametrize("prefix", [False, True])
+@pytest.mark.parametrize("alias_only", [False, True])
+@pytest.mark.parametrize("collision", [{"aliases": ["ann"]}, {"canonical_name": "ann"}, None])
+def test_idless_role_holder_refused_before_writes(sdk_factory, prefix, alias_only, collision):
+    from tortoise.exceptions import BundleValidationError
+
+    sdk = sdk_factory()
+    try:
+        g = sdk._get_proj().g
+        entities = _hammer_prefix(g) if prefix else []
+        name, aliases = ("Anna", ["ann"]) if alias_only else ("Ann", [])
+        _seed_canonical_holder(g, "idless", name, None, aliases, "Subject")
+        if collision:
+            entities.append(
+                dict(type="subject", name="Amy", subjectKind="naturalPerson", **collision)
+            )
+        entities.append(dict(type="subject", name="Chair", subjectKind="role", roleHolder="Ann"))
+        before = _entity_graph_snapshot(g)
+        for _ in range(2):
+            with pytest.raises(BundleValidationError) as exc:
+                sdk._ingest({"entities": entities})
+            assert [v["index"] for v in exc.value.violations] == [len(entities) - 1]
+            assert ("2 live carriers" if collision else "matches no live") in str(exc.value)
+            assert _entity_graph_snapshot(g) == before
+    finally:
+        sdk.close()
+
+
+@pytest.mark.parametrize("holder", ["Ann", "annie", "literal"])
+def test_idless_role_holder_adoption_and_id_precedence(sdk_factory, holder):
+    sdk = sdk_factory()
+    try:
+        g = sdk._get_proj().g
+        _seed_canonical_holder(g, "idless", "Ann", None, ["annie", "literal"], "Subject")
+        g.query("CREATE (:Subject {id:'literal', name:'Lee'})")
+        sdk._ingest(
+            {
+                "entities": [
+                    dict(type="subject", name="Ann", subjectKind="naturalPerson"),
+                    dict(type="subject", name="Chair", subjectKind="role", roleHolder=holder),
+                ]
+            }
+        )
+        assert g.query(
+            "MATCH (s:Subject)-[:holdsRole]->(r:Subject) RETURN s.name, r.name"
+        ).result_set == [["Lee" if holder == "literal" else "Ann", "Chair"]]
+    finally:
+        sdk.close()
+
+
+@pytest.mark.parametrize("route", ["direct", "bundle", "prefix"])
+@pytest.mark.parametrize("collision", [{}, {"aliases": ["ann"]}, {"canonical_name": "ann"}])
+@pytest.mark.parametrize("name", ["Chair", "Bee"])
+def test_cyclic_role_holder_uses_validated_id(sdk_factory, route, collision, name):
+    sdk = sdk_factory()
+    try:
+        g = sdk._get_proj().g
+        g.query(
+            "CREATE (:Subject {name:'Ann', id:'a', resolved_from:'b'}), "
+            "(:Subject {name:'Bee', id:'b', resolved_from:'a', subjectKind:'naturalPerson'})"
+        )
+        if name == "Bee":
+            assert sdk._entity_identity_for("Subject", name) == "b"
+        if route == "direct":
+            sdk._create_subject(name, "role", roleHolder="Ann", **collision)
+        else:
+            entities = _hammer_prefix(g) if route == "prefix" else []
+            entities.append(
+                dict(type="subject", name=name, subjectKind="role", roleHolder="Ann", **collision)
+            )
+            sdk._ingest({"entities": entities})
+        edges = g.query(
+            "MATCH (s:Subject)-[:holdsRole]->(r:Subject) RETURN s.id, r.id, r.name, r.subjectKind"
+        ).result_set
+        assert [(sid, role, kind) for sid, _, role, kind in edges] == [("a", name, "role")]
+        if name == "Bee":
+            assert edges[0][1] == "b"
+    finally:
+        sdk.close()

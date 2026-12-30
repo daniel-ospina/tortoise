@@ -18573,19 +18573,35 @@ class _EntityPreflight:
             if stored == holder:
                 matches.clear()  # A literal id takes precedence over name matches.
             matches.add(("id", follow_resolved_from(g, "Subject", stored)))
-        if not matches:
+        else:
+            # A miss can still be a live, unaddressable carrier. Replay already
+            # represents earlier adoptions under their minted identities.
+            where, params = name_key_space_same_entity("n", holder, graph=g, labels=("Subject",))
+            if where:
+                rows = g.ro_query(
+                    f"MATCH (n:Subject) WHERE {where} AND {_terminal_excluded('n.status')} "
+                    "AND n.id IS NULL RETURN n.id, ID(n), n.name, n.canonical_name, n.aliases",
+                    params=params,
+                ).result_set
+                adopted = {
+                    row for token, row in self.adopted_rows.items() if token in self.subjects
+                }
+                for _, row_id, *props in rows:
+                    if row_id not in adopted and name_space_row_ok(*props, holder):
+                        matches.add(("idless", str(row_id)))
+        if len(matches) > 1:
+            raise AmbiguousEntityName("Subject", holder, sorted(k for _, k in matches))
+        resolved = next(iter(matches), None)
+        if resolved is None or resolved[0] == "idless":
             raise ValueError(
                 f"holdsRole holder {holder!r} matches no live :Subject — refusing to wire the role to a guess"
             )
-        if len(matches) > 1:
-            raise AmbiguousEntityName("Subject", holder, sorted(k for _, k in matches))
         role = self.landings.get(self.index)
         if role is None:
             # The role is created by name, even if that name looks like an id.
             ids, _ = _live_holders_same_entity(g, "Subject", name)
             if len(ids) == 1 and ids[0]:
-                role = ("id", ids[0])
-        (resolved,) = matches
+                role = ("id", follow_resolved_from(g, "Subject", ids[0]))
         if role and resolved[0] == role[0]:
             refuse_role_self_edge(resolved[1], role[1])
 
@@ -87267,12 +87283,14 @@ class TortoiseSDK:
                 # `SubjectAdded` journal line behind while telling the caller the
                 # call failed — the atomicity rule `_update_entity` states for its
                 # own status change.
-                from .entity_resolver import wire_holds_role
+                if _holder_id is None:
+                    from .entity_resolver import wire_holds_role
 
-                # The role's own aliases may now make the original spelling ambiguous.
-                wire_holds_role(
-                    self, _role_holder if _holder_id is None else _holder_id, _subject_id
-                )
+                    wire_holds_role(self, _role_holder, _subject_id)
+                else:
+                    # Re-resolving even the validated ID can change it on a merge cycle.
+                    refuse_role_self_edge(_holder_id, _subject_id)
+                    self._create_edge("holdsRole", _holder_id, _subject_id)
         elif t == "object":
             # ⛔ #12869: this was the row's MINTING door and it carried NO status
             # check at all — not a vocabulary one (correctly: §4.3 leaves the
