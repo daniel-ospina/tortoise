@@ -124,7 +124,7 @@ export function PermissionMatrix({
     if (!hasEligible) return false
     if (value?.mode === 'all' && actionListFromCaps(value.allCaps || emptyCaps()).length > 0) {
       const mat = materializeSelectedMode(value, activeGraphs, spacesByGraph, userCeiling)
-      return Object.keys(mat.graphs || {}).length > 0
+      return Object.values(mat.graphs || {}).some((gc) => actionListFromCaps(gc).length > 0)
     }
     return true
   }, [activeGraphs, spacesByGraph, userCeiling, value])
@@ -140,8 +140,8 @@ export function PermissionMatrix({
   )
 
   const constraints = useMemo(
-    () => computeCeilingConstraints(value, userCeiling),
-    [value, userCeiling],
+    () => computeCeilingConstraints(value, userCeiling, null, activeGraphs, spacesByGraph),
+    [value, userCeiling, activeGraphs, spacesByGraph],
   )
 
   const summaryLine = useMemo(

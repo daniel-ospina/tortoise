@@ -369,7 +369,9 @@ export function materializeSelectedMode(matrix, graphs = [], spacesByGraph = {},
             if (base[a] && (!scLimit.actions || scLimit.actions.includes(a))) clamped[a] = true
           }
           clamped.allow_raw_sources = Boolean(clamped.read && base.allow_raw_sources && scLimit.allowRaw)
-          sMap[s.scope_id] = clamped
+          if (actionListFromCaps(clamped).length > 0) {
+            sMap[s.scope_id] = clamped
+          }
         } else {
           sMap[s.scope_id] = { ...base }
         }
@@ -442,8 +444,11 @@ export function setMatrixAllGraphsMode(matrix, useAll, graphs = [], spacesByGrap
   })
   if (!hasEligible) return matrix
   const materialized = materializeSelectedMode(matrix, active, spacesByGraph, userCeiling)
+  const hasSurvivingActions = Object.values(materialized.graphs || {}).some(
+    (gc) => actionListFromCaps(gc).length > 0,
+  )
   if (
-    Object.keys(materialized.graphs || {}).length === 0
+    !hasSurvivingActions
     && actionListFromCaps(matrix?.allCaps || emptyCaps()).length > 0
   ) {
     return matrix
@@ -553,7 +558,13 @@ export function unionCapabilities(matrix) {
  * Check whether an agent's stored/effective capabilities or graph access are
  * constrained by the human user's live ceiling (User ∩ Agent).
  */
-export function computeCeilingConstraints(matrix, userCeiling, declaredCapabilities = null) {
+export function computeCeilingConstraints(
+  matrix,
+  userCeiling,
+  declaredCapabilities = null,
+  graphs = [],
+  spacesByGraph = {},
+) {
   if (!userCeiling) return { capped: false, cappedActions: [], cappedGraphs: [] }
   const allowedActions = Array.isArray(userCeiling.actions)
     ? new Set(userCeiling.actions)
@@ -571,7 +582,67 @@ export function computeCeilingConstraints(matrix, userCeiling, declaredCapabilit
   const cappedActions = MATRIX_ACTIONS.filter((a) => union[a] && !allowedActions.has(a))
   const cappedGraphs = []
   let cappedSpacesOrRaw = false
-  if (matrix?.mode === 'selected') {
+  if (matrix?.mode === 'all') {
+    const requestedActs = MATRIX_ACTIONS.filter((a) => union[a])
+    if (requestedActs.length > 0) {
+      if (userCeiling.allowAllGraphs === false) {
+        cappedSpacesOrRaw = true
+      }
+      if (userCeiling.graphActions && typeof userCeiling.graphActions === 'object') {
+        const gaValues = Object.values(userCeiling.graphActions)
+        if (gaValues.length === 0) {
+          cappedSpacesOrRaw = true
+        } else {
+          for (const acts of gaValues) {
+            const actSet = new Set(Array.isArray(acts) ? acts : [])
+            if (requestedActs.some((a) => !actSet.has(a))) {
+              cappedSpacesOrRaw = true
+              break
+            }
+          }
+        }
+      }
+      if (userCeiling.spaces && typeof userCeiling.spaces === 'object') {
+        const spaceRules = Object.values(userCeiling.spaces)
+          .filter((sm) => sm && typeof sm === 'object')
+          .flatMap((sm) => Object.values(sm))
+        if (spaceRules.length === 0) {
+          cappedSpacesOrRaw = true
+        } else {
+          for (const rule of spaceRules) {
+            const actSet = new Set(Array.isArray(rule?.actions) ? rule.actions : [])
+            if (
+              requestedActs.some((a) => !actSet.has(a))
+              || (union.read && union.allow_raw_sources && !rule?.allow_raw_sources)
+            ) {
+              cappedSpacesOrRaw = true
+              break
+            }
+          }
+        }
+      }
+      for (const g of Array.isArray(graphs) ? graphs : []) {
+        const gid = canonicalGraphId(g)
+        if (!gid || g.restricted) continue
+        if ((allowedGraphs && !allowedGraphs.has(gid)) || !isGraphAllowedByCeiling(userCeiling, gid)) {
+          cappedGraphs.push(gid)
+          continue
+        }
+        const sList = spacesByGraph?.[gid] || []
+        for (const s of sList) {
+          const sLimit = ceilingForSpace(userCeiling, gid, s.scope_id)
+          if (
+            !sLimit.allowed
+            || (Array.isArray(sLimit.actions) && requestedActs.some((a) => !sLimit.actions.includes(a)))
+            || (union.read && union.allow_raw_sources && !sLimit.allowRaw)
+          ) {
+            cappedSpacesOrRaw = true
+            break
+          }
+        }
+      }
+    }
+  } else if (matrix?.mode === 'selected') {
     for (const [gid, gc] of Object.entries(matrix.graphs || {})) {
       if (actionListFromCaps(gc).length === 0) continue
       if ((allowedGraphs && !allowedGraphs.has(gid)) || !isGraphAllowedByCeiling(userCeiling, gid)) {
@@ -1339,7 +1410,7 @@ export function summarizeMatrix(matrix, graphs = [], {
     const gid = canonicalGraphId(g)
     if (gid) nameById.set(gid, canonicalGraphName(g))
   }
-  const constraints = computeCeilingConstraints(matrix, userCeiling)
+  const constraints = computeCeilingConstraints(matrix, userCeiling, null, graphs, spacesByGraph)
   const capSuffix = constraints.capped ? ' (capped by your access)' : ''
 
   if (matrix.mode === 'all') {

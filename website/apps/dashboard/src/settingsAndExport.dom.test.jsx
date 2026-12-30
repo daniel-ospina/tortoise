@@ -3802,3 +3802,162 @@ test('Round 24 P1-1, P2-1 & P2-2: last-graph archival disables All-graphs exit, 
   expect(screen.getByLabelText('Graph 0 — Read')).toBeTruthy()
   expect(screen.getByLabelText('Graph 9 — Read')).toBeTruthy()
 })
+
+test('Round 25 P1-1, P2-1 & P2-2: disjoint Space blocks All-graphs exit, Refresh rehydrates pristine draft & guards dirty draft, and All-graphs summary shows Space cap', async () => {
+  // P1-1: Admin OAuth agent with Delete-only All graphs under Read-only Space ceiling (`work/alpha`)
+  // MUST keep All graphs toggle disabled so unchecking cannot erase every capability.
+  const p11Patches = []
+  const { unmount: unmountP11 } = render(
+    <ConnectedAgentsPanel
+      api={async (path, opts) => {
+        if (path === '/v1/me/agents') {
+          return {
+            agents: [
+              {
+                agent_id: 'ca_r25_del_all',
+                kind: 'oauth',
+                label: 'Delete-Only All Agent',
+                org_id: 'org_team',
+                org_name: 'Acme Team',
+                status: 'active',
+                capabilities: ['delete'],
+                graph_scope: { mode: 'all' },
+                space_enforcement_enabled: true,
+                allow_all_graphs: true,
+                allowed_actions: ['read', 'write', 'delete', 'share_internal', 'share_external'],
+                allowed_graph_ids: ['g_work'],
+                allowed_spaces: {
+                  g_work: { alpha: { name: 'Alpha', actions: ['read'], allow_raw_sources: false } },
+                },
+                available_graphs: [{ graph_id: 'g_work', name: 'Work', kind: 'custom', status: 'active' }],
+              },
+            ],
+          }
+        }
+        if (path === '/v1/me/agents/ca_r25_del_all' && opts?.method === 'PATCH') {
+          p11Patches.push(JSON.parse(opts.body))
+          return {}
+        }
+        return {}
+      }}
+      teams={[{ org_id: 'org_team', name: 'Acme Team', role: 'admin', tier: 'team' }]}
+      currentOrgId="org_team"
+      currentOrgGraphs={[{ graph_id: 'g_work', name: 'Work', kind: 'custom', status: 'active' }]}
+    />,
+  )
+
+  await screen.findByText('Delete-Only All Agent')
+  fireEvent.click(screen.getByRole('button', { name: 'Edit permissions' }))
+  expect((await screen.findByLabelText('All graphs')).disabled).toBe(true)
+  fireEvent.click(screen.getByRole('button', { name: 'Save permissions' }))
+  expect(p11Patches).toEqual([])
+  unmountP11()
+
+  // P2-1: Refresh rehydrates pristine open draft when server grant changed, and flags
+  // a conflict without allowing silent overwrite when the user already dirtied the draft.
+  let serverCaps = ['read']
+  const refreshPatches = []
+  const { unmount: unmountRefresh } = render(
+    <ConnectedAgentsPanel
+      api={async (path, opts) => {
+        if (path === '/v1/me/agents') {
+          return {
+            agents: [
+              {
+                agent_id: 'ca_r25_refresh',
+                kind: 'oauth',
+                label: 'Concurrent Refresh Agent',
+                org_id: 'org_solo',
+                org_name: 'Solo Org',
+                status: 'active',
+                capabilities: [...serverCaps],
+                graph_scope: { mode: 'all' },
+                space_enforcement_enabled: false,
+                allow_all_graphs: true,
+                all_graphs_equivalent_ids: ['g_default'],
+                available_graphs: [{ graph_id: 'g_default', name: 'Default', kind: 'default', status: 'active' }],
+              },
+            ],
+          }
+        }
+        if (path === '/v1/me/agents/ca_r25_refresh' && opts?.method === 'PATCH') {
+          refreshPatches.push(JSON.parse(opts.body))
+          return {}
+        }
+        return {}
+      }}
+      teams={[{ org_id: 'org_solo', name: 'Solo Org', role: 'owner', tier: 'solo' }]}
+      currentOrgId="org_solo"
+      currentOrgGraphs={[{ graph_id: 'g_default', name: 'Default', kind: 'default', status: 'active' }]}
+    />,
+  )
+
+  await screen.findByText('Concurrent Refresh Agent')
+  fireEvent.click(screen.getByRole('button', { name: 'Edit permissions' }))
+  expect((await screen.findByLabelText('All graphs — Write')).checked).toBe(false)
+  // Server independently updates to ['read', 'write'] -> Refresh rehydrates pristine draft
+  serverCaps = ['read', 'write']
+  fireEvent.click(screen.getByRole('button', { name: 'Refresh' }))
+  await waitFor(() => expect(screen.getByLabelText('All graphs — Write').checked).toBe(true))
+  // Saving untouched editor performs ZERO PATCHes and closes editor
+  fireEvent.click(screen.getByRole('button', { name: 'Save permissions' }))
+  expect(refreshPatches).toEqual([])
+  expect(screen.queryByLabelText('All graphs — Write')).toBeNull()
+
+  // Dirty draft variant: user checks Delete, server concurrently adds Share -> Refresh flags
+  // conflict, disables Save, and Reload latest permissions restores server state.
+  fireEvent.click(screen.getByRole('button', { name: 'Edit permissions' }))
+  fireEvent.click(await screen.findByLabelText('All graphs — Delete'))
+  expect(screen.getByLabelText('All graphs — Delete').checked).toBe(true)
+  serverCaps = ['read']
+  fireEvent.click(screen.getByRole('button', { name: 'Refresh' }))
+  expect(await screen.findByText(/Permissions changed elsewhere/i)).toBeTruthy()
+  expect(screen.getByRole('button', { name: 'Save permissions' }).disabled).toBe(true)
+  fireEvent.click(screen.getByRole('button', { name: 'Reload latest permissions' }))
+  await waitFor(() => expect(screen.getByLabelText('All graphs — Write').checked).toBe(false))
+  expect(screen.getByLabelText('All graphs — Delete').checked).toBe(false)
+  expect(refreshPatches).toEqual([])
+  unmountRefresh()
+
+  // P2-2: All-graphs Read+Write agent under Read-only Space ceiling (`work/alpha`) MUST show
+  // `Capped by your access` badge AND `(capped by your access)` in its summary line.
+  render(
+    <ConnectedAgentsPanel
+      api={async (path) => {
+        if (path === '/v1/me/agents') {
+          return {
+            agents: [
+              {
+                agent_id: 'ca_r25_cap_summary',
+                kind: 'oauth',
+                label: 'Space Capped All Agent',
+                org_id: 'org_team',
+                org_name: 'Acme Team',
+                status: 'active',
+                capabilities: ['read', 'write'],
+                graph_scope: { mode: 'all' },
+                space_enforcement_enabled: true,
+                allow_all_graphs: true,
+                allowed_actions: ['read', 'write', 'delete', 'share_internal', 'share_external'],
+                allowed_graph_ids: ['g_work'],
+                allowed_spaces: {
+                  g_work: { alpha: { name: 'Alpha', actions: ['read'], allow_raw_sources: false } },
+                },
+                available_graphs: [{ graph_id: 'g_work', name: 'Work', kind: 'custom', status: 'active' }],
+              },
+            ],
+          }
+        }
+        return {}
+      }}
+      teams={[{ org_id: 'org_team', name: 'Acme Team', role: 'admin', tier: 'team' }]}
+      currentOrgId="org_team"
+      currentOrgGraphs={[{ graph_id: 'g_work', name: 'Work', kind: 'custom', status: 'active' }]}
+    />,
+  )
+
+  await screen.findByText('Space Capped All Agent')
+  const row = screen.getByText('Space Capped All Agent').closest('li')
+  expect(within(row).getByText('Capped by your access')).toBeTruthy()
+  expect(within(row).getByText(/All graphs: Read, Write; Share off \(capped by your access\)\./)).toBeTruthy()
+})

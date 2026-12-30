@@ -716,3 +716,45 @@ test('#17585 Round 23 P1-2, P2-1, P2-2: disabled Space enforcement strips stale 
   )
   assert.deepEqual(Object.keys(prunedDraft.graphs).sort(), ['g_default', 'g_work'])
 })
+
+test('#17585 Round 25 P1-1 & P2-2: disjoint Space ceiling blocks All->Selected wipe and flags All-graphs summary as capped', () => {
+  const workGraphs = [{ graph_id: 'g_work', name: 'Work', status: 'active' }]
+  const workSpaces = { g_work: [{ scope_id: 'alpha', name: 'Alpha' }] }
+  const readOnlySpaceCeiling = {
+    actions: ['read', 'write', 'delete', 'share_internal', 'share_external'],
+    graphIds: ['g_work'],
+    spaces: {
+      g_work: { alpha: { name: 'Alpha', actions: ['read'], allow_raw_sources: false } },
+    },
+  }
+
+  // P1-1: Delete-only All-graphs grant has zero surviving actions under Read-only Space ceiling
+  const deleteAll = { mode: 'all', allCaps: { ...emptyCaps(), delete: true }, graphs: {}, spaces: {} }
+  assert.equal(
+    setMatrixAllGraphsMode(deleteAll, false, workGraphs, workSpaces, readOnlySpaceCeiling).mode,
+    'all',
+  )
+
+  // P2-2: All-graphs Read+Write grant under Read-only Space ceiling reports capped=true and summary suffix
+  const rwAll = { mode: 'all', allCaps: { ...emptyCaps(), read: true, write: true }, graphs: {}, spaces: {} }
+  const constraints = computeCeilingConstraints(rwAll, readOnlySpaceCeiling, ['read', 'write'], workGraphs, workSpaces)
+  assert.equal(constraints.capped, true)
+  const summary = summarizeMatrix(rwAll, workGraphs, {
+    advanced: true,
+    spacesByGraph: workSpaces,
+    userCeiling: readOnlySpaceCeiling,
+  })
+  assert.match(summary, /\(capped by your access\)/)
+
+  // Full Space ceiling permitting Read+Write is NOT falsely flagged as capped
+  const rwSpaceCeiling = {
+    ...readOnlySpaceCeiling,
+    spaces: {
+      g_work: { alpha: { name: 'Alpha', actions: ['read', 'write'], allow_raw_sources: false } },
+    },
+  }
+  assert.equal(
+    computeCeilingConstraints(rwAll, rwSpaceCeiling, ['read', 'write'], workGraphs, workSpaces).capped,
+    false,
+  )
+})
