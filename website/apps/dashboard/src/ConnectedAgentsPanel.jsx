@@ -140,8 +140,10 @@ export function ConnectedAgentsPanel({
   const [staleDraftAgentId, setStaleDraftAgentId] = useState(null)
   const [confirmRevokeId, setConfirmRevokeId] = useState(null)
   const [busyIds, setBusyIds] = useState(() => new Set())
+  const [unreconciledIds, setUnreconciledIds] = useState(() => new Set())
   const [pendingRefresh, setPendingRefresh] = useState(null)
   const busyIdsRef = useRef(new Set())
+  const unreconciledIdsRef = useRef(new Set())
   const pendingRefreshRef = useRef(null)
   const clockRef = useRef(0)
   const nextTick = () => {
@@ -205,6 +207,22 @@ export function ConnectedAgentsPanel({
     busyIdsRef.current = next
     if (mountedRef.current) setBusyIds(next)
   }
+
+  const markAgentUnreconciled = useCallback((agentId) => {
+    if (!agentId || unreconciledIdsRef.current.has(agentId)) return
+    const next = new Set(unreconciledIdsRef.current)
+    next.add(agentId)
+    unreconciledIdsRef.current = next
+    if (mountedRef.current) setUnreconciledIds(next)
+  }, [])
+
+  const clearAgentUnreconciled = useCallback((agentId) => {
+    if (!agentId || !unreconciledIdsRef.current.has(agentId)) return
+    const next = new Set(unreconciledIdsRef.current)
+    next.delete(agentId)
+    unreconciledIdsRef.current = next
+    if (mountedRef.current) setUnreconciledIds(next)
+  }, [])
 
   useEffect(() => {
     mountedRef.current = true
@@ -630,6 +648,7 @@ export function ConnectedAgentsPanel({
         if (!shouldRefreshSkipAgent(id, rStart, item.status)) {
           agentLoadStartRef.current.set(id, Math.max(agentLoadStartRef.current.get(id) || 0, rStart))
           agentStatusRef.current.set(id, item.status)
+          clearAgentUnreconciled(id)
         }
       }
       for (const existingId of [...agentStatusRef.current.keys()]) {
@@ -637,6 +656,13 @@ export function ConnectedAgentsPanel({
         if (!shouldRefreshSkipAgent(existingId, rStart, null)) {
           agentLoadStartRef.current.set(existingId, Math.max(agentLoadStartRef.current.get(existingId) || 0, rStart))
           agentStatusRef.current.delete(existingId)
+          clearAgentUnreconciled(existingId)
+        }
+      }
+      for (const unrecId of [...unreconciledIdsRef.current]) {
+        if (incomingById.has(unrecId)) continue
+        if (!shouldRefreshSkipAgent(unrecId, rStart, null)) {
+          clearAgentUnreconciled(unrecId)
         }
       }
       setAgents((prev) => {
@@ -681,7 +707,7 @@ export function ConnectedAgentsPanel({
         setLoading(false)
       }
     }
-  }, [api, reconcileOpenEditor, shouldRefreshSkipAgent])
+  }, [api, clearAgentUnreconciled, reconcileOpenEditor, shouldRefreshSkipAgent])
 
   useEffect(() => {
     loadAgents()
@@ -693,6 +719,10 @@ export function ConnectedAgentsPanel({
   )
 
   const openEditor = (agent) => {
+    if (unreconciledIdsRef.current.has(agent.agent_id)) {
+      setError('Could not reconcile latest permissions after refresh. Click Refresh before editing.')
+      return
+    }
     const ctx = agentSaveContext(agent)
     const initialMatrix = matrixFromConnectedAgent(agent, ctx.orgGraphs, ctx.orgSpaces, {
       includeSpaces: ctx.includeSpaces,
@@ -760,6 +790,10 @@ export function ConnectedAgentsPanel({
 
   const commitScopePatch = async (agent, matrix, { allowAllCollapse = false } = {}) => {
     if (isRefreshPendingForAgent(agent.agent_id)) return
+    if (unreconciledIdsRef.current.has(agent.agent_id)) {
+      setError('Could not reconcile latest permissions after refresh. Click Refresh before saving.')
+      return
+    }
     const {
       orgGraphs,
       orgSpaces,
@@ -820,6 +854,7 @@ export function ConnectedAgentsPanel({
       setNotice(`Updated permissions for ${agent.label || agent.agent_id}.`)
       const sameSession = editingIdRef.current === agent.agent_id && editSessionRef.current === sessionAtStart
       if (updated && !newerRefreshApplied && !deletedAfterStart) {
+        clearAgentUnreconciled(agent.agent_id)
         agentStatusRef.current.set(agent.agent_id, updated.status)
         setAgents((prev) => prev.map((a) => (a.agent_id === agent.agent_id ? updated : a)))
         if (sameSession) {
@@ -828,8 +863,20 @@ export function ConnectedAgentsPanel({
           reconcileOpenEditor(updated)
         }
       } else {
-        if (sameSession) closeEditor()
+        if (updated && !deletedAfterStart) {
+          // Retain the committed PATCH result as immediate fallback so a failed
+          // reconciliation refresh can never revert the UI to pre-Save state.
+          agentStatusRef.current.set(agent.agent_id, updated.status)
+          setAgents((prev) => prev.map((a) => (a.agent_id === agent.agent_id ? updated : a)))
+        }
+        if (sameSession) {
+          closeEditor()
+        } else if (updated && !deletedAfterStart) {
+          reconcileOpenEditor(updated)
+        }
         if (!deletedAfterStart) {
+          // Block further edits until authoritative reconciliation succeeds.
+          markAgentUnreconciled(agent.agent_id)
           await loadAgents({ keepError: true })
         }
       }
@@ -849,6 +896,10 @@ export function ConnectedAgentsPanel({
 
   const handleSavePermissions = async (agent) => {
     if (!draftMatrix || isRefreshPendingForAgent(agent.agent_id)) return
+    if (unreconciledIdsRef.current.has(agent.agent_id)) {
+      setError('Could not reconcile latest permissions after refresh. Click Refresh before saving.')
+      return
+    }
     if (staleDraftAgentId === agent.agent_id) {
       setError('Permissions changed elsewhere since you opened this editor. Reload latest permissions before saving.')
       return
@@ -963,9 +1014,11 @@ export function ConnectedAgentsPanel({
           agentStatusRef.current.has(agent.agent_id)
           && agentStatusRef.current.get(agent.agent_id) !== updated.status
         ) {
+          markAgentUnreconciled(agent.agent_id)
           await loadAgents({ keepError: true })
         }
       } else if (!updated && !deletedAfterStart) {
+        markAgentUnreconciled(agent.agent_id)
         await loadAgents({ keepError: true })
       }
       setNotice(
@@ -995,6 +1048,7 @@ export function ConnectedAgentsPanel({
       deletedMutEndRef.current.set(agent.agent_id, mEnd)
       agentPermMutEndRef.current.set(agent.agent_id, mEnd)
       agentStatusRef.current.delete(agent.agent_id)
+      clearAgentUnreconciled(agent.agent_id)
       setLoading(false)
       setAgents((prev) => prev.filter((a) => a.agent_id !== agent.agent_id))
       if (editingIdRef.current === agent.agent_id) closeEditor()
@@ -1131,7 +1185,7 @@ export function ConnectedAgentsPanel({
                           <button
                             type="button"
                             className="ghost small"
-                            disabled={isBusy}
+                            disabled={isBusy || (!isEditing && unreconciledIds.has(agent.agent_id))}
                             aria-expanded={isEditing}
                             onClick={() => (isEditing ? closeEditor() : openEditor(agent))}
                           >
@@ -1176,9 +1230,16 @@ export function ConnectedAgentsPanel({
                           )}
                         </div>
 
+                        {unreconciledIds.has(agent.agent_id) && (
+                          <p className="error small" role="alert" style={{ marginTop: 6 }}>
+                            Could not reconcile latest permissions after refresh. Click Refresh before editing again.
+                          </p>
+                        )}
+
                         {isEditing && draftMatrix && (() => {
                           const ctx = agentSaveContext(agent, draftMatrix)
                           const isStaleConflict = staleDraftAgentId === agent.agent_id
+                          const isUnreconciled = unreconciledIds.has(agent.agent_id)
                           const isAgentRefreshPending = Boolean(
                             pendingRefresh
                             && !shouldRefreshSkipAgent(agent.agent_id, pendingRefresh.rStart),
@@ -1220,7 +1281,7 @@ export function ConnectedAgentsPanel({
                                   <button
                                     type="button"
                                     className="small"
-                                    disabled={isBusy}
+                                    disabled={isBusy || isUnreconciled}
                                     onClick={() => openEditor(agent)}
                                   >
                                     Reload latest permissions
@@ -1247,7 +1308,7 @@ export function ConnectedAgentsPanel({
                                   <button
                                     type="button"
                                     className="small"
-                                    disabled={isBusy || isAgentRefreshPending}
+                                    disabled={isBusy || isAgentRefreshPending || isUnreconciled}
                                     onClick={() => commitScopePatch(agent, draftMatrix, {
                                       allowAllCollapse: Boolean(confirmWiden?.agentId === agent.agent_id && confirmWiden?.convertsToAll),
                                     })}
@@ -1271,7 +1332,7 @@ export function ConnectedAgentsPanel({
                                 <button
                                   type="button"
                                   className="small"
-                                  disabled={isBusy || isAgentRefreshPending || isStaleConflict || !draftValidation.ok}
+                                  disabled={isBusy || isAgentRefreshPending || isStaleConflict || isUnreconciled || !draftValidation.ok}
                                   onClick={() => handleSavePermissions(agent)}
                                 >
                                   {isBusy ? 'Saving…' : 'Save permissions'}

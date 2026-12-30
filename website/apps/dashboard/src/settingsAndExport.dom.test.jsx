@@ -4979,3 +4979,176 @@ test('Round 29 P1-1, P1-2 & P2-1: overlapping Refresh preserves Save and Revoke,
   await waitFor(() => expect(screen.getByLabelText('Main / Beta — Read').checked).toBe(true))
   expect(screen.getByLabelText('Main / Alpha — Write').checked).toBe(false)
 }, 15000)
+
+test('Round 30 P1-1 & P1-2: adding Space permission preserves JIT lifetime regardless of row order, and failed post-Save reconciliation retains committed state and blocks stale edits', async () => {
+  // P1-1: Test BOTH grant orderings ([preset, jit] and [jit, preset]) when permanent preset has Read
+  // and expiring JIT has Read + Write. Enabling Delete MUST patch ONLY the permanent preset with
+  // { can_read: true, can_write: false, can_delete: true } — never making temporary Write permanent!
+  for (const reversed of [false, true]) {
+    const presetGrant = {
+      grant_id: 'sg_perm_preset',
+      principal_type: 'group',
+      principal_id: 'grp_eng',
+      scope_id: 'alpha',
+      graph_id: 'g_main',
+      grant_source: 'preset',
+      expires_at: null,
+      status: 'active',
+      can_read: true,
+      can_write: false,
+      can_delete: false,
+      can_share_internal: false,
+      can_share_external: false,
+      allow_raw_sources: false,
+    }
+    const jitGrant = {
+      grant_id: 'sg_temp_jit',
+      principal_type: 'group',
+      principal_id: 'grp_eng',
+      scope_id: 'alpha',
+      graph_id: 'g_main',
+      grant_source: 'jit',
+      expires_at: '2026-12-31T23:59:59Z',
+      status: 'active',
+      can_read: true,
+      can_write: true,
+      can_delete: false,
+      can_share_internal: false,
+      can_share_external: false,
+      allow_raw_sources: false,
+    }
+    const store = reversed ? [jitGrant, presetGrant] : [presetGrant, jitGrant]
+    const reqs = []
+    const { unmount } = render(
+      <PeopleGroupsMatrixPanel
+        permRequest={async (path, opts = {}) => {
+          const method = opts.method || 'GET'
+          if (path.startsWith('/v1/permissions/groups')) {
+            return { groups: [{ group_id: 'grp_eng', name: 'Engineering', member_count: 1 }] }
+          }
+          if (path.startsWith('/v1/permissions/space-grants') && method === 'GET') {
+            return { grants: store.map((g) => ({ ...g })) }
+          }
+          if (path.startsWith('/v1/permissions/space-grants/') && method === 'PATCH') {
+            const gid = path.split('/v1/permissions/space-grants/')[1].split('?')[0]
+            const body = JSON.parse(opts.body)
+            reqs.push({ method, grantId: gid, body })
+            const target = store.find((g) => g.grant_id === gid)
+            Object.assign(target, body)
+            return { ...target }
+          }
+          reqs.push({ method, path })
+          return { ok: true }
+        }}
+        orgId="org_team"
+        graphs={[{ graph_id: 'g_main', kind: 'default', name: 'Main' }]}
+        graphsStatus="ok"
+        members={[]}
+        spaces={[{ scope_id: 'alpha', name: 'Alpha', preset: 'team_scoped' }]}
+      />,
+    )
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Expand spaces for Main' }))
+    expect((await screen.findByLabelText('Main / Alpha — Read')).checked).toBe(true)
+    expect(screen.getByLabelText('Main / Alpha — Write').checked).toBe(true)
+    const alphaDelete = screen.getByLabelText('Main / Alpha — Delete')
+    expect(alphaDelete.checked).toBe(false)
+    fireEvent.click(alphaDelete)
+    fireEvent.click(screen.getByRole('button', { name: 'Save Space permissions' }))
+    expect(await screen.findByText(/Saved Space permissions for/i)).toBeTruthy()
+
+    expect(reqs).toHaveLength(1)
+    expect(reqs[0].grantId).toBe('sg_perm_preset')
+    expect(reqs[0].body.can_read).toBe(true)
+    expect(reqs[0].body.can_write).toBe(false)
+    expect(reqs[0].body.can_delete).toBe(true)
+    // After JIT expires, only permanent preset remains -> Read + Delete (Write is NOT permanent!)
+    expect(presetGrant.can_write).toBe(false)
+    expect(presetGrant.can_delete).toBe(true)
+    expect(jitGrant.can_write).toBe(true)
+    unmount()
+  }
+
+  // P1-2: Save starts (unchecks Write, held) -> Refresh starts and resolves BEFORE Save with stale
+  // R/W/D -> Save resolves with R/D -> automatic follow-up Refresh fails with HTTP 503 ->
+  // UI MUST retain committed R/D AND disable Edit permissions until a subsequent Refresh succeeds!
+  let resolveHeldPatch
+  let listCount = 0
+  let failFollowup = true
+  const patches = []
+  const r30Agent = {
+    agent_id: 'ca_r30_reconcile',
+    kind: 'oauth',
+    label: 'Reconcile Guard Agent',
+    org_id: 'org_solo',
+    org_name: 'Solo Org',
+    status: 'active',
+    capabilities: ['read', 'write', 'delete'],
+    graph_scope: { mode: 'all' },
+    space_enforcement_enabled: false,
+    allow_all_graphs: true,
+  }
+  render(
+    <ConnectedAgentsPanel
+      api={async (path, opts) => {
+        if (path === '/v1/me/agents') {
+          listCount += 1
+          if (listCount <= 2) return { agents: [r30Agent] }
+          if (failFollowup) {
+            const err = new Error('Control plane unavailable (503)')
+            err.status = 503
+            throw err
+          }
+          return { agents: [{ ...r30Agent, capabilities: ['read', 'delete'] }] }
+        }
+        if (path === '/v1/me/agents/ca_r30_reconcile' && opts?.method === 'PATCH') {
+          const body = JSON.parse(opts.body)
+          patches.push(body)
+          if (patches.length === 1) {
+            return new Promise((resolve) => {
+              resolveHeldPatch = () => resolve({
+                agent: { ...r30Agent, capabilities: body.capabilities },
+              })
+            })
+          }
+          return { agent: { ...r30Agent, capabilities: body.capabilities } }
+        }
+        return {}
+      }}
+      teams={[{ org_id: 'org_solo', name: 'Solo Org', role: 'owner', tier: 'solo' }]}
+      currentOrgId="org_solo"
+      currentOrgGraphs={[{ graph_id: 'g_default', name: 'Default', kind: 'default' }]}
+    />,
+  )
+
+  await screen.findByText('Reconcile Guard Agent')
+  fireEvent.click(screen.getByRole('button', { name: 'Edit permissions' }))
+  fireEvent.click(await screen.findByLabelText('All graphs — Write'))
+  fireEvent.click(screen.getByRole('button', { name: 'Save permissions' }))
+  await waitFor(() => expect(typeof resolveHeldPatch).toBe('function'))
+
+  // Overlapping Refresh completes BEFORE Save with stale Read/Write/Delete
+  fireEvent.click(screen.getByRole('button', { name: 'Refresh' }))
+  await waitFor(() => expect(listCount).toBe(2))
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Refresh' }).disabled).toBe(false))
+
+  // Save resolves with Read + Delete; follow-up reconciliation Refresh fails with 503
+  resolveHeldPatch()
+  expect(await screen.findByText(/Control plane unavailable \(503\)/i)).toBeTruthy()
+  expect(await screen.findByText(/Could not reconcile latest permissions after refresh/i)).toBeTruthy()
+  // Committed Read + Delete retained in summary AND Edit permissions blocked pending reconciliation
+  expect(screen.getByText(/All graphs: Read, Delete\./i)).toBeTruthy()
+  expect(screen.getByRole('button', { name: 'Edit permissions' }).disabled).toBe(true)
+
+  // Recovery: user clicks Refresh after control plane recovers -> guard clears & next edit sends ["read"]
+  failFollowup = false
+  fireEvent.click(screen.getByRole('button', { name: 'Refresh' }))
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Edit permissions' }).disabled).toBe(false))
+  fireEvent.click(screen.getByRole('button', { name: 'Edit permissions' }))
+  expect((await screen.findByLabelText('All graphs — Write')).checked).toBe(false)
+  fireEvent.click(screen.getByLabelText('All graphs — Delete'))
+  fireEvent.click(screen.getByRole('button', { name: 'Save permissions' }))
+  await waitFor(() => expect(patches).toHaveLength(2))
+  expect(patches[0]).toEqual({ capabilities: ['read', 'delete'] })
+  expect(patches[1]).toEqual({ capabilities: ['read'] })
+}, 15000)

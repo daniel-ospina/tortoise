@@ -112,6 +112,10 @@ function unionPermissionBooleans(list) {
   }
 }
 
+function isPermanentGrant(row) {
+  return Boolean(row && !row.expires_at && row.grant_source !== 'jit')
+}
+
 function matchingGrantsForSpace(grants, graph, gid, scopeId) {
   return grants.filter(
     (r) => r.scope_id === scopeId && (
@@ -767,7 +771,9 @@ export function PeopleGroupsMatrixPanel({
           if (anyOn && priors.length > 0) {
             // Two-pass plan across ALL matching active grants (e.g. preset + jit)
             // so the server-side union matches `capsPayload` exactly with at most
-            // one PATCH or DELETE per grant row.
+            // one PATCH or DELETE per grant row, adding ONLY missing permission
+            // bits to an appropriate permanent grant without promoting temporary
+            // JIT permissions into permanent ones.
             const planned = priors.map((prior) => {
               const before = permissionBooleansFromCaps(capsFromPermissionBooleans(prior))
               const clamped = intersectPermissionBooleans(before, capsPayload)
@@ -777,20 +783,40 @@ export function PeopleGroupsMatrixPanel({
                 next: hasAnyPermissionBoolean(clamped) ? clamped : null,
               }
             })
-            let anchor = planned.find((p) => p.next !== null) || planned[0]
-            if (anchor.next === null) {
+            const surviving = planned.filter((p) => p.next !== null)
+            if (surviving.length === 0) {
+              const anchor = planned.find((p) => isPermanentGrant(p.prior)) || planned[0]
               anchor.next = { ...capsPayload }
-            }
-            const survivingUnion = unionPermissionBooleans(
-              planned.filter((p) => p.next !== null).map((p) => p.next),
-            )
-            if (!samePermissionBooleans(survivingUnion, capsPayload)) {
-              const merged = { ...anchor.next }
-              for (const k of Object.keys(capsPayload)) {
-                if (capsPayload[k]) merged[k] = true
+            } else {
+              const survivingUnion = unionPermissionBooleans(surviving.map((p) => p.next))
+              const missingKeys = Object.keys(capsPayload).filter(
+                (k) => Boolean(capsPayload[k]) && !Boolean(survivingUnion[k]),
+              )
+              if (missingKeys.length > 0) {
+                const nonRawMissing = missingKeys.filter((k) => k !== 'allow_raw_sources')
+                const needsRaw = missingKeys.includes('allow_raw_sources')
+                if (nonRawMissing.length > 0) {
+                  const anchor = surviving.find((p) => isPermanentGrant(p.prior)) || surviving[0]
+                  const merged = { ...anchor.next }
+                  for (const k of nonRawMissing) merged[k] = true
+                  merged.allow_raw_sources = Boolean(merged.can_read && merged.allow_raw_sources)
+                  anchor.next = merged
+                }
+                if (needsRaw) {
+                  // Attach allow_raw_sources to a surviving row that already carries
+                  // can_read (preferring permanent grants) so adding Raw sources never
+                  // promotes a temporary can_read grant into a permanent one.
+                  const rawAnchor = surviving.find((p) => p.next.can_read && isPermanentGrant(p.prior))
+                    || surviving.find((p) => p.next.can_read)
+                    || surviving.find((p) => isPermanentGrant(p.prior))
+                    || surviving[0]
+                  rawAnchor.next = {
+                    ...rawAnchor.next,
+                    can_read: true,
+                    allow_raw_sources: true,
+                  }
+                }
               }
-              merged.allow_raw_sources = Boolean(merged.can_read && merged.allow_raw_sources)
-              anchor.next = merged
             }
             for (const step of planned) {
               if (!mountedRef.current || activeOrgRef.current !== targetOrg) return
