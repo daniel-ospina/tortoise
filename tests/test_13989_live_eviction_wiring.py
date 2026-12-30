@@ -1089,9 +1089,17 @@ def test_a_genuine_plateau_still_stops_and_never_empties_the_graph():
     assert graph.node_count == 1000, graph.node_count
 
 
-def test_a_large_batch_still_waits_for_the_four_pass_floor():
+def test_a_large_batch_still_waits_for_the_four_pass_floor(monkeypatch):
     """One large batch crosses the volume threshold but four deleting passes are required."""
-    from tortoise.projection_eviction import make_room
+    from types import SimpleNamespace
+
+    from tortoise import cache_evictor
+    from tortoise import projection_eviction as pe
+
+    # Exercise the pass floor independently of how fast the fake graph runs.
+    clock = SimpleNamespace(monotonic=lambda: 0.0)
+    monkeypatch.setattr(pe, "time", clock)
+    monkeypatch.setattr(cache_evictor, "time", clock)
 
     nodes = [f"k{i}" for i in range(13000)]
     graph = _FakeGraph({"Point": nodes})
@@ -1102,7 +1110,7 @@ def test_a_large_batch_still_waits_for_the_four_pass_floor():
             repeats=1, readings_mb=(100.0,), min_mb=100.0, max_mb=100.0,
             spread_mb=0.0, measured_at=_fresh_stamp(), ok=True, error=None)
 
-    report = make_room(
+    report = pe.make_room(
         graph, target_mb=0.0, measure=_flat, record_probe=lambda c: True,
         folded=_fold_of(*nodes), batch=3000, max_passes=5, time_budget_s=60, dry_run=False)
 
