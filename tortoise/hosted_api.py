@@ -1797,8 +1797,10 @@ class _CaptureAttempt:
             # Deferred workers own their start marker. Before pickup the
             # deferral must survive cancellation, and after pickup the worker
             # has already recorded the lane.
-            cancelled_abandon = cancelled and not self.state.get("deferred_start")
-            kind = "abandon" if (cancelled_abandon or self._missed_dispatch) else "clear"
+            abandon = (cancelled or self._missed_dispatch) and not self.state.get(
+                "deferred_start"
+            )
+            kind = "abandon" if abandon else "clear"
             lane = self.state.get("lane") or _capture_lane()
             immediate = not pending_status and not need_cleanup
             if immediate:

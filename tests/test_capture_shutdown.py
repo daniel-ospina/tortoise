@@ -29,6 +29,7 @@ from tests.test_14232_ingest_ack_split import (
     _non_turn_points,
     _ParkedExtractor,
     _patch_graph_query,
+    _proj,
     _seed_failed_v2_session,
     _session_row,
 )
@@ -3205,6 +3206,7 @@ def test_deferred_cleanup_submit_failure_after_failed_terminal(
     [
         "success",
         "dispatch_failure",
+        "deferred_m2_dispatch_failure",
         "worker_failure",
         "shutdown_after_refusal",
         "queued_dispatch_failure",
@@ -3223,7 +3225,18 @@ def test_slow_record_completion_and_repost(client, monkeypatch, case):
     sid = f"s-17733-{case}"
     payload = {"session_id": sid, "conversation": _CONV * 4}
     cancelled = case.startswith("cancel_")
-    reject_dispatch = case in {"dispatch_failure", "queued_dispatch_failure"}
+    deferred_m2 = case == "deferred_m2_dispatch_failure"
+    reject_dispatch = deferred_m2 or case in {"dispatch_failure", "queued_dispatch_failure"}
+    if deferred_m2:
+        initial = client.post("/v1/sessions", json=payload)
+        assert initial.status_code == 200, initial.text[:300]
+        _drain_tails()
+        _proj().g.query(
+            "MATCH (s:Session {id:$sid}) SET s.capture_ok=false, "
+            "s.capture_extractor=$lane",
+            params={"sid": sid, "lane": ha.SESSION_DEFERRED_LANE},
+        )
+        monkeypatch.setenv("TORTOISE_SESSION_EXTRACTOR", "m2")
     entered, release, settled = (threading.Event() for _ in range(3))
     calls, faults, markers = [], [], []
     before = ha._CAPTURE_IN_FLIGHT
@@ -3233,7 +3246,8 @@ def test_slow_record_completion_and_repost(client, monkeypatch, case):
         "cancel_source": (TortoiseSDK, "_materialize_session_source"),
     }.get(case, (ha, "_write_session_and_turns"))
     write = getattr(target, name)
-    original_extract = TortoiseSDK._extract_session_v2
+    extract_name = "_extract_session_llm" if deferred_m2 else "_extract_session_v2"
+    original_extract = getattr(TortoiseSDK, extract_name)
     submit = ha._submit_off_loop
     marker = ha._capture_abandoned_marker
     wait = ha._mcp_auth.await_under_wait_bound
@@ -3255,7 +3269,8 @@ def test_slow_record_completion_and_repost(client, monkeypatch, case):
 
     def reject(executor, fn, *args, **kwargs):
         target = getattr(fn, "_capture_dispatch_target", fn)
-        if getattr(target, "__func__", None) is extract:
+        if ((deferred_m2 and executor is ha._CAPTURE_EXECUTOR)
+                or getattr(target, "__func__", None) is extract):
             raise RuntimeError("synthetic dispatch failure")
         return submit(executor, fn, *args, **kwargs)
 
@@ -3269,7 +3284,7 @@ def test_slow_record_completion_and_repost(client, monkeypatch, case):
         await _wait_event(entered)
         return await wait(task, 0, **kwargs)
 
-    monkeypatch.setattr(TortoiseSDK, "_extract_session_v2", extract)
+    monkeypatch.setattr(TortoiseSDK, extract_name, extract)
     monkeypatch.setattr(ha, "_capture_abandoned_marker", observe_marker)
     monkeypatch.setattr(
         hosted_errors,
@@ -3319,15 +3334,23 @@ def test_slow_record_completion_and_repost(client, monkeypatch, case):
     (row,) = _session_row(sid)
     assert row[1] is (False if retryable else True if case == "success" else None)
     assert row[3:] == [None, None]
-    assert markers == ([True] if retryable else [])
     if retryable:
-        assert row[2] == "v2"
+        assert row[2] == (ha.SESSION_DEFERRED_LANE if deferred_m2 else "v2")
+    assert markers == ([True] if retryable and not deferred_m2 else [])
     if retryable and not cancelled:
         assert faults == ["capture_dispatch"]
     else:
         assert faults == (["capture_extract_v2"] if case == "worker_failure" else [])
     assert before == ha._CAPTURE_IN_FLIGHT
 
+    if deferred_m2:
+        # The graph-only fixture has no Record service to acknowledge the
+        # deferred worker's start. Keep that handshake separate from admission.
+        def acknowledge_record(*args, **kwargs):
+            return {**write(*args, **kwargs), "session_recorded": True}
+
+        monkeypatch.setattr(ha, "_write_session_and_turns", acknowledge_record)
+        monkeypatch.setattr(ha, "_start_deferred_capture", lambda *args: None)
     retry = client.post("/v1/sessions", json=payload)
     assert retry.status_code == 200, retry.text[:300]
     assert (retry.json()["extraction_mode"] == "replayed") is (not retryable)
