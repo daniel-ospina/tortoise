@@ -309,6 +309,59 @@ def _choice_bundle(name="Gamma"):
     }
 
 
+@pytest.mark.parametrize("as_member", [False, True])
+def test_choice_unkeyed_occurrence_uses_each_delivery(choice_client, as_member):
+    _, graph, commit = choice_client
+    graph.query("CREATE (:Object {id:'g-real', name:'Gamma', status:'live'})")
+    bundle = _choice_bundle()
+    del bundle["entities"][0]["key"]
+    if as_member:
+        bundle["choice_sets"][0].update(source="Gamma", members=["d", "m"])
+
+    first, second = commit(bundle), commit(bundle)
+    assert first["batch_id"] == second["batch_id"]
+    a, b = [result.get("refs") or result["ids"]["refs"] for result in (first, second)]
+    assert a["d"] != b["d"]
+    assert a["m"] == b["m"]
+    expected = ({("g-real", a["d"]), ("g-real", b["d"]), ("g-real", a["m"])}
+                if as_member else
+                {(refs["d"], member) for refs in (a, b) for member in ("g-real", refs["m"])})
+    edges = graph.ro_query(
+        "MATCH (s)-[:hasMember]->(m) RETURN coalesce(s.id,s.eventId), coalesce(m.id,m.eventId)"
+    ).result_set
+    assert sorted(map(tuple, edges)) == sorted(expected)
+
+
+@pytest.mark.parametrize("case", ["member", "source", "external_source", "new_holder", "unreferenced"])
+def test_choice_replay_rejects_changed_landing(choice_client, case):
+    client, graph, commit = choice_client
+    graph.query("CREATE (:Object {id:'g-real', name:'Gamma', status:'live'})")
+    bundle = _choice_bundle()
+    if case == "source":
+        bundle["entities"][0] = {"type": "object", "name": "Oak", "ref": "d"}
+    elif case == "external_source":
+        graph.query("CREATE (:Object {id:'oak', name:'Oak', status:'live'})")
+        bundle["entities"].pop(0)
+        bundle["choice_sets"][0]["source"] = "Oak"
+    elif case == "unreferenced":
+        bundle["entities"].append({"type": "object", "name": "Gamma"})
+    first = commit(bundle)
+    refs = first.get("refs") or first["ids"]["refs"]
+    if case == "unreferenced":
+        client.update_knowledge("g-real", name="Changed")
+    elif case == "source":
+        client.update_knowledge(refs["d"], name="Renamed Oak")
+    else:
+        client.update_knowledge(refs["m"], name="Renamed Maple")
+        if case == "new_holder":
+            graph.query("CREATE (:Object {id:'other-maple', name:'Maple', status:'live'})")
+    edges = "MATCH (s)-[:hasMember]->(m) RETURN coalesce(s.id,s.eventId), m.id ORDER BY m.id"
+    before = graph.ro_query(edges).result_set
+    assert len(before) == 2
+    _refused_twice(graph, commit, bundle, "ambiguous")
+    assert graph.ro_query(edges).result_set == before
+
+
 @pytest.mark.parametrize("derived,stored", [
     (0, None), (1, None), (0, 1), (1, 0), (0, 0), (1, 1),
 ])

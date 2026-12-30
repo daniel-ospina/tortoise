@@ -48538,7 +48538,13 @@ class TortoiseSDK:
                 reject(i, "Documents and Sources cannot be choice endpoints")
                 continue
             tokens = [source, *members]
-            bound = bindings.get(slots[i])
+            # Unkeyed Events mint a new occurrence on every delivery, so
+            # this item can neither consume nor publish a batch binding.
+            fresh_occurrence = any(
+                token in landings.local and "Event" in landings.node(token).labels
+                and landings.resolve(token)[0] != "id" for token in tokens)
+            slot = None if fresh_occurrence else slots[i]
+            bound = bindings.get(slot) if slot is not None else None
             resolved = (choices._bound_nodes(self, proj, bound) if bound is not None
                         else [resolve(token) for token in tokens])
             if len(resolved) != len(tokens) or not all(resolved):
@@ -48548,18 +48554,25 @@ class TortoiseSDK:
             # resolve to a shared id even when the name itself is unique.
             anchor = resolved[0]
             endpoints = list(zip(tokens, resolved, strict=True))
+            # External names stay pinned. Local refs must still land on the
+            # same physical identity through their own writer.
+            if bound is not None and any(
+                    landings.resolve(token) != ("id", node.id, node.labels[0])
+                    for token, node in endpoints if token in landings.local):
+                reject(i, "source and members must resolve unambiguously")
+                continue
             endpoint_ids = {node.id for token, node in endpoints
-                if bound is not None or token not in landings.local or landings.resolve(token)[0] == "id"}
+                if token not in landings.local or landings.resolve(token)[0] == "id"}
             landings.probe(proj, endpoint_ids)
             if endpoint_ids & landings.ambiguous:
                 reject(i, "ambiguous physical address for source or member")
                 continue
-            if bound is None and any(shadowed(token, node) for token, node in endpoints):
+            if any(shadowed(token, node) for token, node in endpoints):
                 reject(i, "ambiguous choice name after bundle writes")
                 continue
             if choice_plans is not None:
-                choice_plans[i] = (slots[i], [
-                    node.id if bound is not None or token not in landings.local else None
+                choice_plans[i] = (slot, [
+                    node.id if token not in landings.local else None
                     for token, node in endpoints])
             keys = [node.id if bound is not None else choice_key(token, node)
                     for token, node in endpoints]
@@ -55682,7 +55695,8 @@ class TortoiseSDK:
                                       for key, token in zip(pinned, tokens, strict=True)]
             result = self._choice_set_write(
                 word=item["word"], source=source_id, members=member_ids,
-                promote_source=(promotion_policy == "auto"), batch_key=(batch_id, slot))
+                promote_source=(promotion_policy == "auto"),
+                batch_key=(batch_id, slot) if slot is not None else None)
             if not result.get("ok"):
                 raise Phase2Error(
                     f"ingest: choice_sets[{i}] refused — {result['receipt']}",
