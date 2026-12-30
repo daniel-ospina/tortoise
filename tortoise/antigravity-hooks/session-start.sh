@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# tortoise-hook-version: 4
+# tortoise-hook-version: 5
 # Tortoise session capture + memory injection for Google Antigravity — SessionStart hook (#15607, #15820).
 #
 # The `tortoise-hook-version` marker above is the install-contract generation
