@@ -1,7 +1,6 @@
 """Confidence reads and subgraph authoring through the HTTP MCP transport."""
 from __future__ import annotations
 
-import os
 import re
 import time
 
@@ -9,7 +8,6 @@ import pytest
 
 from tests.test_13036_capstone_v2 import seeded as _seeded
 from tests.test_17544_batch import sdk as _batch_sdk
-from tortoise.sdk import TortoiseSDK
 
 seeded = _seeded
 batch_sdk = _batch_sdk
@@ -17,9 +15,7 @@ batch_sdk = _batch_sdk
 
 def test_fresh_read_only_key(seeded, monkeypatch):
     door, ids, sdk = seeded
-    registry = TortoiseSDK(db_path=os.environ["TORTOISE_DB_PATH"], namespace="registry")
-    key = registry._apikey_create(ids["org"], "reader", scopes=["graphs:read"])["api_key"]
-    door._tc.headers.update({"Authorization": f"Bearer {key}"})
+    door.use_read_only_key(ids["org"])
     target = ids["claim"]
     graph = sdk._get_proj().g
     graph.query("MATCH (p:Point {id:$id}) SET p.ep_dirty=true",
