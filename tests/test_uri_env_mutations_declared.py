@@ -2015,6 +2015,11 @@ DELIBERATE_URI_MUTATIONS: dict[str, list[str]] = {
     "test_17795_decision_connections.py": [
         r'^monkeypatch\.delenv\("TORTOISE_DB_URI", raising=False\)$',
     ],
+    # DELIBERATE_EMBEDDED_LANE: the seed SDK and continuity hook subprocess
+    # must share the same temporary database file. monkeypatch restores the URI.
+    "test_injection_ax_gate.py": [
+        r'^monkeypatch\.delenv\("TORTOISE_DB_URI", raising=False\)$',
+    ],
 }
 
 # Carve-out TEST-MODULE stems (Task 5 wires these into TEST_NO_REDIRECT_STEMS;
