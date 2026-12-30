@@ -16091,6 +16091,11 @@ def _write_outcome_scope(
             _active_write_outcome_sinks.reset(token)
 
 
+def _record_sink_confirmed(sink: list | None) -> bool:
+    """A requested synchronous record fold needs positive confirmation."""
+    return sink is None or (bool(sink) and getattr(sink[-1], "applied", False) is True)
+
+
 def _raise_cache_fold_quota_exceeded(denial) -> None:
     """Fail closed with ``QuotaExceededError`` reconstructed from *denial* (#13829/#16385).
 
@@ -24002,7 +24007,9 @@ class TortoiseSDK:
 
         seed_keys = {str(s) for s in seed_ids if isinstance(s, str) and s}
         seed_canonical = set()
-        for s in seed_keys:
+        # #16404: sorted, so the overlay's node map is a function of the seeds
+        # alone rather than of PYTHONHASHSEED's set order.
+        for s in sorted(seed_keys):
             _expose(s)
             ck, _lbl, _props = _lookup(s)
             if ck is not None:
@@ -24067,7 +24074,13 @@ class TortoiseSDK:
             ck, lbl, props = _lookup(oid)
             if lbl == "Point" and _is_operator_props(props):
                 op_ids_resolved.add(oid)
-        op_edges: dict[str, list[dict]] = {oid: [] for oid in op_ids_resolved}
+        # #16404: `op_ids_resolved` is a SET, and the insertion order of the
+        # dicts below reaches the EP scenario as the message-sum order — which
+        # made the hydrated ranking move with PYTHONHASHSEED while its
+        # FalkorDB-resident twin stood still. Sort at the boundary so the
+        # overlay is a function of the record alone.
+        op_edges: dict[str, list[dict]] = {
+            oid: [] for oid in sorted(op_ids_resolved)}
         op_edge_seen: set[tuple] = set()
         for r in relations:
             if r.get("rel") not in ("IMPL", "NAND"):
@@ -24089,7 +24102,8 @@ class TortoiseSDK:
                 "tgt": tgt, "idx": idx, "rel": r.get("rel"),
             })
 
-        mit_edges: dict[str, list[str]] = {oid: [] for oid in op_ids_resolved}
+        mit_edges: dict[str, list[str]] = {
+            oid: [] for oid in sorted(op_ids_resolved)}
         for r in relations:
             if r.get("rel") != "mitigated_by":
                 continue
@@ -24104,7 +24118,7 @@ class TortoiseSDK:
             _expose(tgt)
 
         operators: dict[str, dict] = {}
-        for oid in op_ids_resolved:
+        for oid in sorted(op_ids_resolved):
             ck, lbl, props = _lookup(oid)
             if not isinstance(props, dict):
                 continue
@@ -35468,15 +35482,18 @@ class TortoiseSDK:
                 # decisions onto one ordering key (`decision_lifecycle`).
                 _stamp = _now_iso()
                 if _cache_denial is not None or not _ev_resident:
+                    _sel_sink: list | None = (
+                        [] if _cache_denial is not None and self._pg_record_scope() is not None
+                        else None)
                     _sel_committed = self._journal_entity_mutation(
-                        "Event", to_id, "revise",
+                        "Event", to_id, "revise", _record_sink=_sel_sink,
                         state={"endedAt": _stamp, "status": "live"})
                     if _sel_committed is False:
                         from .live_write import raise_write_not_landed
                         raise_write_not_landed(
                             to_id, getattr(_proj_sel, "graph_name", None), [],
                             operation="link_entities(selectedIn)")
-                    if _sel_committed is not True:
+                    if _sel_committed is not True or not _record_sink_confirmed(_sel_sink):
                         if _cache_denial is not None:
                             _raise_cache_fold_quota_exceeded(_cache_denial)
                         from .live_write import raise_write_not_landed
@@ -80679,12 +80696,7 @@ class TortoiseSDK:
             # journal-less (`_ce_committed is not True`), and skips FalkorDB
             # `proj.apply` + post-fold graph edges.
             if _ce_cache_denial is not None:
-                # #17483: a status-less decision Event cannot be created as a
-                # record-only success (its default lifecycle state would never
-                # be served and #15940 record serving is not here yet). Reject
-                # BEFORE any record emit so the caller never receives a
-                # half-landed decision id; an explicit status keeps the #16385
-                # record-first success path (disclosed by #17500).
+                _decision_sink: list | None = None
                 from .lifecycle_vocabulary import names_a_decision
                 # The denial path journals only (JSON serialises a str subclass
                 # by its CONTENT), so status presence must use the content
@@ -80707,7 +80719,18 @@ class TortoiseSDK:
                 )
                 if (label == "Event" and _ce_is_decision
                         and not _ce_has_status):
-                    _raise_cache_fold_quota_exceeded(_ce_cache_denial)
+                    # #17483/#16385: an omitted status is readable as live only
+                    # on the scoped decision read path. Never turn an explicit
+                    # null, ambiguous kind or journal-only append into success.
+                    from . import record_serve
+                    if (keys_rendering_as(props, {"status"})
+                            or len(keys_rendering_as(props, {"eventKind", "event_kind"})) != 1
+                            or self._pg_record_scope() is None
+                            or record_serve.serve_mode() == record_serve.MODE_OFF
+                            or not record_serve.servable_decision_event(event, id_val)):
+                        _raise_cache_fold_quota_exceeded(_ce_cache_denial)
+                    # Request the inline fold even with a projection worker.
+                    _decision_sink = []
                 _ce_ws: list = []
                 _ce_will_emit = (
                     label == "Event"
@@ -80741,7 +80764,7 @@ class TortoiseSDK:
                         "EventRecorded",
                         id=event["id"], _skos_inferred=inferred,
                         recorded_ts=_record_ts,
-                        write_sink=_ce_ws,
+                        record_sink=_decision_sink, write_sink=_ce_ws,
                         **{**_journal_record_payload(event),
                            **(_journal_extra or {})},
                     )
@@ -80791,7 +80814,7 @@ class TortoiseSDK:
                     raise_write_not_landed(
                         id_val, getattr(proj, "graph_name", None), _ce_ws,
                         operation=f"create_{label.lower()}")
-                if _ce_committed is not True:
+                if _ce_committed is not True or not _record_sink_confirmed(_decision_sink):
                     _raise_cache_fold_quota_exceeded(_ce_cache_denial)
                 if _notify_ep_committed:
                     _entity_report = _ep._QUESTION_EVIDENCE_WRITER.get()
@@ -97659,8 +97682,12 @@ class TortoiseSDK:
             if not _has_truth_store:
                 return False
         for s, t in pairs:
+            _edge_sink: list | None = (
+                [] if _cache_denial is not None and relation in ("consideredIn", "selectedIn")
+                and self._pg_record_scope() is not None else None)
             _rc = self._emit_event(
                 "DirectEdgeCreated",
+                record_sink=_edge_sink,
                 id=f"{s['value']}->{t['value']}:{relation}",
                 src=s["value"],
                 tgt=t["value"],
@@ -97675,7 +97702,7 @@ class TortoiseSDK:
                     f"{s['value']}->{t['value']}:{relation}",
                     getattr(proj, "graph_name", None), _ws,
                     operation="create_edge")
-            if _rc is not True:
+            if _rc is not True or not _record_sink_confirmed(_edge_sink):
                 if _cache_denial is not None:
                     _raise_cache_fold_quota_exceeded(_cache_denial)
                 return False
