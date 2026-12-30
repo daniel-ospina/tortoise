@@ -56,6 +56,7 @@ import contextlib
 import json
 import logging
 import threading
+import uuid
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 
@@ -412,9 +413,19 @@ def _batch_bindings(rows: Iterable[JournalRow], batch_id: str) -> dict[int, dict
     return bindings
 
 
-def _bound_nodes(sdk, proj, binding: dict, fresh: dict[int, NodeInfo]) -> list[NodeInfo]:
+_CARRIER_MATCH = (
+    "MATCH (s)-[r:hasMember]->(m) WHERE coalesce(s.id, s.eventId) = $source "
+    "AND coalesce(m.id, m.eventId) IN $members "
+)
+
+
+def _bound_nodes(proj, binding: dict, fresh: dict[int, NodeInfo]) -> list[NodeInfo]:
     """Replay stable IDs only. Unkeyed Events belong to the current delivery."""
     endpoints = binding["endpoints"]
+    token = binding.get("carrierToken")
+    # A legacy binding cannot prove that its original edge survived.
+    if not token:
+        return []
     if {i for i, endpoint in enumerate(endpoints) if endpoint is None} != fresh.keys():
         return []
     nodes = read_nodes(proj, [endpoint[0] for endpoint in endpoints if endpoint is not None])
@@ -423,9 +434,10 @@ def _bound_nodes(sdk, proj, binding: dict, fresh: dict[int, NodeInfo]) -> list[N
         if endpoint is None:
             result.append(fresh[i])
             continue
-        key, label = endpoint
+        key, label, created_at = endpoint
         node = nodes.get(key)
-        if not node or node.id != key or label not in node.labels or not _currency(node)[0]:
+        if (not node or node.id != key or label not in node.labels or not _currency(node)[0]
+                or node.props.get("createdAt") != created_at):
             return []
         result.append(node)
     # Deletion severs the original carrier even if the ID is recycled.
@@ -434,8 +446,14 @@ def _bound_nodes(sdk, proj, binding: dict, fresh: dict[int, NodeInfo]) -> list[N
     members = {endpoint[0] for endpoint in endpoints[1:] if endpoint is not None}
     if not members and 0 not in fresh:
         members.add(binding["carrierMember"])
-    if any(not _member_edge_preexists(sdk, proj, source, member) for member in members):
-        return []
+    if members:
+        rows = proj.g.ro_query(
+            _CARRIER_MATCH + "AND $token IN coalesce(r.carrierTokens, []) "
+            "RETURN DISTINCT coalesce(m.id, m.eventId)",
+            params={"source": source, "members": list(members), "token": token},
+        ).result_set
+        if {row[0] for row in rows} != members:
+            return []
     return result
 
 
@@ -1794,18 +1812,18 @@ def _member_edge_preexists(sdk, proj, source: str, member: str) -> bool:
 
 
 def _write_member_edges(sdk, proj, state: SetState, members: list[str], *,
-                        readd: set[str] | frozenset[str] = frozenset()
+                        carrier_token: str | None = None, replay: bool = False,
                         ) -> list[str]:
-    """Write the bare ``hasMember`` carrier edges before any journal records."""
+    """Write and stamp the requested carriers before publishing a binding."""
     written: list[str] = []
     try:
         for member in members:
             was_live = member in state.live
-            if was_live and member not in readd:
+            if was_live and (not carrier_token or replay):
                 continue
-            if not was_live:
-                _preexisting = _member_edge_preexists(
-                    sdk, proj, state.source, member)
+            _preexisting = _member_edge_preexists(sdk, proj, state.source, member)
+            # A journal membership can outlive the edge after DETACH DELETE.
+            if not was_live or not _preexisting:
                 _created = proj.create_edge(state.source, member, "hasMember")
                 if not _created:
                     # #17511: an evicted/cold endpoint makes the cache MERGE miss;
@@ -1822,6 +1840,17 @@ def _write_member_edges(sdk, proj, state: SetState, members: list[str], *,
                         "in the cache or the truth store")
                 if not _preexisting:
                     written.append(member)
+        # Overlapping batches share a carrier. Append in the database so that
+        # neither loses the other's token. A retry may stamp only new edges.
+        stamp = written if replay else members
+        if carrier_token and stamp:
+            rows = proj.g.query(
+                _CARRIER_MATCH + "SET r.carrierTokens = coalesce(r.carrierTokens, []) + [$token] "
+                "RETURN DISTINCT coalesce(m.id, m.eventId)",
+                params={"source": state.source, "members": stamp, "token": carrier_token},
+            ).result_set
+            if {row[0] for row in rows} != set(stamp):
+                raise RuntimeError("Missing hasMember edge for choice binding")
     except BaseException:
         if written:
             _rollback_member_edges(sdk, proj, state.source, written)
@@ -1837,12 +1866,11 @@ def _write_membership(sdk, proj, state: SetState, members: list[str], *,
                       ) -> tuple[int, int, list[str]]:
     """Write the edges + journal rows for these members.
 
-    Returns ``(added, already_present, newly_added_member_ids)``. The bare
-    ``hasMember`` edge is the CARRIER: one per member, no properties, appending is
-    adding one edge and there is no arity to widen (§6).
+    Returns ``(added, already_present, newly_added_member_ids)``. Each member
+    has one carrier edge, shared across batch bindings.
     """
     if not edges_written:
-        _write_member_edges(sdk, proj, state, members, readd=readd)
+        _write_member_edges(sdk, proj, state, members)
     added: list[str] = []
     already = 0
     for member in members:
@@ -1928,7 +1956,7 @@ def _record_snapshots(sdk, proj, state: SetState,
     snapshots = _snapshot_members(proj, state.source, list(state.live),
                                   state.charge, owned)
     # One existing snapshot carries the whole request, preserving member
-    # order and duplicates without exposing metadata on any node or edge.
+    # order and duplicates without adding a journal row.
     for member in live:
         ids = snapshots.get(member, [])
         state.live[member] = ids
@@ -2157,25 +2185,32 @@ def _set_write(sdk, *, operation: str = "add", word: str | None = None,
         return _with_echo(_merge(sdk, proj, source_id, word, charge, resolved,
                                  retire, candidates, sets, unresolved), _echo)
     binding = None
+    replay = False
     if batch_key:
         batch_id, index = batch_key
-        endpoints = [[source_id, _epistemic_label(source_node)],
-                     *[[key, _epistemic_label(member_kinds.get(key))] for key in requested]]
-        for position in fresh_positions:
-            endpoints[position] = None
-        previous = _batch_bindings(rows, batch_id).get(index)
-        if (unresolved or source_id != source or requested != members
-                or (previous is not None and previous["endpoints"] != endpoints)):
+        if source_node is None or any(key not in member_kinds for key in requested):
             return {"ok": False, "receipt": "source and members must resolve unambiguously"}
-        if previous is None:
-            binding = {"batch": batch_id, "index": index, "endpoints": endpoints}
+        nodes = [source_node, *(member_kinds[key] for key in requested)]
+        endpoints = [
+            None if i in fresh_positions else [
+                node.id, _epistemic_label(node), node.props.get("createdAt")]
+            for i, node in enumerate(nodes)
+        ]
+        binding = _batch_bindings(rows, batch_id).get(index)
+        replay = binding is not None
+        if (unresolved or source_id != source or requested != members
+                or (binding is not None and binding["endpoints"] != endpoints)):
+            return {"ok": False, "receipt": "source and members must resolve unambiguously"}
+        if binding is None:
+            binding = {"batch": batch_id, "index": index, "endpoints": endpoints,
+                       "carrierToken": uuid.uuid4().hex}
             if endpoints[0] is None:
                 binding["carrierSource"] = source_id
             elif not any(endpoints[1:]):
                 binding["carrierMember"] = requested[0]
     return _with_echo(_add(sdk, proj, source_id, word, charge, resolved,
                            candidates, sets, unresolved, promote_source=promote_source,
-                           binding=binding, replay=bool(batch_key and not binding)), _echo)
+                           binding=binding, replay=replay), _echo)
 
 
 def _unknown_set(addressed: str, word: str | None) -> str:
@@ -2327,7 +2362,9 @@ def _add(sdk, proj, source_id: str, word: str, charge: str,
             owned = list(dict.fromkeys(list(state.inventory) + list(created_ops)))
             snapshots = _snapshot_members(
                 proj, state.source, post_live, state.charge, owned)
-            _new_edges = _write_member_edges(sdk, proj, state, resolved)
+            _new_edges = _write_member_edges(
+                sdk, proj, state, resolved,
+                carrier_token=binding["carrierToken"] if binding else None, replay=replay)
             if minting:
                 _emit_journal(sdk, SET_CREATED, state.set_id, source=source_id,
                               word=word, charge=charge)
@@ -2341,7 +2378,8 @@ def _add(sdk, proj, source_id: str, word: str, charge: str,
             # are not in `resolved`, and their snapshots must name them or a later
             # retirement leaves an operator with a deleted input (§6.4).
             if not replay or added or created_ops:
-                _record_snapshots(sdk, proj, state, extra_ops=created_ops, binding=binding)
+                _record_snapshots(sdk, proj, state, extra_ops=created_ops,
+                                  binding=None if replay else binding)
         except BaseException:
             if not _membership_committed and _new_edges:
                 committed = set(_committed_members)
@@ -2503,8 +2541,7 @@ def _merge(sdk, proj, source_id: str, word: str, charge: str,
             ]
             snapshots = _snapshot_members(
                 proj, state.source, post_live, state.charge, owned)
-            _new_edges = _write_member_edges(
-                sdk, proj, state, resolved, readd=readded)
+            _new_edges = _write_member_edges(sdk, proj, state, resolved)
             if minting:
                 _emit_journal(sdk, SET_CREATED, state.set_id,
                               source=source_id, word=word, charge=charge)

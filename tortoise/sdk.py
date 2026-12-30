@@ -48545,7 +48545,7 @@ class TortoiseSDK:
                      and landings.resolve(token)[0] != "id"}
             slot = slots[i]
             bound = bindings.get(slot)
-            resolved = (choices._bound_nodes(self, proj, bound, fresh) if bound is not None
+            resolved = (choices._bound_nodes(proj, bound, fresh) if bound is not None
                         else [resolve(token) for token in tokens])
             if len(resolved) != len(tokens) or not all(resolved):
                 reject(i, "source and members must resolve unambiguously")

@@ -391,7 +391,15 @@ def test_choice_partial_replay(choice_client, fresh_source, change):
         assert added == 1 + (3 if fresh_source else n + 2)
     profile = json.dumps(client.explore_connections(refs["d"], hops=2), default=str)
     assert "choiceBinding" not in profile
+    assert "carrierToken" not in profile
     assert first["batch_id"] not in profile
+    if fresh_source and change == "none":
+        graph.query("MATCH (g:Object {id:'g-real'}) DETACH DELETE g")
+        graph.query("CREATE (:Object {id:'g-real', name:'Replacement', status:'live'})")
+        other = {"choice_sets": [{"source": refs["d"], "word": "mutuallyExclusive",
+                                  "members": ["g-real"]}]}
+        assert "batch_id" in commit(other)
+        _refused_twice(graph, commit, bundle, "resolve unambiguously")
 
 
 @pytest.mark.parametrize("case", ["member", "source", "external_source", "new_holder", "unreferenced"])
@@ -568,4 +576,63 @@ def test_choice_binding_rejects_recycled_id(choice_client, word):
     assert graph.ro_query(edges).result_set == [["oak", "ash"], ["oak", "elm"], ["fir", "pine"]]
     graph.query("MATCH (n:Object {id:'pine'}) DETACH DELETE n")
     graph.query("CREATE (:Object {id:'pine', name:'Replacement', status:'live'})")
+    _refused_twice(graph, commit, bundle, "resolve unambiguously")
+
+
+@pytest.mark.parametrize("word,other_word,recycled", [
+    (word, "hasMember", key)
+    for word in ("mutuallyExclusive", "hasPart", "hasMember")
+    for key in ("g-real", "oak", None)
+] + [
+    ("mutuallyExclusive", other, key)
+    for other in ("mutuallyExclusive", "hasPart")
+    for key in ("g-real", "oak")
+] + [
+    # An intact pair cannot simultaneously carry NAND and IMPL.
+    ("mutuallyExclusive", "mutuallyExclusive", None), ("hasPart", "hasPart", None),
+])
+def test_choice_replay_after_overlapping_batch(choice_client, word, other_word, recycled):
+    _, graph, commit = choice_client
+    graph.query("CREATE (:Object {id:'oak', name:'Oak', status:'live', createdAt:'same'}), "
+                "(:Object {id:'g-real', name:'Gamma', status:'live', createdAt:'same'})")
+    original = {
+        "entities": [{"ref": "u", "type": "event", "eventKind": "occurrence", "name": "Occurrence"}],
+        "choice_sets": [{"source": "oak", "word": word, "members": ["Gamma", "u"]}],
+    }
+    other = {"choice_sets": [{"source": "oak", "word": other_word, "members": ["g-real"]}]}
+    first = commit(original)
+    assert "batch_id" in first, first
+    if recycled:
+        graph.query("MATCH (n:Object {id:$key}) DETACH DELETE n", params={"key": recycled})
+        # Even identical birth timestamps cannot substitute for the original edge.
+        graph.query("CREATE (:Object {id:$key, name:'Replacement', status:'live', createdAt:'same'})",
+                    params={"key": recycled})
+        _refused_twice(graph, commit, original, "resolve unambiguously")
+
+    second = commit(other)
+    assert second["batch_id"] != first["batch_id"]
+    assert graph.ro_query(
+        "MATCH (:Object {id:'oak'})-[r:hasMember]->(:Object {id:'g-real'}) RETURN count(r)"
+    ).result_set == [[1]]
+    if recycled:
+        # Check identities as well as the total node and edge counts in _refused_twice.
+        occurrences_and_nands = (
+            "MATCH (n) WHERE n:Event OR (n:Point AND n.op_type='NAND') "
+            "RETURN coalesce(n.id, n.eventId) AS key ORDER BY key")
+        before = graph.ro_query(occurrences_and_nands).result_set
+        _refused_twice(graph, commit, original, "resolve unambiguously")
+        assert graph.ro_query(occurrences_and_nands).result_set == before
+    else:
+        assert commit(original)["batch_id"] == first["batch_id"]
+        assert commit(other)["batch_id"] == second["batch_id"]
+
+
+@pytest.mark.parametrize("key", ["oak", "g-real"])
+def test_choice_replay_checks_birth_even_with_original_edge(choice_client, key):
+    _, graph, commit = choice_client
+    graph.query("CREATE (:Object {id:'oak', name:'Oak', status:'live', createdAt:'first'}), "
+                "(:Object {id:'g-real', name:'Gamma', status:'live', createdAt:'first'})")
+    bundle = {"choice_sets": [{"source": "oak", "word": "hasMember", "members": ["Gamma"]}]}
+    assert "batch_id" in commit(bundle)
+    graph.query("MATCH (n:Object {id:$key}) SET n.createdAt='later'", params={"key": key})
     _refused_twice(graph, commit, bundle, "resolve unambiguously")
