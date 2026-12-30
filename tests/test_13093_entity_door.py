@@ -20,11 +20,13 @@ WHAT IS PINNED HERE — one test per door, plus the coverage rule
 1. **an Object round-trips** — written to the record, cache COLD, the read
    returns the node and names the store (`servedFrom: "record"`). On the pre-fix
    tree this returns `{}` with `prefer` armed: the door never consulted the seam.
-2. **an Event does NOT round-trip, and says so** — its parity is still open, and
-   NOT for #9721's reason any more: FIVE of `_upsert_event`'s seven create
-   defaults are not decidable from a row a second `:Event` writer also produces,
-   and the sixth (`classificationLevel`) is sequenced behind them (#15940), so
-   the honest answer is `residency: "not-hot"`, NEVER `{}`.
+2. **a legacy or non-decision Event does NOT round-trip, and says so** — its
+   parity is still open, and NOT for #9721's reason any more: FIVE of
+   `_upsert_event`'s seven create defaults are not decidable from a row a second
+   `:Event` writer also produces, and the sixth (`classificationLevel`) is
+   sequenced behind them (#15940), so the honest answer is
+   `residency: "not-hot"`, NEVER `{}` (complete decision Events are served,
+   #16385).
 3. **a record that cannot be asked is `not-hot`, never `{}`** — the record-down
    arm, on both the SDK and the MCP door.
 4. **the coverage rule is conditional** — with full coverage the SAME miss is an

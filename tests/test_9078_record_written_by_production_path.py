@@ -5571,6 +5571,7 @@ def test_over_cap_decision_from_hosted_mcp(tenant, capture_sdk, monkeypatch, all
 
         if not allocated:
             from tortoise.record_writer import RecordWrite, RecordWriteOutcome
+            real_projection = sdk._write_record_projection
             # A successful journal append alone cannot establish a readable decision.
             monkeypatch.setattr(sdk, "_write_record_projection", lambda *a, **kw: RecordWrite(
                 RecordWriteOutcome.REFUSED, refusal="write_failed"))
@@ -5578,6 +5579,15 @@ def test_over_cap_decision_from_hosted_mcp(tenant, capture_sdk, monkeypatch, all
             assert failed.get("code") == -32006 and "node" not in failed, failed
             failed = mcp.tortoise_link_entities("consideredIn", option_ids[0], linked_id)
             assert not failed.get("created") and "error" in failed, failed
+            # A refused conclusion revision cannot acknowledge selectedIn as applied.
+            def refuse_revise(record, seq, **kw):
+                if record.get("type") == "EntityMutated":
+                    return RecordWrite(RecordWriteOutcome.REFUSED, refusal="write_failed")
+                return real_projection(record, seq, **kw)
+            monkeypatch.setattr(sdk, "_write_record_projection", refuse_revise)
+            failed = mcp.tortoise_link_entities("selectedIn", option_ids[0], linked_id)
+            assert failed.get("code") == -32006 and "node" not in failed, failed
+            assert not mcp.tortoise_get_entity(id=linked_id).get("endedAt")
 
 
 def test_session_retry_across_cutover_and_cursor_read_fault(tenant, tmp_path, monkeypatch):

@@ -42,8 +42,9 @@ consumer must NOT hard-code this list):
   (``tortoise_get_entity(<id>)`` -> ``TortoiseSDK.get_entity``), #13093. It is a
   UNION over the five labels a bare value can name in the cache
   (``ENTITY_UNION_JURISDICTION``), so it has no ONE coordinate — and it is served
-  only for ``ENTITY_UNION_LABELS`` (the labels whose record row reproduces the
-  cache node), abstaining with ``residency: "not-hot"`` rather than claiming an
+  for ``ENTITY_UNION_LABELS`` (the labels whose record row reproduces the
+  cache node) plus complete decision ``Event`` rows (#16385), abstaining with
+  ``residency: "not-hot"`` rather than claiming an
   absence it cannot establish (:func:`entity_absent_wire`'s coverage rule is the
   one home of that decision — ⚠️ it asks with NO label, so the abstention is the
   DOOR's, not a partition over labels: today every absent NAMED id on an ARMED
@@ -538,12 +539,13 @@ ANCHORED_READS: dict[str, AnchoredRead] = {
                "`{}`). Served for the labels whose row reproduces the cache "
                "answer — :data:`ENTITY_UNION_LABELS`, i.e. the labels #9634's "
                "`FOLD_ON_CREATE_DEFAULTS` clears (`Subject`/`Object`) plus "
-               "`Point` — and, on an "
-               "armed deployment, ABSTAINS (`residency: \"not-hot\"`) rather than "
-               "answering an absence it cannot establish: `Event` carries the "
-               "historical-row gap (#15940: pre-#12949 rows can still hold NULLs "
-               "for `_upsert_event`'s six create defaults, since every older "
-               "writer did not state them and no backfill exists), and `Source` carries "
+               "`Point` — plus complete decision `Event` rows (#16385); on an "
+               "armed deployment it still ABSTAINS (`residency: \"not-hot\"`) rather "
+               "than answering an absence it cannot establish: legacy or "
+               "non-decision `Event`s carry the historical-row gap (#15940: "
+               "pre-#12949 rows can still hold NULLs for `_upsert_event`'s six "
+               "create defaults, since every older writer did not state them and "
+               "no backfill exists), and `Source` carries "
                "the parity gap (#9710: the prefix-conditional `sourceKind`, "
                "`documentKind`, `title=$url`, `contentHash`) and "
                "ALSO sits in "
