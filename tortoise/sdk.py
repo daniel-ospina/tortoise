@@ -46002,29 +46002,63 @@ class TortoiseSDK:
         # A positive confidence floor needs the graph's persisted beliefs.
         # PostgreSQL deliberately omits them (§17.5). The content view has
         # never applied this filter.
-        from .record_serve import MODE_OFF, serve_mode
+        from . import record_serve as rs
 
-        mode = serve_mode()
-        if mode != MODE_OFF and (include_content or confidence_min is None or confidence_min <= 0):
+        mode = rs.serve_mode()
+        fallback_reason = None
+        if mode != rs.MODE_OFF and (
+            include_content or confidence_min is None or confidence_min <= 0
+        ):
             from .decision_connections import explore_decision
 
-            result = explore_decision(
-                getattr(self, "_record_tenant", None), node_id, mode=mode,
-                hops=hops, include_content=include_content, point_kind=point_kind)
-            if result is not None:
-                return result
+            try:
+                result = explore_decision(
+                    getattr(self, "_record_tenant", None),
+                    node_id,
+                    mode=mode,
+                    hops=hops,
+                    include_content=include_content,
+                    point_kind=point_kind,
+                )
+            except rs.RecordUnavailable as exc:
+                if mode != rs.MODE_PREFER:
+                    raise
+                from .lifecycle_vocabulary import names_a_decision
+                from .navigation import _resolve_root
+
+                label, anchor, _, _ = _resolve_root(self._get_proj().g, node_id)
+                # A missing cache anchor may be a cold decision. A resident
+                # decision can also have cold neighbours.
+                if label is None or (
+                    label == "Event" and names_a_decision(anchor.get("eventKind"))
+                ):
+                    raise
+                fallback_reason = (
+                    rs.FALLBACK_RECORD_BOUND_MISS
+                    if isinstance(exc.__cause__, rs.RecordReadBoundMiss)
+                    else rs.FALLBACK_RECORD_UNAVAILABLE
+                )
+            else:
+                if result is not None:
+                    return result
         if include_content:
-            # #15097: `hops` reaches the expand arm too — the structural leg is
-            # bounded by it. Before this, `include_content=True` silently dropped
-            # the argument, so `hops=5` and `hops=2` answered the same thing.
-            return self._expand_relationships(node_id, hops=hops)
-        from .navigation import entityProfile
-        proj = self._get_proj()
-        return entityProfile(
-            proj.db,
-            getattr(proj, "graph_name", "tortoise"),
-            node_id, hops=hops, pointKind=point_kind,
-            confidenceMin=confidence_min)
+            # #15097: the structural leg of expansion is also bounded by hops.
+            result = self._expand_relationships(node_id, hops=hops)
+        else:
+            from .navigation import entityProfile
+
+            proj = self._get_proj()
+            result = entityProfile(
+                proj.db,
+                getattr(proj, "graph_name", "tortoise"),
+                node_id,
+                hops=hops,
+                pointKind=point_kind,
+                confidenceMin=confidence_min,
+            )
+        if fallback_reason:
+            rs.note_fallback(fallback_reason)
+        return result
 
     #: The `kind=` values :meth:`review_link_candidates` dispatches on.
     REVIEW_LINK_CANDIDATE_KINDS = ("connections", "dedup", "cross_lens")

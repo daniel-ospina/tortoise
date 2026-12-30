@@ -567,8 +567,8 @@ ANCHORED_READS: dict[str, AnchoredRead] = {
         status=NOT_SERVED,
         cypher="general anchored neighbourhoods, including epistemic edges",
         reason="Only explore_connections for complete decisions by ID is "
-               "covered (#17795). Positive confidence floors require the "
-               "graph. Other anchors and general traversal remain unserved.",
+        "covered (#17795). Positive confidence floors require the "
+        "graph. Other anchors and general traversal remain unserved.",
     ),
     "anchored-ep-scalars": AnchoredRead(
         name="anchored-ep-scalars",
@@ -763,8 +763,8 @@ class AnchorDidNotBind(RecordServeError):
 class RecordUnavailable(RecordServeError):
     """The record is armed for serving but could not be reached or read.
 
-    Raised only in :data:`MODE_RECORD`, where a fallback is not permitted. In
-    :data:`MODE_PREFER` the same condition is a *named* fallback instead.
+    Raised in :data:`MODE_RECORD` and on prefer-mode reads where an answer
+    from the cache cannot establish completeness.
     """
 
 
@@ -2714,9 +2714,12 @@ def servable_decision_event(props: Mapping[str, Any], key: str) -> bool:
     from .lifecycle_vocabulary import names_a_decision
     from .live import EVENT_FOLD_DEFAULTS
 
-    return (props.get("id") == key and props.get("eventId") == key
-            and names_a_decision(props.get("eventKind"))
-            and all(props.get(k) is not None for k in EVENT_FOLD_DEFAULTS))
+    return (
+        props.get("id") == key
+        and props.get("eventId") == key
+        and names_a_decision(props.get("eventKind"))
+        and all(props.get(k) is not None for k in EVENT_FOLD_DEFAULTS)
+    )
 
 
 def serve_entity(*, tenant: tuple[str, str], id_val: str,

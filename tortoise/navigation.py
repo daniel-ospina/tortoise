@@ -501,19 +501,25 @@ def neighbour_fact(published: dict, labels: list[str]) -> dict:
     """Format a visibility-filtered neighbour for either store."""
     from .live import status_as_reported
 
-    content = (published.get("content") or published.get("name")
-               or published.get("url") or published.get("eventId"))
-    kind = (published.get("pointKind") or published.get("objectKind")
-            or published.get("subjectKind")
-            or published.get("eventKind"))
+    content = (
+        published.get("content")
+        or published.get("name")
+        or published.get("url")
+        or published.get("eventId")
+    )
+    kind = (
+        published.get("pointKind")
+        or published.get("objectKind")
+        or published.get("subjectKind")
+        or published.get("eventKind")
+    )
     first = labels[0] if labels else ""
     return {
         "type": first,
         "labels": labels,
         "kind": "" if kind is None else str(kind),
         "content": "" if content is None else str(content),
-        "status": status_as_reported(
-            published.get("status"), label=first or None),
+        "status": status_as_reported(published.get("status"), label=first or None),
         "bucket": bucket_for(labels, published),
     }
 
@@ -694,9 +700,9 @@ def entityProfile(
     # The walk is `navigation.walk` — the SAME traversal the expand arm reads
     # (#15097). This function is a VIEW over it: it publishes the neighbours
     # bucketed, it does not traverse.
-    return profile_from_walk(walk(g, entity_id, hops),
-                             point_kind=pointKind,
-                             confidence_min=confidenceMin)
+    return profile_from_walk(
+        walk(g, entity_id, hops), point_kind=pointKind, confidence_min=confidenceMin
+    )
 
 
 def profile_from_walk(
@@ -793,10 +799,8 @@ def expand_entries(
     for rel in epistemic:
         fact = _fact(rel.get("related_id"))
         entry = dict(rel)
-        entry["related_content"] = (fact.get("content")
-                                    or rel.get("related_content") or "")
-        entry["related_kind"] = (fact.get("kind")
-                                  or rel.get("related_kind") or "")
+        entry["related_content"] = fact.get("content") or rel.get("related_content") or ""
+        entry["related_kind"] = fact.get("kind") or rel.get("related_kind") or ""
         entry["related_status"] = fact.get("status", "")
         entry["related_type"] = fact.get("type", "")
         entry["bucket"] = fact.get("bucket") or "points"
@@ -808,29 +812,32 @@ def expand_entries(
     for walked_node in structural:
         fact = _fact(walked_node.identity)
         endpoints = (walked_node.from_id, walked_node.to_id)
-        entries.append({
-            "predicate": walked_node.edge_label or walked_node.relationship or "",
-            "mechanism": walked_node.relationship or "",
-            "related_id": walked_node.identity,
-            "related_kind": fact.get("kind", ""),
-            "related_content": fact.get("content", ""),
-            # Relative to the ROOT only when the edge touches it; deeper hops
-            # state the edge's own endpoints (`from`/`to`) instead, as #14852
-            # requires (a token relative to an unlisted node is unreadable at
-            # depth).
-            "direction": (
-                None if point_id not in endpoints
-                else ("outgoing" if walked_node.from_id == point_id
-                      else "incoming")),
-            "operator_id": "",
-            "related_status": fact.get("status", ""),
-            "related_type": fact.get("type", ""),
-            "bucket": fact.get("bucket", "other"),
-            "relationship": walked_node.relationship or "",
-            "from": walked_node.from_id,
-            "to": walked_node.to_id,
-            "depth": walked_node.depth,
-        })
+        entries.append(
+            {
+                "predicate": walked_node.edge_label or walked_node.relationship or "",
+                "mechanism": walked_node.relationship or "",
+                "related_id": walked_node.identity,
+                "related_kind": fact.get("kind", ""),
+                "related_content": fact.get("content", ""),
+                # Relative to the ROOT only when the edge touches it; deeper hops
+                # state the edge's own endpoints (`from`/`to`) instead, as #14852
+                # requires (a token relative to an unlisted node is unreadable at
+                # depth).
+                "direction": (
+                    None
+                    if point_id not in endpoints
+                    else ("outgoing" if walked_node.from_id == point_id else "incoming")
+                ),
+                "operator_id": "",
+                "related_status": fact.get("status", ""),
+                "related_type": fact.get("type", ""),
+                "bucket": fact.get("bucket", "other"),
+                "relationship": walked_node.relationship or "",
+                "from": walked_node.from_id,
+                "to": walked_node.to_id,
+                "depth": walked_node.depth,
+            }
+        )
 
     return entries
 

@@ -1,4 +1,5 @@
 """Decision exploration must not depend on which graph copies survived cleanup."""
+
 from __future__ import annotations
 
 import json
@@ -87,13 +88,13 @@ def live_sdk(tmp_path, monkeypatch, record_schema):
 def _decision_with_options(sdk, *, n=3, with_criterion=False):
     with use_record_tenant(*sdk._record_tenant):
         dec = sdk.create_entity(
-            "event", f"Decision {uuid.uuid4().hex[:6]}",
-            eventKind="decision", status="live")["node"]["id"]
+            "event", f"Decision {uuid.uuid4().hex[:6]}", eventKind="decision", status="live"
+        )["node"]["id"]
         options = []
         for i in range(n):
             oid = sdk.create_entity(
-                "object", f"Option {i} {uuid.uuid4().hex[:4]}",
-                objectKind="option", status="draft")["node"]["id"]
+                "object", f"Option {i} {uuid.uuid4().hex[:4]}", objectKind="option", status="draft"
+            )["node"]["id"]
             options.append(oid)
             assert sdk.link_entities("consideredIn", oid, dec).get("created") is True
         criterion = operator = None
@@ -112,9 +113,13 @@ def _evict(sdk, ids):
 
 
 def _cache_node_count(sdk):
-    return int(sdk._get_proj().g.query(
-        "MATCH (n) WHERE NOT n:Concept AND NOT n:ConceptScheme "
-        "AND NOT n:Meta RETURN count(n)").result_set[0][0])
+    return int(
+        sdk._get_proj()
+        .g.query(
+            "MATCH (n) WHERE NOT n:Concept AND NOT n:ConceptScheme AND NOT n:Meta RETURN count(n)"
+        )
+        .result_set[0][0]
+    )
 
 
 def _views(sdk, key, hops=2):
@@ -134,8 +139,10 @@ def test_links_survive_partial_then_full_eviction(live_sdk, monkeypatch):
     assert {n["related_id"] for n in baseline[1]} == set(options)
     monkeypatch.setenv("TORTOISE_RECORD_SERVE", rs.MODE_PREFER)
     from tortoise import cache_rehydrate
+
     monkeypatch.setenv(cache_rehydrate.REHYDRATE_ENV, "1")
     monkeypatch.setattr(cache_rehydrate, "_org_over_rehydration_budget", lambda _org: True)
+
     def unexpected_cache_access(*args, **kwargs):
         pytest.fail("the saved decision read accessed the graph or requested a refill")
 
@@ -152,8 +159,7 @@ def test_links_survive_partial_then_full_eviction(live_sdk, monkeypatch):
     assert _cache_node_count(sdk) == 0
 
 
-def test_record_reads_stay_tenant_scoped_and_visibility_scoped(
-        tmp_path, live_sdk, monkeypatch):
+def test_record_reads_stay_tenant_scoped_and_visibility_scoped(tmp_path, live_sdk, monkeypatch):
     sdk_a, _tenant_a, psycopg2, dsn = live_sdk
     monkeypatch.setenv("TORTOISE_RECORD_SERVE", rs.MODE_PREFER)
     dec_a, options_a, _c1, _o1 = _decision_with_options(sdk_a)
@@ -178,18 +184,15 @@ def test_record_reads_stay_tenant_scoped_and_visibility_scoped(
 
         with ep_visibility_scope(frozenset({dec_a, options_a[0], options_a[1]})):
             vis_profile = sdk_a.explore_connections(dec_a, hops=2)
-            vis_expand = sdk_a.explore_connections(
-                dec_a, hops=2, include_content=True)
-        assert {n["id"] for n in vis_profile["connected"]["objects"]} == set(
-            options_a[:2])
+            vis_expand = sdk_a.explore_connections(dec_a, hops=2, include_content=True)
+        assert {n["id"] for n in vis_profile["connected"]["objects"]} == set(options_a[:2])
         assert {e["related_id"] for e in vis_expand} == set(options_a[:2])
         dumped_vis = json.dumps([vis_profile, vis_expand], default=str)
         assert options_a[2] not in dumped_vis
 
         with ep_visibility_scope(frozenset({options_a[0]})):
             hidden_profile = sdk_a.explore_connections(dec_a, hops=1)
-            hidden_expand = sdk_a.explore_connections(
-                dec_a, hops=1, include_content=True)
+            hidden_expand = sdk_a.explore_connections(dec_a, hops=1, include_content=True)
         assert hidden_profile["entity"] == {}
         assert hidden_expand == []
         assert dec_a not in json.dumps([hidden_profile, hidden_expand], default=str)
@@ -228,22 +231,22 @@ def test_record_walk_query_count_is_bounded_per_hop(live_sdk, monkeypatch):
     assert {n["id"] for n in profile["connected"]["objects"]} == set(options)
     # Five data queries plus a lifecycle batch and its two savepoint commands.
     assert 0 < len(calls) <= 8, (
-        f"the record walk issued {len(calls)} queries for 5 options: {calls}")
+        f"the record walk issued {len(calls)} queries for 5 options: {calls}"
+    )
     calls.clear()
     expanded = sdk.explore_connections(dec, hops=2, include_content=True)
     assert {e["related_id"] for e in expanded} == set(options)
-    assert 0 < len(calls) <= 8, (
-        f"the expand record walk issued {len(calls)} queries: {calls}")
+    assert 0 < len(calls) <= 8, f"the expand record walk issued {len(calls)} queries: {calls}"
     monkeypatch.setattr("tortoise.decision_connections._MAX_EDGES", 4)
     with pytest.raises(rs.RecordServeError, match="exceeds read limit"):
         sdk.explore_connections(dec, hops=1)
 
 
-def test_explore_read_is_wall_clock_bounded_and_named(live_sdk, monkeypatch):
-    sdk, _tenant, _psycopg2, _dsn = live_sdk
-    dec, _options, _criterion, _operator = _decision_with_options(sdk)
-    monkeypatch.setenv("TORTOISE_RECORD_SERVE", rs.MODE_PREFER)
-    rs.reset_fallback_counts()
+@pytest.mark.parametrize("evict_root", [False, True])
+def test_explore_refuses_to_publish_unverified_cache(live_sdk, monkeypatch, evict_root):
+    sdk, *_ = live_sdk
+    dec, options, *_ = _decision_with_options(sdk)
+    _evict(sdk, [dec if evict_root else options[0]])
     release = threading.Event()
 
     def slow_open(*args, **kwargs):
@@ -251,29 +254,53 @@ def test_explore_read_is_wall_clock_bounded_and_named(live_sdk, monkeypatch):
         raise rs.RecordUnavailable("simulated unavailable database")
 
     monkeypatch.setattr(rs, "open_record", slow_open)
-    monkeypatch.setattr("tortoise.monitoring.record_read_timeout_s",
-                        lambda: 0.03)
-    started = time.monotonic()
-    profile = sdk.explore_connections(dec, hops=1)
-    elapsed = time.monotonic() - started
-    assert elapsed < 1, f"explore waited {elapsed:.2f}s past the bound"
-    # `prefer` fell back to the resident cache and named/counted the bound miss.
-    assert profile["entity"]["id"] == dec
-    assert rs.fallback_counts().get(rs.FALLBACK_RECORD_BOUND_MISS) == 1
+    monkeypatch.setattr("tortoise.monitoring.record_read_timeout_s", lambda: 0.025)
+    try:
+        for mode in (rs.MODE_PREFER, rs.MODE_RECORD):
+            monkeypatch.setenv("TORTOISE_RECORD_SERVE", mode)
+            for expand in (False, True):
+                started = time.monotonic()
+                with pytest.raises(rs.RecordUnavailable) as exc:
+                    sdk.explore_connections(dec, hops=1, include_content=expand)
+                elapsed = time.monotonic() - started
+                assert elapsed < 1, f"explore waited {elapsed:.2f}s past the bound"
+                assert isinstance(exc.value.__cause__, rs.RecordReadBoundMiss)
+        assert not rs.fallback_counts()
 
-    monkeypatch.setenv("TORTOISE_RECORD_SERVE", rs.MODE_RECORD)
-    with pytest.raises(rs.RecordUnavailable) as exc:
-        sdk.explore_connections(dec, hops=1)
-    release.set()
-    assert isinstance(exc.value.__cause__, rs.RecordReadBoundMiss)
+        release.set()
+        monkeypatch.setenv("TORTOISE_RECORD_SERVE", rs.MODE_PREFER)
+        with pytest.raises(rs.RecordUnavailable) as exc:
+            sdk.explore_connections(dec)
+        assert isinstance(exc.value.__cause__, rs.RecordUnavailable)
+        assert not rs.fallback_counts()
+    finally:
+        release.set()
+
+
+def test_prefer_outage_keeps_resident_non_decision_exploration(live_sdk, monkeypatch):
+    sdk, *_ = live_sdk
+    dec, options, *_ = _decision_with_options(sdk)
+    baseline = _views(sdk, options[0], hops=1)
+    assert baseline[0]["connected"]["events"][0]["id"] == dec
+    assert baseline[1][0]["related_id"] == dec
+
+    def unavailable(*args, **kwargs):
+        raise rs.RecordUnavailable("simulated unavailable database")
+
+    monkeypatch.setattr(rs, "open_record", unavailable)
+    monkeypatch.setenv("TORTOISE_RECORD_SERVE", rs.MODE_PREFER)
+    assert _views(sdk, options[0], hops=1) == baseline
+    assert rs.fallback_counts() == {rs.FALLBACK_RECORD_UNAVAILABLE: 2}
 
 
 def test_saved_links_are_never_published_with_a_missing_endpoint(live_sdk, monkeypatch):
     sdk, (org, graph), psycopg2, dsn = live_sdk
     dec, options, *_ = _decision_with_options(sdk)
     with closing(psycopg2.connect(dsn)) as admin, admin, admin.cursor() as cur:
-        cur.execute("DELETE FROM public.object WHERE org_id=%s AND graph_id=%s AND node_key=%s",
-                    (org, graph, options[0]))
+        cur.execute(
+            "DELETE FROM public.object WHERE org_id=%s AND graph_id=%s AND node_key=%s",
+            (org, graph, options[0]),
+        )
         assert cur.rowcount == 1
     for mode in (rs.MODE_PREFER, rs.MODE_RECORD):
         monkeypatch.setenv("TORTOISE_RECORD_SERVE", mode)
@@ -292,17 +319,25 @@ def test_decision_only_and_id_precedence(live_sdk, monkeypatch):
     with closing(psycopg2.connect(dsn)) as admin, admin.cursor() as cur:
         admin.autocommit = True
         for change in ("event_kind='meeting'", "event_kind='decision', format=NULL"):
-            cur.execute(f"UPDATE public.event SET {change} "
-                        "WHERE org_id=%s AND graph_id=%s AND node_key=%s",
-                        (org, graph, dec))
+            cur.execute(
+                f"UPDATE public.event SET {change} WHERE org_id=%s AND graph_id=%s AND node_key=%s",
+                (org, graph, dec),
+            )
             assert cur.rowcount == 1
             assert len(sdk.explore_connections(dec)["connected"]["objects"]) == 2
-        cur.execute("UPDATE public.event SET format='jsonl' WHERE org_id=%s AND graph_id=%s "
-                    "AND node_key=%s", (org, graph, dec))
-        cur.execute("INSERT INTO public.node_identity (org_id, graph_id, node_label, node_key) "
-                    "VALUES (%s, %s, 'Point', %s)", (org, graph, dec))
-        sdk._get_proj().g.query("CREATE (:Point {id:$id, content:'precedence'})",
-                                params={"id": dec})
+        cur.execute(
+            "UPDATE public.event SET format='jsonl' WHERE org_id=%s AND graph_id=%s "
+            "AND node_key=%s",
+            (org, graph, dec),
+        )
+        cur.execute(
+            "INSERT INTO public.node_identity (org_id, graph_id, node_label, node_key) "
+            "VALUES (%s, %s, 'Point', %s)",
+            (org, graph, dec),
+        )
+        sdk._get_proj().g.query(
+            "CREATE (:Point {id:$id, content:'precedence'})", params={"id": dec}
+        )
         assert sdk.explore_connections(dec)["entity"]["type"] == "Point"
 
 
@@ -347,7 +382,8 @@ def test_confidence_floor_uses_persisted_graph_belief(live_sdk, monkeypatch):
     sdk._get_proj().g.query(
         "MATCH (p:Point) WHERE p.id IN $ids "
         "SET p.confidence = CASE WHEN p.id = $high THEN 0.9 ELSE 0.3 END",
-        params={"ids": [high, low], "high": high})
+        params={"ids": [high, low], "high": high},
+    )
     filters = dict(confidence_min=0.6, point_kind="statement")
     baseline = sdk.explore_connections(dec, **filters)
     assert [p["id"] for p in baseline["connected"]["points"]] == [high]
@@ -366,8 +402,7 @@ def test_mitigation_and_lifecycle_survive_eviction(live_sdk, monkeypatch):
         reason = sdk._mitigate_operator(op, "Evidence is indirect")["id"]
         sdk.update_knowledge(options[0], status="live")
     baseline = _views(sdk, dec)
-    assert next(e["related_status"] for e in baseline[1]
-                if e["related_id"] == options[0]) == "live"
+    assert next(e["related_status"] for e in baseline[1] if e["related_id"] == options[0]) == "live"
 
     def link_fields(view):
         node = next(p for p in view[0]["connected"]["points"] if p["id"] == reason)
@@ -405,3 +440,104 @@ def test_operator_provenance_has_no_input_position(live_sdk, monkeypatch):
         doc.pop("version", None)
     assert saved_doc == doc
     assert saved["operators"] == baseline["operators"]
+
+
+@pytest.mark.parametrize("winner_index", range(3))
+def test_selected_outcome_wins_over_considered_edge(live_sdk, monkeypatch, winner_index):
+    sdk, tenant, *_ = live_sdk
+    dec, options, *_ = _decision_with_options(sdk)
+    winner = options[winner_index]
+    with use_record_tenant(*tenant):
+        assert sdk.link_entities("selectedIn", winner, dec)["created"]
+        sdk.update_knowledge(dec, endedAt="2026-12-29T09:00:00Z")
+
+    expected = {option: "selectedIn" if option == winner else "consideredIn" for option in options}
+
+    def option_edges():
+        profile, expanded = _views(sdk, dec, hops=1)
+        return (
+            {item["id"]: item["_relationship"] for item in profile["connected"]["objects"]},
+            {item["related_id"]: item["relationship"] for item in expanded},
+        )
+
+    assert option_edges() == (expected, expected)
+    monkeypatch.setenv("TORTOISE_RECORD_SERVE", rs.MODE_PREFER)
+    assert option_edges() == (expected, expected)
+    _evict(sdk, [dec, *options])
+    assert option_edges() == (expected, expected)
+
+
+def test_superseded_evidence_retains_successor_at_two_hops(live_sdk, monkeypatch):
+    sdk, tenant, *_ = live_sdk
+    dec, options, *_ = _decision_with_options(sdk)
+    with use_record_tenant(*tenant):
+        old = sdk._create_point("statement", "Original decision evidence")["id"]
+        new = sdk._create_point("statement", "Corrected decision evidence")["id"]
+        assert sdk.link_entities("IMPL", old, dec, operator=False)["created"]
+        sdk.supersede_knowledge(old, new, transfer_edges=False)
+
+    def successor_link(hops):
+        profile = sdk.explore_connections(dec, hops=hops)
+        return [
+            (p["_relationship"], p["_idx"], p["_from"], p["_to"])
+            for p in profile["connected"]["points"]
+            if p["id"] == new
+        ]
+
+    expected = [("CORRECTS", None, new, old)]
+    assert successor_link(1) == []
+    assert successor_link(2) == expected
+    monkeypatch.setenv("TORTOISE_RECORD_SERVE", rs.MODE_PREFER)
+    assert successor_link(2) == expected
+    _evict(sdk, [dec, old, new, *options])
+    assert successor_link(1) == []
+    assert successor_link(2) == expected
+
+
+def test_decision_walk_uses_one_snapshot(live_sdk, monkeypatch):
+    from tortoise import decision_connections as dc
+
+    sdk, (org, graph), psycopg2, dsn = live_sdk
+    dec, options, *_ = _decision_with_options(sdk)
+    _evict(sdk, [dec, *options])
+    monkeypatch.setenv("TORTOISE_RECORD_SERVE", rs.MODE_RECORD)
+    adjacent = dc._Neighbourhood.adjacent
+
+    def delete_before_adjacency(walk, frontier):
+        with closing(psycopg2.connect(dsn)) as admin, admin, admin.cursor() as cur:
+            cur.execute(
+                "DELETE FROM public.relation WHERE org_id=%s AND graph_id=%s "
+                "AND rel_type='consideredIn' AND src_key=%s AND tgt_key=%s",
+                (org, graph, options[0], dec),
+            )
+            assert cur.rowcount == 1
+        return adjacent(walk, frontier)
+
+    with monkeypatch.context() as guard:
+        guard.setattr(dc._Neighbourhood, "adjacent", delete_before_adjacency)
+        expanded = sdk.explore_connections(dec, hops=1, include_content=True)
+        assert {item["related_id"] for item in expanded} == set(options)
+
+    expanded = sdk.explore_connections(dec, hops=1, include_content=True)
+    assert {item["related_id"] for item in expanded} == set(options[1:])
+
+
+def test_decision_as_operator_source_keeps_outgoing_direction(live_sdk, monkeypatch):
+    sdk, tenant, *_ = live_sdk
+    dec, options, *_ = _decision_with_options(sdk)
+    with use_record_tenant(*tenant):
+        evidence = sdk._create_point("statement", "Consequence of the decision")["id"]
+        link = sdk.link_entities("IMPL", dec, evidence, operator=True)
+        operator = link.get("operator_id") or link["id"]
+
+    def directions():
+        return [
+            item["direction"]
+            for item in sdk.explore_connections(dec, include_content=True)
+            if item["operator_id"] == operator and item["related_id"] == evidence
+        ]
+
+    assert directions() == ["outgoing"]
+    _evict(sdk, [dec, evidence, operator, *options])
+    monkeypatch.setenv("TORTOISE_RECORD_SERVE", rs.MODE_RECORD)
+    assert directions() == ["outgoing"]
