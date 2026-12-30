@@ -980,13 +980,11 @@ console.log("the ARTICLE PAGE wires the author byline + Person schema (#1383 —
 
   const coverUrl = "https://cdn.example.com/cover.jpg?a=1&b=2";
   const withCover = await render({ cover_image_url: coverUrl });
-  assert(
-    withCover.html.includes('<img class="cover-img" src="https://cdn.example.com/cover.jpg?a=1&amp;b=2"'),
-    "the article renders the cover as an <img> with the escaped image URL",
-  );
-  assert(/<img class="cover-img"[^>]*\balt=""/.test(withCover.html),
-    "the decorative cover carries an empty alt");
-  assert(/<img class="cover-img"[^>]*\bfetchpriority="high"/.test(withCover.html),
+  const coverTag = withCover.html.match(/<img\b[^>]*class="cover-img"[^>]*>/)?.[0] ?? "";
+  assert(coverTag.includes('src="https://cdn.example.com/cover.jpg?a=1&amp;b=2"'),
+    "the article renders the cover as an <img> with the escaped image URL");
+  assert(/\balt=""/.test(coverTag), "the decorative cover carries an empty alt");
+  assert(/\bfetchpriority="high"/.test(coverTag),
     "the cover is fetched at high priority as the article's LCP image");
   const rejectedCover = await render({ cover_image_url: "javascript:alert(1)" });
   assert(!rejectedCover.html.includes('class="cover-img"'), "unsafe cover URLs do not render an image");
