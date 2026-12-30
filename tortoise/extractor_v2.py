@@ -7128,21 +7128,20 @@ _JSON_WHITESPACE = " \t\r\n"
 
 
 def _gap_tail_is_torn(tail: str) -> bool:
-    # A prose label can precede a second JSON review. An inline brace in
-    # ordinary prose does not by itself start another review.
-    return tail[:1] in _GAP_TORN_TAIL or bool(
-        re.search(r'\{[ \t\r\n]*(?:["}]|$)'
-                  r'|(?:^|[:\n])[ \t]*\[[ \t\r\n]*(?:[\[\]{"0-9-]|true\b|false\b|null\b|$)',
-                  tail)
-    )
+    if tail[:1] in _GAP_TORN_TAIL:
+        return True
+    # A prose label can hide a second container or cut string anywhere in
+    # the tail. Balanced prose such as `{more}` is not a JSON container.
+    unclosed, quoted, competing = _gap_envelope_state(tail)
+    return bool(unclosed or quoted or competing or re.search(r'\{[ \t\r\n]*"', tail))
 
 
-def _gap_prefix_state(prefix: str) -> tuple[list[int], bool, bool]:
-    """Find unfinished syntax or a competing JSON object before a review."""
+def _gap_envelope_state(text: str) -> tuple[list[int], bool, bool]:
+    """Find unfinished syntax or a competing JSON container in surrounding text."""
     stack: list[int] = []
     in_str = esc = False
-    has_object = False
-    for i, c in enumerate(prefix):
+    has_container = False
+    for i, c in enumerate(text):
         if in_str:
             if esc:
                 esc = False
@@ -7154,15 +7153,15 @@ def _gap_prefix_state(prefix: str) -> tuple[list[int], bool, bool]:
             in_str = True
         elif c in "[{":
             stack.append(i)
-        elif stack and (prefix[stack[-1]], c) in (("[", "]"), ("{", "}")):
+        elif stack and (text[stack[-1]], c) in (("[", "]"), ("{", "}")):
             start = stack.pop()
-            if c == "}" and not has_object:
+            if not has_container:
                 try:
-                    json.loads(prefix[start:i + 1])
+                    json.loads(text[start:i + 1])
                 except (ValueError, RecursionError):
                     continue
-                has_object = True
-    return stack, in_str, has_object
+                has_container = True
+    return stack, in_str, has_container
 
 
 def _gap_object_spans(reply: str) -> list[tuple[str, int, int | None, bool, str]]:
@@ -7178,7 +7177,7 @@ def _gap_object_spans(reply: str) -> list[tuple[str, int, int | None, bool, str]
             # A second/unclosed fence or a JSON continuation after the close is
             # torn even when the first fenced object itself is balanced.
             before = text[:fence.start()]
-            outer, quoted, competing = _gap_prefix_state(before)
+            outer, quoted, competing = _gap_envelope_state(before)
             envelope_torn = (bool(outer) or quoted or competing or "```" in before
                              or "```" in after
                              or _gap_tail_is_torn(after))
@@ -7192,8 +7191,8 @@ def _gap_object_spans(reply: str) -> list[tuple[str, int, int | None, bool, str]
         # Prefix prose may carry balanced brackets (`Here is the review
         # [final]:`); an UNCLOSED bracket means the object sits inside a
         # torn outer array/object and is only a prefix of the reply.
-        stack, quoted, _ = _gap_prefix_state(body[:start])
-        envelope_torn = envelope_torn or quoted
+        stack, quoted, competing = _gap_envelope_state(body[:start])
+        envelope_torn = envelope_torn or quoted or competing
         depth = 0
         in_str = esc = False
         end = None
