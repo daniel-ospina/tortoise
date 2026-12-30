@@ -132,14 +132,14 @@ def _stub_mcp_tool_dispatch(monkeypatch):
 
 
 def _post_search_tool(tc, key=None, **arguments):
-    """POST a JSON-RPC ``tools/call`` for ``tortoise_search_knowledge``."""
+    """POST a JSON-RPC ``tools/call`` for ``tortoise_search``."""
     headers = {"Accept": "application/json, text/event-stream",
                "Content-Type": "application/json"}
     if key:
         headers["Authorization"] = f"Bearer {key}"
     return tc.post("/mcp", headers=headers, json={
         "jsonrpc": "2.0", "id": 1, "method": "tools/call",
-        "params": {"name": "tortoise_search_knowledge",
+        "params": {"name": "tortoise_search",
                    "arguments": {"query": "anything", **arguments}},
     })
 
@@ -648,7 +648,7 @@ class TestHostedMcpOrgBinding:
         try:
             async def _run():
                 await mcp_server._wrapped_call_tool(
-                    "tortoise_search_knowledge", {})
+                    "tortoise_search", {})
             asyncio.run(_run())
         finally:
             mcp_auth._current_org_id.reset(tok_org)
@@ -686,7 +686,7 @@ class TestHostedMcpOrgBinding:
             async def _run():
                 with pytest.raises(RuntimeError, match="probe"):
                     await mcp_server._wrapped_call_tool(
-                        "tortoise_search_knowledge", {})
+                        "tortoise_search", {})
             asyncio.run(_run())
         finally:
             mcp_auth._current_org_id.reset(tok)

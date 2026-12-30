@@ -357,8 +357,6 @@ class TestTheAbsentCellIsRefused:
             tortoise_adjust_relationship,
             tortoise_mitigate_operator,
         )
-        from tortoise.tool_registry import TOOL_REGISTRY
-
         live = inspect.signature(tortoise_adjust_relationship).parameters
         for closed in ("magnitude", "charge"):
             assert closed in live, (
@@ -371,12 +369,12 @@ class TestTheAbsentCellIsRefused:
         assert live["strength"].default is None
         assert "DEPRECATED" in (inspect.getdoc(tortoise_adjust_relationship) or ""), (
             "the door accepts `strength` without saying it is deprecated")
-        served = [t for t in TOOL_REGISTRY if t.name == "tortoise_adjust_relationship"]
-        assert served, "tortoise_adjust_relationship is no longer served"
-        assert "deprecated" in served[0].description.lower(), (
-            "the served description no longer marks `strength` as deprecated — an "
-            "agent reading tools/list sees it as an equal option, which is the "
-            "#14936 elicitation returning through the description")
+        from tortoise.mcp_v2 import DEFERRED_TOOLS
+        served = DEFERRED_TOOLS["adjust_relevance"]
+        props = served.parameters["properties"]
+        assert set(props["magnitude"]["enum"]) == {
+            "slight", "moderate", "strong", "decisive"}, props["magnitude"]
+        assert set(props["charge"]["enum"]) == {"decrease", "increase"}, props["charge"]
         # ⛔ The half that keeps the RULING, not just its wording: a compatibility
         # alias for a dampening amount must not be a route to a boost. ⚠️ THE
         # ASSERTION LIVES WHERE THE BEHAVIOUR DOES, and deliberately not here:

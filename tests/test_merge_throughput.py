@@ -4165,7 +4165,7 @@ def test_docs_job_guards_tracked_generated_artifacts_on_every_pr():
     code = _code(step)
     # EXACTLY ONE step may carry the invocations. A `next(...)` lookup happily
     # accepts a decoy step with the right name while the real one is disabled.
-    matching = [s for s in steps if "tools/bridge_table.py --check" in _code(s)]
+    matching = [s for s in steps if "tools/sdk_surface.py --check" in _code(s)]
     assert len(matching) == 1, (
         f"exactly one step may run the drift checks; found {len(matching)} — a "
         "second step carrying the same command can hide a disabled real step, "
@@ -4269,7 +4269,7 @@ def test_docs_job_guards_tracked_generated_artifacts_on_every_pr():
     # and exits non-zero on drift. Verified against a positive control per tool:
     # injecting a line into the artifact it owns makes that tool exit 1, and
     # `sdk_surface.py` additionally owns the tracked `config/sdk-surface.json`.
-    for tool in ("bridge_table", "mcp_rename_table", "sdk_surface"):
+    for tool in ("sdk_surface",):
         assert f"tools/{tool}.py --check" in code, (
             f"{tool} writes a TRACKED generated artifact and must be verified"
         )

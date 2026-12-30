@@ -40,9 +40,7 @@ Runnable with:
 """
 from __future__ import annotations
 
-import asyncio
 import inspect
-import json
 import math
 import os
 
@@ -119,12 +117,7 @@ def _declared(recorder) -> tuple[str, str]:
     return kwargs.get("charge"), kwargs.get("magnitude")
 
 
-# ── 1. (d) the parameter is ADVERTISED to callers ───────────────────────────
-#
-# The compat path is worthless if a caller cannot see it: `tools/list` publishes
-# the inputSchema derived from the handler's signature, and an agent reads THAT.
-# Both halves are asserted, because they are two different derives of the same
-# declaration (the Python signature and the served schema).
+# The internal handler keeps the alias. The v2 schema offers only the closed pair.
 
 def test_strength_is_in_the_handler_signature():
     params = inspect.signature(mcp_server.tortoise_adjust_relationship).parameters
@@ -135,24 +128,17 @@ def test_strength_is_in_the_handler_signature():
     assert params["charge"].default is None
 
 
-def test_strength_is_in_the_served_input_schema():
-    tools = {t.name: t for t in asyncio.run(mcp_server.mcp.list_tools())}
-    spec = tools["tortoise_adjust_relationship"]
-    properties = spec.parameters["properties"]
-    assert "strength" in properties, sorted(properties)
-    # nothing became required: this is a compatibility alias, not a new argument
-    assert "strength" not in (spec.parameters.get("required") or []), spec.parameters
-    # deliberately still a bare number (an alias for the pair, not a fifth choice);
-    # pydantic renders an Optional[float] as `anyOf: [number, null]`, so both the
-    # direct and the nullable spelling are accepted rather than pinning pydantic's
-    # rendering of the day.
-    declared_type = properties["strength"]
-    if "type" in declared_type:
-        assert declared_type["type"] in {"number", "null"}, declared_type
-    else:
-        assert {json.dumps(branch) for branch in declared_type.get("anyOf", [])} >= {
-            json.dumps({"type": "number"}), json.dumps({"type": "null"})}, declared_type
-    assert declared_type.get("default") is None, declared_type
+def test_v2_advertises_the_closed_pair_instead_of_legacy_strength():
+    from tortoise.mcp_v2 import DEFERRED_TOOLS, REMOVED_TOOL_MESSAGES
+
+    assert "adjust_relevance" in REMOVED_TOOL_MESSAGES["tortoise_adjust_relationship"]
+    tool = DEFERRED_TOOLS["adjust_relevance"]
+    assert tool.risk == "destructive"
+    props = tool.parameters["properties"]
+    assert "strength" not in props
+    assert set(props["magnitude"]["enum"]) == {"slight", "moderate", "strong", "decisive"}
+    assert set(props["charge"]["enum"]) == {"increase", "decrease"}
+    assert not {"magnitude", "charge"}.intersection(tool.parameters["required"])
 
 
 # ── 2. (a) the legacy call succeeds and produces the DOCUMENTED pair ────────

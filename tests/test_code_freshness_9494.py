@@ -1194,8 +1194,8 @@ class _FakeClient:
         return False
 
     async def list_tools(self):
-        return [types.SimpleNamespace(name="tortoise_health"),
-                types.SimpleNamespace(name="tortoise_query")]
+        return [types.SimpleNamespace(name="tortoise_discover_tools"),
+                types.SimpleNamespace(name="tortoise_search")]
 
     async def call_tool(self, name, arguments=None, **kwargs):
         self.calls.append((name, arguments or {}))
@@ -1226,6 +1226,23 @@ def _probe_client(monkeypatch):
     return install
 
 
+@pytest.mark.asyncio
+async def test_mcp_status_reads_stamp_from_live_v2_server(monkeypatch):
+    """A removed tool can still answer in a fake client, so verify the served call."""
+    from fastmcp import Client
+
+    from tortoise import mcp_auth, mcp_selfcheck, mcp_server
+
+    stale = {"stale": True, "changed_count": 1}
+    monkeypatch.setattr(code_freshness, "stamp", lambda: stale)
+    token = mcp_auth._transport_mode.set("http")
+    try:
+        async with Client(mcp_server.mcp) as client:
+            assert await mcp_selfcheck._server_code_from(client) == stale
+    finally:
+        mcp_auth._transport_mode.reset(token)
+
+
 def test_mcp_status_surfaces_a_stale_server_on_the_line(_probe_client):
     """The one command a stuck agent runs must be able to say it (#9494)."""
     from tortoise import mcp_selfcheck
@@ -1238,7 +1255,7 @@ def test_mcp_status_surfaces_a_stale_server_on_the_line(_probe_client):
 
     verdict = mcp_selfcheck.probe(url="http://127.0.0.1:9/mcp", token="tt_x")
 
-    assert ("tortoise_health", {}) in client.calls, (
+    assert ("tortoise_discover_tools", {"query": "graph_overview"}) in client.calls, (
         "the probe never asked the server what code it is serving")
     assert verdict.server_code == stale
     assert verdict.ok is True, "a stale server is still a loadable one"
@@ -1249,10 +1266,9 @@ def test_mcp_status_surfaces_a_stale_server_on_the_line(_probe_client):
 
 
 def test_mcp_status_reads_the_payload_channel_when_meta_is_absent(_probe_client):
-    """A server older than the `_meta` arm still answers through `tortoise_health`.
+    """The probe also accepts a stamp returned directly in the payload.
 
-    One stamp, two channels: dropping the payload read would make this command
-    blind on every server that predates the seam.
+    An absent metadata channel must not discard an explicit payload stamp.
     """
     from tortoise import mcp_selfcheck
 
@@ -1275,14 +1291,14 @@ def test_mcp_status_never_greens_a_stamp_it_could_not_read(_probe_client):
     refusal reads as "the server predates the measurement", which is a false
     explanation that leaves the operator nothing to act on (review finding #1).
 
-    The remedy names `graphs:read`, not `graphs:write`: `tortoise_health` is
+    The remedy names `graphs:read`, not `graphs:write`: `tortoise_discover_tools` is
     `risk="read"` in the registry (`writes=False`), so a read-only key can read
     this stamp — telling an operator to over-provision would be an actionable and
     wrong third part (review finding #2).
     """
     from tortoise import mcp_selfcheck
 
-    refusal = "Key lacks a graph data scope (graphs:read) for tool tortoise_health."
+    refusal = "Key lacks a graph data scope (graphs:read) for tool tortoise_discover_tools."
     _probe_client(_FakeClient(refuse_with=refusal))
 
     verdict = mcp_selfcheck.probe(url="http://127.0.0.1:9/mcp", token="tt_x")
@@ -1361,7 +1377,7 @@ def test_the_json_surface_carries_the_stamp_and_its_reason(monkeypatch, capsys):
     assert payload["server_code_reason"] == ""
 
     verdict.server_code = None
-    verdict.server_code_reason = "`tortoise_health` was refused — re-run with a key that has graphs:write"
+    verdict.server_code_reason = "`tortoise_discover_tools` was refused — re-run with a key that has graphs:write"
     cli._cmd_mcp_status(types.SimpleNamespace(
         harness="pi", dir=".", json=True, offline=False))
     payload = _json.loads(capsys.readouterr().out)

@@ -73,6 +73,35 @@ class TestResolveTeamLimits:
         with pytest.raises(QuotaCheckError):
             resolve_org_limits("no-such-team")
 
+    @pytest.mark.parametrize(("tier", "tokens", "monthly"), [
+        ("free", 500_000, False), ("anon", 500_000, False),
+        ("solo", 2_500_000, True), ("pro", 3_500_000, True),
+        ("team", 20_000_000, True),
+    ])
+    def test_extraction_rollout(self, monkeypatch, tier, tokens, monthly):
+        from tortoise import quota
+        from tortoise import supabase_control as cp
+
+        monkeypatch.setattr(cp, "is_supabase_enabled", lambda: True)
+        monkeypatch.setattr(cp, "get_control_plane", object)
+        monkeypatch.setattr(cp, "is_anon_org", lambda *_: tier == "anon")
+        monkeypatch.setattr(cp, "_orgs_row_fail_soft", lambda *a, **kw: {
+            "tier": "free" if tier == "anon" else tier,
+        })
+        flag = "TORTOISE_ARM_PAID_EXTRACTION_CAP"
+        monkeypatch.delenv(flag, raising=False)
+        limits = resolve_org_limits("test")
+        assert limits["tier"] == tier
+        assert limits["_extraction_token_allowance"] == tokens
+        assert limits["_extraction_is_monthly"] is monthly
+        assert ("max_extraction_tokens" in limits) is not monthly
+        monkeypatch.setenv(flag, "0")
+        assert resolve_org_limits("test") == limits
+        monkeypatch.setenv(flag, "1")
+        assert resolve_org_limits("test")["max_extraction_tokens"] == tokens
+        monkeypatch.setattr(quota, "extraction_overage_available", lambda _: True)
+        assert resolve_org_limits("test") == limits
+
     def test_provisioned_team_has_defaults(self, reg_sdk):
         tid = _find_org_id(reg_sdk)
         limits = resolve_org_limits(tid)

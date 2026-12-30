@@ -45,6 +45,7 @@ from tortoise.incident_kinds import (
     KIND_ABUSE_ENFORCEMENT_FAULT,
     KIND_ALLOWANCE_CAP_UNENFORCEABLE,
     KIND_BILLING_NOTIFY_REFUSED,
+    KIND_EXTRACTION_METER_READ_FAULT,
     KIND_PROVIDER_BILLING_EXHAUSTED,
     KIND_RECORD_WRITES_LOST,
     KIND_UNMETERED_INCREMENT,
@@ -65,6 +66,7 @@ _logger = logging.getLogger("tortoise.operator_alert")
 #: (``ops/alerts/{kind}/{org}.json``), so there is one definition and the
 #: runbook row is pinned to it by ``tests/test_incident_kinds.py``.
 UNMETERED_INCREMENT_KIND = KIND_UNMETERED_INCREMENT
+EXTRACTION_METER_READ_FAULT_KIND = KIND_EXTRACTION_METER_READ_FAULT
 
 #: The incident KIND for an ARMED allowance dimension that could not be read, so
 #: its cap was not enforced and the write was served (#13102). Same ruling as the

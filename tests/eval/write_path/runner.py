@@ -2029,6 +2029,7 @@ ARM_SWITCHES = (
     "TORTOISE_VALUE_GATE",
     "TORTOISE_S2_DECISION_SEAM",
     "TORTOISE_STATE_VALUE_VERBATIM",
+    "TORTOISE_EXTRACTOR_EXPERIMENT",
 )
 
 
@@ -2068,6 +2069,7 @@ def extractor_arm_readback() -> dict:
         }
     return {
         "env": raw,
+        "arm_version": 2,
         "readable": True,
         # the three terms `extract_session_v2` ORs, so a reader can attribute the
         # boolean instead of trusting it
@@ -2127,10 +2129,13 @@ def _validate_arm_block(arm: dict) -> list[str]:
         # P3). Refusing only the UNKNOWN keys let a receipt drop the known ones:
         # MEASURED, an `arm.env` of `{"TORTOISE_VALUE_GATE": "0"}` alone validated
         # `[]`, i.e. a receipt that no longer says what its survival number was
-        # measured on. `extractor_arm_readback` always writes all four, so the
+        # measured on. `extractor_arm_readback` always writes every switch, so the
         # producer already satisfies this; the check exists to stop a hand-edited
         # or future-narrowed block from passing as `readable`.
         missing = sorted(set(ARM_SWITCHES) - set(env))
+        # Receipts sealed before #16175 have four switches and no version.
+        if "arm_version" not in arm and missing == ["TORTOISE_EXTRACTOR_EXPERIMENT"]:
+            missing = []
         if missing:
             issues.append(
                 "receipt.arm.env: missing switches "
@@ -2164,7 +2169,9 @@ def _validate_arm_block(arm: dict) -> list[str]:
         from tortoise.env_truthy import is_truthy
         from tortoise.value_gate import resolve_enabled
 
-        expected_seam = bool(is_truthy(env.get("TORTOISE_S2_DECISION_SEAM")))
+        experiment = str(env.get("TORTOISE_EXTRACTOR_EXPERIMENT") or "").strip().lower()
+        expected_seam = (is_truthy(env.get("TORTOISE_S2_DECISION_SEAM"))
+                         or experiment == "option_bc")
         expected_vet = bool(is_truthy(env.get("TORTOISE_VET")) or expected_seam)
         expected_gate = bool(resolve_enabled(env.get("TORTOISE_VALUE_GATE")))
         for field, expected in (

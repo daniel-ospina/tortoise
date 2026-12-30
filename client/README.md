@@ -45,7 +45,7 @@ For Tortoise Cloud, set `TORTOISE_MCP_URL=https://api.premiselabs.co/mcp/` and `
 ```bash
 tortoise-client status               # connectivity + tool-count probe
 tortoise-client list-tools           # list active MCP tools exposed by the server
-tortoise-client call tortoise_search_knowledge '{"mode": "full_text", "kind": "statement"}'
+tortoise-client call tortoise_search '{"mode": "full_text", "kind": "statement"}'
 ```
 
 ## Python API
@@ -53,12 +53,13 @@ tortoise-client call tortoise_search_knowledge '{"mode": "full_text", "kind": "s
 ```python
 from tortoise_client import status, available, list_tools, call_tool
 
-status()      # {"status": "ok", "url": ..., "tools": 29}
+status()      # {"status": "ok", "url": ..., "tools": 8}
 available()   # True when the server is reachable
-tools = list_tools()  # ["tortoise_create_entity", "tortoise_search_knowledge", ...]
+tools = list_tools()  # ["tortoise_search", "tortoise_get", ...]
 result = call_tool(
-    "tortoise_create_entity",
-    {"type": "point", "name": "X is Y", "props": {"pointKind": "statement"}},
+    "tortoise_admin_tool",
+    {"name": "create_entity", "arguments": {
+        "type": "point", "name": "X is Y", "props": {"pointKind": "statement"}}},
 )
 ```
 

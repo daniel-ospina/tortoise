@@ -8005,7 +8005,7 @@ def _cmd_install_antigravity(args) -> int:
     print(
         "Antigravity reads the entry and the hooks when a conversation "
         "starts. Restart Antigravity (or open a new conversation), then call "
-        "tortoise_graph_overview(section=\"health\") (Antigravity lazy-loads "
+        "tortoise_read_tool(name=\"graph_overview\", ...) (Antigravity lazy-loads "
         "MCP tools: use call_mcp_tool with ServerName \"tortoise\"). If the "
         "first connection opens Tortoise's sign-in page, sign in, pick the "
         "Organization you are onboarding, then Authorize. View MCP servers in "
@@ -8806,7 +8806,7 @@ def _install_capture_seam(args, install_capture) -> int:
             "not available in cloud agents'. LOCAL desktop-editor sessions "
             "are the surface this install serves; for cloud-agent sessions "
             "use the MCP pull surface (`tortoise_search` / "
-            "`tortoise_recall`). Cursor also fires "
+            "`tortoise_read_tool(name='find_knowledge_gaps', ...)`). Cursor also fires "
             "`sessionStart`/`sessionEnd` on Self-Hosted Machines workers — "
             "project hooks, plus team and enterprise-managed hooks on "
             "Enterprise — none of which this installer writes.")
@@ -12465,13 +12465,8 @@ def _cmd_session_capture(args, api_key: str, api_url: str, *,
     # unbound and either side's hunk adopted verbatim would raise NameError.
     # The success line keeps `server_session` (the server-assigned id) rather
     # than the locally-derived `session_id`.
-    from tortoise.sdk import (
-        _CAPTURE_EXTRACTION_DISABLED_MODE,
-        _CAPTURE_NO_PROVIDER_MODE,
-    )
-    _capture_mode = body.get("extraction_mode")
-    if _capture_mode in (_CAPTURE_NO_PROVIDER_MODE,
-                         _CAPTURE_EXTRACTION_DISABLED_MODE):
+    _capture_mode = _deferral_reason(body)
+    if _capture_mode:
         print(f"  Extraction: {_capture_mode} — the turns were STORED but no "
               "memory points were extracted", file=_sys.stderr)
         # #4197: this is a STORE-ONLY capture of a transcript the machine still
@@ -12494,9 +12489,7 @@ def _cmd_session_capture(args, api_key: str, api_url: str, *,
             harness=_record_harness,
             file_path=_durable_file,
             turns=turns,
-            reason=(_CAPTURE_NO_PROVIDER_MODE
-                    if _capture_mode == _CAPTURE_NO_PROVIDER_MODE
-                    else _CAPTURE_EXTRACTION_DISABLED_MODE))
+            reason=_capture_mode)
     elif not outcome_unrecorded(body):
         # #4197: extraction ran for this session — if it had been deferred
         # before, its backlog entry is now retired. No offer here (see
@@ -13997,7 +13990,7 @@ def _deferral_reason(body) -> str | None:
 
     THE single definition of "this capture still needs a re-attempt", used by all
     three writers (`sessions import`, `session capture`, `session drain`) so they
-    cannot disagree about one response body.  FOUR shapes qualify, and the first
+    cannot disagree about one response body. The first shape below
     is not an extraction MODE at all:
 
     * a `replayed` receipt carrying an upgrade-refused warning.  The prior
@@ -14007,25 +14000,34 @@ def _deferral_reason(body) -> str | None:
       state (`tortoise/sdk.py`).  Reading `replayed` as proof of extraction is
       how the drain silently dropped the sessions this backfill exists to
       recover.
-    * the two store-only modes (keyless #4188 / extraction-disabled #4258);
+    * store-only modes (keyless, extraction disabled, or processing paused);
+    * the storage-deferred mode (#17656) — graph writes deferred at the
+      ``graph_storage`` hard stop, retry when storage is available;
     * a DEGRADED 2xx (see :func:`_degraded_extraction`).
     """
     from tortoise.sdk import (
         _CAPTURE_EXTRACTION_DISABLED_MODE,
         _CAPTURE_EXTRACTION_DISABLED_UPGRADE_REFUSED_WARNING,
+        _CAPTURE_EXTRACTOR_LANE_PAUSED,
         _CAPTURE_KEYLESS_UPGRADE_REFUSED_WARNING,
         _CAPTURE_NO_PROVIDER_MODE,
+        _CAPTURE_PAUSED_REPLAY_WARNING,
+        SESSION_DEFERRED_LANE,
     )
 
     if not isinstance(body, dict):
         return None
     _warns = body.get("warnings") or []
+    if (_CAPTURE_PAUSED_REPLAY_WARNING in _warns
+            or body.get("extraction_mode") == _CAPTURE_EXTRACTOR_LANE_PAUSED):
+        return _CAPTURE_EXTRACTOR_LANE_PAUSED
     if _CAPTURE_EXTRACTION_DISABLED_UPGRADE_REFUSED_WARNING in _warns:
         return "upgrade refused: extraction disabled"
     if _CAPTURE_KEYLESS_UPGRADE_REFUSED_WARNING in _warns:
         return "upgrade refused: no provider key"
     _mode = body.get("extraction_mode")
-    if _mode in (_CAPTURE_NO_PROVIDER_MODE, _CAPTURE_EXTRACTION_DISABLED_MODE):
+    if _mode in (_CAPTURE_NO_PROVIDER_MODE, _CAPTURE_EXTRACTION_DISABLED_MODE,
+                 SESSION_DEFERRED_LANE):
         return _mode
     return _degraded_extraction(body)
 
@@ -15306,8 +15308,10 @@ def _cmd_sessions_import(args) -> int:
         _CAPTURE_EXTRACTION_DISABLED_MODE,
         _CAPTURE_EXTRACTION_DISABLED_UPGRADE_REFUSED_WARNING,
         _CAPTURE_EXTRACTION_DISABLED_WARNING,
+        _CAPTURE_EXTRACTOR_LANE_PAUSED,
         _CAPTURE_KEYLESS_UPGRADE_REFUSED_WARNING,
         _CAPTURE_NO_PROVIDER_MODE,
+        SESSION_DEFERRED_LANE,
     )
     _clear_capture_error(harness)
     _capture_mode = result.get("extraction_mode")
@@ -15353,7 +15357,15 @@ def _cmd_sessions_import(args) -> int:
         _keyless = (
             _capture_mode == _CAPTURE_NO_PROVIDER_MODE
             or _CAPTURE_KEYLESS_UPGRADE_REFUSED_WARNING in _warns)
-        if _setting_off and _keyless:
+        _storage_deferred = _capture_mode == SESSION_DEFERRED_LANE
+        if _reason == _CAPTURE_EXTRACTOR_LANE_PAUSED:
+            _why = "processing is paused"
+            _remedy = "Re-run this import when processing is available."
+        elif _storage_deferred:
+            _why = ("extraction deferred because graph storage is over its "
+                    "hard stop")
+            _remedy = "re-run this import once graph storage is available."
+        elif _setting_off and _keyless:
             _why = ("no LLM provider key, and extraction into memory is "
                     "turned OFF for this team (capture_extract)")
             _remedy = ("re-run this import once a key is configured and "
@@ -17386,8 +17398,8 @@ def _onboard_ready_lines() -> list[str]:
     return [
         "",
         "Tortoise is ready. Agents can now:",
-        "  • Query the graph via tortoise_search_knowledge()",
-        "  • File decisions with tortoise_write_question() or claims with tortoise_create_entity()",
+        "  • Query the graph via tortoise_search()",
+        "  • File decisions/claims via tortoise_admin_tool(name=\"create_entity\", ...)",
         f"  • Auto-capture via {_pi_capture_extension_name()} extension",
         "",
         "Next: tortoise serve    — start MCP server for agents",
@@ -18595,7 +18607,7 @@ def _print_harness_instructions(harness: str, *, hosted_url: str | None = None) 
         print('  `{"volunteer": {"display": true}}` in '
               "~/.pi/agent/tortoise-config.json).")
         print(f"  {_PI_RESTART_GUIDANCE}")
-        print("  Call tortoise_graph_overview() or the Tortoise MCP tools when you want to")
+        print("  Call tortoise_read_tool(name=\"graph_overview\") or the Tortoise MCP tools when you want to")
         print("  query the graph yourself.")
         if mcp_http_url:
             _pi_hosted = {
@@ -18656,8 +18668,8 @@ def _print_harness_instructions(harness: str, *, hosted_url: str | None = None) 
             print("  Add tortoise MCP to your .mcp.json (type: stdio is required):")
             print("    " + _json.dumps(_harness_stdio_config("cursor"), indent=4).replace("\n", "\n    "))
         print("  Create .cursor/rules/tortoise.mdc with agent instructions:")
-        print("    When working on issues, call tortoise_search_knowledge() to find")
-        print("    related context. File decisions with tortoise_create_entity().")
+        print("    When working on issues, call tortoise_search() to find")
+        print("    related context. File decisions via tortoise_admin_tool(name=\"create_entity\", ...).")
 
 
 def _default_memory_filter(role: str) -> dict:
@@ -18920,7 +18932,7 @@ def _cmd_index_github(args):
           f"{unreadable} unreadable, {errors} errors")
     if indexed > 0:
         print(f"  Log: {log_path}")
-        print(f"  Graph: query with tortoise_search_knowledge()")  # noqa: F541
+        print(f"  Graph: query with tortoise_search()")  # noqa: F541
 
     # Cleanup (only if we cloned)
     if tmpdir:
@@ -21036,7 +21048,7 @@ def _cmd_list_sources(args) -> int:
 
     try:
         # #11609: `list_sources` retired into `list_knowledge(kind='source')`.
-        sources = sdk.list_knowledge(kind="source")
+        sources = sdk._list_knowledge(kind="source")
         if not sources:
             print("No sources found.")
             return 0
@@ -21268,7 +21280,7 @@ def _cmd_index_directory(args) -> int:
         else:
             sdk = TortoiseSDK(db_path=target)
         sdk._proj = _projection_for(target)
-        report = sdk.index_sources_from_directory(
+        report = sdk._index_sources_from_directory(
             corpus_dir,
             extract_metadata=bool(args.metadata),
             corpus_name=args.corpus_name,

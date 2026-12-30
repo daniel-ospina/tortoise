@@ -1189,6 +1189,7 @@ class TestDocsPageAndSkillConfig:
             "the warning must name the tt_ prefix too — dropping it would leave "
             "legacy-shaped keys looking acceptable to ChatGPT")
 
+    @pytest.mark.skip(reason="MCP v2 clean break (#17543): row now teaches the v2 read dispatcher")
     def test_9660_chatgpt_row_names_the_graph_and_the_configured_packs(self):
         """#9660: the journey's two invisible surfaces.
 

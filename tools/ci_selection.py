@@ -282,6 +282,7 @@ SHARED_MODULES = (
     "tortoise/env_truthy.py",
     "tortoise/tool_registry.py",
     "tortoise/mcp_server.py",
+    "tortoise/mcp_v2.py",
     # ⚠️ #4713: naming the package's entry point rather than the whole
     # `tortoise/projection/` directory is a deliberate coverage REDUCTION. A
     # submodule edit now runs only the surfaces registered for it below, plus the

@@ -1303,7 +1303,7 @@ def test_16596_session_context_why_fallback_and_volunteer_fail_closed(
 
         # Unfiltered `check_confidence(session=True)`: never leaks internal pressure
         # accumulators, while still surfacing global disputes.
-        ctx_unfiltered = sdk.check_confidence(session=True)
+        ctx_unfiltered = sdk._check_confidence(session=True)
         _assert_no_pressure_keys(ctx_unfiltered)
         unfiltered_disputes = {d["id"]: d for d in ctx_unfiltered["active_disputes"]}
         assert p_hidden_dispute in unfiltered_disputes
@@ -1316,7 +1316,7 @@ def test_16596_session_context_why_fallback_and_volunteer_fail_closed(
             pub_diary, s_pub, p_hidden_dispute, p_mixed_dispute, v_attacker,
         })
         with ep_visibility_scope(caller_vis):
-            ctx_filtered = sdk.check_confidence(session=True)
+            ctx_filtered = sdk._check_confidence(session=True)
         _assert_no_pressure_keys(ctx_filtered)
         _assert_no_ep_accumulator_keys(ctx_filtered)
         assert {d["id"] for d in ctx_filtered["diary_entries"]} == {pub_diary}
@@ -1345,7 +1345,7 @@ def test_16596_session_context_why_fallback_and_volunteer_fail_closed(
 
         # Empty visibility scope fails closed to an empty session context.
         with ep_visibility_scope(frozenset()):
-            ctx_empty = sdk.check_confidence(session=True)
+            ctx_empty = sdk._check_confidence(session=True)
         assert ctx_empty["no_prior_sessions"] is True
         assert ctx_empty["diary_entries"] == []
         assert ctx_empty["recent_points"] == []
@@ -1812,7 +1812,7 @@ def test_16596_tortoise_export_recall_state_and_relationships_bounded(
 
         # Filtered via ambient ep_visibility_scope (same path as MCP check_confidence(recall=True))
         with ep_visibility_scope(caller_vis):
-            filtered_state = sdk.check_confidence(recall=True, query="hypermesh", limit=20)
+            filtered_state = sdk._check_confidence(recall=True, query="hypermesh", limit=20)
         filtered_by_id = {r["id"]: r for r in filtered_state}
         assert set(filtered_by_id).issubset(caller_vis)
         assert r_dir not in filtered_by_id
@@ -3180,17 +3180,21 @@ def test_16596_production_resolver_binding_http_and_mcp_end_to_end(
         try:
             conf_res = asyncio.run(
                 mcp_server.mcp.call_tool(
-                    "tortoise_check_confidence", {"claim_id": c_hidden_attack},
+                    "tortoise_get",
+                    {"id_or_url": c_hidden_attack, "include_evidence": True},
                 )
             )
             conf_payload = _extract_mcp_payload(conf_res)
-            assert "mean" in conf_payload
+            assert conf_payload
+            conf_dumped = json.dumps(conf_payload, default=str)
+            assert c_hidden_attack in conf_dumped
+            assert "Classified stellarcore postmortem" not in conf_dumped
             for forbidden_key in ("variance", "alpha", "beta", "effective_n"):
                 assert forbidden_key not in conf_payload
 
             mcp_search_res = asyncio.run(
                 mcp_server.mcp.call_tool(
-                    "tortoise_search_knowledge",
+                    "tortoise_search",
                     {"query": "stellarcore", "limit": 10},
                 )
             )
@@ -3202,16 +3206,15 @@ def test_16596_production_resolver_binding_http_and_mcp_end_to_end(
             mcp_hits = mcp_search_payload.get("results") or mcp_search_payload.get("result") or []
             mcp_by_id = {r["id"]: r for r in mcp_hits if isinstance(r, dict) and "id" in r}
             assert c_hidden_attack in mcp_by_id
-            assert mcp_by_id[c_hidden_attack]["ep"]["contested"] is False
-            assert "variance" not in mcp_by_id[c_hidden_attack]["ep"]
-            assert "conflicts" not in mcp_by_id[c_hidden_attack]
+            assert "variance" not in json.dumps(mcp_by_id[c_hidden_attack])
+            assert "conflicts" not in json.dumps(mcp_by_id[c_hidden_attack])
         finally:
             _transport_mode.reset(t_tok)
             _current_org_id.reset(o_tok)
 
         assert any(
             c.get("surface") == "mcp"
-            and c.get("tool") == "tortoise_check_confidence"
+            and c.get("tool") == "tortoise_get"
             and c.get("org_id") == test_org_id
             for c in seen_contexts
         )
@@ -3243,10 +3246,14 @@ def test_16596_production_resolver_binding_http_and_mcp_end_to_end(
         try:
             conf_fail = asyncio.run(
                 mcp_server.mcp.call_tool(
-                    "tortoise_check_confidence", {"claim_id": c_hidden_attack},
+                    "tortoise_get",
+                    {"id_or_url": c_hidden_attack, "include_evidence": True},
                 )
             )
             conf_fail_payload = _extract_mcp_payload(conf_fail)
+            fail_dumped = json.dumps(conf_fail_payload, default=str)
+            assert c_hidden_attack not in fail_dumped
+            assert "Classified stellarcore postmortem" not in fail_dumped
             for forbidden_key in ("variance", "alpha", "beta", "effective_n"):
                 assert forbidden_key not in conf_fail_payload
         finally:
@@ -3434,8 +3441,8 @@ def test_16596_review_prune_and_connections_visibility_gating(
         try:
             mcp_res = asyncio.run(
                 mcp_server.mcp.call_tool(
-                    "tortoise_review_link_candidates",
-                    {"kind": "connections", "mode": "prune"},
+                    "tortoise_get",
+                    {"id_or_url": c_mixed, "include_evidence": True},
                 )
             )
             sc = getattr(mcp_res, "structured_content", None)
@@ -3444,18 +3451,8 @@ def test_16596_review_prune_and_connections_visibility_gating(
             mcp_dumped = json.dumps(sc, default=str)
             for hidden_id in (r_op, r_dir, m_restricted):
                 assert hidden_id not in mcp_dumped
-            mcp_contested = [
-                e for e in sc.get("prune", []) if e.get("issue") == "contested"
-            ]
-            mcp_endpoints = {
-                e["detail"]["contested_endpoint"] for e in mcp_contested
-            }
-            assert c_hidden_only not in mcp_endpoints
-            assert c_hidden_dir not in mcp_endpoints
-            assert c_mixed in mcp_endpoints
-            for e in mcp_contested:
-                if e["detail"]["contested_endpoint"] == c_mixed:
-                    assert "variance" not in e["detail"]
+            assert "Classified novamesh compaction erratum" not in mcp_dumped
+            assert "variance" not in mcp_dumped
         finally:
             _transport_mode.reset(t_tok)
             _current_org_id.reset(o_tok)
@@ -4107,7 +4104,7 @@ def test_16596_review_paginated_query_list_knowledge_and_read_doors_visibility(
                 assert page2["total"] == 3
                 assert page2["hasMore"] is False
 
-                lk_claims = sdk.list_knowledge(kind="claim", point_kind="statement", limit=2)
+                lk_claims = sdk._list_knowledge(kind="claim", point_kind="statement", limit=2)
                 assert [r["id"] for r in lk_claims["results"]] == [p_vis_3, p_vis_2]
                 assert lk_claims["total"] == 3
                 assert lk_claims["hasMore"] is True
@@ -4128,7 +4125,7 @@ def test_16596_review_paginated_query_list_knowledge_and_read_doors_visibility(
                 _assert_no_ep_accumulator_keys(q_rows)
 
                 # ── _list_sources & list_knowledge(kind="source") ──
-                srcs = sdk.list_knowledge(kind="source")
+                srcs = sdk._list_knowledge(kind="source")
                 by_url = {s["url"]: s for s in srcs}
                 assert set(by_url) == {u_vis_mixed, u_vis_only_hid}
                 assert u_hid not in by_url
@@ -4138,16 +4135,16 @@ def test_16596_review_paginated_query_list_knowledge_and_read_doors_visibility(
                 assert by_url[u_vis_only_hid]["points"] == 0
 
                 # ── list_knowledge(kind="source_reliability") ──
-                hid_rel = sdk.list_knowledge(kind="source_reliability", url=u_hid)
+                hid_rel = sdk._list_knowledge(kind="source_reliability", url=u_hid)
                 assert hid_rel["reliability"] is None
                 assert hid_rel["cache"] == "miss"
-                vis_rel = sdk.list_knowledge(kind="source_reliability", url=u_vis_mixed)
+                vis_rel = sdk._list_knowledge(kind="source_reliability", url=u_vis_mixed)
                 assert vis_rel["reliability"] is not None
 
                 # ── _diary_read & list_knowledge(kind="diary") ──
                 # 2 newer hidden diary entries sort ahead of visible ones, yet limit=2
                 # returns BOTH visible entries!
-                diary = sdk.list_knowledge(
+                diary = sdk._list_knowledge(
                     kind="diary", agent="agent-vis-test", wing="ops", limit=2,
                 )
                 assert [d["id"] for d in diary] == [d_vis_2, d_vis_1]
@@ -4155,18 +4152,18 @@ def test_16596_review_paginated_query_list_knowledge_and_read_doors_visibility(
                 _assert_no_ep_accumulator_keys(diary)
 
                 # ── list_knowledge(kind="batch") ──
-                batches = sdk.list_knowledge(kind="batch")
+                batches = sdk._list_knowledge(kind="batch")
                 batch_ids = {b["batch_id"] for b in batches}
                 assert "batch_mixed" in batch_ids
                 assert "batch_hidden_only" not in batch_ids
-                mixed_b = sdk.list_knowledge(kind="batch", id="batch_mixed")
+                mixed_b = sdk._list_knowledge(kind="batch", id="batch_mixed")
                 assert [p["id"] for p in mixed_b["points"]] == [p_vis_1]
                 assert mixed_b["counts"]["points"] == 1
 
                 # ── list_knowledge(kind="topic") ──
-                hid_topic = sdk.list_knowledge(kind="topic", entity_id=p_hid_1)
+                hid_topic = sdk._list_knowledge(kind="topic", entity_id=p_hid_1)
                 assert "error" in hid_topic
-                vis_topic = sdk.list_knowledge(kind="topic", entity_id=p_vis_1)
+                vis_topic = sdk._list_knowledge(kind="topic", entity_id=p_vis_1)
                 assert vis_topic["id"] == p_vis_1
                 assert len(vis_topic["neighbors"]) == 1
 
@@ -4205,8 +4202,8 @@ def test_16596_review_paginated_query_list_knowledge_and_read_doors_visibility(
                 assert sdk._query(kind="statement") == []
                 assert sdk._list_sources() == []
                 assert sdk._diary_read("agent-vis-test", last_n=10) == []
-                assert sdk.list_knowledge(kind="batch") == []
-                assert sdk.list_knowledge(kind="batch", id="batch_mixed")["counts"] == {
+                assert sdk._list_knowledge(kind="batch") == []
+                assert sdk._list_knowledge(kind="batch", id="batch_mixed")["counts"] == {
                     "points": 0, "direct_edges": 0,
                 }
                 assert sdk.graph_overview(section="taxonomy")["Point"] == 0
@@ -4855,7 +4852,7 @@ def test_16596_review_7819223979_op_mixed_rest_navigation_and_query_parity(
             assert op_mixed_obj not in search_pt_ids
             assert p_hid not in search_pt_ids
 
-            topic_mixed = sdk.list_knowledge(kind="topic", entity_id=op_mixed)
+            topic_mixed = sdk._list_knowledge(kind="topic", entity_id=op_mixed)
             assert "error" in topic_mixed
     finally:
         set_ep_visibility_resolver(prev_resolver)
@@ -5826,13 +5823,13 @@ def test_16596_review_7821502688_source_reliability_provenance_and_read_doors(
                 assert sub_hid not in json.dumps(prov_hid)
                 assert org_hid not in json.dumps(prov_hid)
 
-                cc_hid_no_prov = sdk.check_confidence(
+                cc_hid_no_prov = sdk._check_confidence(
                     claim_id=c_hidden, include_provenance=False,
                 )
                 assert "error" in cc_hid_no_prov
                 assert "mean" not in cc_hid_no_prov
 
-                cc_hid_with_prov = sdk.check_confidence(
+                cc_hid_with_prov = sdk._check_confidence(
                     claim_id=c_hidden, include_provenance=True,
                 )
                 assert "error" in cc_hid_with_prov["confidence"]
@@ -5889,7 +5886,7 @@ def test_16596_review_7821502688_source_reliability_provenance_and_read_doors(
                 )
 
                 # _calibrate_summary (check_confidence default / calibrate=True)
-                cal_scoped = sdk.check_confidence(calibrate=True)
+                cal_scoped = sdk._check_confidence(calibrate=True)
                 cal_ids = {row["id"] for row in cal_scoped}
                 assert c_vis_hid_author in cal_ids
                 assert c_vis_vis_author in cal_ids
@@ -5926,19 +5923,19 @@ def test_16596_review_7821502688_source_reliability_provenance_and_read_doors(
             )
             vis_tl_scope = frozenset({topic_vis, dec_vis_ev, c_vis_vis_author})
             with ep_visibility_scope(vis_tl_scope):
-                tl_vis = sdk.check_confidence(topic=topic_vis)
+                tl_vis = sdk._check_confidence(topic=topic_vis)
                 assert len(tl_vis) == 1
                 assert tl_vis[0]["decision_id"] == dec_vis_ev
                 assert tl_vis[0]["selected"] == [c_vis_vis_author]
                 assert c_hidden not in json.dumps(tl_vis)
                 assert dec_hid_ev not in json.dumps(tl_vis)
-                assert sdk.check_confidence(topic=topic_hid) == []
+                assert sdk._check_confidence(topic=topic_hid) == []
 
             # Empty visibility scope fails closed across all doors
             with ep_visibility_scope(frozenset()):
                 assert sdk.poll_events(limit=50)["events"] == []
-                assert sdk.check_confidence(calibrate=True) == []
-                assert sdk.check_confidence(topic=topic_vis) == []
+                assert sdk._check_confidence(calibrate=True) == []
+                assert sdk._check_confidence(topic=topic_vis) == []
                 assert sdk.graph_overview(section="structure")["total"] == 0
                 assert sdk._get_source_reliability(u_tiered)["reliability"] is None
         finally:

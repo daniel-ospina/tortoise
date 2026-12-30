@@ -309,7 +309,7 @@ class TestE2E17Dispatch:
                 assert len(urls) == len(set(urls))  # zero url overlap
                 assert _count(g2, "MATCH (s:Source) RETURN count(s)") == 2  # 2N
                 # by_kind / list_sources correct
-                srcs = sdk2.list_knowledge("source")
+                srcs = sdk2._list_knowledge("source")
                 assert {s["url"] for s in srcs} == set(urls)
                 assert all(s["sourceKind"] == "agentSession" for s in srcs)
                 assert _required_sweep_clean(g2) == 0
@@ -399,5 +399,6 @@ class TestE2E17HttpRefusal:
                        "arguments": {"directory": str(Path("/tmp"))}},
         })
         text = "".join(c.get("text", "") for c in body.get("result", {}).get("content", []))
-        assert "-32004" in text or "not available over HTTP" in text, (
-            f"expected excluded error, got: {body}")
+        assert ("-32004" in text or "not available over HTTP" in text
+                or "TOOL REMOVED" in text), (
+            f"expected excluded/removed error, got: {body}")

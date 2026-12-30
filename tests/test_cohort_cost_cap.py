@@ -451,10 +451,10 @@ def test_replay_of_a_captured_session_is_never_capped(capture_env):
 
 
 def test_unresolvable_window_is_served_and_alerted_never_500(
-        capture_env, incidents, caplog):
+        capture_env, incidents):
     """#3981 P0: a PAYING org whose metering window is UNRESOLVABLE gets a
-    NORMAL response — 200, extraction runs — plus an OPERATOR alert. Never a
-    500.
+    NORMAL response — 200, raw turns stored — plus an OPERATOR alert, and the
+    extraction is PAUSED with a disclosure. Never a 500.
 
     This is the exact shape ``checkout.session.completed`` leaves behind: a
     ``subscription_id`` with no period, so ``metering._current_period`` raises
@@ -464,24 +464,21 @@ def test_unresolvable_window_is_served_and_alerted_never_500(
     ruling forbids (the gate was pure calendar arithmetic before #3825 and
     could not raise). RED on the pre-fix tree (500 instead of 200).
 
-    Mutations caught: removing the ``except QuotaCheckError`` absorb in
-    ``enforce_cohort_cost_cap`` (the 500 returns); absorbing WITHOUT alerting
-    (no ``UNENFORCEABLE COHORT COST CAP`` record — the silent, unenforceable
-    cap); and substituting a calendar month (the cohort sum would read as 0,
-    so a capture that SHOULD be under an armed cap at seed-0 spend would still
-    200 — see ``test_over_cap_cohort_capture_refused_402_no_extraction_no_write``
-    for the paired enforcement path, which stays red if the guard is simply
-    deleted).
+    The same unresolvable window is why the EXTRACTION METER cannot be read,
+    so the capture stores its turns and pauses processing
+    (``processing_pause_reason == "meter-unavailable"``) rather than spending
+    against a meter it could not read. That pause sets ``store_only``, which
+    skips the cohort cap — no LLM spend, nothing to cap — so the cap's own
+    absorb is untouched and stays pinned in
+    ``tests/test_metering_period_window.py``. The pause is the disclosure: the
+    receipt carries the warning, and ``EXTRACTION_METER_READ_FAULT``
+    (``served=False``) is the durable operator signal.
 
-    GREEN legitimate form: a subscription org with NULL period columns in an
-    armed cohort with no spend — the unenforceable case, served and alerted.
-
-    TWO kinds are expected on the incident channel, and they are DISTINCT:
-    ``COHORT_CAP_UNENFORCEABLE`` (the cap could not be evaluated — this lane)
-    and ``UNMETERED_INCREMENT`` (the capture's own ledger write dropped for the
-    same unresolvable window). Neither is ``COHORT_COST_CAP`` — an unenforceable
-    cap is not a cap firing, and it is the KIND that says so, not the absence of
-    an incident.
+    Mutations caught: pausing WITHOUT disclosing (no warning on the receipt, no
+    ``EXTRACTION_METER_READ_FAULT`` incident); dropping the raw session instead
+    of storing it; a paused capture that still runs extraction
+    (``extraction_calls`` non-empty); and turning the unresolvable window back
+    into a 500.
     """
     reg = _ha._make_sdk(namespace="registry")._get_registry()
     reg.query(
@@ -489,6 +486,68 @@ def test_unresolvable_window_is_served_and_alerted_never_500(
         "t.current_period_start = null, t.current_period_end = null",
         params={"tid": COHORT_ORG},
     )
+
+    r = capture_env.client.post(
+        "/v1/sessions", json={"conversation": _CONV, "harness": "claude"})
+
+    assert r.status_code == 200, r.text
+    # Served, never 500 — and the unresolvable window that makes the cap
+    # unenforceable is ALSO why the extraction meter cannot be read, so the
+    # capture stores its raw turns and PAUSES extraction, disclosing the pause
+    # (`check_extraction_allowance` → "meter-unavailable") instead of spending
+    # against a meter it could not read.
+    assert capture_env.extraction_calls == [], (
+        "an unreadable meter must pause extraction, not spend unmetered")
+    receipt = r.json()
+    assert receipt["extraction_mode"] == "processing-paused", receipt
+    assert receipt["processing_pause_reason"] == "meter-unavailable", receipt
+    assert receipt["extracted"] == 0, receipt
+    assert any("couldn't check usage" in w and "Nothing is lost" in w
+               for w in receipt["warnings"]), receipt["warnings"]
+    assert _session_count(COHORT_ORG) == 1, "the raw session must still be stored"
+
+    assert oa.join_operator_alerts() == 0, "the dispatch is asynchronous"
+    titles = list(incidents.issues.values())
+    # MEMBERSHIP, not equality: on this path the capture's ledger write ALSO
+    # raises (the same unresolvable window), so the capture_ledger lane files a
+    # second incident. The two KINDS distinguish them now — the assertion that
+    # used to live here ("an unenforceable cap is NOT a cap firing — it must not
+    # raise a cap incident") is now the ABSENCE of COHORT_COST_CAP, not the
+    # absence of any incident.
+    assert not any(f"[DR] {_cc.INCIDENT_KIND}" in t for t in titles), titles
+    # The paused capture never reaches the cohort cap, so the UNENFORCEABLE cap
+    # alert is not what discloses this window any more: the extraction meter's
+    # own read fault does, with served=False (it names the exact dimension the
+    # pause happened on).
+    assert any(f"[DR] {oa.EXTRACTION_METER_READ_FAULT_KIND}" in t
+               for t in titles), (
+        f"the unreadable extraction meter must disclose itself: {titles}")
+    assert any(f"[DR] {oa.UNMETERED_INCREMENT_KIND}" in t for t in titles), (
+        "the capture ledger's dropped increment must file too: "
+        f"{titles}")
+    assert incidents.telegram, "the incidents must push, not only file"
+
+
+def test_unresolvable_window_for_a_paid_org_still_extracts_under_staged_rollout(
+        capture_env, incidents, caplog, monkeypatch):
+    """#3981 P0 for a PAYING org while paid extraction is staged: an
+    unresolvable metering window still serves 200 and runs extraction.
+
+    With the paid cap unset, a Solo org has no armed extraction allowance, so
+    the unreadable meter must not pause processing. The admission gate absorbs
+    the window as UNENFORCEABLE (with its own alert) and the dropped ledger
+    increment files separately — never a 500 and never a COHORT_COST_CAP.
+    """
+    monkeypatch.delenv("TORTOISE_ARM_PAID_EXTRACTION_CAP", raising=False)
+    reg = _ha._make_sdk(namespace="registry")._get_registry()
+    reg.query(
+        "MATCH (t:Team {id: $tid}) SET t.tier = 'solo', "
+        "t.subscription_id = 'sub-3981', "
+        "t.current_period_start = null, t.current_period_end = null",
+        params={"tid": COHORT_ORG},
+    )
+    app.dependency_overrides[get_current_org] = lambda: {
+        **_org(COHORT_ORG), "tier": "solo"}
 
     with caplog.at_level(logging.ERROR, logger="tortoise.cohort_cost"):
         r = capture_env.client.post(
@@ -500,15 +559,8 @@ def test_unresolvable_window_is_served_and_alerted_never_500(
     assert any("UNENFORCEABLE COHORT COST CAP" in rec.getMessage()
                for rec in caplog.records), [
         rec.getMessage() for rec in caplog.records]
-
     assert oa.join_operator_alerts() == 0, "the dispatch is asynchronous"
     titles = list(incidents.issues.values())
-    # MEMBERSHIP, not equality: on this path the capture's ledger write ALSO
-    # raises (the same unresolvable window), so the capture_ledger lane files a
-    # second incident. The two KINDS distinguish them now — the assertion that
-    # used to live here ("an unenforceable cap is NOT a cap firing — it must not
-    # raise a cap incident") is now the ABSENCE of COHORT_COST_CAP, not the
-    # absence of any incident.
     assert not any(f"[DR] {_cc.INCIDENT_KIND}" in t for t in titles), titles
     assert any(f"[DR] {_cc.UNENFORCEABLE_INCIDENT_KIND}" in t for t in titles), (
         f"the unenforceable cap must file its OWN kind: {titles}")

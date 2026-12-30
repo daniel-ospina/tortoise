@@ -154,6 +154,7 @@
       "max_graphs_per_team": 1,
       "max_users_per_team": 1,
       "included_write_ops_per_month": 10000,
+      "included_ingest_tokens_per_month": 0,
       "max_graph_nodes": 8,
       "max_postgres_storage_bytes": null,
       "max_graph_storage_mb": 0,

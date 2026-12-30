@@ -1,23 +1,23 @@
 """The APPROVED public SDK surface — the owner's target, and nothing else (#4282 1.1).
 
-This module declares the **42 approved SDK methods**, transcribed verbatim from
-`docs/product/beta-sdk-surface.md` rows 1-42 (approved 2026-09-21 by `daniel-ospina`;
+This module declares the **37 approved SDK entries (36 methods + the Tortoise constructor)**, transcribed verbatim from
+`docs/product/beta-sdk-surface.md` rows 1-37 (approved 2026-09-21 by `daniel-ospina`;
 approval record in `docs/product/canonical-mcp-tools.md`, PR 4120; amended 2026-12-22
-for #16915 adding SDK-only rows 41-42 `bulk_delete_knowledge` and
+for #16915 adding SDK-only rows 36-37 `bulk_delete_knowledge` and
 `bulk_retract_knowledge`). It is **hand-maintained on purpose**: the approved surface is
 an owner ruling, and a ruling is not derivable from code.
 
 WHAT IS NOT IN HERE, AND WHY THAT IS THE POINT
-    **41** public methods are live on `TortoiseSDK` today and 42 are approved, and every one
-    of the approved METHOD rows now resolves — **41 of 41**, with the row-1 `Tortoise(...)`
-    as the 42nd (it is not a method: it names the `TortoiseSDK` class, which the package now
-    exposes lazily). So the implement set is **EMPTY**, and so is the other direction:
-    **0 of the live methods are off the approved surface**, because #12901's FINAL batch
-    privatised the last 66 in one pass. The set Phase 2 IMPLEMENTS is now **0 methods** —
-    #11609 P3 built all eleven that were missing, so every approved name has an
-    implementation. The two numbers reconcile with the live count and nothing
-    else: 0 off-surface + 41 approved-and-live = 41 live, and 41 method rows + the
-    `Tortoise(...)` entry point = the 42 approved. These
+    **36** public methods are live on `TortoiseSDK` today and 36 method rows + the
+    `Tortoise(...)` row are approved (37 entries), and every one of the approved METHOD rows
+    now resolves — **36 of 36**, with the row-1 `Tortoise(...)` naming the `TortoiseSDK`
+    class (which the package exposes lazily). So the implement set is **EMPTY**, and so is
+    the other direction: **0 of the live methods are off the approved surface**, and Phase 2
+    **IMPLEMENTS 0 approved-but-absent methods** (the
+    retained `#12901` privatisation and `#17543` SDK parity cleanup). The two numbers
+    reconcile with the live count and nothing else: 0 off-surface + 36 approved-and-live =
+    36 live, and 36 method rows + the `Tortoise(...)` entry point = the 37 approved
+    entries. These
     numbers are MEASURED at this merge (`uv run python tools/sdk_surface_declaration.py
     show`), because five landed waves moved them: **#12901 wave 1** retired five off-surface
     methods that no production code called (live 125 -> 120); #11609's **READ/QUERY** family
@@ -70,9 +70,9 @@ THE GATE
     dropped from here) and against the live class in both directions (a public method that
     is not on the approved surface; an approved method that does not exist on the SDK).
     Both gap directions FAIL by design, and TODAY NEITHER IS OPEN: the honest reading of this
-    declaration is "40 approved, 39 live, all 39 approved METHOD rows implemented, and 0
+    declaration is "37 approved entries, 36 live methods, all 36 approved METHOD rows implemented, and 0
     live-but-unapproved" — GREEN, for the first time in the migration, because #12901's final
-    batch removed the last 66 surplus methods. (39 is the live class count; the 40th approved
+    batch removed the last 66 surplus methods. (36 is the live class count; the 37th approved
     entry is the row-1 `Tortoise(...)` constructor, which is not a method.) The two directions
     still FAIL BY DESIGN — the arms that prove it synthesize a gap — so green here means "no
     surplus, nothing missing", never "the gate is off".
@@ -89,40 +89,36 @@ THE GATE
 # exemption directive, so one exemption has one home: `__all__` here names CLASS
 # MEMBERS of `TortoiseSDK` (F822's assumption is the opposite — this module is a
 # DECLARATION, not a namespace, see WHY A MODULE AND NOT THE PACKAGE `__all__` above), and
-# its order IS the owner's document order (`docs/product/beta-sdk-surface.md` rows 1-40), so
+# its order IS the owner's document order (`docs/product/beta-sdk-surface.md` rows 1-37), so
 # sorting it (RUF022) would rewrite the transcription the gate compares against.
 # The set is reconciled by `tools/sdk_surface_declaration.py`, never by `import *`.
 
-#: The approved SDK surface — `docs/product/beta-sdk-surface.md` rows 1-42, in that order.
-#: 42 names. The gate refuses any disagreement with that document, in either direction.
+#: The approved SDK surface — `docs/product/beta-sdk-surface.md` rows 1-37, in that order.
+#: 37 names. The gate refuses any disagreement with that document, in either direction.
 __all__ = (
     "Tortoise",
     "close",
     "search_knowledge",
-    "list_knowledge",
-    "check_confidence",
     "get_entity",
     "get_historical_knowledge",
     "explore_connections",
     "graph_overview",
-    "review_link_candidates",
+    "rank_options",
+    "find_knowledge_gaps",
+    "belief_timeline",
     "poll_events",
     "create_entity",
     "write_knowledge_batch",
     "register_source",
-    "index_sources_from_directory",
     "ingest_knowledge",
-    "mine_knowledge_from_directory",
     "manage_source_trust",
     "link_entities",
-    "write_question",
-    "record_decision",
+    "manage_choices",
+    "adjust_relevance",
     "update_knowledge",
     "supersede_knowledge",
     "delete_knowledge",
-    "adjust_relationship",
-    "refresh_confidence",
-    "approve_merge",
+    "check_connection",
     "get_organisation_account",
     "create_memory_graph",
     "update_memory_graph",
@@ -135,7 +131,6 @@ __all__ = (
     "add_member",
     "list_members",
     "remove_member",
-    "check_connection",
     "bulk_delete_knowledge",
     "bulk_retract_knowledge",
 )

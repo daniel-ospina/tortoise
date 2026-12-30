@@ -1728,7 +1728,7 @@ def test_the_money_arm_of_the_402_never_prints_a_false_zero(client,
     from tortoise import metering
 
     monkeypatch.setattr(metering, "get_capture_usage",
-                        lambda org_id: {"measured": True,
+                        lambda org_id, **kw: {"measured": True,
                                         "capture_tokens_total": 0})
 
     async def _allowance(tokens):
@@ -1764,7 +1764,7 @@ def test_the_money_arm_of_the_402_never_prints_a_false_zero(client,
 
     # ── the arm's high end still states the real money.
     monkeypatch.setattr(metering, "get_capture_usage",
-                        lambda org_id: {"measured": True,
+                        lambda org_id, **kw: {"measured": True,
                                         "capture_tokens_total": 2_900_000})
     monkeypatch.setattr(ha, "_carry_allowances_off_loop",
                         asyncio.run(_allowance(3_000_000)))
@@ -1824,7 +1824,7 @@ def test_an_unmeasured_usage_read_is_reported_not_read_as_zero(client,
     from tortoise import metering
 
     monkeypatch.setattr(metering, "get_capture_usage",
-                        lambda org_id: {"measured": False, "capture_tokens_total": 0,
+                        lambda org_id, **kw: {"measured": False, "capture_tokens_total": 0,
                                         "unmeasured_reason": "read_error"})
     r = client.post("/v1/batches", json={"items": [{"ref": "/d/a.md"}]})
     assert r.status_code == 201, r.text
@@ -2699,3 +2699,50 @@ def test_the_list_route_complete_agrees_with_the_counts_it_reports(client, store
     assert row["counts"]["pending"] == 1
     assert row["complete"] is False, (
         "the LIST surface said the batch was complete beside counts.pending=1")
+
+
+@pytest.mark.parametrize(("monthly", "expected"), [(False, 402), (True, 503)])
+def test_batch_drop_condition_degrades_only_when_price_cannot_change(
+        client, monkeypatch, monthly, expected):
+    from tortoise import metering
+
+    async def carry(*args, **kwargs):
+        return {"max_extraction_tokens": 500_000, "_extraction_is_monthly": monthly}
+
+    def usage(oid, *, lifetime, check_drops):
+        assert lifetime is not monthly and check_drops
+        return {"measured": False, "unmeasured_reason": "unmetered_increment",
+                "capture_tokens_total": 0}
+
+    monkeypatch.setattr(ha, "_carry_allowances_off_loop", carry)
+    monkeypatch.setattr(metering, "get_capture_usage", usage)
+    items = [{"ref": f"/docs/{n}.md"} for n in range(100)]
+    response = client.post("/v1/batches", json={"items": items})
+    assert response.status_code == expected, response.text
+    if monthly:
+        detail = response.json()["detail"]
+        assert detail["error_code"] == "BATCH_ESTIMATE_UNAVAILABLE"
+        assert "billing window resets" in detail["message"]
+    else:
+        assert response.json()["detail"]["estimate"]["usage_measured"] is False
+
+
+@pytest.mark.parametrize("monthly", [False, True])
+def test_batch_uses_armed_window_and_only_prices_paid_overage(client, monkeypatch, monthly):
+    from tortoise import metering
+
+    async def carry(*args, **kwargs):
+        return {"max_extraction_tokens": 500_000, "_extraction_is_monthly": monthly}
+
+    def usage(oid, *, lifetime, check_drops):
+        assert lifetime is not monthly and check_drops
+        return {"measured": True, "capture_tokens_total": 500_000}
+
+    monkeypatch.setattr(ha, "_carry_allowances_off_loop", carry)
+    monkeypatch.setattr(metering, "get_capture_usage", usage)
+    items = [{"ref": f"/docs/{n}.md"} for n in range(100)]
+    response = client.post("/v1/batches", json={"items": items})
+    assert response.status_code == 402, response.text
+    detail = response.json()["detail"]
+    assert (detail["estimate"]["overage_usd"] > 0) is monthly
+    assert ("$" in detail["message"]) is monthly

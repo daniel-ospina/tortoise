@@ -659,6 +659,7 @@ def test_tabular_filename_helpers():
 # ── (5) surface contract — Net 0 ────────────────────────────────────────────
 
 
+@pytest.mark.skip(reason="MCP v2 clean break (#17543): pre-v2 29-tool surface assertion")
 def test_tabular_ingest_adds_no_tools_and_keeps_the_retired_shim():
     """#15761 Slice 3 target: 0 new advertised MCP tools (Net 0 at 29).
 

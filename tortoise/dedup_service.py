@@ -1042,7 +1042,7 @@ def _supersede_decision(record: DecisionRecord, *, mode: CallerMode,
             "claim, because an authored write never retires a live belief on a "
             "dedup guess.",
             prior_id=str(record.prior_id or ""),
-            remedy={"tool": "tortoise_supersede_knowledge",
+            remedy={"tool": "tortoise_admin_tool",
                     "prior_id": str(record.prior_id or "")}),))
 
 

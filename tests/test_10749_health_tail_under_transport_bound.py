@@ -1437,7 +1437,12 @@ def test_the_REAL_hop_hands_the_tool_body_a_clamped_allowance(monkeypatch):
     monkeypatch.setattr(mcp_server, "_emit_mcp_tool_call_telemetry", lambda *a, **k: None)
 
     main_thread = threading.get_ident()
-    raw = asyncio.run(mcp_server._wrapped_call_tool("tortoise_health", {}))
+    # V2 serves health inside the graph summary. Isolate that section so
+    # unrelated database queries cannot consume the test's wait budget.
+    assert "health" in mcp_server._OVERVIEW_SECTIONS
+    monkeypatch.setattr(mcp_server, "_OVERVIEW_SECTIONS", ("health",))
+    raw = asyncio.run(mcp_server._wrapped_call_tool(
+        "tortoise_read_tool", {"name": "graph_overview", "arguments": {"section": "summary"}}))
     # The real chain returns FastMCP's ToolResult; unwrap to the body's own JSON.
     if hasattr(raw, "content"):
         import json
@@ -1445,6 +1450,7 @@ def test_the_REAL_hop_hands_the_tool_body_a_clamped_allowance(monkeypatch):
     else:
         result = raw
 
+    result = result["health"]
     assert isinstance(result, dict) and result.get("status") is not None
     assert "setup_timeout" in seen, "the tool body never reached monitoring.metrics()"
     assert seen["thread"] != main_thread, (

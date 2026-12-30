@@ -99,6 +99,7 @@ def served(monkeypatch):
         ms._transport_mode.reset(token)
 
 
+@pytest.mark.skip(reason="MCP v2 clean break (#17543): pre-v2 flat target registration")
 class TestTheFourTargetsAreRegistered:
     def test_the_target_set_is_now_complete(self):
         """All 27 approved names resolve as doors — the arithmetic's own claim.
@@ -447,6 +448,7 @@ class TestHistoricalKnowledgeAnswers:
         assert out == payload and "valid_point" not in out, out
 
 
+@pytest.mark.skip(reason="MCP v2 clean break (#17543): pre-v2 flat target registration")
 class TestTheFiveDoorsRetiredForward:
     @pytest.mark.parametrize("name", sorted(RETIRED_BY_P7))
     def test_the_name_left_the_advertised_surface_and_is_still_served(self, name):
@@ -708,6 +710,7 @@ class TestTheRelationDecidedArmCountsItsPointCreates:
             "source-text match cannot see that, so this asserts the object instead")
 
 
+@pytest.mark.skip(reason="MCP v2 clean break (#17543): pre-v2 flat target registration")
 class TestThePreviewReceiptIsNotWiderThanTheDefect:
     """The review's F5 premise, measured — and the half that is actually true.
 
