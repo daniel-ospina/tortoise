@@ -162,6 +162,7 @@ def reading_event_lock_for(event_id: str) -> threading.RLock:
 #: re-spelling ``'draft'`` at the call site (#2598) — the same "one literal, no
 #: per-surface re-declaration" rule ``TERMINAL_EXCLUDED_STATUSES`` above is under.
 DRAFT_STATUS = "draft"
+ARCHIVED_STATUS = "archived"
 
 #: The non-terminal members of the Point vocabulary — a Point in one of these
 #: is CURRENT (draft is not-yet-published, not dead).
@@ -171,7 +172,7 @@ CURRENT_POINT_STATUS_VALUES = frozenset({DRAFT_STATUS, "live"})
 #: writer's: `#11824` S0 narrowed the write vocabulary to four words and nothing
 #: is backfilled, so a reader must still hide these (design §8).
 TERMINAL_STATUS_VALUES = frozenset(
-    {"retracted", "superseded", "outdated", "archived"})
+    {"retracted", "superseded", "outdated", ARCHIVED_STATUS})
 
 #: ``deprecated`` is here because it must be HIDDEN, not because it is
 #: unwritable: `#11824` S0 made it a WRITE word too (``lifecycle_vocabulary``),

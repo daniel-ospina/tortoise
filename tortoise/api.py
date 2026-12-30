@@ -862,8 +862,11 @@ def _refuse_non_str_keys(fields, channel: str) -> None:
                         f"`myCustomProp` called a RECORD-SHAPED journal payload), "
                         f"misnaming the problem (#11948). Pass plain `str` keys.")
                 _walk(value)
-        elif isinstance(node, (list, tuple)):
-            for item in node:
+        elif isinstance(node, list):
+            for item in list.__iter__(node):
+                _walk(item)
+        elif isinstance(node, tuple):
+            for item in tuple.__iter__(node):
                 _walk(item)
 
     _walk(fields)

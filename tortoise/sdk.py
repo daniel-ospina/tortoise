@@ -155,7 +155,7 @@ from .live import (
 )
 from .live import fill_event_fold_defaults, keys_rendering_as, lifecycle_props_by_rendering, reading_event_lock_for  # #9649 review 13: shape-independent presence
 from .live import normalized_rendered_view, refuse_ambiguous_rendered_keys  # #16297 review 3: duplicate-rendered-key refusal
-from .live import TERMINAL_EXCLUDED_STATUSES  # EP terminal vocabulary (shared)
+from .live import ARCHIVED_STATUS, TERMINAL_EXCLUDED_STATUSES  # EP terminal vocabulary (shared)
 from .live import ending_axes  # #13450: the ONE currency rule — both axes, named
 from .live import _live_only  # #6597 dream coverage closure mirrors EP liveness
 from .live import decay_clause, _terminal_excluded  # #2490 vacuity decay + terminal predicate
@@ -23894,7 +23894,7 @@ class TortoiseSDK:
 
         Used only when Postgres is unarmed AND unprojected journal writes exist
         (#16404). The fold delegates to the ONE deterministic kernel
-        (:func:`tortoise.journal_fold.fold_events`) so this truth snapshot and
+        (:func:`tortoise.journal_fold.fold_events`) so this snapshot and
         the graph projection cannot drift.
 
         Inside :meth:`_truth_snapshot_scope` one fold is shared by every reader
@@ -39313,7 +39313,7 @@ class TortoiseSDK:
         _target_guard = self._assert_lifecycle_guard(
             new_id, method="supersession", role="target",
             refuse_terminal=not _revive_target)
-        if _revive_target and (_target_guard or {}).get("status") != "superseded":
+        if _revive_target and (_target_guard or {}).get("status") != _SUPERSEDED_STATUS:
             raise ValueError(
                 "supersede_point: revival target must be a superseded point")
         # #2351 (epic #2349 E-derived): the ASSERTED-vs-DERIVED override guard.
@@ -52651,13 +52651,9 @@ class TortoiseSDK:
         if entity_items:
             from tortoise.alias_policy import union_entity_aliases
 
-            _entity_terminal_statuses = frozenset({
-                "superseded",
-                "deprecated",
-                "archived",
-                "retracted",
-                "outdated",
-            })
+            # Fetch closed identities too. The position check follows alias
+            # resolution, so excluding a closed claimant here could mint a duplicate.
+            ended_statuses = sorted(TERMINAL_EXCLUDED_STATUSES)
             _entity_survivor_terminal_statuses = frozenset({
                 "superseded",
                 "deprecated",
@@ -52671,17 +52667,13 @@ class TortoiseSDK:
                 raw_is_closed: Any = None,
                 raw_pipeline_slot: Any = None,
             ) -> bool:
-                if raw_outd is not None and raw_outd is not False:
-                    return True
-                if raw_is_closed is not None and raw_is_closed is not False:
-                    return True
-                if raw_pipeline_slot == "terminal":
-                    return True
-                if not isinstance(raw_st, str):
-                    return False
-                st_norm = raw_st.strip().lower()
-                st_norm = _LIFECYCLE_STATUS_SYNONYMS.get(st_norm, st_norm)
-                return st_norm in _entity_terminal_statuses
+                word = raw_st.strip().lower() if isinstance(raw_st, str) else None
+                return is_terminal_status(
+                    _LIFECYCLE_STATUS_SYNONYMS.get(word, word),
+                    raw_outd is not None and raw_outd is not False,
+                    is_closed=raw_is_closed is not None and raw_is_closed is not False,
+                    stage_slot=raw_pipeline_slot,
+                )
 
             def _is_survivor_terminal(
                 raw_st: Any,
@@ -52699,7 +52691,7 @@ class TortoiseSDK:
                 # can prevent indexing a spelling for the rest of replay.
                 return (
                     raw_outd is not None and raw_outd is not False
-                ) or raw_st in _entity_terminal_statuses
+                ) or _is_terminal_point_word(raw_st)
 
             parsed_entities: list[dict[str, Any]] = []
             spellings_by_label: dict[str, set[str]] = {}
@@ -52861,11 +52853,12 @@ class TortoiseSDK:
                         "       OR n.canonical_name IN $spellings "
                         "       OR n.canonical_name IN $legacy "
                         "       OR (typeof(n.aliases) = 'List' AND any(a IN n.aliases WHERE a IN $folded))) "
-                        "  AND (n.status IS NULL OR (n.status <> 'archived' AND n.status <> 'deprecated' AND n.status <> 'outdated' AND n.status <> 'retracted' AND n.status <> 'superseded')) "
+                        "  AND (n.status IS NULL OR NOT (n.status IN $ended)) "
                         "  AND coalesce(n.outdated, false) = false "
                         "RETURN ID(n), n.id, n.name, n.canonical_name, n.aliases, n.resolved_from, "
                         "n.aliasSources, n.isClosed, n.pipelineSlot",
-                        params={"spellings": sp_list, "folded": fd_list, "legacy": lg_list},
+                        params={"spellings": sp_list, "folded": fd_list, "legacy": lg_list,
+                                "ended": ended_statuses},
                     ).result_set
                 else:
                     raw_ent_rows = proj.g.ro_query(
@@ -52874,11 +52867,12 @@ class TortoiseSDK:
                         "       OR n.canonical_name IN $spellings "
                         "       OR n.canonical_name IN $legacy "
                         "       OR (typeof(n.aliases) = 'List' AND any(a IN n.aliases WHERE a IN $folded))) "
-                        "  AND (n.status IS NULL OR (n.status <> 'archived' AND n.status <> 'deprecated' AND n.status <> 'outdated' AND n.status <> 'retracted' AND n.status <> 'superseded')) "
+                        "  AND (n.status IS NULL OR NOT (n.status IN $ended)) "
                         "  AND coalesce(n.outdated, false) = false "
                         "RETURN ID(n), n.id, n.name, n.canonical_name, n.aliases, n.resolved_from, "
                         "n.aliasSources, n.isClosed, n.pipelineSlot",
-                        params={"spellings": sp_list, "folded": fd_list, "legacy": lg_list},
+                        params={"spellings": sp_list, "folded": fd_list, "legacy": lg_list,
+                                "ended": ended_statuses},
                     ).result_set
 
                 if _scope_vis is not None:
@@ -83471,7 +83465,7 @@ class TortoiseSDK:
 
         _archive_via_delete = (
             _delete_action
-            and props.get("status") == "archived"
+            and props.get("status") == ARCHIVED_STATUS
             and set(props) <= {"status", "goalState"}
         )
         require_action("can_delete" if _archive_via_delete else "can_write")

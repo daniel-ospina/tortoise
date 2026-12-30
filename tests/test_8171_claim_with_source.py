@@ -985,9 +985,12 @@ def test_an_originating_session_resolves_to_the_WEAK_weight(tmp_path):
         session_support_pc,
     )
 
-    assert pytest.approx(pc_base("T4")) == AUTHOR_ASSERTION_WEAK_PC, (
-        "the weak rung is pinned to T4's pseudo-count, never re-invented")
-    assert session_support_pc(carries_attached_source=False) == pytest.approx(0.1)
+    # #16545 / #16525 (ONTOLOGY v3.47 §5 P1): universal 50% unsourced default —
+    # AUTHOR_ASSERTION_WEAK_PC is 0.0 (no unsourced 52.4% bump), while real
+    # tiered T4 sources retain pc_base("T4") == 0.1.
+    assert AUTHOR_ASSERTION_WEAK_PC == 0.0
+    assert pytest.approx(pc_base("T4")) == 0.1
+    assert session_support_pc(carries_attached_source=False) == 0.0
     assert session_support_pc(carries_attached_source=True) == 0.0
 
     sdk = _sdk(tmp_path)
@@ -995,12 +998,9 @@ def test_an_originating_session_resolves_to_the_WEAK_weight(tmp_path):
         "statement", "an assertion the agent itself originates",
         extractedFrom="session:8171-weight")
     pt = _ep(sdk, originating["id"])
-    assert pt["ep_alpha"] == pytest.approx(1.1), (
-        f"an originating session must resolve WEAK (alpha 1.1), got {pt!r}")
-    assert pt["ep_beta"] == pytest.approx(1.0)
-    assert pt["baseline_source"] == "inherited-from-source"
-    mean = pt["ep_alpha"] / (pt["ep_alpha"] + pt["ep_beta"])
-    assert mean == pytest.approx(1.1 / 2.1)  # 0.5238 — above ignorance
+    assert pt.get("ep_alpha") is None, (
+        f"under v3.47 P1 an originating session without an external tiered "
+        f"source leaves the prior neutral (unset ep_alpha), got {pt!r}")
 
     # CONTROL: a neutral source is recorded and contributes nothing.
     neutral = sdk._create_point(

@@ -1780,7 +1780,7 @@ def test_volunteer_turn_hook_codex_contract(env, tmp_path):
     """Codex/Claude UserPromptSubmit stdin JSON → hookSpecificOutput with
     additionalContext carrying the reflex block."""
     stdin = json.dumps(
-        {"prompt": "How is CI deploy triggered?", "hook_event_name": "UserPromptSubmit"}
+        {"prompt": "How is the CI pipeline deploy triggered?", "hook_event_name": "UserPromptSubmit"}
     )
     r = _hook_run(env, "codex", stdin, tmp_path)
     assert r.returncode == 0, r.stderr
@@ -1814,7 +1814,7 @@ def test_volunteer_turn_hook_cline_contract(env, tmp_path):
     """
     stdin = json.dumps({
         "userPromptSubmit": {
-            "prompt": "How is CI deploy triggered?",
+            "prompt": "How is the CI pipeline deploy triggered?",
             "attachments": [],
         }
     })

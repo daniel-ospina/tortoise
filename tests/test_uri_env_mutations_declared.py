@@ -189,6 +189,12 @@ DELIBERATE_URI_MUTATIONS: dict[str, list[str]] = {
         r'monkeypatch\.delenv\(\s*"TORTOISE_DB_URI"',
     ],
 
+    # DELIBERATE_EMBEDDED_LANE: seed the same temporary gate_hooks.db
+    # that the continuity subprocess opens with TORTOISE_DB_URI cleared.
+    "test_injection_ax_gate.py": [
+        r'monkeypatch\.delenv\(\s*"TORTOISE_DB_URI", raising=False\)$',
+    ],
+
     # #17654: cold_sdk needs the DELIBERATE_EMBEDDED_LANE for real BM25
     # over an isolated store. An ambient Docker URI redirects that store.
     "test_17654_record_lexical_cold_search.py": [

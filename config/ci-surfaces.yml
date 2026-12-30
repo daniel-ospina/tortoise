@@ -1335,6 +1335,8 @@ slow_shards: 6
 
 surfaces:
   api:
+  # A change to tests/_child_imports.py selects only api.
+  - test_8066_served_skill_relay_ratchet.py
   # #16917: item 4 correlation pins — the delivery envelope is built in
   # `tortoise/webhook_delivery.py` (`core`), and the hosted session commit
   # binds its operation correlation in `tortoise/hosted_api.py` (an EXACT `api`
@@ -4381,6 +4383,11 @@ surfaces:
   # Fast (3.7 s, hermetic — `tmp_path` only, no graph, no network).
   - test_public_repo_hygiene.py
   core:
+  - test_17485_rehydration_headroom.py
+  - test_17654_record_lexical_cold_search.py
+  - test_17664_cold_exact_relevance.py
+  - test_17671_scoped_cold_alias_filter.py
+  - test_17844_mcp_get.py
   # #9879: atomic point write — embedded/SDK concurrency, the overlapping
   # abandoned-retry reproducer, and the record-lane advisory-lock double
   # (+ a live Postgres leg when TEST_RECORD_DB_URI is set).
@@ -4571,6 +4578,7 @@ surfaces:
   - test_epistemic_properties.py
   - test_event_hit_props_pk_and_pg_dense_corroboration.py
   - test_event_parity_and_measurement_ep_isolation.py
+  - test_extractor_pair.py
   - test_fix_python_runpath.py
   - test_grok_plugin_bundle.py
   - test_journal_fold.py
@@ -4840,6 +4848,9 @@ surfaces:
   # scorer staying artifact-only.
   - test_14691_noise_evidence.py
   - test_public_repo_hygiene.py
+  - test_reconciliation_actions.py
+  - test_reconciliation_feedback.py
+  - test_reconciliation_inbox.py
   # #14907 (new file, this PR): the `record` verb's on/off surface —
   # `tortoise record on|off --harness <h>` (`tortoise/__main__.py`'s `_cmd_record`)
   # and the installer seams it calls in `tortoise/capture_install.py`. Every test
