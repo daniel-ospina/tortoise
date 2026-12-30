@@ -428,7 +428,6 @@ _NOT_A_LANE_OPENER = frozenset({
     "mine_corpus_with_sdk", "_retire_probe_sdk_locked", "_sdk_matches_env",
     "_sdk_usable", "_sdk_backend_is_embedded", "sdk_reflex",
     "_probe_sdk_key", "_probe_sdk_reset",
-    "_scope_id_from_sdk", "_sdk_write_match_gids",
     # #15964 (`182904bd48b4`): reads a tenant id OFF a handle the caller
     # already holds (`getattr(sdk, "_record_tenant", None)`); it opens nothing
     # and returns no SDK, so it is the by-name-match class rather than an
@@ -462,9 +461,6 @@ _NOT_A_LANE_OPENER = frozenset({
 #: its name is in no vocabulary `_handle_state` answers `None` for the call and
 #: the write through the returned handle is skipped (#10046 review round 5 P2).
 _NOT_A_LANE_OPENER_METHODS = frozenset({
-    # Scope check only. The accessor passes through an injected, scope-checked
-    # handle or delegates to the caller's factory with both tenant coordinates.
-    "ConnectorSyncWorker._assert_sdk_scope", "ConnectorSyncWorker._sdk_for",
     # `_ha._make_sdk(namespace="registry")` — the registry lane, not an org graph.
     "OrgResolutionMiddleware._get_registry_sdk",
     # #16388 (main): resolves a raw kind string against the kind cache and
