@@ -208,6 +208,9 @@ def test_a_record_seam_that_cannot_be_imported_is_reported_not_raised_after_the_
     # monkeypatch restores both.
     monkeypatch.delattr(tortoise, "record_writer", raising=False)
     monkeypatch.setitem(sys.modules, "tortoise.record_writer", None)
+    # A cold analytic_base import also needs record_writer. Simulate that
+    # dependency being unavailable even when another test has cached it.
+    monkeypatch.setitem(sys.modules, "tortoise.connectors.analytic_base", None)
 
     result = live_write.write({"type": "PointAdded"}, log=log,
                               projection=projection)
@@ -223,6 +226,7 @@ def test_a_record_seam_that_cannot_be_imported_is_reported_not_raised_after_the_
     assert result.armed is None
     assert order == ["append", "fold"]     # ⛔ the fold is NOT skipped
     assert len(projection.applied) == 1
+    assert projection.applied == log.appended
 
 
 def test_an_unarmed_record_is_not_an_unprojected_disagreement():

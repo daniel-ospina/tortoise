@@ -329,11 +329,12 @@ def test_recapture_journals_the_stored_status_not_a_literal_draft(tmp_path):
         pid = f"{SESSION_ID}_t0"
         proj.g.query("MATCH (t:Point {id:$id}) SET t.status='live'",
                      params={"id": pid})
-        sdk._capture_session(CONV, session_id=SESSION_ID)  # re-capture
+        updated = [{**CONV[0], "content": "Edited opening turn"}, *CONV[1:]]
+        sdk._capture_session(updated, session_id=SESSION_ID)
 
         turns = [e for e in EventLog(log_path).read_all()
                  if (e.get("point") or {}).get("id") == pid]
-        assert turns, "the re-capture must journal the turn"
+        assert len(turns) == 2, "the re-capture must journal the turn again"
         assert turns[-1]["point"]["status"] == "live", (
             "the journal must carry the STORED status; a literal 'draft' "
             "regresses the promoted turn on replay")
@@ -391,7 +392,8 @@ def test_recapture_shorter_does_not_resurrect_turns_on_rebuild(tmp_path):
 
         # GROW BACK: the journaled delete must not suppress a turn a LATER
         # capture re-writes under the same deterministic id.
-        sdk._capture_session(CONV, session_id=SESSION_ID)  # 3 turns again
+        grown = [*CONV[:-1], {**CONV[-1], "content": "New final turn"}]
+        sdk._capture_session(grown, session_id=SESSION_ID)  # 3 turns again
         assert _turn_ids(proj) == [f"{SESSION_ID}_t{i}" for i in range(3)]
         proj.rebuild(EventLog(log_path), confirm_destructive=True)
         assert _turn_ids(proj) == [f"{SESSION_ID}_t{i}" for i in range(3)], (
