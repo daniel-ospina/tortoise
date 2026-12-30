@@ -19,7 +19,7 @@ version: 1
 upstream:
   repo: daniel-ospina/tortoise-skills-and-integrations
   branch: main
-  commit: 6dd4ef0364fdd098cd48f124e89d32207851175f
+  commit: 0d9e04fe3c065ecf82d8ed00de061596f5c82576
 skills:
   how-to-use-tortoise:
     upstream_path: skills/how-to-use-tortoise/SKILL.md
@@ -29,8 +29,8 @@ skills:
   tortoise-decide:
     upstream_path: skills/tortoise-decide/SKILL.md
     served_path: website/apps/dashboard/public/skills/tortoise-decide/SKILL.md
-    sha256: 5dd442e88fce1ba4c31ea9a57604ef12451720a51720dd8eb4387ec6dd6d0d88
-    bytes: 25510
+    sha256: c49618ff2b4c871c15b229ed23147091650d7420eca1da78ba4d2d26e7d22205
+    bytes: 25511
 # Upstream skills/ directories that are deliberately NOT served here.
 # The upstream arm requires set equality against these, so an
 # upstream addition must be pinned or recorded here.

@@ -247,6 +247,7 @@ creates the `:Event`, the `:Object` and the `:Point` alike.
    options without mutating committed beliefs.
 8. **Sanity-check structure** — `tortoise_read_tool(name="graph_overview", arguments={"section": "structure_check"})`
    before presenting (confirms no orphan operators and well-formed edges).
+
 ### Closing checklist
 
 - **Closeable Decision:** When the user chooses, link each winner via
