@@ -1079,6 +1079,35 @@ def test_deferred_retry_never_rewinds_the_persisted_cursor(
     assert any(e[1].endswith("item-0000.body") for e in cursor["deferred"])
 
 
+def test_deferred_entries_unreached_by_a_slice_are_carried_forward(
+    tmp_path: Path,
+) -> None:
+    """A wall/cap break must not drop retried deferred entries still queued."""
+    _stage(tmp_path, 3)
+    root = str(tmp_path / "stage")
+    listing = ci.staged_body_paths(root)
+    cursor = {
+        "deferred": [[float(m), path] for path, m in listing],
+    }
+    rows: list[dict] = []
+
+    ci.enrol_staged_bodies(
+        root,
+        rows.append,
+        now=1_800_010_000.0,
+        grace_s=0,
+        cursor=cursor,
+        existing_ids=lambda org_id, graph: set(),
+        max_wall_s=0.0,
+    )
+
+    # Only the first entry settled before the wall check broke the loop; the
+    # other two remain on the cursor instead of being forgotten.
+    remaining = {entry[1] for entry in cursor["deferred"]}
+    assert any(path.endswith("item-0001.body") for path in remaining)
+    assert any(path.endswith("item-0002.body") for path in remaining)
+
+
 def test_recovery_cursor_is_persisted_under_the_stage_root(
     tmp_path: Path,
 ) -> None:

@@ -4763,6 +4763,7 @@ def _capture_intake_enrol_sync() -> int:
     #: They are re-added to the cursor's deferred list below so a failed write
     #: can never strand an accepted turn behind the cursor.
     failed_rows: list[dict] = []
+    written_row_ids: set[int] = set()
 
     def _note_failed_row(row: dict | None) -> None:
         nonlocal rewind_to
@@ -4791,6 +4792,7 @@ def _capture_intake_enrol_sync() -> int:
                 except Exception:
                     _note_failed_row(row)
                     raise
+                written_row_ids.add(id(row))
                 total += 1
         except Exception as exc:  # noqa: BLE001, RUF100 - one tenant must not end the pass
             write_failed = True
@@ -4829,6 +4831,31 @@ def _capture_intake_enrol_sync() -> int:
     # only the first `max_scan` bodies from the head, so every body sorted after
     # that tenant was starved forever while the cadence stayed at 5 s.
     if write_failed:
+        # ⛔ EVERY ROW THAT WAS NOT WRITTEN IS DEFERRED AND THE REWIND NEVER
+        # PASSES ONE (#17882 review P1). A mid-pass `break` (overload) leaves
+        # later tenants' ALREADY-BUCKETED rows unwritten — they were not in
+        # `failed_rows`, and a rewind target taken from a row of one of those
+        # tenants would sit after them, so the next slice's strict `> after`
+        # filter would exclude them and strand accepted turns until a wrap.
+        all_rows = [row for rows in grouped.values() for row in rows]
+        unwritten = [row for row in all_rows
+                     if id(row) not in written_row_ids]
+        for row in unwritten:
+            if row not in failed_rows:
+                failed_rows.append(row)
+            target = rewind_at.get(id(row))
+            if target is None:
+                continue
+            if rewind_to is _REWIND_UNSET:
+                rewind_to = target
+            else:
+                # Keep the EARLIEST of the rewind targets.
+                try:
+                    if ([float(target[0]), str(target[1])]
+                            < [float(rewind_to[0]), str(rewind_to[1])]):
+                        rewind_to = target
+                except Exception:
+                    rewind_to = None
         target = None if rewind_to is _REWIND_UNSET else rewind_to
         if target is None:
             cursor.pop("after", None)
@@ -32877,6 +32904,12 @@ async def capture_session(body: SessionRequest, request: Request, org: dict = De
         finally:
             slot.release()
     except HTTPException as e:
+        # #17882 review P1: the refusal clock starts HERE for the arms raised
+        # OUTSIDE the decorated `_capture_session_impl` (the admission
+        # reservation's capacity 429 / in-flight 409, the intake 503) — the MCP
+        # door already stamped unconditionally, and without this REST emitted no
+        # bookkeeping line and applied no shared deadline on those arms.
+        _stamp_capture_refusal_clock(_state, e)
         # #3060: a capacity 429 is a SERVER condition, not an org capture
         # failure — recording it in the org-visible last-error slot (and
         # clearing it on the retry, which then replays) would misreport
@@ -37246,6 +37279,14 @@ def _fenced_capture_last_error_write(org_id: str, harness: str | None,
         latest = _CAPTURE_LAST_ERROR_INTENT.get(key)
     if latest is not None and latest[0] > written_gen:
         _record_capture_last_error(org_id, harness, latest[1])
+        written_gen = latest[0]
+        # One last re-check: a newer intent that landed DURING that write (and
+        # whose own worker has already written it) must not be left under our
+        # older value (#17882 review P1). Bounded at 4 writes total.
+        with _CAPTURE_LAST_ERROR_INTENT_LOCK:
+            newest = _CAPTURE_LAST_ERROR_INTENT.get(key)
+        if newest is not None and newest[0] > written_gen:
+            _record_capture_last_error(org_id, harness, newest[1])
 
 
 async def _record_capture_last_error_off_loop(

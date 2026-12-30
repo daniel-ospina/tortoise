@@ -741,6 +741,11 @@ def enrol_staged_bodies(root: str, put: Callable[[dict], None], *,
     deferred_in = all_deferred_in[: max(0, _slice_budget // 2)]
     deferred_carry = all_deferred_in[max(0, _slice_budget // 2):]
     deferred_paths = {p for p, _m in deferred_in}
+    #: Deferred entries pulled into THIS slice's work list. Any still here after
+    #: the settlement loop (a wall/cap/hash break stopped before reaching them)
+    #: is carried forward — otherwise they are neither retried nor remembered
+    #: (#17882 review P1).
+    attempted_deferred = dict((p, m) for p, m in deferred_in)
     if deferred_in:
         seen_paths = {p for p, _m in paths}
         paths = [(p, m) for p, m in deferred_in if p not in seen_paths] + paths
@@ -804,6 +809,7 @@ def enrol_staged_bodies(root: str, put: Callable[[dict], None], *,
     #: slice; the cursor itself still advances so the scan window is not pinned.
     deferred_out: list[list] = []
     for meta, path, item_id, org_id, graph, mtime in entries:
+        attempted_deferred.pop(path, None)
         if meta is None:
             # Permanently unreadable header / malformed envelope: settled
             # (never enrolled, retrying it forever would wedge the slice).
@@ -886,7 +892,9 @@ def enrol_staged_bodies(root: str, put: Callable[[dict], None], *,
         combined: list[list] = list(deferred_out)
         known_deferred = {(round(float(e[0]), 6), str(e[1]))
                           for e in deferred_out if len(e) == 2}
-        for p, m in deferred_carry:
+        # Entries pulled in for retry that the loop never reached ride along too.
+        carry = list(deferred_carry) + list(attempted_deferred.items())
+        for p, m in carry:
             if (round(float(m), 6), str(p)) not in known_deferred:
                 combined.append([float(m), str(p)])
                 known_deferred.add((round(float(m), 6), str(p)))
@@ -902,7 +910,11 @@ def enrol_staged_bodies(root: str, put: Callable[[dict], None], *,
                 try:
                     earliest = min(
                         [float(e[0]), str(e[1])] for e in dropped)
-                    _cursor_rewind(cursor, earliest[0], earliest[1])
+                    # Strictly BEFORE it: the cursor filter is `(mtime, path) >
+                    # after`, so a cursor AT the entry would exclude it and
+                    # strand it (#17882 review P1). Path "" sorts below every
+                    # real absolute path for the same mtime.
+                    _cursor_rewind(cursor, earliest[0], "")
                 except Exception:
                     cursor.pop("after", None)
             cursor["deferred"] = combined
