@@ -33738,7 +33738,9 @@ def test_blog_article_cover_scales_without_cropping():
     with browser_api.sync_playwright() as playwright:
         browser = playwright.chromium.launch(executable_path=chrome)
         try:
-            for natural_width, natural_height in ((1200, 675), (2400, 1260)):
+            # The portrait fixture exercises the max-height clamp, which is the
+            # only geometry where `width:auto` (not a forced 100%) keeps the ratio.
+            for natural_width, natural_height in ((1200, 675), (2400, 1260), (800, 1600)):
                 page = browser.new_page()
                 page.route("**/*", lambda route: route.abort())
                 svg = (
@@ -33758,19 +33760,38 @@ def test_blog_article_cover_scales_without_cropping():
                             await image.decode();
                             const article = image.closest(".art");
                             const style = getComputedStyle(article);
+                            const imageStyle = getComputedStyle(image);
+                            const articleRect = article.getBoundingClientRect();
+                            const imageRect = image.getBoundingClientRect();
                             return {
-                                width: image.clientWidth,
-                                outerWidth: image.offsetWidth,
-                                height: image.clientHeight,
+                                width: imageRect.width -
+                                    parseFloat(imageStyle.borderLeftWidth) -
+                                    parseFloat(imageStyle.borderRightWidth),
+                                height: imageRect.height -
+                                    parseFloat(imageStyle.borderTopWidth) -
+                                    parseFloat(imageStyle.borderBottomWidth),
+                                outerWidth: imageRect.width,
+                                outerHeight: imageRect.height,
                                 articleWidth: article.clientWidth -
                                     parseFloat(style.paddingLeft) - parseFloat(style.paddingRight),
+                                leftGap: imageRect.left -
+                                    (articleRect.left + parseFloat(style.paddingLeft)),
                                 scrollWidth: document.documentElement.scrollWidth,
                             };
                         }"""
                     )
                     width, height = geometry["width"], geometry["height"]
-                    assert abs(geometry["outerWidth"] - geometry["articleWidth"]) <= 1
+                    assert geometry["outerWidth"] <= geometry["articleWidth"] + 1
                     assert abs(height - width * natural_height / natural_width) <= 1
+                    if geometry["outerHeight"] < 479:
+                        # Width-limited cover fills the article column exactly.
+                        assert abs(geometry["outerWidth"] - geometry["articleWidth"]) <= 1
+                    else:
+                        # Height-limited cover clamps to max-height and stays centred.
+                        assert abs(geometry["outerHeight"] - 480) <= 1
+                        assert abs(
+                            geometry["leftGap"] - (geometry["articleWidth"] - geometry["outerWidth"]) / 2
+                        ) <= 1
                     assert geometry["scrollWidth"] <= viewport
                 page.close()
         finally:
