@@ -1575,8 +1575,7 @@ def test_liveness_start_and_stop_share_one_task_attribute_tuple():
     Round-4 review P2: the shared-reference check alone was too weak — it also
     passed when a member was DROPPED from the tuple (exactly the orphan round 3
     fixed). Pin membership so the tuple must cover every lifespan task the
-    module arms — the four original ones plus the #3284
-    ``_first_contact_task`` and the #3944 ``_analytics_canary_task``.
+    module arms.
     """
     tree = ast.parse(
         (TORTOISE_PKG / "hosted_api.py").read_text(), filename="hosted_api.py"
@@ -1623,6 +1622,8 @@ def test_liveness_start_and_stop_share_one_task_attribute_tuple():
         "_memory_consolidation_sweep_task",
         # #17428: the periodic FalkorDB telemetry stream trim/expiry sweep.
         "_telemetry_stream_sweep_task",
+        # A second recovery loop would revisit the same dirty graphs on re-entry.
+        "_dream_recovery_sweep_task",
     }
     attr_tuple: tuple[str, ...] | None = None
     for node in ast.walk(tree):
