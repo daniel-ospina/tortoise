@@ -545,7 +545,7 @@ class TestRecordDecisionWritesNoDecisionPoint:
     def _approval(self, sdk):
         approver = sdk._create_subject("daniel", "engineer")
         artifact = sdk.create_entity("document", "plan-1",
-                                     documentKind="plan", objectKind="document")
+                                     documentKind="plan")
         claims = [sdk._create_point("statement", f"claim {i}", status="live")
                   for i in (1, 2)]
         out = sdk._record_decision(
@@ -604,7 +604,7 @@ class TestBeliefTimelineServesDecisionEvents:
         not either. The predicate keys on the EDGE, never on the word, because
         the word cannot tell a concluded decision from an open one (both `live`).
         """
-        topic = sdk._create_object("pricing", objectKind="topic")["id"]
+        topic = sdk._create_object("pricing")["id"]
         first = _concluded_decision(sdk, "Decision: seats", "2026-12-01T00:00:00Z",
                                     selected=True, topic=topic)
         second = _concluded_decision(sdk, "Decision: tiers", "2026-12-02T00:00:00Z",
@@ -633,7 +633,7 @@ class TestBeliefTimelineServesDecisionEvents:
         word says it was replaced, so "which superseded which" is answerable from
         the chain itself.
         """
-        topic = sdk._create_object("pricing", objectKind="topic")["id"]
+        topic = sdk._create_object("pricing")["id"]
         prior = _concluded_decision(sdk, "Decision: A", "2026-12-01T00:00:00Z",
                                     selected=True, topic=topic)
         later = _concluded_decision(sdk, "Decision: B", "2026-12-02T00:00:00Z",
@@ -657,7 +657,7 @@ class TestBeliefTimelineServesDecisionEvents:
         NEWER non-decision events existed. The decoys are those rows: concluded-
         looking events whose kind merely CONTAINS the word.
         """
-        topic = sdk._create_object("pricing", objectKind="topic")["id"]
+        topic = sdk._create_object("pricing")["id"]
         ids = [_concluded_decision(sdk, f"Decision: {i}",
                                    f"2026-12-0{i + 1}T00:00:00Z",
                                    selected=True, topic=topic)
@@ -686,7 +686,7 @@ class TestBeliefTimelineServesDecisionEvents:
         """
         from tortoise import mcp_server
 
-        topic = sdk._create_object("pricing", objectKind="topic")["id"]
+        topic = sdk._create_object("pricing")["id"]
         decision = _concluded_decision(sdk, "Decision: tiers",
                                        "2026-12-02T00:00:00Z",
                                        selected=True, topic=topic)

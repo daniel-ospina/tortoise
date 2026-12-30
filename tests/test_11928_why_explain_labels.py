@@ -348,6 +348,16 @@ def test_a_nand_operators_non_point_source_is_surfaced(sdk):
         + repr(block.get("conflicts")))
 
 
+def _seed_legacy_object_kind(sdk, name, kind):
+    """Reproduce historical Object rows for the tradeoff reader."""
+    obj = sdk._create_object(name)
+    sdk._get_proj().g.query(
+        "MATCH (o:Object {id:$id}) SET o.objectKind = $kind",
+        params={"id": obj["id"], "kind": kind},
+    )
+    return obj
+
+
 def test_a_tradeoff_alternative_written_as_an_object_is_surfaced(sdk):
     """The TRADEOFFS leg's ``alt`` widening, same class (mutation F3).
 
@@ -356,8 +366,8 @@ def test_a_tradeoff_alternative_written_as_an_object_is_surfaced(sdk):
     an alternative written as an ``:Object`` would silently empty the dimension.
     """
     decision = sdk._create_point("decision", "how to land the rollout")
-    alt_a = sdk._create_object("land it behind a flag", objectKind="option")
-    alt_b = sdk._create_object("land it to everyone", objectKind="option")
+    alt_a = _seed_legacy_object_kind(sdk, "land it behind a flag", "option")
+    alt_b = _seed_legacy_object_kind(sdk, "land it to everyone", "option")
     sdk._create_operator("IMPL", decision["id"], [alt_a["id"]])
     sdk._create_operator("IMPL", decision["id"], [alt_b["id"]])
 
@@ -385,8 +395,8 @@ def test_option_kind_alternatives_are_surfaced_under_a_NON_decision_anchor(sdk):
     revert that one cell and this pin reports ``None``.
     """
     anchor = sdk._create_object("how to land the rollout", objectKind="plan")
-    alt_a = sdk._create_object("land it behind a flag", objectKind="option")
-    alt_b = sdk._create_object("land it to everyone", objectKind="option")
+    alt_a = _seed_legacy_object_kind(sdk, "land it behind a flag", "option")
+    alt_b = _seed_legacy_object_kind(sdk, "land it to everyone", "option")
     sdk._create_operator("IMPL", anchor["id"], [alt_a["id"]])
     sdk._create_operator("IMPL", anchor["id"], [alt_b["id"]])
 
@@ -409,8 +419,7 @@ def test_a_decision_written_as_an_object_emits_its_tradeoffs(sdk):
     ``test_a_tradeoff_alternative_written_as_an_object_is_surfaced`` above passes
     with a POINT anchor, so it exercises the widening and never the gate: the
     gate reads the anchor's kind from ``n.pointKind`` while an ``:Object`` stores
-    its kind in ``objectKind`` (``create_object`` writes that property and leaves
-    ``pointKind`` NULL).
+    its historical kind in ``objectKind`` and leaves ``pointKind`` NULL.
 
     ⛔ The alternatives are deliberately NOT ``option``-kind. ``_assemble_tradeoffs``
     admits a block by EITHER arm, so an ``option``-kind alternative lets the SECOND
@@ -421,7 +430,7 @@ def test_a_decision_written_as_an_object_emits_its_tradeoffs(sdk):
     block. Measured as a mutant: revert the anchor cell alone and this pin reports
     ``None``, while the option-kind pin below stays green.
     """
-    decision = sdk._create_object("how to land the rollout", objectKind="decision")
+    decision = _seed_legacy_object_kind(sdk, "how to land the rollout", "decision")
     alt_a = sdk._create_object("land it behind a flag", objectKind="plan")
     alt_b = sdk._create_object("land it to everyone", objectKind="plan")
     sdk._create_operator("IMPL", decision["id"], [alt_a["id"]])
@@ -813,7 +822,7 @@ def _two_label_batch(dimension, sdk):
             params={"a": counter["id"], "t": anchor["id"]})
         return proj, claim["id"], anchor["id"], "conflicts"
     if dimension == "tradeoffs":
-        anchor = sdk._create_object("how to land it [legs]", objectKind="decision")
+        anchor = _seed_legacy_object_kind(sdk, "how to land it [legs]", "decision")
         op_a = sdk._create_object("behind a flag [legs]", objectKind="plan")
         op_b = sdk._create_object("to everyone [legs]", objectKind="plan")
         sdk._create_operator("IMPL", anchor["id"], [op_a["id"]])

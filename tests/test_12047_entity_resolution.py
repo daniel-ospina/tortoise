@@ -406,8 +406,8 @@ class TestDeterministicResolutionReusesTheEntity:
 
     def test_punctuation_and_case_also_resolve(self, sdk_factory):
         sdk = sdk_factory()
-        a = sdk._create_object("daniel-ospina/agent-infra", "repository")
-        b = sdk._create_object("Daniel Ospina Agent Infra", "repository")
+        a = sdk._create_object("daniel-ospina/agent-infra", "dev:code")
+        b = sdk._create_object("Daniel Ospina Agent Infra", "dev:code")
         assert a["id"] == b["id"]
         assert _count(sdk, "Object") == 1
 
@@ -1347,7 +1347,7 @@ class TestSecondReviewRoundBounded:
         onto the RENAMED entity — a wrong-entity write, with the pre-flight probe
         agreeing because it reads the same key."""
         sdk = sdk_factory()
-        obj = sdk._create_object("owner", "concept")
+        obj = sdk._create_object("owner")
         sdk.update_knowledge(obj["id"], name="Alice")
         g = sdk._get_proj().g
         folded = g.query("MATCH (o:Object {id:$id}) RETURN o.canonical_name",
@@ -1355,7 +1355,7 @@ class TestSecondReviewRoundBounded:
         assert folded == normalize_entity_name("Alice"), (
             "the rename left the stale folded key on the node")
         # Creating the OLD spelling must mint a NEW entity, not write onto Alice.
-        again = sdk._create_object("owner", "concept")
+        again = sdk._create_object("owner")
         assert again["id"] != obj["id"], (
             "a write of the pre-rename spelling resolved onto the renamed entity")
 
@@ -1520,7 +1520,7 @@ class TestSecondReviewRound:
         rename left the NEW spelling invisible to the deterministic rung — and a
         create of it minted a twin, the damage this issue removes."""
         sdk = sdk_factory()
-        obj = sdk._create_object("Acme Corp", "document")
+        obj = sdk._create_object("Acme Corp")
         oid = obj["id"]
         sdk.update_knowledge(oid, name="Acme Corporation")
         props = sdk._get_proj().g.query(
@@ -1529,14 +1529,14 @@ class TestSecondReviewRound:
         assert props["name"] == "Acme Corporation"
         assert props["canonical_name"] == "acme corporation"
         # …so the loud spelling resolves onto the renamed entity, not a twin.
-        again = sdk._create_object("ACME CORPORATION", "document")
+        again = sdk._create_object("ACME CORPORATION")
         assert again["id"] == oid
         assert _count(sdk, "Object") == 1
 
     def test_a_rename_onto_a_folded_collision_refuses(self, sdk_factory):
         sdk = sdk_factory()
-        first = sdk._create_object("Acme Corp", "document")
-        second = sdk._create_object("Beta Inc", "document")
+        first = sdk._create_object("Acme Corp")
+        second = sdk._create_object("Beta Inc")
         with pytest.raises(NameAlreadyHeld):
             sdk.update_knowledge(second["id"], name="the acme corp")
         props = sdk._get_proj().g.query(
@@ -1640,7 +1640,7 @@ class TestSecondReviewRound:
         assert props["name"] == "The Pricing Memo"      # surface form preserved
         assert props["canonical_name"] == "pricing memo"  # one fold for the key
         # …so the folded spelling resolves onto it instead of minting a twin.
-        again = sdk._create_object("the pricing memo", "document")
+        again = sdk._create_object("the pricing memo")
         assert again["id"] == oid
         assert _count(sdk, "Object") == 1
 
@@ -1660,8 +1660,8 @@ class TestThirdReviewRound:
         from tortoise.entity_resolver import apply_entity_merge
 
         sdk = sdk_factory()
-        survivor = sdk._create_object("Acme Corp", "document")["id"]
-        twin = sdk._create_object("Acme Corporaton", "document")["id"]
+        survivor = sdk._create_object("Acme Corp")["id"]
+        twin = sdk._create_object("Acme Corporaton")["id"]
         assert twin != survivor
         apply_entity_merge(sdk, candidate_id=twin, survivor_id=survivor,
                            method="fuzzy", similarity=0.9)
@@ -1673,17 +1673,17 @@ class TestThirdReviewRound:
             return rows[0]
 
         assert props(survivor) == ["Acme Corp", "acme corp"]
-        again = sdk._create_object("Acme Corporaton", "document")  # the alias
+        again = sdk._create_object("Acme Corporaton")  # the alias
         assert again["id"] == survivor, "the merged-away spelling must hop"
         assert props(survivor) == ["Acme Corp", "acme corp"], (
             "a re-mention rewrote the survivor's resolution key")
         # …and the survivor is STILL addressable under its own spelling.
-        assert sdk._create_object("acme corp", "document")["id"] == survivor
+        assert sdk._create_object("acme corp")["id"] == survivor
 
     def test_a_plain_re_mention_does_not_rewrite_the_key(self, sdk_factory):
         sdk = sdk_factory()
-        oid = sdk._create_object("Acme Corp", "document")["id"]
-        sdk._create_object("ACME CORPORATION", "document")  # mints its own entity
+        oid = sdk._create_object("Acme Corp")["id"]
+        sdk._create_object("ACME CORPORATION")  # mints its own entity
         rows = sdk._get_proj().g.query(
             "MATCH (o:Object {id:$id}) RETURN o.name, o.canonical_name",
             params={"id": oid}).result_set
@@ -1837,7 +1837,7 @@ class TestThirdReviewRound:
         out = sdk._approve_merge(row["candidate_id"], "merge")
         assert out["survived_id"] == a
         for spelling in ("The Owner", "the owner", "OWNER", "The  Owner"):
-            assert sdk._create_object(spelling, "document")["id"] == a, (
+            assert sdk._create_object(spelling)["id"] == a, (
                 f"{spelling!r} no longer resolves onto the survivor after a merge")
         # …and the survivor may be renamed onto the variant's spelling.
         sdk.update_knowledge(a, name="THE OWNER ")
@@ -1853,11 +1853,11 @@ class TestThirdReviewRound:
         _create_raw(sdk, "Object", "p-1", "The Owner", "objectKind", "document")
         sdk._get_proj().g.query(
             "MATCH (o:Object {id:'p-1'}) REMOVE o.canonical_name")
-        assert sdk._create_object("The Owner", "document")["id"] == "p-1"
+        assert sdk._create_object("The Owner")["id"] == "p-1"
         rows = sdk._get_proj().g.query(
             "MATCH (o:Object {id:'p-1'}) RETURN o.canonical_name").result_set
         assert rows[0][0] == "owner", "the create did not fill the absent fold"
-        assert sdk._create_object("the owner", "document")["id"] == "p-1"
+        assert sdk._create_object("the owner")["id"] == "p-1"
         assert _count(sdk, "Object") == 1
 
     def test_an_adopted_id_less_row_gains_the_fold(self, sdk_factory):
@@ -1865,7 +1865,7 @@ class TestThirdReviewRound:
         sdk._get_proj().g.query(
             "CREATE (:Object {name:'Legacy Doc', objectKind:'document', "
             "status:'live'})")
-        oid = sdk._create_object("Legacy Doc", "document")["id"]
+        oid = sdk._create_object("Legacy Doc")["id"]
         rows = sdk._get_proj().g.query(
             "MATCH (o:Object {id:$id}) RETURN o.canonical_name",
             params={"id": oid}).result_set
@@ -1889,8 +1889,8 @@ class TestThirdReviewRound:
     def test_a_hyphenated_name_does_not_resolve_onto_an_unrelated_node(
             self, sdk_factory):
         sdk = sdk_factory()
-        ab = sdk._create_object("AB", "document")["id"]
-        assert sdk._create_object("a-b", "document")["id"] != ab, (
+        ab = sdk._create_object("AB")["id"]
+        assert sdk._create_object("a-b")["id"] != ab, (
             "a-name with a hyphen resolved onto an unrelated 'AB' node")
 
     # ── F-F (P2): a pre-#12047 row is REPAIRED by the review flow ────────
@@ -1910,7 +1910,7 @@ class TestThirdReviewRound:
         writes the new-shape key onto the node.
         """
         sdk = sdk_factory()
-        obj = sdk._create_object("The Owner", "document")["id"]
+        obj = sdk._create_object("The Owner")["id"]
         sdk._get_proj().g.query(
             "MATCH (o:Object {id:$id}) SET o.canonical_name='the owner'",
             params={"id": obj})   # the pre-#12047 shape
@@ -1935,7 +1935,7 @@ class TestThirdReviewRound:
         # retired carrier is superseded (a terminal node is excluded from the
         # live-holder union, so the alias is the only remaining evidence).
         sdk.update_knowledge(out["candidate_id"], status="superseded", supersededBy="the merging survivor")
-        assert sdk._create_object("the owner", "document")["id"] == surv
+        assert sdk._create_object("the owner")["id"] == surv
 
     def test_the_alias_arm_survives_the_carriers_retirement(self, sdk_factory):
         """Finding 3: the write path read `name`/`canonical_name` only, so the
@@ -1943,21 +1943,21 @@ class TestThirdReviewRound:
         the retired carrier stayed LIVE — it died the moment it was superseded,
         which is the ordinary next step."""
         sdk = sdk_factory()
-        a = sdk._create_object("Acme Corp", "document")["id"]
-        b = sdk._create_object("Acme Corporaton", "document")
+        a = sdk._create_object("Acme Corp")["id"]
+        b = sdk._create_object("Acme Corporaton")
         if b["id"] == a:
             pytest.skip("resolved at create time — no merge to test")
         out = sdk._approve_merge(b["id"], "merge")
         assert out["survived_id"] == a
         sdk.update_knowledge(b["id"], status="superseded", supersededBy="the merging survivor")
-        assert sdk._create_object("Acme Corporaton", "document")["id"] == a
+        assert sdk._create_object("Acme Corporaton")["id"] == a
         assert _count(sdk, "Object") == 2, "the merge must not delete either node"
 
     # ── F-H (P2): a no-op re-write keeps a caller-supplied key ───────────
 
     def test_an_unchanged_name_does_not_clobber_a_caller_supplied_key(self, sdk_factory):
         sdk = sdk_factory()
-        oid = sdk._create_object("Widget", "document")["id"]
+        oid = sdk._create_object("Widget")["id"]
         sdk._get_proj().g.query(
             "MATCH (o:Object {id:$id}) SET o.canonical_name='my own key'",
             params={"id": oid})
@@ -2005,10 +2005,10 @@ class TestThe12120RemainingReaders:
                           event_log_path=str(events / "events.jsonl"),
                           namespace=f"test_suite_{os.urandom(4).hex()}")
         try:
-            first = sdk._create_object("Acme Corp", "document")["id"]
+            first = sdk._create_object("Acme Corp")["id"]
             # the PR's headline behaviour: the variant lands on the SAME node,
             # which keeps the caller's original surface form as `name`.
-            assert sdk._create_object("The Acme Corp", "document")["id"] == first
+            assert sdk._create_object("The Acme Corp")["id"] == first
             assert _count(sdk, "Object") == 1
 
             sdk._create_event("ev-1", "github.issue.open",
@@ -2066,8 +2066,8 @@ class TestThe12120RemainingReaders:
         assert _count(sdk, "Object") == 1
 
         # …and the name is still writable (the create-poisoning is the harm).
-        assert sdk._create_object("Acme Corp", "document")["id"] == held
-        assert sdk._create_object("the acme corp", "document")["id"] == held
+        assert sdk._create_object("Acme Corp")["id"] == held
+        assert sdk._create_object("the acme corp")["id"] == held
 
     def test_the_onboarding_anchor_guard_sees_a_fold_collision(self, sdk_factory):
         """P2 — both anchor probes enumerated the raw `name` only.
@@ -2152,8 +2152,8 @@ class TestThe12120CollapseIsNotTheHeldQuestion:
 
     def _merged_then_retired(self, sdk):
         """Two spellings merged onto one node, then BOTH incarnations retired."""
-        survivor = sdk._create_object("Acme Corp", "document")["id"]
-        candidate = sdk._create_object("Acme Corporaton", "document")["id"]
+        survivor = sdk._create_object("Acme Corp")["id"]
+        candidate = sdk._create_object("Acme Corporaton")["id"]
         assert candidate != survivor, "fixture drift: no merge to set up"
         sdk._approve_merge(candidate, action="merge")
         sdk.update_knowledge(survivor, status="superseded", supersededBy="Acme Corporaton")
@@ -2222,8 +2222,8 @@ class TestThe12120CollapseIsNotTheHeldQuestion:
         proj = sdk._get_proj()
         api = EventAPI(_Log(), initiated_by="extractor", agent_id="test",
                        projection=proj)
-        survivor = sdk._create_object("Acme Corp", "document")["id"]
-        candidate = sdk._create_object("Acme Corporaton", "document")["id"]
+        survivor = sdk._create_object("Acme Corp")["id"]
+        candidate = sdk._create_object("Acme Corporaton")["id"]
         sdk._approve_merge(candidate, action="merge")
         sdk.update_knowledge(survivor, status="superseded", supersededBy="Acme Corporaton")
         sdk.update_knowledge(candidate, status="superseded", supersededBy="Acme Corp")
@@ -2268,7 +2268,7 @@ class TestThe12120CollapseIsNotTheHeldQuestion:
         proj = sdk._get_proj()
         api = EventAPI(_Log(), initiated_by="extractor", agent_id="test",
                        projection=proj)
-        holder = sdk._create_object("Acme Corp", "document")["id"]
+        holder = sdk._create_object("Acme Corp")["id"]
         sdk.update_knowledge(holder, status="superseded", supersededBy="Acme Corp (retired)")
         before = _count(sdk, "Object")
 
@@ -2371,8 +2371,8 @@ class TestThe12120ReadersOutsideTheEntityModule:
                           event_log_path=str(events / "events.jsonl"),
                           namespace=f"test_suite_{os.urandom(4).hex()}")
         try:
-            survivor = sdk._create_object("Acme Corp", "document")["id"]
-            candidate = sdk._create_object("Acme Corporaton", "document")["id"]
+            survivor = sdk._create_object("Acme Corp")["id"]
+            candidate = sdk._create_object("Acme Corporaton")["id"]
             assert candidate != survivor, "fixture drift: no merge to set up"
             sdk._approve_merge(candidate, action="merge")
             # ONLY the survivor is retired — the carrier stays live (the merge is
@@ -2405,7 +2405,7 @@ class TestThe12120ReadersOutsideTheEntityModule:
         `belief_timeline("Widget")` answered — an empty list read as "no beliefs",
         which is the exact class #12047 exists to remove."""
         sdk = sdk_factory()
-        sdk._create_object("Widget", "document")
+        sdk._create_object("Widget")
         # #15147 S7: the timeline serves concluded decision EVENTS, so the
         # fixture is one — the fold-resolving property this test owns is the
         # topic coordinate, not the retired Point shape.
@@ -2441,7 +2441,7 @@ class TestThe12120ReadersOutsideTheEntityModule:
         """
         sdk = sdk_factory()
         sdk._create_subject("Acme Corp", subjectKind="naturalPerson")
-        artifact = sdk._create_object("Spec", "document")["id"]
+        artifact = sdk._create_object("Spec")["id"]
         claim = sdk._create_point("statement", "the spec is approved")["id"]
 
         out = sdk._record_decision(
@@ -2570,8 +2570,8 @@ class TestThe12120FourthRoundReaders:
         TERMINAL-only reference keeps answering True") two lines above the call.
         """
         sdk = sdk_factory()
-        survivor = sdk._create_object("Acme Corp", "document")["id"]
-        candidate = sdk._create_object("Acme Corporaton", "document")["id"]
+        survivor = sdk._create_object("Acme Corp")["id"]
+        candidate = sdk._create_object("Acme Corporaton")["id"]
         assert candidate != survivor, "fixture drift: nothing to merge"
         sdk._approve_merge(candidate, action="merge")
         sdk.update_knowledge(survivor, status="superseded", supersededBy="Acme Corporaton")
@@ -2877,8 +2877,8 @@ class TestThe12120Finding2TheSupersessionProbesAskTheWritersKeySpace:
         """
         sdk = sdk_factory()
         try:
-            sdk._create_object("Widget", "document")
-            sdk._create_object("New Widget", "document")
+            sdk._create_object("Widget")
+            sdk._create_object("New Widget")
             applied, skips, msgs = self._apply(sdk, [
                 {"superseded": "Widget", "supersedes_by": "the new widget",
                  "evidence": "test"}])
@@ -2930,8 +2930,8 @@ class TestThe12120Finding2TheSupersessionProbesAskTheWritersKeySpace:
         """
         sdk = sdk_factory()
         try:
-            sdk._create_object("Widget", "document")
-            sdk._create_object("Acme Corporation", "document")
+            sdk._create_object("Widget")
+            sdk._create_object("Acme Corporation")
             # The post-merge shape `apply_entity_merge` produces: the survivor
             # carries the retired candidate's folded key in `aliases`, so the
             # successor probe resolves "Acme" onto THIS node.
@@ -2964,8 +2964,8 @@ class TestThe12120Finding2TheSupersessionProbesAskTheWritersKeySpace:
         """
         sdk = sdk_factory()
         try:
-            sdk._create_object("Widget", "document")
-            sdk._create_object("New Widget", "document")
+            sdk._create_object("Widget")
+            sdk._create_object("New Widget")
             applied, skips, msgs = self._apply(sdk, [
                 {"superseded": "the widget", "supersedes_by": "New Widget",
                  "evidence": "test"}])
@@ -3038,7 +3038,7 @@ class TestThe12120Finding2TheSupersessionProbesAskTheWritersKeySpace:
         sdk = sdk_factory()
         try:
             g = sdk._get_proj().g
-            sdk._create_object("New Widget", "document")   # Object-first routing
+            sdk._create_object("New Widget")   # Object-first routing
             sdk._create_subject("New Widget", "organization")
             sdk._create_subject("Old Team", "organization")  # the EXACT ref
             # An Object whose folded name IS the ref, collapsed onto a survivor
@@ -3078,7 +3078,7 @@ class TestThe12120Finding2TheSupersessionProbesAskTheWritersKeySpace:
         """
         sdk = sdk_factory()
         try:
-            sdk._create_object("New Team", "document")   # Object-first routing
+            sdk._create_object("New Team")   # Object-first routing
             sdk._create_subject("New Team", "organization")
             sdk._create_subject("Old Team", "organization")
             applied, skips, msgs = self._apply(sdk, [
@@ -3333,13 +3333,13 @@ class TestThe12120ReviewRound6:
         sdk = sdk_factory()
         try:
             g = sdk._get_proj().g
-            dead = sdk._create_object("Acme Corp", "document")["id"]
+            dead = sdk._create_object("Acme Corp")["id"]
             sdk.update_knowledge(dead, status="superseded", supersededBy="Acme Corp II")
-            live = sdk._create_object("ACME CORP", "document")["id"]
+            live = sdk._create_object("ACME CORP")["id"]
             assert live != dead
             g.query("MATCH (o:Object {id:$id}) SET o.canonical_name='acme corp'",
                     params={"id": live})
-            sdk._create_object("Gamma Ltd", "document")
+            sdk._create_object("Gamma Ltd")
             applied, skips, msgs = self._apply(sdk, [
                 {"superseded": "ACME CORP", "supersedes_by": "Gamma Ltd",
                  "evidence": "test"}])
@@ -3386,7 +3386,7 @@ class TestThe12120ReviewRound6:
             g.query(
                 "CREATE (o:Object {name:'Legacy Thing', objectKind:'document', "
                 "status:'live', canonical_name:'legacy thing'})")
-            sdk._create_object("New Thing", "document")
+            sdk._create_object("New Thing")
             applied, skips, msgs = self._apply(sdk, [
                 {"superseded": "Legacy Thing", "supersedes_by": "New Thing",
                  "evidence": "test"}])
@@ -3413,7 +3413,7 @@ class TestThe12120ReviewRound6:
             g.query(
                 "CREATE (o:Object {canonical_name:'legacy widget', "
                 "status:'live'})")
-            sdk._create_object("New Widget", "document")
+            sdk._create_object("New Widget")
             applied, skips, msgs = self._apply(sdk, [
                 {"superseded": "Legacy Widget", "supersedes_by": "New Widget",
                  "evidence": "test"}])
@@ -3445,7 +3445,7 @@ class TestThe12120ReviewRound6:
                 "CREATE (b:Object {id:'r6-dup', name:'Widget', "
                 "objectKind:'document', status:'live', "
                 "canonical_name:'widget'})")
-            sdk._create_object("New Widget", "document")
+            sdk._create_object("New Widget")
             applied, skips, msgs = self._apply(sdk, [
                 {"superseded": "Widget", "supersedes_by": "New Widget",
                  "evidence": "test"}])
@@ -3491,7 +3491,7 @@ class TestThe12120ReviewRound8:
         sdk = sdk_factory()
         try:
             g = sdk._get_proj().g
-            survivor = sdk._create_object("Widget", "document")["id"]
+            survivor = sdk._create_object("Widget")["id"]
             # The create door folds "The Widget" onto the live survivor, so the
             # second live node is minted directly (the door's own dedupe is what
             # makes a second live carrier legitimate at all — see round 6).
@@ -3505,7 +3505,7 @@ class TestThe12120ReviewRound8:
             # Retire the SURVIVOR only — the carrier stays live, so
             # `recall_state` still shows "The Widget".
             sdk.update_knowledge(survivor, status="superseded", supersededBy="The Widget")
-            target = sdk._create_object("Old Co", "document")["id"]
+            target = sdk._create_object("Old Co")["id"]
             applied, skips, msgs = self._apply(sdk, [
                 {"superseded": "Old Co", "supersedes_by": "The Widget",
                  "evidence": "test"}])
@@ -3542,7 +3542,7 @@ class TestThe12120ReviewRound8:
             g = sdk._get_proj().g
             # Terminal target: the re-record's DIVERGENT arm is the one that
             # reads the candidate spellings.
-            sdk._create_object("Widget", "document")
+            sdk._create_object("Widget")
             sdk.update_knowledge(
                 g.query("MATCH (o:Object {name:'Widget'}) RETURN o.id")
                 .result_set[0][0],
@@ -3554,8 +3554,8 @@ class TestThe12120ReviewRound8:
                 "objectKind:'document', status:'live', "
                 "canonical_name:'gone co', "
                 "resolved_from:'obj-12120-survivor-deleted'})")
-            sdk._create_object("Alpha", "document")
-            sdk._create_object("Later Co", "document")
+            sdk._create_object("Alpha")
+            sdk._create_object("Later Co")
             applied, skips, msgs = self._apply(sdk, [
                 {"superseded": "Widget", "supersedes_by": "Gone Co",
                  "evidence": "test"},
@@ -3586,7 +3586,7 @@ class TestThe12120ReviewRound8:
                 "CREATE (o:Object {id:'r8-dead-carrier', name:'Ghost Widget', "
                 "objectKind:'document', status:'superseded', "
                 "canonical_name:'ghost widget'})")
-            sdk._create_object("Old Co", "document")
+            sdk._create_object("Old Co")
             applied, skips, msgs = self._apply(sdk, [
                 {"superseded": "Old Co", "supersedes_by": "Ghost Widget",
                  "evidence": "test"}])
@@ -3640,7 +3640,7 @@ class TestThe12120ReviewRound9:
                 "CREATE (c:Object {id:'r9-carrier', name:'Widget', "
                 "objectKind:'document', status:'live', "
                 "canonical_name:'widget', resolved_from:'r9-dup'})")
-            sdk._create_object("Old Co", "document")
+            sdk._create_object("Old Co")
             applied, skips, msgs = self._apply(sdk, [
                 {"superseded": "Old Co", "supersedes_by": "Widget",
                  "evidence": "test"}])
@@ -3672,7 +3672,7 @@ class TestThe12120ReviewRound9:
         sdk = sdk_factory()
         try:
             g = sdk._get_proj().g
-            survivor = sdk._create_object("Widget", "document")["id"]
+            survivor = sdk._create_object("Widget")["id"]
             carrier = "r9-carrier-gone"
             g.query(
                 "CREATE (o:Object {id:'r9-carrier-gone', name:'The Widget', "
@@ -3681,7 +3681,7 @@ class TestThe12120ReviewRound9:
             apply_entity_merge(sdk, candidate_id=carrier, survivor_id=survivor,
                                method="fuzzy", similarity=0.9)
             assert sdk._delete_entity__svc(survivor)
-            target = sdk._create_object("Old Co", "document")["id"]
+            target = sdk._create_object("Old Co")["id"]
             applied, skips, msgs = self._apply(sdk, [
                 {"superseded": "Old Co", "supersedes_by": "The Widget",
                  "evidence": "test"}])
@@ -3702,7 +3702,7 @@ class TestThe12120ReviewRound9:
         sdk = sdk_factory()
         try:
             g = sdk._get_proj().g
-            survivor = sdk._create_object("Widget", "document")["id"]
+            survivor = sdk._create_object("Widget")["id"]
             g.query(
                 "CREATE (o:Object {id:'r9-merged-carrier', name:'The Widget', "
                 "objectKind:'document', status:'live', "
@@ -3710,7 +3710,7 @@ class TestThe12120ReviewRound9:
             apply_entity_merge(sdk, candidate_id="r9-merged-carrier",
                                survivor_id=survivor, method="fuzzy",
                                similarity=0.9)
-            target = sdk._create_object("Old Co", "document")["id"]
+            target = sdk._create_object("Old Co")["id"]
             applied, skips, msgs = self._apply(sdk, [
                 {"superseded": "Old Co", "supersedes_by": "WIDGET",
                  "evidence": "test"}])
@@ -3761,7 +3761,7 @@ class TestThe12120ReviewRound10:
 
         g = sdk._get_proj().g
         if label == "Object":
-            survivor = sdk._create_object("Widget", "document")["id"]
+            survivor = sdk._create_object("Widget")["id"]
             g.query(
                 "CREATE (o:Object {id:'r10-carrier', name:'The Widget', "
                 "objectKind:'document', status:'live', "
@@ -3788,7 +3788,7 @@ class TestThe12120ReviewRound10:
         try:
             g = sdk._get_proj().g
             carrier = self._orphaned_live_carrier(sdk)
-            sdk._create_object("Gadget", "document")
+            sdk._create_object("Gadget")
             applied, skips, msgs = self._apply(sdk, [
                 {"superseded": "The Widget", "supersedes_by": "Gadget",
                  "evidence": "test"}])
@@ -3861,7 +3861,7 @@ class TestThe12120ReviewRound3:
                 "CREATE (o:Object {id:'obj-12120-tie', name:'Acme!', "
                 "objectKind:'document', status:'live', "
                 "canonical_name:'acme'})")
-            sdk._create_object("New Acme Thing", "document")
+            sdk._create_object("New Acme Thing")
             applied, skips, msgs = self._apply(sdk, [
                 {"superseded": "acme", "supersedes_by": "New Acme Thing",
                  "evidence": "test"}])
@@ -3925,7 +3925,7 @@ class TestThe12120ReviewRound3:
                 "objectKind:'document', status:'live', "
                 "canonical_name:'widget', "
                 "resolved_from:'row:survivor-12120'})")
-            sdk._create_object("New Widget", "document")
+            sdk._create_object("New Widget")
             applied, skips, msgs = self._apply(sdk, [
                 {"superseded": "Widget", "supersedes_by": "New Widget",
                  "evidence": "test"}])
@@ -3964,7 +3964,7 @@ class TestThe12120ReviewRound3:
                 "objectKind:'document', status:'live', "
                 "canonical_name:'widget', "
                 "resolved_from:'dup-survivor-12120'})")
-            sdk._create_object("New Widget", "document")
+            sdk._create_object("New Widget")
             applied, skips, msgs = self._apply(sdk, [
                 {"superseded": "Widget", "supersedes_by": "New Widget",
                  "evidence": "test"}])
@@ -4011,7 +4011,7 @@ class TestThe12120ReviewRound3:
                 "objectKind:'document', status:'superseded', "
                 "supersededBy:'Even Older Team', "
                 "canonical_name:'old team', resolved_from:'gone-survivor-12120'})")
-            sdk._create_object("New Team", "document")
+            sdk._create_object("New Team")
             applied, skips, msgs = self._apply(sdk, [
                 {"superseded": "Old Team", "supersedes_by": "New Team",
                  "evidence": "test"}])
@@ -4043,7 +4043,7 @@ class TestThe12120ReviewRound3:
                 "CREATE (o:Object {id:'obj-12120-term', name:'Widget', "
                 "objectKind:'document', status:'superseded', "
                 "canonical_name:'widget', supersededBy:'Older Widget'})")
-            sdk._create_object("New Widget", "document")
+            sdk._create_object("New Widget")
             applied, skips, msgs = self._apply(sdk, [
                 {"superseded": "Widget", "supersedes_by": "New Widget",
                  "evidence": "test"}])
@@ -4167,8 +4167,8 @@ class TestThe12120Finding4TheUnpinnedMigratedReaders:
 
         sdk = sdk_factory()
         try:
-            sdk._create_object("Deal R", "venture:deal")
-            P.advance_stage(sdk, "Deal R", "venture:deal", "stg_contact",
+            sdk._create_object("Deal R", "gtm:deal")
+            P.advance_stage(sdk, "Deal R", "gtm:deal", "stg_contact",
                             declared=_PIPELINE_DECL)
             cur = P.current_stage(sdk._get_proj().g, "the deal r")
             assert cur.get("stageId") == "stg_contact", (
@@ -4186,8 +4186,8 @@ class TestThe12120Finding4TheUnpinnedMigratedReaders:
 
         sdk = sdk_factory()
         try:
-            sdk._create_object("Deal S", "venture:deal")
-            P.advance_stage(sdk, "Deal S", "venture:deal", "stg_contact",
+            sdk._create_object("Deal S", "gtm:deal")
+            P.advance_stage(sdk, "Deal S", "gtm:deal", "stg_contact",
                             declared=_PIPELINE_DECL)
             resolved = P._resolve_object(sdk._get_proj().g, "the deal s")
             assert resolved is not None, (
@@ -4261,7 +4261,7 @@ class TestThe12120Finding2CollapsesMergedCarriersFirst:
     @staticmethod
     def _merged_pair(sdk):
         """A live survivor + a live merged-away carrier sharing ONE folded key."""
-        survivor = sdk._create_object("Widget", "document")["id"]
+        survivor = sdk._create_object("Widget")["id"]
         g = sdk._get_proj().g
         g.query(
             "CREATE (o:Object {id:'obj-12120-dup', name:'The Widget', "
@@ -4329,7 +4329,7 @@ class TestThe12120Finding2CollapsesMergedCarriersFirst:
         sdk = sdk_factory()
         try:
             survivor = self._merged_pair(sdk)
-            sdk._create_object("New Widget", "document")
+            sdk._create_object("New Widget")
             applied, skips, msgs = self._apply(sdk, [
                 {"superseded": "Widget", "supersedes_by": "New Widget",
                  "evidence": "test"}])
@@ -4358,7 +4358,7 @@ class TestThe12120Finding2CollapsesMergedCarriersFirst:
                 "objectKind:'document', status:'live', canonical_name:'widget'}) "
                 "CREATE (b:Object {id:'obj-12120-b', name:'The Widget', "
                 "objectKind:'document', status:'live', canonical_name:'widget'})")
-            sdk._create_object("New Widget", "document")
+            sdk._create_object("New Widget")
             applied, skips, msgs = self._apply(sdk, [
                 {"superseded": "Widget", "supersedes_by": "New Widget",
                  "evidence": "test"}])
@@ -4396,7 +4396,7 @@ class TestThe12120Finding2CollapsesMergedCarriersFirst:
                 "CREATE (b:Object {id:'obj-12120-dup-id', name:'The Frobnicator', "
                 "objectKind:'document', status:'live', "
                 "canonical_name:'frobnicator'})")
-            sdk._create_object("New Frobnicator", "document")
+            sdk._create_object("New Frobnicator")
             applied, skips, msgs = self._apply(sdk, [
                 {"superseded": "Frobnicator", "supersedes_by": "New Frobnicator",
                  "evidence": "test"}])
@@ -4533,7 +4533,7 @@ class TestThe12120ReviewRound13:
             g = sdk._get_proj().g
             sdk._create_subject("Acme Corp", "organization")
             sdk._create_subject("New Corp", "organization")
-            sdk._create_object("New Corp", "document")
+            sdk._create_object("New Corp")
             g.query(
                 "CREATE (s:Object {id:'obj-r13-surv', name:'Acme Holdings', "
                 "objectKind:'document', status:'live', "
@@ -4570,8 +4570,8 @@ class TestThe12120ReviewRound13:
         sdk = sdk_factory()
         try:
             proj = sdk._get_proj()
-            sdk._create_object("Widget", "document")
-            sdk._create_object("New Widget", "document")
+            sdk._create_object("Widget")
+            sdk._create_object("New Widget")
             monkeypatch.setattr(proj.__class__, "_fold_object_superseded",
                                 lambda self, ev, *, cas=False: (0, 0))
             applied, skips, msgs = self._apply(sdk, [
@@ -4621,7 +4621,7 @@ class TestThe12120ReviewRound14:
         sdk = sdk_factory()
         try:
             g = sdk._get_proj().g
-            sdk._create_object("New Widget", "document")
+            sdk._create_object("New Widget")
             g.query(
                 "CREATE (a:Object {id:'dup-r14', name:'Twinned', "
                 "objectKind:'document', status:'live'}) "
@@ -4703,7 +4703,7 @@ class TestThe12120ReviewRound15:
         sdk = sdk_factory()
         try:
             g = sdk._get_proj().g
-            sdk._create_object("Old Co", "document")
+            sdk._create_object("Old Co")
             # Two nodes claim one id and BOTH are terminal, so neither is a
             # visible successor; the only visible successor is `r15-carrier`,
             # which holds the successor name and points at that id.
@@ -4927,7 +4927,7 @@ class TestThe12120ReviewRound16:
             try:
                 g = sdk._get_proj().g
                 if label == "Object":
-                    sdk._create_object("New Co", "document")
+                    sdk._create_object("New Co")
                     g.query(
                         "CREATE (a:Object {id:'gone-r17-a', name:'Old Co', "
                         "objectKind:'document', status:'live', "
@@ -5049,7 +5049,7 @@ class TestThe12120ReviewRound16FamilyGuard:
                 "supersededBy:'Elsewhere', "
                 "canonical_name:'old team', resolved_from:'r16f-deleted'})")
             sdk._create_subject("The Old Team", "organization")
-            sdk._create_object("New Widget", "document")
+            sdk._create_object("New Widget")
             sdk._create_subject("New Widget", "organization")
             applied, skips, msgs = self._apply(sdk, [
                 {"superseded": "Old Team", "supersedes_by": "New Widget",
@@ -5085,7 +5085,7 @@ class TestThe12120ReviewRound16FamilyGuard:
             g.query("CREATE (s:Subject {id:'ent-r16g-sub', "
                     "name:'Subject By Id', subjectKind:'organization', "
                     "status:'live'})")
-            sdk._create_object("New Widget", "document")
+            sdk._create_object("New Widget")
             sdk._create_subject("New Widget", "organization")
             applied, skips, msgs = self._apply(sdk, [
                 {"superseded": "ent-r16g-sub", "supersedes_by": "New Widget",
@@ -5134,7 +5134,7 @@ class TestThe12120ReviewRound17:
         sdk = sdk_factory()
         try:
             g = sdk._get_proj().g
-            sdk._create_object("New Co", "document")
+            sdk._create_object("New Co")
             g.query(
                 "CREATE (a1:Object {id:'p-a1', name:'Old Co', "
                 "objectKind:'document', status:'live', "
@@ -5189,7 +5189,7 @@ class TestThe12120ReviewRound18:
         sdk = sdk_factory()
         try:
             g = sdk._get_proj().g
-            sdk._create_object("New Co", "document")
+            sdk._create_object("New Co")
             g.query(
                 "CREATE (s:Object {id:'r18-surv', name:'Acme Holdings', "
                 "objectKind:'document', status:'superseded', "
@@ -5269,7 +5269,7 @@ class TestThe12120ReviewRound18:
         sdk = sdk_factory()
         try:
             g = sdk._get_proj().g
-            sdk._create_object("Even Older Team", "document")
+            sdk._create_object("Even Older Team")
             g.query(
                 "CREATE (o:Object {id:'r18-old', name:'Old Team', "
                 "objectKind:'document', status:'superseded', "
@@ -5380,7 +5380,7 @@ class TestThe12120ReviewRound18:
         sdk = sdk_factory()
         try:
             g = sdk._get_proj().g
-            sdk._create_object("New Co", "document")
+            sdk._create_object("New Co")
             g.query(
                 "CREATE (o:Object {id:'r18-old2', name:'Old Co', "
                 "objectKind:'document', status:'superseded', "
@@ -5417,7 +5417,7 @@ class TestThe12120ReviewRound18:
         sdk = sdk_factory()
         try:
             g = sdk._get_proj().g
-            sdk._create_object("New Widget", "document")
+            sdk._create_object("New Widget")
             # The legacy id-less holder `_upsert_object` never mints, plus a
             # carrier of an entity whose survivor is gone.
             g.query(
@@ -5627,7 +5627,7 @@ class TestThe12120ReviewRound19:
                 "CREATE (b:Object {id:'obj-t1-name', name:'obj-t1', "
                 "objectKind:'document', status:'live', "
                 "supersededBy:'New Co'})")
-            sdk._create_object("New Co", "document")
+            sdk._create_object("New Co")
             applied, skips, msgs = self._apply(sdk, [
                 {"superseded": "obj-t1", "supersedes_by": "New Co",
                  "evidence": "test"}])
@@ -5655,7 +5655,7 @@ class TestThe12120ReviewRound19:
         sdk = sdk_factory()
         try:
             g = sdk._get_proj().g
-            sdk._create_object("New Co", "document")
+            sdk._create_object("New Co")
             g.query(
                 "CREATE (t:Object {id:'c-target', name:'Shared Co', "
                 "objectKind:'document', status:'superseded', "
@@ -5766,7 +5766,7 @@ class TestThe12120ReviewRound21:
         sdk = sdk_factory()
         try:
             g = sdk._get_proj().g
-            sdk._create_object("New Co", "document")
+            sdk._create_object("New Co")
             # Two entities, both with a deleted survivor: the first stores THIS
             # record's successor, the second a DIVERGENT one.
             g.query(
@@ -5835,7 +5835,7 @@ class TestThe12120ReviewRound22:
         sdk = sdk_factory()
         try:
             g = sdk._get_proj().g
-            sdk._create_object("New Co", "document")
+            sdk._create_object("New Co")
             g.query(
                 "CREATE (a:Object {id:'r22-a', name:'Old Co', "
                 "objectKind:'document', status:'superseded', "
@@ -5990,7 +5990,7 @@ class TestThe12120ReviewRound25:
         sdk = sdk_factory()
         try:
             g = sdk._get_proj().g
-            sdk._create_object("New Co", "document")
+            sdk._create_object("New Co")
             # ONE entity: both carriers name the SAME gone survivor. The successor
             # is deliberately different from the one either carrier stores, so the
             # silent-dedup `continue` cannot swallow the record and the report arm
@@ -6096,7 +6096,7 @@ class TestThe12120ReviewRound25:
             # The SUCCESSOR must exist, or the record refuses for a reason of its
             # own and this pin passes vacuously (the vacuity this file has already
             # been bitten by twice — the fixture, not the assertion, is the risk).
-            sdk._create_object("New Team", "document")
+            sdk._create_object("New Team")
             # An ID-LESS Subject named exactly as the ref, beside an Object whose
             # FOLDED name matches — the Object lane would fold that carrier if the
             # defer were asked the wrong question.

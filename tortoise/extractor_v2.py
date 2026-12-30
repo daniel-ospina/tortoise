@@ -5535,6 +5535,50 @@ def _leg_order(queries: dict) -> list[tuple[str, list]]:
     return ordered
 
 
+#: #17758: minimum completed S3 prior-search queries before an all-empty
+#: result against a graph holding existing `core:goal` Spine objects trips
+#: the silent-outage guard (without overloading `#5095`'s `degraded=True`).
+_EMPTY_PRIOR_GUARD_MIN_QUERIES = 10
+_SPINE_GOAL_HOLD_KINDS = frozenset({"core:goal", "goal"})
+
+
+def _spine_goal_hold_kind(raw_kind: object, canon) -> str | None:
+    """Return the matched full-kind hold key for core Spine goals.
+
+    Accepts both qualified ``core:goal`` and bare ``goal`` (which
+    ``canon.resolve()`` preserves), while preserving namespace separation so
+    any non-core namespace (e.g. ``other:goal``) returns ``None``.
+    """
+    text = str(raw_kind or "").strip()
+    if not text:
+        return None
+    resolved = canon.resolve(text) or text
+    fk = _full_kind(resolved)
+    return fk if fk in _SPINE_GOAL_HOLD_KINDS else None
+
+
+def _graph_has_existing_spine_goals(sdk) -> bool | None:
+    """Return True if the projection holds at least one `core:goal` Object.
+
+    Reads the FalkorDB projection via `entity_reads.list_layer` (same seam as
+    `_store_container_candidates`). Note: `list_layer` does not consult Postgres
+    record-authoritative state (`_pg_record_scope`), so an empty/unprojected
+    projection returns False (fail-open). Returns None when the client exposes
+    no `_get_proj` (mocks) or when the probe raises.
+    """
+    get_proj = getattr(sdk, "_get_proj", None)
+    if not callable(get_proj):
+        return None
+    try:
+        proj = get_proj()
+        from tortoise.entity_reads import list_layer
+
+        rows, total = list_layer(proj, "Object", limit=1, kind="core:goal")
+    except Exception:  # noqa: BLE001, RUF100 — fail-safe probe, never block capture
+        return None
+    return bool(rows) or (isinstance(total, int) and total > 0)
+
+
 def search_graph(sdk, embed_list: dict, story: str, *,
                  max_queries: int = 40, limit: int = 3,
                  session_id: str | None = None) -> dict:
@@ -5976,6 +6020,25 @@ def search_graph(sdk, embed_list: dict, story: str, *,
     }
     if entities_unresolved:
         out["entities_unresolved"] = entities_unresolved
+    # #17758: detect silent 0/N empty prior-search results on a graph that
+    # already holds `core:goal` Spine Objects. Keep `degraded=False` so #5095
+    # `lookup_state`, `query_results`, `link_before_create`, and #10997
+    # operator-endpoint minting stay intact for non-goal items.
+    _completed_queries = sum(coverage["ran"].values())
+    _failed_queries = sum(coverage["failed"].values())
+    if (_completed_queries >= _EMPTY_PRIOR_GUARD_MIN_QUERIES
+            and _failed_queries == 0
+            and not results["entities"]
+            and not results["points"]
+            and not results["events"]
+            and _graph_has_existing_spine_goals(sdk) is True):
+        out["empty_on_nonempty_graph"] = True
+        _ep_msg = (
+            f"S3 empty-on-nonempty: {_completed_queries}/{_completed_queries} "
+            "prior-search queries returned 0 hits while existing core:goal "
+            "objects exist (possible FTS/index outage)"
+        )
+        out["reason"] = f"{reason}; {_ep_msg}" if reason else _ep_msg
     return out
 
 
@@ -19215,6 +19278,28 @@ def execute_embed(embed_list: dict, search: dict, *, session_id: str,
                     _full_kind(_e.get("kind"))
                 )
     canon = _object_kind_canonical(master)
+    if bool((search or {}).get("empty_on_nonempty_graph")):
+        _ep_held_count = 0
+        for _ep_e in embed_list.get("entities", []) or []:
+            if not isinstance(_ep_e, dict):
+                continue
+            _ep_name = str(_ep_e.get("name", "")).strip()
+            if not _ep_name:
+                continue
+            _ep_raw_kind = str(_ep_e.get("kind", "")).strip() or "core:other"
+            _ep_hold_kind = _spine_goal_hold_kind(_ep_raw_kind, canon)
+            if _ep_hold_kind is None:
+                continue
+            _ep_key = (_norm(_ep_name), _ep_hold_kind)
+            if _norm(_ep_name) not in _entity_holds and _ep_key not in _kind_holds:
+                _kind_holds[_ep_key] = HOLD_DISAMBIGUATION_FAILED
+                _ep_held_count += 1
+        if _ep_held_count:
+            warnings.append(
+                f"S3 empty-on-nonempty (#17758): held {_ep_held_count} new "
+                f"core:goal entity mention(s) because {(search or {}).get('queries_run', 0)} "
+                "prior-search queries returned 0 hits while existing core:goal "
+                "objects exist")
     for e in embed_list.get("entities", []) or []:
         if not isinstance(e, dict):
             warnings.append(f"non-dict entity entry {e!r} skipped")
@@ -26541,6 +26626,39 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
                     _unresolved_fold_holds.add(_norm(_name))
                 # (the census class is bumped once, at the shared site below —
                 # not here: a second bump on the same run double-counts)
+    # #17758: when S3 returned 0/N hits while existing `core:goal` Objects exist,
+    # route new `core:goal` mentions through the unified #11653 / #17488 hold
+    # pipeline (`resolution_held` -> census + Clarify persistence + keyed
+    # `_held_keyed` reference stripping) without widening `HOLD_REASONS` or
+    # altering `_split_resolution_holds`.
+    _empty_prior_goal_holds: dict[tuple[str, str], str] = {}
+    if bool((search or {}).get("empty_on_nonempty_graph")):
+        _ep_canon = _object_kind_canonical(master or build_master_list())
+        _existing_hold_keys = {
+            (_norm(str(_h.get("name") or "")), _full_kind(_h.get("kind")))
+            for _h in resolution_held if isinstance(_h, dict)
+        }
+        for _ep_e in complete_list.get("entities", []) or []:
+            if not isinstance(_ep_e, dict):
+                continue
+            _ep_name = str(_ep_e.get("name", "")).strip()
+            if not _ep_name:
+                continue
+            _ep_raw_kind = str(_ep_e.get("kind", "")).strip() or "core:other"
+            _ep_hold_kind = _spine_goal_hold_kind(_ep_raw_kind, _ep_canon)
+            if _ep_hold_kind is None:
+                continue
+            _ep_key = (_norm(_ep_name), _ep_hold_kind)
+            if _ep_key not in _empty_prior_goal_holds:
+                _empty_prior_goal_holds[_ep_key] = HOLD_DISAMBIGUATION_FAILED
+                if _ep_key not in _existing_hold_keys:
+                    resolution_held.append({
+                        "name": _ep_name,
+                        "kind": _ep_hold_kind,
+                        "reason": HOLD_DISAMBIGUATION_FAILED,
+                        "vetoes": [],
+                    })
+                    _existing_hold_keys.add(_ep_key)
     # One census bump for the run, on BOTH arms: the resolver's own holds and the
     # spellings the D-1 fold withheld land in the same population, and a per-arm
     # bump double-counted a run that had both.
@@ -26597,8 +26715,20 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
     _res_kind_map_obj = (
         res.get("kind_map") if "res" in locals() and isinstance(res, Mapping) else None
     )
+    _split_input = (
+        [
+            _h for _h in resolution_held
+            if not (
+                isinstance(_h, dict)
+                and _h.get("reason") == HOLD_DISAMBIGUATION_FAILED
+                and (_norm(str(_h.get("name") or "")), _full_kind(_h.get("kind")))
+                in _empty_prior_goal_holds
+            )
+        ]
+        if _empty_prior_goal_holds else resolution_held
+    )
     _held_bare, _held_keyed = _split_resolution_holds(
-        resolution_held, _res_kind_map_obj, _unresolved_fold_holds,
+        _split_input, _res_kind_map_obj, _unresolved_fold_holds,
     )
     _dedup_adj_stats: dict = {}
     _dedup_adj_model = (

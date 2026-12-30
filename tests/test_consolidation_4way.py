@@ -1074,7 +1074,7 @@ class TestS3BatchEnrichment:
         db = os.path.join(tmp_path, "s3.db")
         sdk = TortoiseSDK(db)
         try:
-            sdk.create_entity("object", "gym", objectKind="core:place")
+            sdk.create_entity("object", "gym")
             sdk._create_point("statement", "gym at 6pm", id="pt1",
                              status="draft")
             sdk._get_proj().g.query(

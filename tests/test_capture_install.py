@@ -7180,7 +7180,8 @@ _EXPECTED_INSTALL_CONTRACT = {
     # injection (`injectSteps`) and PreInvocation
     # per-turn recall (`volunteer-turn.sh`), so all
     # three Antigravity hooks bump together.
-    "antigravity": 4,
+    # #17734 moves 4→5 for wrapped turn prompts.
+    "antigravity": 5,
     "pi": 49,
 }
 

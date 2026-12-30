@@ -1250,7 +1250,7 @@ def test_relations_candidates_suggest_exception_returns_fixed_token(
     sdk = seed_sdk()
     try:
         goal = sdk.create_entity("object", "Leak guard goal", objectKind="core:goal")["node"]["id"]
-        init_id = sdk.create_entity("object", "Leak guard initiative", status="draft", objectKind="core:initiative")["node"]["id"]
+        init_id = sdk.create_entity("object", "Leak guard initiative", status="draft", objectKind="core:Project")["node"]["id"]
     finally:
         sdk.close()
 
@@ -1276,13 +1276,13 @@ def test_model_blueprint_kind_instances_neighborhood_and_search_groups(sense_mak
     sdk = seed_sdk()
     try:
         goal = sdk.create_entity("object", "Zero-downtime releases", objectKind="core:goal")["node"]["id"]
-        svc = sdk.create_entity("object", "Checkout API", objectKind="dev:service")["node"]["id"]
-        db = sdk.create_entity("object", "Orders DB", objectKind="dev:dataStore")["node"]["id"]
+        svc = sdk.create_entity("object", "Checkout API", objectKind="dev:software")["node"]["id"]
+        db = sdk.create_entity("object", "Orders DB", objectKind="dev:database")["node"]["id"]
         team = sdk.create_entity("subject", "Platform Squad", subjectKind="core:Team")["node"]["id"]
         dec = sdk.create_entity("event", "Pick event bus", eventKind="decision")["node"]["id"]
         sdk.link_entities("ownedBy", svc, team)
         sdk.link_entities("dependsOn", svc, db)
-        sdk.link_entities("addresses", svc, goal, direction="->")
+        sdk.link_entities("related", svc, goal)
         sdk.link_entities("consideredIn", svc, dec)
     finally:
         sdk.close()
@@ -1295,7 +1295,7 @@ def test_model_blueprint_kind_instances_neighborhood_and_search_groups(sense_mak
     assert bp_json["total_entities"] == 4
     assert any(k["is_empty"] for k in bp_json["kinds"])
 
-    inst = client.get("/v1/sense-making/model/kinds/dev:service")
+    inst = client.get("/v1/sense-making/model/kinds/dev:software")
     assert inst.status_code == 200, inst.text
     assert [n["id"] for n in inst.json()["instances"]] == [svc]
 
@@ -1307,7 +1307,7 @@ def test_model_blueprint_kind_instances_neighborhood_and_search_groups(sense_mak
     assert [g["id"] for g in nh_json["linked_goals"]] == [goal]
     assert [d["decision_id"] for d in nh_json["linked_decisions"]] == [dec]
 
-    nh_filtered = client.get(f"/v1/sense-making/entities/{svc}/neighborhood?neighbor_kinds=dev:dataStore")
+    nh_filtered = client.get(f"/v1/sense-making/entities/{svc}/neighborhood?neighbor_kinds=dev:database")
     assert nh_filtered.status_code == 200, nh_filtered.text
     assert [n["id"] for n in nh_filtered.json()["nodes"]] == [db]
 
@@ -1533,12 +1533,12 @@ def test_mitigate_coherence_operator_reuses_and_preserves_direction(sense_making
         issue = sdk.create_entity("object", "Refund Worker", objectKind="dev:issue")["node"]["id"]
         fresh_a = sdk.create_entity("object", "Search Index", objectKind="product-strategy:component")["node"]["id"]
         fresh_b = sdk.create_entity("object", "Catalog API", objectKind="product-strategy:component")["node"]["id"]
-        dep_a = sdk.create_entity("object", "Billing API", objectKind="dev:service")["node"]["id"]
-        dep_b = sdk.create_entity("object", "Ledger DB", objectKind="dev:dataStore")["node"]["id"]
-        multi_a = sdk.create_entity("object", "Gateway", objectKind="dev:service")["node"]["id"]
-        multi_b = sdk.create_entity("object", "Cache", objectKind="dev:service")["node"]["id"]
-        warn_a = sdk.create_entity("object", "Claim A", objectKind="statement")["node"]["id"]
-        warn_b = sdk.create_entity("object", "Claim B", objectKind="statement")["node"]["id"]
+        dep_a = sdk.create_entity("object", "Billing API", objectKind="dev:software")["node"]["id"]
+        dep_b = sdk.create_entity("object", "Ledger DB", objectKind="dev:database")["node"]["id"]
+        multi_a = sdk.create_entity("object", "Gateway", objectKind="dev:software")["node"]["id"]
+        multi_b = sdk.create_entity("object", "Cache", objectKind="dev:software")["node"]["id"]
+        warn_a = sdk.create_entity("object", "Claim A", objectKind="core:Object")["node"]["id"]
+        warn_b = sdk.create_entity("object", "Claim B", objectKind="core:Object")["node"]["id"]
 
         serves_op_id = sdk.link_entities("serves", prov, cons)["id"]
         decomp_op_id = sdk.link_entities("decomposesInto", epic, issue, operator=True)["id"]
@@ -1790,9 +1790,9 @@ def test_mitigate_explicit_id_arity_direct_edges_and_ambiguity(sense_making_clie
         sdk.link_entities("NAND", src_nand, dst_nand, operator=False, direction="->", label="D")
 
         # 2. Multi-target coherence operator (A -> [B, C])
-        mt_a = sdk.create_entity("object", "Service A", objectKind="dev:service")["node"]["id"]
-        mt_b = sdk.create_entity("object", "Store B", objectKind="dev:dataStore")["node"]["id"]
-        mt_c = sdk.create_entity("object", "Store C", objectKind="dev:dataStore")["node"]["id"]
+        mt_a = sdk.create_entity("object", "Service A", objectKind="dev:software")["node"]["id"]
+        mt_b = sdk.create_entity("object", "Store B", objectKind="dev:database")["node"]["id"]
+        mt_c = sdk.create_entity("object", "Store C", objectKind="dev:database")["node"]["id"]
         op_multi_target = sdk._create_operator(
             "coherence", mt_a, [mt_b, mt_c], label="dependsOn", semantics="dependsOn"
         )["id"]
@@ -1809,8 +1809,8 @@ def test_mitigate_explicit_id_arity_direct_edges_and_ambiguity(sense_making_clie
         )["id"]
 
         # 3. Live + draft coherence operators with distinct labels on one pair
-        ld_a = sdk.create_entity("object", "App", objectKind="dev:service")["node"]["id"]
-        ld_b = sdk.create_entity("object", "Queue", objectKind="dev:dataStore")["node"]["id"]
+        ld_a = sdk.create_entity("object", "App", objectKind="dev:software")["node"]["id"]
+        ld_b = sdk.create_entity("object", "Queue", objectKind="dev:database")["node"]["id"]
         sdk._create_operator("coherence", ld_a, [ld_b], label="live", direction="->")
         op_draft_id = sdk._create_operator("coherence", ld_a, [ld_b], label="draft", direction="->")["id"]
         sdk._get_proj().g.query(
@@ -2112,7 +2112,7 @@ def test_projected_direct_edges_preserve_literal_mechanism_labels_for_mitigation
 
         # Decision detail and neighborhood fixtures (direct literal "IMPL", unlabelled "IMPL", and operator)
         dec_id = sdk.create_entity("event", "Literal label decision", eventKind="decision")["node"]["id"]
-        opt_id = sdk.create_entity("object", "Option A", objectKind="dev:service")["node"]["id"]
+        opt_id = sdk.create_entity("object", "Option A", objectKind="dev:software")["node"]["id"]
         claim_lit = sdk.create_entity("point", "Claim literal IMPL", status="live")["node"]["id"]
         claim_unlbl = sdk.create_entity("point", "Claim unlabelled IMPL", status="live")["node"]["id"]
         op_dec = sdk._create_operator("IMPL", claim_lit, [opt_id], direction="->")["id"]
@@ -2263,9 +2263,9 @@ def test_mitigate_padded_custom_labels_and_multi_target_candidates(sense_making_
     sdk = seed_sdk()
     try:
         # P2-1a: multi-target coherence operator labelled "  A  " + single-pair sibling "A"
-        p_alpha = sdk.create_entity("object", "Pad Alpha", objectKind="dev:service")["node"]["id"]
-        p_beta = sdk.create_entity("object", "Pad Beta", objectKind="dev:dataStore")["node"]["id"]
-        p_gamma = sdk.create_entity("object", "Pad Gamma", objectKind="dev:dataStore")["node"]["id"]
+        p_alpha = sdk.create_entity("object", "Pad Alpha", objectKind="dev:software")["node"]["id"]
+        p_beta = sdk.create_entity("object", "Pad Beta", objectKind="dev:database")["node"]["id"]
+        p_gamma = sdk.create_entity("object", "Pad Gamma", objectKind="dev:database")["node"]["id"]
         op_mt_padded = sdk._create_operator(
             "coherence", p_alpha, [p_beta, p_gamma], label="  A  ", direction="->"
         )["id"]
@@ -2282,10 +2282,10 @@ def test_mitigate_padded_custom_labels_and_multi_target_candidates(sense_making_
         sdk.link_entities("IMPL", d_src, d_dst, operator=False, direction="->", label="  A  ")
 
         # P2-2: multi-target coherence operator Alpha dependsOn [Beta, Gamma] + Unrelated
-        alpha = sdk.create_entity("object", "Alpha", objectKind="dev:service")["node"]["id"]
-        beta = sdk.create_entity("object", "Beta", objectKind="dev:dataStore")["node"]["id"]
-        gamma = sdk.create_entity("object", "Gamma", objectKind="dev:dataStore")["node"]["id"]
-        unrelated = sdk.create_entity("object", "Unrelated", objectKind="dev:dataStore")["node"]["id"]
+        alpha = sdk.create_entity("object", "Alpha", objectKind="dev:software")["node"]["id"]
+        beta = sdk.create_entity("object", "Beta", objectKind="dev:database")["node"]["id"]
+        gamma = sdk.create_entity("object", "Gamma", objectKind="dev:database")["node"]["id"]
+        unrelated = sdk.create_entity("object", "Unrelated", objectKind="dev:database")["node"]["id"]
         op_mt = sdk._create_operator(
             "coherence", alpha, [beta, gamma], label="dependsOn", semantics="dependsOn"
         )["id"]
@@ -2454,10 +2454,10 @@ def test_mitigate_and_candidates_reject_neutral_carriers(sense_making_client):
 
     sdk = seed_sdk()
     try:
-        a = sdk.create_entity("object", "Neut Alpha", objectKind="dev:service")["node"]["id"]
-        b = sdk.create_entity("object", "Neut Beta", objectKind="dev:service")["node"]["id"]
-        c = sdk.create_entity("object", "Neut Gamma", objectKind="dev:service")["node"]["id"]
-        d = sdk.create_entity("object", "Neut Delta", objectKind="dev:service")["node"]["id"]
+        a = sdk.create_entity("object", "Neut Alpha", objectKind="dev:software")["node"]["id"]
+        b = sdk.create_entity("object", "Neut Beta", objectKind="dev:software")["node"]["id"]
+        c = sdk.create_entity("object", "Neut Gamma", objectKind="dev:software")["node"]["id"]
+        d = sdk.create_entity("object", "Neut Delta", objectKind="dev:software")["node"]["id"]
 
         # Neutral single-pair sibling + active multi-target operator on (a, b)
         neutral = sdk.link_entities("coherence", a, b, direction="-")["id"]
@@ -2613,14 +2613,14 @@ def test_mitigate_r9_neutral_predicates_legacy_dir_nonstring_and_padded_dir(sens
     try:
         from tortoise import decide_wiring, live
 
-        a = sdk.create_entity("object", "R9 Alpha", objectKind="dev:service")["node"]["id"]
-        b = sdk.create_entity("object", "R9 Beta", objectKind="dev:service")["node"]["id"]
-        c = sdk.create_entity("object", "R9 Gamma", objectKind="dev:service")["node"]["id"]
-        d = sdk.create_entity("object", "R9 Delta", objectKind="dev:service")["node"]["id"]
-        e = sdk.create_entity("object", "R9 Epsilon", objectKind="dev:service")["node"]["id"]
-        f = sdk.create_entity("object", "R9 Zeta", objectKind="dev:service")["node"]["id"]
-        h = sdk.create_entity("object", "R9 Eta", objectKind="dev:service")["node"]["id"]
-        i = sdk.create_entity("object", "R9 Theta", objectKind="dev:service")["node"]["id"]
+        a = sdk.create_entity("object", "R9 Alpha", objectKind="dev:software")["node"]["id"]
+        b = sdk.create_entity("object", "R9 Beta", objectKind="dev:software")["node"]["id"]
+        c = sdk.create_entity("object", "R9 Gamma", objectKind="dev:software")["node"]["id"]
+        d = sdk.create_entity("object", "R9 Delta", objectKind="dev:software")["node"]["id"]
+        e = sdk.create_entity("object", "R9 Epsilon", objectKind="dev:software")["node"]["id"]
+        f = sdk.create_entity("object", "R9 Zeta", objectKind="dev:epic")["node"]["id"]
+        h = sdk.create_entity("object", "R9 Eta", objectKind="dev:issue")["node"]["id"]
+        i = sdk.create_entity("object", "R9 Theta", objectKind="dev:software")["node"]["id"]
 
         # R9-F1: explicit single-target and multi-target operators labelled 'related' with direction='->'
         op_rel_st = sdk._create_operator("coherence", c, [d], label="related", direction="->")["id"]

@@ -303,7 +303,7 @@ def test_record_decision_selection_and_work_promotion_writes_semantic_handoff(sd
             "subject", "Reviewer", subjectKind="person"
         )["node"]["id"]
         artifact = sdk.create_entity(
-            "object", "Spec doc", objectKind="core:document"
+            "document", "Spec doc", documentKind="spec"
         )["node"]["id"]
         claim = sdk._create_point(
             "statement", "The decision flow is reviewed", status="live"

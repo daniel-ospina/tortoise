@@ -2441,8 +2441,9 @@ class TestAtomicKindPairPreflight:
         proj = lane.sdk._get_proj()
         suite = lane.sdk.create_entity(
             "object", "Suite", objectKind="product-strategy:product")["node"]["id"]
-        core_prod = lane.sdk.create_entity(
-            "object", "Legacy", objectKind="core:Product")["node"]["id"]
+        core_prod = lane.sdk.create_entity("object", "Legacy")["node"]["id"]
+        proj.g.query("MATCH (n:Object {id:$id}) SET n.objectKind='core:Product'",
+                     params={"id": core_prod})
         market = lane.sdk.create_entity(
             "object", "SMB Market", objectKind="product-strategy:market")["node"]["id"]
 

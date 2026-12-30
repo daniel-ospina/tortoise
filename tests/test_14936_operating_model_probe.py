@@ -538,6 +538,74 @@ def test_the_preexisting_link_paths_still_count():
         assert res["dangling_entity_refs"] == [] and res["unbound_refs"] == [], res
 
 
+@pytest.mark.parametrize("slot_kind, linked", [
+    ("apiSpec", False), ("other:apiSpec", False), ("dev:apiSpec", True),
+])
+def test_event_slot_connectivity_preserves_pack_namespace(slot_kind, linked):
+    """A bare kind can pass payload validation but still fail the binder."""
+    row = _row(1, "B", "we decided to freeze the schema", "`core:decision`")
+    result = probe.score([row], {
+        "entities": [{"name": "Payments API", "kind": "dev:apiSpec"}],
+        "events": [{"content": "we decided to freeze the schema", "eventKind": "core:decision",
+                    "slots": {"object": [{"name": "Payments API", "kind": slot_kind,
+                                          "confidence": 0.9}]}}],
+    }, 0.45, menu=MENU)
+    item, = result["items"]
+    assert item["bucket"] == "event" and item["linked"] is linked
+    assert bool(result["unbound_refs"]) is not linked
+
+
+@pytest.mark.parametrize("kind, slot, loose", [
+    ("core:naturalPerson", True, False),
+    ("core:naturalPerson", False, True),
+    ("core:naturalPerson", True, True),
+    ("core:Project", False, True),
+])
+def test_event_object_slot_cannot_bind_the_pre_redirect_kind(kind, slot, loose):
+    content = "We agreed to freeze the schema"
+    entity = {"name": "acme/repo", "kind": kind}
+    event = {"content": content, "eventKind": "decision"}
+    if loose:
+        event["about_entities"] = [entity["name"]]
+    if slot:
+        event["slots"] = {"object": [{**entity, "confidence": 0.9}]}
+    result = probe.score([_row(1, "B", content, "`core:decision`")], {
+        "entities": [entity], "events": [event],
+    }, 0.45, menu=MENU)
+    item, = result["items"]
+    assert item["bucket"] == "event" and item["linked"] is loose
+    if slot:
+        refusal, = result["unbound_refs"]
+        assert "acme/repo" in refusal and "kind_mismatch" in refusal
+    else:
+        assert not result["unbound_refs"]
+
+
+@pytest.mark.parametrize("slot, loose, conflicting", [
+    (True, False, True), (False, True, True), (True, True, True), (True, True, False),
+])
+def test_event_topics_do_not_credit_held_classifications(slot, loose, conflicting):
+    content = "We agreed to freeze the schema"
+    entity = {"name": "Atlas", "kind": "core:plan"}
+    entities = [entity]
+    if conflicting:
+        entities.append({"name": "Atlas", "kind": "core:Project"})
+    event = {"content": content, "eventKind": "decision"}
+    if loose:
+        event["about_entities"] = ["Atlas"]
+    if slot:
+        event["slots"] = {"object": [{**entity, "confidence": 0.9}]}
+    result = probe.score([_row(1, "B", content, "`core:decision`")], {
+        "entities": entities, "events": [event],
+    }, 0.45, menu=MENU)
+    item, = result["items"]
+    assert item["bucket"] == "event"
+    assert item["linked"] is (not conflicting)
+    assert not result["dangling_entity_refs"]
+    if conflicting and loose:
+        assert "Atlas (kind_conflict: classification held)" in result["unbound_refs"]
+
+
 @pytest.mark.parametrize(("emitted", "actor", "linked"), [
     ("pm:issue", "dev:issue", False),
     ("core:workflow", "product-strategy:workflow", False),
@@ -571,9 +639,7 @@ def test_a_reference_the_writer_refuses_is_not_connectivity():
       confidence that does not BIND, or a name/kind no entity carries. Those are
       DROPPED by `_resolve_slot_refs`/the binder: the session commits and the row
       just loses the edge, so they are `unbound_refs`, never `dangling_entity_refs`;
-    * `slots.event` (and any slot on an EVENT) binds nothing — event-as-CONTENT,
-      `subject_binding._ROLE_TARGET` is subject/object and its only call site is
-      `bind_point_subjects` (#11021 / #1417);
+    * `slots.event` is event-as-content, outside the topic binder (#1417).
     * a non-string `about_entities` entry is FILTERED by the extractor before the
       payload, so it refuses nothing and credits nothing.
     """
@@ -629,7 +695,7 @@ def test_a_reference_the_writer_refuses_is_not_connectivity():
     assert res["unbound_refs"] == [
         "Retention [other] (slot does not resolve against emitted entities)"], res
 
-    # ── the `event` role and EVENT-carried slots bind nothing ───────────────────
+    # The event role cannot name an entity.
     # ⛔ Each fixture names an emitted ENTITY — the only shape that discriminates:
     # a `slots.event` naming an *event* resolves to nothing under either reading.
     bound_ref = {"name": "Retention", "kind": "core:team", "confidence": 0.9}
@@ -640,14 +706,13 @@ def test_a_reference_the_writer_refuses_is_not_connectivity():
                                   "points": [{**point, "slots": {"event": [bound_ref]}}], **ev},
                           0.45, menu=MENU)
         assert res["items"][0]["linked"] is False, (ev, res["items"][0])
-    # …and an EVENT's own subject slot, naming an emitted entity, binds nothing
-    # (the only binder call site is `bind_point_subjects`)
+    # An Event can carry a gated Subject topic.
     res = probe.score([row], {**far_entity,
                               "events": [{"content": "retention is ninety days",
                                           "eventKind": "core:decision",
                                           "slots": {"subject": [bound_ref]}}]},
                       0.45, menu=MENU)
-    assert res["items"][0]["bucket"] == "event" and res["items"][0]["linked"] is False, \
+    assert res["items"][0]["bucket"] == "event" and res["items"][0]["linked"] is True, \
         res["items"][0]
     # …and an EVENT slot naming NO emitted entity is DISCLOSED like a Point's, because
     # `_resolve_slot_refs` filters event slots too
@@ -702,7 +767,7 @@ def test_refused_slot_reports_corrected_spelling_without_changing_emission():
     assert ref["name"] == "Acme Corp"
 
 
-def test_event_slot_resolution_uses_bare_kind_without_crediting_an_edge():
+def test_event_slot_resolution_reports_a_stored_namespace_mismatch():
     ref = {"name": "Retention", "kind": "product-strategy:workflow", "confidence": 0.9}
     event = {"content": "retention is ninety days", "eventKind": "core:decision",
              "slots": {"object": [ref]}}
@@ -710,7 +775,8 @@ def test_event_slot_resolution_uses_bare_kind_without_crediting_an_edge():
     result = probe.score([row], {"events": [event], "entities": [
         {"name": "Retention", "kind": "core:workflow"}]}, 0.45, menu=MENU)
     assert result["items"][0]["matched"] and not result["items"][0]["linked"]
-    assert not result["unbound_refs"]
+    refusal, = result["unbound_refs"]
+    assert "Retention" in refusal and "kind_mismatch" in refusal
 
 
 @pytest.mark.parametrize("guard,kinds,slot_kind,binds", [
@@ -1340,8 +1406,7 @@ def test_the_population_the_credit_path_reads_is_the_one_the_writer_writes():
     * an ENTITY carries no `about_entities` in the payload (`execute_embed` builds
       `{name, kind, passes_frequency_gate}`) and Layer 1 reads the field only on points
       and events — so an entity's own entry can neither buy nor refuse anything;
-    * the `about_entities` topic channel is points-only (#8653), so an Event's entry
-      buys no edge — and it is disclosed in ONE mode, not two;
+    * an Event can carry an Object topic through `about_entities` (#8653).
     * the binder's target lookup is LABEL-scoped (`_ROLE_TARGET` → `(n:{label})`), so an
       `object` slot naming a Subject-kind entity cannot bind;
     * a guard REDIRECT changes the landed label, so a redirect-away-from-subject name
@@ -1370,16 +1435,18 @@ def test_the_population_the_credit_path_reads_is_the_one_the_writer_writes():
     assert ent_about["dangling_entity_refs"] == [], ent_about
     assert ent_about["items"][0]["linked"] is True, ent_about["items"][0]
 
-    # ── an EVENT's about_entities buys no edge, disclosed exactly once ────────
+    # A resolved Object topic connects the Event.
     ev_row = _row(3, "A", "the freeze was approved", "`core:decision`")
-    ev = probe.score([ev_row], {
+    freeze_row = _row(4, "A", "Freeze", "`core:target`")
+    ev = probe.score([ev_row, freeze_row], {
         "entities": [{"name": "Freeze", "kind": "core:target"}],
         "events": [{"content": "the freeze was approved", "eventKind": "core:decision",
                     "about_entities": ["Freeze"]},
                    {"content": "another claim entirely", "eventKind": "core:decision",
                     "about_entities": ["Ghost gate"]}]}, 0.45, menu=MENU)
-    assert ev["items"][0]["linked"] is False, ev["items"][0]
-    assert any("Freeze" in x and "points-only" in x for x in ev["unbound_refs"]), ev
+    assert ev["items"][0]["linked"] is True, ev["items"][0]
+    assert ev["items"][1]["bucket"] == "entity" and ev["items"][1]["linked"] is True
+    assert not any("Freeze" in x for x in ev["unbound_refs"]), ev
     # …and the unresolvable one is a SESSION refusal, not also an unbound ref
     assert ev["dangling_entity_refs"] == ["Ghost gate"], ev
     assert not any("Ghost gate" in x for x in ev["unbound_refs"]), ev

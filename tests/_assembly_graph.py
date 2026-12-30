@@ -47,8 +47,7 @@ SESSION_B_DATE = "2026-09-01"
 SESSION_A = "sess-2026-08-10"
 SESSION_B = "sess-2026-09-01"
 
-OBJECTS = {"couch": "core:furniture", "dog bed": "core:furniture",
-           "sofa": "core:furniture"}
+OBJECTS = dict.fromkeys(("couch", "dog bed", "sofa"), "core:other")
 
 
 def evidence_chunks(evidence: str) -> list[str]:
@@ -405,8 +404,7 @@ def build_out_of_subgraph_gold(sdk: TortoiseSDK) -> dict:
     aboutObject subgraphs only, so the bookshelf-anchored gold is outside
     both (B=0 structurally reachable)."""
     proj = sdk._get_proj()
-    sdk.create_entity("object", "bookshelf", objectKind="core:furniture",
-                      is_episodic=True)
+    sdk.create_entity("object", "bookshelf", is_episodic=True)
     sdk._create_point(
         "statement",
         "on the fifth of september we moved the bookshelf into the study "
@@ -507,7 +505,7 @@ def build_nary_ordering_substrate(sdk: TortoiseSDK,
     proj = sdk._get_proj()
     qid = "q2653nary"
     for name in NARY_SUBJECTS:
-        sdk.create_entity("object", name, objectKind="core:furniture",
+        sdk.create_entity("object", name,
                           lme_question_id=qid, is_episodic=True)
     golds: dict[str, dict] = {}
     for subject, (pid, statement, day, marker) in NARY_GOLD_ROWS.items():

@@ -1861,7 +1861,7 @@ def test_non_throwing_record_refusal_blocks_predecessor_retirement(sdk_factory, 
 
     # Structural chain head in _live_reading_props ignores recycled FalkorDB id(e):
     # force r_head to reuse a lower node id than r_pred and confirm reconcile_chain picks r_head.
-    placeholder = sdk._create_object("Placeholder Reuse", objectKind="concept")
+    placeholder = sdk._create_object("Placeholder Reuse")
     chain_ind = sdk._create_object("Structural Chain Ind", objectKind="indicator", slug="struct_chain_ind")
     chain_key = SnapshotKey(
         connector_id=conn["id"],
@@ -2060,7 +2060,7 @@ def test_non_throwing_record_refusal_blocks_predecessor_retirement(sdk_factory, 
         params={"eid": splat_ev["id"], "oid": splat_obj["id"]},
     ).result_set[0][0]) == 1
     with pytest.raises(ValueError, match="_server_id"):
-        sdk._create_object("Forged", objectKind="product", props={"_server_id": "forged-id"})
+        sdk._create_object("Forged", props={"_server_id": "forged-id"})
 
     sdk.close()
 
@@ -2174,7 +2174,7 @@ def test_rebuild_all_and_record_projection_rebuild_parity(sdk_factory, tmp_path)
             logicalSourceKey="synthetic_feed:acct_1",
             externalCoordinate="synthetic_feed:acct_1:cust_gone",
         )
-        keep_obj = fresh._create_object("Keep Me", objectKind="concept")
+        keep_obj = fresh._create_object("Keep Me")
         assert reconcile_erased_after_rebuild(cp, fresh, org_id=ORG_A, connector_id=conn["id"]) == 1
         assert fresh.get_entity(res_ev["id"], cache_only=True) == {}
         assert fresh.get_entity(keep_obj["id"], cache_only=True).get("id") == keep_obj["id"]

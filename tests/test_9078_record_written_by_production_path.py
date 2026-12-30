@@ -5532,7 +5532,7 @@ def test_over_cap_decision_from_hosted_mcp(tenant, capture_sdk, monkeypatch, all
         option_ids = []
         for name in ("East", "West"):
             option = mcp.tortoise_create_entity(
-                type="object", name=name, props={"objectKind": "option", "status": "draft"})
+                type="object", name=name, props={"objectKind": "core:Object", "status": "draft"})
             oid = option["node"]["id"]
             option_ids.append(oid)
             link = mcp.tortoise_link_entities("consideredIn", oid, eid)

@@ -89,7 +89,7 @@ def _customer_shaped_point(sdk):
                              extractedFrom=DOC_URL)["id"]
     peer = sdk._create_point("statement", "the deploy was clean")["id"]
     obj = sdk.create_entity("object", name="checkout service",
-                            objectKind="core:product")["node"]["id"]
+                            objectKind="product-strategy:component")["node"]["id"]
     sdk._create_edge("aboutObject", point, obj)
     sdk._create_operator("NAND", point, [peer])
 

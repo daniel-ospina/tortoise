@@ -69,7 +69,7 @@ class TestSharedNameDoesNotCollapseIds:
             # pins the FOLD with an EXPLICIT-id write, which is the channel that
             # legally produces a third carrier of a shared name. The property
             # under test is unchanged: the fold must not re-id the carriers.
-            created = sdk.create_entity("object", "Acme", objectKind="company",
+            created = sdk.create_entity("object", "Acme",
                                         _server_id="carrier-3",
                                         is_episodic=False)
             created_id = created["node"]["id"]
@@ -102,7 +102,7 @@ class TestSharedNameDoesNotCollapseIds:
             )
 
             created_id = sdk.create_entity(
-                "object", "Beta", objectKind="company",
+                "object", "Beta",
                 _server_id="carrier-2", is_episodic=False)["node"]["id"]
 
             rows = _nodes(proj, "Object", "status")
@@ -143,7 +143,7 @@ class TestSharedNameDoesNotCollapseIds:
             proj.g.query("CREATE (o:Object {id:'decoy-2', name:'Acme', status:'live'})")
 
             created_id = sdk.create_entity(
-                "object", "Acme", objectKind="company", lane="x",
+                "object", "Acme", lane="x",
                 _server_id="carrier-3", is_episodic=False)["node"]["id"]
 
             assert _by_id(proj, "Object", created_id, "lane") == [["x"]]
@@ -162,8 +162,8 @@ class TestSingleCarrierPathIsUnchanged:
         sdk = TortoiseSDK(str(tmp_path / "g.db"))
         try:
             proj = sdk._get_proj()
-            first = sdk._create_object("Solo", "company")["id"]
-            second = sdk._create_object("Solo", "company")["id"]
+            first = sdk._create_object("Solo")["id"]
+            second = sdk._create_object("Solo")["id"]
             assert first == second
             rows = _nodes(proj, "Object", "name")
             assert len(rows) == 1, f"content-hash dedup regressed: {rows}"
@@ -191,7 +191,7 @@ class TestSingleCarrierPathIsUnchanged:
             proj.g.query("CREATE (o:Object {id:'decoy-2', name:'Acme', status:'live'})")
             for _ in range(2):
                 with pytest.raises(AmbiguousEntityName):
-                    sdk._create_object("Acme", "company")
+                    sdk._create_object("Acme")
             assert sorted(_ids(_nodes(proj, "Object"))) == ["decoy-1", "decoy-2"], (
                 f"a refused create still wrote a carrier: {_nodes(proj, 'Object')}")
         finally:
@@ -204,7 +204,7 @@ class TestSingleCarrierPathIsUnchanged:
             proj = sdk._get_proj()
             # A pre-#7936 style stub: carries the name, a foreign id, no _stub.
             proj.g.query("CREATE (o:Object {id:'random-ulid-stub', name:'Gamma', status:'live'})")
-            created = sdk._create_object("Gamma", "company")
+            created = sdk._create_object("Gamma")
             rows = _nodes(proj, "Object", "name")
             assert len(rows) == 1, rows
             assert rows[0][0] == created["id"], (

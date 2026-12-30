@@ -77,10 +77,10 @@ def test_partially_resident_operator_merges_evicted_option_and_ranks_asymmetrica
     dec = sdk._create_event("Permission architecture choice", "decision")
     dec_id = dec["id"]
     opt_a = sdk.create_entity(
-        "object", "Option A — Postgres RLS", objectKind="core:concept", status="draft"
+        "object", "Option A — Postgres RLS", objectKind="core:Object", status="draft"
     )["node"]["id"]
     opt_b = sdk.create_entity(
-        "object", "Option B — App-only filter", objectKind="core:concept", status="draft"
+        "object", "Option B — App-only filter", objectKind="core:Object", status="draft"
     )["node"]["id"]
     crit = sdk._create_point(
         "statement", "Zero cross-tenant leak requirement", dedup=False
@@ -119,10 +119,10 @@ def test_partially_resident_operator_preserves_idx_order_when_source_is_evicted(
     dec = sdk._create_event("Source-evicted choice", "decision")
     dec_id = dec["id"]
     opt_a = sdk.create_entity(
-        "object", "Resident target option", objectKind="core:concept", status="draft"
+        "object", "Resident target option", objectKind="core:Object", status="draft"
     )["node"]["id"]
     opt_b = sdk.create_entity(
-        "object", "Neutral rival option", objectKind="core:concept", status="draft"
+        "object", "Neutral rival option", objectKind="core:Object", status="draft"
     )["node"]["id"]
     src_crit = sdk._create_point(
         "statement", "Strong evicted premise", dedup=False
@@ -272,7 +272,7 @@ def test_structural_edge_on_evicted_endpoints_without_cache_denial_commits_to_re
     sdk = journal_sdk
     dec_id = sdk._create_event("Evicted decision", "decision")["id"]
     opt_id = sdk.create_entity(
-        "object", "Evicted option", objectKind="core:concept", status="draft"
+        "object", "Evicted option", objectKind="core:Object", status="draft"
     )["node"]["id"]
     goal_id = sdk.create_entity(
         "object", "Top-level goal", objectKind="core:goal", status="live"
@@ -283,8 +283,8 @@ def test_structural_edge_on_evicted_endpoints_without_cache_denial_commits_to_re
     non_doc_src = sdk.register_source(
         "session:17480-non-doc", "agentSession"
     )["url"]
-    owner_a = sdk.create_entity("object", "Component A", objectKind="core:concept")["node"]["id"]
-    owner_b = sdk.create_entity("object", "Component B", objectKind="core:concept")["node"]["id"]
+    owner_a = sdk.create_entity("object", "Component A")["node"]["id"]
+    owner_b = sdk.create_entity("object", "Component B")["node"]["id"]
     assert sdk.link_entities("ownedBy", owner_a, owner_b)["created"] is True
 
     # Evict endpoints from FalkorDB with NO CacheFoldDenial active.
@@ -335,13 +335,13 @@ def test_selected_in_on_evicted_decision_without_cache_denial_concludes_and_heal
     sdk = journal_sdk
     dec_id = sdk._create_event("Evicted selection decision", "decision")["id"]
     opt_a = sdk.create_entity(
-        "object", "Winner A", objectKind="core:concept", status="draft"
+        "object", "Winner A", objectKind="core:Object", status="draft"
     )["node"]["id"]
     opt_b = sdk.create_entity(
-        "object", "Runner-up B", objectKind="core:concept", status="draft"
+        "object", "Runner-up B", objectKind="core:Object", status="draft"
     )["node"]["id"]
     opt_c = sdk.create_entity(
-        "object", "Unlisted C", objectKind="core:concept", status="draft"
+        "object", "Unlisted C", objectKind="core:Object", status="draft"
     )["node"]["id"]
 
     # Evict decision and all three options before linking anything.

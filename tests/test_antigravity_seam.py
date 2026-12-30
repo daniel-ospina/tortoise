@@ -1144,6 +1144,89 @@ def test_a_relative_or_variable_command_is_never_certified_ours(
     assert any("switched off" in a for a in again.actions), again.actions
 
 
+@pytest.mark.parametrize("generation", [3, 4])
+def test_turn_recall_upgrade_distinguishes_legacy_from_removal(tmp_path, generation):
+    home = tmp_path / "home"
+    assert install_capture("antigravity", home=home).ok
+    root = capture_install.antigravity_home(home)
+    hooks = root / "hooks"
+    turn = hooks / "volunteer-turn.sh"
+    turn.unlink()
+    settings = root / "hooks.json"
+    doc = json.loads(settings.read_text())
+    del doc["tortoise"]["PreInvocation"]
+    settings.write_text(json.dumps(doc))
+    for name in ("tortoise-session-start.sh", "tortoise-session-end.sh"):
+        (hooks / name).write_text(f"#!/bin/bash\n# tortoise-hook-version: {generation}\n")
+
+    findings = hook_install.detect_install(root, "antigravity")
+    assert any(f.kind == "stale-script" and f.script == "tortoise-session-start.sh"
+               and f"tortoise-hook-version {generation}" in f.detail for f in findings)
+    legacy = generation == 3
+    assert any(f.kind == "missing-script" and f.script == turn.name
+               for f in findings) == legacy
+    assert any(f.kind == "missing-hook-entry" and f.event == "PreInvocation"
+               for f in findings) == legacy
+    upgrade = hook_install.upgrade_install(root, "antigravity")
+    assert upgrade.refused is None
+    assert turn.is_file() == legacy
+    assert ("PreInvocation" in json.loads(settings.read_text())["tortoise"]) == legacy
+    assert hook_install.detect_install(root, "antigravity") == []
+
+
+def _seed_legacy_antigravity(tmp_path):
+    home = tmp_path / "home"
+    assert install_capture("antigravity", home=home).ok
+    root = capture_install.antigravity_home(home)
+    hooks = root / "hooks"
+    (hooks / "volunteer-turn.sh").unlink()
+    settings = root / "hooks.json"
+    doc = json.loads(settings.read_text())
+    del doc["tortoise"]["PreInvocation"]
+    settings.write_text(json.dumps(doc))
+    for name in ("tortoise-session-start.sh", "tortoise-session-end.sh"):
+        (hooks / name).write_text("#!/bin/bash\n# tortoise-hook-version: 3\n")
+    return home, root, hooks, settings
+
+
+def test_record_on_migrates_a_legacy_antigravity_install(tmp_path):
+    """#17774 review: rewriting the generation-3 SessionStart marker while
+    skipping the turn script erased the only positive legacy evidence, so
+    `hooks status` read clean and `hooks upgrade` became a no-op."""
+    home, root, hooks, settings = _seed_legacy_antigravity(tmp_path)
+    res = install_capture("antigravity", home=home, introduce_read_seam=False)
+    assert res.ok, res.error
+    assert (hooks / "volunteer-turn.sh").is_file()
+    assert "PreInvocation" in json.loads(settings.read_text())["tortoise"]
+    assert hook_install.detect_install(root, "antigravity") == []
+
+
+def test_legacy_turn_script_is_written_before_the_session_start_marker(
+        tmp_path, monkeypatch):
+    """Interrupting an upgrade between the two script writes must leave the
+    turn script present and the legacy marker intact, so the retry completes
+    the migration instead of stranding it."""
+    _home, root, hooks, _settings = _seed_legacy_antigravity(tmp_path)
+    real_copy = hook_install._atomic_copy
+
+    def fail_on_marker(src, dst, mode):
+        if dst.name == "tortoise-session-start.sh":
+            raise OSError("simulated interruption")
+        return real_copy(src, dst, mode)
+
+    monkeypatch.setattr(hook_install, "_atomic_copy", fail_on_marker)
+    partial = hook_install.upgrade_install(root, "antigravity")
+    assert partial.refused is not None and "mid-write" in partial.refused
+    assert (hooks / "volunteer-turn.sh").is_file()
+    assert hook_install.read_hook_version(
+        hooks / "tortoise-session-start.sh") == 3
+
+    monkeypatch.setattr(hook_install, "_atomic_copy", real_copy)
+    retry = hook_install.upgrade_install(root, "antigravity")
+    assert retry.refused is None, retry.refused
+    assert hook_install.detect_install(root, "antigravity") == []
+
+
 def test_install_then_status_is_clean_and_upgrade_is_a_no_op(tmp_path):
     """The installer produces state the drift detector calls current, and the
     repair path changes nothing — the layout-registry contract every sibling
@@ -2224,7 +2307,93 @@ def test_session_start_injects_digest_and_honors_kill_switches(tmp_path):
     assert json.loads(proc_child.stdout) == {"injectSteps": []}
 
 
-def test_pre_invocation_volunteer_turn_gates_on_invocation_zero_and_supports_marker(tmp_path):
+def _run_volunteer_turn(tmp_path: Path, last_user_input: str):
+    vol_hook = HOOKS / "volunteer-turn.sh"
+    home = tmp_path / "home"
+    home.mkdir(exist_ok=True)
+    bindir = tmp_path / "bin"
+    bindir.mkdir(exist_ok=True)
+    calls_log = tmp_path / "calls.log"
+    window = tmp_path / "window.json"
+    fake = bindir / "tortoise"
+    fake.write_text(
+        "#!/usr/bin/env bash\n"
+        f'cat > "{window}"\n'
+        f'printf "%s\\n" "$*" >> "{calls_log}"\n'
+        'printf \'%s\' \'{"pointers":[{"id":"pt_1","label":"RBAC"}],"block":"# Recalled\\n- RBAC fail-closed","degraded_reason":null,"visibility":"marker"}\'\n',
+        encoding="utf-8",
+    )
+    fake.chmod(0o755)
+    env = {"HOME": str(home), "PATH": f"{bindir}:/usr/bin:/bin",
+           "TMPDIR": str(tmp_path), "PYTHON_BIN": sys.executable}
+    payload = json.dumps({
+        "hookEventName": "PreInvocation", "invocationNum": 0,
+        "conversationId": "conv-agy-1", "rootConversationId": "conv-agy-1",
+        "lastUserInput": last_user_input, "cwd": str(tmp_path),
+    })
+    proc = subprocess.run(
+        ["/bin/bash", str(vol_hook)], input=payload, text=True,
+        capture_output=True, timeout=30, env=env,
+    )
+    return proc, window, calls_log
+
+
+def test_wrapped_prompt_preserves_user_markup_and_adjacent_requests(tmp_path):
+    """#17774 review: scaffold stripping must not delete user-typed markup
+    inside the request body, and adjacent request envelopes must not leak
+    their tags into the prompt."""
+    markup = ("Why does my prompt contain "
+              "<ADDITIONAL_METADATA>x</ADDITIONAL_METADATA> here?")
+    cases = [
+        (f"<USER_REQUEST>{markup}</USER_REQUEST>", markup),
+        ("<USER_REQUEST>first</USER_REQUEST>"
+         "<USER_REQUEST>second</USER_REQUEST>", "first\n\nsecond"),
+    ]
+    transcript = tmp_path / "transcript.jsonl"
+    for wrapped, expected in cases:
+        transcript.write_text(
+            json.dumps({"type": "USER_INPUT", "content": wrapped}))
+        assert parse_antigravity(transcript) == [
+            {"role": "user", "content": expected}]
+        proc, window, _calls = _run_volunteer_turn(tmp_path, wrapped)
+        assert proc.returncode == 0, proc.stderr
+        out = json.loads(proc.stdout)
+        assert len(out["injectSteps"]) == 1
+        assert json.loads(window.read_text()) == [
+            {"role": "user", "content": expected}]
+
+
+def test_turn_hook_bounds_the_window_by_utf8_bytes(tmp_path):
+    """#17774 review: the standalone hook mirrors volunteer.py's window budget
+    and must cut a multi-byte prompt on a UTF-8 boundary to that budget."""
+    from tortoise.volunteer import MAX_WINDOW_BYTES, PER_TURN_OVERHEAD_BYTES
+    budget = MAX_WINDOW_BYTES - PER_TURN_OVERHEAD_BYTES
+    prompt = "\u00e9" * 20000
+    proc, window, _calls = _run_volunteer_turn(
+        tmp_path, f"<USER_REQUEST>{prompt}</USER_REQUEST>")
+    assert proc.returncode == 0, proc.stderr
+    out = json.loads(proc.stdout)
+    assert len(out["injectSteps"]) == 1
+    content = json.loads(window.read_text())[0]["content"]
+    assert len(content.encode("utf-8")) == budget
+    assert content == prompt[: budget // 2]
+    assert "\ufffd" not in content
+
+
+@pytest.mark.parametrize("wrapped", [
+    "<USER_REQUEST>\n{prompt}\n</USER_REQUEST>",
+    "<USER_SETTINGS_CHANGE>ignore</USER_SETTINGS_CHANGE>",
+    "<ADDITIONAL_METADATA>ignore</ADDITIONAL_METADATA>",
+    "<t3_code_instructions><USER_REQUEST>ignore</USER_REQUEST></t3_code_instructions>",
+    "<USER_REQUEST>{prompt}</USER_REQUEST>"
+    "<t3_code_instructions><USER_REQUEST>ignore</USER_REQUEST></t3_code_instructions>",
+    "<user_request>\n{prompt}\n</user_request>",
+    "<t3_code_instructions><USER_REQUEST>ignore</USER_REQUEST></t3_code_instructions>"
+    "<USER_REQUEST>{prompt}</USER_REQUEST><ADDITIONAL_METADATA>ignore</ADDITIONAL_METADATA>",
+    "{prompt}<USER_SETTINGS_CHANGE>ignore</USER_SETTINGS_CHANGE>",
+    "{prompt}",
+])
+def test_pre_invocation_volunteer_turn_gates_on_invocation_zero_and_supports_marker(tmp_path, wrapped):
     """#15820: Antigravity PreInvocation hook fires ONLY on invocationNum == 0
     for root conversations, skips mid-turn tool loops (invocationNum >= 1) with
     zero CLI spawns, and emits strict protojson with optional marker badge."""
@@ -2235,8 +2404,10 @@ def test_pre_invocation_volunteer_turn_gates_on_invocation_zero_and_supports_mar
     bindir.mkdir()
     calls_log = tmp_path / "calls.log"
     fake = bindir / "tortoise"
+    window = tmp_path / "window.json"
     fake.write_text(
         "#!/usr/bin/env bash\n"
+        f'cat > "{window}"\n'
         f'printf "%s\\n" "$*" >> "{calls_log}"\n'
         'printf \'%s\' \'{"pointers":[{"id":"pt_1","label":"RBAC"}],"block":"# Recalled\\n- RBAC fail-closed","degraded_reason":null,"visibility":"marker"}\'\n',
         encoding="utf-8",
@@ -2267,12 +2438,13 @@ def test_pre_invocation_volunteer_turn_gates_on_invocation_zero_and_supports_mar
     assert not calls_log.exists(), "mid-turn invocationNum=1 must not spawn tortoise"
 
     # invocationNum == 0 -> injects block + marker metadata.user_markdown
+    prompt = "What decisions did we make about RBAC?\nKeep <code> intact."
     start_payload = json.dumps({
         "hookEventName": "PreInvocation",
         "invocationNum": 0,
         "conversationId": "conv-agy-1",
         "rootConversationId": "conv-agy-1",
-        "lastUserInput": "<user_request>\nWhat decisions did we make about RBAC?\n</user_request>",
+        "lastUserInput": wrapped.format(prompt=prompt),
         "cwd": str(tmp_path),
     })
     p_turn = subprocess.run(
@@ -2280,9 +2452,18 @@ def test_pre_invocation_volunteer_turn_gates_on_invocation_zero_and_supports_mar
         capture_output=True, timeout=30, env=base_env,
     )
     assert p_turn.returncode == 0, p_turn.stderr
+    transcript = tmp_path / "transcript.jsonl"
+    transcript.write_text(json.dumps({"type": "USER_INPUT", "content": wrapped.format(prompt=prompt)}))
+    expected = [{"role": "user", "content": prompt}] if "{prompt}" in wrapped else []
+    assert parse_antigravity(transcript) == expected
     out = json.loads(p_turn.stdout)
+    if not expected:
+        assert out == {"injectSteps": []}
+        assert not calls_log.exists()
+        return
     assert len(out["injectSteps"]) == 1
     sm = out["injectSteps"][0]["systemMessage"]
     assert "RBAC fail-closed" in sm["systemMessage"]
     assert sm["metadata"]["user_markdown"] == "*Tortoise recalled 1 memory*"
     assert "--harness antigravity" in calls_log.read_text()
+    assert json.loads(window.read_text()) == expected

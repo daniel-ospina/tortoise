@@ -354,7 +354,7 @@ async def test_mcp_enriched_tools_work_routing_and_expanded_deep_links(tmp_path,
 
         # tortoise_record_decision attaches a valid non-404 entity URL for the approval Event
         approver = sdk.create_entity("subject", "Lead Reviewer", subjectKind="core:NaturalPerson")["node"]["id"]
-        artifact = sdk.create_entity("object", "Rollout Spec", objectKind="core:spec")["node"]["id"]
+        artifact = sdk.create_entity("document", "Rollout Spec", documentKind="spec")["node"]["id"]
         claim = sdk.create_entity("point", "Canary probe passed staging", status="live")["node"]["id"]
         sdk._set_point_baseline(claim, 7.0, 3.0, source="set-by-author")
         rec_res = await mcp_server._wrapped_call_tool(
