@@ -779,6 +779,7 @@ function SettingsTab(props) {
   const [openHostedSource, setOpenHostedSource] = React.useState(null)
   const connectRestoreFnRef = React.useRef(null)
   const githubReturnElRef = React.useRef(null)
+  const hostedTriggerElRef = React.useRef(null)
   const handledGithubSeqRef = React.useRef(requestedGithubSeq > 0 ? requestedGithubSeq : 0)
   const githubReqSeq = requestedGithubSeq || 0
   const settingsTabSection = section || 'integrations'
@@ -829,6 +830,10 @@ function SettingsTab(props) {
     if (settingsTabSection !== 'integrations') {
       setSessionsConfigureSeq(0)
       setGithubFocusSeq(0)
+      setConnectModalOpen(false)
+      connectRestoreFnRef.current = null
+      setOpenHostedSource(null)
+      hostedTriggerElRef.current = null
     }
   }, [settingsTabSection])
 
@@ -933,6 +938,12 @@ function SettingsTab(props) {
       return
     }
     if (row.sourceType) {
+      const candidate = (triggerEl && typeof triggerEl.focus === 'function')
+        ? triggerEl
+        : (typeof document !== 'undefined' && document.activeElement && document.activeElement !== document.body
+          ? document.activeElement
+          : (typeof document !== 'undefined' ? document.querySelector(`[data-integration-row="${row.id}"] button`) : null))
+      hostedTriggerElRef.current = candidate
       setOpenHostedSource(row.sourceType)
     }
   }
@@ -1077,7 +1088,9 @@ function SettingsTab(props) {
                     {...hostedConnectors}
                     onCatalogChange={setHostedCatalogRows}
                     initialOpenSource={openHostedSource || hostedConnectors.initialOpenSource}
+                    initialTriggerRef={hostedTriggerElRef}
                     onClearReturn={() => {
+                      hostedTriggerElRef.current = null
                       setOpenHostedSource(null)
                       hostedConnectors.onClearReturn?.()
                     }}
@@ -1098,7 +1111,12 @@ function SettingsTab(props) {
               )}
               onSelectSessions={() => handleConfigureRow({ id: 'agent_sessions' })}
               onSelectUpload={() => onOpenKnowledgeSources?.()}
-              onSelectHostedConnector={(srcType) => setOpenHostedSource(srcType)}
+              onSelectHostedConnector={(srcType) => {
+                hostedTriggerElRef.current = typeof document !== 'undefined'
+                  ? document.querySelector('[data-connect-data-source="true"]')
+                  : null
+                setOpenHostedSource(srcType)
+              }}
               onSelectComingSoon={(tileKey) => {
                 if (tileKey && memorySourcesProps?.demandSession && memorySourcesProps?.demandOrgId) {
                   void runDemandInterest({

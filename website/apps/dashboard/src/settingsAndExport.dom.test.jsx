@@ -11,6 +11,7 @@ import {
   CompactIntegrationsDirectory,
   ConnectDataSourceModal,
   buildCompactIntegrationRows,
+  filterCompactIntegrationRows,
 } from './SettingsIntegrationsMenu.jsx'
 import { ExportDialog, executeExportDownload } from './ExportDialog.jsx'
 import {
@@ -11050,3 +11051,276 @@ test('Round 52 P2-2: delayed Setup exit teams reload does not overwrite a newer 
   expect(screen.getByRole('tab', { name: 'General & Policies' }).getAttribute('aria-selected')).toBe('true')
   expect(window.location.hash).toBe('#/settings/general')
 }, 30000)
+
+test('Round 53 P2-1: stale config refresh temporarily omitting a created endpoint preserves the active row and Revoke control', async () => {
+  let createdEndpoint = null
+  let postCreateConfigReads = 0
+  const { fetchMock } = makeFullAppFetch({
+    permConfigHandler: async (url, init = {}) => {
+      const method = init.method || 'GET'
+      if (url.includes('/v1/permissions/config') && method === 'GET') {
+        let eps = []
+        if (createdEndpoint) {
+          postCreateConfigReads += 1
+          // 1st post-create read: active; 2nd read: temporary omission []
+          eps = postCreateConfigReads === 2 ? [] : [{ ...createdEndpoint }]
+        }
+        return {
+          status: 200,
+          data: {
+            org_id: 'org-r8',
+            entitled: true,
+            enabled: true,
+            mode: 'enforce',
+            default_space_id: 'docs',
+            spaces: [{ scope_id: 'docs', name: 'Public Docs', preset: 'org_open', is_public_queryable: true }],
+            public_endpoints: eps,
+          },
+        }
+      }
+      if (url.includes('/v1/permissions/public-endpoints') && method === 'POST') {
+        const body = JSON.parse(init.body || '{}')
+        createdEndpoint = {
+          key_id: 'pk_r53_keep_row',
+          public_slug: body.public_slug,
+          label: body.label,
+          graph_id: body.graph_id || 'default',
+          allowed_scope_ids: body.allowed_scope_ids,
+          query_url: `https://api.example.com/public/${body.public_slug}`,
+          revoked_at: null,
+        }
+        return { status: 200, data: { ...createdEndpoint, api_key: 'demo-key-777' } }
+      }
+      if (url.includes('/v1/permissions/agents') && method === 'GET') return { status: 200, data: { agents: [] } }
+      return null
+    },
+  })
+  vi.stubGlobal('fetch', fetchMock)
+  window.history.replaceState({}, '', '/#/access/agents')
+
+  render(<App />)
+  fireEvent.click(await screen.findByLabelText('Public Docs', {}, { timeout: 15000 }))
+  fireEvent.change(screen.getByPlaceholderText('product'), { target: { value: 'docs-r53' } })
+  fireEvent.change(screen.getByPlaceholderText('Public Docs API'), { target: { value: 'Docs R53 API' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Create endpoint' }))
+
+  await screen.findByText('demo-key-777', {}, { timeout: 10000 })
+  await screen.findByText('Docs R53 API', { selector: 'strong' }, { timeout: 10000 })
+  await waitFor(() => expect(postCreateConfigReads).toBeGreaterThanOrEqual(1), { timeout: 10000 })
+
+  // Switch graphs once so the 2nd post-create config refresh omits the endpoint
+  fireEvent.click(screen.getByRole('tab', { name: 'Graphs & Spaces' }))
+  const graphSel = await screen.findByLabelText('Spaces graph filter', {}, { timeout: 10000 })
+  const secondGraph = Array.from(graphSel.options).find((o) => o.value !== graphSel.value).value
+  fireEvent.change(graphSel, { target: { value: secondGraph } })
+  await waitFor(() => expect(postCreateConfigReads).toBeGreaterThanOrEqual(2), { timeout: 10000 })
+
+  // Return to Agents & Keys immediately (before any 3rd refresh): row, Revoke button, and key MUST all remain!
+  fireEvent.click(screen.getByRole('tab', { name: 'Agents & Keys' }))
+  const row = (await screen.findByText('Docs R53 API', { selector: 'strong' }, { timeout: 10000 })).closest('.adv-list-row')
+  expect(within(row).getByRole('button', { name: 'Revoke' })).toBeTruthy()
+  expect(screen.getByText('demo-key-777')).toBeTruthy()
+  expect(screen.queryByText('No active public read endpoints.')).toBeNull()
+}, 60000)
+
+test('Round 53 P2-2: approving a quarantined write triggers a single Activity refresh instead of three competing refreshes', async () => {
+  window.history.replaceState({}, '', '/#/access/activity')
+  let approvedA = false
+  let postApproveQuarantineReads = 0
+  let postApproveAuditReads = 0
+  let postApproveAgentReads = 0
+  let items = [
+    { quarantine_id: 'q_r53_a', item_id: 'Write R53-A', scope_id: 'sp-eng', reason: 'quarantine_write' },
+    { quarantine_id: 'q_r53_b', item_id: 'Write R53-B', scope_id: 'sp-eng', reason: 'quarantine_write' },
+  ]
+  const { fetchMock } = makeFullAppFetch({
+    permConfigHandler: async (url, init = {}) => {
+      const method = init.method || 'GET'
+      if (url.includes('/v1/permissions/config') && method === 'GET') {
+        return {
+          status: 200,
+          data: {
+            org_id: 'org-r8',
+            entitled: true,
+            enabled: true,
+            mode: 'enforce',
+            spaces: [{ scope_id: 'sp-eng', name: 'Engineering', preset: 'team_scoped' }],
+            public_endpoints: [],
+            pending_quarantine_count: items.length,
+          },
+        }
+      }
+      if (url.includes('/v1/permissions/quarantine/q_r53_a/decision') && method === 'POST') {
+        approvedA = true
+        items = items.filter((q) => q.quarantine_id !== 'q_r53_a')
+        return { status: 200, data: { ok: true } }
+      }
+      if (url.includes('/v1/permissions/quarantine') && method === 'GET') {
+        if (approvedA) {
+          postApproveQuarantineReads += 1
+          if (postApproveQuarantineReads >= 2) {
+            return { status: 503, data: { detail: 'unexpected extra refresh' } }
+          }
+        }
+        return { status: 200, data: { items: items.map((q) => ({ ...q })) } }
+      }
+      if (url.includes('/v1/permissions/audit') && method === 'GET') {
+        if (approvedA) postApproveAuditReads += 1
+        return { status: 200, data: { events: [] } }
+      }
+      if (url.includes('/v1/permissions/agents') && method === 'GET') {
+        if (approvedA) postApproveAgentReads += 1
+        return { status: 200, data: { agents: [] } }
+      }
+      return null
+    },
+  })
+  vi.stubGlobal('fetch', fetchMock)
+
+  render(<App />)
+  const rowA = (await screen.findByText('Write R53-A', { selector: 'strong' }, { timeout: 15000 })).closest('.adv-list-row')
+  fireEvent.click(within(rowA).getByRole('button', { name: 'Approve' }))
+
+  await waitFor(() => {
+    expect(screen.queryByText('Write R53-A', { selector: 'strong' })).toBeNull()
+    expect(postApproveQuarantineReads).toBe(1)
+  }, { timeout: 10000 })
+  await new Promise((r) => setTimeout(r, 80))
+
+  expect(postApproveQuarantineReads).toBe(1)
+  expect(postApproveAuditReads).toBe(1)
+  expect(postApproveAgentReads).toBe(1)
+  expect(screen.getByText('Write R53-B', { selector: 'strong' })).toBeTruthy()
+  expect(screen.queryByText(/unexpected extra refresh/i)).toBeNull()
+}, 30000)
+
+test('Round 53 P2-3: browser Back from Integrations with Connect data source open disarms the picker on return', async () => {
+  window.history.replaceState({}, '', '/#/settings/general')
+  const { fetchMock } = makeFullAppFetch()
+  vi.stubGlobal('fetch', fetchMock)
+
+  render(<App />)
+  await screen.findByText('Setup guide', { selector: 'h3' }, { timeout: 15000 })
+
+  // Switch to Integrations and open Connect data source picker
+  const intTab = document.querySelector('[data-settings-section="integrations"]')
+  expect(intTab).toBeTruthy()
+  fireEvent.click(intTab)
+  const connectBtn = await waitFor(() => {
+    const el = document.querySelector('[data-connect-data-source="true"]')
+    expect(el).toBeTruthy()
+    return el
+  }, { timeout: 10000 })
+  fireEvent.click(connectBtn)
+  await waitFor(() => {
+    const dlg = document.querySelector('.connect-source-modal[role="dialog"]')
+    expect(dlg).toBeTruthy()
+  }, { timeout: 10000 })
+
+  // Navigate back to General & Policies via browser Back
+  window.history.back()
+  await screen.findByText('Setup guide', { selector: 'h3' }, { timeout: 10000 })
+
+  // Return to Integrations -> picker MUST NOT reopen or capture focus!
+  const intTab2 = document.querySelector('[data-settings-section="integrations"]')
+  intTab2.focus()
+  fireEvent.click(intTab2)
+  await waitFor(() => {
+    expect(document.querySelector('[data-connect-data-source="true"]')).toBeTruthy()
+  }, { timeout: 10000 })
+  expect(document.querySelector('.connect-source-modal[role="dialog"]')).toBeNull()
+  expect(document.activeElement).toBe(intTab2)
+}, 60000)
+
+test('Round 53 P2-4: closing a hosted connector dialog opened from the compact directory returns focus to the initiating Configure button', async () => {
+  window.history.replaceState({}, '', '/#/settings/integrations')
+  const { fetchMock: baseFetch } = makeFullAppFetch()
+  const connectorRow = {
+    source_type: 'alpha_feed',
+    name: 'Alpha Feed',
+    description: 'Connect weekly aggregate metrics.',
+    connected: true,
+    configured: true,
+    sync_status: 'ok',
+    last_sync_at: '2026-12-29T12:00:00Z',
+    setup: {
+      discover_url: '/v1/connectors/alpha_feed/projects',
+      preview_url: '/v1/connectors/alpha_feed/preview',
+      confirm_url: '/v1/connectors/alpha_feed/confirm',
+      sync_url: '/v1/connectors/alpha_feed/sync',
+      disconnect_url: '/v1/connectors/alpha_feed/disconnect',
+      fields: [],
+    },
+  }
+  vi.stubGlobal('fetch', vi.fn(async (url, init = {}) => {
+    const u = String(url)
+    if (u.includes('/v1/connectors/hosted/catalog') && (!init.method || init.method === 'GET')) {
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({ connectors: [connectorRow] }),
+        text: async () => JSON.stringify({ connectors: [connectorRow] }),
+      }
+    }
+    if (u.includes('/v1/connectors/alpha_feed/projects') && (!init.method || init.method === 'GET')) {
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({ projects: [] }),
+        text: async () => JSON.stringify({ projects: [] }),
+      }
+    }
+    return baseFetch(url, init)
+  }))
+
+  render(<App />)
+  const dirRow = await waitFor(() => {
+    const el = document.querySelector('[data-integration-row="hosted:alpha_feed"]')
+    expect(el).toBeTruthy()
+    return el
+  }, { timeout: 15000 })
+  const dirConfigureBtn = within(dirRow).getByRole('button', { name: 'Configure' })
+  dirConfigureBtn.focus()
+  expect(document.activeElement).toBe(dirConfigureBtn)
+  fireEvent.click(dirConfigureBtn)
+
+  const dialog = await screen.findByRole('dialog', {}, { timeout: 10000 })
+  const closeBtn = within(dialog).getByRole('button', { name: /Close/i })
+  fireEvent.click(closeBtn)
+
+  await waitFor(() => {
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(document.activeElement).toBe(dirConfigureBtn)
+  }, { timeout: 10000 })
+}, 60000)
+
+test('Round 53 P2-5: failed hosted connector synchronization without last_sync_at never claims Connected & syncing', () => {
+  const rows = buildCompactIntegrationRows({
+    githubConnected: true,
+    issuesOn: true,
+    docsOn: false,
+    reposCount: 2,
+    sessionsOn: true,
+    extractOn: true,
+    sessionsCount: 3,
+    hostedConnectors: [
+      {
+        source_type: 'alpha_feed',
+        name: 'Alpha Feed',
+        connected: true,
+        configured: true,
+        sync_status: 'failed',
+        last_sync_at: null,
+      },
+    ],
+  })
+  const feedRow = rows.find((r) => r.id === 'hosted:alpha_feed')
+  expect(feedRow).toBeTruthy()
+  expect(feedRow.status).toBe('attention')
+  expect(feedRow.statusLabel).toBe('Needs attention')
+  expect(feedRow.scopeSummary).not.toMatch(/Connected & syncing/i)
+  expect(feedRow.scopeSummary).toMatch(/Sync failed/i)
+
+  const attention = filterCompactIntegrationRows(rows, { status: 'attention' })
+  expect(attention.map((r) => r.id)).toContain('hosted:alpha_feed')
+})

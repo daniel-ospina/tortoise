@@ -136,9 +136,13 @@ export function buildCompactIntegrationRows({
       statusKnown: true,
       statusLoading: false,
       connected: true,
-      scopeSummary: c.last_sync_at
-        ? `Last sync ${new Date(c.last_sync_at).toLocaleDateString()}`
-        : (configured ? 'Connected & syncing' : 'Connected — finish configuration'),
+      scopeSummary: hasError
+        ? (c.last_sync_at
+          ? `Sync failed · last succeeded ${new Date(c.last_sync_at).toLocaleDateString()}`
+          : (configured ? 'Sync failed — check configuration' : 'Connection error — finish configuration'))
+        : (c.last_sync_at
+          ? `Last sync ${new Date(c.last_sync_at).toLocaleDateString()}`
+          : (configured ? 'Connected & syncing' : 'Connected — finish configuration')),
       actionLabel: 'Configure',
     })
   }
@@ -496,7 +500,7 @@ export function CompactIntegrationsDirectory({
                 <button
                   type="button"
                   className="ghost small"
-                  onClick={() => onConfigureRow?.(row)}
+                  onClick={(e) => onConfigureRow?.(row, e.currentTarget)}
                 >
                   {row.actionLabel || 'Configure'}
                 </button>

@@ -549,6 +549,7 @@ export function usePermissionsData({ permRequest, orgId, graphId, enabled }) {
   const configSnapshotClockByOrgRef = useRef({})
   const ambiguousQuarantineReconcileByOrgRef = useRef({})
   const revokedEndpointsByOrgRef = useRef({})
+  const createdEndpointsByOrgRef = useRef({})
   const deletedSpacesByOrgRef = useRef({})
   const configRef = useRef(config)
   configRef.current = config
@@ -637,6 +638,7 @@ export function usePermissionsData({ permRequest, orgId, graphId, enabled }) {
                   revokedEndpointsByOrgRef.current[orgId] = new Set()
                 }
                 revokedEndpointsByOrgRef.current[orgId].add(ep.key_id)
+                createdEndpointsByOrgRef.current[orgId]?.delete(ep.key_id)
               }
             }
             const confirmedRevoked = revokedEndpointsByOrgRef.current[orgId]
@@ -646,6 +648,7 @@ export function usePermissionsData({ permRequest, orgId, graphId, enabled }) {
               if (!ep) continue
               if (ep.revoked_at || (ep.key_id && confirmedRevoked?.has(ep.key_id))) {
                 revokedServerEps.push(ep)
+                if (ep.key_id) createdEndpointsByOrgRef.current[orgId]?.delete(ep.key_id)
                 continue
               }
               if (deletedSpaces && deletedSpaces.size > 0) {
@@ -657,13 +660,53 @@ export function usePermissionsData({ permRequest, orgId, graphId, enabled }) {
                       revokedEndpointsByOrgRef.current[orgId] = new Set()
                     }
                     revokedEndpointsByOrgRef.current[orgId].add(ep.key_id)
+                    createdEndpointsByOrgRef.current[orgId]?.delete(ep.key_id)
                   }
                   revokedServerEps.push(ep)
                   continue
                 }
-                reconciledServerEps.push(rem.length === orig.length ? ep : { ...ep, allowed_scope_ids: rem })
+                const nextEp = rem.length === orig.length ? ep : { ...ep, allowed_scope_ids: rem }
+                reconciledServerEps.push(nextEp)
+                if (nextEp.key_id && createdEndpointsByOrgRef.current[orgId]?.has(nextEp.key_id)) {
+                  createdEndpointsByOrgRef.current[orgId].set(nextEp.key_id, nextEp)
+                }
               } else {
                 reconciledServerEps.push(ep)
+                if (ep.key_id && createdEndpointsByOrgRef.current[orgId]?.has(ep.key_id)) {
+                  createdEndpointsByOrgRef.current[orgId].set(ep.key_id, ep)
+                }
+              }
+            }
+            let mergedCreatedEndpoints = false
+            const createdMap = createdEndpointsByOrgRef.current[orgId]
+            if (createdMap && createdMap.size > 0) {
+              const presentKeyIds = new Set(reconciledServerEps.map((ep) => ep.key_id).filter(Boolean))
+              const survivingSpaceIds = Array.isArray(data?.spaces)
+                ? new Set(reconciledServerSpaces.map((s) => s.scope_id).filter(Boolean))
+                : null
+              for (const [keyId, cachedEp] of Array.from(createdMap.entries())) {
+                if (revokedEndpointsByOrgRef.current[orgId]?.has(keyId)) {
+                  createdMap.delete(keyId)
+                  continue
+                }
+                if (presentKeyIds.has(keyId)) continue
+                const orig = Array.isArray(cachedEp.allowed_scope_ids) ? cachedEp.allowed_scope_ids : []
+                const rem = orig.filter(
+                  (id) => (!deletedSpaces || !deletedSpaces.has(id)) && (!survivingSpaceIds || survivingSpaceIds.has(id)),
+                )
+                if (orig.length > 0 && rem.length === 0) {
+                  createdMap.delete(keyId)
+                  if (!revokedEndpointsByOrgRef.current[orgId]) {
+                    revokedEndpointsByOrgRef.current[orgId] = new Set()
+                  }
+                  revokedEndpointsByOrgRef.current[orgId].add(keyId)
+                  revokedServerEps.push(cachedEp)
+                  continue
+                }
+                const survivingEp = rem.length === orig.length ? cachedEp : { ...cachedEp, allowed_scope_ids: rem }
+                createdMap.set(keyId, survivingEp)
+                reconciledServerEps.push(survivingEp)
+                mergedCreatedEndpoints = true
               }
             }
             const latestConfirmedRevoked = revokedEndpointsByOrgRef.current[orgId]
@@ -690,6 +733,7 @@ export function usePermissionsData({ permRequest, orgId, graphId, enabled }) {
               const endpointsChanged = Array.isArray(nextData.public_endpoints) && (
                 (latestConfirmedRevoked && latestConfirmedRevoked.size > 0)
                 || (deletedSpaces && deletedSpaces.size > 0)
+                || mergedCreatedEndpoints
               )
               if (spacesChanged || defaultDeleted || endpointsChanged) {
                 nextData = {
@@ -859,6 +903,23 @@ export function usePermissionsData({ permRequest, orgId, graphId, enabled }) {
                   revokedEndpointsByOrgRef.current[targetOrg] = new Set()
                 }
                 revokedEndpointsByOrgRef.current[targetOrg].add(ep.key_id)
+                createdEndpointsByOrgRef.current[targetOrg]?.delete(ep.key_id)
+              }
+            }
+          }
+          const createdMap = createdEndpointsByOrgRef.current[targetOrg]
+          if (createdMap && createdMap.size > 0) {
+            for (const [keyId, ep] of Array.from(createdMap.entries())) {
+              const orig = Array.isArray(ep.allowed_scope_ids) ? ep.allowed_scope_ids : []
+              const rem = orig.filter((id) => !deletedSet.has(id))
+              if (orig.length > 0 && rem.length === 0) {
+                createdMap.delete(keyId)
+                if (!revokedEndpointsByOrgRef.current[targetOrg]) {
+                  revokedEndpointsByOrgRef.current[targetOrg] = new Set()
+                }
+                revokedEndpointsByOrgRef.current[targetOrg].add(keyId)
+              } else if (rem.length !== orig.length) {
+                createdMap.set(keyId, { ...ep, allowed_scope_ids: rem })
               }
             }
           }
@@ -870,6 +931,24 @@ export function usePermissionsData({ permRequest, orgId, graphId, enabled }) {
           deletedSet.delete(createdScopeId)
           deletedSet.delete(createdScopeId.toLowerCase())
         }
+      }
+      if (isCreateEndpoint && res && res.key_id) {
+        if (!createdEndpointsByOrgRef.current[targetOrg]) {
+          createdEndpointsByOrgRef.current[targetOrg] = new Map()
+        }
+        createdEndpointsByOrgRef.current[targetOrg].set(res.key_id, {
+          key_id: res.key_id,
+          public_slug: res.public_slug || body?.public_slug || '',
+          label: res.label || body?.label || '',
+          graph_id: res.graph_id || body?.graph_id || 'default',
+          allowed_scope_ids: Array.isArray(res.allowed_scope_ids)
+            ? res.allowed_scope_ids
+            : (Array.isArray(body?.allowed_scope_ids) ? body.allowed_scope_ids : []),
+          query_url: res.query_url || '',
+          revoked_at: null,
+        })
+      } else if (revokeEndpointId !== null) {
+        createdEndpointsByOrgRef.current[targetOrg]?.delete(revokeEndpointId)
       }
       if (mountedRef.current) {
         if (isCreateEndpoint) {
@@ -3753,15 +3832,10 @@ export function AccessActivityPanel({
     }
   }, [orgId, auditFilter])
 
-  useEffect(() => { loadActivity() }, [loadActivity, version])
-
   useEffect(() => {
-    const nextVer = quarantineVersion || 0
-    if (nextVer > lastQuarantineVersionRef.current) {
-      lastQuarantineVersionRef.current = nextVer
-      loadActivity()
-    }
-  }, [quarantineVersion, loadActivity])
+    lastQuarantineVersionRef.current = quarantineVersion || 0
+    loadActivity()
+  }, [loadActivity, version, quarantineVersion])
 
   const visibleQuarantine = useMemo(
     () => (resolvedQuarantineIds && resolvedQuarantineIds.size > 0
@@ -3860,8 +3934,10 @@ export function AccessActivityPanel({
       resolvedQuarantineIdsRef.current.add(key)
       reqSeqRef.current += 1
       setQuarantine((prev) => prev.filter((item) => String(item.quarantine_id ?? item.id) !== key))
-      setNotice(decision === 'approve' ? 'Quarantined write approved.' : 'Quarantined write rejected.')
-      await loadActivity()
+      if (!quarantineFeedback) {
+        setNotice(decision === 'approve' ? 'Quarantined write approved.' : 'Quarantined write rejected.')
+        await loadActivity()
+      }
     } catch (ex) {
       if (mountedRef.current && activeOrgRef.current === targetOrg) {
         if (isFocusOwnedByQuarantineOrLost(key)) {

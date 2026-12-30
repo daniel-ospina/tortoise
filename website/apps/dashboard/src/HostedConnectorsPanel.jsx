@@ -1055,6 +1055,7 @@ export function HostedConnectorsPanel({
   surface = 'settings',
   navigateTo = null,
   initialOpenSource = null,
+  initialTriggerRef = null,
   initialReturnStatus = null,
   initialReturnReason = null,
   initialOAuthPayload = null,
@@ -1113,10 +1114,13 @@ export function HostedConnectorsPanel({
   useEffect(() => {
     if (initialOpenSource) {
       cancelDeferredRestore(lastTriggerRef)
+      if (initialTriggerRef?.current) {
+        rememberRestoreTarget(lastTriggerRef, initialTriggerRef.current)
+      }
       setOpenSource(initialOpenSource)
       setReturnInfo({ status: initialReturnStatus, reason: initialReturnReason, oauthPayload: initialOAuthPayload })
     }
-  }, [initialOpenSource, initialReturnStatus, initialReturnReason, initialOAuthPayload])
+  }, [initialOpenSource, initialTriggerRef, initialReturnStatus, initialReturnReason, initialOAuthPayload])
 
   const handleCloseModal = useCallback(() => {
     const closingSource = openSource
