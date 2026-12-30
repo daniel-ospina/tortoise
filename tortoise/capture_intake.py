@@ -219,7 +219,6 @@ CAPTURE_RECOVERY_MAX_HEADER_BYTES = 64 * 1024   # header bytes read per file
 CAPTURE_RECOVERY_MAX_HASH_BYTES = 64 * 1024 * 1024  # bytes hashed per slice
 CAPTURE_RECOVERY_MAX_DB_ROWS = 256     # index rows read per slice query
 CAPTURE_RECOVERY_MAX_WALL_S = 2.0      # wall-clock budget per slice
-CAPTURE_RECOVERY_MAX_DRIVERS = 1       # concurrent slices, process-wide
 
 
 def rearm_delay_s(rearms: int) -> float:

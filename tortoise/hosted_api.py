@@ -4122,7 +4122,7 @@ async def _capture_intake_sweep(interval: float) -> None:
     admits their tenants to the drain registry itself.
     """
     while True:
-        # #17817 (AT4): `<= 6 s` start-to-start while a recovery backlog remains
+        # #17817 (AT4): ~5 s start-to-start while a recovery backlog remains
         # (healthy host), the caller's interval otherwise / under host pressure.
         await asyncio.sleep(_capture_recovery_next_delay(interval))
         remaining = _CAPTURE_INTAKE_FALKOR_OVERLOAD_BACKOFF.remaining()
@@ -4353,9 +4353,11 @@ def _capture_intake_recovered_org(org_id: str, graph: str | None,
 #:
 #: `_CAPTURE_RECOVERY_SLICE_BACKLOG` is set by the last slice: True when the
 #: slice stopped on a cap (scan / hash / wall) with bodies still unscanned, in
-#: which case the sweep re-slices at `_CAPTURE_RECOVERY_SLICE_CADENCE_S` instead
-#: of the 60 s pass — a `<= 6 s` start-to-start cadence under healthy recovery
-#: (>= 10 slices/min) while host-pressure backoff keeps 60 s.
+#: which case the sweep sleeps `_CAPTURE_RECOVERY_SLICE_CADENCE_S` (5.0 s)
+#: instead of the 60 s pass — ~5 s plus a slice capped at
+#: `CAPTURE_RECOVERY_MAX_WALL_S` (2 s) and the listing, i.e. ~<= 7 s
+#: start-to-start under healthy recovery — while host-pressure backoff keeps the
+#: caller's interval (60 s).
 _CAPTURE_RECOVERY_SLICE_CADENCE_S = 5.0
 _CAPTURE_RECOVERY_SLICE_BACKLOG = False
 _CAPTURE_RECOVERY_SLICE_LOCK = threading.Lock()
@@ -4536,8 +4538,9 @@ def _resolve_learned_tenancy(learned: dict,
 def _capture_recovery_next_delay(interval: float) -> float:
     """How long the sweep sleeps before its NEXT slice.
 
-    `<= 6 s` start-to-start under a healthy backlog (the slice caps bound the
-    work), the caller's `interval` otherwise — and always `interval` while the
+    `_CAPTURE_RECOVERY_SLICE_CADENCE_S` (5 s) under a healthy backlog (the slice
+    itself is capped at `CAPTURE_RECOVERY_MAX_WALL_S`, so a slice starts every
+    ~5–7 s), the caller's `interval` otherwise — and always `interval` while the
     host is under pressure, so background recovery can never burst into
     interactive 504s (the 60 s backoff the plan pins).
     """
@@ -4597,9 +4600,20 @@ def _capture_intake_enrol_sync() -> int:
     #: this pass rebuilds. See the admission loop at the end.
     tenancy: dict[tuple[str, str | None], dict[str, str]] = {}
 
+    #: #17882 review P2: where each enrolled row sits in the walk order, so a
+    #: failed WRITE rewinds the cursor to THAT entry instead of to the head.
+    #: `_bucket` runs from `enrol_staged_bodies`'s `put(row)` — BEFORE the
+    #: slice advances the cursor past that row — so the cursor value seen there
+    #: is exactly the position of the entry before it.
+    rewind_at: dict[int, list | None] = {}
+
     def _bucket(row: dict) -> None:
         key = (str(row["org_id"]), row.get("graph"))
         grouped.setdefault(key, []).append(row)
+        after = cursor.get("after") if isinstance(cursor, dict) else None
+        rewind_at[id(row)] = (
+            [float(after[0]), str(after[1])]
+            if isinstance(after, (list, tuple)) and len(after) == 2 else None)
 
     def _seen(meta: dict) -> None:
         key = (str(meta.get("org_id") or ""),
@@ -4715,11 +4729,23 @@ def _capture_intake_enrol_sync() -> int:
         max_wall_s=_CAPTURE_RECOVERY_MAX_WALL_S)
     total = 0
     write_failed = False
+    #: The cursor position to rewind to when a write fails (the entry BEFORE the
+    #: first row that was not written); `None` means "back to the head".
+    _REWIND_UNSET = object()
+    rewind_to: object = _REWIND_UNSET
+
+    def _note_failed_row(row: dict | None) -> None:
+        nonlocal rewind_to
+        if rewind_to is not _REWIND_UNSET:
+            return
+        rewind_to = rewind_at.get(id(row)) if row is not None else None
+
     for (org_id, graph), rows in grouped.items():
         if _CAPTURE_INTAKE_FALKOR_OVERLOAD_BACKOFF.active():
             # Same mid-pass abort as `_known_ids`: no write SDKs against a
             # queue the breaker already found saturated.
             write_failed = True
+            _note_failed_row(rows[0] if rows else None)
             break
         sdk = None
         try:
@@ -4728,7 +4754,11 @@ def _capture_intake_enrol_sync() -> int:
             sdk = _capture_intake_open_sdk(recovered)
             store = _capture_intake_for_proj(sdk._get_proj()).store
             for row in rows:
-                store.put_row(row)
+                try:
+                    store.put_row(row)
+                except Exception:
+                    _note_failed_row(row)
+                    raise
                 total += 1
         except Exception as exc:  # noqa: BLE001, RUF100 - one tenant must not end the pass
             write_failed = True
@@ -4752,10 +4782,20 @@ def _capture_intake_enrol_sync() -> int:
     # slice advances its cursor as each body is settled; persisting that BEFORE
     # the `put_row`s meant a failed write left the cursor already past bodies
     # whose rows were never created — they would not be retried until the whole
-    # listing wrapped. A failed write therefore rewinds the persisted cursor so
-    # the next slice re-walks them (already-indexed bodies are skipped cheaply).
+    # listing wrapped. A failed write therefore rewinds the persisted cursor to
+    # the entry BEFORE the first row that was not written (already-indexed
+    # bodies are skipped cheaply on the retry).
+    #
+    # ⛔ NEVER TO THE HEAD (#17882 review P2): erasing the cursor on ANY tenant's
+    # failure meant a slice that reached a permanently-failing tenant re-walked
+    # only the first `max_scan` bodies from the head, so every body sorted after
+    # that tenant was starved forever while the cadence stayed at 5 s.
     if write_failed:
-        cursor.pop("after", None)
+        target = None if rewind_to is _REWIND_UNSET else rewind_to
+        if target is None:
+            cursor.pop("after", None)
+        else:
+            cursor["after"] = [float(target[0]), str(target[1])]
         cursor["truncated"] = True
     _capture_recovery_store_cursor(root, cursor)
     # ⛔ ADMIT EVERY TENANT THAT STILL HAS A STAGED BODY, not only the ones whose
@@ -13889,7 +13929,7 @@ def _capture_health() -> dict:
         # was head-bound and wrong; state the SYMBOL, not a distance. A
         # 2-of-13-key dict gets a `KeyError` on `refusals["share"]`
         # in exactly the degraded path the dashboard reads, measured twice. The operator
-        # contract in `docs/infra-runbook.md` §4.1.1b documents ten keys, so a
+        # contract in `docs/infra-runbook.md` §4.1.1b documents these keys, so a
         # jq `.capture.retry_after` on this arm must not raise.
         return {"in_flight": None, "physical_workers_active": None,
                 "max_in_flight": None, "workers": None,
@@ -32896,8 +32936,8 @@ _CAPTURE_ABANDON_MARKER_TIMEOUT_MS = 2000
 # ephemeral `asyncio.run()` default executor, never the capture burst's record
 # lane — and both are awaited under a BOUND so a slow dependency abandons the
 # await (the work still finishes on its worker; the response is released):
-# component overhead `<= 100 ms` inline lookup, `<= 250 ms` total bookkeeping
-# (the `250 ms` reserve the plan budgets).
+# component overhead `<= 100 ms` inline lookup, `<= 250 ms` bookkeeping — worst
+# case `<= 350 ms` for a refusal that spends both budgets.
 _CAPTURE_REFUSAL_EXECUTOR = ThreadPoolExecutor(
     max_workers=4, thread_name_prefix="tortoise-capture-refusal")
 #: #17817 review P1: the cohort COST GATE is an UNBOUNDED await on every fresh
@@ -32986,6 +33026,21 @@ async def _capture_file_cohort_cost_incident(
     return bool(value) if ok else False
 
 
+def _consume_abandoned_exception(fut) -> None:
+    """Retrieve an abandoned loop future's exception (#17882 review P2).
+
+    `asyncio.wrap_future` copies a worker failure onto the loop future; an
+    abandoned bounded await never reads it, so asyncio would log "Future
+    exception was never retrieved" (with the full worker traceback) for every
+    abandoned refusal tail on a long-lived loop.
+    """
+    try:
+        if not fut.cancelled():
+            fut.exception()
+    except Exception:  # pragma: no cover - a consumer must never raise
+        pass
+
+
 async def _await_bounded(cfut, timeout: float):
     """Await a CONCURRENT future at most ``timeout`` seconds.
 
@@ -33001,8 +33056,10 @@ async def _await_bounded(cfut, timeout: float):
     try:
         return True, await asyncio.wait_for(asyncio.shield(loop_fut), timeout)
     except TimeoutError:
+        loop_fut.add_done_callback(_consume_abandoned_exception)
         return False, None
     except asyncio.CancelledError:
+        loop_fut.add_done_callback(_consume_abandoned_exception)
         raise
     except Exception:
         return False, None

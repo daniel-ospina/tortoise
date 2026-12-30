@@ -52,16 +52,22 @@ _OPEN_EXECUTOR = ThreadPoolExecutor(
 #     (2.5 s) and `LIVE_WRITE_STATEMENT_TIMEOUT_MS` (5 s) — it must fail fast
 #     because a refused live write has a retry path and a caller waiting.
 #
-# Both are transaction-local (`set_config(..., true)`), so neither can leak into
-# the other through a pooled connection: `open_record` re-arms its own value per
-# transaction and `record_writer` arms its own before each write. This module
-# arms the checkpoint's explicitly rather than inheriting a session default, so
-# a future change to the live writer's constants can never silently tighten (or
-# loosen) a checkpoint lease statement.
+# `statement_timeout` and `lock_timeout` are transaction-local
+# (`set_config(..., true)`), so neither can leak into the live writer through a
+# pooled connection: `open_record` re-arms its own statement value per
+# transaction, `record_writer` arms its own before each write, and this module
+# arms its own lock value below. A future change to the live writer's constants
+# can therefore never silently tighten (or loosen) a checkpoint lease statement.
+#
+# ⚠️ `open_record` arms ONLY `statement_timeout`, so the checkpoint's
+# `lock_timeout` is armed HERE, on the same transaction as its statement
+# (#17882 review P2). "No lock bound" has to be ENFORCED rather than assumed:
+# a role/pooler DEFAULT `lock_timeout` on the connection `_default_connect`
+# hands back would abort a checkpoint lease statement on a lock, and a
+# checkpoint that aborted on a lock drops the receipt for work that did land.
 CHECKPOINT_STATEMENT_TIMEOUT_MS = 15_000
-#: No `lock_timeout` on checkpoint statements: the live writer's 2.5 s lock
-#: bound exists so a refused customer write answers promptly. A checkpoint that
-#: aborted on a lock would drop the receipt for work that did land.
+#: `lock_timeout = 0` (PostgreSQL's "wait forever"): armed transaction-locally
+#: before every checkpoint statement — see `Store.execute`.
 CHECKPOINT_LOCK_TIMEOUT_MS = 0
 
 
@@ -138,6 +144,14 @@ class Store:
                     statement_timeout_ms=CHECKPOINT_STATEMENT_TIMEOUT_MS,
             )) as conn:
                 with closing(scope_connection(conn, self.key[0])) as cur:
+                    # #17882 review P2: arm the checkpoint's own lock bound on
+                    # THIS transaction (never inheriting a session/pooler
+                    # default) — `open_record` arms only `statement_timeout`.
+                    cur.execute(
+                        "SELECT set_config('lock_timeout', %s, true)",
+                        (str(int(CHECKPOINT_LOCK_TIMEOUT_MS)),),
+                    )
+                    cur.fetchall()
                     cur.execute(
                         sql.replace("?", "%s").replace(
                             "clock_now", "EXTRACT(EPOCH FROM clock_timestamp())"

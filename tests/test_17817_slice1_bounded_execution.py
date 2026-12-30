@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -351,7 +352,8 @@ def test_checkpoint_record_bounds_are_separate_from_the_live_writer(
 ) -> None:
     """Neither bound may override the other (#17817, Task 6).
 
-    * checkpoint: `open_record`'s 15 s statement ceiling, no `lock_timeout`;
+    * checkpoint: `open_record`'s 15 s statement ceiling, and `lock_timeout = 0`
+      armed TRANSACTION-LOCALLY on the same transaction as its statement;
     * live writer: 2.5 s lock / 5 s statement.
     """
     assert ec.CHECKPOINT_STATEMENT_TIMEOUT_MS == 15_000
@@ -361,10 +363,15 @@ def test_checkpoint_record_bounds_are_separate_from_the_live_writer(
     assert ec.CHECKPOINT_STATEMENT_TIMEOUT_MS != rw.LIVE_WRITE_STATEMENT_TIMEOUT_MS
 
     calls: list[dict] = []
+    statements: list[tuple] = []
 
     class _Cursor:
         def execute(self, sql, args):
             self.sql = sql
+            statements.append((sql, args))
+
+        def fetchall(self):
+            return [(None,)]
 
         def fetchone(self):
             return None
@@ -394,10 +401,22 @@ def test_checkpoint_record_bounds_are_separate_from_the_live_writer(
     store.execute("SELECT 1", ())
 
     assert calls == [{"dsn": "postgresql://example/db", "statement_timeout_ms": 15_000}]
+    # The checkpoint's own lock bound is ENFORCED before its statement (a
+    # role/pooler default `lock_timeout` would otherwise abort a lease
+    # statement on a lock and drop the receipt for work that did land).
+    assert statements[0][0] == "SELECT set_config('lock_timeout', %s, true)"
+    assert statements[0][1] == ("0",), "the checkpoint's lock_timeout is not 0"
+    assert statements[-1][0] == "SELECT 1"
     # The live writer's limits are module constants owned elsewhere: a checkpoint
     # statement neither changes them nor is changed by them.
     assert rw.LIVE_WRITE_STATEMENT_TIMEOUT_MS == 5000
     assert rw.LIVE_WRITE_LOCK_TIMEOUT_MS == 2500
+
+
+def test_checkpoint_open_lane_is_sized_to_the_capture_pool() -> None:
+    """The open lane must not queue concurrent captures behind a narrow pool."""
+    assert ec._OPEN_EXECUTOR._max_workers >= 4
+    assert ec._OPEN_EXECUTOR._max_workers == ec._CLOSE_EXECUTOR._max_workers
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -763,3 +782,157 @@ def test_recovery_cursor_is_persisted_under_the_stage_root(
     ha._capture_recovery_store_cursor(str(tmp_path), cursor)
     assert ha._capture_recovery_load_cursor(str(tmp_path)) == cursor
     assert (tmp_path / ha._CAPTURE_RECOVERY_CURSOR_FILE).exists()
+
+
+def test_recovery_slice_settles_an_unreadable_header_instead_of_wedging(
+    tmp_path: Path,
+) -> None:
+    """A bad header is SETTLED, so the bodies behind it are still reached.
+
+    With `max_scan == the number of unreadable heads` a slice that never
+    advanced past them would re-read the same files every 5 s forever and never
+    enrol a valid body behind them.
+    """
+    root = tmp_path / "stage"
+    bad_dir = root / "org-1-bad"
+    bad_dir.mkdir(parents=True)
+    stage_root = str(root)
+    bad: list[Path] = []
+    for i in range(2):
+        path = bad_dir / f"bad-{i}.body"
+        path.write_text("x" * (ci.CAPTURE_RECOVERY_MAX_HEADER_BYTES + 64), encoding="utf-8")
+        os.utime(path, (1_800_000_000.0 + i, 1_800_000_000.0 + i))
+        bad.append(path)
+    valid, _sha = ci.stage_body(
+        stage_root, item_id="item-valid", org_id="org-1", graph="g",
+        session_id="s-valid", enqueued_at=1_800_000_100.0,
+        payload={"turns": ["x"]}, graph_id="gid-1")
+    os.utime(valid, (1_800_000_100.0, 1_800_000_100.0))
+
+    rows: list[dict] = []
+    cursor: dict = {}
+    now = 1_800_010_000.0
+    first = ci.enrol_staged_bodies(
+        stage_root, rows.append, now=now, grace_s=0, cursor=cursor, max_scan=2)
+    assert first == [], "an unreadable header must not be enrolled"
+    assert cursor["after"] == [1_800_000_001.0, str(bad[1])], (
+        "the slice must settle the unreadable heads and advance past them")
+    assert cursor["truncated"] is True
+
+    second = ci.enrol_staged_bodies(
+        stage_root, rows.append, now=now, grace_s=0, cursor=cursor, max_scan=2)
+    assert len(second) == 1, "the valid body behind the bad heads was starved"
+    assert cursor["truncated"] is False
+
+
+def test_abandoned_bounded_await_consumes_the_worker_exception() -> None:
+    """An abandoned tail must not log 'Future exception was never retrieved'.
+
+    A refusal tail that raises AFTER its bound expired is the normal case when
+    the backend is down; on a long-lived loop asyncio would log an unretrieved
+    exception for each one.
+    """
+    gate = threading.Event()
+
+    def _boom():
+        gate.wait(2.0)
+        raise RuntimeError("backend down")
+
+    loop_errors: list[dict] = []
+
+    async def _run():
+        loop = asyncio.get_running_loop()
+        loop.set_exception_handler(lambda _loop, ctx: loop_errors.append(ctx))
+        cfut = ha._submit_off_loop(ha._CAPTURE_REFUSAL_EXECUTOR, _boom)
+        ok, value = await ha._await_bounded(cfut, 0.05)
+        assert ok is False and value is None
+        gate.set()
+        deadline = time.monotonic() + 3.0
+        while not cfut.done() and time.monotonic() < deadline:
+            await asyncio.sleep(0.02)
+        await asyncio.sleep(0.05)
+        del cfut
+        import gc
+        gc.collect()
+        await asyncio.sleep(0.05)
+
+    try:
+        asyncio.run(_run())
+    finally:
+        gate.set()
+    assert loop_errors == [], (
+        f"the abandoned worker's exception was never retrieved: {loop_errors}")
+
+
+def test_recovery_rewind_stops_at_the_failed_entry_not_the_head(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A failed WRITE rewinds the cursor to the failed entry, never to the head.
+
+    Rewinding to the head re-walks only the first `max_scan` bodies from the
+    start of the listing, so a persistently failing tenant starves every body
+    sorted after it.
+    """
+    root = tmp_path / "stage"
+    root.mkdir()
+    monkeypatch.setattr(ha, "_capture_intake_stage_root", lambda: str(root))
+    monkeypatch.setattr(ha, "_CAPTURE_INTAKE_ENROL_GRACE_S", 0.0)
+    monkeypatch.setattr(
+        "tortoise.supabase_control.is_supabase_enabled", lambda: False)
+    monkeypatch.setattr(ha, "_capture_intake_note_tenant", lambda *a, **k: None)
+
+    base = time.time() - 5_000
+    ok_paths: list[tuple[str, float]] = []
+    for i, (org, graph, gid) in enumerate([
+            ("org-ok", "ns-a", "gid-a"),
+            ("org-ok", "ns-a", "gid-a"),
+            ("org-bad", "ns-b", "gid-b"),
+            ("org-ok", "ns-a", "gid-a")]):
+        path, _sha = ci.stage_body(
+            str(root), item_id=f"item-{i}", org_id=org, graph=graph,
+            session_id=f"s-{i}", enqueued_at=base + i,
+            payload={"turns": ["x"]}, graph_id=gid)
+        os.utime(path, (base + i, base + i))
+        ok_paths.append((path, base + i))
+
+    class _Store:
+        def __init__(self, org: str) -> None:
+            self.org = org
+
+        def item_ids(self, limit=None):
+            return set()
+
+        def has_item(self, item_id: str) -> bool:
+            return False
+
+        def put_row(self, row):
+            if self.org == "org-bad":
+                raise RuntimeError("this tenant's write always fails")
+
+    class _Proj:
+        def __init__(self, store) -> None:
+            self.store = store
+
+    class _SDK:
+        def __init__(self, org: str) -> None:
+            self._proj = _Proj(_Store(org))
+
+        def _get_proj(self):
+            return self._proj
+
+        def close(self) -> None:
+            pass
+
+    monkeypatch.setattr(
+        ha, "_capture_intake_open_sdk", lambda org: _SDK(str(org["org_id"])))
+    monkeypatch.setattr(ha, "_capture_intake_for_proj", lambda proj: proj)
+
+    ha._capture_recovery_store_cursor(str(root), {})
+    ha._capture_intake_enrol_sync()
+    cursor = ha._capture_recovery_load_cursor(str(root))
+
+    # The failed entry is `item-2`; the cursor rewinds to the entry BEFORE it
+    # (`item-1`), never to the head, so the next slice starts at the failure.
+    assert cursor["after"] == [base + 1, str(ok_paths[1][0])], cursor
+    assert cursor["truncated"] is True

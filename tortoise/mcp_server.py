@@ -13629,6 +13629,7 @@ def tortoise_session_capture(conversation: list[dict],
         _observed_capture_harness,
         _record_capture_last_error_sync_bounded,
         _reserve_capture_slot,
+        _stamp_capture_refusal_clock,
         _stored_session_harness,
         _submit_off_loop,
     )
@@ -13804,11 +13805,17 @@ def tortoise_session_capture(conversation: list[dict],
                         org, harness,
                         asyncio.run(_stored_session_harness(org, session_id))),
                     detail)
-            _refusal_ms = _capture_refusal_elapsed_ms(_state)
-            if _refusal_ms is not None:
-                _log.info(
-                    "capture_refusal_bookkeeping status=%s elapsed_ms=%.1f",
-                    status, _refusal_ms)
+        # #17882 review P2: the refusal's own clock, on EVERY refusal arm — the
+        # capacity 429 and in-flight 409 included (they carry the Outcome B
+        # clock too), and stamped HERE when nothing inside
+        # `_capture_session_impl` did: a refusal raised by the admission
+        # reservation itself never enters that function.
+        _stamp_capture_refusal_clock(_state, e)
+        _refusal_ms = _capture_refusal_elapsed_ms(_state)
+        if _refusal_ms is not None:
+            _log.info(
+                "capture_refusal_bookkeeping status=%s elapsed_ms=%.1f",
+                status, _refusal_ms)
         # #3665: a 402 from the shared capture impl is ALWAYS a quota refusal
         # — the points-estimate gate, the cohort cost cap, or the
         # ``_check_org_limit(org, "sessions")`` limit — so carry the shared
@@ -13861,6 +13868,12 @@ def tortoise_session_capture(conversation: list[dict],
                     asyncio.run(_stored_session_harness(org, session_id))),
                 f"internal capture error ({ref}) — quote this reference if "
                 f"you report this")
+        _stamp_capture_refusal_clock(_state, e)
+        _refusal_ms = _capture_refusal_elapsed_ms(_state)
+        if _refusal_ms is not None:
+            _log.info(
+                "capture_refusal_bookkeeping status=500 elapsed_ms=%.1f",
+                _refusal_ms)
         return _SafeError({
             "error": ("The capture could not be completed on the server "
                       f"({ref}). Retry it — if this continues, quote the "

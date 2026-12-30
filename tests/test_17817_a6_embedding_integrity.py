@@ -32,12 +32,11 @@ def _row(key: str, *, chars: int = 10, embedding: bool = False):
 
 
 def test_record_splitter_bounds_embedded_batches_to_four_rows() -> None:
-    """An embedded batch is at most `_TURN_POINT_EMBEDDED_BATCH_SIZE` (4) rows.
+    """An embedded batch is at most 4 rows (the #17817 A6 batch contract).
 
     The 4-row cap is what keeps a turn's Point insert inside the 5 s live write
     statement timeout under HNSW maintenance.
     """
-    assert rp._TURN_POINT_EMBEDDED_BATCH_SIZE == 4
     rows = [_row(f"p{i}", embedding=True) for i in range(12)]
     chunks = rp._iter_turn_row_chunks(rows)
     assert [len(c) for c in chunks] == [4, 4, 4]
@@ -45,8 +44,7 @@ def test_record_splitter_bounds_embedded_batches_to_four_rows() -> None:
 
 
 def test_record_splitter_bounds_vectorless_batches_to_one_hundred_rows() -> None:
-    """A vectorless batch keeps the cheap `_TURN_ROW_BATCH_SIZE` (100) cap."""
-    assert rp._TURN_ROW_BATCH_SIZE == 100
+    """A vectorless batch keeps the 100-row cap."""
     rows = [_row(f"p{i}") for i in range(250)]
     chunks = rp._iter_turn_row_chunks(rows)
     assert [len(c) for c in chunks] == [100, 100, 50]
@@ -54,8 +52,7 @@ def test_record_splitter_bounds_vectorless_batches_to_one_hundred_rows() -> None
 
 
 def test_record_splitter_splits_on_the_32000_character_threshold() -> None:
-    """The text threshold is a THIRD, independent split rule."""
-    assert rp._TURN_POINT_TEXT_BATCH_MAX_CHARS == 32_000
+    """The 32,000-character text threshold is a THIRD, independent split rule."""
     # Each row contributes 20,000 chars: two rows exceed 32,000, so every chunk
     # holds exactly one row even though the row cap (100) is nowhere near hit.
     rows = [_row(f"p{i}", chars=20_000) for i in range(3)]
