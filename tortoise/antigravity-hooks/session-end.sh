@@ -391,14 +391,37 @@ _record_breadcrumb() {
     # The CLI owns the live slot. Publish a complete fallback only if the
     # slot is empty, even if another worker writes while this one is running.
     # Require a fresh transcript observation before an older drain can clear it.
-    local pending observed_ns
-    observed_ns="$("$PARSE_PY" -I -c 'import time; print(time.time_ns())' 2>/dev/null)" || return 0
-    case "$observed_ns" in ""|*[!0-9]*) return 0 ;; esac
+    local pending
+    case "$CAPTURE_OBSERVED_NS" in ""|*[!0-9]*) return 0 ;; esac
     pending="$(mktemp "${crumb_path%/*}/.antigravity-fallback.XXXXXX" 2>/dev/null)" || return 0
     {
       if printf '{\n  "harness": "%s",\n  "detail": "%s",\n  "recorded_at": "%s",\n  "kind": "%s",\n  "phase": "transcript",\n  "recorded_at_ns": %s%s\n}\n' \
-        "$esc_harness" "$esc" "$stamp" "$kind" "$observed_ns" "$sid_field" > "$pending"; then
-        ln "$pending" "$crumb_path" || true
+        "$esc_harness" "$esc" "$stamp" "$kind" "$CAPTURE_OBSERVED_NS" "$sid_field" > "$pending"; then
+        # Match the CLI lock and success watermark even when its package
+        # cannot start. The hard link never replaces an existing record.
+        "$PARSE_PY" -I -c '
+import fcntl
+import json
+import os
+import sys
+from pathlib import Path
+
+pending, target, session_id, observed_ns = sys.argv[1:]
+target = Path(target)
+try:
+    fd = os.open(target.with_name(".antigravity.lock"), os.O_CREAT | os.O_RDWR, 0o600)
+    with os.fdopen(fd, "r+") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        try:
+            seen = json.loads(target.with_name(".antigravity.observed").read_text())
+        except (OSError, ValueError):
+            seen = {}
+        last_ok = seen.get(session_id) if isinstance(seen, dict) else None
+        if type(last_ok) is not int or last_ok <= int(observed_ns):
+            os.link(pending, target)
+except OSError:
+    pass
+' "$pending" "$crumb_path" "${CONVERSATION_ID:-}" "$CAPTURE_OBSERVED_NS" || true
       fi
       rm -f "$pending"
     } 2>/dev/null || true
@@ -612,6 +635,7 @@ print(s(d.get("conversationId")))
   # Status 3 tells this worker the CLI handled transcript evidence, even
   # when a later observation superseded the failure and the slot stayed the same.
   export TORTOISE_ANTIGRAVITY_STOP_WORKER=1
+  CAPTURE_OBSERVED_NS="$("$PARSE_PY" -I -c 'import time; print(time.time_ns())' 2>/dev/null || true)"
   _CAPTURE_RC=0
   if [ -n "$TORTOISE_BIN" ]; then
     _CAPTURE_ERR="$("$TORTOISE_BIN" "${ARGS[@]}" 2>&1)" || _CAPTURE_RC=$?

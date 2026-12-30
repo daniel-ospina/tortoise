@@ -414,7 +414,7 @@ def _bare_tool_path(bindir: Path) -> Path:
     bindir.mkdir(parents=True, exist_ok=True)
     _install_fake_nohup(bindir)
     for tool in ("bash", "cat", "dirname", "basename", "tr", "date",
-                 "mkdir", "rm", "mktemp", "sed", "ln"):
+                 "mkdir", "rm", "mktemp", "sed"):
         found = shutil.which(tool)
         assert found, f"this box has no {tool!r} to build a bare PATH from"
         (bindir / tool).symlink_to(found)
@@ -2827,6 +2827,22 @@ def test_verify_probe_transcript_failure_keeps_the_cli_keyed_breadcrumb(tmp_path
         (home2 / ".tortoise" / "capture-errors" / "antigravity.json")
         .read_text(encoding="utf-8")
     ) == crumb2
+
+    # A successful observation can also supersede a shell-only failure.
+    fallback_path = home2 / ".tortoise" / "capture-errors" / "antigravity.json"
+    fallback_path.unlink()
+    fallback_path.with_name(".antigravity.observed").write_text(
+        json.dumps({"verify-2": time.time_ns() + 60_000_000_000}), encoding="utf-8"
+    )
+    proc4 = subprocess.run(
+        ["/bin/bash", str(STOP_HOOK)],
+        input=_stop_payload(bad_transcript, conversation_id="verify-2"),
+        text=True, capture_output=True, env=env2, timeout=30,
+    )
+    assert proc4.returncode == 0, proc4.stderr
+    _wait_for_nohup_count(nohup_log2, 3)
+    assert not fallback_path.exists()
+
 
 
 
