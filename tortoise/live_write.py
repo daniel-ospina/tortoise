@@ -166,6 +166,8 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import Any
 
+from ._record_errors import StaleSourceRevisionError, _RetryableAnalyticTxError
+
 LOGGER = logging.getLogger(__name__)
 _ANALYTIC_PRE_WRITE_GUARD: ContextVar[Callable[[Mapping[str, Any]], None] | None] = ContextVar(
     "tortoise_analytic_pre_write_guard",
@@ -988,9 +990,6 @@ def write(event: Mapping[str, Any], *,
                 _session_delivery.reset(session_token)
                 _source_delivery.reset(token)
     except Exception as exc:
-        from .connectors.analytic_base import StaleSourceRevisionError
-        from .record_writer import _RetryableAnalyticTxError
-
         if isinstance(exc, (StaleSourceRevisionError, _RetryableAnalyticTxError)):
             if not journal_skipped and log is not None and event.get("event_id"):
                 _rb_ev_id = str(event["event_id"])
