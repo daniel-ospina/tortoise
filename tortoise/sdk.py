@@ -18661,6 +18661,9 @@ class TortoiseSDK:
         # closing). No weakref.finalize: the atexit bound method keeps the
         # SDK alive until exit, so a GC finalizer could never fire.
         self._t_closed = False
+        self._detached_close_lock = threading.Lock()
+        self._detached_workers = 0
+        self._close_pending = False
         # #1371: route the atexit seam through the fast-close wrapper (see
         # FalkorDB._atexit_close). _t_close/close/__exit__ are unchanged.
         # #1475 review (P2): register through the embedded_lifecycle wrapper —
@@ -57884,11 +57887,54 @@ class TortoiseSDK:
         self._t_close()
         return False
 
+    def _register_detached_future(self, fut) -> None:
+        """Defer `close()` until an abandoned background read leg finishes.
+
+        Prevents `hosted_api`/`selfhost_api`'s `finally: sdk.close()` from
+        tearing down `self._proj` under a detached volunteer side-leg worker
+        (avoiding `_get_proj()` reopen leaks and spurious circuit-breaker
+        failures on non-shared projections).
+        """
+        lock = getattr(self, "_detached_close_lock", None)
+        if lock is None:
+            return
+        with lock:
+            if getattr(self, "_t_closed", False):
+                return
+            self._detached_workers = getattr(self, "_detached_workers", 0) + 1
+
+        def _done(_f) -> None:
+            should_close = False
+            with lock:
+                self._detached_workers = max(0, self._detached_workers - 1)
+                if self._detached_workers == 0 and self._close_pending:
+                    self._close_pending = False
+                    should_close = True
+            if should_close:
+                try:
+                    self.close()
+                except Exception:  # fail-safe background teardown
+                    _logger.debug(
+                        "deferred TortoiseSDK.close() failed", exc_info=True
+                    )
+
+        fut.add_done_callback(_done)
+
     def close(self) -> None:
         """Close the underlying database connection and audit logger."""
-        if getattr(self, "_t_closed", False):
-            return
-        self._t_closed = True
+        lock = getattr(self, "_detached_close_lock", None)
+        if lock is not None:
+            with lock:
+                if getattr(self, "_t_closed", False):
+                    return
+                if getattr(self, "_detached_workers", 0) > 0:
+                    self._close_pending = True
+                    return
+                self._t_closed = True
+        else:
+            if getattr(self, "_t_closed", False):
+                return
+            self._t_closed = True
         if self._audit_logger is not None:
             self._audit_logger.close()
             self._audit_logger = None
@@ -76495,6 +76541,7 @@ class TortoiseSDK:
             # Passed as a kwargs SEAM rather than at a call site, which is why
             # the AST census over ``.tortoise_fts_query(`` calls cannot see it.
             _search_fn=self._tortoise_fts_query,
+            _on_detached_future=getattr(self, "_register_detached_future", None),
             _search_kwargs={
                 "_rerank_candidates": False,
                 # #16914: explicit belt-and-suspenders opt-out so POST /v1/context
@@ -76507,12 +76554,13 @@ class TortoiseSDK:
                 "_skip_relationships": True,
                 "_skip_epistemic_state": True,
                 # Automatic memory injection returns at most `max_pointers` (default 3)
-                # under a 350 ms SLO. Sizing the retrieval pool to `max(max_pointers*10, 30)`
-                # instead of inheriting the 120-item LongMemEval floor keeps pgvector HNSW
-                # inside ef_search=40 (6-40 ms vs 1,100 ms iterative expansion on 256 MB
-                # shared_buffers) and cuts lexical PK hydration 4x without affecting
-                # explicit `search_knowledge` / LongMemEval depth.
-                "pool_size": max(max_pointers * 10, 30),
+                # under a 300 ms SLO, and `volunteer.py` caps the resolve pool at
+                # `max(8, min(24, max_pointers * 6))` (18 for default 3). Sizing
+                # `pool_size` to match (`max(max_pointers * 6, 18)`) avoids over-
+                # fetching and hydrating 30 rows only to slice them to 18 (measured
+                # on live 371k-point prod: cuts point leg from 1,476 ms to 366 ms)
+                # without affecting explicit `search_knowledge` / LongMemEval depth.
+                "pool_size": max(max_pointers * 6, 18),
             },
         )
 

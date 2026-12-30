@@ -1000,13 +1000,15 @@ def test_volunteer_remote_parallel_elevates_leg_budget_without_clobbering_caller
 
     remote_proj = SimpleNamespace(_is_embedded=False, g=_FakeGraph())
 
-    # 1. Remote parallel path: the three parallel legs get VOLUNTEER_REMOTE_LEG_BUDGET_MS,
-    #    and the sequential superseded-point arm does not inherit it.
+    # 1. Remote parallel path: the mandatory point leg gets
+    #    VOLUNTEER_REMOTE_LEG_BUDGET_MS while optional object/event side-legs
+    #    get the tighter VOLUNTEER_REMOTE_STRUCT_LEG_BUDGET_MS; the sequential
+    #    superseded-point arm does not inherit either.
     calls = _run(remote_proj)
     parallel = {et: budget for et, is_arm, budget in calls if not is_arm}
     assert parallel["point"] == volunteer.VOLUNTEER_REMOTE_LEG_BUDGET_MS
-    assert parallel["object"] == volunteer.VOLUNTEER_REMOTE_LEG_BUDGET_MS
-    assert parallel["event"] == volunteer.VOLUNTEER_REMOTE_LEG_BUDGET_MS
+    assert parallel["object"] == volunteer.VOLUNTEER_REMOTE_STRUCT_LEG_BUDGET_MS
+    assert parallel["event"] == volunteer.VOLUNTEER_REMOTE_STRUCT_LEG_BUDGET_MS
     arm_budgets = [budget for _, is_arm, budget in calls if is_arm]
     assert arm_budgets and all(budget is None for budget in arm_budgets)
 
