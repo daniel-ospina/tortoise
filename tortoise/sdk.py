@@ -60843,26 +60843,23 @@ class TortoiseSDK:
                 self._retry_backoff_until.pop(g, None)
                 self._stale_unresolved.pop(g, None)
 
-    def _reconcile_region_attempts(self) -> None:
-        """Reconcile the shared retry cache with graph state, including cold starts."""
+    def _reconcile_region_attempts(self, rows, tracked: set[str]) -> None:
+        """Reconcile retry state from the same graph read as the health counts."""
         unresolved = {}
         dirty = set()
-        for query in epistemic_label_queries(
-                "MATCH (n:{label}) WHERE n.stale_unresolved = true OR n.ep_dirty = true "
-                "RETURN n.id, n.ep_dirty, n.stale_unresolved, n.ep_retry_attempts"):
-            for root, pending, capped, attempts in self._get_proj().g.query(query).result_set:
-                if root is None:
-                    continue
-                if pending:
-                    dirty.add(root)
-                if capped:
-                    cached = self._stale_unresolved.get(root)
-                    count = attempts if attempts is not None else self.retry_attempt_cap + 1
-                    unresolved[root] = cached if cached and cached["attempts"] == count else {
-                        "attempts": count,
-                        "backoff_state": "capped", "reason": "non_converged",
-                    }
-        for root in (self._retry_attempts.keys() | self._retry_backoff_until.keys()) - dirty:
+        for root, pending, capped, attempts in rows:
+            if root is None:
+                continue
+            if pending:
+                dirty.add(root)
+            if capped:
+                cached = self._stale_unresolved.get(root)
+                count = attempts if attempts is not None else self.retry_attempt_cap + 1
+                unresolved[root] = cached if cached and cached["attempts"] == count else {
+                    "attempts": count,
+                    "backoff_state": "capped", "reason": "non_converged",
+                }
+        for root in tracked - dirty:
             self._retry_attempts.pop(root, None)
             self._retry_backoff_until.pop(root, None)
         self._stale_unresolved.clear()
@@ -60980,7 +60977,6 @@ class TortoiseSDK:
             alarm_reason = "coverage_unavailable"
         else:
             alarm_reason = "zero_coverage_with_backlog"
-        self._reconcile_region_attempts()
         state = self._dream_health_state()
         stale_backlog = sum(  # noqa: F841
             1 for _ in self._dirty_roots)  # non-empty check below
@@ -61143,11 +61139,11 @@ class TortoiseSDK:
         review A-P2, whole-read half — pinned by
         ``test_the_health_read_computes_the_stamp_pair_once``).
         """
-        stamp_pair, _err = self._read_stamp_pair()
+        stamp_pair, _err = self._read_stamp_pair(reconcile=False)
         return (self._coverage_ratio(stamp_pair)
                 if stamp_pair is not None else 0.0)
 
-    def _read_stamp_pair(self) -> tuple[tuple[int, int] | None, Exception | None]:
+    def _read_stamp_pair(self, *, reconcile: bool = True) -> tuple[tuple[int, int] | None, Exception | None]:
         """The live/stamped pair, or the failure, in ONE read (#12116 A-P2).
 
         Returns ``(pair, None)`` on success and ``(None, exc)`` on a failed read
@@ -61159,7 +61155,7 @@ class TortoiseSDK:
         the polled endpoint compute the same aggregate three times.
         """
         try:
-            return self._stamp_counts(), None
+            return self._stamp_counts(reconcile=reconcile), None
         except Exception as exc:  # noqa: BLE001, RUF100
             return None, exc
 
@@ -61169,7 +61165,7 @@ class TortoiseSDK:
         n_total, n_stamped = stamp_pair
         return (n_stamped / n_total) if n_total else 0.0
 
-    def _stamp_counts(self) -> tuple[int, int]:
+    def _stamp_counts(self, *, reconcile: bool = False) -> tuple[int, int]:
         """Live non-operator ``:Point`` population and how many carry a
         ``lastDreamedAt`` stamp — ONE query, ONE spelling of the predicate.
 
@@ -61185,13 +61181,29 @@ class TortoiseSDK:
         honest-coverage denominator the propagation block exists to report.
         """
         proj = self._get_proj()
-        rows = proj.g.query(
+        query = (
             "MATCH (n:Point) "
             "WHERE (n.is_operator IS NULL OR n.is_operator = false) "
             f"AND {_live_only('n.status')} "
-            "RETURN count(n), "
-            "  sum(CASE WHEN n.lastDreamedAt IS NOT NULL THEN 1 ELSE 0 END)"
-        ).result_set
+            "RETURN count(n) AS population, "
+            "sum(CASE WHEN n.lastDreamedAt IS NOT NULL THEN 1 ELSE 0 END) AS stamped"
+        )
+        if reconcile:
+            # One snapshot for the alarm and retry report. Cold workers need
+            # every retirement, but only locally tracked retries need dirty checks.
+            tracked = self._retry_attempts.keys() | self._retry_backoff_until.keys()
+            query += ", null AS retry UNION ALL " + " UNION ALL ".join(
+                epistemic_label_queries(
+                    "MATCH (n:{label}) WHERE n.stale_unresolved = true "
+                    "OR (n.ep_dirty = true AND n.id IN $tracked) "
+                    "RETURN null AS population, null AS stamped, "
+                    "[n.id, n.ep_dirty, n.stale_unresolved, n.ep_retry_attempts] AS retry"))
+            result = proj.g.query(query, params={"tracked": list(tracked)}).result_set
+            self._reconcile_region_attempts(
+                (row[2] for row in result if row[2] is not None), tracked)
+            rows = [row for row in result if row[0] is not None]
+        else:
+            rows = proj.g.query(query).result_set
         if not rows:
             return 0, 0
         # `sum(...)` returns a FLOAT on this engine (measured 3.0) — cast.
@@ -61839,32 +61851,14 @@ class TortoiseSDK:
         # anchored query) instead of the old `:Point`-only pattern, which
         # missed every operator whose input is a non-:Point node.
         _labels = epistemic_labels_of(proj.g, sorted(ids, key=str)) if ids else []
+        # One undirected traversal covers both operator inputs and the
+        # reverse link from a mitigation to its operator.
         rows = epistemic_sweep(
             proj.g,
-            "MATCH (op:Point {is_operator:true})-[:IMPL|NAND]->(p:{label}) "
+            "MATCH (p:{label})-[:IMPL|NAND]-(op:Point {is_operator:true}) "
             "WHERE p.id IN $ids RETURN DISTINCT op.id",
             {"ids": ids}, labels=_labels)
-        op_ids = [r[0] for r in rows]
-        # ⛔ A mitigation is the SOURCE of its operator edge —
-        # `(mit)-[:IMPL]->(op)` — so the match above, which reads the id as the
-        # operator's TARGET, misses it. Left out, a mitigation whose strength
-        # changed through `update_point` / the MCP write path (which mark only
-        # `[id]`, unlike `mitigate_operator`) reaches NO operator, so the run is
-        # a silent no-op and the operator's factor keeps the old weight. Measured
-        # at #5566: `_affected_claims([mit]) == []`, where the pre-narrowing
-        # traversal returned the operator's other participants. The second match
-        # is a deliberate over-approximation: it also returns an operator the id
-        # CONSUMES (the id points at it with an `IMPL|NAND` edge), whose factor
-        # does not contain the id, so that case costs a recompute and not a wrong
-        # value.
-        rows = epistemic_sweep(
-            proj.g,
-            "MATCH (p:{label})-[:IMPL|NAND]->(op:Point {is_operator:true}) "
-            "WHERE p.id IN $ids RETURN DISTINCT op.id",
-            {"ids": ids}, labels=_labels)
-        for r in rows:
-            if r[0] not in op_ids:
-                op_ids.append(r[0])
+        op_ids = list(dict.fromkeys(r[0] for r in rows))
         claim_ids: list[str] = []
         if op_ids:
             # #7505 (review P1): the operator's INPUTS are widened to ANY
@@ -62206,13 +62200,8 @@ class TortoiseSDK:
         _batch_labels = epistemic_labels_of(proj.g, batch)
 
         def _claim_sweep(template: str) -> set:
-            _rows: set = set()
-            for _lbl in _batch_labels:
-                _rows |= {r[0] for r in proj.g.query(
-                    template.replace("{label}", _lbl),
-                    params={"ids": batch},
-                ).result_set}
-            return _rows
+            return {r[0] for r in epistemic_sweep(
+                proj.g, template, {"ids": batch}, labels=_batch_labels)}
 
         inert = _claim_sweep(
             "UNWIND $ids AS pid MATCH (n:{label} {id: pid}) "

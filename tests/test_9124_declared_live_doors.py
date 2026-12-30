@@ -361,6 +361,9 @@ _NO_JOURNAL = {
     # because the compensation lane adds the org predicate; both are mutations.
     "_registry_stamp_revoked",
     "_stamp_authored_word",
+    # Dirty timestamps on non-Point factor participants are derived cache
+    # state. This helper only applies _mark_dirty's id-anchored SET.
+    "_epistemic_write_sweep",
     "_sweep_dirty_roots",
     "_touch_inherited_at",
     "_write_props",
@@ -633,7 +636,8 @@ _UNRESOLVED = {
     # #11935 L4: `_stamp_counts` interpolates `live._live_only('n.status')`
     # into its population query, so the census cannot unfold the statement and
     # counts it as unresolved. Checked by hand: the only handle reach is that
-    # ONE `MATCH (n:Point) WHERE … RETURN count(n), sum(…)` read — no
+    # population aggregate, optionally UNION ALL with MATCH/RETURN reads
+    # of the dirty and retired roots for the same health snapshot. No
     # SET/CREATE/MERGE/DELETE/REMOVE, no write procedure, and it appends no
     # record. It is the cheap O(points) population probe two surfaces share
     # (`coverage_pct`, and `_propagation_counts` via `stamp_pair`).
@@ -5060,6 +5064,10 @@ _PROVEN_READS: set[tuple[str, str]] = {
     # `_create_structural_edge_with_denial`). Each issues `ro_query` MATCH…RETURN
     # statements only, with no SET/CREATE/MERGE/DELETE/REMOVE and no record emit.
     ("tortoise/sdk.py", "TortoiseSDK._probe_operator_endpoints"),
+    # Bundle address resolution only returns matched labels and ids. The
+    # two factor probes return live operator and plain-edge participant ids.
+    ("tortoise/sdk.py", "_BundleLandings.probe"),
+    ("tortoise/sdk.py", "TortoiseSDK._nonpoint_affectable_ids"),
     ("tortoise/sdk.py", "TortoiseSDK._probe_existing_mitigation"),
     ("tortoise/sdk.py", "TortoiseSDK._probe_direct_edge_endpoints"),
     ("tortoise/sdk.py", "TortoiseSDK._probe_direct_edge_exists"),
@@ -5080,6 +5088,8 @@ _PROVEN_READS: set[tuple[str, str]] = {
 #: static gate that stops looking. Pin the statements, so the verdict has an
 #: extent.
 _PROVEN_READ_STATEMENTS: dict[tuple[str, str], tuple[str, ...]] = {
+    ("tortoise/sdk.py", "_BundleLandings.probe"): ("query",),
+    ("tortoise/sdk.py", "TortoiseSDK._nonpoint_affectable_ids"): ("query", "query"),
     # one `g.query`, resolving to `MATCH (n:Point) {where} … RETURN …`
     ("tortoise/sdk.py", "TortoiseSDK._calibrate_summary"): ("query",),
     # one `g.query`, resolving to `MATCH (n:{label}) WHERE … RETURN n.id [LIMIT n]`
