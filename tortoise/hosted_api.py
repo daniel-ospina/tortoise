@@ -33853,6 +33853,7 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
             attempt=attempt,
             attempted=True,
             proj=proj,
+            sdk=sdk,
             lane=_capture_lane(),
             deferred_start=first_extraction,
         )
