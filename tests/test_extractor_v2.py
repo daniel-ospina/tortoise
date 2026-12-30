@@ -1854,18 +1854,23 @@ class TestS3:
 
 @pytest.mark.parametrize("stage", ["resolution", "emission"])
 def test_event_mentions_survive_malformed_batch(stage):
-    invalid = [1, {"Ada": True}, "Ada", b"Ada", None, {"Ada"}]
-    events = [
-        {"content": f"Invalid {i}", "about_entities": value} for i, value in enumerate(invalid)
-    ]
-    events.extend(
-        [
-            {"content": "Mixed", "about_entities": ["Ada", ["Bob"], {}, None, 2, "", "  ", "Eve"]},
-            {"content": "Tuple", "about_entities": ("Ada",)},
-            {"content": "Valid", "about_entities": ["Eve", "Ada"]},
-        ]
-    )
-    batch = {"events": events, "points": []}
+    """Points and events share one mention guard, and a bad container only
+    costs that item's mentions — the rest of the batch still resolves/emits."""
+    invalid = [1, {"Ada": True}, "Ada", b"Ada", None]
+    mentions = {
+        **{f"Invalid {i}": value for i, value in enumerate(invalid)},
+        "Mixed": ["Ada", ["Bob"], {}, None, 2, "", "  ", "Eve"],
+        "Tuple": ("Ada",),
+        "Set": {"Ada"},
+        "Valid": ["Eve", "Ada"],
+    }
+    batch = {
+        "events": [{"content": k, "about_entities": v} for k, v in mentions.items()],
+        "points": [
+            {"content": k, "pointKind": "statement", "quote": None, "about_entities": v}
+            for k, v in mentions.items()
+        ],
+    }
     if stage == "resolution":
         result = v2._apply_entity_resolution(batch, {"Ada": {"name": "Ada Lovelace"}})
         name = "Ada Lovelace"
@@ -1873,12 +1878,15 @@ def test_event_mentions_survive_malformed_batch(stage):
         result = v2.execute_embed(batch, {}, session_id="synthetic")["payload"]
         name = "Ada"
 
-    assert {e["content"]: e["about_entities"] for e in result["events"]} == {
+    expected = {
         **{f"Invalid {i}": [] for i in range(len(invalid))},
         "Mixed": [name, "Eve"],
         "Tuple": [name],
+        "Set": [name],
         "Valid": ["Eve", name],
     }
+    assert {e["content"]: e["about_entities"] for e in result["events"]} == expected
+    assert {p["content"]: p["about_entities"] for p in result["points"]} == expected
 
 
 class TestS5:

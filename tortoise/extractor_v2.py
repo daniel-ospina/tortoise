@@ -11066,14 +11066,6 @@ def _prune_alias_candidates(batch_norm: dict,
     batch_norm["reuse_aliases"] = reuse
 
 
-def _event_mentions(event: dict) -> list[str]:
-    return [
-        name
-        for name in _section_list(event, "about_entities")
-        if isinstance(name, str) and name.strip()
-    ]
-
-
 def _apply_entity_resolution(
     embed_list: dict,
     resolution_map: dict,
@@ -11219,9 +11211,10 @@ def _apply_entity_resolution(
     _surviving_by_norm = {
         _norm(s): s for s in _surviving_stripped
     }
-    for _point in out.get("points") or []:
-        if isinstance(_point, dict):
-            _point["about_entities"] = _point_mentions(_point)
+    for _section in ("points", "events"):
+        for _item in out.get(_section) or []:
+            if isinstance(_item, dict):
+                _item["about_entities"] = _entity_mentions(_item)
     for section in ("points", "events"):
         for item in out.get(section) or []:
             if not isinstance(item, dict):
@@ -11253,9 +11246,7 @@ def _apply_entity_resolution(
                             _sn_s = str(s["name"]).strip()
                             if _sn_s and _sn_s not in _item_slot_names:
                                 _item_slot_names.append(_sn_s)
-            about = (
-                _event_mentions(item) if section == "events" else item.get("about_entities") or []
-            )
+            about = item.get("about_entities") or []
             if not kind_name_map:
                 item["about_entities"] = [
                     (_lookup_name_rename(a) if _lookup_name_rename(a) is not None else a)
@@ -18290,15 +18281,16 @@ def _embed_comparison_scope(fn):
     return wrapper
 
 
-def _point_mentions(point: dict) -> list[str]:
-    """The valid entity names in one point's ``about_entities``.
+def _entity_mentions(item: dict) -> list[str]:
+    """The valid entity names in one item's ``about_entities`` (point or event).
 
     Lists, tuples and sets keep their nonblank string names. A bare string or
     mapping contributes nothing on purpose: ``Iterable`` also accepts text,
     bytes and mappings, which would let individual characters or keys stand in
-    for entity names. Preview and emission both read mentions through here.
+    for entity names. Resolution, preview and emission read mentions through
+    here, for points and events alike.
     """
-    names = point.get("about_entities")
+    names = item.get("about_entities")
     if not isinstance(names, (list, tuple, set, frozenset)):
         return []
     return [name for name in names if isinstance(name, str) and name.strip()]
@@ -18922,7 +18914,7 @@ def execute_embed(embed_list: dict, search: dict, *, session_id: str,
         ev_entry = {
             "id": eid, "eventKind": ekind.rsplit(":", 1)[-1] if ":" in ekind else ekind,
             "content": content, "confidence": 0.5,
-            "about_entities": _event_mentions(ev),
+            "about_entities": _entity_mentions(ev),
             "source_ref": "session.md",
         }
         ev_slots = _clean_slots(ev.get("slots"), warnings,
@@ -19100,7 +19092,7 @@ def execute_embed(embed_list: dict, search: dict, *, session_id: str,
                 continue
             _w = str(_p.get("when") or "").strip()
             _wv = _w if (_w and _valid_iso_date(_w)) else None
-            _ab = _point_mentions(_p)
+            _ab = _entity_mentions(_p)
             # Only the emit pass reports the refusal to the caller.
             if not _hc and _refuse_rewritten_value(_ct, _qt, warnings=[], armed=_vf):
                 continue
@@ -19324,7 +19316,7 @@ def execute_embed(embed_list: dict, search: dict, *, session_id: str,
         if when and not when_valid:
             warnings.append(
                 f"point when {when!r} is not a valid ISO date — dropped")
-        about_list = _point_mentions(p)
+        about_list = _entity_mentions(p)
         # E3 (D1/D4): atomicity soft guard + E3 point keys. The verbatim
         # quote (<=200) is the anchor; search_keys are sanitized aliases;
         # source_turn_id is resolved DETERMINISTICALLY (the model's index
