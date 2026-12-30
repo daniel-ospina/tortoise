@@ -42892,10 +42892,19 @@ async def _provision_graph(org: dict, name: str,
         # below keeps an OFFLOAD failure — e.g. executor shutdown — from turning
         # a created graph into a failed request).
         if control_plane_arm:
+            hook = None
             try:
-                await _run_off_loop(
+                hook = _submit_off_loop(
                     _PROVISION_HOOK_EXECUTOR,
-                    lambda: _provision_graph_record(org["id"], graph["id"]))
+                    lambda: _provision_graph_record(org["id"], graph["id"]),
+                )
+                await asyncio.wrap_future(hook)
+            except asyncio.CancelledError:
+                # A running worker owns the health entry and may already have
+                # cleared it before finishing its post-commit seeding.
+                if hook is None or hook.cancel():
+                    note_uncut_graph(org["id"], graph["id"], reason="provision_failed")
+                raise
             except Exception:
                 note_uncut_graph(
                     org["id"], graph["id"], reason="provision_failed")
