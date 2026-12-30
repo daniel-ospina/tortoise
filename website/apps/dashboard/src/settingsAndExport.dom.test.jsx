@@ -5297,3 +5297,223 @@ test('Round 31 P1-1 & P2-1: failed post-Resume reconciliation retains committed 
     nowSpy.mockRestore()
   }
 }, 15000)
+
+test('Round 32 P1-1, P2-1 & P2-2: unchanged-checkbox reload refreshes grant expiry metadata, mid-save expiry stops remaining PATCHes, and deleting unsaved default Space clears config submission', async () => {
+  // P1-1: Reload via Add Member replaces long-lived Read grant (14:00Z) with shorter Read grant
+  // (12:00:01Z) having identical checkboxes. Advancing clock to 12:00:02Z and clicking Save without
+  // touching checkboxes MUST abort with expiry error and send 0 POST/PATCH/DELETE writes!
+  let fakeNow = Date.parse('2026-12-30T12:00:00.000Z')
+  const nowSpy = vi.spyOn(Date, 'now').mockImplementation(() => fakeNow)
+  try {
+    let grantVersion = 1
+    const p11Writes = []
+    const { unmount: unmountP11 } = render(
+      <PeopleGroupsMatrixPanel
+        permRequest={async (path, opts = {}) => {
+          const method = opts.method || 'GET'
+          if (path.startsWith('/v1/permissions/groups/') && path.includes('/members') && method === 'POST') {
+            grantVersion = 2
+            return { added: true }
+          }
+          if (path.startsWith('/v1/permissions/groups')) {
+            return { groups: [{ group_id: 'grp_eng', name: 'Engineering', member_count: grantVersion }] }
+          }
+          if (path.startsWith('/v1/permissions/space-grants') && method === 'GET') {
+            return {
+              grants: [
+                {
+                  grant_id: grantVersion === 1 ? 'sg_long' : 'sg_short',
+                  principal_type: 'group',
+                  principal_id: 'grp_eng',
+                  scope_id: 'alpha',
+                  graph_id: 'g_main',
+                  grant_source: 'jit',
+                  expires_at: grantVersion === 1
+                    ? '2026-12-30T14:00:00.000Z'
+                    : '2026-12-30T12:00:01.000Z',
+                  status: 'active',
+                  can_read: true,
+                  can_write: false,
+                  can_delete: false,
+                  can_share_internal: false,
+                  can_share_external: false,
+                  allow_raw_sources: false,
+                },
+              ],
+            }
+          }
+          p11Writes.push({ method, path, body: opts.body ? JSON.parse(opts.body) : null })
+          return { ok: true }
+        }}
+        orgId="org_team"
+        graphs={[{ graph_id: 'g_main', kind: 'default', name: 'Main' }]}
+        graphsStatus="ok"
+        members={[{ user_id: 'user_alice', email: 'alice@acme.co', status: 'active' }]}
+        spaces={[{ scope_id: 'alpha', name: 'Alpha', preset: 'team_scoped' }]}
+      />,
+    )
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Expand spaces for Main' }))
+    expect((await screen.findByLabelText('Main / Alpha — Read')).checked).toBe(true)
+
+    // Add member triggers reload -> server returns shorter grant (12:00:01Z) with identical checkboxes
+    fireEvent.change(screen.getByLabelText('Target group'), { target: { value: 'grp_eng' } })
+    fireEvent.change(screen.getByLabelText('Member to add to group'), { target: { value: 'user_alice' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Add to group' }))
+    expect(await screen.findByText('Member added to group.')).toBeTruthy()
+
+    // Advance past replacement grant's expiry, then Save without editing any checkbox
+    fakeNow = Date.parse('2026-12-30T12:00:02.000Z')
+    fireEvent.click(screen.getByRole('button', { name: 'Save Space permissions' }))
+    expect(await screen.findByText(/temporary Space grant expired while you were editing/i)).toBeTruthy()
+    expect(screen.queryByText(/Saved Space permissions/i)).toBeNull()
+    expect(p11Writes).toEqual([])
+    unmountP11()
+
+    // P2-1: Multi-Space save where Beta POST finishes AFTER Alpha's temporary grant expires MUST
+    // stop BEFORE sending PATCH for Alpha, report partial-save expiry error, and reload cleanly.
+    fakeNow = Date.parse('2026-12-30T12:00:00.000Z')
+    let resolveBetaPost
+    const p21Store = [
+      {
+        grant_id: 'sg_alpha_short',
+        principal_type: 'group',
+        principal_id: 'grp_eng',
+        scope_id: 'alpha',
+        graph_id: 'g_main',
+        grant_source: 'jit',
+        expires_at: '2026-12-30T12:00:01.000Z',
+        status: 'active',
+        can_read: true,
+        can_write: false,
+        can_delete: false,
+        can_share_internal: false,
+        can_share_external: false,
+        allow_raw_sources: false,
+      },
+    ]
+    const p21Writes = []
+    const { unmount: unmountP21 } = render(
+      <PeopleGroupsMatrixPanel
+        permRequest={async (path, opts = {}) => {
+          const method = opts.method || 'GET'
+          if (path.startsWith('/v1/permissions/groups')) {
+            return { groups: [{ group_id: 'grp_eng', name: 'Engineering', member_count: 1 }] }
+          }
+          if (path.startsWith('/v1/permissions/space-grants') && method === 'GET') {
+            return { grants: p21Store.map((g) => ({ ...g })) }
+          }
+          const body = opts.body ? JSON.parse(opts.body) : null
+          p21Writes.push({ method, path, body })
+          if (path === '/v1/permissions/space-grants' && method === 'POST') {
+            return new Promise((resolve) => {
+              resolveBetaPost = () => {
+                const created = { grant_id: 'sg_beta_new', status: 'active', ...body }
+                p21Store.push(created)
+                resolve(created)
+              }
+            })
+          }
+          return { ok: true }
+        }}
+        orgId="org_team"
+        graphs={[{ graph_id: 'g_main', kind: 'default', name: 'Main' }]}
+        graphsStatus="ok"
+        members={[]}
+        spaces={[
+          { scope_id: 'beta', name: 'Beta', preset: 'team_scoped' },
+          { scope_id: 'alpha', name: 'Alpha', preset: 'team_scoped' },
+        ]}
+      />,
+    )
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Expand spaces for Main' }))
+    fireEvent.click(await screen.findByLabelText('Main / Beta — Read'))
+    fireEvent.click(screen.getByLabelText('Main / Alpha — Delete'))
+    fireEvent.click(screen.getByRole('button', { name: 'Save Space permissions' }))
+    await waitFor(() => expect(typeof resolveBetaPost).toBe('function'))
+
+    // Advance clock past Alpha's expiry before resolving Beta POST
+    fakeNow = Date.parse('2026-12-30T12:00:02.000Z')
+    resolveBetaPost()
+    expect(await screen.findByText(/temporary Space grant expired during save after earlier changes were applied/i)).toBeTruthy()
+    expect(screen.queryByText(/Saved Space permissions/i)).toBeNull()
+    expect(p21Writes).toHaveLength(1)
+    expect(p21Writes[0].method).toBe('POST')
+    expect(p21Writes[0].body.scope_id).toBe('beta')
+    const expandAfter = screen.queryByRole('button', { name: 'Expand spaces for Main' })
+    if (expandAfter) fireEvent.click(expandAfter)
+    await waitFor(() => {
+      expect(screen.getByLabelText('Main / Beta — Read').checked).toBe(true)
+      expect(screen.getByLabelText('Main / Alpha — Read').checked).toBe(false)
+      expect(screen.getByLabelText('Main / Alpha — Delete').checked).toBe(false)
+    })
+    unmountP21()
+  } finally {
+    nowSpy.mockRestore()
+  }
+
+  // P2-2: Selecting Alpha as Default space without saving, deleting Alpha, then clicking Save rules
+  // MUST submit default_space_id: null (NEVER the deleted 'alpha' scope_id).
+  const putConfigs = []
+  let spacesConfig = {
+    entitled: true,
+    enabled: true,
+    mode: 'shadow',
+    default_space_id: null,
+    spaces: [{ scope_id: 'alpha', name: 'Alpha', preset: 'team_scoped' }],
+  }
+  const mutateConfig = vi.fn(async (path, body, method) => {
+    if (method === 'DELETE' && path === 'spaces/alpha') {
+      spacesConfig = { ...spacesConfig, spaces: [] }
+      return { deleted: true }
+    }
+    if (method === 'PUT' && path === 'config') {
+      putConfigs.push(body)
+      return { ok: true }
+    }
+    return { ok: true }
+  })
+  const { rerender } = render(
+    <SpacesAccessPanel
+      config={spacesConfig}
+      loading={false}
+      error=""
+      graphs={[{ graph_id: 'g_main', kind: 'default', name: 'Main' }]}
+      graphsStatus="ok"
+      selectedGraphId="g_main"
+      mutate={mutateConfig}
+      onReload={() => {}}
+    />,
+  )
+
+  const defaultSel = screen.getByLabelText('Default space')
+  fireEvent.change(defaultSel, { target: { value: 'alpha' } })
+  expect(defaultSel.value).toBe('alpha')
+  fireEvent.click(screen.getByRole('button', { name: 'Delete' }))
+  expect(await screen.findByText(/Space "Alpha" removed/i)).toBeTruthy()
+
+  // Simulate usePermissionsData reload with empty spaces and unchanged default_space_id: null
+  rerender(
+    <SpacesAccessPanel
+      config={spacesConfig}
+      loading={false}
+      error=""
+      graphs={[{ graph_id: 'g_main', kind: 'default', name: 'Main' }]}
+      graphsStatus="ok"
+      selectedGraphId="g_main"
+      mutate={mutateConfig}
+      onReload={() => {}}
+    />,
+  )
+  expect(screen.getByText('Spaces (0)')).toBeTruthy()
+  expect(screen.getByLabelText('Default space').value).toBe('')
+  fireEvent.click(screen.getByRole('button', { name: 'Save rules' }))
+  await waitFor(() => expect(putConfigs).toHaveLength(1))
+  expect(putConfigs[0]).toEqual({
+    enabled: true,
+    mode: 'shadow',
+    default_space_id: null,
+    graph_id: 'g_main',
+  })
+}, 15000)

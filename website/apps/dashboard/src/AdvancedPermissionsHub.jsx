@@ -255,6 +255,12 @@ export function SpacesAccessPanel({
     setConfirmedEnforce(false)
   }, [config?.enabled, config?.mode, config?.default_space_id])
 
+  useEffect(() => {
+    if (defaultSpace && !spaces.some((s) => s.scope_id === defaultSpace)) {
+      setDefaultSpace('')
+    }
+  }, [spaces, defaultSpace])
+
   if (loading && !config) return <p className="dim small" role="status">Loading Spaces &amp; access rules…</p>
   if (error) {
     return (
@@ -276,6 +282,9 @@ export function SpacesAccessPanel({
   }
 
   const enabled = mode !== 'off'
+  const effectiveDefaultSpace = defaultSpace && spaces.some((s) => s.scope_id === defaultSpace)
+    ? defaultSpace
+    : ''
   const effectiveGraphId = rows.length > 0
     ? (rows.some((g) => g.graph_id === selectedGraphId) ? selectedGraphId : rows[0].graph_id)
     : (graphsStatus === 'ok' ? 'default' : (selectedGraphId || 'default'))
@@ -293,7 +302,7 @@ export function SpacesAccessPanel({
       await mutate('config', {
         enabled,
         mode,
-        default_space_id: defaultSpace || null,
+        default_space_id: effectiveDefaultSpace || null,
         graph_id: effectiveGraphId,
       }, 'PUT')
       setMsg('Access rules saved.')
@@ -393,7 +402,7 @@ export function SpacesAccessPanel({
             <span className="dim small">Default space</span>
             <select
               aria-label="Default space"
-              value={defaultSpace}
+              value={effectiveDefaultSpace}
               disabled={busy}
               onChange={(e) => setDefaultSpace(e.target.value)}
             >
@@ -661,9 +670,12 @@ export function PeopleGroupsMatrixPanel({
       spaces: spaces.map((sp) => sp.scope_id),
       matrix: nextMatrix,
     })
+    // Always refresh contributing grant metadata (IDs, expirations, sources)
+    // even when effective checkbox values are unchanged, so expiry checks use
+    // the latest loaded rows without discarding pending unsaved draft edits.
+    hydratedGrantsRef.current = contributing
     if (hydrationSig === lastHydrationSigRef.current) return
     lastHydrationSigRef.current = hydrationSig
-    hydratedGrantsRef.current = contributing
     setDraftMatrix(nextMatrix)
   }, [orgId, activePrincipalKey, activePrincipalType, activePrincipalId, spaceGrants, activeGraphs, spaces])
 
@@ -778,16 +790,27 @@ export function PeopleGroupsMatrixPanel({
     setBusy(true); setError(''); setNotice('')
     let attemptedWrites = 0
     try {
-      const existing = spaceGrants.filter(
-        (g) => isGrantCurrentlyActive(g, saveNowMs)
-          && g.principal_id === activePrincipal.principalId
-          && (g.principal_type || 'user') === activePrincipal.principalType,
-      )
+      const assertGrantsStillLive = (nowMs) => {
+        if (hydratedGrantsRef.current.some((row) => !isGrantCurrentlyActive(row, nowMs))) {
+          throw new Error(
+            attemptedWrites > 0
+              ? 'A temporary Space grant expired during save after earlier changes were applied. Permissions were reloaded — review and save again.'
+              : 'A temporary Space grant expired while you were editing. Permissions were reloaded — review and save again.',
+          )
+        }
+      }
       for (const g of activeGraphs) {
         const gid = canonicalGraphId(g)
         if (!gid) continue
         for (const sp of spaces) {
           if (!mountedRef.current || activeOrgRef.current !== targetOrg) return
+          const stepNowMs = Date.now()
+          assertGrantsStillLive(stepNowMs)
+          const existing = spaceGrants.filter(
+            (row) => isGrantCurrentlyActive(row, stepNowMs)
+              && row.principal_id === activePrincipal.principalId
+              && (row.principal_type || 'user') === activePrincipal.principalType,
+          )
           const desired = draftMatrix.spaces?.[gid]?.[sp.scope_id] || emptyCaps()
           const anyOn = desired.read || desired.write || desired.delete
             || desired.share_internal || desired.share_external
@@ -850,6 +873,7 @@ export function PeopleGroupsMatrixPanel({
             }
             for (const step of planned) {
               if (!mountedRef.current || activeOrgRef.current !== targetOrg) return
+              assertGrantsStillLive(Date.now())
               if (step.next === null) {
                 attemptedWrites += 1
                 await reqRef.current(
@@ -883,6 +907,7 @@ export function PeopleGroupsMatrixPanel({
           } else if (!anyOn && priors.length > 0) {
             for (const prior of priors) {
               if (!mountedRef.current || activeOrgRef.current !== targetOrg) return
+              assertGrantsStillLive(Date.now())
               attemptedWrites += 1
               await reqRef.current(
                 PERM_ROOT + `space-grants/${encodeURIComponent(prior.grant_id)}` + qs({ org_id: targetOrg }),
@@ -903,6 +928,7 @@ export function PeopleGroupsMatrixPanel({
       if (!mountedRef.current || activeOrgRef.current !== targetOrg) return
       const saveErr = ex?.message || 'Could not save Space permissions.'
       if (attemptedWrites > 0) {
+        lastHydrationSigRef.current = ''
         await loadAll({ preserveError: true })
         if (mountedRef.current && activeOrgRef.current === targetOrg) setError(saveErr)
       } else {
@@ -1192,6 +1218,7 @@ export function OrgAgentsDirectoryPanel({
   }
 
   const safeSpaces = spaces.filter(isPublicPublishableSpace)
+  const validSelectedPubSpaces = selectedPubSpaces.filter((sid) => safeSpaces.some((s) => s.scope_id === sid))
   const activeEndpoints = (endpoints || []).filter((ep) => !ep.revoked_at)
   const availableGraphs = selectorGraphs(graphs)
   const effectivePubGraphId = (
@@ -1441,7 +1468,7 @@ export function OrgAgentsDirectoryPanel({
                   <span className="dim small">Label</span>
                   <input required name="label" placeholder="Public Docs API" />
                 </label>
-                <button type="submit" className="small" disabled={!selectedPubSpaces.length || !!issued || pubBusy}>
+                <button type="submit" className="small" disabled={!validSelectedPubSpaces.length || !!issued || pubBusy}>
                   Create endpoint
                 </button>
               </div>
