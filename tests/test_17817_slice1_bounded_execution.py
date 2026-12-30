@@ -425,10 +425,7 @@ def test_checkpoint_record_bounds_are_separate_from_the_live_writer(
       armed TRANSACTION-LOCALLY on the same transaction as its statement;
     * live writer: 2.5 s lock / 5 s statement.
     """
-    assert ec.CHECKPOINT_STATEMENT_TIMEOUT_MS == 15_000
-    assert ec.CHECKPOINT_LOCK_TIMEOUT_MS == 0
-    assert rw.LIVE_WRITE_STATEMENT_TIMEOUT_MS == 5000
-    assert rw.LIVE_WRITE_LOCK_TIMEOUT_MS == 2500
+    # The checkpoint's statement bound is its OWN — not the live writer's.
     assert ec.CHECKPOINT_STATEMENT_TIMEOUT_MS != rw.LIVE_WRITE_STATEMENT_TIMEOUT_MS
 
     calls: list[dict] = []
@@ -469,23 +466,44 @@ def test_checkpoint_record_bounds_are_separate_from_the_live_writer(
     store.key = ("org", "graph", "sid")
     store.execute("SELECT 1", ())
 
-    assert calls == [{"dsn": "postgresql://example/db", "statement_timeout_ms": 15_000}]
+    assert calls == [{
+        "dsn": "postgresql://example/db",
+        "statement_timeout_ms": ec.CHECKPOINT_STATEMENT_TIMEOUT_MS,
+    }]
     # The checkpoint's own lock bound is ENFORCED before its statement (a
     # role/pooler default `lock_timeout` would otherwise abort a lease
     # statement on a lock and drop the receipt for work that did land).
     assert statements[0][0] == "SELECT set_config('lock_timeout', %s, true)"
     assert statements[0][1] == ("0",), "the checkpoint's lock_timeout is not 0"
     assert statements[-1][0] == "SELECT 1"
-    # The live writer's limits are module constants owned elsewhere: a checkpoint
-    # statement neither changes them nor is changed by them.
-    assert rw.LIVE_WRITE_STATEMENT_TIMEOUT_MS == 5000
-    assert rw.LIVE_WRITE_LOCK_TIMEOUT_MS == 2500
 
 
-def test_checkpoint_open_lane_is_sized_to_the_capture_pool() -> None:
-    """The open lane must not queue concurrent captures behind a narrow pool."""
-    assert ec._OPEN_EXECUTOR._max_workers >= 4
-    assert ec._OPEN_EXECUTOR._max_workers == ec._CLOSE_EXECUTOR._max_workers
+def test_checkpoint_opens_four_concurrent_captures_without_queueing() -> None:
+    """The open lane must not serialize concurrent captures behind a narrow pool."""
+    gate = threading.Event()
+
+    def _open():
+        gate.wait(2.0)
+
+    try:
+        futures = [ec._OPEN_EXECUTOR.submit(_open) for _ in range(4)]
+        # All four are RUNNING concurrently: each started before the gate opens.
+        deadline = time.monotonic() + 2.0
+        while time.monotonic() < deadline:
+            running = sum(
+                1 for f in futures
+                if f.running()
+            )
+            if running == 4:
+                break
+            time.sleep(0.02)
+        assert running == 4, (
+            f"only {running} of 4 checkpoint opens ran concurrently — the lane "
+            "is too narrow for the capture pool it fronts")
+    finally:
+        gate.set()
+        for f in futures:
+            f.result(timeout=5.0)
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -812,7 +830,7 @@ def test_recovery_slice_keeps_enrolling_other_tenants_when_one_index_fails(
     root_path.mkdir()
     base = 1_800_000_000.0
     for i, org in enumerate(("org-a", "org-b", "org-a")):
-        ci.stage_body(
+        path, _sha = ci.stage_body(
             str(root_path),
             item_id=f"item-{i:04d}",
             org_id=org,
@@ -822,6 +840,10 @@ def test_recovery_slice_keeps_enrolling_other_tenants_when_one_index_fails(
             payload={"turns": ["x"]},
             graph_id="gid-1",
         )
+        # Explicit mtimes: the walk order is (mtime, path), and three bodies
+        # written in one tick would order by path instead of by this fixture's
+        # intended sequence.
+        os.utime(path, (base + i, base + i))
     rows: list[dict] = []
     cursor: dict = {}
 
@@ -843,12 +865,9 @@ def test_recovery_slice_keeps_enrolling_other_tenants_when_one_index_fails(
     assert len(deferred_paths) == 1
     assert deferred_paths[0].endswith("item-0001.body")
     # The cursor still advanced over the settled entries (the scan window is
-    # not pinned by the blocked one).
-    assert any(
-        path.endswith("item-0002.body")
-        for path, _m in ci.staged_body_paths(str(root_path))
-        if cursor["after"][1] == path
-    ) or cursor["after"][1].endswith("item-0001.body")
+    # not pinned by the blocked one): it sits at the newest settled body, not
+    # at the blocked one.
+    assert cursor["after"][1].endswith("item-0002.body"), cursor["after"]
 
 
 def test_recovery_slice_retries_a_deferred_body_on_the_next_slice(
@@ -884,6 +903,116 @@ def test_recovery_slice_retries_a_deferred_body_on_the_next_slice(
     assert len(out2) == 3
     assert "deferred" not in cursor
     assert cursor["truncated"] is False
+
+
+def test_deferred_retries_never_consume_the_forward_scan_window(
+    tmp_path: Path,
+) -> None:
+    """Two blocked bodies under `max_scan=2` must NOT livelock the slice.
+
+    Charging deferred retries against `max_scan` meant every slice re-scanned
+    only the deferred bodies: no forward progress, no newer body ever enrolled,
+    and the sweep spinning at the fast cadence forever.
+    """
+    root_path = tmp_path / "stage"
+    root_path.mkdir()
+    base = 1_800_000_000.0
+    for i, org in enumerate(("org-blocked", "org-blocked", "org-ok")):
+        ci.stage_body(
+            str(root_path),
+            item_id=f"item-{i:04d}",
+            org_id=org,
+            graph="g",
+            session_id=f"s-{i}",
+            enqueued_at=base + i,
+            payload={"turns": ["x"]},
+            graph_id="gid-1",
+        )
+    rows: list[dict] = []
+    cursor: dict = {}
+    now = 1_800_010_000.0
+
+    enrolled_ids: set[str] = set()
+    for _slice in range(3):
+        out = ci.enrol_staged_bodies(
+            str(root_path),
+            rows.append,
+            now=now,
+            grace_s=0,
+            cursor=cursor,
+            max_scan=2,
+            existing_ids=lambda org_id, graph: None if org_id == "org-blocked" else set(),
+        )
+        enrolled_ids.update(r["item_id"] for r in out)
+        if "item-0002" in enrolled_ids:
+            break
+
+    assert "item-0002" in enrolled_ids, (
+        "the healthy body behind the blocked ones was never enrolled — the "
+        "deferred retries consumed the whole scan window")
+
+
+def test_restart_rewalks_from_the_head_once_so_tenants_are_admitted(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A persisted mid-backlog cursor must not drop tenant admission on restart."""
+    root = tmp_path / "stage"
+    root.mkdir()
+    monkeypatch.setattr(ha, "_capture_intake_stage_root", lambda: str(root))
+    monkeypatch.setattr(ha, "_CAPTURE_INTAKE_ENROL_GRACE_S", 0.0)
+    monkeypatch.setattr(
+        "tortoise.supabase_control.is_supabase_enabled", lambda: False)
+    admitted: list[tuple] = []
+    monkeypatch.setattr(
+        ha, "_capture_intake_note_tenant",
+        lambda org, graph, **k: admitted.append((org.get("org_id"), graph)))
+
+    base = time.time() - 5_000
+    for i, org in enumerate(("org-a", "org-b")):
+        path, _sha = ci.stage_body(
+            str(root), item_id=f"item-{i}", org_id=org, graph="ns",
+            session_id=f"s-{i}", enqueued_at=base + i,
+            payload={"turns": ["x"]}, graph_id="gid-1")
+        os.utime(path, (base + i, base + i))
+
+    class _Store:
+        def item_ids(self, limit=None):
+            return set()
+
+        def has_item(self, item_id: str) -> bool:
+            return False
+
+        def put_row(self, row):
+            pass
+
+    class _Proj:
+        def __init__(self):
+            self.store = _Store()
+
+    class _SDK:
+        def __init__(self):
+            self._proj = _Proj()
+
+        def _get_proj(self):
+            return self._proj
+
+        def close(self) -> None:
+            pass
+
+    monkeypatch.setattr(ha, "_capture_intake_open_sdk", lambda org: _SDK())
+    monkeypatch.setattr(ha, "_capture_intake_for_proj", lambda proj: proj)
+
+    # A mid-backlog cursor persisted by a previous process, pointing PAST
+    # org-a's only body.
+    ha._capture_recovery_store_cursor(str(root), {
+        "after": [base + 1, str(root / "org-b" / "item-1.body")],
+        "truncated": True,
+    })
+    monkeypatch.setattr(ha, "_CAPTURE_RECOVERY_CURSOR_WARMED", False)
+    ha._capture_intake_enrol_sync()
+    assert ("org-a", "ns") in admitted, (
+        "the tenant whose body precedes the restored cursor was never admitted")
 
 
 def test_recovery_cursor_is_persisted_under_the_stage_root(

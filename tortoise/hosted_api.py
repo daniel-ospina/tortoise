@@ -4368,10 +4368,13 @@ def _capture_intake_recovered_org(org_id: str, graph: str | None,
 #: `CAPTURE_RECOVERY_MAX_WALL_S` (2 s) and the listing, i.e. ~<= 7 s
 #: start-to-start under healthy recovery — while host-pressure backoff keeps the
 #: caller's interval (60 s).
-_CAPTURE_RECOVERY_SLICE_CADENCE_S = 5.0
+#: 4.0 s sleep + a slice capped at CAPTURE_RECOVERY_MAX_WALL_S (2 s) keeps
+#: start-to-start inside ~6 s (what the plan pins); 5.0 promoted to ~7 s.
+_CAPTURE_RECOVERY_SLICE_CADENCE_S = 4.0
 _CAPTURE_RECOVERY_SLICE_BACKLOG = False
 _CAPTURE_RECOVERY_SLICE_LOCK = threading.Lock()
 _CAPTURE_RECOVERY_CURSOR_FILE = ".recovery-cursor.json"
+_CAPTURE_RECOVERY_CURSOR_WARMED = False
 _CAPTURE_RECOVERY_TENANCY_FILE = ".recovery-tenancy.json"
 
 
@@ -4728,6 +4731,19 @@ def _capture_intake_enrol_sync() -> int:
     # slices — and across a process restart — instead of re-scanning the same
     # oldest N bodies every pass.
     cursor = _capture_recovery_load_cursor(root)
+    # ⛔ A RESTART RE-WALKS FROM THE HEAD ONCE (#17882 review P2). `tenancy` —
+    # the #14707 "admit every tenant with a staged body" set — is filled only
+    # from the bodies THIS slice scans, and a persisted mid-backlog cursor
+    # skips everything before it. After a restart that silently dropped those
+    # tenants' admission (their queued rows would not drain until the cursor
+    # walked to the end). One extra slice per process costs little; a lost
+    # tenant admission strands a queue.
+    global _CAPTURE_RECOVERY_CURSOR_WARMED
+    if not _CAPTURE_RECOVERY_CURSOR_WARMED:
+        _CAPTURE_RECOVERY_CURSOR_WARMED = True
+        if isinstance(cursor, dict) and cursor.get("after"):
+            cursor.pop("after", None)
+            cursor["truncated"] = True
     _enrol_staged_bodies(
         root, _bucket, now=time.time(),
         grace_s=_CAPTURE_INTAKE_ENROL_GRACE_S,
@@ -18398,8 +18414,12 @@ async def _stored_session_harness(org: dict,
     #17817 (AT3): and on the REFUSAL lane, under a BOUND — never
     `asyncio.to_thread` (the loop's shared default executor, which
     `asyncio.run()` teardown joins, so one slow lookup delayed the synchronous
-    MCP tool return by its duration). A lookup that misses the bound fails
-    OPEN to ``None``, exactly as a lookup that raised already did.
+    MCP tool return by its duration).
+
+    #17882 review P1: a lookup that misses its bound returns
+    `_CAPTURE_HARNESS_UNAVAILABLE` — NOT ``None``, which is CONFIRMED ABSENCE.
+    Callers fail CLOSED on it (no last-error write) instead of attributing the
+    failure to the caller's claimed harness.
     """
     if not session_id:
         return None
@@ -37127,11 +37147,16 @@ _CAPTURE_LAST_ERROR_INTENT: dict[tuple[str, str | None],
                                  tuple[int, str | None]] = {}
 _CAPTURE_LAST_ERROR_INTENT_LOCK = threading.Lock()
 _CAPTURE_LAST_ERROR_INTENT_MAX_KEYS = 4096
+#: ⛔ GENERATIONS COME FROM ONE PROCESS-MONOTONIC COUNTER (#17882 review P1),
+#: never `key_generation + 1`: evicting a key (the map is bounded) and
+#: re-inserting it restarted it at 1, so a stale in-flight worker holding a
+#: larger number won the comparison and restored a cleared failure.
+_CAPTURE_LAST_ERROR_GEN_COUNTER = itertools.count(1)
 
 
 def _capture_last_error_generation(org_id: str, harness: str | None,
                                    detail: str | None = None) -> int:
-    """Bump the generation and record this request's INTENT for the key."""
+    """Take the next generation and record this request's INTENT for the key."""
     key = (str(org_id), harness)
     with _CAPTURE_LAST_ERROR_INTENT_LOCK:
         if (key not in _CAPTURE_LAST_ERROR_INTENT and
@@ -37140,7 +37165,7 @@ def _capture_last_error_generation(org_id: str, harness: str | None,
             # Bounded state: drop the oldest entry (dicts keep insertion order).
             _CAPTURE_LAST_ERROR_INTENT.pop(
                 next(iter(_CAPTURE_LAST_ERROR_INTENT)), None)
-        generation = _CAPTURE_LAST_ERROR_INTENT.get(key, (0, None))[0] + 1
+        generation = next(_CAPTURE_LAST_ERROR_GEN_COUNTER)
         _CAPTURE_LAST_ERROR_INTENT[key] = (generation, detail)
         return generation
 
@@ -37152,25 +37177,29 @@ def _fenced_capture_last_error_write(org_id: str, harness: str | None,
 
     #17882 review P1: dropping a stale write is not enough (the worker may
     already be inside the slow CAS when a newer request decides the key), so
-    the worker writes whatever the LATEST decided intent is, and re-writes if
-    another intent landed while it was writing. The key therefore always
-    converges on the newest request: a delayed refusal write can no longer
-    restore a failure a later success already cleared.
+    the worker writes whatever the LATEST decided intent is, and re-writes ONCE
+    if a newer intent landed while it was writing. The key therefore converges
+    on the newest request: a delayed refusal write can no longer restore a
+    failure a later success already cleared.
+
+    #17882 review P2: the convergence is BOUNDED (two writes at most). An
+    unbounded chase under a refusal burst would park a refusal-lane worker (and
+    re-issue a CAS) for as long as the burst lasts, starving every other
+    tenant's bookkeeping queued behind it.
     """
     key = (str(org_id), harness)
     written_gen = -1
-    while True:
+    for _attempt in range(2):
         with _CAPTURE_LAST_ERROR_INTENT_LOCK:
             current = _CAPTURE_LAST_ERROR_INTENT.get(key)
-        if current is None:
-            target = (generation, detail)
-        elif current[0] >= generation:
+        if current is not None and current[0] >= generation:
             target = current
         else:
             target = (generation, detail)
-        if target[0] != written_gen:
-            _record_capture_last_error(org_id, harness, target[1])
-            written_gen = target[0]
+        if target[0] == written_gen:
+            return
+        _record_capture_last_error(org_id, harness, target[1])
+        written_gen = target[0]
         with _CAPTURE_LAST_ERROR_INTENT_LOCK:
             if _CAPTURE_LAST_ERROR_INTENT.get(key, (0, None))[0] <= written_gen:
                 return

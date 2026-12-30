@@ -208,9 +208,9 @@ CAPTURE_INTAKE_REARM_BATCH = 16
 # #17817 (Task 7 / AT4): the BOUNDED recovery SLICE.
 #
 # A recovery slice is one bounded increment of index rebuild: it must finish in
-# a couple of seconds so the sweep can run at a `<= 6 s` start-to-start cadence
-# (>= 10 slices/min) under healthy recovery, instead of the 60 s pass that made
-# a large surviving backlog take tens of minutes to enumerate. Every cap below
+# a couple of seconds so the sweep can re-slice at the fast cadence under
+# healthy recovery, instead of the 60 s pass that made a large surviving
+# backlog take tens of minutes to enumerate. Every cap below
 # is a hard per-slice bound; the cursor persists across slices AND restarts so
 # successive slices make forward progress over a backlog larger than one cap.
 CAPTURE_RECOVERY_MAX_ENROLL = 256      # rows a slice may write
@@ -717,6 +717,15 @@ def enrol_staged_bodies(root: str, put: Callable[[dict], None], *,
                 deferred_in.append((str(p), float(m)))
             except Exception:
                 continue
+    # ⛔ A DEFERRED RETRY NEVER SPENDS THE FORWARD WINDOW (#17882 review P1).
+    # Deferred entries are re-attempted at most HALF the scan budget and are
+    # not charged against `max_scan`: charging them let >= max_scan blocked
+    # bodies pin every slice to re-scanning only themselves — no forward
+    # progress, no new body ever enrolled, and the sweep spinning at the fast
+    # cadence forever.
+    _slice_budget = int(max_scan) if max_scan is not None else 64
+    deferred_in = deferred_in[: max(0, _slice_budget // 2)]
+    deferred_paths = {p for p, _m in deferred_in}
     if deferred_in:
         seen_paths = {p for p, _m in paths}
         paths = [(p, m) for p, m in deferred_in if p not in seen_paths] + paths
@@ -726,19 +735,24 @@ def enrol_staged_bodies(root: str, put: Callable[[dict], None], *,
     # (a slice that then made no progress at all — review P1).
     started = time.monotonic()
     scanned = 0
+    examined = 0
     for path, mtime in paths:
         if float(mtime) > cutoff:
             # Oldest-first: everything after this is younger than the grace
             # window too, so the slice is done.
             break
-        if max_scan is not None and scanned >= max(0, int(max_scan)):
+        _is_deferred = path in deferred_paths
+        if (not _is_deferred and max_scan is not None
+                and scanned >= max(0, int(max_scan))):
             truncated = True
             break
-        if (max_wall_s is not None and scanned > 0
+        if (max_wall_s is not None and examined > 0
                 and (time.monotonic() - started) >= float(max_wall_s)):
             truncated = True
             break
-        scanned += 1
+        examined += 1
+        if not _is_deferred:
+            scanned += 1
         try:
             meta = read_staged_meta(path)
         except StagedBodyUnavailable:
@@ -862,7 +876,8 @@ def enrol_staged_bodies(root: str, put: Callable[[dict], None], *,
         if deferred_out:
             # Bounded: an entry deferred once stays deferred until it settles or
             # the cap drops it (the next full pass re-discovers it anyway).
-            cursor["deferred"] = deferred_out[: max(0, int(max_scan or 64))]
+            cursor["deferred"] = deferred_out[
+                : max(0, int(max_scan or 64) // 2)]
         else:
             cursor.pop("deferred", None)
         cursor["truncated"] = bool(truncated) or bool(deferred_out)

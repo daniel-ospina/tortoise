@@ -13773,9 +13773,12 @@ def tortoise_session_capture(conversation: list[dict],
             # differs writes the error under the CALLER's declaration and the
             # dashboard paints the failure on another harness's row — the
             # relabel class #3681 closed for the receipt key, one key down.
-            # ``_stored_session_harness`` fails open to None, which restores
-            # the fresh-session rule (the claim only ever introduces a harness
-            # the server has not stamped).
+            # ``_stored_session_harness`` returns None for a session with no
+            # stored harness (the fresh-session rule: the claim only ever
+            # introduces a harness the server has not stamped) and
+            # `_CAPTURE_HARNESS_UNAVAILABLE` when the bounded lookup could not
+            # answer — on that sentinel the write is SKIPPED, never attributed
+            # to the caller's claim (#17882 review P1).
             #
             # ⛔ THE RAW `detail`, NEVER `str(detail)` (#12992 review P1). The
             # helper stringifies a TYPED detail to its message
