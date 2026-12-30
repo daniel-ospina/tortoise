@@ -129,11 +129,17 @@ export function triStateOf(values) {
 }
 
 /**
- * Collapsed Share column tri-state for a single caps record.
+ * Collapsed Share column tri-state for a single caps record, considering only
+ * editable Share sub-actions when `allowedActions` is supplied.
  */
-export function shareTriState(caps) {
+export function shareTriState(caps, allowedActions = null) {
   if (!caps) return 'unchecked'
-  return triStateOf([Boolean(caps.share_internal), Boolean(caps.share_external)])
+  const canInt = !Array.isArray(allowedActions) || allowedActions.includes('share_internal')
+  const canExt = !Array.isArray(allowedActions) || allowedActions.includes('share_external')
+  const vals = []
+  if (canInt) vals.push(Boolean(caps.share_internal))
+  if (canExt) vals.push(Boolean(caps.share_external))
+  return vals.length > 0 ? triStateOf(vals) : 'unchecked'
 }
 
 /**
@@ -153,31 +159,60 @@ export function spaceCapsFor(matrix, graphId, scopeId) {
 }
 
 /**
- * Effective tri-state for a Graph row column, accounting for child Spaces when
- * present on Team/Enterprise.
+ * Effective tri-state for a Graph row column, accounting for child Spaces and
+ * `userCeiling` editability when present on Team/Enterprise.
  */
-export function graphColumnState(matrix, graphId, column, spacesForGraph = []) {
+export function graphColumnState(matrix, graphId, column, spacesForGraph = [], userCeiling = null) {
   if (!matrix) return 'unchecked'
+  const spaceList = Array.isArray(spacesForGraph) ? spacesForGraph : []
+  const isActionEditableOnSpace = (sid) => {
+    if (!userCeiling) return true
+    const lim = ceilingForSpace(userCeiling, graphId, sid)
+    if (!lim.allowed) return false
+    if (!Array.isArray(lim.actions)) return true
+    if (column === 'share') {
+      return lim.actions.includes('share_internal') || lim.actions.includes('share_external')
+    }
+    return lim.actions.includes(column)
+  }
   if (matrix.mode === 'all') {
     const allCaps = matrix.allCaps || emptyCaps()
-    return column === 'share'
-      ? shareTriState(allCaps)
-      : (allCaps[column] ? 'checked' : 'unchecked')
+    if (userCeiling && spaceList.length > 0) {
+      const editable = spaceList.filter((s) => isActionEditableOnSpace(s.scope_id))
+      if (editable.length === 0) return 'unchecked'
+    }
+    if (column === 'share') {
+      const allowed = userCeiling ? allowedActionsForGraph(userCeiling, graphId) : null
+      return shareTriState(allCaps, allowed)
+    }
+    return allCaps[column] ? 'checked' : 'unchecked'
   }
-  const spaceList = Array.isArray(spacesForGraph) ? spacesForGraph : []
   const spaceMap = matrix.spaces?.[graphId]
   if (spaceList.length > 0 && spaceMap) {
-    const vals = spaceList.map((s) => {
+    const editableSpaces = userCeiling
+      ? spaceList.filter((s) => isActionEditableOnSpace(s.scope_id))
+      : spaceList
+    const effectiveList = editableSpaces.length > 0 ? editableSpaces : spaceList
+    const vals = effectiveList.map((s) => {
       const sc = spaceMap[s.scope_id] || emptyCaps()
-      if (column === 'share') return [Boolean(sc.share_internal), Boolean(sc.share_external)]
+      if (column === 'share') {
+        const lim = userCeiling ? ceilingForSpace(userCeiling, graphId, s.scope_id) : null
+        const acts = Array.isArray(lim?.actions) ? lim.actions : null
+        const out = []
+        if (!acts || acts.includes('share_internal')) out.push(Boolean(sc.share_internal))
+        if (!acts || acts.includes('share_external')) out.push(Boolean(sc.share_external))
+        return out.length > 0 ? out : [false]
+      }
       return [Boolean(sc[column])]
     }).flat()
     return triStateOf(vals)
   }
   const gc = matrix.graphs?.[graphId] || emptyCaps()
-  return column === 'share'
-    ? shareTriState(gc)
-    : (gc[column] ? 'checked' : 'unchecked')
+  if (column === 'share') {
+    const allowed = userCeiling ? allowedActionsForGraph(userCeiling, graphId) : null
+    return shareTriState(gc, allowed)
+  }
+  return gc[column] ? 'checked' : 'unchecked'
 }
 
 /**
@@ -797,6 +832,75 @@ export function prepareConnectedAgentMatrix(
     }
   }
   return effective
+}
+
+/**
+ * Mirror `tortoise/hosted_api.py` + `agent_permissions.scope_equivalent_to_all`:
+ * when a `mode: 'selected'` matrix covers every accessible active graph in an
+ * organization with identical non-empty actions (Space enforcement off, no
+ * restricted graphs, and no single-graph/selected API-key binding), saving via
+ * `PATCH /v1/me/agents/{id}` persists `graph_scope: { mode: 'all' }`, which
+ * also grants access to future graphs.
+ *
+ * Callers run this on the post-edit matrix before `classifyScopeDelta` so an
+ * edit that collapses `selected` -> `all` triggers widening confirmation
+ * instead of silently enabling All graphs.
+ */
+export function normalizeServerEquivalentAllMode(
+  matrix,
+  {
+    graphs = [],
+    includeSpaces = false,
+    ceiling = null,
+    hasFullGraphCatalog = false,
+    serverCollapseGraphIds = undefined,
+  } = {},
+) {
+  if (!matrix || matrix.mode !== 'selected') return matrix
+  if (includeSpaces) return matrix
+  if (ceiling?.allowAllGraphs === false || ceiling?.graphActions) return matrix
+  if (matrix.spaces && Object.keys(matrix.spaces).length > 0) return matrix
+
+  let accessibleIds = null
+  if (serverCollapseGraphIds === null) {
+    return matrix
+  }
+  if (Array.isArray(serverCollapseGraphIds)) {
+    accessibleIds = [...new Set(serverCollapseGraphIds.filter((id) => typeof id === 'string' && id && id !== 'default'))]
+  } else if (hasFullGraphCatalog) {
+    const list = Array.isArray(graphs) ? graphs : []
+    const active = list.filter((g) => g && (!g.status || g.status === 'active') && canonicalGraphId(g))
+    if (active.length === 0) return matrix
+    if (active.some((g) => g.restricted === true)) return matrix
+    const allowedSet = Array.isArray(ceiling?.graphIds) ? new Set(ceiling.graphIds) : null
+    accessibleIds = [...new Set(active.map(canonicalGraphId).filter((gid) => !allowedSet || allowedSet.has(gid)))]
+  }
+  if (!accessibleIds || accessibleIds.length === 0) return matrix
+
+  const selectedEntries = Object.entries(matrix.graphs || {})
+    .filter(([gid, gc]) => gid && gid !== 'default' && actionListFromCaps(gc).length > 0)
+  if (selectedEntries.length === 0 || selectedEntries.length !== accessibleIds.length) return matrix
+
+  const selectedIds = new Set(selectedEntries.map(([gid]) => gid))
+  for (const gid of accessibleIds) {
+    if (!selectedIds.has(gid)) return matrix
+  }
+
+  const want = actionListFromCaps(selectedEntries[0][1])
+  if (want.length === 0) return matrix
+  for (let i = 1; i < selectedEntries.length; i += 1) {
+    const acts = actionListFromCaps(selectedEntries[i][1])
+    if (acts.length !== want.length || acts.some((a, idx) => a !== want[idx])) {
+      return matrix
+    }
+  }
+
+  return {
+    mode: 'all',
+    allCaps: capsFromActionList(want),
+    graphs: {},
+    spaces: {},
+  }
 }
 
 /**

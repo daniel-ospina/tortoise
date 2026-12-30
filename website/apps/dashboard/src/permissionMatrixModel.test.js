@@ -13,6 +13,8 @@ import {
   filterMatrixGraphs,
   graphColumnState,
   matrixFromConnectedAgent,
+  normalizeServerEquivalentAllMode,
+  shareTriState,
   summarizeMatrix,
   toggleGraphCell,
   toggleSpaceCell,
@@ -505,4 +507,116 @@ test('#17585 review P1/P2: clampMatrixToCeiling strips ceiling-exceeding caps, s
       },
     },
   })
+})
+
+test('#17585 Round 22 P1 & P2: normalizeServerEquivalentAllMode predicts mode=all collapse and graphColumnState/shareTriState honor ceilings', () => {
+  const twoGraphs = [
+    { graph_id: 'g_default', name: 'Default', status: 'active' },
+    { graph_id: 'g_work', name: 'Work', status: 'active' },
+  ]
+  const before = {
+    mode: 'selected',
+    allCaps: emptyCaps(),
+    graphs: {
+      g_default: { ...emptyCaps(), read: true },
+      g_work: { ...emptyCaps(), read: true, write: true },
+    },
+    spaces: {},
+  }
+  const afterUniform = {
+    mode: 'selected',
+    allCaps: emptyCaps(),
+    graphs: {
+      g_default: { ...emptyCaps(), read: true },
+      g_work: { ...emptyCaps(), read: true },
+    },
+    spaces: {},
+  }
+
+  // Uniform full-org selected matrix collapses to mode='all' -> widening from selected!
+  const collapsed = normalizeServerEquivalentAllMode(afterUniform, {
+    graphs: twoGraphs,
+    includeSpaces: false,
+    hasFullGraphCatalog: true,
+  })
+  assert.equal(collapsed.mode, 'all')
+  assert.equal(collapsed.allCaps.read, true)
+  assert.equal(classifyScopeDelta(before, collapsed, twoGraphs).kind, 'widening')
+
+  // Secondary org using server-reported `all_graphs_equivalent_ids` collapses even
+  // without a local graph catalog.
+  const collapsedSecondary = normalizeServerEquivalentAllMode(afterUniform, {
+    graphs: [],
+    includeSpaces: false,
+    hasFullGraphCatalog: false,
+    serverCollapseGraphIds: ['g_default', 'g_work'],
+  })
+  assert.equal(collapsedSecondary.mode, 'all')
+
+  // Does NOT collapse when Space enforcement is on, a restricted graph exists,
+  // `serverCollapseGraphIds` is null, or a graph-bound API key forbids All graphs.
+  assert.equal(
+    normalizeServerEquivalentAllMode(afterUniform, {
+      graphs: twoGraphs,
+      includeSpaces: true,
+      hasFullGraphCatalog: true,
+    }).mode,
+    'selected',
+  )
+  assert.equal(
+    normalizeServerEquivalentAllMode(afterUniform, {
+      graphs: [...twoGraphs, { graph_id: 'g_secret', name: 'Secret', restricted: true }],
+      includeSpaces: false,
+      hasFullGraphCatalog: true,
+    }).mode,
+    'selected',
+  )
+  assert.equal(
+    normalizeServerEquivalentAllMode(afterUniform, {
+      graphs: twoGraphs,
+      includeSpaces: false,
+      hasFullGraphCatalog: true,
+      serverCollapseGraphIds: null,
+    }).mode,
+    'selected',
+  )
+  assert.equal(
+    normalizeServerEquivalentAllMode(afterUniform, {
+      graphs: twoGraphs,
+      includeSpaces: false,
+      hasFullGraphCatalog: true,
+      ceiling: { actions: ['read'], allowAllGraphs: false },
+    }).mode,
+    'selected',
+  )
+
+  // Round 22 P2: graphColumnState & shareTriState roll up only editable Spaces/Share actions
+  const mixedSpaces = [
+    { scope_id: 'alpha', name: 'Alpha' },
+    { scope_id: 'beta', name: 'Beta' },
+  ]
+  const mixedCeiling = {
+    actions: ['read', 'write'],
+    graphIds: ['g_work'],
+    spaces: {
+      g_work: {
+        alpha: { name: 'Alpha', actions: ['read', 'write'], allow_raw_sources: false },
+        beta: { name: 'Beta', actions: ['read'], allow_raw_sources: false },
+      },
+    },
+  }
+  const mixedMatrix = {
+    mode: 'selected',
+    allCaps: emptyCaps(),
+    graphs: { g_work: { ...emptyCaps(), read: true, write: true } },
+    spaces: {
+      g_work: {
+        alpha: { ...emptyCaps(), read: true, write: true },
+        beta: { ...emptyCaps(), read: true, write: false },
+      },
+    },
+  }
+  assert.equal(graphColumnState(mixedMatrix, 'g_work', 'write', mixedSpaces, mixedCeiling), 'checked')
+  assert.equal(shareTriState({ ...emptyCaps(), share_internal: true }, ['read', 'share_internal']), 'checked')
+  assert.equal(shareTriState({ ...emptyCaps(), share_internal: true }, ['read', 'share_internal', 'share_external']), 'mixed')
 })

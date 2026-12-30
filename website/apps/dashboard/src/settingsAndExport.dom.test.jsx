@@ -2860,3 +2860,335 @@ test('Round 21 P1 + P2-1 + P2-2: inaccessible graph narrowing, personal API key 
   expect(rawPatches[0].graph_scope.spaces.g_work.beta.allow_raw_sources).toBe(true)
   expect(rawPatches[0].graph_scope.spaces.g_work.alpha.allow_raw_sources).toBe(false)
 })
+
+test('Round 22 P2: graph-level Write & Share checkboxes clear cleanly under mixed Space or role ceilings', async () => {
+  // Mixed Space ceiling: Work has Alpha (Read+Write) and Beta (Read only).
+  // Clicking the graph-level `Work — Write` checkbox MUST clear Alpha — Write and
+  // save the exact narrower PATCH without requiring per-Space expansion.
+  const mixedPatches = []
+  const { unmount: unmountMixed } = render(
+    <ConnectedAgentsPanel
+      api={async (path, opts) => {
+        if (path === '/v1/me/agents') {
+          return {
+            agents: [
+              {
+                agent_id: 'ca_r22_mixed',
+                kind: 'oauth',
+                label: 'Mixed Space Agent',
+                org_id: 'org_team',
+                org_name: 'Acme Team',
+                status: 'active',
+                capabilities: ['read', 'write'],
+                graph_scope: {
+                  mode: 'selected',
+                  graphs: { g_work: ['read', 'write'] },
+                  spaces: {
+                    g_work: {
+                      alpha: { actions: ['read', 'write'], allow_raw_sources: false },
+                      beta: { actions: ['read'], allow_raw_sources: false },
+                    },
+                  },
+                },
+                space_enforcement_enabled: true,
+                allowed_actions: ['read', 'write'],
+                allowed_graph_ids: ['g_work'],
+                allowed_spaces: {
+                  g_work: {
+                    alpha: { name: 'Alpha', actions: ['read', 'write'], allow_raw_sources: false },
+                    beta: { name: 'Beta', actions: ['read'], allow_raw_sources: false },
+                  },
+                },
+              },
+            ],
+          }
+        }
+        if (path === '/v1/me/agents/ca_r22_mixed' && opts?.method === 'PATCH') {
+          const body = JSON.parse(opts.body)
+          mixedPatches.push(body)
+          return { agent: { agent_id: 'ca_r22_mixed', kind: 'oauth', label: 'Mixed Space Agent', org_id: 'org_team', status: 'active', ...body } }
+        }
+        return {}
+      }}
+      teams={[{ org_id: 'org_team', name: 'Acme Team', role: 'admin', tier: 'team' }]}
+      currentOrgId="org_team"
+      currentOrgGraphs={[{ graph_id: 'g_work', name: 'Work', kind: 'custom' }]}
+    />,
+  )
+
+  await screen.findByText('Mixed Space Agent')
+  fireEvent.click(screen.getByRole('button', { name: 'Edit permissions' }))
+  const workWrite = await screen.findByLabelText('Work — Write')
+  expect(workWrite.checked).toBe(true)
+  expect(workWrite.indeterminate).toBe(false)
+  fireEvent.click(workWrite)
+  expect(workWrite.checked).toBe(false)
+  fireEvent.click(screen.getByRole('button', { name: 'Save permissions' }))
+  await waitFor(() => expect(mixedPatches.length).toBe(1))
+  expect(mixedPatches[0]).toEqual({
+    capabilities: ['read'],
+    graph_scope: {
+      mode: 'selected',
+      graphs: { g_work: ['read'] },
+      spaces: {
+        g_work: {
+          alpha: { actions: ['read'], allow_raw_sources: false },
+          beta: { actions: ['read'], allow_raw_sources: false },
+        },
+      },
+    },
+  })
+  unmountMixed()
+
+  // Member role (share_internal allowed, share_external capped): collapsed
+  // `Work — Share` checkbox MUST clear share_internal cleanly on click.
+  const sharePatches = []
+  render(
+    <ConnectedAgentsPanel
+      api={async (path, opts) => {
+        if (path === '/v1/me/agents') {
+          return {
+            agents: [
+              {
+                agent_id: 'ca_r22_share',
+                kind: 'oauth',
+                label: 'Member Share Agent',
+                org_id: 'org_team',
+                org_name: 'Acme Team',
+                status: 'active',
+                capabilities: ['read', 'share_internal'],
+                graph_scope: {
+                  mode: 'selected',
+                  graphs: { g_work: ['read', 'share_internal'] },
+                },
+                space_enforcement_enabled: false,
+                allowed_actions: ['read', 'write', 'delete', 'share_internal'],
+              },
+            ],
+          }
+        }
+        if (path === '/v1/me/agents/ca_r22_share' && opts?.method === 'PATCH') {
+          const body = JSON.parse(opts.body)
+          sharePatches.push(body)
+          return { agent: { agent_id: 'ca_r22_share', kind: 'oauth', label: 'Member Share Agent', org_id: 'org_team', status: 'active', ...body } }
+        }
+        return {}
+      }}
+      teams={[{ org_id: 'org_team', name: 'Acme Team', role: 'member', tier: 'team' }]}
+      currentOrgId="org_team"
+      currentOrgGraphs={[
+        { graph_id: 'g_work', name: 'Work', kind: 'custom' },
+        { graph_id: 'g_other', name: 'Other', kind: 'custom' },
+      ]}
+    />,
+  )
+
+  await screen.findByText('Member Share Agent')
+  fireEvent.click(screen.getByRole('button', { name: 'Edit permissions' }))
+  const workShare = await screen.findByLabelText('Work — Share')
+  expect(workShare.checked).toBe(true)
+  fireEvent.click(workShare)
+  expect(workShare.checked).toBe(false)
+  fireEvent.click(screen.getByRole('button', { name: 'Save permissions' }))
+  await waitFor(() => expect(sharePatches.length).toBe(1))
+  expect(sharePatches[0]).toEqual({
+    capabilities: ['read'],
+    graph_scope: { mode: 'selected', graphs: { g_work: ['read'] } },
+  })
+})
+
+test('Round 22 P1: removing Write into uniform full-org selection requires All-graphs widening confirmation across current and secondary orgs', async () => {
+  // Case 1: Current org with two active graphs (Default & Work), Space enforcement OFF.
+  // Agent starts with selected { Default: [read], Work: [read, write] }.
+  // Unchecking Work — Write makes both graphs uniform [read], which PATCH collapses to
+  // mode='all' (covering future graphs). Dashboard MUST ask widening confirmation first!
+  const collapsePatches = []
+  const { unmount: unmountPrimary } = render(
+    <ConnectedAgentsPanel
+      api={async (path, opts) => {
+        if (path === '/v1/me/agents') {
+          return {
+            agents: [
+              {
+                agent_id: 'ca_r22_collapse',
+                kind: 'oauth',
+                label: 'Claude Desktop',
+                org_id: 'org_solo',
+                org_name: 'Solo Org',
+                status: 'active',
+                capabilities: ['read', 'write'],
+                graph_scope: {
+                  mode: 'selected',
+                  graphs: {
+                    g_default: ['read'],
+                    g_work: ['read', 'write'],
+                  },
+                },
+                space_enforcement_enabled: false,
+                allow_all_graphs: true,
+                all_graphs_equivalent_ids: ['g_default', 'g_work'],
+              },
+            ],
+          }
+        }
+        if (path === '/v1/me/agents/ca_r22_collapse' && opts?.method === 'PATCH') {
+          const body = JSON.parse(opts.body)
+          collapsePatches.push(body)
+          return {
+            agent: {
+              agent_id: 'ca_r22_collapse',
+              kind: 'oauth',
+              label: 'Claude Desktop',
+              org_id: 'org_solo',
+              org_name: 'Solo Org',
+              status: 'active',
+              capabilities: body.capabilities,
+              graph_scope: { mode: 'all' },
+              space_enforcement_enabled: false,
+              allow_all_graphs: true,
+              all_graphs_equivalent_ids: ['g_default', 'g_work'],
+            },
+          }
+        }
+        return {}
+      }}
+      teams={[{ org_id: 'org_solo', name: 'Solo Org', role: 'owner', tier: 'solo' }]}
+      currentOrgId="org_solo"
+      currentOrgGraphs={[
+        { graph_id: 'g_default', name: 'Default', kind: 'default' },
+        { graph_id: 'g_work', name: 'Work', kind: 'custom' },
+      ]}
+    />,
+  )
+
+  await screen.findByText('Claude Desktop')
+  fireEvent.click(screen.getByRole('button', { name: 'Edit permissions' }))
+  fireEvent.click(await screen.findByLabelText('Work — Write'))
+  fireEvent.click(screen.getByRole('button', { name: 'Save permissions' }))
+
+  // MUST display widening confirmation mentioning All graphs & future graphs with 0 PATCHes sent
+  const confirmBtn = await screen.findByRole('button', { name: 'Confirm & widen' })
+  expect(screen.getByText(/converts this agent to All graphs/i)).toBeTruthy()
+  expect(screen.getByText(/future graphs/i)).toBeTruthy()
+  expect(collapsePatches).toEqual([])
+
+  // Confirming sends the PATCH cleanly
+  fireEvent.click(confirmBtn)
+  await waitFor(() => expect(collapsePatches.length).toBe(1))
+  expect(collapsePatches[0]).toEqual({
+    capabilities: ['read'],
+    graph_scope: { mode: 'selected', graphs: { g_default: ['read'], g_work: ['read'] } },
+  })
+  unmountPrimary()
+
+  // Case 2: Secondary org (no local graphsByOrg) uses server `all_graphs_equivalent_ids`
+  // to detect the exact same mode='all' collapse, AND a no-op save never falsely prompts.
+  const secPatches = []
+  const { unmount: unmountSec } = render(
+    <ConnectedAgentsPanel
+      api={async (path, opts) => {
+        if (path === '/v1/me/agents') {
+          return {
+            agents: [
+              {
+                agent_id: 'ca_r22_sec',
+                kind: 'oauth',
+                label: 'Secondary OAuth Agent',
+                org_id: 'org_other',
+                org_name: 'Other Org',
+                status: 'active',
+                capabilities: ['read', 'write'],
+                graph_scope: {
+                  mode: 'selected',
+                  graphs: { g_s1: ['read'], g_s2: ['read', 'write'] },
+                },
+                space_enforcement_enabled: false,
+                allow_all_graphs: true,
+                all_graphs_equivalent_ids: ['g_s1', 'g_s2'],
+              },
+            ],
+          }
+        }
+        if (path === '/v1/me/agents/ca_r22_sec' && opts?.method === 'PATCH') {
+          secPatches.push(JSON.parse(opts.body))
+          return {}
+        }
+        return {}
+      }}
+      teams={[
+        { org_id: 'org_cur', name: 'Current Org', role: 'owner', tier: 'solo' },
+        { org_id: 'org_other', name: 'Other Org', role: 'owner', tier: 'solo' },
+      ]}
+      currentOrgId="org_cur"
+      currentOrgGraphs={[{ graph_id: 'g_cur', name: 'Current' }]}
+    />,
+  )
+
+  await screen.findByText('Secondary OAuth Agent')
+  // No-op save closes cleanly without confirmation or PATCH
+  fireEvent.click(screen.getByRole('button', { name: 'Edit permissions' }))
+  fireEvent.click(screen.getByRole('button', { name: 'Save permissions' }))
+  expect(screen.queryByRole('button', { name: 'Confirm & widen' })).toBeNull()
+  expect(secPatches).toEqual([])
+
+  // Unchecking g_s2 — Write triggers All-graphs widening confirmation even without graphsByOrg
+  fireEvent.click(screen.getByRole('button', { name: 'Edit permissions' }))
+  fireEvent.click(await screen.findByLabelText('g_s2 — Write'))
+  fireEvent.click(screen.getByRole('button', { name: 'Save permissions' }))
+  expect(await screen.findByRole('button', { name: 'Confirm & widen' })).toBeTruthy()
+  expect(screen.getByText(/converts this agent to All graphs/i)).toBeTruthy()
+  expect(secPatches).toEqual([])
+  unmountSec()
+
+  // Case 3: When org has a restricted graph (`all_graphs_equivalent_ids: null`),
+  // server will NOT collapse to mode='all', so narrowing saves immediately without confirmation.
+  const restrictedPatches = []
+  render(
+    <ConnectedAgentsPanel
+      api={async (path, opts) => {
+        if (path === '/v1/me/agents') {
+          return {
+            agents: [
+              {
+                agent_id: 'ca_r22_restricted',
+                kind: 'oauth',
+                label: 'Restricted-Org Agent',
+                org_id: 'org_res',
+                org_name: 'Restricted Org',
+                status: 'active',
+                capabilities: ['read', 'write'],
+                graph_scope: {
+                  mode: 'selected',
+                  graphs: { g_default: ['read'], g_work: ['read', 'write'] },
+                },
+                space_enforcement_enabled: false,
+                allow_all_graphs: true,
+                all_graphs_equivalent_ids: null,
+              },
+            ],
+          }
+        }
+        if (path === '/v1/me/agents/ca_r22_restricted' && opts?.method === 'PATCH') {
+          const body = JSON.parse(opts.body)
+          restrictedPatches.push(body)
+          return { agent: { agent_id: 'ca_r22_restricted', kind: 'oauth', label: 'Restricted-Org Agent', org_id: 'org_res', status: 'active', ...body } }
+        }
+        return {}
+      }}
+      teams={[{ org_id: 'org_res', name: 'Restricted Org', role: 'owner', tier: 'solo' }]}
+      currentOrgId="org_res"
+      currentOrgGraphs={[
+        { graph_id: 'g_default', name: 'Default', kind: 'default' },
+        { graph_id: 'g_work', name: 'Work', kind: 'custom' },
+        { graph_id: 'g_hr', name: 'HR', kind: 'custom', restricted: true },
+      ]}
+    />,
+  )
+
+  await screen.findByText('Restricted-Org Agent')
+  fireEvent.click(screen.getByRole('button', { name: 'Edit permissions' }))
+  fireEvent.click(await screen.findByLabelText('Work — Write'))
+  fireEvent.click(screen.getByRole('button', { name: 'Save permissions' }))
+  await waitFor(() => expect(restrictedPatches.length).toBe(1))
+  expect(screen.queryByRole('button', { name: 'Confirm & widen' })).toBeNull()
+})

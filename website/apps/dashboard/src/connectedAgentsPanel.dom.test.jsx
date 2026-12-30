@@ -61,9 +61,15 @@ test('#17585: groups agents by Organization, shows Capped by your access for non
       api={api}
       currentOrgId="org_work"
       teams={TEAMS}
-      currentOrgGraphs={[{ graph_id: 'g_eng', name: 'Engineering' }]}
+      currentOrgGraphs={[
+        { graph_id: 'g_eng', name: 'Engineering' },
+        { graph_id: 'g_docs', name: 'Docs' },
+      ]}
       graphsByOrg={{
-        org_work: [{ graph_id: 'g_eng', name: 'Engineering' }],
+        org_work: [
+          { graph_id: 'g_eng', name: 'Engineering' },
+          { graph_id: 'g_docs', name: 'Docs' },
+        ],
         org_personal: [{ graph_id: 'g_notes', name: 'Personal Notes' }],
       }}
     />,

@@ -18,6 +18,7 @@ import {
   classifyScopeDelta,
   computeCeilingConstraints,
   matrixFromConnectedAgent,
+  normalizeServerEquivalentAllMode,
   prepareConnectedAgentMatrix,
   summarizeMatrix,
   userCeilingForRole,
@@ -293,6 +294,10 @@ export function ConnectedAgentsPanel({
     const orgGraphs = graphsForOrg(agent.org_id, agent)
     const orgSpaces = spacesForOrg(agent.org_id, agent, orgGraphs)
     const ceiling = ceilingForAgent(agent)
+    const hasFullGraphCatalog = Boolean(
+      (graphsByOrg && Array.isArray(graphsByOrg[agent.org_id]))
+      || (agent.org_id === currentOrgId && Array.isArray(currentOrgGraphs) && currentOrgGraphs.length > 0),
+    )
     const hasActiveSpaces = Boolean(agent?.graph_scope?.spaces) || Object.keys(orgSpaces).length > 0
     const includeSpaces = agent?.space_enforcement_enabled === true
       || (agent?.allowed_spaces != null && typeof agent.allowed_spaces === 'object')
@@ -302,7 +307,7 @@ export function ConnectedAgentsPanel({
     // (capability-only edit), omit `graph_scope` on PATCH so the server preserves
     // `mode: 'all'` instead of expanding into catalog Spaces the human may not hold.
     const preserveAllMode = origMode === 'all' && matrix?.mode === 'all' && ceiling.allowAllGraphs !== false
-    return { orgGraphs, orgSpaces, ceiling, includeSpaces, origMode, preserveAllMode }
+    return { orgGraphs, orgSpaces, ceiling, hasFullGraphCatalog, includeSpaces, origMode, preserveAllMode }
   }
 
   const commitScopePatch = async (agent, matrix) => {
@@ -366,7 +371,14 @@ export function ConnectedAgentsPanel({
 
   const handleSavePermissions = async (agent) => {
     if (!draftMatrix) return
-    const { orgGraphs, orgSpaces, ceiling, includeSpaces, preserveAllMode } = agentSaveContext(agent, draftMatrix)
+    const {
+      orgGraphs,
+      orgSpaces,
+      ceiling,
+      hasFullGraphCatalog,
+      includeSpaces,
+      preserveAllMode,
+    } = agentSaveContext(agent, draftMatrix)
     const valid = validateConnectedAgentMatrix(draftMatrix, {
       ceiling,
       graphs: orgGraphs,
@@ -393,16 +405,32 @@ export function ConnectedAgentsPanel({
       includeSpaces,
       preserveAllMode,
     })
-    const delta = classifyScopeDelta(beforeEffective, afterEffective, orgGraphs, orgSpaces)
+    const rawDelta = classifyScopeDelta(beforeEffective, afterEffective, orgGraphs, orgSpaces)
+    if (rawDelta.kind === 'unchanged') {
+      closeEditor()
+      return
+    }
+    const afterServerEffective = normalizeServerEquivalentAllMode(afterEffective, {
+      graphs: orgGraphs,
+      includeSpaces,
+      ceiling,
+      hasFullGraphCatalog,
+      serverCollapseGraphIds: agent?.all_graphs_equivalent_ids,
+    })
+    const delta = classifyScopeDelta(beforeEffective, afterServerEffective, orgGraphs, orgSpaces)
     if (delta.kind === 'unchanged') {
       closeEditor()
       return
     }
     if (delta.kind === 'widening' && confirmWiden?.agentId !== agent.agent_id) {
+      const convertsToAll = beforeEffective?.mode !== 'all'
+        && afterEffective?.mode === 'selected'
+        && afterServerEffective?.mode === 'all'
       setConfirmWiden({
         agentId: agent.agent_id,
         addedCount: delta.added.length,
-        summary: summarizeMatrix(afterEffective, orgGraphs, {
+        convertsToAll,
+        summary: summarizeMatrix(afterServerEffective, orgGraphs, {
           advanced: isOrgAdvanced(agent.org_id),
           spacesByGraph: orgSpaces,
           userCeiling: ceiling,
@@ -669,7 +697,9 @@ export function ConnectedAgentsPanel({
                               <div className="ca-widen-confirm" role="alert">
                                 <p className="small">
                                   <strong>Widen access for {agent.label || agent.agent_id}?</strong>{' '}
-                                  This expands permissions within your current access ceiling ({confirmWiden.summary}) immediately — no OAuth re-connect required.
+                                  {confirmWiden.convertsToAll
+                                    ? `Granting identical permissions across every active graph converts this agent to All graphs (${confirmWiden.summary.replace(/\.$/, '')}), which also covers future graphs.`
+                                    : `This expands permissions within your current access ceiling (${confirmWiden.summary}) immediately — no OAuth re-connect required.`}
                                 </p>
                                 <div className="ca-editor-actions">
                                   <button

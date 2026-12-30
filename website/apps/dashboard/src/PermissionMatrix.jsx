@@ -310,7 +310,7 @@ export function PermissionMatrix({
                 {advanced && !shareExpanded && (
                   <td className="pm-cell">
                     <TriCheckbox
-                      state={shareTriState(value.allCaps)}
+                      state={shareTriState(value.allCaps, ceilingActions)}
                       disabled={disabled || isActionCapped('share')}
                       ariaLabel="All graphs — Share"
                       title={isActionCapped('share') ? 'Capped by your access' : undefined}
@@ -387,7 +387,7 @@ export function PermissionMatrix({
                     </td>
                     {STANDARD_COLUMNS.map((col) => {
                       const colCapped = isGraphActionCapped(gid, col.id)
-                      const rawSt = graphColumnState(value, gid, col.id, gSpaces)
+                      const rawSt = graphColumnState(value, gid, col.id, gSpaces, userCeiling)
                       const st = value?.mode === 'all' && colCapped ? 'unchecked' : rawSt
                       const colDisabled = rowDisabled || colCapped
                       return (
@@ -405,7 +405,7 @@ export function PermissionMatrix({
                     })}
                     {advanced && !shareExpanded && (() => {
                       const shareCapped = isGraphActionCapped(gid, 'share')
-                      const rawSt = graphColumnState(value, gid, 'share', gSpaces)
+                      const rawSt = graphColumnState(value, gid, 'share', gSpaces, userCeiling)
                       const st = value?.mode === 'all' && shareCapped ? 'unchecked' : rawSt
                       return (
                         <td className="pm-cell">
@@ -422,7 +422,7 @@ export function PermissionMatrix({
                     })()}
                     {advanced && shareExpanded && SHARE_SUB_COLUMNS.map((sc) => {
                       const colCapped = isGraphActionCapped(gid, sc.id)
-                      const rawSt = graphColumnState(value, gid, sc.id, gSpaces)
+                      const rawSt = graphColumnState(value, gid, sc.id, gSpaces, userCeiling)
                       const st = value?.mode === 'all' && colCapped ? 'unchecked' : rawSt
                       const colDisabled = rowDisabled || colCapped
                       return (
@@ -478,7 +478,10 @@ export function PermissionMatrix({
                           })}
                           {advanced && !shareExpanded && (() => {
                             const spShareCapped = isSpaceActionCapped(gid, sid, 'share')
-                            const spState = value?.mode === 'all' && spShareCapped ? 'unchecked' : shareTriState(sc)
+                            const spLim = userCeiling ? ceilingForSpace(userCeiling, gid, sid, ceilingActions) : null
+                            const spState = value?.mode === 'all' && spShareCapped
+                              ? 'unchecked'
+                              : shareTriState(sc, spLim ? spLim.actions : ceilingActions)
                             return (
                               <td className="pm-cell">
                                 <TriCheckbox

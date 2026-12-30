@@ -5658,3 +5658,80 @@ def test_personal_api_key_ceiling_fields_match_server_enforcement(env):
     assert saved["allowed_graph_ids"] == [GA_CUSTOM]
     assert saved["allowed_graph_actions"] == {GA_CUSTOM: ["read"]}
     assert saved["allow_all_graphs"] is False
+    assert saved["all_graphs_equivalent_ids"] is None
+
+
+def test_all_graphs_equivalent_ids_matches_server_collapse_contract(env):
+    """Round 22 P1: GET and PATCH /v1/me/agents expose `all_graphs_equivalent_ids`
+    mirroring `scope_equivalent_to_all` so the dashboard knows (including on
+    secondary orgs) whenever a uniform full-org selection will collapse to
+    `mode: "all"`, and returns None when restricted graphs, Space enforcement,
+    or a graph-bound API key prevent collapse.
+    """
+    api_tc, _, cp, _ = env
+    _seed_oauth_token(
+        cp, token="tok-r22-collapse", user_id=ADMIN_A,
+        client_id=CLIENT_ID, scope="mcp:read mcp:write", org_id=ORG_A,
+    )
+    aid = _seed_grant(
+        cp, kind="oauth", org_id=ORG_A, user_id=ADMIN_A,
+        client_id=CLIENT_ID, capabilities=["read", "write"],
+        graph_scope={
+            "mode": "selected",
+            "graphs": {GA_DEFAULT: ["read"], GA_CUSTOM: ["read", "write"]},
+        },
+    )
+
+    # Normal org (no restricted graphs, Space enforcement OFF): exposes exact
+    # sorted active graph IDs that collapse to mode="all".
+    listed = api_tc.get("/v1/me/agents")
+    assert listed.status_code == 200, listed.text
+    agent_view = next(a for a in listed.json()["agents"] if a["agent_id"] == aid)
+    assert agent_view["all_graphs_equivalent_ids"] == sorted([GA_DEFAULT, GA_CUSTOM])
+
+    # Uniform full-org PATCH collapses to mode="all" and preserves the field.
+    r_patch = api_tc.patch(
+        f"/v1/me/agents/{aid}",
+        json={
+            "capabilities": ["read"],
+            "graph_scope": {
+                "mode": "selected",
+                "graphs": {GA_DEFAULT: ["read"], GA_CUSTOM: ["read"]},
+            },
+        },
+    )
+    assert r_patch.status_code == 200, r_patch.text
+    patched = r_patch.json()["agent"]
+    assert patched["graph_scope"] == {"mode": "all"}
+    assert patched["all_graphs_equivalent_ids"] == sorted([GA_DEFAULT, GA_CUSTOM])
+
+    # Adding a restricted graph prevents mode="all" collapse -> None.
+    cp.tables["graphs"].append({
+        "id": "g_restricted_r22",
+        "org_id": ORG_A,
+        "name": "Restricted",
+        "kind": "custom",
+        "status": "active",
+        "namespace": "ns_restricted_r22",
+        "restricted": True,
+    })
+    listed_restricted = api_tc.get("/v1/me/agents")
+    assert listed_restricted.status_code == 200, listed_restricted.text
+    restricted_view = next(
+        a for a in listed_restricted.json()["agents"] if a["agent_id"] == aid
+    )
+    assert restricted_view["all_graphs_equivalent_ids"] is None
+
+    # Removing the restricted graph and enabling Space enforcement -> None.
+    cp.tables["graphs"] = [
+        g for g in cp.tables["graphs"] if g["id"] != "g_restricted_r22"
+    ]
+    cp.tables["org_permission_settings"].append({
+        "org_id": ORG_A, "mode": "enforce", "enabled": True,
+    })
+    listed_enforced = api_tc.get("/v1/me/agents")
+    assert listed_enforced.status_code == 200, listed_enforced.text
+    enforced_view = next(
+        a for a in listed_enforced.json()["agents"] if a["agent_id"] == aid
+    )
+    assert enforced_view["all_graphs_equivalent_ids"] is None

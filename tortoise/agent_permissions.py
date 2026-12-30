@@ -879,6 +879,8 @@ def user_capabilities(cp, user_id: str, org_id: str) -> dict | None:
         "graph_ids": graph_ids,
         "spaces": spaces,
         "graph_namespaces": {g["graph_id"]: g["namespace"] for g in graph_rows},
+        "active_graph_ids": [g["graph_id"] for g in graph_rows],
+        "has_restricted_graphs": bool(restricted_ids),
         # Full human access (including restricted graphs) for display-only
         # consumers such as the consent preview; agent grants use graph_ids.
         "accessible_graph_ids": (None if enforced is None
@@ -1641,6 +1643,7 @@ def attach_user_ceiling_fields(
         entry["allowed_actions"] = []
         entry["allowed_graph_actions"] = {}
         entry["allow_all_graphs"] = False
+        entry["all_graphs_equivalent_ids"] = None
         return entry
     user_actions = set(caps_info.get("actions") or ())
     key_actions = (set(key_ceiling["actions"])
@@ -1692,12 +1695,31 @@ def attach_user_ceiling_fields(
                 g: acts for g, acts in eff_graph_actions.items() if g in space_gids
             }
 
+    raw_active_gids = caps_info.get("active_graph_ids")
+    has_restricted = bool(caps_info.get("has_restricted_graphs"))
+    if (allow_all_graphs
+            and spaces is None
+            and not has_restricted
+            and isinstance(raw_active_gids, (list, tuple, set, frozenset))):
+        collapse_set = {
+            gid for gid in raw_active_gids
+            if isinstance(gid, str) and gid and gid != "default"
+        }
+        if eff_graph_ids is not None:
+            collapse_set &= set(eff_graph_ids)
+        collapse_ids: list[str] | None = (
+            sorted(collapse_set) if collapse_set else None
+        )
+    else:
+        collapse_ids = None
+
     entry["space_enforcement_enabled"] = spaces is not None
     entry["allowed_spaces"] = serialized_spaces
     entry["allowed_graph_ids"] = eff_graph_ids
     entry["allowed_actions"] = eff_actions
     entry["allowed_graph_actions"] = eff_graph_actions
     entry["allow_all_graphs"] = allow_all_graphs
+    entry["all_graphs_equivalent_ids"] = collapse_ids
     return entry
 
 
