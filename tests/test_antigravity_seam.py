@@ -2888,7 +2888,9 @@ def test_older_snapshot_drain_preserves_newer_transcript_failure_breadcrumb(
     if filed_by_pi:
         meta = read_spool_meta(spool_root, conv_id)
         meta["filed_key"] = new_key
-        meta["filed_lane"] = meta.get("lane")
+        meta["filed_lane"] = meta.get("capture_lane")
+        meta["filed_stamp"] = meta.get("client_captured_at")
+        meta.pop("pending_digest", None)
         _write_meta(spool_root, meta)
     s2 = flush_spool(
         spool_root, _ok_post,
