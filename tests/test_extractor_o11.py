@@ -229,6 +229,31 @@ def test_normalize_o11_relations_enforces_15674_and_prunes_bad_edges():
         ("Acme Corp", "hasPart", "Alice"),
     }
 
+    # #15642: a bare `access` is REFUSED, never defaulted to "read". Only the
+    # `uses` alias carries the read-only default, and a qualifier on a meaning
+    # that takes none is dropped from the record while the relation is kept.
+    qual_entities = {
+        "alice": {"name": "Alice", "kind": "core:naturalPerson"},
+        "api": {"name": "Billing API", "kind": "product-strategy:component"},
+        "team": {"name": "Core Team", "kind": "core:team"},
+    }
+    qual_rels, qual_stats = o11.normalize_o11_relations(
+        [
+            {"src": "Alice", "predicate": "access", "dst": "Billing API"},
+            {"src": "Alice", "predicate": "access", "dst": "Billing API", "qualifier": "admin"},
+            {"src": "Alice", "predicate": "uses", "dst": "Billing API"},
+            {"src": "Alice", "predicate": "access", "dst": "Billing API", "qualifier": "write"},
+            {"src": "Core Team", "predicate": "hasPart", "dst": "Alice", "qualifier": "full"},
+        ],
+        qual_entities,
+    )
+    assert {(r["src"], r["predicate"], r["dst"], r.get("qualifier")) for r in qual_rels} == {
+        ("Alice", "access", "Billing API", "read"),
+        ("Alice", "access", "Billing API", "write"),
+        ("Core Team", "hasPart", "Alice", None),
+    }
+    assert qual_stats["dropped_unqualified"] == 2
+
 
 def test_validate_o11_entities_and_claims_rejects_role_kinds_and_ungrounded():
     payload = {

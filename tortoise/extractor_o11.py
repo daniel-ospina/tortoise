@@ -496,6 +496,7 @@ def normalize_o11_relations(
         "dropped_self_loops": 0,
         "dropped_dangling": 0,
         "dropped_duplicates": 0,
+        "dropped_unqualified": 0,
     }
     out: list[dict[str, Any]] = []
     seen: set[tuple[str, str, str, str | None]] = set()
@@ -556,14 +557,32 @@ def normalize_o11_relations(
                 sk, dk = dk, sk
                 flipped = True
             elif qualifier is None:
+                # `uses` states read-only access, the one alias that may carry
+                # the default; a bare `access` may not (#15642).
                 qualifier = "read"
-        elif pred == "access" and qualifier is None:
-            qualifier = "read"
 
         # Deterministic ontology orientation guards (#15674).
         if _should_flip_direction(pred, sk, dk, dst_name):
             src_name, dst_name = dst_name, src_name
             flipped = True
+
+        # #15642 — the QUALIFIER axis, validated through the canonical rule.
+        # A bare `access` is refused, never defaulted to "read": an unqualified
+        # access is a different fact, not a weaker one. A qualifier on a meaning
+        # that takes none (or off the closed vocabulary) is dropped from the
+        # record and the relation kept.
+        from .pack_registry import (
+            RELATION_QUALIFIER_REQUIRED,
+            validate_relation_qualifier,
+        )
+        qual_value, qual_refusal = validate_relation_qualifier(pred, qualifier)
+        if qual_refusal is not None:
+            if pred in RELATION_QUALIFIER_REQUIRED:
+                stats["dropped_unqualified"] += 1
+                continue
+            qualifier = None
+        else:
+            qualifier = qual_value
 
         if flipped:
             stats["repaired_directions"] += 1
