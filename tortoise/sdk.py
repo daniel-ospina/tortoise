@@ -18531,7 +18531,7 @@ class _EntityPreflight:
         self.creation_status: dict[tuple[str, str], Any] = {}
         self.errors: dict[int, str] = {}
         self.landings: dict[int, tuple[str, str]] = {}
-        self.holders: dict[int, set[tuple[str, str]]] = {}
+        self.holders: dict[int, dict[tuple[str, str], tuple[str, str]]] = {}
         self.holder_landings: dict[int, tuple[str, str]] = {}
         self.updates: set[int] = set()
         self.subjects: set[tuple[str, str]] = set()
@@ -18562,17 +18562,40 @@ class _EntityPreflight:
         from .entity_identity import (
             AmbiguousEntityName,
             _live_holders_same_entity,
+            _require_unique_id,
             resolve_entity_id_same_entity,
         )
         from .entity_resolver import follow_resolved_from, refuse_role_self_edge
 
         g = sdk._get_proj().g
 
-        stored = resolve_entity_id_same_entity(g, "Subject", holder, record_misses=False)
-        matches = self.subjects.intersection(self.holders.get(self.index, ()))
+        matches = set()
+        adopted = {row for token, row in self.adopted_rows.items() if token in self.subjects}
+        try:
+            stored = resolve_entity_id_same_entity(g, "Subject", holder, record_misses=False)
+        except AmbiguousEntityName:
+            # A stored alias can still see a NULL row that replay has already
+            # collapsed onto its survivor. Recount only that form of ambiguity.
+            if not adopted:
+                raise
+            ids, _ = _live_holders_same_entity(g, "Subject", holder)
+            if None not in ids or len([sid for sid in ids if sid]) > 1:
+                raise
+            # Never override a refusal for a duplicated literal ID.
+            _require_unique_id(g, "Subject", holder)
+            for sid in ids:
+                if sid:
+                    _require_unique_id(g, "Subject", sid)
+                    matches.add(("id", follow_resolved_from(g, "Subject", sid)))
+            stored = None
+        if stored != holder:
+            # The live resolver checks uniqueness before the final merge hop.
+            for lookup, landing in self.holders.get(self.index, {}).items():
+                if landing in self.subjects:
+                    if lookup[0] == "id":
+                        _require_unique_id(g, "Subject", lookup[1])
+                    matches.add(landing)
         if stored:
-            if stored == holder:
-                matches.clear()  # A literal id takes precedence over name matches.
             matches.add(("id", follow_resolved_from(g, "Subject", stored)))
         else:
             # A miss can still be a live, unaddressable carrier. Replay already
@@ -18585,9 +18608,6 @@ class _EntityPreflight:
                     "RETURN n.id, ID(n), n.name, n.canonical_name, n.aliases",
                     params=params,
                 ).result_set
-                adopted = {
-                    row for token, row in self.adopted_rows.items() if token in self.subjects
-                }
                 for _, row_id, *props in rows:
                     if row_id not in adopted and name_space_row_ok(*props, holder):
                         matches.add(("idless", str(row_id)))
@@ -51903,6 +51923,7 @@ class TortoiseSDK:
                 "Subject": {},
             }
             ent_phys_lookup_tok: dict[tuple[str, str], tuple[str, str]] = {}
+            adoption_targets: dict[tuple[str, str], str] = {}
             ent_canon_value: dict[tuple[str, str], Any] = {}
             ent_aliases: dict[tuple[str, str], Any] = {}
             ent_token_resolved: dict[tuple[str, str], tuple[str, str]] = {}
@@ -52026,14 +52047,15 @@ class TortoiseSDK:
 
                 hop_nodes = hop_nodes_by_label[ent_label]
                 fetched_hop_ids: set[str] = set()
-                frontier = sorted({
-                    str(r[5])
-                    for r in raw_ent_rows
-                    if isinstance(r[1], str)
-                    and r[1]
-                    and r[5]
-                    and str(r[5]) != r[1]
-                })
+                frontier = sorted(
+                    {
+                        str(r[5])
+                        for r in raw_ent_rows
+                        if (r[1] is None or (isinstance(r[1], str) and r[1]))
+                        and r[5]
+                        and str(r[5]) != r[1]
+                    }
+                )
                 while frontier:
                     unfetched = sorted({
                         fid for fid in frontier if fid not in fetched_hop_ids
@@ -52085,6 +52107,13 @@ class TortoiseSDK:
                                 visible_ids=_scope_vis, entity=True,
                             )
                             haliases = _hf.get("aliases")
+                        # Traversal reads the first pointer, but a survivor is live
+                        # if any claimant is live. Uniqueness is checked separately.
+                        previous = hop_nodes.get(hid)
+                        if previous is not None:
+                            if not _is_survivor_terminal(previous[1], previous[3], previous[4]):
+                                continue
+                            nxt = previous[0]
                         hop_nodes[hid] = (
                             nxt,
                             hst,
@@ -52109,8 +52138,11 @@ class TortoiseSDK:
                 alias_owners = ent_alias_owners[ent_label]
 
                 for internal_nid, cid, cname, ccanon, caliases, cref, _csrc in raw_ent_rows:
-                    if cid is None:
-                        tok = ("idless", f"{ent_label}:{int(internal_nid)}")
+                    if cid is None or cid == "":
+                        kind = "idless" if cid is None else "empty_id"
+                        tok = (kind, f"{ent_label}:{int(internal_nid)}")
+                        if cid is None and cref:
+                            adoption_targets[tok] = str(cref)
                         ent_token_resolved[tok] = tok
                         ent_phys_lookup_tok[tok] = tok
                         ent_canon_value[tok] = ccanon
@@ -52201,7 +52233,12 @@ class TortoiseSDK:
                     adopt_matches.update(by_name.get(folded, ()))
                     adopt_matches.update(by_canon.get(folded, ()))
                 # Aliases participate in ambiguity checks but cannot authorize adoption.
-                holders = adopt_matches.copy()
+                # Names and canonical keys keep their physical buckets after adoption.
+                holders = {
+                    ent_phys_lookup_tok[t] if t[0] == "idless" else t
+                    for t in adopt_matches
+                    if t[0] != "idless" or t in ent_phys_lookup_tok
+                }
                 if folded:
                     for _owner_phys in alias_owners.get(folded, ()):
                         _ltok = ent_phys_lookup_tok.get(_owner_phys)
@@ -52291,12 +52328,12 @@ class TortoiseSDK:
                     )
                     # The lookup has collapsed carriers once. The role writer follows
                     # the survivor again, which matters on cyclic merge pointers.
-                    holder_ids = set()
+                    holder_ids = {}
                     for candidate in candidates:
                         token = ent_token_resolved.get(candidate, candidate)
-                        if token[0] == "id":
-                            token = ("id", _follow_hop("Subject", token[1]))
-                        holder_ids.add(token)
+                        holder_ids[token] = (
+                            ("id", _follow_hop("Subject", token[1])) if token[0] == "id" else token
+                        )
                     _entity_replay.holders[ent_idx] = holder_ids
 
                 def _mint_fresh_entity(
@@ -52341,6 +52378,20 @@ class TortoiseSDK:
                 )
                 if len(holders) == 1:
                     hit_tok = next(iter(holders))
+                    if hit_tok[0] == "empty_id":
+                        # An empty ID counts as unaddressable, but only NULL can be stamped.
+                        if violations is not None:
+                            from .entity_identity import AmbiguousEntityName
+
+                            error = AmbiguousEntityName(ent_label, name, ["<id-less>"])
+                            violations.append(
+                                {
+                                    "section": "entities",
+                                    "index": ent_idx,
+                                    "message": f"ingest: entities[{ent_idx}] {error}",
+                                }
+                            )
+                        continue
                     if ent_token_resolved.get(hit_tok, hit_tok)[0] == "idless":
                         if hit_tok not in adopt_matches:
                             _mint_fresh_entity()
@@ -52361,11 +52412,27 @@ class TortoiseSDK:
                             _index_canonical(ent_label, hit_tok, ent_stored_name[hit_tok], folded)
                         write_tok = hit_tok
                         lookup_tok: tuple[str, str] | None = hit_tok
+                        if hit_tok in adoption_targets:
+                            # Stamping the physical row activates its existing merge pointer.
+                            target = _follow_hop(ent_label, adoption_targets[hit_tok])
+                            info = hop_nodes_by_label[ent_label].get(target)
+                            if info is None or _is_survivor_terminal(info[1], info[3], info[4]):
+                                ent_phys_lookup_tok.pop(hit_tok)
+                                lookup_tok = None
+                            else:
+                                lookup_tok = ("id", target)
+                                ent_phys_lookup_tok[hit_tok] = lookup_tok
+                                if _entity_replay is not None and ent_label == "Subject":
+                                    _entity_replay.holder_landings[ent_idx] = (
+                                        "id",
+                                        _follow_hop("Subject", target),
+                                    )
                     elif hit_tok[0] == "id":
                         final_id = _follow_hop(ent_label, hit_tok[1])
                         write_tok = ("id", final_id)
                         ent_token_resolved.setdefault(write_tok, write_tok)
-                        if final_id != hit_tok[1]:
+                        # An adoption can expose a target fetched only by pointer.
+                        if final_id != hit_tok[1] or write_tok not in ent_stored_name:
                             hinfo = hop_nodes_by_label[ent_label].get(final_id)
                             if hinfo is not None:
                                 _hnxt, hst, hout, his_closed, hslot, hn, hcanon, haliases = hinfo
@@ -53024,9 +53091,10 @@ class TortoiseSDK:
                     continue
                 self._prepare_create_entity(simulation, prepared.layer, prepared.payload["name"])
                 if prepared.layer == "subject" and i in simulation.landings:
-                    simulation.subjects.add(
-                        simulation.holder_landings.get(i, simulation.landings[i])
-                    )
+                    landing = simulation.landings[i]
+                    if landing in simulation.adopted_rows:
+                        simulation.subjects.add(landing)
+                    simulation.subjects.add(simulation.holder_landings.get(i, landing))
             except (ValueError, TypeError) as exc:
                 violations.append(
                     {"section": "entities", "index": i, "message": f"ingest: entities[{i}] {exc}"}
