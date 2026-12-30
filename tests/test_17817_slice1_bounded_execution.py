@@ -275,7 +275,8 @@ def test_bookkeeping_bound_shrinks_to_the_refusal_deadline() -> None:
     fresh: dict = {}
     ha._stamp_capture_refusal_clock(fresh, RuntimeError("x"))
     assert fresh["capture_refusal_deadline"] == (
-        fresh["capture_refusal_t0"] + ha._CAPTURE_REFUSAL_DEADLINE_S)
+        fresh["capture_refusal_t0"] + ha._CAPTURE_REFUSAL_DEADLINE_S
+    )
 
     # A tail that already spent 400 ms leaves 100 ms (not another 250).
     spent = {"capture_refusal_deadline": time.monotonic() - 0.4 + 0.5}
@@ -313,9 +314,7 @@ def test_abandoned_error_write_cannot_revive_a_cleared_failure(
         while time.monotonic() < deadline:
             await asyncio.sleep(0.02)
             with ha._CAPTURE_LAST_ERROR_INTENT_LOCK:
-                written = [
-                    g for g in ha._CAPTURE_LAST_ERROR_INTENT.values()
-                ]
+                written = [g for g in ha._CAPTURE_LAST_ERROR_INTENT.values()]
             if written and max(g for g, _ in written) == 2:
                 await asyncio.sleep(0.1)
                 break
@@ -326,8 +325,8 @@ def test_abandoned_error_write_cannot_revive_a_cleared_failure(
         gate.set()
     assert landed, "the bookkeeping write never ran"
     assert landed[-1] == ("org-1", "pi", None), (
-        "a delayed refusal write restored a failure after the success clear: "
-        f"{landed!r}")
+        f"a delayed refusal write restored a failure after the success clear: {landed!r}"
+    )
     assert ("org-1", "pi", None) in landed
 
 
@@ -466,10 +465,12 @@ def test_checkpoint_record_bounds_are_separate_from_the_live_writer(
     store.key = ("org", "graph", "sid")
     store.execute("SELECT 1", ())
 
-    assert calls == [{
-        "dsn": "postgresql://example/db",
-        "statement_timeout_ms": ec.CHECKPOINT_STATEMENT_TIMEOUT_MS,
-    }]
+    assert calls == [
+        {
+            "dsn": "postgresql://example/db",
+            "statement_timeout_ms": ec.CHECKPOINT_STATEMENT_TIMEOUT_MS,
+        }
+    ]
     # The checkpoint's own lock bound is ENFORCED before its statement (a
     # role/pooler default `lock_timeout` would otherwise abort a lease
     # statement on a lock and drop the receipt for work that did land).
@@ -490,16 +491,14 @@ def test_checkpoint_opens_four_concurrent_captures_without_queueing() -> None:
         # All four are RUNNING concurrently: each started before the gate opens.
         deadline = time.monotonic() + 2.0
         while time.monotonic() < deadline:
-            running = sum(
-                1 for f in futures
-                if f.running()
-            )
+            running = sum(1 for f in futures if f.running())
             if running == 4:
                 break
             time.sleep(0.02)
         assert running == 4, (
             f"only {running} of 4 checkpoint opens ran concurrently — the lane "
-            "is too narrow for the capture pool it fronts")
+            "is too narrow for the capture pool it fronts"
+        )
     finally:
         gate.set()
         for f in futures:
@@ -949,7 +948,8 @@ def test_deferred_retries_never_consume_the_forward_scan_window(
 
     assert "item-0002" in enrolled_ids, (
         "the healthy body behind the blocked ones was never enrolled — the "
-        "deferred retries consumed the whole scan window")
+        "deferred retries consumed the whole scan window"
+    )
 
 
 def test_restart_rewalks_from_the_head_once_so_tenants_are_admitted(
@@ -961,19 +961,26 @@ def test_restart_rewalks_from_the_head_once_so_tenants_are_admitted(
     root.mkdir()
     monkeypatch.setattr(ha, "_capture_intake_stage_root", lambda: str(root))
     monkeypatch.setattr(ha, "_CAPTURE_INTAKE_ENROL_GRACE_S", 0.0)
-    monkeypatch.setattr(
-        "tortoise.supabase_control.is_supabase_enabled", lambda: False)
+    monkeypatch.setattr("tortoise.supabase_control.is_supabase_enabled", lambda: False)
     admitted: list[tuple] = []
     monkeypatch.setattr(
-        ha, "_capture_intake_note_tenant",
-        lambda org, graph, **k: admitted.append((org.get("org_id"), graph)))
+        ha,
+        "_capture_intake_note_tenant",
+        lambda org, graph, **k: admitted.append((org.get("org_id"), graph)),
+    )
 
     base = time.time() - 5_000
     for i, org in enumerate(("org-a", "org-b")):
         path, _sha = ci.stage_body(
-            str(root), item_id=f"item-{i}", org_id=org, graph="ns",
-            session_id=f"s-{i}", enqueued_at=base + i,
-            payload={"turns": ["x"]}, graph_id="gid-1")
+            str(root),
+            item_id=f"item-{i}",
+            org_id=org,
+            graph="ns",
+            session_id=f"s-{i}",
+            enqueued_at=base + i,
+            payload={"turns": ["x"]},
+            graph_id="gid-1",
+        )
         os.utime(path, (base + i, base + i))
 
     class _Store:
@@ -1005,14 +1012,38 @@ def test_restart_rewalks_from_the_head_once_so_tenants_are_admitted(
 
     # A mid-backlog cursor persisted by a previous process, pointing PAST
     # org-a's only body.
-    ha._capture_recovery_store_cursor(str(root), {
-        "after": [base + 1, str(root / "org-b" / "item-1.body")],
-        "truncated": True,
-    })
+    ha._capture_recovery_store_cursor(
+        str(root),
+        {
+            "after": [base + 1, str(root / "org-b" / "item-1.body")],
+            "truncated": True,
+        },
+    )
     monkeypatch.setattr(ha, "_CAPTURE_RECOVERY_CURSOR_WARMED", False)
     ha._capture_intake_enrol_sync()
     assert ("org-a", "ns") in admitted, (
-        "the tenant whose body precedes the restored cursor was never admitted")
+        "the tenant whose body precedes the restored cursor was never admitted"
+    )
+
+
+def test_read_staged_meta_treats_non_utf8_and_nested_headers_as_unreadable(
+    tmp_path: Path,
+) -> None:
+    """A corrupt/foreign header is StagedBodyUnavailable — never an escape.
+
+    `readline` on a non-UTF-8 first line raises UnicodeDecodeError (a
+    ValueError, not OSError) and a deeply nested header raises RecursionError
+    (not ValueError); either escaping would abort the whole recovery slice.
+    """
+    non_utf8 = tmp_path / "bad-utf8.body"
+    non_utf8.write_bytes(b"\xff\xfe not utf8 {\n")
+    with pytest.raises(ci.StagedBodyUnavailable):
+        ci.read_staged_meta(str(non_utf8))
+
+    nested = tmp_path / "nested.body"
+    nested.write_text("[" * (ci.CAPTURE_RECOVERY_MAX_HEADER_BYTES // 2) + "\n")
+    with pytest.raises(ci.StagedBodyUnavailable):
+        ci.read_staged_meta(str(nested))
 
 
 def test_recovery_cursor_is_persisted_under_the_stage_root(
@@ -1045,23 +1076,32 @@ def test_recovery_slice_settles_an_unreadable_header_instead_of_wedging(
         os.utime(path, (1_800_000_000.0 + i, 1_800_000_000.0 + i))
         bad.append(path)
     valid, _sha = ci.stage_body(
-        stage_root, item_id="item-valid", org_id="org-1", graph="g",
-        session_id="s-valid", enqueued_at=1_800_000_100.0,
-        payload={"turns": ["x"]}, graph_id="gid-1")
+        stage_root,
+        item_id="item-valid",
+        org_id="org-1",
+        graph="g",
+        session_id="s-valid",
+        enqueued_at=1_800_000_100.0,
+        payload={"turns": ["x"]},
+        graph_id="gid-1",
+    )
     os.utime(valid, (1_800_000_100.0, 1_800_000_100.0))
 
     rows: list[dict] = []
     cursor: dict = {}
     now = 1_800_010_000.0
     first = ci.enrol_staged_bodies(
-        stage_root, rows.append, now=now, grace_s=0, cursor=cursor, max_scan=2)
+        stage_root, rows.append, now=now, grace_s=0, cursor=cursor, max_scan=2
+    )
     assert first == [], "an unreadable header must not be enrolled"
     assert cursor["after"] == [1_800_000_001.0, str(bad[1])], (
-        "the slice must settle the unreadable heads and advance past them")
+        "the slice must settle the unreadable heads and advance past them"
+    )
     assert cursor["truncated"] is True
 
     second = ci.enrol_staged_bodies(
-        stage_root, rows.append, now=now, grace_s=0, cursor=cursor, max_scan=2)
+        stage_root, rows.append, now=now, grace_s=0, cursor=cursor, max_scan=2
+    )
     assert len(second) == 1, "the valid body behind the bad heads was starved"
     assert cursor["truncated"] is False
 
@@ -1094,6 +1134,7 @@ def test_abandoned_bounded_await_consumes_the_worker_exception() -> None:
         await asyncio.sleep(0.05)
         del cfut
         import gc
+
         gc.collect()
         await asyncio.sleep(0.05)
 
@@ -1101,8 +1142,7 @@ def test_abandoned_bounded_await_consumes_the_worker_exception() -> None:
         asyncio.run(_run())
     finally:
         gate.set()
-    assert loop_errors == [], (
-        f"the abandoned worker's exception was never retrieved: {loop_errors}")
+    assert loop_errors == [], f"the abandoned worker's exception was never retrieved: {loop_errors}"
 
 
 def test_recovery_rewind_stops_at_the_failed_entry_not_the_head(
@@ -1119,21 +1159,29 @@ def test_recovery_rewind_stops_at_the_failed_entry_not_the_head(
     root.mkdir()
     monkeypatch.setattr(ha, "_capture_intake_stage_root", lambda: str(root))
     monkeypatch.setattr(ha, "_CAPTURE_INTAKE_ENROL_GRACE_S", 0.0)
-    monkeypatch.setattr(
-        "tortoise.supabase_control.is_supabase_enabled", lambda: False)
+    monkeypatch.setattr("tortoise.supabase_control.is_supabase_enabled", lambda: False)
     monkeypatch.setattr(ha, "_capture_intake_note_tenant", lambda *a, **k: None)
 
     base = time.time() - 5_000
     ok_paths: list[tuple[str, float]] = []
-    for i, (org, graph, gid) in enumerate([
+    for i, (org, graph, gid) in enumerate(
+        [
             ("org-ok", "ns-a", "gid-a"),
             ("org-ok", "ns-a", "gid-a"),
             ("org-bad", "ns-b", "gid-b"),
-            ("org-ok", "ns-a", "gid-a")]):
+            ("org-ok", "ns-a", "gid-a"),
+        ]
+    ):
         path, _sha = ci.stage_body(
-            str(root), item_id=f"item-{i}", org_id=org, graph=graph,
-            session_id=f"s-{i}", enqueued_at=base + i,
-            payload={"turns": ["x"]}, graph_id=gid)
+            str(root),
+            item_id=f"item-{i}",
+            org_id=org,
+            graph=graph,
+            session_id=f"s-{i}",
+            enqueued_at=base + i,
+            payload={"turns": ["x"]},
+            graph_id=gid,
+        )
         os.utime(path, (base + i, base + i))
         ok_paths.append((path, base + i))
 
@@ -1165,8 +1213,7 @@ def test_recovery_rewind_stops_at_the_failed_entry_not_the_head(
         def close(self) -> None:
             pass
 
-    monkeypatch.setattr(
-        ha, "_capture_intake_open_sdk", lambda org: _SDK(str(org["org_id"])))
+    monkeypatch.setattr(ha, "_capture_intake_open_sdk", lambda org: _SDK(str(org["org_id"])))
     monkeypatch.setattr(ha, "_capture_intake_for_proj", lambda proj: proj)
 
     ha._capture_recovery_store_cursor(str(root), {})

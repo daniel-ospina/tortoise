@@ -489,7 +489,11 @@ def read_staged_meta(path: str) -> dict:
             # a recovery pass. Read at most the cap plus one byte and treat a
             # header that does not terminate inside it as unreadable.
             line = fh.readline(CAPTURE_RECOVERY_MAX_HEADER_BYTES + 1)
-    except OSError as exc:
+    except (OSError, UnicodeDecodeError) as exc:
+        # #17882 review P1: a NON-UTF-8 first line raises UnicodeDecodeError (a
+        # ValueError, not OSError). Letting it escape aborts the WHOLE recovery
+        # slice for one corrupt/foreign file — the exact "one bad body wedges
+        # recovery" shape the header cap exists to prevent.
         raise StagedBodyUnavailable(
             f"staged capture body {path!r} is unreadable: "
             f"{type(exc).__name__}: {exc}") from exc
@@ -499,7 +503,9 @@ def read_staged_meta(path: str) -> dict:
             f"{CAPTURE_RECOVERY_MAX_HEADER_BYTES} bytes")
     try:
         meta = json.loads(line)
-    except ValueError as exc:
+    except (ValueError, RecursionError) as exc:
+        # A deeply nested header (`[[[[…`) raises RecursionError, not
+        # ValueError — same rule as the decode error above.
         raise StagedBodyUnavailable(
             f"staged capture body {path!r} has no readable header: {exc}"
         ) from exc
