@@ -6973,6 +6973,7 @@ def _clear_breadcrumb_for(
     session_id: str | None,
     *,
     posted_key: str | None = None,
+    transcript_only: bool = False,
 ) -> None:
     """Drop the capture-failure breadcrumb once THAT session has landed.
 
@@ -7050,6 +7051,8 @@ def _clear_breadcrumb_for(
                     and recovered_key == posted_key
                 ):
                     return
+            elif transcript_only:
+                return
             with contextlib.suppress(OSError):
                 path.unlink()
     except Exception:
@@ -7151,6 +7154,11 @@ def _flush_one(root: Path, meta: dict, sid: str, summary: FlushSummary, post: Po
         # #7708: BOTH sides go through ONE normaliser (see `_entry_is_filed`),
         # so a stored falsy lane agrees with the `None` the payload drops
         # rather than re-POSTing the whole transcript on every drain.
+        if meta.get("harness") == "antigravity":
+            # Pi can file this shared entry before a Python drain visits it.
+            _clear_breadcrumb_for(
+                "antigravity", sid, posted_key=meta["filed_key"], transcript_only=True,
+            )
         summary.skipped += 1
         return
     if _is_idle_held(meta, now_ms=now_ms, only_session_id=only_session_id,

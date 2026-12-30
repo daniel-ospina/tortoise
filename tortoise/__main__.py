@@ -12094,7 +12094,7 @@ def _spool_transcript(args, api_url: str | None = None,
                 phase="transcript",
                 observed_at_ns=_transcript_observed_at_ns,
             )
-        return {"rc": 1}
+        return {"rc": 1, "transcript_failure_handled": _use_import_parser}
     except (OSError, UnicodeDecodeError) as exc:
         # `session spool` documents "always exits 0" because it is the per-turn
         # mechanism of record: an unreadable or non-UTF-8 transcript must not
@@ -12115,7 +12115,7 @@ def _spool_transcript(args, api_url: str | None = None,
                 phase="transcript",
                 observed_at_ns=_transcript_observed_at_ns,
             )
-        return {"rc": 1}
+        return {"rc": 1, "transcript_failure_handled": _use_import_parser}
 
     turns = []
     if _use_import_parser:
@@ -12130,7 +12130,7 @@ def _spool_transcript(args, api_url: str | None = None,
                 phase="transcript",
                 observed_at_ns=_transcript_observed_at_ns,
             )
-            return {"rc": 1}
+            return {"rc": 1, "transcript_failure_handled": _use_import_parser}
     if not turns:
         turns = _parse_transcript(text)
 
@@ -12144,7 +12144,7 @@ def _spool_transcript(args, api_url: str | None = None,
                 phase="transcript",
                 observed_at_ns=_transcript_observed_at_ns,
             )
-        return {"rc": 1}
+        return {"rc": 1, "transcript_failure_handled": _use_import_parser}
 
     # #3963: align the CLI leg with the server's legal window. The Pi leg caps
     # at the same bounds; without this a long Claude transcript POSTs >500 turns
@@ -12181,7 +12181,7 @@ def _spool_transcript(args, api_url: str | None = None,
                 phase="transcript",
                 observed_at_ns=_transcript_observed_at_ns,
             )
-        return {"rc": 1}
+        return {"rc": 1, "transcript_failure_handled": _use_import_parser}
     turns, dropped = window_turns(turns)
     if dropped:
         print(f"windowed: dropped {dropped} oldest turn(s) past the {MAX_SESSION_TURNS}-turn cap",
@@ -12290,6 +12290,7 @@ def _cmd_session_capture(args, api_key: str, api_url: str, *,
     *filing* only; the turns are already in ``~/.tortoise/capture-spool`` and
     ``tortoise session drain`` files them at the next opportunity.
     """
+    import os as _os
     import sys as _sys
 
     _routing_direct = _project_routing_for_capture()
@@ -12342,6 +12343,11 @@ def _cmd_session_capture(args, api_key: str, api_url: str, *,
     if prep.get("skipped"):
         return 0
     if prep["rc"] != 0:
+        if prep.get("transcript_failure_handled") and _os.environ.get(
+            "TORTOISE_ANTIGRAVITY_STOP_WORKER"
+        ) == "1":
+            # Private hook status: the CLI recorded or superseded this failure.
+            return 3
         return prep["rc"]
     root = prep["root"]
     session_id = prep["session_id"]

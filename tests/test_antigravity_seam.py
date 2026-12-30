@@ -2774,6 +2774,21 @@ def test_verify_probe_transcript_failure_keeps_the_cli_keyed_breadcrumb(tmp_path
     assert crumb["phase"] == "transcript", crumb
     assert "recorded_at_ns" in crumb, crumb
 
+    # A newer successful observation supersedes the bad read. The CLI leaves
+    # the slot empty and the shell must not recreate the superseded failure.
+    crumb_path.unlink()
+    crumb_path.with_name(".antigravity.observed").write_text(
+        json.dumps({"verify-1": time.time_ns() + 60_000_000_000}), encoding="utf-8"
+    )
+    proc = subprocess.run(
+        ["/bin/bash", str(STOP_HOOK)],
+        input=_stop_payload(bad_transcript, conversation_id="verify-1"),
+        text=True, capture_output=True, env=env, timeout=30,
+    )
+    assert proc.returncode == 0, proc.stderr
+    _wait_for_nohup_count(nohup_log, 2)
+    assert not crumb_path.exists()
+
     # When the CLI fails before writing its own record (no resolvable config),
     # the shell fallback must still carry the conversation identity so a later
     # successful capture for this session can clear it (#4799 identity match).
@@ -2801,12 +2816,13 @@ def _antigravity_turns(*pairs: tuple[str, str]) -> str:
     return "\n".join(lines) + "\n"
 
 
+@pytest.mark.parametrize("filed_by_pi", [False, True])
 def test_older_snapshot_drain_preserves_newer_transcript_failure_breadcrumb(
-        tmp_path, monkeypatch):
+        tmp_path, monkeypatch, filed_by_pi):
     """#17757 Codex R2 P1: draining an older valid snapshot must NOT erase a
     newer transcript-read/parse failure breadcrumb for the same session. Only
     draining the exact recovered snapshot stamped after repair clears it."""
-    from tortoise.capture_spool import PostOutcome, flush_spool, read_spool_meta
+    from tortoise.capture_spool import PostOutcome, _write_meta, flush_spool, read_spool_meta
 
     home, spool_root, nohup_log, env = _make_real_stop_env(tmp_path)
     monkeypatch.setenv("HOME", str(home))
@@ -2869,12 +2885,17 @@ def test_older_snapshot_drain_preserves_newer_transcript_failure_breadcrumb(
     assert crumb_after_repair.get("recovered_capture_key") == new_key
 
     # 5. Draining the repaired Turn 1+2 snapshot clears the breadcrumb.
+    if filed_by_pi:
+        meta = read_spool_meta(spool_root, conv_id)
+        meta["filed_key"] = new_key
+        meta["filed_lane"] = meta.get("lane")
+        _write_meta(spool_root, meta)
     s2 = flush_spool(
         spool_root, _ok_post,
         now=time.time() * 1000.0 + 2_000_000.0,
         min_idle_seconds=900.0,
     )
-    assert s2.filed == 1
+    assert (s2.filed, s2.skipped) == ((0, 1) if filed_by_pi else (1, 0))
     assert not crumb_path.exists(), (
         "draining the exact recovered snapshot must clear the breadcrumb")
 

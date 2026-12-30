@@ -592,34 +592,28 @@ print(s(d.get("conversationId")))
       [ -n "$CONVERSATION_ID" ] && ARGS+=(--session-id "$CONVERSATION_ID")
       ;;
   esac
-  # The CLI records its OWN, richer `capture-failure` breadcrumb (session_id,
-  # phase, recorded_at_ns) on an unusable transcript. Snapshot the slot before
-  # invoking it so the generic fallback below never overwrites a record the CLI
-  # just wrote — it writes only when the CLI left the slot untouched.
+  # Status 3 tells this worker the CLI handled transcript evidence, even
+  # when a later observation superseded the failure and the slot stayed the same.
+  # Keep the snapshot check for older installed CLI versions.
+  export TORTOISE_ANTIGRAVITY_STOP_WORKER=1
   _CRUMB_PATH="$(_breadcrumb_path_for antigravity capture-failure)"
   _CRUMB_BEFORE=""
   [ -n "$_CRUMB_PATH" ] && [ -f "$_CRUMB_PATH" ] && _CRUMB_BEFORE="$(cat "$_CRUMB_PATH" 2>/dev/null || true)"
+  _CAPTURE_RC=0
   if [ -n "$TORTOISE_BIN" ]; then
-    if ! _CAPTURE_ERR="$("$TORTOISE_BIN" "${ARGS[@]}" 2>&1)"; then
-      _CRUMB_AFTER=""
-      [ -n "$_CRUMB_PATH" ] && [ -f "$_CRUMB_PATH" ] && _CRUMB_AFTER="$(cat "$_CRUMB_PATH" 2>/dev/null || true)"
-      if [ "$_CRUMB_AFTER" = "$_CRUMB_BEFORE" ]; then
-        _record_breadcrumb antigravity "capture failed: ${_CAPTURE_ERR:-no output}" capture-failure
-      fi
-    fi
+    _CAPTURE_ERR="$("$TORTOISE_BIN" "${ARGS[@]}" 2>&1)" || _CAPTURE_RC=$?
   else
     # The resolved module dir travels via ENV and is prepended INSIDE ``-c`` —
-    # never string-interpolated into the source, and never via ``-m`` (CPython
-    # prepends the process CWD for ``-m``, so a planted ``tortoise/`` package in
-    # the workspace would execute as the user: CWE-427, #4314).
-    if ! _CAPTURE_ERR="$("$PYTHON_BIN" -c \
+    # never string-interpolated into the source, and never via ``-m`` (#4314).
+    _CAPTURE_ERR="$("$PYTHON_BIN" -c \
       'import sys; sys.path[:] = [p for p in sys.path if p not in ("", ".")]; sys.path.insert(0, sys.argv[1]); from tortoise.__main__ import main; raise SystemExit(main(sys.argv[2:]))' \
-      "$TORTOISE_MODULE" "${ARGS[@]}" 2>&1)"; then
-      _CRUMB_AFTER=""
-      [ -n "$_CRUMB_PATH" ] && [ -f "$_CRUMB_PATH" ] && _CRUMB_AFTER="$(cat "$_CRUMB_PATH" 2>/dev/null || true)"
-      if [ "$_CRUMB_AFTER" = "$_CRUMB_BEFORE" ]; then
-        _record_breadcrumb antigravity "capture failed: ${_CAPTURE_ERR:-no output}" capture-failure
-      fi
+      "$TORTOISE_MODULE" "${ARGS[@]}" 2>&1)" || _CAPTURE_RC=$?
+  fi
+  if [ "$_CAPTURE_RC" -ne 0 ] && [ "$_CAPTURE_RC" -ne 3 ]; then
+    _CRUMB_AFTER=""
+    [ -n "$_CRUMB_PATH" ] && [ -f "$_CRUMB_PATH" ] && _CRUMB_AFTER="$(cat "$_CRUMB_PATH" 2>/dev/null || true)"
+    if [ "$_CRUMB_AFTER" = "$_CRUMB_BEFORE" ]; then
+      _record_breadcrumb antigravity "capture failed: ${_CAPTURE_ERR:-no output}" capture-failure
     fi
   fi
   exit 0
