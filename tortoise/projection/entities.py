@@ -9600,6 +9600,10 @@ class _EntityHandlers:
             k: inner.get(k) for k in _scope_keys
             if inner.get(k) is not None
         }
+        # Analytic readings share a snapshot URL across customers. The
+        # coordinate owns the measurement, not the snapshot it references.
+        if inner.get("eventKind") == "measurement" and inner.get("originKey"):
+            _scope_extra.pop("externalCoordinate", None)
         _scope_clause = ""
         _scope_params: dict = {}
         if _scope_extra:

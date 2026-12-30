@@ -963,6 +963,9 @@ jobs:
         # this suite's `node --test` passes no `--experimental-strip-types` flag).
         with:
           node-version: '22'
+      - name: Install PGlite for record replay and connector tests
+        working-directory: supabase/tests/pglite
+        run: npm ci --ignore-scripts --no-audit --no-fund
       # ─────────── Dependency caches: read the big half, bound the write (#11063)
       #
       # THE DEFECT THIS SHAPE FIXES. Run 42000057137, job `test (d)` 127165076497
@@ -5233,17 +5236,9 @@ jobs:
           # absence. Placed BEFORE the capstone for the reason every other entry
           # is: D10's policy drill re-applies the tenancy migration last.
           #
-          # #12894: BOTH cursor files. The `_live` one needs the DSN; the
-          # DB-FREE one is listed here for the ONE thing it cannot have on any
-          # other lane — `_fake_error`'s tie between the SQLSTATEs this suite
-          # names and the DRIVER's own registry (`psycopg2.errors.lookup`).
-          # `psycopg2-binary` is the optional `[postgres]` extra, so on the fast
-          # pool that ORACLE is skipped by absence of the driver (the
-          # classification and counter assertions run regardless — the exact
-          # split is in `_fake_error`'s docstring); THIS job installs
-          # `.[test,postgres]`, so the oracle executes here. Without this line
-          # it would run in no CI lane at all, which is the `#9551` "the leg
-          # that would catch it never ran" defect one layer down.
+          # #12894: The live cursor tests need the DSN. The DB-free tests
+          # check SQLSTATEs against psycopg2.errors.lookup here and in the
+          # fast pool, which also installs the driver for record replay.
           # #7879: the epic's own acceptance line — *"a live write's dense read
           # reports the record, not the graph"* — had NO falsifier. Its WRITE half
           # is pinned by `test_9078_…` (capture) and its READ half by the DB-free
