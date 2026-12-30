@@ -685,19 +685,28 @@ _CAPTURE_UNPERSISTED_ABANDONS: OrderedDict[str, str] = OrderedDict()
 _CAPTURE_LIFESPANS = 0
 
 
-@contextlib.asynccontextmanager
-async def _capture_recovery_lifespan():
+def _enter_capture_recovery_lifespan() -> None:
     # Admission and retry hints are shared by all loops in this process.
     global _CAPTURE_LIFESPANS
     with _CAPTURE_IN_FLIGHT_LOCK:
         _CAPTURE_LIFESPANS += 1
+
+
+def _exit_capture_recovery_lifespan() -> None:
+    global _CAPTURE_LIFESPANS
+    with _CAPTURE_IN_FLIGHT_LOCK:
+        _CAPTURE_LIFESPANS -= 1
+        if not _CAPTURE_LIFESPANS:
+            _CAPTURE_UNPERSISTED_ABANDONS.clear()
+
+
+@contextlib.asynccontextmanager
+async def _capture_recovery_lifespan():
+    _enter_capture_recovery_lifespan()
     try:
         yield
     finally:
-        with _CAPTURE_IN_FLIGHT_LOCK:
-            _CAPTURE_LIFESPANS -= 1
-            if not _CAPTURE_LIFESPANS:
-                _CAPTURE_UNPERSISTED_ABANDONS.clear()
+        _exit_capture_recovery_lifespan()
 
 
 # The MESSAGE of the in-flight refusal, kept byte-identical to the pre-#14700
@@ -7981,580 +7990,584 @@ async def _lifespan(app):
     # logger, so they only exist after init — wrap them here too (#16972).
     _disable_event_loop_traceback_source_reads()
 
-    async with mcp_http_app.lifespan(mcp_http_app), _capture_recovery_lifespan():
-        # ── #3284 Move A: pre-pay the first contacts, behind the listener.
-        # Two bounded calls (JWKS + control plane) in one background task, so
-        # the FIRST session-authenticated request after a (re)start does not
-        # pay for them. The task is created here, before the embedding pre-warm
-        # thread below — but creating a task does NOT start it and nothing
-        # awaits in between, so this is NOT a wall-clock ordering guarantee
-        # (torch may start first). Not awaited — uvicorn binds only after this
-        # half returns (#2953). Inert in registry mode (no Supabase session
-        # auth).
+    async with mcp_http_app.lifespan(mcp_http_app):
+        _enter_capture_recovery_lifespan()
         try:
-            app.state._first_contact_task = asyncio.get_event_loop().create_task(
-                _first_contact_prewarm()
-            )
-        except Exception as exc:
-            _logger.warning("first-contact pre-warm not scheduled: %s", exc)
+            # ── #3284 Move A: pre-pay the first contacts, behind the listener.
+            # Two bounded calls (JWKS + control plane) in one background task, so
+            # the FIRST session-authenticated request after a (re)start does not
+            # pay for them. The task is created here, before the embedding pre-warm
+            # thread below — but creating a task does NOT start it and nothing
+            # awaits in between, so this is NOT a wall-clock ordering guarantee
+            # (torch may start first). Not awaited — uvicorn binds only after this
+            # half returns (#2953). Inert in registry mode (no Supabase session
+            # auth).
+            try:
+                app.state._first_contact_task = asyncio.get_event_loop().create_task(
+                    _first_contact_prewarm()
+                )
+            except Exception as exc:
+                _logger.warning("first-contact pre-warm not scheduled: %s", exc)
 
-        try:
+            try:
 
-            def _probe_loaded_model_id(model) -> str | None:
-                """Best-effort extraction of the loaded HF model id from a
-                sentence-transformers object (probe state). The presence-only
-                cache FATAL (entrypoint.sh) cannot catch a present-but-corrupt
-                bake, so the post-pre-warm log reports what ACTUALLY loaded
-                (#1349 T10). Returns None when the id cannot be resolved.
-                """
-                if model is None:
-                    return None
-                try:
-                    # ST wraps the HF transformer in module[0] (Transformer);
-                    # its auto_model config records the org-qualified id used
-                    # at load time (e.g. BAAI/bge-small-en-v1.5).
-                    st_module = model[0] if len(model) > 0 else model
-                    config = getattr(getattr(st_module, "auto_model", None), "config", None)
-                    return getattr(config, "_name_or_path", None) or None
-                except Exception as exc:
-                    _logger.debug("embedding model-id probe failed: %s", exc)
-                    return None
+                def _probe_loaded_model_id(model) -> str | None:
+                    """Best-effort extraction of the loaded HF model id from a
+                    sentence-transformers object (probe state). The presence-only
+                    cache FATAL (entrypoint.sh) cannot catch a present-but-corrupt
+                    bake, so the post-pre-warm log reports what ACTUALLY loaded
+                    (#1349 T10). Returns None when the id cannot be resolved.
+                    """
+                    if model is None:
+                        return None
+                    try:
+                        # ST wraps the HF transformer in module[0] (Transformer);
+                        # its auto_model config records the org-qualified id used
+                        # at load time (e.g. BAAI/bge-small-en-v1.5).
+                        st_module = model[0] if len(model) > 0 else model
+                        config = getattr(getattr(st_module, "auto_model", None), "config", None)
+                        return getattr(config, "_name_or_path", None) or None
+                    except Exception as exc:
+                        _logger.debug("embedding model-id probe failed: %s", exc)
+                        return None
 
-            def _prewarm_embeddings() -> None:
-                try:
-                    from tortoise.embeddings import EMBEDDING_MODEL, EmbeddingModel
-                    # #13674: NO explicit ``load_timeout`` here — this call used
-                    # to pass a 300.0 literal beside a product default of 90.0,
-                    # so there were TWO declared bounds and the one the log
-                    # line reported was the 90 s default even when the join had
-                    # actually waited 300 s. ``EmbeddingModel._LOAD_TIMEOUT_S``
-                    # (now 300.0, derived from the measured cold cost) is the ONE
-                    # bound; the entrypoint's boot pre-warm has paid the cold
-                    # import before ``exec`` (#13674), so this load is the WARM
-                    # construct.
-                    # The thread is daemon + background, so it never blocks bind.
-                    # #4055: mark it as BACKGROUND setup so the one-time load
-                    # it starts is not attributed to (and cannot exempt) a
-                    # request that merely overlaps this pre-warm.
-                    with EmbeddingModel.background_load():
-                        model = EmbeddingModel.get()
-                    loaded_id = _probe_loaded_model_id(model)
-                    if model is not None:
-                        if loaded_id and loaded_id != EMBEDDING_MODEL:
-                            # Degraded signal (#1349 T10, non-blocking): a
-                            # present-but-corrupt/stale bake passes the
-                            # entrypoint presence FATAL and would serve a
-                            # wrong embedder silently — surface it. Embeddings
-                            # are optional, so this is a WARNING, never a
-                            # crash (no #545 cold-start regression).
-                            _logger.warning(
-                                "embeddings: DEGRADED — loaded model %r does not "
-                                "match EMBEDDING_MODEL %r (stale/corrupt bake)",
-                                loaded_id, EMBEDDING_MODEL,
+                def _prewarm_embeddings() -> None:
+                    try:
+                        from tortoise.embeddings import EMBEDDING_MODEL, EmbeddingModel
+                        # #13674: NO explicit ``load_timeout`` here — this call used
+                        # to pass a 300.0 literal beside a product default of 90.0,
+                        # so there were TWO declared bounds and the one the log
+                        # line reported was the 90 s default even when the join had
+                        # actually waited 300 s. ``EmbeddingModel._LOAD_TIMEOUT_S``
+                        # (now 300.0, derived from the measured cold cost) is the ONE
+                        # bound; the entrypoint's boot pre-warm has paid the cold
+                        # import before ``exec`` (#13674), so this load is the WARM
+                        # construct.
+                        # The thread is daemon + background, so it never blocks bind.
+                        # #4055: mark it as BACKGROUND setup so the one-time load
+                        # it starts is not attributed to (and cannot exempt) a
+                        # request that merely overlaps this pre-warm.
+                        with EmbeddingModel.background_load():
+                            model = EmbeddingModel.get()
+                        loaded_id = _probe_loaded_model_id(model)
+                        if model is not None:
+                            if loaded_id and loaded_id != EMBEDDING_MODEL:
+                                # Degraded signal (#1349 T10, non-blocking): a
+                                # present-but-corrupt/stale bake passes the
+                                # entrypoint presence FATAL and would serve a
+                                # wrong embedder silently — surface it. Embeddings
+                                # are optional, so this is a WARNING, never a
+                                # crash (no #545 cold-start regression).
+                                _logger.warning(
+                                    "embeddings: DEGRADED — loaded model %r does not "
+                                    "match EMBEDDING_MODEL %r (stale/corrupt bake)",
+                                    loaded_id, EMBEDDING_MODEL,
+                                )
+                            _logger.info(
+                                "embeddings: background pre-warm ready (model=%s)",
+                                loaded_id or "unknown",
                             )
-                        _logger.info(
-                            "embeddings: background pre-warm ready (model=%s)",
-                            loaded_id or "unknown",
+                        else:
+                            _logger.info(
+                                "embeddings: background pre-warm deferred (retries on next call)",
+                            )
+                    except Exception as exc:
+                        _logger.warning("embeddings: background pre-warm failed: %s", exc)
+
+                # #7809: honour the SAME ``TORTOISE_EMBEDDER_WARMUP`` contract
+                # ``EmbeddingModel.start_warm_up`` enforces (#4097). Without this
+                # the suite-wide ``TORTOISE_EMBEDDER_WARMUP=0``
+                # (tests/conftest.py::_disable_embedder_autowarmup) was ignored
+                # here, so every ``with TestClient(ha.app)`` started a REAL
+                # embedder load that outlived its test and leaked into the next
+                # one. Fail-safe: an unset env keeps the pre-warm ON.
+                from tortoise.embeddings import _embedder_warmup_enabled
+
+                # ⛔ IN-PROCESS ONLY (review F5 at ``76e58a21bb``). With a ``worker``
+                # or ``external`` backing this process never runs a forward pass, so
+                # loading the encoder here buys nothing and costs exactly what the
+                # migration exists to remove: 432 MB resident in the serving process
+                # (3.66 GB with two overlapping loads, #13674) — the WORKER's own
+                # copy is the one the process tree needs. Pre-fix the gate was
+                # ``_embedder_warmup_enabled()`` alone, so the documented migration in
+                # ``docs/infra-runbook.md`` §4.1.1e left two copies resident.
+                #
+                # The boot PAGE-CACHE warm (``entrypoint.sh``, a throwaway process
+                # before ``exec``) is deliberately NOT gated here: it is not resident,
+                # and under ``worker`` it is still useful — the worker loads the same
+                # model from the same interpreter and reads those pages warm.
+                try:
+                    from tortoise.embed_seam import (
+                        encodes_in_process,
+                        write_encodes_in_process,
+                    )
+
+                    seam_encodes_here = (
+                        encodes_in_process() or write_encodes_in_process())
+                except Exception as exc:  # never let a lever read block boot
+                    _logger.warning(
+                        "embeddings: could not read the embed seam's backing (%s) — "
+                        "keeping the in-process pre-warm", exc)
+                    seam_encodes_here = True
+                if not seam_encodes_here:
+                    _logger.info(
+                        "embeddings: background pre-warm skipped — the embed seam's "
+                        "encoder does not run in this process (backing=%r, "
+                        "write_backing=%r), so a local load would only add a second "
+                        "resident copy (#14186)",
+                        os.environ.get("TORTOISE_EMBED_BACKING") or "inprocess",
+                        os.environ.get("TORTOISE_EMBED_WRITE_BACKING") or "same")
+                elif _embedder_warmup_enabled():
+                    threading.Thread(
+                        target=_prewarm_embeddings, name="embedding-prewarm",
+                        daemon=True,
+                    ).start()
+                else:
+                    _logger.info(
+                        "embeddings: background pre-warm skipped "
+                        "(TORTOISE_EMBEDDER_WARMUP=0)"
+                    )
+            except Exception as exc:
+                _logger.warning("embeddings: could not start background pre-warm: %s", exc)
+
+            # Backup watcher (driver-disabled leg, #596): a read-only staleness
+            # daemon that files GitHub issues + pushes Telegram ITSELF, so the
+            # driver-disabled case is covered by construction. Spawned only when
+            # the sweep config validates (fail-closed default keeps TestClient and
+            # misconfigured deploys quiet) and not explicitly disabled for tests.
+            global _WATCHER, _WATCHER_START_ERROR, _WATCHER_EXPECTED
+            # #2877: recompute watcher liveness per app instance. Without the
+            # reset, a prior lifespan's start failure (or a stale thread) would
+            # leak into /health on TestClient/app reuse — reporting a dead watcher
+            # as running, or a running one as failed.
+            _WATCHER = None
+            _WATCHER_START_ERROR = None
+            try:
+                cfg = _backup_config_safe()
+                # #2922: EVERY reason the watcher does not start must be stated on
+                # boot. The UnboundLocalError was one silent path; these two
+                # conditions were others — an absent/invalid backup config (the
+                # fail-closed default) or the test-only kill switch both left
+                # `_WATCHER` unset with no log line at all, i.e. the same "invisible
+                # dead monitor" state that hid this incident for ~31 days.
+                _watcher_disabled = os.environ.get("BACKUP_WATCHER_DISABLED") == "1"
+                # "The monitor is absent" is a warning only where a monitor is
+                # expected. Gating on the hosted marker (FLY_APP_NAME — the same
+                # truthiness test the durability guard uses) keeps production loud
+                # without making every TestClient/embedded boot warn about a subsystem
+                # those deployments legitimately leave off: a warning that fires on
+                # every healthy non-production boot is training-to-ignore material for
+                # the very signal #2922 needed.
+                _watcher_expected = _watcher_expected_on_this_host()
+                # #4498: publish it to the module marker `_backup_watcher_health()`
+                # reads. The assignment sits ABOVE the `_not_started_reason` branch,
+                # so BOTH the `_watcher_expected` true and false cases reach the
+                # marker rather than only the logged one. Bounded, not unconditional:
+                # it is inside the `try`, after `cfg = _backup_config_safe()`, so an
+                # exception `_backup_config_safe` does not catch skips it and the
+                # marker keeps a prior boot's value. That path also sets
+                # `_WATCHER_START_ERROR`, so /health reports `failed` (degraded),
+                # never `disabled`+`ok` — the #4498 distinction is never corrupted.
+                _WATCHER_EXPECTED = _watcher_expected
+                _not_started_reason = None
+                if cfg is None:
+                    _not_started_reason = (
+                        "backup config unavailable (BACKUP_SWEEP_ENABLED off, or config invalid)"
+                    )
+                elif _watcher_disabled:
+                    _not_started_reason = (
+                        "BACKUP_WATCHER_DISABLED=1 (test-only kill switch; "
+                        "must never be set in production)"
+                    )
+                if _not_started_reason is not None:
+                    if _watcher_expected:
+                        _logger.warning(
+                            "backup watcher not started: %s — no backup staleness "
+                            "monitoring this boot",
+                            _not_started_reason,
                         )
                     else:
-                        _logger.info(
-                            "embeddings: background pre-warm deferred (retries on next call)",
+                        _logger.debug(
+                            "backup watcher not started: %s — no backup staleness "
+                            "monitoring this boot",
+                            _not_started_reason,
                         )
-                except Exception as exc:
-                    _logger.warning("embeddings: background pre-warm failed: %s", exc)
+                if cfg and not _watcher_disabled:
+                    from tortoise.backup_sweep import read_org_state
+                    from tortoise.backup_watcher import BackupWatcher, WatcherThread
 
-            # #7809: honour the SAME ``TORTOISE_EMBEDDER_WARMUP`` contract
-            # ``EmbeddingModel.start_warm_up`` enforces (#4097). Without this
-            # the suite-wide ``TORTOISE_EMBEDDER_WARMUP=0``
-            # (tests/conftest.py::_disable_embedder_autowarmup) was ignored
-            # here, so every ``with TestClient(ha.app)`` started a REAL
-            # embedder load that outlived its test and leaked into the next
-            # one. Fail-safe: an unset env keeps the pre-warm ON.
-            from tortoise.embeddings import _embedder_warmup_enabled
+                    # #669 post-flip: the watcher's org enumeration uses the SAME
+                    # seam as the sweep driver — #2823 folded this last hand-rolled
+                    # `is_supabase_enabled()` branch onto the shared
+                    # `_control_plane_source()`, so no caller re-introduces the
+                    # pre-#669 resolution (the raw registry handle reads an EMPTY
+                    # graph post-flip — registry deleted — and files spurious
+                    # staleness incidents; post-flip verification finding, #669).
+                    from tortoise.supabase_control import is_supabase_enabled
 
-            # ⛔ IN-PROCESS ONLY (review F5 at ``76e58a21bb``). With a ``worker``
-            # or ``external`` backing this process never runs a forward pass, so
-            # loading the encoder here buys nothing and costs exactly what the
-            # migration exists to remove: 432 MB resident in the serving process
-            # (3.66 GB with two overlapping loads, #13674) — the WORKER's own
-            # copy is the one the process tree needs. Pre-fix the gate was
-            # ``_embedder_warmup_enabled()`` alone, so the documented migration in
-            # ``docs/infra-runbook.md`` §4.1.1e left two copies resident.
-            #
-            # The boot PAGE-CACHE warm (``entrypoint.sh``, a throwaway process
-            # before ``exec``) is deliberately NOT gated here: it is not resident,
-            # and under ``worker`` it is still useful — the worker loads the same
-            # model from the same interpreter and reads those pages warm.
-            try:
-                from tortoise.embed_seam import (
-                    encodes_in_process,
-                    write_encodes_in_process,
-                )
+                    # #3718 round-3 review P2: `_control_plane_source` is SYNC and
+                    # its registry lane constructs the registry SDK
+                    # (`_registry_sdk` -> `_make_sdk` + an EAGER `_get_proj()`, with
+                    # a possible `time.sleep(PROBE_RETRY_DELAY)` retry) — a blocking
+                    # graph round trip and a sleep ON the loop at boot. It is
+                    # INVISIBLE to the AST pin by construction (the scan walks async
+                    # bodies; this is a sync helper one level down), which is
+                    # exactly why it went unnoticed — so it is off-loaded at its own
+                    # site. Same seam `backups_rebaseline` already uses.
+                    org_source = await asyncio.to_thread(_control_plane_source)
 
-                seam_encodes_here = (
-                    encodes_in_process() or write_encodes_in_process())
-            except Exception as exc:  # never let a lever read block boot
-                _logger.warning(
-                    "embeddings: could not read the embed seam's backing (%s) — "
-                    "keeping the in-process pre-warm", exc)
-                seam_encodes_here = True
-            if not seam_encodes_here:
-                _logger.info(
-                    "embeddings: background pre-warm skipped — the embed seam's "
-                    "encoder does not run in this process (backing=%r, "
-                    "write_backing=%r), so a local load would only add a second "
-                    "resident copy (#14186)",
-                    os.environ.get("TORTOISE_EMBED_BACKING") or "inprocess",
-                    os.environ.get("TORTOISE_EMBED_WRITE_BACKING") or "same")
-            elif _embedder_warmup_enabled():
-                threading.Thread(
-                    target=_prewarm_embeddings, name="embedding-prewarm",
-                    daemon=True,
-                ).start()
-            else:
-                _logger.info(
-                    "embeddings: background pre-warm skipped "
-                    "(TORTOISE_EMBEDDER_WARMUP=0)"
-                )
-        except Exception as exc:
-            _logger.warning("embeddings: could not start background pre-warm: %s", exc)
+                    def _sweep_orgs() -> list[str] | None:
+                        from tortoise.backup_sweep import enumerate_orgs
 
-        # Backup watcher (driver-disabled leg, #596): a read-only staleness
-        # daemon that files GitHub issues + pushes Telegram ITSELF, so the
-        # driver-disabled case is covered by construction. Spawned only when
-        # the sweep config validates (fail-closed default keeps TestClient and
-        # misconfigured deploys quiet) and not explicitly disabled for tests.
-        global _WATCHER, _WATCHER_START_ERROR, _WATCHER_EXPECTED
-        # #2877: recompute watcher liveness per app instance. Without the
-        # reset, a prior lifespan's start failure (or a stale thread) would
-        # leak into /health on TestClient/app reuse — reporting a dead watcher
-        # as running, or a running one as failed.
-        _WATCHER = None
-        _WATCHER_START_ERROR = None
-        try:
-            cfg = _backup_config_safe()
-            # #2922: EVERY reason the watcher does not start must be stated on
-            # boot. The UnboundLocalError was one silent path; these two
-            # conditions were others — an absent/invalid backup config (the
-            # fail-closed default) or the test-only kill switch both left
-            # `_WATCHER` unset with no log line at all, i.e. the same "invisible
-            # dead monitor" state that hid this incident for ~31 days.
-            _watcher_disabled = os.environ.get("BACKUP_WATCHER_DISABLED") == "1"
-            # "The monitor is absent" is a warning only where a monitor is
-            # expected. Gating on the hosted marker (FLY_APP_NAME — the same
-            # truthiness test the durability guard uses) keeps production loud
-            # without making every TestClient/embedded boot warn about a subsystem
-            # those deployments legitimately leave off: a warning that fires on
-            # every healthy non-production boot is training-to-ignore material for
-            # the very signal #2922 needed.
-            _watcher_expected = _watcher_expected_on_this_host()
-            # #4498: publish it to the module marker `_backup_watcher_health()`
-            # reads. The assignment sits ABOVE the `_not_started_reason` branch,
-            # so BOTH the `_watcher_expected` true and false cases reach the
-            # marker rather than only the logged one. Bounded, not unconditional:
-            # it is inside the `try`, after `cfg = _backup_config_safe()`, so an
-            # exception `_backup_config_safe` does not catch skips it and the
-            # marker keeps a prior boot's value. That path also sets
-            # `_WATCHER_START_ERROR`, so /health reports `failed` (degraded),
-            # never `disabled`+`ok` — the #4498 distinction is never corrupted.
-            _WATCHER_EXPECTED = _watcher_expected
-            _not_started_reason = None
-            if cfg is None:
-                _not_started_reason = (
-                    "backup config unavailable (BACKUP_SWEEP_ENABLED off, or config invalid)"
-                )
-            elif _watcher_disabled:
-                _not_started_reason = (
-                    "BACKUP_WATCHER_DISABLED=1 (test-only kill switch; "
-                    "must never be set in production)"
-                )
-            if _not_started_reason is not None:
-                if _watcher_expected:
-                    _logger.warning(
-                        "backup watcher not started: %s — no backup staleness "
-                        "monitoring this boot",
-                        _not_started_reason,
-                    )
-                else:
-                    _logger.debug(
-                        "backup watcher not started: %s — no backup staleness "
-                        "monitoring this boot",
-                        _not_started_reason,
-                    )
-            if cfg and not _watcher_disabled:
-                from tortoise.backup_sweep import read_org_state
-                from tortoise.backup_watcher import BackupWatcher, WatcherThread
+                        try:
+                            return enumerate_orgs(org_source)
+                        except Exception as exc:
+                            # None = UNCONFIRMED census (not an empty universe): the
+                            # watcher evaluates from last-known and never resolves
+                            # incidents off a failed control-plane read.
+                            _logger.warning("watcher team enumeration failed: %s", exc)
+                            return None
 
-                # #669 post-flip: the watcher's org enumeration uses the SAME
-                # seam as the sweep driver — #2823 folded this last hand-rolled
-                # `is_supabase_enabled()` branch onto the shared
-                # `_control_plane_source()`, so no caller re-introduces the
-                # pre-#669 resolution (the raw registry handle reads an EMPTY
-                # graph post-flip — registry deleted — and files spurious
-                # staleness incidents; post-flip verification finding, #669).
-                from tortoise.supabase_control import is_supabase_enabled
+                    # #3658: the watcher's freshness census is the WHOLE org
+                    # population, but the eligibility-gated sweep only ever
+                    # archives eligible orgs (tier != 'free' AND backup_enabled =
+                    # true — `enumerate_eligible_orgs`). Never intersecting the
+                    # two sets makes `never` — and therefore NEVER_BACKED_UP —
+                    # guaranteed by construction for the entire non-eligible
+                    # tail, which floods incidents and makes a genuine
+                    # eligible-and-never-backed-up org indistinguishable from
+                    # one that was never owed a backup. The provider is wired ONLY
+                    # for the eligibility-gated sweep; the legacy all-org sweep
+                    # (org_sweep_enabled=False) backs up everyone, so it has no
+                    # gate to apply and passes None (gate off). A read failure is
+                    # handled by the watcher (last-known-good, then gate off).
+                    def _eligible_orgs() -> list[str]:
+                        from tortoise.backup_sweep import enumerate_eligible_orgs
 
-                # #3718 round-3 review P2: `_control_plane_source` is SYNC and
-                # its registry lane constructs the registry SDK
-                # (`_registry_sdk` -> `_make_sdk` + an EAGER `_get_proj()`, with
-                # a possible `time.sleep(PROBE_RETRY_DELAY)` retry) — a blocking
-                # graph round trip and a sleep ON the loop at boot. It is
-                # INVISIBLE to the AST pin by construction (the scan walks async
-                # bodies; this is a sync helper one level down), which is
-                # exactly why it went unnoticed — so it is off-loaded at its own
-                # site. Same seam `backups_rebaseline` already uses.
-                org_source = await asyncio.to_thread(_control_plane_source)
+                        return enumerate_eligible_orgs(org_source)
 
-                def _sweep_orgs() -> list[str] | None:
-                    from tortoise.backup_sweep import enumerate_orgs
-
-                    try:
-                        return enumerate_orgs(org_source)
-                    except Exception as exc:
-                        # None = UNCONFIRMED census (not an empty universe): the
-                        # watcher evaluates from last-known and never resolves
-                        # incidents off a failed control-plane read.
-                        _logger.warning("watcher team enumeration failed: %s", exc)
-                        return None
-
-                # #3658: the watcher's freshness census is the WHOLE org
-                # population, but the eligibility-gated sweep only ever
-                # archives eligible orgs (tier != 'free' AND backup_enabled =
-                # true — `enumerate_eligible_orgs`). Never intersecting the
-                # two sets makes `never` — and therefore NEVER_BACKED_UP —
-                # guaranteed by construction for the entire non-eligible
-                # tail, which floods incidents and makes a genuine
-                # eligible-and-never-backed-up org indistinguishable from
-                # one that was never owed a backup. The provider is wired ONLY
-                # for the eligibility-gated sweep; the legacy all-org sweep
-                # (org_sweep_enabled=False) backs up everyone, so it has no
-                # gate to apply and passes None (gate off). A read failure is
-                # handled by the watcher (last-known-good, then gate off).
-                def _eligible_orgs() -> list[str]:
-                    from tortoise.backup_sweep import enumerate_eligible_orgs
-
-                    return enumerate_eligible_orgs(org_source)
-
-                # #2313 Task 4: the per-graph watcher surface — ACTIVE custom
-                # graphs of an org, read from the SAME control-plane source as
-                # the sweep. The default graph rides the org surface; only
-                # customs are listed here (they are what the sweep now backs
-                # up per-graph). Best-effort: a control-plane blip degrades to
-                # an empty list (no custom-graph incidents that poll — the
-                # staleness guards keep the DEFAULT coverage intact, which is
-                # the never-silent core).
-                def _graph_provider(org_id: str) -> list[str] | None:
-                    try:
-                        if is_supabase_enabled():
+                    # #2313 Task 4: the per-graph watcher surface — ACTIVE custom
+                    # graphs of an org, read from the SAME control-plane source as
+                    # the sweep. The default graph rides the org surface; only
+                    # customs are listed here (they are what the sweep now backs
+                    # up per-graph). Best-effort: a control-plane blip degrades to
+                    # an empty list (no custom-graph incidents that poll — the
+                    # staleness guards keep the DEFAULT coverage intact, which is
+                    # the never-silent core).
+                    def _graph_provider(org_id: str) -> list[str] | None:
+                        try:
+                            if is_supabase_enabled():
+                                rows = org_source.query(
+                                    "graphs", select=["id"],
+                                    filters=[("org_id", "eq", org_id),
+                                             ("kind", "eq", "custom"),
+                                             ("status", "eq", "active")],
+                                )
+                                return [str(r["id"]) for r in rows if r.get("id")]
                             rows = org_source.query(
-                                "graphs", select=["id"],
-                                filters=[("org_id", "eq", org_id),
-                                         ("kind", "eq", "custom"),
-                                         ("status", "eq", "active")],
-                            )
-                            return [str(r["id"]) for r in rows if r.get("id")]
-                        rows = org_source.query(
-                            "MATCH (g:Graph {org_id:$tid}) "
-                            "WHERE g.kind = 'custom' AND "
-                            "coalesce(g.status, 'active') <> 'deleted' "
-                            "RETURN g.id",
-                            params={"tid": org_id},
-                        ).result_set
-                        return [str(r[0]) for r in rows if r and r[0]]
-                    except Exception as exc:
-                        # None = UNCONFIRMED surface (vs [] = genuine empty):
-                        # the watcher must never resolve custom-graph
-                        # incidents off a failed control-plane read.
-                        _logger.warning(
-                            "watcher custom-graph enumeration failed for %s: %s",
-                            org_id, exc)
-                        return None
+                                "MATCH (g:Graph {org_id:$tid}) "
+                                "WHERE g.kind = 'custom' AND "
+                                "coalesce(g.status, 'active') <> 'deleted' "
+                                "RETURN g.id",
+                                params={"tid": org_id},
+                            ).result_set
+                            return [str(r[0]) for r in rows if r and r[0]]
+                        except Exception as exc:
+                            # None = UNCONFIRMED surface (vs [] = genuine empty):
+                            # the watcher must never resolve custom-graph
+                            # incidents off a failed control-plane read.
+                            _logger.warning(
+                                "watcher custom-graph enumeration failed for %s: %s",
+                                org_id, exc)
+                            return None
 
-                from tortoise.alert_store import WRITER_WATCHER
-                # #4778: the ALERT-only policy seam, not the sweep-gated raw
-                # chain. `cfg` is non-None here (the branch above requires it),
-                # so this builds the SAME store
-                # `_alert_store_from(cfg, writer=WRITER_WATCHER)` built — the
-                # difference is that the channel now comes from the ONE declared
-                # builder, so the D5a class of raw sites is REMOVED rather than
-                # merely enumerated by a guard.
-                watcher_alerts = _incident_alert_store(writer=WRITER_WATCHER)
-                if watcher_alerts is None:
-                    # Reachable only where the raw constructor RAISED (an
-                    # unusable object store): `incident_alert_store` answers
-                    # None instead. Re-raising keeps #2922's contract — the
-                    # enclosing handler logs loudly and records
-                    # `_WATCHER_START_ERROR`, so a watcher with no channel is
-                    # never a silent "all clear".
-                    raise RuntimeError(
-                        "backup watcher alert channel unavailable (no "
-                        "DR_ISSUES_PAT, or the object store cannot be built)"
-                    )
-                watcher = BackupWatcher(
-                    _backup_storage(), watcher_alerts,
-                    org_provider=_sweep_orgs,
-                    eligible_provider=_eligible_orgs if cfg.org_sweep_enabled else None,
-                    graph_provider=_graph_provider,
-                    state_reader=read_org_state,
-                    driver_heartbeat_reader=lambda: _read_driver_heartbeat(),
-                    stale_threshold_min=cfg.stale_threshold_min,
-                    driver_down_threshold_min=cfg.driver_down_threshold_min,
-                    grace_min=cfg.watcher_grace_min,
-                    simulate_enabled=cfg.simulate_enabled,
-                    kill_switch_off=lambda: _backup_config_safe() is None,
-                )
-                _WATCHER = WatcherThread(watcher, interval_seconds=cfg.watcher_poll_seconds)
-                _WATCHER.start()
-                if not is_supabase_enabled():
-                    try:
-                        # Registry lane only: the boot GC sweeps stale `_drill_*`
-                        # scratch graphs. The DATA-plane handle (#1366) is resolved
-                        # here rather than held above — `org_source` now comes from
-                        # the shared seam. The SDK is HELD for the call (#3750):
-                        # the keepalive anchor (#1475/#1607) keeps the embedded
-                        # SERVER alive, but not this handle's pooled connection —
-                        # a collected SDK's close-on-GC finalizer disconnects the
-                        # pool out from under a still-referenced `db`.
-                        # #3718 residual (DATA plane): the data-plane handle AND
-                        # the sweep are SYNC FalkorDB work — one worker hand-off
-                        # so a boot with many stale `_drill_*` graphs cannot hold
-                        # the event loop while it opens the DB and deletes them.
-                        _gc_sdk, _gc_db = await asyncio.to_thread(_data_plane_db)
-                        await asyncio.to_thread(_boot_gc_drill_graphs, _gc_db)
-                    except Exception as exc:
-                        # #2922 review: a separate operation, so a separate
-                        # message. Reporting a drill-graph GC failure as "the
-                        # backup watcher could not start" would have told the
-                        # operator the opposite of the truth (the watcher IS
-                        # running by this point).
-                        _logger.error(
-                            "gc of drill graphs at boot failed: %s", exc, exc_info=True
+                    from tortoise.alert_store import WRITER_WATCHER
+                    # #4778: the ALERT-only policy seam, not the sweep-gated raw
+                    # chain. `cfg` is non-None here (the branch above requires it),
+                    # so this builds the SAME store
+                    # `_alert_store_from(cfg, writer=WRITER_WATCHER)` built — the
+                    # difference is that the channel now comes from the ONE declared
+                    # builder, so the D5a class of raw sites is REMOVED rather than
+                    # merely enumerated by a guard.
+                    watcher_alerts = _incident_alert_store(writer=WRITER_WATCHER)
+                    if watcher_alerts is None:
+                        # Reachable only where the raw constructor RAISED (an
+                        # unusable object store): `incident_alert_store` answers
+                        # None instead. Re-raising keeps #2922's contract — the
+                        # enclosing handler logs loudly and records
+                        # `_WATCHER_START_ERROR`, so a watcher with no channel is
+                        # never a silent "all clear".
+                        raise RuntimeError(
+                            "backup watcher alert channel unavailable (no "
+                            "DR_ISSUES_PAT, or the object store cannot be built)"
                         )
-        except Exception as exc:
-            # #2922: this used to be a swallowed `warning`. The watcher silently
-            # never started in hosted production (~31 days: watcher.running=false
-            # with last_poll 2026-08-11), which removed the one signal that would
-            # have surfaced #2790 (no sweep for 33 days, no drill ever recorded).
-            # Loud, with a traceback, so a dead watcher can never be invisible again.
-            _logger.error("backup watcher could not start: %s", exc, exc_info=True)
-            # #2877: and not invisible to /health either. This marker is set
-            # ONLY here, so _backup_watcher_health() can distinguish "wanted
-            # but failed to start" (degraded) from the legitimate disabled
-            # states (ok).
-            _WATCHER_START_ERROR = str(exc)[:200]
-        # #432 Task 7: event retention — boot purge + interval task. Best-effort
-        # and non-fatal (like the pre-warm): a purge failure never blocks bind.
-        # Per-org graphs get purged by the SDK lazy hook too (embedded/stdio);
-        # here we sweep once at boot and then on an asyncio interval.
-        #
-        # #2922: do NOT import asyncio/os locally here. Both are imported at module
-        # scope (lines 17/23), and a function-local `import os` makes `os` a local
-        # name for the WHOLE of _lifespan — so the earlier `os.environ.get(...)`
-        # read above raised UnboundLocalError and aborted the entire watcher-start
-        # block. Regression guard: tests/test_boot_regressions.py.
-        # #2953 (round-3 review P2): schedule the one-time BOOT sweeps FIRST,
-        # in their own try. They used to be created AFTER the ``interval``
-        # parse inside the SAME try, so a ``ValueError`` from
-        # ``TORTOISE_EVENT_RETENTION_INTERVAL=oops`` silently cancelled the
-        # boot sweeps too — a config typo disabled the retention purge at boot
-        # (and the deleted-org purge) for the process's lifetime. On
-        # origin/main the sweeps ran regardless (they were awaited before the
-        # parse); keep that independence.
-        try:
-            # #2953: the BOOT sweeps are NOT awaited here. uvicorn calls
-            # loop.create_server() only after lifespan.startup() returns, so
-            # awaiting them meant the machine had NO listening socket for the
-            # whole sweep — every deploy and restart. Background task instead.
-            app.state._boot_sweep_task = asyncio.get_event_loop().create_task(
-                _run_boot_sweeps())
-        except Exception as exc:
-            _logger.error("boot sweeps did NOT run: %s", exc, exc_info=True)
+                    watcher = BackupWatcher(
+                        _backup_storage(), watcher_alerts,
+                        org_provider=_sweep_orgs,
+                        eligible_provider=_eligible_orgs if cfg.org_sweep_enabled else None,
+                        graph_provider=_graph_provider,
+                        state_reader=read_org_state,
+                        driver_heartbeat_reader=lambda: _read_driver_heartbeat(),
+                        stale_threshold_min=cfg.stale_threshold_min,
+                        driver_down_threshold_min=cfg.driver_down_threshold_min,
+                        grace_min=cfg.watcher_grace_min,
+                        simulate_enabled=cfg.simulate_enabled,
+                        kill_switch_off=lambda: _backup_config_safe() is None,
+                    )
+                    _WATCHER = WatcherThread(watcher, interval_seconds=cfg.watcher_poll_seconds)
+                    _WATCHER.start()
+                    if not is_supabase_enabled():
+                        try:
+                            # Registry lane only: the boot GC sweeps stale `_drill_*`
+                            # scratch graphs. The DATA-plane handle (#1366) is resolved
+                            # here rather than held above — `org_source` now comes from
+                            # the shared seam. The SDK is HELD for the call (#3750):
+                            # the keepalive anchor (#1475/#1607) keeps the embedded
+                            # SERVER alive, but not this handle's pooled connection —
+                            # a collected SDK's close-on-GC finalizer disconnects the
+                            # pool out from under a still-referenced `db`.
+                            # #3718 residual (DATA plane): the data-plane handle AND
+                            # the sweep are SYNC FalkorDB work — one worker hand-off
+                            # so a boot with many stale `_drill_*` graphs cannot hold
+                            # the event loop while it opens the DB and deletes them.
+                            _gc_sdk, _gc_db = await asyncio.to_thread(_data_plane_db)
+                            await asyncio.to_thread(_boot_gc_drill_graphs, _gc_db)
+                        except Exception as exc:
+                            # #2922 review: a separate operation, so a separate
+                            # message. Reporting a drill-graph GC failure as "the
+                            # backup watcher could not start" would have told the
+                            # operator the opposite of the truth (the watcher IS
+                            # running by this point).
+                            _logger.error(
+                                "gc of drill graphs at boot failed: %s", exc, exc_info=True
+                            )
+            except Exception as exc:
+                # #2922: this used to be a swallowed `warning`. The watcher silently
+                # never started in hosted production (~31 days: watcher.running=false
+                # with last_poll 2026-08-11), which removed the one signal that would
+                # have surfaced #2790 (no sweep for 33 days, no drill ever recorded).
+                # Loud, with a traceback, so a dead watcher can never be invisible again.
+                _logger.error("backup watcher could not start: %s", exc, exc_info=True)
+                # #2877: and not invisible to /health either. This marker is set
+                # ONLY here, so _backup_watcher_health() can distinguish "wanted
+                # but failed to start" (degraded) from the legitimate disabled
+                # states (ok).
+                _WATCHER_START_ERROR = str(exc)[:200]
+            # #432 Task 7: event retention — boot purge + interval task. Best-effort
+            # and non-fatal (like the pre-warm): a purge failure never blocks bind.
+            # Per-org graphs get purged by the SDK lazy hook too (embedded/stdio);
+            # here we sweep once at boot and then on an asyncio interval.
+            #
+            # #2922: do NOT import asyncio/os locally here. Both are imported at module
+            # scope (lines 17/23), and a function-local `import os` makes `os` a local
+            # name for the WHOLE of _lifespan — so the earlier `os.environ.get(...)`
+            # read above raised UnboundLocalError and aborted the entire watcher-start
+            # block. Regression guard: tests/test_boot_regressions.py.
+            # #2953 (round-3 review P2): schedule the one-time BOOT sweeps FIRST,
+            # in their own try. They used to be created AFTER the ``interval``
+            # parse inside the SAME try, so a ``ValueError`` from
+            # ``TORTOISE_EVENT_RETENTION_INTERVAL=oops`` silently cancelled the
+            # boot sweeps too — a config typo disabled the retention purge at boot
+            # (and the deleted-org purge) for the process's lifetime. On
+            # origin/main the sweeps ran regardless (they were awaited before the
+            # parse); keep that independence.
+            try:
+                # #2953: the BOOT sweeps are NOT awaited here. uvicorn calls
+                # loop.create_server() only after lifespan.startup() returns, so
+                # awaiting them meant the machine had NO listening socket for the
+                # whole sweep — every deploy and restart. Background task instead.
+                app.state._boot_sweep_task = asyncio.get_event_loop().create_task(
+                    _run_boot_sweeps())
+            except Exception as exc:
+                _logger.error("boot sweeps did NOT run: %s", exc, exc_info=True)
 
-        try:
-            # #2850/#2953: the inline `_sweep_events` closure and the two
-            # `await asyncio.to_thread(...)` boot calls that used to live here
-            # are GONE. `_sweep_events` is now hoisted to module scope (see its
-            # own definition above), and both boot sweeps run as a background
-            # task (`_run_boot_sweeps`) so the listening socket binds before any
-            # DB work. The previous `import asyncio` / `import os` lines are also
-            # gone — module-scope imports already cover them, and a function-local
-            # `import os` shadowed the module name for the WHOLE of `_lifespan`
-            # (#2851/#2922; regression guard tests/test_boot_regressions.py).
-            interval = event_retention_interval()
+            try:
+                # #2850/#2953: the inline `_sweep_events` closure and the two
+                # `await asyncio.to_thread(...)` boot calls that used to live here
+                # are GONE. `_sweep_events` is now hoisted to module scope (see its
+                # own definition above), and both boot sweeps run as a background
+                # task (`_run_boot_sweeps`) so the listening socket binds before any
+                # DB work. The previous `import asyncio` / `import os` lines are also
+                # gone — module-scope imports already cover them, and a function-local
+                # `import os` shadowed the module name for the WHOLE of `_lifespan`
+                # (#2851/#2922; regression guard tests/test_boot_regressions.py).
+                interval = event_retention_interval()
 
-            # #5381: the body is module-level (``_event_retention_loop``) so its
-            # per-step guard is reachable by an executing TEST. As a closure the
-            # only available check was a static AST pin, and an AST pin cannot
-            # observe whether a step's failure ENDS the loop. #4029's
-            # deleted-account purge is a STEP inside that module-level loop, not
-            # a second closure here.
-            _retention_task = asyncio.get_event_loop().create_task(
-                _event_retention_loop(interval))
-            app.state._event_retention_task = _retention_task
-        except Exception as exc:
-            # Best-effort by design (a purge failure must never block bind), but
-            # there is no retry: retention is off for this process's lifetime, so
-            # this is the same "silently never runs" shape as #2922 and gets the
-            # same treatment — ERROR plus a traceback. The one-time boot sweeps
-            # are scheduled independently (above) and are NOT affected by a bad
-            # interval; say so explicitly so the log is not read as "nothing ran".
-            _logger.error(
-                "event retention loop not started (the one-time boot sweeps "
-                "above WERE scheduled independently): %s", exc, exc_info=True)
+                # #5381: the body is module-level (``_event_retention_loop``) so its
+                # per-step guard is reachable by an executing TEST. As a closure the
+                # only available check was a static AST pin, and an AST pin cannot
+                # observe whether a step's failure ENDS the loop. #4029's
+                # deleted-account purge is a STEP inside that module-level loop, not
+                # a second closure here.
+                _retention_task = asyncio.get_event_loop().create_task(
+                    _event_retention_loop(interval))
+                app.state._event_retention_task = _retention_task
+            except Exception as exc:
+                # Best-effort by design (a purge failure must never block bind), but
+                # there is no retry: retention is off for this process's lifetime, so
+                # this is the same "silently never runs" shape as #2922 and gets the
+                # same treatment — ERROR plus a traceback. The one-time boot sweeps
+                # are scheduled independently (above) and are NOT affected by a bad
+                # interval; say so explicitly so the log is not read as "nothing ran".
+                _logger.error(
+                    "event retention loop not started (the one-time boot sweeps "
+                    "above WERE scheduled independently): %s", exc, exc_info=True)
 
-        # ── #8098: the scheduled webhook retry sweep. The dream cycle is a
-        # WRITE-triggered delivery cadence, so a retry whose backoff elapses
-        # while its tenant is IDLE had no trigger at all. Armed as a BACKGROUND
-        # task (#2953 — never awaited before this startup half returns, or the
-        # machine accepts no traffic until a fleet-wide pass finishes) and in
-        # its OWN try, so a bad interval disables the sweep only: sharing the
-        # retention try above would let a config typo cancel event retention,
-        # the deleted-team purge and the OAuth GC with it.
-        try:
-            from tortoise import webhook_delivery as _webhook_delivery
+            # ── #8098: the scheduled webhook retry sweep. The dream cycle is a
+            # WRITE-triggered delivery cadence, so a retry whose backoff elapses
+            # while its tenant is IDLE had no trigger at all. Armed as a BACKGROUND
+            # task (#2953 — never awaited before this startup half returns, or the
+            # machine accepts no traffic until a fleet-wide pass finishes) and in
+            # its OWN try, so a bad interval disables the sweep only: sharing the
+            # retention try above would let a config typo cancel event retention,
+            # the deleted-team purge and the OAuth GC with it.
+            try:
+                from tortoise import webhook_delivery as _webhook_delivery
 
-            _webhook_interval = _webhook_delivery.sweep_interval_s()
-            # Logged at INFO because the ENABLE knob and the interval are the
-            # only way an operator can tell "sweeping, nothing due" from
-            # "never armed" — the sweep is otherwise invisible when idle.
-            _logger.info(
-                "webhook retry sweep armed: interval=%ss concurrency=%s "
-                "enabled=%s", _webhook_interval,
-                _webhook_delivery.sweep_concurrency(),
-                _webhook_delivery.sweep_enabled()
-                and _webhook_delivery.dispatch_enabled())
-            app.state._webhook_sweep_task = asyncio.get_event_loop().create_task(
-                _webhook_retry_sweep_loop(_webhook_interval))
-        except Exception as exc:
-            _logger.error(
-                "webhook retry sweep not started — a failed delivery whose "
-                "backoff elapses while its tenant is idle will NOT be retried "
-                "until that tenant's next dream cycle: %s", exc, exc_info=True)
+                _webhook_interval = _webhook_delivery.sweep_interval_s()
+                # Logged at INFO because the ENABLE knob and the interval are the
+                # only way an operator can tell "sweeping, nothing due" from
+                # "never armed" — the sweep is otherwise invisible when idle.
+                _logger.info(
+                    "webhook retry sweep armed: interval=%ss concurrency=%s "
+                    "enabled=%s", _webhook_interval,
+                    _webhook_delivery.sweep_concurrency(),
+                    _webhook_delivery.sweep_enabled()
+                    and _webhook_delivery.dispatch_enabled())
+                app.state._webhook_sweep_task = asyncio.get_event_loop().create_task(
+                    _webhook_retry_sweep_loop(_webhook_interval))
+            except Exception as exc:
+                _logger.error(
+                    "webhook retry sweep not started — a failed delivery whose "
+                    "backoff elapses while its tenant is idle will NOT be retried "
+                    "until that tenant's next dream cycle: %s", exc, exc_info=True)
 
-        # ── #13998: the scheduled capacity-notice pass (80 %/100 % of the fast
-        # search window). Its OWN try, for the reason stated above: a bad
-        # interval here must disable only these notices. Armed as a background
-        # task, never awaited before the bind (#2953).
-        try:
-            from tortoise import capacity_notice as _capacity_notice
+            # ── #13998: the scheduled capacity-notice pass (80 %/100 % of the fast
+            # search window). Its OWN try, for the reason stated above: a bad
+            # interval here must disable only these notices. Armed as a background
+            # task, never awaited before the bind (#2953).
+            try:
+                from tortoise import capacity_notice as _capacity_notice
 
-            _notice_interval = _capacity_notice.sweep_interval_s()
-            # INFO, not DEBUG: the knob and the cadence are the only way an
-            # operator can tell "sweeping, nothing due" from "never armed" —
-            # the pass is otherwise invisible when it has nothing to send.
-            _logger.info(
-                "capacity notice sweep armed: interval=%ss enabled=%s",
-                _notice_interval, _capacity_notice.notices_enabled())
-            app.state._capacity_notice_task = \
-                asyncio.get_event_loop().create_task(
-                    _capacity_notice_sweep_loop(_notice_interval))
-        except Exception as exc:
-            _logger.error(
-                "capacity notice sweep not started — no 80 %/100 % working-set "
-                "notice will be sent by this process: %s", exc, exc_info=True)
-
-        # ── #14342 (#14707 review P2): the intake drain's RESTART-RESUME sweep.
-        # The accept path kicks its own tenant's drain, but a queue stranded by a
-        # restart/deploy has no accept to kick it and `reclaim()` — which returns
-        # a dead drain's claimed item — never runs. This pass re-drains every
-        # tenant this process has SERVED, so the tenant's next ordinary capture
-        # (which need not be over capacity) resumes its queue. Its OWN try, for
-        # the same reason as the two sweeps above: a bad interval must disable
-        # only this pass.
-        try:
-            if _capture_intake_enabled():
-                _CAPTURE_INTAKE_ORG_COOLDOWN.clear()
-                _intake_interval = max(
-                    5.0, float(os.environ.get(
-                        "TORTOISE_CAPTURE_INTAKE_SWEEP_S", "") or
-                        _CAPTURE_INTAKE_SWEEP_S))
-                # INFO for the same reason as the notice sweep: the interval is
-                # the only way an operator can tell "sweeping, nothing due" from
-                # "never armed".
-                _logger.info("capture intake sweep armed: interval=%ss",
-                             _intake_interval)
-                app.state._capture_intake_sweep_task = \
+                _notice_interval = _capacity_notice.sweep_interval_s()
+                # INFO, not DEBUG: the knob and the cadence are the only way an
+                # operator can tell "sweeping, nothing due" from "never armed" —
+                # the pass is otherwise invisible when it has nothing to send.
+                _logger.info(
+                    "capacity notice sweep armed: interval=%ss enabled=%s",
+                    _notice_interval, _capacity_notice.notices_enabled())
+                app.state._capacity_notice_task = \
                     asyncio.get_event_loop().create_task(
-                        _capture_intake_sweep(_intake_interval))
-        except Exception as exc:
-            _logger.error(
-                "capture intake sweep not started — a queue stranded by a "
-                "restart resumes only when its tenant captures again: %s",
-                exc, exc_info=True)
+                        _capacity_notice_sweep_loop(_notice_interval))
+            except Exception as exc:
+                _logger.error(
+                    "capacity notice sweep not started — no 80 %/100 % working-set "
+                    "notice will be sent by this process: %s", exc, exc_info=True)
 
-        # ── #15903 (Wave 4A): decoupled memory consolidation periodic worker.
-        # Its OWN try so a bad config disables only this sweep.
-        try:
-            from tortoise.memory_consolidation import sweep_interval_s as _mc_interval_s
+            # ── #14342 (#14707 review P2): the intake drain's RESTART-RESUME sweep.
+            # The accept path kicks its own tenant's drain, but a queue stranded by a
+            # restart/deploy has no accept to kick it and `reclaim()` — which returns
+            # a dead drain's claimed item — never runs. This pass re-drains every
+            # tenant this process has SERVED, so the tenant's next ordinary capture
+            # (which need not be over capacity) resumes its queue. Its OWN try, for
+            # the same reason as the two sweeps above: a bad interval must disable
+            # only this pass.
+            try:
+                if _capture_intake_enabled():
+                    _CAPTURE_INTAKE_ORG_COOLDOWN.clear()
+                    _intake_interval = max(
+                        5.0, float(os.environ.get(
+                            "TORTOISE_CAPTURE_INTAKE_SWEEP_S", "") or
+                            _CAPTURE_INTAKE_SWEEP_S))
+                    # INFO for the same reason as the notice sweep: the interval is
+                    # the only way an operator can tell "sweeping, nothing due" from
+                    # "never armed".
+                    _logger.info("capture intake sweep armed: interval=%ss",
+                                 _intake_interval)
+                    app.state._capture_intake_sweep_task = \
+                        asyncio.get_event_loop().create_task(
+                            _capture_intake_sweep(_intake_interval))
+            except Exception as exc:
+                _logger.error(
+                    "capture intake sweep not started — a queue stranded by a "
+                    "restart resumes only when its tenant captures again: %s",
+                    exc, exc_info=True)
 
-            _mc_interval = _mc_interval_s()
-            _logger.info(
-                "memory consolidation sweep armed: window=%ss mode=observation",
-                _mc_interval)
-            app.state._memory_consolidation_sweep_task = \
-                asyncio.get_event_loop().create_task(
-                    _memory_consolidation_sweep_loop(_mc_interval))
-        except Exception as exc:
-            _logger.error(
-                "memory consolidation sweep not started — the Clarify queue "
-                "will never be populated and autonomous consolidation proposals "
-                "will not be written: %s", exc, exc_info=True)
+            # ── #15903 (Wave 4A): decoupled memory consolidation periodic worker.
+            # Its OWN try so a bad config disables only this sweep.
+            try:
+                from tortoise.memory_consolidation import sweep_interval_s as _mc_interval_s
 
-        # ── #17428: bound FalkorDB `telemetry{...}` Redis Streams. Its OWN try
-        # so a bad interval disables only this sweep.
-        try:
-            _telemetry_interval = _monitoring.telemetry_stream_sweep_interval_s()
-            _logger.info(
-                "telemetry stream sweep armed: interval=%ss maxlen=%s",
-                _telemetry_interval, _monitoring.telemetry_stream_maxlen())
-            app.state._telemetry_stream_sweep_task = \
-                asyncio.get_event_loop().create_task(
-                    _telemetry_stream_sweep_loop(_telemetry_interval))
-        except Exception as exc:
-            _logger.error(
-                "telemetry stream sweep not started — FalkorDB telemetry{...} "
-                "streams grow unbounded in this process: %s", exc, exc_info=True)
+                _mc_interval = _mc_interval_s()
+                _logger.info(
+                    "memory consolidation sweep armed: window=%ss mode=observation",
+                    _mc_interval)
+                app.state._memory_consolidation_sweep_task = \
+                    asyncio.get_event_loop().create_task(
+                        _memory_consolidation_sweep_loop(_mc_interval))
+            except Exception as exc:
+                _logger.error(
+                    "memory consolidation sweep not started — the Clarify queue "
+                    "will never be populated and autonomous consolidation proposals "
+                    "will not be written: %s", exc, exc_info=True)
 
-        # ── #16575: mount runtime-registered analytic-feed routers once per app.
-        from tortoise.connectors.analytic_base import mount_analytic_routers
-        mount_analytic_routers(app)
+            # ── #17428: bound FalkorDB `telemetry{...}` Redis Streams. Its OWN try
+            # so a bad interval disables only this sweep.
+            try:
+                _telemetry_interval = _monitoring.telemetry_stream_sweep_interval_s()
+                _logger.info(
+                    "telemetry stream sweep armed: interval=%ss maxlen=%s",
+                    _telemetry_interval, _monitoring.telemetry_stream_maxlen())
+                app.state._telemetry_stream_sweep_task = \
+                    asyncio.get_event_loop().create_task(
+                        _telemetry_stream_sweep_loop(_telemetry_interval))
+            except Exception as exc:
+                _logger.error(
+                    "telemetry stream sweep not started — FalkorDB telemetry{...} "
+                    "streams grow unbounded in this process: %s", exc, exc_info=True)
 
-        # ── #2850: the DB probe refresher — keeps /health's ``db`` field
-        # honest without the request path doing any I/O at all.
-        _arm_health_probe_refresher(app)
-        yield
+            # ── #16575: mount runtime-registered analytic-feed routers once per app.
+            from tortoise.connectors.analytic_base import mount_analytic_routers
+            mount_analytic_routers(app)
 
-        # ── shutdown: disarm the watchdog before the heartbeat task is
-        # cancelled (see _stop_liveness), then cancel the loop tasks.
-        # NOTE: the capture pool is deliberately NOT shut down here. See
-        # `_dispose_capture_executor` (module level, defined with the pool
-        # above) — a lifespan may legally run more
-        # than once in a process (this repo's own suite does), and shutting a
-        # process-global singleton down from a lifespan poisons every later
-        # `submit()` with "cannot schedule new futures after shutdown".
-        with suppress(Exception):
-            await _stop_liveness(app)
-        # #10893/#14280: drain THIS loop's remaining capture work AND detached
-        # telemetry writes inside ONE shared bounded deadline. They are NOT
-        # awaited by the request that scheduled them, so a still-pending one
-        # would be destroyed with the loop — losing the last ``last_used_at``
-        # bump (#1854) or a capture's terminal outcome (#14280). A wedged write
-        # must not hold shutdown open, and neither drain may become a shutdown
-        # FAILURE — hence the suppression, matching the step above.
-        _shutdown_deadline = time.monotonic() + _CAPTURE_SHUTDOWN_BUDGET_S
-        with suppress(Exception):
-            _loop = asyncio.get_running_loop()
-            await _drain_shutdown_work(_loop, deadline=_shutdown_deadline)
-        # #16529: drain the bounded async write-embedding queue before the
-        # process exits. The wait is off-loop (it blocks a worker thread, not
-        # the event loop) and spends the SAME bounded shutdown deadline rather
-        # than buying a second five seconds; a wedged backing must not hold
-        # shutdown open.
-        with suppress(Exception):
-            await _drain_write_embed_queue(_shutdown_deadline)
-        # ── #17428: shut down the lifespan's default executor last, after
-        # shutdown drain work, and leave the loop usable for re-entry.
-        _shutdown_default_executor()
+            # ── #2850: the DB probe refresher — keeps /health's ``db`` field
+            # honest without the request path doing any I/O at all.
+            _arm_health_probe_refresher(app)
+            yield
+
+            # ── shutdown: disarm the watchdog before the heartbeat task is
+            # cancelled (see _stop_liveness), then cancel the loop tasks.
+            # NOTE: the capture pool is deliberately NOT shut down here. See
+            # `_dispose_capture_executor` (module level, defined with the pool
+            # above) — a lifespan may legally run more
+            # than once in a process (this repo's own suite does), and shutting a
+            # process-global singleton down from a lifespan poisons every later
+            # `submit()` with "cannot schedule new futures after shutdown".
+            with suppress(Exception):
+                await _stop_liveness(app)
+            # #10893/#14280: drain THIS loop's remaining capture work AND detached
+            # telemetry writes inside ONE shared bounded deadline. They are NOT
+            # awaited by the request that scheduled them, so a still-pending one
+            # would be destroyed with the loop — losing the last ``last_used_at``
+            # bump (#1854) or a capture's terminal outcome (#14280). A wedged write
+            # must not hold shutdown open, and neither drain may become a shutdown
+            # FAILURE — hence the suppression, matching the step above.
+            _shutdown_deadline = time.monotonic() + _CAPTURE_SHUTDOWN_BUDGET_S
+            with suppress(Exception):
+                _loop = asyncio.get_running_loop()
+                await _drain_shutdown_work(_loop, deadline=_shutdown_deadline)
+            # #16529: drain the bounded async write-embedding queue before the
+            # process exits. The wait is off-loop (it blocks a worker thread, not
+            # the event loop) and spends the SAME bounded shutdown deadline rather
+            # than buying a second five seconds; a wedged backing must not hold
+            # shutdown open.
+            with suppress(Exception):
+                await _drain_write_embed_queue(_shutdown_deadline)
+            # ── #17428: shut down the lifespan's default executor last, after
+            # shutdown drain work, and leave the loop usable for re-entry.
+            _shutdown_default_executor()
+        finally:
+            _exit_capture_recovery_lifespan()
 
 app = FastAPI(title="Tortoise Hosted API", version=tortoise.__version__, lifespan=_lifespan)
 
