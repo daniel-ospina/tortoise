@@ -530,6 +530,11 @@ def normalize_o11_relations(
             src_ent, dst_ent = dst_ent, src_ent
             src_name, dst_name = dst_name, src_name
             flipped = True
+            # An inverse spelling has to land on the same canonical predicate as
+            # its forward form (`uses_inv` -> `uses` -> `access`), or it escapes
+            # the canonical orientation and qualifier arms entirely.
+            pred_key = re.sub(r"[^a-z]", "", pred.lower())
+            pred = _PREDICATE_ALIASES.get(pred_key, pred)
 
         sk = _entity_kind(src_ent)
         dk = _entity_kind(dst_ent)
@@ -899,6 +904,8 @@ def _o11_system_prompt(max_claims_per_chunk: int) -> str:
         "(hasPart, ownedBy, managedBy, authoredBy, assignedTo, addresses, "
         "dependsOn, realises, measuredBy, hasTarget, serves, decomposesInto, "
         "implements, access, produces, related). "
+        "A relation qualifier is required for 'access' (read, write or "
+        "read-write) and must be null for every other predicate. "
         'Schema: {"entities":[{"name":"","kind":"","aliases":[]}],'
         '"events":[{"name":"","kind":"decision"}],'
         '"points":[{"content":"","pointKind":"statement","quote":""}],'
@@ -1030,6 +1037,11 @@ def run_o11_extract(
         warnings.append(f"o11: dropped {forbidden_kinds_dropped} forbidden role-as-kind item(s)")
     if ungrounded_dropped:
         warnings.append(f"o11: dropped {ungrounded_dropped} ungrounded claim(s)")
+    if rstats.get("dropped_unqualified"):
+        warnings.append(
+            f"o11: dropped {rstats['dropped_unqualified']} relation(s) lacking a "
+            "required qualifier"
+        )
     if claims_truncated:
         warnings.append(
             f"o11: truncated {claims_truncated} claim(s) beyond "

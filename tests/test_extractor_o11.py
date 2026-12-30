@@ -242,6 +242,7 @@ def test_normalize_o11_relations_enforces_15674_and_prunes_bad_edges():
             {"src": "Alice", "predicate": "access", "dst": "Billing API"},
             {"src": "Alice", "predicate": "access", "dst": "Billing API", "qualifier": "admin"},
             {"src": "Alice", "predicate": "uses", "dst": "Billing API"},
+            {"src": "Alice", "predicate": "uses_inv", "dst": "Billing API"},
             {"src": "Alice", "predicate": "access", "dst": "Billing API", "qualifier": "write"},
             {"src": "Core Team", "predicate": "hasPart", "dst": "Alice", "qualifier": "full"},
         ],
@@ -249,6 +250,7 @@ def test_normalize_o11_relations_enforces_15674_and_prunes_bad_edges():
     )
     assert {(r["src"], r["predicate"], r["dst"], r.get("qualifier")) for r in qual_rels} == {
         ("Alice", "access", "Billing API", "read"),
+        ("Billing API", "access", "Alice", "read"),
         ("Alice", "access", "Billing API", "write"),
         ("Core Team", "hasPart", "Alice", None),
     }
