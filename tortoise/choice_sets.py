@@ -1402,7 +1402,10 @@ def _pair_refusal(sdk, proj, pair: tuple[str, str], charge: str,
     from .sdk import _mechanism_pair_conflicts, is_constraint_provenance_label
 
     a, b = pair
-    findings = _mechanism_pair_conflicts(proj, [(a, b)], charge)
+    # A Phase-1 mint token has no stored edges. Keep it in the
+    # in-memory kind checks, but never query the graph with a local ref.
+    stored = [key for key in pair if isinstance(key, str)]
+    findings = _mechanism_pair_conflicts(proj, [(a, b)], charge) if len(stored) == 2 else []
     for kind, other, shared, operator_id in findings:
         if kind == "operator" and operator_id in own_operator_ids:
             # This set's own operator: the same mechanism on the same pair is
@@ -1442,7 +1445,7 @@ def _pair_refusal(sdk, proj, pair: tuple[str, str], charge: str,
     # #2351 — a DERIVED claim may not be coupled to an ASSERTED one on a flowing
     # leg. Asked with the actual direction this writer uses (`<-` for coherence /
     # hasPart so asserted -> derived is permitted; `<->` for mutuallyExclusive).
-    classes = _claim_classes(proj, (a, b))
+    classes = _claim_classes(proj, stored)
     if _claim_class.direction_blocks_create(
             _word_direction("", charge), classes.get(a), classes.get(b)):
         return (
@@ -2159,7 +2162,7 @@ def _member_kind_refusal(bucket: str, word: str, source_node: NodeInfo | None,
         return None
     if source_node is None or source_node.kind != "product":
         return None
-    shown = ", ".join(sorted(i for i, m in members.items() if m.kind == "feature"))
+    shown = ", ".join(sorted(m.id for m in members.values() if m.kind == "feature"))
     return _refusal(
         REFUSAL_WORD_NOT_PERMITTED,
         f"the members {shown} are this product's own features, and such pairs "

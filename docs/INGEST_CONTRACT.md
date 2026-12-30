@@ -315,7 +315,7 @@ To correct a wrongly ingested operator, create the corrected claims and operator
 If an ingest request times out or disconnects mid-flight, **resubmit the exact same bundle unmodified**:
 
 - **Idempotent sections:** `points` (content hash + kind / key), `sources` (URL), `subject`/`object` entities (name), and connections between them deduplicate cleanly under the same content-derived `batch_id`.
-- **Append-only sections:** `entities` with `type: "event"` or `type: "document"` mint a new occurrence ID on every call. If you only need to confirm or finish the idempotent portion of a bundle after a timeout, check `created.entities` and `ids.entities` or retry only the point/connection items.
+- **Append-only items:** Unkeyed `entities` with `type: "event"` or `type: "document"` mint a new occurrence ID on every call. If you only need to confirm or finish the idempotent portion of a bundle after a timeout, check `created.entities` and `ids.entities` or retry only the point/connection items.
 - Do not modify a bundle before retrying after a timeout—changing items produces a different `batch_id`.
 
 ## 8. Error codes & retry actions

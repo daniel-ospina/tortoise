@@ -196,7 +196,8 @@ def test_choice_only_commit_identity_and_policy(request, monkeypatch, tmp_path, 
 
 
 @pytest.mark.parametrize("transport", ["sdk", "http"])
-@pytest.mark.parametrize("case", ["member_name", "member_key", "source_name", "physical_collision"])
+@pytest.mark.parametrize("case", ["member_name", "member_key", "source_name", "physical_collision",
+                                  "local_ref", "unambiguous"])
 def test_choice_endpoints_keep_validated_identity(request, monkeypatch, tmp_path, transport, case):
     from tortoise.exceptions import BundleValidationError
 
@@ -228,19 +229,34 @@ def test_choice_endpoints_keep_validated_identity(request, monkeypatch, tmp_path
             return _commit(door, bundle)
         return client.write_knowledge_batch(bundle)
 
-    if case == "physical_collision":
+    if case == "local_ref":
+        graph.query("CREATE (:Object {id:'oak', name:'Oak', status:'live'})")
+        client._create_operator("IMPL", "oak", ["g-real"])
+        bundle = {
+            "entities": [{"type": "object", "ref": "g-real", "name": "Maple", "status": "draft"}],
+            "choice_sets": [{"source": "Oak", "word": "mutuallyExclusive",
+                             "members": ["Gamma", "g-real"]}],
+        }
+    if case != "unambiguous":
         counts = "MATCH (n) OPTIONAL MATCH (n)-[r]->() RETURN count(DISTINCT n), count(r)"
         before = graph.ro_query(counts).result_set
-        if transport == "http":
-            assert "ambiguous" in str(commit().get("violations"))
-        else:
-            with pytest.raises(BundleValidationError, match="ambiguous"):
-                commit()
-        assert graph.ro_query(counts).result_set == before
+        reason = "priced" if case == "local_ref" else "ambiguous"
+        for _ in range(2):
+            if transport == "http":
+                result = commit()
+                assert reason in str(result.get("violations")), result
+                assert "batch_id" not in result
+            else:
+                with pytest.raises(BundleValidationError, match=reason):
+                    commit()
+            assert graph.ro_query(counts).result_set == before
         return
 
+    bundle["entities"].remove(shadow)
     result = commit()
     refs = result.get("refs") or result["ids"]["refs"]
+    retry = commit()
+    assert (retry.get("refs") or retry["ids"]["refs"]) == refs
     source = "g-real" if external_source else refs["d"]
     members = [refs["m"]] if external_source else ["g-real", refs["m"]]
     edges = graph.ro_query(

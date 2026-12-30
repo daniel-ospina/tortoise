@@ -12503,6 +12503,8 @@ class _BundleLandings:
         self.ambiguous = set()
         self.probed = set()
         self.owners = {}
+        self.choice_names = {}
+        self.choice_ids = set()
         self.external = {}
         self.events = {}
 
@@ -47620,6 +47622,15 @@ class TortoiseSDK:
                             stored = read_nodes(proj, [node_id]).get(node_id)
                     nodes[identity] = stored or NodeInfo(node_id, (label,), props)
                 node = nodes[identity]
+                if bundle.get("choice_sets") and label not in ("Source", "Document"):
+                    # Mirror the choice resolver's display fields, including
+                    # unreferenced items that can change the next delivery.
+                    if identity[0] == "id":
+                        landings.choice_ids.add(identity[1])
+                    for field in ("name", "content", "subject"):
+                        value = _item_prop_at_depth(item, field, depth)[1]
+                        if isinstance(value, str) and value.strip():
+                            landings.choice_names.setdefault(value.strip().lower(), set()).add(identity)
                 for address in aliases:
                     landings.claim(address, stored_owners.get(identity, identity))
                 if ref:
@@ -48160,8 +48171,25 @@ class TortoiseSDK:
         proj = self._get_proj()
         sets = choices.fold_journal(choices.read_journal(proj))
         additions = {}
-        planned = {frozenset(landings.node(t).id if landings.node(t) else t for t in pair): mechanism
+        def choice_key(token, node):
+            # Keep ordered-replay mint tokens distinct from all stored id
+            # strings, even when a local ref spells another node's id.
+            identity = landings.resolve(token)
+            if identity[0] != "id":
+                return identity
+            return node.id if node else identity[1]
+
+        planned = {frozenset(choice_key(t, landings.node(t)) for t in pair): mechanism
                    for pair, mechanism in planned.items()}
+
+        def shadowed(token, node):
+            # Exact ids outrank names. A new id or another name holder
+            # would redirect or invalidate an external name on replay.
+            value = token.strip()
+            if token in landings.local or value == node.id:
+                return False
+            owners = landings.choice_names.get(value.lower(), set())
+            return value in landings.choice_ids or bool(owners - {("id", node.id, node.labels[0])})
 
         def resolve(token):
             if token in ref_labels or token in landings.events:
@@ -48208,13 +48236,15 @@ class TortoiseSDK:
             if endpoint_ids & landings.ambiguous:
                 reject(i, "ambiguous physical address for source or member")
                 continue
-            # New entities can shadow display names before the choice writer runs.
-            # Only local refs need to wait for their allocated ids.
+            if any(shadowed(token, node) for token, node in endpoints):
+                reject(i, "ambiguous choice name after bundle writes")
+                continue
             if external_ids is not None:
                 external_ids.update((token, node.id) for token, node in endpoints
                                     if token not in landings.local)
-            by_id = {node.id: node for node in nodes}
-            if anchor.id in by_id:
+            anchor_id = choice_key(source, anchor)
+            by_id = {choice_key(token, node): node for token, node in endpoints[1:]}
+            if anchor_id in by_id:
                 reject(i, "a source cannot be its own member")
                 continue
             bucket = choices._bucket_of(anchor)
@@ -48228,12 +48258,12 @@ class TortoiseSDK:
             # additions in this bundle and members already in the journal.
             charge = choices.WORD_CHARGES[word]
             existing = choices._resolvable(
-                proj, choices._existing_sets_for(sets, anchor.id, word))
+                proj, choices._existing_sets_for(sets, anchor_id, word))
             if len(existing) > 1:
                 reject(i, choices._ambiguous_set(existing, "add"))
                 continue
             state = existing[0] if existing else None
-            combined = additions.setdefault((anchor.id, word), {})
+            combined = additions.setdefault((anchor_id, word), {})
             if state and not combined:
                 landings.probe(proj, set(state.live))
                 if landings.ambiguous.intersection(state.live):
@@ -48242,8 +48272,8 @@ class TortoiseSDK:
                 combined |= choices.read_nodes(proj, list(state.live))
             combined |= by_id
             own = set(state.inventory) if state else set()
-            pair_nodes = {anchor.id: anchor, **combined}
-            for pair in choices._pairs_to_add(proj, charge, anchor.id, combined, pair_nodes, own):
+            pair_nodes = {anchor_id: anchor, **combined}
+            for pair in choices._pairs_to_add(proj, charge, anchor_id, combined, pair_nodes, own):
                 pair_key = frozenset(pair)
                 prior = planned.get(pair_key)
                 if prior and _mechanisms_conflict(prior, charge):
