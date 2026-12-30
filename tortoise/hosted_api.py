@@ -1647,11 +1647,22 @@ class _CaptureAttempt:
 
     # ── status writes ────────────────────────────────────────────────────
     def submit_status(self, executor, fn, *args, **kwargs):
+        tracked = False
+
+        def write():
+            # submit() can raise after enqueueing. The submission lock
+            # keeps a picked-up write parked until we know who owns it.
+            with self.lock:
+                if not tracked:
+                    return None
+            return fn(*args, **kwargs)
+
         with self.lock:
             if self._closed:
                 raise RuntimeError("capture attempt is closed")
-            cfut = _submit_off_loop(executor, fn, *args, **kwargs)
+            cfut = _submit_off_loop(executor, write)
             self.status_futures.add(cfut)
+            tracked = True
         if self.slot is not None:
             self.slot.hold_until(cfut)
         _capture_track_future(self.loop, cfut)
@@ -1674,14 +1685,13 @@ class _CaptureAttempt:
             continuation()
 
     # ── producer tasks ───────────────────────────────────────────────────
-    def bind_task(self, task, *, role: str = "task") -> None:
+    def bind_task(self, task, *, role: str = "task", worker_future=None) -> None:
         with self.lock:
             if role == "extraction":
                 self._extraction_task = task
             self.producer_tasks.add(task)
         _capture_track_task(task)
-        task.add_done_callback(
-            lambda t, r=role: self._on_producer_done(t, r))
+        task.add_done_callback(lambda t: self._on_producer_done(t, role, worker_future))
 
     def mark_handed_off(self) -> None:
         with self.lock:
@@ -1694,7 +1704,7 @@ class _CaptureAttempt:
             self.producer_open = False
         self._maybe_schedule_finalizer()
 
-    def _on_producer_done(self, task, role: str) -> None:
+    def _on_producer_done(self, task, role: str, worker_future=None) -> None:
         cancelled = task.cancelled()
         exc: BaseException | None = None
         if not cancelled:
@@ -1704,6 +1714,12 @@ class _CaptureAttempt:
                 cancelled = True
             except BaseException as e:
                 exc = e
+        if cancelled and worker_future is not None:
+            # A watcher can be cancelled before its first coroutine step.
+            # Only cancellation of the concurrent future proves no worker ran.
+            if worker_future.cancel():
+                self.mark_cancelled_before_execution()
+            cancelled = False
         other = None
         with self.lock:
             self.producer_tasks.discard(task)
@@ -1745,9 +1761,9 @@ class _CaptureAttempt:
             # worker started proves no worker could have written partial
             # results. Only then is this safe to retry.
             never_ran = self._cancelled_before_execution or (
-                self.slot is not None and not self.slot.worker_bound())
-            self._missed_dispatch = (
-                need_cleanup and self.transport_refused() and never_ran)
+                self.slot is not None and not self.slot.worker_bound()
+            )
+            self._missed_dispatch = need_cleanup and self.transport_refused() and never_ran
             # Deferred workers own their start marker. Before pickup the
             # deferral must survive cancellation, and after pickup the worker
             # has already recorded the lane.
@@ -1803,7 +1819,8 @@ class _CaptureAttempt:
 
             record_hosted_fault(
                 surface="capture_dispatch",
-                raw="Capture stopped before extraction after transport refusal")
+                raw="Capture stopped before extraction after transport refusal",
+            )
         elif cancelled and not finalized:
             if handed_off:
                 _logger.warning(
@@ -5316,21 +5333,12 @@ async def _run_capture_bounded(slot, fn, /, *args, attempt=None, **kwargs):
         # the CancelledError arm below records it, or the boundary reads
         # `clear` for a session nothing ever extracted.
         if attempt is not None:
-            async def _watch_armed(fut=cfut, att=attempt):
+
+            async def _watch_armed():
                 try:
-                    return await asyncio.wrap_future(fut)
+                    return await asyncio.wrap_future(cfut)
                 except asyncio.CancelledError:
-                    # The WATCHER was cancelled (loop teardown), not the
-                    # future: its pool thread may still be extracting. Only a
-                    # concurrent future cancelled in the PENDING state proves
-                    # nothing ran — the same proof `Future.cancel()` gives in
-                    # the CancelledError arm below. Returning normally keeps
-                    # the watcher's own teardown from marking the attempt
-                    # cancelled and writing a retryable marker over a session
-                    # that did extract.
-                    if fut.cancelled() or fut.cancel():
-                        att.mark_cancelled_before_execution()
-                    return None
+                    raise
                 except BaseException:
                     # The interruption that escaped the handoff already owns
                     # the attempt's exception.
@@ -5338,7 +5346,8 @@ async def _run_capture_bounded(slot, fn, /, *args, attempt=None, **kwargs):
 
             attempt.bind_task(
                 asyncio.get_running_loop().create_task(_watch_armed()),
-                role="task")
+                worker_future=cfut,
+            )
         raise _interrupted
     try:
         return await asyncio.wrap_future(cfut)
@@ -33630,16 +33639,29 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
     # Arm before submitting it, but never mark an existing success on replay.
     # A cache-denial capture defers extraction before it starts, so it never
     # owns a worker whose late commit would need tracking.
-    extracting_rest = (request is not None and _capture_cache_denial is None
-                       and not store_only
-                       and (not session_existed or retry_failed_capture))
+    extracting_rest = (
+        request is not None
+        and _capture_cache_denial is None
+        and not store_only
+        and (not session_existed or retry_failed_capture)
+    )
     attempt = None
     if extracting_rest and state is not None:
         attempt = _CaptureAttempt(
-            asyncio.get_running_loop(), slot, proj, session_id, state,
-            transport_state=getattr(request, "state", None))
-        state.update(attempt=attempt, attempted=True, proj=proj,
-                     lane=_capture_lane(), deferred_start=first_extraction)
+            asyncio.get_running_loop(),
+            slot,
+            proj,
+            session_id,
+            state,
+            transport_state=getattr(request, "state", None),
+        )
+        state.update(
+            attempt=attempt,
+            attempted=True,
+            proj=proj,
+            lane=_capture_lane(),
+            deferred_start=first_extraction,
+        )
 
     write_ms: dict[str, float] = {}
 
@@ -33719,8 +33741,14 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
         write_turns = functools.partial(_write_attempted_session, write_turns)
     try:
         _capture_write = await _record_write(
-            "session", write_turns, proj, sdk, session_id,
-            windowed, now=now, harness=capture_harness,
+            "session",
+            write_turns,
+            proj,
+            sdk,
+            session_id,
+            windowed,
+            now=now,
+            harness=capture_harness,
             capture_lane=body.capture_lane,
             client_captured_at=body.client_captured_at,
             client_captured_at_source=body.client_captured_at_source,
@@ -33733,7 +33761,8 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
             prior_session=prior_session, graph_resident=graph_resident,
             record_attribution=record if session_existed else None,
             repair_outcome=repair_outcome,
-            embed_fn=_embed_turns)
+            embed_fn=_embed_turns,
+        )
     except _CaptureAttributionUnavailable as exc:
         raise HTTPException(
             status_code=503, detail="Could not read capture attribution. Retry shortly."
@@ -33953,7 +33982,8 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
             # it runs, so the #4014/#1727 byte-parity with `sdk.capture_session`
             # is untouched.
             event = await _record_write(
-                "event", sdk._create_event,
+                "event",
+                sdk._create_event,
                 f"session_{session_id}",
                 "sessionCaptured",
                 _server_id=_session_capture_event_id(session_id),
@@ -33986,8 +34016,13 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
             # 500x5,000 session and the scrub pushed that to ~7 s of CPU that
             # would otherwise block every other request on this loop.
             await _record_write(
-                "source", sdk._materialize_session_source,
-                session_id, event_id, now, body.conversation)
+                "source",
+                sdk._materialize_session_source,
+                session_id,
+                event_id,
+                now,
+                body.conversation,
+            )
             _session_source_linked = bool(event_id)
         except Exception:
             import logging
@@ -34204,8 +34239,13 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
                 # synchronous (model calls included), so it must never run on the
                 # event loop, and never on the shared default pool either.
                 extracted, meta = await _run_capture_bounded(
-                    slot, _capture_worker(sdk._extract_session_llm, "m2"),
-                    extraction, session_id, now, attempt=attempt)
+                    slot,
+                    _capture_worker(sdk._extract_session_llm, "m2"),
+                    extraction,
+                    session_id,
+                    now,
+                    attempt=attempt,
+                )
             except TimeoutError:
                 # A deadline-aborted attempt is ABANDONED, not a raise-shaped
                 # NULL (#16899 review P1): after the deferred ACK a NULL
@@ -34333,9 +34373,14 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
                     proj, session_id, _capture_phase_view, now,
                     attempt=attempt)
                 extracted, meta = await _run_capture_bounded(
-                    slot, _capture_worker(sdk._extract_session_v2, "v2"),
-                    extraction, session_id, now, master=tenant_master,
-                    attempt=attempt)
+                    slot,
+                    _capture_worker(sdk._extract_session_v2, "v2"),
+                    extraction,
+                    session_id,
+                    now,
+                    master=tenant_master,
+                    attempt=attempt,
+                )
             except TimeoutError:
                 # A deadline-aborted attempt is ABANDONED, not a raise-shaped
                 # NULL (#16899 review P1): after the deferred ACK a NULL

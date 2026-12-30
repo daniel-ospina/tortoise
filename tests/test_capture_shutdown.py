@@ -3197,11 +3197,19 @@ def test_deferred_cleanup_submit_failure_after_failed_terminal(
         before_inflight, ha._CAPTURE_IN_FLIGHT)
 
 
-@pytest.mark.parametrize("case", [
-    "success", "dispatch_failure", "worker_failure", "shutdown_after_refusal",
-    "queued_dispatch_failure",
-    "cancel_session", "cancel_event", "cancel_source",
-])
+@pytest.mark.parametrize(
+    "case",
+    [
+        "success",
+        "dispatch_failure",
+        "worker_failure",
+        "shutdown_after_refusal",
+        "queued_dispatch_failure",
+        "cancel_session",
+        "cancel_event",
+        "cancel_source",
+    ],
+)
 def test_slow_record_completion_and_repost(client, monkeypatch, case):
     """#17733: a lost response and a cancelled producer have different outcomes."""
     import httpx
@@ -3260,12 +3268,16 @@ def test_slow_record_completion_and_repost(client, monkeypatch, case):
 
     monkeypatch.setattr(TortoiseSDK, "_extract_session_v2", extract)
     monkeypatch.setattr(ha, "_capture_abandoned_marker", observe_marker)
-    monkeypatch.setattr(hosted_errors, "record_hosted_fault",
-                        lambda **kw: faults.append(kw["surface"]) or "ref-17733")
+    monkeypatch.setattr(
+        hosted_errors,
+        "record_hosted_fault",
+        lambda **kw: faults.append(kw["surface"]) or "ref-17733",
+    )
 
     async def run():
-        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=ha.app),
-                                     base_url="http://test") as ac:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=ha.app), base_url="http://test"
+        ) as ac:
             try:
                 if cancelled:
                     task = asyncio.create_task(ac.post("/v1/sessions", json=payload))
@@ -3301,7 +3313,7 @@ def test_slow_record_completion_and_repost(client, monkeypatch, case):
 
     retryable = cancelled or reject_dispatch or case == "shutdown_after_refusal"
     assert len(calls) == (0 if retryable else 1)
-    row, = _session_row(sid)
+    (row,) = _session_row(sid)
     assert row[1] is (False if retryable else True if case == "success" else None)
     assert row[3:] == [None, None]
     assert markers == ([True] if retryable else [])
@@ -3322,8 +3334,7 @@ def test_slow_record_completion_and_repost(client, monkeypatch, case):
 
 
 @pytest.mark.parametrize("mechanism", ["shutdown", "watchdog"])
-def test_queued_extraction_cancel_after_refusal_emits_fault(
-        client, monkeypatch, mechanism):
+def test_queued_extraction_cancel_after_refusal_emits_fault(client, monkeypatch, mechanism):
     """#17733 review: a queued extraction cancelled before execution still reports.
 
     The extraction future is accepted (so the slot is worker-bound) but never
@@ -3388,20 +3399,22 @@ def test_queued_extraction_cancel_after_refusal_emits_fault(
 
     monkeypatch.setattr(TortoiseSDK, "_extract_session_v2", extract)
     monkeypatch.setattr(target, name, parked)
-    monkeypatch.setattr(ha, "_capture_worker_deadline_s",
-                        lambda: deadline["s"])
+    monkeypatch.setattr(ha, "_capture_worker_deadline_s", lambda: deadline["s"])
     monkeypatch.setattr(ha, "_capture_abandoned_marker", observe_marker)
     monkeypatch.setattr(ha, "_submit_off_loop", observe_submit)
-    monkeypatch.setattr(hosted_errors, "record_hosted_fault",
-                        lambda **kw: faults.append(kw["surface"]) or "ref-17733")
+    monkeypatch.setattr(
+        hosted_errors,
+        "record_hosted_fault",
+        lambda **kw: faults.append(kw["surface"]) or "ref-17733",
+    )
 
     async def run():
-        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=ha.app),
-                                     base_url="http://test") as ac:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=ha.app), base_url="http://test"
+        ) as ac:
             try:
                 with monkeypatch.context() as m:
-                    m.setattr(ha._mcp_auth, "await_under_wait_bound",
-                              expire_at_write)
+                    m.setattr(ha._mcp_auth, "await_under_wait_bound", expire_at_write)
                     response = await ac.post("/v1/sessions", json=payload)
                 assert response.status_code == 504
                 assert response.json()["stage"] == "capture_write"
@@ -3434,7 +3447,7 @@ def test_queued_extraction_cancel_after_refusal_emits_fault(
     # at 200 ms would time out the successful retry's extraction.
     deadline["s"] = 0.0
     _drain_tails()
-    row, = _session_row(sid)
+    (row,) = _session_row(sid)
     assert row[1] is False, row
     assert row[2] == "v2", row
     assert row[3:] == [None, None]
@@ -3442,8 +3455,7 @@ def test_queued_extraction_cancel_after_refusal_emits_fault(
     assert faults == ["capture_dispatch"]
     assert markers == [True]
     until = time.monotonic() + 20.0
-    while time.monotonic() < until and (
-            _key_held(sid) or before != ha._CAPTURE_IN_FLIGHT):
+    while time.monotonic() < until and (_key_held(sid) or before != ha._CAPTURE_IN_FLIGHT):
         time.sleep(0.02)
     assert before == ha._CAPTURE_IN_FLIGHT
     assert not _key_held(sid)
@@ -3456,8 +3468,7 @@ def test_queued_extraction_cancel_after_refusal_emits_fault(
     assert _session_row(sid)[0][1] is True
 
 
-def test_failed_extraction_submission_cannot_execute_queued_work(
-        client, monkeypatch):
+def test_failed_extraction_submission_cannot_execute_queued_work(client, monkeypatch):
     """#17733 review P1: submit can raise AFTER CPython queued the work item.
 
     A real two-worker capture pool with its first worker occupied cannot start
@@ -3550,22 +3561,24 @@ def test_failed_extraction_submission_cannot_execute_queued_work(
     monkeypatch.setattr(TortoiseSDK, "_extract_session_v2", extract)
     monkeypatch.setattr(ha, "_capture_abandoned_marker", observe_marker)
     monkeypatch.setattr(ha, "_CaptureDispatchGuard", ObservedGuard)
-    monkeypatch.setattr(hosted_errors, "record_hosted_fault",
-                        lambda **kw: faults.append(kw["surface"]) or "ref-17733")
+    monkeypatch.setattr(
+        hosted_errors,
+        "record_hosted_fault",
+        lambda **kw: faults.append(kw["surface"]) or "ref-17733",
+    )
 
     async def run():
-        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=ha.app),
-                                     base_url="http://test") as ac:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=ha.app), base_url="http://test"
+        ) as ac:
             try:
                 with monkeypatch.context() as m:
-                    m.setattr(ha._mcp_auth, "await_under_wait_bound",
-                              expire_at_write)
+                    m.setattr(ha._mcp_auth, "await_under_wait_bound", expire_at_write)
                     response = await ac.post("/v1/sessions", json=payload)
                 assert response.status_code == 504
                 assert response.json()["stage"] == "capture_write"
                 assert _key_held(sid)
-                _assert_inflight_conflict(await ac.post(
-                    "/v1/sessions", json=payload))
+                _assert_inflight_conflict(await ac.post("/v1/sessions", json=payload))
                 assert not markers
             finally:
                 release.set()
@@ -3594,17 +3607,15 @@ def test_failed_extraction_submission_cannot_execute_queued_work(
     assert [o for o in outcomes if o[0] == picked_guard["id"]] == [
         (picked_guard["id"], "returned", None),
     ], f"a refused wrapper must return None without raising: {outcomes}"
-    assert len(calls) == 0, (
-        "a failed submission ran queued extraction work untracked")
-    row, = _session_row(sid)
+    assert len(calls) == 0, "a failed submission ran queued extraction work untracked"
+    (row,) = _session_row(sid)
     assert row[1] is False, row
     assert row[2] == "v2", row
     assert row[3:] == [None, None]
     assert markers == [True]
     assert faults == ["capture_dispatch"]
     until = time.monotonic() + 20.0
-    while time.monotonic() < until and (
-            _key_held(sid) or before != ha._CAPTURE_IN_FLIGHT):
+    while time.monotonic() < until and (_key_held(sid) or before != ha._CAPTURE_IN_FLIGHT):
         time.sleep(0.02)
     assert before == ha._CAPTURE_IN_FLIGHT
     assert not _key_held(sid)
@@ -3617,8 +3628,7 @@ def test_failed_extraction_submission_cannot_execute_queued_work(
     assert _session_row(sid)[0][1] is True
 
 
-def test_worker_first_submission_failure_cannot_run_extraction(
-        client, monkeypatch):
+def test_worker_first_submission_failure_cannot_run_extraction(client, monkeypatch):
     """#17733 review P1: a worker picked up the wrapper before submit raised.
 
     The gate holds the callable until submission returns, so the failed submit
@@ -3718,22 +3728,24 @@ def test_worker_first_submission_failure_cannot_run_extraction(
     monkeypatch.setattr(ha, "_CaptureDispatchGuard", ObservedGuard)
     monkeypatch.setattr(ha, "_submit_off_loop", fail_after_pickup)
     monkeypatch.setattr(ha, "_capture_abandoned_marker", observe_marker)
-    monkeypatch.setattr(hosted_errors, "record_hosted_fault",
-                        lambda **kw: faults.append(kw["surface"]) or "ref-17733")
+    monkeypatch.setattr(
+        hosted_errors,
+        "record_hosted_fault",
+        lambda **kw: faults.append(kw["surface"]) or "ref-17733",
+    )
 
     async def run():
-        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=ha.app),
-                                     base_url="http://test") as ac:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=ha.app), base_url="http://test"
+        ) as ac:
             try:
                 with monkeypatch.context() as m:
-                    m.setattr(ha._mcp_auth, "await_under_wait_bound",
-                              expire_at_write)
+                    m.setattr(ha._mcp_auth, "await_under_wait_bound", expire_at_write)
                     response = await ac.post("/v1/sessions", json=payload)
                 assert response.status_code == 504
                 assert response.json()["stage"] == "capture_write"
                 assert _key_held(sid)
-                _assert_inflight_conflict(await ac.post(
-                    "/v1/sessions", json=payload))
+                _assert_inflight_conflict(await ac.post("/v1/sessions", json=payload))
                 assert not markers
             finally:
                 release.set()
@@ -3754,24 +3766,24 @@ def test_worker_first_submission_failure_cannot_run_extraction(
     assert failed.get("guard") is not None, "extraction submit never reached the pool"
     failed_id = failed["guard"]
     assert failed["pickup_before_failure"] is True, (
-        "the worker had not picked the wrapper up before submit failed")
+        "the worker had not picked the wrapper up before submit failed"
+    )
     assert [e for e, g in order if g == failed_id] == [
-        "pickup", "submit_failure",
+        "pickup",
+        "submit_failure",
     ], f"pickup did not precede the synthetic submit failure: {order}"
     assert [o for o in outcomes if o[0] == failed_id] == [
         (failed_id, "returned", None),
     ], f"a refused wrapper must return None without raising: {outcomes}"
-    assert len(calls) == 0, (
-        "a worker that won before submit failure ran extraction")
-    row, = _session_row(sid)
+    assert len(calls) == 0, "a worker that won before submit failure ran extraction"
+    (row,) = _session_row(sid)
     assert row[1] is False, row
     assert row[2] == "v2", row
     assert row[3:] == [None, None]
     assert markers == [True]
     assert faults == ["capture_dispatch"]
     until = time.monotonic() + 20.0
-    while time.monotonic() < until and (
-            _key_held(sid) or before != ha._CAPTURE_IN_FLIGHT):
+    while time.monotonic() < until and (_key_held(sid) or before != ha._CAPTURE_IN_FLIGHT):
         time.sleep(0.02)
     assert before == ha._CAPTURE_IN_FLIGHT
     assert not _key_held(sid)
@@ -3797,8 +3809,7 @@ def test_worker_first_submission_failure_cannot_run_extraction(
         ("release_after_return", True),
     ],
 )
-def test_interrupted_submission_handoff_releases_the_worker(
-        monkeypatch, hazard, armed):
+def test_interrupted_submission_handoff_releases_the_worker(monkeypatch, hazard, armed):
     """#17748 review P1: a signal-handler interruption in the submission
     handoff must not strand the queued worker.
 
@@ -3888,7 +3899,8 @@ def test_interrupted_submission_handoff_releases_the_worker(
         # wrapper returned, so this settles the release before `calls` is read.
         sentinel = pool.submit(lambda: "sentinel")
         assert sentinel.result(timeout=10) == "sentinel", (
-            "the capture pool worker stayed parked on the dispatch gate")
+            "the capture pool worker stayed parked on the dispatch gate"
+        )
         assert calls == ([1] if armed else []), calls
     finally:
         occupier_gate.set()
@@ -3907,8 +3919,7 @@ def test_interrupted_submission_handoff_releases_the_worker(
             occupier.result(timeout=5)
 
 
-def test_interrupted_handoff_keeps_an_armed_worker_out_of_never_ran(
-        monkeypatch):
+def test_interrupted_handoff_keeps_an_armed_worker_out_of_never_ran(monkeypatch):
     """#17748 review P2: an interruption AFTER the gate was armed must not let
     the completion boundary read `never_ran` on a worker that still extracts.
 
@@ -3966,9 +3977,9 @@ def test_interrupted_handoff_keeps_an_armed_worker_out_of_never_ran(
         assert fired["v"], "the interruption never fired"
         assert slot.worker_bound() is True, (
             "an armed worker left the slot unbound: the completion boundary "
-            "reads `never_ran` and marks the session retryable")
-        assert calls == [], (
-            "the worker ran before the occupier released the pool")
+            "reads `never_ran` and marks the session retryable"
+        )
+        assert calls == [], "the worker ran before the occupier released the pool"
     finally:
         occupier_gate.set()
         for guard in guards:
@@ -4025,8 +4036,8 @@ def _interrupted_handoff_probe(monkeypatch):
             self.release = release
 
     monkeypatch.setattr(
-        ha, "_submit_off_loop",
-        lambda executor, fn, *a, **kw: original_submit(pool, fn, *a, **kw))
+        ha, "_submit_off_loop", lambda executor, fn, *a, **kw: original_submit(pool, fn, *a, **kw)
+    )
     monkeypatch.setattr(ha, "_CaptureDispatchGuard", GuardProbe)
 
     def cleanup(*, cancel_futures=False):
@@ -4047,8 +4058,7 @@ def test_interrupted_handoff_arms_the_worker_deadline(monkeypatch):
     """#17748 review P2: the interrupted handoff must still arm the
     worker-deadline watchdog — a hung extraction otherwise pins a capture slot
     for the life of the process (#16804/#16893)."""
-    Interrupt, _pool, fired, cleanup, _gate = _interrupted_handoff_probe(
-        monkeypatch)
+    Interrupt, _pool, fired, cleanup, _gate = _interrupted_handoff_probe(monkeypatch)
     blocker = threading.Event()
     monkeypatch.setattr(ha, "_capture_worker_deadline_s", lambda: 0.2)
 
@@ -4064,8 +4074,7 @@ def test_interrupted_handoff_arms_the_worker_deadline(monkeypatch):
         with pytest.raises(Interrupt):
             await ha._run_capture_bounded(slot, hang)
         assert fired["v"], "the interruption never fired"
-        assert slot.worker_bound() is True, (
-            "an armed worker left the slot unbound")
+        assert slot.worker_bound() is True, "an armed worker left the slot unbound"
         # let the deadline elapse on the OWNING loop (the interruption closed
         # the coroutine, not the loop, so the watchdog handle is still live)
         until = time.monotonic() + 5.0
@@ -4074,7 +4083,8 @@ def test_interrupted_handoff_arms_the_worker_deadline(monkeypatch):
         # Asserted BEFORE teardown: releasing the parked worker would return
         # the capacity by itself and hide an unarmed watchdog.
         assert baseline == ha._CAPTURE_IN_FLIGHT, (
-            "a hung extraction after an interrupted handoff pinned the slot")
+            "a hung extraction after an interrupted handoff pinned the slot"
+        )
 
     try:
         asyncio.run(main())
@@ -4083,14 +4093,12 @@ def test_interrupted_handoff_arms_the_worker_deadline(monkeypatch):
         cleanup()
 
 
-def test_interrupted_handoff_keeps_the_armed_future_in_the_boundary(
-        monkeypatch):
+def test_interrupted_handoff_keeps_the_armed_future_in_the_boundary(monkeypatch):
     """#17748 review P2: an interruption that escapes the handoff must still
     bind the armed future to the attempt — a queued future cancelled before its
     worker starts otherwise settles the attempt as `clear` instead of
     cancelled, leaving `capture_ok` NULL for a session nothing extracted."""
-    Interrupt, pool, fired, cleanup, _gate = _interrupted_handoff_probe(
-        monkeypatch)
+    Interrupt, pool, fired, cleanup, _gate = _interrupted_handoff_probe(monkeypatch)
 
     slot = ha._CaptureSlot()
     with ha._CAPTURE_IN_FLIGHT_LOCK:
@@ -4100,19 +4108,21 @@ def test_interrupted_handoff_keeps_the_armed_future_in_the_boundary(
     async def main():
         loop = asyncio.get_running_loop()
         attempt = ha._CaptureAttempt(
-            loop, slot, None, "s-17748-interrupted-attempt", {},
-            transport_state=types.SimpleNamespace(
-                **{ha._WAIT_BOUND_REFUSED_STATE: True}))
+            loop,
+            slot,
+            None,
+            "s-17748-interrupted-attempt",
+            {},
+            transport_state=types.SimpleNamespace(**{ha._WAIT_BOUND_REFUSED_STATE: True}),
+        )
         with pytest.raises(Interrupt):
-            await ha._run_capture_bounded(
-                slot, lambda: None, attempt=attempt)
+            await ha._run_capture_bounded(slot, lambda: None, attempt=attempt)
         assert fired["v"], "the interruption never fired"
         assert attempt._cancelled_before_execution is False
         # the wrapper is still queued behind the occupier: cancel it pre-start
         pool.shutdown(wait=False, cancel_futures=True)
         until = time.monotonic() + 5.0
-        while (time.monotonic() < until
-               and not attempt._cancelled_before_execution):
+        while time.monotonic() < until and not attempt._cancelled_before_execution:
             await asyncio.sleep(0.02)
         return attempt
 
@@ -4122,9 +4132,9 @@ def test_interrupted_handoff_keeps_the_armed_future_in_the_boundary(
         cleanup()
 
     assert attempt._cancelled_before_execution is True, (
-        "a future cancelled before its worker started was not recorded")
-    assert attempt.cancelled is False, (
-        "watcher teardown must not mark the attempt itself cancelled")
+        "a future cancelled before its worker started was not recorded"
+    )
+    assert attempt.cancelled is False, "watcher teardown must not mark the attempt itself cancelled"
 
     until = time.monotonic() + 5.0
     while time.monotonic() < until and baseline != ha._CAPTURE_IN_FLIGHT:
@@ -4132,8 +4142,10 @@ def test_interrupted_handoff_keeps_the_armed_future_in_the_boundary(
     assert baseline == ha._CAPTURE_IN_FLIGHT, "capacity was not returned"
 
 
+@pytest.mark.parametrize("before_first_step", [False, True])
 def test_interrupted_handoff_does_not_read_a_running_worker_as_cancelled(
-        monkeypatch):
+    monkeypatch, before_first_step
+):
     """#17748 review P2: cancelling the watcher must never mark a RUNNING
     extraction as cancelled-before-execution.
 
@@ -4144,8 +4156,7 @@ def test_interrupted_handoff_does_not_read_a_running_worker_as_cancelled(
     over a session whose worker is extracting right now. The normal arm below
     the handoff uses the same proof.
     """
-    Interrupt, _pool, fired, cleanup, occupier_gate = (
-        _interrupted_handoff_probe(monkeypatch))
+    Interrupt, _pool, fired, cleanup, occupier_gate = _interrupted_handoff_probe(monkeypatch)
     running, release_worker = threading.Event(), threading.Event()
 
     def extract():
@@ -4160,21 +4171,26 @@ def test_interrupted_handoff_does_not_read_a_running_worker_as_cancelled(
     async def main():
         loop = asyncio.get_running_loop()
         attempt = ha._CaptureAttempt(
-            loop, slot, None, "s-17748-running-attempt", {},
-            transport_state=types.SimpleNamespace(
-                **{ha._WAIT_BOUND_REFUSED_STATE: True}))
+            loop,
+            slot,
+            None,
+            "s-17748-running-attempt",
+            {},
+            transport_state=types.SimpleNamespace(**{ha._WAIT_BOUND_REFUSED_STATE: True}),
+        )
         with pytest.raises(Interrupt):
-            await ha._run_capture_bounded(
-                slot, extract, attempt=attempt)
+            await ha._run_capture_bounded(slot, extract, attempt=attempt)
         assert fired["v"], "the interruption never fired"
         # let the armed worker actually START, then cancel the watcher the way
         # loop teardown does
         occupier_gate.set()
-        until = time.monotonic() + 5.0
-        while time.monotonic() < until and not running.is_set():
-            await asyncio.sleep(0.02)
-        assert running.is_set(), "the armed worker never started"
-        watcher, = [t for t in attempt.producer_tasks]
+        if before_first_step:
+            # Block only the loop so the worker starts without stepping the watcher.
+            assert running.wait(5), "the armed worker never started"
+        else:
+            await asyncio.sleep(0)
+            await _wait_event(running)
+        (watcher,) = [t for t in attempt.producer_tasks]
         watcher.cancel()
         with contextlib.suppress(asyncio.CancelledError):
             await watcher
@@ -4187,9 +4203,9 @@ def test_interrupted_handoff_does_not_read_a_running_worker_as_cancelled(
         cleanup()
 
     assert attempt._cancelled_before_execution is False, (
-        "a running extraction was recorded as cancelled before execution")
-    assert attempt.cancelled is False, (
-        "cancelling the watcher marked the attempt cancelled")
+        "a running extraction was recorded as cancelled before execution"
+    )
+    assert attempt.cancelled is False, "cancelling the watcher marked the attempt cancelled"
 
     until = time.monotonic() + 5.0
     while time.monotonic() < until and baseline != ha._CAPTURE_IN_FLIGHT:
@@ -4246,11 +4262,11 @@ def test_interrupted_record_write_closes_the_attempt(client, monkeypatch, leg):
     monkeypatch.setattr(ha, "_CaptureAttempt", ObservedAttempt)
 
     async def run():
-        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=ha.app),
-                                     base_url="http://test") as ac:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=ha.app), base_url="http://test"
+        ) as ac:
             with monkeypatch.context() as m:
-                m.setattr(ha._mcp_auth, "await_under_wait_bound",
-                          expire_at_write)
+                m.setattr(ha._mcp_auth, "await_under_wait_bound", expire_at_write)
                 response = await ac.post("/v1/sessions", json=payload)
             assert response.status_code == 504
             assert response.json()["stage"] == "capture_write"
@@ -4267,12 +4283,78 @@ def test_interrupted_record_write_closes_the_attempt(client, monkeypatch, leg):
     assert attempts, "the record phase never registered an attempt"
     attempt = attempts[-1]
     assert isinstance(attempt.exception, Interrupt), (
-        f"the {leg} write was not interrupted: {attempt.exception!r}")
-    assert attempt.producer_open is False, (
-        f"an interrupted {leg} write left the producer open")
+        f"the {leg} write was not interrupted: {attempt.exception!r}"
+    )
+    assert attempt.producer_open is False, f"an interrupted {leg} write left the producer open"
     assert attempt.done() is True, "the interrupted attempt never settled"
     until = time.monotonic() + 20.0
     while time.monotonic() < until and before != ha._CAPTURE_IN_FLIGHT:
         time.sleep(0.02)
     assert before == ha._CAPTURE_IN_FLIGHT
     assert not _key_held(sid)
+
+
+def test_refused_record_submission_cannot_write_after_abandonment(client, monkeypatch):
+    import concurrent.futures
+
+    import httpx
+
+    sid = "s-17748-record-submit-refused"
+    occupied = threading.Event()
+    after_response = asyncio.Event()
+    rejected = threading.Event()
+    marker_ran = threading.Event()
+    check_limits = ha._check_capture_limits_off_loop
+    before_submit = threading.Event()
+    marker = ha._capture_abandoned_marker
+    wait = ha._mcp_auth.await_under_wait_bound
+
+    def observe_marker(*args, **kwargs):
+        try:
+            return marker(*args, **kwargs)
+        finally:
+            marker_ran.set()
+
+    def refuse_thread_start():
+        rejected.set()
+        raise RuntimeError("synthetic thread start failure after enqueue")
+
+    async def pause_before_submit(*args, **kwargs):
+        before_submit.set()
+        await after_response.wait()
+        return await check_limits(*args, **kwargs)
+
+    async def expire(task, timeout, **kwargs):
+        await _wait_event(before_submit)
+        return await wait(task, 0, **kwargs)
+
+    async def run():
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=ha.app), base_url="http://test"
+        ) as ac:
+            response = await ac.post(
+                "/v1/sessions", json={"session_id": sid, "conversation": _CONV * 4}
+            )
+            assert response.status_code == 504
+            assert _key_held(sid)
+            after_response.set()
+            await _wait_event(marker_ran)
+            async with asyncio.timeout(10):
+                while _key_held(sid):
+                    await asyncio.sleep(0.02)
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+        pool.submit(occupied.wait, 30)
+        try:
+            with monkeypatch.context() as m:
+                _force_ack(m)
+                m.setattr(pool, "_adjust_thread_count", refuse_thread_start)
+                m.setattr(ha, "_CAPTURE_WRITE_EXECUTOR", pool)
+                m.setattr(ha, "_capture_abandoned_marker", observe_marker)
+                m.setattr(ha._mcp_auth, "await_under_wait_bound", expire)
+                m.setattr(ha, "_check_capture_limits_off_loop", pause_before_submit)
+                asyncio.run(run())
+        finally:
+            occupied.set()
+    assert rejected.is_set()
+    assert not _session_row(sid)
