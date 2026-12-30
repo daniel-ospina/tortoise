@@ -2949,8 +2949,11 @@ def test_deferred_cleanup_after_private_loop_closed_and_submit_failure(
     def _submit(executor, fn, /, *args, **kwargs):
         if executor is ha._CAPTURE_EXECUTOR and controlled:
             return controlled.pop(0)
-        if executor is ha._CAPTURE_MARKER_EXECUTOR and fail_marker["v"]:
-            raise RuntimeError("marker pool shut down (simulated)")
+        if fail_marker["v"] and executor in (
+            ha._CAPTURE_MARKER_EXECUTOR,
+            ha._CAPTURE_WRITE_EXECUTOR,
+        ):
+            raise RuntimeError("both cleanup pools shut down (simulated)")
         return real_submit(executor, fn, *args, **kwargs)
 
     monkeypatch.setattr(ha, "_submit_off_loop", _submit)
@@ -4380,17 +4383,30 @@ def test_refused_record_submission_cannot_write_after_abandonment(client, monkey
     assert not _session_row(sid)
 
 
-def test_rejected_abandonment_cannot_overwrite_successful_retry(client, monkeypatch):
+@pytest.mark.parametrize("case", ["seeded", "fresh", "all_pools"])
+def test_rejected_abandonment_cannot_overwrite_successful_retry(client, monkeypatch, case):
     import concurrent.futures
 
     import httpx
 
-    sid = "s-17748-rejected-abandonment"
+    from tortoise.sdk import TortoiseSDK
+
+    sid = f"s-17748-rejected-abandonment-{case}"
     payload = {"session_id": sid, "conversation": _CONV * 4}
-    assert client.post("/v1/sessions", json=payload).status_code == 200
-    _drain_tails()
-    _await_phase_gone(sid)
-    _seed_failed_v2_session(sid)
+    if case == "seeded":
+        assert client.post("/v1/sessions", json=payload).status_code == 200
+        _drain_tails()
+        _await_phase_gone(sid)
+        _seed_failed_v2_session(sid)
+
+    extraction_calls = []
+    extract = TortoiseSDK._extract_session_v2
+
+    def count_extraction(*args, **kwargs):
+        extraction_calls.append(True)
+        return extract(*args, **kwargs)
+
+    monkeypatch.setattr(TortoiseSDK, "_extract_session_v2", count_extraction)
 
     entered, release_write, release_pools = (threading.Event() for _ in range(3))
     rejected = []
@@ -4426,9 +4442,11 @@ def test_rejected_abandonment_cannot_overwrite_successful_retry(client, monkeypa
     with (
         concurrent.futures.ThreadPoolExecutor(max_workers=2) as extraction_pool,
         concurrent.futures.ThreadPoolExecutor(max_workers=2) as marker_pool,
+        concurrent.futures.ThreadPoolExecutor(max_workers=2) as recovery_pool,
     ):
         extraction_pool.submit(release_pools.wait, 60)
         marker_pool.submit(release_pools.wait, 60)
+        recovery_pool.submit(release_pools.wait, 60)
         try:
             with monkeypatch.context() as m:
                 _force_ack(m)
@@ -4437,10 +4455,24 @@ def test_rejected_abandonment_cannot_overwrite_successful_retry(client, monkeypa
                 m.setattr(ha, "_CAPTURE_EXECUTOR", extraction_pool)
                 m.setattr(ha, "_CAPTURE_MARKER_EXECUTOR", marker_pool)
                 m.setattr(extraction_pool, "_adjust_thread_count", lambda: reject_start("extract"))
-                m.setattr(marker_pool, "_adjust_thread_count", lambda: reject_start("marker"))
+
+                def reject_marker():
+                    # The original record has landed. Reject only the recovery write.
+                    if case == "all_pools":
+                        m.setattr(ha, "_CAPTURE_WRITE_EXECUTOR", recovery_pool)
+                    reject_start("marker")
+
+                m.setattr(marker_pool, "_adjust_thread_count", reject_marker)
+                m.setattr(recovery_pool, "_adjust_thread_count", lambda: reject_start("write"))
                 asyncio.run(refuse())
 
-            assert rejected == ["extract", "marker"]
+            if case == "all_pools":
+                assert rejected == ["extract", "marker", "write"]
+                assert _session_row(sid)[0][1] is None
+            else:
+                assert rejected == ["extract", "marker"]
+                assert _session_row(sid)[0][1] is False
+            assert not extraction_calls
             retry = client.post("/v1/sessions", json=payload)
             assert retry.status_code == 200, retry.text[:300]
             assert retry.json()["extraction_mode"] != "replayed"
@@ -4452,3 +4484,62 @@ def test_rejected_abandonment_cannot_overwrite_successful_retry(client, monkeypa
             release_pools.set()
 
     assert _session_row(sid)[0][1] is True
+    replay = client.post("/v1/sessions", json=payload)
+    assert replay.status_code == 200
+    assert replay.json()["extraction_mode"] == "replayed"
+    _drain_tails()
+    assert len(extraction_calls) == 1
+
+
+def test_cancelled_write_during_shutdown_retains_retry_until_last_lifespan(monkeypatch):
+    import concurrent.futures
+    from collections import OrderedDict
+
+    key = "shutdown-recovery"
+    hints = OrderedDict()
+    monkeypatch.setattr(ha, "_CAPTURE_UNPERSISTED_ABANDONS", hints)
+    monkeypatch.setattr(ha, "_CAPTURE_LIFESPANS", 0)
+    release = threading.Event()
+    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+        pool.submit(release.wait, 15)
+        monkeypatch.setattr(ha, "_CAPTURE_WRITE_EXECUTOR", pool)
+        submit = ha._submit_off_loop
+        reentered = []
+
+        def reject_marker(executor, fn, *args, **kwargs):
+            if executor is ha._CAPTURE_MARKER_EXECUTOR:
+                raise RuntimeError("marker pool unavailable")
+            if executor is pool and pool._shutdown:
+                reentered.append(True)
+                raise RuntimeError("would deadlock re-entering the shutdown lock")
+            return submit(executor, fn, *args, **kwargs)
+
+        monkeypatch.setattr(ha, "_submit_off_loop", reject_marker)
+
+        async def run():
+            async with ha._capture_recovery_lifespan():
+                async with ha._capture_recovery_lifespan():
+                    slot = ha._reserve_capture_slot(key)
+                    attempt = ha._CaptureAttempt(
+                        asyncio.get_running_loop(),
+                        slot,
+                        None,
+                        key,
+                        {"attempted": True, "lane": "v2"},
+                    )
+                    try:
+                        attempt.submit_status(pool, lambda: None)
+                        attempt.mark_cancelled()
+                        attempt.finish_inline()
+                        pool.shutdown(wait=False, cancel_futures=True)
+                        assert attempt.done()
+                    finally:
+                        slot.release()
+                assert hints.get(key) == "v2"
+            assert not hints
+
+        try:
+            asyncio.run(run())
+        finally:
+            release.set()
+        assert not reentered

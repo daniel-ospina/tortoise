@@ -679,6 +679,27 @@ _CAPTURE_IN_FLIGHT_LOCK = threading.Lock()
 # is genuinely finished. Bounded by _CAPTURE_IN_FLIGHT (one key per in-flight
 # capture).
 _CAPTURE_SESSIONS: dict[str, int] = {}
+# Last resort when neither pool accepted the abandonment marker. Use the
+# same tenant/graph/session key and lock as admission.
+_CAPTURE_UNPERSISTED_ABANDONS: OrderedDict[str, str] = OrderedDict()
+_CAPTURE_LIFESPANS = 0
+
+
+@contextlib.asynccontextmanager
+async def _capture_recovery_lifespan():
+    # Admission and retry hints are shared by all loops in this process.
+    global _CAPTURE_LIFESPANS
+    with _CAPTURE_IN_FLIGHT_LOCK:
+        _CAPTURE_LIFESPANS += 1
+    try:
+        yield
+    finally:
+        with _CAPTURE_IN_FLIGHT_LOCK:
+            _CAPTURE_LIFESPANS -= 1
+            if not _CAPTURE_LIFESPANS:
+                _CAPTURE_UNPERSISTED_ABANDONS.clear()
+
+
 # The MESSAGE of the in-flight refusal, kept byte-identical to the pre-#14700
 # detail string (`#14700`: the body is now typed —
 # `_capture_session_in_flight_body` — and this constant is its `message` field,
@@ -1860,7 +1881,7 @@ class _CaptureAttempt:
             _logger.exception(
                 "capture cleanup submit failed (session %s)",
                 self.session_id)
-            self._handle_finalizer_submit_failure()
+            self._handle_finalizer_submit_failure(kind, lane)
 
     def _submit_finalizer_in_context(self, kind: str, lane: str) -> None:
         def _finalize():
@@ -1868,10 +1889,6 @@ class _CaptureAttempt:
             # the attempt under the lock at execution and never marker a
             # success.
             with self.lock:
-                # An executor can queue the finalizer before submit raises.
-                # Only the attempt that obtained its future owns this write.
-                if self._finalizer_future is None:
-                    return None
                 finalized = self.finalized or bool(
                     self.state.get("finalized"))
                 attempted = bool(self.state.get("attempted"))
@@ -1885,16 +1902,41 @@ class _CaptureAttempt:
                 _clear_capture_phase(self.proj, self.session_id)
             return None
 
-        try:
+        def submit(executor):
+            accepted = False
+
+            def guarded_finalize():
+                # Each submission has its own guard. Recovery must not arm
+                # the work item left behind by the rejected marker submission.
+                with self.lock:
+                    if not accepted:
+                        return None
+                return _finalize()
+
             with self.lock:
-                cfut = _submit_off_loop(_CAPTURE_MARKER_EXECUTOR, _finalize)
-                self._finalizer_future = cfut
+                future = _submit_off_loop(executor, guarded_finalize)
+                self._finalizer_future = future
+                accepted = True
+            return future
+
+        try:
+            cfut = submit(_CAPTURE_MARKER_EXECUTOR)
         except Exception:
-            _logger.exception(
-                "capture cleanup submit failed (session %s)",
-                self.session_id)
-            self._handle_finalizer_submit_failure()
-            return
+            if kind != "abandon":
+                raise
+            _logger.error(
+                "capture cleanup submit failed (session %s), retrying on the capture write pool",
+                self.session_id,
+                exc_info=True,
+            )
+            # Track recovery through the same completion path so the key
+            # remains held until the off-loop write settles.
+            # shutdown(cancel_futures=True) runs cancellation callbacks
+            # under the pool's non-reentrant submit lock. A callback on
+            # that thread must go straight to the in-process retry record.
+            if getattr(_CAPTURE_WRITE_EXECUTOR, "_shutdown", False):
+                raise
+            cfut = submit(_CAPTURE_WRITE_EXECUTOR)
         if self.slot is not None:
             self.slot.hold_until(cfut)
         _capture_track_future(self.loop, cfut)
@@ -1905,7 +1947,7 @@ class _CaptureAttempt:
         self._release_transition_hold()
         cfut.add_done_callback(self._on_finalizer_done)
 
-    def _handle_finalizer_submit_failure(self) -> None:
+    def _handle_finalizer_submit_failure(self, kind: str, lane: str) -> None:
         with self.lock:
             if self._finalizer_failure_handled:
                 return
@@ -1913,6 +1955,13 @@ class _CaptureAttempt:
             attempted = bool(self.state.get("attempted"))
             finalized = self.finalized or bool(
                 self.state.get("finalized"))
+        if kind == "abandon" and attempted and not finalized and self.slot is not None:
+            key = self.slot._session_key
+            if key is not None:
+                with _CAPTURE_IN_FLIGHT_LOCK:
+                    _CAPTURE_UNPERSISTED_ABANDONS[key] = lane
+                    if len(_CAPTURE_UNPERSISTED_ABANDONS) > 4096:
+                        _CAPTURE_UNPERSISTED_ABANDONS.popitem(last=False)
         self._log_completion_problem(attempted, finalized)
         self._complete_slot_once()
         self._release_transition_hold()
@@ -7914,7 +7963,7 @@ async def _lifespan(app):
     # logger, so they only exist after init — wrap them here too (#16972).
     _disable_event_loop_traceback_source_reads()
 
-    async with mcp_http_app.lifespan(mcp_http_app):
+    async with mcp_http_app.lifespan(mcp_http_app), _capture_recovery_lifespan():
         # ── #3284 Move A: pre-pay the first contacts, behind the listener.
         # Two bounded calls (JWKS + control plane) in one background task, so
         # the FIRST session-authenticated request after a (re)start does not
@@ -32421,8 +32470,8 @@ def _capture_abandoned_marker(proj, session_id: str, lane: str) -> None:
     already reported `accepted`, and a NULL would legacy-replay the retry into
     zero extraction (#16899 review P1).
 
-    The caller invokes this — on `_CAPTURE_MARKER_EXECUTOR`, never on the event
-    loop — and holds the session's in-flight key until it lands, so a
+    The caller invokes this off-loop on the marker pool or its write-pool
+    fallback and holds the session's in-flight key until it lands, so a
     same-session retry cannot reach the NULL→replay rule while the write is
     pending. The write is a single indexed SET by session id, bounded at 2s
     graph-side. Best-effort — a failure is logged, never raised into an
@@ -33058,6 +33107,26 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
     # UNCHANGED and deliberate (see tortoise/sdk.py's retry gate).
     prior_capture_ok = session_row[1]
     prior_capture_extractor = session_row[2]
+    recovery_key = slot._session_key if slot is not None else None
+    recovery_lane = None
+    if recovery_key is not None:
+        with _CAPTURE_IN_FLIGHT_LOCK:
+            if not session_existed or prior_capture_ok is True:
+                _CAPTURE_UNPERSISTED_ABANDONS.pop(recovery_key, None)
+            else:
+                recovery_lane = _CAPTURE_UNPERSISTED_ABANDONS.get(recovery_key)
+    # Only fill a missing outcome. A persisted result takes precedence.
+    if (
+        prior_capture_ok is None
+        and recovery_lane in _CAPTURE_EXTRACTOR_LANES_RETRYABLE
+        and (
+            prior_capture_extractor is None
+            or prior_capture_extractor in _CAPTURE_EXTRACTOR_LANES_RETRYABLE
+        )
+    ):
+        prior_capture_ok = False
+        prior_capture_extractor = recovery_lane
+
     # #15541: the diagnostic an earlier capture of this session persisted, by
     # the rule the SDK lane applies (one rule, two lanes): a replay reports the
     # SESSION's answer, because the question ("why did this capture not relate
@@ -33892,7 +33961,17 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
 
     def _capture_worker(fn, lane):
         if not first_extraction:
-            return fn
+            if recovery_lane is None:
+                return fn
+
+            def retry(*args, **kwargs):
+                # Admission or a queued submission can still fail. Consume
+                # the hint only when the extractor actually gets a worker.
+                with _CAPTURE_IN_FLIGHT_LOCK:
+                    _CAPTURE_UNPERSISTED_ABANDONS.pop(recovery_key, None)
+                return fn(*args, **kwargs)
+
+            return retry
 
         def run(*args, **kwargs):
             if deferred_lane is not None and not _capture_write["session_recorded"]:
