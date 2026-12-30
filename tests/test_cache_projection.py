@@ -911,8 +911,8 @@ def test_the_declared_fold_defaults_are_the_folds_own_constants():
     # guard-rejected SUFFIX MERGE — so a `re.search` here would let a mutation
     # that drops the second one stay green (#15937 review finding 2: the suffix
     # statement is *"the only statement that carries them on a first write"*).
-    assert re.search(r'"ON CREATE SET e \+= \$props, "', fold), (
-        "`_event_plain_merge` no longer writes the Event `$props` map "
+    assert re.search(r'"ON CREATE SET e \+= \$(?:create_)?props, "', fold), (
+        "`_event_plain_merge` no longer writes the Event `$props`/`$create_props` map "
         "unconditionally on create — every Event default in "
         "FOLD_ON_CREATE_DEFAULTS claims a value that clause supplies")
     guarded = re.findall(r'"MERGE \(e:Event \{id: \$eid\}\) ON CREATE SET '
