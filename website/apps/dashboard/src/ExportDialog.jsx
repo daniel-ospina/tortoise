@@ -132,6 +132,9 @@ export function ExportDialog({
   orgName = '',
   graphId = null,
   graphName = '',
+  initialFormat = 'tortoise',
+  initialLiveOnly = false,
+  initialExcludeEpisodic = false,
   isOwner = false,
   busy = false,
   error = '',
@@ -139,10 +142,32 @@ export function ExportDialog({
   onClose,
   onStartExport,
 }) {
-  const [format, setFormat] = useState('tortoise')
-  const [liveOnly, setLiveOnly] = useState(false)
-  const [excludeEpisodic, setExcludeEpisodic] = useState(false)
+  const [format, setFormat] = useState(initialFormat || 'tortoise')
+  const [liveOnly, setLiveOnly] = useState(Boolean(initialLiveOnly))
+  const [excludeEpisodic, setExcludeEpisodic] = useState(Boolean(initialExcludeEpisodic))
   const dialogRef = useRef(null)
+  const prevOpenRef = useRef(false)
+
+  useEffect(() => {
+    setFormat(initialFormat || 'tortoise')
+  }, [initialFormat])
+
+  useEffect(() => {
+    setLiveOnly(Boolean(initialLiveOnly))
+  }, [initialLiveOnly])
+
+  useEffect(() => {
+    setExcludeEpisodic(Boolean(initialExcludeEpisodic))
+  }, [initialExcludeEpisodic])
+
+  useEffect(() => {
+    if (open && !prevOpenRef.current) {
+      setFormat(initialFormat || 'tortoise')
+      setLiveOnly(Boolean(initialLiveOnly))
+      setExcludeEpisodic(Boolean(initialExcludeEpisodic))
+    }
+    prevOpenRef.current = Boolean(open)
+  }, [open, initialFormat, initialLiveOnly, initialExcludeEpisodic])
 
   useEffect(() => {
     if (!open || typeof document === 'undefined') return undefined
@@ -196,6 +221,7 @@ export function ExportDialog({
               if (busy) return
               onStartExport?.({
                 orgId,
+                orgName: orgName || '',
                 graphId: graphId || null,
                 graphName: graphName || '',
                 format,

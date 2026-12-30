@@ -7317,7 +7317,9 @@ test('Round 40 P2-2: Settings -> Integrations omits "0 captured" when /v1/sessio
     expect(el.textContent).toMatch(/Recording on/i)
     return el
   }, { timeout: 15000 })
-  expect(sessRow.textContent).not.toMatch(/\b0 captured\b/i)
+  const scopeEl = sessRow.querySelector('.compact-int-scope')
+  expect(scopeEl).toBeTruthy()
+  expect(scopeEl.textContent).not.toMatch(/\b0 captured\b/i)
 }, 30000)
 
 test('Round 40 P2-3: ConnectedAgentsPanel preserves both concurrent personal-agent Pause failures without overwriting', async () => {
@@ -7435,4 +7437,303 @@ test('Round 40 P2-4: Overview "Open Goal & Decision Map ->" opens #/map index in
     expect(window.location.hash).toBe('#/map')
     expect(document.getElementById('knowledge-sources-heading')).toBeNull()
   }, { timeout: 15000 })
+}, 30000)
+
+test('Round 41 P1-1 & P2-1: resumed export after provider reauth unlocks on 503 even before orgs load and preserves format + filters on retry', async () => {
+  window.history.replaceState({}, '', '/?reauth=1#/access/graphs')
+  sessionStorage.setItem('tt_reauth_pending', JSON.stringify({
+    uid: 'u-1',
+    exportSpec: {
+      orgId: 'org-r8',
+      orgName: 'Acme',
+      graphId: null,
+      graphName: '',
+      format: 'jsonld',
+      liveOnly: true,
+      excludeEpisodic: true,
+    },
+  }))
+
+  let resolveOrgs = null
+  const exportUrls = []
+  const { fetchMock: baseFetch } = makeFullAppFetch()
+  vi.stubGlobal('fetch', vi.fn(async (url, opts = {}) => {
+    const u = String(url)
+    if (u.includes('/v1/organizations') && !u.includes('/export') && !u.includes('/members') && !u.includes('/usage')) {
+      await new Promise((r) => { resolveOrgs = r })
+      return baseFetch(url, opts)
+    }
+    if (u.includes('/v1/organizations/org-r8/export')) {
+      exportUrls.push(u)
+      const data = { detail: 'Export service temporarily unavailable' }
+      return {
+        ok: false,
+        status: 503,
+        headers: { get: (k) => (String(k).toLowerCase() === 'content-type' ? 'application/json' : null) },
+        json: async () => data,
+        text: async () => JSON.stringify(data),
+      }
+    }
+    return baseFetch(url, opts)
+  }))
+
+  try {
+    render(<App />)
+
+    // First resumed export finishes with 503 BEFORE /v1/organizations resolves —
+    // dialog MUST unlock (Cancel enabled, error shown, NOT stuck on "Exporting…")!
+    await waitFor(() => {
+      expect(exportUrls.length).toBe(1)
+      expect(screen.getByText(/Export service temporarily unavailable/i)).toBeTruthy()
+      const cancelBtn = screen.getByRole('button', { name: 'Cancel' })
+      expect(cancelBtn.disabled).toBe(false)
+    }, { timeout: 15000 })
+
+    // Release delayed /v1/organizations load, then click Verify & export to retry
+    resolveOrgs?.()
+    const retryBtn = await screen.findByRole('button', { name: 'Verify & export' }, { timeout: 15000 })
+    expect(retryBtn.disabled).toBe(false)
+    fireEvent.click(retryBtn)
+
+    await waitFor(() => {
+      expect(exportUrls.length).toBe(2)
+    }, { timeout: 15000 })
+    expect(exportUrls[0]).toContain('format=jsonld')
+    expect(exportUrls[0]).toContain('live_only=true')
+    expect(exportUrls[0]).toContain('exclude_episodic=true')
+    expect(exportUrls[1]).toContain('format=jsonld')
+    expect(exportUrls[1]).toContain('live_only=true')
+    expect(exportUrls[1]).toContain('exclude_episodic=true')
+
+    // Escape / Cancel must cleanly dismiss the dialog
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog')).toBeNull()
+    }, { timeout: 10000 })
+  } finally {
+    sessionStorage.removeItem('tt_reauth_pending')
+    window.history.replaceState({}, '', '/#/overview')
+  }
+}, 30000)
+
+test('Round 41 P2-2: switching organizations does not display the previous org integration status when the new org onboarding read fails', async () => {
+  window.history.replaceState({}, '', '/#/settings/integrations')
+  const { fetchMock: baseFetch } = makeFullAppFetch()
+  const jsonRes = (data, status = 200) => ({
+    ok: status >= 200 && status < 300,
+    status,
+    headers: { get: (k) => (String(k).toLowerCase() === 'content-type' ? 'application/json' : null) },
+    json: async () => data,
+    text: async () => JSON.stringify(data),
+  })
+  const orgList = [
+    { id: 'org-acme', org_id: 'org-acme', name: 'Acme', org_name: 'Acme', tier: 'team', role: 'owner', points_count: 10, onboarding_completed: true },
+    { id: 'org-beta', org_id: 'org-beta', name: 'Beta', org_name: 'Beta', tier: 'team', role: 'owner', points_count: 5, onboarding_completed: true },
+  ]
+  vi.stubGlobal('fetch', vi.fn(async (url, opts = {}) => {
+    const u = String(url)
+    if (u.includes('/v1/organizations') && !u.includes('/members') && !u.includes('/usage')) {
+      return jsonRes(orgList)
+    }
+    if (u.includes('/v1/team') && !u.includes('/keys') && !u.includes('/alerts')) {
+      const isBeta = u.includes('org_id=org-beta')
+      return jsonRes(isBeta ? orgList[1] : orgList[0])
+    }
+    if (u.includes('/v1/onboarding/state')) {
+      if (u.includes('org_id=org-beta')) {
+        return jsonRes({ detail: 'beta onboarding unavailable' }, 503)
+      }
+      return jsonRes({
+        onboarding: {
+          github_connected: false,
+          issues_enabled: false,
+          session_recording: true,
+          capture_extract: true,
+          auto_inject: true,
+        },
+        onboarding_complete: true,
+      })
+    }
+    if (u.includes('/v1/sessions') && u.includes('org_id=org-beta')) {
+      return jsonRes({ sessions: [{ id: 'sess-b1', created_at: '2026-12-30T10:00:00Z', turn_count: 2 }] })
+    }
+    return baseFetch(url, opts)
+  }))
+
+  render(<App />)
+  await waitFor(() => {
+    const el = document.querySelector('[data-integration-row="agent_sessions"]')
+    expect(el && el.textContent).toMatch(/Recording on/i)
+  }, { timeout: 15000 })
+
+  // Switch from Acme to Beta via the Account / Organization switcher
+  fireEvent.click(screen.getByRole('button', { name: /Account menu/i }))
+  fireEvent.click(await screen.findByRole('button', { name: /Beta/i }))
+
+  await waitFor(() => {
+    const sessRow = document.querySelector('[data-integration-row="agent_sessions"]')
+    expect(sessRow).toBeTruthy()
+    const scope = sessRow.querySelector('.compact-int-scope')
+    expect(scope && scope.textContent).toMatch(/Recording status unavailable/i)
+    expect(scope && scope.textContent).toMatch(/1 captured/i)
+    expect(scope && scope.textContent).not.toMatch(/Recording on/i)
+    const ghRow = document.querySelector('[data-integration-row="github"]')
+    expect(ghRow && ghRow.textContent).toMatch(/GitHub status unavailable/i)
+    expect(ghRow && ghRow.textContent).not.toMatch(/Not connected/i)
+  }, { timeout: 15000 })
+}, 30000)
+
+test('Round 41 P2-3: editing Beta permissions preserves Alpha pause failure, and identical concurrent errors identify both agents', async () => {
+  const agents = [
+    {
+      agent_id: 'ag_alpha_r41',
+      org_id: 'org-1',
+      org_name: 'Acme',
+      kind: 'oauth',
+      label: 'Alpha Bot',
+      status: 'active',
+      capabilities: ['read'],
+      graph_scope: { mode: 'all' },
+      allowed_actions: ['read', 'write'],
+      allow_all_graphs: true,
+      space_enforcement_enabled: false,
+    },
+    {
+      agent_id: 'ag_beta_r41',
+      org_id: 'org-1',
+      org_name: 'Acme',
+      kind: 'oauth',
+      label: 'Beta Bot',
+      status: 'active',
+      capabilities: ['read'],
+      graph_scope: { mode: 'all' },
+      allowed_actions: ['read', 'write'],
+      allow_all_graphs: true,
+      space_enforcement_enabled: false,
+    },
+  ]
+  const api = vi.fn(async (url, opts = {}) => {
+    const method = opts.method || 'GET'
+    if (url === '/v1/me/agents' && method === 'GET') {
+      return { agents: agents.map((a) => ({ ...a })) }
+    }
+    if (url.startsWith('/v1/me/agents/') && method === 'PATCH') {
+      throw new Error('Service unavailable')
+    }
+    return {}
+  })
+
+  render(
+    <ConnectedAgentsPanel
+      api={api}
+      currentOrgId="org-1"
+      teams={[{ org_id: 'org-1', name: 'Acme', role: 'owner', tier: 'team' }]}
+    />,
+  )
+  await screen.findByText('Alpha Bot')
+  await screen.findByText('Beta Bot')
+
+  // Open Beta's permission editor, fail Alpha's Pause, then toggle Beta's Write checkbox
+  const editButtons = screen.getAllByRole('button', { name: 'Edit permissions' })
+  fireEvent.click(editButtons[1])
+  const writeBox = await screen.findByLabelText('All graphs — Write')
+
+  const pauseButtons = screen.getAllByRole('button', { name: 'Pause' })
+  fireEvent.click(pauseButtons[0])
+  await waitFor(() => {
+    expect(screen.getByRole('alert').textContent).toMatch(/Service unavailable/)
+  })
+
+  // Toggling Beta's checkbox MUST NOT hide Alpha's Pause error!
+  fireEvent.click(writeBox)
+  expect(screen.getByRole('alert').textContent).toMatch(/Service unavailable/)
+
+  // Now fail Beta's Pause with the exact same "Service unavailable" error ->
+  // alert MUST identify BOTH Alpha Bot and Beta Bot distinctly!
+  fireEvent.click(pauseButtons[1])
+  await waitFor(() => {
+    const alertText = screen.getByRole('alert').textContent
+    expect(alertText).toMatch(/Alpha Bot: Service unavailable/)
+    expect(alertText).toMatch(/Beta Bot: Service unavailable/)
+  })
+}, 20000)
+
+test('Round 41 P2-4: exiting Setup preserves active dashboard sub-route hashes (#/settings/billing, #/access/agents, #/map/sources)', async () => {
+  for (const routeHash of ['#/settings/billing', '#/access/agents', '#/map/sources']) {
+    window.history.replaceState({}, '', `/${routeHash}`)
+    const { fetchMock } = makeFullAppFetch()
+    vi.stubGlobal('fetch', fetchMock)
+
+    const { unmount } = render(<App />)
+    const setupBtn = await screen.findByRole('button', { name: 'Setup' }, { timeout: 15000 })
+    fireEvent.click(setupBtn)
+    const exitBtn = await screen.findByRole('button', { name: /Open my dashboard/i }, { timeout: 15000 })
+    await waitFor(() => expect(exitBtn.disabled).toBe(false), { timeout: 10000 })
+    fireEvent.click(exitBtn)
+
+    await waitFor(() => {
+      expect(window.location.hash).toBe(routeHash)
+    }, { timeout: 10000 })
+    unmount()
+  }
+}, 40000)
+
+test('Round 41 P2-5 & P2-6: unavailable GitHub Configure card shows error instead of Connect GitHub, directory avoids "0 active of 2 connected", and selecting GitHub from picker focuses the GitHub card', async () => {
+  window.history.replaceState({}, '', '/#/settings/integrations')
+  const { fetchMock: baseFetch } = makeFullAppFetch()
+  vi.stubGlobal('fetch', vi.fn(async (url, opts = {}) => {
+    const u = String(url)
+    if (u.includes('/v1/onboarding/state')) {
+      const data = { detail: 'onboarding state unavailable' }
+      return {
+        ok: false,
+        status: 503,
+        headers: { get: (k) => (String(k).toLowerCase() === 'content-type' ? 'application/json' : null) },
+        json: async () => data,
+        text: async () => JSON.stringify(data),
+      }
+    }
+    return baseFetch(url, opts)
+  }))
+
+  const origScrollIntoView = HTMLElement.prototype.scrollIntoView
+  const scrollSpy = vi.fn()
+  HTMLElement.prototype.scrollIntoView = scrollSpy
+  try {
+    render(<App />)
+    await waitFor(() => {
+      const ghRow = document.querySelector('[data-integration-row="github"]')
+      expect(ghRow && ghRow.textContent).toMatch(/GitHub status unavailable/i)
+    }, { timeout: 15000 })
+
+    // P2-5 (directory summary): must NOT claim "0 active of 2 connected integrations"
+    expect(screen.getByText('Integration status unavailable')).toBeTruthy()
+    expect(screen.queryByText(/0 active of 2 connected/i)).toBeNull()
+
+    // P2-6 (picker focus) + P2-5 (card body): open + Connect data source, select GitHub
+    const connectBtn = screen.getByRole('button', { name: '+ Connect data source' })
+    connectBtn.focus()
+    fireEvent.click(connectBtn)
+    const pickerGithub = await waitFor(() => {
+      const el = document.querySelector('[data-picker-source="github"]')
+      expect(el).toBeTruthy()
+      return el
+    })
+    fireEvent.click(pickerGithub)
+
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog')).toBeNull()
+      const heading = document.getElementById('settings-github-unavailable-heading')
+      expect(heading).toBeTruthy()
+      expect(document.activeElement).toBe(heading)
+      expect(scrollSpy.mock.calls.length).toBeGreaterThan(0)
+    }, { timeout: 10000 })
+
+    // Card must show unavailable alert, NOT "Connect GitHub" button!
+    expect(screen.getByText(/Couldn't load GitHub status/i)).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Connect GitHub' })).toBeNull()
+  } finally {
+    if (origScrollIntoView === undefined) delete HTMLElement.prototype.scrollIntoView
+    else HTMLElement.prototype.scrollIntoView = origScrollIntoView
+  }
 }, 30000)

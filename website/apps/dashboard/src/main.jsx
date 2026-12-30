@@ -749,6 +749,8 @@ function SettingsTab(props) {
   const [activeConfigPanel, setActiveConfigPanel] = React.useState(() => (requestedGithubSeq > 0 ? 'github' : null))
   const [sessionsConfigureSeq, setSessionsConfigureSeq] = React.useState(0)
   const sessionsConfigureCounterRef = React.useRef(0)
+  const [githubFocusSeq, setGithubFocusSeq] = React.useState(0)
+  const githubFocusCounterRef = React.useRef(0)
   const [hostedCatalogRows, setHostedCatalogRows] = React.useState([])
   const [openHostedSource, setOpenHostedSource] = React.useState(null)
   const connectRestoreFnRef = React.useRef(null)
@@ -773,8 +775,23 @@ function SettingsTab(props) {
   React.useEffect(() => {
     if (settingsTabSection !== 'integrations') {
       setSessionsConfigureSeq(0)
+      setGithubFocusSeq(0)
     }
   }, [settingsTabSection])
+
+  React.useEffect(() => {
+    if (settingsTabSection !== 'integrations' || activeConfigPanel !== 'github' || !githubFocusSeq) return
+    const heading = document.getElementById('settings-github-heading')
+      || document.getElementById('settings-github-unavailable-heading')
+    if (!heading) return
+    if (typeof heading.scrollIntoView === 'function') {
+      heading.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
+    }
+    if (typeof heading.focus === 'function') {
+      heading.focus()
+    }
+    setGithubFocusSeq((cur) => (cur === githubFocusSeq ? 0 : cur))
+  }, [settingsTabSection, activeConfigPanel, githubFocusSeq])
 
   const hostedOrgId = hostedConnectors?.orgId || ''
   React.useEffect(() => {
@@ -846,6 +863,8 @@ function SettingsTab(props) {
     if (!row) return
     if (row.id === 'github') {
       setActiveConfigPanel('github')
+      githubFocusCounterRef.current += 1
+      setGithubFocusSeq(githubFocusCounterRef.current)
       return
     }
     if (row.id === 'agent_sessions') {
@@ -915,6 +934,12 @@ function SettingsTab(props) {
                       </button>
                     </div>
                   )}
+                  {!loading && !state && !githubDisconnect.open && !githubDisconnect.result ? (
+                    <section className="settings-home" aria-labelledby="settings-github-unavailable-heading">
+                      <h3 id="settings-github-unavailable-heading" tabIndex={-1}>GitHub</h3>
+                      <p className="error" role="alert">Couldn't load GitHub status — refresh to try again.</p>
+                    </section>
+                  ) : (
                   <section className="settings-home" aria-labelledby="settings-github-heading">
                     <h3 id="settings-github-heading" tabIndex={-1}>GitHub</h3>
                     {loading ? (
@@ -951,6 +976,7 @@ function SettingsTab(props) {
                       />
                     </div>
                   </section>
+                  )}
                 </div>
               )}
 
@@ -960,6 +986,7 @@ function SettingsTab(props) {
               <div className="settings-sources-body" style={{ marginTop: 18 }}>
                 <MemorySources
                   {...memorySourcesProps}
+                  stateUnavailable={!loading && !state}
                   requestedOpenTile={activeConfigPanel === 'sessions' ? 'sessions' : null}
                   requestedOpenSeq={sessionsConfigureSeq}
                   onRequestedOpenHandled={(seq) => {
@@ -1790,8 +1817,13 @@ function claimIntentInFlight() {
   // #17585 / #17584: re-authenticated Organization / Graph export dialog + custom reauth copy.
   const [exportDialog, setExportDialog] = React.useState({
     open: false,
+    orgId: '',
+    orgName: '',
     graphId: null,
     graphName: '',
+    format: 'tortoise',
+    liveOnly: false,
+    excludeEpisodic: false,
     busy: false,
     error: '',
     notice: '',
@@ -4237,8 +4269,13 @@ function claimIntentInFlight() {
           setExportDialog((prev) => ({
             ...prev,
             open: true,
+            orgId: pendingExport.orgId || prev.orgId || '',
+            orgName: pendingExport.orgName || prev.orgName || '',
             graphId: pendingExport.graphId || null,
             graphName: pendingExport.graphName || '',
+            format: pendingExport.format || 'tortoise',
+            liveOnly: Boolean(pendingExport.liveOnly),
+            excludeEpisodic: Boolean(pendingExport.excludeEpisodic),
             busy: false,
             error: REAUTH_EXCEEDED_MESSAGE,
           }))
@@ -4470,8 +4507,13 @@ function claimIntentInFlight() {
               setTab('access', { accessSubTab: 'graphs' })
               setExportDialog({
                 open: true,
+                orgId: pending.exportSpec.orgId || '',
+                orgName: pending.exportSpec.orgName || '',
                 graphId: pending.exportSpec.graphId || null,
                 graphName: pending.exportSpec.graphName || '',
+                format: pending.exportSpec.format || 'tortoise',
+                liveOnly: Boolean(pending.exportSpec.liveOnly),
+                excludeEpisodic: Boolean(pending.exportSpec.excludeEpisodic),
                 busy: false,
                 error: '',
                 notice: '',
@@ -5722,6 +5764,24 @@ function claimIntentInFlight() {
   // the just-revealed key. Idempotent: the Round-8 pin guards on
   // orgIdRef.current, so a call when currentOrgId is already set never
   // re-fires the currentOrgId effect (no duplicated members/graphs loads);
+  function currentRouteHash(tabOverride) {
+    const targetTab = tabOverride || tab
+    if (tabOverride && tabOverride !== tab) {
+      const norm = normalizeNavTarget(tabOverride)
+      return norm ? buildDashboardHash(norm) : `#/${tabOverride}`
+    }
+    if (targetTab === 'map' && mapRoute) {
+      return buildMapHash(mapRoute)
+    }
+    return buildDashboardHash({
+      tab: targetTab,
+      accessSubTab,
+      settingsSection,
+      profileSection,
+      knowledgeSources: targetTab === 'map' && mapRoute?.kind === 'sources',
+    })
+  }
+
   // the setTeams refresh + loadBackups re-fetch are harmless.
   async function finishWelcomeLoads(tabOverride) {
     await loadTeams().catch(() => {})
@@ -5740,14 +5800,15 @@ function claimIntentInFlight() {
     // Pass the current refresh seq: if a seed refire bumps it mid-flight,
     // this pre-seed response is dropped (it must not clobber the count).
     refreshTeam('', undefined, teamRefreshSeqRef.current).catch(() => {})
-    // #2528: sync the URL hash to the target tab — exits from welcome that
-    // navigate to API Keys pass 'keys' through tabOverride so the replaceState
-    // uses the correct tab even though the closure holds 'overview'.
+    // #2528 / #17585: sync the URL hash to the canonical target route — exits
+    // from welcome preserve active sub-sections (#/settings/billing,
+    // #/access/agents, #/map/sources) instead of truncating to #/<tab>.
     const tabToUse = tabOverride || tab
+    const targetHash = currentRouteHash(tabOverride)
     if (tabToUse === 'map' && parseMapHash(window.location.hash)) {
       // Preserve map deep-link route on post-setup exit.
-    } else if (window.location.hash !== '#/' + tabToUse) {
-      window.history.replaceState({ tab: tabToUse }, '', '#/' + tabToUse)
+    } else if (window.location.hash !== targetHash) {
+      window.history.replaceState({ tab: tabToUse }, '', targetHash)
     }
     // #1847/#2323 (Option B): re-fire the onboarding-state load NOW that the
     // team exists — the mount-time refreshOnboarding() fired BEFORE the
@@ -6846,7 +6907,19 @@ function claimIntentInFlight() {
     setKeyModalCapNotice('')
     // #17585: clear export, re-auth, permission-graph, and matrix modal state on logout.
     exportReqRef.current += 1
-    setExportDialog({ open: false, graphId: null, graphName: '', busy: false, error: '', notice: '' })
+    setExportDialog({
+      open: false,
+      orgId: '',
+      orgName: '',
+      graphId: null,
+      graphName: '',
+      format: 'tortoise',
+      liveOnly: false,
+      excludeEpisodic: false,
+      busy: false,
+      error: '',
+      notice: '',
+    })
     setPermGraphId('')
     setReauthOpen(false)
     setReauthReason('')
@@ -7664,7 +7737,19 @@ function claimIntentInFlight() {
     // #17585: invalidate any in-flight export or re-auth flow from the prior org
     // and clear org-scoped permission graph selection.
     exportReqRef.current += 1
-    setExportDialog({ open: false, graphId: null, graphName: '', busy: false, error: '', notice: '' })
+    setExportDialog({
+      open: false,
+      orgId: '',
+      orgName: '',
+      graphId: null,
+      graphName: '',
+      format: 'tortoise',
+      liveOnly: false,
+      excludeEpisodic: false,
+      busy: false,
+      error: '',
+      notice: '',
+    })
     setPermGraphId('')
     setReauthOpen(false)
     setReauthReason('')
@@ -8006,19 +8091,23 @@ function claimIntentInFlight() {
   async function runExportRequest(spec) {
     if (!spec || !spec.orgId) return
     const reqSeq = ++exportReqRef.current
-    const expectedOrgId = spec.orgId
     setExportDialog((prev) => ({
       ...prev,
       open: true,
+      orgId: spec.orgId,
+      orgName: spec.orgName || prev.orgName || '',
       graphId: spec.graphId || null,
       graphName: spec.graphName || '',
+      format: spec.format || 'tortoise',
+      liveOnly: Boolean(spec.liveOnly),
+      excludeEpisodic: Boolean(spec.excludeEpisodic),
       busy: true,
       error: '',
       notice: '',
     }))
     try {
       const outcome = await executeExportDownload(spec)
-      if (exportReqRef.current !== reqSeq || orgIdRef.current !== expectedOrgId) return
+      if (exportReqRef.current !== reqSeq) return
       if (outcome.status === 'reauth_required') {
         if (reauthRetriedRef.current) {
           reauthRetriedRef.current = false
@@ -8057,7 +8146,7 @@ function claimIntentInFlight() {
         }))
       }
     } catch (err) {
-      if (exportReqRef.current !== reqSeq || orgIdRef.current !== expectedOrgId) return
+      if (exportReqRef.current !== reqSeq) return
       setExportDialog((prev) => ({
         ...prev,
         busy: false,
@@ -8071,8 +8160,13 @@ function claimIntentInFlight() {
     reauthRetriedRef.current = false
     setExportDialog({
       open: true,
+      orgId: permissionsOrgId,
+      orgName: currentOrgName,
       graphId: graph ? (canonicalGraphId(graph) || graph.graph_id) : null,
       graphName: graph ? (graph.name || graph.graph_id) : '',
+      format: 'tortoise',
+      liveOnly: false,
+      excludeEpisodic: false,
       busy: false,
       error: '',
       notice: '',
@@ -11567,6 +11661,8 @@ function claimIntentInFlight() {
   // is computed there and consumed nowhere. The prop is kept (deleting it moves
   // the world-projection census and its generated snapshot for no behavioural
   // gain); the archived legacy wizard block is the only other pass and is dead.
+  const currentOrgOnboarding =
+    onboarding && (!currentOrgId || onboardingOrgId === currentOrgId) ? onboarding : null
   const memorySourcesProps = {
     state: onboarding,
     loading: onboardingLoading,
@@ -11653,7 +11749,7 @@ function claimIntentInFlight() {
           <button
             className="ghost small"
             disabled={welcomeProvisioning || welcomeProvisionError || !welcomeHasOrg}
-            onClick={() => { if (wizardStep >= 4) setWizardDone(true); window.history.replaceState({}, '', '#/' + tab); setWelcomeMode(false); setWizardDurableKey(''); setWizardDurablePaste(''); setWizardDurableError(''); setWizardDurableCapped(false); setWizardShowPaste(false); setWizardPaused(false); setKeyModalOpen(false); setKeyModalStage('form'); if (wizardStep >= 2) setWelcomeKey(''); finishWelcomeLoads() }}
+            onClick={() => { if (wizardStep >= 4) setWizardDone(true); window.history.replaceState({}, '', currentRouteHash()); setWelcomeMode(false); setWizardDurableKey(''); setWizardDurablePaste(''); setWizardDurableError(''); setWizardDurableCapped(false); setWizardShowPaste(false); setWizardPaused(false); setKeyModalOpen(false); setKeyModalStage('form'); if (wizardStep >= 2) setWelcomeKey(''); finishWelcomeLoads() }}
           >
             Open my dashboard →
           </button>
@@ -13251,8 +13347,13 @@ function claimIntentInFlight() {
             setExportDialog((prev) => ({
               ...prev,
               open: true,
+              orgId: pendingExport.orgId || prev.orgId || '',
+              orgName: pendingExport.orgName || prev.orgName || '',
               graphId: pendingExport.graphId || null,
               graphName: pendingExport.graphName || '',
+              format: pendingExport.format || 'tortoise',
+              liveOnly: Boolean(pendingExport.liveOnly),
+              excludeEpisodic: Boolean(pendingExport.excludeEpisodic),
               busy: false,
               error: '',
             }))
@@ -13973,11 +14074,11 @@ function claimIntentInFlight() {
             key={currentOrgId || 'no-org'}
             section={settingsSection}
             onSelectSection={(nextSec) => goTab('settings', { settingsSection: nextSec })}
-            state={onboarding}
+            state={currentOrgOnboarding}
             loading={onboardingLoading}
             onResumeSetup={openResumeWizard}
             github={wizardGithub}
-            githubConnected={!!(onboarding && onboarding.github_connected)}
+            githubConnected={!!(currentOrgOnboarding && currentOrgOnboarding.github_connected)}
             reposCount={reposLoaded && !reposLoadFailed ? reposList.length : null}
             onConnectGithub={wizardConnectGithub}
             githubError={memoryErrors.issues}
@@ -13987,7 +14088,7 @@ function claimIntentInFlight() {
             onConfirmGithubDisconnect={disconnectGithub}
             githubDisconnectDialogRef={githubDisconnectDialogRef}
             sessions={sessions}
-            sessionsOn={onboarding ? Boolean(onboarding.session_recording) : null}
+            sessionsOn={currentOrgOnboarding ? Boolean(currentOrgOnboarding.session_recording) : null}
             sessionsLoaded={sessionsLoaded}
             memorySourcesProps={memorySourcesProps}
             graphs={graphs}
@@ -15163,9 +15264,9 @@ function claimIntentInFlight() {
             }}
             onSourcesRendered={handleSourcesRendered}
             sourcesProps={{
-              state: onboarding,
+              state: currentOrgOnboarding,
               sessions,
-              sessionsOn: !!(onboarding && onboarding.session_recording),
+              sessionsOn: !!(currentOrgOnboarding && currentOrgOnboarding.session_recording),
               sessionsLoading: onboardingLoading,
               sessionsLoaded,
               onRetrySessions: retrySessions,
@@ -15184,13 +15285,24 @@ function claimIntentInFlight() {
           />
         )}
 
+        {(() => {
+          const exportTargetOrgId = exportDialog.orgId || permissionsOrgId
+          const exportTargetTeam = teams.find((x) => x.org_id === exportTargetOrgId)
+          const exportTargetOrgName = exportTargetTeam?.org_name || exportTargetTeam?.name || exportDialog.orgName || currentOrgName
+          const exportIsOwner = exportTargetTeam
+            ? exportTargetTeam.role === 'owner'
+            : (exportDialog.orgId && teams.length === 0 ? true : isOwner)
+          return (
         <ExportDialog
           open={exportDialog.open}
-          orgId={permissionsOrgId}
-          orgName={currentOrgName}
+          orgId={exportTargetOrgId}
+          orgName={exportTargetOrgName}
           graphId={exportDialog.graphId}
           graphName={exportDialog.graphName}
-          isOwner={isOwner}
+          initialFormat={exportDialog.format}
+          initialLiveOnly={exportDialog.liveOnly}
+          initialExcludeEpisodic={exportDialog.excludeEpisodic}
+          isOwner={exportIsOwner}
           busy={exportDialog.busy}
           error={exportDialog.error}
           notice={exportDialog.notice}
@@ -15202,6 +15314,8 @@ function claimIntentInFlight() {
           }}
           onStartExport={runExportRequest}
         />
+          )
+        })()}
 
         {/* #2728: the Configured-packs dialog. Rendered at the App root (NOT
             inside the Settings tab or the Graphs tab) because BOTH entry
@@ -15502,7 +15616,7 @@ function GraphBackupCell({ g, summary, status, backupsEnabled }) {
 // and the sessions toggle here is the quiet off-switch.
 function MemorySources(props) {
   const {
-    state, loading, wizardHarness, github,
+    state, stateUnavailable = false, loading, wizardHarness, github,
     issuesWantOn, docsWantOn,
     indexJob, docsJob,
     memoryBusy, memoryErrors,
@@ -15873,7 +15987,7 @@ function MemorySources(props) {
   if (loading) {
     return <div className="memory-sources"><p className="dim">Loading data sources…</p></div>
   }
-  if (!state) {
+  if (!state || stateUnavailable) {
     return (
       <div className="memory-sources">
         <p className="error" role="alert">Couldn't load data sources — refresh to try again.</p>

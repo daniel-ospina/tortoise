@@ -122,12 +122,27 @@ function formatLastUsed(iso) {
 function combinedSessionError(s) {
   const parts = []
   if (s.error) parts.push(s.error)
-  if (s.agentErrors) {
-    for (const msg of s.agentErrors.values()) {
-      if (msg && !parts.includes(msg)) parts.push(msg)
+  if (s.agentErrors && s.agentErrors.size > 0) {
+    const entries = [...s.agentErrors.entries()].filter(([, msg]) => Boolean(msg))
+    if (entries.length === 1) {
+      const [, msg] = entries[0]
+      if (!parts.includes(msg)) parts.push(msg)
+    } else if (entries.length > 1) {
+      const labelById = new Map(
+        (Array.isArray(s.agents) ? s.agents : [])
+          .filter((a) => a && a.agent_id)
+          .map((a) => [a.agent_id, a.label || a.agent_id]),
+      )
+      for (const [agentId, msg] of entries) {
+        const label = labelById.get(agentId) || agentId
+        const tagged = msg.toLowerCase().includes(String(label).toLowerCase())
+          ? msg
+          : `${label}: ${msg}`
+        parts.push(tagged)
+      }
     }
   }
-  return parts.join(' ')
+  return parts.join(' · ')
 }
 
 export function createConnectedAgentsSession() {
@@ -1482,7 +1497,10 @@ export function ConnectedAgentsPanel({
                                 draftMatrixRef.current = next
                                 setDraftMatrix(next)
                                 setConfirmWiden(null)
-                                setError('')
+                                const s = sessionRef.current
+                                if (s.agentErrors.delete(agent.agent_id)) {
+                                  s.emit()
+                                }
                               }}
                               graphs={ctx.orgGraphs}
                               spacesByGraph={ctx.orgSpaces}

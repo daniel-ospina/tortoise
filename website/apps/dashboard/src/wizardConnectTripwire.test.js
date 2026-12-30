@@ -399,7 +399,7 @@ test('#2710: every wizard exit path clears the shared modal (per-path, not a glo
   // (cycle-3 finding: a commented-out clear satisfied the raw-text version).
   assert.match(
     stripBlockAndWholeLineComments(mainJsx),
-    /window\.history\.replaceState\(\{\}, '', '#\/' \+ tab\)[\s\S]{0,200}?setWelcomeMode\(false\)[\s\S]{0,200}?setKeyModalOpen\(false\)/,
+    /window\.history\.replaceState\(\{\}, '', currentRouteHash\(\)\)[\s\S]{0,200}?setWelcomeMode\(false\)[\s\S]{0,200}?setKeyModalOpen\(false\)/,
     'the wizard header exit must clear keyModalOpen (#2710 stray-modal leak)',
   )
   // Path 3 — and NOTHING in the wizard may QUEUE it: the only live

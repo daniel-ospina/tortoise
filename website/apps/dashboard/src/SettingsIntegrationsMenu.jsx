@@ -79,6 +79,9 @@ export function buildCompactIntegrationRows({
     mark: 'Gh',
     status: ghStatus,
     statusLabel: !githubKnown ? (sessionsLoading ? 'Loading' : 'Unavailable') : (!githubConnected ? 'Not connected' : (ghActive ? 'Active' : 'Paused')),
+    statusKnown: githubKnown,
+    statusLoading: !githubKnown && Boolean(sessionsLoading),
+    connected: githubKnown ? githubConnected : null,
     scopeSummary: ghParts.join(' · '),
     actionLabel: !githubKnown || githubConnected ? 'Configure' : 'Connect',
   })
@@ -104,6 +107,9 @@ export function buildCompactIntegrationRows({
     mark: 'S',
     status: !sessionsKnown ? 'attention' : (sessionsOn ? 'active' : 'paused'),
     statusLabel: !sessionsKnown ? (sessionsLoading ? 'Loading' : 'Unavailable') : (sessionsOn ? 'Active' : 'Paused'),
+    statusKnown: sessionsKnown,
+    statusLoading: !sessionsKnown && Boolean(sessionsLoading),
+    connected: sessionsKnown ? true : null,
     scopeSummary: sessParts.join(' · '),
     actionLabel: 'Configure',
     showSessionsLink: true,
@@ -127,6 +133,9 @@ export function buildCompactIntegrationRows({
       mark: String(c.name || c.source_type).slice(0, 2),
       status,
       statusLabel: hasError ? 'Needs attention' : connectorStatusLabel(c) || (tileSt === 'on' ? 'Active' : 'Connected'),
+      statusKnown: true,
+      statusLoading: false,
+      connected: true,
       scopeSummary: c.last_sync_at
         ? `Last sync ${new Date(c.last_sync_at).toLocaleDateString()}`
         : (configured ? 'Connected & syncing' : 'Connected — finish configuration'),
@@ -334,7 +343,7 @@ export function ConnectDataSourceModal({
                   data-picker-source={item.id}
                   onClick={(e) => {
                     if (item.kind === 'github') {
-                      onClose()
+                      onClose({ restoreFocus: false })
                       onSelectGithub?.()
                     } else if (item.kind === 'sessions') {
                       onClose({ restoreFocus: false })
@@ -384,6 +393,26 @@ export function CompactIntegrationsDirectory({
     () => rows.filter((r) => r.status === 'active').length,
     [rows],
   )
+  const unknownRows = useMemo(
+    () => rows.filter((r) => r.statusKnown === false),
+    [rows],
+  )
+  const connectedCount = useMemo(
+    () => rows.filter((r) => r.statusKnown !== false && r.connected !== false).length,
+    [rows],
+  )
+  const directorySummary = useMemo(() => {
+    if (unknownRows.length > 0 && connectedCount === 0) {
+      return unknownRows.some((r) => r.statusLoading)
+        ? 'Loading integration status…'
+        : 'Integration status unavailable'
+    }
+    const base = `${activeCount} active of ${connectedCount} connected ${connectedCount === 1 ? 'integration' : 'integrations'}`
+    if (unknownRows.length > 0) {
+      return `${base} · ${unknownRows.length} unavailable`
+    }
+    return base
+  }, [activeCount, connectedCount, unknownRows])
   const filtered = useMemo(
     () => filterCompactIntegrationRows(rows, { query, status: statusFilter }),
     [rows, query, statusFilter],
@@ -394,7 +423,7 @@ export function CompactIntegrationsDirectory({
       <div className="compact-integrations-head">
         <div>
           <span className="dim small">
-            {activeCount} active of {rows.length} connected {rows.length === 1 ? 'integration' : 'integrations'}
+            {directorySummary}
           </span>
         </div>
         <button
