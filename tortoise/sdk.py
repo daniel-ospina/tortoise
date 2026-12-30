@@ -18533,6 +18533,7 @@ class _EntityPreflight:
         self.landings: dict[int, tuple[str, str]] = {}
         self.holders: dict[int, dict[tuple[str, str], tuple[str, str]]] = {}
         self.holder_landings: dict[int, tuple[str, str]] = {}
+        self.position_snapshots: set[int] = set()
         self.updates: set[int] = set()
         self.subjects: set[tuple[str, str]] = set()
 
@@ -18571,12 +18572,21 @@ class _EntityPreflight:
 
         matches = set()
         adopted = {row for token, row in self.adopted_rows.items() if token in self.subjects}
+        use_snapshot = self.index in self.position_snapshots
         try:
-            stored = resolve_entity_id_same_entity(g, "Subject", holder, record_misses=False)
+            if use_snapshot:
+                # Names reflect earlier position writes in replay. Literal IDs
+                # bypass liveness and must still win over every spelling.
+                literal = g.ro_query(
+                    "MATCH (s:Subject {id:$id}) RETURN s.id", params={"id": holder}
+                ).result_set
+                stored = _require_unique_id(g, "Subject", holder) if literal else None
+            else:
+                stored = resolve_entity_id_same_entity(g, "Subject", holder, record_misses=False)
         except AmbiguousEntityName:
             # A stored alias can still see a NULL row that replay has already
             # collapsed onto its survivor. Recount only that form of ambiguity.
-            if not adopted:
+            if use_snapshot or not adopted:
                 raise
             ids, _ = _live_holders_same_entity(g, "Subject", holder)
             if None not in ids or len([sid for sid in ids if sid]) > 1:
@@ -18591,13 +18601,13 @@ class _EntityPreflight:
         if stored != holder:
             # The live resolver checks uniqueness before the final merge hop.
             for lookup, landing in self.holders.get(self.index, {}).items():
-                if landing in self.subjects:
+                if use_snapshot or landing in self.subjects:
                     if lookup[0] == "id":
                         _require_unique_id(g, "Subject", lookup[1])
-                    matches.add(landing)
+                    matches.add(("idless", landing[1]) if landing[0] == "empty_id" else landing)
         if stored:
             matches.add(("id", follow_resolved_from(g, "Subject", stored)))
-        else:
+        elif not use_snapshot:
             # A miss can still be a live, unaddressable carrier. Replay already
             # represents earlier adoptions under their minted identities.
             where, params = name_key_space_same_entity("n", holder, graph=g, labels=("Subject",))
@@ -51832,24 +51842,32 @@ class TortoiseSDK:
                     return True
                 return raw_st in _entity_survivor_terminal_statuses
 
-            def _is_stored_entity_direct_ineligible(
-                raw_st: Any,
-                raw_outd: Any,
-                raw_is_closed: Any,
-                raw_pipeline_slot: Any,
-            ) -> bool:
-                if raw_outd is not None and raw_outd is not False:
-                    return True
-                if raw_is_closed is not None and raw_is_closed is not False:
-                    return True
-                if raw_pipeline_slot == "terminal":
-                    return True
-                return raw_st in _entity_terminal_statuses
+            def _is_stored_entity_direct_ineligible(raw_st: Any, raw_outd: Any) -> bool:
+                # Position can change on MATCH, so only immutable exclusions
+                # can prevent indexing a spelling for the rest of replay.
+                return (
+                    raw_outd is not None and raw_outd is not False
+                ) or raw_st in _entity_terminal_statuses
 
             parsed_entities: list[dict[str, Any]] = []
             spellings_by_label: dict[str, set[str]] = {}
             folded_by_label: dict[str, set[str]] = {}
             legacy_by_label: dict[str, set[str]] = {}
+
+            def _include_spelling(label, value):
+                folded = normalize_entity_name(value)
+                legacy = _pre_17487_fold(value) if folded else None
+                if legacy == folded:
+                    legacy = None
+                spellings = spellings_by_label.setdefault(label, set())
+                spellings.add(value)
+                if folded:
+                    spellings.add(folded)
+                    folded_by_label.setdefault(label, set()).add(folded)
+                    if legacy:
+                        legacy_by_label.setdefault(label, set()).add(legacy)
+                return folded, legacy
+
             _bundle_gate_cache: list = []
             for ent_idx, item in enumerate(entity_items):
                 if not isinstance(item, dict):
@@ -51864,6 +51882,7 @@ class TortoiseSDK:
                     # Either layer may win once earlier aliases have been replayed.
                     labels = ("Subject", "Object")
                     relayed = None
+                    holder_props = _coerce_props(dict(_entity_replay.pending[ent_idx]))
                 else:
                     relayed = {}
                     try:
@@ -51881,18 +51900,13 @@ class TortoiseSDK:
                     if ent_label not in ("Object", "Subject"):
                         continue
                     labels = (ent_label,)
-                folded = normalize_entity_name(name)
-                legacy = _pre_17487_fold(name) if folded else None
-                if legacy == folded:
-                    legacy = None
+                    holder_props = relayed
+                for key in ("roleHolder", "role_holder"):
+                    value = holder_props.get(key)
+                    if isinstance(value, str) and value:
+                        _include_spelling("Subject", value)
                 for label in labels:
-                    sp_set = spellings_by_label.setdefault(label, set())
-                    sp_set.add(name)
-                    if folded:
-                        sp_set.add(folded)
-                        folded_by_label.setdefault(label, set()).add(folded)
-                        if legacy:
-                            legacy_by_label.setdefault(label, set()).add(legacy)
+                    folded, legacy = _include_spelling(label, name)
                 parsed_entities.append(
                     {
                         "idx": ent_idx,
@@ -51924,6 +51938,9 @@ class TortoiseSDK:
             }
             ent_phys_lookup_tok: dict[tuple[str, str], tuple[str, str]] = {}
             adoption_targets: dict[tuple[str, str], str] = {}
+            positions = {"Subject": {}, "Object": {}}
+            position_rows = {"Subject": {}, "Object": {}}
+            subject_position_changed = False
             ent_canon_value: dict[tuple[str, str], Any] = {}
             ent_aliases: dict[tuple[str, str], Any] = {}
             ent_token_resolved: dict[tuple[str, str], tuple[str, str]] = {}
@@ -51975,9 +51992,7 @@ class TortoiseSDK:
                 lid = _follow_hop(ent_lbl, phys_id)
                 if lid != phys_id:
                     linfo = hop_nodes_by_label[ent_lbl].get(lid)
-                    if linfo is None or _is_survivor_terminal(
-                        linfo[1], linfo[3], linfo[4]
-                    ):
+                    if linfo is None or linfo[1] in _entity_survivor_terminal_statuses:
                         return None
                 ltok = ("id", lid)
                 ent_token_resolved.setdefault(ltok, ltok)
@@ -51998,10 +52013,8 @@ class TortoiseSDK:
                         "       OR (typeof(n.aliases) = 'List' AND any(a IN n.aliases WHERE a IN $folded))) "
                         "  AND (n.status IS NULL OR (n.status <> 'archived' AND n.status <> 'deprecated' AND n.status <> 'outdated' AND n.status <> 'retracted' AND n.status <> 'superseded')) "
                         "  AND coalesce(n.outdated, false) = false "
-                        "  AND coalesce(n.isClosed, false) = false "
-                        "  AND coalesce(n.pipelineSlot, '') <> 'terminal' "
                         "RETURN ID(n), n.id, n.name, n.canonical_name, n.aliases, n.resolved_from, "
-                        "n.aliasSources",
+                        "n.aliasSources, n.isClosed, n.pipelineSlot",
                         params={"spellings": sp_list, "folded": fd_list, "legacy": lg_list},
                     ).result_set
                 else:
@@ -52013,10 +52026,8 @@ class TortoiseSDK:
                         "       OR (typeof(n.aliases) = 'List' AND any(a IN n.aliases WHERE a IN $folded))) "
                         "  AND (n.status IS NULL OR (n.status <> 'archived' AND n.status <> 'deprecated' AND n.status <> 'outdated' AND n.status <> 'retracted' AND n.status <> 'superseded')) "
                         "  AND coalesce(n.outdated, false) = false "
-                        "  AND coalesce(n.isClosed, false) = false "
-                        "  AND coalesce(n.pipelineSlot, '') <> 'terminal' "
                         "RETURN ID(n), n.id, n.name, n.canonical_name, n.aliases, n.resolved_from, "
-                        "n.aliasSources",
+                        "n.aliasSources, n.isClosed, n.pipelineSlot",
                         params={"spellings": sp_list, "folded": fd_list, "legacy": lg_list},
                     ).result_set
 
@@ -52038,23 +52049,26 @@ class TortoiseSDK:
                              "aliasSources": _r[6] if len(_r) > 6 else None},
                             visible_ids=_scope_vis, entity=True,
                         )
-                        _scope_rows.append((
-                            _r[0], _r[1], _r[2], _r[3], _rf.get("aliases"),
-                            _rf.get("resolved_from"),
-                            _r[6] if len(_r) > 6 else None,
-                        ))
+                        _scope_rows.append(
+                            (
+                                _r[0],
+                                _r[1],
+                                _r[2],
+                                _r[3],
+                                _rf.get("aliases"),
+                                _rf.get("resolved_from"),
+                                *_r[6:],
+                            )
+                        )
                     raw_ent_rows = _scope_rows
 
                 hop_nodes = hop_nodes_by_label[ent_label]
                 fetched_hop_ids: set[str] = set()
+                # The first ID claimant supplies the pointer even if a different
+                # row matched the spelling. Fetch every claimant before traversal.
                 frontier = sorted(
-                    {
-                        str(r[5])
-                        for r in raw_ent_rows
-                        if (r[1] is None or (isinstance(r[1], str) and r[1]))
-                        and r[5]
-                        and str(r[5]) != r[1]
-                    }
+                    {r[1] for r in raw_ent_rows if isinstance(r[1], str) and r[1]}
+                    | {str(r[5]) for r in raw_ent_rows if r[1] is None and r[5]}
                 )
                 while frontier:
                     unfetched = sorted({
@@ -52127,7 +52141,9 @@ class TortoiseSDK:
                         if nxt and nxt not in fetched_hop_ids:
                             next_frontier.append(nxt)
                     frontier = next_frontier
-                for _nid, _cid, _cname, _ccanon, _caliases, _cref, _csrc in raw_ent_rows:
+                for hid, info in hop_nodes.items():
+                    positions[ent_label][("id", hid)] = (info[3], info[4])
+                for _nid, _cid, _cname, _ccanon, _caliases, _cref, _csrc, *_ in raw_ent_rows:
                     if isinstance(_cid, str) and _cid and _cref and str(_cref) != _cid:
                         hop_nodes.setdefault(
                             _cid,
@@ -52137,7 +52153,16 @@ class TortoiseSDK:
                 by_name = ent_by_name[ent_label]
                 alias_owners = ent_alias_owners[ent_label]
 
-                for internal_nid, cid, cname, ccanon, caliases, cref, _csrc in raw_ent_rows:
+                for (
+                    internal_nid,
+                    cid,
+                    cname,
+                    ccanon,
+                    caliases,
+                    cref,
+                    _csrc,
+                    *position,
+                ) in raw_ent_rows:
                     if cid is None or cid == "":
                         kind = "idless" if cid is None else "empty_id"
                         tok = (kind, f"{ent_label}:{int(internal_nid)}")
@@ -52151,37 +52176,35 @@ class TortoiseSDK:
                             if isinstance(caliases, (list, tuple))
                             else caliases
                         )
-                        if isinstance(cname, str) and cname:
-                            by_name.setdefault(cname, set()).add(tok)
-                        if isinstance(caliases, (list, tuple)):
-                            for _a in caliases:
-                                if isinstance(_a, str):
-                                    alias_owners.setdefault(_a, set()).add(tok)
+                        physical = tok
                     elif isinstance(cid, str) and cid:
                         survivor_id = cid
-                        if cref and str(cref) != cid:
-                            cur = _follow_hop(ent_label, cid)
+                        cur = _follow_hop(ent_label, cid)
+                        if cur != cid:
                             info = hop_nodes.get(cur)
                             if info is None:
                                 continue
                             _nxt, hst, _hout, his_closed, hslot, _hn, _hc, _ha = info
-                            if _is_survivor_terminal(hst, his_closed, hslot):
+                            if hst in _entity_survivor_terminal_statuses:
                                 continue
                             survivor_id = cur
                         tok = ("id", survivor_id)
                         ent_token_resolved[tok] = tok
+                        # A closed spelling belongs to a row, not to every
+                        # claimant of its ID. Collapse only after checking it.
+                        physical = ("row", f"{ent_label}:{int(internal_nid)}")
+                        carrier_phys = ("id", cid)
+                        position_rows[ent_label].setdefault(carrier_phys, set()).add(physical)
+                        ent_phys_lookup_tok[physical] = tok
                         if survivor_id != cid:
-                            carrier_phys = ("id", cid)
                             ent_phys_lookup_tok[carrier_phys] = tok
                             ent_aliases[carrier_phys] = (
-                                list(caliases)
-                                if isinstance(caliases, (list, tuple))
-                                else caliases
+                                list(caliases) if isinstance(caliases, (list, tuple)) else caliases
                             )
-                            _n, s_st, s_outd, s_closed, s_slot, _s_name, s_canon, s_aliases = (
+                            _n, s_st, s_outd, _s_closed, _s_slot, _s_name, s_canon, s_aliases = (
                                 hop_nodes[survivor_id]
                             )
-                            if _is_stored_entity_direct_ineligible(s_st, s_outd, s_closed, s_slot):
+                            if _is_stored_entity_direct_ineligible(s_st, s_outd):
                                 ent_direct_ineligible.add(tok)
                             ent_stored_name[tok] = _s_name
                             ent_canon_value.setdefault(tok, s_canon)
@@ -52194,12 +52217,6 @@ class TortoiseSDK:
                             _next_ltok = _resolve_pass1_lookup_tok(ent_label, survivor_id)
                             if _next_ltok is not None:
                                 ent_phys_lookup_tok.setdefault(tok, _next_ltok)
-                            if isinstance(cname, str) and cname:
-                                by_name.setdefault(cname, set()).add(tok)
-                            if isinstance(caliases, (list, tuple)):
-                                for _a in caliases:
-                                    if isinstance(_a, str):
-                                        alias_owners.setdefault(_a, set()).add(carrier_phys)
                         else:
                             ent_phys_lookup_tok[tok] = tok
                             ent_canon_value[tok] = ccanon
@@ -52208,19 +52225,21 @@ class TortoiseSDK:
                                 if isinstance(caliases, (list, tuple))
                                 else caliases
                             )
-                            if isinstance(cname, str) and cname:
-                                by_name.setdefault(cname, set()).add(tok)
-                            if isinstance(caliases, (list, tuple)):
-                                for _a in caliases:
-                                    if isinstance(_a, str):
-                                        alias_owners.setdefault(_a, set()).add(tok)
                     else:
                         continue
+                    if isinstance(cname, str) and cname:
+                        by_name.setdefault(cname, set()).add(physical)
+                    if isinstance(caliases, (list, tuple)):
+                        for alias in caliases:
+                            if isinstance(alias, str):
+                                alias_owners.setdefault(alias, set()).add(physical)
                     ent_stored_name.setdefault(tok, cname)
-                    _index_canonical(ent_label, tok, cname, ccanon)
+                    if position:
+                        positions[ent_label][physical] = tuple(position)
+                    _index_canonical(ent_label, physical, cname, ccanon)
 
             def _lookup_holders(
-                name, folded, legacy, by_name, by_canon, by_fold_canon, alias_owners
+                label, name, folded, legacy, by_name, by_canon, by_fold_canon, alias_owners
             ):
                 adopt_matches = set()
                 if folded:
@@ -52233,17 +52252,22 @@ class TortoiseSDK:
                     adopt_matches.update(by_name.get(folded, ()))
                     adopt_matches.update(by_canon.get(folded, ()))
                 # Aliases participate in ambiguity checks but cannot authorize adoption.
-                # Names and canonical keys keep their physical buckets after adoption.
-                holders = {
-                    ent_phys_lookup_tok[t] if t[0] == "idless" else t
-                    for t in adopt_matches
-                    if t[0] != "idless" or t in ent_phys_lookup_tok
-                }
+                # Check both the physical carrier and its first-hop survivor
+                # at this declaration, before the role writer follows it again.
+                physical = adopt_matches.copy()
                 if folded:
-                    for _owner_phys in alias_owners.get(folded, ()):
-                        _ltok = ent_phys_lookup_tok.get(_owner_phys)
-                        if _ltok is not None:
-                            holders.add(_ltok)
+                    physical.update(alias_owners.get(folded, ()))
+                holders = set()
+                for owner in physical:
+                    lookup = ent_phys_lookup_tok.get(owner)
+                    if lookup is None:
+                        continue
+                    if any(
+                        _is_survivor_terminal(None, *positions[label].get(t, (None, None)))
+                        for t in (owner, lookup)
+                    ):
+                        continue
+                    holders.add(lookup)
                 return adopt_matches, holders
 
             def _snapshot(index):
@@ -52272,6 +52296,7 @@ class TortoiseSDK:
 
                     def ambiguous_target(label, name=name, folded=folded, legacy=legacy):
                         _, matches = _lookup_holders(
+                            label,
                             name,
                             folded,
                             legacy,
@@ -52317,7 +52342,10 @@ class TortoiseSDK:
                 # Use the same ordered identity index as connection endpoints. Snapshot
                 # BEFORE this declaration, so a later Subject cannot satisfy a role.
                 if _entity_replay is not None and isinstance(holder, str) and holder:
+                    if subject_position_changed:
+                        _entity_replay.position_snapshots.add(ent_idx)
                     _, candidates = _lookup_holders(
+                        "Subject",
                         holder,
                         normalize_entity_name(holder),
                         _pre_17487_fold(holder),
@@ -52374,7 +52402,7 @@ class TortoiseSDK:
                         out[_ref] = mint_tok
 
                 adopt_matches, holders = _lookup_holders(
-                    name, folded, legacy, by_name, by_canon, by_fold_canon, alias_owners
+                    ent_label, name, folded, legacy, by_name, by_canon, by_fold_canon, alias_owners
                 )
                 if len(holders) == 1:
                     hit_tok = next(iter(holders))
@@ -52416,7 +52444,7 @@ class TortoiseSDK:
                             # Stamping the physical row activates its existing merge pointer.
                             target = _follow_hop(ent_label, adoption_targets[hit_tok])
                             info = hop_nodes_by_label[ent_label].get(target)
-                            if info is None or _is_survivor_terminal(info[1], info[3], info[4]):
+                            if info is None or info[1] in _entity_survivor_terminal_statuses:
                                 ent_phys_lookup_tok.pop(hit_tok)
                                 lookup_tok = None
                             else:
@@ -52444,7 +52472,7 @@ class TortoiseSDK:
                                         if isinstance(haliases, (list, tuple))
                                         else haliases
                                     )
-                                if _is_stored_entity_direct_ineligible(hst, hout, his_closed, hslot):
+                                if _is_stored_entity_direct_ineligible(hst, hout):
                                     ent_direct_ineligible.add(write_tok)
                         lookup_tok = _resolve_pass1_lookup_tok(ent_label, final_id)
                         if (
@@ -52462,6 +52490,22 @@ class TortoiseSDK:
                     else:
                         write_tok = hit_tok
                         lookup_tok = hit_tok
+                    # Status is ON CREATE only. Position properties are persisted
+                    # independently on MATCH, including adoption and repeated mints.
+                    closed, slot = positions[ent_label].get(write_tok, (None, None))
+                    new_closed = relayed.get("isClosed")
+                    new_slot = relayed.get("pipelineSlot")
+                    if new_closed is not None or new_slot is not None:
+                        positions[ent_label][write_tok] = (
+                            closed if new_closed is None else new_closed,
+                            slot if new_slot is None else new_slot,
+                        )
+                        for row in position_rows[ent_label].get(write_tok, ()):
+                            positions[ent_label][row] = positions[ent_label][write_tok]
+                        if ent_label == "Subject":
+                            subject_position_changed = True
+                    if lookup_tok is not None:
+                        ent_phys_lookup_tok[write_tok] = lookup_tok
                     if ent_canon_value.get(write_tok) is None and write_cn is not None:
                         ent_canon_value[write_tok] = write_cn
                         if (
@@ -52471,7 +52515,7 @@ class TortoiseSDK:
                             and write_cn
                         ):
                             _index_canonical(
-                                ent_label, lookup_tok, ent_stored_name[write_tok], write_cn
+                                ent_label, write_tok, ent_stored_name[write_tok], write_cn
                             )
                     if incoming_aliases:
                         _prev_al = ent_aliases.get(write_tok)
@@ -52488,11 +52532,13 @@ class TortoiseSDK:
                                         _b = alias_owners.get(_old_a)
                                         if _b is not None:
                                             _b.discard(write_tok)
+                                            _b.difference_update(
+                                                position_rows[ent_label].get(write_tok, ())
+                                            )
                                             if not _b:
                                                 del alias_owners[_old_a]
                             ent_aliases[write_tok] = _merged_al
                             if write_tok not in ent_direct_ineligible and lookup_tok is not None:
-                                ent_phys_lookup_tok.setdefault(write_tok, lookup_tok)
                                 for _a in _merged_al:
                                     alias_owners.setdefault(_a, set()).add(write_tok)
                     if isinstance(ref, str) and ref and ref in names:
@@ -52504,6 +52550,7 @@ class TortoiseSDK:
                     _mint_fresh_entity()
                 elif violations is not None:
                     _, initial_holders = _lookup_holders(
+                        ent_label,
                         name,
                         folded,
                         legacy,
