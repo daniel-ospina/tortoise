@@ -661,7 +661,7 @@ def test_surfaced_scores_sanitization_migration_and_skew_fallback():
 
     ev = mf.build_injection_event(
         surface="turn_recall",
-        surfaced_ids=["event/ev_1", "point/pt_2"],
+        surfaced_ids=["event/ev_1", "point/pt_2", "point/pt_3", "event/ev_4"],
         surfaced_scores={
             "event/ev_1": {
                 "vec": 0.61234,
@@ -672,7 +672,9 @@ def test_surfaced_scores_sanitization_migration_and_skew_fallback():
                 "label": "secret prose must be dropped",
             },
             "point/pt_2": {"vec": float("nan"), "band": "bogus", "rank": 1},
-            "object/unlisted": {"vec": 0.9, "rank": 2},
+            "point/pt_3": {"vec": 0.30, "rank": 2},
+            "event/ev_4": {"vec": 0.10, "band": ">=0.70", "rank": 3},
+            "object/unlisted": {"vec": 0.9, "rank": 4},
         },
         session_id="sess_score",
         turn_index=2,
@@ -689,6 +691,8 @@ def test_surfaced_scores_sanitization_migration_and_skew_fallback():
             "rank": 0,
         },
         "point/pt_2": {"band": "unembedded", "rank": 1},
+        "point/pt_3": {"vec": 0.3, "band": "<0.42", "rank": 2},
+        "event/ev_4": {"vec": 0.1, "band": "<0.42", "rank": 3},
     }
 
     # Migration-skew fallback: 42703 on surfaced_scores falls back to 9-col insert.

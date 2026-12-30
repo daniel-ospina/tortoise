@@ -278,6 +278,8 @@ def sanitize_surfaced_scores(
     """Validate compact per-pointer retrieval score metadata; drops any prose."""
     if not isinstance(values, Mapping) or not values:
         return None
+    from .volunteer import dense_score_band
+
     allowed = set(allowed_ids) if allowed_ids is not None else None
     out: dict[str, dict[str, Any]] = {}
     for raw_ref, raw_meta in values.items():
@@ -296,20 +298,14 @@ def sanitize_surfaced_scores(
         ep = _clean_score_float(raw_meta.get("ep"), low=0.0, high=1.0)
         if ep is not None:
             entry["ep"] = ep
+        # Derive the band from the live measurement when one exists so a stale or
+        # contradictory caller band can never mis-attribute calibration. The
+        # thresholds live in volunteer.dense_score_band (the scoring owner).
         band = raw_meta.get("band")
-        if isinstance(band, str) and band in SCORE_BANDS:
+        if vec is not None:
+            entry["band"] = dense_score_band(vec)
+        elif isinstance(band, str) and band in SCORE_BANDS:
             entry["band"] = band
-        elif vec is not None:
-            if vec < 0.42:
-                entry["band"] = "<0.42"
-            elif vec < 0.52:
-                entry["band"] = "0.42-0.52"
-            elif vec < 0.58:
-                entry["band"] = "0.52-0.58"
-            elif vec < 0.70:
-                entry["band"] = "0.58-0.70"
-            else:
-                entry["band"] = ">=0.70"
         else:
             entry["band"] = "unembedded"
         rank = raw_meta.get("rank")
