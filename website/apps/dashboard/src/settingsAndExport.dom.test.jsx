@@ -9968,3 +9968,85 @@ test('Round 49 P2-7: Space deletion inline confirmation discloses cross-graph an
     within(row).getByText(/Removes this Space and its assignments across all graphs, and revokes public endpoints left without Spaces\./i),
   ).toBeTruthy()
 })
+
+test('Round 50: concurrent out-of-order quarantine approvals where earlier fails and later commits first never double-decrement', async () => {
+  window.history.replaceState({}, '', '/#/access/activity')
+  let resolveA = null
+  let resolveB = null
+  let failConfigRefresh = false
+  let serverPendingCount = 3
+  const { fetchMock } = makeFullAppFetch({
+    permConfigHandler: async (url, init = {}) => {
+      const method = init.method || 'GET'
+      if (url.includes('/v1/permissions/config') && method === 'GET') {
+        if (failConfigRefresh) return { status: 503, data: { detail: 'config refresh unavailable' } }
+        return {
+          status: 200,
+          data: {
+            org_id: 'org-r8',
+            entitled: true,
+            enabled: true,
+            mode: 'enforce',
+            spaces: [{ scope_id: 'sp-eng', name: 'Engineering', preset: 'team_scoped' }],
+            public_endpoints: [],
+            pending_quarantine_count: serverPendingCount,
+          },
+        }
+      }
+      if (url.includes('/v1/permissions/quarantine/q_r50_a/decision') && method === 'POST') {
+        await new Promise((resolve) => { resolveA = resolve })
+        return { status: 503, data: { detail: 'Item A decision failed (503).' } }
+      }
+      if (url.includes('/v1/permissions/quarantine/q_r50_b/decision') && method === 'POST') {
+        serverPendingCount = 2
+        await new Promise((resolve) => { resolveB = resolve })
+        return { status: 200, data: { ok: true } }
+      }
+      if (url.includes('/v1/permissions/quarantine') && method === 'GET') {
+        return {
+          status: 200,
+          data: {
+            items: [
+              { quarantine_id: 'q_r50_a', item_id: 'Point R50-A', scope_id: 'sp-eng', reason: 'quarantine_write' },
+              { quarantine_id: 'q_r50_b', item_id: 'Point R50-B', scope_id: 'sp-eng', reason: 'quarantine_write' },
+              { quarantine_id: 'q_r50_c', item_id: 'Point R50-C', scope_id: 'sp-eng', reason: 'quarantine_write' },
+            ],
+          },
+        }
+      }
+      if (url.includes('/v1/permissions/audit')) return { status: 200, data: { events: [] } }
+      if (url.includes('/v1/permissions/agents')) return { status: 200, data: { agents: [] } }
+      return null
+    },
+  })
+  vi.stubGlobal('fetch', fetchMock)
+
+  render(<App />)
+  await screen.findByText('Point R50-A', {}, { timeout: 15000 })
+  await waitFor(() => {
+    expect(screen.getByRole('tab', { name: /^Activity/i }).querySelector('.access-quarantine-badge')?.textContent).toBe('3')
+  }, { timeout: 10000 })
+
+  // Start A (will fail 503) then B (commits on server immediately -> server count drops 3 -> 2)
+  fireEvent.click(within(screen.getByText('Point R50-A').closest('.adv-list-row')).getByRole('button', { name: 'Approve' }))
+  fireEvent.click(within(screen.getByText('Point R50-B').closest('.adv-list-row')).getByRole('button', { name: 'Approve' }))
+  await waitFor(() => expect(typeof resolveA).toBe('function'))
+  await waitFor(() => expect(typeof resolveB).toBe('function'))
+
+  // Switch directly to Graphs & Spaces and switch graphs -> config-only read returns 2
+  fireEvent.click(screen.getByRole('tab', { name: 'Graphs & Spaces' }))
+  const graphSel = await screen.findByLabelText('Spaces graph filter', {}, { timeout: 10000 })
+  const secondGraphOpt = Array.from(graphSel.options).find((o) => o.value !== graphSel.value)
+  fireEvent.change(graphSel, { target: { value: secondGraphOpt.value } })
+  await waitFor(() => {
+    expect(screen.getByRole('tab', { name: /^Activity/i }).querySelector('.access-quarantine-badge')?.textContent).toBe('2')
+  }, { timeout: 10000 })
+
+  // Now fail A (503) first, then succeed B while subsequent config reload fails 503 -> badge MUST stay 2 (A + C)!
+  failConfigRefresh = true
+  resolveA()
+  await new Promise((r) => setTimeout(r, 30))
+  resolveB()
+  await new Promise((r) => setTimeout(r, 60))
+  expect(screen.getByRole('tab', { name: /^Activity/i }).querySelector('.access-quarantine-badge')?.textContent).toBe('2')
+}, 30000)
