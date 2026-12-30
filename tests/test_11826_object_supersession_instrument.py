@@ -140,10 +140,11 @@ def test_the_measured_defund_is_reported(sdk):
 
     _supersede_object(sdk, "PolicyV1", "PolicyV2")
 
-    # The measured state: the fold terminalized V1 and moved no edge.
+    # The measured state: the fold terminalized V1 and moved no epistemic/relation edge
+    # (exclude the SKOS `HAS_KIND` concept edge minted on Object creation).
     assert _q(sdk, "MATCH (o:Object {id:$i}) RETURN o.status, o.supersededBy",
               {"i": v1["id"]}) == [["superseded", "PolicyV2"]]
-    assert _q(sdk, "MATCH (o:Object {id:$i})-[]-(x) RETURN x.id",
+    assert _q(sdk, "MATCH (o:Object {id:$i})-[r]-(x) WHERE type(r) <> 'HAS_KIND' RETURN x.id",
               {"i": v2["id"]}) == [], \
         "fixture drifted: the successor now carries an edge — if the §3.1 " \
         "disposition landed, invert this test rather than deleting it"

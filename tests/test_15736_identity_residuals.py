@@ -92,7 +92,8 @@ def test_rename_and_rebuild_invariance(sdk_env):
     assert proj.create_about_edge(p_old, doc_id, "aboutDocument")
 
     # Supersede p_old -> p_new: DirectEdgeRepoint must emit canonical id keys
-    sdk._supersede_point(p_old, p_new)
+    # (#16672: bypass 3-band probabilistic gate to test direct lock-in & edge transfer).
+    sdk._supersede_point(p_old, p_new, _bypass_probabilistic_gate=True)
 
     # Rename Subject, Object, Event, and Point targets AFTER supersede
     sdk.update_knowledge(subj_id, name="Renamed Subj")

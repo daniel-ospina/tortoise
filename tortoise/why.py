@@ -1808,6 +1808,8 @@ def assemble_why_blocks(
 
         _dim_tasks: dict[tuple, object] = {}
         if _parallel_dims and _dim_specs:
+            import contextvars
+
             with ThreadPoolExecutor(max_workers=4) as _wpool:
                 for _skey, _label, _pmode, _arg, _is_pin in _dim_specs:
                     _inst = (
@@ -1818,19 +1820,25 @@ def assemble_why_blocks(
                     _fn = _fetch_pin_query if _is_pin else _fetch_query
                     if not (compact_non_point and _spec_gate.get(_skey, _label) != "Point"):
                         _dim_tasks[("sup_op", _skey)] = _wpool.submit(
+                            contextvars.copy_context().run,
                             _fn, _inst(_SUPPORT_OP_CYPHER), _arg)
                         _dim_tasks[("sup_dir", _skey)] = _wpool.submit(
+                            contextvars.copy_context().run,
                             _fn, _inst(_SUPPORT_DIRECT_CYPHER), _arg)
                     _dim_tasks[("conf", _skey)] = _wpool.submit(
+                        contextvars.copy_context().run,
                         _fn, _inst(_CONFLICTS_CYPHER), _arg)
                     if not (compact_non_point and _spec_gate.get(_skey, _label) not in ("Point", "Event")):
                         _dim_tasks[("trade", _skey)] = _wpool.submit(
+                            contextvars.copy_context().run,
                             _fn, _inst(_TRADEOFFS_CYPHER), _arg)
                     if not (compact_non_point and _spec_gate.get(_skey, _label) not in ("Point", "Object")):
                         _dim_tasks[("assess", _skey)] = _wpool.submit(
+                            contextvars.copy_context().run,
                             _fn, _inst(_ASSESSMENTS_CYPHER), _arg)
                 if _ss_point_ids:
                     _dim_tasks[("ss", "Point")] = _wpool.submit(
+                        contextvars.copy_context().run,
                         fetch_point_epistemic_state,
                         g,
                         _ss_point_ids,

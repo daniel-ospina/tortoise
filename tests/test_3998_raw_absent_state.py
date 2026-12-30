@@ -1331,8 +1331,8 @@ def test_the_declaration_covers_every_in_tree_source_writer(sdk):
         ).result_set
         return set(rows[0][0]) if rows else set()
 
-    s.register_source(RAW_URL, "document", contentHash="h1", title="t",
-                    source_path="/tmp/x.md")
+    s.register_source(RAW_URL, "document", credibilityTier="T2", contentHash="h1",
+                    title="t", source_path="/tmp/x.md")
     s._get_source_reliability(RAW_URL)          # the reliability cache writer
     produced = set(_source_props(s))
 
