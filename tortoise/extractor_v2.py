@@ -11211,6 +11211,9 @@ def _apply_entity_resolution(
     _surviving_by_norm = {
         _norm(s): s for s in _surviving_stripped
     }
+    for _point in out.get("points") or []:
+        if isinstance(_point, dict):
+            _point["about_entities"] = _point_mentions(_point)
     for section in ("points", "events"):
         for item in out.get(section) or []:
             if not isinstance(item, dict):
@@ -18277,6 +18280,20 @@ def _embed_comparison_scope(fn):
     return wrapper
 
 
+def _point_mentions(point: dict) -> list[str]:
+    """The valid entity names in one point's ``about_entities``.
+
+    Lists, tuples and sets keep their nonblank string names. A bare string or
+    mapping contributes nothing on purpose: ``Iterable`` also accepts text,
+    bytes and mappings, which would let individual characters or keys stand in
+    for entity names. Preview and emission both read mentions through here.
+    """
+    names = point.get("about_entities")
+    if not isinstance(names, (list, tuple, set, frozenset)):
+        return []
+    return [name for name in names if isinstance(name, str) and name.strip()]
+
+
 @_embed_comparison_scope
 def execute_embed(embed_list: dict, search: dict, *, session_id: str,
                   story_arc: str = "", summary: str = "",
@@ -19074,10 +19091,7 @@ def execute_embed(embed_list: dict, search: dict, *, session_id: str,
                 continue
             _w = str(_p.get("when") or "").strip()
             _wv = _w if (_w and _valid_iso_date(_w)) else None
-            _ab = [
-                str(a) for a in (_p.get("about_entities") or [])
-                if isinstance(a, str) and a.strip()
-            ]
+            _ab = _point_mentions(_p)
             # Only the emit pass reports the refusal to the caller.
             if not _hc and _refuse_rewritten_value(_ct, _qt, warnings=[], armed=_vf):
                 continue
@@ -19301,8 +19315,7 @@ def execute_embed(embed_list: dict, search: dict, *, session_id: str,
         if when and not when_valid:
             warnings.append(
                 f"point when {when!r} is not a valid ISO date — dropped")
-        about_list = [str(a) for a in (p.get("about_entities") or [])
-                      if isinstance(a, str) and a.strip()]
+        about_list = _point_mentions(p)
         # E3 (D1/D4): atomicity soft guard + E3 point keys. The verbatim
         # quote (<=200) is the anchor; search_keys are sanitized aliases;
         # source_turn_id is resolved DETERMINISTICALLY (the model's index
