@@ -578,11 +578,33 @@ export function agentPatchFromMatrix(matrix, { includeSpaces = false, spacesByGr
   return { capabilities, graph_scope }
 }
 
+export const MAX_API_KEY_READ_GRAPHS = 50
+
+/**
+ * Validate whether a Matrix configuration can be safely represented by
+ * `PATCH /v1/me/agents/{agent_id}` without silently discarding an unrepresentable
+ * literal `default` graph (lacking a canonical `stable_id`).
+ */
+export function validateConnectedAgentMatrix(matrix) {
+  if (!matrix || matrix.mode !== 'selected') {
+    return { ok: true, error: '' }
+  }
+  const defCaps = matrix.graphs?.default
+  if (defCaps && actionListFromCaps(defCaps).length > 0) {
+    return {
+      ok: false,
+      error: 'The Default graph cannot be targeted individually without a stable graph ID. Enable "All graphs" or deselect Default before saving.',
+    }
+  }
+  return { ok: true, error: '' }
+}
+
 /**
  * Validate whether a Matrix configuration can be safely represented by
  * `POST /v1/team/keys` (`_OWNER_SCOPE_ALLOWLIST` + single primary write graph).
- * Fails closed instead of escalating `{ scopes: [] }` or silently widening
- * multi-write selections to all graphs.
+ * Fails closed instead of escalating `{ scopes: [] }`, silently widening
+ * multi-write selections to all graphs, silently adding Read onto a
+ * Delete-only primary graph, or exceeding the server's 50 read_graph_ids limit.
  */
 export function validateApiKeyMatrix(matrix, graphs = []) {
   const validGraphIds = new Set(
@@ -624,6 +646,28 @@ export function validateApiKeyMatrix(matrix, graphs = []) {
     return {
       ok: false,
       error: 'API keys can write or delete on either one selected graph (with Read on any others) or All graphs. Choose one target graph or enable "All graphs".',
+    }
+  }
+  const uniqueReads = [...new Set(readGraphs)]
+  if (mutateTargets.length === 1) {
+    const primary = mutateTargets[0]
+    if (uniqueReads.length > 0 && !uniqueReads.includes(primary)) {
+      return {
+        ok: false,
+        error: 'When Read is combined with Delete on a graph-scoped API key, Read must also be enabled on that target graph (or remove Read from other graphs).',
+      }
+    }
+    const extraReads = uniqueReads.filter((id) => id !== primary)
+    if (extraReads.length > MAX_API_KEY_READ_GRAPHS) {
+      return {
+        ok: false,
+        error: `Graph-scoped API keys support at most ${MAX_API_KEY_READ_GRAPHS} additional selected read graphs. Enable "All graphs" or select ${MAX_API_KEY_READ_GRAPHS} or fewer additional graphs.`,
+      }
+    }
+  } else if (uniqueReads.length > MAX_API_KEY_READ_GRAPHS) {
+    return {
+      ok: false,
+      error: `Graph-scoped API keys support at most ${MAX_API_KEY_READ_GRAPHS} explicitly selected read graphs. Enable "All graphs" or select ${MAX_API_KEY_READ_GRAPHS} or fewer graphs.`,
     }
   }
   return { ok: true, error: '' }

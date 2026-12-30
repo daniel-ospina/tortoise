@@ -22,6 +22,7 @@ import {
   matrixFromConnectedAgent,
   summarizeMatrix,
   userCeilingForRole,
+  validateConnectedAgentMatrix,
 } from './permissionMatrixModel.js'
 import { formatRelativeTime } from './memorySourcesStatus.js'
 import { PROFILE_AGENTS_SECTION_ID } from './dashboardNav.js'
@@ -233,6 +234,11 @@ export function ConnectedAgentsPanel({
   }
 
   const commitScopePatch = async (agent, matrix) => {
+    const valid = validateConnectedAgentMatrix(matrix)
+    if (!valid.ok) {
+      setError(valid.error)
+      return
+    }
     if (!beginAgentOp(agent.agent_id)) return
     const sessionAtStart = editSessionRef.current
     const orgGraphs = graphsForOrg(agent.org_id, agent)
@@ -290,6 +296,11 @@ export function ConnectedAgentsPanel({
 
   const handleSavePermissions = async (agent) => {
     if (!draftMatrix) return
+    const valid = validateConnectedAgentMatrix(draftMatrix)
+    if (!valid.ok) {
+      setError(valid.error)
+      return
+    }
     const orgGraphs = graphsForOrg(agent.org_id, agent)
     const orgSpaces = spacesForOrg(agent.org_id, agent, orgGraphs)
     const ceiling = ceilingForAgent(agent)
@@ -534,13 +545,16 @@ export function ConnectedAgentsPanel({
                           )}
                         </div>
 
-                        {isEditing && draftMatrix && (
+                        {isEditing && draftMatrix && (() => {
+                          const draftValidation = validateConnectedAgentMatrix(draftMatrix)
+                          return (
                           <div className="ca-editor" data-agent-editor={agent.agent_id}>
                             <PermissionMatrix
                               value={draftMatrix}
                               onChange={(next) => {
                                 setDraftMatrix(next)
                                 setConfirmWiden(null)
+                                setError('')
                               }}
                               graphs={agentGraphs}
                               spacesByGraph={agentSpaces}
@@ -552,7 +566,13 @@ export function ConnectedAgentsPanel({
                               idPrefix={`ca-${agent.agent_id}`}
                             />
 
-                            {confirmWiden && confirmWiden.agentId === agent.agent_id && (
+                            {!draftValidation.ok && (
+                              <p className="error small" role="alert" style={{ marginTop: 8 }}>
+                                {draftValidation.error}
+                              </p>
+                            )}
+
+                            {confirmWiden && confirmWiden.agentId === agent.agent_id && draftValidation.ok && (
                               <div className="ca-widen-confirm" role="alert">
                                 <p className="small">
                                   <strong>Widen access for {agent.label || agent.agent_id}?</strong>{' '}
@@ -579,12 +599,12 @@ export function ConnectedAgentsPanel({
                               </div>
                             )}
 
-                            {(!confirmWiden || confirmWiden.agentId !== agent.agent_id) && (
+                            {(!confirmWiden || confirmWiden.agentId !== agent.agent_id || !draftValidation.ok) && (
                               <div className="ca-editor-actions">
                                 <button
                                   type="button"
                                   className="small"
-                                  disabled={isBusy}
+                                  disabled={isBusy || !draftValidation.ok}
                                   onClick={() => handleSavePermissions(agent)}
                                 >
                                   {isBusy ? 'Saving…' : 'Save permissions'}
@@ -600,7 +620,8 @@ export function ConnectedAgentsPanel({
                               </div>
                             )}
                           </div>
-                        )}
+                          )
+                        })()}
                       </li>
                     )
                   })}

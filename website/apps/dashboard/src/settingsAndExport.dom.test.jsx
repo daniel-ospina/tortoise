@@ -2221,3 +2221,104 @@ test('#17585 Round 17 P2-1 & P2-3: deleting selected target group clears Add-to-
   expect(within(quarantineHeading).getByText('0')).toBeTruthy()
   expect(within(quarantineHeading).queryByText('1')).toBeNull()
 })
+
+test('#17585 Round 18 P1-2 & P2-1: ConnectedAgentsPanel blocks saving literal Default without stable_id, and failed refresh after group delete never leaves deleted group selectable', async () => {
+  // P1-2: Connected OAuth agent with literal `default` (no stable_id) + Research:
+  // unchecking Research leaves Read on literal Default -> Save MUST be blocked instead of submitting empty graphs!
+  const patchCalls = []
+  const { unmount: unmountCa } = render(
+    <ConnectedAgentsPanel
+      api={async (path, opts) => {
+        if (path === '/v1/me/agents' && (!opts?.method || opts.method === 'GET')) {
+          return {
+            agents: [
+              {
+                agent_id: 'ca_def',
+                org_id: 'org_1',
+                label: 'Default OAuth Agent',
+                status: 'active',
+                capabilities: ['read'],
+                graph_scope: { mode: 'all', graphs: {} },
+              },
+            ],
+          }
+        }
+        if (path === '/v1/me/agents/ca_def' && opts?.method === 'PATCH') {
+          patchCalls.push(JSON.parse(opts.body))
+          return {}
+        }
+        return {}
+      }}
+      teams={[{ org_id: 'org_1', name: 'Acme', role: 'owner', tier: 'pro' }]}
+      currentOrgId="org_1"
+      currentOrgGraphs={[
+        { graph_id: 'default', name: 'Default', kind: 'default' },
+        { graph_id: 'g_bbbbbbbbbbbbbbbb', name: 'Research', kind: 'custom' },
+      ]}
+    />,
+  )
+
+  await screen.findByText('Default OAuth Agent')
+  fireEvent.click(screen.getByRole('button', { name: 'Edit permissions' }))
+  const researchRead = await screen.findByLabelText('Research — Read')
+  fireEvent.click(researchRead)
+  expect(await screen.findByText(/Default graph cannot be targeted individually/i)).toBeTruthy()
+  const saveBtn = screen.getByRole('button', { name: 'Save permissions' })
+  expect(saveBtn.disabled).toBe(true)
+  fireEvent.click(saveBtn)
+  expect(patchCalls).toEqual([])
+  unmountCa()
+
+  // P2-1: Deleting Alpha succeeds, then follow-up /space-grants refresh fails while /groups returns Beta:
+  // Alpha MUST be removed immediately and never re-selectable or submittable!
+  let groupList = [
+    { group_id: 'grp_a', name: 'Alpha', member_count: 0 },
+    { group_id: 'grp_b', name: 'Beta', member_count: 0 },
+  ]
+  let failSpaceGrants = false
+  const memberPosts = []
+  render(
+    <PeopleGroupsMatrixPanel
+      permRequest={async (path, opts) => {
+        const method = opts?.method || 'GET'
+        if (path.includes('/groups/grp_a') && method === 'DELETE') {
+          groupList = groupList.filter((g) => g.group_id !== 'grp_a')
+          failSpaceGrants = true
+          return { deleted: true }
+        }
+        if (path.includes('/groups/') && path.includes('/members') && method === 'POST') {
+          memberPosts.push(path)
+          return { added: true }
+        }
+        if (path.includes('/groups') && method === 'GET') {
+          return { groups: groupList.map((g) => ({ ...g })) }
+        }
+        if (path.includes('/space-grants') && method === 'GET') {
+          if (failSpaceGrants) throw new Error('Transient space-grants 503')
+          return { grants: [] }
+        }
+        return {}
+      }}
+      orgId="org-1"
+      graphs={[{ graph_id: 'g_1', name: 'Default' }]}
+      graphsStatus="ok"
+      spaces={[{ scope_id: 'core', name: 'Core' }]}
+      members={[{ user_id: 'u_1', email: 'alice@acme.co', status: 'active' }]}
+      version={0}
+    />,
+  )
+
+  const groupSelect = await screen.findByLabelText('Target group')
+  fireEvent.change(groupSelect, { target: { value: 'grp_a' } })
+  fireEvent.change(screen.getByLabelText('Member to add to group'), { target: { value: 'u_1' } })
+
+  const alphaRow = screen.getByText('Alpha', { selector: 'strong' }).closest('.adv-list-row')
+  fireEvent.click(within(alphaRow).getByRole('button', { name: 'Delete' }))
+  expect(await screen.findByText(/Transient space-grants 503/i)).toBeTruthy()
+
+  // Alpha must be gone from the target group options AND Add to group must be disabled!
+  const options = Array.from(screen.getByLabelText('Target group').options).map((o) => o.value)
+  expect(options).not.toContain('grp_a')
+  expect(screen.getByRole('button', { name: 'Add to group' }).disabled).toBe(true)
+  expect(memberPosts).toEqual([])
+})

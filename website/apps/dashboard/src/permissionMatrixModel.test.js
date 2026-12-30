@@ -18,6 +18,7 @@ import {
   toggleSpaceCell,
   userCeilingForRole,
   validateApiKeyMatrix,
+  validateConnectedAgentMatrix,
 } from './permissionMatrixModel.js'
 
 const GRAPHS = [
@@ -208,6 +209,73 @@ test('#17585 review P0/P1/P2: apiKeyPayloadFromMatrix fails closed on empty/mult
     apiKeyPayloadFromMatrix(defaultPlusNamed, graphsWithLiteralDefault).__invalid,
     'literal default graph without stable_id must fail closed instead of dropping Default',
   )
+
+  // Round 18 P1-1: Delete-only on G0 + Read on G1 cannot preserve G0 without Read on
+  // a non-agent API key (key_permissions.py always adds graph_id to read_set when
+  // graphs:read is present) -> MUST fail closed!
+  const deleteWithoutReadPlusOtherRead = {
+    mode: 'selected',
+    allCaps: emptyCaps(),
+    graphs: {
+      g_prod: { ...emptyCaps(), delete: true },
+      g_eng: { ...emptyCaps(), read: true },
+    },
+    spaces: {},
+  }
+  assert.equal(validateApiKeyMatrix(deleteWithoutReadPlusOtherRead, GRAPHS).ok, false)
+  assert.ok(apiKeyPayloadFromMatrix(deleteWithoutReadPlusOtherRead, GRAPHS).__invalid)
+  // Delete-only on G0 (with NO Read anywhere) remains valid (`graphs:delete` only)
+  const deleteOnlySingle = {
+    mode: 'selected',
+    allCaps: emptyCaps(),
+    graphs: { g_prod: { ...emptyCaps(), delete: true } },
+    spaces: {},
+  }
+  assert.equal(validateApiKeyMatrix(deleteOnlySingle, GRAPHS).ok, true)
+  assert.deepEqual(apiKeyPayloadFromMatrix(deleteOnlySingle, GRAPHS), {
+    graph_id: 'g_prod',
+    scopes: ['graphs:delete'],
+  })
+
+  // Round 18 P2-2: Server enforces MAX_READ_GRAPH_IDS = 50 on read_graph_ids.
+  // 51 graphs (1 write primary + 50 additional read graphs) passes; 52 graphs (51 additional) fails closed.
+  const graphs51 = Array.from({ length: 51 }, (_, i) => ({ graph_id: `g_m_${i}`, name: `G${i}` }))
+  const mat51 = {
+    mode: 'selected',
+    allCaps: emptyCaps(),
+    graphs: Object.fromEntries(
+      graphs51.map((g, idx) => [g.graph_id, { ...emptyCaps(), read: true, write: idx === 0 }]),
+    ),
+    spaces: {},
+  }
+  assert.equal(validateApiKeyMatrix(mat51, graphs51).ok, true)
+  assert.equal(apiKeyPayloadFromMatrix(mat51, graphs51).read_graph_ids.length, 50)
+
+  const graphs52 = Array.from({ length: 52 }, (_, i) => ({ graph_id: `g_m_${i}`, name: `G${i}` }))
+  const mat52 = {
+    mode: 'selected',
+    allCaps: emptyCaps(),
+    graphs: Object.fromEntries(
+      graphs52.map((g, idx) => [g.graph_id, { ...emptyCaps(), read: true, write: idx === 0 }]),
+    ),
+    spaces: {},
+  }
+  assert.equal(validateApiKeyMatrix(mat52, graphs52).ok, false)
+  assert.ok(apiKeyPayloadFromMatrix(mat52, graphs52).__invalid)
+
+  // Round 18 P1-2: validateConnectedAgentMatrix rejects literal `default` selection
+  assert.equal(validateConnectedAgentMatrix({
+    mode: 'selected',
+    allCaps: emptyCaps(),
+    graphs: { default: { ...emptyCaps(), read: true } },
+    spaces: {},
+  }).ok, false)
+  assert.equal(validateConnectedAgentMatrix({
+    mode: 'all',
+    allCaps: { ...emptyCaps(), read: true },
+    graphs: {},
+    spaces: {},
+  }).ok, true)
 })
 
 test('#17585 review P1/P2: clampMatrixToCeiling strips ceiling-exceeding caps, spaces serialize completely, and selected->all with empty graphs classifies as widening', () => {

@@ -459,24 +459,30 @@ export function PeopleGroupsMatrixPanel({
     setLoading(true); setLoadStatus('loading')
     if (!preserveError) setError('')
     try {
-      const [gRes, sRes] = await Promise.all([
+      const [gRes, sRes] = await Promise.allSettled([
         reqRef.current(PERM_ROOT + 'groups' + qs({ org_id: targetOrg })),
         reqRef.current(PERM_ROOT + 'space-grants' + qs({ org_id: targetOrg })),
       ])
       if (!mountedRef.current || reqSeqRef.current !== seq || activeOrgRef.current !== targetOrg) return
-      setGroups(Array.isArray(gRes?.groups) ? gRes.groups : [])
-      setSpaceGrants(Array.isArray(sRes?.grants) ? sRes.grants : [])
-      setLoadStatus('ok')
-    } catch (ex) {
-      if (!mountedRef.current || reqSeqRef.current !== seq || activeOrgRef.current !== targetOrg) return
-      setLoadStatus('error')
-      if (!preserveError) {
-        if (ex?.status === 404 || ex?.status === 501) {
-          setError('Space permissions are not available for this organization yet.')
-        } else {
-          setError(ex?.message || 'Could not load groups and space grants.')
-        }
+      if (gRes.status === 'fulfilled') {
+        setGroups(Array.isArray(gRes.value?.groups) ? gRes.value.groups : [])
       }
+      if (sRes.status === 'fulfilled') {
+        setSpaceGrants(Array.isArray(sRes.value?.grants) ? sRes.value.grants : [])
+      }
+      if (gRes.status === 'rejected' || sRes.status === 'rejected') {
+        const ex = gRes.status === 'rejected' ? gRes.reason : sRes.reason
+        setLoadStatus('error')
+        if (!preserveError) {
+          if (ex?.status === 404 || ex?.status === 501) {
+            setError('Space permissions are not available for this organization yet.')
+          } else {
+            setError(ex?.message || 'Could not load groups and space grants.')
+          }
+        }
+        return
+      }
+      setLoadStatus('ok')
     } finally {
       if (mountedRef.current && reqSeqRef.current === seq && activeOrgRef.current === targetOrg) {
         setLoading(false)
@@ -582,24 +588,31 @@ export function PeopleGroupsMatrixPanel({
 
   async function deleteGroup(groupId) {
     if (busy) return
+    const targetOrg = orgId
     setBusy(true); setError(''); setNotice('')
     try {
-      await reqRef.current(PERM_ROOT + `groups/${encodeURIComponent(groupId)}` + qs({ org_id: orgId }), {
+      await reqRef.current(PERM_ROOT + `groups/${encodeURIComponent(groupId)}` + qs({ org_id: targetOrg }), {
         method: 'DELETE',
       })
-      if (selectedGroupForMember === groupId) setSelectedGroupForMember('')
+      if (!mountedRef.current || activeOrgRef.current !== targetOrg) return
+      reqSeqRef.current += 1
+      setGroups((prev) => prev.filter((g) => g.group_id !== groupId))
+      setSelectedGroupForMember((cur) => (cur === groupId ? '' : cur))
+      setSelectedPrincipalKey((cur) => (cur === `group:${groupId}` ? '' : cur))
       setNotice('Group deleted.')
       await loadAll()
     } catch (ex) {
-      setError(ex?.message || 'Could not delete group.')
+      if (mountedRef.current && activeOrgRef.current === targetOrg) {
+        setError(ex?.message || 'Could not delete group.')
+      }
     } finally {
-      setBusy(false)
+      if (mountedRef.current) setBusy(false)
     }
   }
 
   async function addMemberToGroup(e) {
     e.preventDefault()
-    if (!effectiveGroupForMember || !effectiveMemberToAdd || busy) return
+    if (!effectiveGroupForMember || !effectiveMemberToAdd || busy || loadStatus !== 'ok') return
     setBusy(true); setError(''); setNotice('')
     try {
       await reqRef.current(PERM_ROOT + `groups/${encodeURIComponent(effectiveGroupForMember)}/members`, {
@@ -786,7 +799,7 @@ export function PeopleGroupsMatrixPanel({
                 <button
                   type="submit"
                   className="ghost small"
-                  disabled={busy || !effectiveGroupForMember || !effectiveMemberToAdd}
+                  disabled={busy || loadStatus !== 'ok' || !effectiveGroupForMember || !effectiveMemberToAdd}
                 >
                   Add to group
                 </button>
