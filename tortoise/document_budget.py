@@ -78,6 +78,10 @@ def remaining_document_tokens(org_id: str, limits: dict) -> int:
     starter = limits.get("_extraction_is_monthly") is False
     cap = limits.get(key, limits.get("_extraction_token_allowance"))
     if not starter and (key in limits or "_extraction_token_allowance" in limits):
+        if key not in limits and "_extraction_token_allowance" in limits:
+            paid = _paid_remaining(org_id, cap, limits)
+            if paid is not None:
+                return paid
         return _remaining(org_id, cap, check_drops=key in limits)
 
     raw = os.environ.get("TORTOISE_GITHUB_DOCS_TOKEN_LIMITS", "")
@@ -94,6 +98,34 @@ def remaining_document_tokens(org_id: str, limits: dict) -> int:
     if not starter or not granted:
         return granted
     return min(granted, _remaining(org_id, cap, lifetime=True))
+
+
+def _paid_remaining(org_id: str, cap: object, limits: dict) -> int | None:
+    from tortoise.credit_ledger import extraction_budget, paid_cap_armed
+    from tortoise.pricing import has_overage
+    from tortoise.supabase_control import is_supabase_enabled
+
+    if not (paid_cap_armed() and is_supabase_enabled()
+            and has_overage(limits.get("tier"))):
+        return None
+    try:
+        reading = _extraction_tokens(org_id, keep_absent_period=True,
+                                     check_drops=True)
+        if reading is ABSENT:
+            return cap
+        if reading is None:
+            return 0
+        used = getattr(reading, "used", None)
+        if (
+            isinstance(used, bool)
+            or not isinstance(used, (int, float))
+            or not math.isfinite(used)
+            or used < 0
+        ):
+            return 0
+        return extraction_budget(org_id, cap, reading)
+    except Exception:
+        return 0
 
 
 def _remaining(org_id: str, cap: object, *, lifetime: bool = False,

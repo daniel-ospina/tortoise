@@ -11879,14 +11879,17 @@ def _session_post(api_key: str, api_url: str, *, org_id: str | None = None,
                 PENDING,
                 UNEXTRACTED,
                 confirm_capture,
+                extraction_mode,
             )
             from tortoise.session_verify import session_detail
 
             _route_headers = _destination_headers(org_id, graph_id)
+            _matched: dict = {}
             verdict = confirm_capture(
                 session_detail, api_url, api_key,
                 str(payload.get("session_id") or ""), turns,
-                headers=_route_headers or None)
+                headers=_route_headers or None,
+                on_match=_matched.update)
             if verdict in (FILED, PENDING, UNEXTRACTED):
                 # The spool's contract is TURN DURABILITY, so a confirmed
                 # capture terminalises on any of these three verdicts —
@@ -11906,8 +11909,7 @@ def _session_post(api_key: str, api_url: str, *, org_id: str | None = None,
                 # recorded a priced saved-backlog entry for work already done.
                 body: dict = {"confirmed": verdict}
                 if verdict == UNEXTRACTED:
-                    from tortoise.sdk import _CAPTURE_NO_PROVIDER_MODE
-                    body["extraction_mode"] = _CAPTURE_NO_PROVIDER_MODE
+                    body["extraction_mode"] = extraction_mode(_matched)
                 elif verdict == PENDING:
                     # ⛔ The WIRE SPELLING comes from `capture_spool`'s one
                     # definition (#12362): this body is read back by the drain
@@ -12467,7 +12469,8 @@ def _cmd_session_capture(args, api_key: str, api_url: str, *,
     # than the locally-derived `session_id`.
     _capture_mode = _deferral_reason(body)
     if _capture_mode:
-        print(f"  Extraction: {_capture_mode} — the turns were STORED but no "
+        from tortoise.capture_backlog import _display_reason
+        print(f"  Extraction: {_display_reason(_capture_mode)} — the turns were STORED but no "
               "memory points were extracted", file=_sys.stderr)
         # #4197: this is a STORE-ONLY capture of a transcript the machine still
         # has — record it in the saved-backlog ledger so the user can later be
@@ -13979,6 +13982,23 @@ def _degraded_extraction(body) -> str | None:
     return None
 
 
+def _credit_pause_remedy(body) -> str:
+    """The action a credit pause asks for, from the server's own reason.
+
+    A meter-read fault is not a spending cap: recommending capacity there would
+    send the user to a purchase that cannot lift a fail-closed read error.
+    """
+    reason = body.get("credit_pause_reason") if isinstance(body, dict) else None
+    if reason == "cap":
+        return ("You've reached the overage cap you set for processing. Nothing new is "
+                "extracted from your data sources. It resumes at the start of the next "
+                "billing cycle, or you can raise your spending cap and add credits to resume now.")
+    if reason == "balance":
+        return ("Nothing new is extracted from your data sources. It resumes at the start "
+                "of the next billing cycle, or you can add credits to resume now.")
+    return "Re-run this import when processing is available."
+
+
 def _deferral_reason(body) -> str | None:
     """WHY a 2xx stored the session without extracting — ``None`` if no KNOWN reason.
 
@@ -14026,8 +14046,8 @@ def _deferral_reason(body) -> str | None:
     if _CAPTURE_KEYLESS_UPGRADE_REFUSED_WARNING in _warns:
         return "upgrade refused: no provider key"
     _mode = body.get("extraction_mode")
-    if _mode in (_CAPTURE_NO_PROVIDER_MODE, _CAPTURE_EXTRACTION_DISABLED_MODE,
-                 SESSION_DEFERRED_LANE):
+    if _mode in ("credit-paused", "m2-retry-deferred", _CAPTURE_NO_PROVIDER_MODE,
+                 _CAPTURE_EXTRACTION_DISABLED_MODE, SESSION_DEFERRED_LANE):
         return _mode
     return _degraded_extraction(body)
 
@@ -15314,6 +15334,13 @@ def _cmd_sessions_import(args) -> int:
         SESSION_DEFERRED_LANE,
     )
     _clear_capture_error(harness)
+    from tortoise.capture_spool import outcome_unrecorded
+    if outcome_unrecorded(result):
+        print("import deferred: outcome not recorded yet — the turns are STORED; "
+              "the server has not recorded whether extraction ran. No saved-"
+              "backlog deferral or import receipt was written; re-run this "
+              "import later.", file=_sys.stderr)
+        return 0
     _capture_mode = result.get("extraction_mode")
     _warns = result.get("warnings") or []
     # #4258/#4188: a store-only 2xx is DEFERRED in TWO shapes — the store-only
@@ -15365,6 +15392,11 @@ def _cmd_sessions_import(args) -> int:
             _why = ("extraction deferred because graph storage is over its "
                     "hard stop")
             _remedy = "re-run this import once graph storage is available."
+        elif _capture_mode in ("credit-paused", "m2-retry-deferred"):
+            from tortoise.capture_backlog import _display_reason
+            _why = _display_reason(_capture_mode)
+            _remedy = (_credit_pause_remedy(result) if _capture_mode == "credit-paused"
+                       else "Re-run this import when processing is available.")
         elif _setting_off and _keyless:
             _why = ("no LLM provider key, and extraction into memory is "
                     "turned OFF for this team (capture_extract)")

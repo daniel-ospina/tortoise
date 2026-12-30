@@ -2844,6 +2844,20 @@ class TestWebhook:
         ops = [a[2] for a in audited if len(a) > 2]  # (request, org_id, operation)
         assert "billing_cancel" in ops, "billing_cancel audit event must be recorded"
 
+    def test_credit_webhook_failure_omits_exception(self, monkeypatch, billing_client, caplog):
+        event = {"type": "invoice.paid", "data": {"object": {}}}
+        monkeypatch.setattr(billing.StripeClient, "verify_webhook_signature", self._verify(event))
+
+        def fail_credit_post(_event):
+            raise RuntimeError("opaque-provider-marker")
+
+        monkeypatch.setattr(billing, "_apply_credit_event", fail_credit_post)
+        response = self._post(billing_client["client"], event)
+        assert response.status_code == 500
+        assert response.json() == {"ok": False}
+        assert "credit webhook failed (RuntimeError)" in caplog.text
+        assert "opaque-provider-marker" not in caplog.text
+
     def test_webhook_failure_log_redacts_secret(self, monkeypatch, billing_client, caplog):
         """review fix 9: no secret value leaks into webhook error logs."""
         import logging  # noqa: I001

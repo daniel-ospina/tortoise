@@ -98,6 +98,11 @@ class TestResolveTeamLimits:
         monkeypatch.setenv(flag, "0")
         assert resolve_org_limits("test") == limits
         monkeypatch.setenv(flag, "1")
+        # Armed with the #14245 ledger available, the ledger owns paid overage
+        # (no legacy hard allowance cap on capture).
+        assert resolve_org_limits("test") == limits
+        # Without the ledger overage hook, the staging cap still arms.
+        monkeypatch.setattr(quota, "extraction_overage_available", lambda _: False)
         assert resolve_org_limits("test")["max_extraction_tokens"] == tokens
         monkeypatch.setattr(quota, "extraction_overage_available", lambda _: True)
         assert resolve_org_limits("test") == limits

@@ -10625,6 +10625,33 @@ def test_the_filing_failure_arm_has_the_same_shape_as_the_success_arm(sdk):
         assert key in captured and key in replay
 
 
+def test_credit_pause_stores_turns_and_retries(consent_client, monkeypatch):
+    from tortoise import credit_ledger
+    _opt_in()
+    monkeypatch.setenv("TORTOISE_ARM_PAID_EXTRACTION_CAP", "1")
+    monkeypatch.setattr(credit_ledger, "check_paid_capture", lambda _: True)
+    body = {"conversation": _CONV, "session_id": "credit-pause", "harness": "claude"}
+    response = consent_client.post("/v1/sessions", json=body)
+    assert response.status_code == 200, response.text
+    assert response.json()["extraction_mode"] == "credit-paused"
+    assert response.json()["credit_pause_reason"] == "cap"
+    assert _session_count() == 1
+    turn_ids = [f"credit-pause_t{i}" for i in range(len(_CONV))]
+    stored_turns = _graph().g.query(
+        "MATCH (p:Point) WHERE p.id IN $ids RETURN count(p)",
+        params={"ids": turn_ids},
+    ).result_set[0][0]
+    assert int(stored_turns) == len(_CONV), "the paused store must keep every turn Point"
+    monkeypatch.setattr(credit_ledger, "check_paid_capture", lambda _: False)
+    with monkeypatch.context() as patch:
+        patch.setenv("TORTOISE_SESSION_EXTRACTOR", "m2")
+        replay = consent_client.post("/v1/sessions", json=body)
+        assert replay.json()["extraction_mode"] == "m2-retry-deferred"
+    response = consent_client.post("/v1/sessions", json=body)
+    assert response.status_code == 200, response.text
+    assert response.json()["extraction_mode"].startswith("llm")
+
+
 def test_incremental_capture_growing_snapshots(sdk, monkeypatch):
     import tortoise.extractor_v2 as ev2
 
