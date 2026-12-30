@@ -7099,7 +7099,7 @@ class _GapCorrection:
                 continue
             # A tail starting with JSON punctuation is a torn continuation
             # (`, {"content": "...` or `[{"content": ...`); prose is fine.
-            if tail[:1] in _GAP_TORN_TAIL:
+            if _gap_tail_is_torn(tail):
                 continue
             try:
                 decoded = json.loads(body[start:end], parse_constant=reject_constant)
@@ -7118,12 +7118,49 @@ class _GapCorrection:
                 return True
             if start < 0:
                 continue
-            if end is not None and tail[:1] in _GAP_TORN_TAIL:
+            if end is not None and _gap_tail_is_torn(tail):
                 return True
         return False
 
 
-_GAP_TORN_TAIL = (",", ":", "{", "}", "]", "[")
+_GAP_TORN_TAIL = (",", ":", "{", "}", "]", "[", '"')
+_JSON_WHITESPACE = " \t\r\n"
+
+
+def _gap_tail_is_torn(tail: str) -> bool:
+    # A prose label can precede a second JSON review. An inline brace in
+    # ordinary prose does not by itself start another review.
+    return tail[:1] in _GAP_TORN_TAIL or bool(
+        re.search(r'\{[ \t\r\n]*(?:"|$)', tail)
+    )
+
+
+def _gap_prefix_state(prefix: str) -> tuple[list[int], bool, bool]:
+    """Find unfinished syntax or a competing JSON object before a review."""
+    stack: list[int] = []
+    in_str = esc = False
+    has_object = False
+    for i, c in enumerate(prefix):
+        if in_str:
+            if esc:
+                esc = False
+            elif c == "\\":
+                esc = True
+            elif c == '"':
+                in_str = False
+        elif c == '"':
+            in_str = True
+        elif c in "[{":
+            stack.append(i)
+        elif stack and (prefix[stack[-1]], c) in (("[", "]"), ("{", "}")):
+            start = stack.pop()
+            if c == "}" and not has_object:
+                try:
+                    json.loads(prefix[start:i + 1])
+                except (ValueError, RecursionError):
+                    continue
+                has_object = True
+    return stack, in_str, has_object
 
 
 def _gap_object_spans(reply: str) -> list[tuple[str, int, int | None, bool, str]]:
@@ -7138,9 +7175,11 @@ def _gap_object_spans(reply: str) -> list[tuple[str, int, int | None, bool, str]
             after = text[fence.end():].strip()
             # A second/unclosed fence or a JSON continuation after the close is
             # torn even when the first fenced object itself is balanced.
-            envelope_torn = ("```" in text[:fence.start()]
+            before = text[:fence.start()]
+            outer, quoted, competing = _gap_prefix_state(before)
+            envelope_torn = (bool(outer) or quoted or competing or "```" in before
                              or "```" in after
-                             or after[:1] in _GAP_TORN_TAIL)
+                             or _gap_tail_is_torn(after))
         else:
             body = text
             envelope_torn = "```" in text
@@ -7151,23 +7190,8 @@ def _gap_object_spans(reply: str) -> list[tuple[str, int, int | None, bool, str]
         # Prefix prose may carry balanced brackets (`Here is the review
         # [final]:`); an UNCLOSED bracket means the object sits inside a
         # torn outer array/object and is only a prefix of the reply.
-        stack: list[str] = []
-        in_str = esc = False
-        for c in body[:start]:
-            if in_str:
-                if esc:
-                    esc = False
-                elif c == "\\":
-                    esc = True
-                elif c == '"':
-                    in_str = False
-                continue
-            if c == '"':
-                in_str = True
-            elif c in "[{":
-                stack.append(c)
-            elif c in "]}" and stack:
-                stack.pop()
+        stack, quoted, _ = _gap_prefix_state(body[:start])
+        envelope_torn = envelope_torn or quoted
         depth = 0
         in_str = esc = False
         end = None
@@ -7192,22 +7216,18 @@ def _gap_object_spans(reply: str) -> list[tuple[str, int, int | None, bool, str]
                     break
         tail = body[end:].strip() if end is not None else ""
         torn = bool(stack) or envelope_torn
-        if end is not None and not envelope_torn and stack:
-            # A complete object may sit in a balanced outer array/object
-            # (`[{...}]`). Consume the closers matching the prefix stack; only
-            # an unclosed outer bracket makes it a prefix of the reply.
-            remaining = tail
-            outer = list(stack)
-            while remaining and outer:
-                c = remaining[0]
-                if (c == "]" and outer[-1] == "[") or (c == "}" and outer[-1] == "{"):
-                    outer.pop()
-                    remaining = remaining[1:].lstrip()
-                else:
+        if (end is not None and not envelope_torn and stack
+                and not body[stack[0]:start].strip("[" + _JSON_WHITESPACE)):
+            # A wrapper can contain only the review, possibly inside more
+            # singleton arrays. Balanced brackets alone do not validate it.
+            remaining = body[end:].lstrip(_JSON_WHITESPACE)
+            for _ in stack:
+                if not remaining.startswith("]"):
                     break
-            if not outer:
+                remaining = remaining[1:].lstrip(_JSON_WHITESPACE)
+            else:
                 torn = False
-                tail = remaining
+                tail = remaining.lstrip()
         spans.append((body, start, end, torn, tail))
     return spans
 

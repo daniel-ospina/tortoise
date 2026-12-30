@@ -8858,15 +8858,27 @@ def test_gap_retry_keeps_a_grounded_entity_beside_an_absent_one(
     assert [e["name"] for e in out["embed_list"]["entities"]] == [name]
 
 
-@pytest.mark.parametrize("continuation", [
-    '\n[{"content":"Support will verify every installation.',
-    '\n```json\n{"content":"Support will verify every installation.',
-], ids=["array-continuation", "second-fence"])
-def test_gap_retry_rejects_a_truncated_continuation_after_a_complete_review(
-        gap_model, continuation):
+@pytest.mark.parametrize("reply", [
+    _GAP_FULL + '\n[{"content":"Support will verify every installation.',
+    _GAP_FULL + '\n```json\n{"content":"Support will verify every installation.',
+    _GAP_FULL + '\n"unfinished JSON string',
+    f"[invalid {_GAP_FULL}]",
+    f"[\n```json\n{_GAP_FULL}\n```",
+    '{"review":\n```json\n' + _GAP_FULL + '\n```',
+    _gap_points(_GAP_HEAD) + f"\n```json\n{_GAP_FULL}\n```",
+    f'"invalid {_GAP_FULL}',
+    f"[{_GAP_FULL}\u00a0]",
+    _GAP_FULL + '\nAdditional findings:\n{"points":[{"content":"Torn',
+    _GAP_FULL + '\nAdditional findings: {"points":[{"content":"Torn',
+    f"```json\n{_GAP_FULL}\n```" + '\nAdditional findings:\n{"points":[{"content":"Torn',
+], ids=["array-continuation", "second-fence", "quoted-tail", "invalid-array-prefix",
+        "fenced-torn-array", "fenced-torn-object", "competing-review", "quoted-prefix",
+        "invalid-array-whitespace", "labelled-tail", "inline-labelled-tail",
+        "labelled-tail-after-fence"])
+def test_gap_retry_rejects_an_incomplete_envelope_around_a_complete_review(gap_model, reply):
     from tortoise.extractor_v2 import extract_session_v2
 
-    model = gap_model(_GAP_FULL + continuation)
+    model = gap_model(reply)
     out = extract_session_v2(model, _GAP_CONV)
     assert len(model.caps) == 2
     assert out["stats"]["partial_gap_fill"]["partial_retry"] == "incomplete"
