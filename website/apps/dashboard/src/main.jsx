@@ -766,11 +766,35 @@ function SettingsTab(props) {
     setActiveConfigPanel('github')
   }, [githubReqSeq])
 
+  const githubCardUnavailable = !loading && !state && !githubDisconnect.open && !githubDisconnect.result
+
   React.useEffect(() => {
-    if (settingsTabSection === 'integrations' && activeConfigPanel === 'github' && typeof githubPanelRenderedRef.current === 'function') {
+    if (
+      settingsTabSection === 'integrations'
+      && activeConfigPanel === 'github'
+      && !githubCardUnavailable
+      && typeof githubPanelRenderedRef.current === 'function'
+    ) {
       githubPanelRenderedRef.current()
     }
-  }, [settingsTabSection, activeConfigPanel])
+  }, [settingsTabSection, activeConfigPanel, githubCardUnavailable])
+
+  const prevGithubUnavailableRef = React.useRef(githubCardUnavailable)
+  React.useEffect(() => {
+    const wasUnavailable = prevGithubUnavailableRef.current
+    prevGithubUnavailableRef.current = githubCardUnavailable
+    if (
+      wasUnavailable
+      && !githubCardUnavailable
+      && settingsTabSection === 'integrations'
+      && activeConfigPanel === 'github'
+    ) {
+      const heading = document.getElementById('settings-github-heading')
+      if (heading && typeof heading.focus === 'function' && (!document.activeElement || document.activeElement === document.body)) {
+        heading.focus()
+      }
+    }
+  }, [settingsTabSection, activeConfigPanel, githubCardUnavailable])
 
   React.useEffect(() => {
     if (settingsTabSection !== 'integrations') {
@@ -934,7 +958,7 @@ function SettingsTab(props) {
                       </button>
                     </div>
                   )}
-                  {!loading && !state && !githubDisconnect.open && !githubDisconnect.result ? (
+                  {githubCardUnavailable ? (
                     <section className="settings-home" aria-labelledby="settings-github-unavailable-heading">
                       <h3 id="settings-github-unavailable-heading" tabIndex={-1}>GitHub</h3>
                       <p className="error" role="alert">Couldn't load GitHub status — refresh to try again.</p>
@@ -10324,13 +10348,12 @@ function claimIntentInFlight() {
     graphId: effectivePermGraphId,
     enabled: Boolean(
       authed
-      && !welcomeMode
       && team
       && isOwnerAdmin
       && (tab === 'access' || isAdvancedPermissionsTier(team)),
     ),
   })
-  const connectedAgentsSession = useConnectedAgentsSession(Boolean(authed && authMode === 'session' && !welcomeMode))
+  const connectedAgentsSession = useConnectedAgentsSession(Boolean(authed && authMode === 'session'))
 
   const permissionsOrgId = currentOrgId || team?.org_id || team?.id
   const advancedPermissions = !permData.unsupported && isAdvancedPermissionsTier(team, permData.config?.entitled === true)
@@ -14453,40 +14476,52 @@ function claimIntentInFlight() {
             </table>
             </div>
             <BackupsCard status={backupsStatus} count={(backupInfo && backupInfo.count) || null} />
-            {advancedPermissions && isOwnerAdmin && permData.config?.entitled === true && (
-              <OrgAgentsDirectoryPanel
-                permRequest={api}
-                orgId={permissionsOrgId}
-                graphs={graphs}
-                graphsStatus={graphsStatus}
-                selectedGraphId={effectivePermGraphId}
-                onSelectGraph={setPermGraphId}
-                spaces={permData.config?.spaces || []}
-                endpoints={permData.config?.public_endpoints || []}
-                issued={permissionsOrgId ? publicApiKeysByOrg[permissionsOrgId] ?? null : null}
-                setIssued={(next) => setPublicApiKeysByOrg((prev) => {
-                  const cur = permissionsOrgId ? prev[permissionsOrgId] ?? null : null
-                  const resolved = typeof next === 'function' ? next(cur) : next
-                  return withIssuedKey(prev, permissionsOrgId, resolved)
-                })}
-                mutateConfig={permData.mutate}
-                version={permData.version}
-                configLoading={permData.loading || permData.spaceMutating}
-                configError={permData.error}
-                onReloadConfig={permData.reload}
-                pendingOrgAgentIds={permData.pendingOrgAgentIds}
-                orgAgentStatusOverrides={permData.orgAgentStatusOverrides}
-                orgAgentsVersion={permData.orgAgentsVersion}
-                orgAgentFeedback={permData.orgAgentFeedback}
-                runOrgAgentAction={permData.runOrgAgentAction}
-                onClearOrgAgentFeedback={permData.clearOrgAgentFeedback}
-                startOrgAgentsRead={permData.startOrgAgentsRead}
-                reconcileOrgAgentsRead={permData.reconcileOrgAgentsRead}
-                pendingRevokeEndpointIds={permData.pendingRevokeEndpointIds}
-                creatingPublicEndpoint={permData.creatingPublicEndpoint}
-                endpointFeedback={permData.endpointFeedback}
-                onClearEndpointFeedback={permData.clearEndpointFeedback}
-              />
+            {advancedPermissions && isOwnerAdmin && (
+              permData.config?.entitled === true ? (
+                <OrgAgentsDirectoryPanel
+                  permRequest={api}
+                  orgId={permissionsOrgId}
+                  graphs={graphs}
+                  graphsStatus={graphsStatus}
+                  selectedGraphId={effectivePermGraphId}
+                  onSelectGraph={setPermGraphId}
+                  spaces={permData.config?.spaces || []}
+                  endpoints={permData.config?.public_endpoints || []}
+                  issued={permissionsOrgId ? publicApiKeysByOrg[permissionsOrgId] ?? null : null}
+                  setIssued={(next) => setPublicApiKeysByOrg((prev) => {
+                    const cur = permissionsOrgId ? prev[permissionsOrgId] ?? null : null
+                    const resolved = typeof next === 'function' ? next(cur) : next
+                    return withIssuedKey(prev, permissionsOrgId, resolved)
+                  })}
+                  mutateConfig={permData.mutate}
+                  version={permData.version}
+                  configLoading={permData.loading || permData.spaceMutating}
+                  configError={permData.error}
+                  onReloadConfig={permData.reload}
+                  pendingOrgAgentIds={permData.pendingOrgAgentIds}
+                  orgAgentStatusOverrides={permData.orgAgentStatusOverrides}
+                  orgAgentsVersion={permData.orgAgentsVersion}
+                  orgAgentFeedback={permData.orgAgentFeedback}
+                  runOrgAgentAction={permData.runOrgAgentAction}
+                  onClearOrgAgentFeedback={permData.clearOrgAgentFeedback}
+                  startOrgAgentsRead={permData.startOrgAgentsRead}
+                  reconcileOrgAgentsRead={permData.reconcileOrgAgentsRead}
+                  pendingRevokeEndpointIds={permData.pendingRevokeEndpointIds}
+                  creatingPublicEndpoint={permData.creatingPublicEndpoint}
+                  endpointFeedback={permData.endpointFeedback}
+                  onClearEndpointFeedback={permData.clearEndpointFeedback}
+                />
+              ) : permData.error ? (
+                <div className="card" style={{ marginTop: 16 }}>
+                  <h3>Organization Agents &amp; Public Endpoints</h3>
+                  <p className="error" role="alert">{permData.error}</p>
+                  <button type="button" className="ghost small" onClick={permData.reload}>Retry</button>
+                </div>
+              ) : permData.loading && !permData.config ? (
+                <p className="dim small" role="status" style={{ marginTop: 16 }}>
+                  Loading Organization agents &amp; public endpoints…
+                </p>
+              ) : null
             )}
           </section>
         )}
@@ -15193,28 +15228,40 @@ function claimIntentInFlight() {
               </tbody>
             </table>
             </div>
-            {advancedPermissions && isOwnerAdmin && permData.config?.entitled === true && (
-              <PeopleGroupsMatrixPanel
-                permRequest={api}
-                orgId={permissionsOrgId}
-                graphs={graphs}
-                graphsStatus={graphsStatus}
-                spaces={permData.config?.spaces || []}
-                members={membersStatus === 'ok' ? members : []}
-                version={permData.version}
-                configLoading={permData.loading || permData.spaceMutating}
-                configError={permData.error}
-                onReloadConfig={permData.reload}
-                matrixSave={permData.matrixSave}
-                runMatrixSave={permData.runMatrixSave}
-                onClearMatrixSaveStatus={permData.clearMatrixSaveStatus}
-                groupMutating={permData.groupMutating}
-                deletedGroupIds={permData.deletedGroupIds}
-                groupsVersion={permData.groupsVersion}
-                groupFeedback={permData.groupFeedback}
-                runGroupMutation={permData.runGroupMutation}
-                onClearGroupFeedback={permData.clearGroupFeedback}
-              />
+            {advancedPermissions && isOwnerAdmin && (
+              permData.config?.entitled === true ? (
+                <PeopleGroupsMatrixPanel
+                  permRequest={api}
+                  orgId={permissionsOrgId}
+                  graphs={graphs}
+                  graphsStatus={graphsStatus}
+                  spaces={permData.config?.spaces || []}
+                  members={membersStatus === 'ok' ? members : []}
+                  version={permData.version}
+                  configLoading={permData.loading || permData.spaceMutating}
+                  configError={permData.error}
+                  onReloadConfig={permData.reload}
+                  matrixSave={permData.matrixSave}
+                  runMatrixSave={permData.runMatrixSave}
+                  onClearMatrixSaveStatus={permData.clearMatrixSaveStatus}
+                  groupMutating={permData.groupMutating}
+                  deletedGroupIds={permData.deletedGroupIds}
+                  groupsVersion={permData.groupsVersion}
+                  groupFeedback={permData.groupFeedback}
+                  runGroupMutation={permData.runGroupMutation}
+                  onClearGroupFeedback={permData.clearGroupFeedback}
+                />
+              ) : permData.error ? (
+                <div className="card" style={{ marginTop: 16 }}>
+                  <h3>Groups &amp; Permissions Matrix</h3>
+                  <p className="error" role="alert">{permData.error}</p>
+                  <button type="button" className="ghost small" onClick={permData.reload}>Retry</button>
+                </div>
+              ) : permData.loading && !permData.config ? (
+                <p className="dim small" role="status" style={{ marginTop: 16 }}>
+                  Loading groups &amp; permissions matrix…
+                </p>
+              ) : null
             )}
           </section>
         )}

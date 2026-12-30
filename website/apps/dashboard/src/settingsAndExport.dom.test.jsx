@@ -7729,6 +7729,11 @@ test('Round 41 P2-5 & P2-6: unavailable GitHub Configure card shows error instea
       expect(scrollSpy.mock.calls.length).toBeGreaterThan(0)
     }, { timeout: 10000 })
 
+    // Wait past any deferred focus-restore timer (deferRestoreFocus) — focus MUST stay
+    // on the GitHub card heading and never jump back to "+ Connect data source"!
+    await new Promise((resolve) => setTimeout(resolve, 60))
+    expect(document.activeElement).toBe(document.getElementById('settings-github-unavailable-heading'))
+
     // Card must show unavailable alert, NOT "Connect GitHub" button!
     expect(screen.getByText(/Couldn't load GitHub status/i)).toBeTruthy()
     expect(screen.queryByRole('button', { name: 'Connect GitHub' })).toBeNull()
@@ -7736,4 +7741,134 @@ test('Round 41 P2-5 & P2-6: unavailable GitHub Configure card shows error instea
     if (origScrollIntoView === undefined) delete HTMLElement.prototype.scrollIntoView
     else HTMLElement.prototype.scrollIntoView = origScrollIntoView
   }
+}, 30000)
+
+test('Round 42 P1: entering Setup and returning does not dispose ConnectedAgentsSession or discard an in-flight permission save', async () => {
+  window.history.replaceState({}, '', '/#/profile/agents')
+  let storedAgent = {
+    agent_id: 'ag_setup_r42',
+    org_id: 'org-r8',
+    org_name: 'Acme',
+    kind: 'oauth',
+    label: 'Setup Survival Bot',
+    status: 'active',
+    capabilities: ['read', 'write', 'delete'],
+    graph_scope: { mode: 'all' },
+    allowed_actions: ['read', 'write', 'delete'],
+    allow_all_graphs: true,
+    space_enforcement_enabled: false,
+  }
+  const patchPayloads = []
+  let releaseFirstPatch = null
+
+  const { fetchMock } = makeFullAppFetch({
+    meAgentsHandler: async (url, init = {}) => {
+      const method = (init.method || 'GET').toUpperCase()
+      if (url.endsWith('/v1/me/agents') && method === 'GET') {
+        return { data: { agents: [{ ...storedAgent }] } }
+      }
+      if (url.includes('/v1/me/agents/ag_setup_r42') && method === 'PATCH') {
+        const payload = JSON.parse(init.body || '{}')
+        patchPayloads.push(payload)
+        if (patchPayloads.length === 1) {
+          await new Promise((resolve) => { releaseFirstPatch = resolve })
+        }
+        storedAgent = {
+          ...storedAgent,
+          capabilities: payload.capabilities || storedAgent.capabilities,
+        }
+        return { data: { agent: { ...storedAgent } } }
+      }
+      return null
+    },
+  })
+  vi.stubGlobal('fetch', fetchMock)
+
+  render(<App />)
+  await screen.findByText('Setup Survival Bot', {}, { timeout: 15000 })
+
+  // 1. Uncheck Delete and click Save permissions (PATCH held in flight)
+  fireEvent.click(screen.getByRole('button', { name: 'Edit permissions' }))
+  fireEvent.click(await screen.findByLabelText('All graphs — Delete'))
+  fireEvent.click(screen.getByRole('button', { name: 'Save permissions' }))
+  await waitFor(() => expect(typeof releaseFirstPatch).toBe('function'), { timeout: 10000 })
+
+  // 2. Enter Setup and exit back via "Open my dashboard ->" while PATCH is still in flight
+  fireEvent.click(screen.getByRole('button', { name: 'Setup' }))
+  const exitBtn = await screen.findByRole('button', { name: /Open my dashboard/i }, { timeout: 15000 })
+  await waitFor(() => expect(exitBtn.disabled).toBe(false), { timeout: 10000 })
+  fireEvent.click(exitBtn)
+  await screen.findByText('Setup Survival Bot', {}, { timeout: 15000 })
+
+  // 3. Release first PATCH response -> MUST reconcile onto the live session (NOT discarded!)
+  releaseFirstPatch()
+  await waitFor(() => {
+    const editBtn = screen.getByRole('button', { name: 'Edit permissions' })
+    expect(editBtn.disabled).toBe(false)
+  }, { timeout: 10000 })
+
+  // 4. Reopen editor: Delete MUST already be unchecked! Uncheck Write and save ->
+  //    second PATCH MUST send ["read"], NEVER restoring "delete"!
+  fireEvent.click(screen.getByRole('button', { name: 'Edit permissions' }))
+  const deleteBox = await screen.findByLabelText('All graphs — Delete')
+  expect(deleteBox.checked).toBe(false)
+  fireEvent.click(screen.getByLabelText('All graphs — Write'))
+  fireEvent.click(screen.getByRole('button', { name: 'Save permissions' }))
+
+  await waitFor(() => expect(patchPayloads.length).toBe(2), { timeout: 10000 })
+  expect(patchPayloads[0].capabilities).toEqual(['read', 'write'])
+  expect(patchPayloads[1].capabilities).toEqual(['read'])
+}, 30000)
+
+test('Round 42 P2: initial /v1/permissions/config 503 surfaces error and Retry on Agents & Keys and People & Groups, and Retry restores both panels', async () => {
+  window.history.replaceState({}, '', '/#/access/agents')
+  let failConfig = true
+  const { fetchMock } = makeFullAppFetch({
+    permConfigHandler: async (url) => {
+      if (url.includes('/v1/permissions/config')) {
+        if (failConfig) {
+          return { status: 503, data: { detail: 'Permissions config temporarily unavailable' } }
+        }
+        return {
+          status: 200,
+          data: {
+            org_id: 'org-r8',
+            entitled: true,
+            enabled: true,
+            mode: 'enforce',
+            spaces: [{ scope_id: 'sp-eng', name: 'Engineering', preset: 'team_scoped' }],
+            public_endpoints: [],
+            pending_quarantine_count: 0,
+          },
+        }
+      }
+      return null
+    },
+  })
+  vi.stubGlobal('fetch', fetchMock)
+
+  render(<App />)
+
+  // Agents & Keys must show the config error and a working Retry control
+  await waitFor(() => {
+    expect(screen.getByText(/Permissions config temporarily unavailable/i)).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Retry' })).toBeTruthy()
+  }, { timeout: 15000 })
+
+  // Switching to People & Groups must also surface the error and Retry control
+  fireEvent.click(screen.getByRole('tab', { name: /People & Groups/i }))
+  await waitFor(() => {
+    expect(screen.getByText(/Permissions config temporarily unavailable/i)).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Retry' })).toBeTruthy()
+  }, { timeout: 15000 })
+
+  // Restore endpoint and click Retry directly from People & Groups -> panels restore!
+  failConfig = false
+  fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+  await screen.findByText(/Permission Matrix/i, {}, { timeout: 15000 })
+
+  // Switching back to Agents & Keys must now show Organization & Member-Connected Agents + Public Read Endpoints
+  fireEvent.click(screen.getByRole('tab', { name: /Agents & Keys/i }))
+  await screen.findByText(/Organization & Member-Connected Agents/i, {}, { timeout: 15000 })
+  expect(screen.getByRole('heading', { name: 'Public Read Endpoints' })).toBeTruthy()
 }, 30000)
