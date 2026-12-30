@@ -549,7 +549,8 @@ def test_cold_choice_batch_retry(journal_sdk, word, evict):
     assert _journal_events(sdk) == before
 
 
-def test_cold_choice_replay_rejects_replaced_carrier(journal_sdk):
+@pytest.mark.parametrize("deleted", ["edge", "member", "source"])
+def test_cold_choice_replay_rejects_replaced_carrier(journal_sdk, deleted):
     from tortoise.exceptions import BundleValidationError
 
     sdk = journal_sdk
@@ -561,16 +562,34 @@ def test_cold_choice_replay_rejects_replaced_carrier(journal_sdk):
     original = {"choice_sets": [dict(item, members=[member, extra])]}
     other = {"choice_sets": [item]}
     sdk.write_knowledge_batch(original)
-    sdk._delete_structural_edge(source, member, "hasMember")
-    _evict_from_falkor(sdk, [member])
+    key = source if deleted == "source" else member
+    if deleted == "edge":
+        sdk._delete_structural_edge(source, member, "hasMember")
+    else:
+        _evict_from_falkor(sdk, [key])
+        sdk._mark_cache_skipped_write()
+        assert sdk.delete_knowledge(key)
+        replacement = sdk.create_entity("object", "Replacement", _server_id=key,
+                                        objectKind="core:concept")
+        assert replacement["node"]["id"] == key
+    _evict_from_falkor(sdk, [key])
     sdk._mark_cache_skipped_write()
     second = sdk.write_knowledge_batch(other)
-    before = _journal_events(sdk)
+
+    def snapshot():
+        graph = sdk._get_proj().g
+        nodes = graph.ro_query("MATCH (n) RETURN id(n), properties(n) ORDER BY id(n)")
+        edges = graph.ro_query(
+            "MATCH (a)-[r]->(b) RETURN id(r), id(a), id(b), type(r), properties(r) ORDER BY id(r)")
+        return _journal_events(sdk), nodes.result_set, edges.result_set
+
+    before = snapshot()
     assert sdk.write_knowledge_batch(other)["batch_id"] == second["batch_id"]
+    assert snapshot() == before
     with pytest.raises(BundleValidationError) as exc:
         sdk.write_knowledge_batch(original)
     assert "resolve unambiguously" in str(exc.value.violations)
-    assert _journal_events(sdk) == before
+    assert snapshot() == before
 
 
 def test_cold_choice_set_jsonl_fallback(journal_sdk):
