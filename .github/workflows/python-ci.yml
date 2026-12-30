@@ -5414,7 +5414,7 @@ jobs:
             tests/test_13337_cache_graph_declaration.py \
             tests/test_12949_reconcile_defaults.py \
             tests/test_record_reconcile_trigger.py::test_complete_never_creates_a_missing_graph \
-            tests/test_record_serve_live.py::test_fly_keyword_search_after_eviction \
+            tests/test_record_serve_live.py::test_fly_keyword_search_after_eviction tests/test_17844_mcp_get.py \
             tests/test_record_serve_live.py::test_event_eviction_requires_one_consistent_identity \
             tests/test_record_serve_live.py::test_event_search_pages_over_current_matches \
             tests/test_record_serve_live.py::test_kind_search_preserves_matches_across_eviction \
