@@ -21061,6 +21061,8 @@ async def _oauth_offload(fn, *, op: str, no_wait_bound: bool = False):
     never the FastAPI ``control_plane_unavailable`` body the auth/REST lane uses.
     """
     from tortoise.oauth import OAuthTemporarilyUnavailable
+
+    fn = _monitoring.confine_context(fn)
     return await _cp_offload(
         fn, op=op, pool="oauth",
         timeout=float("inf") if no_wait_bound else None,
@@ -72582,7 +72584,22 @@ def _consent_page_params(client: dict, params: dict,
             "scope_binding": binding}
 
 
-@app.get("/oauth/authorize")
+async def _oauth_request_id(request: Request):
+    """Bind server-side correlation across the OAuth worker offload."""
+    from tortoise.oauth import _request_id
+
+    # Never trust an arbitrary header as log data.
+    request_id = getattr(request.state, "request_id", None)
+    if not isinstance(request_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", request_id):
+        request_id = request.state.request_id = _short_id()
+    token = _request_id.set(request_id)
+    try:
+        yield
+    finally:
+        _request_id.reset(token)
+
+
+@app.get("/oauth/authorize", dependencies=[Depends(_oauth_request_id)])
 async def oauth_authorize(request: Request):
     """Authorization endpoint (P2) — validates the request, then either renders
     the branded consent page (D2) or BOUNCES to the app's own sign-in surface.
@@ -72833,7 +72850,7 @@ def _preview_response(payload: dict) -> JSONResponse:
     return response
 
 
-@app.get("/oauth/consent/preview")
+@app.get("/oauth/consent/preview", dependencies=[Depends(_oauth_request_id)])
 async def oauth_consent_preview(request: Request):
     """Consent-page org preview (D4): which org a grant would bind, given the
     session JWT + client-declared resource indicator. No state change.
@@ -72916,7 +72933,7 @@ async def oauth_consent_preview(request: Request):
         return _oauth_unconverted_failure(exc, where="oauth/consent/preview")
 
 
-@app.post("/oauth/consent")
+@app.post("/oauth/consent", dependencies=[Depends(_oauth_request_id)])
 async def oauth_consent(request: Request):
     """Consent confirmation (P2): verifies the browser session JWT via the
     shared JWKS path, resolves the org (RFC 8707, D4), mints a single-use
@@ -73177,7 +73194,7 @@ async def oauth_consent(request: Request):
             "redirect_target": redirect_target}
 
 
-@app.post("/oauth/token")
+@app.post("/oauth/token", dependencies=[Depends(_oauth_request_id)])
 async def oauth_token(request: Request):
     """Token endpoint (P2 + P4 + D5): authorization_code exchange and
     refresh_token rotation (RFC 6749 §4.1.3 / §6, RFC 7009 semantics).
