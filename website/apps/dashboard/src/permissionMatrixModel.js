@@ -581,19 +581,51 @@ export function agentPatchFromMatrix(matrix, { includeSpaces = false, spacesByGr
 export const MAX_API_KEY_READ_GRAPHS = 50
 
 /**
+ * Clamp a Connected Agent Matrix to the user's live ceiling and materialize
+ * `mode: 'all'` into `selected` when Space enforcement (`includeSpaces`) is
+ * active, matching the exact payload shape that `PATCH /v1/me/agents/{id}`
+ * receives.
+ */
+export function prepareConnectedAgentMatrix(
+  matrix,
+  { ceiling = null, graphs = [], spacesByGraph = {}, includeSpaces = false } = {},
+) {
+  let effective = clampMatrixToCeiling(matrix, ceiling, graphs, spacesByGraph)
+  if (includeSpaces && effective?.mode === 'all' && Array.isArray(graphs) && graphs.length > 0) {
+    effective = materializeSelectedMode(effective, graphs, spacesByGraph)
+  }
+  return effective
+}
+
+/**
  * Validate whether a Matrix configuration can be safely represented by
  * `PATCH /v1/me/agents/{agent_id}` without silently discarding an unrepresentable
- * literal `default` graph (lacking a canonical `stable_id`).
+ * literal `default` graph (lacking a canonical `stable_id`) — either directly in
+ * `selected` mode or after Space-scoped materialization of `mode: 'all'`.
  */
-export function validateConnectedAgentMatrix(matrix) {
-  if (!matrix || matrix.mode !== 'selected') {
+export function validateConnectedAgentMatrix(matrix, options = {}) {
+  if (!matrix) {
     return { ok: true, error: '' }
   }
-  const defCaps = matrix.graphs?.default
-  if (defCaps && actionListFromCaps(defCaps).length > 0) {
-    return {
-      ok: false,
-      error: 'The Default graph cannot be targeted individually without a stable graph ID. Enable "All graphs" or deselect Default before saving.',
+  if (matrix.mode === 'selected') {
+    const defCaps = matrix.graphs?.default
+    if (defCaps && actionListFromCaps(defCaps).length > 0) {
+      return {
+        ok: false,
+        error: 'The Default graph cannot be targeted individually without a stable graph ID. Enable "All graphs" or deselect Default before saving.',
+      }
+    }
+  }
+  if (options && (options.includeSpaces || options.ceiling || (Array.isArray(options.graphs) && options.graphs.length > 0))) {
+    const effective = prepareConnectedAgentMatrix(matrix, options)
+    if (effective?.mode === 'selected') {
+      const effDefCaps = effective.graphs?.default
+      if (effDefCaps && actionListFromCaps(effDefCaps).length > 0) {
+        return {
+          ok: false,
+          error: 'The Default graph cannot be targeted individually without a stable graph ID when Space permissions are active. Switch to "Selected graphs" and deselect Default before saving.',
+        }
+      }
     }
   }
   return { ok: true, error: '' }
@@ -602,9 +634,15 @@ export function validateConnectedAgentMatrix(matrix) {
 /**
  * Validate whether a Matrix configuration can be safely represented by
  * `POST /v1/team/keys` (`_OWNER_SCOPE_ALLOWLIST` + single primary write graph).
- * Fails closed instead of escalating `{ scopes: [] }`, silently widening
- * multi-write selections to all graphs, silently adding Read onto a
- * Delete-only primary graph, or exceeding the server's 50 read_graph_ids limit.
+ *
+ * Server contract (`tortoise/agent_permissions.py` + `tortoise/key_permissions.py`
+ * + `tortoise/hosted_api.py`):
+ * - `graphs:read` grants Read only.
+ * - `graphs:write` grants Read, Write, AND content Delete on the target scope.
+ * - `graphs:delete` is graph-lifecycle deletion only (not content deletion).
+ * - Non-agent keys cannot grant Write without content Delete or content Delete
+ *   without Write, cannot write to >1 selected graph, cannot target literal
+ *   `default` without `stable_id`, and cap `read_graph_ids` at 50.
  */
 export function validateApiKeyMatrix(matrix, graphs = []) {
   const validGraphIds = new Set(
@@ -616,6 +654,24 @@ export function validateApiKeyMatrix(matrix, graphs = []) {
       return {
         ok: false,
         error: 'Select at least one permission (Read, Write, or Delete) before creating an API key.',
+      }
+    }
+    if (caps.write && !caps.delete) {
+      return {
+        ok: false,
+        error: 'API keys bundle content Delete with Write. Enable Delete alongside Write, or use a Connected Agent for Write without Delete.',
+      }
+    }
+    if (caps.delete && !caps.write) {
+      return {
+        ok: false,
+        error: 'API keys cannot grant content Delete without Write. Enable Write alongside Delete, or use a Connected Agent for Delete-only access.',
+      }
+    }
+    if (caps.write && !caps.read) {
+      return {
+        ok: false,
+        error: 'API keys bundle Read with Write. Enable Read alongside Write.',
       }
     }
     return { ok: true, error: '' }
@@ -631,6 +687,24 @@ export function validateApiKeyMatrix(matrix, graphs = []) {
       }
     }
     if (!gid || gid === 'default' || (validGraphIds.size > 0 && !validGraphIds.has(gid))) continue
+    if (gc?.write && !gc?.delete) {
+      return {
+        ok: false,
+        error: 'API keys bundle content Delete with Write. Enable Delete alongside Write on that graph, or use a Connected Agent for Write without Delete.',
+      }
+    }
+    if (gc?.delete && !gc?.write) {
+      return {
+        ok: false,
+        error: 'API keys cannot grant content Delete without Write. Enable Write alongside Delete on that graph, or use a Connected Agent for Delete-only access.',
+      }
+    }
+    if (gc?.write && !gc?.read) {
+      return {
+        ok: false,
+        error: 'API keys bundle Read with Write. Enable Read alongside Write on that graph.',
+      }
+    }
     if (gc?.write) writeGraphs.push(gid)
     if (gc?.delete) deleteGraphs.push(gid)
     if (gc?.read || gc?.write) readGraphs.push(gid)
@@ -654,7 +728,7 @@ export function validateApiKeyMatrix(matrix, graphs = []) {
     if (uniqueReads.length > 0 && !uniqueReads.includes(primary)) {
       return {
         ok: false,
-        error: 'When Read is combined with Delete on a graph-scoped API key, Read must also be enabled on that target graph (or remove Read from other graphs).',
+        error: 'When Read is combined with Write/Delete on a graph-scoped API key, Read must also be enabled on that target graph.',
       }
     }
     const extraReads = uniqueReads.filter((id) => id !== primary)
@@ -676,10 +750,11 @@ export function validateApiKeyMatrix(matrix, graphs = []) {
 /**
  * Serialize a Matrix state into a `POST /v1/team/keys` mint payload.
  * Preserves full compatibility with `tortoise/hosted_api.py`'s `/v1/team/keys`
- * contract (`_OWNER_SCOPE_ALLOWLIST`: `graphs:read`, `graphs:write`,
- * `graphs:delete`; `graph_id`, `read_scope_mode`, `read_graph_ids`).
+ * contract (`graphs:read`, `graphs:write`; `graph_id`, `read_scope_mode`,
+ * `read_graph_ids`). Never emits `graphs:delete` (which is graph-lifecycle
+ * deletion, not content deletion).
  * Returns `{ __invalid: '<reason>' }` if the matrix cannot be safely
- * represented without escalation or widening.
+ * represented without escalation, widening, or capability mismatch.
  */
 export function apiKeyPayloadFromMatrix(matrix, graphs = []) {
   const check = validateApiKeyMatrix(matrix, graphs)
@@ -694,37 +769,25 @@ export function apiKeyPayloadFromMatrix(matrix, graphs = []) {
     if (caps.read && caps.write && caps.delete) {
       return {}
     }
-    const scopes = []
-    if (caps.read || caps.write) scopes.push('graphs:read')
-    if (caps.write) scopes.push('graphs:write')
-    if (caps.delete) scopes.push('graphs:delete')
-    if (!caps.write && !caps.delete && caps.read) {
-      return { scopes, read_scope_mode: 'all', read_graph_ids: [] }
-    }
-    return { scopes }
+    return { scopes: ['graphs:read'], read_scope_mode: 'all', read_graph_ids: [] }
   }
   const writeGraphs = []
   const readGraphs = []
-  const deleteGraphs = []
   for (const [gid, gc] of Object.entries(matrix.graphs || {})) {
     if (!gid || gid === 'default' || (validGraphIds.size > 0 && !validGraphIds.has(gid))) continue
     if (gc?.write) writeGraphs.push(gid)
     if (gc?.read || gc?.write) readGraphs.push(gid)
-    if (gc?.delete) deleteGraphs.push(gid)
   }
-  const scopes = []
-  if (readGraphs.length > 0 || writeGraphs.length > 0) scopes.push('graphs:read')
+  const scopes = ['graphs:read']
   if (writeGraphs.length > 0) scopes.push('graphs:write')
-  if (deleteGraphs.length > 0) scopes.push('graphs:delete')
-  const mutateTargets = [...new Set([...writeGraphs, ...deleteGraphs])]
-  if (mutateTargets.length === 0) {
+  if (writeGraphs.length === 0) {
     return {
       scopes,
       read_scope_mode: 'selected',
       read_graph_ids: [...new Set(readGraphs)],
     }
   }
-  const primary = mutateTargets[0]
+  const primary = writeGraphs[0]
   const extras = [...new Set(readGraphs)].filter((id) => id !== primary)
   const out = { graph_id: primary, scopes }
   if (extras.length > 0) {

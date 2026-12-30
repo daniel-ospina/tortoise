@@ -424,6 +424,7 @@ export function PeopleGroupsMatrixPanel({
   const reqSeqRef = useRef(0)
   const activeOrgRef = useRef(orgId)
   activeOrgRef.current = orgId
+  const lastHydrationSigRef = useRef('')
 
   useEffect(() => {
     mountedRef.current = true
@@ -431,6 +432,7 @@ export function PeopleGroupsMatrixPanel({
   }, [])
 
   useEffect(() => {
+    lastHydrationSigRef.current = ''
     setSelectedPrincipalKey('')
     setSelectedGroupForMember('')
     setMemberToAdd('')
@@ -517,17 +519,23 @@ export function PeopleGroupsMatrixPanel({
     () => principalOptions.find((p) => p.key === selectedPrincipalKey) || principalOptions[0] || null,
     [principalOptions, selectedPrincipalKey],
   )
+  const activePrincipalKey = activePrincipal?.key || ''
+  const activePrincipalType = activePrincipal?.principalType || ''
+  const activePrincipalId = activePrincipal?.principalId || ''
 
-  // Hydrate matrix whenever active principal or spaceGrants changes
+  // Hydrate matrix only when the selected principal identity or underlying
+  // server grants/graphs/spaces data genuinely changes — never when unrelated
+  // prop updates (such as delayed members loading) rebuild principalOptions.
   useEffect(() => {
-    if (!activePrincipal) {
+    if (!activePrincipalKey) {
+      lastHydrationSigRef.current = ''
       setDraftMatrix(null)
       return
     }
     const matching = spaceGrants.filter(
       (g) => g.status === 'active'
-        && g.principal_id === activePrincipal.principalId
-        && (g.principal_type || 'user') === activePrincipal.principalType,
+        && g.principal_id === activePrincipalId
+        && (g.principal_type || 'user') === activePrincipalType,
     )
     const graphMap = {}
     const spaceMap = {}
@@ -550,8 +558,18 @@ export function PeopleGroupsMatrixPanel({
       }
       graphMap[gid] = union
     }
-    setDraftMatrix({ mode: 'selected', allCaps: emptyCaps(), graphs: graphMap, spaces: spaceMap })
-  }, [activePrincipal, spaceGrants, activeGraphs, spaces])
+    const nextMatrix = { mode: 'selected', allCaps: emptyCaps(), graphs: graphMap, spaces: spaceMap }
+    const hydrationSig = JSON.stringify({
+      orgId,
+      key: activePrincipalKey,
+      graphs: Object.keys(graphMap),
+      spaces: spaces.map((sp) => sp.scope_id),
+      matrix: nextMatrix,
+    })
+    if (hydrationSig === lastHydrationSigRef.current) return
+    lastHydrationSigRef.current = hydrationSig
+    setDraftMatrix(nextMatrix)
+  }, [orgId, activePrincipalKey, activePrincipalType, activePrincipalId, spaceGrants, activeGraphs, spaces])
 
   async function createGroup(e) {
     e.preventDefault()

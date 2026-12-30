@@ -2322,3 +2322,143 @@ test('#17585 Round 18 P1-2 & P2-1: ConnectedAgentsPanel blocks saving literal De
   expect(screen.getByRole('button', { name: 'Add to group' }).disabled).toBe(true)
   expect(memberPosts).toEqual([])
 })
+
+test('Round 19 P1-2 & P2-3: Space-enabled All-graphs blocks unrepresentable Default AND delayed members preserve group draft', async () => {
+  // P1-2: Team OAuth agent with All graphs + Read/Write + active Core space + literal Default (no stable_id) + Research:
+  // unchecking All graphs — Write must NOT silently drop Default from the PATCH!
+  const patchCallsBlocked = []
+  const { unmount: unmountBlocked } = render(
+    <ConnectedAgentsPanel
+      api={async (path, opts) => {
+        if (path === '/v1/me/agents') {
+          return {
+            agents: [
+              {
+                agent_id: 'ca_team_def',
+                kind: 'oauth',
+                label: 'Team OAuth Agent',
+                org_id: 'org_team',
+                org_name: 'Acme Team',
+                status: 'active',
+                capabilities: ['read', 'write'],
+                graph_scope: { mode: 'all', graphs: {} },
+              },
+            ],
+          }
+        }
+        if (path === '/v1/me/agents/ca_team_def' && opts?.method === 'PATCH') {
+          patchCallsBlocked.push(JSON.parse(opts.body))
+          return {}
+        }
+        return {}
+      }}
+      teams={[{ org_id: 'org_team', name: 'Acme Team', role: 'owner', tier: 'team' }]}
+      currentOrgId="org_team"
+      currentOrgGraphs={[
+        { graph_id: 'default', name: 'Default', kind: 'default' },
+        { graph_id: 'g_bbbbbbbbbbbbbbbb', name: 'Research', kind: 'custom' },
+      ]}
+      currentOrgSpaces={[{ scope_id: 'core', name: 'Core', preset: 'team_scoped' }]}
+    />,
+  )
+
+  await screen.findByText('Team OAuth Agent')
+  fireEvent.click(screen.getByRole('button', { name: 'Edit permissions' }))
+  fireEvent.click(await screen.findByLabelText('All graphs — Write'))
+  expect(await screen.findByText(/Default graph cannot be targeted individually/i)).toBeTruthy()
+  const blockedSave = screen.getByRole('button', { name: 'Save permissions' })
+  expect(blockedSave.disabled).toBe(true)
+  fireEvent.click(blockedSave)
+  expect(patchCallsBlocked).toEqual([])
+  unmountBlocked()
+
+  // With stable_id on Default, saving preserves BOTH Default and Research!
+  const patchCallsStable = []
+  const { unmount: unmountStable } = render(
+    <ConnectedAgentsPanel
+      api={async (path, opts) => {
+        if (path === '/v1/me/agents') {
+          return {
+            agents: [
+              {
+                agent_id: 'ca_team_stable',
+                kind: 'oauth',
+                label: 'Team Stable Agent',
+                org_id: 'org_team',
+                org_name: 'Acme Team',
+                status: 'active',
+                capabilities: ['read', 'write'],
+                graph_scope: { mode: 'all', graphs: {} },
+              },
+            ],
+          }
+        }
+        if (path === '/v1/me/agents/ca_team_stable' && opts?.method === 'PATCH') {
+          patchCallsStable.push(JSON.parse(opts.body))
+          return { agent: { agent_id: 'ca_team_stable', kind: 'oauth', label: 'Team Stable Agent', org_id: 'org_team', status: 'active', ...JSON.parse(opts.body) } }
+        }
+        return {}
+      }}
+      teams={[{ org_id: 'org_team', name: 'Acme Team', role: 'owner', tier: 'team' }]}
+      currentOrgId="org_team"
+      currentOrgGraphs={[
+        { graph_id: 'default', stable_id: 'g_def_stable_123456', name: 'Default', kind: 'default' },
+        { graph_id: 'g_bbbbbbbbbbbbbbbb', name: 'Research', kind: 'custom' },
+      ]}
+      currentOrgSpaces={[{ scope_id: 'core', name: 'Core', preset: 'team_scoped' }]}
+    />,
+  )
+
+  await screen.findByText('Team Stable Agent')
+  fireEvent.click(screen.getByRole('button', { name: 'Edit permissions' }))
+  fireEvent.click(await screen.findByLabelText('All graphs — Write'))
+  const stableSave = screen.getByRole('button', { name: 'Save permissions' })
+  expect(stableSave.disabled).toBe(false)
+  fireEvent.click(stableSave)
+  await waitFor(() => expect(patchCallsStable.length).toBe(1))
+  expect(Object.keys(patchCallsStable[0].graph_scope.graphs).sort()).toEqual([
+    'g_bbbbbbbbbbbbbbbb',
+    'g_def_stable_123456',
+  ])
+  unmountStable()
+
+  // P2-3: Delayed members prop arriving in PeopleGroupsMatrixPanel must NOT wipe unsaved group draft!
+  const graphsProp = [{ graph_id: 'g_res', name: 'Research' }]
+  const spacesProp = [{ scope_id: 'core', name: 'Core' }]
+  const permReq = async (path) => {
+    if (path.includes('/groups')) return { groups: [{ group_id: 'grp_a', name: 'Alpha', member_count: 0 }] }
+    if (path.includes('/space-grants')) return { grants: [] }
+    return {}
+  }
+  const { rerender } = render(
+    <PeopleGroupsMatrixPanel
+      permRequest={permReq}
+      orgId="org-r19"
+      graphs={graphsProp}
+      graphsStatus="ok"
+      spaces={spacesProp}
+      members={[]}
+      version={0}
+    />,
+  )
+
+  const researchRead = await screen.findByLabelText('Research — Read')
+  expect(researchRead.checked).toBe(false)
+  fireEvent.click(researchRead)
+  expect(researchRead.checked).toBe(true)
+
+  // Async member list arrives while graphs/spaces/grants are unchanged (even with new array wrappers)
+  rerender(
+    <PeopleGroupsMatrixPanel
+      permRequest={permReq}
+      orgId="org-r19"
+      graphs={[...graphsProp]}
+      graphsStatus="ok"
+      spaces={[...spacesProp]}
+      members={[{ user_id: 'u_late', email: 'late@acme.co', status: 'active' }]}
+      version={0}
+    />,
+  )
+
+  expect(screen.getByLabelText('Research — Read').checked).toBe(true)
+})

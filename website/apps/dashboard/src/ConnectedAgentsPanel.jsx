@@ -18,8 +18,8 @@ import {
   clampMatrixToCeiling,
   classifyScopeDelta,
   computeCeilingConstraints,
-  materializeSelectedMode,
   matrixFromConnectedAgent,
+  prepareConnectedAgentMatrix,
   summarizeMatrix,
   userCeilingForRole,
   validateConnectedAgentMatrix,
@@ -233,26 +233,35 @@ export function ConnectedAgentsPanel({
     setConfirmWiden(null)
   }
 
+  const agentSaveContext = (agent) => {
+    const orgGraphs = graphsForOrg(agent.org_id, agent)
+    const orgSpaces = spacesForOrg(agent.org_id, agent, orgGraphs)
+    const ceiling = ceilingForAgent(agent)
+    const hasActiveSpaces = Boolean(agent?.graph_scope?.spaces) || Object.keys(orgSpaces).length > 0
+    const includeSpaces = isOrgAdvanced(agent.org_id) && hasActiveSpaces
+    return { orgGraphs, orgSpaces, ceiling, includeSpaces }
+  }
+
   const commitScopePatch = async (agent, matrix) => {
-    const valid = validateConnectedAgentMatrix(matrix)
+    const { orgGraphs, orgSpaces, ceiling, includeSpaces } = agentSaveContext(agent)
+    const valid = validateConnectedAgentMatrix(matrix, {
+      ceiling,
+      graphs: orgGraphs,
+      spacesByGraph: orgSpaces,
+      includeSpaces,
+    })
     if (!valid.ok) {
       setError(valid.error)
       return
     }
     if (!beginAgentOp(agent.agent_id)) return
     const sessionAtStart = editSessionRef.current
-    const orgGraphs = graphsForOrg(agent.org_id, agent)
-    const orgSpaces = spacesForOrg(agent.org_id, agent, orgGraphs)
-    const ceiling = ceilingForAgent(agent)
-    let clamped = clampMatrixToCeiling(matrix, ceiling, orgGraphs, orgSpaces)
-    const hasActiveSpaces = Boolean(agent?.graph_scope?.spaces) || Object.keys(orgSpaces).length > 0
-    const includeSpaces = isOrgAdvanced(agent.org_id) && hasActiveSpaces
-    // When Space enforcement is active (`includeSpaces`), `mode: 'all'` cannot
-    // carry `graph_scope.spaces` on the backend, so materialize to `selected`
-    // across accessible non-restricted graphs + spaces before serializing.
-    if (includeSpaces && clamped?.mode === 'all' && orgGraphs.length > 0) {
-      clamped = materializeSelectedMode(clamped, orgGraphs, orgSpaces)
-    }
+    const clamped = prepareConnectedAgentMatrix(matrix, {
+      ceiling,
+      graphs: orgGraphs,
+      spacesByGraph: orgSpaces,
+      includeSpaces,
+    })
     const patch = agentPatchFromMatrix(clamped, {
       includeSpaces,
       spacesByGraph: orgSpaces,
@@ -296,14 +305,17 @@ export function ConnectedAgentsPanel({
 
   const handleSavePermissions = async (agent) => {
     if (!draftMatrix) return
-    const valid = validateConnectedAgentMatrix(draftMatrix)
+    const { orgGraphs, orgSpaces, ceiling, includeSpaces } = agentSaveContext(agent)
+    const valid = validateConnectedAgentMatrix(draftMatrix, {
+      ceiling,
+      graphs: orgGraphs,
+      spacesByGraph: orgSpaces,
+      includeSpaces,
+    })
     if (!valid.ok) {
       setError(valid.error)
       return
     }
-    const orgGraphs = graphsForOrg(agent.org_id, agent)
-    const orgSpaces = spacesForOrg(agent.org_id, agent, orgGraphs)
-    const ceiling = ceilingForAgent(agent)
     const beforeMatrix = matrixFromConnectedAgent(agent, orgGraphs, orgSpaces)
     const beforeEffective = clampMatrixToCeiling(beforeMatrix, ceiling, orgGraphs, orgSpaces)
     const afterEffective = clampMatrixToCeiling(draftMatrix, ceiling, orgGraphs, orgSpaces)
@@ -546,7 +558,13 @@ export function ConnectedAgentsPanel({
                         </div>
 
                         {isEditing && draftMatrix && (() => {
-                          const draftValidation = validateConnectedAgentMatrix(draftMatrix)
+                          const hasActiveSpaces = Boolean(agent?.graph_scope?.spaces) || Object.keys(agentSpaces).length > 0
+                          const draftValidation = validateConnectedAgentMatrix(draftMatrix, {
+                            ceiling: agentCeiling,
+                            graphs: agentGraphs,
+                            spacesByGraph: agentSpaces,
+                            includeSpaces: advanced && hasActiveSpaces,
+                          })
                           return (
                           <div className="ca-editor" data-agent-editor={agent.agent_id}>
                             <PermissionMatrix
