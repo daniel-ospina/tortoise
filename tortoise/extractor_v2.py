@@ -11066,6 +11066,14 @@ def _prune_alias_candidates(batch_norm: dict,
     batch_norm["reuse_aliases"] = reuse
 
 
+def _event_mentions(event: dict) -> list[str]:
+    return [
+        name
+        for name in _section_list(event, "about_entities")
+        if isinstance(name, str) and name.strip()
+    ]
+
+
 def _apply_entity_resolution(
     embed_list: dict,
     resolution_map: dict,
@@ -11245,7 +11253,9 @@ def _apply_entity_resolution(
                             _sn_s = str(s["name"]).strip()
                             if _sn_s and _sn_s not in _item_slot_names:
                                 _item_slot_names.append(_sn_s)
-            about = item.get("about_entities") or []
+            about = (
+                _event_mentions(item) if section == "events" else item.get("about_entities") or []
+            )
             if not kind_name_map:
                 item["about_entities"] = [
                     (_lookup_name_rename(a) if _lookup_name_rename(a) is not None else a)
@@ -18912,8 +18922,7 @@ def execute_embed(embed_list: dict, search: dict, *, session_id: str,
         ev_entry = {
             "id": eid, "eventKind": ekind.rsplit(":", 1)[-1] if ":" in ekind else ekind,
             "content": content, "confidence": 0.5,
-            "about_entities": [str(a) for a in (ev.get("about_entities") or [])
-                               if isinstance(a, str) and a.strip()],
+            "about_entities": _event_mentions(ev),
             "source_ref": "session.md",
         }
         ev_slots = _clean_slots(ev.get("slots"), warnings,
