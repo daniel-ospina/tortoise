@@ -774,6 +774,30 @@ function SettingsTab(props) {
     setHostedCatalogRows([])
   }, [hostedOrgId])
 
+  const pickerDemandSession = memorySourcesProps?.demandSession || null
+  const pickerDemandOrg = typeof memorySourcesProps?.demandOrgId === 'string'
+    ? memorySourcesProps.demandOrgId.trim()
+    : ''
+  const pickerDemandMember = typeof memorySourcesProps?.demandMemberId === 'string'
+    ? memorySourcesProps.demandMemberId.trim()
+    : ''
+  const [, bumpPickerDemand] = React.useReducer((n) => n + 1, 0)
+  React.useEffect(() => {
+    if (!pickerDemandSession || typeof pickerDemandSession.subscribe !== 'function') return undefined
+    return pickerDemandSession.subscribe(() => bumpPickerDemand())
+  }, [pickerDemandSession])
+  const pickerInterestStates = {}
+  if (pickerDemandSession && pickerDemandOrg) {
+    for (const tile of comingSoonTiles()) {
+      pickerInterestStates[tile.key] = demandInterestState(
+        pickerDemandSession,
+        pickerDemandOrg,
+        tile.key,
+        pickerDemandMember,
+      )
+    }
+  }
+
   const settingsReposCount = displayedReposCount({
     reposLoaded: reposCount != null,
     reposLoadFailed: false,
@@ -800,11 +824,12 @@ function SettingsTab(props) {
     hostedConnectors: hostedCatalogRows,
   })
 
-  const closeConnectModal = () => {
+  const closeConnectModal = (opts) => {
     setConnectModalOpen(false)
-    if (typeof connectRestoreFnRef.current === 'function') {
-      const fn = connectRestoreFnRef.current
-      connectRestoreFnRef.current = null
+    const shouldRestore = !opts || opts.restoreFocus !== false
+    const fn = connectRestoreFnRef.current
+    connectRestoreFnRef.current = null
+    if (shouldRestore && typeof fn === 'function') {
       fn()
     }
   }
@@ -950,8 +975,9 @@ function SettingsTab(props) {
               onClose={closeConnectModal}
               githubConnected={githubConnected}
               hostedConnectors={hostedCatalogRows}
-              onSelectGithub={() => setActiveConfigPanel('github')}
-              onSelectSessions={() => setActiveConfigPanel('sessions')}
+              interestStates={pickerInterestStates}
+              onSelectGithub={() => handleConfigureRow({ id: 'github' })}
+              onSelectSessions={() => handleConfigureRow({ id: 'agent_sessions' })}
               onSelectUpload={() => onOpenKnowledgeSources?.()}
               onSelectHostedConnector={(srcType) => setOpenHostedSource(srcType)}
               onSelectComingSoon={(tileKey) => {

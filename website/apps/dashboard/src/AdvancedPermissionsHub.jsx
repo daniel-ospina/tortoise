@@ -530,6 +530,9 @@ export function usePermissionsData({ permRequest, orgId, graphId, enabled }) {
     if (isCreateEndpoint && pendingEndpointCreateRef.current.has(targetOrg)) {
       throw new Error('A public endpoint is already being created for this organization.')
     }
+    const endpointOpKey = isCreateEndpoint
+      ? 'create'
+      : (revokeEndpointId !== null ? `revoke:${revokeEndpointId}` : null)
     const payload = body === undefined ? undefined : (targetOrg ? { org_id: targetOrg, ...body } : body)
     const isSpaceOrConfig = path === 'config' || path === 'spaces' || path.startsWith('spaces/')
     inFlightOpsRef.current.add(opKey)
@@ -551,11 +554,19 @@ export function usePermissionsData({ permRequest, orgId, graphId, enabled }) {
       if (revokeEndpointId !== null) {
         setPendingRevokeEndpointsByOrg((prev) => addIdToOrgSetMap(prev, targetOrg, revokeEndpointId))
       }
-      if (isCreateEndpoint || revokeEndpointId !== null) {
+      if (endpointOpKey) {
         setEndpointFeedbackByOrg((prev) => {
-          if (!prev[targetOrg]) return prev
-          const { [targetOrg]: _removed, ...rest } = prev
-          return rest
+          const cur = prev[targetOrg]
+          if (!cur) return prev
+          const prevErrors = cur.errors || {}
+          if (!cur.notice && !Object.prototype.hasOwnProperty.call(prevErrors, endpointOpKey)) return prev
+          const nextErrors = { ...prevErrors }
+          delete nextErrors[endpointOpKey]
+          if (Object.keys(nextErrors).length === 0) {
+            const { [targetOrg]: _removed, ...rest } = prev
+            return rest
+          }
+          return { ...prev, [targetOrg]: { notice: '', errors: nextErrors } }
         })
       }
       if (quarantineId !== null) {
@@ -577,26 +588,35 @@ export function usePermissionsData({ permRequest, orgId, graphId, enabled }) {
         if (isCreateEndpoint) {
           const key = revealablePlaintext(res?.api_key)
           const slugLabel = String(res?.public_slug || body?.public_slug || '').trim()
-          setEndpointFeedbackByOrg((prev) => ({
-            ...prev,
-            [targetOrg]: key
-              ? {
-                notice: slugLabel ? `Public endpoint "${slugLabel}" created.` : 'Public endpoint created.',
-                error: '',
-              }
-              : {
-                notice: '',
-                error: BLANK_ENDPOINT_KEY_ERROR,
+          setEndpointFeedbackByOrg((prev) => {
+            const nextErrors = { ...(prev[targetOrg]?.errors || {}) }
+            if (key) {
+              delete nextErrors.create
+            } else {
+              nextErrors.create = BLANK_ENDPOINT_KEY_ERROR
+            }
+            return {
+              ...prev,
+              [targetOrg]: {
+                notice: key
+                  ? (slugLabel ? `Public endpoint "${slugLabel}" created.` : 'Public endpoint created.')
+                  : '',
+                errors: nextErrors,
               },
-          }))
+            }
+          })
         } else if (revokeEndpointId !== null) {
-          setEndpointFeedbackByOrg((prev) => ({
-            ...prev,
-            [targetOrg]: {
-              notice: 'Public endpoint revoked.',
-              error: '',
-            },
-          }))
+          setEndpointFeedbackByOrg((prev) => {
+            const nextErrors = { ...(prev[targetOrg]?.errors || {}) }
+            delete nextErrors[`revoke:${revokeEndpointId}`]
+            return {
+              ...prev,
+              [targetOrg]: {
+                notice: 'Public endpoint revoked.',
+                errors: nextErrors,
+              },
+            }
+          })
         }
         if (quarantineId !== null) {
           setResolvedQuarantineByOrg((prev) => addIdToOrgSetMap(prev, targetOrg, quarantineId))
@@ -628,15 +648,21 @@ export function usePermissionsData({ permRequest, orgId, graphId, enabled }) {
             ...prev,
             [targetOrg]: {
               notice: '',
-              error: ex?.message || 'Could not create public endpoint.',
+              errors: {
+                ...(prev[targetOrg]?.errors || {}),
+                create: ex?.message || 'Could not create public endpoint.',
+              },
             },
           }))
         } else if (revokeEndpointId !== null) {
           setEndpointFeedbackByOrg((prev) => ({
             ...prev,
             [targetOrg]: {
-              notice: '',
-              error: ex?.message || 'Could not revoke public endpoint.',
+              notice: prev[targetOrg]?.notice || '',
+              errors: {
+                ...(prev[targetOrg]?.errors || {}),
+                [`revoke:${revokeEndpointId}`]: ex?.message || 'Could not revoke public endpoint.',
+              },
             },
           }))
         }
@@ -851,13 +877,25 @@ export function usePermissionsData({ permRequest, orgId, graphId, enabled }) {
     })
   }, [])
 
-  const clearEndpointFeedback = useCallback(() => {
+  const clearEndpointFeedback = useCallback((opKey = null) => {
     const targetOrg = activeOrgRef.current || ''
     if (!mountedRef.current) return
     setEndpointFeedbackByOrg((prev) => {
-      if (!prev[targetOrg]) return prev
-      const { [targetOrg]: _removed, ...rest } = prev
-      return rest
+      const cur = prev[targetOrg]
+      if (!cur) return prev
+      if (!opKey) {
+        const { [targetOrg]: _removed, ...rest } = prev
+        return rest
+      }
+      const prevErrors = cur.errors || {}
+      if (!cur.notice && !Object.prototype.hasOwnProperty.call(prevErrors, opKey)) return prev
+      const nextErrors = { ...prevErrors }
+      delete nextErrors[opKey]
+      if (Object.keys(nextErrors).length === 0) {
+        const { [targetOrg]: _removed, ...rest } = prev
+        return rest
+      }
+      return { ...prev, [targetOrg]: { notice: '', errors: nextErrors } }
     })
   }, [])
 
@@ -952,7 +990,15 @@ export function usePermissionsData({ permRequest, orgId, graphId, enabled }) {
   const orgAgentFeedback = orgAgentFeedbackByOrg[orgKey] || EMPTY_FEEDBACK
   const pendingRevokeEndpointIds = pendingRevokeEndpointsByOrg[orgKey] || EMPTY_SET
   const creatingPublicEndpoint = Boolean(creatingEndpointByOrg[orgKey])
-  const endpointFeedback = endpointFeedbackByOrg[orgKey] || EMPTY_FEEDBACK
+  const rawEndpointFeedback = endpointFeedbackByOrg[orgKey] || null
+  const endpointFeedback = useMemo(() => {
+    if (!rawEndpointFeedback) return EMPTY_FEEDBACK
+    const errorText = Object.values(rawEndpointFeedback.errors || {}).filter(Boolean).join(' ')
+    return {
+      notice: rawEndpointFeedback.notice || '',
+      error: errorText,
+    }
+  }, [rawEndpointFeedback])
   const pendingQuarantineIds = pendingQuarantineByOrg[orgKey] || EMPTY_SET
   const resolvedQuarantineIds = resolvedQuarantineByOrg[orgKey] || EMPTY_SET
   const quarantineVersion = quarantineVersionByOrg[orgKey] || 0
@@ -2107,7 +2153,6 @@ export function OrgAgentsDirectoryPanel({
     if (!agentId || busyAgentIdsRef.current.has(agentId) || pendingOrgAgentIds?.has(agentId)) return
     const targetOrg = orgId
     onClearOrgAgentFeedback?.()
-    onClearEndpointFeedback?.()
     if (typeof runOrgAgentAction === 'function') {
       setError(''); setNotice('')
       const out = await runOrgAgentAction({
@@ -2181,7 +2226,10 @@ export function OrgAgentsDirectoryPanel({
 
   const pubFormDisabled = pubBusy || Boolean(creatingPublicEndpoint) || Boolean(configLoading)
   const effectiveNotice = notice || orgAgentFeedback?.notice || endpointFeedback?.notice || ''
-  const effectiveError = error || orgAgentFeedback?.error || endpointFeedback?.error || ''
+  const effectiveError = [error, orgAgentFeedback?.error, endpointFeedback?.error]
+    .filter(Boolean)
+    .filter((msg, idx, arr) => arr.indexOf(msg) === idx)
+    .join(' ')
 
   async function createPublicEndpoint(e) {
     e.preventDefault()
@@ -2201,7 +2249,7 @@ export function OrgAgentsDirectoryPanel({
     const label = String(pubLabel || '').trim()
     if (!slug || !label) return
     onClearOrgAgentFeedback?.()
-    onClearEndpointFeedback?.()
+    onClearEndpointFeedback?.('create')
     setPubBusy(true); setError(''); setNotice('')
     try {
       const res = await mutateConfig('public-endpoints', {
@@ -2227,11 +2275,13 @@ export function OrgAgentsDirectoryPanel({
           setNotice(`Public endpoint "${slug}" created.`)
         } else {
           setNotice('')
-          setError(BLANK_ENDPOINT_KEY_ERROR)
+          if (!endpointFeedback) setError(BLANK_ENDPOINT_KEY_ERROR)
         }
       }
     } catch (ex) {
-      if (mountedRef.current) setError(ex?.message || 'Could not create public endpoint.')
+      if (mountedRef.current && !endpointFeedback) {
+        setError(ex?.message || 'Could not create public endpoint.')
+      }
     } finally {
       if (mountedRef.current) setPubBusy(false)
     }
@@ -2247,7 +2297,7 @@ export function OrgAgentsDirectoryPanel({
       return next
     })
     onClearOrgAgentFeedback?.()
-    onClearEndpointFeedback?.()
+    onClearEndpointFeedback?.(`revoke:${keyId}`)
     setError(''); setNotice('')
     try {
       await mutateConfig(`public-endpoints/${encodeURIComponent(keyId)}`, undefined, 'DELETE')
@@ -2261,7 +2311,9 @@ export function OrgAgentsDirectoryPanel({
       ))
       if (mountedRef.current) setNotice(`Public endpoint "${ep.public_slug || ep.label || keyId}" revoked.`)
     } catch (ex) {
-      if (mountedRef.current) setError(ex?.message || 'Could not revoke public endpoint.')
+      if (mountedRef.current && !endpointFeedback) {
+        setError(ex?.message || 'Could not revoke public endpoint.')
+      }
     } finally {
       revokingIdsRef.current.delete(keyId)
       if (mountedRef.current) {

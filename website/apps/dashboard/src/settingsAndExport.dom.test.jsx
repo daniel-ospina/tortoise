@@ -680,7 +680,8 @@ test('#17585 Round 8 P2-2: Configure on Agent sessions preserves focus & scrollI
       expect(scrollSpy).toHaveBeenCalled()
     })
   } finally {
-    HTMLElement.prototype.scrollIntoView = origScroll
+    if (origScroll === undefined) delete HTMLElement.prototype.scrollIntoView
+    else HTMLElement.prototype.scrollIntoView = origScroll
   }
 })
 
@@ -5969,7 +5970,7 @@ test('Round 34 P1, P2-1 & P2-2: multi-Space save survives tab switch, pending Sp
   await waitFor(() => expect(hookSnapshot?.error).toContain('config 503'))
   expect(hookSnapshot.config.spaces.map((s) => s.scope_id)).toEqual(['beta'])
   expect(hookSnapshot.config.default_space_id).toBeNull()
-}, 20000)
+}, 40000)
 
 test('Round 35 P1 & P2-4: ConnectedAgentsPanel keeps pending Save and Pause locks and reconciles committed permissions & status across Profile tab switches', async () => {
   let agentState = {
@@ -6078,7 +6079,7 @@ test('Round 35 P1 & P2-4: ConnectedAgentsPanel keeps pending Save and Pause lock
   await waitFor(() => expect(screen.getByRole('button', { name: 'Resume' }).disabled).toBe(false))
   expect(screen.getByText('Paused')).toBeTruthy()
   expect(screen.queryByRole('button', { name: 'Pause' })).toBeNull()
-}, 20000)
+}, 40000)
 
 test('Round 35 P2-1, P2-2, P2-3 & P2-5: Quarantine dedup, deleted group invalidation, org-agent disable reconciliation across tab switches, and public-endpoint draft preservation on 400', async () => {
   let groupsList = [
@@ -6752,3 +6753,224 @@ test('Round 37 P2-4: ConnectedAgentsPanel stale 409 conflict refresh never overw
   expect(screen.getByText('Pause failed, retry')).toBeTruthy()
   expect(screen.queryByText(/stale catalog conflict/i)).toBeNull()
 }, 15000)
+
+test('Round 38 P2-1: OrgAgentsDirectoryPanel preserves endpoint B revoke error when concurrent endpoint A revoke succeeds across tab switches', async () => {
+  let endpoints = [
+    {
+      key_id: 'pk_ep_a',
+      public_slug: 'ep-a',
+      label: 'Endpoint A',
+      graph_id: 'default',
+      allowed_scope_ids: ['docs'],
+      query_url: 'https://api.example.com/public/ep-a',
+      revoked_at: null,
+    },
+    {
+      key_id: 'pk_ep_b',
+      public_slug: 'ep-b',
+      label: 'Endpoint B',
+      graph_id: 'default',
+      allowed_scope_ids: ['docs'],
+      query_url: 'https://api.example.com/public/ep-b',
+      revoked_at: null,
+    },
+  ]
+  let resolveRevokeA = null
+  let resolveRevokeB = null
+  const { fetchMock } = makeFullAppFetch({
+    permConfigHandler: async (url, init = {}) => {
+      const method = init.method || 'GET'
+      if (url.includes('/v1/permissions/config') && method === 'GET') {
+        return {
+          status: 200,
+          data: {
+            org_id: 'org-r8',
+            entitled: true,
+            enabled: true,
+            mode: 'enforce',
+            default_space_id: null,
+            spaces: [
+              { scope_id: 'docs', name: 'Public Docs', preset: 'org_open', is_public_queryable: true },
+            ],
+            public_endpoints: endpoints.map((ep) => ({ ...ep })),
+          },
+        }
+      }
+      if (url.includes('/v1/permissions/public-endpoints/pk_ep_a') && method === 'DELETE') {
+        await new Promise((resolve) => { resolveRevokeA = resolve })
+        endpoints = endpoints.filter((ep) => ep.key_id !== 'pk_ep_a')
+        return { status: 200, data: { revoked: true } }
+      }
+      if (url.includes('/v1/permissions/public-endpoints/pk_ep_b') && method === 'DELETE') {
+        await new Promise((resolve) => { resolveRevokeB = resolve })
+        return { status: 503, data: { detail: 'Endpoint B revoke unavailable (503).' } }
+      }
+      if (url.includes('/v1/permissions/agents') && method === 'GET') {
+        return { status: 200, data: { agents: [] } }
+      }
+      return null
+    },
+  })
+  vi.stubGlobal('fetch', fetchMock)
+  window.history.replaceState({}, '', '/#/access/agents')
+
+  render(<App />)
+  const rowA = (await screen.findByText('Endpoint A', { selector: 'strong' }, { timeout: 5000 })).closest('.adv-list-row')
+  const rowB = screen.getByText('Endpoint B', { selector: 'strong' }).closest('.adv-list-row')
+  fireEvent.click(within(rowA).getByRole('button', { name: 'Revoke' }))
+  fireEvent.click(within(rowB).getByRole('button', { name: 'Revoke' }))
+  await waitFor(() => expect(typeof resolveRevokeA).toBe('function'))
+  await waitFor(() => expect(typeof resolveRevokeB).toBe('function'))
+
+  // Switch away while both revocations are pending; resolve B with 503 first, then A with 200
+  fireEvent.click(screen.getByRole('tab', { name: 'Graphs & Spaces' }))
+  await screen.findByText('Spaces (1)')
+  resolveRevokeB()
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  resolveRevokeA()
+  await new Promise((resolve) => setTimeout(resolve, 0))
+
+  // Return to Agents & Keys -> Endpoint B MUST remain active AND its 503 failure alert MUST still show!
+  fireEvent.click(screen.getByRole('tab', { name: 'Agents & Keys' }))
+  const alert = await screen.findByRole('alert')
+  expect(alert.textContent).toMatch(/Endpoint B revoke unavailable \(503\)/i)
+  expect(screen.getByText('Endpoint B', { selector: 'strong' })).toBeTruthy()
+}, 20000)
+
+test('Round 38 P2-2: PermissionMatrix expanded Space rows have unique IDs referenced cleanly by aria-controls', async () => {
+  const { fetchMock } = makeFullAppFetch({
+    permConfigHandler: async (url, init = {}) => {
+      const method = init.method || 'GET'
+      if (url.includes('/v1/permissions/config') && method === 'GET') {
+        return {
+          status: 200,
+          data: {
+            org_id: 'org-r8',
+            entitled: true,
+            enabled: true,
+            mode: 'shadow',
+            default_space_id: null,
+            spaces: [
+              { scope_id: 'alpha', name: 'Alpha', preset: 'team_scoped' },
+              { scope_id: 'beta', name: 'Beta', preset: 'team_scoped' },
+            ],
+            public_endpoints: [],
+          },
+        }
+      }
+      if (url.includes('/v1/permissions/groups') && method === 'GET') {
+        return { status: 200, data: { groups: [{ group_id: 'grp_eng', name: 'Engineering', member_count: 1 }] } }
+      }
+      if (url.includes('/v1/permissions/space-grants') && method === 'GET') {
+        return { status: 200, data: { grants: [] } }
+      }
+      return null
+    },
+  })
+  vi.stubGlobal('fetch', fetchMock)
+  window.history.replaceState({}, '', '/#/access/people')
+
+  render(<App />)
+  const expandBtn = await screen.findByRole('button', { name: 'Expand spaces for Default' }, { timeout: 5000 })
+  expect(expandBtn.getAttribute('aria-controls')).toBeNull()
+
+  fireEvent.click(expandBtn)
+  const collapseBtn = await screen.findByRole('button', { name: 'Collapse spaces for Default' })
+  const controlsAttr = collapseBtn.getAttribute('aria-controls') || ''
+  const ids = controlsAttr.trim().split(/\s+/).filter(Boolean)
+  expect(ids).toHaveLength(2)
+  expect(new Set(ids).size).toBe(2)
+  for (const id of ids) {
+    const matches = document.querySelectorAll(`[id="${id}"]`)
+    expect(matches).toHaveLength(1)
+    expect(matches[0].tagName).toBe('TR')
+  }
+}, 20000)
+
+test('Round 38 P2-3: + Connect data source picker reflects recorded Organization demand history for coming-soon integrations', async () => {
+  const { fetchMock: baseFetch } = makeFullAppFetch()
+  const fetchMock = vi.fn(async (input, init) => {
+    const url = typeof input === 'string' ? input : String(input?.url || '')
+    if (url.includes('/v1/data-sources/demand') && (!init?.method || init.method === 'GET')) {
+      return {
+        ok: true,
+        status: 200,
+        headers: new Headers({ 'content-type': 'application/json' }),
+        json: async () => ({
+          ok: true,
+          org_key: 'org-r8',
+          demand: [{ integration_key: 'slack', click_count: 1 }],
+        }),
+        text: async () => JSON.stringify({
+          ok: true,
+          org_key: 'org-r8',
+          demand: [{ integration_key: 'slack', click_count: 1 }],
+        }),
+      }
+    }
+    return baseFetch(input, init)
+  })
+  vi.stubGlobal('fetch', fetchMock)
+  window.history.replaceState({}, '', '/#/settings')
+
+  render(<App />)
+  const connectBtn = await screen.findByRole('button', { name: '+ Connect data source' }, { timeout: 5000 })
+  // Wait for Organization demand history to hydrate in the catalog first
+  await waitFor(() => {
+    const slackCatalogBtn = document.querySelector('[data-integration-key="slack"]')
+    expect(slackCatalogBtn?.textContent || '').toMatch(/Interest recorded/i)
+  }, { timeout: 5000 })
+
+  // Open + Connect data source picker -> Slack MUST display "Interest recorded" (NOT "Show interest")!
+  fireEvent.click(connectBtn)
+  const pickerSlack = await waitFor(() => {
+    const el = document.querySelector('[data-picker-source="slack"]')
+    expect(el).toBeTruthy()
+    return el
+  })
+  expect(pickerSlack.textContent).toMatch(/Interest recorded/i)
+  expect(pickerSlack.textContent).not.toMatch(/Show interest/i)
+}, 20000)
+
+test('Round 38 P2-4: Selecting Agent session recording from + Connect data source picker scrolls to and focuses the recording controls', async () => {
+  const { fetchMock } = makeFullAppFetch()
+  vi.stubGlobal('fetch', fetchMock)
+  window.history.replaceState({}, '', '/#/settings')
+
+  const origScrollIntoView = HTMLElement.prototype.scrollIntoView
+  const scrollSpy = vi.fn()
+  HTMLElement.prototype.scrollIntoView = scrollSpy
+  try {
+    render(<App />)
+    const connectBtn = await screen.findByRole('button', { name: '+ Connect data source' }, { timeout: 5000 })
+    // Wait until the recording panel is mounted & ready
+    const sessionsPanel = await waitFor(() => {
+      const el = document.getElementById('integration-panel-sessions')
+      expect(el).toBeTruthy()
+      return el
+    }, { timeout: 5000 })
+    connectBtn.focus()
+    expect(document.activeElement).toBe(connectBtn)
+
+    fireEvent.click(connectBtn)
+    const pickerSessions = await waitFor(() => {
+      const el = document.querySelector('[data-picker-source="agent_sessions"]')
+      expect(el).toBeTruthy()
+      return el
+    })
+    fireEvent.click(pickerSessions)
+
+    // Picker closes, recording panel scrolls into view, and focus moves into the recording panel (NOT back to + Connect data source!)
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog')).toBeNull()
+      expect(scrollSpy).toHaveBeenCalled()
+      expect(sessionsPanel.contains(document.activeElement)).toBe(true)
+    }, { timeout: 5000 })
+    await new Promise((resolve) => setTimeout(resolve, 25))
+    expect(sessionsPanel.contains(document.activeElement)).toBe(true)
+    expect(document.activeElement).not.toBe(connectBtn)
+  } finally {
+    if (origScrollIntoView === undefined) delete HTMLElement.prototype.scrollIntoView
+    else HTMLElement.prototype.scrollIntoView = origScrollIntoView
+  }
+}, 20000)

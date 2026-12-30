@@ -380,12 +380,14 @@ export function PermissionMatrix({
               </tr>
             )}
 
-            {filteredGraphs.map((g) => {
+            {filteredGraphs.map((g, gIdx) => {
               const gid = canonicalGraphId(g)
               const gName = canonicalGraphName(g)
               const gSpaces = advanced && Array.isArray(spacesByGraph[gid]) ? spacesByGraph[gid] : []
               const hasSpaces = gSpaces.length > 0
               const isOpen = hasSpaces && expandedGraphs.has(gid)
+              const safeGid = String(gid).replace(/[^a-zA-Z0-9_-]/g, '_')
+              const spaceRowIds = gSpaces.map((_, sIdx) => `${idPrefix}-spaces-${safeGid}-${gIdx}-${sIdx}`)
               const graphCapped = isGraphCapped(gid) || Boolean(g.restricted)
               const rowDisabled = disabled || graphCapped
 
@@ -402,7 +404,7 @@ export function PermissionMatrix({
                             type="button"
                             className="ghost small pm-expand-btn"
                             aria-expanded={isOpen}
-                            aria-controls={`${idPrefix}-spaces-${gid}`}
+                            aria-controls={isOpen ? spaceRowIds.join(' ') : undefined}
                             aria-label={`${isOpen ? 'Collapse' : 'Expand'} spaces for ${gName}`}
                             onClick={() => toggleExpandGraph(gid)}
                           >
@@ -476,7 +478,7 @@ export function PermissionMatrix({
                     })}
                   </tr>
 
-                  {isOpen && gSpaces.map((sp) => {
+                  {isOpen && gSpaces.map((sp, sIdx) => {
                     const sid = sp.scope_id
                     const sName = sp.name || sid
                     const sc = spaceCapsFor(value, gid, sid)
@@ -486,7 +488,7 @@ export function PermissionMatrix({
                     return (
                       <React.Fragment key={`${gid}:${sid}`}>
                         <tr
-                          id={`${idPrefix}-spaces-${gid}`}
+                          id={spaceRowIds[sIdx]}
                           className="pm-row pm-row-space"
                           data-pm-space={`${gid}:${sid}`}
                         >

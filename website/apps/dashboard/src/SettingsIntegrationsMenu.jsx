@@ -328,13 +328,13 @@ export function ConnectDataSourceModal({
                       onClose()
                       onSelectGithub?.()
                     } else if (item.kind === 'sessions') {
-                      onClose()
+                      onClose({ restoreFocus: false })
                       onSelectSessions?.()
                     } else if (item.kind === 'upload') {
-                      onClose()
+                      onClose({ restoreFocus: false })
                       onSelectUpload?.()
                     } else if (item.kind === 'hosted') {
-                      onClose()
+                      onClose({ restoreFocus: false })
                       onSelectHostedConnector?.(item.sourceType)
                     } else if (item.kind === 'coming-soon') {
                       onSelectComingSoon?.(item.tileKey, e.currentTarget)
