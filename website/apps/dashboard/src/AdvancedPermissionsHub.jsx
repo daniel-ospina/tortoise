@@ -988,6 +988,16 @@ export function usePermissionsData({ permRequest, orgId, graphId, enabled }) {
     [rawQuarantineFeedback],
   )
 
+  const syncPendingQuarantineCount = useCallback((targetOrg, count) => {
+    if (!mountedRef.current || !targetOrg || activeOrgRef.current !== targetOrg) return
+    if (typeof count !== 'number' || !Number.isFinite(count) || count < 0) return
+    setConfig((prev) => {
+      if (!prev || (prev.org_id && prev.org_id !== targetOrg)) return prev
+      if (prev.pending_quarantine_count === count) return prev
+      return { ...prev, pending_quarantine_count: count }
+    })
+  }, [])
+
   return {
     config,
     loading,
@@ -1020,6 +1030,7 @@ export function usePermissionsData({ permRequest, orgId, graphId, enabled }) {
     quarantineVersion,
     quarantineFeedback,
     clearQuarantineFeedback,
+    syncPendingQuarantineCount,
     unsupported,
     error,
     version,
@@ -1365,7 +1376,8 @@ export function PeopleGroupsMatrixPanel({
   const [groups, setGroups] = useState([])
   const [spaceGrants, setSpaceGrants] = useState([])
   const [loading, setLoading] = useState(true)
-  const [loadStatus, setLoadStatus] = useState('loading')
+  const [groupsStatus, setGroupsStatus] = useState('loading')
+  const [grantsStatus, setGrantsStatus] = useState('loading')
   const [loadedOrgId, setLoadedOrgId] = useState('')
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
@@ -1409,7 +1421,10 @@ export function PeopleGroupsMatrixPanel({
     setMemberToAdd('')
     setGroups([])
     setSpaceGrants([])
-    setLoadStatus('loading')
+    groupsStatusRef.current = 'loading'
+    grantsStatusRef.current = 'loading'
+    setGroupsStatus('loading')
+    setGrantsStatus('loading')
     setLoadedOrgId('')
     setDraftMatrix(null)
     setError('')
@@ -1432,17 +1447,23 @@ export function PeopleGroupsMatrixPanel({
     return map
   }, [activeGraphs, spaces])
 
-  const loadStatusRef = useRef('loading')
-  loadStatusRef.current = loadStatus
+  const groupsStatusRef = useRef('loading')
+  groupsStatusRef.current = groupsStatus
+  const grantsStatusRef = useRef('loading')
+  grantsStatusRef.current = grantsStatus
 
   const loadAll = useCallback(async ({ preserveError = false, keepLoaded = false } = {}) => {
     if (!orgId || typeof reqRef.current !== 'function') return
     const seq = ++reqSeqRef.current
     const targetOrg = orgId
     setLoading(true)
-    if (!keepLoaded || loadStatusRef.current !== 'ok') {
-      loadStatusRef.current = 'loading'
-      setLoadStatus('loading')
+    if (!keepLoaded || groupsStatusRef.current !== 'ok') {
+      groupsStatusRef.current = 'loading'
+      setGroupsStatus('loading')
+    }
+    if (!keepLoaded || grantsStatusRef.current !== 'ok') {
+      grantsStatusRef.current = 'loading'
+      setGrantsStatus('loading')
     }
     if (!preserveError) setError('')
     try {
@@ -1453,26 +1474,36 @@ export function PeopleGroupsMatrixPanel({
       if (!mountedRef.current || reqSeqRef.current !== seq || activeOrgRef.current !== targetOrg) return
       if (gRes.status === 'fulfilled') {
         setGroups(Array.isArray(gRes.value?.groups) ? gRes.value.groups : [])
+        groupsStatusRef.current = 'ok'
+        setGroupsStatus('ok')
+        setLoadedOrgId(targetOrg)
+      } else {
+        groupsStatusRef.current = 'error'
+        setGroupsStatus('error')
       }
       if (sRes.status === 'fulfilled') {
         setSpaceGrants(Array.isArray(sRes.value?.grants) ? sRes.value.grants : [])
+        grantsStatusRef.current = 'ok'
+        setGrantsStatus('ok')
+      } else {
+        grantsStatusRef.current = 'error'
+        setGrantsStatus('error')
       }
       if (gRes.status === 'rejected' || sRes.status === 'rejected') {
         const ex = gRes.status === 'rejected' ? gRes.reason : sRes.reason
-        loadStatusRef.current = 'error'
-        setLoadStatus('error')
         if (!preserveError) {
           if (ex?.status === 404 || ex?.status === 501) {
             setError('Space permissions are not available for this organization yet.')
-          } else {
+          } else if (gRes.status === 'rejected' && sRes.status === 'rejected') {
             setError(ex?.message || 'Could not load groups and space grants.')
+          } else if (gRes.status === 'rejected') {
+            setError(ex?.message || 'Could not load groups.')
+          } else {
+            setError(ex?.message || 'Could not load space grants.')
           }
         }
         return
       }
-      loadStatusRef.current = 'ok'
-      setLoadedOrgId(targetOrg)
-      setLoadStatus('ok')
     } finally {
       if (mountedRef.current && reqSeqRef.current === seq && activeOrgRef.current === targetOrg) {
         setLoading(false)
@@ -1555,7 +1586,7 @@ export function PeopleGroupsMatrixPanel({
   // away from a member with unsaved matrix edits, while still re-resolving if
   // the currently selected principal disappears.
   useEffect(() => {
-    if (loadStatus !== 'ok' || loadedOrgId !== orgId) return
+    if (groupsStatus !== 'ok' || loadedOrgId !== orgId) return
     if (!selectedPrincipalKey && activePrincipalKey) {
       setSelectedPrincipalKey(activePrincipalKey)
     } else if (
@@ -1565,7 +1596,7 @@ export function PeopleGroupsMatrixPanel({
     ) {
       setSelectedPrincipalKey(principalOptions[0].key)
     }
-  }, [loadStatus, loadedOrgId, orgId, selectedPrincipalKey, activePrincipalKey, principalOptions])
+  }, [groupsStatus, loadedOrgId, orgId, selectedPrincipalKey, activePrincipalKey, principalOptions])
 
   // Hydrate matrix only when the selected principal identity or underlying
   // server grants/graphs/spaces data genuinely changes — never when unrelated
@@ -1722,7 +1753,7 @@ export function PeopleGroupsMatrixPanel({
 
   async function addMemberToGroup(e) {
     e.preventDefault()
-    if (!effectiveGroupForMember || !effectiveMemberToAdd || isBusy || busyRef.current || loadStatus !== 'ok') return
+    if (!effectiveGroupForMember || !effectiveMemberToAdd || isBusy || busyRef.current || groupsStatus !== 'ok') return
     onClearMatrixSaveStatus?.()
     onClearGroupFeedback?.()
     if (typeof runGroupMutation === 'function') {
@@ -1772,8 +1803,13 @@ export function PeopleGroupsMatrixPanel({
       setNotice('')
       return
     }
-    if (loadStatus !== 'ok') {
-      setError('Groups and Space grants must finish loading before saving Space permissions.')
+    if (grantsStatus !== 'ok') {
+      setError('Space grants must finish loading before saving Space permissions.')
+      setNotice('')
+      return
+    }
+    if (activePrincipal.principalType === 'group' && groupsStatus !== 'ok') {
+      setError('Groups must finish loading before saving group Space permissions.')
       setNotice('')
       return
     }
@@ -1854,16 +1890,21 @@ export function PeopleGroupsMatrixPanel({
 
       <div className="card" style={{ marginBottom: 16 }}>
         <h3 style={{ margin: '0 0 8px', fontSize: 16 }}>Groups</h3>
-        {loading ? <p className="dim small">Loading groups…</p> : (
+        {loading && groupsStatus === 'loading' ? <p className="dim small">Loading groups…</p> : (
           <>
-            {loadStatus === 'error' && visibleGroups.length === 0 ? (
-              <div className="row" style={{ gap: 8, alignItems: 'center' }}>
-                <p className="dim small" style={{ margin: 0 }}>Groups could not be loaded — try again.</p>
+            {groupsStatus === 'error' ? (
+              <div className="row" style={{ gap: 8, alignItems: 'center', marginBottom: visibleGroups.length > 0 ? 8 : 0 }}>
+                <p className="dim small" style={{ margin: 0 }}>
+                  {visibleGroups.length > 0
+                    ? 'Groups could not be refreshed — shown list may be outdated.'
+                    : 'Groups could not be loaded — try again.'}
+                </p>
                 <button type="button" className="ghost small" onClick={() => loadAll()}>Retry</button>
               </div>
-            ) : visibleGroups.length === 0 ? (
+            ) : null}
+            {groupsStatus === 'ok' && visibleGroups.length === 0 ? (
               <p className="dim small">No groups yet. Create a group (e.g., Engineering, Finance, Leadership) to grant Space access once for everyone on the team.</p>
-            ) : (
+            ) : visibleGroups.length > 0 ? (
               <ul className="adv-list">
                 {visibleGroups.map((g) => (
                   <li key={g.group_id} className="adv-list-row">
@@ -1883,7 +1924,7 @@ export function PeopleGroupsMatrixPanel({
                   </li>
                 ))}
               </ul>
-            )}
+            ) : null}
 
             <form className="perm-line" onSubmit={createGroup} style={{ marginTop: 10 }}>
               <label>
@@ -1940,7 +1981,7 @@ export function PeopleGroupsMatrixPanel({
                 <button
                   type="submit"
                   className="ghost small"
-                  disabled={isBusy || loadStatus !== 'ok' || !effectiveGroupForMember || !effectiveMemberToAdd}
+                  disabled={isBusy || groupsStatus !== 'ok' || !effectiveGroupForMember || !effectiveMemberToAdd}
                 >
                   Add to group
                 </button>
@@ -1986,11 +2027,14 @@ export function PeopleGroupsMatrixPanel({
           </div>
         ) : configLoading ? (
           <p className="dim small">Refreshing Spaces configuration…</p>
+        ) : grantsStatus === 'error' ? (
+          <div>
+            <p className="error" role="alert">Couldn&apos;t load existing Space grants — refresh before editing Space permissions.</p>
+            <button type="button" className="ghost small" onClick={() => loadAll()}>Retry</button>
+          </div>
         ) : !activePrincipal ? (
           <p className="dim small">Invite a member or create a group above to assign Space permissions.</p>
-        ) : loadStatus === 'error' ? (
-          <p className="error" role="alert">Couldn&apos;t load existing Space grants — refresh before editing Space permissions.</p>
-        ) : loadStatus === 'loading' ? (
+        ) : grantsStatus === 'loading' ? (
           <p className="dim small">Loading Space permissions…</p>
         ) : graphsStatus === 'error' ? (
           <p className="error" role="alert">Couldn&apos;t load graphs — retry loading graphs before editing Space permissions.</p>
@@ -2528,6 +2572,7 @@ export function AccessActivityPanel({
   permRequest,
   orgId,
   graphs = [],
+  graphsStatus = 'ok',
   members = [],
   pendingQuarantineCount = 0,
   mutateConfig,
@@ -2537,6 +2582,7 @@ export function AccessActivityPanel({
   quarantineVersion = 0,
   quarantineFeedback = null,
   onClearQuarantineFeedback = null,
+  onQuarantineCountChange = null,
 }) {
   const [quarantine, setQuarantine] = useState([])
   const [auditEvents, setAuditEvents] = useState([])
@@ -2544,6 +2590,7 @@ export function AccessActivityPanel({
   const [agents, setAgents] = useState([])
   const [loading, setLoading] = useState(true)
   const [activityStatus, setActivityStatus] = useState('loading')
+  const [activityLoadedOrgId, setActivityLoadedOrgId] = useState('')
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
   const [busyQuarantineIds, setBusyQuarantineIds] = useState(() => new Set())
@@ -2571,6 +2618,8 @@ export function AccessActivityPanel({
   const quarantineVersionRef = useRef(quarantineVersion || 0)
   quarantineVersionRef.current = quarantineVersion || 0
   const lastQuarantineVersionRef = useRef(quarantineVersion || 0)
+  const onQuarantineCountChangeRef = useRef(onQuarantineCountChange)
+  onQuarantineCountChangeRef.current = onQuarantineCountChange
 
   useEffect(() => {
     mountedRef.current = true
@@ -2584,6 +2633,7 @@ export function AccessActivityPanel({
     setAuditEvents([])
     setAgents([])
     setActivityStatus('loading')
+    setActivityLoadedOrgId('')
     setPreviewUserId('')
     setPreviewAgentId('')
     setPreviewGraphId('')
@@ -2602,10 +2652,18 @@ export function AccessActivityPanel({
   )
 
   useEffect(() => {
-    if (activeGraphs.length > 0 && (!previewGraphId || !activeGraphs.some((g) => canonicalGraphId(g) === previewGraphId))) {
+    if (activeGraphs.length === 0) {
+      if (previewGraphId) setPreviewGraphId('')
+      return
+    }
+    if (!previewGraphId || !activeGraphs.some((g) => canonicalGraphId(g) === previewGraphId)) {
       setPreviewGraphId(canonicalGraphId(activeGraphs[0]))
     }
   }, [activeGraphs, previewGraphId])
+
+  const effectivePreviewGraphId = activeGraphs.some((g) => canonicalGraphId(g) === previewGraphId)
+    ? previewGraphId
+    : ''
 
   useEffect(() => {
     if (activeMembers.length > 0 && (!previewUserId || !activeMembers.some((m) => m.user_id === previewUserId))) {
@@ -2661,11 +2719,13 @@ export function AccessActivityPanel({
       } else if (agentsFailedMsg) {
         setAgentsError(agentsFailedMsg)
       }
+      setActivityLoadedOrgId(targetOrg)
       setActivityStatus('ok')
     } catch (ex) {
       if (!mountedRef.current || reqSeqRef.current !== seq || activeOrgRef.current !== targetOrg) return
       setQuarantine([])
       setAuditEvents([])
+      setActivityLoadedOrgId('')
       if (ex?.status === 404 || ex?.status === 501) {
         setActivityStatus('unavailable')
         setError('Access activity (quarantine queue and audit log) is unavailable for this organization.')
@@ -2696,6 +2756,12 @@ export function AccessActivityPanel({
       : quarantine),
     [quarantine, resolvedQuarantineIds],
   )
+
+  useEffect(() => {
+    if (activityStatus === 'ok' && orgId && activityLoadedOrgId === orgId) {
+      onQuarantineCountChangeRef.current?.(orgId, visibleQuarantine.length)
+    }
+  }, [activityStatus, activityLoadedOrgId, orgId, visibleQuarantine.length])
   const effectiveNotice = notice || quarantineFeedback?.notice || ''
   const effectiveError = [error, quarantineFeedback?.error]
     .filter(Boolean)
@@ -2742,14 +2808,14 @@ export function AccessActivityPanel({
 
   async function runEffectivePreview(e) {
     e.preventDefault()
-    if (!previewUserId || previewBusy) return
+    if (!previewUserId || !effectivePreviewGraphId || previewBusy) return
     const pSeq = ++previewSeqRef.current
     setPreviewBusy(true); setPreviewError(''); setPreviewResult(null)
     try {
       const data = await reqRef.current(
         PERM_ROOT + 'effective' + qs({
           org_id: orgId,
-          graph_id: previewGraphId || undefined,
+          graph_id: effectivePreviewGraphId,
           user_id: previewUserId,
           agent_id: previewAgentId || undefined,
           principal_type: 'user',
@@ -2817,19 +2883,35 @@ export function AccessActivityPanel({
             <span className="dim small">Graph</span>
             <select
               aria-label="Preview graph"
-              value={previewGraphId}
+              value={effectivePreviewGraphId}
+              disabled={activeGraphs.length === 0}
               onChange={(e) => setPreviewGraphId(e.target.value)}
             >
-              {activeGraphs.map((g) => (
-                <option key={canonicalGraphId(g)} value={canonicalGraphId(g)}>{graphLabel(g)}</option>
-              ))}
+              {activeGraphs.length === 0 ? (
+                <option value="">
+                  {graphsStatus === 'error'
+                    ? 'Graphs unavailable'
+                    : graphsStatus === 'loading'
+                      ? 'Loading graphs…'
+                      : 'No active graphs'}
+                </option>
+              ) : (
+                activeGraphs.map((g) => (
+                  <option key={canonicalGraphId(g)} value={canonicalGraphId(g)}>{graphLabel(g)}</option>
+                ))
+              )}
             </select>
           </label>
-          <button type="submit" className="small" disabled={previewBusy || !previewUserId}>
+          <button type="submit" className="small" disabled={previewBusy || !previewUserId || !effectivePreviewGraphId}>
             {previewBusy ? 'Checking…' : 'Preview access'}
           </button>
         </form>
 
+        {graphsStatus === 'error' && activeGraphs.length === 0 && (
+          <p className="error small" role="alert" style={{ marginTop: 8 }}>
+            Couldn&apos;t load graphs — retry loading graphs before previewing effective access.
+          </p>
+        )}
         {agentsError && <p className="error small" role="alert" style={{ marginTop: 8 }}>{agentsError}</p>}
         {previewError && <p className="error" role="alert" style={{ marginTop: 8 }}>{previewError}</p>}
         {previewResult && (

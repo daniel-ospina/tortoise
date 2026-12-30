@@ -6173,7 +6173,7 @@ test('Round 35 P2-1, P2-2, P2-3 & P2-5: Quarantine dedup, deleted group invalida
 
   fireEvent.click(screen.getByRole('tab', { name: 'Graphs & Spaces' }))
   await screen.findByText('Spaces (1)')
-  fireEvent.click(screen.getByRole('tab', { name: 'Activity' }))
+  fireEvent.click(screen.getByRole('tab', { name: /^Activity/i }))
   await screen.findByText('Point Q35')
   const rejectBtn = screen.getByRole('button', { name: 'Reject' })
   expect(rejectBtn.disabled).toBe(true)
@@ -7119,7 +7119,7 @@ test('Round 39 P2-2: AccessActivityPanel preserves quarantine item B failure whe
   // Switching away and returning STILL preserves Point Beta's unresolved alert
   fireEvent.click(screen.getByRole('tab', { name: 'Graphs & Spaces' }))
   await screen.findByText('Spaces (1)')
-  fireEvent.click(screen.getByRole('tab', { name: 'Activity' }))
+  fireEvent.click(screen.getByRole('tab', { name: /^Activity/i }))
   expect((await screen.findByRole('alert')).textContent).toMatch(/Quarantine B approval failed \(503\)/i)
 }, 20000)
 
@@ -8044,4 +8044,190 @@ test('Round 43 P2-3: initial 503 errors on Connected Agents, Org Agents, and Gro
   await screen.findByText(/Groups directory unavailable/i, {}, { timeout: 15000 })
   expect(screen.queryByText(/No groups yet\./i)).toBeNull()
   third.unmount()
+}, 30000)
+
+test('Round 44 P2-1: Activity tab quarantine badge updates to 0 when quarantine queue refreshes empty', async () => {
+  window.history.replaceState({}, '', '/#/access/activity')
+  let pendingItems = [
+    { quarantine_id: 'q-ext-1', item_id: 'pt-1', principal_id: 'u-1', reason: 'shadow_quarantine' },
+  ]
+  const { fetchMock } = makeFullAppFetch({
+    permConfigHandler: async (url) => {
+      if (url.includes('/v1/permissions/config')) {
+        return {
+          status: 200,
+          data: {
+            org_id: 'org-r8',
+            entitled: true,
+            enabled: true,
+            mode: 'enforce',
+            spaces: [{ scope_id: 'sp-eng', name: 'Engineering', preset: 'team_scoped' }],
+            public_endpoints: [],
+            pending_quarantine_count: 1,
+          },
+        }
+      }
+      if (url.includes('/v1/permissions/quarantine')) {
+        return { status: 200, data: { items: pendingItems } }
+      }
+      if (url.includes('/v1/permissions/audit')) {
+        return { status: 200, data: { events: [] } }
+      }
+      if (url.includes('/v1/permissions/agents')) {
+        return { status: 200, data: { agents: [] } }
+      }
+      return null
+    },
+  })
+  vi.stubGlobal('fetch', fetchMock)
+
+  render(<App />)
+  const activityTab = await screen.findByRole('tab', { name: /Activity/i }, { timeout: 15000 })
+  await waitFor(() => {
+    const badge = activityTab.querySelector('.access-quarantine-badge')
+    expect(badge && badge.textContent).toBe('1')
+  }, { timeout: 10000 })
+
+  // External resolution clears the queue; changing the audit filter refreshes quarantine -> 0
+  pendingItems = []
+  fireEvent.change(screen.getByLabelText('Filter audit events'), { target: { value: 'policy_denied' } })
+
+  await screen.findByText(/No pending quarantined writes/i, {}, { timeout: 10000 })
+  await waitFor(() => {
+    expect(activityTab.querySelector('.access-quarantine-badge')).toBeNull()
+  }, { timeout: 10000 })
+}, 30000)
+
+test('Round 44 P2-2: PeopleGroupsMatrixPanel attributes groups vs space-grants 503 failures independently', async () => {
+  // Case A: /v1/permissions/groups returns 200 [] while /v1/permissions/space-grants returns 503
+  window.history.replaceState({}, '', '/#/access/people')
+  let failGroups = false
+  let failGrants = true
+  let groupList = []
+  const { fetchMock } = makeFullAppFetch({
+    permConfigHandler: async (url) => {
+      if (url.includes('/v1/permissions/config')) {
+        return {
+          status: 200,
+          data: {
+            org_id: 'org-r8',
+            entitled: true,
+            enabled: true,
+            mode: 'enforce',
+            spaces: [{ scope_id: 'sp-eng', name: 'Engineering', preset: 'team_scoped' }],
+            public_endpoints: [],
+            pending_quarantine_count: 0,
+          },
+        }
+      }
+      if (url.includes('/v1/permissions/groups')) {
+        if (failGroups) return { status: 503, data: { detail: 'Groups refresh failed' } }
+        return { status: 200, data: { groups: groupList } }
+      }
+      if (url.includes('/v1/permissions/space-grants')) {
+        if (failGrants) return { status: 503, data: { detail: 'Space grants unavailable' } }
+        return { status: 200, data: { grants: [] } }
+      }
+      return null
+    },
+  })
+  vi.stubGlobal('fetch', fetchMock)
+
+  const first = render(<App />)
+  await screen.findByText(/Couldn't load existing Space grants/i, {}, { timeout: 15000 })
+  // Groups succeeded with [] -> MUST show honest empty state, NEVER "Groups could not be loaded"!
+  expect(screen.getByText(/No groups yet\./i)).toBeTruthy()
+  expect(screen.queryByText(/Groups could not be loaded/i)).toBeNull()
+  first.unmount()
+
+  // Case B: reverse failure — /v1/permissions/groups fails 503 while /v1/permissions/space-grants returns 200
+  failGroups = true
+  failGrants = false
+  const second = render(<App />)
+  await screen.findByText(/Groups could not be loaded/i, {}, { timeout: 15000 })
+  // Space grants succeeded -> MUST NOT claim Space grants failed to load!
+  expect(screen.queryByText(/Couldn't load existing Space grants/i)).toBeNull()
+  second.unmount()
+}, 30000)
+
+test('Round 44 P2-3: Effective Access preview disables submission and does not call /v1/permissions/effective when /v1/graphs fails', async () => {
+  window.history.replaceState({}, '', '/#/access/activity')
+  const effectiveCalls = []
+  const { fetchMock } = makeFullAppFetch({
+    graphsError: true,
+    permConfigHandler: async (url) => {
+      if (url.includes('/v1/permissions/config')) {
+        return {
+          status: 200,
+          data: {
+            org_id: 'org-r8',
+            entitled: true,
+            enabled: true,
+            mode: 'enforce',
+            spaces: [{ scope_id: 'sp-eng', name: 'Engineering', preset: 'team_scoped' }],
+            public_endpoints: [],
+            pending_quarantine_count: 0,
+          },
+        }
+      }
+      if (url.includes('/v1/permissions/quarantine')) return { status: 200, data: { items: [] } }
+      if (url.includes('/v1/permissions/audit')) return { status: 200, data: { events: [] } }
+      if (url.includes('/v1/permissions/agents')) return { status: 200, data: { agents: [] } }
+      if (url.includes('/v1/permissions/effective')) {
+        effectiveCalls.push(url)
+        return { status: 200, data: { can_read: true } }
+      }
+      return null
+    },
+  })
+  vi.stubGlobal('fetch', fetchMock)
+
+  render(<App />)
+  const previewBtn = await screen.findByRole('button', { name: 'Preview access' }, { timeout: 15000 })
+  await screen.findByText(/Couldn't load graphs/i, {}, { timeout: 10000 })
+  expect(previewBtn.disabled).toBe(true)
+  expect(screen.getByLabelText('Preview graph').disabled).toBe(true)
+
+  fireEvent.click(previewBtn)
+  await new Promise((r) => setTimeout(r, 30))
+  expect(effectiveCalls).toHaveLength(0)
+}, 30000)
+
+test('Round 44 P2-4: selecting Agent session recording from picker focuses unavailable alert instead of body on onboarding 503', async () => {
+  window.history.replaceState({}, '', '/#/settings/integrations')
+  const { fetchMock: baseFetch } = makeFullAppFetch()
+  vi.stubGlobal('fetch', vi.fn(async (url, opts = {}) => {
+    const u = String(url)
+    if (u.includes('/v1/onboarding/state')) {
+      const data = { detail: 'onboarding state unavailable' }
+      return {
+        ok: false,
+        status: 503,
+        headers: { get: (k) => (String(k).toLowerCase() === 'content-type' ? 'application/json' : null) },
+        json: async () => data,
+        text: async () => JSON.stringify(data),
+      }
+    }
+    return baseFetch(url, opts)
+  }))
+
+  render(<App />)
+  const connectBtn = await screen.findByRole('button', { name: '+ Connect data source' }, { timeout: 15000 })
+  await screen.findByText(/Couldn't load data sources/i, {}, { timeout: 10000 })
+
+  connectBtn.focus()
+  fireEvent.click(connectBtn)
+  const pickerSessions = await waitFor(() => {
+    const el = document.querySelector('[data-picker-source="agent_sessions"]')
+    expect(el).toBeTruthy()
+    return el
+  })
+  fireEvent.click(pickerSessions)
+
+  await waitFor(() => {
+    expect(screen.queryByRole('dialog')).toBeNull()
+    const unavailableAlert = document.getElementById('memory-sources-unavailable-alert')
+    expect(unavailableAlert).toBeTruthy()
+    expect(document.activeElement).toBe(unavailableAlert)
+  }, { timeout: 10000 })
 }, 30000)

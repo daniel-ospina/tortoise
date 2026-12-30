@@ -15276,6 +15276,7 @@ function claimIntentInFlight() {
               permRequest={api}
               orgId={permissionsOrgId}
               graphs={graphs}
+              graphsStatus={graphsStatus}
               members={membersStatus === 'ok' ? members : []}
               pendingQuarantineCount={permData.config?.pending_quarantine_count || 0}
               mutateConfig={permData.mutate}
@@ -15285,6 +15286,7 @@ function claimIntentInFlight() {
               quarantineVersion={permData.quarantineVersion}
               quarantineFeedback={permData.quarantineFeedback}
               onClearQuarantineFeedback={permData.clearQuarantineFeedback}
+              onQuarantineCountChange={permData.syncPendingQuarantineCount}
             />
           </section>
         )}
@@ -15751,13 +15753,28 @@ function MemorySources(props) {
   const requestedTileKey = requestedOpenTile
   const requestedTileSeq = requestedOpenSeq
   const requestedTileSurface = surface
-  const requestedTileReady = !loading && !!state
+  const requestedTileReady = !loading && !!state && !stateUnavailable
+  const requestedTileUnavailable = !loading && (!state || stateUnavailable)
   const handledRequestedSeqRef = React.useRef(0)
   const onRequestedOpenHandledRef = React.useRef(onRequestedOpenHandled)
   onRequestedOpenHandledRef.current = onRequestedOpenHandled
   React.useEffect(() => {
     if (!requestedTileSeq || !requestedTileKey || requestedTileSurface === DEMAND_SURFACE_WIZARD) return
     if (handledRequestedSeqRef.current === requestedTileSeq) return
+    if (requestedTileUnavailable) {
+      if (typeof document === 'undefined') return
+      const unavailableEl = document.getElementById('memory-sources-unavailable-alert')
+      if (!unavailableEl) return
+      handledRequestedSeqRef.current = requestedTileSeq
+      if (typeof unavailableEl.scrollIntoView === 'function') {
+        unavailableEl.scrollIntoView({ block: 'nearest' })
+      }
+      if (typeof unavailableEl.focus === 'function') {
+        unavailableEl.focus()
+      }
+      onRequestedOpenHandledRef.current?.(requestedTileSeq)
+      return
+    }
     if (openTile !== requestedTileKey) {
       setOpenTile(requestedTileKey)
       return
@@ -15774,7 +15791,7 @@ function MemorySources(props) {
       focusTarget.focus()
     }
     onRequestedOpenHandledRef.current?.(requestedTileSeq)
-  }, [requestedTileKey, requestedTileSeq, requestedTileSurface, requestedTileReady, openTile])
+  }, [requestedTileKey, requestedTileSeq, requestedTileSurface, requestedTileReady, requestedTileUnavailable, openTile])
   // #16013: shipped GitHub sources (issues / docs) open in a centered modal
   // dialog rather than an inline panel below the fold, while 'sessions' stays
   // inline on Settings so opening/closing a GitHub modal never collapses it.
@@ -16040,7 +16057,7 @@ function MemorySources(props) {
   if (!state || stateUnavailable) {
     return (
       <div className="memory-sources">
-        <p className="error" role="alert">Couldn't load data sources — refresh to try again.</p>
+        <p id="memory-sources-unavailable-alert" tabIndex={-1} className="error" role="alert">Couldn't load data sources — refresh to try again.</p>
       </div>
     )
   }
