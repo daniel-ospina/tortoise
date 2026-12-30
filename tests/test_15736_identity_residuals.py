@@ -65,7 +65,7 @@ def test_rename_and_rebuild_invariance(sdk_env):
     proj = sdk._get_proj()
 
     subj_id = sdk._create_subject("Original Subj", "org")["id"]
-    obj_id = sdk._create_object("Original Obj", "document")["id"]
+    obj_id = sdk._create_object("Original Obj")["id"]
     ev_id = sdk._create_event("Original Event", "decision")["id"]
     src_res = sdk.register_source(
         "https://example.test/v1/doc", "document", title="Doc v1",

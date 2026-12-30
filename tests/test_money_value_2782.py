@@ -782,7 +782,7 @@ class TestWriteBoundary:
         with pytest.raises(ValueError, match="write boundary"):
             sdk.update_knowledge(created["id"], verbatim="")
         # no money in the bag: `verbatim` alone is an ordinary prop, untouched
-        note = sdk._create_object("Note verbatim", "venture:note",
+        note = sdk._create_object("Note verbatim",
                                  verbatim="quoted text")
         assert sdk.get_entity(note["id"])["verbatim"] == "quoted text"
 
@@ -814,7 +814,7 @@ class TestWriteBoundary:
         value = {VERBATIM: "some quoted text",
                  AS_OF: "2026-06-30",
                  MINOR_UNIT_EXPONENT: 2}[prop]
-        created = sdk._create_object(f"Object with {prop}", "venture:note",
+        created = sdk._create_object(f"Object with {prop}",
                                     **{prop: value})
         assert sdk.get_entity(created["id"])[prop] == value
 

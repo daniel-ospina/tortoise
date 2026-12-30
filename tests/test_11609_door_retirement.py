@@ -983,16 +983,16 @@ class TestTheDestinationPerformsTheAbsorbedOperation:
         assert reached == [(("s-1",), {})], reached
 
     @pytest.mark.parametrize(
-        "entity_type,label,event_type,kind_key",
+        "entity_type,label,event_type,kind_key,kind",
         [
-            ("subject", "Subject", "SubjectAdded", "subjectKind"),
-            ("object", "Object", "ObjectRegistered", "objectKind"),
-            ("event", "Event", "EventRecorded", "eventKind"),
-            ("document", "Document", "DocumentCreated", "documentKind"),
+            ("subject", "Subject", "SubjectAdded", "subjectKind", "person"),
+            ("object", "Object", "ObjectRegistered", "objectKind", "core:goal"),
+            ("event", "Event", "EventRecorded", "eventKind", "person"),
+            ("document", "Document", "DocumentCreated", "documentKind", "person"),
         ],
     )
     def test_a_create_door_lands_on_its_own_arm_and_carries_its_kind(
-        self, entity_type, label, event_type, kind_key, monkeypatch
+        self, entity_type, label, event_type, kind_key, kind, monkeypatch
     ):
         """Substitute the write the container performs — for all four `create_*` doors.
 
@@ -1076,8 +1076,16 @@ class TestTheDestinationPerformsTheAbsorbedOperation:
             "resolve_or_mint",
             lambda _g, _label, _name, explicit_id=None: ("fixed-id", True),
         )
+        # The Object arm resolves the current type from the projection's concept
+        # cache; this row measures dispatch, so stub the validation dependency.
+        monkeypatch.setattr(
+            TortoiseSDK,
+            "_validate_object_create_kind",
+            lambda _self, _props: "fixed-kind-id",
+            raising=True,
+        )
 
-        sdk.create_entity(entity_type, "Ada", props={kind_key: "person"})
+        sdk.create_entity(entity_type, "Ada", props={kind_key: kind})
 
         assert len(reached) == 1, f"one create produced {len(reached)} writes: {reached}"
         got_label, got_props, got_event = reached[0]
@@ -1086,8 +1094,8 @@ class TestTheDestinationPerformsTheAbsorbedOperation:
             f"{got_event!r}), not a {label!r} ({event_type!r}) — the retired door is "
             "pointed at an arm that creates a DIFFERENT entity"
         )
-        assert got_props.get(kind_key) == "person", (
-            f"create_entity(type={entity_type!r}, props={{{kind_key!r}: 'person'}}) "
+        assert got_props.get(kind_key) == kind, (
+            f"create_entity(type={entity_type!r}, props={{{kind_key!r}: {kind!r}}}) "
             f"reached the write as {got_props!r}: the kind is not in the bag, so the "
             "pointer's discriminator is dropped (subject/object fold it to 'other'; "
             "event/document refuse) and a migrating caller loses the kind silently"

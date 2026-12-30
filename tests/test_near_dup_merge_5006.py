@@ -773,7 +773,7 @@ class TestApplyMergeUnionWritesTheUnionAndTheLostProvenance:
         # (the kind decides the layer). The kind was incidental to what these
         # tests assert, so it is left unsupplied (the fold's `other` default).
         team = sdk._create_object("Team")
-        office = sdk._create_object("Office", objectKind="core:location")
+        office = sdk._create_object("Office")
         pt = sdk._create_point("statement", PRIOR_CONTENT)
         prior_id = pt["id"]
         # The :Session node is S6's to create; the fusion only writes the edge
@@ -1043,7 +1043,7 @@ class TestTheCapturePathExecutesTheFusion:
         # (the kind decides the layer). The kind was incidental to what these
         # tests assert, so it is left unsupplied (the fold's `other` default).
         sdk._create_object("Team")
-        sdk._create_object("Office", objectKind="core:location")
+        sdk._create_object("Office")
         prior = sdk._create_point("statement", PRIOR_CONTENT)
 
         record = {"point_id": prior["id"], "content": PRIOR_CONTENT,
@@ -1115,7 +1115,7 @@ class TestTheCapturePathExecutesTheFusion:
         # (the kind decides the layer). The kind was incidental to what these
         # tests assert, so it is left unsupplied (the fold's `other` default).
         sdk._create_object("Dana")
-        sdk._create_object("Office", objectKind="core:location")
+        sdk._create_object("Office")
         prior = sdk._create_point("statement", PRIOR_CONTENT)
 
         record = {"point_id": prior["id"], "content": PRIOR_CONTENT,
@@ -1295,7 +1295,7 @@ class TestThe12120MergeAttachmentAsksTheWritersKeySpace:
         """
         from tortoise.near_dup_merge import apply_merge_union
 
-        obj = sdk._create_object("the acme", "thing")
+        obj = sdk._create_object("the acme")
         pt = sdk._create_point("statement", "a claim about acme")
         sdk._get_proj().g.query(
             "CREATE (s:Session {id:$sid})", params={"sid": "s_12120_r3b"})

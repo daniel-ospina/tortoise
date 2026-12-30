@@ -68,7 +68,7 @@ class TestCreateEventAboutEdges:
     def test_create_event_wires_multiple_about_edges(self, sdk):
         """create_event with all four about* params creates all edges."""
         subj = sdk._create_subject("dave", "engineer")
-        obj = sdk._create_object("release-3", "release")
+        obj = sdk._create_object("release-3", "dev:software")
         pt = sdk._create_point("statement", "all tests green")
         doc = sdk._create_document("release-notes-3", "notes")
 
@@ -329,7 +329,7 @@ class TestAboutEdgesRegression:
 
     def test_create_event_wires_about_object_still_works(self, sdk):
         """create_event with aboutObject still works (pre-existing)."""
-        obj = sdk._create_object("component-x", "service")
+        obj = sdk._create_object("component-x", "dev:software")
         ev = sdk._create_event("deploy-x", "deployment",
                               aboutObject=obj["id"],
                               subject="frank")

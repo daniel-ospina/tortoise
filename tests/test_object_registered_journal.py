@@ -127,7 +127,7 @@ class TestCaptureFoldRoundTrip:
         try:
             proj = sdk._get_proj()
             sdk.create_entity("object", name,
-                              objectKind="core:org", is_episodic=False)
+                              objectKind="core:Object", is_episodic=False)
             live_rows = _object_row(proj, name)
             assert live_rows, "object must exist live"
             live_props = {k: v for k, v in live_rows[0][0].items()
@@ -138,7 +138,7 @@ class TestCaptureFoldRoundTrip:
             line = ors[0]
             assert line["id"] == node_id(proj, "Object", name), line
             assert line["name"] == name
-            assert line["object_kind"] == "core:org"
+            assert line["object_kind"] == "core:Object"
             # #9974 R1: the record carries NO status for a status-less birth —
             # the door no longer fabricates `'live'` into it (absent READS live).
             assert "status" not in line, line

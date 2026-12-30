@@ -283,6 +283,7 @@ from tortoise.sdk import (
     _FILING_BLOCK_KEYS,  # ...and the key set it documents, never re-spelled
     _WRITER_CLOCK,  # #3985: the resolution's "falls to the writer's clock" sentinel
     REPORT_HOOK_URL,  # #2335 WI-2: the bug_report.yml report-hook target
+    InvalidObjectKind,
     InvertedSupersedeWindow,  # #5363: the named #4021 refusal the commit path maps to 422
     TortoiseSDK,
     UnapprovedKindNamespace,  # #5475: the named pack-approved refusal, mapped to 422 too
@@ -22160,6 +22161,8 @@ async def create_object(body: CreateObjectRequest, request: Request,
         return _write_refusal(exc)
     except HTTPException:
         raise
+    except InvalidObjectKind as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     except QuotaExceededError as e:
         raise HTTPException(
             status_code=402,
@@ -38796,6 +38799,28 @@ async def commit_session(request: Request, org: dict = Depends(get_current_org_g
 
     if not result.ok or payload is None:
         detail: dict = {k: list(v) for k, v in result.errors.items()}
+        kind_errors = {
+            f"entities[{i}].kind": entity["kind"]
+            for i, entity in enumerate(_raw_entities if _bounded else [])
+            if (f"entities[{i}].kind" in detail and isinstance(entity, dict)
+                and isinstance(entity.get("kind"), str))
+        }
+        if kind_errors:
+            def _object_kind_messages() -> dict[str, str]:
+                messages = {}
+                for kind in dict.fromkeys(kind_errors.values()):
+                    if _is_subject_kind(kind, installed_namespaces=_gate_ns):
+                        continue
+                    try:
+                        sdk._validate_object_create_kind({"objectKind": kind})
+                    except InvalidObjectKind as exc:
+                        messages[kind] = str(exc)
+                return messages
+
+            messages = await _graph_offload(_object_kind_messages, op="commit.kind_errors")
+            for key, kind in kind_errors.items():
+                if kind in messages:
+                    detail[key] = [messages[kind]]
         if result.code:
             detail["code"] = result.code
         raise HTTPException(status_code=422, detail=detail)
@@ -38912,6 +38937,15 @@ async def commit_session(request: Request, org: dict = Depends(get_current_org_g
         # Position is also why it sits AFTER the L1 replay return above: an
         # idempotent re-POST must still answer `duplicate:true`, never a refusal.
         _refuse_ambiguous_commit_entities(sdk, plan.reconcile)
+
+        # Type refusals must also happen before acquiring a commit record.
+        for kind in dict.fromkeys(_writable_kind(row.entity.kind)
+                                  for row in plan.reconcile.entities):
+            if kind and not _is_subject_kind(kind, installed_namespaces=_gate_ns):
+                try:
+                    sdk._validate_object_create_kind({"objectKind": kind})
+                except InvalidObjectKind as exc:
+                    raise HTTPException(status_code=422, detail=str(exc)) from exc
 
         # Even merge-only and point-free commits write session state. Check
         # the payload before acquire so a refusal cannot leave a partial record.
@@ -39241,6 +39275,8 @@ async def commit_session(request: Request, org: dict = Depends(get_current_org_g
                     "installed_namespaces": sorted(exc.installed or ()),
                 },
             )
+        except InvalidObjectKind as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
         except Exception:
             _logger.exception(
                 "commit write failed (fail-closed 500): team=%s session=%s",

@@ -601,7 +601,7 @@ def _commitment_world(sdk):
     target = sdk._create_object("Uptime target — 99.9% or better",
                                objectKind="core:target",
                                props={"comparator": ">=", "threshold": 99.9})
-    other = sdk._create_object("Office lease", objectKind="process")
+    other = sdk._create_object("Office lease", objectKind="core:agreement")
     retired = sdk._create_object("Old onboarding goal", objectKind="core:goal")
     sdk.update_knowledge(retired["id"], status="deprecated")
     cancelled = sdk._create_object("Thursday partner call — 6 November",

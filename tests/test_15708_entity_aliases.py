@@ -241,10 +241,10 @@ def test_a_confirmed_merge_never_deletes_a_stored_alias(sdk_factory):
     """
     sdk = sdk_factory()
     survivor = _node_id(sdk.create_entity("object", "Acme Holdings",
-                                          objectKind="core:project",
+                                          objectKind="core:Project",
                                           aliases=["the team"]))
     candidate = _node_id(sdk.create_entity("object", "Acme Holdings Inc.",
-                                           objectKind="core:project"))
+                                           objectKind="core:Project"))
     assert survivor and candidate
     sdk._approve_merge(candidate, "merge")
     assert "the team" in {a.casefold() for a in _aliases_of(sdk, survivor)}, (
@@ -594,14 +594,14 @@ def test_a_merge_at_the_alias_cap_still_lands_the_folded_name(sdk_factory):
 
     sdk = sdk_factory()
     survivor = _node_id(sdk.create_entity("object", "Acme",
-                                          objectKind="core:project"))
+                                          objectKind="core:Project"))
     seeded = [f"Acme Variant {i:02d}" for i in range(MAX_ENTITY_ALIASES)]
     sdk.update_knowledge(survivor, aliases=seeded)
     assert len(_aliases_of(sdk, survivor)) == MAX_ENTITY_ALIASES, \
         _aliases_of(sdk, survivor)
 
     candidate = _node_id(sdk.create_entity("object", "Acme Holdings",
-                                           objectKind="core:project"))
+                                           objectKind="core:Project"))
     sdk._approve_merge(candidate, "merge", target_id=survivor)
 
     after = _aliases_of(sdk, survivor)
@@ -622,13 +622,13 @@ def test_a_forced_entity_merge_keeps_the_merged_away_name(sdk_factory):
     a `reject`.
     """
     sdk = sdk_factory()
-    # `core:project` is an OBJECT kind; `core:organization` is a SUBJECT kind and
+    # `core:Project` is an OBJECT kind; `core:organization` is a SUBJECT kind and
     # is redirected on the write (which is fine — but the cross-label refusal below
     # needs one of each).
     acme = _node_id(sdk.create_entity("object", "Acme",
-                                      objectKind="core:project"))
+                                      objectKind="core:Project"))
     phoenix = _node_id(sdk.create_entity("object", "Project Phoenix",
-                                         objectKind="core:project"))
+                                         objectKind="core:Project"))
 
     out = sdk._approve_merge(phoenix, "merge", target_id=acme)
     assert out["candidate_type"] == "entity", out
@@ -651,10 +651,10 @@ def test_a_forced_entity_merge_keeps_the_merged_away_name(sdk_factory):
     # A TERMINAL entity survivor is refused for the same reason a terminal
     # `Point` is: the alias would land where no read surface looks.
     retired = _node_id(sdk.create_entity("object", "Acme Legacy",
-                                         objectKind="core:project"))
+                                         objectKind="core:Project"))
     _set_raw(sdk, "Object", retired, status="deprecated")
     other = _node_id(sdk.create_entity("object", "Acme Legacy II",
-                                       objectKind="core:project"))
+                                       objectKind="core:Project"))
     with pytest.raises(ValueError):
         sdk._approve_merge(other, "merge", target_id=retired)
 
@@ -668,10 +668,10 @@ def test_a_forced_entity_merge_keeps_the_merged_away_name(sdk_factory):
     for i, carrier in enumerate(("supersededBy", "superseded_by",
                                  "supersededAt", "superseded_at")):
         carried = _node_id(sdk.create_entity(
-            "object", f"Acme Carrier {i}", objectKind="core:project"))
+            "object", f"Acme Carrier {i}", objectKind="core:Project"))
         _set_raw(sdk, "Object", carried, **{carrier: "Acme Next"})
         third = _node_id(sdk.create_entity(
-            "object", f"Acme Third {i}", objectKind="core:project"))
+            "object", f"Acme Third {i}", objectKind="core:Project"))
         with pytest.raises(ValueError):
             sdk._approve_merge(third, "merge", target_id=carried)
     with pytest.raises(ValueError):
@@ -794,7 +794,7 @@ def test_an_update_door_bounds_a_point_alias_as_CLAIM_TEXT(sdk_factory):
     # …and the dispatch is not over-broad: an ENTITY alias keeps the name bound,
     # so the same sentence is still refused where it is a description, not a name.
     oid = _node_id(sdk.create_entity(
-        "object", "Acme Corp", objectKind="core:organization"))
+        "object", "Acme Corp", objectKind="core:Object"))
     sdk.update_knowledge(oid, aliases=[claim])
     assert claim not in _aliases_of(sdk, oid), (
         "the 8-word proper-name bound still governs an Object")

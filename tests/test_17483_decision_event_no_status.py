@@ -41,7 +41,7 @@ def _decision_with_draft_options(sdk):
     options = []
     for name in ("Option A", "Option B", "Option C"):
         oid = sdk.create_entity(
-            "object", name, objectKind="option", status="draft")["node"]["id"]
+            "object", name, status="draft")["node"]["id"]
         options.append(oid)
         res = sdk.link_entities("consideredIn", oid, dec)
         assert res.get("created") is True, res

@@ -213,7 +213,7 @@ class TestSearchPathFailsLoud:
         every Point hit — that is why the probe is label-scoped."""
         sdk._create_point("statement", "object-sourced probe point")
         sdk._create_subject("W3A lane", "team")
-        sdk._create_object("an indexed repository", "repository")
+        sdk._create_object("an indexed repository", "dev:code")
         proj = sdk._get_proj()
         sid = proj.g.query(
             "MATCH (s:Subject {name:'W3A lane'}) RETURN s.id"

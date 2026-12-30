@@ -377,13 +377,20 @@ class TestThePlanPipeline:
         # EQUALITY (three spellings, the `not the canonical` policy message) and this
         # branch's F4 sends pure reads through the read-only door (`ro_query`).
         for spelling in ("plan", "core:Plan", "Plan"):
-            bare = sdk.create_entity("object", f"noncanonical plan {spelling}",
-                                     objectKind=spelling)["node"]
+            # The public create door refuses a non-current spelling; seed the
+            # historical row directly so the occurrence policy stays covered.
+            bare = f"obj-bare-plan-{spelling}"
+            sdk._get_proj()._upsert_object({
+                "id": bare,
+                "name": f"noncanonical plan {spelling}",
+                "objectKind": spelling,
+                "object_kind": spelling,
+            })
             with pytest.raises(ValueError, match="not the canonical"):
-                PO.record_occurrence(sdk, bare["id"])
+                PO.record_occurrence(sdk, bare)
             assert sdk._get_proj().g.ro_query(
                 "MATCH (:Event)-[:aboutObject]->(:Object {id:$o}) RETURN count(*)",
-                params={"o": bare["id"]}).result_set[0][0] == 0
+                params={"o": bare}).result_set[0][0] == 0
 
     def test_a_MARKER_CLOSED_plan_is_refused_before_any_write(self, sdk):
         """§6's two inputs again — and this one cannot be retried away.

@@ -93,7 +93,7 @@ def _decision_with_options(sdk, *, n=3, with_criterion=False):
         options = []
         for i in range(n):
             oid = sdk.create_entity(
-                "object", f"Option {i} {uuid.uuid4().hex[:4]}", objectKind="option", status="draft"
+                "object", f"Option {i} {uuid.uuid4().hex[:4]}", objectKind="core:Object", status="draft"
             )["node"]["id"]
             options.append(oid)
             assert sdk.link_entities("consideredIn", oid, dec).get("created") is True
