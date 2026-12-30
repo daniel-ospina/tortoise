@@ -547,7 +547,8 @@ def test_object_signals_read_uses_the_shared_traversal_disjunction():
     assert ENTITY_SIGNAL_SPECS["object"][:2] == ("Object", "id"), (
         "the Object anchor lost its own label/identity key, so the per-label "
         f"index no longer answers for it: {ENTITY_SIGNAL_SPECS['object']!r}")
-    assert '"MATCH (n:" + label + ") WHERE n." + id_prop + " IN $ids "' in src, (
+    assert "ENTITY_SIGNAL_SPECS[entity_type]" in src
+    assert '"MATCH (n:" + label + ") WHERE " + key_expr + " IN $ids "' in src, (
         "the entity anchor is no longer built from ENTITY_SIGNAL_SPECS — a "
         "hand-spelled label cannot follow the spec")
     # …and the delegation is the whole point of the sharing: an inline copy would
@@ -847,13 +848,15 @@ def test_why_layer_records_its_widening_and_its_remaining_residual():
         "and whose gate it is, or the next reader assumes it was an oversight")
     # The mechanical facts the note describes must be true, or it is stale prose.
     # Six anchored reads carry the template token: supports×2, conflicts, ep,
-    # tradeoffs, assessments.
-    assert src.count("MATCH (n:{label}) WHERE n.id IN $ids") >= 6, (
+    # tradeoffs, assessments (indexed UNWIND/MATCH form since #17660).
+    assert src.count("UNWIND $ids AS nid MATCH (n:{label} {id: nid})") >= 6, (
         "fewer swept anchors than the note describes — a read was dropped or "
         "un-widened; update the note and this pin together")
     assert "MATCH (n:Point) WHERE n.id IN $ids" not in src, (
         "a Point-only anchor survived the widening: a non-Point id would get no "
         "block and the block would silently answer nothing")
+    assert "MATCH (n:Point {id: nid})" not in src, (
+        "a Point-only indexed anchor survived the widening")
     # The three traps the note states are all LIVE in the reads, not just prose.
     assert "epistemic_disjunction(" in src, "traversal positions must admit the four labels"
     assert "epistemic_identity(" in src, (

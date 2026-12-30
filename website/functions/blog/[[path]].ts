@@ -148,7 +148,7 @@ async function renderArticle(env: Env, slug: string): Promise<Response> {
 
   const tags = post.tags.map((t) => `<span class="tag">${escapeHtml(t)}</span>`).join(" ");
   const cover = post.cover_image_url && validCoverUrl(post.cover_image_url)
-    ? `<div class="cover-img" style="background-image:url('${escapeHtml(post.cover_image_url)}')"></div>`
+    ? `<img class="cover-img" src="${escapeHtml(post.cover_image_url)}" alt="" fetchpriority="high">`
     : "";
 
   const config = `<script id="blog-config" type="application/json">${JSON.stringify({

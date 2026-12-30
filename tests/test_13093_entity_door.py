@@ -20,11 +20,13 @@ WHAT IS PINNED HERE — one test per door, plus the coverage rule
 1. **an Object round-trips** — written to the record, cache COLD, the read
    returns the node and names the store (`servedFrom: "record"`). On the pre-fix
    tree this returns `{}` with `prefer` armed: the door never consulted the seam.
-2. **an Event does NOT round-trip, and says so** — its parity is still open, and
-   NOT for #9721's reason any more: FIVE of `_upsert_event`'s seven create
-   defaults are not decidable from a row a second `:Event` writer also produces,
-   and the sixth (`classificationLevel`) is sequenced behind them (#15940), so
-   the honest answer is `residency: "not-hot"`, NEVER `{}`.
+2. **a legacy or non-decision Event does NOT round-trip, and says so** — its
+   parity is still open, and NOT for #9721's reason any more: FIVE of
+   `_upsert_event`'s seven create defaults are not decidable from a row a second
+   `:Event` writer also produces, and the sixth (`classificationLevel`) is
+   sequenced behind them (#15940), so the honest answer is
+   `residency: "not-hot"`, NEVER `{}` (complete decision Events are served,
+   #16385).
 3. **a record that cannot be asked is `not-hot`, never `{}`** — the record-down
    arm, on both the SDK and the MCP door.
 4. **the coverage rule is conditional** — with full coverage the SAME miss is an
@@ -187,6 +189,21 @@ def _event_row(**kwargs):
     return row
 
 
+def test_complete_decision_is_readable_without_broadening_event_coverage(armed):
+    from tortoise import ep_visibility
+
+    row = _event_row(event_kind="decision", subject="", object="", started_at="2026-12-29",
+                     participants=[], classification_level="internal", format="jsonl")
+    sdk = _sdk_class()(nodes=[])
+    for invalid in ({"event_kind": "meeting"}, {"event_id": "different"}, {"subject": None}):
+        armed({"event": [{**row, **invalid}]})
+        assert sdk.get_entity("ev-1").get("fallbackReason") == "record-label-not-served"
+    armed({"event": [row]})
+    assert sdk.get_entity("ev-1")["servedFrom"] == "record"
+    with ep_visibility.ep_visibility_scope([]):
+        assert sdk.get_entity("ev-1") == {}
+
+
 def _cache_object():
     return [["Object", "id", "obj-1",
              {"id": "obj-1", "name": "migration-goal", "objectKind": "other",
@@ -308,7 +325,9 @@ def test_SDK_an_EVENT_is_not_hot_and_never_an_empty_answer(armed):
 
     `#9721` declared the one `:Event` create value the record can DECIDE (the
     ONTOLOGY §4.5-REQUIRED `eventKind`), and that is a real fix for the rebuild
-    path. It did NOT make the label servable: `:Event` has other writers — the
+    path. It did NOT make the label servable as a class (complete decision
+    Events are served through the #16385 gate; this row is a non-decision
+    Event): `:Event` has other writers — the
     session capture, the corpus `DocumentCreated`, `session_indexer` — that
     journal an `EventRecorded` row without supplying the full fold default set
     (none write `subject`/`object`/`participants`, and writers differ on
@@ -317,7 +336,8 @@ def test_SDK_an_EVENT_is_not_hot_and_never_an_empty_answer(armed):
     made the row. Filling those on a cold read would put values
     on a node the LIVE writer left bare, and `parity_difference` could not redden
     it (a declared default is skipped in BOTH directions). That is `#15940`, and
-    while it stands the door abstains rather than shipping a warm/cold
+    while it stands, a legacy or non-decision Event makes the door abstain
+    rather than shipping a warm/cold
     disagreement — but it still never answers `{}`.
     """
     armed({"event": [_event_row()]})
@@ -515,7 +535,9 @@ def test_TODAYs_two_blockers_and_the_direction_they_must_move():
 
     ⛔ THE ONLY ACCEPTABLE GREENING IS A GROWN UNION. `#9721` closed the
     `eventKind` half and did NOT grow it — five of the label's six remaining
-    create defaults are a writer-class gap (`#15940`), so `Event` is still out, and
+    create defaults are a writer-class gap (`#15940`), so legacy/non-decision
+    `Event` is still out (complete decision Events are served through the #16385
+    gate), and
     `test_the_served_labels_are_the_ones_with_measured_parity` reds if a label
     is taken back out. Shrinking the jurisdiction to whatever the union serves
     would green this row while making the door abstain for a label class for

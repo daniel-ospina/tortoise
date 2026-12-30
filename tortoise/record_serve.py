@@ -42,8 +42,9 @@ consumer must NOT hard-code this list):
   (``tortoise_get_entity(<id>)`` -> ``TortoiseSDK.get_entity``), #13093. It is a
   UNION over the five labels a bare value can name in the cache
   (``ENTITY_UNION_JURISDICTION``), so it has no ONE coordinate — and it is served
-  only for ``ENTITY_UNION_LABELS`` (the labels whose record row reproduces the
-  cache node), abstaining with ``residency: "not-hot"`` rather than claiming an
+  for ``ENTITY_UNION_LABELS`` (the labels whose record row reproduces the
+  cache node) plus complete decision ``Event`` rows (#16385), abstaining with
+  ``residency: "not-hot"`` rather than claiming an
   absence it cannot establish (:func:`entity_absent_wire`'s coverage rule is the
   one home of that decision — ⚠️ it asks with NO label, so the abstention is the
   DOOR's, not a partition over labels: today every absent NAMED id on an ARMED
@@ -374,8 +375,10 @@ READ_ENTITY_UNION_BY_ID = "entity-union-by-id"
 #:   rather than reddening.
 #: WHY THE OTHER TWO ARE NOT — measured, per label:
 #:
-#: * ``Event`` — the door still abstains and Event is not in
-#:   :data:`ENTITY_UNION_LABELS`. #12949 closed the create-time gap on the
+#: * ``Event`` — legacy and non-decision Events still abstain and Event is not
+#:   in :data:`ENTITY_UNION_LABELS`; complete decision Events are served by
+#:   :func:`serve_entity` through :func:`servable_decision_event` (#16385).
+#:   #12949 closed the create-time gap on the
 #:   WRITE side: every record-producing ``:Event`` writer now states
 #:   ``subject``/``object``/``startedAt``/``participants``/
 #:   ``classificationLevel``/``format`` in the journal payload (the fold doors
@@ -384,7 +387,8 @@ READ_ENTITY_UNION_BY_ID = "entity-union-by-id"
 #:   declares only the one value decidable from a NULL row — the ONTOLOGY §4.5
 #:   ``eventKind``. A historical pre-#12949 row whose payload omitted the six
 #:   keeps NULL columns and matches the live node that writer left bare, but
-#:   parity coverage for ``Event`` is still not claimed here. ``id`` is NOT part
+#:   parity coverage for legacy/non-decision ``Event`` rows is still not claimed
+#:   here. ``id`` is NOT part
 #:   of any gap: #15734 made it the Event's contract KEY and a NOT-NULL column.
 #:   ``endedAt``/``parentEvent`` are not defaults at all: ``SET e += $props``
 #:   REMOVES a null-valued key, so a silent row already matches the live node.
@@ -538,12 +542,13 @@ ANCHORED_READS: dict[str, AnchoredRead] = {
                "`{}`). Served for the labels whose row reproduces the cache "
                "answer — :data:`ENTITY_UNION_LABELS`, i.e. the labels #9634's "
                "`FOLD_ON_CREATE_DEFAULTS` clears (`Subject`/`Object`) plus "
-               "`Point` — and, on an "
-               "armed deployment, ABSTAINS (`residency: \"not-hot\"`) rather than "
-               "answering an absence it cannot establish: `Event` carries the "
-               "historical-row gap (#15940: pre-#12949 rows can still hold NULLs "
-               "for `_upsert_event`'s six create defaults, since every older "
-               "writer did not state them and no backfill exists), and `Source` carries "
+               "`Point` — plus complete decision `Event` rows (#16385); on an "
+               "armed deployment it still ABSTAINS (`residency: \"not-hot\"`) rather "
+               "than answering an absence it cannot establish: legacy or "
+               "non-decision `Event`s carry the historical-row gap (#15940: "
+               "pre-#12949 rows can still hold NULLs for `_upsert_event`'s six "
+               "create defaults, since every older writer did not state them and "
+               "no backfill exists), and `Source` carries "
                "the parity gap (#9710: the prefix-conditional `sourceKind`, "
                "`documentKind`, `title=$url`, `contentHash`) and "
                "ALSO sits in "
@@ -838,8 +843,9 @@ FALLBACK_RECORD_BOUND_MISS = "record-read-bound-miss"
 #: named coordinate: the record WAS asked, answered `no row` for every label this
 #: door serves, and the door does NOT serve every label the read could have
 #: meant. It is the UNION door's own condition (#13093): `tortoise_get_entity`
-#: resolves across five labels while only `ENTITY_UNION_LABELS` are served, so a
-#: `no row` among those cannot establish that the id is absent — it may name an
+#: resolves across five labels while only `ENTITY_UNION_LABELS` plus complete
+#: decision `Event` rows (#16385) are served, so a `no row` among those cannot
+#: establish that the id is absent — it may name a legacy or non-decision
 #: `Event` (#15940: five of its create defaults are not decidable from a row,
 #: plus the sequenced `classificationLevel`) or
 #: a `Source`, which this door does not serve: it carries the open create-clause
@@ -1537,9 +1543,11 @@ def entity_coverage_complete() -> bool:
     ``public.node_identity`` CASE, movable only by a migration) — so no code
     change could flip it, while the docstring claimed it *"becomes True exactly
     when the union genuinely covers the addressable labels"*. It never did, and
-    **#9721 landing did not make it, and neither did #15940**: ``Event`` is
-    still unserved (five of its create defaults are not decidable from a row, and
-    ``classificationLevel`` is sequenced behind them) and
+    **#9721 landing did not make it, and neither did #15940**: legacy and
+    non-decision ``Event`` rows are still unserved (five of their create defaults
+    are not decidable from a row, and ``classificationLevel`` is sequenced behind
+    them; complete decision Events are served through :func:`serve_entity`'s
+    #16385 gate, which does not make coverage complete) and
     ``Source`` still keys on ``url`` AND still carries #9710's undeclared create
     clauses.
 
@@ -1636,8 +1644,10 @@ def read_entity(conn: Any, *, org_id: str, graph_id: str, id_val: str,
     cannot tell the two apart; the sixth, ``classificationLevel``, is withheld
     only so the residual closes as one unit (#15940); see this module's ``Event``
     bullet.
-    Only :func:`serve_entity` decides what may be SERVED, and it
-    reads through this function with no ``labels`` argument. State this rather
+    Only :func:`serve_entity` decides what may be SERVED; it reads through this
+    function with no ``labels`` argument and, on a miss, probes complete
+    decision `Event` rows via :func:`servable_decision_event` (#16385). State
+    this rather
     than let a future caller infer a parity guarantee from proximity.
 
     ⛔ THE KEY IS THE LABEL'S OWN, READ FROM THE CONTRACT — never a hard-coded
@@ -1675,8 +1685,9 @@ def read_entity(conn: Any, *, org_id: str, graph_id: str, id_val: str,
     :func:`entity_absent_wire`'s decision, not this function's.
 
     ⚠️ COST, stated rather than implied: one row query (plus, for ``Subject`` /
-    ``Object``, the event-stream ``status`` fold) PER SERVED LABEL, so a miss
-    costs three indexed primary-key reads instead of one. That is the price of
+    ``Object``, the event-stream ``status`` fold) PER SERVED LABEL, so a union
+    miss costs three indexed primary-key reads plus the Event probe in
+    :func:`serve_entity` (#16385) instead of one. That is the price of
     not re-deciding the union's semantics inside a new multi-label SQL statement
     — one reader (:func:`read_node`), one row→property map
     (``cache_projection.node_from_row``), no second copy to drift.
@@ -2486,9 +2497,10 @@ def entity_absent_wire(answer: ServedAnswer) -> dict[str, Any]:
       labels it does NOT serve could still hold the node.
 
     ⛔ THE COVERAGE CONDITION IS NOT A NICETY. `tortoise_get_entity` is a union
-    over five labels and only :data:`ENTITY_UNION_LABELS` are served at parity
-    (#9710 owns `Source`'s create clauses, #15940 `Event`'s), so a `no row` from
-    the record settles three of the five. Passing
+    over five labels and only :data:`ENTITY_UNION_LABELS` plus complete decision
+    `Event` rows (#16385) are served (#9710 owns `Source`'s create clauses,
+    #15940 owns legacy/non-decision `Event`'s), so a `no row` from the record
+    settles only those served coordinates. Passing
     that off as an absence would answer `{}` for every Event and Source — the
     "we cannot see it" / "it does not exist" conflation this whole module
     exists to remove, re-introduced by the door that was supposed to close it.
@@ -2709,9 +2721,8 @@ def serve_entity(*, tenant: tuple[str, str], id_val: str,
     ⛔ THE DIFFERENCE FROM :func:`serve_point` IS THE VERDICT, NOT THE SEAM.
     A single-label read that misses has settled its whole coordinate, so the
     record's `no row` IS an absence. This read is a UNION over
-    ``ENTITY_UNION_LABELS`` while the door behind it can be handed the id of a
-    label it does not serve (`Event` — #15940, `Source` — #9710), so its
-    `no row` settles only those labels. :func:`entity_absent_wire` holds that rule; this
+    ``ENTITY_UNION_LABELS`` plus complete decision Events (#16385). Other
+    Events (#15940) and Sources (#9710) still leave coverage incomplete. :func:`entity_absent_wire` holds that rule; this
     function's job is to answer honestly and never to decide the caller's
     absence for it. ⛔ WHAT AN ARMED MISS CARRIES DIFFERS BY MODE, and the
     difference is deliberate: in ``prefer`` the read FELL BACK, so the miss is
@@ -2759,8 +2770,15 @@ def serve_entity(*, tenant: tuple[str, str], id_val: str,
     def _from_record() -> tuple[str, dict[str, Any]] | None:
         conn = opener(record_dsn)
         try:
-            return _read_entity_with_label(
+            hit = _read_entity_with_label(
                 conn, org_id=org_id, graph_id=graph_id, id_val=id_val)
+            if hit is not None:
+                return hit
+            event = read_node(conn, org_id=org_id, graph_id=graph_id,
+                              label="Event", key=id_val)
+            if event is not None and servable_decision_event(event, id_val):
+                return "Event", event
+            return None
         finally:
             with contextlib.suppress(Exception):
                 conn.close()

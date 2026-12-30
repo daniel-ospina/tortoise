@@ -897,6 +897,19 @@ def test_integration_boost_requirement_is_bounded_by_the_page(
     query = "zebra finch migration"
     ranker = GraphRanker(projection=ranked_sdk._get_proj())
 
+    # #4210 / #16866 raised the production default RRF vector weight from 1.5
+    # to 10.0, which moves the hash-seeded counter-claim from rank 1 (between
+    # the twins) to rank 0 (above ``calm``) on this fixture. Verify the core
+    # page-bound mechanism first on the shipped default, then pin the
+    # pre-#16866 ``{"vector": 1.5}`` weight (same precedent as
+    # ``tests/test_bm25_lexical_8488.py``) to validate every 2026-10-18
+    # measurement quoted in ``W4_CONTESTED_BOOST``'s comment.
+    shipped_res = ranked_sdk._tortoise_fts_query(query, limit=10, order_by="graph")
+    assert {r.get("match_source") for r in shipped_res} == {"rrf"}
+    shipped_by_id = {r["id"]: r for r in shipped_res}
+    assert hot in shipped_by_id and calm in shipped_by_id
+    monkeypatch.setenv("TORTOISE_FUSION_WEIGHTS", '{"vector": 1.5}')
+
     def required_cb(rows: list[dict]) -> tuple[float, dict, dict, list[str]]:
         """Total ``cb`` that would bring the contested twin level with its
         twin, read off this page's payloads: strip the boost that was ACTUALLY
@@ -929,6 +942,16 @@ def test_integration_boost_requirement_is_bounded_by_the_page(
         clamp is applied to."""
         gr = {r["id"]: r["graph_ranking"] for r in ranker.rerank(rows)}
         return gr[calm]["graph_boost"], gr[hot]["graph_boost"]
+
+    # Mechanism check on the shipped #16866 ``{"vector": 10.0}`` default:
+    # the default-page requirement stays strictly below the 2-row worst case
+    # and inside the [0, 1] clamp headroom.
+    shipped_two_row = [dict(shipped_by_id[hot]), dict(shipped_by_id[calm])]
+    shipped_ten_req, *_ = required_cb([dict(r) for r in shipped_res])
+    shipped_two_req, *_ = required_cb(shipped_two_row)
+    _, shipped_gb_hot = baseline_graph_boost([dict(r) for r in shipped_res])
+    assert shipped_ten_req < shipped_two_req
+    assert shipped_ten_req < 1.0 - shipped_gb_hot
 
     def derived_cb(h: dict, c: dict, gb_calm: float, gb_hot: float) -> float:
         """The ``cb`` the comment's formula predicts for this page, from the

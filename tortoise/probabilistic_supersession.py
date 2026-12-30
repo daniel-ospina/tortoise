@@ -952,6 +952,61 @@ def _event_successor_guard(
     return new_props, successor_name
 
 
+def _record_only_supersession(sdk, label, meta, denial):
+    """Persist just the transition delta when the cache cannot take the stamp."""
+    from .sdk import _raise_cache_fold_quota_exceeded
+
+    old_id, new_id = meta["old_id"], meta["new_id"]
+    # Either endpoint can be entirely absent from cache, or still carry
+    # stale properties after an earlier skipped fold.
+    nodes = sdk._lookup_nodes_in_record([old_id, new_id], labels=(label,))
+    if old_id not in nodes or new_id not in nodes:
+        _raise_cache_fold_quota_exceeded(denial)
+    old, new = nodes[old_id][1], nodes[new_id][1]
+    settled = meta["band"] == BAND_SETTLED
+    shared = {
+        "supersessionBand": meta["band"],
+        "supersessionChallengeId": meta["transition_id"],
+        "supersessionUpdatedAt": meta["updated_at"],
+    }
+    outgoing = {
+        **shared,
+        "supersessionCandidateId": new_id,
+        "supersessionLLR": meta["llr"],
+        "supersessionConfidence": meta["confidence"],
+        "supersessionRatio": meta["ratio"],
+        "supersessionSources": meta["sources_json"],
+        "supersessionVerifications": meta["verifications"],
+    }
+    if old.get("supersessionPriorStatus") is None:
+        outgoing["supersessionPriorStatus"] = meta["prior_status"]
+    incoming = {"supersessionUpdatedAt": meta["updated_at"]}
+    # An existing inbound lock owns its target. A middle node keeps its
+    # outgoing transition even when it acquires a new predecessor.
+    locked = new.get("supersessionLockedIn") and new.get("supersessionTargetId") is not None
+    if not locked:
+        incoming["supersessionTargetId"] = old_id
+        if new.get("supersessionCandidateId") is None:
+            incoming.update(shared)
+            if not settled:
+                incoming["supersessionSources"] = meta["sources_json"]
+    if settled:
+        outgoing.update(supersessionLockedIn=False, supersessionLockedInBy=None)
+        incoming["supersessionLockedIn"] = bool(new.get("supersessionLockedIn"))
+    elif label == "Point":
+        outgoing["reviewVerdictCandidate"] = new_id
+        incoming.update(temporal_candidate=True, temporal_target_id=old_id,
+                        reviewConfidence=meta["confidence"])
+        if new.get("reviewDecision") is None:
+            incoming["reviewDecision"] = "queued"
+        if new.get("reviewDecisionAt") is None:
+            incoming["reviewDecisionAt"] = meta["updated_at"]
+    for key, state in ((old_id, outgoing), (new_id, incoming)):
+        if sdk._journal_entity_mutation(label, key, "revise", state=state) is not True:
+            _raise_cache_fold_quota_exceeded(denial)
+        sdk._mark_cache_skipped_write()
+
+
 def evaluate_and_record_supersession(
     sdk: Any,
     old_id: str,
@@ -1027,19 +1082,21 @@ def evaluate_and_record_supersession(
         if label == "Event" else []
     )
 
+    metadata = {
+        **evaluation, "transition_id": transition_id, "old_id": old_id, "new_id": new_id,
+        "sources_json": sources_json, "updated_at": now, "actor_id": actor_id,
+        "prior_status": prior_status,
+        "needs_review": [item["id"] for item in downstream_review],
+        "needs_review_details": downstream_review,
+    }
     if evaluation["band"] == BAND_SETTLED:
-        return True, {
-            **evaluation,
-            "transition_id": transition_id,
-            "old_id": old_id,
-            "new_id": new_id,
-            "sources_json": sources_json,
-            "updated_at": now,
-            "actor_id": actor_id,
-            "prior_status": prior_status,
-            "needs_review": [item["id"] for item in downstream_review],
-            "needs_review_details": downstream_review,
-        }
+        return True, metadata
+
+    from .allowance_gate import cache_fold_denial
+    denial = cache_fold_denial()
+    if denial is not None:
+        _record_only_supersession(sdk, label, metadata, denial)
+        old_gid = new_gid = None
 
     # Band 1 or Band 2: record contested supersession non-destructively!
     # Predecessor stays status='live' (never erased or terminalized).
@@ -1170,8 +1227,12 @@ def stamp_settled_supersession(
     new_gid: int | None = None,
     sdk: Any = None,
     label: str | None = None,
+    cache_denial: Any = None,
 ) -> None:
     """Stamp Band 3 (``settled``) metadata on ``old_id`` and ``new_id``."""
+    if cache_denial is not None:
+        _record_only_supersession(sdk, label, meta, cache_denial)
+        return
     old_res = _resolve_node(proj, old_id)
     new_res = _resolve_node(proj, new_id)
     resolved_old_gid = old_gid if old_gid is not None else (old_res[0] if old_res is not None else None)

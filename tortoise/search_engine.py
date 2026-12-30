@@ -4179,7 +4179,10 @@ def run_bm25_query(
     leg_trace: list[dict] | None = None, keep_numeric: bool = False,
     corpus_cap: int = DEFAULT_BM25_CORPUS_CAP, meter: bool = True,
     physical_sources: bool = False,
-    *, source_window_out: set[str] | None = None,
+    *,
+    source_window_out: set[str] | None = None,
+    source_kinds: Sequence[str] | None = None,
+    source_kind_concept_ids: Sequence[str] | None = None,
 ) -> list[tuple[str, float]]:
     """The in-process Okapi BM25 lexical leg (#8488).
 
@@ -4375,6 +4378,11 @@ def run_bm25_query(
     elif entity_type == "source":
         where.append("n.documentKind IS NULL")
     params: dict[str, Any] = {"cap": int(corpus_cap) + 1}
+    if entity_type == "source" and (source_kinds or source_kind_concept_ids):
+        # A rejected sibling must affect neither BM25 statistics nor the URL window.
+        where.append("(n.sourceKind IN $kinds OR n.kindConceptId IN $kind_concept_ids)")
+        params["kinds"] = list(source_kinds or ())
+        params["kind_concept_ids"] = list(source_kind_concept_ids or ())
     if label == "Point":
         # #16965 / #3998: only the Point family is graded — a hybrid
         # (:Point:Source / :Point:CustomPrivate) must not match or occupy a

@@ -1254,6 +1254,17 @@ def test_no_query_loses_its_id_predicate():
         for n in ast.walk(tree):
             if isinstance(n, ast.JoinedStr):
                 inner.update(id(v) for v in n.values)
+            elif isinstance(
+                n,
+                (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef),
+            ) and n.body:
+                first = n.body[0]
+                if (
+                    isinstance(first, ast.Expr)
+                    and isinstance(first.value, ast.Constant)
+                    and isinstance(first.value.value, str)
+                ):
+                    inner.add(id(first.value))
         for node in ast.walk(tree):
             if id(node) in inner:
                 continue

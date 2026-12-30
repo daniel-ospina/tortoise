@@ -449,6 +449,18 @@ def test_emitted_own_site_fragments_resolve_to_a_declared_id():
     for site, lineno, url, frag in targets:
         match = _OWN_URL.search(url)
         path = "/" + match.group("path")
+        # These fixtures exercise legacy workspace URL handling. A production
+        # link to the same retired /team address must still fail resolution.
+        if (
+            site in {
+                "website/apps/dashboard/src/hostBridge.test.js",
+                "website/apps/dashboard/src/senseMakingUi.dom.test.jsx",
+            }
+            and match.group("host") == "tortoise.premiselabs.co"
+            and path == "/team"
+            and frag.startswith("/map/")
+        ):
+            continue
         page = resolve(match.group("host"), path)
         if page is None:
             unmapped.append(f"{site}:{lineno}  {url}  — no page serves {match.group('host')}{path}")

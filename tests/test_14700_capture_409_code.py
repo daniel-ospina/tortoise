@@ -481,7 +481,7 @@ def test_the_pi_leg_puts_a_409_on_the_same_three_branches(tmp_path: Path) -> Non
     ext = (REPO / "tortoise" / "pi-hooks" / "tortoise-capture.ts").as_uri()
     driver = tmp_path / "capture-409.mjs"
     driver.write_text(
-        f'import {{ flushSpool, writeSpoolEntry, readSpoolEntry, captureHealthLine, conflictRefusal }} from "{ext}";\n'
+        f'import {{ flushSpool, writeSpoolEntry, readSpoolEntry, captureHealthLine, conflictRefusal, keyFingerprint }} from "{ext}";\n'
         f'import tortoiseCapture from "{ext}";\n'
         "import { mkdtempSync } from 'node:fs';\n"
         "import { tmpdir } from 'node:os';\n"
@@ -518,7 +518,9 @@ def test_the_pi_leg_puts_a_409_on_the_same_three_branches(tmp_path: Path) -> Non
         "}\n"
         "const drive = async (tag, detail) => {\n"
         "  const dir = mkdtempSync(join(tmpdir(), 'cap409-' + tag + '-'));\n"
-        "  writeSpoolEntry(dir, snap('sess-' + tag));\n"
+        "  writeSpoolEntry(dir, { ...snap('sess-' + tag),\n"
+        "    destination: { endpoint: 'https://h', org_id: null, graph_id: null, org_asserted: false },\n"
+        "    credentialFingerprint: keyFingerprint('tt_test') });\n"
         "  const handlers = {};\n"
         "  const pi = { on(ev, fn) { handlers[ev] = fn; } };\n"
         "  const env = { TORTOISE_API_KEY: 'tt_test', TORTOISE_API_URL: 'https://h',\n"
@@ -1232,15 +1234,18 @@ def test_the_pi_leg_CARRIES_the_standing_refusal_and_RE_ARMS_what_filed(
     driver = tmp_path / "capture-409-carry.mjs"
     driver.write_text(
         f'import {{ flushSpool, writeSpoolEntry, readSpoolEntry, readCaptureStatus,'
-        f' captureHealthLine, rearmPolicyParkedEntries, quarantineEntry }} from "{ext}";\n'
+        f' captureHealthLine, rearmPolicyParkedEntries, quarantineEntry, keyFingerprint }} from "{ext}";\n'
         f'import tortoiseCapture from "{ext}";\n'
         "import { mkdtempSync } from 'node:fs';\n"
         "import { tmpdir } from 'node:os';\n"
         "import { join } from 'node:path';\n"
-        "const cfg = { apiUrl: 'https://api.example', apiKey: 'tt_test' };\n"
+        "const cfg = { apiUrl: 'https://h', apiKey: 'tt_test',\n"
+        "  destination: { endpoint: 'https://h', org_id: null, graph_id: null, org_asserted: false } };\n"
         "const snap = (id) => ({ sessionId: id,\n"
         "  turns: [{ role: 'user', content: 'hi' }], source: 't.jsonl',\n"
-        "  machineId: 'm'.repeat(64) });\n"
+        "  machineId: 'm'.repeat(64),\n"
+        "  destination: { endpoint: 'https://h', org_id: null, graph_id: null, org_asserted: false },\n"
+        "  credentialFingerprint: keyFingerprint('tt_test') });\n"
         "const refuse = (status, whatever) => (url) =>\n"
         "  Promise.resolve(String(url).endsWith('/install-probe')\n"
         "    ? { ok: true, status: 200, json: async () => ({}) }\n"

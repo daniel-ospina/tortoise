@@ -537,3 +537,102 @@ def test_temporal_leg_reads_record_metadata_for_cold_hits(tmp_path, monkeypatch)
     assert len(tl) == 1
     assert tl[0]["reason"] == "ok", tl
     assert tl[0]["count"] == 1
+
+
+@pytest.mark.parametrize("lookup_error", [False, True])
+def test_temporal_pool_excludes_withheld_record_hits(tmp_path, monkeypatch, lookup_error):
+    """#16973: a filtered resident must not count even as an empty candidate."""
+    import tortoise.temporal_leg as tl
+
+    sdk = _make_sdk(tmp_path, "tl_hybrid")
+    graph = sdk._get_proj().g
+    graph._query(
+        "CREATE (:Point:Source {id:'hybrid', content:'private'}), "
+        "(:Point {id:'hot', content:'graph body', sessionId:'graph session'})",
+        read_only=False,
+    )
+
+    def searcher(_sdk, hit_props=None, **kwargs):
+        def search(*args, **kwargs):
+            for pid in ("hybrid", "hot", "cold"):
+                hit_props[pid] = {"content": pid, "sessionId": f"record_{pid}"}
+            return [("hybrid", 1.0), ("hot", 0.9), ("cold", 0.8)]
+
+        return search
+
+    monkeypatch.setattr("tortoise.sdk._record_lexical_searcher", searcher)
+    monkeypatch.setattr("tortoise.sdk._record_vector_searcher", lambda *a, **kw: None)
+    monkeypatch.setenv("TORTOISE_BM25_LEXICAL", "0")
+    if lookup_error:
+        original = graph.ro_query
+
+        def fail_labels(self, cypher, *args, **kwargs):
+            if "RETURN n.id, labels(n)" in cypher and not rank.called:
+                raise RuntimeError("label read failed")
+            return original(cypher, *args, **kwargs)
+
+        monkeypatch.setattr(type(graph), "ro_query", fail_labels)
+
+    trunc = {}
+    with patch.object(tl, "temporal_leg_fusion_order", wraps=tl.temporal_leg_fusion_order) as rank:
+        sdk._tortoise_fts_query(
+            "Which item did I purchase first, dog bed for Max or training pads?",
+            temporal_leg=True,
+            _truncation_out=trunc if lookup_error else None,
+        )
+    rank.assert_called_once()
+    pool = {h["id"]: (h["content"], h["session_id"]) for h in rank.call_args.args[0]}
+    expected = {"hot": ("graph body", "graph session")}
+    if lookup_error:
+        assert trunc["truncated"] and not trunc["_exact"]
+    else:
+        expected["cold"] = ("cold", "record_cold")
+    assert pool == expected
+
+
+@pytest.mark.parametrize("lookup_error", [False, True])
+def test_coverage_reads_and_counts_only_eligible_expansion_hits(
+    tmp_path, monkeypatch, lookup_error
+):
+    import tortoise.coverage_loop as cl
+
+    sdk = _make_sdk(tmp_path, "cl_eligibility")
+    graph = sdk._get_proj().g
+    graph._query(
+        "CREATE (:Point:Source {id:'hybrid', content:'private'}), "
+        "(:Point {id:'hot', content:'graph body'})",
+        read_only=False,
+    )
+
+    def search(*args, **kwargs):
+        return [("hot", 1.0)]
+
+    monkeypatch.setattr("tortoise.sdk._record_lexical_searcher", lambda *a, **kw: search)
+    monkeypatch.setattr("tortoise.sdk._record_vector_searcher", lambda *a, **kw: None)
+    monkeypatch.setenv("TORTOISE_BM25_LEXICAL", "0")
+    monkeypatch.setattr(cl, "facet_census", lambda *a, **kw: [object()])
+    monkeypatch.setattr(cl, "coverage_gap", lambda *a, **kw: [object()])
+    expanded = ["cold"] if lookup_error else ["hybrid", "cold"]
+    monkeypatch.setattr(cl, "loop_expansion_pass", lambda *a, **kw: {"expanded_ids": expanded})
+    if lookup_error:
+        original = graph.ro_query
+
+        def fail_labels(self, cypher, *args, **kwargs):
+            if "RETURN n.id, labels(n)" in cypher:
+                raise RuntimeError("label read failed")
+            return original(cypher, *args, **kwargs)
+
+        monkeypatch.setattr(type(graph), "ro_query", fail_labels)
+
+    reads = []
+
+    def read_props(entity_type, ids, **kwargs):
+        reads.extend(ids)
+        return {pid: {"content": pid} for pid in ids}
+
+    monkeypatch.setattr("tortoise.record_lexical._read_hit_props", read_props)
+    trace = []
+    sdk._tortoise_fts_query("graph body", coverage_loop=True, leg_trace=trace)
+    assert reads == ([] if lookup_error else ["cold"])
+    coverage = [(e["count"], e["reason"]) for e in trace if e["leg"] == "coverage_loop"]
+    assert coverage == ([(0, "no_new_hits")] if lookup_error else [(1, "ok")])

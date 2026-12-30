@@ -16,10 +16,15 @@ the reject path would pass equally if it rejected everything:
 """
 from __future__ import annotations
 
+import fcntl
 import json
+import os
 import subprocess
 import sys
+import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from threading import Event
 
 import pytest
 
@@ -101,6 +106,137 @@ def test_init_is_idempotent_and_never_discards_recorded_suites(wt: Path) -> None
     assert tool(wt, "init").returncode == 0
     assert len(state_of(wt)["suites"]) == 1
     assert tool(wt, "check").returncode == 0
+
+
+def test_overlapping_runs_finalize_out_of_order(wt: Path) -> None:
+    assert tool(wt, "init").returncode == 0
+    cases = [
+        (GREEN, 0, {"passed": 37, "skipped": 2}),
+        (RED, 1, {"failed": 1, "passed": 3}),
+        ("echo '9 passed in 0.1s'", 0, {"passed": 9}),
+    ]
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        runs = {}
+        for i, (command, _, _) in enumerate(cases):
+            cmd = f"touch ready{i}; while ! test -f go{i}; do sleep 0.01; done; {command}"
+            runs[i] = pool.submit(
+                tool, wt, "run", "--name", str(i), "--timeout", "10", "--cmd", cmd
+            )
+        try:
+            deadline = time.monotonic() + 5
+            while not all((wt / f"ready{i}").exists() for i in runs):
+                assert time.monotonic() < deadline, "commands did not overlap"
+                time.sleep(0.01)
+            assert tool(wt, "note", "--not-done", "during runs").returncode == 0
+            # Finish in reverse registration order, regardless of process scheduling.
+            for row in reversed(state_of(wt)["suites"]):
+                i = int(row["label"])
+                (wt / f"go{i}").touch()
+                assert runs[i].result(timeout=5).returncode == cases[i][1]
+        finally:
+            for i in runs:
+                (wt / f"go{i}").touch()
+
+    state = state_of(wt)
+    suites = state["suites"]
+    assert [s["n"] for s in suites] == [1, 2, 3]
+    assert len({s["log"] for s in suites}) == 3
+    assert state["not_done"] == ["during runs"]
+    for command, code, counts in cases:
+        (suite,) = [s for s in suites if s["command"].endswith(command)]
+        assert suite["finished_at"] and suite["exit"] == code and suite["counts"] == counts
+    check = tool(wt, "check", "--json")
+    result = json.loads(check.stdout)
+    assert check.returncode == 3 and result["rules"] == [], result
+    assert result["suites"] == 3 and result["failing_suites"] == 1
+
+
+def test_identical_commands_can_meet_at_a_barrier(wt: Path) -> None:
+    cmd = "if mkdir first; then until test -f second; do sleep 0.01; done; else touch second; fi"
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        runs = [pool.submit(tool, wt, "run", "--timeout", "5", "--cmd", cmd) for _ in range(2)]
+        assert [run.result(timeout=15).returncode for run in runs] == [0, 0]
+    state = state_of(wt)
+    (current,) = state["suites"]
+    (prior,) = state["superseded_suites"]
+    assert prior["superseded_by"] == current["n"] == 2
+    assert prior["exit"] == current["exit"] == 0
+    assert tool(wt, "check").returncode == 0
+
+
+def test_force_init_preserves_the_new_identical_runs_result(wt: Path) -> None:
+    cmd = (
+        "if mkdir first 2>/dev/null; then "
+        "until test -f finish; do sleep 0.01; done; echo older; exit 1; "
+        "else echo newer; fi"
+    )
+    with ThreadPoolExecutor() as pool:
+        older = pool.submit(tool, wt, "run", "--timeout", "10", "--cmd", cmd)
+        try:
+            deadline = time.monotonic() + 5
+            while not (wt / "first").exists():
+                assert time.monotonic() < deadline, "older command did not start"
+                time.sleep(0.01)
+            assert tool(wt, "init", "--force").returncode == 0
+            assert tool(wt, "run", "--cmd", cmd).returncode == 0
+            (newer,) = state_of(wt)["suites"]
+        finally:
+            (wt / "finish").touch()
+        assert older.result(timeout=5).returncode == 1
+
+    assert state_of(wt)["suites"] == [newer]
+    assert newer["exit"] == 0
+    assert (wt / newer["log"]).read_text() == "newer\n"
+    assert tool(wt, "check").returncode == 0
+
+
+def test_git_does_not_block_another_writer(wt: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.syspath_prepend(str(REPO_ROOT))
+    from tools import worktree_report as report
+
+    lock_path = (wt / STATE_REL).with_suffix(".lock")
+    lock_path.parent.mkdir(exist_ok=True)
+    git = report._git
+
+    def acquire_lock() -> None:
+        with lock_path.open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+    with ThreadPoolExecutor() as pool:
+
+        def paused_git(path: Path, *args: str) -> str | None:
+            # Hold each Git call until a second thread has taken the writer lock.
+            pool.submit(acquire_lock).result(timeout=5)
+            return git(path, *args)
+
+        monkeypatch.setattr(report, "_git", paused_git)
+        for args in (
+            ["init"],
+            ["note", "--not-done", "pending"],
+            ["run", "--cmd", GREEN],
+            ["write"],
+        ):
+            assert report.main([*args, "--worktree", str(wt)]) == 0
+
+
+def test_state_update_locks_before_reading_and_replaces_snapshot(wt: Path) -> None:
+    assert tool(wt, "init").returncode == 0
+    path = wt / STATE_REL
+    with path.open() as reader, path.with_suffix(".lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        with ThreadPoolExecutor() as pool:
+            try:
+                note = pool.submit(tool, wt, "note", "--not-done", "second")
+                with pytest.raises(TimeoutError):
+                    note.result(timeout=0.5)
+                state = state_of(wt)
+                state["not_done"].append("first")
+                put_state(wt, state)
+            finally:
+                fcntl.flock(lock, fcntl.LOCK_UN)
+            assert note.result(timeout=5).returncode == 0
+        assert json.load(reader)["not_done"] == ["first"]
+        assert state_of(wt)["not_done"] == ["first", "second"]
 
 
 # ── the counts come from the log, and only from the log ─────────────────────
@@ -212,15 +348,15 @@ def test_a_gap_in_the_numbering_does_not_clobber_an_earlier_suite_log(wt: Path) 
     `suite-log-hash-mismatch`. Honest evidence was reported INVALID by the instrument,
     and the merge path refuses on that verdict (agent-infra#2977).
 
-    Non-vacuity: on the pre-fix tool the fourth `run` takes n=3, both assertions below
-    fail, and so does the check — the shape is reproduced, not narrated.
+    Vary the command prefix so distinct log slugs cannot mask a duplicate number
+    by forcing a retry during exclusive log creation.
     """
     assert tool(wt, "init").returncode == 0
     # ⛔ DISTINCT COMMANDS, one per suite: three runs of the SAME verbatim command are a
     # re-run, which #4157 makes supersede the row it replaces (`superseded_suites`), so they
     # would not build the numbering gap this case is about.
     for name in ("one", "two", "three"):
-        assert tool(wt, "run", "--cmd", f"{GREEN}; echo {name}", "--name", name).returncode == 0
+        assert tool(wt, "run", "--cmd", f"echo {name}; {GREEN}", "--name", name).returncode == 0
 
     # Drop the middle ENTRY but keep its log: exactly what a lost suite leaves behind.
     state = state_of(wt)
@@ -228,14 +364,13 @@ def test_a_gap_in_the_numbering_does_not_clobber_an_earlier_suite_log(wt: Path) 
     put_state(wt, state)
     assert (wt / dropped["log"]).exists()
 
-    assert tool(wt, "run", "--cmd", f"{GREEN}; echo four", "--name", "four").returncode == 0
+    assert tool(wt, "run", "--cmd", f"echo four; {GREEN}", "--name", "four").returncode == 0
 
     suites = state_of(wt)["suites"]
     numbers = [suite["n"] for suite in suites]
-    assert len(set(numbers)) == len(numbers), f"duplicate suite number(s): {numbers}"
+    assert numbers == [1, 3, 4]
     logs = [suite["log"] for suite in suites]
     assert len(set(logs)) == len(logs), f"two suites share one log file: {logs}"
-    assert suites[-1]["n"] > max(suite["n"] for suite in suites[:-1]), numbers
 
     check = tool(wt, "check")
     assert check.returncode == 0, check.stdout
@@ -423,6 +558,65 @@ def test_the_tools_own_artifacts_are_not_listed_as_lane_changes(wt: Path) -> Non
     assert "a.txt" not in files_section, "a.txt is unmodified against the base"
     assert REPORT_NAME not in files_section, "the report must not list itself"
     assert ".worktree-report" not in files_section, "its own state is not a lane change"
+
+
+def test_published_files_keep_a_readable_mode(wt: Path) -> None:
+    """Atomic publication must not narrow the artifacts to owner-only (#7957 H2).
+
+    mkstemp creates 0o600 and `os.replace` carries that mode onto the published path,
+    so a non-owner reader that could read the pre-change 0o644 report would fail later.
+    """
+    old_umask = os.umask(0o022)
+    try:
+        assert tool(wt, "init").returncode == 0
+    finally:
+        os.umask(old_umask)
+    for rel in (REPORT_NAME, STATE_REL):
+        assert (wt / rel).stat().st_mode & 0o777 == 0o644, rel
+
+    # An overwrite keeps the mode the file already had, as Path.write_text did.
+    markdown = wt / REPORT_NAME
+    markdown.chmod(0o640)
+    assert tool(wt, "write").returncode == 0
+    assert markdown.stat().st_mode & 0o777 == 0o640
+
+
+def test_overlapping_publication_omits_temporary_files(
+    wt: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.syspath_prepend(str(REPO_ROOT))
+    from tools import worktree_report as report
+
+    assert tool(wt, "init").returncode == 0
+    replace = report.os.replace
+    files_changed = report.files_changed
+    publishing, collected = Event(), Event()
+    markdown = wt / REPORT_NAME
+
+    def pause_replace(src: Path, dst: Path) -> None:
+        if dst == markdown and not publishing.is_set():
+            publishing.set()
+            assert collected.wait(timeout=5)
+        replace(src, dst)
+
+    def collect(path: Path, base: str) -> list[tuple[str, str]]:
+        rows = files_changed(path, base)
+        collected.set()
+        return rows
+
+    monkeypatch.setattr(report.os, "replace", pause_replace)
+    args = ["write", "--worktree", str(wt)]
+    with ThreadPoolExecutor() as pool:
+        first = pool.submit(report.main, args)
+        assert publishing.wait(timeout=5)
+        (wt / "real.py").touch()
+        monkeypatch.setattr(report, "files_changed", collect)
+        assert report.main(args) == 0
+        assert first.result(timeout=5) == 0
+
+    files = markdown.read_text().split("## Files changed")[1].split("## Suites run")[0]
+    assert "real.py" in files
+    assert files.count("??") == 1, files
 
 
 def test_notes_render_in_the_could_not_do_section(wt: Path) -> None:

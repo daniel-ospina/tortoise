@@ -3405,38 +3405,20 @@ def test_the_funnel_hands_the_pool_guard_its_record_reads_flag() -> None:
     from tortoise import sdk as sdk_module
 
     tree = ast.parse(Path(sdk_module.__file__).read_text(encoding="utf-8"))
-    parents: dict[object, object] = {}
-    for parent in ast.walk(tree):
-        for child in ast.iter_child_nodes(parent):
-            parents[child] = parent
-
-    sites: list[tuple[object, list[object]]] = []
-    for node in ast.walk(tree):
-        if not isinstance(node, ast.Call):
-            continue
-        func = node.func
-        if isinstance(func, ast.Name) and func.id == "_usage_record_served":
-            chain: list[object] = []
-            cursor: object = node
-            while cursor in parents:
-                cursor = parents[cursor]
-                chain.append(cursor)
-            sites.append((node, chain))
-
-    assert len(sites) == 1, (
-        f"expected exactly ONE `_usage_record_served` call site (the FTS funnel); "
-        f"found {len(sites)}"
-    )
-    call, _chain = sites[0]
-    assert len(call.args) == 3, (
-        "the funnel's call must pass (label, rows, _record_reads); a shortened "
-        "call drops the pool guard"
-    )
-    third = call.args[2]
-    assert isinstance(third, ast.Name) and third.id == "_record_reads", (
-        "the funnel passes something other than `_record_reads` as the serve "
-        "guard — a candidate POOL would be counted as served"
-    )
+    sites = [
+        node for node in ast.walk(tree)
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+        and node.func.id == "_usage_record_served"
+    ]
+    # Mixed results split decisions from ordinary Points. All other
+    # searches record the unsplit result under its requested label.
+    assert sorted(ast.unparse(call.args[0]) for call in sites) == ["'Event'", "'Point'", "label"]
+    for call in sites:
+        assert len(call.args) == 3, "the funnel must pass (label, rows, _record_reads)"
+        third = call.args[2]
+        assert isinstance(third, ast.Name) and third.id == "_record_reads", (
+            f"line {call.lineno}: a candidate pool would be counted as served"
+        )
 
 
 # ══════════════════════════════════════════════════════════════════════════

@@ -68,7 +68,6 @@ from tortoise.sdk import TortoiseSDK
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 TEMPLATE = REPO_ROOT / "packs" / "_template" / "manifest.yaml"
-TEST_GRAPH = "tortoise_test_12060_kind_guards"
 
 ISSUE_NAME = "issue:daniel-ospina/tortoise#12060"
 
@@ -87,8 +86,12 @@ def sdk(tmp_path):
     """A private embedded graph. The guard path needs no pack install."""
     events = tmp_path / "events"
     events.mkdir()
-    s = TortoiseSDK(str(tmp_path / "guards.db"), namespace=TEST_GRAPH,
-                    event_log_path=str(events / "events.jsonl"))
+    # Docker workers share a server, so teardown must only clear this test's graph.
+    s = TortoiseSDK(
+        str(tmp_path / "guards.db"),
+        namespace=f"test_suite_{os.urandom(4).hex()}",
+        event_log_path=str(events / "events.jsonl"),
+    )
     yield s
     with contextlib.suppress(Exception):
         s._get_proj().g.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
@@ -827,17 +830,16 @@ class TestAcceptance4NoModelCalls:
         import ast
 
         tree = ast.parse(Path(kg.__file__).read_text())
-        top = [n for n in tree.body
-               if isinstance(n, (ast.Import, ast.ImportFrom))]
-        names = set()
-        for node in top:
+        for node in tree.body:
             if isinstance(node, ast.Import):
-                names.update(a.name.split(".")[0] for a in node.names)
-            elif node.module and node.level == 0:
-                names.add(node.module.split(".")[0])
-        assert names <= {"__future__", "collections", "contextlib", "logging",
-                         "re", "threading", "weakref", "dataclasses",
-                         "typing"}, names
+                names = [alias.name for alias in node.names]
+            elif isinstance(node, ast.ImportFrom):
+                assert not node.level and node.module
+                names = [node.module]
+            else:
+                continue
+            for name in names:
+                assert name.split(".")[0] in sys.stdlib_module_names, name
 
 
 # ══ 5. measurement ════════════════════════════════════════════════════════
@@ -2895,3 +2897,49 @@ def test_the_folded_subject_set_is_re_derived_after_the_correction(
         "the aboutObject edge was lost for a fold-equal reference to a "
         "guard-REDIRECTED subject-kind name — `subject_entity_names_folded` was "
         "left stale by the landed-layer correction (#12341)")
+
+
+def test_bundle_preflight_uses_guarded_holder_without_counting_a_write(sdk, monkeypatch):
+    guard = Confusion(
+        rule="acme:to-subject",
+        when="nameMatches",
+        pattern=r"^org-[0-9]+$",
+        redirect="core:organization",
+        fallback="core:organization",
+        reason="an org handle names an organization",
+    )
+    monkeypatch.setattr(kg, "_catalog_pack_guards", lambda: (guard,))
+    holder = {"type": "object", "name": "org-4243"}
+    role = {"type": "subject", "name": "Chair", "subjectKind": "role", "roleHolder": "org-4243"}
+    bundle = {"entities": [holder, role]}
+    before = kind_guard_counts()
+    assert sdk._validate_bundle(bundle) == []
+    for extra in ({"intent": "as_declared"}, {"roleHolder": "Ann"}):
+        assert sdk._validate_bundle({"entities": [{**holder, **extra}, role]})
+    assert kind_guard_counts() == before
+    sdk._ingest(bundle)
+    assert sdk._get_proj().g.query(
+        "MATCH (s:Subject)-[:holdsRole]->(r:Subject) RETURN s.name, r.name"
+    ).result_set == [["org-4243", "Chair"]]
+    assert [(row["outcome"], row["count"]) for row in kind_guard_counts()] == [("accepted", 1)]
+
+
+def test_preview_preserves_pattern_cache(monkeypatch):
+    monkeypatch.setattr(kg, "_PATTERN_CACHE", {})
+    with kg._preview_decisions():
+        assert (
+            resolve(ISSUE_NAME, "subject", None, pack_confusions=()).outcome
+            == GuardOutcome.REDIRECT
+        )
+    assert kg._PATTERN_CACHE == {}
+
+
+def test_preview_preserves_existing_abstention_and_redirect_counts():
+    resolve(ISSUE_NAME, "subject", None, pack_confusions=())
+    kg.abstain(resolve(ISSUE_NAME, "subject", None, pack_confusions=()), "probe")
+    before = kind_guard_counts()
+    assert {row["outcome"] for row in before} >= {"accepted", "skipped"}
+    with kg._preview_decisions():
+        decision = resolve(ISSUE_NAME, "subject", None, pack_confusions=())
+        assert kg.abstain(decision, "probe").outcome == GuardOutcome.SKIPPED
+    assert kind_guard_counts() == before

@@ -1222,6 +1222,42 @@ def test_sweep_skips_a_superseded_run_with_no_live_pending_waiter(fixture):
     assert fixture.cancelled() == []
 
 
+@pytest.mark.parametrize("queued_event,pending_event", [
+    pytest.param({"x": 1}, "pull_request", id="queued"),
+    pytest.param("pull_request", ["pull_request"], id="pending"),
+    pytest.param({"x": 1}, ["pull_request"], id="both"),
+])
+def test_sweep_ignores_unhashable_events(fixture, queued_event, pending_event):
+    fixture.apply("prs.json", pr(PR_HEAD_MOVED))
+    _seed_sweep(fixture, [_run_row(5001, event=queued_event)],
+                [dict(_live_pending(), event=pending_event)])
+    r = guard(fixture, "--sweep", "--apply", "--json")
+    assert r.returncode == 0, r.stdout + r.stderr
+    payload = json.loads(r.stdout)
+    assert payload["candidates"] == 0, payload
+    assert payload["evaluated"] == 0, payload
+    assert fixture.cancelled() == []
+
+
+def test_sweep_keeps_good_rows_when_malformed_events_share_the_feed(fixture):
+    """Malformed rows are SKIPPED, not a reason to discard the rest of the feed:
+    the valid superseded holder beside them is still the candidate released."""
+    fixture.apply("prs.json", pr(PR_HEAD_MOVED))
+    _seed_sweep(fixture,
+                [_run_row(5001, event={"x": 1}), _run_row(5002, sha=HEAD_OLD)],
+                [_live_pending(),
+                 dict(_live_pending(5901), event=["pull_request"])])
+    fixture.apply("run-5002.json", dict(_run_meta(sha=HEAD_OLD), id=5002))
+    fixture.apply("jobs-5002.json", {"total_count": 0, "jobs": []})
+    fixture.touch("complete-on-cancel")
+    r = guard(fixture, "--sweep", "--apply", "--json")
+    assert r.returncode == 0, r.stdout + r.stderr
+    payload = json.loads(r.stdout)
+    assert payload["candidates"] == 1, payload
+    assert payload["cancelled"] == [5002], payload
+    assert fixture.cancelled() == ["5002"]
+
+
 def test_sweep_treats_a_terminal_cancel_refusal_as_reported_not_a_post_failure(fixture):
     """#12906: a frozen run's `/cancel` answers \"Cannot cancel a workflow run that is
     completed\". That is terminal, not a failed POST — exit 1 plus a warning every
@@ -1233,7 +1269,11 @@ def test_sweep_treats_a_terminal_cancel_refusal_as_reported_not_a_post_failure(f
     fixture.touch("cancel.terminal")
     r = guard(fixture, "--sweep", "--apply", "--json")
     assert r.returncode == 0, r.stdout + r.stderr
-    rec = json.loads(r.stdout)["records"][0]
+    payload = json.loads(r.stdout)
+    assert payload["terminal_refused"] == [5001]
+    assert payload["cancelled"] == []
+    assert "1 terminal-refusal" in r.stderr.splitlines()[0].split(", ")
+    rec = payload["records"][0]
     assert rec["verdict"] == "PERMIT"
     assert rec["post_rc"] == 1
     assert rec["terminal_refusal"] is True
@@ -1411,6 +1451,7 @@ def test_sweep_a_terminal_refusal_does_not_starve_the_cancellable_holder(fixture
     assert r.returncode == 0, r.stdout + r.stderr
     payload = json.loads(r.stdout)
     assert payload["evaluated"] == 2, "the frozen refusal did not consume the budget"
+    assert payload["terminal_refused"] == [5001]
     assert payload["cancelled"] == [5003], payload
     assert fixture.cancelled() == ["5003"]
 

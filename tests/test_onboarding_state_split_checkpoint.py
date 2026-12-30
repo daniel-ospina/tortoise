@@ -471,9 +471,13 @@ class TestCheckpoint:
         import uuid
         tc, team_a = _registered_client()
         try:
+            # #14895: /v1/register rejects a non-JWT Authorization header (401),
+            # so drop team A's API key before anonymously registering team B.
+            tc.headers.pop("Authorization", None)
             r = tc.post("/v1/register",
                         json={"email": f"x{uuid.uuid4().hex[:8]}@example.com",
                               "password": "password123"})
+            assert r.status_code == 200, r.text
             tc.headers.update({"Authorization": f"Bearer {r.json()['api_key']}"})
             # the second key writes ITS OWN team's node, never team A's
             r2 = tc.post("/v1/onboarding/state/checkpoint",

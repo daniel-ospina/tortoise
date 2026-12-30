@@ -5492,6 +5492,112 @@ def test_session_delivery_folds_on_non_durable_journal_lane(tenant, tmp_path,
             params={"id": "sess-scratch"}).result_set == [[3]]
 
 
+@pytest.mark.parametrize("allocated", [False, True])
+def test_over_cap_decision_from_hosted_mcp(tenant, capture_sdk, monkeypatch, allocated):
+    """#16385: a cold decision without explicit lifecycle status is immediately usable."""
+    from tests.test_13829_cache_cap_at_fold import OVER_CAP, _limits
+    from tortoise import mcp_server as mcp
+    from tortoise.allowance_gate import enforce_allowances
+    from tortoise.mcp_auth import _current_org_id, _transport_mode
+
+    with contextlib.closing(_record_db()) as admin:
+        _ensure_record_schema(admin)
+        _seed_tenant(admin, tenant)
+    monkeypatch.setenv("TORTOISE_RECORD_DSN", _app_role_dsn(os.environ[RECORD_DB_ENV]))
+    if allocated:
+        from tests.test_12894_record_cursor_live import _seed_and_arm
+        with contextlib.closing(_record_replay_db()) as app:
+            _seed_and_arm(app, *tenant, 5)
+        monkeypatch.setenv("TORTOISE_RECORD_ALLOCATE", "1")
+    monkeypatch.setenv("TORTOISE_RECORD_SERVE", "record" if allocated else "prefer")
+    monkeypatch.setattr(mcp, "_maybe_onboarding_auto_complete", lambda **kw: None)
+
+    def over_cap(resource="points", *, truth_carried=False):
+        enforce_allowances(_limits(max_graph_storage_mb=77), resource=resource,
+                           meters=OVER_CAP, truth_carried=truth_carried)
+
+    monkeypatch.setattr(mcp, "_enforce_quota", over_cap)
+    sdk, _ = capture_sdk()
+    with contextlib.ExitStack() as stack, use_record_tenant(*tenant), contextlib.closing(sdk):
+        stack.callback(_transport_mode.reset, _transport_mode.set("http"))
+        stack.callback(_current_org_id.reset, _current_org_id.set(tenant[0]))
+        monkeypatch.setattr(mcp, "_get_org_sdk", lambda: sdk)
+        props = {"eventKind": "decision", "startedAt": "2026-12-29T05:00:00Z"}
+        with monkeypatch.context() as refused:
+            refused.setenv("TORTOISE_RECORD_SERVE", "off")
+            refused.setattr(sdk, "_emit_event", lambda *a, **kw: pytest.fail("unexpected append"))
+            assert mcp.tortoise_create_entity("event", "Off", props=props)["code"] == -32006
+        result = mcp.tortoise_create_entity(type="event", name="Choose", props=props)
+        assert result.get("residency") == "record-only", result
+        eid = result["node"]["id"]
+        assert result["node"]["eventId"] == eid
+        assert not sdk.get_entity(eid, cache_only=True)
+        got = mcp.tortoise_get_entity(id=eid, type="event")
+        assert got.get("id") == eid and got.get("servedFrom") == "record", got
+        assert got["eventKind"] == "decision" and got["startedAt"] == props["startedAt"]
+        option_ids = []
+        for name in ("East", "West"):
+            option = mcp.tortoise_create_entity(
+                type="object", name=name, props={"objectKind": "option", "status": "draft"})
+            oid = option["node"]["id"]
+            option_ids.append(oid)
+            link = mcp.tortoise_link_entities("consideredIn", oid, eid)
+            assert link.get("created"), link
+        menu = sdk._choice_set_read(read="decision", decision=eid)
+        assert "alternatives: 2" in menu.get("receipt", ""), menu
+        ranked = sdk._rank_options(eid)
+        assert {o["option_id"] for o in ranked["options"]} == set(option_ids), ranked
+        selected = mcp.tortoise_link_entities("selectedIn", option_ids[0], eid)
+        assert selected.get("created"), selected
+        assert mcp.tortoise_get_entity(id=eid).get("endedAt")
+        assert sdk._rank_options(eid)["selected"] == [option_ids[0]]
+        profile = sdk.explore_connections(eid, hops=1)
+        assert {o["id"] for o in profile["connected"]["objects"]} == set(option_ids), profile
+        linked = mcp.tortoise_create_entity(
+            "event", "Next decision", props={**props, "aboutObject": option_ids[1]})
+        assert linked.get("residency") == "record-only", linked
+        linked_id = linked["node"]["id"]
+        with contextlib.closing(_record_db()) as check, check.cursor() as cur:
+            cur.execute(
+                "SELECT src_key, rel_type, tgt_key FROM public.relation "
+                "WHERE org_id = %s AND graph_id = %s AND tgt_key = %s",
+                (*tenant, eid))
+            assert set(cur.fetchall()) >= {
+                (option_ids[0], "consideredIn", eid),
+                (option_ids[1], "consideredIn", eid),
+                (option_ids[0], "selectedIn", eid),
+            }
+            cur.execute(
+                "SELECT payload->'aboutLinks' FROM public.journal_event "
+                "WHERE org_id = %s AND graph_id = %s AND event_type = 'EventRecorded' "
+                "AND payload->>'id' = %s", (*tenant, linked_id))
+            assert cur.fetchone()[0] == [
+                {"how": "id", "rel": "aboutObject", "targets": [option_ids[1]]}]
+        assert mcp.tortoise_get_entity(id=linked_id)["id"] == linked_id
+        assert not sdk.get_entity(eid, cache_only=True)
+
+
+        if not allocated:
+            from tortoise.record_writer import RecordWrite, RecordWriteOutcome
+            real_projection = sdk._write_record_projection
+            # A successful journal append alone cannot establish a readable decision.
+            monkeypatch.setattr(sdk, "_write_record_projection", lambda *a, **kw: RecordWrite(
+                RecordWriteOutcome.REFUSED, refusal="write_failed"))
+            failed = mcp.tortoise_create_entity("event", "Refused", props=props)
+            assert failed.get("code") == -32006 and "node" not in failed, failed
+            failed = mcp.tortoise_link_entities("consideredIn", option_ids[0], linked_id)
+            assert not failed.get("created") and "error" in failed, failed
+            # A refused conclusion revision cannot acknowledge selectedIn as applied.
+            def refuse_revise(record, seq, **kw):
+                if record.get("type") == "EntityMutated":
+                    return RecordWrite(RecordWriteOutcome.REFUSED, refusal="write_failed")
+                return real_projection(record, seq, **kw)
+            monkeypatch.setattr(sdk, "_write_record_projection", refuse_revise)
+            failed = mcp.tortoise_link_entities("selectedIn", option_ids[0], linked_id)
+            assert failed.get("code") == -32006 and "node" not in failed, failed
+            assert not mcp.tortoise_get_entity(id=linked_id).get("endedAt")
+
+
 def test_session_retry_across_cutover_and_cursor_read_fault(tenant, tmp_path, monkeypatch):
     """Cutover allocated retries and a transient read_cursor OSError fallback."""
     from tortoise import live_write
