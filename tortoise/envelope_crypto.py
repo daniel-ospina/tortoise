@@ -982,10 +982,10 @@ _DEFAULT_CIPHER_BUILT = False
 def org_encryption_enabled(env: dict[str, str] | None = None) -> bool:
     import os as _os
 
+    from tortoise.env_truthy import is_truthy
+
     src = env if env is not None else _os.environ
-    return str(src.get("TORTOISE_ORG_ENCRYPTION", "")).strip().lower() in {
-        "1", "true", "yes", "on"
-    }
+    return is_truthy(src.get("TORTOISE_ORG_ENCRYPTION"))
 
 
 def _provider_resolver(name: str, uri: str) -> Any:

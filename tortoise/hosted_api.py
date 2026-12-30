@@ -43145,14 +43145,22 @@ async def _provision_graph(org: dict, name: str,
             gid = f"g_{_short_id()}"
             ns = f"org_{org['id']}_{gid}"
             now = datetime.now(UTC).isoformat()
-            insert_graph(cp, {
-                "id": gid, "org_id": org["id"], "name": name,
-                "kind": "custom", "namespace": ns, "status": "active",
-                "recording": None, "created_at": now,
-            })
-            graph = {"id": gid, "name": name, "kind": "custom",
-                     "namespace": ns, "status": "active",
-                     "created_at": now}
+            row = {"id": gid, "name": name, "kind": "custom",
+                   "namespace": ns, "status": "active", "created_at": now}
+            # A cancelled await cannot stop a submitted INSERT. Resolve it
+            # before rollback so a late commit cannot orphan the graph.
+            insert = asyncio.create_task(_cp_offload(
+                lambda: insert_graph(cp, {**row, "org_id": org["id"], "recording": None}),
+                op="provision_graph.insert", pool="org", timeout=math.inf))
+            try:
+                await asyncio.shield(insert)
+            except asyncio.CancelledError:
+                await insert
+                await _cp_offload(
+                    lambda: _rollback_graph(org["id"], row),
+                    op="provision_graph.cancel", pool="org", timeout=math.inf)
+                raise
+            graph = row
         else:
             g = sdk._graph_create(org["id"], name, kind="custom")
             graph = {"id": g["graph_id"], "name": name, "kind": "custom",
