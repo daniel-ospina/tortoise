@@ -5808,6 +5808,27 @@ def test_scrub_trims_longest_diagnostic_across_json_layers() -> None:
     assert check("x" * 3916 + " password=Canary91!") == "[REDACTED]"
 
 
+def test_scrub_trims_short_text_instead_of_the_redaction_marker() -> None:
+    import json
+
+    raw = json.dumps({"password": 123, "text": "abcdef"})
+    result = _mod.scrub(raw, limit=38)
+    assert json.loads(result) == {"password": "[REDACTED]", "text": "abc"}
+    assert _mod.scrub(result, limit=38) == result
+
+
+def test_scrub_preserves_the_redaction_marker_at_the_default_cap() -> None:
+    import json
+
+    # The key fills the artifact without adding another trimmable value.
+    key = "x" * 3958
+    raw = json.dumps({"password": 123, "text": "abcdef", key: 0}, separators=(",", ":"))
+    result = _mod.scrub(raw)
+    assert len(result) <= 4000
+    assert json.loads(result) == {"password": "[REDACTED]", "text": "ab", key: 0}
+    assert _mod.scrub(result) == result
+
+
 def test_scrub_collision_scope_and_third_key() -> None:
     import json
 
