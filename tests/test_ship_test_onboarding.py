@@ -5741,6 +5741,27 @@ def test_an_empty_quoted_query_value_keeps_its_pair_balanced(tmp_path) -> None:
         assert json.loads(step["detail"]) is not None, (inner, step)
 
 
+def test_password_scrub_preserves_structure_and_still_catches_prose() -> None:
+    import json
+
+    nested = json.dumps({"detail": json.dumps(["token='' more"])})
+    result = _mod.scrub(nested)
+    assert json.loads(json.loads(result)["detail"]) == ["token=[REDACTED] more"]
+    assert _mod.scrub(result) == result
+
+    nested = json.dumps({"detail": json.dumps({"password": 12345})})
+    result = _mod.scrub(nested)
+    assert json.loads(json.loads(result)["detail"]) == {"password": "[REDACTED]"}
+    assert _mod.scrub(result) == result
+
+    raw = '{"password": ", "status": 200}'
+    for assignment in ("pwd=Canary91!", "password is Canary91!"):
+        result = _mod.scrub(f"{raw}\n{assignment}")
+        assert result.startswith(raw + "\n")
+        assert "Canary91!" not in result
+        assert _mod.scrub(result) == result
+
+
 def test_a_field_cut_mid_value_still_loses_a_free_text_credential() -> None:
     """The free-text pass had no fallback for an UNTERMINATED quoted value whose
     first character is whitespace or a delimiter, so a field CUT mid-value (and

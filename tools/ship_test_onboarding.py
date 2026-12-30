@@ -172,7 +172,7 @@ from tortoise.display_names import (
     normalize_org_display_name,
     org_display_name_error,
 )
-from tortoise.security import redact_secrets as _redact_secrets_central
+from tortoise.security import _redact_secrets as _redact_secrets_central
 
 # ── the connection vocabulary ───────────────────────────────────────────────
 # One vocabulary, shared by the probe, the tests, and the recorded observation.
@@ -1065,6 +1065,15 @@ def _redact_secret_value(match: re.Match, is_json: bool = False) -> str:
     esc = match.group("esc") or ""
     q = match.group("q") or ""
     if q:
+        # An empty apostrophe pair is complete. Keeping just its opener
+        # makes the next password scan consume the following prose (#17831).
+        if (
+            q == "'"
+            and match["oq"] == q
+            and not esc
+            and match.string[match.end() : match.end() + 1].isspace()
+        ):
+            return f"{head}{_URL_REDACTED}"
         # Our own output must be a FIXED POINT (a settled walk writes twice).
         if _value_is_own_marker(match) or _is_settled(
                 match.string, match.start(), f"{head}{esc}{q}{_URL_REDACTED}"):
@@ -1122,8 +1131,27 @@ def _redact_secret_value(match: re.Match, is_json: bool = False) -> str:
     return f"{head}{_URL_REDACTED}"
 
 
+_NEXT_FIELD_RE = re.compile(r'"[^"\\]+?"\s*:')
+
+
+def _preserve_password_span(text: str, start: int, end: int) -> bool:
+    # The capture scanner knows typed markers. Re-quoting our uniform marker
+    # changes a truncated or nested body on its second trip through scrub().
+    value = text[start:end]
+    if value == _URL_REDACTED:
+        return True
+    # In a cut record the opening quote may actually close the previous
+    # string. Leave the separator and next field to the structural pass.
+    return (
+        value.strip() == ","
+        and start > 0
+        and text[start - 1] == '"'
+        and _NEXT_FIELD_RE.match(text, end) is not None
+    )
+
+
 def _redact_tokens(text: str) -> str:
-    """The shape-only pass: a bare product key, JWT, or vendor token redacted.
+    """Redact bare tokens and capture credentials before the keyed pass.
 
     Two tables, narrow-to-broad. The LOCAL rule runs first because it is wider
     for the product's ``tt_``/``tk_`` keys; the repo's CENTRAL table
@@ -1134,7 +1162,7 @@ def _redact_tokens(text: str) -> str:
     below still recognises its own output.
     """
     text = _SECRET_TOKEN_RE.sub("[REDACTED]", text)
-    central, _counts = _redact_secrets_central(text)
+    central, _counts = _redact_secrets_central(text, preserve_password_span=_preserve_password_span)
     return _CENTRAL_MARKER_RE.sub("[REDACTED]", central)
 
 
@@ -1258,7 +1286,8 @@ _TAIL_HEAD = (
     + re.escape(_URL_REDACTED)
 )
 _KEYED_MARKER_TAIL_JSON_RE = re.compile(
-    _TAIL_HEAD + r"(?:" + _TAIL_KEY_GUARD + _TAIL_JSON_UNIT + r")+")
+    _TAIL_HEAD + r"(?P<tail>(?:" + _TAIL_KEY_GUARD + _TAIL_JSON_UNIT + r")+)"
+)
 _KEYED_MARKER_TAIL_TEXT_RE = re.compile(
     _TAIL_HEAD + r"(?:" + _TAIL_KEY_GUARD + _TAIL_TEXT_UNIT + r")+")
 
@@ -1280,6 +1309,10 @@ def _collapse_keyed_marker_tail(text: str) -> str:
         repl = (f"{m.group('lead')}{m.group('key')}{m.group('sep')}"
                 f"{_URL_REDACTED}")
         if is_json:
+            # Parsing the outer record alone cannot detect removal of a
+            # serialized body's closing quote and container delimiters.
+            if re.fullmatch(r'\\+"[}\] \t]+', m["tail"]):
+                continue
             try:
                 json.loads("".join(out) + text[last:m.start()] + repl + text[m.end():])
             except ValueError:
