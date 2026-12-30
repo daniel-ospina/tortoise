@@ -93,6 +93,34 @@ def _proj(sdk):
     return sdk._get_proj()
 
 
+def _intercept_queries(monkeypatch, graph, intercept):
+    # The wipe checks the handle type before sending confirm_destructive.
+    # Keep the real slotted handle and intercept only this graph's queries.
+    original = type(graph).query
+    query = graph.query
+
+    def patched(handle, *args, **kwargs):
+        if handle is graph:
+            return intercept(query, *args, **kwargs)
+        return original(handle, *args, **kwargs)
+
+    monkeypatch.setattr(type(graph), "query", patched)
+
+
+def _fail_verification_read(monkeypatch, graph):
+    reads = {"n": 0}
+
+    def fail_after_capture(query, q, *args, **kwargs):
+        if "PackSelection" in q and "RETURN properties" in q:
+            reads["n"] += 1
+            if reads["n"] >= 2:
+                raise RuntimeError("post-restore read failed")
+        return query(q, *args, **kwargs)
+
+    _intercept_queries(monkeypatch, graph, fail_after_capture)
+    return reads
+
+
 def _write_journal(events_dir, records: list[dict] | None = None) -> None:
     (events_dir / "events.jsonl").write_text(
         "".join(json.dumps(r) + "\n" for r in records or []))
@@ -549,26 +577,7 @@ def test_unverifiable_post_restore_read_is_a_gap_not_a_success(
     _write_journal(events)
     _configure(sdk, [{"namespace": "dev", "status": "active"}])
     proj = _proj(sdk)
-    real_g = proj.g
-    reads = {"n": 0}
-
-    class _FailingVerifyRead:
-        """Passes the capture read through; fails the post-restore one."""
-
-        def __init__(self, inner):
-            self._inner = inner
-
-        def query(self, q, *a, **kw):
-            if "PackSelection" in q and "RETURN properties" in q:
-                reads["n"] += 1
-                if reads["n"] >= 2:      # 1 = pre-wipe capture, 2 = verify
-                    raise RuntimeError("post-restore read failed")
-            return self._inner.query(q, *a, **kw)
-
-        def __getattr__(self, name):
-            return getattr(self._inner, name)
-
-    monkeypatch.setattr(proj, "g", _FailingVerifyRead(real_g))
+    reads = _fail_verification_read(monkeypatch, proj.g)
 
     with caplog.at_level(logging.ERROR, logger="tortoise.projection"):
         counts = proj.rebuild_all(str(events), confirm_destructive=True)
@@ -767,27 +776,20 @@ def test_the_journal_only_restore_also_merges_onto_a_concurrent_marker(
     _write_journal(events)
     _configure(sdk, [{"namespace": "dev", "status": "active"}])
     proj = _proj(sdk)
-    real_g = proj.g
     planted = {"n": 0}
 
-    class _CompetingAdminFirst:
-        """Plant a NEWER marker just before the product's own restore MERGE."""
+    def competing_admin_first(query, cypher, *args, **kwargs):
+        if f"MERGE (s:{_PACK_SELECTION_LABEL})" in cypher and not planted["n"]:
+            planted["n"] += 1
+            query(
+                f"MERGE (s:{_PACK_SELECTION_LABEL}) SET s += $props",
+                params={"props": {"revision": 99,
+                                   "updated_by": "concurrent-admin",
+                                   "configured_at": "2099-01-01T00:00:00Z"}},
+            )
+        return query(cypher, *args, **kwargs)
 
-        def query(self, cypher, *a, **kw):
-            if f"MERGE (s:{_PACK_SELECTION_LABEL})" in cypher and not planted["n"]:
-                planted["n"] += 1
-                real_g.query(
-                    f"MERGE (s:{_PACK_SELECTION_LABEL}) SET s += $props",
-                    params={"props": {"revision": 99,
-                                       "updated_by": "concurrent-admin",
-                                       "configured_at": "2099-01-01T00:00:00Z"}},
-                )
-            return real_g.query(cypher, *a, **kw)
-
-        def __getattr__(self, name):
-            return getattr(real_g, name)
-
-    monkeypatch.setattr(proj, "g", _CompetingAdminFirst())
+    _intercept_queries(monkeypatch, proj.g, competing_admin_first)
 
     proj.rebuild(
         EventLog(str(events / "events.jsonl")), confirm_destructive=True)
@@ -877,24 +879,7 @@ def test_recover_from_log_forwards_the_unverified_discriminator(
                                              "updated_by": "admin"}]))
     proj = _proj(sdk)
     proj.g.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
-    real_g = proj.g
-    reads = {"n": 0}
-
-    class _FailingVerifyRead:
-        def __init__(self, inner):
-            self._inner = inner
-
-        def query(self, q, *a, **kw):
-            if "PackSelection" in q and "RETURN properties" in q:
-                reads["n"] += 1
-                if reads["n"] >= 2:      # 1 = capture, 2 = post-restore verify
-                    raise RuntimeError("post-restore read failed")
-            return self._inner.query(q, *a, **kw)
-
-        def __getattr__(self, name):
-            return getattr(self._inner, name)
-
-    monkeypatch.setattr(proj, "g", _FailingVerifyRead(real_g))
+    reads = _fail_verification_read(monkeypatch, proj.g)
 
     rec = recover_from_log(str(events), proj)
 
@@ -2284,26 +2269,11 @@ def test_pack_selection_gap_is_not_masked_by_a_co_occurring_gap(
         f"stops a removed pack being re-admitted: {messages}")
 
 
-class _NoMarkerRestore:
-    """Drops the `:PackSelection` restore write, passes every other query through.
-
-    Models the shape the ABSENT arms exist for: the restore wrote nothing (the
-    wipe removed the node and no replay pass recreates it), the read-back then
-    runs and HONESTLY observes nothing. The absence is therefore a measurement,
-    not an assumption — which is the only condition under which either reporter
-    may say "the graph now reads as UNCONFIGURED".
-    """
-
-    def __init__(self, inner):
-        self._inner = inner
-
-    def query(self, q, *a, **kw):
-        if "MERGE (s:" in q and "PackSelection" in q:
-            return _EMPTY
-        return self._inner.query(q, *a, **kw)
-
-    def __getattr__(self, name):
-        return getattr(self._inner, name)
+def _no_marker_restore(query, q, *args, **kwargs):
+    """Drop only the restore write so the real read-back observes absence."""
+    if "MERGE (s:" in q and "PackSelection" in q:
+        return _EMPTY
+    return query(q, *args, **kwargs)
 
 
 class _EmptyResult:
@@ -2352,7 +2322,7 @@ def test_rebuild_all_reports_the_true_absence_it_observed(tmp_path, caplog,
         "lose and the arm under test is not reachable")
 
     proj = _proj(sdk)
-    monkeypatch.setattr(proj, "g", _NoMarkerRestore(proj.g))
+    _intercept_queries(monkeypatch, proj.g, _no_marker_restore)
 
     with caplog.at_level(logging.ERROR, logger="tortoise.projection"):
         counts = proj.rebuild_all(str(events), confirm_destructive=True)
@@ -2391,7 +2361,7 @@ def test_replay_log_reports_the_absence_arm_it_observed(tmp_path, caplog,
     journal-only path can be silenced by an edit nothing notices.
 
     REACHABLE: `_replay_log` really runs over a real journal and the read-back
-    really queries the graph; the ONLY thing `_NoMarkerRestore` drops is the
+    really queries the graph; the ONLY thing `_no_marker_restore` drops is the
     restore `MERGE`, so the read runs against a graph that truly has no marker —
     the observed absence this arm's wording is allowed to describe. The captured
     marker is INJECTED through the capture seam rather than configured into the
@@ -2414,7 +2384,7 @@ def test_replay_log_reports_the_absence_arm_it_observed(tmp_path, caplog,
     monkeypatch.setattr(pr, "_capture_pack_selection",
                         lambda _proj: [dict(captured)])
     proj = _proj(sdk)
-    monkeypatch.setattr(proj, "g", _NoMarkerRestore(proj.g))
+    _intercept_queries(monkeypatch, proj.g, _no_marker_restore)
 
     with caplog.at_level(logging.ERROR, logger="tortoise.projection"):
         proj._replay_log(EventLog(str(events / "events.jsonl")),
