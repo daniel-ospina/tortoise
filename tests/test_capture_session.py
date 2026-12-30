@@ -8651,6 +8651,54 @@ def test_gap_retry_accepts_a_prose_wrapped_completion(gap_model, wrapped):
         _GAP_BASE, _GAP_HEAD, _GAP_TAIL}
 
 
+def test_gap_retry_accepts_a_balanced_array_wrapped_review(gap_model):
+    from tortoise.extractor_v2 import extract_session_v2
+
+    complete = gap_model(_GAP_FULL, first=f"[{_GAP_FULL}]")
+    out = extract_session_v2(complete, _GAP_CONV)
+    assert len(complete.caps) == 1
+    assert out["error_census"] == {}
+    assert out["errors"] == []
+    assert "partial_retry" not in out["stats"]["partial_gap_fill"]
+    assert {p["content"] for p in out["embed_list"]["points"]} == {
+        _GAP_BASE, _GAP_HEAD, _GAP_TAIL}
+
+    recovered = gap_model(f"[{_GAP_FULL}]")
+    out = extract_session_v2(recovered, _GAP_CONV)
+    assert len(recovered.caps) == 2
+    assert out["stats"]["partial_gap_fill"]["partial_retry"] == "recovered"
+    assert {p["content"] for p in out["embed_list"]["points"]} == {
+        _GAP_BASE, _GAP_HEAD, _GAP_TAIL}
+
+
+def test_gap_review_without_source_skips_the_correction_call(gap_model):
+    from tortoise.extractor_v2 import run_partial_gap_fill
+
+    model = gap_model(_GAP_FULL)
+    stats = {}
+    out = run_partial_gap_fill(
+        model, "story", {"points": [{"content": "x"}]},
+        stats=stats, edus=None, review_generalisation=True)
+    assert len(model.requests) == 1
+    assert stats["partial_retry"] == "incomplete"
+    assert stats["partial"] is True
+    assert [p["content"] for p in out["points"]] == [_GAP_HEAD]
+
+
+def test_gap_stripped_names_uses_one_normalisation(monkeypatch):
+    from tortoise import admission
+    from tortoise.extractor_v2 import _gap_stripped_names
+
+    monkeypatch.setattr(admission, "admission_test", lambda batch, **kw: {
+        "admitted": [{"name": " Acme"}],
+        "demoted": [{"name": " Acme", "verdict": "demoted"}],
+    })
+    held = _gap_stripped_names(
+        {"entities": [{"name": " Acme"}]},
+        {"admitted_points": [], "admitted_events": []}, None, set())
+    assert held == set()
+
+
 def test_gap_retry_ignores_a_junk_key_in_the_partial_prefix(gap_model):
     from tortoise.extractor_v2 import extract_session_v2
 

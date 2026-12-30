@@ -6992,7 +6992,7 @@ def run_partial_gap_fill(model, narrative: str, embed_list: dict, *,
     # A schema-valid prefix bypasses the parse-error retry. Only a first
     # ordinary stop can spend that opportunity: a parse retry (llm.retries)
     # or a #2134 escalation is terminal. A transient transport retry is not.
-    if (not review_generalisation or not partial_head
+    if (not review_generalisation or not partial_head or not edus
             or (stats.get("llm") or {}).get("retries")
             or (stats.get("recovery") or {}).get("escalated")
             or stats.get("finish_reason") not in (None, "stop")):
@@ -7088,17 +7088,18 @@ class _GapCorrection:
     def whole_object(self, parsed):
         """The reply must be ONE complete object, not an object unwrapped from
         a torn envelope (#17701). Accept the shared parser's own tolerances —
-        a fenced block, prose, sanitized control characters."""
+        a fenced block, prose, a balanced outer array, sanitized control
+        characters."""
         def reject_constant(value):
             raise ValueError(f"Invalid JSON number: {value}")
 
         raw = (self.replies[-1] or "").strip()
-        for body, start, end, prefix_torn in _gap_object_spans(raw):
+        for body, start, end, prefix_torn, tail in _gap_object_spans(raw):
             if start < 0 or prefix_torn or end is None:
                 continue
             # A tail starting with JSON punctuation is a torn continuation
             # (`, {"content": "...` or `[{"content": ...`); prose is fine.
-            if body[end:].strip()[:1] in _GAP_TORN_TAIL:
+            if tail[:1] in _GAP_TORN_TAIL:
                 continue
             try:
                 decoded = json.loads(body[start:end], parse_constant=reject_constant)
@@ -7112,12 +7113,12 @@ class _GapCorrection:
         """A rung-3 repair closes a cut object; it never excuses a torn
         continuation or an unwrapped envelope after it (#17701)."""
         raw = (self.replies[-1] or "").strip()
-        for body, start, end, prefix_torn in _gap_object_spans(raw):
+        for _body, start, end, prefix_torn, tail in _gap_object_spans(raw):
             if prefix_torn:
                 return True
             if start < 0:
                 continue
-            if end is not None and body[end:].strip()[:1] in _GAP_TORN_TAIL:
+            if end is not None and tail[:1] in _GAP_TORN_TAIL:
                 return True
         return False
 
@@ -7125,9 +7126,10 @@ class _GapCorrection:
 _GAP_TORN_TAIL = (",", ":", "{", "}", "]", "[")
 
 
-def _gap_object_spans(reply: str) -> list[tuple[str, int, int | None, bool]]:
+def _gap_object_spans(reply: str) -> list[tuple[str, int, int | None, bool, str]]:
     """Raw and sanitized replies: first `{`, its balanced end (None if cut),
-    and whether the envelope around it is torn (#17701)."""
+    whether the envelope around it is torn, and the tail after any balanced
+    outer closers (#17701)."""
     spans = []
     for text in (reply, _sanitize_control_chars(reply)):
         fence = re.search(r"```(?:json)?\s*(.*?)```", text, re.S)
@@ -7144,7 +7146,7 @@ def _gap_object_spans(reply: str) -> list[tuple[str, int, int | None, bool]]:
             envelope_torn = "```" in text
         start = body.find("{")
         if start < 0:
-            spans.append((body, start, None, envelope_torn))
+            spans.append((body, start, None, envelope_torn, ""))
             continue
         # Prefix prose may carry balanced brackets (`Here is the review
         # [final]:`); an UNCLOSED bracket means the object sits inside a
@@ -7188,7 +7190,25 @@ def _gap_object_spans(reply: str) -> list[tuple[str, int, int | None, bool]]:
                 if depth == 0:
                     end = i + 1
                     break
-        spans.append((body, start, end, bool(stack) or envelope_torn))
+        tail = body[end:].strip() if end is not None else ""
+        torn = bool(stack) or envelope_torn
+        if end is not None and not envelope_torn and stack:
+            # A complete object may sit in a balanced outer array/object
+            # (`[{...}]`). Consume the closers matching the prefix stack; only
+            # an unclosed outer bracket makes it a prefix of the reply.
+            remaining = tail
+            outer = list(stack)
+            while remaining and outer:
+                c = remaining[0]
+                if (c == "]" and outer[-1] == "[") or (c == "}" and outer[-1] == "{"):
+                    outer.pop()
+                    remaining = remaining[1:].lstrip()
+                else:
+                    break
+            if not outer:
+                torn = False
+                tail = remaining
+        spans.append((body, start, end, torn, tail))
     return spans
 
 
@@ -7228,10 +7248,10 @@ def _gap_stripped_names(batch, claims, edus, universe):
         return set()
     referenced = _referenced_entity_names(
         {**batch, "points": claims["admitted_points"], "events": claims["admitted_events"]}, set())
-    live = {str(row.get("name") or "").strip().casefold() for row in entities["admitted"]}
-    live.update(row["name"].casefold() for row in entities["demoted"]
+    live = {_norm(row.get("name")) for row in entities["admitted"]}
+    live.update(_norm(row["name"]) for row in entities["demoted"]
                 if row["verdict"] == "not_declared" and _norm(row["name"]) in referenced)
-    return {row["name"] for row in entities["demoted"] if row["name"].casefold() not in live}
+    return {row["name"] for row in entities["demoted"] if _norm(row["name"]) not in live}
 
 
 def _gap_write_claims(batch, edus, universe, held_names=None):
