@@ -452,8 +452,6 @@ def neighbour_facts(
     answer for every neighbour: the sweep only ever adds (the same isolation
     `_expand_relationships` applies to its status sweep, #6976's class).
     """
-    from .live import status_as_reported
-
     vis = resolve_visible_ids(visible_ids)
     wanted: list[Any] = []
     for ident in ids or ():
@@ -495,22 +493,35 @@ def neighbour_facts(
             if ident in out:
                 continue
             published = _sanitize_nav_payload(props, labels, visible_ids=vis)
-            content = (published.get("content") or published.get("name")
-                       or published.get("url") or published.get("eventId"))
-            kind = (published.get("pointKind") or published.get("objectKind")
-                    or published.get("subjectKind")
-                    or published.get("eventKind"))
-            first = labels[0] if labels else ""
-            out[ident] = {
-                "type": first,
-                "labels": labels,
-                "kind": "" if kind is None else str(kind),
-                "content": "" if content is None else str(content),
-                "status": status_as_reported(
-                    published.get("status"), label=first or None),
-                "bucket": bucket_for(labels, published),
-            }
+            out[ident] = neighbour_fact(published, labels)
     return out
+
+
+def neighbour_fact(published: dict, labels: list[str]) -> dict:
+    """Format a visibility-filtered neighbour for either store."""
+    from .live import status_as_reported
+
+    content = (
+        published.get("content")
+        or published.get("name")
+        or published.get("url")
+        or published.get("eventId")
+    )
+    kind = (
+        published.get("pointKind")
+        or published.get("objectKind")
+        or published.get("subjectKind")
+        or published.get("eventKind")
+    )
+    first = labels[0] if labels else ""
+    return {
+        "type": first,
+        "labels": labels,
+        "kind": "" if kind is None else str(kind),
+        "content": "" if content is None else str(content),
+        "status": status_as_reported(published.get("status"), label=first or None),
+        "bucket": bucket_for(labels, published),
+    }
 
 
 class WalkedNode(NamedTuple):
@@ -689,23 +700,46 @@ def entityProfile(
     # The walk is `navigation.walk` — the SAME traversal the expand arm reads
     # (#15097). This function is a VIEW over it: it publishes the neighbours
     # bucketed, it does not traverse.
-    walked = walk(g, entity_id, hops)
+    return profile_from_walk(
+        walk(g, entity_id, hops), point_kind=pointKind, confidence_min=confidenceMin
+    )
+
+
+def _profile_node(node: dict) -> dict:
+    # Queue state belongs to the graph cache, not the durable connection
+    # profile. Leave the walk intact for readers that inspect freshness.
+    return {k: v for k, v in node.items()
+            if k not in {"ep_dirty", "ep_dirty_at", "ep_retry_attempts"}}
+
+
+def profile_from_walk(
+    walked: Walk,
+    *,
+    point_kind: str | None = None,
+    confidence_min: float | None = None,
+) -> dict:
+    """Publish a :class:`Walk` as the `entityProfile` shape.
+
+    Split out of :func:`entityProfile` so the record-backed walk in
+    :mod:`tortoise.decision_connections` renders through the SAME view (one bucketing
+    rule, one filter rule, one payload shape) instead of a second copy.
+    """
     if not walked.found:
         return {"entity": {}, "connected": {b: [] for b in WALK_BUCKETS}}
-    root = walked.entity
+    root = _profile_node(walked.entity)
 
     # Categorize by the node's DECLARED type, one bucket each.
     result: dict[str, list] = {b: [] for b in WALK_BUCKETS}
     for walked_node in walked.nodes:
-        node = walked_node.node
+        node = _profile_node(walked_node.node)
         node["_relationship"] = walked_node.relationship
         node["_idx"] = walked_node.idx
         node["_from"] = walked_node.from_id
         node["_to"] = walked_node.to_id
         # Apply filters
-        if pointKind and node.get("pointKind") != pointKind:
+        if point_kind and node.get("pointKind") != point_kind:
             continue
-        if confidenceMin is not None:
+        if confidence_min is not None:
             # #11702: `node.get("confidence", 0.5)` fabricated the neutral
             # Beta(1,1) mean for a claim with NO persisted belief, so a floor at
             # or below 0.5 admitted it as if it carried neutral evidence — the
@@ -731,14 +765,88 @@ def entityProfile(
                 else _persisted_belief(node)
             )
             if conf is None:
-                if confidenceMin > 0.0:
+                if confidence_min > 0.0:
                     continue
-            elif conf < confidenceMin:
+            elif conf < confidence_min:
                 continue
         # Categorize — ONE function, the same one the expand arm buckets with.
         result[bucket_for_node(node)].append(node)
 
     return {"entity": root, "connected": result}
+
+
+def expand_entries(
+    point_id: str,
+    walked: Walk,
+    epistemic: list[dict],
+    facts: dict[Any, dict],
+) -> list[dict]:
+    """Assemble the `explore_connections(include_content=True)` payload.
+
+    Shared by the graph walk in :meth:`TortoiseSDK._expand_relationships` and
+    the record-backed walk (#17795) so both stores publish the SAME entry shape,
+    direction rule and bucket rule; both legs are already rows (epistemic and
+    structural) and ``facts`` is the batched neighbour-fact map.
+    """
+    if not walked.found:
+        return []
+    # An OPERATOR anchor contributes no structural entries: its own typed edges
+    # are the relationship it IS (#6976 / #8996 R4).
+    structural = [] if is_operator_node(walked.entity) else walked.nodes
+
+    def _fact(rid: Any) -> dict:
+        # A non-scalar `related_id` (a replayed-JSONL diagnostic) is unhashable:
+        # it must cost that one entry its decoration, never the whole read (D1).
+        try:
+            return facts.get(rid) or {}
+        except TypeError:
+            return {}
+
+    entries: list[dict] = []
+    for rel in epistemic:
+        fact = _fact(rel.get("related_id"))
+        entry = dict(rel)
+        entry["related_content"] = fact.get("content") or rel.get("related_content") or ""
+        entry["related_kind"] = fact.get("kind") or rel.get("related_kind") or ""
+        entry["related_status"] = fact.get("status", "")
+        entry["related_type"] = fact.get("type", "")
+        entry["bucket"] = fact.get("bucket") or "points"
+        entry["relationship"] = rel.get("mechanism", "")
+        # 1 hop for a direct edge, 2 through the operator that mediates it.
+        entry["depth"] = 2 if rel.get("operator_id") else 1
+        entries.append(entry)
+
+    for walked_node in structural:
+        fact = _fact(walked_node.identity)
+        endpoints = (walked_node.from_id, walked_node.to_id)
+        entries.append(
+            {
+                "predicate": walked_node.edge_label or walked_node.relationship or "",
+                "mechanism": walked_node.relationship or "",
+                "related_id": walked_node.identity,
+                "related_kind": fact.get("kind", ""),
+                "related_content": fact.get("content", ""),
+                # Relative to the ROOT only when the edge touches it; deeper hops
+                # state the edge's own endpoints (`from`/`to`) instead, as #14852
+                # requires (a token relative to an unlisted node is unreadable at
+                # depth).
+                "direction": (
+                    None
+                    if point_id not in endpoints
+                    else ("outgoing" if walked_node.from_id == point_id else "incoming")
+                ),
+                "operator_id": "",
+                "related_status": fact.get("status", ""),
+                "related_type": fact.get("type", ""),
+                "bucket": fact.get("bucket", "other"),
+                "relationship": walked_node.relationship or "",
+                "from": walked_node.from_id,
+                "to": walked_node.to_id,
+                "depth": walked_node.depth,
+            }
+        )
+
+    return entries
 
 
 def tortoise_traverse(

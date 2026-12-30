@@ -54,6 +54,8 @@ MANAGED = (
     "GEMINI_API_KEY",
     "FIREWORKS_API_KEY",
     "TOGETHER_API_KEY",
+    "DASHSCOPE_API_KEY",
+    "DEEPINFRA_API_KEY",
 )
 
 # Obviously-fake fixture key values (never real material).
@@ -209,6 +211,19 @@ class RunWithEvalKeysTests(unittest.TestCase):
         env = self.base_env(DEEPSEEK_API_KEY="sk-ambient-DEADBEEF")
         r = self.run_wrapper(["sh", "-c", 'printf "%s" "$DEEPSEEK_API_KEY"'], env=env)
         self.assertEqual(r.stdout, FIXTURE_DEEPSEEK)
+
+    def test_adapter_keys_are_isolated_from_ambient_values(self):
+        keys = ("DASHSCOPE_API_KEY", "DEEPINFRA_API_KEY")
+        env = self.base_env(**dict.fromkeys(keys, SABOTAGE))
+        for configured, absent in (keys, keys[::-1]):
+            with self.subTest(configured=configured):
+                self.env_file.write_text(f"{configured}=fixture-value\n", encoding="utf-8")
+                script = f'printf "%s|%s" "${configured}" "${{{absent}-UNSET}}"'
+                r = self.run_wrapper(["sh", "-c", script], env=env)
+                self.assertEqual(r.returncode, 0, r.stderr)
+                self.assertEqual(r.stdout, "fixture-value|UNSET")
+                self.assertIn(f"{absent} source=unset fingerprint=none", r.stderr)
+                self.assertNotIn(SABOTAGE, r.stderr)
 
     def test_managed_key_absent_from_env_is_unset_fail_closed(self):
         # Ambient VENICE key exists; .env has no VENICE key. Fail closed: the
