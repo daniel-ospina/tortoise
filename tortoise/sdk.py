@@ -48085,7 +48085,8 @@ class TortoiseSDK:
 
     def _check_choice_sets(self, bundle: dict, violations: list[dict],
                            landings: _BundleLandings,
-                           planned: dict, ref_labels: dict) -> None:
+                           planned: dict, ref_labels: dict,
+                           external_ids: dict[str, str] | None) -> None:
         """Check the choice writer's grammar before committing any bundle item."""
         from . import choice_sets as choices
 
@@ -48149,13 +48150,18 @@ class TortoiseSDK:
                 continue
             # Local refs can hide a shared id. An external name can also
             # resolve to a shared id even when the name itself is unique.
-            endpoint_ids = {node.id for token, node in zip(
-                [source, *members], [anchor, *nodes], strict=True)
+            endpoints = list(zip([source, *members], [anchor, *nodes], strict=True))
+            endpoint_ids = {node.id for token, node in endpoints
                 if token not in landings.local or landings.resolve(token)[0] == "id"}
             landings.probe(proj, endpoint_ids)
             if endpoint_ids & landings.ambiguous:
                 reject(i, "ambiguous physical address for source or member")
                 continue
+            # New entities can shadow display names before the choice writer runs.
+            # Only local refs need to wait for their allocated ids.
+            if external_ids is not None:
+                external_ids.update((token, node.id) for token, node in endpoints
+                                    if token not in landings.local)
             by_id = {node.id: node for node in nodes}
             if anchor.id in by_id:
                 reject(i, "a source cannot be its own member")
@@ -53047,6 +53053,7 @@ class TortoiseSDK:
     def _validate_bundle(self, bundle: dict, *,
                          promotion_policy: str = "gated",
                          _ref_labels: dict | None = None,
+                         _choice_external_ids: dict[str, str] | None = None,
                          _reserved_point_ids: dict[int, str] | None = None) -> list[dict]:
         """Phase-1 validation (epic #902 A1 — plan §5.2 checks 1-8).
 
@@ -53170,7 +53177,8 @@ class TortoiseSDK:
         violations.extend(duplicate_violations)
         planned = {}
         self._check_pair_mechanisms(bundle, violations, landings, planned)
-        self._check_choice_sets(bundle, violations, landings, planned, ref_labels)
+        self._check_choice_sets(bundle, violations, landings, planned, ref_labels,
+                                _choice_external_ids)
         self._check_gated_status(bundle, promotion_policy, violations)
         self._check_item_sanitize(bundle, violations)
         return violations
@@ -53561,6 +53569,7 @@ class TortoiseSDK:
         # the A2 failure contract upgrades this to BundleValidationError with
         # ALL violations (.violations, .as_dict()).
         reserved_point_ids: dict[int, str] = {}
+        choice_external_ids: dict[str, str] = {}
         ref_labels = {}
         record_seeds: dict[str, set[str]] = {}
         seed_token = _INGEST_RECORD_SEEDS.set(record_seeds)
@@ -53569,6 +53578,7 @@ class TortoiseSDK:
                 bundle,
                 promotion_policy=promotion_policy,
                 _reserved_point_ids=reserved_point_ids,
+                _choice_external_ids=choice_external_ids,
                 _ref_labels=ref_labels,
             )
         finally:
@@ -55007,12 +55017,14 @@ class TortoiseSDK:
         # `_choice_set_write` door the MCP manage_choices verb uses, so the
         # journal, set identity and couplings are never bypassed by a bare
         # `hasMember` edge.
+        def choice_id(token: str) -> str:
+            return choice_external_ids[token] if token in choice_external_ids else refs[token]
+
         for i, item in enumerate(bundle.get("choice_sets") or []):
-            source = item["source"]
             result = self._choice_set_write(
-                word=item["word"], source=refs.get(source, source),
+                word=item["word"], source=choice_id(item["source"]),
                 promote_source=(promotion_policy == "auto"),
-                members=[refs.get(member, member) for member in item["members"]])
+                members=[choice_id(member) for member in item["members"]])
             if not result.get("ok"):
                 raise Phase2Error(
                     f"ingest: choice_sets[{i}] refused — {result['receipt']}",

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import re
 import time
+from itertools import combinations
 
 import pytest
 
@@ -192,3 +193,62 @@ def test_choice_only_commit_identity_and_policy(request, monkeypatch, tmp_path, 
     retry = commit(promotion_policy="auto")
     assert "refs" in retry or "ids" in retry, retry
     assert graph.ro_query(query).result_set == expected
+
+
+@pytest.mark.parametrize("transport", ["sdk", "http"])
+@pytest.mark.parametrize("case", ["member_name", "member_key", "source_name", "physical_collision"])
+def test_choice_endpoints_keep_validated_identity(request, monkeypatch, tmp_path, transport, case):
+    from tortoise.exceptions import BundleValidationError
+
+    monkeypatch.setenv("TORTOISE_EVENT_LOG_BASE_DIR", str(tmp_path / "events"))
+    if transport == "http":
+        door, _, client = request.getfixturevalue("seeded")
+    else:
+        client = request.getfixturevalue("batch_sdk")
+    graph = client._get_proj().g
+    external_source = case == "source_name"
+    name = "Oak" if external_source else "Gamma"
+    graph.query("CREATE (:Object {id:'g-real', name:$name, status:'live'})",
+                params={"name": name})
+    shadow = ({"type": "event", "name": "Unrelated", "eventKind": "occurrence",
+               "key": "g-real" if case == "physical_collision" else name}
+              if case in ("member_key", "physical_collision")
+              else {"type": "subject", "name": name})
+    bundle = {
+        "entities": [{"ref": "d", "type": "event", "name": "Pick", "eventKind": "decision",
+                      "key": "pinned-decision"},
+                     shadow, {"ref": "m", "type": "object", "name": "Maple"}],
+        "choice_sets": [{"source": name if external_source else "d",
+                         "word": "mutuallyExclusive",
+                         "members": ["m"] if external_source else [name, "m"]}],
+    }
+
+    def commit():
+        if transport == "http":
+            return _commit(door, bundle)
+        return client.write_knowledge_batch(bundle)
+
+    if case == "physical_collision":
+        counts = "MATCH (n) OPTIONAL MATCH (n)-[r]->() RETURN count(DISTINCT n), count(r)"
+        before = graph.ro_query(counts).result_set
+        if transport == "http":
+            assert "ambiguous" in str(commit().get("violations"))
+        else:
+            with pytest.raises(BundleValidationError, match="ambiguous"):
+                commit()
+        assert graph.ro_query(counts).result_set == before
+        return
+
+    result = commit()
+    refs = result.get("refs") or result["ids"]["refs"]
+    source = "g-real" if external_source else refs["d"]
+    members = [refs["m"]] if external_source else ["g-real", refs["m"]]
+    edges = graph.ro_query(
+        "MATCH (s)-[:hasMember]->(m) WHERE s.id = $source RETURN m.id",
+        params={"source": source}).result_set
+    assert sorted(row[0] for row in edges) == sorted(members)
+    pairs = graph.ro_query(
+        "MATCH (o:Point {op_type:'NAND', label:'mutuallyExclusive'})-[:NAND]->(n) "
+        "RETURN o.id, collect(n.id)").result_set
+    assert sorted(sorted(row[1]) for row in pairs) == sorted(
+        sorted(pair) for pair in combinations([source, *members], 2))
