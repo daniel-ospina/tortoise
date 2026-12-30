@@ -14321,6 +14321,9 @@ function claimIntentInFlight() {
                 })}
                 mutateConfig={permData.mutate}
                 version={permData.version}
+                configLoading={permData.loading || permData.mutating}
+                configError={permData.error}
+                onReloadConfig={permData.reload}
               />
             )}
           </section>
@@ -14934,6 +14937,8 @@ function claimIntentInFlight() {
               <SpacesAccessPanel
                 config={permData.config}
                 loading={permData.loading}
+                mutating={permData.mutating || permData.matrixSave.saving}
+                mutationError={permData.spaceMutationError}
                 error={permData.error}
                 graphs={graphs}
                 graphsStatus={graphsStatus}
@@ -15035,6 +15040,12 @@ function claimIntentInFlight() {
                 spaces={permData.config?.spaces || []}
                 members={membersStatus === 'ok' ? members : []}
                 version={permData.version}
+                configLoading={permData.loading || permData.mutating}
+                configError={permData.error}
+                onReloadConfig={permData.reload}
+                matrixSave={permData.matrixSave}
+                runMatrixSave={permData.runMatrixSave}
+                onClearMatrixSaveStatus={permData.clearMatrixSaveStatus}
               />
             )}
           </section>

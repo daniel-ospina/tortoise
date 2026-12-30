@@ -5728,3 +5728,240 @@ test('Round 33 P1-1 & P2-1: PeopleGroupsMatrixPanel locks principal switching an
   await waitFor(() => expect(typeof resolveReloadConfig).toBe('function'))
   resolveReloadConfig()
 }, 15000)
+
+test('Round 34 P1, P2-1 & P2-2: multi-Space save survives tab switch, pending Space delete stays locked across tab switch, and 503 config refresh reconciles deleted Space & blocks dependent editors', async () => {
+  // Part 1 (P1): Full-App multi-Space save on People & Groups survives switching to Graphs & Spaces
+  // while the first POST is pending, persists BOTH Alpha and Beta, and shows both checked on return.
+  const p1Grants = []
+  const p1Posts = []
+  let resolveAlphaPost = null
+  const { fetchMock: p1Fetch } = makeFullAppFetch({
+    permConfigHandler: async (url, init = {}) => {
+      const method = init.method || 'GET'
+      if (url.includes('/v1/permissions/config') && method === 'GET') {
+        return {
+          status: 200,
+          data: {
+            org_id: 'org-r8',
+            entitled: true,
+            enabled: true,
+            mode: 'shadow',
+            default_space_id: null,
+            spaces: [
+              { scope_id: 'alpha', name: 'Alpha', preset: 'team_scoped', is_public_queryable: false },
+              { scope_id: 'beta', name: 'Beta', preset: 'team_scoped', is_public_queryable: false },
+            ],
+            public_endpoints: [],
+          },
+        }
+      }
+      if (url.includes('/v1/permissions/groups') && method === 'GET') {
+        return {
+          status: 200,
+          data: { groups: [{ group_id: 'grp_eng', name: 'Engineering', member_count: 1 }] },
+        }
+      }
+      if (url.includes('/v1/permissions/space-grants') && method === 'GET') {
+        return { status: 200, data: { grants: p1Grants.map((g) => ({ ...g })) } }
+      }
+      if (url.includes('/v1/permissions/space-grants') && method === 'POST') {
+        const body = JSON.parse(init.body || '{}')
+        p1Posts.push(body)
+        if (body.scope_id === 'alpha') {
+          await new Promise((resolve) => { resolveAlphaPost = resolve })
+        }
+        const created = { grant_id: `sg_${body.scope_id}`, status: 'active', ...body }
+        p1Grants.push(created)
+        return { status: 200, data: created }
+      }
+      return null
+    },
+  })
+  vi.stubGlobal('fetch', p1Fetch)
+  window.history.replaceState({}, '', '/#/access/people')
+
+  const { unmount: unmountP1 } = render(<App />)
+  fireEvent.click(await screen.findByRole('button', { name: 'Expand spaces for Default' }))
+  fireEvent.click(await screen.findByLabelText('Default / Alpha — Read'))
+  fireEvent.click(screen.getByLabelText('Default / Beta — Read'))
+  fireEvent.click(screen.getByRole('button', { name: 'Save Space permissions' }))
+
+  await waitFor(() => expect(typeof resolveAlphaPost).toBe('function'))
+  expect(p1Posts).toHaveLength(1)
+  expect(p1Posts[0].scope_id).toBe('alpha')
+
+  // Switch away to Graphs & Spaces while Alpha POST is pending, then resolve Alpha POST
+  fireEvent.click(screen.getByRole('tab', { name: 'Graphs & Spaces' }))
+  await screen.findByText('Spaces (2)')
+  // While matrix save is in flight, Space delete buttons on Graphs & Spaces are locked
+  const alphaRowWhileSaving = screen.getByText('Alpha', { selector: 'strong' }).closest('.adv-list-row')
+  expect(within(alphaRowWhileSaving).getByRole('button', { name: 'Delete' }).disabled).toBe(true)
+
+  resolveAlphaPost()
+  await waitFor(() => expect(p1Posts).toHaveLength(2))
+  expect(p1Posts.map((p) => p.scope_id)).toEqual(['alpha', 'beta'])
+
+  // Return to People & Groups: both Alpha and Beta MUST be checked and save notice shown!
+  fireEvent.click(screen.getByRole('tab', { name: 'People & Groups' }))
+  expect(await screen.findByText('Saved Space permissions for Group · Engineering.')).toBeTruthy()
+  fireEvent.click(await screen.findByRole('button', { name: 'Expand spaces for Default' }))
+  await waitFor(() => {
+    expect(screen.getByLabelText('Default / Alpha — Read').checked).toBe(true)
+    expect(screen.getByLabelText('Default / Beta — Read').checked).toBe(true)
+  })
+  unmountP1()
+
+  // Part 2 (P2-1 & P2-2): Full-App pending Space deletion stays locked across tab switch,
+  // and if replacement GET /config fails with 503 after DELETE succeeds, Alpha is reconciled out
+  // and People & Groups + Agents & Keys block editing until Retry succeeds.
+  let serverSpaces = [
+    { scope_id: 'alpha', name: 'Alpha', preset: 'org_open', is_public_queryable: true },
+    { scope_id: 'beta', name: 'Beta', preset: 'org_open', is_public_queryable: true },
+  ]
+  let configGetCalls = 0
+  let failConfigWith503 = false
+  let resolveAlphaDelete = null
+  const deleteCalls = []
+  const p2GrantPosts = []
+  const { fetchMock: p2Fetch } = makeFullAppFetch({
+    permConfigHandler: async (url, init = {}) => {
+      const method = init.method || 'GET'
+      if (url.includes('/v1/permissions/config') && method === 'GET') {
+        configGetCalls += 1
+        if (failConfigWith503) {
+          return { status: 503, data: { detail: 'config refresh unavailable' } }
+        }
+        return {
+          status: 200,
+          data: {
+            org_id: 'org-r8',
+            entitled: true,
+            enabled: true,
+            mode: 'shadow',
+            default_space_id: null,
+            spaces: serverSpaces.map((s) => ({ ...s })),
+            public_endpoints: [],
+          },
+        }
+      }
+      if (url.includes('/v1/permissions/spaces/alpha') && method === 'DELETE') {
+        deleteCalls.push(url)
+        await new Promise((resolve) => { resolveAlphaDelete = resolve })
+        serverSpaces = serverSpaces.filter((s) => s.scope_id !== 'alpha')
+        return { status: 200, data: { deleted: true } }
+      }
+      if (url.includes('/v1/permissions/groups') && method === 'GET') {
+        return {
+          status: 200,
+          data: { groups: [{ group_id: 'grp_eng', name: 'Engineering', member_count: 1 }] },
+        }
+      }
+      if (url.includes('/v1/permissions/space-grants') && method === 'GET') {
+        return { status: 200, data: { grants: [] } }
+      }
+      if (url.includes('/v1/permissions/space-grants') && method === 'POST') {
+        p2GrantPosts.push(JSON.parse(init.body || '{}'))
+        return { status: 400, data: { detail: 'unknown space' } }
+      }
+      return null
+    },
+  })
+  vi.stubGlobal('fetch', p2Fetch)
+  window.history.replaceState({}, '', '/#/access/graphs')
+
+  render(<App />)
+  await screen.findByText('Spaces (2)')
+  const alphaRow = screen.getByText('Alpha', { selector: 'strong' }).closest('.adv-list-row')
+  fireEvent.click(within(alphaRow).getByRole('button', { name: 'Delete' }))
+  await waitFor(() => expect(typeof resolveAlphaDelete).toBe('function'))
+  expect(deleteCalls).toHaveLength(1)
+
+  // Switch to People & Groups while DELETE is pending -> matrix must show refreshing, not editable
+  fireEvent.click(screen.getByRole('tab', { name: 'People & Groups' }))
+  expect(await screen.findByText(/Refreshing Spaces configuration/i)).toBeTruthy()
+  expect(screen.queryByRole('button', { name: 'Save Space permissions' })).toBeNull()
+
+  // Return to Graphs & Spaces while DELETE is STILL pending -> Delete button MUST remain disabled!
+  fireEvent.click(screen.getByRole('tab', { name: 'Graphs & Spaces' }))
+  await screen.findByText('Spaces (2)')
+  const alphaRowAfterReturn = screen.getByText('Alpha', { selector: 'strong' }).closest('.adv-list-row')
+  const alphaDeleteBtnAfterReturn = within(alphaRowAfterReturn).getByRole('button', { name: 'Delete' })
+  expect(alphaDeleteBtnAfterReturn.disabled).toBe(true)
+  fireEvent.click(alphaDeleteBtnAfterReturn)
+  await Promise.resolve()
+  expect(deleteCalls).toHaveLength(1)
+
+  // Resolve DELETE and force the replacement GET /config to fail with 503
+  failConfigWith503 = true
+  const getsBeforeResolve = configGetCalls
+  resolveAlphaDelete()
+  await waitFor(() => expect(configGetCalls).toBeGreaterThan(getsBeforeResolve))
+  expect(await screen.findByText(/config refresh unavailable/i)).toBeTruthy()
+
+  // Open People & Groups -> deleted Alpha MUST NOT be editable and Refresh error + Retry MUST show
+  fireEvent.click(screen.getByRole('tab', { name: 'People & Groups' }))
+  expect(await screen.findByText(/Spaces configuration failed to refresh/i)).toBeTruthy()
+  expect(screen.queryByRole('button', { name: 'Expand spaces for Default' })).toBeNull()
+  expect(screen.queryByRole('button', { name: 'Save Space permissions' })).toBeNull()
+  expect(p2GrantPosts).toEqual([])
+
+  // Open Agents & Keys -> Public Read Endpoints MUST also block creation until Retry succeeds
+  fireEvent.click(screen.getByRole('tab', { name: 'Agents & Keys' }))
+  expect(await screen.findByText(/Spaces configuration failed to refresh/i)).toBeTruthy()
+  expect(screen.queryByRole('button', { name: 'Create endpoint' })).toBeNull()
+
+  // Recover config and click Retry from People & Groups -> only Beta remains, Alpha is gone!
+  fireEvent.click(screen.getByRole('tab', { name: 'People & Groups' }))
+  failConfigWith503 = false
+  fireEvent.click(await screen.findByRole('button', { name: 'Retry' }))
+  fireEvent.click(await screen.findByRole('button', { name: 'Expand spaces for Default' }))
+  expect(await screen.findByLabelText('Default / Beta — Read')).toBeTruthy()
+  expect(screen.queryByLabelText('Default / Alpha — Read')).toBeNull()
+
+  // Direct catalog reconciliation assertion: even when GET /config fails with 503 right after
+  // DELETE spaces/alpha succeeds, usePermissionsData immediately removes alpha from config.spaces
+  // and clears default_space_id if it pointed at alpha.
+  let hookSnapshot = null
+  let hookGetCount = 0
+  function HookReconcileHarness() {
+    const permRequest = React.useCallback(async (path, opts = {}) => {
+      const method = opts.method || 'GET'
+      if (path.startsWith('/v1/permissions/config') && method === 'GET') {
+        hookGetCount += 1
+        if (hookGetCount === 1) {
+          return {
+            org_id: 'org_reconcile',
+            entitled: true,
+            enabled: true,
+            mode: 'shadow',
+            default_space_id: 'alpha',
+            spaces: [
+              { scope_id: 'alpha', name: 'Alpha', preset: 'team_scoped' },
+              { scope_id: 'beta', name: 'Beta', preset: 'team_scoped' },
+            ],
+          }
+        }
+        const err = new Error('config 503')
+        err.status = 503
+        throw err
+      }
+      if (path.startsWith('/v1/permissions/spaces/alpha') && method === 'DELETE') {
+        return { deleted: true }
+      }
+      return { ok: true }
+    }, [])
+    const data = usePermissionsData({ permRequest, orgId: 'org_reconcile', graphId: 'g_main', enabled: true })
+    hookSnapshot = data
+    return (
+      <button type="button" onClick={() => data.mutate('spaces/alpha', undefined, 'DELETE')}>
+        Delete Alpha Hook
+      </button>
+    )
+  }
+  render(<HookReconcileHarness />)
+  await waitFor(() => expect(hookSnapshot?.config?.spaces?.map((s) => s.scope_id)).toEqual(['alpha', 'beta']))
+  fireEvent.click(screen.getByRole('button', { name: 'Delete Alpha Hook' }))
+  await waitFor(() => expect(hookSnapshot?.error).toContain('config 503'))
+  expect(hookSnapshot.config.spaces.map((s) => s.scope_id)).toEqual(['beta'])
+  expect(hookSnapshot.config.default_space_id).toBeNull()
+}, 20000)

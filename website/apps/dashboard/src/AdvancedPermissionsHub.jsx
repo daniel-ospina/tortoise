@@ -147,12 +147,245 @@ function unionPermissionCaps(rows) {
   return out
 }
 
+const EMPTY_MATRIX_SAVE = Object.freeze({
+  saving: false,
+  principalKey: '',
+  principalLabel: '',
+  notice: '',
+  error: '',
+  completedVersion: 0,
+})
+
+function reconcileConfigAfterMutation(prev, targetOrg, path, method, body) {
+  if (!prev || (prev.org_id && targetOrg && prev.org_id !== targetOrg)) return prev
+  if (method === 'DELETE' && path.startsWith('spaces/')) {
+    const rawId = path.slice('spaces/'.length).split('?')[0]
+    let deletedScopeId = rawId
+    try { deletedScopeId = decodeURIComponent(rawId) } catch { /* keep raw */ }
+    const nextSpaces = Array.isArray(prev.spaces)
+      ? prev.spaces.filter((s) => s.scope_id !== deletedScopeId)
+      : prev.spaces
+    const nextDefault = prev.default_space_id === deletedScopeId ? null : prev.default_space_id
+    return { ...prev, spaces: nextSpaces, default_space_id: nextDefault }
+  }
+  if (method === 'DELETE' && path.startsWith('public-endpoints/')) {
+    const rawId = path.slice('public-endpoints/'.length).split('?')[0]
+    let deletedKeyId = rawId
+    try { deletedKeyId = decodeURIComponent(rawId) } catch { /* keep raw */ }
+    const nextEndpoints = Array.isArray(prev.public_endpoints)
+      ? prev.public_endpoints.filter((ep) => ep.key_id !== deletedKeyId)
+      : prev.public_endpoints
+    return { ...prev, public_endpoints: nextEndpoints }
+  }
+  if (method === 'PUT' && path === 'config' && body && typeof body === 'object') {
+    return {
+      ...prev,
+      ...(body.enabled !== undefined ? { enabled: Boolean(body.enabled) } : {}),
+      ...(body.mode !== undefined ? { mode: body.mode } : {}),
+      ...(body.default_space_id !== undefined ? { default_space_id: body.default_space_id } : {}),
+    }
+  }
+  return prev
+}
+
+async function executeSpaceMatrixSave({
+  request,
+  targetOrg,
+  savePrincipal,
+  saveDraft,
+  saveGraphs,
+  saveSpaces,
+  saveSpaceGrants,
+  snapshotGrants,
+  shouldContinue,
+}) {
+  const saveNowMs = Date.now()
+  if (snapshotGrants.some((g) => !isGrantCurrentlyActive(g, saveNowMs))) {
+    return {
+      ok: false,
+      attemptedWrites: 0,
+      shouldReload: true,
+      notice: '',
+      error: 'A temporary Space grant expired while you were editing. Permissions were reloaded — review and save again.',
+    }
+  }
+  let attemptedWrites = 0
+  let expiredDuringSave = false
+  try {
+    const assertGrantsStillLive = (nowMs) => {
+      if (snapshotGrants.some((row) => !isGrantCurrentlyActive(row, nowMs))) {
+        expiredDuringSave = true
+        throw new Error(
+          attemptedWrites > 0
+            ? 'A temporary Space grant expired during save after earlier changes were applied. Permissions were reloaded — review and save again.'
+            : 'A temporary Space grant expired while you were editing. Permissions were reloaded — review and save again.',
+        )
+      }
+    }
+    const assertCanContinue = () => {
+      if (!shouldContinue()) {
+        if (attemptedWrites > 0) {
+          throw new Error(
+            'Saving Space permissions was interrupted after earlier changes were applied. Permissions were reloaded — review and save again.',
+          )
+        }
+        return false
+      }
+      return true
+    }
+    for (const g of saveGraphs) {
+      const gid = canonicalGraphId(g)
+      if (!gid) continue
+      for (const sp of saveSpaces) {
+        if (!assertCanContinue()) {
+          return { ok: false, aborted: true, attemptedWrites: 0, shouldReload: false, notice: '', error: '' }
+        }
+        const stepNowMs = Date.now()
+        assertGrantsStillLive(stepNowMs)
+        const existing = saveSpaceGrants.filter(
+          (row) => isGrantCurrentlyActive(row, stepNowMs)
+            && row.principal_id === savePrincipal.principalId
+            && (row.principal_type || 'user') === savePrincipal.principalType,
+        )
+        const desired = saveDraft.spaces?.[gid]?.[sp.scope_id] || emptyCaps()
+        const anyOn = desired.read || desired.write || desired.delete
+          || desired.share_internal || desired.share_external
+        const priors = matchingGrantsForSpace(existing, g, gid, sp.scope_id)
+        const capsPayload = permissionBooleansFromCaps(desired)
+        const priorUnionPayload = permissionBooleansFromCaps(unionPermissionCaps(priors))
+        // Skip untouched Spaces (including existing all-false grants) so saving
+        // one Space never overwrites or deletes a concurrent admin's edit.
+        if (samePermissionBooleans(capsPayload, priorUnionPayload)) continue
+
+        if (anyOn && priors.length > 0) {
+          // Two-pass plan across ALL matching active grants (e.g. preset + jit)
+          // so the server-side union matches `capsPayload` exactly with at most
+          // one PATCH or DELETE per grant row, adding ONLY missing permission
+          // bits to an appropriate permanent grant without promoting temporary
+          // JIT permissions into permanent ones.
+          const planned = priors.map((prior) => {
+            const before = permissionBooleansFromCaps(capsFromPermissionBooleans(prior))
+            const clamped = intersectPermissionBooleans(before, capsPayload)
+            return {
+              prior,
+              before,
+              next: hasAnyPermissionBoolean(clamped) ? clamped : null,
+            }
+          })
+          const surviving = planned.filter((p) => p.next !== null)
+          if (surviving.length === 0) {
+            const anchor = planned.find((p) => isPermanentGrant(p.prior)) || planned[0]
+            anchor.next = { ...capsPayload }
+          } else {
+            const survivingUnion = unionPermissionBooleans(surviving.map((p) => p.next))
+            const missingKeys = Object.keys(capsPayload).filter(
+              (k) => Boolean(capsPayload[k]) && !Boolean(survivingUnion[k]),
+            )
+            if (missingKeys.length > 0) {
+              const nonRawMissing = missingKeys.filter((k) => k !== 'allow_raw_sources')
+              const needsRaw = missingKeys.includes('allow_raw_sources')
+              if (nonRawMissing.length > 0) {
+                const anchor = surviving.find((p) => isPermanentGrant(p.prior)) || surviving[0]
+                const merged = { ...anchor.next }
+                for (const k of nonRawMissing) merged[k] = true
+                merged.allow_raw_sources = Boolean(merged.can_read && merged.allow_raw_sources)
+                anchor.next = merged
+              }
+              if (needsRaw) {
+                // Attach allow_raw_sources to a surviving row that already carries
+                // can_read (preferring permanent grants) so adding Raw sources never
+                // promotes a temporary can_read grant into a permanent one.
+                const rawAnchor = surviving.find((p) => p.next.can_read && isPermanentGrant(p.prior))
+                  || surviving.find((p) => p.next.can_read)
+                  || surviving.find((p) => isPermanentGrant(p.prior))
+                  || surviving[0]
+                rawAnchor.next = {
+                  ...rawAnchor.next,
+                  can_read: true,
+                  allow_raw_sources: true,
+                }
+              }
+            }
+          }
+          for (const step of planned) {
+            if (!assertCanContinue()) {
+              return { ok: false, aborted: true, attemptedWrites: 0, shouldReload: false, notice: '', error: '' }
+            }
+            assertGrantsStillLive(Date.now())
+            if (step.next === null) {
+              attemptedWrites += 1
+              await request(
+                PERM_ROOT + `space-grants/${encodeURIComponent(step.prior.grant_id)}` + qs({ org_id: targetOrg }),
+                { method: 'DELETE' },
+              )
+            } else if (!samePermissionBooleans(step.next, step.before)) {
+              attemptedWrites += 1
+              await request(
+                PERM_ROOT + `space-grants/${encodeURIComponent(step.prior.grant_id)}`,
+                {
+                  method: 'PATCH',
+                  body: JSON.stringify({ org_id: targetOrg, ...step.next }),
+                },
+              )
+            }
+          }
+        } else if (anyOn && priors.length === 0) {
+          attemptedWrites += 1
+          await request(PERM_ROOT + 'space-grants', {
+            method: 'POST',
+            body: JSON.stringify({
+              org_id: targetOrg,
+              principal_id: savePrincipal.principalId,
+              principal_type: savePrincipal.principalType,
+              scope_id: sp.scope_id,
+              graph_id: gid,
+              ...capsPayload,
+            }),
+          })
+        } else if (!anyOn && priors.length > 0) {
+          for (const prior of priors) {
+            if (!assertCanContinue()) {
+              return { ok: false, aborted: true, attemptedWrites: 0, shouldReload: false, notice: '', error: '' }
+            }
+            assertGrantsStillLive(Date.now())
+            attemptedWrites += 1
+            await request(
+              PERM_ROOT + `space-grants/${encodeURIComponent(prior.grant_id)}` + qs({ org_id: targetOrg }),
+              { method: 'DELETE' },
+            )
+          }
+        }
+      }
+    }
+    return {
+      ok: true,
+      attemptedWrites,
+      shouldReload: true,
+      notice: attemptedWrites > 0
+        ? `Saved Space permissions for ${savePrincipal.label}.`
+        : 'No Space permission changes to save.',
+      error: '',
+    }
+  } catch (ex) {
+    return {
+      ok: false,
+      attemptedWrites,
+      shouldReload: attemptedWrites > 0 || expiredDuringSave,
+      notice: '',
+      error: ex?.message || 'Could not save Space permissions.',
+    }
+  }
+}
+
 /**
  * Shared hook loading the Team/Enterprise permissions snapshot for `Graphs & Access`.
  */
 export function usePermissionsData({ permRequest, orgId, graphId, enabled }) {
   const [config, setConfig] = useState(null)
   const [loading, setLoading] = useState(false)
+  const [pendingMutCountByOrg, setPendingMutCountByOrg] = useState(() => ({}))
+  const [spaceMutErrorByOrg, setSpaceMutErrorByOrg] = useState(() => ({}))
+  const [matrixSaveByOrg, setMatrixSaveByOrg] = useState(() => ({}))
   const [unsupported, setUnsupported] = useState(false)
   const [error, setError] = useState('')
   const [version, setVersion] = useState(0)
@@ -163,6 +396,8 @@ export function usePermissionsData({ permRequest, orgId, graphId, enabled }) {
   const enabledRef = useRef(enabled)
   enabledRef.current = enabled
   const mountedRef = useRef(true)
+  const inFlightOpsRef = useRef(new Set())
+  const matrixSaveRunningRef = useRef(new Set())
 
   useEffect(() => {
     mountedRef.current = true
@@ -218,23 +453,146 @@ export function usePermissionsData({ permRequest, orgId, graphId, enabled }) {
 
   const mutate = useCallback(async (path, body, method = 'POST') => {
     if (typeof reqRef.current !== 'function') throw new Error('Permissions client unavailable')
-    const targetOrg = orgId
+    const targetOrg = orgId || ''
     const target = method === 'DELETE'
       ? path + (path.includes('?') ? '&' : '?') + (targetOrg ? new URLSearchParams({ org_id: targetOrg }).toString() : '')
       : path
     const clean = target.endsWith('?') || target.endsWith('&') ? target.slice(0, -1) : target
-    const payload = body === undefined ? undefined : (targetOrg ? { org_id: targetOrg, ...body } : body)
-    const res = await reqRef.current(PERM_ROOT + clean, {
-      method,
-      ...(payload !== undefined ? { body: JSON.stringify(payload) } : {}),
-    })
-    if (mountedRef.current && activeOrgRef.current === targetOrg) {
-      reload()
+    const opKey = `${targetOrg}:${method}:${clean}`
+    if ((method === 'DELETE' || method === 'PUT') && inFlightOpsRef.current.has(opKey)) {
+      throw new Error('A matching permissions update is already in progress.')
     }
-    return res
+    const payload = body === undefined ? undefined : (targetOrg ? { org_id: targetOrg, ...body } : body)
+    const isSpaceOrConfig = path === 'config' || path === 'spaces' || path.startsWith('spaces/')
+    inFlightOpsRef.current.add(opKey)
+    if (mountedRef.current) {
+      setPendingMutCountByOrg((prev) => ({ ...prev, [targetOrg]: (prev[targetOrg] || 0) + 1 }))
+      if (isSpaceOrConfig) {
+        setSpaceMutErrorByOrg((prev) => {
+          if (!prev[targetOrg]) return prev
+          const { [targetOrg]: _removed, ...rest } = prev
+          return rest
+        })
+      }
+    }
+    try {
+      const res = await reqRef.current(PERM_ROOT + clean, {
+        method,
+        ...(payload !== undefined ? { body: JSON.stringify(payload) } : {}),
+      })
+      if (mountedRef.current && activeOrgRef.current === targetOrg) {
+        setConfig((prev) => reconcileConfigAfterMutation(prev, targetOrg, path, method, body))
+        reload()
+      }
+      return res
+    } catch (ex) {
+      if (mountedRef.current && isSpaceOrConfig) {
+        setSpaceMutErrorByOrg((prev) => ({
+          ...prev,
+          [targetOrg]: ex?.message || 'Could not update Spaces configuration.',
+        }))
+      }
+      throw ex
+    } finally {
+      inFlightOpsRef.current.delete(opKey)
+      if (mountedRef.current) {
+        setPendingMutCountByOrg((prev) => {
+          const nextCount = Math.max(0, (prev[targetOrg] || 1) - 1)
+          if (nextCount === 0) {
+            const { [targetOrg]: _removed, ...rest } = prev
+            return rest
+          }
+          return { ...prev, [targetOrg]: nextCount }
+        })
+      }
+    }
   }, [orgId, reload])
 
-  return { config, loading, unsupported, error, version, reload, mutate }
+  const runMatrixSave = useCallback(async (params) => {
+    const targetOrg = params?.targetOrg || ''
+    if (!targetOrg || typeof reqRef.current !== 'function') return null
+    if (matrixSaveRunningRef.current.has(targetOrg)) return null
+    matrixSaveRunningRef.current.add(targetOrg)
+    if (mountedRef.current) {
+      setMatrixSaveByOrg((prev) => {
+        const cur = prev[targetOrg] || EMPTY_MATRIX_SAVE
+        return {
+          ...prev,
+          [targetOrg]: {
+            saving: true,
+            principalKey: params.savePrincipal?.key || '',
+            principalLabel: params.savePrincipal?.label || '',
+            notice: '',
+            error: '',
+            completedVersion: cur.completedVersion,
+          },
+        }
+      })
+    }
+    try {
+      const result = await executeSpaceMatrixSave({
+        request: (url, opts) => reqRef.current(url, opts),
+        ...params,
+        shouldContinue: () => mountedRef.current && activeOrgRef.current === targetOrg,
+      })
+      if (mountedRef.current) {
+        setMatrixSaveByOrg((prev) => {
+          const cur = prev[targetOrg] || EMPTY_MATRIX_SAVE
+          return {
+            ...prev,
+            [targetOrg]: {
+              saving: false,
+              principalKey: params.savePrincipal?.key || cur.principalKey,
+              principalLabel: params.savePrincipal?.label || cur.principalLabel,
+              notice: result.notice || '',
+              error: result.error || '',
+              completedVersion: result.shouldReload ? cur.completedVersion + 1 : cur.completedVersion,
+            },
+          }
+        })
+      }
+      return result
+    } finally {
+      matrixSaveRunningRef.current.delete(targetOrg)
+    }
+  }, [])
+
+  const clearMatrixSaveStatus = useCallback(() => {
+    const targetOrg = activeOrgRef.current || ''
+    if (!mountedRef.current) return
+    setMatrixSaveByOrg((prev) => {
+      const cur = prev[targetOrg]
+      if (!cur || (!cur.notice && !cur.error)) return prev
+      return {
+        ...prev,
+        [targetOrg]: {
+          ...cur,
+          notice: '',
+          error: '',
+        },
+      }
+    })
+  }, [])
+
+  const orgKey = orgId || ''
+  const mutating = (pendingMutCountByOrg[orgKey] || 0) > 0
+  const spaceMutationError = spaceMutErrorByOrg[orgKey] || ''
+  const matrixSave = matrixSaveByOrg[orgKey] || EMPTY_MATRIX_SAVE
+
+  return {
+    config,
+    loading,
+    mutating,
+    spaceMutationError,
+    matrixSave,
+    runMatrixSave,
+    clearMatrixSaveStatus,
+    unsupported,
+    error,
+    version,
+    reload,
+    mutate,
+  }
 }
 
 /**
@@ -244,6 +602,8 @@ export function usePermissionsData({ permRequest, orgId, graphId, enabled }) {
 export function SpacesAccessPanel({
   config,
   loading,
+  mutating = false,
+  mutationError = '',
   error,
   graphs = [],
   graphsStatus = 'ok',
@@ -311,7 +671,7 @@ export function SpacesAccessPanel({
   }
 
   const enabled = mode !== 'off'
-  const controlsDisabled = busy || Boolean(loading)
+  const controlsDisabled = busy || Boolean(loading) || Boolean(mutating)
   const effectiveDefaultSpace = defaultSpace && visibleSpaces.some((s) => s.scope_id === defaultSpace)
     ? defaultSpace
     : ''
@@ -427,7 +787,7 @@ export function SpacesAccessPanel({
       </div>
 
       {msg && <p className="live small" role="status" style={{ marginBottom: 8 }}>{msg}</p>}
-      {err && <p className="error" role="alert" style={{ marginBottom: 8 }}>{err}</p>}
+      {(err || mutationError) && <p className="error" role="alert" style={{ marginBottom: 8 }}>{err || mutationError}</p>}
 
       <form className="card" onSubmit={saveRollout} style={{ marginBottom: 14 }}>
         <div className="perm-line">
@@ -556,6 +916,12 @@ export function PeopleGroupsMatrixPanel({
   spaces = [],
   members = [],
   version = 0,
+  configLoading = false,
+  configError = '',
+  onReloadConfig = null,
+  matrixSave = null,
+  runMatrixSave = null,
+  onClearMatrixSaveStatus = null,
 }) {
   const [groups, setGroups] = useState([])
   const [spaceGrants, setSpaceGrants] = useState([])
@@ -567,7 +933,7 @@ export function PeopleGroupsMatrixPanel({
   const busyRef = useRef(false)
   const [newGroupName, setNewGroupName] = useState('')
   const [newGroupDesc, setNewGroupDesc] = useState('')
-  const [selectedPrincipalKey, setSelectedPrincipalKey] = useState('')
+  const [selectedPrincipalKey, setSelectedPrincipalKey] = useState(() => matrixSave?.principalKey || '')
   const [selectedGroupForMember, setSelectedGroupForMember] = useState('')
   const [memberToAdd, setMemberToAdd] = useState('')
   const [draftMatrix, setDraftMatrix] = useState(null)
@@ -579,6 +945,11 @@ export function PeopleGroupsMatrixPanel({
   activeOrgRef.current = orgId
   const lastHydrationSigRef = useRef('')
   const hydratedGrantsRef = useRef({ orgId: '', principalKey: '', grants: [] })
+  const matrixSaveCompletedRef = useRef(matrixSave?.completedVersion || 0)
+  matrixSaveCompletedRef.current = matrixSave?.completedVersion || 0
+  const matrixSavePrincipalKeyRef = useRef(matrixSave?.principalKey || '')
+  matrixSavePrincipalKeyRef.current = matrixSave?.principalKey || ''
+  const lastCompletedVersionRef = useRef(matrixSave?.completedVersion || 0)
 
   useEffect(() => {
     mountedRef.current = true
@@ -588,7 +959,8 @@ export function PeopleGroupsMatrixPanel({
   useEffect(() => {
     lastHydrationSigRef.current = ''
     hydratedGrantsRef.current = { orgId: '', principalKey: '', grants: [] }
-    setSelectedPrincipalKey('')
+    lastCompletedVersionRef.current = matrixSaveCompletedRef.current
+    setSelectedPrincipalKey(matrixSavePrincipalKeyRef.current || '')
     setSelectedGroupForMember('')
     setMemberToAdd('')
     setGroups([])
@@ -598,6 +970,12 @@ export function PeopleGroupsMatrixPanel({
     setError('')
     setNotice('')
   }, [orgId])
+
+  useEffect(() => {
+    if (matrixSave?.saving && matrixSave?.principalKey) {
+      setSelectedPrincipalKey(matrixSave.principalKey)
+    }
+  }, [matrixSave?.saving, matrixSave?.principalKey])
 
   const activeGraphs = useMemo(() => selectorGraphs(graphs), [graphs])
   const spacesByGraph = useMemo(() => {
@@ -648,6 +1026,20 @@ export function PeopleGroupsMatrixPanel({
   }, [orgId])
 
   useEffect(() => { loadAll() }, [loadAll, version])
+
+  useEffect(() => {
+    const nextVer = matrixSave?.completedVersion || 0
+    if (nextVer > lastCompletedVersionRef.current) {
+      lastCompletedVersionRef.current = nextVer
+      lastHydrationSigRef.current = ''
+      loadAll({ preserveError: true })
+    }
+  }, [matrixSave?.completedVersion, loadAll])
+
+  const pendingMatrixReload = (matrixSave?.completedVersion || 0) > lastCompletedVersionRef.current
+  const isBusy = busy || Boolean(matrixSave?.saving) || pendingMatrixReload
+  const effectiveNotice = notice || matrixSave?.notice || ''
+  const effectiveError = error || matrixSave?.error || ''
 
   const principalOptions = useMemo(() => {
     const opts = []
@@ -734,7 +1126,8 @@ export function PeopleGroupsMatrixPanel({
 
   async function createGroup(e) {
     e.preventDefault()
-    if (!newGroupName.trim() || busy || busyRef.current) return
+    if (!newGroupName.trim() || isBusy || busyRef.current) return
+    onClearMatrixSaveStatus?.()
     busyRef.current = true
     setBusy(true); setError(''); setNotice('')
     try {
@@ -768,7 +1161,8 @@ export function PeopleGroupsMatrixPanel({
   }, [groups, selectedGroupForMember])
 
   async function deleteGroup(groupId) {
-    if (busy || busyRef.current) return
+    if (isBusy || busyRef.current) return
+    onClearMatrixSaveStatus?.()
     const targetOrg = orgId
     busyRef.current = true
     setBusy(true); setError(''); setNotice('')
@@ -795,7 +1189,8 @@ export function PeopleGroupsMatrixPanel({
 
   async function addMemberToGroup(e) {
     e.preventDefault()
-    if (!effectiveGroupForMember || !effectiveMemberToAdd || busy || busyRef.current || loadStatus !== 'ok') return
+    if (!effectiveGroupForMember || !effectiveMemberToAdd || isBusy || busyRef.current || loadStatus !== 'ok') return
+    onClearMatrixSaveStatus?.()
     busyRef.current = true
     setBusy(true); setError(''); setNotice('')
     try {
@@ -815,7 +1210,18 @@ export function PeopleGroupsMatrixPanel({
   }
 
   async function saveMatrixGrants() {
-    if (!activePrincipal || !draftMatrix || busy || busyRef.current) return
+    if (!activePrincipal || !draftMatrix || isBusy || busyRef.current) return
+    onClearMatrixSaveStatus?.()
+    if (configError) {
+      setError('Spaces configuration must finish refreshing before saving Space permissions.')
+      setNotice('')
+      return
+    }
+    if (configLoading) {
+      setError('Spaces configuration is still refreshing — wait before saving Space permissions.')
+      setNotice('')
+      return
+    }
     if (loadStatus !== 'ok') {
       setError('Groups and Space grants must finish loading before saving Space permissions.')
       setNotice('')
@@ -843,171 +1249,47 @@ export function PeopleGroupsMatrixPanel({
     )
       ? [...hydratedGrantsRef.current.grants]
       : []
-    const saveNowMs = Date.now()
-    if (snapshotGrants.some((g) => !isGrantCurrentlyActive(g, saveNowMs))) {
-      busyRef.current = true
-      setBusy(true); setError(''); setNotice('')
-      try {
-        lastHydrationSigRef.current = ''
-        await loadAll({ preserveError: true })
-        if (mountedRef.current && activeOrgRef.current === targetOrg) {
-          setError('A temporary Space grant expired while you were editing. Permissions were reloaded — review and save again.')
-        }
-      } finally {
-        busyRef.current = false
-        if (mountedRef.current) setBusy(false)
-      }
+
+    if (typeof runMatrixSave === 'function') {
+      setError(''); setNotice('')
+      await runMatrixSave({
+        targetOrg,
+        savePrincipal,
+        saveDraft,
+        saveGraphs,
+        saveSpaces,
+        saveSpaceGrants,
+        snapshotGrants,
+      })
       return
     }
+
     busyRef.current = true
     setBusy(true); setError(''); setNotice('')
-    let attemptedWrites = 0
-    let expiredDuringSave = false
     try {
-      const assertGrantsStillLive = (nowMs) => {
-        if (snapshotGrants.some((row) => !isGrantCurrentlyActive(row, nowMs))) {
-          expiredDuringSave = true
-          throw new Error(
-            attemptedWrites > 0
-              ? 'A temporary Space grant expired during save after earlier changes were applied. Permissions were reloaded — review and save again.'
-              : 'A temporary Space grant expired while you were editing. Permissions were reloaded — review and save again.',
-          )
-        }
-      }
-      for (const g of saveGraphs) {
-        const gid = canonicalGraphId(g)
-        if (!gid) continue
-        for (const sp of saveSpaces) {
-          if (!mountedRef.current || activeOrgRef.current !== targetOrg) return
-          const stepNowMs = Date.now()
-          assertGrantsStillLive(stepNowMs)
-          const existing = saveSpaceGrants.filter(
-            (row) => isGrantCurrentlyActive(row, stepNowMs)
-              && row.principal_id === savePrincipal.principalId
-              && (row.principal_type || 'user') === savePrincipal.principalType,
-          )
-          const desired = saveDraft.spaces?.[gid]?.[sp.scope_id] || emptyCaps()
-          const anyOn = desired.read || desired.write || desired.delete
-            || desired.share_internal || desired.share_external
-          const priors = matchingGrantsForSpace(existing, g, gid, sp.scope_id)
-          const capsPayload = permissionBooleansFromCaps(desired)
-          const priorUnionPayload = permissionBooleansFromCaps(unionPermissionCaps(priors))
-          // Skip untouched Spaces (including existing all-false grants) so saving
-          // one Space never overwrites or deletes a concurrent admin's edit.
-          if (samePermissionBooleans(capsPayload, priorUnionPayload)) continue
-
-          if (anyOn && priors.length > 0) {
-            // Two-pass plan across ALL matching active grants (e.g. preset + jit)
-            // so the server-side union matches `capsPayload` exactly with at most
-            // one PATCH or DELETE per grant row, adding ONLY missing permission
-            // bits to an appropriate permanent grant without promoting temporary
-            // JIT permissions into permanent ones.
-            const planned = priors.map((prior) => {
-              const before = permissionBooleansFromCaps(capsFromPermissionBooleans(prior))
-              const clamped = intersectPermissionBooleans(before, capsPayload)
-              return {
-                prior,
-                before,
-                next: hasAnyPermissionBoolean(clamped) ? clamped : null,
-              }
-            })
-            const surviving = planned.filter((p) => p.next !== null)
-            if (surviving.length === 0) {
-              const anchor = planned.find((p) => isPermanentGrant(p.prior)) || planned[0]
-              anchor.next = { ...capsPayload }
-            } else {
-              const survivingUnion = unionPermissionBooleans(surviving.map((p) => p.next))
-              const missingKeys = Object.keys(capsPayload).filter(
-                (k) => Boolean(capsPayload[k]) && !Boolean(survivingUnion[k]),
-              )
-              if (missingKeys.length > 0) {
-                const nonRawMissing = missingKeys.filter((k) => k !== 'allow_raw_sources')
-                const needsRaw = missingKeys.includes('allow_raw_sources')
-                if (nonRawMissing.length > 0) {
-                  const anchor = surviving.find((p) => isPermanentGrant(p.prior)) || surviving[0]
-                  const merged = { ...anchor.next }
-                  for (const k of nonRawMissing) merged[k] = true
-                  merged.allow_raw_sources = Boolean(merged.can_read && merged.allow_raw_sources)
-                  anchor.next = merged
-                }
-                if (needsRaw) {
-                  // Attach allow_raw_sources to a surviving row that already carries
-                  // can_read (preferring permanent grants) so adding Raw sources never
-                  // promotes a temporary can_read grant into a permanent one.
-                  const rawAnchor = surviving.find((p) => p.next.can_read && isPermanentGrant(p.prior))
-                    || surviving.find((p) => p.next.can_read)
-                    || surviving.find((p) => isPermanentGrant(p.prior))
-                    || surviving[0]
-                  rawAnchor.next = {
-                    ...rawAnchor.next,
-                    can_read: true,
-                    allow_raw_sources: true,
-                  }
-                }
-              }
-            }
-            for (const step of planned) {
-              if (!mountedRef.current || activeOrgRef.current !== targetOrg) return
-              assertGrantsStillLive(Date.now())
-              if (step.next === null) {
-                attemptedWrites += 1
-                await reqRef.current(
-                  PERM_ROOT + `space-grants/${encodeURIComponent(step.prior.grant_id)}` + qs({ org_id: targetOrg }),
-                  { method: 'DELETE' },
-                )
-              } else if (!samePermissionBooleans(step.next, step.before)) {
-                attemptedWrites += 1
-                await reqRef.current(
-                  PERM_ROOT + `space-grants/${encodeURIComponent(step.prior.grant_id)}`,
-                  {
-                    method: 'PATCH',
-                    body: JSON.stringify({ org_id: targetOrg, ...step.next }),
-                  },
-                )
-              }
-            }
-          } else if (anyOn && priors.length === 0) {
-            attemptedWrites += 1
-            await reqRef.current(PERM_ROOT + 'space-grants', {
-              method: 'POST',
-              body: JSON.stringify({
-                org_id: targetOrg,
-                principal_id: savePrincipal.principalId,
-                principal_type: savePrincipal.principalType,
-                scope_id: sp.scope_id,
-                graph_id: gid,
-                ...capsPayload,
-              }),
-            })
-          } else if (!anyOn && priors.length > 0) {
-            for (const prior of priors) {
-              if (!mountedRef.current || activeOrgRef.current !== targetOrg) return
-              assertGrantsStillLive(Date.now())
-              attemptedWrites += 1
-              await reqRef.current(
-                PERM_ROOT + `space-grants/${encodeURIComponent(prior.grant_id)}` + qs({ org_id: targetOrg }),
-                { method: 'DELETE' },
-              )
-            }
-          }
-        }
-      }
+      const result = await executeSpaceMatrixSave({
+        request: (url, opts) => reqRef.current(url, opts),
+        targetOrg,
+        savePrincipal,
+        saveDraft,
+        saveGraphs,
+        saveSpaces,
+        saveSpaceGrants,
+        snapshotGrants,
+        shouldContinue: () => mountedRef.current && activeOrgRef.current === targetOrg,
+      })
       if (!mountedRef.current || activeOrgRef.current !== targetOrg) return
-      setNotice(
-        attemptedWrites > 0
-          ? `Saved Space permissions for ${savePrincipal.label}.`
-          : 'No Space permission changes to save.',
-      )
-      await loadAll()
-    } catch (ex) {
-      if (!mountedRef.current || activeOrgRef.current !== targetOrg) return
-      const saveErr = ex?.message || 'Could not save Space permissions.'
-      if (attemptedWrites > 0 || expiredDuringSave) {
-        lastHydrationSigRef.current = ''
-        await loadAll({ preserveError: true })
-        if (mountedRef.current && activeOrgRef.current === targetOrg) setError(saveErr)
-      } else {
-        setError(saveErr)
+      if (result.ok) {
+        setNotice(result.notice)
+        await loadAll()
+      } else if (!result.aborted) {
+        if (result.shouldReload) {
+          lastHydrationSigRef.current = ''
+          await loadAll({ preserveError: true })
+          if (mountedRef.current && activeOrgRef.current === targetOrg) setError(result.error)
+        } else {
+          setError(result.error)
+        }
       }
     } finally {
       busyRef.current = false
@@ -1017,8 +1299,8 @@ export function PeopleGroupsMatrixPanel({
 
   return (
     <div className="adv-groups-wrap" style={{ marginTop: 20 }}>
-      {notice && <p className="live small" role="status" style={{ marginBottom: 8 }}>{notice}</p>}
-      {error && <p className="error" role="alert" style={{ marginBottom: 8 }}>{error}</p>}
+      {effectiveNotice && <p className="live small" role="status" style={{ marginBottom: 8 }}>{effectiveNotice}</p>}
+      {effectiveError && <p className="error" role="alert" style={{ marginBottom: 8 }}>{effectiveError}</p>}
 
       <div className="card" style={{ marginBottom: 16 }}>
         <h3 style={{ margin: '0 0 8px', fontSize: 16 }}>Groups</h3>
@@ -1038,7 +1320,7 @@ export function PeopleGroupsMatrixPanel({
                     <button
                       type="button"
                       className="ghost small"
-                      disabled={busy}
+                      disabled={isBusy}
                       onClick={() => deleteGroup(g.group_id)}
                     >
                       Delete
@@ -1054,7 +1336,7 @@ export function PeopleGroupsMatrixPanel({
                 <input
                   placeholder="Engineering"
                   value={newGroupName}
-                  disabled={busy}
+                  disabled={isBusy}
                   onChange={(e) => setNewGroupName(e.target.value)}
                 />
               </label>
@@ -1063,11 +1345,11 @@ export function PeopleGroupsMatrixPanel({
                 <input
                   placeholder="Optional description"
                   value={newGroupDesc}
-                  disabled={busy}
+                  disabled={isBusy}
                   onChange={(e) => setNewGroupDesc(e.target.value)}
                 />
               </label>
-              <button type="submit" className="small" disabled={busy || !newGroupName.trim()}>
+              <button type="submit" className="small" disabled={isBusy || !newGroupName.trim()}>
                 + Create group
               </button>
             </form>
@@ -1079,7 +1361,7 @@ export function PeopleGroupsMatrixPanel({
                   <select
                     aria-label="Target group"
                     value={effectiveGroupForMember}
-                    disabled={busy}
+                    disabled={isBusy}
                     onChange={(e) => setSelectedGroupForMember(e.target.value)}
                   >
                     <option value="">Choose group…</option>
@@ -1091,7 +1373,7 @@ export function PeopleGroupsMatrixPanel({
                   <select
                     aria-label="Member to add to group"
                     value={effectiveMemberToAdd}
-                    disabled={busy}
+                    disabled={isBusy}
                     onChange={(e) => setMemberToAdd(e.target.value)}
                   >
                     <option value="">Choose member…</option>
@@ -1103,7 +1385,7 @@ export function PeopleGroupsMatrixPanel({
                 <button
                   type="submit"
                   className="ghost small"
-                  disabled={busy || loadStatus !== 'ok' || !effectiveGroupForMember || !effectiveMemberToAdd}
+                  disabled={isBusy || loadStatus !== 'ok' || !effectiveGroupForMember || !effectiveMemberToAdd}
                 >
                   Add to group
                 </button>
@@ -1125,9 +1407,9 @@ export function PeopleGroupsMatrixPanel({
               <select
                 aria-label="Select person or group"
                 value={activePrincipal?.key || ''}
-                disabled={busy}
+                disabled={isBusy || Boolean(configLoading) || Boolean(configError)}
                 onChange={(e) => {
-                  if (!busy && !busyRef.current) setSelectedPrincipalKey(e.target.value)
+                  if (!isBusy && !busyRef.current) setSelectedPrincipalKey(e.target.value)
                 }}
               >
                 {principalOptions.map((p) => (
@@ -1138,7 +1420,18 @@ export function PeopleGroupsMatrixPanel({
           )}
         </div>
 
-        {!activePrincipal ? (
+        {configError ? (
+          <div>
+            <p className="error" role="alert">
+              Spaces configuration failed to refresh ({configError}) — retry before editing Space permissions.
+            </p>
+            {typeof onReloadConfig === 'function' && (
+              <button type="button" className="ghost small" onClick={onReloadConfig}>Retry</button>
+            )}
+          </div>
+        ) : configLoading ? (
+          <p className="dim small">Refreshing Spaces configuration…</p>
+        ) : !activePrincipal ? (
           <p className="dim small">Invite a member or create a group above to assign Space permissions.</p>
         ) : loadStatus === 'error' ? (
           <p className="error" role="alert">Couldn&apos;t load existing Space grants — refresh before editing Space permissions.</p>
@@ -1163,13 +1456,13 @@ export function PeopleGroupsMatrixPanel({
               spacesByGraph={spacesByGraph}
               advanced
               allowAllGraphs={false}
-              disabled={busy}
+              disabled={isBusy}
               ariaLabel={`Space permissions for ${activePrincipal.label}`}
               idPrefix="pg-matrix"
             />
             <div style={{ marginTop: 10 }}>
-              <button type="button" className="small" disabled={busy} onClick={saveMatrixGrants}>
-                {busy ? 'Saving…' : 'Save Space permissions'}
+              <button type="button" className="small" disabled={isBusy} onClick={saveMatrixGrants}>
+                {isBusy ? 'Saving…' : 'Save Space permissions'}
               </button>
             </div>
           </>
@@ -1196,6 +1489,9 @@ export function OrgAgentsDirectoryPanel({
   setIssued,
   mutateConfig,
   version = 0,
+  configLoading = false,
+  configError = '',
+  onReloadConfig = null,
 }) {
   const [agents, setAgents] = useState([])
   const [loading, setLoading] = useState(true)
@@ -1317,6 +1613,11 @@ export function OrgAgentsDirectoryPanel({
 
   async function createPublicEndpoint(e) {
     e.preventDefault()
+    if (configError || configLoading) {
+      setError('Spaces configuration must finish refreshing before creating a public endpoint.')
+      setNotice('')
+      return
+    }
     if (graphsStatus !== 'ok' || availableGraphs.length === 0) {
       setError('Graphs must finish loading before creating a public endpoint.')
       setNotice('')
@@ -1491,7 +1792,18 @@ export function OrgAgentsDirectoryPanel({
           </ul>
         )}
 
-        {safeSpaces.length > 0 && (
+        {configError ? (
+          <div style={{ marginTop: 12 }}>
+            <p className="error" role="alert">
+              Spaces configuration failed to refresh ({configError}) — retry before creating a public endpoint.
+            </p>
+            {typeof onReloadConfig === 'function' && (
+              <button type="button" className="ghost small" onClick={onReloadConfig}>Retry</button>
+            )}
+          </div>
+        ) : configLoading ? (
+          <p className="dim small" style={{ marginTop: 12 }}>Refreshing Spaces configuration…</p>
+        ) : safeSpaces.length > 0 && (
           graphsStatus === 'error' ? (
             <p className="error" role="alert" style={{ marginTop: 12 }}>
               Couldn&apos;t load graphs — retry loading graphs before creating a public endpoint.
