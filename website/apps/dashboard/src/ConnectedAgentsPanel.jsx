@@ -300,6 +300,12 @@ export function ConnectedAgentsPanel({
           focusIfReady(headingRef.current)
         }
       }
+    } else if (intent.kind === 'reload-done' && editingId === intent.agentId && staleDraftAgentId !== intent.agentId) {
+      if (!focusIfReady(saveBtnRefs.current.get(intent.agentId))) {
+        if (!focusIfReady(editorCancelBtnRefs.current.get(intent.agentId))) {
+          focusIfReady(editBtnRefs.current.get(intent.agentId))
+        }
+      }
     } else if (intent.kind === 'revoke-done' && !agents.some((a) => a.agent_id === intent.revokedAgentId)) {
       if (activeEl && activeEl !== document.body) {
         const activeRowId = activeEl.closest?.('[data-agent-id]')?.getAttribute('data-agent-id')
@@ -992,6 +998,10 @@ export function ConnectedAgentsPanel({
     draftBaselineActiveGraphIdsRef.current = ctx.activeGraphIds
     draftBaseSignatureRef.current = grantSignature(agent)
     draftBaseHydrateSigRef.current = hydrateSignature(agent, ctx.orgGraphs, ctx.orgSpaces, ctx.includeSpaces)
+    const reloadingStaleConflict = staleDraftAgentId === agent.agent_id
+    if (reloadingStaleConflict && isFocusOwnedByAgentOrLost(agent.agent_id)) {
+      pendingConfirmFocusRef.current = { kind: 'reload-done', agentId: agent.agent_id }
+    }
     setEditingId(agent.agent_id)
     setDraftMatrix(initialMatrix)
     setConfirmWiden(null)
@@ -1260,6 +1270,9 @@ export function ConnectedAgentsPanel({
     })
     const rawDelta = classifyScopeDelta(beforeEffective, afterEffective, orgGraphs, orgSpaces)
     if (rawDelta.kind === 'unchanged') {
+      if (isFocusOwnedByAgentOrLost(agent.agent_id)) {
+        pendingConfirmFocusRef.current = { kind: 'save-done', agentId: agent.agent_id }
+      }
       closeEditor()
       return
     }
@@ -1272,6 +1285,9 @@ export function ConnectedAgentsPanel({
     })
     const delta = classifyScopeDelta(beforeEffective, afterServerEffective, orgGraphs, orgSpaces)
     if (delta.kind === 'unchanged') {
+      if (isFocusOwnedByAgentOrLost(agent.agent_id)) {
+        pendingConfirmFocusRef.current = { kind: 'save-done', agentId: agent.agent_id }
+      }
       closeEditor()
       return
     }

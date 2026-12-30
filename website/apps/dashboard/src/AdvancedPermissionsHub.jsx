@@ -542,7 +542,8 @@ export function usePermissionsData({ permRequest, orgId, graphId, enabled }) {
   const quarantineSyncByOrgRef = useRef({})
   const pendingQuarantineStartClockRef = useRef(new Map())
   const alreadyAbsentPendingRef = useRef(new Set())
-  const absorbedConfigDropsByOrgRef = useRef({})
+  const configSnapshotClockByOrgRef = useRef({})
+  const revokedEndpointsByOrgRef = useRef({})
 
   useEffect(() => {
     mountedRef.current = true
@@ -585,31 +586,24 @@ export function usePermissionsData({ permRequest, orgId, graphId, enabled }) {
               ? synced.count
               : serverCount
             if (!synced || synced.clock <= loadStartClock) {
-              const prevKnownCount = synced && typeof synced.count === 'number' ? synced.count : null
-              if (prevKnownCount !== null && serverCount < prevKnownCount) {
-                const prefix = `${orgId}:`
-                let unabsorbedPendingCount = 0
-                for (const [pendingKey, startedAt] of pendingQuarantineStartClockRef.current.entries()) {
-                  if (!pendingKey.startsWith(prefix)) continue
-                  if (startedAt < loadStartClock && !alreadyAbsentPendingRef.current.has(pendingKey)) {
-                    unabsorbedPendingCount += 1
-                  }
-                }
-                const existingDrops = absorbedConfigDropsByOrgRef.current[orgId] || []
-                const existingCredits = existingDrops.reduce((sum, entry) => sum + (entry.remaining || 0), 0)
-                const newDrop = Math.min(
-                  prevKnownCount - serverCount,
-                  Math.max(0, unabsorbedPendingCount - existingCredits),
-                )
-                if (newDrop > 0) {
-                  absorbedConfigDropsByOrgRef.current[orgId] = [
-                    ...existingDrops,
-                    { loadStartClock, remaining: newDrop },
-                  ]
+              const prefix = `${orgId}:`
+              let hasPendingBeforeLoad = false
+              for (const [pendingKey, startedAt] of pendingQuarantineStartClockRef.current.entries()) {
+                if (!pendingKey.startsWith(prefix)) continue
+                if (startedAt < loadStartClock) {
+                  hasPendingBeforeLoad = true
+                  break
                 }
               }
+              if (hasPendingBeforeLoad) {
+                configSnapshotClockByOrgRef.current[orgId] = Math.max(
+                  configSnapshotClockByOrgRef.current[orgId] || 0,
+                  loadStartClock,
+                )
+              }
               const preserveIds = (
-                synced?.itemIds instanceof Set
+                !hasPendingBeforeLoad
+                && synced?.itemIds instanceof Set
                 && synced.itemIds.size === nextCount
               )
                 ? synced.itemIds
@@ -621,19 +615,32 @@ export function usePermissionsData({ permRequest, orgId, graphId, enabled }) {
               }
             }
             setQuarantineCountByOrg((prev) => (prev[orgId] === nextCount ? prev : { ...prev, [orgId]: nextCount }))
-            const serverEps = Array.isArray(data?.public_endpoints) ? data.public_endpoints : []
-            const activeServerEps = serverEps.filter((ep) => !ep.revoked_at)
+            const confirmedRevoked = revokedEndpointsByOrgRef.current[orgId]
+            const rawServerEps = Array.isArray(data?.public_endpoints) ? data.public_endpoints : []
+            const reconciledServerEps = confirmedRevoked && confirmedRevoked.size > 0
+              ? rawServerEps.filter((ep) => !ep?.key_id || !confirmedRevoked.has(ep.key_id))
+              : rawServerEps
+            const activeServerEps = reconciledServerEps.filter((ep) => !ep.revoked_at)
+            const revokedServerEps = rawServerEps.filter((ep) => Boolean(ep.revoked_at) || (ep?.key_id && confirmedRevoked?.has(ep.key_id)))
             setServerEndpointsByOrg((prev) => ({
               ...prev,
               [orgId]: {
                 keyIds: new Set(activeServerEps.map((ep) => ep.key_id).filter(Boolean)),
                 slugs: new Set(activeServerEps.map((ep) => ep.public_slug).filter(Boolean)),
+                revokedKeyIds: new Set([
+                  ...revokedServerEps.map((ep) => ep.key_id).filter(Boolean),
+                  ...(confirmedRevoked ? Array.from(confirmedRevoked) : []),
+                ]),
+                revokedSlugs: new Set(revokedServerEps.map((ep) => ep.public_slug).filter(Boolean)),
                 seq: (prev[orgId]?.seq || 0) + 1,
               },
             }))
-            const nextData = (data && synced && synced.clock > loadStartClock)
+            let nextData = (data && synced && synced.clock > loadStartClock)
               ? { ...data, pending_quarantine_count: synced.count }
               : data
+            if (nextData && Array.isArray(nextData.public_endpoints) && confirmedRevoked && confirmedRevoked.size > 0) {
+              nextData = { ...nextData, public_endpoints: reconciledServerEps }
+            }
             setConfig(nextData)
           }
           setLoading(false)
@@ -744,6 +751,10 @@ export function usePermissionsData({ permRequest, orgId, graphId, enabled }) {
               : setOrgItemErrorFeedback(prev, targetOrg, 'create', BLANK_ENDPOINT_KEY_ERROR, { clearNotice: true })
           ))
         } else if (revokeEndpointId !== null) {
+          if (!revokedEndpointsByOrgRef.current[targetOrg]) {
+            revokedEndpointsByOrgRef.current[targetOrg] = new Set()
+          }
+          revokedEndpointsByOrgRef.current[targetOrg].add(revokeEndpointId)
           setEndpointFeedbackByOrg((prev) => setOrgItemSuccessFeedback(
             prev,
             targetOrg,
@@ -756,25 +767,12 @@ export function usePermissionsData({ permRequest, orgId, graphId, enabled }) {
           const decClock = ++quarantineSyncClockRef.current
           const known = quarantineSyncByOrgRef.current[targetOrg]
           const qIdStr = String(quarantineId)
-          let alreadyAccounted = qKey ? alreadyAbsentPendingRef.current.has(qKey) : false
-          if (!alreadyAccounted && qKey) {
-            const startedAt = pendingQuarantineStartClockRef.current.get(qKey)
-            const drops = absorbedConfigDropsByOrgRef.current[targetOrg]
-            if (startedAt != null && Array.isArray(drops) && drops.length > 0) {
-              const matchIdx = drops.findIndex((entry) => entry.remaining > 0 && startedAt < entry.loadStartClock)
-              if (matchIdx >= 0) {
-                alreadyAccounted = true
-                const nextDrops = drops
-                  .map((entry, idx) => (idx === matchIdx ? { ...entry, remaining: entry.remaining - 1 } : entry))
-                  .filter((entry) => entry.remaining > 0)
-                if (nextDrops.length > 0) {
-                  absorbedConfigDropsByOrgRef.current[targetOrg] = nextDrops
-                } else {
-                  delete absorbedConfigDropsByOrgRef.current[targetOrg]
-                }
-              }
-            }
-          }
+          const startedAt = qKey ? pendingQuarantineStartClockRef.current.get(qKey) : undefined
+          const configSnapClock = configSnapshotClockByOrgRef.current[targetOrg] || 0
+          const alreadyAccounted = Boolean(
+            (qKey && alreadyAbsentPendingRef.current.has(qKey))
+            || (startedAt != null && configSnapClock > startedAt),
+          )
           if (alreadyAccounted && known && typeof known.count === 'number') {
             reconciledQuarantineCount = known.count
             const nextIds = known.itemIds instanceof Set ? new Set(known.itemIds) : null
@@ -886,7 +884,7 @@ export function usePermissionsData({ permRequest, orgId, graphId, enabled }) {
           if (key.startsWith(prefix)) { hasRemainingInOrg = true; break }
         }
         if (!hasRemainingInOrg) {
-          delete absorbedConfigDropsByOrgRef.current[targetOrg]
+          delete configSnapshotClockByOrgRef.current[targetOrg]
         }
       }
       if (isCreateEndpoint) pendingEndpointCreateRef.current.delete(targetOrg)
@@ -1197,7 +1195,7 @@ export function usePermissionsData({ permRequest, orgId, graphId, enabled }) {
           alreadyAbsentPendingRef.current.add(pendingKey)
         }
       }
-      delete absorbedConfigDropsByOrgRef.current[targetOrg]
+      delete configSnapshotClockByOrgRef.current[targetOrg]
     }
     quarantineSyncByOrgRef.current[targetOrg] = { count, clock: syncClock, itemIds: idSet }
     setQuarantineCountByOrg((prev) => (prev[targetOrg] === count ? prev : { ...prev, [targetOrg]: count }))

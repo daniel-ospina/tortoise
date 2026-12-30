@@ -10472,11 +10472,19 @@ function claimIntentInFlight() {
     const issuedIdentity = `${issued.key_id || ''}:${issued.slug || ''}`
     const serverSnap = permData.serverEndpointsSnapshot
     if (serverSnap && !permData.loading && !permData.mutating && !permData.error) {
+      const explicitlyRevoked = Boolean(
+        (issued.key_id && serverSnap.revokedKeyIds?.has(issued.key_id))
+        || (!issued.key_id && issued.slug && serverSnap.revokedSlugs?.has(issued.slug)),
+      )
       const presentOnServer = Boolean(
         (issued.key_id && serverSnap.keyIds.has(issued.key_id))
         || (!issued.key_id && issued.slug && serverSnap.slugs.has(issued.slug)),
       )
-      if (presentOnServer) {
+      if (explicitlyRevoked) {
+        delete observedIssuedActiveRef.current[orgId]
+        setPublicApiKeysByOrg((prev) => withIssuedKey(prev, orgId, null))
+        permData.clearEndpointFeedback?.('create')
+      } else if (presentOnServer) {
         observedIssuedActiveRef.current[orgId] = issuedIdentity
       } else if (observedIssuedActiveRef.current[orgId] === issuedIdentity) {
         delete observedIssuedActiveRef.current[orgId]

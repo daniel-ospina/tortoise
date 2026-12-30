@@ -84,6 +84,9 @@ export function PermissionMatrix({
   const [expandedGraphs, setExpandedGraphs] = useState(() => new Set())
   const [query, setQuery] = useState('')
   const [selectedOnly, setSelectedOnly] = useState(false)
+  const rowRefs = useRef(new Map())
+  const selectedOnlyRef = useRef(null)
+  const pendingRowFocusRef = useRef(null)
 
   const activeGraphs = useMemo(
     () => (Array.isArray(graphs) ? graphs : []).filter((g) => g && (g.status || 'active') === 'active' && canonicalGraphId(g)),
@@ -108,6 +111,42 @@ export function PermissionMatrix({
     }),
     [activeGraphs, effectiveQuery, effectiveSelectedOnly, value],
   )
+
+  useEffect(() => {
+    const intent = pendingRowFocusRef.current
+    if (!intent) return
+    const stillVisible = filteredGraphs.some((g) => canonicalGraphId(g) === intent.removedGid)
+    if (stillVisible) {
+      pendingRowFocusRef.current = null
+      return
+    }
+    pendingRowFocusRef.current = null
+    const active = typeof document !== 'undefined' ? document.activeElement : null
+    if (active && active !== document.body && active !== document.documentElement) return
+    const tryFocusRow = (targetGid) => {
+      if (!targetGid) return false
+      const rowEl = rowRefs.current.get(targetGid)
+      if (!rowEl) return false
+      const sameCol = intent.col
+        ? rowEl.querySelector(`input[type="checkbox"][data-col="${intent.col}"]:not(:disabled)`)
+        : null
+      const target = sameCol
+        || rowEl.querySelector('input[type="checkbox"]:not(:disabled)')
+        || rowEl.querySelector('button:not(:disabled)')
+      if (target && typeof target.focus === 'function') {
+        target.focus()
+        return true
+      }
+      return false
+    }
+    if (tryFocusRow(intent.nextGid)) return
+    for (const g of filteredGraphs) {
+      if (tryFocusRow(canonicalGraphId(g))) return
+    }
+    if (selectedOnlyRef.current && !selectedOnlyRef.current.disabled) {
+      selectedOnlyRef.current.focus()
+    }
+  }, [filteredGraphs, effectiveSelectedOnly])
 
   const canSwitchToSelected = useMemo(() => {
     if (activeGraphs.length === 0) return false
@@ -207,8 +246,20 @@ export function PermissionMatrix({
     onChange(toggleAllGraphsColumn(value, col, nextChecked, ceilingActions))
   }
 
+  const recordSelectedOnlyRemovalFocus = (gid, col) => {
+    if (!effectiveSelectedOnly) return
+    const curIdx = filteredGraphs.findIndex((g) => canonicalGraphId(g) === gid)
+    if (curIdx < 0) return
+    const remainingIds = filteredGraphs
+      .map((g) => canonicalGraphId(g))
+      .filter((id) => id && id !== gid)
+    const nextGid = remainingIds[curIdx] || remainingIds[curIdx - 1] || remainingIds[0] || null
+    pendingRowFocusRef.current = { removedGid: gid, nextGid, col }
+  }
+
   const handleGraphColumn = (gid, col, nextChecked) => {
     if (disabled || typeof onChange !== 'function') return
+    if (!nextChecked) recordSelectedOnlyRemovalFocus(gid, col)
     onChange(toggleGraphCell(value, gid, col, nextChecked, {
       graphs: activeGraphs,
       spacesByGraph,
@@ -219,6 +270,7 @@ export function PermissionMatrix({
 
   const handleSpaceColumn = (gid, sid, col, nextChecked) => {
     if (disabled || typeof onChange !== 'function') return
+    if (!nextChecked) recordSelectedOnlyRemovalFocus(gid, col === 'allow_raw_sources' ? 'read' : col)
     onChange(toggleSpaceCell(value, gid, sid, col, nextChecked, {
       graphs: activeGraphs,
       spacesByGraph,
@@ -256,6 +308,7 @@ export function PermissionMatrix({
             />
             <label className="pm-selected-only">
               <input
+                ref={selectedOnlyRef}
                 type="checkbox"
                 checked={selectedOnly}
                 onChange={(e) => setSelectedOnly(e.target.checked)}
@@ -389,6 +442,10 @@ export function PermissionMatrix({
               return (
                 <React.Fragment key={gid}>
                   <tr
+                    ref={(el) => {
+                      if (el) rowRefs.current.set(gid, el)
+                      else rowRefs.current.delete(gid)
+                    }}
                     className={`pm-row pm-row-graph${graphCapped ? ' pm-row-capped' : ''}`}
                     data-pm-graph={gid}
                   >
