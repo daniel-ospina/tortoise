@@ -535,10 +535,10 @@ def test_mention_only_proposal_in_recovered_relation_shapes_is_refused(
         embed["relations"] = relations
         res = _capture_with(sdk, monkeypatch, embed,
                             [{"role": "user", "content": MENTION_ONLY_TEXT}])
-        # The S4 mock echoes the same malformed section, so its own shape
-        # diagnostic is expected; no other error may appear.
+        # The gap-fill / S4 mock echoes the same malformed section, so its own
+        # shape diagnostic is expected; no other error may appear.
         assert [e for e in (res.get("errors") or ())
-                if "S4 output malformed section 'relations'" not in e] == [], (
+                if "output malformed section 'relations'" not in e] == [], (
             res.get("errors"))
         assert res["relation_grounding"]["containment_refused"] == 1, (
             relations, res["relation_grounding"])
@@ -755,7 +755,9 @@ def test_store_only_hierarchy_endpoint_is_gated_when_in_batch_container_is_demot
     assert res.get("errors") == [], res.get("errors")
     demoted = {e["name"] for e in res["admission"]["demoted"]
                if e.get("section") == "entities"}
-    assert "The Harbor" in demoted, res["admission"]["demoted"]
+    # S3 article-folding (#17487) resolves "The Harbor" -> "Harbor" before
+    # admission demotes the ungrounded in-batch container.
+    assert demoted & {"The Harbor", "Harbor"}, res["admission"]["demoted"]
     assert _containment_edges(sdk) == set()
     rg = res["relation_grounding"]
     assert rg["applied"] is True, rg
@@ -1037,17 +1039,21 @@ def test_non_containment_relation_survives_and_grounding_is_idempotent(
     assert rg["containment_proposals"] == 0, rg
     assert rg["containment_refused"] == 0, rg
     assert _containment_edges(sdk) == set()
-    rows = sdk._get_proj().g.ro_query(
-        "MATCH (a:Object)-[r]->(b:Object) "
-        "RETURN type(r), a.name, b.name").result_set
+    # `dependsOn` (dev:api -> dev:database) rides the coherence operator carrier
+    # (`packs/dev/manifest.yaml`, #16833), not a bare direct Object->Object edge.
+    _depends_query = (
+        "MATCH (a:Object)-[:INPUT]->(op:Point {op_type: 'coherence', label: 'dependsOn'})"
+        "-[:IMPL]->(b:Object) "
+        "WHERE a.id <> b.id "
+        "RETURN op.op_type, a.name, b.name"
+    )
+    rows = sdk._get_proj().g.ro_query(_depends_query).result_set
     assert any(row[1] == "checkout api" and row[2] == "checkout database"
                for row in rows), rows
     report = sdk._get_proj().rebuild_all(str(tmp_path),
                                          confirm_destructive=True)
     assert report.get("corrupt_lines") == 0, report
-    rows_after = sdk._get_proj().g.ro_query(
-        "MATCH (a:Object)-[r]->(b:Object) "
-        "RETURN type(r), a.name, b.name").result_set
+    rows_after = sdk._get_proj().g.ro_query(_depends_query).result_set
     assert any(row[1] == "checkout api" and row[2] == "checkout database"
                for row in rows_after), rows_after
 
