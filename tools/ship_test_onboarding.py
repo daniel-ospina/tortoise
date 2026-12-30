@@ -1970,28 +1970,58 @@ def _scrub_flat_text(t: str) -> str:
     return _empty_bracket_values(t, _QUERY_ONLY_NAMES, require_lead=True)
 
 
-def _compact_record(record: str, trim: int = 0) -> str:
-    """Remove JSON whitespace at both layers, preserving numeric spelling."""
+def _compact_record(record: str, limit: int) -> str:
+    """Compact both layers without reserializing numbers or object keys."""
+    longest = ""
+    target = -1
 
-    def compact(match: re.Match) -> str:
-        nonlocal trim
-        if not match[0].startswith('"'):
-            return ""
-        if _JSON_FIELD_SEPARATOR.match(record, match.end()):
-            return match[0]
-        value = json.loads(match[0])
-        if value.lstrip().startswith(("{", "[")) and _is_json(value):
-            inner = _compact_record(value, trim)
-            trim = max(0, trim - (len(value) - len(inner)))
-            return json.dumps(inner, ensure_ascii=False)
-        # Keep closing delimiters when a long diagnostic still exceeds the cap.
-        if trim and len(value) > trim and value.isalnum():
-            shortened = value[:-trim]
-            trim = 0
-            return json.dumps(shortened, ensure_ascii=False)
-        return match[0]
+    def render(replacement: str | None = None) -> str:
+        index = 0
 
-    return re.sub(_JSON_STRING_RE.pattern + r"|\s+", compact, record)
+        def compact(document: str) -> str:
+            def rewrite(match: re.Match) -> str:
+                nonlocal index, longest, target
+                if not match[0].startswith('"'):
+                    return ""
+                if _JSON_FIELD_SEPARATOR.match(document, match.end()):
+                    return match[0]
+                value = json.loads(match[0])
+                if value.lstrip().startswith(("{", "[")) and _is_json(value):
+                    return json.dumps(compact(value), ensure_ascii=False)
+                index += 1
+                if replacement is None:
+                    if value != _URL_REDACTED and len(value) > len(longest):
+                        longest, target = value, index
+                elif index == target:
+                    return json.dumps(replacement, ensure_ascii=False)
+                return match[0]
+
+            return re.sub(_JSON_STRING_RE.pattern + r"|\s+", rewrite, document)
+
+        return compact(record).encode("utf-8", errors="backslashreplace").decode("utf-8")
+
+    result = render()
+    if len(result) <= limit or not longest:
+        return result
+
+    # A decoded character can occupy several bytes of escaped text at each
+    # layer. Fit a prefix of one value against the actual serialized length.
+    low, high = 0, len(longest)
+    while low < high:
+        mid = (low + high + 1) // 2
+        if len(render(longest[:mid])) <= limit:
+            low = mid
+        else:
+            high = mid - 1
+    marker = longest.rfind(_URL_REDACTED, 0, low + len(_URL_REDACTED))
+    if marker >= 0 and marker < low < marker + len(_URL_REDACTED):
+        low = marker
+    result = render(longest[:low])
+    # A cut just before a marker can leave an empty password assignment.
+    # Keep the diagnostic masked if the new boundary changes its meaning.
+    if _URL_REDACTED in longest and _scrub_text(result) != result:
+        result = render(_URL_REDACTED)
+    return result
 
 
 def scrub(text: str, limit: int = 4000) -> str:
@@ -2009,9 +2039,11 @@ def scrub(text: str, limit: int = 4000) -> str:
     # Marker expansion can push the enclosing record just past the cap.
     # Drop only whitespace outside strings before cutting a valid document.
     if len(result) > limit and _is_json(result):
-        result = _compact_record(result)
+        result = _compact_record(result, limit)
         if len(result) > limit:
-            result = _compact_record(result, trim=len(result) - limit)
+            # Even the structure alone may exceed the cap. Never slice an escape.
+            marker = json.dumps(_URL_REDACTED)
+            return marker if len(marker) <= limit else '""' if limit >= 2 else ""
     return result[:limit]
 
 

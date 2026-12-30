@@ -5778,6 +5778,57 @@ def test_scrub_serialized_marker_at_artifact_cap() -> None:
         assert _mod.scrub(result) == result
 
 
+def test_scrub_trims_longest_diagnostic_across_json_layers() -> None:
+    import json
+
+    def check(text, status=200, **outer):
+        inner = json.dumps({"password": 123, "status": status, "text": text})
+        result = _mod.scrub(json.dumps({"detail": inner, **outer}))
+        assert len(result) <= 4000
+        assert _mod.scrub(result) == result
+        record = json.loads(result)
+        detail = json.loads(record.pop("detail"))
+        assert record == outer
+        assert detail["status"] == status
+        assert detail["password"] == "[REDACTED]"
+        assert "Canary91!" not in result
+        return detail["text"]
+
+    for text in ("x" * 3929 + ".", "x " * 1965):
+        assert check(text) == text[:3929]
+    for size in range(3922, 3928):
+        assert check("x" * size, "FAILED") == "x" * 3922
+    assert check("x" * 3913, outcome="SUCCESS") == "x" * 3909
+
+    for escape in ("\n", '"', "\\", "\x01", "😀"):
+        text = "x" * 3927 + escape + "yyy"
+        assert check(text) == ("x" * 3927 + "😀y" if escape == "😀" else "x" * 3927)
+    assert json.loads(_mod.scrub(json.dumps({"password": 123}), limit=15)) == "[REDACTED]"
+    assert check("x" * 3927 + "[REDACTED]") == "x" * 3927
+    assert check("x" * 3916 + " password=Canary91!") == "[REDACTED]"
+
+
+def test_scrub_collision_scope_and_third_key() -> None:
+    import json
+
+    parent = {"token=Canary91!": 1, "child": {"other": 0}, "token=Canary92!": 2}
+    result = _mod.scrub(json.dumps(parent))
+    assert list(json.loads(result).values()) == [1, {"other": 0}, 2]
+    assert _mod.scrub(result) == result
+
+    for pattern, expected in (
+        ("token={}", ["token=[REDACTED]", "token=[REDACTED] #2", "token=[REDACTED] #3"]),
+        (
+            "password='{}'",
+            ["password='[REDACTED]'", "#2 password='[REDACTED]'", "#3 password='[REDACTED]'"],
+        ),
+    ):
+        raw = json.dumps({pattern.format(f"Canary{i}!"): i for i in (91, 92, 93)})
+        result = _mod.scrub(raw)
+        assert json.loads(result) == dict(zip(expected, (91, 92, 93), strict=True))
+        assert _mod.scrub(result) == result
+
+
 def test_scrub_key_collisions_and_serialized_suffixes() -> None:
     import json
 
