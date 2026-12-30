@@ -4340,12 +4340,24 @@ def test_interrupted_record_write_closes_the_attempt(client, monkeypatch, leg):
     assert not _key_held(sid)
 
 
-def test_refused_record_submission_cannot_write_after_abandonment(client, monkeypatch):
+@pytest.mark.parametrize("prior_success", [False, True])
+def test_refused_record_submission_cannot_write_after_abandonment(
+        client, monkeypatch, prior_success):
     import concurrent.futures
 
     import httpx
 
-    sid = "s-17748-record-submit-refused"
+    sid = f"s-17748-record-submit-refused-{prior_success}"
+    conversation = _CONV * 4
+    if prior_success:
+        initial = client.post(
+            "/v1/sessions", json={"session_id": sid, "conversation": conversation})
+        assert initial.status_code == 200, initial.text[:300]
+        _drain_tails()
+        assert _session_row(sid)[0][1] is True
+        conversation = [*conversation, {
+            "role": "user", "content": "Each crate now holds 28 jars.",
+        }]
     occupied = threading.Event()
     after_response = asyncio.Event()
     rejected = threading.Event()
@@ -4379,12 +4391,11 @@ def test_refused_record_submission_cannot_write_after_abandonment(client, monkey
             transport=httpx.ASGITransport(app=ha.app), base_url="http://test"
         ) as ac:
             response = await ac.post(
-                "/v1/sessions", json={"session_id": sid, "conversation": _CONV * 4}
+                "/v1/sessions", json={"session_id": sid, "conversation": conversation}
             )
             assert response.status_code == 504
             assert _key_held(sid)
             after_response.set()
-            await _wait_event(marker_ran)
             async with asyncio.timeout(10):
                 while _key_held(sid):
                     await asyncio.sleep(0.02)
@@ -4403,7 +4414,16 @@ def test_refused_record_submission_cannot_write_after_abandonment(client, monkey
         finally:
             occupied.set()
     assert rejected.is_set()
-    assert not _session_row(sid)
+    assert marker_ran.is_set() is (not prior_success)
+    if prior_success:
+        assert _session_row(sid)[0][1:] == [True, "v2", None, None]
+        retry = client.post(
+            "/v1/sessions", json={"session_id": sid, "conversation": conversation})
+        assert retry.status_code == 200, retry.text[:300]
+        assert retry.json()["extraction_mode"] != "replayed"
+        _drain_tails()
+    else:
+        assert not _session_row(sid)
 
 
 @pytest.mark.parametrize("case", ["seeded", "fresh", "all_pools", "cancelled", "timeout"])

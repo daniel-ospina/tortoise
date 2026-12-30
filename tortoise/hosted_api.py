@@ -1797,8 +1797,10 @@ class _CaptureAttempt:
             # Deferred workers own their start marker. Before pickup the
             # deferral must survive cancellation, and after pickup the worker
             # has already recorded the lane.
-            abandon = (cancelled or self._missed_dispatch) and not self.state.get(
-                "deferred_start"
+            abandon = (
+                (cancelled or self._missed_dispatch)
+                and not self.state.get("deferred_start")
+                and not self.state.get("preserve_prior_outcome")
             )
             kind = "abandon" if abandon else "clear"
             lane = self.state.get("lane") or _capture_lane()
@@ -33811,15 +33813,19 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
         try:
             future = attempt.submit_status(_CAPTURE_WRITE_EXECUTOR, _run)
             return await asyncio.wrap_future(future)
-        except asyncio.CancelledError:
-            _log_slow_record(future)
-            attempt.mark_cancelled()
-            attempt.finish_inline()
-            raise
-        except Exception as exc:
+        except (asyncio.CancelledError, Exception) as exc:
+            # A checkpoint continuation can start from a successful Session.
+            # Keep that outcome if its new record write never reached a worker.
+            if (leg == "session" and prior_capture_ok is True
+                    and (future is None or future.cancel())):
+                state["preserve_prior_outcome"] = True
             # Event and Source failures are non-fatal. Only the primary
             # write can end the producer before the normal handoff below.
-            if leg == "session":
+            if isinstance(exc, asyncio.CancelledError):
+                _log_slow_record(future)
+                attempt.mark_cancelled()
+                attempt.finish_inline()
+            elif leg == "session":
                 _log_slow_record()
                 attempt.mark_raised(exc)
                 attempt.finish_inline()
