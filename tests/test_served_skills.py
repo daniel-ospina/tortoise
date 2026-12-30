@@ -190,10 +190,12 @@ def test_1652_served_frontmatter_is_lint_clean():
 
 # Only a line-leading label immediately before a single bare tool can opt
 # that occurrence into stdio. Headings, other calls and grants stay hosted.
+# A label may be a list item, quote, table cell, or wrapped in markdown
+# emphasis/backticks (`**stdio-only**:`, `_stdio-only_:`, `` `stdio-only` ``).
 _LOCAL_CALL = re.compile(
-    r"^[ \t]*(?:[-*] +|> +)?(?:\*\*)?"
+    r"^[ \t]*(?:[>|][ \t]*)?(?:(?:[-*+]|\d+\.)[ \t]+)?[*_`]{0,3}"
     r"(?:stdio(?:/operator[- ]surface)?|operator[- ]surface|self-hosted)[- ]only"
-    r"(?:\*\*)?:(?:\*\*)?[ \t]+(?:(?:call|use) +)?`?" + _TOOL_TOKEN.pattern,
+    r"[*_`]{0,3}:[*_`]{0,3}[ \t]*(?:(?:call|use)[ \t]+)?`?" + _TOOL_TOKEN.pattern,
     re.IGNORECASE | re.MULTILINE,
 )
 
@@ -217,6 +219,16 @@ def test_15832_only_explicit_local_calls_can_use_stdio_tools():
         assert not _unadvertised_tools(f"{label}:\tcall {tool}()", live)
         assert not _unadvertised_tools(f"**{label}**: call {tool}()", live)
         assert not _unadvertised_tools(f"**{label}:** call {tool}()", live)
+    for form in (
+        f"*stdio-only:* call {tool}()",
+        f"_stdio-only_: call {tool}()",
+        f"`stdio-only`: call {tool}()",
+        f"> - stdio-only: call {tool}()",
+        f"1. stdio-only: call {tool}()",
+        f"| stdio-only: call {tool}() |",
+        f"stdio-only:{tool}()",
+    ):
+        assert not _unadvertised_tools(form, live), form
     assert not _unadvertised_tools(f"Instructions\n{note}", live)
     assert _unadvertised_tools("stdio-only: tortoise_unknown2()", live) == {"tortoise_unknown2"}
 
@@ -226,6 +238,7 @@ def test_15832_only_explicit_local_calls_can_use_stdio_tools():
         f"## Self-hosted only\nCall {tool}()",
         f"{note}\n> Hosted: call {tool}()",
         f"{note} Hosted: call {tool}()",
+        f"Call {tool}() — stdio/operator-surface only",
     ):
         assert _unadvertised_tools(instruction, live) == {tool}, instruction
 
@@ -352,6 +365,9 @@ def test_1652_served_skills_name_only_advertised_tools():
         f"  found: {stale}\n"
         f"  pinned: {KNOWN_STALE_TOOL_NAMES}\n"
         f"  HTTP: {len(HTTP_ALLOWED)}, registered: {len(live)} tools, retired: {sorted(retired)}\n"
+        "A stdio-only tool may be named only behind a line-leading label immediately "
+        "before that single call (e.g. `stdio-only: call tortoise_foo()`); headings, "
+        "trailing notes and grants stay hosted.\n"
         "A fix (or an added stale name) must update KNOWN_STALE_TOOL_NAMES — "
         "the map shrinks by default, so a row is never added for this repo's own "
         "text; the ONE declared exception is a sha-pinned external mirror, whose "
