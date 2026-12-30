@@ -390,10 +390,11 @@ _record_breadcrumb() {
   if [ "$kind" = "capture-failure" ]; then
     # The CLI owns the live slot. Publish a complete fallback only if the
     # slot is empty, even if another worker writes while this one is running.
+    # Require a fresh transcript observation before an older drain can clear it.
     local pending
     pending="$(mktemp "${crumb_path%/*}/.antigravity-fallback.XXXXXX" 2>/dev/null)" || return 0
     {
-      if printf '{\n  "harness": "%s",\n  "detail": "%s",\n  "recorded_at": "%s",\n  "kind": "%s"%s\n}\n' \
+      if printf '{\n  "harness": "%s",\n  "detail": "%s",\n  "recorded_at": "%s",\n  "kind": "%s",\n  "phase": "transcript"%s\n}\n' \
         "$esc_harness" "$esc" "$stamp" "$kind" "$sid_field" > "$pending"; then
         ln "$pending" "$crumb_path" || true
       fi

@@ -2806,6 +2806,7 @@ def test_verify_probe_transcript_failure_keeps_the_cli_keyed_breadcrumb(tmp_path
         .read_text(encoding="utf-8"))
     assert crumb2["kind"] == "capture-failure", crumb2
     assert crumb2["session_id"] == "verify-2", crumb2
+    assert crumb2["phase"] == "transcript", crumb2
 
     # A generic failure for a different probe cannot replace existing evidence.
     proc3 = subprocess.run(
