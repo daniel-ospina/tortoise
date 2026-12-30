@@ -181,6 +181,57 @@ function removeIdFromOrgSetMap(prev, orgKey, id) {
   return { ...prev, [orgKey]: next }
 }
 
+function clearOrgItemFeedback(prev, targetOrg, opKey = null) {
+  const cur = prev[targetOrg]
+  if (!cur) return prev
+  if (!opKey) {
+    const { [targetOrg]: _removed, ...rest } = prev
+    return rest
+  }
+  const prevErrors = cur.errors || {}
+  if (!cur.notice && !Object.prototype.hasOwnProperty.call(prevErrors, opKey)) return prev
+  const nextErrors = { ...prevErrors }
+  delete nextErrors[opKey]
+  if (Object.keys(nextErrors).length === 0) {
+    const { [targetOrg]: _removed, ...rest } = prev
+    return rest
+  }
+  return { ...prev, [targetOrg]: { notice: '', errors: nextErrors } }
+}
+
+function setOrgItemSuccessFeedback(prev, targetOrg, opKey, notice) {
+  const nextErrors = { ...(prev[targetOrg]?.errors || {}) }
+  if (opKey) delete nextErrors[opKey]
+  return {
+    ...prev,
+    [targetOrg]: {
+      notice: notice || '',
+      errors: nextErrors,
+    },
+  }
+}
+
+function setOrgItemErrorFeedback(prev, targetOrg, opKey, errorMsg, { clearNotice = false } = {}) {
+  return {
+    ...prev,
+    [targetOrg]: {
+      notice: clearNotice ? '' : (prev[targetOrg]?.notice || ''),
+      errors: {
+        ...(prev[targetOrg]?.errors || {}),
+        [opKey]: errorMsg,
+      },
+    },
+  }
+}
+
+function flattenOrgItemFeedback(raw) {
+  if (!raw) return EMPTY_FEEDBACK
+  return {
+    notice: raw.notice || '',
+    error: Object.values(raw.errors || {}).filter(Boolean).join(' '),
+  }
+}
+
 function reconcileConfigAfterMutation(prev, targetOrg, path, method, body) {
   if (!prev || (prev.org_id && targetOrg && prev.org_id !== targetOrg)) return prev
   if (method === 'DELETE' && path.startsWith('spaces/')) {
@@ -555,27 +606,11 @@ export function usePermissionsData({ permRequest, orgId, graphId, enabled }) {
         setPendingRevokeEndpointsByOrg((prev) => addIdToOrgSetMap(prev, targetOrg, revokeEndpointId))
       }
       if (endpointOpKey) {
-        setEndpointFeedbackByOrg((prev) => {
-          const cur = prev[targetOrg]
-          if (!cur) return prev
-          const prevErrors = cur.errors || {}
-          if (!cur.notice && !Object.prototype.hasOwnProperty.call(prevErrors, endpointOpKey)) return prev
-          const nextErrors = { ...prevErrors }
-          delete nextErrors[endpointOpKey]
-          if (Object.keys(nextErrors).length === 0) {
-            const { [targetOrg]: _removed, ...rest } = prev
-            return rest
-          }
-          return { ...prev, [targetOrg]: { notice: '', errors: nextErrors } }
-        })
+        setEndpointFeedbackByOrg((prev) => clearOrgItemFeedback(prev, targetOrg, endpointOpKey))
       }
       if (quarantineId !== null) {
         setPendingQuarantineByOrg((prev) => addIdToOrgSetMap(prev, targetOrg, quarantineId))
-        setQuarantineFeedbackByOrg((prev) => {
-          if (!prev[targetOrg]) return prev
-          const { [targetOrg]: _removed, ...rest } = prev
-          return rest
-        })
+        setQuarantineFeedbackByOrg((prev) => clearOrgItemFeedback(prev, targetOrg, quarantineId))
       }
     }
     try {
@@ -588,46 +623,33 @@ export function usePermissionsData({ permRequest, orgId, graphId, enabled }) {
         if (isCreateEndpoint) {
           const key = revealablePlaintext(res?.api_key)
           const slugLabel = String(res?.public_slug || body?.public_slug || '').trim()
-          setEndpointFeedbackByOrg((prev) => {
-            const nextErrors = { ...(prev[targetOrg]?.errors || {}) }
-            if (key) {
-              delete nextErrors.create
-            } else {
-              nextErrors.create = BLANK_ENDPOINT_KEY_ERROR
-            }
-            return {
-              ...prev,
-              [targetOrg]: {
-                notice: key
-                  ? (slugLabel ? `Public endpoint "${slugLabel}" created.` : 'Public endpoint created.')
-                  : '',
-                errors: nextErrors,
-              },
-            }
-          })
+          setEndpointFeedbackByOrg((prev) => (
+            key
+              ? setOrgItemSuccessFeedback(
+                prev,
+                targetOrg,
+                'create',
+                slugLabel ? `Public endpoint "${slugLabel}" created.` : 'Public endpoint created.',
+              )
+              : setOrgItemErrorFeedback(prev, targetOrg, 'create', BLANK_ENDPOINT_KEY_ERROR, { clearNotice: true })
+          ))
         } else if (revokeEndpointId !== null) {
-          setEndpointFeedbackByOrg((prev) => {
-            const nextErrors = { ...(prev[targetOrg]?.errors || {}) }
-            delete nextErrors[`revoke:${revokeEndpointId}`]
-            return {
-              ...prev,
-              [targetOrg]: {
-                notice: 'Public endpoint revoked.',
-                errors: nextErrors,
-              },
-            }
-          })
+          setEndpointFeedbackByOrg((prev) => setOrgItemSuccessFeedback(
+            prev,
+            targetOrg,
+            `revoke:${revokeEndpointId}`,
+            'Public endpoint revoked.',
+          ))
         }
         if (quarantineId !== null) {
           setResolvedQuarantineByOrg((prev) => addIdToOrgSetMap(prev, targetOrg, quarantineId))
           setQuarantineVersionByOrg((prev) => ({ ...prev, [targetOrg]: (prev[targetOrg] || 0) + 1 }))
-          setQuarantineFeedbackByOrg((prev) => ({
-            ...prev,
-            [targetOrg]: {
-              notice: body?.decision === 'approve' ? 'Quarantined write approved.' : 'Quarantined write rejected.',
-              error: '',
-            },
-          }))
+          setQuarantineFeedbackByOrg((prev) => setOrgItemSuccessFeedback(
+            prev,
+            targetOrg,
+            quarantineId,
+            body?.decision === 'approve' ? 'Quarantined write approved.' : 'Quarantined write rejected.',
+          ))
         }
         if (activeOrgRef.current === targetOrg) {
           setConfig((prev) => reconcileConfigAfterMutation(prev, targetOrg, path, method, body))
@@ -644,36 +666,28 @@ export function usePermissionsData({ permRequest, orgId, graphId, enabled }) {
           }))
         }
         if (isCreateEndpoint) {
-          setEndpointFeedbackByOrg((prev) => ({
-            ...prev,
-            [targetOrg]: {
-              notice: '',
-              errors: {
-                ...(prev[targetOrg]?.errors || {}),
-                create: ex?.message || 'Could not create public endpoint.',
-              },
-            },
-          }))
+          setEndpointFeedbackByOrg((prev) => setOrgItemErrorFeedback(
+            prev,
+            targetOrg,
+            'create',
+            ex?.message || 'Could not create public endpoint.',
+            { clearNotice: true },
+          ))
         } else if (revokeEndpointId !== null) {
-          setEndpointFeedbackByOrg((prev) => ({
-            ...prev,
-            [targetOrg]: {
-              notice: prev[targetOrg]?.notice || '',
-              errors: {
-                ...(prev[targetOrg]?.errors || {}),
-                [`revoke:${revokeEndpointId}`]: ex?.message || 'Could not revoke public endpoint.',
-              },
-            },
-          }))
+          setEndpointFeedbackByOrg((prev) => setOrgItemErrorFeedback(
+            prev,
+            targetOrg,
+            `revoke:${revokeEndpointId}`,
+            ex?.message || 'Could not revoke public endpoint.',
+          ))
         }
         if (quarantineId !== null) {
-          setQuarantineFeedbackByOrg((prev) => ({
-            ...prev,
-            [targetOrg]: {
-              notice: '',
-              error: ex?.message || 'Could not resolve quarantined write.',
-            },
-          }))
+          setQuarantineFeedbackByOrg((prev) => setOrgItemErrorFeedback(
+            prev,
+            targetOrg,
+            quarantineId,
+            ex?.message || 'Could not resolve quarantined write.',
+          ))
         }
       }
       throw ex
@@ -798,11 +812,7 @@ export function usePermissionsData({ permRequest, orgId, graphId, enabled }) {
     pendingOrgAgentsRef.current.add(key)
     if (mountedRef.current) {
       setPendingOrgAgentsByOrg((prev) => addIdToOrgSetMap(prev, targetOrg, agentId))
-      setOrgAgentFeedbackByOrg((prev) => {
-        if (!prev[targetOrg]) return prev
-        const { [targetOrg]: _removed, ...rest } = prev
-        return rest
-      })
+      setOrgAgentFeedbackByOrg((prev) => clearOrgItemFeedback(prev, targetOrg, agentId))
     }
     try {
       const res = await reqRef.current(PERM_ROOT + `agents/${encodeURIComponent(agentId)}/${action}`, {
@@ -820,19 +830,13 @@ export function usePermissionsData({ permRequest, orgId, graphId, enabled }) {
           [targetOrg]: { ...(prev[targetOrg] || {}), [agentId]: { status: nextStatus, settledAt } },
         }))
         setOrgAgentsVersionByOrg((prev) => ({ ...prev, [targetOrg]: (prev[targetOrg] || 0) + 1 }))
-        setOrgAgentFeedbackByOrg((prev) => ({
-          ...prev,
-          [targetOrg]: { notice: successNotice, error: '' },
-        }))
+        setOrgAgentFeedbackByOrg((prev) => setOrgItemSuccessFeedback(prev, targetOrg, agentId, successNotice))
       }
       return { ok: true, status: nextStatus }
     } catch (ex) {
       const msg = ex?.message || `Could not ${action} agent.`
       if (mountedRef.current) {
-        setOrgAgentFeedbackByOrg((prev) => ({
-          ...prev,
-          [targetOrg]: { notice: '', error: msg },
-        }))
+        setOrgAgentFeedbackByOrg((prev) => setOrgItemErrorFeedback(prev, targetOrg, agentId, msg))
       }
       return { ok: false, error: msg }
     } finally {
@@ -867,46 +871,22 @@ export function usePermissionsData({ permRequest, orgId, graphId, enabled }) {
     })
   }, [])
 
-  const clearOrgAgentFeedback = useCallback(() => {
+  const clearOrgAgentFeedback = useCallback((agentId = null) => {
     const targetOrg = activeOrgRef.current || ''
     if (!mountedRef.current) return
-    setOrgAgentFeedbackByOrg((prev) => {
-      if (!prev[targetOrg]) return prev
-      const { [targetOrg]: _removed, ...rest } = prev
-      return rest
-    })
+    setOrgAgentFeedbackByOrg((prev) => clearOrgItemFeedback(prev, targetOrg, agentId))
   }, [])
 
   const clearEndpointFeedback = useCallback((opKey = null) => {
     const targetOrg = activeOrgRef.current || ''
     if (!mountedRef.current) return
-    setEndpointFeedbackByOrg((prev) => {
-      const cur = prev[targetOrg]
-      if (!cur) return prev
-      if (!opKey) {
-        const { [targetOrg]: _removed, ...rest } = prev
-        return rest
-      }
-      const prevErrors = cur.errors || {}
-      if (!cur.notice && !Object.prototype.hasOwnProperty.call(prevErrors, opKey)) return prev
-      const nextErrors = { ...prevErrors }
-      delete nextErrors[opKey]
-      if (Object.keys(nextErrors).length === 0) {
-        const { [targetOrg]: _removed, ...rest } = prev
-        return rest
-      }
-      return { ...prev, [targetOrg]: { notice: '', errors: nextErrors } }
-    })
+    setEndpointFeedbackByOrg((prev) => clearOrgItemFeedback(prev, targetOrg, opKey))
   }, [])
 
-  const clearQuarantineFeedback = useCallback(() => {
+  const clearQuarantineFeedback = useCallback((quarantineId = null) => {
     const targetOrg = activeOrgRef.current || ''
     if (!mountedRef.current) return
-    setQuarantineFeedbackByOrg((prev) => {
-      if (!prev[targetOrg]) return prev
-      const { [targetOrg]: _removed, ...rest } = prev
-      return rest
-    })
+    setQuarantineFeedbackByOrg((prev) => clearOrgItemFeedback(prev, targetOrg, quarantineId))
   }, [])
 
   const runMatrixSave = useCallback(async (params) => {
@@ -987,22 +967,26 @@ export function usePermissionsData({ permRequest, orgId, graphId, enabled }) {
   const pendingOrgAgentIds = pendingOrgAgentsByOrg[orgKey] || EMPTY_SET
   const orgAgentStatusOverrides = orgAgentStatusByOrg[orgKey] || EMPTY_OBJ
   const orgAgentsVersion = orgAgentsVersionByOrg[orgKey] || 0
-  const orgAgentFeedback = orgAgentFeedbackByOrg[orgKey] || EMPTY_FEEDBACK
+  const rawOrgAgentFeedback = orgAgentFeedbackByOrg[orgKey] || null
+  const orgAgentFeedback = useMemo(
+    () => flattenOrgItemFeedback(rawOrgAgentFeedback),
+    [rawOrgAgentFeedback],
+  )
   const pendingRevokeEndpointIds = pendingRevokeEndpointsByOrg[orgKey] || EMPTY_SET
   const creatingPublicEndpoint = Boolean(creatingEndpointByOrg[orgKey])
   const rawEndpointFeedback = endpointFeedbackByOrg[orgKey] || null
-  const endpointFeedback = useMemo(() => {
-    if (!rawEndpointFeedback) return EMPTY_FEEDBACK
-    const errorText = Object.values(rawEndpointFeedback.errors || {}).filter(Boolean).join(' ')
-    return {
-      notice: rawEndpointFeedback.notice || '',
-      error: errorText,
-    }
-  }, [rawEndpointFeedback])
+  const endpointFeedback = useMemo(
+    () => flattenOrgItemFeedback(rawEndpointFeedback),
+    [rawEndpointFeedback],
+  )
   const pendingQuarantineIds = pendingQuarantineByOrg[orgKey] || EMPTY_SET
   const resolvedQuarantineIds = resolvedQuarantineByOrg[orgKey] || EMPTY_SET
   const quarantineVersion = quarantineVersionByOrg[orgKey] || 0
-  const quarantineFeedback = quarantineFeedbackByOrg[orgKey] || EMPTY_FEEDBACK
+  const rawQuarantineFeedback = quarantineFeedbackByOrg[orgKey] || null
+  const quarantineFeedback = useMemo(
+    () => flattenOrgItemFeedback(rawQuarantineFeedback),
+    [rawQuarantineFeedback],
+  )
 
   return {
     config,
@@ -2152,7 +2136,7 @@ export function OrgAgentsDirectoryPanel({
     const agentId = agent?.agent_id
     if (!agentId || busyAgentIdsRef.current.has(agentId) || pendingOrgAgentIds?.has(agentId)) return
     const targetOrg = orgId
-    onClearOrgAgentFeedback?.()
+    onClearOrgAgentFeedback?.(agentId)
     if (typeof runOrgAgentAction === 'function') {
       setError(''); setNotice('')
       const out = await runOrgAgentAction({
@@ -2248,7 +2232,6 @@ export function OrgAgentsDirectoryPanel({
     const slug = String(pubSlug || '').trim().toLowerCase()
     const label = String(pubLabel || '').trim()
     if (!slug || !label) return
-    onClearOrgAgentFeedback?.()
     onClearEndpointFeedback?.('create')
     setPubBusy(true); setError(''); setNotice('')
     try {
@@ -2296,7 +2279,6 @@ export function OrgAgentsDirectoryPanel({
       next.add(keyId)
       return next
     })
-    onClearOrgAgentFeedback?.()
     onClearEndpointFeedback?.(`revoke:${keyId}`)
     setError(''); setNotice('')
     try {
@@ -2689,7 +2671,10 @@ export function AccessActivityPanel({
     [quarantine, resolvedQuarantineIds],
   )
   const effectiveNotice = notice || quarantineFeedback?.notice || ''
-  const effectiveError = error || quarantineFeedback?.error || ''
+  const effectiveError = [error, quarantineFeedback?.error]
+    .filter(Boolean)
+    .filter((msg, idx, arr) => arr.indexOf(msg) === idx)
+    .join(' ')
 
   async function decideQuarantine(id, decision) {
     const key = String(id)
@@ -2701,7 +2686,7 @@ export function AccessActivityPanel({
       || resolvedQuarantineIds?.has(key)
     ) return
     const targetOrg = orgId
-    onClearQuarantineFeedback?.()
+    onClearQuarantineFeedback?.(key)
     const nextBusy = new Set(busyQuarantineIdsRef.current)
     nextBusy.add(key)
     busyQuarantineIdsRef.current = nextBusy
@@ -2716,7 +2701,7 @@ export function AccessActivityPanel({
       setNotice(decision === 'approve' ? 'Quarantined write approved.' : 'Quarantined write rejected.')
       await loadActivity()
     } catch (ex) {
-      if (mountedRef.current && activeOrgRef.current === targetOrg) {
+      if (mountedRef.current && activeOrgRef.current === targetOrg && !quarantineFeedback) {
         setError(ex?.message || 'Could not resolve quarantined write.')
       }
     } finally {

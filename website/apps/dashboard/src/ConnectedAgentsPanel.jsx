@@ -177,6 +177,9 @@ export function ConnectedAgentsPanel({
   const session = sessionProp || fallbackSessionRef.current
   const sessionRef = useRef(session)
   sessionRef.current = session
+  const apiRef = useRef(api)
+  apiRef.current = api
+  const hasApi = typeof api === 'function'
 
   const [agents, setAgents] = useState(() => session.agents)
   const [loading, setLoading] = useState(() => !session.hasLoaded)
@@ -694,7 +697,7 @@ export function ConnectedAgentsPanel({
   }, [isDraftPristine])
 
   const loadAgents = useCallback(async ({ keepError = false, errorToken = null } = {}) => {
-    if (typeof api !== 'function') return
+    if (typeof apiRef.current !== 'function') return
     const s = sessionRef.current
     const seq = ++loadSeqRef.current
     const rStart = nextTick()
@@ -712,7 +715,7 @@ export function ConnectedAgentsPanel({
     s.unsupported = false
     s.emit()
     try {
-      const data = await api('/v1/me/agents', { useSession: true })
+      const data = await apiRef.current('/v1/me/agents', { useSession: true })
       if (!mountedRef.current || s.disposed || loadSeqRef.current !== seq) return
       const incoming = Array.isArray(data?.agents) ? data.agents : []
       const incomingById = new Map()
@@ -785,7 +788,7 @@ export function ConnectedAgentsPanel({
         setLoading(false)
       }
     }
-  }, [api, claimErrorToken, clearAgentUnreconciled, nextTick, reconcileOpenEditor, shouldRefreshSkipAgent])
+  }, [claimErrorToken, clearAgentUnreconciled, nextTick, reconcileOpenEditor, shouldRefreshSkipAgent])
 
   useEffect(() => {
     const s = session
@@ -803,8 +806,9 @@ export function ConnectedAgentsPanel({
   }, [session, loadAgents, reconcileOpenEditor])
 
   useEffect(() => {
+    if (!hasApi) return
     loadAgents({ keepError: Boolean(sessionRef.current.pendingError) })
-  }, [loadAgents])
+  }, [hasApi, loadAgents])
 
   const groups = useMemo(
     () => groupAgentsByOrg(agents, currentOrgId),
@@ -947,7 +951,7 @@ export function ConnectedAgentsPanel({
     s.notice = ''
     s.emit()
     try {
-      const data = await api(`/v1/me/agents/${encodeURIComponent(agent.agent_id)}`, {
+      const data = await apiRef.current(`/v1/me/agents/${encodeURIComponent(agent.agent_id)}`, {
         method: 'PATCH',
         useSession: true,
         headers: { 'Content-Type': 'application/json' },
@@ -1138,7 +1142,7 @@ export function ConnectedAgentsPanel({
     s.notice = ''
     s.emit()
     try {
-      const data = await api(`/v1/me/agents/${encodeURIComponent(agent.agent_id)}`, {
+      const data = await apiRef.current(`/v1/me/agents/${encodeURIComponent(agent.agent_id)}`, {
         method: 'PATCH',
         useSession: true,
         headers: { 'Content-Type': 'application/json' },
@@ -1214,7 +1218,7 @@ export function ConnectedAgentsPanel({
     s.notice = ''
     s.emit()
     try {
-      await api(`/v1/me/agents/${encodeURIComponent(agent.agent_id)}`, {
+      await apiRef.current(`/v1/me/agents/${encodeURIComponent(agent.agent_id)}`, {
         method: 'DELETE',
         useSession: true,
       })

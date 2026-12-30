@@ -6974,3 +6974,285 @@ test('Round 38 P2-4: Selecting Agent session recording from + Connect data sourc
     else HTMLElement.prototype.scrollIntoView = origScrollIntoView
   }
 }, 20000)
+
+test('Round 39 P2-1: OrgAgentsDirectoryPanel preserves agent B disable failure when concurrent agent A disable succeeds', async () => {
+  let orgAgents = [
+    { agent_id: 'org_ag_a', name: 'Agent Alpha', status: 'active', harness: 'codex' },
+    { agent_id: 'org_ag_b', name: 'Agent Beta', status: 'active', harness: 'claude' },
+  ]
+  let resolveDisableA = null
+  let resolveDisableB = null
+  const { fetchMock } = makeFullAppFetch({
+    permConfigHandler: async (url, init = {}) => {
+      const method = init.method || 'GET'
+      if (url.includes('/v1/permissions/config') && method === 'GET') {
+        return {
+          status: 200,
+          data: {
+            org_id: 'org-r8',
+            entitled: true,
+            enabled: true,
+            mode: 'enforce',
+            default_space_id: null,
+            spaces: [],
+            public_endpoints: [],
+          },
+        }
+      }
+      if (url.includes('/v1/permissions/agents/org_ag_a/disable') && method === 'POST') {
+        await new Promise((resolve) => { resolveDisableA = resolve })
+        orgAgents = orgAgents.map((a) => (a.agent_id === 'org_ag_a' ? { ...a, status: 'disabled' } : a))
+        return { status: 200, data: { status: 'disabled' } }
+      }
+      if (url.includes('/v1/permissions/agents/org_ag_b/disable') && method === 'POST') {
+        await new Promise((resolve) => { resolveDisableB = resolve })
+        return { status: 503, data: { detail: 'Agent Beta disable failed (503).' } }
+      }
+      if (url.includes('/v1/permissions/agents') && method === 'GET') {
+        return { status: 200, data: { agents: orgAgents.map((a) => ({ ...a })) } }
+      }
+      return null
+    },
+  })
+  vi.stubGlobal('fetch', fetchMock)
+  window.history.replaceState({}, '', '/#/access/agents')
+
+  render(<App />)
+  const rowA = (await screen.findByText('Agent Alpha', { selector: 'strong' }, { timeout: 5000 })).closest('.adv-list-row')
+  const rowB = screen.getByText('Agent Beta', { selector: 'strong' }).closest('.adv-list-row')
+  fireEvent.click(within(rowA).getByRole('button', { name: 'Disable (Kill-Switch)' }))
+  fireEvent.click(within(rowB).getByRole('button', { name: 'Disable (Kill-Switch)' }))
+  await waitFor(() => expect(typeof resolveDisableA).toBe('function'))
+  await waitFor(() => expect(typeof resolveDisableB).toBe('function'))
+
+  // Resolve B with HTTP 503 first, then A with HTTP 200
+  resolveDisableB()
+  const alertAfterB = await screen.findByRole('alert')
+  expect(alertAfterB.textContent).toMatch(/Agent Beta disable failed \(503\)/i)
+
+  resolveDisableA()
+  await waitFor(() => {
+    const rA = screen.getByText('Agent Alpha', { selector: 'strong' }).closest('.adv-list-row')
+    expect(within(rA).getByText('disabled')).toBeTruthy()
+  })
+
+  // Agent Beta stays active AND its 503 failure alert MUST remain visible (not erased by Agent Alpha's success)
+  const alertAfterA = screen.getByRole('alert')
+  expect(alertAfterA.textContent).toMatch(/Agent Beta disable failed \(503\)/i)
+  const rB = screen.getByText('Agent Beta', { selector: 'strong' }).closest('.adv-list-row')
+  expect(within(rB).getByText('active')).toBeTruthy()
+
+  // Switching tabs and returning STILL preserves Agent Beta's unresolved alert
+  fireEvent.click(screen.getByRole('tab', { name: 'Graphs & Spaces' }))
+  await screen.findByText('Spaces (0)')
+  fireEvent.click(screen.getByRole('tab', { name: 'Agents & Keys' }))
+  expect((await screen.findByRole('alert')).textContent).toMatch(/Agent Beta disable failed \(503\)/i)
+}, 20000)
+
+test('Round 39 P2-2: AccessActivityPanel preserves quarantine item B failure when concurrent item A approval succeeds', async () => {
+  let quarantineItems = [
+    { quarantine_id: 'q_r39_a', item_id: 'Point Alpha', scope_id: 'docs', principal_id: 'u-1', reason: 'shadow' },
+    { quarantine_id: 'q_r39_b', item_id: 'Point Beta', scope_id: 'docs', principal_id: 'u-1', reason: 'shadow' },
+  ]
+  let resolveApproveA = null
+  let resolveApproveB = null
+  const { fetchMock } = makeFullAppFetch({
+    permConfigHandler: async (url, init = {}) => {
+      const method = init.method || 'GET'
+      if (url.includes('/v1/permissions/config') && method === 'GET') {
+        return {
+          status: 200,
+          data: {
+            org_id: 'org-r8',
+            entitled: true,
+            enabled: true,
+            mode: 'enforce',
+            default_space_id: null,
+            spaces: [{ scope_id: 'docs', name: 'Docs', preset: 'org_open' }],
+            public_endpoints: [],
+          },
+        }
+      }
+      if (url.includes('/v1/permissions/quarantine/q_r39_a/decision') && method === 'POST') {
+        await new Promise((resolve) => { resolveApproveA = resolve })
+        quarantineItems = quarantineItems.filter((q) => q.quarantine_id !== 'q_r39_a')
+        return { status: 200, data: { ok: true } }
+      }
+      if (url.includes('/v1/permissions/quarantine/q_r39_b/decision') && method === 'POST') {
+        await new Promise((resolve) => { resolveApproveB = resolve })
+        return { status: 503, data: { detail: 'Quarantine B approval failed (503).' } }
+      }
+      if (url.includes('/v1/permissions/quarantine') && method === 'GET') {
+        return { status: 200, data: { items: quarantineItems.map((q) => ({ ...q })) } }
+      }
+      if (url.includes('/v1/permissions/audit') && method === 'GET') {
+        return { status: 200, data: { events: [] } }
+      }
+      if (url.includes('/v1/permissions/agents') && method === 'GET') {
+        return { status: 200, data: { agents: [] } }
+      }
+      return null
+    },
+  })
+  vi.stubGlobal('fetch', fetchMock)
+  window.history.replaceState({}, '', '/#/access/activity')
+
+  render(<App />)
+  const rowA = (await screen.findByText('Point Alpha', {}, { timeout: 5000 })).closest('.adv-list-row')
+  const rowB = screen.getByText('Point Beta').closest('.adv-list-row')
+  fireEvent.click(within(rowA).getByRole('button', { name: 'Approve' }))
+  fireEvent.click(within(rowB).getByRole('button', { name: 'Approve' }))
+  await waitFor(() => expect(typeof resolveApproveA).toBe('function'))
+  await waitFor(() => expect(typeof resolveApproveB).toBe('function'))
+
+  // Resolve B with HTTP 503 first, then A with HTTP 200
+  resolveApproveB()
+  expect((await screen.findByRole('alert')).textContent).toMatch(/Quarantine B approval failed \(503\)/i)
+
+  resolveApproveA()
+  await waitFor(() => expect(screen.queryByText('Point Alpha')).toBeNull())
+
+  // Point Beta remains pending AND its 503 failure alert MUST remain visible after A's success and reload
+  expect(screen.getByText('Point Beta')).toBeTruthy()
+  expect(screen.getByRole('alert').textContent).toMatch(/Quarantine B approval failed \(503\)/i)
+
+  // Switching away and returning STILL preserves Point Beta's unresolved alert
+  fireEvent.click(screen.getByRole('tab', { name: 'Graphs & Spaces' }))
+  await screen.findByText('Spaces (1)')
+  fireEvent.click(screen.getByRole('tab', { name: 'Activity' }))
+  expect((await screen.findByRole('alert')).textContent).toMatch(/Quarantine B approval failed \(503\)/i)
+}, 20000)
+
+test('Round 39 P2-3: ConnectedAgentsPanel keeps failed Pause alert when delayed Profile identity fetch resolves', async () => {
+  let resolveIdentity = null
+  let agentsGetCount = 0
+  const agentRow = {
+    agent_id: 'ag_r39_id',
+    org_id: 'org-r8',
+    org_name: 'Acme',
+    kind: 'oauth',
+    label: 'Identity Race Bot',
+    status: 'active',
+    capabilities: ['read', 'write'],
+    graph_scope: { mode: 'all' },
+    allowed_actions: ['read', 'write'],
+    allow_all_graphs: true,
+    space_enforcement_enabled: false,
+  }
+  const { fetchMock: baseFetch } = makeFullAppFetch({
+    identityHandler: async () => {
+      await new Promise((resolve) => { resolveIdentity = resolve })
+      return { status: 200, data: { email: 'owner@acme.co', methods: [{ provider: 'email' }] } }
+    },
+  })
+  const fetchMock = vi.fn(async (input, init = {}) => {
+    const url = typeof input === 'string' ? input : String(input?.url || '')
+    const method = init.method || 'GET'
+    if (url.includes('/v1/me/agents/ag_r39_id') && method === 'PATCH') {
+      return {
+        ok: false,
+        status: 503,
+        headers: new Headers({ 'content-type': 'application/json' }),
+        json: async () => ({ detail: 'Pause failed, retry' }),
+        text: async () => JSON.stringify({ detail: 'Pause failed, retry' }),
+      }
+    }
+    if (url.includes('/v1/me/agents') && method === 'GET') {
+      agentsGetCount += 1
+      return {
+        ok: true,
+        status: 200,
+        headers: new Headers({ 'content-type': 'application/json' }),
+        json: async () => ({ agents: [{ ...agentRow }] }),
+        text: async () => JSON.stringify({ agents: [{ ...agentRow }] }),
+      }
+    }
+    return baseFetch(input, init)
+  })
+  vi.stubGlobal('fetch', fetchMock)
+  window.history.replaceState({}, '', '/#/profile')
+
+  render(<App />)
+  await screen.findByText('Identity Race Bot', {}, { timeout: 5000 })
+  await waitFor(() => expect(typeof resolveIdentity).toBe('function'))
+  const getsBeforeIdentity = agentsGetCount
+
+  // Pause fails with HTTP 503 while /v1/user/identity is still pending
+  fireEvent.click(screen.getByRole('button', { name: 'Pause' }))
+  expect(await screen.findByText('Pause failed, retry')).toBeTruthy()
+
+  // Resolve delayed /v1/user/identity -> parent rerenders with new api closure,
+  // but ConnectedAgentsPanel MUST NOT reload or wipe 'Pause failed, retry'!
+  resolveIdentity()
+  await screen.findByText('Email + password')
+  await new Promise((resolve) => setTimeout(resolve, 25))
+  expect(screen.getByText('Pause failed, retry')).toBeTruthy()
+  expect(agentsGetCount).toBe(getsBeforeIdentity)
+}, 20000)
+
+test('Round 39 P2-4: Returning to Settings -> Integrations after visiting Billing & Usage does not replay old recording focus request', async () => {
+  const { fetchMock } = makeFullAppFetch()
+  vi.stubGlobal('fetch', fetchMock)
+  window.history.replaceState({}, '', '/#/settings')
+
+  const origScrollIntoView = HTMLElement.prototype.scrollIntoView
+  const scrollSpy = vi.fn()
+  HTMLElement.prototype.scrollIntoView = scrollSpy
+  try {
+    render(<App />)
+    const connectBtn = await screen.findByRole('button', { name: '+ Connect data source' }, { timeout: 5000 })
+    const sessionsPanel = await waitFor(() => {
+      const el = document.getElementById('integration-panel-sessions')
+      expect(el).toBeTruthy()
+      return el
+    }, { timeout: 5000 })
+
+    // Select Agent session recording via + Connect data source -> focuses recording switch
+    fireEvent.click(connectBtn)
+    const pickerSessions = await waitFor(() => {
+      const el = document.querySelector('[data-picker-source="agent_sessions"]')
+      expect(el).toBeTruthy()
+      return el
+    })
+    fireEvent.click(pickerSessions)
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog')).toBeNull()
+      expect(sessionsPanel.contains(document.activeElement)).toBe(true)
+    }, { timeout: 5000 })
+    const scrollCountAfterFirstSelect = scrollSpy.mock.calls.length
+    expect(scrollCountAfterFirstSelect).toBeGreaterThan(0)
+
+    // Switch to Billing & Usage, then return to Integrations via its tab
+    const billingTab = screen.getByRole('tab', { name: 'Billing & Usage' })
+    fireEvent.click(billingTab)
+    await screen.findByRole('tabpanel', { name: 'Billing and Usage' })
+
+    const integrationsTab = screen.getByRole('tab', { name: 'Integrations' })
+    integrationsTab.focus()
+    fireEvent.click(integrationsTab)
+    await screen.findByRole('tabpanel', { name: 'Integrations' })
+    await new Promise((resolve) => setTimeout(resolve, 25))
+
+    // Focus MUST stay on Integrations tab (NOT jump back into recording panel, and NO replay scroll)
+    expect(document.activeElement).toBe(integrationsTab)
+    expect(scrollSpy.mock.calls.length).toBe(scrollCountAfterFirstSelect)
+
+    // Selecting Agent session recording a second time STILL works!
+    const connectBtnAgain = screen.getByRole('button', { name: '+ Connect data source' })
+    fireEvent.click(connectBtnAgain)
+    const pickerSessionsAgain = await waitFor(() => {
+      const el = document.querySelector('[data-picker-source="agent_sessions"]')
+      expect(el).toBeTruthy()
+      return el
+    })
+    fireEvent.click(pickerSessionsAgain)
+    await waitFor(() => {
+      const nextPanel = document.getElementById('integration-panel-sessions')
+      expect(nextPanel && nextPanel.contains(document.activeElement)).toBe(true)
+      expect(scrollSpy.mock.calls.length).toBeGreaterThan(scrollCountAfterFirstSelect)
+    }, { timeout: 5000 })
+  } finally {
+    if (origScrollIntoView === undefined) delete HTMLElement.prototype.scrollIntoView
+    else HTMLElement.prototype.scrollIntoView = origScrollIntoView
+  }
+}, 20000)

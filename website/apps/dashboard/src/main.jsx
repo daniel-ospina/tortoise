@@ -748,6 +748,7 @@ function SettingsTab(props) {
   const [connectModalOpen, setConnectModalOpen] = React.useState(false)
   const [activeConfigPanel, setActiveConfigPanel] = React.useState(() => (requestedGithubSeq > 0 ? 'github' : null))
   const [sessionsConfigureSeq, setSessionsConfigureSeq] = React.useState(0)
+  const sessionsConfigureCounterRef = React.useRef(0)
   const [hostedCatalogRows, setHostedCatalogRows] = React.useState([])
   const [openHostedSource, setOpenHostedSource] = React.useState(null)
   const connectRestoreFnRef = React.useRef(null)
@@ -768,6 +769,12 @@ function SettingsTab(props) {
       githubPanelRenderedRef.current()
     }
   }, [settingsTabSection, activeConfigPanel])
+
+  React.useEffect(() => {
+    if (settingsTabSection !== 'integrations') {
+      setSessionsConfigureSeq(0)
+    }
+  }, [settingsTabSection])
 
   const hostedOrgId = hostedConnectors?.orgId || ''
   React.useEffect(() => {
@@ -842,7 +849,8 @@ function SettingsTab(props) {
     }
     if (row.id === 'agent_sessions') {
       setActiveConfigPanel('sessions')
-      setSessionsConfigureSeq((n) => n + 1)
+      sessionsConfigureCounterRef.current += 1
+      setSessionsConfigureSeq(sessionsConfigureCounterRef.current)
       return
     }
     if (row.sourceType) {
@@ -953,6 +961,9 @@ function SettingsTab(props) {
                   {...memorySourcesProps}
                   requestedOpenTile={activeConfigPanel === 'sessions' ? 'sessions' : null}
                   requestedOpenSeq={sessionsConfigureSeq}
+                  onRequestedOpenHandled={(seq) => {
+                    setSessionsConfigureSeq((cur) => (cur === seq ? 0 : cur))
+                  }}
                 />
                 {hostedConnectors && (
                   <HostedConnectorsPanel
@@ -15540,6 +15551,7 @@ function MemorySources(props) {
     loadDemandHistory = null,
     requestedOpenTile = null,
     requestedOpenSeq = 0,
+    onRequestedOpenHandled = null,
   } = props
 
   // #1894: relative-time ticker — keeps "Indexed · 2 min ago" and the job
@@ -15568,6 +15580,8 @@ function MemorySources(props) {
   const requestedTileSurface = surface
   const requestedTileReady = !loading && !!state
   const handledRequestedSeqRef = React.useRef(0)
+  const onRequestedOpenHandledRef = React.useRef(onRequestedOpenHandled)
+  onRequestedOpenHandledRef.current = onRequestedOpenHandled
   React.useEffect(() => {
     if (!requestedTileSeq || !requestedTileKey || requestedTileSurface === DEMAND_SURFACE_WIZARD) return
     if (handledRequestedSeqRef.current === requestedTileSeq) return
@@ -15586,6 +15600,7 @@ function MemorySources(props) {
     if (typeof focusTarget.focus === 'function') {
       focusTarget.focus()
     }
+    onRequestedOpenHandledRef.current?.(requestedTileSeq)
   }, [requestedTileKey, requestedTileSeq, requestedTileSurface, requestedTileReady, openTile])
   // #16013: shipped GitHub sources (issues / docs) open in a centered modal
   // dialog rather than an inline panel below the fold, while 'sessions' stays
