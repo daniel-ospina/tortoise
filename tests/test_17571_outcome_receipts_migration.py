@@ -605,9 +605,11 @@ def test_pg_bidirectional_check_constraints_and_pk_unique_parity(isolated_record
             "WHERE c.conrelid = 'public.outcome_sink_receipts'::regclass "
             "  AND c.contype IN ('p', 'u')"
         )
-        key_constraints = {contype: (conname, list(cols)) for conname, contype, cols in cur.fetchall()}
-        assert "p" in key_constraints, f"missing PRIMARY KEY on {TABLE_NAME}: {key_constraints}"
-        assert "u" in key_constraints, f"missing UNIQUE constraint on {TABLE_NAME}: {key_constraints}"
+        key_rows = cur.fetchall()
+        assert sorted(contype for _, contype, _ in key_rows) == ["p", "u"], (
+            f"unexpected key constraints on {TABLE_NAME}: {key_rows}"
+        )
+        key_constraints = {contype: (conname, list(cols)) for conname, contype, cols in key_rows}
         pk_conname, pk_cols = key_constraints["p"]
         uq_conname, uq_cols = key_constraints["u"]
         assert pk_cols == ["org_id", "graph_id", "receipt_id", "metrics_window"]
