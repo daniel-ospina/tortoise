@@ -4383,12 +4383,13 @@ def test_refused_record_submission_cannot_write_after_abandonment(client, monkey
     assert not _session_row(sid)
 
 
-@pytest.mark.parametrize("case", ["seeded", "fresh", "all_pools"])
+@pytest.mark.parametrize("case", ["seeded", "fresh", "all_pools", "cancelled", "timeout"])
 def test_rejected_abandonment_cannot_overwrite_successful_retry(client, monkeypatch, case):
     import concurrent.futures
 
     import httpx
 
+    from tortoise import hosted_errors
     from tortoise.sdk import TortoiseSDK
 
     sid = f"s-17748-rejected-abandonment-{case}"
@@ -4410,6 +4411,22 @@ def test_rejected_abandonment_cannot_overwrite_successful_retry(client, monkeypa
 
     entered, release_write, release_pools = (threading.Event() for _ in range(3))
     rejected = []
+    faults = []
+    queued = threading.Event()
+    timeouts = []
+
+    def fail_marker_once(real_query, graph, statement, *args, **kwargs):
+        params = kwargs.get("params") or {}
+        if params.get("sid") == sid and "s.capture_ok=false" in statement and not timeouts:
+            timeouts.append(sid)
+            raise TimeoutError("transient abandonment write timeout")
+        return real_query(graph, statement, *args, **kwargs)
+
+    def observe_fault(**kwargs):
+        faults.append((kwargs["surface"], _key_held(sid)))
+        return "ref"
+
+    monkeypatch.setattr(hosted_errors, "record_hosted_fault", observe_fault)
     write = ha._write_session_and_turns
     wait = ha._mcp_auth.await_under_wait_bound
 
@@ -4438,6 +4455,10 @@ def test_rejected_abandonment_cannot_overwrite_successful_retry(client, monkeypa
             assert response.json()["stage"] == "capture_write"
             assert entered.is_set() and _key_held(sid)
             release_write.set()
+            if case == "cancelled":
+                await _wait_event(queued)
+                assert _key_held(sid)
+                recovery_pool.shutdown(wait=False, cancel_futures=True)
             async with asyncio.timeout(20):
                 while _key_held(sid):
                     await asyncio.sleep(0.02)
@@ -4445,7 +4466,9 @@ def test_rejected_abandonment_cannot_overwrite_successful_retry(client, monkeypa
     with (
         concurrent.futures.ThreadPoolExecutor(max_workers=2) as extraction_pool,
         concurrent.futures.ThreadPoolExecutor(max_workers=2) as marker_pool,
-        concurrent.futures.ThreadPoolExecutor(max_workers=2) as recovery_pool,
+        concurrent.futures.ThreadPoolExecutor(
+            max_workers=1 if case == "cancelled" else 2
+        ) as recovery_pool,
     ):
         extraction_pool.submit(release_pools.wait, 60)
         marker_pool.submit(release_pools.wait, 60)
@@ -4460,20 +4483,35 @@ def test_rejected_abandonment_cannot_overwrite_successful_retry(client, monkeypa
                 m.setattr(extraction_pool, "_adjust_thread_count", lambda: reject_start("extract"))
 
                 def reject_marker():
-                    # The original record has landed. Reject only the recovery write.
-                    if case == "all_pools":
+                    # Switch pools only after the original record has landed.
+                    if case in ("all_pools", "cancelled"):
                         m.setattr(ha, "_CAPTURE_WRITE_EXECUTOR", recovery_pool)
                     reject_start("marker")
 
                 m.setattr(marker_pool, "_adjust_thread_count", reject_marker)
-                m.setattr(recovery_pool, "_adjust_thread_count", lambda: reject_start("write"))
+                if case == "all_pools":
+                    m.setattr(recovery_pool, "_adjust_thread_count", lambda: reject_start("write"))
+                elif case == "cancelled":
+                    submit = recovery_pool.submit
+
+                    def observe_submit(*args, **kwargs):
+                        future = submit(*args, **kwargs)
+                        queued.set()
+                        return future
+
+                    m.setattr(recovery_pool, "submit", observe_submit)
+                elif case == "timeout":
+                    _patch_graph_query(m, fail_marker_once)
                 asyncio.run(refuse())
 
-            if case == "all_pools":
-                assert rejected == ["extract", "marker", "write"]
+            assert rejected == ["extract", "marker"] + (["write"] if case == "all_pools" else [])
+            assert timeouts == ([sid] if case == "timeout" else [])
+            assert faults == [("capture_dispatch", True)]
+            if case in ("all_pools", "cancelled", "timeout"):
                 assert _session_row(sid)[0][1] is None
+                with ha._CAPTURE_IN_FLIGHT_LOCK:
+                    assert any(k.endswith(":" + sid) for k in ha._CAPTURE_UNPERSISTED_ABANDONS)
             else:
-                assert rejected == ["extract", "marker"]
                 assert _session_row(sid)[0][1] is False
             assert not extraction_calls
             retry = client.post("/v1/sessions", json=payload)
@@ -4492,6 +4530,8 @@ def test_rejected_abandonment_cannot_overwrite_successful_retry(client, monkeypa
     assert replay.json()["extraction_mode"] == "replayed"
     _drain_tails()
     assert len(extraction_calls) == 1
+    assert _session_row(sid)[0][1] is True
+    assert faults == [("capture_dispatch", True)]
 
 
 def test_cancelled_write_during_shutdown_retains_retry_until_last_lifespan(monkeypatch):

@@ -1875,8 +1875,9 @@ class _CaptureAttempt:
         # original request context, never whichever worker context happened to
         # complete the last status future.
         try:
-            self._request_context.run(
-                self._submit_finalizer_in_context, kind, lane)
+            # An already-settled future can invoke its callback inline.
+            # Leave the original context available for failure reporting.
+            self._request_context.copy().run(self._submit_finalizer_in_context, kind, lane)
         except Exception:
             _logger.exception(
                 "capture cleanup submit failed (session %s)",
@@ -1896,8 +1897,8 @@ class _CaptureAttempt:
             if finalized or not attempted:
                 return None
             if kind == "abandon":
-                _capture_abandoned_marker(
-                    self.proj, self.session_id, lane)
+                if not _capture_abandoned_marker(self.proj, self.session_id, lane):
+                    self._record_unpersisted_abandon(kind, lane)
             else:
                 _clear_capture_phase(self.proj, self.session_id)
             return None
@@ -1937,15 +1938,20 @@ class _CaptureAttempt:
             if getattr(_CAPTURE_WRITE_EXECUTOR, "_shutdown", False):
                 raise
             cfut = submit(_CAPTURE_WRITE_EXECUTOR)
-        if self.slot is not None:
-            self.slot.hold_until(cfut)
+        # Keep the key through the callback so cancellation cannot admit a
+        # retry before the in-process failure record is visible.
+        finalizer_hold = self.slot is not None
+        if finalizer_hold:
+            self.slot.reserve_hold()
         _capture_track_future(self.loop, cfut)
         # Complete the tail/capacity before registering the finalizer callback:
         # an immediately-finished finalizer must not unregister the attempt
         # while its slot transition is still open.
         self._complete_slot_once()
         self._release_transition_hold()
-        cfut.add_done_callback(self._on_finalizer_done)
+        cfut.add_done_callback(
+            lambda f: self._on_finalizer_done(f, kind, lane, release_slot_hold=finalizer_hold)
+        )
 
     def _handle_finalizer_submit_failure(self, kind: str, lane: str) -> None:
         with self.lock:
@@ -1955,13 +1961,7 @@ class _CaptureAttempt:
             attempted = bool(self.state.get("attempted"))
             finalized = self.finalized or bool(
                 self.state.get("finalized"))
-        if kind == "abandon" and attempted and not finalized and self.slot is not None:
-            key = self.slot._session_key
-            if key is not None:
-                with _CAPTURE_IN_FLIGHT_LOCK:
-                    _CAPTURE_UNPERSISTED_ABANDONS[key] = lane
-                    if len(_CAPTURE_UNPERSISTED_ABANDONS) > 4096:
-                        _CAPTURE_UNPERSISTED_ABANDONS.popitem(last=False)
+        self._record_unpersisted_abandon(kind, lane)
         self._log_completion_problem(attempted, finalized)
         self._complete_slot_once()
         self._release_transition_hold()
@@ -1969,6 +1969,17 @@ class _CaptureAttempt:
             self._finalizer_done = True
             self._work_done = True
         _capture_unregister_work(self.loop, self)
+
+    def _record_unpersisted_abandon(self, kind: str, lane: str) -> None:
+        if kind != "abandon" or self.slot is None or self.slot._session_key is None:
+            return
+        with self.lock:
+            if not self.state.get("attempted") or self.finalized or self.state.get("finalized"):
+                return
+            with _CAPTURE_IN_FLIGHT_LOCK:
+                _CAPTURE_UNPERSISTED_ABANDONS[self.slot._session_key] = lane
+                if len(_CAPTURE_UNPERSISTED_ABANDONS) > 4096:
+                    _CAPTURE_UNPERSISTED_ABANDONS.popitem(last=False)
 
     def _release_transition_hold(self) -> None:
         with self.lock:
@@ -1979,21 +1990,28 @@ class _CaptureAttempt:
         if slot is not None:
             slot.release_hold()
 
-    def _on_finalizer_done(self, cfut) -> None:
-        _capture_unregister_work(self.loop, cfut)
-        if not cfut.cancelled():
-            try:
-                exc = cfut.exception()
-            except Exception:
-                exc = None
-            if exc is not None:
-                _logger.error(
-                    "capture cleanup failed (session %s)",
-                    self.session_id, exc_info=exc)
-        with self.lock:
-            self._finalizer_done = True
-            self._work_done = True
-        _capture_unregister_work(self.loop, self)
+    def _on_finalizer_done(self, cfut, kind, lane, *, release_slot_hold: bool = False) -> None:
+        try:
+            _capture_unregister_work(self.loop, cfut)
+            cancelled = cfut.cancelled()
+            exc = None if cancelled else cfut.exception()
+            if cancelled or exc is not None:
+                self._record_unpersisted_abandon(kind, lane)
+                with self.lock:
+                    attempted = bool(self.state.get("attempted"))
+                    finalized = self.finalized or bool(self.state.get("finalized"))
+                self._request_context.run(self._log_completion_problem, attempted, finalized)
+                if exc is not None:
+                    _logger.error(
+                        "capture cleanup failed (session %s)", self.session_id, exc_info=exc
+                    )
+        finally:
+            if release_slot_hold and self.slot is not None:
+                self.slot.release_hold()
+            with self.lock:
+                self._finalizer_done = True
+                self._work_done = True
+            _capture_unregister_work(self.loop, self)
 
     def _complete_slot_once(self) -> None:
         with self.lock:
@@ -32426,7 +32444,7 @@ def _capture_lane() -> str:
     return "m2" if os.environ.get("TORTOISE_SESSION_EXTRACTOR") == "m2" else "v2"
 
 
-def _capture_abandoned_marker(proj, session_id: str, lane: str) -> None:
+def _capture_abandoned_marker(proj, session_id: str, lane: str) -> bool:
     """#3129 (reviewer P1): mark a capture attempt that was ABANDONED as failed.
 
     Called on cancellation or when a transport-refused capture exited
@@ -32478,7 +32496,7 @@ def _capture_abandoned_marker(proj, session_id: str, lane: str) -> None:
     already-cancelled request.
     """
     if proj is None or not session_id:
-        return
+        return False
     try:
         # ⛔ THE PHASE IS CLEARED IN THE SAME STATEMENT (#14232 review). This is
         # a TERMINAL write — it records that the attempt is over — and the read
@@ -32495,10 +32513,10 @@ def _capture_abandoned_marker(proj, session_id: str, lane: str) -> None:
             "    s.capture_extraction_phase_at=null",
             params={"sid": session_id, "extractor": lane},
             timeout=_CAPTURE_ABANDON_MARKER_TIMEOUT_MS)
-    except Exception:  # pragma: no cover - graph hiccup
-        _logger.exception(
-            "abandoned-capture marker write failed (session %s) — a later "
-            "same-session retry would legacy-replay (#3129)", session_id)
+        return True
+    except Exception:
+        _logger.exception("abandoned-capture marker write failed (session %s)", session_id)
+        return False
 
 
 def _clear_capture_phase(proj, session_id: str) -> None:
