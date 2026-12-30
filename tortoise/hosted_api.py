@@ -8581,19 +8581,8 @@ _DREAM_QUEUES: dict[str, asyncio.Queue] = {}
 # enqueue (where the request's credential is in hand), read in `_open_sdk`,
 # and popped WITH the queue so it cannot outlive the key it describes.
 _DREAM_RECORD_TENANTS: dict[str, tuple[str, str]] = {}
-# #10452 review P2: the GRAPH the enqueueing request resolved, per dream key. The
-# drain used to resolve `_org_sdk(org_id)` for an ORG-WIDE key, i.e. read the
-# org's default at DRAIN time, while the tenant beside it was captured at
-# ENQUEUE time — so a `promote_default_graph` committing in that window made the
-# pass write its nodes into the PROMOTED graph and file every record it emitted
-# under the DEMOTED one. That is the `derived != measured` split #10025 exists to
-# remove, and it contradicts the promise this file publishes for the verb ("an
-# in-flight capture — and anything already queued behind it, including the dream
-# drain it enqueues ... finishes against the graph it started on"). So the graph
-# is carried BY VALUE beside the tenant, from the same credential, and the drain
-# opens it with NO read of its own (`_org_sdk_from_name`). Set at enqueue only
-# when a tenant was carried (no tenant ⇒ nothing to split, and the pre-fix
-# fail-soft read stays), and popped WITH the queue.
+# Pin the physical graph through the last dispatch, even for credentials
+# with no record tenant. A subsequent promotion cannot redirect the drain.
 _DREAM_DRAIN_GRAPHS: dict[str, str | None] = {}
 # #329: per-org hourly budget for /v1/dream?full=true (CPU DoS bound)
 # #5492: bounded, self-reclaiming store — last-charge ordering (``_bucket_touch``)
@@ -8804,10 +8793,13 @@ async def _run_dream_on_pool(fn, sdk_factory, /, *args, **kwargs):
 
 
 def _dream_key(org_id: str, graph_namespace: str | None) -> str:
-    """C5 #2114 (sweep parity): the dream queue is PER GRAPH — a write on a
-    custom graph must drain THAT graph, never the org default. Org-wide
-    keys/session writes (graph_namespace None) keep the legacy org key."""
-    return org_id if graph_namespace is None else f"{org_id}::{graph_namespace}"
+    """The historical namespace and its explicit graph name share one key."""
+    from .sdk import _derive_graph_name
+
+    if graph_namespace is None or graph_namespace == _derive_graph_name(
+            namespace=org_id, graph_name=None):
+        return org_id
+    return f"{org_id}::{graph_namespace}"
 
 
 # #3718 (review P1): per-GRAPH dream serialization for the two POOLED pass
@@ -8916,17 +8908,16 @@ def _enqueue_dream(org_id: str, dirty_roots: list[str],
     """
     if not dirty_roots:
         return
-    key = _dream_key(org_id, graph_namespace)
-    if record_tenant is not None:
-        _DREAM_RECORD_TENANTS[key] = record_tenant
-        # #10452 review P2: carry the GRAPH too, so the drain cannot re-resolve
-        # it at drain time and land on the other side of a promotion from the
-        # tenant above. `default_graph_name` is the I/O-free answer this
-        # request's own credential already carries (`_default_graph_name`);
-        # ``None`` is the HISTORICAL open, not "unknown", so an unpromoted org
-        # keeps the exact graph it always drained.
-        _DREAM_DRAIN_GRAPHS[key] = (graph_namespace if graph_namespace is not None
-                                    else default_graph_name)
+    graph = graph_namespace if graph_namespace is not None else default_graph_name
+    key = _dream_key(org_id, graph)
+    # Bind once for the lifetime of this physical queue, including overflow
+    # batches. Promotion opens another queue without retargeting pending roots.
+    if key not in _DREAM_QUEUES:
+        from .sdk import _derive_graph_name
+
+        if record_tenant is not None:
+            _DREAM_RECORD_TENANTS[key] = record_tenant
+        _DREAM_DRAIN_GRAPHS[key] = _derive_graph_name(namespace=org_id, graph_name=graph)
     q = _DREAM_QUEUES.setdefault(key, asyncio.Queue())
     _DREAM_LAST_WRITE[key] = asyncio.get_running_loop().time()
     for root in dirty_roots:
@@ -10178,13 +10169,13 @@ async def _dream_worker(org_id: str, key: str | None = None) -> None:
             # fail closed to, and its roots are already drained — an offload
             # failure there would DROP them (until a later sweep) while logging
             # a capacity signal as a graph failure.
-            if gns is not None:
-                sdk = _make_sdk(graph_name=gns)
-            elif key in _DREAM_DRAIN_GRAPHS:
+            if key in _DREAM_DRAIN_GRAPHS:
                 # #10452 review P2: the ORG-WIDE graph this enqueue resolved,
                 # opened BY VALUE — no read here, so the pass cannot land on the
                 # other side of a promotion from the tenant it binds below.
                 sdk = _org_sdk_from_name(org_id, _DREAM_DRAIN_GRAPHS[key])
+            elif gns is not None:
+                sdk = _make_sdk(graph_name=gns)
             else:
                 # Nothing was carried (the tenant was unnameable), so there is
                 # no pair to keep together — keep the pre-fix fail-soft read.
@@ -25360,7 +25351,7 @@ async def dream(
     # The graph key is needed for the per-graph dream lock on EVERY branch.
     _dk = _dream_key(org["org_id"],
                      (org.get("graph_namespace")
-                      if org.get("graph_id") else None))
+                      if org.get("graph_id") else _default_graph_name(org)))
 
     # Drain whatever is queued plus any in-memory dirty roots. LOOP-SIDE on
     # purpose: `_DREAM_QUEUES` holds `asyncio.Queue`s, which are not
@@ -35502,7 +35493,7 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
             #      across the per-test loops — the `_CAPTURE_IN_FLIGHT` rationale).
             _dk = _dream_key(org["org_id"],
                              (org.get("graph_namespace")
-                              if org.get("graph_id") else None))
+                              if org.get("graph_id") else _default_graph_name(org)))
 
             def _capture_ep_pass() -> None:
                 with _dream_scope(sdk, _dk):

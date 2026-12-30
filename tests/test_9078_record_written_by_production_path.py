@@ -7451,7 +7451,7 @@ def test_the_dream_drain_opens_the_graph_the_enqueue_resolved(monkeypatch):
     # The graph the enqueueing request's own credential resolved, i.e. what
     # `_data_sdk` opened for the write that enqueued these roots.
     promoted = "org_org-a_g_promoted"
-    default_key = hosted_api._dream_key("org-a", None)
+    default_key = hosted_api._dream_key("org-a", promoted)
     bare_key = hosted_api._dream_key("org-a", None)
 
     async def _drive() -> None:
@@ -7483,25 +7483,19 @@ def test_the_dream_drain_opens_the_graph_the_enqueue_resolved(monkeypatch):
                 "the dispatch re-resolved the graph instead of using the one the "
                 f"drain opened: {dispatched!r}")
 
-            # …and with NO tenant carried there is no pair to keep together, so
-            # the pre-fix fail-soft read is unchanged (the pass's records are
-            # refused `no_tenant` either way — nothing can be misfiled).
+            # Even without a record tenant the historical graph must
+            # stay pinned, while record writes still fail closed.
             opened.clear()
             bound.clear()
             dispatched.clear()
-            # The key is deliberately the SAME one (the org-wide key carries no
-            # graph component), so the first arm's carried answers have to go —
-            # dropping them is what a re-created queue does via the worker's own
-            # eviction.
-            hosted_api._DREAM_DRAIN_GRAPHS.pop(bare_key, None)
-            hosted_api._DREAM_RECORD_TENANTS.pop(bare_key, None)
+            assert bare_key != default_key
             hosted_api._enqueue_dream("org-a", ["root-2"], record_tenant=None)
             task = hosted_api._DREAM_TASKS.pop(bare_key, None)
             if task is not None:
                 task.cancel()
-            assert bare_key not in hosted_api._DREAM_DRAIN_GRAPHS
+            assert hosted_api._DREAM_DRAIN_GRAPHS[bare_key] == "org_org-a"
             await hosted_api._dream_worker("org-a", bare_key)
-            assert opened == [("drain_time_read", None)], opened
+            assert opened == [("carried", "org_org-a")], opened
             assert bound == [], bound
         finally:
             for k in (default_key, bare_key):

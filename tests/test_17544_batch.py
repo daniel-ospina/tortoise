@@ -757,3 +757,31 @@ def test_one_document_can_hold_both_addresses_on_replay(sdk):
     assert sdk.write_knowledge_batch(bundle)["created"]["connections"] == 1
     assert sdk.write_knowledge_batch(bundle)["deduped"]["connections"] == 1
     assert _count(sdk, "MATCH (:Source)-[r:wasDerivedFrom]->(:Object) RETURN count(r)") == 1
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_typed_gamma_with_distinct_neighbor(sdk, reverse):
+    for label in ("Subject", "Object"):
+        _rows(sdk, f"CREATE (:{label} {{id:'Gamma', name:'Gamma', status:'live'}})")
+    src, dst = ("m", "g") if reverse else ("g", "m")
+    bundle = {"entities": [{"ref": "g", "type": "object", "name": "Gamma"},
+                           {"ref": "m", "type": "object", "name": "Maple"}],
+              "connections": [{"from": src, "to": dst, "operator": "IMPL"}]}
+    assert sdk.write_knowledge_batch(bundle)["created"]["connections"] == 1
+    assert sdk.write_knowledge_batch(bundle)["deduped"]["connections"] == 1
+    assert _rows(sdk, "MATCH (a)-[:IMPL]->(b) RETURN labels(a), a.name, labels(b), b.name") == [
+        [["Object"], "Maple" if reverse else "Gamma", ["Object"], "Gamma" if reverse else "Maple"]]
+
+
+def test_url_only_stub_is_distinct_from_document_with_matching_id(sdk):
+    url = "https://example.org/brief"
+    sdk.write_knowledge_batch({"entities": [{"type": "document", "name": "Brief",
+        "documentKind": "report", "key": url, "url": "https://example.org/other"}]})
+    _rows(sdk, "CREATE (:Source {url:$url})", {"url": url})
+    before = _count(sdk, "MATCH (n) RETURN count(n)")
+    with pytest.raises(BundleValidationError, match="ambiguous"):
+        sdk.write_knowledge_batch({
+            "entities": [{"ref": "o", "type": "object", "name": "Oak"}],
+            "connections": [{"from": "o", "to": url, "relation": "wasDerivedFrom"}]})
+    assert _count(sdk, "MATCH (n) RETURN count(n)") == before
+    assert not _rows(sdk, "MATCH ()-[r:wasDerivedFrom]->() RETURN r")

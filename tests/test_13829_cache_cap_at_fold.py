@@ -2034,15 +2034,20 @@ def test_slice1_over_cap_doors_commit_to_record_and_skip_falkordb(
         assert sdk._get_point(mit_id) == {}
         assert cache_fold_denial() is None
 
-        # Re-mitigating the same record-only operator updates `mit_id` in place
-        # instead of minting a duplicate mitigation Point.
+        # #15638: the same reason updates in place even when only the
+        # record is available. A distinct reason gets its own modifier.
         remit_res = mcp_server.tortoise_adjust_relationship(
-            op_id, reason="Updated sample limitation", charge="decrease",
+            op_id, reason="Limited sample size", charge="decrease",
             magnitude="strong", credibility="high")
         assert "error" not in remit_res, remit_res
         assert remit_res["id"] == mit_id
         assert remit_res["mitigation_magnitude"] == "strong"
         assert "posterior_alpha" not in remit_res
+        assert cache_fold_denial() is None
+        other = mcp_server.tortoise_adjust_relationship(
+            op_id, reason="Updated sample limitation", charge="decrease",
+            magnitude="strong", credibility="high")
+        assert "error" not in other and other["id"] != mit_id
         assert cache_fold_denial() is None
 
         ann_res = mcp_server.tortoise_adjust_relationship(

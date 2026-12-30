@@ -723,3 +723,42 @@ def test_health_keeps_actual_retirement_count_after_epoch_race(db_path, monkeypa
     finally:
         peer.close()
     assert asyncio.run(ha.dream_health(org))["region_attempts"][root] == 4
+
+
+def test_default_promotion_keeps_pending_drains_with_original_tenants(monkeypatch):
+    drains = []
+
+    class Worker:
+        def __init__(self, graph_name):
+            self.name = graph_name
+
+        def _bind_record_tenant(self, org, graph):
+            self.tenant = (org, graph)
+
+        def _mark_dirty(self, roots):
+            self.roots = list(roots)
+
+        def _dream(self, **kwargs):
+            drains.append((self.name, self.tenant, self.roots))
+            return {"converged": True}
+
+        def close(self):
+            pass
+
+    async def noop(*args, **kwargs):
+        pass
+
+    monkeypatch.setattr(ha, "_make_sdk", Worker)
+    monkeypatch.setattr(ha, "_dispatch_webhooks", noop)
+    monkeypatch.setattr(ha, "_precompute_why_blocks", lambda *args: None)
+    monkeypatch.setattr(ha, "_DREAM_DEBOUNCE_S", 0.1)
+
+    async def promote():
+        for graph in ("old", "new"):
+            ha._enqueue_dream("t1", [f"{graph}-root"], default_graph_name=f"org_t1_{graph}",
+                              record_tenant=("t1", graph))
+            await asyncio.sleep(0.01)
+        await asyncio.gather(*list(ha._DREAM_TASKS.values()))
+
+    asyncio.run(promote())
+    assert sorted(drains) == [(f"org_t1_{g}", ("t1", g), [f"{g}-root"]) for g in ("new", "old")]

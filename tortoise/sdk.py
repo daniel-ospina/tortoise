@@ -23420,20 +23420,24 @@ class TortoiseSDK:
             "properties": props,
         }]
 
-    def _has_edge_in_record(self, src_id: str, tgt_id: str, edge_type: str) -> bool:
+    def _has_edge_in_record(self, src_id: str, tgt_id: str, edge_type: str, *,
+                            endpoint_labels: tuple[str, str] | None = None) -> bool:
         """Return True if ``(src_id)-[:edge_type]->(tgt_id)`` exists in the truth store (#16385)."""
         _want_rel = "access" if edge_type == "uses" else edge_type
         pg_scope = self._pg_record_scope()
         if pg_scope is not None:
             org_id, graph_id = pg_scope
             with self._scoped_pg_record(org_id) as (_conn, cur):
-                cur.execute(
+                sql = (
                     "SELECT 1 FROM public.relation "
                     "WHERE org_id = %s AND graph_id = %s "
-                    "AND rel_type = %s AND src_key = %s "
-                    "AND tgt_key = %s LIMIT 1",
-                    (org_id, graph_id, _want_rel, src_id, tgt_id),
+                    "AND rel_type = %s AND src_key = %s AND tgt_key = %s"
                 )
+                params = (org_id, graph_id, _want_rel, src_id, tgt_id)
+                if endpoint_labels:
+                    sql += " AND src_label = %s AND tgt_label = %s"
+                    params += endpoint_labels
+                cur.execute(sql + " LIMIT 1", params)
                 return bool(cur.fetchone())
         if (not getattr(self, "_event_log_path", None)
                 or not self._has_unprojected_jsonl_writes()):
@@ -23449,6 +23453,8 @@ class TortoiseSDK:
                      else alias_targets.get(tgt_id, ()))
         for ed in snap.get("edges") or ():
             ed_rel = "access" if ed.get("rel") == "uses" else ed.get("rel")
+            if endpoint_labels and (ed.get("src_label"), ed.get("tgt_label")) != endpoint_labels:
+                continue
             if ed_rel != _want_rel:
                 continue
             if (
@@ -25120,9 +25126,9 @@ class TortoiseSDK:
 
     def _probe_direct_edge_endpoints(
         self, proj, source_id: str, target_id: str, *,
-        endpoint_kinds: dict[str, str | None] | None = None,
-        by_label: bool = False,
-    ) -> tuple[dict[str, tuple[str, bool, str | None, bool]], dict[str, set[str]]]:
+        endpoint_kinds: dict[tuple[str, str | None], str | None] | None = None,
+        endpoint_labels: tuple[str | None, str | None] = (None, None),
+    ) -> tuple[dict[tuple[str, str | None], tuple[str, bool, str | None, bool]], dict[str, set[str]]]:
         """Read-only endpoint + claimClass lookup across ``EPISTEMIC_LABELS`` (#16385).
 
         When *endpoint_kinds* is supplied, adds the node kind property as a 6th
@@ -25130,19 +25136,23 @@ class TortoiseSDK:
         """
         from tortoise.kind_pair_binding import kind_coalesce_cypher
 
-        found: dict[str, tuple[str, bool, str | None, bool]] = {}
+        found: dict[tuple[str, str | None], tuple[str, bool, str | None, bool]] = {}
         endpoint_classes: dict[str, set[str]] = {}
         _kind_expr = kind_coalesce_cypher("p")
         for _label in EPISTEMIC_LABELS:
+            requested = {pid: label for pid, label in zip((source_id, target_id), endpoint_labels, strict=True)
+                         if label is None or label == _label}
+            if not requested:
+                continue
             rows = proj.g.ro_query(
                 f"MATCH (p:{_label}) WHERE p.id IN $ids "
                 "RETURN p.id, coalesce(p.is_operator, false), p.status, "
                 "coalesce(p.outdated, false), "
                 f"coalesce(p.claimClass, 'asserted'), {_kind_expr}",
-                params={"ids": [source_id, target_id]},
+                params={"ids": list(requested)},
             ).result_set
             for r in rows:
-                key = _label if by_label else r[0]
+                key = (r[0], requested[r[0]])
                 found.setdefault(key, (_label, bool(r[1]), r[2], bool(r[3])))
                 if endpoint_kinds is not None:
                     raw_k = r[5] if len(r) > 5 else None
@@ -25167,7 +25177,8 @@ class TortoiseSDK:
         ).result_set
         if pre and pre[0][0] > 0:
             return True
-        return self._has_edge_in_record(source_id, target_id, rel_type)
+        return self._has_edge_in_record(source_id, target_id, rel_type,
+                                        endpoint_labels=(label_src, label_tgt))
 
     def _probe_owned_by_cycle(self, proj, sources: list[dict], targets: list[dict]) -> bool:
         """Read-only cycle probe for ``ownedBy`` edges (#16385)."""
@@ -47427,18 +47438,23 @@ class TortoiseSDK:
                     endpoints.setdefault(value, ("connections", i))
         origins = endpoints | source_addresses | document_addresses | point_addresses
         owners = {}
+        stored_owners = {}
         source_urls = {}
         probes = keys | origins.keys()
         if probes:
             query = " UNION ALL ".join(
                 f"MATCH (n:{label}) WHERE n.{prop} IN $keys "
                 f"RETURN n.{prop} AS address, '{label}' AS carrier, "
-                f"coalesce(n.id, n.eventId, n.url) AS node_id, '{prop}' AS field"
+                f"coalesce(n.id, n.eventId, n.url) AS node_id, '{prop}' AS field, ID(n) AS db_id"
                 for label, prop in (*proj._RESOLVE_BRANCHES, ("Document", "id")))
-            for address, carrier, node_id, field in proj.g.query(
+            for address, carrier, node_id, field, db_id in proj.g.query(
                     query, params={"keys": sorted(probes)}).result_set:
                 token = ("id", node_id or address, carrier)
-                owners.setdefault(address, set()).add(token)
+                # Public keys resolve aliases, but only the database can
+                # distinguish a URL-only stub from a different node keyed by that URL.
+                physical = ("db", db_id)
+                stored_owners[token] = physical
+                owners.setdefault(address, set()).add(physical)
                 landings.external[address] = token
                 if field == "url":
                     source_urls[normalize_source_url(address)] = token
@@ -47448,9 +47464,10 @@ class TortoiseSDK:
         for address in source_addresses:
             canonical = normalize_source_url(address)
             token = source_urls.setdefault(canonical, ("source", canonical))
-            owners.setdefault(address, set()).add(token)
+            owners.setdefault(address, set()).add(stored_owners.get(token, token))
         for pid in point_addresses:
-            owners.setdefault(pid, set()).add(("id", pid, "Point"))
+            token = ("id", pid, "Point")
+            owners.setdefault(pid, set()).add(stored_owners.get(token, token))
         landings.events = read_nodes(proj, [key for key, token in landings.external.items()
                                             if token[2] == "Event"])
         nodes = {}
@@ -47534,7 +47551,7 @@ class TortoiseSDK:
                     nodes[identity] = stored or NodeInfo(node_id, (label,), props)
                 node = nodes[identity]
                 for address in aliases:
-                    owners.setdefault(address, set()).add(identity)
+                    owners.setdefault(address, set()).add(stored_owners.get(identity, identity))
                 if ref:
                     landings.local[ref] = node
                     landings.identities[ref] = identity
@@ -55491,28 +55508,27 @@ class TortoiseSDK:
         # edge shape, so the same four labels apply). The probe is id-anchored:
         # sweep the labels once each (index-preserving) and remember WHICH
         # label resolved each id so the MERGE below can anchor on it.
-        _de_kinds: dict[str, str | None] = {}
+        _de_kinds = {}
+        labels = endpoint_labels or (None, None)
+        src_key, tgt_key = (source_id, labels[0]), (target_id, labels[1])
         found, endpoint_classes = self._probe_direct_edge_endpoints(
-            proj, source_id, target_id, endpoint_kinds=_de_kinds, by_label=shared_id)
-        # A shared id does not identify either side. Keep the two typed
-        # probes separate through lifecycle, kind and journal checks.
-        src_key, tgt_key = endpoint_labels if shared_id else (source_id, target_id)
-        _missing_de = [pid for pid in (source_id, target_id) if pid not in found]
-        if _missing_de and not shared_id:
-            # #16385: endpoints created while the derived cache was over cap
-            # live in the truth store (Postgres / journal) rather than FalkorDB.
+            proj, source_id, target_id, endpoint_kinds=_de_kinds, endpoint_labels=labels)
+        # Preserve the same typed lookup when the derived cache is behind.
+        for key in (src_key, tgt_key):
+            if key in found:
+                continue
             from tortoise.kind_pair_binding import extract_kind_from_props
 
-            for _rid, (_rlabel, _rprops) in self._lookup_nodes_in_record(
-                    _missing_de, labels=tuple(EPISTEMIC_LABELS)).items():
-                found.setdefault(
-                    _rid,
-                    (_rlabel, bool(_rprops.get("is_operator", False)),
-                     _rprops.get("status"), bool(_rprops.get("outdated", False))),
-                )
-                _de_kinds.setdefault(_rid, extract_kind_from_props(_rprops))
+            pid, expected = key
+            record = self._lookup_nodes_in_record(
+                [pid], labels=(expected,) if expected else tuple(EPISTEMIC_LABELS)).get(pid)
+            if record:
+                _rlabel, _rprops = record
+                found[key] = (_rlabel, bool(_rprops.get("is_operator", False)),
+                              _rprops.get("status"), bool(_rprops.get("outdated", False)))
+                _de_kinds[key] = extract_kind_from_props(_rprops)
                 if _rlabel == "Point":
-                    endpoint_classes.setdefault(_rid, set()).add(
+                    endpoint_classes.setdefault(pid, set()).add(
                         _rprops.get("claimClass") or "asserted")
         for pid, key in ((source_id, src_key), (target_id, tgt_key)):
             if key not in found:
