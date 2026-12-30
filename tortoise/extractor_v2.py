@@ -458,7 +458,16 @@ DOCUMENT_EXTRACTION_POLICY = (
     "and matching pack kinds in PACK KINDS (for commercial client/customer "
     "accounts including any owned or managed account, buyer segments, "
     "programmes, tranches, investments, mandates, allocation targets, or "
-    "technical incidents). NEVER emit `Object`, `Subject`, `Event`, or "
+    "technical incidents). For product/company pages, emit ONE canonical "
+    "`product-strategy:product` for the company's marketable offering (never "
+    "pricing tiers/plans, add-on bundles, deployment variants, release versions, "
+    "or legal defined-term aliases), emit stated positioning promises as "
+    "`product-strategy:valueProposition` (Hero VP plus supporting Sub-VPs via "
+    "`hasPart`) and customer jobs as `product-strategy:jobToBeDone` when those "
+    "kinds appear in PACK KINDS rather than burying them solely as `statement` "
+    "points, and wire product ownership as `product-strategy:product "
+    "-[:ownedBy]-> core:organization` (never `core:organization -[:produces]-> "
+    "product-strategy:product`). NEVER emit `Object`, `Subject`, `Event`, or "
     "`other` when a declared kind fits (demoted untyped accounts lose their "
     "relations). NEVER mint entity nodes for pronouns, standalone dates or "
     "time expressions, evaluative stances, or bare unlabelled percentages/"
@@ -543,6 +552,18 @@ def _document_extraction_policy(*, core_only: bool = False) -> str:
             "programmes, tranches, investments, mandates, allocation targets, or "
             "technical incidents)",
             "and emit `\"unclassified\"` for domain-specific kinds outside core",
+        ).replace(
+            " For product/company pages, emit ONE canonical "
+            "`product-strategy:product` for the company's marketable offering (never "
+            "pricing tiers/plans, add-on bundles, deployment variants, release versions, "
+            "or legal defined-term aliases), emit stated positioning promises as "
+            "`product-strategy:valueProposition` (Hero VP plus supporting Sub-VPs via "
+            "`hasPart`) and customer jobs as `product-strategy:jobToBeDone` when those "
+            "kinds appear in PACK KINDS rather than burying them solely as `statement` "
+            "points, and wire product ownership as `product-strategy:product "
+            "-[:ownedBy]-> core:organization` (never `core:organization -[:produces]-> "
+            "product-strategy:product`).",
+            "",
         )
     )
     ownership_suffix = (
@@ -696,7 +717,7 @@ def _pack_relations_text(master: dict | None = None) -> str:
     """
     try:
         from tortoise import domain_loader
-        from tortoise.pack_registry import CANONICAL_DOCUMENT_KINDS, SEMANTICS_VALUES
+        from tortoise.pack_registry import CANONICAL_DOCUMENT_KINDS
 
         reg = domain_loader._get_registry()
         if reg is None:
@@ -737,7 +758,7 @@ def _pack_relations_text(master: dict | None = None) -> str:
         tk = str(row.get("toKind") or row.get("to_kind") or "").strip()
         if not (pred and fk and tk):
             continue
-        if pred in SEMANTICS_VALUES:
+        if pred == "related":
             continue
         if fk.casefold() in doc_kinds_norm or tk.casefold() in doc_kinds_norm:
             continue
@@ -1060,6 +1081,7 @@ def _build_master_from_brief(brief: dict,
     # props-less kind must render byte-identically. The other six shipped packs
     # declare nothing; since #9663 `portfolio:allocationTarget` does.
     pack_values: dict[str, list] = {}
+    pack_near_misses: dict[str, list[str]] = {}
     # #4894: the brief's RESERVED, non-kind sections are skipped by the SAME
     # set ``value_extractor`` uses to keep them out of the objectKind
     # vocabulary — the brief's own module owns the reservation, so a new
@@ -1079,6 +1101,10 @@ def _build_master_from_brief(brief: dict,
                 and isinstance(entry.get("values"), list)
                 and entry["values"]):
             pack_values[k] = list(entry["values"])
+        if (isinstance(entry, dict)
+                and isinstance(entry.get("nearMisses"), list)
+                and any(str(n).strip() for n in entry["nearMisses"])):
+            pack_near_misses[k] = [str(n) for n in entry["nearMisses"] if str(n).strip()]
     # #14936: the pack-declared DOCUMENT kinds leave the chooser. Popped after the
     # loop (not skipped inside it) so a document kind still reaches
     # ``pack_values`` above if it declares value fields — the declaration stays
@@ -1122,6 +1148,7 @@ def _build_master_from_brief(brief: dict,
         # kind's ``[values: …]`` segment and this section is non-empty for any
         # master that includes the portfolio pack.
         "pack_values": pack_values,
+        "pack_near_misses": pack_near_misses,
         "chains": {name: {"path": list(c["path"]), "note": c["note"]}
                    for name, c in CHAINS.items()},
         "memory_granularity": dict(brief.get("memory_granularity", {})),
@@ -1991,16 +2018,21 @@ def _render_master_compact(master: dict, story: str | None,
         "from this list. Do NOT mint kinds.",
     ]
     _values = _values_suffixes(master)
+    _near_misses = master.get("pack_near_misses") or {}
 
     def _group(title: str, d: dict, shuffle: bool = False,
-               suffixes: dict[str, str] | None = None) -> str:
+               suffixes: dict[str, str] | None = None,
+               force_gloss: Mapping[str, Any] | None = None) -> str:
         keys = list(d)
         if shuffle and rng is not None:
             rng.shuffle(keys)
         out = [f"\n{title}"]
         for k in keys:
             v = d[k]
-            base = f"- {k}" if not _needs_gloss(k, v) else f"- {k} — {v}"
+            keep_gloss = _needs_gloss(k, v) or (
+                bool(v.strip()) and bool((force_gloss or {}).get(k))
+            )
+            base = f"- {k}" if not keep_gloss else f"- {k} — {v}"
             out.append(base + ((suffixes or {}).get(k, "")))
         return "\n".join(out)
 
@@ -2012,7 +2044,7 @@ def _render_master_compact(master: dict, story: str | None,
                                   master.get("pack_refs"),
                                   _installed_pack_ns(master))
     lines.append(_group("PACK KINDS", selected, shuffle=True,
-                        suffixes=_values))
+                        suffixes=_values, force_gloss=_near_misses))
     alt_block = _render_altitude_block(
         master,
         allowed_kinds=(

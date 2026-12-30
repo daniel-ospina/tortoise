@@ -1901,3 +1901,154 @@ def test_website_seed_errors_use_business_map_copy():
         message = _SAFE_ERROR_MESSAGES[error_code]
         assert "Business Map" in message
         assert "Business Spine" not in message
+
+
+def test_html_extraction_preserves_headings_bullets_and_meta_description():
+    html = b"""<!doctype html>
+<html><head>
+<title>Acme Tools</title>
+<meta name="description" content="Acme Tools keeps operations teams aligned with live beliefs.">
+</head><body>
+<nav><a href="/mission">Mission</a><a href="/how-it-works">How it works</a></nav>
+<h1>Ship faster without guesswork</h1>
+<p>Acme Tools maps product promises to customer proof.</p>
+<h2>Evidence-backed decisions</h2>
+<ul><li>Tracks every source quote</li><li>Updates confidence automatically</li></ul>
+</body></html>"""
+    parsed = seed.extract_readable_text(
+        html, content_type="text/html", base_url="https://example.com/"
+    )
+    assert parsed.meta_description == "Acme Tools keeps operations teams aligned with live beliefs."
+    assert "# Ship faster without guesswork" in parsed.structured_text
+    assert "## Evidence-backed decisions" in parsed.structured_text
+    assert "- Tracks every source quote" in parsed.structured_text
+    assert "# " not in parsed.text
+    assert seed._link_score("https://example.com/mission") > 0
+    assert seed._link_score("https://example.com/how-it-works") > 0
+    assert seed._link_score("https://example.com/product") > seed._link_score(
+        "https://example.com/pricing"
+    )
+
+
+def test_propose_value_proposition_prefers_hero_or_meta_description():
+    text = (
+        "Long paragraph in the footer area that helps teams do routine tasks faster.\n"
+        "Acme Tools\n"
+        "Map every product promise to live customer evidence."
+    )
+    structured = (
+        "# Acme Tools\n"
+        "Map every product promise to live customer evidence.\n"
+        "## Details\n"
+        "Long paragraph in the footer area that helps teams do routine tasks faster."
+    )
+    proposal = seed._propose_value_proposition(
+        text, "Acme Tools", structured_text=structured
+    )
+    assert proposal is not None
+    assert proposal["quote"] == "Map every product promise to live customer evidence."
+
+    meta_only = seed._propose_value_proposition(
+        "Welcome\nShort line",
+        "Acme Tools",
+        meta_description="Acme Tools helps teams keep strategy aligned with evidence.",
+    )
+    assert meta_only is not None
+    assert meta_only["quote"] == "Acme Tools helps teams keep strategy aligned with evidence."
+
+
+def test_website_seed_preserves_extractor_value_propositions_as_draft_proposals(
+    monkeypatch, tmp_path
+):
+    monkeypatch.setenv("TORTOISE_SESSION_LLM_MOCK", "1")
+    monkeypatch.setattr(sdk_mod, "_V2SessionMock", _model_with([
+        {"name": "Acme Tools", "kind": "product-strategy:product",
+         "lifecycle": "created", "note": "A workspace product"},
+        {"name": "Unify operations truth across teams",
+         "kind": "product-strategy:valueProposition",
+         "lifecycle": "created", "note": "Hero value proposition"},
+        {"name": "Eliminate stale handoffs automatically",
+         "kind": "product-strategy:valueProposition",
+         "lifecycle": "created", "note": "Supporting benefit pillar"},
+    ]))
+    vp_html = b"""<!doctype html>
+<html><head><title>Acme Tools</title></head>
+<body>
+<h1>Unify operations truth across teams</h1>
+<p>Acme Tools helps operations teams ship reliably.</p>
+<h2>Eliminate stale handoffs automatically</h2>
+<p>Keep every team aligned with live evidence.</p>
+</body></html>"""
+    routes = {
+        ("example.com", "/"): (200, {"content-type": "text/html"}, vp_html),
+    }
+    sdk = TortoiseSDK(
+        db_path=str(tmp_path / "vps.db"),
+        event_log_path=str(tmp_path / "vps.jsonl"),
+    )
+    try:
+        result = seed.seed_website_spine(
+            sdk=sdk,
+            url="https://example.com/",
+            max_pages=1,
+            resolver=_resolver_for(),
+            transport=_transport(routes),
+            org_name="Acme",
+        )
+        vp = result["proposals"]["value_proposition"]
+        subs = result["proposals"].get("sub_propositions") or []
+        assert vp is not None
+        assert vp["status"] == "draft"
+        assert {vp["text"], *(s["text"] for s in subs)} == {
+            "Unify operations truth across teams",
+            "Eliminate stale handoffs automatically",
+        }
+        for item in (vp, *subs):
+            assert item["status"] == "draft"
+
+        g = sdk._get_proj().g
+        vp_rows = g.ro_query(
+            "MATCH (n:Object {objectKind: 'product-strategy:valueProposition'}) "
+            "RETURN n.name, n.status, n.proposedBy"
+        ).result_set
+        assert len(vp_rows) == 2
+        assert all(row[1] == "draft" and row[2] == "website_seed" for row in vp_rows)
+        realises_rows = g.ro_query(
+            "MATCH (p:Object {objectKind: 'product-strategy:product'})-[:realises]->"
+            "(v:Object {objectKind: 'product-strategy:valueProposition'}) RETURN v.id"
+        ).result_set
+        assert [row[0] for row in realises_rows] == [vp["id"]]
+
+        # Re-seeding reuses the existing draft proposal rather than duplicating.
+        again = seed.seed_website_spine(
+            sdk=sdk,
+            url="https://example.com/",
+            max_pages=1,
+            resolver=_resolver_for(),
+            transport=_transport(routes),
+        )
+        assert again["proposals"]["value_proposition"]["id"] == vp["id"]
+    finally:
+        sdk.close()
+
+
+def test_extractor_v2_surfaces_semantic_pack_relations_and_near_miss_gloss():
+    import tortoise.extractor_v2 as v2
+
+    rendered_rels = v2._pack_relations_text(
+        {"_installed_namespaces": frozenset({"product-strategy"})}
+    )
+    assert "ownedBy(product-strategy:product->Subject)" in rendered_rels
+    assert "realises(product-strategy:product->product-strategy:valueProposition)" in rendered_rels
+    assert "addresses(product-strategy:valueProposition->product-strategy:customerSegment)" in rendered_rels
+    assert "related(" not in rendered_rels
+
+    master = v2.build_master_list()
+    assert "product-strategy:product" in master["pack_near_misses"]
+    compact = v2._render_master_compact(master, "Our product solves customer pain points")
+    assert "product-strategy:product — " in compact
+
+    doc_prompt = v2.render_s2_prompt(master, extract_mode="document")
+    assert "product-strategy:valueProposition" in doc_prompt
+    core_doc_prompt = v2.render_s2_prompt(master, core_only=True, extract_mode="document")
+    assert "product-strategy:valueProposition" not in core_doc_prompt
