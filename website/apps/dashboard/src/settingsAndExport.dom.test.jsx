@@ -9092,6 +9092,7 @@ test('Round 48 P1-1: deleting a Space and revoking a Public Endpoint require exp
             default_space_id: null,
             spaces: [
               { scope_id: 'docs', name: 'Public Docs', preset: 'org_open', is_public_queryable: true },
+              { scope_id: 'guide', name: 'User Guide', preset: 'org_open', is_public_queryable: true },
             ],
             public_endpoints: [
               {
@@ -9099,7 +9100,7 @@ test('Round 48 P1-1: deleting a Space and revoking a Public Endpoint require exp
                 public_slug: 'docs-api',
                 label: 'Docs API',
                 graph_id: 'default',
-                allowed_scope_ids: ['docs'],
+                allowed_scope_ids: ['guide'],
                 query_url: 'https://api.example.com/public/docs-api',
                 revoked_at: null,
               },
@@ -10381,3 +10382,479 @@ test('Round 50 P2-6: Selected only filtering transfers keyboard focus when unche
     expect(document.activeElement).toBe(selectedOnlyCb)
   })
 })
+
+test('Round 51 P2-1: quarantine badge reconciles to 1 when intervening config refresh precedes server commit and post-commit config fails 503', async () => {
+  window.history.replaceState({}, '', '/#/access/activity')
+  let resolveApproveA = null
+  let failConfigRefresh = false
+  let serverItems = [
+    { quarantine_id: 'q_r51_a', item_id: 'Point R51-A', scope_id: 'sp-eng', reason: 'quarantine_write' },
+    { quarantine_id: 'q_r51_b', item_id: 'Point R51-B', scope_id: 'sp-eng', reason: 'quarantine_write' },
+  ]
+  const { fetchMock } = makeFullAppFetch({
+    permConfigHandler: async (url, init = {}) => {
+      const method = init.method || 'GET'
+      if (url.includes('/v1/permissions/config') && method === 'GET') {
+        if (failConfigRefresh) return { status: 503, data: { detail: 'config reload failed' } }
+        return {
+          status: 200,
+          data: {
+            org_id: 'org-r8',
+            entitled: true,
+            enabled: true,
+            mode: 'enforce',
+            spaces: [{ scope_id: 'sp-eng', name: 'Engineering', preset: 'team_scoped' }],
+            public_endpoints: [],
+            pending_quarantine_count: serverItems.length,
+          },
+        }
+      }
+      if (url.includes('/v1/permissions/quarantine/q_r51_a/decision') && method === 'POST') {
+        // Delay server-side commit until resolveApproveA() runs!
+        await new Promise((resolve) => { resolveApproveA = resolve })
+        serverItems = serverItems.filter((item) => item.quarantine_id !== 'q_r51_a')
+        return { status: 200, data: { ok: true } }
+      }
+      if (url.includes('/v1/permissions/quarantine') && method === 'GET') {
+        return { status: 200, data: { items: serverItems.map((q) => ({ ...q })) } }
+      }
+      if (url.includes('/v1/permissions/audit')) return { status: 200, data: { events: [] } }
+      if (url.includes('/v1/permissions/agents')) return { status: 200, data: { agents: [] } }
+      return null
+    },
+  })
+  vi.stubGlobal('fetch', fetchMock)
+
+  render(<App />)
+  await screen.findByText('Point R51-A', {}, { timeout: 15000 })
+  await waitFor(() => {
+    expect(screen.getByRole('tab', { name: /^Activity/i }).querySelector('.access-quarantine-badge')?.textContent).toBe('2')
+  }, { timeout: 10000 })
+
+  // Approve A while delaying server-side commit
+  fireEvent.click(within(screen.getByText('Point R51-A').closest('.adv-list-row')).getByRole('button', { name: 'Approve' }))
+  await waitFor(() => expect(typeof resolveApproveA).toBe('function'))
+
+  // Switch graphs -> config refresh returns count 2 (A has NOT committed yet)
+  fireEvent.click(screen.getByRole('tab', { name: 'Graphs & Spaces' }))
+  const graphSel = await screen.findByLabelText('Spaces graph filter', {}, { timeout: 10000 })
+  const secondGraphOpt = Array.from(graphSel.options).find((o) => o.value !== graphSel.value)
+  fireEvent.change(graphSel, { target: { value: secondGraphOpt.value } })
+  await new Promise((r) => setTimeout(r, 40))
+
+  // Commit A and fail post-commit /config with 503 -> badge MUST reconcile to 1!
+  failConfigRefresh = true
+  resolveApproveA()
+  await waitFor(() => {
+    expect(screen.getByRole('tab', { name: /^Activity/i }).querySelector('.access-quarantine-badge')?.textContent).toBe('1')
+  }, { timeout: 10000 })
+}, 30000)
+
+test('Round 51 P2-2: explicitly revoked endpoint from config snapshot never reappears on a later stale active snapshot', async () => {
+  const endpointBase = {
+    key_id: 'pk_r51_ext_rev',
+    public_slug: 'ext-rev-docs',
+    label: 'Externally Revoked API',
+    graph_id: 'default',
+    allowed_scope_ids: ['docs'],
+    query_url: 'https://api.example.com/public/ext-rev-docs',
+  }
+  let configReadNum = 0
+  const { fetchMock } = makeFullAppFetch({
+    permConfigHandler: async (url, init = {}) => {
+      const method = init.method || 'GET'
+      if (url.includes('/v1/permissions/config') && method === 'GET') {
+        configReadNum += 1
+        // 1st read: active; 2nd read: explicitly revoked; 3rd+ read: stale active
+        const ep = configReadNum === 2
+          ? { ...endpointBase, revoked_at: '2026-12-30T21:10:00Z' }
+          : { ...endpointBase, revoked_at: null }
+        return {
+          status: 200,
+          data: {
+            org_id: 'org-r8',
+            entitled: true,
+            enabled: true,
+            mode: 'enforce',
+            spaces: [{ scope_id: 'docs', name: 'Public Docs', preset: 'org_open', is_public_queryable: true }],
+            public_endpoints: [ep],
+          },
+        }
+      }
+      if (url.includes('/v1/permissions/agents') && method === 'GET') return { status: 200, data: { agents: [] } }
+      return null
+    },
+  })
+  vi.stubGlobal('fetch', fetchMock)
+  window.history.replaceState({}, '', '/#/access/agents')
+
+  render(<App />)
+  await screen.findByText('Externally Revoked API', { selector: 'strong' }, { timeout: 15000 })
+
+  // Switch graphs twice: 2nd config read reports revoked_at, 3rd config read returns stale active
+  fireEvent.click(screen.getByRole('tab', { name: 'Graphs & Spaces' }))
+  const graphSel = await screen.findByLabelText('Spaces graph filter', {}, { timeout: 10000 })
+  const firstGraph = graphSel.value
+  const secondGraph = Array.from(graphSel.options).find((o) => o.value !== firstGraph).value
+  fireEvent.change(graphSel, { target: { value: secondGraph } })
+  await waitFor(() => expect(configReadNum).toBeGreaterThanOrEqual(2), { timeout: 10000 })
+
+  fireEvent.change(graphSel, { target: { value: firstGraph } })
+  await waitFor(() => expect(configReadNum).toBeGreaterThanOrEqual(3), { timeout: 10000 })
+
+  fireEvent.click(screen.getByRole('tab', { name: 'Agents & Keys' }))
+  await screen.findByText('No active public read endpoints.', {}, { timeout: 10000 })
+  expect(screen.queryByText('Externally Revoked API', { selector: 'strong' })).toBeNull()
+}, 30000)
+
+test('Round 51 P2-3: deleting the sole Space backing a public endpoint prevents stale config refresh from restoring Space or endpoint', async () => {
+  let deleted = false
+  let postDeleteConfigReads = 0
+  const staleConfig = {
+    org_id: 'org-r8',
+    entitled: true,
+    enabled: true,
+    mode: 'enforce',
+    default_space_id: 'docs',
+    spaces: [
+      { scope_id: 'docs', name: 'Public Docs', preset: 'org_open', is_public_queryable: true, item_count: 2 },
+    ],
+    public_endpoints: [
+      {
+        key_id: 'pk_r51_sole_space',
+        public_slug: 'docs-only',
+        label: 'Endpoint A',
+        graph_id: 'default',
+        allowed_scope_ids: ['docs'],
+        query_url: 'https://api.example.com/public/docs-only',
+        revoked_at: null,
+      },
+    ],
+  }
+  const { fetchMock } = makeFullAppFetch({
+    permConfigHandler: async (url, init = {}) => {
+      const method = init.method || 'GET'
+      if (url.includes('/v1/permissions/config') && method === 'GET') {
+        if (deleted) postDeleteConfigReads += 1
+        // Always return the stale pre-deletion configuration even after DELETE succeeds
+        return {
+          status: 200,
+          data: {
+            ...staleConfig,
+            spaces: staleConfig.spaces.map((s) => ({ ...s })),
+            public_endpoints: staleConfig.public_endpoints.map((e) => ({ ...e, allowed_scope_ids: [...e.allowed_scope_ids] })),
+          },
+        }
+      }
+      if (url.includes('/v1/permissions/spaces/docs') && method === 'DELETE') {
+        deleted = true
+        return { status: 200, data: { deleted: true } }
+      }
+      if (url.includes('/v1/permissions/agents') && method === 'GET') return { status: 200, data: { agents: [] } }
+      return null
+    },
+  })
+  vi.stubGlobal('fetch', fetchMock)
+  window.history.replaceState({}, '', '/#/access/graphs')
+
+  render(<App />)
+  const spaceRow = (await screen.findByText('Public Docs', { selector: 'strong' }, { timeout: 15000 })).closest('.adv-list-row')
+  fireEvent.click(within(spaceRow).getByRole('button', { name: 'Delete' }))
+  fireEvent.click(await within(spaceRow).findByRole('button', { name: 'Confirm delete' }))
+
+  await waitFor(() => expect(postDeleteConfigReads).toBeGreaterThanOrEqual(1), { timeout: 10000 })
+  expect(screen.getByText('Spaces (0)')).toBeTruthy()
+
+  // Navigate to Agents & Keys: Endpoint A MUST NOT reappear and deleted Space MUST NOT be selectable
+  fireEvent.click(screen.getByRole('tab', { name: 'Agents & Keys' }))
+  await screen.findByText('No active public read endpoints.', {}, { timeout: 10000 })
+  expect(screen.queryByText('Endpoint A', { selector: 'strong' })).toBeNull()
+  expect(screen.queryByLabelText('Public Docs')).toBeNull()
+}, 30000)
+
+test('Round 51 P2-4: permanently revoked organization agent never reverts to active on a stale directory refresh', async () => {
+  let revoked = false
+  let postRevokeAgentReads = 0
+  const { fetchMock } = makeFullAppFetch({
+    permConfigHandler: async (url, init = {}) => {
+      const method = init.method || 'GET'
+      if (url.includes('/v1/permissions/config') && method === 'GET') {
+        return {
+          status: 200,
+          data: {
+            org_id: 'org-r8',
+            entitled: true,
+            enabled: true,
+            mode: 'enforce',
+            spaces: [],
+            public_endpoints: [],
+          },
+        }
+      }
+      if (url.includes('/v1/permissions/agents/org_ag_r51/revoke') && method === 'POST') {
+        revoked = true
+        return { status: 200, data: { status: 'revoked' } }
+      }
+      if (url.includes('/v1/permissions/agents') && method === 'GET') {
+        if (revoked) postRevokeAgentReads += 1
+        // Stale directory response still reports the agent as active
+        return {
+          status: 200,
+          data: {
+            agents: [{ agent_id: 'org_ag_r51', name: 'Stale Revoke Bot', status: 'active', harness: 'codex' }],
+          },
+        }
+      }
+      return null
+    },
+  })
+  vi.stubGlobal('fetch', fetchMock)
+  window.history.replaceState({}, '', '/#/access/agents')
+
+  render(<App />)
+  const row = (await screen.findByText('Stale Revoke Bot', { selector: 'strong' }, { timeout: 15000 })).closest('.adv-list-row')
+  fireEvent.click(within(row).getByRole('button', { name: 'Revoke' }))
+
+  await waitFor(() => expect(postRevokeAgentReads).toBeGreaterThanOrEqual(1), { timeout: 10000 })
+  await new Promise((r) => setTimeout(r, 40))
+  const updatedRow = screen.getByText('Stale Revoke Bot', { selector: 'strong' }).closest('.adv-list-row')
+  expect(within(updatedRow).getByText('revoked')).toBeTruthy()
+  expect(within(updatedRow).queryByRole('button', { name: 'Disable (Kill-Switch)' })).toBeNull()
+  expect(within(updatedRow).queryByRole('button', { name: 'Revoke' })).toBeNull()
+}, 30000)
+
+test('Round 51 P2-5: endpoint revoked on first config refresh clears both its key and creation notice while Agents & Keys stays mounted', async () => {
+  let createdEndpoint = null
+  let postCreateConfigReads = 0
+  const { fetchMock } = makeFullAppFetch({
+    permConfigHandler: async (url, init = {}) => {
+      const method = init.method || 'GET'
+      if (url.includes('/v1/permissions/config') && method === 'GET') {
+        const eps = createdEndpoint
+          ? (() => {
+            postCreateConfigReads += 1
+            return [{ ...createdEndpoint, revoked_at: '2026-12-30T21:15:00Z' }]
+          })()
+          : []
+        return {
+          status: 200,
+          data: {
+            org_id: 'org-r8',
+            entitled: true,
+            enabled: true,
+            mode: 'enforce',
+            default_space_id: 'docs',
+            spaces: [{ scope_id: 'docs', name: 'Public Docs', preset: 'org_open', is_public_queryable: true }],
+            public_endpoints: eps,
+          },
+        }
+      }
+      if (url.includes('/v1/permissions/public-endpoints') && method === 'POST') {
+        const body = JSON.parse(init.body || '{}')
+        createdEndpoint = {
+          key_id: 'pk_r51_notice',
+          public_slug: body.public_slug,
+          label: body.label,
+          graph_id: body.graph_id || 'default',
+          allowed_scope_ids: body.allowed_scope_ids,
+          query_url: `https://api.example.com/public/${body.public_slug}`,
+          revoked_at: null,
+        }
+        return { status: 200, data: { ...createdEndpoint, api_key: 'demo-key-444' } }
+      }
+      if (url.includes('/v1/permissions/agents') && method === 'GET') return { status: 200, data: { agents: [] } }
+      return null
+    },
+  })
+  vi.stubGlobal('fetch', fetchMock)
+  window.history.replaceState({}, '', '/#/access/agents')
+
+  render(<App />)
+  fireEvent.click(await screen.findByLabelText('Public Docs', {}, { timeout: 15000 }))
+  fireEvent.change(screen.getByPlaceholderText('product'), { target: { value: 'docs-r51' } })
+  fireEvent.change(screen.getByPlaceholderText('Public Docs API'), { target: { value: 'Docs R51 API' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Create endpoint' }))
+
+  await waitFor(() => expect(postCreateConfigReads).toBeGreaterThanOrEqual(1), { timeout: 10000 })
+  await waitFor(() => {
+    expect(screen.queryByText('demo-key-444')).toBeNull()
+    expect(screen.getByText('No active public read endpoints.')).toBeTruthy()
+    expect(screen.queryByText(/Public endpoint "docs-r51" created/i)).toBeNull()
+  }, { timeout: 10000 })
+}, 30000)
+
+test('Round 51 P2-6: keyboard focus transfers cleanly after Quarantine Approve, Group Delete, Org Agent Disable/Revoke, and saving endpoint key', async () => {
+  let quarantineItems = [
+    { quarantine_id: 'q_r51f_a', item_id: 'Write Alpha', scope_id: 'docs', reason: 'quarantine_write' },
+    { quarantine_id: 'q_r51f_b', item_id: 'Write Beta', scope_id: 'docs', reason: 'quarantine_write' },
+  ]
+  let groupsList = [
+    { group_id: 'grp_r51_a', name: 'Alpha', member_count: 1 },
+    { group_id: 'grp_r51_b', name: 'Beta', member_count: 1 },
+  ]
+  let orgAgentsList = [
+    { agent_id: 'ag_r51_1', name: 'Agent One', status: 'active', harness: 'codex' },
+    { agent_id: 'ag_r51_2', name: 'Agent Two', status: 'active', harness: 'claude' },
+  ]
+  let publicEndpoints = []
+  const { fetchMock } = makeFullAppFetch({
+    permConfigHandler: async (url, init = {}) => {
+      const method = init.method || 'GET'
+      if (url.includes('/v1/permissions/config') && method === 'GET') {
+        return {
+          status: 200,
+          data: {
+            org_id: 'org-r8',
+            entitled: true,
+            enabled: true,
+            mode: 'enforce',
+            default_space_id: 'docs',
+            spaces: [{ scope_id: 'docs', name: 'Public Docs', preset: 'org_open', is_public_queryable: true }],
+            public_endpoints: publicEndpoints.map((e) => ({ ...e })),
+            pending_quarantine_count: quarantineItems.length,
+          },
+        }
+      }
+      if (url.includes('/v1/permissions/quarantine/q_r51f_a/decision') && method === 'POST') {
+        quarantineItems = quarantineItems.filter((q) => q.quarantine_id !== 'q_r51f_a')
+        return { status: 200, data: { ok: true } }
+      }
+      if (url.includes('/v1/permissions/quarantine') && method === 'GET') {
+        return { status: 200, data: { items: quarantineItems.map((q) => ({ ...q })) } }
+      }
+      if (url.includes('/v1/permissions/audit') && method === 'GET') return { status: 200, data: { events: [] } }
+      if (url.includes('/v1/permissions/groups/grp_r51_a') && method === 'DELETE') {
+        groupsList = groupsList.filter((g) => g.group_id !== 'grp_r51_a')
+        return { status: 200, data: { deleted: true } }
+      }
+      if (url.includes('/v1/permissions/groups') && method === 'GET') {
+        return { status: 200, data: { groups: groupsList.map((g) => ({ ...g })) } }
+      }
+      if (url.includes('/v1/permissions/space-grants') && method === 'GET') return { status: 200, data: { grants: [] } }
+      if (url.includes('/v1/permissions/agents/ag_r51_1/disable') && method === 'POST') {
+        orgAgentsList = orgAgentsList.map((a) => (a.agent_id === 'ag_r51_1' ? { ...a, status: 'disabled' } : a))
+        return { status: 200, data: { status: 'disabled' } }
+      }
+      if (url.includes('/v1/permissions/agents/ag_r51_1/revoke') && method === 'POST') {
+        orgAgentsList = orgAgentsList.map((a) => (a.agent_id === 'ag_r51_1' ? { ...a, status: 'revoked' } : a))
+        return { status: 200, data: { status: 'revoked' } }
+      }
+      if (url.includes('/v1/permissions/agents') && method === 'GET') {
+        return { status: 200, data: { agents: orgAgentsList.map((a) => ({ ...a })) } }
+      }
+      if (url.includes('/v1/permissions/public-endpoints') && method === 'POST') {
+        const body = JSON.parse(init.body || '{}')
+        const created = {
+          key_id: 'pk_r51_saved',
+          public_slug: body.public_slug,
+          label: body.label,
+          graph_id: body.graph_id || 'default',
+          allowed_scope_ids: body.allowed_scope_ids,
+          query_url: `https://api.example.com/public/${body.public_slug}`,
+          revoked_at: null,
+        }
+        publicEndpoints = [created]
+        return { status: 200, data: { ...created, api_key: 'demo-key-555' } }
+      }
+      return null
+    },
+  })
+  vi.stubGlobal('fetch', fetchMock)
+  window.history.replaceState({}, '', '/#/access/activity')
+
+  render(<App />)
+
+  // 1. Quarantine Approve moves focus to remaining item Beta's Approve button
+  const qRowA = (await screen.findByText('Write Alpha', { selector: 'strong' }, { timeout: 15000 })).closest('.adv-list-row')
+  const approveA = within(qRowA).getByRole('button', { name: 'Approve' })
+  approveA.focus()
+  fireEvent.click(approveA)
+  await waitFor(() => {
+    expect(screen.queryByText('Write Alpha', { selector: 'strong' })).toBeNull()
+    const qRowB = screen.getByText('Write Beta', { selector: 'strong' }).closest('.adv-list-row')
+    expect(document.activeElement).toBe(within(qRowB).getByRole('button', { name: 'Approve' }))
+  }, { timeout: 10000 })
+
+  // 2. Group Delete moves focus to remaining group Beta's Delete button
+  fireEvent.click(screen.getByRole('tab', { name: 'People & Groups' }))
+  const gRowA = (await screen.findByText('Alpha', { selector: 'strong' }, { timeout: 10000 })).closest('.adv-list-row')
+  const delAlpha = within(gRowA).getByRole('button', { name: 'Delete' })
+  delAlpha.focus()
+  fireEvent.click(delAlpha)
+  await waitFor(() => {
+    expect(screen.queryByText('Alpha', { selector: 'strong' })).toBeNull()
+    const gRowB = screen.getByText('Beta', { selector: 'strong' }).closest('.adv-list-row')
+    const delBeta = within(gRowB).getByRole('button', { name: 'Delete' })
+    expect(delBeta.disabled).toBe(false)
+    expect(document.activeElement).toBe(delBeta)
+  }, { timeout: 10000 })
+
+  // 3. Org Agent Disable moves focus to same row's Revoke; Revoke moves focus to Agent Two's Disable
+  fireEvent.click(screen.getByRole('tab', { name: 'Agents & Keys' }))
+  const agRow1 = (await screen.findByText('Agent One', { selector: 'strong' }, { timeout: 10000 })).closest('.adv-list-row')
+  const disable1 = within(agRow1).getByRole('button', { name: 'Disable (Kill-Switch)' })
+  disable1.focus()
+  fireEvent.click(disable1)
+  await waitFor(() => {
+    const r1 = screen.getByText('Agent One', { selector: 'strong' }).closest('.adv-list-row')
+    expect(within(r1).queryByRole('button', { name: 'Disable (Kill-Switch)' })).toBeNull()
+    const rev1 = within(r1).getByRole('button', { name: 'Revoke' })
+    expect(rev1.disabled).toBe(false)
+    expect(document.activeElement).toBe(rev1)
+  }, { timeout: 10000 })
+
+  const rev1 = within(screen.getByText('Agent One', { selector: 'strong' }).closest('.adv-list-row')).getByRole('button', { name: 'Revoke' })
+  rev1.focus()
+  fireEvent.click(rev1)
+  await waitFor(() => {
+    const r1 = screen.getByText('Agent One', { selector: 'strong' }).closest('.adv-list-row')
+    expect(within(r1).queryByRole('button', { name: 'Revoke' })).toBeNull()
+    const r2 = screen.getByText('Agent Two', { selector: 'strong' }).closest('.adv-list-row')
+    expect(document.activeElement).toBe(within(r2).getByRole('button', { name: 'Disable (Kill-Switch)' }))
+  }, { timeout: 10000 })
+
+  // 4. "I’ve saved the key" transfers focus to Public Read Endpoints heading (not document.body)
+  fireEvent.click(screen.getByLabelText('Public Docs'))
+  fireEvent.change(screen.getByPlaceholderText('product'), { target: { value: 'saved-key-ep' } })
+  fireEvent.change(screen.getByPlaceholderText('Public Docs API'), { target: { value: 'Saved Key API' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Create endpoint' }))
+  const savedBtn = await screen.findByRole('button', { name: /I’ve saved the key/i }, { timeout: 10000 })
+  savedBtn.focus()
+  fireEvent.click(savedBtn)
+  await waitFor(() => {
+    expect(screen.queryByRole('button', { name: /I’ve saved the key/i })).toBeNull()
+    expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'Public Read Endpoints' }))
+  }, { timeout: 10000 })
+}, 60000)
+
+test('Round 51 P2-7: dismissed GitHub configuration from #settings-github-heading does not reopen on ordinary Settings navigation', async () => {
+  window.history.replaceState({}, '', '/#settings-github-heading')
+  const { fetchMock } = makeFullAppFetch()
+  vi.stubGlobal('fetch', fetchMock)
+
+  render(<App />)
+  await waitFor(() => {
+    expect(document.getElementById('settings-github-heading')).toBeTruthy()
+  }, { timeout: 15000 })
+  const doneBtn = screen.getByRole('button', { name: 'Done' })
+  fireEvent.click(doneBtn)
+
+  await waitFor(() => {
+    expect(screen.queryByRole('button', { name: 'Done' })).toBeNull()
+    expect(document.getElementById('settings-github-heading')).toBeNull()
+  })
+
+  // Visit Graphs & Access, then return to Settings -> GitHub configuration MUST stay closed
+  fireEvent.click(screen.getByRole('button', { name: 'Graphs & Access' }))
+  await screen.findByRole('tab', { name: 'Graphs & Spaces' }, { timeout: 10000 })
+
+  fireEvent.click(screen.getByRole('button', { name: 'Settings' }))
+  await screen.findByRole('heading', { name: 'Integrations' }, { timeout: 10000 })
+  expect(screen.queryByRole('button', { name: 'Done' })).toBeNull()
+  expect(document.getElementById('settings-github-heading')).toBeNull()
+
+  // A subsequent explicit #settings-github-heading deep link still reopens it cleanly
+  window.location.hash = '#settings-github-heading'
+  fireEvent(window, new HashChangeEvent('hashchange'))
+  expect(await screen.findByRole('button', { name: 'Done' }, { timeout: 10000 })).toBeTruthy()
+}, 30000)

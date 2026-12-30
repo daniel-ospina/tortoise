@@ -543,7 +543,11 @@ export function usePermissionsData({ permRequest, orgId, graphId, enabled }) {
   const pendingQuarantineStartClockRef = useRef(new Map())
   const alreadyAbsentPendingRef = useRef(new Set())
   const configSnapshotClockByOrgRef = useRef({})
+  const ambiguousQuarantineReconcileByOrgRef = useRef({})
   const revokedEndpointsByOrgRef = useRef({})
+  const deletedSpacesByOrgRef = useRef({})
+  const configRef = useRef(config)
+  configRef.current = config
 
   useEffect(() => {
     mountedRef.current = true
@@ -600,6 +604,8 @@ export function usePermissionsData({ permRequest, orgId, graphId, enabled }) {
                   configSnapshotClockByOrgRef.current[orgId] || 0,
                   loadStartClock,
                 )
+              } else {
+                delete ambiguousQuarantineReconcileByOrgRef.current[orgId]
               }
               const preserveIds = (
                 !hasPendingBeforeLoad
@@ -615,13 +621,49 @@ export function usePermissionsData({ permRequest, orgId, graphId, enabled }) {
               }
             }
             setQuarantineCountByOrg((prev) => (prev[orgId] === nextCount ? prev : { ...prev, [orgId]: nextCount }))
-            const confirmedRevoked = revokedEndpointsByOrgRef.current[orgId]
+            const deletedSpaces = deletedSpacesByOrgRef.current[orgId]
+            const rawServerSpaces = Array.isArray(data?.spaces) ? data.spaces : []
+            const reconciledServerSpaces = deletedSpaces && deletedSpaces.size > 0
+              ? rawServerSpaces.filter((s) => !s?.scope_id || !deletedSpaces.has(s.scope_id))
+              : rawServerSpaces
             const rawServerEps = Array.isArray(data?.public_endpoints) ? data.public_endpoints : []
-            const reconciledServerEps = confirmedRevoked && confirmedRevoked.size > 0
-              ? rawServerEps.filter((ep) => !ep?.key_id || !confirmedRevoked.has(ep.key_id))
-              : rawServerEps
+            for (const ep of rawServerEps) {
+              if (ep?.revoked_at && ep?.key_id) {
+                if (!revokedEndpointsByOrgRef.current[orgId]) {
+                  revokedEndpointsByOrgRef.current[orgId] = new Set()
+                }
+                revokedEndpointsByOrgRef.current[orgId].add(ep.key_id)
+              }
+            }
+            const confirmedRevoked = revokedEndpointsByOrgRef.current[orgId]
+            const reconciledServerEps = []
+            const revokedServerEps = []
+            for (const ep of rawServerEps) {
+              if (!ep) continue
+              if (ep.revoked_at || (ep.key_id && confirmedRevoked?.has(ep.key_id))) {
+                revokedServerEps.push(ep)
+                continue
+              }
+              if (deletedSpaces && deletedSpaces.size > 0) {
+                const orig = Array.isArray(ep.allowed_scope_ids) ? ep.allowed_scope_ids : []
+                const rem = orig.filter((id) => !deletedSpaces.has(id))
+                if (orig.length > 0 && rem.length === 0) {
+                  if (ep.key_id) {
+                    if (!revokedEndpointsByOrgRef.current[orgId]) {
+                      revokedEndpointsByOrgRef.current[orgId] = new Set()
+                    }
+                    revokedEndpointsByOrgRef.current[orgId].add(ep.key_id)
+                  }
+                  revokedServerEps.push(ep)
+                  continue
+                }
+                reconciledServerEps.push(rem.length === orig.length ? ep : { ...ep, allowed_scope_ids: rem })
+              } else {
+                reconciledServerEps.push(ep)
+              }
+            }
+            const latestConfirmedRevoked = revokedEndpointsByOrgRef.current[orgId]
             const activeServerEps = reconciledServerEps.filter((ep) => !ep.revoked_at)
-            const revokedServerEps = rawServerEps.filter((ep) => Boolean(ep.revoked_at) || (ep?.key_id && confirmedRevoked?.has(ep.key_id)))
             setServerEndpointsByOrg((prev) => ({
               ...prev,
               [orgId]: {
@@ -629,7 +671,7 @@ export function usePermissionsData({ permRequest, orgId, graphId, enabled }) {
                 slugs: new Set(activeServerEps.map((ep) => ep.public_slug).filter(Boolean)),
                 revokedKeyIds: new Set([
                   ...revokedServerEps.map((ep) => ep.key_id).filter(Boolean),
-                  ...(confirmedRevoked ? Array.from(confirmedRevoked) : []),
+                  ...(latestConfirmedRevoked ? Array.from(latestConfirmedRevoked) : []),
                 ]),
                 revokedSlugs: new Set(revokedServerEps.map((ep) => ep.public_slug).filter(Boolean)),
                 seq: (prev[orgId]?.seq || 0) + 1,
@@ -638,8 +680,21 @@ export function usePermissionsData({ permRequest, orgId, graphId, enabled }) {
             let nextData = (data && synced && synced.clock > loadStartClock)
               ? { ...data, pending_quarantine_count: synced.count }
               : data
-            if (nextData && Array.isArray(nextData.public_endpoints) && confirmedRevoked && confirmedRevoked.size > 0) {
-              nextData = { ...nextData, public_endpoints: reconciledServerEps }
+            if (nextData) {
+              const spacesChanged = Array.isArray(nextData.spaces) && deletedSpaces && deletedSpaces.size > 0
+              const defaultDeleted = Boolean(nextData.default_space_id && deletedSpaces?.has(nextData.default_space_id))
+              const endpointsChanged = Array.isArray(nextData.public_endpoints) && (
+                (latestConfirmedRevoked && latestConfirmedRevoked.size > 0)
+                || (deletedSpaces && deletedSpaces.size > 0)
+              )
+              if (spacesChanged || defaultDeleted || endpointsChanged) {
+                nextData = {
+                  ...nextData,
+                  ...(spacesChanged ? { spaces: reconciledServerSpaces } : {}),
+                  ...(defaultDeleted ? { default_space_id: null } : {}),
+                  ...(endpointsChanged ? { public_endpoints: reconciledServerEps } : {}),
+                }
+              }
             }
             setConfig(nextData)
           }
@@ -652,6 +707,7 @@ export function usePermissionsData({ permRequest, orgId, graphId, enabled }) {
             setUnsupported(true)
             setConfig(null)
             delete quarantineSyncByOrgRef.current[orgId]
+            delete ambiguousQuarantineReconcileByOrgRef.current[orgId]
             setQuarantineCountByOrg((prev) => {
               if (!Object.prototype.hasOwnProperty.call(prev, orgId)) return prev
               const { [orgId]: _removed, ...rest } = prev
@@ -659,6 +715,49 @@ export function usePermissionsData({ permRequest, orgId, graphId, enabled }) {
             })
           } else {
             setError(err?.message || 'Could not load permissions configuration.')
+            if (ambiguousQuarantineReconcileByOrgRef.current[orgId] && typeof reqRef.current === 'function') {
+              const fallbackClock = ++quarantineSyncClockRef.current
+              reqRef.current(
+                PERM_ROOT + 'quarantine' + qs({ org_id: orgId, status: 'pending' }),
+                { signal: ctrl.signal },
+              )
+                .then((qData) => {
+                  if (ctrl.signal.aborted || !mountedRef.current || activeOrgRef.current !== orgId) return
+                  const synced = quarantineSyncByOrgRef.current[orgId]
+                  if (synced && synced.clock > fallbackClock) return
+                  delete ambiguousQuarantineReconcileByOrgRef.current[orgId]
+                  const rawItems = Array.isArray(qData?.items) ? qData.items : []
+                  const pendingItems = rawItems.filter((item) => {
+                    const itemKey = String(item.quarantine_id ?? item.id)
+                    return !resolvedQuarantineRef.current.has(`${orgId}:${itemKey}`)
+                  })
+                  const pendingIds = new Set(pendingItems.map((item) => String(item.quarantine_id ?? item.id)))
+                  const nextCount = pendingItems.length
+                  const prefix = `${orgId}:`
+                  for (const pendingKey of pendingQuarantineRef.current) {
+                    if (!pendingKey.startsWith(prefix)) continue
+                    const qId = pendingKey.slice(prefix.length)
+                    if (!pendingIds.has(qId)) {
+                      alreadyAbsentPendingRef.current.add(pendingKey)
+                    }
+                  }
+                  delete configSnapshotClockByOrgRef.current[orgId]
+                  quarantineSyncByOrgRef.current[orgId] = {
+                    count: nextCount,
+                    clock: fallbackClock,
+                    itemIds: pendingIds,
+                  }
+                  setQuarantineCountByOrg((prev) => (prev[orgId] === nextCount ? prev : { ...prev, [orgId]: nextCount }))
+                  setConfig((prev) => {
+                    if (!prev || (prev.org_id && prev.org_id !== orgId)) return prev
+                    if (prev.pending_quarantine_count === nextCount) return prev
+                    return { ...prev, pending_quarantine_count: nextCount }
+                  })
+                })
+                .catch(() => {
+                  // Keep existing config error and leave reconciliation armed for next refresh.
+                })
+            }
           }
           setLoading(false)
         }
@@ -736,6 +835,38 @@ export function usePermissionsData({ permRequest, orgId, graphId, enabled }) {
         ...(payload !== undefined ? { body: JSON.stringify(payload) } : {}),
       })
       if (qKey) resolvedQuarantineRef.current.add(qKey)
+      if (method === 'DELETE' && path.startsWith('spaces/')) {
+        const rawSpaceId = path.slice('spaces/'.length).split('?')[0]
+        let deletedScopeId = rawSpaceId
+        try { deletedScopeId = decodeURIComponent(rawSpaceId) } catch { /* keep raw */ }
+        if (deletedScopeId) {
+          if (!deletedSpacesByOrgRef.current[targetOrg]) {
+            deletedSpacesByOrgRef.current[targetOrg] = new Set()
+          }
+          deletedSpacesByOrgRef.current[targetOrg].add(deletedScopeId)
+          const deletedSet = deletedSpacesByOrgRef.current[targetOrg]
+          const curCfg = configRef.current
+          if (curCfg && (!curCfg.org_id || curCfg.org_id === targetOrg) && Array.isArray(curCfg.public_endpoints)) {
+            for (const ep of curCfg.public_endpoints) {
+              if (!ep?.key_id || ep.revoked_at) continue
+              const orig = Array.isArray(ep.allowed_scope_ids) ? ep.allowed_scope_ids : []
+              if (orig.length > 0 && orig.every((id) => deletedSet.has(id))) {
+                if (!revokedEndpointsByOrgRef.current[targetOrg]) {
+                  revokedEndpointsByOrgRef.current[targetOrg] = new Set()
+                }
+                revokedEndpointsByOrgRef.current[targetOrg].add(ep.key_id)
+              }
+            }
+          }
+        }
+      } else if (method === 'POST' && path === 'spaces') {
+        const createdScopeId = String(res?.scope_id || body?.scope_id || '').trim()
+        const deletedSet = deletedSpacesByOrgRef.current[targetOrg]
+        if (createdScopeId && deletedSet) {
+          deletedSet.delete(createdScopeId)
+          deletedSet.delete(createdScopeId.toLowerCase())
+        }
+      }
       if (mountedRef.current) {
         if (isCreateEndpoint) {
           const key = revealablePlaintext(res?.api_key)
@@ -769,12 +900,36 @@ export function usePermissionsData({ permRequest, orgId, graphId, enabled }) {
           const qIdStr = String(quarantineId)
           const startedAt = qKey ? pendingQuarantineStartClockRef.current.get(qKey) : undefined
           const configSnapClock = configSnapshotClockByOrgRef.current[targetOrg] || 0
-          const alreadyAccounted = Boolean(
-            (qKey && alreadyAbsentPendingRef.current.has(qKey))
-            || (startedAt != null && configSnapClock > startedAt),
-          )
-          if (alreadyAccounted && known && typeof known.count === 'number') {
+          const alreadyAbsent = Boolean(qKey && alreadyAbsentPendingRef.current.has(qKey))
+          const interveningConfig = Boolean(startedAt != null && configSnapClock > startedAt)
+          const resPendingCount = res && res.pending_quarantine_count !== undefined && res.pending_quarantine_count !== null
+            ? Number(res.pending_quarantine_count)
+            : NaN
+          if (Number.isFinite(resPendingCount) && resPendingCount >= 0) {
+            reconciledQuarantineCount = resPendingCount
+            delete ambiguousQuarantineReconcileByOrgRef.current[targetOrg]
+            const nextIds = known?.itemIds instanceof Set ? new Set(known.itemIds) : null
+            if (nextIds) nextIds.delete(qIdStr)
+            quarantineSyncByOrgRef.current[targetOrg] = {
+              count: reconciledQuarantineCount,
+              clock: decClock,
+              itemIds: nextIds && nextIds.size === reconciledQuarantineCount ? nextIds : null,
+            }
+            setQuarantineCountByOrg((prev) => (
+              prev[targetOrg] === reconciledQuarantineCount ? prev : { ...prev, [targetOrg]: reconciledQuarantineCount }
+            ))
+          } else if (alreadyAbsent && known && typeof known.count === 'number') {
             reconciledQuarantineCount = known.count
+            const nextIds = known.itemIds instanceof Set ? new Set(known.itemIds) : null
+            if (nextIds) nextIds.delete(qIdStr)
+            quarantineSyncByOrgRef.current[targetOrg] = {
+              count: reconciledQuarantineCount,
+              clock: decClock,
+              itemIds: nextIds,
+            }
+          } else if (interveningConfig && known && typeof known.count === 'number') {
+            reconciledQuarantineCount = known.count
+            ambiguousQuarantineReconcileByOrgRef.current[targetOrg] = true
             const nextIds = known.itemIds instanceof Set ? new Set(known.itemIds) : null
             if (nextIds) nextIds.delete(qIdStr)
             quarantineSyncByOrgRef.current[targetOrg] = {
@@ -1040,23 +1195,36 @@ export function usePermissionsData({ permRequest, orgId, graphId, enabled }) {
     }
   }, [nextOrgAgentTick])
 
-  const reconcileOrgAgentsRead = useCallback((targetOrg, readStartedAt) => {
+  const reconcileOrgAgentsRead = useCallback((targetOrg, readStartedAt, fetchedAgents = null) => {
     if (!targetOrg || !readStartedAt || !mountedRef.current) return
     setOrgAgentStatusByOrg((prev) => {
-      const cur = prev[targetOrg]
-      if (!cur) return prev
+      const cur = prev[targetOrg] || {}
       let changed = false
       const next = {}
       for (const [aid, entry] of Object.entries(cur)) {
+        const status = typeof entry === 'object' && entry !== null ? entry.status : entry
         const settledAt = typeof entry === 'object' && entry !== null ? (entry.settledAt || 0) : 0
-        if (settledAt > readStartedAt) {
+        if (status === 'revoked' || settledAt > readStartedAt) {
           next[aid] = entry
         } else {
           changed = true
         }
       }
+      if (Array.isArray(fetchedAgents)) {
+        for (const a of fetchedAgents) {
+          if (a?.agent_id && a.status === 'revoked') {
+            const existing = next[a.agent_id]
+            const existingStatus = typeof existing === 'object' && existing !== null ? existing.status : existing
+            if (existingStatus !== 'revoked') {
+              next[a.agent_id] = { status: 'revoked', settledAt: Infinity }
+              changed = true
+            }
+          }
+        }
+      }
       if (!changed) return prev
       if (Object.keys(next).length === 0) {
+        if (!prev[targetOrg]) return prev
         const { [targetOrg]: _removed, ...rest } = prev
         return rest
       }
@@ -1196,6 +1364,7 @@ export function usePermissionsData({ permRequest, orgId, graphId, enabled }) {
         }
       }
       delete configSnapshotClockByOrgRef.current[targetOrg]
+      delete ambiguousQuarantineReconcileByOrgRef.current[targetOrg]
     }
     quarantineSyncByOrgRef.current[targetOrg] = { count, clock: syncClock, itemIds: idSet }
     setQuarantineCountByOrg((prev) => (prev[targetOrg] === count ? prev : { ...prev, [targetOrg]: count }))
@@ -1763,6 +1932,18 @@ export function PeopleGroupsMatrixPanel({
   groupsVersionRef.current = groupsVersion || 0
   const lastCompletedVersionRef = useRef(matrixSave?.completedVersion || 0)
   const lastGroupsVersionRef = useRef(groupsVersion || 0)
+  const groupsHeadingRef = useRef(null)
+  const groupRowRefs = useRef(new Map())
+  const deleteGroupBtnRefs = useRef(new Map())
+  const pendingGroupFocusRef = useRef(null)
+
+  function isFocusOwnedByGroupOrLost(groupId) {
+    if (typeof document === 'undefined') return false
+    const active = document.activeElement
+    if (!active || active === document.body || active === document.documentElement) return true
+    const rowEl = groupRowRefs.current.get(groupId)
+    return Boolean(rowEl && rowEl.contains(active))
+  }
 
   useEffect(() => {
     mountedRef.current = true
@@ -1786,6 +1967,7 @@ export function PeopleGroupsMatrixPanel({
     setLoadedOrgId('')
     setGrantsLoadedOrgId('')
     setDraftMatrix(null)
+    pendingGroupFocusRef.current = null
     setError('')
     setNotice('')
   }, [orgId])
@@ -2082,8 +2264,54 @@ export function PeopleGroupsMatrixPanel({
     }
   }, [visibleGroups, selectedGroupForMember])
 
+  useEffect(() => {
+    const intent = pendingGroupFocusRef.current
+    if (!intent) return
+    const focusIfReady = (el) => {
+      if (el && !el.disabled && typeof el.focus === 'function') {
+        pendingGroupFocusRef.current = null
+        el.focus()
+        return true
+      }
+      return false
+    }
+    if (intent.kind === 'done' && !visibleGroups.some((g) => g.group_id === intent.groupId)) {
+      if (!isFocusOwnedByGroupOrLost(intent.groupId)) {
+        pendingGroupFocusRef.current = null
+        return
+      }
+      const preferred = intent.nextGroupId ? deleteGroupBtnRefs.current.get(intent.nextGroupId) : null
+      if (preferred) {
+        focusIfReady(preferred)
+        return
+      }
+      for (const g of visibleGroups) {
+        const candidate = deleteGroupBtnRefs.current.get(g.group_id)
+        if (candidate) {
+          focusIfReady(candidate)
+          return
+        }
+      }
+      focusIfReady(groupsHeadingRef.current)
+    } else if (intent.kind === 'failed') {
+      if (!isFocusOwnedByGroupOrLost(intent.groupId)) {
+        pendingGroupFocusRef.current = null
+        return
+      }
+      const btn = deleteGroupBtnRefs.current.get(intent.groupId)
+      if (btn) {
+        focusIfReady(btn)
+      } else if (!visibleGroups.some((g) => g.group_id === intent.groupId)) {
+        focusIfReady(groupsHeadingRef.current)
+      }
+    }
+  }, [visibleGroups, isBusy, groupsStatus])
+
   async function deleteGroup(groupId) {
     if (isBusy || busyRef.current) return
+    const curIdx = visibleGroups.findIndex((g) => g.group_id === groupId)
+    const remaining = visibleGroups.filter((g) => g.group_id !== groupId)
+    const nextGroup = remaining[curIdx] || remaining[curIdx - 1] || remaining[0] || null
     onClearMatrixSaveStatus?.()
     onClearGroupFeedback?.()
     const targetOrg = orgId
@@ -2098,10 +2326,21 @@ export function PeopleGroupsMatrixPanel({
         successNotice: 'Group deleted.',
         fallbackError: 'Could not delete group.',
       })
-      if (out?.ok && mountedRef.current && activeOrgRef.current === targetOrg) {
-        setGroups((prev) => prev.filter((g) => g.group_id !== groupId))
-        setSelectedGroupForMember((cur) => (cur === groupId ? '' : cur))
-        setSelectedPrincipalKey((cur) => (cur === `group:${groupId}` ? '' : cur))
+      if (mountedRef.current && activeOrgRef.current === targetOrg) {
+        if (out?.ok) {
+          if (isFocusOwnedByGroupOrLost(groupId)) {
+            pendingGroupFocusRef.current = {
+              kind: 'done',
+              groupId,
+              nextGroupId: nextGroup?.group_id || null,
+            }
+          }
+          setGroups((prev) => prev.filter((g) => g.group_id !== groupId))
+          setSelectedGroupForMember((cur) => (cur === groupId ? '' : cur))
+          setSelectedPrincipalKey((cur) => (cur === `group:${groupId}` ? '' : cur))
+        } else if (!out?.duplicate && isFocusOwnedByGroupOrLost(groupId)) {
+          pendingGroupFocusRef.current = { kind: 'failed', groupId }
+        }
       }
       return
     }
@@ -2112,6 +2351,13 @@ export function PeopleGroupsMatrixPanel({
         method: 'DELETE',
       })
       if (!mountedRef.current || activeOrgRef.current !== targetOrg) return
+      if (isFocusOwnedByGroupOrLost(groupId)) {
+        pendingGroupFocusRef.current = {
+          kind: 'done',
+          groupId,
+          nextGroupId: nextGroup?.group_id || null,
+        }
+      }
       reqSeqRef.current += 1
       setGroups((prev) => prev.filter((g) => g.group_id !== groupId))
       setSelectedGroupForMember((cur) => (cur === groupId ? '' : cur))
@@ -2120,6 +2366,9 @@ export function PeopleGroupsMatrixPanel({
       await loadAll()
     } catch (ex) {
       if (mountedRef.current && activeOrgRef.current === targetOrg) {
+        if (isFocusOwnedByGroupOrLost(groupId)) {
+          pendingGroupFocusRef.current = { kind: 'failed', groupId }
+        }
         setError(ex?.message || 'Could not delete group.')
       }
     } finally {
@@ -2266,7 +2515,7 @@ export function PeopleGroupsMatrixPanel({
       {effectiveError && <p className="error" role="alert" style={{ marginBottom: 8 }}>{effectiveError}</p>}
 
       <div className="card" style={{ marginBottom: 16 }}>
-        <h3 style={{ margin: '0 0 8px', fontSize: 16 }}>Groups</h3>
+        <h3 ref={groupsHeadingRef} tabIndex={-1} style={{ margin: '0 0 8px', fontSize: 16 }}>Groups</h3>
         {loading && groupsStatus === 'loading' ? <p className="dim small">Loading groups…</p> : groupsStatus === 'unavailable' ? (
           <p className="dim small">Groups are not available for this organization yet.</p>
         ) : (
@@ -2286,13 +2535,24 @@ export function PeopleGroupsMatrixPanel({
             ) : visibleGroups.length > 0 ? (
               <ul className="adv-list">
                 {visibleGroups.map((g) => (
-                  <li key={g.group_id} className="adv-list-row">
+                  <li
+                    key={g.group_id}
+                    ref={(el) => {
+                      if (el) groupRowRefs.current.set(g.group_id, el)
+                      else groupRowRefs.current.delete(g.group_id)
+                    }}
+                    className="adv-list-row"
+                  >
                     <div>
                       <strong>{g.name}</strong> <code>{g.group_id}</code>
                       <span className="badge">{g.member_count ?? 0} members</span>
                       {g.description && <p className="dim small">{g.description}</p>}
                     </div>
                     <button
+                      ref={(el) => {
+                        if (el) deleteGroupBtnRefs.current.set(g.group_id, el)
+                        else deleteGroupBtnRefs.current.delete(g.group_id)
+                      }}
                       type="button"
                       className="ghost small"
                       disabled={isBusy}
@@ -2510,6 +2770,12 @@ export function OrgAgentsDirectoryPanel({
   const revokeEndpointCancelBtnRefs = useRef(new Map())
   const endpointsHeadingRef = useRef(null)
   const pendingEndpointFocusRef = useRef(null)
+  const orgAgentsHeadingRef = useRef(null)
+  const orgAgentRowRefs = useRef(new Map())
+  const orgAgentDisableBtnRefs = useRef(new Map())
+  const orgAgentRevokeBtnRefs = useRef(new Map())
+  const pendingOrgAgentFocusRef = useRef(null)
+  const revokedOrgAgentIdsRef = useRef(new Set())
   const reqRef = useRef(permRequest)
   reqRef.current = permRequest
 
@@ -2518,6 +2784,14 @@ export function OrgAgentsDirectoryPanel({
     const active = document.activeElement
     if (!active || active === document.body || active === document.documentElement) return true
     const rowEl = endpointRowRefs.current.get(keyId)
+    return Boolean(rowEl && rowEl.contains(active))
+  }
+
+  function isFocusOwnedByOrgAgentOrLost(agentId) {
+    if (typeof document === 'undefined') return false
+    const active = document.activeElement
+    if (!active || active === document.body || active === document.documentElement) return true
+    const rowEl = orgAgentRowRefs.current.get(agentId)
     return Boolean(rowEl && rowEl.contains(active))
   }
 
@@ -2550,6 +2824,8 @@ export function OrgAgentsDirectoryPanel({
     setConfirmRevokeEndpointId(null)
     revokingIdsRef.current = new Set()
     setRevokingEndpointIds(new Set())
+    revokedOrgAgentIdsRef.current = new Set()
+    pendingOrgAgentFocusRef.current = null
     setError('')
     setNotice('')
   }, [orgId])
@@ -2563,8 +2839,19 @@ export function OrgAgentsDirectoryPanel({
     try {
       const data = await reqRef.current(PERM_ROOT + 'agents' + qs({ org_id: targetOrg }))
       if (!mountedRef.current || reqSeqRef.current !== seq || activeOrgRef.current !== targetOrg) return
-      if (readStartedAt > 0) reconcileOrgAgentsRead?.(targetOrg, readStartedAt)
-      setAgents(Array.isArray(data?.agents) ? data.agents : [])
+      const fetched = Array.isArray(data?.agents) ? data.agents : []
+      for (const row of fetched) {
+        if (row?.agent_id && row.status === 'revoked') {
+          revokedOrgAgentIdsRef.current.add(row.agent_id)
+        }
+      }
+      if (readStartedAt > 0) reconcileOrgAgentsRead?.(targetOrg, readStartedAt, fetched)
+      const reconciled = fetched.map((row) => (
+        row?.agent_id && revokedOrgAgentIdsRef.current.has(row.agent_id)
+          ? { ...row, status: 'revoked' }
+          : row
+      ))
+      setAgents(reconciled)
       setLoadStatus('ok')
     } catch (ex) {
       if (!mountedRef.current || reqSeqRef.current !== seq || activeOrgRef.current !== targetOrg) return
@@ -2596,6 +2883,11 @@ export function OrgAgentsDirectoryPanel({
     const agentId = agent?.agent_id
     if (!agentId || busyAgentIdsRef.current.has(agentId) || pendingOrgAgentIds?.has(agentId)) return
     const targetOrg = orgId
+    const curIdx = agents.findIndex((row) => row.agent_id === agentId)
+    const neighborIds = [
+      ...agents.slice(curIdx + 1).map((row) => row.agent_id),
+      ...agents.slice(0, Math.max(0, curIdx)).reverse().map((row) => row.agent_id),
+    ]
     onClearOrgAgentFeedback?.(agentId)
     if (typeof runOrgAgentAction === 'function') {
       setError(''); setNotice('')
@@ -2605,11 +2897,19 @@ export function OrgAgentsDirectoryPanel({
         agentName: agent.name || agentId,
         action,
       })
-      if (out?.ok && mountedRef.current && activeOrgRef.current === targetOrg) {
-        reqSeqRef.current += 1
-        setAgents((prev) => prev.map((row) => (
-          row.agent_id === agentId ? { ...row, status: out.status } : row
-        )))
+      if (mountedRef.current && activeOrgRef.current === targetOrg) {
+        if (out?.ok) {
+          if (out.status === 'revoked') revokedOrgAgentIdsRef.current.add(agentId)
+          if (isFocusOwnedByOrgAgentOrLost(agentId)) {
+            pendingOrgAgentFocusRef.current = { kind: 'done', agentId, action, neighborIds }
+          }
+          reqSeqRef.current += 1
+          setAgents((prev) => prev.map((row) => (
+            row.agent_id === agentId ? { ...row, status: out.status } : row
+          )))
+        } else if (!out?.duplicate && isFocusOwnedByOrgAgentOrLost(agentId)) {
+          pendingOrgAgentFocusRef.current = { kind: 'failed', agentId, action }
+        }
       }
       return
     }
@@ -2625,6 +2925,10 @@ export function OrgAgentsDirectoryPanel({
       })
       if (!mountedRef.current || activeOrgRef.current !== targetOrg) return
       const nextStatus = res?.status || (action === 'disable' ? 'disabled' : 'revoked')
+      if (nextStatus === 'revoked') revokedOrgAgentIdsRef.current.add(agentId)
+      if (isFocusOwnedByOrgAgentOrLost(agentId)) {
+        pendingOrgAgentFocusRef.current = { kind: 'done', agentId, action, neighborIds }
+      }
       reqSeqRef.current += 1
       setAgents((prev) => prev.map((row) => (
         row.agent_id === agentId ? { ...row, status: nextStatus } : row
@@ -2637,6 +2941,9 @@ export function OrgAgentsDirectoryPanel({
       await loadAgents()
     } catch (ex) {
       if (mountedRef.current && activeOrgRef.current === targetOrg) {
+        if (isFocusOwnedByOrgAgentOrLost(agentId)) {
+          pendingOrgAgentFocusRef.current = { kind: 'failed', agentId, action }
+        }
         setError(ex?.message || `Could not ${action} agent.`)
       }
     } finally {
@@ -2648,6 +2955,69 @@ export function OrgAgentsDirectoryPanel({
       }
     }
   }
+
+  useEffect(() => {
+    const intent = pendingOrgAgentFocusRef.current
+    if (!intent) return
+    const focusIfReady = (el) => {
+      if (el && !el.disabled && typeof el.focus === 'function') {
+        pendingOrgAgentFocusRef.current = null
+        el.focus()
+        return true
+      }
+      return false
+    }
+    const targetRow = agents.find((row) => row.agent_id === intent.agentId)
+    const overrideEntry = orgAgentStatusOverrides && orgAgentStatusOverrides[intent.agentId]
+    const overrideStatus = overrideEntry && typeof overrideEntry === 'object' ? overrideEntry.status : overrideEntry
+    const effectiveStatus = overrideStatus || targetRow?.status || (targetRow ? 'active' : 'revoked')
+    const targetBusy = busyAgentIds.has(intent.agentId) || Boolean(pendingOrgAgentIds?.has(intent.agentId))
+    if (intent.kind === 'done') {
+      const buttonRemoved = intent.action === 'disable'
+        ? (effectiveStatus === 'disabled' || effectiveStatus === 'revoked')
+        : (effectiveStatus === 'revoked' || !targetRow)
+      if (!buttonRemoved) return
+      if (!isFocusOwnedByOrgAgentOrLost(intent.agentId)) {
+        pendingOrgAgentFocusRef.current = null
+        return
+      }
+      if (intent.action === 'disable' && effectiveStatus === 'disabled' && targetRow) {
+        const revokeBtn = orgAgentRevokeBtnRefs.current.get(intent.agentId)
+        if (revokeBtn) {
+          focusIfReady(revokeBtn)
+          return
+        }
+        if (targetBusy) return
+      }
+      const candidateOrder = [
+        ...(Array.isArray(intent.neighborIds) ? intent.neighborIds : []),
+        ...agents.map((row) => row.agent_id),
+      ]
+      for (const candidateId of candidateOrder) {
+        if (candidateId === intent.agentId) continue
+        const btn = orgAgentDisableBtnRefs.current.get(candidateId)
+          || orgAgentRevokeBtnRefs.current.get(candidateId)
+        if (btn && !btn.disabled) {
+          focusIfReady(btn)
+          return
+        }
+      }
+      focusIfReady(orgAgentsHeadingRef.current)
+    } else if (intent.kind === 'failed') {
+      if (!isFocusOwnedByOrgAgentOrLost(intent.agentId)) {
+        pendingOrgAgentFocusRef.current = null
+        return
+      }
+      const btn = intent.action === 'disable'
+        ? orgAgentDisableBtnRefs.current.get(intent.agentId)
+        : orgAgentRevokeBtnRefs.current.get(intent.agentId)
+      if (btn) {
+        focusIfReady(btn)
+      } else if (!targetBusy) {
+        focusIfReady(orgAgentsHeadingRef.current)
+      }
+    }
+  }, [agents, orgAgentStatusOverrides, busyAgentIds, pendingOrgAgentIds])
 
   const safeSpaces = spaces.filter(isPublicPublishableSpace)
   const validSelectedPubSpaces = selectedPubSpaces.filter((sid) => safeSpaces.some((s) => s.scope_id === sid))
@@ -2665,6 +3035,7 @@ export function OrgAgentsDirectoryPanel({
     const lostAllSpaces = issuedScopes.length > 0 && !issuedScopes.some((sid) => spaces.some((s) => s.scope_id === sid))
     if (lostAllSpaces) {
       setIssued?.(null)
+      setNotice('')
       onClearEndpointFeedback?.('create')
     }
   }, [issued, spaces, configLoading, configError, setIssued, onClearEndpointFeedback])
@@ -2706,8 +3077,15 @@ export function OrgAgentsDirectoryPanel({
       } else if (!activeEndpoints.some((ep) => ep.key_id === intent.keyId)) {
         focusIfReady(endpointsHeadingRef.current)
       }
+    } else if (intent.kind === 'dismiss-issued' && !issued) {
+      const active = typeof document !== 'undefined' ? document.activeElement : null
+      if (!active || active === document.body || active === document.documentElement) {
+        focusIfReady(endpointsHeadingRef.current)
+      } else {
+        pendingEndpointFocusRef.current = null
+      }
     }
-  }, [confirmRevokeEndpointId, activeEndpoints, revokingEndpointIds, pendingRevokeEndpointIds])
+  }, [confirmRevokeEndpointId, activeEndpoints, revokingEndpointIds, pendingRevokeEndpointIds, issued])
   const availableGraphs = selectorGraphs(graphs)
   const effectivePubGraphId = (
     availableGraphs.some((g) => g.graph_id === pubGraphId)
@@ -2771,7 +3149,7 @@ export function OrgAgentsDirectoryPanel({
         setPubLabel('')
         setSelectedPubSpaces([])
         if (key) {
-          setNotice(`Public endpoint "${slug}" created.`)
+          if (!endpointFeedback) setNotice(`Public endpoint "${slug}" created.`)
         } else {
           setNotice('')
           if (!endpointFeedback) setError(BLANK_ENDPOINT_KEY_ERROR)
@@ -2819,7 +3197,9 @@ export function OrgAgentsDirectoryPanel({
             nextKeyId: nextEp?.key_id || null,
           }
         }
-        setNotice(`Public endpoint "${ep.public_slug || ep.label || keyId}" revoked.`)
+        if (!endpointFeedback) {
+          setNotice(`Public endpoint "${ep.public_slug || ep.label || keyId}" revoked.`)
+        }
       }
     } catch (ex) {
       if (mountedRef.current) {
@@ -2854,7 +3234,7 @@ export function OrgAgentsDirectoryPanel({
       <div className="card" style={{ marginBottom: 16 }}>
         <div className="row" style={{ marginBottom: 8 }}>
           <div>
-            <h3 style={{ margin: 0, fontSize: 16 }}>Organization &amp; Member-Connected Agents</h3>
+            <h3 ref={orgAgentsHeadingRef} tabIndex={-1} style={{ margin: 0, fontSize: 16 }}>Organization &amp; Member-Connected Agents</h3>
             <p className="dim small">Directory of registered agents across this Organization with immediate Admin Kill-Switch controls.</p>
           </div>
           <button type="button" className="ghost small" onClick={loadAgents} disabled={loading}>Refresh</button>
@@ -2875,7 +3255,15 @@ export function OrgAgentsDirectoryPanel({
               const busy = busyAgentIds.has(a.agent_id) || Boolean(pendingOrgAgentIds?.has(a.agent_id))
               const isInactive = effectiveStatus === 'disabled' || effectiveStatus === 'revoked'
               return (
-                <li key={a.agent_id} className="adv-list-row" data-org-agent={a.agent_id}>
+                <li
+                  key={a.agent_id}
+                  ref={(el) => {
+                    if (el) orgAgentRowRefs.current.set(a.agent_id, el)
+                    else orgAgentRowRefs.current.delete(a.agent_id)
+                  }}
+                  className="adv-list-row"
+                  data-org-agent={a.agent_id}
+                >
                   <div>
                     <strong>{a.name || a.agent_id}</strong> <code>{a.agent_id}</code>
                     {a.harness && <span className="badge">{a.harness}</span>}
@@ -2887,6 +3275,10 @@ export function OrgAgentsDirectoryPanel({
                   <div className="adv-row-actions">
                     {effectiveStatus !== 'disabled' && effectiveStatus !== 'revoked' && (
                       <button
+                        ref={(el) => {
+                          if (el) orgAgentDisableBtnRefs.current.set(a.agent_id, el)
+                          else orgAgentDisableBtnRefs.current.delete(a.agent_id)
+                        }}
                         type="button"
                         className="ghost small"
                         disabled={busy}
@@ -2897,6 +3289,10 @@ export function OrgAgentsDirectoryPanel({
                     )}
                     {effectiveStatus !== 'revoked' && (
                       <button
+                        ref={(el) => {
+                          if (el) orgAgentRevokeBtnRefs.current.set(a.agent_id, el)
+                          else orgAgentRevokeBtnRefs.current.delete(a.agent_id)
+                        }}
                         type="button"
                         className="ghost small"
                         style={{ color: 'var(--red, #f87171)' }}
@@ -2923,7 +3319,14 @@ export function OrgAgentsDirectoryPanel({
           <div className="perm-key" style={{ marginBottom: 12 }}>
             <strong>One-time Public API key ({issued.slug})</strong>
             <code>{issued.api_key}</code>
-            <button type="button" className="ghost small" onClick={() => setIssued?.(null)}>
+            <button
+              type="button"
+              className="ghost small"
+              onClick={() => {
+                pendingEndpointFocusRef.current = { kind: 'dismiss-issued' }
+                setIssued?.(null)
+              }}
+            >
               I’ve saved the key
             </button>
           </div>
@@ -3154,6 +3557,19 @@ export function AccessActivityPanel({
   agentsRef.current = agents
   const previewAgentIdRef = useRef(previewAgentId)
   previewAgentIdRef.current = previewAgentId
+  const quarantineHeadingRef = useRef(null)
+  const quarantineRowRefs = useRef(new Map())
+  const quarantineApproveBtnRefs = useRef(new Map())
+  const quarantineRejectBtnRefs = useRef(new Map())
+  const pendingQuarantineFocusRef = useRef(null)
+
+  function isFocusOwnedByQuarantineOrLost(itemKey) {
+    if (typeof document === 'undefined') return false
+    const active = document.activeElement
+    if (!active || active === document.body || active === document.documentElement) return true
+    const rowEl = quarantineRowRefs.current.get(itemKey)
+    return Boolean(rowEl && rowEl.contains(active))
+  }
 
   useEffect(() => {
     mountedRef.current = true
@@ -3178,6 +3594,7 @@ export function AccessActivityPanel({
     setPreviewResult(null)
     setPreviewError('')
     setAgentsError('')
+    pendingQuarantineFocusRef.current = null
     setError('')
     setNotice('')
   }, [orgId])
@@ -3344,6 +3761,55 @@ export function AccessActivityPanel({
     .filter((msg, idx, arr) => arr.indexOf(msg) === idx)
     .join(' ')
 
+  useEffect(() => {
+    const intent = pendingQuarantineFocusRef.current
+    if (!intent) return
+    const focusIfReady = (el) => {
+      if (el && !el.disabled && typeof el.focus === 'function') {
+        pendingQuarantineFocusRef.current = null
+        el.focus()
+        return true
+      }
+      return false
+    }
+    if (
+      intent.kind === 'done'
+      && !visibleQuarantine.some((item) => String(item.quarantine_id ?? item.id) === intent.key)
+    ) {
+      if (!isFocusOwnedByQuarantineOrLost(intent.key)) {
+        pendingQuarantineFocusRef.current = null
+        return
+      }
+      const preferred = intent.nextKey ? quarantineApproveBtnRefs.current.get(intent.nextKey) : null
+      if (preferred && !preferred.disabled) {
+        focusIfReady(preferred)
+        return
+      }
+      for (const item of visibleQuarantine) {
+        const k = String(item.quarantine_id ?? item.id)
+        const candidate = quarantineApproveBtnRefs.current.get(k)
+        if (candidate && !candidate.disabled) {
+          focusIfReady(candidate)
+          return
+        }
+      }
+      focusIfReady(quarantineHeadingRef.current)
+    } else if (intent.kind === 'failed') {
+      if (!isFocusOwnedByQuarantineOrLost(intent.key)) {
+        pendingQuarantineFocusRef.current = null
+        return
+      }
+      const btn = intent.decision === 'reject'
+        ? quarantineRejectBtnRefs.current.get(intent.key)
+        : quarantineApproveBtnRefs.current.get(intent.key)
+      if (btn) {
+        focusIfReady(btn)
+      } else if (!visibleQuarantine.some((item) => String(item.quarantine_id ?? item.id) === intent.key)) {
+        focusIfReady(quarantineHeadingRef.current)
+      }
+    }
+  }, [visibleQuarantine, busyQuarantineIds, pendingQuarantineIds, quarantineStatus])
+
   async function decideQuarantine(id, decision) {
     const key = String(id)
     if (
@@ -3354,6 +3820,10 @@ export function AccessActivityPanel({
       || resolvedQuarantineIds?.has(key)
     ) return
     const targetOrg = orgId
+    const curIdx = visibleQuarantine.findIndex((item) => String(item.quarantine_id ?? item.id) === key)
+    const remaining = visibleQuarantine.filter((item) => String(item.quarantine_id ?? item.id) !== key)
+    const nextItem = remaining[curIdx] || remaining[curIdx - 1] || remaining[0] || null
+    const nextKey = nextItem ? String(nextItem.quarantine_id ?? nextItem.id) : null
     onClearQuarantineFeedback?.(key)
     const nextBusy = new Set(busyQuarantineIdsRef.current)
     nextBusy.add(key)
@@ -3363,14 +3833,22 @@ export function AccessActivityPanel({
     try {
       await mutateConfig(`quarantine/${encodeURIComponent(id)}/decision`, { decision }, 'POST')
       if (!mountedRef.current || activeOrgRef.current !== targetOrg) return
+      if (isFocusOwnedByQuarantineOrLost(key)) {
+        pendingQuarantineFocusRef.current = { kind: 'done', key, nextKey }
+      }
       resolvedQuarantineIdsRef.current.add(key)
       reqSeqRef.current += 1
       setQuarantine((prev) => prev.filter((item) => String(item.quarantine_id ?? item.id) !== key))
       setNotice(decision === 'approve' ? 'Quarantined write approved.' : 'Quarantined write rejected.')
       await loadActivity()
     } catch (ex) {
-      if (mountedRef.current && activeOrgRef.current === targetOrg && !quarantineFeedback) {
-        setError(ex?.message || 'Could not resolve quarantined write.')
+      if (mountedRef.current && activeOrgRef.current === targetOrg) {
+        if (isFocusOwnedByQuarantineOrLost(key)) {
+          pendingQuarantineFocusRef.current = { kind: 'failed', key, decision }
+        }
+        if (!quarantineFeedback) {
+          setError(ex?.message || 'Could not resolve quarantined write.')
+        }
       }
     } finally {
       if (busyQuarantineIdsRef.current.has(key)) {
@@ -3520,7 +3998,7 @@ export function AccessActivityPanel({
 
       {/* Pending Quarantine Queue */}
       <div className="card" style={{ marginBottom: 16 }}>
-        <h3 style={{ margin: '0 0 8px', fontSize: 16 }}>
+        <h3 ref={quarantineHeadingRef} tabIndex={-1} style={{ margin: '0 0 8px', fontSize: 16 }}>
           Pending Quarantine{' '}
           {quarantineStatus === 'ok' && <span className="badge">{visibleQuarantine.length}</span>}
         </h3>
@@ -3537,7 +4015,14 @@ export function AccessActivityPanel({
               const itemKey = String(id)
               const busy = busyQuarantineIds.has(itemKey) || Boolean(pendingQuarantineIds?.has(itemKey))
               return (
-                <li key={id ?? idx} className="adv-list-row">
+                <li
+                  key={id ?? idx}
+                  ref={(el) => {
+                    if (el) quarantineRowRefs.current.set(itemKey, el)
+                    else quarantineRowRefs.current.delete(itemKey)
+                  }}
+                  className="adv-list-row"
+                >
                   <div>
                     <strong>{item.item_id || id}</strong>{' '}
                     {item.created_at && <span className="dim small">{new Date(item.created_at).toLocaleString()}</span>}
@@ -3547,10 +4032,28 @@ export function AccessActivityPanel({
                     </p>
                   </div>
                   <div className="adv-row-actions">
-                    <button type="button" className="small" disabled={busy || id == null} onClick={() => decideQuarantine(id, 'approve')}>
+                    <button
+                      ref={(el) => {
+                        if (el) quarantineApproveBtnRefs.current.set(itemKey, el)
+                        else quarantineApproveBtnRefs.current.delete(itemKey)
+                      }}
+                      type="button"
+                      className="small"
+                      disabled={busy || id == null}
+                      onClick={() => decideQuarantine(id, 'approve')}
+                    >
                       Approve
                     </button>
-                    <button type="button" className="ghost small" disabled={busy || id == null} onClick={() => decideQuarantine(id, 'reject')}>
+                    <button
+                      ref={(el) => {
+                        if (el) quarantineRejectBtnRefs.current.set(itemKey, el)
+                        else quarantineRejectBtnRefs.current.delete(itemKey)
+                      }}
+                      type="button"
+                      className="ghost small"
+                      disabled={busy || id == null}
+                      onClick={() => decideQuarantine(id, 'reject')}
+                    >
                       Reject
                     </button>
                   </div>

@@ -767,6 +767,7 @@ function SettingsTab(props) {
     onOpenExportOrg = null,
     requestedGithubSeq = 0,
     onGithubPanelRendered = null,
+    onConsumeGithubSeq = null,
   } = props
   const [connectModalOpen, setConnectModalOpen] = React.useState(false)
   const [activeConfigPanel, setActiveConfigPanel] = React.useState(() => (requestedGithubSeq > 0 ? 'github' : null))
@@ -783,11 +784,16 @@ function SettingsTab(props) {
   const settingsTabSection = section || 'integrations'
   const githubPanelRenderedRef = React.useRef(onGithubPanelRendered)
   githubPanelRenderedRef.current = onGithubPanelRendered
+  const consumeGithubSeqRef = React.useRef(onConsumeGithubSeq)
+  consumeGithubSeqRef.current = onConsumeGithubSeq
 
   React.useEffect(() => {
-    if (!githubReqSeq || githubReqSeq === handledGithubSeqRef.current) return
-    handledGithubSeqRef.current = githubReqSeq
-    setActiveConfigPanel('github')
+    if (!githubReqSeq) return
+    if (githubReqSeq !== handledGithubSeqRef.current) {
+      handledGithubSeqRef.current = githubReqSeq
+      setActiveConfigPanel('github')
+    }
+    consumeGithubSeqRef.current?.(githubReqSeq)
   }, [githubReqSeq])
 
   const githubCardUnavailable = !loading && !state && !githubDisconnect.open && !githubDisconnect.result
@@ -934,6 +940,7 @@ function SettingsTab(props) {
   const closeGithubConfigPanel = () => {
     const returnEl = githubReturnElRef.current
     githubReturnElRef.current = null
+    if (githubReqSeq > 0) consumeGithubSeqRef.current?.(githubReqSeq)
     if (returnEl && returnEl.isConnected && typeof returnEl.focus === 'function') {
       returnEl.focus()
     } else if (typeof document !== 'undefined') {
@@ -3186,9 +3193,13 @@ function claimIntentInFlight() {
   // the tab we are ALREADY on does not change `tab`, so state alone would
   // never re-run the effect (address-bar paste / forward-nav onto the section).
   const [deepLinkTick, setDeepLinkTick] = React.useState(0)
+  const settingsGithubCounterRef = React.useRef(initialNav.sectionId === 'settings-github-heading' ? 1 : 0)
   const [settingsGithubSeq, setSettingsGithubSeq] = React.useState(
-    () => (initialNav.sectionId === 'settings-github-heading' ? 1 : 0),
+    () => settingsGithubCounterRef.current,
   )
+  const handleConsumeGithubSeq = React.useCallback((seq) => {
+    setSettingsGithubSeq((cur) => (cur === seq ? 0 : cur))
+  }, [])
   const handleSourcesRendered = React.useCallback(() => {
     if (deepLinkRef.current && deepLinkRef.current.tab === 'map') {
       setDeepLinkTick((n) => n + 1)
@@ -3257,7 +3268,10 @@ function claimIntentInFlight() {
         deepLinkRef.current = section
         setRawTab(section.tab)
         if (section.tab === 'settings') setSettingsSection('integrations')
-        if (section.sectionId === 'settings-github-heading') setSettingsGithubSeq((n) => n + 1)
+        if (section.sectionId === 'settings-github-heading') {
+          settingsGithubCounterRef.current += 1
+          setSettingsGithubSeq(settingsGithubCounterRef.current)
+        }
         setDeepLinkTick((n) => n + 1)
         setSelectedSessionId(null)
         setSessionDetail(null)
@@ -3297,7 +3311,8 @@ function claimIntentInFlight() {
         }
         deepLinkRef.current = { tab: resolvedEarlyAnchor.tab, sectionId: resolvedEarlyAnchor.sectionId }
         if (resolvedEarlyAnchor.sectionId === 'settings-github-heading') {
-          setSettingsGithubSeq((n) => n + 1)
+          settingsGithubCounterRef.current += 1
+          setSettingsGithubSeq(settingsGithubCounterRef.current)
         }
         setDeepLinkTick((n) => n + 1)
         setSelectedSessionId(null)
@@ -14263,6 +14278,7 @@ function claimIntentInFlight() {
             onOpenExportOrg={() => openExportDialog(null)}
             requestedGithubSeq={settingsGithubSeq}
             onGithubPanelRendered={handleGithubPanelRendered}
+            onConsumeGithubSeq={handleConsumeGithubSeq}
             hostedConnectors={isOwnerAdmin ? {
               api,
               orgId: permissionsOrgId,
