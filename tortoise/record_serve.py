@@ -693,8 +693,9 @@ ANCHORED_READS: dict[str, AnchoredRead] = {
         status=SERVED,
         cypher="UNION of indexed id, eventId and url branches, Point first",
         parity="MCP v2 WorkItem properties before and after eviction (#17844)",
-        reason="When armed, resolve a projection miss in the tenant record in projection "
-        "order before trying AgentSession. Only live rows are returned. "
+        reason="Prefer accepts a resident match first. Record resolves directly in projection "
+        "order. Both keep retained history addressable by ID. Record reads suppress "
+        "deleted and tombstoned entities before session fallback. "
         "Source and Event aliases are lookup keys, not a claim of full "
         "create-default parity (#9710, #15940). Sessions remain cache-only.",
     ),

@@ -12013,8 +12013,10 @@ def _get_auto_detect(id: str) -> dict:
     then AgentSession lookup by session_id/sessionId. Returns {} when the
     id matches nothing (same contract as get_point/get_entity).
 
-    On a projection miss, consult the bound PostgreSQL record before
-    looking for a session. Resident entities keep their original payload.
+    In prefer mode, any resident match wins before consulting PostgreSQL.
+    Record mode skips resident entities. Within each store, resolution follows
+    projection order, so a cold Point beats a resident Object only in record mode.
+    Retained history stays addressable by ID even when excluded from listings.
     """
     from tortoise import record_serve
     from tortoise.ep_visibility import resolve_visible_ids, strip_internal_ep_props
@@ -12031,7 +12033,6 @@ def _get_auto_detect(id: str) -> dict:
             resolved = []
     if not resolved and mode != record_serve.MODE_OFF:
         from tortoise.ep_visibility import is_operator_payload
-        from tortoise.live import is_terminal_status
         from tortoise.projection import FalkorProjection
 
         answer = record_serve._auto_detect_in_record(
@@ -12048,12 +12049,6 @@ def _get_auto_detect(id: str) -> dict:
                 props.get("status") in ("deleted", "tombstoned")
                 or props.get("deletedAt")
                 or props.get("tombstonedAt")
-                or is_terminal_status(
-                    props.get("status"),
-                    bool(props.get("outdated")),
-                    is_closed=props.get("isClosed"),
-                    stage_slot=props.get("pipelineSlot"),
-                )
             ):
                 return {}
             resolved = [{"properties": props, "labels": answer.labels}]

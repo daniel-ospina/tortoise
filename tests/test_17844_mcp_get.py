@@ -58,6 +58,88 @@ def test_get_evicted_work_item(eviction_sdk, tenant):
     assert item.items() <= cold.items(), cold
 
 
+def test_historical_get_after_eviction(eviction_sdk, tenant):
+    graph = eviction_sdk._get_proj().g
+    rows = {
+        "Object": [
+            dict(id=key, name=key, objectKind="core:WorkItem", description="retained", **state)
+            for key, state in [
+                ("archived", dict(status="archived")),
+                ("closed", dict(isClosed=True)),
+                ("deleted", dict(status="deleted")),
+                ("tombstoned", dict(status="tombstoned")),
+                ("deletedAt", dict(deletedAt="2026-12-13")),
+                ("tombstonedAt", dict(tombstonedAt="2026-12-13")),
+            ]
+        ],
+        "Event": [
+            dict(
+                id="decision",
+                eventId="decision",
+                eventKind="decision",
+                name="closed decision",
+                isClosed=True,
+            ),
+            dict(
+                id="ended",
+                eventId="ended",
+                eventKind="meeting",
+                name="past meeting",
+                endedAt="2026-12-13",
+            ),
+        ],
+        "Point": [
+            dict(id="superseded", pointKind="statement", content="past claim", status="superseded"),
+            dict(id="outdated", pointKind="statement", content="old claim", outdated=True),
+        ],
+    }
+    keys, events = [], []
+    for label, group in rows.items():
+        graph._query(f"UNWIND $rows AS row CREATE (n:{label}) SET n = row", {"rows": group})
+        for row in group:
+            keys.append((label, row["id"]))
+            if label == "Point":
+                events.append(dict(type="PointAdded", id=row["id"], point=row))
+            else:
+                events.append(
+                    dict(type="ObjectRegistered" if label == "Object" else "EventRecorded", **row)
+                )
+    get = mcp_v2.tortoise_get
+    before = {key: get(key) for _, key in keys}
+    report = live._evict_batch(eviction_sdk, tenant, events, keys)
+    assert report.removed == len(keys), report
+    for group in rows.values():
+        for row in group:
+            key = row["id"]
+            assert row.items() <= before[key].items()
+            assert not eviction_sdk._get_proj()._resolve_entity(key)
+            after = get(key)
+            if key in {"deleted", "tombstoned", "deletedAt", "tombstonedAt"}:
+                assert after == {}
+            else:
+                assert row.items() <= after.items(), after
+
+
+def test_mixed_residency_precedence(eviction_sdk, tenant, monkeypatch):
+    graph = eviction_sdk._get_proj().g
+    graph._query("CREATE (:Object {id:'shared', name:'resident'})")
+    point = dict(id="shared", pointKind="statement", content="cold")
+    graph._query("CREATE (p:Point) SET p = $props", {"props": point})
+    report = live._evict_batch(
+        eviction_sdk,
+        tenant,
+        [
+            dict(type="ObjectRegistered", id="shared", name="resident"),
+            dict(type="PointAdded", id="shared", point=point),
+        ],
+        [("Point", "shared")],
+    )
+    assert report.removed == 1, report
+    assert mcp_v2.tortoise_get("shared")["name"] == "resident"
+    monkeypatch.setenv("TORTOISE_RECORD_SERVE", "record")
+    assert mcp_v2.tortoise_get("shared")["content"] == "cold"
+
+
 def test_cold_resolution_and_disclosure(eviction_sdk, tenant):
     from tortoise.ep_visibility import ep_visibility_scope
     from tortoise.record_projection import replay
@@ -65,6 +147,11 @@ def test_cold_resolution_and_disclosure(eviction_sdk, tenant):
     secret = "private body"
     url = "https://example.org/plain"
     events = [
+        dict(
+            type="OperatorAdded",
+            id="operator",
+            point=dict(id="operator", is_operator=True, op_type="IMPL", content="inference"),
+        ),
         dict(type="ObjectRegistered", id="collision", name="lower priority"),
         dict(
             type="PointAdded",
@@ -92,7 +179,7 @@ def test_cold_resolution_and_disclosure(eviction_sdk, tenant):
         dict(type="ObjectRegistered", id="visible", name="public", ep_support_pressure=42),
         *[
             dict(type="ObjectRegistered", id=status, name=status, status=status)
-            for status in ("superseded", "deleted", "tombstoned")
+            for status in ("deleted", "tombstoned")
         ],
     ]
     with closing(pytest.importorskip("psycopg2").connect(live._record_app_dsn())) as conn:
@@ -114,6 +201,13 @@ def test_cold_resolution_and_disclosure(eviction_sdk, tenant):
 
     get = mcp_v2.tortoise_get
     assert get("collision")["content"] == "winner"
+    assert not eviction_sdk._get_proj()._resolve_entity("operator")
+    assert get("operator")["op_type"] == "IMPL"
+    assert mcp_server._get_auto_detect("operator")["op_type"] == "IMPL"
+    with ep_visibility_scope({"operator"}):
+        assert get("operator") == {}
+        assert mcp_server._get_auto_detect("operator") == {}
+        assert mcp_server._get_auto_detect("visible") == {}
     for key in ("plain", url, "hybrid"):
         result = get(key)
         assert result.get("id") == ("hybrid" if key == "hybrid" else "plain"), result
@@ -124,9 +218,11 @@ def test_cold_resolution_and_disclosure(eviction_sdk, tenant):
     with ep_visibility_scope({"visible"}):
         assert get("collision") == {}
         assert get(url) == {}
+        assert mcp_server._get_auto_detect("visible")["name"] == "public"
         visible = get("visible")
         assert visible.get("name") == "public" and "ep_support_pressure" not in visible
-    for key in ("superseded", "deleted", "tombstoned", "withdrawn", "removed"):
+    assert get("withdrawn")["status"] == "retracted"
+    for key in ("deleted", "tombstoned", "removed"):
         assert get(key) == {}
     eviction_sdk._get_proj().g._query(
         "CREATE (:Event {eventKind:'AgentSession', sessionId:'session', name:'session name'})"
