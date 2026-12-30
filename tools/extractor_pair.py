@@ -12,6 +12,15 @@ live runs. The default only prints the matrix. Never use for LongMemEval.
 """
 from __future__ import annotations
 
+import sys
+
+if sys.version_info < (3, 12):  # noqa: UP036
+    raise SystemExit(
+        f"tools/extractor_pair.py requires Python >= 3.12 (got "
+        f"{sys.version_info[0]}.{sys.version_info[1]}) — run it as "
+        "uv run python tools/extractor_pair.py --help"
+    )
+
 import argparse
 import hashlib
 import json

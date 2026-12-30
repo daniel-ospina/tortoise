@@ -628,7 +628,14 @@ def test_provision_graph_offloads_the_creation_hook_off_the_event_loop(
 
     loop_thread: dict[str, int] = {}
     hook_threads: list[threading.Thread] = []
+    insert_threads: list[int] = []
     calls: list[tuple[str, str]] = []
+
+    from tortoise import supabase_control
+
+    monkeypatch.setattr(
+        supabase_control, "insert_graph",
+        lambda cp, row: insert_threads.append(threading.get_ident()))
 
     def _hook(org_id, graph_id):
         calls.append((org_id, graph_id))
@@ -647,11 +654,52 @@ def test_provision_graph_offloads_the_creation_hook_off_the_event_loop(
     assert len(calls) == 1, calls
     assert calls[0] == ("org-14582", returned["graph"]["id"]), (
         f"the hook was called with the wrong graph: {calls!r}")
+    assert len(insert_threads) == 1 and insert_threads[0] != loop_thread["id"]
     assert hook_threads[0].ident != loop_thread["id"], (
         "the creation hook ran ON the event-loop thread — a record connect or "
         "statement bound of 3 s would park `/health` and every other request "
         "this worker serves")
     assert hook_threads[0].name.startswith("provision-hook")
+
+
+def test_cancelled_provision_waits_for_insert_before_rollback(monkeypatch):
+    """A disconnect during the write must not leave a late, unowned graph."""
+    import asyncio
+    import threading
+
+    from tortoise import supabase_control
+
+    ha = _patch_provision_graph_fakes(monkeypatch)
+    monkeypatch.setattr(ha, "_short_id", lambda: "14582")
+    writes = []
+    release = threading.Event()
+
+    async def drive():
+        loop = asyncio.get_running_loop()
+        started = asyncio.Event()
+
+        def insert(cp, row):
+            loop.call_soon_threadsafe(started.set)
+            assert release.wait(20)
+            writes.append(("insert", row["org_id"], row["id"]))
+
+        monkeypatch.setattr(supabase_control, "insert_graph", insert)
+        monkeypatch.setattr(ha, "_rollback_graph", lambda org, row:
+                            writes.append(("rollback", org, row["id"])))
+        task = asyncio.create_task(ha._provision_graph(
+            {"id": "org-14582", "tier": "pro"}, "graph-14582", None, None))
+        try:
+            await asyncio.wait_for(started.wait(), timeout=20)
+            task.cancel()
+            await asyncio.sleep(0)
+        finally:
+            release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    asyncio.run(drive())
+    assert writes == [("insert", "org-14582", "g_14582"),
+                      ("rollback", "org-14582", "g_14582")]
 
 
 def test_provision_graph_offload_failure_is_best_effort_and_published(
