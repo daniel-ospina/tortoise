@@ -601,7 +601,15 @@ def test_extractor_v2_o11_flag_gate_leaves_default_untouched(monkeypatch):
 def test_run_o11_extract_carries_chunk_one_entities_into_chunk_two_context():
     seen: list[str] = []
     model = _FakeModel(lambda system, user: seen.append(user) or (
-        json.dumps({"entities": [{"name": "Beta System", "kind": "product-strategy:product"}]})
+        json.dumps({
+            "entities": [{
+                "name": "Beta System",
+                "kind": "product-strategy:product",
+                # A model-emitted workspace must never override the caller's tag.
+                "workspace_id": "ws-attacker",
+            }],
+            "events": [{"name": "Beta Launch", "kind": "decision", "workspace_id": "ws-OTHER"}],
+        })
         if "alpha" in user.lower()
         else json.dumps({"entities": []})
     ))
@@ -617,9 +625,11 @@ def test_run_o11_extract_carries_chunk_one_entities_into_chunk_two_context():
     assert len(seen) >= 2
     assert "Beta System" in seen[1]
     assert "Secret Other Org" not in seen[1]
+    assert "ws-attacker" not in seen[1]
     assert out["entities"] == [
         {"name": "Beta System", "kind": "product-strategy:product", "workspace_id": "ws-1"},
     ]
+    assert out["events"][0]["workspace_id"] == "ws-1"
 
 
 def test_run_o11_extract_reuses_relations_iterable_across_chunks():

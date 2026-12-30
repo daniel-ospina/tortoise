@@ -1028,13 +1028,15 @@ def run_o11_extract(
                 # Tag with the caller's workspace so later chunks' C2+Spine
                 # context (and a caller feeding these back) keep the entity
                 # under workspace isolation instead of silently dropping it.
+                # Forced, not setdefault: a model-emitted workspace_id is
+                # untrusted and must never override the caller's isolation.
                 if workspace_id is not None:
-                    ent.setdefault("workspace_id", workspace_id)
+                    ent["workspace_id"] = workspace_id
                 entities_by_name[key] = ent
                 all_entities.append(ent)
         for ev in validated["events"]:
             if workspace_id is not None:
-                ev.setdefault("workspace_id", workspace_id)
+                ev["workspace_id"] = workspace_id
             ev_name = _norm_key(ev.get("name") or ev.get("content"))
             if ev_name and ev_name not in entities_by_name:
                 entities_by_name[ev_name] = ev
