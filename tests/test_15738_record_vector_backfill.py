@@ -654,9 +654,9 @@ def _seed(psycopg2, dsn: str, org: str, graph: str) -> None:
     """One tenant with a cold-write decline on every table plus two designed skips.
 
     ⛔ THE KEY IS COLUMN-ACCURATE, not the pre-#9881 spelling: `node_identity`'s
-    generated `key_property` maps Object/Subject/Event to **`id`** (and Source to
-    `url`), and each table's `chk_*_node_key_is_contract_key` pins `node_key` equal to
-    it — with `name`/`event_id` still NOT NULL as mirrored read aliases (`#15734`). A
+    generated `key_property` maps Object/Subject/Event/Source to `id`, and each
+    table's `chk_*_node_key_is_contract_key` pins `node_key` equal to it. The
+    `name`, `event_id`, and `url` columns retain their read values. A
     fixture that seeded the name as the key would be seeding a row this schema cannot
     hold, which is why the contract column and `node_key` are seeded from ONE value.
     """
@@ -678,7 +678,8 @@ def _seed(psycopg2, dsn: str, org: str, graph: str) -> None:
                  {"event_id": "evt-deploy", "event_kind": "deploy",
                   "subject": "Alice", "object": "Acme Labs"}),
                 ("Source", "source", "https://docs.test/guide",
-                 {"_search_text": "Acme Labs deployment guide"}),
+                 {"url": "https://docs.test/guide",
+                  "_search_text": "Acme Labs deployment guide"}),
                 # A designed skip that must SURVIVE the repair.
                 ("Event", "event", "evt-meeting",
                  {"event_id": "evt-meeting", "event_kind": "meeting",
@@ -689,14 +690,12 @@ def _seed(psycopg2, dsn: str, org: str, graph: str) -> None:
                     "INSERT INTO public.node_identity (org_id, graph_id, node_label, "
                     "node_key) VALUES (%s, %s, %s, %s) ON CONFLICT DO NOTHING",
                     (org, graph, label, key))
-                key_column, key_value = (("url", key) if table == "source"
-                                         else ("id", key))
-                columns = ", ".join(["org_id", "graph_id", "node_key", key_column,
+                columns = ", ".join(["org_id", "graph_id", "node_key", "id",
                                      *extra, "embedding"])
                 marks = ", ".join(["%s"] * (4 + len(extra)) + ["NULL"])
                 cur.execute(
                     f"INSERT INTO public.{table} ({columns}) VALUES ({marks})",
-                    (org, graph, key, key_value, *extra.values()))
+                    (org, graph, key, key, *extra.values()))
             # A row that ALREADY holds a vector: the never-overwrite population.
             cur.execute(
                 "INSERT INTO public.node_identity (org_id, graph_id, node_label, "
