@@ -235,7 +235,13 @@ const inertOwners = new Map()
 export function applyBackgroundInert(modalNode, doc) {
   const d = doc || (typeof document !== 'undefined' ? document : null)
   const touched = []
+  const touchedSet = new Set()
+  const observers = []
   const restore = () => {
+    for (const obs of observers) {
+      try { obs.disconnect() } catch { /* best-effort */ }
+    }
+    observers.length = 0
     if (!touched.length) return
     for (const el of touched) {
       const rec = inertOwners.get(el)
@@ -246,11 +252,13 @@ export function applyBackgroundInert(modalNode, doc) {
       if (!rec.preExisting && typeof el.removeAttribute === 'function') el.removeAttribute('inert')
     }
     touched.length = 0
+    touchedSet.clear()
   }
   if (!d || !modalNode) return restore
   const mark = (el) => {
-    if (!el) return
+    if (!el || touchedSet.has(el)) return
     if (typeof el.setAttribute !== 'function') return
+    touchedSet.add(el)
     const existing = inertOwners.get(el)
     if (existing) { existing.count += 1; touched.push(el); return }
     const preExisting = typeof el.hasAttribute === 'function' && el.hasAttribute('inert')
@@ -261,8 +269,22 @@ export function applyBackgroundInert(modalNode, doc) {
   let node = modalNode
   let parent = modalNode.parentElement
   while (parent) {
+    const excludedNode = node
     const siblings = parent.children
-    if (siblings) for (const sib of siblings) { if (sib !== node) mark(sib) }
+    if (siblings) for (const sib of siblings) { if (sib !== excludedNode) mark(sib) }
+    if (typeof MutationObserver === 'function' && typeof parent.nodeType === 'number') {
+      try {
+        const obs = new MutationObserver((records) => {
+          for (const rec of records) {
+            for (const added of rec.addedNodes || []) {
+              if (added && added.nodeType === 1 && added !== excludedNode) mark(added)
+            }
+          }
+        })
+        obs.observe(parent, { childList: true })
+        observers.push(obs)
+      } catch { /* non-DOM test double */ }
+    }
     if (parent === d.body || parent === d.documentElement) break
     node = parent
     parent = parent.parentElement

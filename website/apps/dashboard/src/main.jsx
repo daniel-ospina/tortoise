@@ -3454,10 +3454,21 @@ function claimIntentInFlight() {
   // abandoned when the user navigates to a different tab first). Declared
   // below `checking` because a deps array is evaluated eagerly during render
   // (the #2709 TDZ class — `tdzDepsTripwire.test.js` guards it).
+  const modalBlockingDeepLink = Boolean(
+    exportDialog.open || reauthOpen || githubDisconnectArmed || deleteAccountArmed,
+  )
+  const modalBlockingDeepLinkRef = React.useRef(modalBlockingDeepLink)
+  modalBlockingDeepLinkRef.current = modalBlockingDeepLink
+  React.useEffect(() => {
+    if (!modalBlockingDeepLink && deepLinkRef.current) {
+      setDeepLinkTick((n) => n + 1)
+    }
+  }, [modalBlockingDeepLink])
   React.useEffect(() => {
     const route = deepLinkRef.current
     if (!route) return
     if (route.tab !== tab) { deepLinkRef.current = null; return }
+    if (modalBlockingDeepLinkRef.current) return
     if (focusDeepLinkTarget(document, route.sectionId)) deepLinkRef.current = null
     else if (
       route.sectionId === 'settings-github-heading'

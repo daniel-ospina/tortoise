@@ -11516,3 +11516,48 @@ test('Round 54 P2-4: dismissing ExportDialog after browser Back detaches its ope
     expect(document.activeElement?.isConnected).toBe(true)
   }, { timeout: 10000 })
 }, 60000)
+
+test('Round 55 P2: browser Back to Knowledge Sources while ExportDialog is open keeps newly mounted content inert, preserves Escape containment, and defers deep-link focus until close', async () => {
+  window.history.replaceState({}, '', '/#/map/sources')
+  const { fetchMock } = makeFullAppFetch()
+  vi.stubGlobal('fetch', fetchMock)
+
+  render(<App />)
+  await waitFor(() => {
+    expect(document.getElementById('knowledge-sources-heading')).toBeTruthy()
+  }, { timeout: 15000 })
+
+  // Navigate to Graphs & Access and open Export organization
+  fireEvent.click(screen.getByRole('button', { name: 'Graphs & Access' }))
+  const exportBtn = await screen.findByRole('button', { name: 'Export organization' }, { timeout: 10000 })
+  exportBtn.focus()
+  fireEvent.click(exportBtn)
+  const exportDialogEl = await waitFor(() => {
+    const el = document.querySelector('.export-modal[role="dialog"]')
+    expect(el).toBeTruthy()
+    expect(el.contains(document.activeElement)).toBe(true)
+    return el
+  }, { timeout: 10000 })
+
+  // Browser Back returns to #/map/sources while ExportDialog remains open:
+  // 1) Newly mounted Sources content MUST be inside an inert subtree,
+  // 2) Focus MUST stay inside ExportDialog (NOT jump to knowledge-sources-heading),
+  // 3) Pressing Escape on activeElement MUST close ExportDialog and THEN land focus on knowledge-sources-heading!
+  window.history.back()
+  await waitFor(() => {
+    const sourcesHeading = document.getElementById('knowledge-sources-heading')
+    expect(sourcesHeading).toBeTruthy()
+    expect(sourcesHeading.closest('[inert]')).toBeTruthy()
+  }, { timeout: 10000 })
+  expect(exportDialogEl.contains(document.activeElement)).toBe(true)
+  expect(document.activeElement?.id).not.toBe('knowledge-sources-heading')
+
+  fireEvent.keyDown(document.activeElement, { key: 'Escape' })
+  await waitFor(() => {
+    expect(document.querySelector('.export-modal[role="dialog"]')).toBeNull()
+    const sourcesHeading = document.getElementById('knowledge-sources-heading')
+    expect(sourcesHeading).toBeTruthy()
+    expect(sourcesHeading.closest('[inert]')).toBeNull()
+    expect(document.activeElement).toBe(sourcesHeading)
+  }, { timeout: 10000 })
+}, 60000)
