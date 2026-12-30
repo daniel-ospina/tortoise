@@ -647,6 +647,23 @@ print(s(d.get("conversationId")))
       "$TORTOISE_MODULE" "${ARGS[@]}" 2>&1)" || _CAPTURE_RC=$?
   fi
   if [ "$_CAPTURE_RC" -ne 0 ] && [ "$_CAPTURE_RC" -ne 3 ]; then
+    # Mirror the CLI identity fallback even when its package cannot start.
+    CONVERSATION_ID="$("$PARSE_PY" -I -c '
+import hashlib
+from pathlib import Path
+import sys
+
+session_id, transcript_path = sys.argv[1:]
+if not session_id.strip() or session_id.startswith("session_demo_"):
+    path = Path(transcript_path)
+    try:
+        anchor = str(path.resolve())
+    except OSError:
+        anchor = str(path)
+    digest = hashlib.sha256(anchor.encode("utf-8")).hexdigest()[:12]
+    session_id = f"{path.stem[:240]}-{digest}"
+print(session_id)
+' "$CONVERSATION_ID" "$TRANSCRIPT_PATH" 2>/dev/null || true)"
     _record_breadcrumb antigravity "capture failed: ${_CAPTURE_ERR:-no output}" capture-failure
   fi
   exit 0

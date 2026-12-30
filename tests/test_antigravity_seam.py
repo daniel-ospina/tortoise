@@ -2843,6 +2843,37 @@ def test_verify_probe_transcript_failure_keeps_the_cli_keyed_breadcrumb(tmp_path
     _wait_for_nohup_count(nohup_log2, 3)
     assert not fallback_path.exists()
 
+    # A failed launch without conversationId uses the same path key as the CLI.
+    launcher = Path(env2["PATH"]) / "tortoise"
+    launcher.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+    launcher.chmod(0o755)
+    payload_fields = json.loads(_stop_payload(bad_transcript))
+    del payload_fields["conversationId"]
+    payload = json.dumps(payload_fields)
+    subprocess.run(
+        ["/bin/bash", str(STOP_HOOK)], input=payload,
+        text=True, capture_output=True, env=env2, timeout=30, check=True,
+    )
+    _wait_for_nohup_count(nohup_log2, 4)
+    from tortoise.__main__ import _local_session_id
+
+    session_id = _local_session_id(bad_transcript)
+    assert json.loads(fallback_path.read_text())["session_id"] == session_id
+    launcher.unlink()
+    bad_transcript.write_text(_antigravity_turns(("Hello", "Hi")), encoding="utf-8")
+    subprocess.run(
+        ["/bin/bash", str(STOP_HOOK)], input=payload,
+        text=True, capture_output=True, env=env2, timeout=30, check=True,
+    )
+    _wait_for_nohup_count(nohup_log2, 5)
+    from tortoise.capture_spool import read_spool_meta
+
+    recovered = json.loads(fallback_path.read_text())
+    assert recovered["recovered_capture_key"] == read_spool_meta(_spool2, session_id)[
+        "capture_key"
+    ]
+
+
 
 
 
