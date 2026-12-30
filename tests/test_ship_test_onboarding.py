@@ -5741,6 +5741,81 @@ def test_an_empty_quoted_query_value_keeps_its_pair_balanced(tmp_path) -> None:
         assert json.loads(step["detail"]) is not None, (inner, step)
 
 
+def test_scrub_escaped_comma_passwords() -> None:
+    import json
+
+    for prefix in ("password=", "password: ", "pwd="):
+        message = prefix + r"abc\,Canary91!"
+        for raw in (
+            message,
+            json.dumps({"message": message, "status": 200}),
+            json.dumps({"detail": json.dumps({"message": message, "status": 200})}),
+        ):
+            result = _mod.scrub(raw)
+            assert "Canary91!" not in result and "abc" not in result
+            assert _mod.scrub(result) == result
+            if raw != message:
+                record = json.loads(result)
+                if "detail" in record:
+                    record = json.loads(record["detail"])
+                assert record["status"] == 200
+
+
+def test_scrub_serialized_marker_at_artifact_cap() -> None:
+    import json
+
+    for size in range(3915, 3946):
+        inner = json.dumps({"password": 123, "status": 200, "text": "x" * size})
+        result = _mod.scrub(json.dumps({"detail": inner}))
+        assert len(result) <= 4000
+        if size == 3925:
+            assert len(result) == 3996
+        assert json.loads(json.loads(result)["detail"]) == {
+            "password": "[REDACTED]",
+            "status": 200,
+            "text": "x" * min(size, 3929),
+        }
+        assert _mod.scrub(result) == result
+
+
+def test_scrub_key_collisions_and_serialized_suffixes() -> None:
+    import json
+
+    for prefix in ("token=", "password=", "pwd=", "tt_"):
+        raw = json.dumps({prefix + "Canary91!": 1, prefix + "Canary92!": 2})
+        result = _mod.scrub(raw)
+        assert list(json.loads(result).values()) == [1, 2]
+        assert "Canary" not in result
+        assert _mod.scrub(result) == result
+
+    key = json.dumps({"password": 123}) + " #7"
+    result = _mod.scrub(json.dumps({key: 200}))
+    assert json.loads(result) == {json.dumps({"password": "[REDACTED]"}) + " #7": 200}
+    assert _mod.scrub(result) == result
+
+
+def test_scrub_serialized_delimiters_and_invalid_rewrite(monkeypatch) -> None:
+    import json
+
+    for message, expected in (
+        ("pwd=abc[foo]", "[REDACTED]"),
+        ("?code=abc'foo", "[REDACTED]"),
+        ("password=abc;foo", "[REDACTED]"),
+        ("tt_abcdefgh!foo", "[REDACTED]!foo"),
+    ):
+        raw = json.dumps({"detail": json.dumps([message])})
+        result = _mod.scrub(raw)
+        assert json.loads(json.loads(result)["detail"]) == [expected]
+        assert _mod.scrub(result) == result
+
+    # A malformed inner rewrite must fall back to the outer redaction pass.
+    flat = _mod._scrub_flat_text
+    inner = json.dumps({"status": 200})
+    monkeypatch.setattr(_mod, "_scrub_flat_text", lambda s: "{" if s == inner else flat(s))
+    raw = json.dumps({"detail": inner})
+    assert _mod.scrub(raw) == raw
+
+
 def test_scrub_preserves_following_fields_in_serialized_json() -> None:
     import json
 

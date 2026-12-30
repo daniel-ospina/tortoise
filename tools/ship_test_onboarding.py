@@ -1151,6 +1151,9 @@ def _preserve_password_span(text: str, start: int, end: int) -> bool:
     )
 
 
+_BARE_PASSWORD = re.compile(r"""(?:\\+,|\\++(?!,)|[^\s\\,;'"&}\]])+""")
+
+
 def _redact_tokens(text: str) -> str:
     """Redact bare tokens and capture credentials before the keyed pass.
 
@@ -1163,6 +1166,19 @@ def _redact_tokens(text: str) -> str:
     below still recognises its own output.
     """
     text = _SECRET_TOKEN_RE.sub("[REDACTED]", text)
+    # Capture ends a bare password at any comma. In an artifact an escaped
+    # comma continues the same credential, including inside a JSON string.
+    if r"\," in text:
+        parts = []
+        cursor = 0
+        for field in _PASSWORD_FIELD.finditer(text):
+            if field.end() < cursor:
+                continue
+            value = _BARE_PASSWORD.match(text, field.end())
+            if value and r"\," in value[0]:
+                parts.extend((text[cursor : field.end()], _URL_REDACTED))
+                cursor = value.end()
+        text = "".join(parts) + text[cursor:]
     central, _counts = _redact_secrets_central(text, preserve_password_span=_preserve_password_span)
     return _CENTRAL_MARKER_RE.sub("[REDACTED]", central)
 
@@ -1777,7 +1793,7 @@ def _scrub_text(text: str) -> str:
     browser/exception text.
     """
     t = str(text or "")[:_SCRUB_TEXT_LIMIT]
-    if r"\"" not in t or not _is_json(t):
+    if not _is_json(t):
         return _scrub_flat_text(t)
 
     # Scrub embedded records at their own quoting level. Keep them opaque
@@ -1914,13 +1930,11 @@ def _scrub_text(text: str) -> str:
         if not _is_json(clean):
             return raw
         marker = json.dumps(uuid.uuid4().hex)
-        restored = scrub_record_text(clean, deduplicate=True)
+        restored = clean
         records[marker] = json.dumps(restored + (suffix[0] if suffix else ""), ensure_ascii=False)
         return marker
 
     outer = _scrub_flat_text(_JSON_STRING_RE.sub(protect, t))
-    if not records:
-        return outer
     restored = _JSON_STRING_RE.sub(lambda m: records.get(m[0], m[0]), outer)
     if _is_json(restored):
         restored = scrub_record_text(restored, deduplicate=True)
@@ -1956,6 +1970,30 @@ def _scrub_flat_text(t: str) -> str:
     return _empty_bracket_values(t, _QUERY_ONLY_NAMES, require_lead=True)
 
 
+def _compact_record(record: str, trim: int = 0) -> str:
+    """Remove JSON whitespace at both layers, preserving numeric spelling."""
+
+    def compact(match: re.Match) -> str:
+        nonlocal trim
+        if not match[0].startswith('"'):
+            return ""
+        if _JSON_FIELD_SEPARATOR.match(record, match.end()):
+            return match[0]
+        value = json.loads(match[0])
+        if value.lstrip().startswith(("{", "[")) and _is_json(value):
+            inner = _compact_record(value, trim)
+            trim = max(0, trim - (len(value) - len(inner)))
+            return json.dumps(inner, ensure_ascii=False)
+        # Keep closing delimiters when a long diagnostic still exceeds the cap.
+        if trim and len(value) > trim and value.isalnum():
+            shortened = value[:-trim]
+            trim = 0
+            return json.dumps(shortened, ensure_ascii=False)
+        return match[0]
+
+    return re.sub(_JSON_STRING_RE.pattern + r"|\s+", compact, record)
+
+
 def scrub(text: str, limit: int = 4000) -> str:
     """Keep an artifact, never a credential.
 
@@ -1971,11 +2009,9 @@ def scrub(text: str, limit: int = 4000) -> str:
     # Marker expansion can push the enclosing record just past the cap.
     # Drop only whitespace outside strings before cutting a valid document.
     if len(result) > limit and _is_json(result):
-        result = re.sub(
-            _JSON_STRING_RE.pattern + r"|\s+",
-            lambda m: m[0] if m[0].startswith('"') else "",
-            result,
-        )
+        result = _compact_record(result)
+        if len(result) > limit:
+            result = _compact_record(result, trim=len(result) - limit)
     return result[:limit]
 
 
