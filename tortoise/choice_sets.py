@@ -419,7 +419,7 @@ _CARRIER_MATCH = (
 )
 
 
-def _bound_nodes(proj, binding: dict, fresh: dict[int, NodeInfo]) -> list[NodeInfo]:
+def _bound_nodes(sdk, proj, binding: dict, fresh: dict[int, NodeInfo]) -> list[NodeInfo]:
     """Replay stable IDs only. Unkeyed Events belong to the current delivery."""
     endpoints = binding["endpoints"]
     token = binding.get("carrierToken")
@@ -428,7 +428,10 @@ def _bound_nodes(proj, binding: dict, fresh: dict[int, NodeInfo]) -> list[NodeIn
         return []
     if {i for i, endpoint in enumerate(endpoints) if endpoint is None} != fresh.keys():
         return []
-    nodes = read_nodes(proj, [endpoint[0] for endpoint in endpoints if endpoint is not None])
+    keys = [endpoint[0] for endpoint in endpoints if endpoint is not None]
+    keys.extend(binding[key] for key in ("carrierSource", "carrierMember") if key in binding)
+    resident: set[str] = set()
+    nodes = read_nodes(proj, keys, resident=resident)
     result = []
     for i, endpoint in enumerate(endpoints):
         if endpoint is None:
@@ -446,13 +449,21 @@ def _bound_nodes(proj, binding: dict, fresh: dict[int, NodeInfo]) -> list[NodeIn
     members = {endpoint[0] for endpoint in endpoints[1:] if endpoint is not None}
     if not members and 0 not in fresh:
         members.add(binding["carrierMember"])
-    if members:
+    # A missing edge between resident nodes is evidence of deletion. Only
+    # consult the record for pairs that the cache cannot possibly witness.
+    hot = members & resident if source in resident else set()
+    if hot:
         rows = proj.g.ro_query(
             _CARRIER_MATCH + "AND $token IN coalesce(r.carrierTokens, []) "
             "RETURN DISTINCT coalesce(m.id, m.eventId)",
-            params={"source": source, "members": list(members), "token": token},
+            params={"source": source, "members": list(hot), "token": token},
         ).result_set
-        if {row[0] for row in rows} != members:
+        if {row[0] for row in rows} != hot:
+            return []
+    for member in members - hot:
+        if source not in nodes or member not in nodes or not sdk._has_edge_in_record(
+                source, member, "hasMember", carrier_token=token,
+                endpoint_labels=(_epistemic_label(nodes[source]), _epistemic_label(nodes[member]))):
             return []
     return result
 
@@ -819,7 +830,8 @@ def _record_anchors(proj, kind: str) -> list[tuple[str, dict]]:
     return out
 
 
-def read_nodes(proj, ids: Iterable[str]) -> dict[str, NodeInfo]:
+def read_nodes(proj, ids: Iterable[str], *,
+               resident: set[str] | None = None) -> dict[str, NodeInfo]:
     """``{id: NodeInfo}`` for every id that resolves to an epistemic node.
 
     ID-ANCHORED per label (``live.epistemic_label_queries``), not a label-less
@@ -869,6 +881,8 @@ def read_nodes(proj, ids: Iterable[str]) -> dict[str, NodeInfo]:
                         aliases.append(str(value))
             for alias in aliases:
                 out.setdefault(alias, info)
+    if resident is not None:
+        resident.update(out)
     missing = [i for i in wanted if i not in out]
     if missing:
         for alias, info in _record_nodes_for_ids(proj, missing).items():
@@ -1383,6 +1397,17 @@ def _priced_pairs_of_operator(proj, op_ids: Iterable[str]) -> dict[str, list[tup
             tuple(p) for p in TortoiseEP._factor_pairs(
                 str(op_type or ""), ordered, bool(fwd and bwd))
         ]
+    # Eviction can leave just one input in the cache. The same record
+    # overlay used by EP holds both inputs in slot order, including for
+    # newly committed operators whose first membership snapshot is due.
+    missing = [oid for oid in wanted if not out.get(oid)]
+    provider = getattr(proj, "_record_overlay_provider", None)
+    if missing and callable(provider):
+        operators = (provider(missing) or {}).get("operators", {})
+        for oid in missing:
+            edges = operators.get(oid, {}).get("edges", ())
+            if len(edges) == 2:
+                out[oid] = [(edges[0]["tgt"], edges[1]["tgt"])]
     return out
 
 
@@ -1822,35 +1847,16 @@ def _write_member_edges(sdk, proj, state: SetState, members: list[str], *,
             if was_live and (not carrier_token or replay):
                 continue
             _preexisting = _member_edge_preexists(sdk, proj, state.source, member)
-            # A journal membership can outlive the edge after DETACH DELETE.
-            if not was_live or not _preexisting:
-                _created = proj.create_edge(state.source, member, "hasMember")
-                if not _created:
-                    # #17511: an evicted/cold endpoint makes the cache MERGE miss;
-                    # fall through to the SDK's record-first structural-edge path
-                    # so the carrier edge and its DirectEdgeCreated still land.
-                    _fallback = getattr(
-                        sdk, "_create_structural_edge_with_denial", None)
-                    if callable(_fallback):
-                        _created = bool(
-                            _fallback(state.source, member, "hasMember"))
-                if not _created:
-                    raise RuntimeError(
-                        f"hasMember edge {state.source}->{member} did not land "
-                        "in the cache or the truth store")
-                if not _preexisting:
-                    written.append(member)
-        # Overlapping batches share a carrier. Append in the database so that
-        # neither loses the other's token. A retry may stamp only new edges.
-        stamp = written if replay else members
-        if carrier_token and stamp:
-            rows = proj.g.query(
-                _CARRIER_MATCH + "SET r.carrierTokens = coalesce(r.carrierTokens, []) + [$token] "
-                "RETURN DISTINCT coalesce(m.id, m.eventId)",
-                params={"source": state.source, "members": stamp, "token": carrier_token},
-            ).result_set
-            if {row[0] for row in rows} != set(stamp):
-                raise RuntimeError("Missing hasMember edge for choice binding")
+            # Each new binding journals its token even on a shared edge.
+            # Retries must never restore a lost token to an existing edge.
+            token = carrier_token if not replay or not _preexisting else None
+            if not sdk._create_structural_edge_with_denial(
+                    state.source, member, "hasMember", carrier_token=token):
+                raise RuntimeError(
+                    f"hasMember edge {state.source}->{member} did not land "
+                    "in the cache or the truth store")
+            if not _preexisting:
+                written.append(member)
     except BaseException:
         if written:
             _rollback_member_edges(sdk, proj, state.source, written)

@@ -23687,6 +23687,7 @@ class TortoiseSDK:
         }]
 
     def _has_edge_in_record(self, src_id: str, tgt_id: str, edge_type: str, *,
+                            carrier_token: str | None = None,
                             endpoint_labels: tuple[str, str] | None = None) -> bool:
         """Return True if ``(src_id)-[:edge_type]->(tgt_id)`` exists in the truth store (#16385)."""
         _want_rel = "access" if edge_type == "uses" else edge_type
@@ -23703,6 +23704,9 @@ class TortoiseSDK:
                 if endpoint_labels:
                     sql += " AND src_label = %s AND tgt_label = %s"
                     params += endpoint_labels
+                if carrier_token:
+                    sql += " AND props->'carrierTokens' @> jsonb_build_array(%s::text)"
+                    params += (carrier_token,)
                 cur.execute(sql + " LIMIT 1", params)
                 return bool(cur.fetchone())
         if (not getattr(self, "_event_log_path", None)
@@ -23720,6 +23724,8 @@ class TortoiseSDK:
         for ed in snap.get("edges") or ():
             ed_rel = "access" if ed.get("rel") == "uses" else ed.get("rel")
             if endpoint_labels and (ed.get("src_label"), ed.get("tgt_label")) != endpoint_labels:
+                continue
+            if carrier_token and carrier_token not in ed.get("carrierTokens", ()):
                 continue
             if ed_rel != _want_rel:
                 continue
@@ -48545,7 +48551,7 @@ class TortoiseSDK:
                      and landings.resolve(token)[0] != "id"}
             slot = slots[i]
             bound = bindings.get(slot)
-            resolved = (choices._bound_nodes(proj, bound, fresh) if bound is not None
+            resolved = (choices._bound_nodes(self, proj, bound, fresh) if bound is not None
                         else [resolve(token) for token in tokens])
             if len(resolved) != len(tokens) or not all(resolved):
                 reject(i, "source and members must resolve unambiguously")
@@ -98632,6 +98638,7 @@ class TortoiseSDK:
         relation: str,
         *,
         asked_relation: str | None = None,
+        carrier_token: str | None = None,
     ) -> bool:
         """Write a structural edge, honoring ``CacheFoldDenial`` record-first (#16385).
 
@@ -98649,7 +98656,9 @@ class TortoiseSDK:
         _has_truth_store = (
             self._pg_record_scope() is not None or bool(self._event_log_path)
         )
-        if _cache_denial is None and not verify_record:
+        if carrier_token and relation != "hasMember":
+            raise ValueError("Only hasMember edges carry choice bindings")
+        if _cache_denial is None and not verify_record and not carrier_token:
             if (relation == "ownedBy"
                     and from_id != to_id
                     and self._has_owned_by_path_in_record([to_id], [from_id])):
@@ -98769,10 +98778,11 @@ class TortoiseSDK:
                 return True
             if not _has_truth_store:
                 return False
+        confirm_record = carrier_token or (
+            _cache_denial is not None and relation in ("consideredIn", "selectedIn"))
         for s, t in pairs:
             _edge_sink: list | None = (
-                [] if _cache_denial is not None and relation in ("consideredIn", "selectedIn")
-                and self._pg_record_scope() is not None else None)
+                [] if confirm_record and self._pg_record_scope() is not None else None)
             _rc = self._emit_event(
                 "DirectEdgeCreated",
                 record_sink=_edge_sink,
@@ -98783,6 +98793,7 @@ class TortoiseSDK:
                 source_label=s["label"],
                 target_label=t["label"],
                 write_sink=(_ws := []),
+                **({"carrierToken": carrier_token} if carrier_token else {}),
             )
             if _rc is False:
                 from .live_write import raise_write_not_landed
@@ -98794,6 +98805,21 @@ class TortoiseSDK:
                 if _cache_denial is not None:
                     _raise_cache_fold_quota_exceeded(_cache_denial)
                 return False
+        if carrier_token and _cache_denial is None:
+            # The record owns the binding. Project it only when both nodes
+            # are resident, appending atomically for overlapping batches.
+            for s, t in pairs:
+                rows = proj.g.query(
+                    f"MATCH (s:{s['label']} {{id:$src}}), (m:{t['label']} {{id:$tgt}}) "
+                    "MERGE (s)-[r:hasMember]->(m) "
+                    "SET r.carrierTokens = coalesce(r.carrierTokens, []) + [$token] "
+                    "RETURN count(r)",
+                    params={"src": s["value"], "tgt": t["value"], "token": carrier_token},
+                ).result_set
+                if not rows or not rows[0][0]:
+                    break
+            else:
+                return True
         self._mark_cache_skipped_write()
         if _cache_denial is not None:
             _logger.warning(

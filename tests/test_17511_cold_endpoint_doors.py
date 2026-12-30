@@ -25,6 +25,7 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+from pathlib import Path
 
 import pytest
 
@@ -527,6 +528,51 @@ def test_cold_choice_set_add_and_browse_use_record_fallback(
     assert set_id in overview["receipt"], overview["receipt"]
 
 
+@pytest.mark.parametrize("word", ["hasMember", "mutuallyExclusive", "hasPart"])
+@pytest.mark.parametrize("evict", ["member", "source", "after"])
+def test_cold_choice_batch_retry(journal_sdk, word, evict):
+    sdk = journal_sdk
+    source, member = [sdk.create_entity("object", name, objectKind="core:concept")["node"]["id"]
+                      for name in ("Oak", "Gamma")]
+    bundle = {"choice_sets": [{"source": source, "word": word, "members": [member]}]}
+    if evict == "after":
+        first = sdk.write_knowledge_batch(bundle)
+    _evict_from_falkor(sdk, [source if evict == "source" else member])
+    sdk._mark_cache_skipped_write()
+    if evict != "after":
+        first = sdk.write_knowledge_batch(bundle)
+    before = _journal_events(sdk)
+    assert sdk.write_knowledge_batch(bundle)["batch_id"] == first["batch_id"]
+    assert _journal_events(sdk) == before
+    sdk._get_proj().rebuild_all(str(Path(sdk._event_log_path).parent), confirm_destructive=True)
+    assert sdk.write_knowledge_batch(bundle)["batch_id"] == first["batch_id"]
+    assert _journal_events(sdk) == before
+
+
+def test_cold_choice_replay_rejects_replaced_carrier(journal_sdk):
+    from tortoise.exceptions import BundleValidationError
+
+    sdk = journal_sdk
+    source, member, extra = [sdk.create_entity("object", name, objectKind="core:concept")["node"]["id"]
+                             for name in ("Oak", "Gamma", "Pine")]
+    item = {"source": source, "word": "hasMember", "members": [member]}
+    # Keep another carrier alive across an edge-only deletion so the set
+    # remains addressable without minting a second set for the same word.
+    original = {"choice_sets": [dict(item, members=[member, extra])]}
+    other = {"choice_sets": [item]}
+    sdk.write_knowledge_batch(original)
+    sdk._delete_structural_edge(source, member, "hasMember")
+    _evict_from_falkor(sdk, [member])
+    sdk._mark_cache_skipped_write()
+    second = sdk.write_knowledge_batch(other)
+    before = _journal_events(sdk)
+    assert sdk.write_knowledge_batch(other)["batch_id"] == second["batch_id"]
+    with pytest.raises(BundleValidationError) as exc:
+        sdk.write_knowledge_batch(original)
+    assert "resolve unambiguously" in str(exc.value.violations)
+    assert _journal_events(sdk) == before
+
+
 def test_cold_choice_set_jsonl_fallback(journal_sdk):
     """Journal-only cold choice sets resolve via the JSONL truth snapshot."""
     sdk = journal_sdk
@@ -995,6 +1041,17 @@ def test_postgres_record_cold_doors_round_trip(tmp_path, monkeypatch):
                 members=["PG Option A"],
             )
             assert anchor_set["ok"], anchor_set
+
+            # Two batches can independently bind the same cold relation.
+            item = {"source": anchor, "word": "hasMember", "members": [opt_b]}
+            one = {"choice_sets": [item]}
+            both = {"choice_sets": [dict(item, members=[opt_b, opt_c])]}
+            first = sdk.write_knowledge_batch(one)
+            second = sdk.write_knowledge_batch(both)
+            before = _journal_events(sdk)
+            assert sdk.write_knowledge_batch(one)["batch_id"] == first["batch_id"]
+            assert sdk.write_knowledge_batch(both)["batch_id"] == second["batch_id"]
+            assert _journal_events(sdk) == before
 
         with closing(psycopg2.connect(dsn)) as check, check.cursor() as cur:
             cur.execute(
