@@ -449,23 +449,19 @@ def _bound_nodes(sdk, proj, binding: dict, fresh: dict[int, NodeInfo]) -> list[N
     members = {endpoint[0] for endpoint in endpoints[1:] if endpoint is not None}
     if not members and 0 not in fresh:
         members.add(binding["carrierMember"])
-    # A resident replacement is conclusive. Only absence can be explained
-    # by a skipped cache fold, in which case the record must prove continuity.
-    hot = members & resident if source in resident else set()
-    witnessed = set()
+    # Only this binding's skipped projections can explain a missing token
+    # between resident endpoints. Older bindings have no such exemption.
+    unprojected = set(binding.get("unprojectedMembers") or ())
+    hot = (members & resident) - unprojected if source in resident else set()
     if hot:
         rows = proj.g.ro_query(
-            _CARRIER_MATCH + "RETURN coalesce(m.id, m.eventId), "
-            "$token IN coalesce(r.carrierTokens, [])",
+            _CARRIER_MATCH + "AND $token IN coalesce(r.carrierTokens, []) "
+            "RETURN DISTINCT coalesce(m.id, m.eventId)",
             params={"source": source, "members": list(hot), "token": token},
         ).result_set
-        for member, matches in rows:
-            if not matches:
-                return []
-            witnessed.add(member)
-        if hot - witnessed and not sdk._has_skipped_cache_writes():
+        if {row[0] for row in rows} != hot:
             return []
-    for member in members - witnessed:
+    for member in members - hot:
         if source not in nodes or member not in nodes or not sdk._has_edge_in_record(
                 source, member, "hasMember", carrier_token=token,
                 endpoint_labels=(_epistemic_label(nodes[source]), _epistemic_label(nodes[member]))):
@@ -1842,10 +1838,12 @@ def _member_edge_preexists(sdk, proj, source: str, member: str) -> bool:
 
 
 def _write_member_edges(sdk, proj, state: SetState, members: list[str], *,
-                        carrier_token: str | None = None, replay: bool = False,
+                        binding: dict | None = None, replay: bool = False,
                         ) -> list[str]:
     """Write and stamp the requested carriers before publishing a binding."""
     written: list[str] = []
+    carrier_token = binding["carrierToken"] if binding else None
+    unprojected: list[str] = []
     try:
         for member in members:
             was_live = member in state.live
@@ -1855,17 +1853,23 @@ def _write_member_edges(sdk, proj, state: SetState, members: list[str], *,
             # Each new binding journals its token even on a shared edge.
             # Retries must never restore a lost token to an existing edge.
             token = carrier_token if not replay or not _preexisting else None
+            projected: list[bool] = []
             if not sdk._create_structural_edge_with_denial(
-                    state.source, member, "hasMember", carrier_token=token):
+                    state.source, member, "hasMember", carrier_token=token,
+                    projected_sink=projected if token else None):
                 raise RuntimeError(
                     f"hasMember edge {state.source}->{member} did not land "
                     "in the cache or the truth store")
             if not _preexisting:
                 written.append(member)
+            if projected == [False]:
+                unprojected.append(member)
     except BaseException:
         if written:
             _rollback_member_edges(sdk, proj, state.source, written)
         raise
+    if binding and not replay and unprojected:
+        binding["unprojectedMembers"] = sorted(unprojected)
     return written
 
 
@@ -2374,8 +2378,7 @@ def _add(sdk, proj, source_id: str, word: str, charge: str,
             snapshots = _snapshot_members(
                 proj, state.source, post_live, state.charge, owned)
             _new_edges = _write_member_edges(
-                sdk, proj, state, resolved,
-                carrier_token=binding["carrierToken"] if binding else None, replay=replay)
+                sdk, proj, state, resolved, binding=binding, replay=replay)
             if minting:
                 _emit_journal(sdk, SET_CREATED, state.set_id, source=source_id,
                               word=word, charge=charge)

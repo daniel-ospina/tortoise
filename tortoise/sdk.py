@@ -22480,10 +22480,8 @@ class TortoiseSDK:
 
     def _has_unprojected_jsonl_writes(self) -> bool:
         """Return True iff local JSONL may hold writes not yet folded into FalkorDB (#16385)."""
-        return _has_pending_cache_fold_denial() or self._has_skipped_cache_writes()
-
-    def _has_skipped_cache_writes(self) -> bool:
-        """Read the committed skip marker independently of the current quota verdict."""
+        if _has_pending_cache_fold_denial():
+            return True
         if getattr(self, "_event_log_path", None):
             log = self._get_event_log()
             if log is not None:
@@ -23712,8 +23710,10 @@ class TortoiseSDK:
                     params += (carrier_token,)
                 cur.execute(sql + " LIMIT 1", params)
                 return bool(cur.fetchone())
+        # Rebuild clears the global skip marker, but a binding that was
+        # originally record-only still needs its exact token verified.
         if (not getattr(self, "_event_log_path", None)
-                or not self._has_unprojected_jsonl_writes()):
+                or (not carrier_token and not self._has_unprojected_jsonl_writes())):
             return False
         snap = self._journal_truth_snapshot()
         id_targets = snap.get("id_targets") or {}
@@ -23901,8 +23901,8 @@ class TortoiseSDK:
     def _journal_truth_snapshot(self) -> dict:
         """Fold the configured JSONL journal into a bounded read-only snapshot.
 
-        Used only when Postgres is unarmed AND unprojected journal writes exist
-        (#16404). The fold delegates to the ONE deterministic kernel
+        Used for unprojected journal writes and durable carrier verification
+        when Postgres is unarmed. The fold delegates to the ONE deterministic kernel
         (:func:`tortoise.journal_fold.fold_events`) so this snapshot and
         the graph projection cannot drift.
 
@@ -98642,6 +98642,7 @@ class TortoiseSDK:
         *,
         asked_relation: str | None = None,
         carrier_token: str | None = None,
+        projected_sink: list[bool] | None = None,
     ) -> bool:
         """Write a structural edge, honoring ``CacheFoldDenial`` record-first (#16385).
 
@@ -98831,7 +98832,11 @@ class TortoiseSDK:
                 if not rows or not rows[0][0]:
                     break
             else:
+                if projected_sink is not None:
+                    projected_sink.append(True)
                 return True
+        if projected_sink is not None:
+            projected_sink.append(False)
         self._mark_cache_skipped_write()
         if _cache_denial is not None:
             _logger.warning(

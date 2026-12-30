@@ -31,7 +31,11 @@ import pytest
 
 from tortoise import choice_sets, record_serve
 from tortoise import record_projection as rp
-from tortoise.allowance_gate import clear_cache_fold_denial
+from tortoise.allowance_gate import (
+    CacheFoldDenial,
+    cache_fold_denial_scope,
+    clear_cache_fold_denial,
+)
 from tortoise.projection import _live_write_scope
 from tortoise.sdk import TortoiseSDK
 
@@ -552,17 +556,109 @@ def test_cold_choice_batch_retry(journal_sdk, word, evict):
     assert _journal_events(sdk) == before
 
 
+_DENIAL = CacheFoldDenial("graph_storage", 200, 150, 100, False, "test")
+
+
+def _choice_snapshot(sdk):
+    graph = sdk._get_proj().g
+    nodes = graph.ro_query("MATCH (n) RETURN id(n), properties(n) ORDER BY id(n)")
+    edges = graph.ro_query(
+        "MATCH (a)-[r]->(b) RETURN id(r), id(a), id(b), type(r), properties(r) ORDER BY id(r)")
+    return _journal_events(sdk), nodes.result_set, edges.result_set
+
+
+def test_unrelated_denial_cannot_revive_replaced_member(journal_sdk):
+    from tortoise.exceptions import BundleValidationError
+
+    sdk = journal_sdk
+    a, b, c, d = [sdk.create_entity("object", name, objectKind="core:concept")["node"]["id"]
+                  for name in ("Oak", "Pine", "Maple", "Birch")]
+    original = {"entities": [{"type": "event", "ref": "u", "name": "Fresh",
+                              "eventKind": "occurrence"}],
+                "choice_sets": [{"source": a, "word": "hasMember", "members": [b, "u"]}]}
+    sdk.write_knowledge_batch(original)
+    with cache_fold_denial_scope(_DENIAL):
+        sdk.write_knowledge_batch({"choice_sets": [
+            {"source": c, "word": "hasMember", "members": [d]}]})
+    graph = sdk._get_proj().g
+    with _live_write_scope("test_recycle_member"):
+        props = graph.ro_query("MATCH (b:Object {id:$id}) RETURN properties(b)",
+                               params={"id": b}).result_set[0][0]
+        graph.query("MATCH (b:Object {id:$id}) DETACH DELETE b", params={"id": b})
+        graph.query("CREATE (b:Object) SET b = $props", params={"props": props})
+    before = _choice_snapshot(sdk)
+    with pytest.raises(BundleValidationError):
+        sdk.write_knowledge_batch(original)
+    assert _choice_snapshot(sdk) == before
+
+
+@pytest.mark.parametrize("case", ["hot_first", "denied_first", "plain", "replaced"])
+def test_choice_projection_is_per_binding(journal_sdk, case):
+    from tortoise.exceptions import BundleValidationError
+
+    sdk = journal_sdk
+    a, b, c = [sdk.create_entity("object", name, objectKind="core:concept")["node"]["id"]
+               for name in ("Oak", "Pine", "Maple")]
+    one = {"choice_sets": [{"source": a, "word": "hasMember", "members": [b]}]}
+    both = {"choice_sets": [{"source": a, "word": "hasMember", "members": [b, c]}]}
+    if case == "hot_first":
+        sdk.write_knowledge_batch(one)
+    denied = both if case == "hot_first" else one
+    with cache_fold_denial_scope(_DENIAL):
+        first = sdk.write_knowledge_batch(denied)
+    graph = sdk._get_proj().g
+    if case == "replaced":
+        birth = graph.ro_query("MATCH (n:Object {id:$id}) RETURN n.createdAt",
+                               params={"id": b}).result_set[0][0]
+        assert sdk.delete_knowledge(b)
+        new = sdk.create_entity("object", "Replacement", _server_id=b, createdAt=birth,
+                                objectKind="core:concept")
+        assert new["node"]["createdAt"] == birth
+    if case == "plain":
+        assert sdk.manage_choices(operation="add", source=a, word="hasMember", members=[b, c])["ok"]
+        # A live member may be a no-op for manage_choices. Exercise an
+        # explicit plain edge upsert as well.
+        assert sdk._create_structural_edge_with_denial(a, b, "hasMember")
+    elif case != "hot_first":
+        sdk.write_knowledge_batch(both)
+    assert graph.ro_query("MATCH (:Object {id:$a})-[r:hasMember]->(:Object {id:$b}) RETURN count(r)",
+                          params={"a": a, "b": b}).result_set == [[1]]
+    before = _choice_snapshot(sdk)
+    if case == "replaced":
+        with pytest.raises(BundleValidationError):
+            sdk.write_knowledge_batch(denied)
+    else:
+        assert sdk.write_knowledge_batch(denied)["batch_id"] == first["batch_id"]
+    assert _choice_snapshot(sdk) == before
+    for expand in (False, True):
+        profile = sdk.explore_connections(a, hops=2, include_content=expand)
+        assert "unprojectedMembers" not in json.dumps(profile, default=str)
+
+
+def test_denied_fresh_member_keeps_original_carrier(journal_sdk):
+    sdk = journal_sdk
+    source = sdk.create_entity("object", "Oak", objectKind="core:concept")["node"]["id"]
+    bundle = {"entities": [{"type": "event", "ref": "u", "name": "Fresh",
+                            "eventKind": "occurrence"}],
+              "choice_sets": [{"source": source, "word": "hasMember", "members": ["u"]}]}
+    with cache_fold_denial_scope(_DENIAL):
+        first = sdk.write_knowledge_batch(bundle)
+    binding = next(row["choiceBinding"] for row in _journal_events(sdk) if "choiceBinding" in row)
+    assert binding["unprojectedMembers"] == [binding["carrierMember"]] == [first["ids"]["refs"]["u"]]
+    second = sdk.write_knowledge_batch(bundle)
+    assert second["batch_id"] == first["batch_id"]
+    assert second["ids"]["refs"]["u"] != first["ids"]["refs"]["u"]
+
+
 @pytest.mark.parametrize("denied", [False, True])
 def test_resident_choice_carrier_requires_cache_or_skipped_write(journal_sdk, denied):
-    from tortoise.allowance_gate import CacheFoldDenial, cache_fold_denial_scope
     from tortoise.exceptions import BundleValidationError
 
     sdk = journal_sdk
     source, member = [sdk.create_entity("object", name, objectKind="core:concept")["node"]["id"]
                       for name in ("Oak", "Gamma")]
     bundle = {"choice_sets": [{"source": source, "word": "hasMember", "members": [member]}]}
-    denial = CacheFoldDenial("graph_storage", 200, 150, 100, False, "test")
-    with cache_fold_denial_scope(denial if denied else None):
+    with cache_fold_denial_scope(_DENIAL if denied else None):
         first = sdk.write_knowledge_batch(bundle)
     graph = sdk._get_proj().g
     with _live_write_scope("test_resident_carrier"):
@@ -573,13 +669,12 @@ def test_resident_choice_carrier_requires_cache_or_skipped_write(journal_sdk, de
         before = _journal_events(sdk)
         if denied:
             assert sdk.write_knowledge_batch(bundle)["batch_id"] == first["batch_id"]
-            graph.query("MATCH (s:Object {id:$s}), (m:Object {id:$m}) CREATE (s)-[:hasMember]->(m)",
-                        params={"s": source, "m": member})
-        with pytest.raises(BundleValidationError):
-            sdk.write_knowledge_batch(bundle)
-        # A new quota verdict cannot explain a previously deleted edge.
-        with cache_fold_denial_scope(denial), pytest.raises(BundleValidationError):
-            sdk.write_knowledge_batch(bundle)
+        else:
+            with pytest.raises(BundleValidationError):
+                sdk.write_knowledge_batch(bundle)
+            # A new quota verdict cannot explain a previously deleted edge.
+            with cache_fold_denial_scope(_DENIAL), pytest.raises(BundleValidationError):
+                sdk.write_knowledge_batch(bundle)
         assert _journal_events(sdk) == before
 
 
@@ -636,20 +731,13 @@ def test_cold_choice_replay_rejects_replaced_carrier(journal_sdk, deleted):
     sdk._mark_cache_skipped_write()
     second = sdk.write_knowledge_batch(other)
 
-    def snapshot():
-        graph = sdk._get_proj().g
-        nodes = graph.ro_query("MATCH (n) RETURN id(n), properties(n) ORDER BY id(n)")
-        edges = graph.ro_query(
-            "MATCH (a)-[r]->(b) RETURN id(r), id(a), id(b), type(r), properties(r) ORDER BY id(r)")
-        return _journal_events(sdk), nodes.result_set, edges.result_set
-
-    before = snapshot()
+    before = _choice_snapshot(sdk)
     assert sdk.write_knowledge_batch(other)["batch_id"] == second["batch_id"]
-    assert snapshot() == before
+    assert _choice_snapshot(sdk) == before
     with pytest.raises(BundleValidationError) as exc:
         sdk.write_knowledge_batch(original)
     assert "resolve unambiguously" in str(exc.value.violations)
-    assert snapshot() == before
+    assert _choice_snapshot(sdk) == before
 
 
 def test_cold_choice_set_jsonl_fallback(journal_sdk):
