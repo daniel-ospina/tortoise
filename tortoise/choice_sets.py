@@ -1530,7 +1530,7 @@ def _word_direction(word: str, charge: str) -> str:
 
 
 def _create_pair_operator(sdk, pair: tuple[str, str], charge: str,
-                          word: str) -> str | None:
+                          word: str, *, promote_source: bool = True) -> str | None:
     """Create one 2-input operator for a priced pair; ``None`` if it did not land.
 
     The label is the SET'S WORD (§6.1): a declared predicate raises no
@@ -1541,7 +1541,7 @@ def _create_pair_operator(sdk, pair: tuple[str, str], charge: str,
     keeps deletion scoped to the set that created each operator.
     """
     created = sdk._create_operator(
-        charge, pair[0], [pair[1]], label=word,
+        charge, pair[0], [pair[1]], label=word, promote_source=promote_source,
         direction=_word_direction(word, charge))
     if not created:
         return None
@@ -1826,12 +1826,13 @@ def _mint_missing_pairs(
     charge: str,
     word: str,
     pairs: Iterable[tuple[str, str]],
+    *, promote_source: bool = True,
 ) -> tuple[int, list[str]]:
     """Mint each missing pair operator, rolling back partial mints on failure."""
     created: list[str] = []
     try:
         for pair in pairs:
-            op_id = _create_pair_operator(sdk, pair, charge, word)
+            op_id = _create_pair_operator(sdk, pair, charge, word, promote_source=promote_source)
             if op_id:
                 created.append(op_id)
     except BaseException:
@@ -1910,7 +1911,7 @@ def _with_echo(result: dict, echo: dict) -> dict:
 def _set_write(sdk, *, operation: str = "add", word: str | None = None,
               source: str | None = None, members: list[str] | None = None,
               retire: list[str] | None = None,
-              set_id: str | None = None) -> dict:
+              set_id: str | None = None, promote_source: bool = True) -> dict:
     """The ``set`` verb (§6). One function, so the MCP layer can call it later.
 
     Returns ``{"ok": bool, "receipt": str}``. A refusal is a VALUE, not an
@@ -2090,7 +2091,7 @@ def _set_write(sdk, *, operation: str = "add", word: str | None = None,
         return _with_echo(_merge(sdk, proj, source_id, word, charge, resolved,
                                  retire, candidates, sets, unresolved), _echo)
     return _with_echo(_add(sdk, proj, source_id, word, charge, resolved,
-                           candidates, sets, unresolved), _echo)
+                           candidates, sets, unresolved, promote_source=promote_source), _echo)
 
 
 def _unknown_set(addressed: str, word: str | None) -> str:
@@ -2204,7 +2205,8 @@ def _pairs_to_add(proj, charge: str, source_id: str, members: Iterable[str],
 
 def _add(sdk, proj, source_id: str, word: str, charge: str,
          resolved: list[str], candidates: list[SetState],
-         sets: dict[str, SetState], unresolved: list[str]) -> dict:
+         sets: dict[str, SetState], unresolved: list[str], *,
+         promote_source: bool = True) -> dict:
     """``add`` — mint or reuse, then expand (§6.1, §6.3)."""
     from .projection import _cache_write_authorized
 
@@ -2229,7 +2231,7 @@ def _add(sdk, proj, source_id: str, word: str, charge: str,
     skipped: list[tuple[int, str]] = []
     with _cache_write_authorized(WRITE_LANE):
         couplings, created_ops = _mint_missing_pairs(
-            sdk, charge, word, missing_pairs)
+            sdk, charge, word, missing_pairs, promote_source=promote_source)
         _new_edges: list[str] = []
         _committed_members: list[str] = []
         _membership_committed = False

@@ -871,3 +871,33 @@ def test_recovery_refuses_inconsistent_snapshot_before_probing(monkeypatch):
     monkeypatch.setattr(backup_sweep, "_sweep_graph_list", lambda *_: rows)
     assert ha._dream_recovery_targets() == []
     assert probed == []
+
+
+@pytest.mark.parametrize("old", ["old", "g_3333333333333333"])
+def test_recovery_rejects_duplicate_namespace_and_logs_no_locator(monkeypatch, caplog, old):
+    from tortoise import supabase_control as sc
+
+    name = f"org_t1_{old}"
+    malformed = "private-namespace_g_1111111111111111"
+    gid = "g_2222222222222222"
+
+    class Control:
+        def query(self, table, **kwargs):
+            if table == "organizations":
+                return [{"id": "t1", "graph_name": name}]
+            if ("kind", "eq", "custom") in kwargs["filters"]:
+                return [{"org_id": "t1", "name": "duplicate", "id": "new", "namespace": name},
+                        {"org_id": "t1", "name": "invalid", "id": gid, "namespace": malformed}]
+            return [{"id": old, "namespace": name}]
+
+    probed = []
+    db = SimpleNamespace(list_graphs=lambda: [name, malformed], select_graph=probed.append)
+    monkeypatch.setattr(ha, "_data_plane_db", lambda: (SimpleNamespace(close=lambda: None), db))
+    monkeypatch.setattr(ha, "_control_plane_source_on_worker", Control)
+    monkeypatch.setattr(backup_sweep, "enumerate_orgs", lambda _: ["t1"])
+    monkeypatch.setattr(sc, "is_supabase_enabled", lambda: True)
+    result = asyncio.run(ha._dream_recovery_sweep_pass())
+    assert result["targets"] == result["passes"] == 0
+    assert probed == []
+    assert "namespace" in caplog.text
+    assert all(value not in caplog.text for value in (malformed, gid, "t1", "embeds graph id"))

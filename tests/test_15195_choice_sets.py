@@ -127,9 +127,9 @@ def test_a_set_write_creates_membership_and_the_word_derives_the_charge(lane):
     assert lane.members(me) == sorted(rivals)
     assert len(lane.operators(label="mutuallyExclusive")) == 6
     for op_id in lane.operators(label="mutuallyExclusive"):
-        props = lane.cypher("MATCH (o:Point {id:$id}) RETURN o.op_type, o.direction",
+        props = lane.cypher("MATCH (o:Point {id:$id}) RETURN o.op_type, o.direction, o.status",
                            id=op_id)[0]
-        assert props == ["NAND", "<->"]
+        assert props == ["NAND", "<->", "live"]
 
 
 def test_an_append_lands_on_the_same_set_and_reports_the_fold_count(lane):

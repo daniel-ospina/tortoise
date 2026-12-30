@@ -5,10 +5,14 @@ import os
 import re
 import time
 
+import pytest
+
 from tests.test_13036_capstone_v2 import seeded as _seeded
+from tests.test_17544_batch import sdk as _batch_sdk
 from tortoise.sdk import TortoiseSDK
 
 seeded = _seeded
+batch_sdk = _batch_sdk
 
 
 def test_fresh_read_only_key(seeded, monkeypatch):
@@ -142,3 +146,53 @@ def test_fresh_read_refuses_hidden_draft_boundary(seeded, monkeypatch):
             assert result["fresh"]["overlay"] == {"available": False}
     finally:
         mcp_server._transport_mode.reset(token)
+
+
+@pytest.mark.parametrize("transport", ["sdk", "http"])
+@pytest.mark.parametrize("case", ["Subject", "Point", "gated", "auto"])
+def test_choice_only_commit_identity_and_policy(request, monkeypatch, tmp_path, transport, case):
+    from tortoise.exceptions import BundleValidationError
+
+    monkeypatch.setenv("TORTOISE_EVENT_LOG_BASE_DIR", str(tmp_path / "events"))
+    if transport == "http":
+        door, _, client = request.getfixturevalue("seeded")
+    else:
+        client = request.getfixturevalue("batch_sdk")
+    graph = client._get_proj().g
+    bundle = {
+        "entities": [{"ref": "d", "type": "event", "name": "Pick", "eventKind": "decision",
+                      "key": "choice-policy-decision"},
+                     {"ref": "g", "type": "object", "name": "Gamma"},
+                     {"ref": "m", "type": "object", "name": "Maple"}],
+        "choice_sets": [{"source": "d", "word": "mutuallyExclusive", "members": ["g", "m"]}],
+    }
+
+    def commit(**kwargs):
+        if transport == "http":
+            return _commit(door, bundle, **kwargs)
+        return client.write_knowledge_batch(bundle, **kwargs)
+
+    if case in ("Subject", "Point"):
+        for label in ("Object", case):
+            graph.query(f"CREATE (:{label} {{id:'Gamma', name:'Gamma', status:'live'}})")
+        counts = "MATCH (n) OPTIONAL MATCH (n)-[r]->() RETURN count(DISTINCT n), count(r)"
+        before = graph.ro_query(counts).result_set
+        if transport == "http":
+            result = commit()
+            assert "ambiguous" in str(result.get("violations")), result
+        else:
+            with pytest.raises(BundleValidationError, match="ambiguous"):
+                commit()
+        assert graph.ro_query(counts).result_set == before
+        return
+
+    result = commit(**({"promotion_policy": "auto"} if case == "auto" else {}))
+    assert "refs" in result or "ids" in result, result
+    query = ("MATCH (o:Point {op_type:'NAND', label:'mutuallyExclusive'}) "
+             "RETURN o.status, count(o)")
+    expected = [["live" if case == "auto" else "draft", 3]]
+    assert graph.ro_query(query).result_set == expected
+    # A later auto delivery must not promote an already priced draft.
+    retry = commit(promotion_policy="auto")
+    assert "refs" in retry or "ids" in retry, retry
+    assert graph.ro_query(query).result_set == expected

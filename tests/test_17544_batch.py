@@ -816,3 +816,17 @@ def test_ambiguous_point_cannot_promote_typed_direct_edge_to_bare_operator(sdk):
                          {"ref": "m", "type": "object", "name": "Maple"}],
             "connections": [{"from": "g", "to": "m", "operator": "IMPL"}]})
     assert not _rows(sdk, "MATCH (:Object {name:'Maple'}) RETURN 1")
+
+
+@pytest.mark.parametrize("token", ["g", "Gamma", "Unique name"])
+def test_choice_source_rejects_shared_id_even_through_a_unique_name(sdk, token):
+    _rows(sdk, "CREATE (:Subject {id:'Gamma', name:'Other name', status:'live'}), "
+               "(:Object {id:'Gamma', name:'Unique name', status:'live'})")
+    entities = [{"ref": "m", "type": "object", "name": "Maple"}]
+    if token == "g":
+        entities.append({"ref": "g", "type": "object", "name": "Unique name"})
+    with pytest.raises(BundleValidationError, match="ambiguous"):
+        sdk.write_knowledge_batch({
+            "entities": entities,
+            "choice_sets": [{"source": token, "word": "mutuallyExclusive", "members": ["m"]}]})
+    assert not _rows(sdk, "MATCH (:Object {name:'Maple'}) RETURN 1")

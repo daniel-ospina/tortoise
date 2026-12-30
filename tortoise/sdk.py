@@ -12501,8 +12501,32 @@ class _BundleLandings:
         self.local = {}
         self.identities = {}
         self.ambiguous = set()
+        self.probed = set()
+        self.owners = {}
         self.external = {}
         self.events = {}
+
+    def claim(self, address, identity):
+        owners = self.owners.setdefault(address, set())
+        owners.add(identity)
+        if len(owners) > 1:
+            self.ambiguous.add(address)
+
+    def probe(self, proj, addresses):
+        """Probe each address once, including choice names resolved later to ids."""
+        keys = addresses - self.probed
+        if not keys:
+            return []
+        self.probed.update(keys)
+        query = " UNION ALL ".join(
+            f"MATCH (n:{label}) WHERE n.{prop} IN $keys "
+            f"RETURN n.{prop} AS address, '{label}' AS carrier, "
+            f"coalesce(n.id, n.eventId, n.url) AS node_id, '{prop}' AS field, ID(n) AS db_id"
+            for label, prop in (*proj._RESOLVE_BRANCHES, ("Document", "id")))
+        rows = proj.g.query(query, params={"keys": sorted(keys)}).result_set
+        for address, _, _, _, db_id in rows:
+            self.claim(address, ("db", db_id))
+        return rows
 
     def node(self, name):
         return self.local.get(name) or self.events.get(name)
@@ -47438,41 +47462,31 @@ class TortoiseSDK:
                 if isinstance(value, str) and value not in local_refs:
                     endpoints.setdefault(value, ("connections", i))
         origins = endpoints | source_addresses | document_addresses | point_addresses
-        owners = {}
         stored_owners = {}
         source_urls = {}
-        # Operator writers consume bare ids even for typed local refs.
-        # Include their existing landings in the same physical-owner probe.
-        if bundle.get("connections"):
+        # Membership, structural edges and operators all consume bare ids.
+        if bundle.get("connections") or bundle.get("choice_sets"):
             keys.update(token[1] for token in positions.values() if token[0] == "id")
         probes = keys | origins.keys()
-        if probes:
-            query = " UNION ALL ".join(
-                f"MATCH (n:{label}) WHERE n.{prop} IN $keys "
-                f"RETURN n.{prop} AS address, '{label}' AS carrier, "
-                f"coalesce(n.id, n.eventId, n.url) AS node_id, '{prop}' AS field, ID(n) AS db_id"
-                for label, prop in (*proj._RESOLVE_BRANCHES, ("Document", "id")))
-            for address, carrier, node_id, field, db_id in proj.g.query(
-                    query, params={"keys": sorted(probes)}).result_set:
-                token = ("id", node_id or address, carrier)
-                # Public keys resolve aliases, but only the database can
-                # distinguish a URL-only stub from a different node keyed by that URL.
-                physical = ("db", db_id)
-                stored_owners[token] = physical
-                owners.setdefault(address, set()).add(physical)
-                landings.external[address] = token
-                if field == "url":
-                    source_urls[normalize_source_url(address)] = token
+        for address, carrier, node_id, field, db_id in landings.probe(proj, probes):
+            token = ("id", node_id or address, carrier)
+            # Public keys resolve aliases, but only the database can
+            # distinguish a URL-only stub from a different node keyed by that URL.
+            physical = ("db", db_id)
+            stored_owners[token] = physical
+            landings.external[address] = token
+            if field == "url":
+                source_urls[normalize_source_url(address)] = token
 
         # Source registration and extraction reuse a URL holder. A Document
         # CREATE has its own identity even when its URL equals another id.
         for address in source_addresses:
             canonical = normalize_source_url(address)
             token = source_urls.setdefault(canonical, ("source", canonical))
-            owners.setdefault(address, set()).add(stored_owners.get(token, token))
+            landings.claim(address, stored_owners.get(token, token))
         for pid in point_addresses:
             token = ("id", pid, "Point")
-            owners.setdefault(pid, set()).add(stored_owners.get(token, token))
+            landings.claim(pid, stored_owners.get(token, token))
         landings.events = read_nodes(proj, [key for key, token in landings.external.items()
                                             if token[2] == "Event"])
         nodes = {}
@@ -47556,13 +47570,12 @@ class TortoiseSDK:
                     nodes[identity] = stored or NodeInfo(node_id, (label,), props)
                 node = nodes[identity]
                 for address in aliases:
-                    owners.setdefault(address, set()).add(stored_owners.get(identity, identity))
+                    landings.claim(address, stored_owners.get(identity, identity))
                 if ref:
                     landings.local[ref] = node
                     landings.identities[ref] = identity
         # Unlabelled structural lookups must have exactly one physical
         # destination. Compare only after every writer has claimed addresses.
-        landings.ambiguous = {address for address, tokens in owners.items() if len(tokens) > 1}
         for address, origin in origins.items():
             if address in landings.ambiguous:
                 violations.append({"section": origin[0], "index": origin[1],
@@ -48134,6 +48147,15 @@ class TortoiseSDK:
             if not anchor or not all(nodes):
                 reject(i, "source and members must resolve unambiguously")
                 continue
+            # Local refs can hide a shared id. An external name can also
+            # resolve to a shared id even when the name itself is unique.
+            endpoint_ids = {node.id for token, node in zip(
+                [source, *members], [anchor, *nodes], strict=True)
+                if token not in landings.local or landings.resolve(token)[0] == "id"}
+            landings.probe(proj, endpoint_ids)
+            if endpoint_ids & landings.ambiguous:
+                reject(i, "ambiguous physical address for source or member")
+                continue
             by_id = {node.id: node for node in nodes}
             if anchor.id in by_id:
                 reject(i, "a source cannot be its own member")
@@ -48156,6 +48178,10 @@ class TortoiseSDK:
             state = existing[0] if existing else None
             combined = additions.setdefault((anchor.id, word), {})
             if state and not combined:
+                landings.probe(proj, set(state.live))
+                if landings.ambiguous.intersection(state.live):
+                    reject(i, "ambiguous physical address for existing member")
+                    continue
                 combined |= choices.read_nodes(proj, list(state.live))
             combined |= by_id
             own = set(state.inventory) if state else set()
@@ -53124,7 +53150,7 @@ class TortoiseSDK:
         effective_routes = self._effective_connection_routes(bundle, landings)
         for i, conn in enumerate(bundle.get("connections") or []):
             self._check_connection(i, conn, violations, effective_routes[i], landings.resolve)
-            if effective_routes[i] == "operator" and landings.ambiguous:
+            if isinstance(conn, dict) and effective_routes[i] != "direct" and landings.ambiguous:
                 targets = conn.get("to")
                 for ref in [conn.get("from"), *(targets if isinstance(targets, list) else [targets])]:
                     if not isinstance(ref, str):
@@ -54985,6 +55011,7 @@ class TortoiseSDK:
             source = item["source"]
             result = self._choice_set_write(
                 word=item["word"], source=refs.get(source, source),
+                promote_source=(promotion_policy == "auto"),
                 members=[refs.get(member, member) for member in item["members"]])
             if not result.get("ok"):
                 raise Phase2Error(
@@ -99696,7 +99723,8 @@ class TortoiseSDK:
                           source: str | None = None,
                           members: list[str] | None = None,
                           retire: list[str] | None = None,
-                          set: str | None = None) -> dict:
+                          set: str | None = None,
+                          promote_source: bool = True) -> dict:
         # ⛔ The parameter NAME is `set` because that is the design's name for it
         # (§7.1), so the builtin is shadowed deliberately and locally rather than
         # renamed into a second spelling a caller would have to learn.
@@ -99704,7 +99732,7 @@ class TortoiseSDK:
         from .choice_sets import set_write
 
         return set_write(self, operation=operation, word=word, source=source,
-                         members=members, retire=retire, set_id=set)
+                         members=members, retire=retire, set_id=set, promote_source=promote_source)
 
     def _choice_set_read(self, *, read: str, source: str | None = None,
                          set: str | None = None,

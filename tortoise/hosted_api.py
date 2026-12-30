@@ -9814,7 +9814,7 @@ def _dream_recovery_targets() -> list[dict]:
                 _log.warning("dream recovery sweep: graph list failed")
                 continue
             for row in graphs:
-                name = row.get("graph_name")
+                name = row.get("conflicting_graph_name") or row.get("graph_name")
                 if not name or name not in existing:
                     continue
                 # The sweep validates locators and carries the default's stable
