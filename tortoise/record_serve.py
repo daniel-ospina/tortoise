@@ -690,41 +690,13 @@ ANCHORED_READS: dict[str, AnchoredRead] = {
     ),
     "auto-detect-by-id": AnchoredRead(
         name="auto-detect-by-id",
-        status=NOT_SERVED,
-        # ⚠️ NOT a query — words, deliberately, for the reason
-        # `anchored-neighbours` gives: the real shape is a UNION of
-        # label-scoped, INDEX-BACKED branches (`projection._RESOLVE_BRANCHES`,
-        # reached through `_resolve_entity`), one per (label, key property) —
-        # Point/Subject/Object/Source by `id`, Event by `eventId`, Source also by
-        # `url` — and `_get_auto_detect` then takes the FIRST branch's hit.
-        # Writing an all-label `MATCH (n) WHERE n.id = … OR n.eventId = …` here
-        # would both misdescribe it and mint a governed all-type pattern that the
-        # (since-deleted) `#7948` census would have had to carry as an exclusion
-        # (#12941 review
-        # P2-3).
-        cypher="a UNION of label-scoped, indexed id lookups (Point/Subject/"
-               "Object/Source by id, Event by eventId, Source also by url), "
-               "first hit wins — not a single MATCH",
-        reason="the RETIRED bare-by-id door `tortoise_get(<id>)` with no `type` "
-               "(`mcp_server._get_auto_detect`), which resolves a node id across "
-               "FIVE labels with Point priority and then an AgentSession lookup, "
-               "all on the cache. ⛔ The LIVE bare form is NOT this door: "
-               "`tortoise_get_entity(<id>)` routes to `TortoiseSDK.get_entity` "
-               "(`entity-union-by-id` above), because the tool only dispatches when a "
-               "`type` is given — so a lane closing the residual must decide about "
-               "BOTH. It carries a "
-               "coordinate but not ONE label's, so a record answer would have to "
-               "re-decide the resolution ORDER across labels before it could "
-               "claim parity, and `node-by-key`'s parity is measured for `Point` "
-               "only (#9710's `:Source` create clauses and #15940's "
-               "`:Event` writer-class gap are the undeclared remainder). "
-               "Enumerated here rather than left unlisted because "
-               "it is a LIVE caller-facing read-your-writes gap: an agent that "
-               "writes a Point and verifies with the bare form still reads `{}` "
-               "(#12941's residual, filed there rather than absorbed by a parity "
-               "claim this unit cannot show). The TYPED point form "
-               "(`type=\"point\"`) is served — it lands on "
-               "`tortoise_get_point`, see `internal-accessor`.",
+        status=SERVED,
+        cypher="UNION of indexed id, eventId and url branches, Point first",
+        parity="MCP v2 WorkItem properties before and after eviction (#17844)",
+        reason="When armed, resolve a projection miss in the tenant record in projection "
+        "order before trying AgentSession. Only live rows are returned. "
+        "Source and Event aliases are lookup keys, not a claim of full "
+        "create-default parity (#9710, #15940). Sessions remain cache-only.",
     ),
     "session-accessor": AnchoredRead(
         name="session-accessor",
@@ -2964,6 +2936,10 @@ def serve_entity_bounded(*, bound_s: float, **kwargs: Any) -> ServedAnswer:
     implementation, so the two doors cannot disagree about what "too slow"
     means or about what the caller is owed when it happens.
     """
+    return _bounded_entity_read(bound_s, lambda: serve_entity(**kwargs))
+
+
+def _bounded_entity_read(bound_s: float, read: Callable[[], ServedAnswer]) -> ServedAnswer:
     if bound_s <= 0:
         raise ValueError(f"bound_s must be positive, got {bound_s!r}")
 
@@ -2972,7 +2948,7 @@ def serve_entity_bounded(*, bound_s: float, **kwargs: Any) -> ServedAnswer:
 
     def _run() -> None:
         try:
-            box["answer"] = serve_entity(**kwargs)
+            box["answer"] = read()
         except BaseException as exc:      # re-raised on the caller's thread
             box["error"] = exc
             box["tb"] = sys.exc_info()[2]
@@ -2982,6 +2958,82 @@ def serve_entity_bounded(*, bound_s: float, **kwargs: Any) -> ServedAnswer:
     threading.Thread(target=_run, name="record-union-read-bound",
                      daemon=True).start()
     return _await_bounded(done, box, bound_s)
+
+
+def _auto_detect_in_record(
+    tenant: tuple[str, str] | None, target: str, branches: tuple[tuple[str, str], ...], mode: str
+) -> ServedAnswer:
+    """Resolve a projection miss in one tenant snapshot, including exact aliases."""
+    from .cache_projection import NODE_TABLES, CacheProjectionError, node_from_row
+    from .monitoring import record_read_timeout_s
+    from .record_projection import RecordProjectionError, scope_connection
+
+    def fallback(reason: str) -> ServedAnswer:
+        return answered_by_cache(
+            read="auto-detect-by-id", coordinate=target, props=None, reason=reason
+        )
+
+    if tenant is None:
+        if mode == MODE_RECORD:
+            raise RecordServeError("this SDK carries no record tenant")
+        return fallback(FALLBACK_RECORD_TENANT_UNRESOLVED)
+    org_id, graph_id = tenant
+
+    def read() -> ServedAnswer:
+        with contextlib.closing(open_record(consistent_read=True)) as conn:
+            for label, prop in branches:
+                if prop == "id":
+                    props = read_node(
+                        conn, org_id=org_id, graph_id=graph_id, label=label, key=target
+                    )
+                else:
+                    # Aliases need not be unique. Choose one stable winner
+                    # before visibility checks, never a second, more visible row.
+                    column = {"eventId": "event_id", "url": "url"}[prop]
+                    with contextlib.closing(scope_connection(conn, org_id)) as cur:
+                        rows = _rows(
+                            cur,
+                            f"SELECT * FROM public.{NODE_TABLES[label]} "
+                            f"WHERE org_id = %s AND graph_id = %s AND {column} = %s "
+                            'ORDER BY node_key COLLATE "C" LIMIT 1',
+                            (org_id, graph_id, target),
+                        )
+                    props = dict(node_from_row(label, rows[0]).props) if rows else None
+                if props is None:
+                    continue
+                # The record splits labels into tables. A Point sharing its
+                # identity with a Source must not publish the Source body.
+                labels = (label,)
+                if label != "Source" and _read_row(
+                    conn,
+                    org_id=org_id,
+                    graph_id=graph_id,
+                    table=NODE_TABLES["Source"],
+                    key_column=NODE_KEY_COLUMN,
+                    key=props.get("id") or target,
+                ):
+                    labels += ("Source",)
+                return ServedAnswer(
+                    "auto-detect-by-id", target, "record", props, matched_label=label, labels=labels
+                )
+            return ServedAnswer("auto-detect-by-id", target, "record")
+
+    try:
+        return _bounded_entity_read(record_read_timeout_s(), read)
+    except RecordReadBoundMiss as exc:
+        if mode == MODE_RECORD:
+            raise RecordUnavailable(str(exc)) from exc
+        return fallback(FALLBACK_RECORD_BOUND_MISS)
+    except RecordUnavailable:
+        if mode == MODE_RECORD:
+            raise
+        return fallback(FALLBACK_RECORD_UNAVAILABLE)
+    except (RecordServeError, CacheProjectionError, RecordProjectionError):
+        raise
+    except Exception as exc:
+        if mode == MODE_RECORD:
+            raise RecordUnavailable("record lookup failed") from exc
+        return fallback(FALLBACK_RECORD_UNAVAILABLE)
 
 
 def _await_bounded(done: threading.Event, box: dict[str, Any],
