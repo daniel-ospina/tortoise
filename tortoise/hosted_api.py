@@ -1868,6 +1868,10 @@ class _CaptureAttempt:
             # the attempt under the lock at execution and never marker a
             # success.
             with self.lock:
+                # An executor can queue the finalizer before submit raises.
+                # Only the attempt that obtained its future owns this write.
+                if self._finalizer_future is None:
+                    return None
                 finalized = self.finalized or bool(
                     self.state.get("finalized"))
                 attempted = bool(self.state.get("attempted"))
@@ -1882,15 +1886,15 @@ class _CaptureAttempt:
             return None
 
         try:
-            cfut = _submit_off_loop(_CAPTURE_MARKER_EXECUTOR, _finalize)
+            with self.lock:
+                cfut = _submit_off_loop(_CAPTURE_MARKER_EXECUTOR, _finalize)
+                self._finalizer_future = cfut
         except Exception:
             _logger.exception(
                 "capture cleanup submit failed (session %s)",
                 self.session_id)
             self._handle_finalizer_submit_failure()
             return
-        with self.lock:
-            self._finalizer_future = cfut
         if self.slot is not None:
             self.slot.hold_until(cfut)
         _capture_track_future(self.loop, cfut)

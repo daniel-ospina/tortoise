@@ -4378,3 +4378,77 @@ def test_refused_record_submission_cannot_write_after_abandonment(client, monkey
             occupied.set()
     assert rejected.is_set()
     assert not _session_row(sid)
+
+
+def test_rejected_abandonment_cannot_overwrite_successful_retry(client, monkeypatch):
+    import concurrent.futures
+
+    import httpx
+
+    sid = "s-17748-rejected-abandonment"
+    payload = {"session_id": sid, "conversation": _CONV * 4}
+    assert client.post("/v1/sessions", json=payload).status_code == 200
+    _drain_tails()
+    _await_phase_gone(sid)
+    _seed_failed_v2_session(sid)
+
+    entered, release_write, release_pools = (threading.Event() for _ in range(3))
+    rejected = []
+    write = ha._write_session_and_turns
+    wait = ha._mcp_auth.await_under_wait_bound
+
+    def parked(*args, **kwargs):
+        entered.set()
+        assert release_write.wait(30)
+        return write(*args, **kwargs)
+
+    def reject_start(pool_name):
+        rejected.append(pool_name)
+        raise RuntimeError("synthetic thread start failure after enqueue")
+
+    async def wait_after_write_starts(task, timeout, **kwargs):
+        await _wait_event(entered)
+        return await wait(task, timeout, **kwargs)
+
+    async def refuse():
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=ha.app), base_url="http://test"
+        ) as ac:
+            response = await ac.post("/v1/sessions", json=payload)
+            assert response.status_code == 504
+            assert response.json()["stage"] == "capture_write"
+            assert entered.is_set() and _key_held(sid)
+            release_write.set()
+            async with asyncio.timeout(20):
+                while _key_held(sid):
+                    await asyncio.sleep(0.02)
+
+    with (
+        concurrent.futures.ThreadPoolExecutor(max_workers=2) as extraction_pool,
+        concurrent.futures.ThreadPoolExecutor(max_workers=2) as marker_pool,
+    ):
+        extraction_pool.submit(release_pools.wait, 60)
+        marker_pool.submit(release_pools.wait, 60)
+        try:
+            with monkeypatch.context() as m:
+                _force_ack(m)
+                m.setattr(ha, "_write_session_and_turns", parked)
+                m.setattr(ha._mcp_auth, "await_under_wait_bound", wait_after_write_starts)
+                m.setattr(ha, "_CAPTURE_EXECUTOR", extraction_pool)
+                m.setattr(ha, "_CAPTURE_MARKER_EXECUTOR", marker_pool)
+                m.setattr(extraction_pool, "_adjust_thread_count", lambda: reject_start("extract"))
+                m.setattr(marker_pool, "_adjust_thread_count", lambda: reject_start("marker"))
+                asyncio.run(refuse())
+
+            assert rejected == ["extract", "marker"]
+            retry = client.post("/v1/sessions", json=payload)
+            assert retry.status_code == 200, retry.text[:300]
+            assert retry.json()["extraction_mode"] != "replayed"
+            _drain_tails()
+            _await_phase_gone(sid)
+            assert _session_row(sid)[0][1] is True
+        finally:
+            release_write.set()
+            release_pools.set()
+
+    assert _session_row(sid)[0][1] is True
