@@ -1359,6 +1359,15 @@ def test_hosted_session_delete_records_its_target(monkeypatch, tmp_path):
                      params={"sid": "sess-12943"})
 
         class _StubSDK:
+            # The delete path now holds the capture checkpoint lease
+            # (#16215), and the embedded checkpoint store keys on the SDK's
+            # database path and mutation-clock scope. The stub models the opened
+            # SDK, so it borrows both from the real one.
+            _db_path = sdk._db_path
+
+            def _mutation_clock_scope(self):
+                return sdk._mutation_clock_scope()
+
             def _get_proj(self):
                 return proj
 

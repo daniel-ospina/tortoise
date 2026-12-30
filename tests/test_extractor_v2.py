@@ -3217,6 +3217,12 @@ class TestParticipantSlots:
         for role in ("subject", "object", "event"):
             assert role in v2.OUTPUT_CONTRACT
         assert "confidence" in v2.OUTPUT_CONTRACT
+        guidance = " ".join(v2.OUTPUT_CONTRACT.split())
+        assert "Check directed endpoint pairs" in guidance
+        assert "omit workflow -> serves -> product" in guidance
+        assert "managedBy requires a Subject" in guidance
+        assert "Never reverse" in guidance
+        assert "Always reverse" not in guidance
 
     def test_s2_and_s4_templates_teach_slots(self):
         for tmpl in (v2.S2_TMPL, v2.S4_TMPL):
@@ -3224,6 +3230,23 @@ class TestParticipantSlots:
             for role in ("subject", "object", "event"):
                 assert role in tmpl
             assert "provenance" in tmpl.lower()  # event slot binds content, never provenance
+            roles = " ".join(tmpl.split())
+            assert "subject only for SUBJECTS" in roles or "only SUBJECTS go in subject" in roles
+
+    def test_actor_recovery_requires_emitted_name_and_keeps_first_confidence(self):
+        tool = {"name": "Review console", "kind": "core:tool"}
+        alias = dict(tool, name="Review-console")
+        refs = [dict(tool, name="Review_console", confidence=1.0),
+                dict(tool, confidence=0.2), dict(alias, confidence=0.9)]
+        point = {"content": "The console finished", "slots": {"subject": refs}}
+        embed = {"entities": [tool, alias], "points": [point]}
+        payload = v2.execute_embed(embed, {}, session_id="aliases")["payload"]
+        assert payload["points"][0]["slots"] == {"object": [refs[1]]}
+
+        explicit = dict(tool, kind="tool", confidence=0.2)
+        point["slots"] = {"object": [explicit], "subject": [refs[2]]}
+        payload = v2.execute_embed(embed, {}, session_id="explicit")["payload"]
+        assert payload["points"][0]["slots"] == {"object": [explicit]}
 
     def test_execute_embed_carries_point_slots_with_confidence(self):
         result = v2.execute_embed(SLOTS_FIXTURE, {}, session_id="s1")
@@ -3246,6 +3269,21 @@ class TestParticipantSlots:
         assert ev["slots"]["object"] == [{"name": "cleaning-pass tier",
                                              "kind": "core:plan",
                                              "confidence": 0.9}]
+
+    def test_object_actor_keeps_explicit_confidence_and_other_participants(self):
+        embed = json.loads(json.dumps(SLOTS_FIXTURE))
+        tool = {"name": "Review console", "kind": "core:tool"}
+        embed["entities"].append(tool)
+        for item in (embed["points"][0], embed["events"][0]):
+            slots = item["slots"]
+            slots["subject"].extend([dict(slots["object"][0], confidence=1.0),
+                                     dict(tool, name="Review-console", confidence=0.9),
+                                     dict(tool, confidence=0.2)])
+        payload = v2.execute_embed(embed, {}, session_id="mixed")["payload"]
+        for bucket in ("points", "events"):
+            original = SLOTS_FIXTURE[bucket][0]["slots"]
+            assert payload[bucket][0]["slots"] == {
+                **original, "object": [*original["object"], dict(tool, confidence=0.2)]}
 
     def test_slots_payload_passes_layer1(self):
         from tortoise.commit_schema import validate_payload_dict
@@ -4641,6 +4679,9 @@ class TestClassifyStage:
             {"name": "the foreign team", "kind": "acme:team"},
         ], "events": [], "points": [], "operators": [],
             "chain_notes": [], "link_before_create": []}
+        embed["points"] = [{"content": "The retry fix shipped.", "pointKind": "statement",
+                            "slots": {"subject": [{"name": "the retry fix", "kind": "core:workitem",
+                                                   "confidence": 0.9}]}}]
         res = v2.execute_embed(embed, {}, session_id="s1")
         kinds = {e["name"]: e["kind"] for e in res["payload"]["entities"]}
         assert kinds["the retry fix"] == "core:WorkItem"
@@ -4648,11 +4689,8 @@ class TestClassifyStage:
         assert kinds["the foreign team"] == "core:other"
         assert not any("core:workItem" in m for m in res["minted_kinds"])
         # the slot lane agrees: a case variant in a slot resolves the same way
-        slots = v2._clean_slots(
-            {"subject": [{"name": "the retry fix", "kind": "core:workitem",
-                           "confidence": 0.9}]},
-            [], "ctx", master=v2.build_master_list())
-        assert slots["subject"][0]["kind"] == "core:WorkItem"
+        slots = res["payload"]["points"][0]["slots"]
+        assert slots["object"][0]["kind"] == "core:WorkItem"
 
     def test_5202_every_declared_entity_kind_is_admitted_by_the_door(self):
         """#5202 alignment: the extractor's declared spellings and the
@@ -5135,7 +5173,7 @@ class TestClassifyStage:
                               "confidence": 0.9}]}}]}
         res = v2.execute_embed(embed, {}, session_id="s1")
         pt = res["payload"]["points"][0]
-        assert pt["slots"]["subject"][0]["kind"] == "dev:apiSpec", \
+        assert pt["slots"]["object"][0]["kind"] == "dev:apiSpec", \
             "the slot kind survives _clean_slots + _resolve_slot_refs"
         assert not any("minted slot kind" in w for w in res["warnings"]), \
             res["warnings"]
@@ -5293,10 +5331,24 @@ class TestClassifyStage:
                          "slots": {"subject": [
                              {"name": "the ticket fix",
                               "kind": "core:other", "confidence": 0.9}]}}]}
-        n = v2._rekey_slots(embed)
-        assert n == 1
-        slot = embed["points"][0]["slots"]["subject"][0]
-        assert slot["kind"] == "dev:issue"
+        slots = embed["points"][0]["slots"]["subject"]
+        slots.append(dict(slots[0], kind="pm:issue"))
+        slots.append(dict(slots[0], name="another ticket"))
+        embed["entities"].extend({"name": "another ticket", "kind": kind}
+                                 for kind in ("dev:issue", "pm:issue"))
+        assert v2._rekey_slots(embed) == 1
+        assert [slot["kind"] for slot in slots] == ["dev:issue", "pm:issue", "core:other"]
+
+    @pytest.mark.parametrize("other,expected", [
+        ("workflow", "core:workflow"), ("product-strategy:workflow", "core:other"),
+    ])
+    def test_slot_rekey_compares_classifications_across_spellings(self, other, expected):
+        slot = {"name": "Acme Corp", "kind": "core:other"}
+        embed = {"entities": [{"name": "Acme Corp", "kind": "core:workflow"},
+                              {"name": "Acme-Corp", "kind": other}],
+                 "points": [{"slots": {"object": [slot]}}]}
+        v2._rekey_slots(embed)
+        assert slot["kind"] == expected
 
     def test_flag_on_via_env_toggle_only(self, monkeypatch):
         """The env toggle alone (no injected classifier) enables the

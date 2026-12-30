@@ -1456,6 +1456,30 @@ def test_the_cutover_rule_is_ARMED_inside_check(wiring_mod, monkeypatch):
         f"position_problems={report.get('position_problems')!r})")
 
 
+def test_check_collects_every_position_rule(wiring_mod, monkeypatch):
+    """Every position rule must still be consulted by `check()` (#17750)."""
+    rules = (
+        "live_door_writes_the_journals_position",
+        "retry_wrapper_forwards_the_seam_flags",
+        "live_call_sites_pass_the_ordinal",
+        "production_callers_defer_the_position",
+        "the_door_reads_the_allocate_flag",
+        "live_call_sites_forward_the_journal_skip",
+    )
+    for name in rules:
+        monkeypatch.setattr(wiring_mod, name,
+                            lambda name=name: [f"PROBE:{name}"])
+    monkeypatch.setattr(
+        wiring_mod, "find_production_callers",
+        lambda: ([{"module": "tortoise/sdk.py",
+                   "calls": ["write_live_record"]}], []))
+    code, report = wiring_mod.check()
+    assert (code, report["verdict"]) == (1, "NOT WIRED"), report
+    for name in rules:
+        assert f"PROBE:{name}" in report["position_problems"], (
+            name, report["position_problems"])
+
+
 # ── 5. the live legs: the issue's ACCEPTANCE, on a real Postgres ──────────
 
 #: The DSN gate. A skip here is visible on the `test-record-postgres` job, whose

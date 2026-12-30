@@ -98,7 +98,7 @@ def _env(**extra) -> dict:
 
 @pytest.fixture(autouse=True)
 def _isolated_hermes_home(tmp_path, monkeypatch):
-    """Pin ``HERMES_HOME`` for EVERY test in this module.
+    """Isolate both Tortoise and Hermes state for every test in this module.
 
     #15545 made `tortoise install hermes` write the GLOBAL plugin directory
     (``$HERMES_HOME/plugins/``) and merge the MCP entry into
@@ -106,6 +106,11 @@ def _isolated_hermes_home(tmp_path, monkeypatch):
     this fixture every install test in the file would write into the running
     developer's own ``~/.hermes`` (measured: it did, before the fixture).
     """
+    # Even with --dir, the installer uses ~/.tortoise for credentials and settings.
+    user_home = tmp_path / "home"
+    monkeypatch.setenv("HOME", str(user_home))
+    monkeypatch.setenv("USERPROFILE", str(user_home))
+    assert Path.home().is_relative_to(tmp_path), "Refusing to install outside the test home"
     home = tmp_path / "hermes-home"
     monkeypatch.setenv("HERMES_HOME", str(home))
     return home

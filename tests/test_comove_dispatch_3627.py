@@ -137,6 +137,7 @@ def _run_step(
     watch_rc: int = 0,
     api_stdout: str = "",
     api_rc: int = 0,
+    polls: tuple[str, ...] = (),
     env_extra: dict[str, str] | None = None,
 ) -> subprocess.CompletedProcess[str]:
     """Execute the named step's run block with a stubbed ``gh`` on PATH.
@@ -159,16 +160,28 @@ def _run_step(
     bindir = tmp_path / "bin"
     bindir.mkdir(parents=True, exist_ok=True)
     argv_log = tmp_path / "gh-argv.log"
+    # Advance a scripted API timeline without waiting on the runner clock.
+    timeline = tmp_path / "polls"
+    timeline.write_text("".join(f"{poll}\n" for poll in polls))
+    sleep = bindir / "sleep"
+    sleep.write_text('#!/bin/bash\necho "$1" >> "$SLEEPS"\nexit "$SLEEP_RC"\n')
+    sleep.chmod(0o755)
     gh = bindir / "gh"
     gh.write_text(
         "#!/usr/bin/env bash\n"
         f"printf '%s\\n' \"$@\" >> {shlex.quote(str(argv_log))}\n"
         'if [ "$1" = "run" ]; then\n'
+        '  if (( $HTTP_404 )); then echo "failed to get run: HTTP 404" >&2; fi\n'
         f"  exit {watch_rc}\n"
         "fi\n"
         'if [ "$1" = "api" ]; then\n'
         '  case " $* " in\n'
         '    *"/actions/runs/"*)\n'
+        '      if read -r poll < "$TIMELINE"; then\n'
+        '        sed -i "1d" "$TIMELINE"\n'
+        '        if [[ $poll == HTTP* ]]; then echo "$poll" >&2; exit 1; fi\n'
+        '        echo "$poll"; exit 0\n'
+        "      fi\n"
         f"      printf '%s\\n' {shlex.quote(api_stdout)}\n"
         f"      exit {api_rc}\n"
         "      ;;\n"
@@ -186,6 +199,10 @@ def _run_step(
     env.update(
         {
             "PATH": f"{bindir}{os.pathsep}{env['PATH']}",
+            "TIMELINE": str(timeline),
+            "HTTP_404": str(int(bool(polls))),
+            "SLEEPS": str(tmp_path / "sleeps"),
+            "SLEEP_RC": "0",
             "GH_TOKEN": "stub-token-never-used",
             "REPO_SLUG": "daniel-ospina/tortoise",
             "APP_REF": "main",
@@ -193,7 +210,9 @@ def _run_step(
         }
     )
     env.update(env_extra or {})
-    return subprocess.run(["bash", str(script)], capture_output=True, text=True, env=env)
+    return subprocess.run(
+        ["bash", str(script)], capture_output=True, text=True, env=env, timeout=10
+    )
 
 
 def _argv(tmp_path: Path) -> str:
@@ -501,6 +520,43 @@ def test_a_dispatch_whose_flip_fails_is_refused(tmp_path: Path) -> None:
     assert "did NOT flip" in proc.stdout, proc.stdout
 
 
+@pytest.mark.parametrize("conclusion", ["success", "failure", "cancelled"])
+def test_dispatch_waits_through_missing_run_and_mid_deploy_error(
+    tmp_path: Path, conclusion: str
+) -> None:
+    polls = ("HTTP 404", "queued\t-", "HTTP 503", "in_progress\t-", f"completed\t{conclusion}")
+    proc = _run_step(
+        _DISPATCH_STEP,
+        tmp_path,
+        gh_stdout='{"workflow_run_id": 4242}',
+        watch_rc=1,
+        polls=polls,
+    )
+    argv = _argv(tmp_path)
+    assert argv.count("/dispatches") == 1
+    assert argv.count("/actions/runs/4242") == len(polls)
+    assert proc.returncode == (0 if conclusion == "success" else 1)
+    assert (
+        "app flip completed" if conclusion == "success" else f"conclusion={conclusion}"
+    ) in proc.stdout
+
+
+def test_dispatch_bounds_persistent_404(tmp_path: Path) -> None:
+    proc = _run_step(
+        _DISPATCH_STEP,
+        tmp_path,
+        gh_stdout='{"workflow_run_id": 4242}',
+        watch_rc=1,
+        polls=("HTTP 404",) * 20,
+    )
+    assert proc.returncode == 1
+    assert "UNKNOWN" in proc.stdout and "Do NOT re-dispatch" in proc.stdout
+    assert "HTTP 404" in proc.stderr
+    assert _argv(tmp_path).count("/dispatches") == 1
+    assert _argv(tmp_path).count("/actions/runs/4242") == 6
+    assert (tmp_path / "sleeps").read_text().splitlines() == ["2", "4", "8", "16", "32"]
+
+
 def test_a_watch_that_exhausts_its_bound_reports_unknown(tmp_path: Path) -> None:
     """Exhausting the wait is NOT evidence the flip failed (#10155).
 
@@ -586,6 +642,7 @@ def test_a_failed_poll_is_not_reported_as_a_failed_flip(tmp_path: Path) -> None:
         _DISPATCH_STEP, tmp_path,
         gh_stdout='{"workflow_run_id": 4242}', gh_rc=0, watch_rc=1,
         api_stdout="in_progress\t-",
+        env_extra={"SLEEP_RC": "124"},  # Simulate deadline expiry during recovery.
     )
     assert proc.returncode != 0, (
         "a non-terminal run exited 0 — an unobserved flip must fail closed\n"
