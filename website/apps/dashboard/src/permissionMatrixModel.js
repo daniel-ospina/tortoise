@@ -602,6 +602,12 @@ export function validateApiKeyMatrix(matrix, graphs = []) {
   const deleteGraphs = []
   const readGraphs = []
   for (const [gid, gc] of Object.entries(matrix.graphs || {})) {
+    if (gid === 'default' && (gc?.read || gc?.write || gc?.delete)) {
+      return {
+        ok: false,
+        error: 'The Default graph cannot be targeted individually without a stable graph ID. Enable "All graphs" or deselect Default to create a graph-scoped API key.',
+      }
+    }
     if (!gid || gid === 'default' || (validGraphIds.size > 0 && !validGraphIds.has(gid))) continue
     if (gc?.write) writeGraphs.push(gid)
     if (gc?.delete) deleteGraphs.push(gid)

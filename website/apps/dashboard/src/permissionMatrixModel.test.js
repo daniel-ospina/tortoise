@@ -187,6 +187,27 @@ test('#17585 review P0/P1/P2: apiKeyPayloadFromMatrix fails closed on empty/mult
   }
   assert.equal(validateApiKeyMatrix(multiWrite, GRAPHS).ok, false)
   assert.ok(apiKeyPayloadFromMatrix(multiWrite, GRAPHS).__invalid, 'multi-write must fail closed')
+
+  // Round 17 P2-2: selecting a literal `default` graph (lacking stable_id) alongside a named
+  // graph MUST fail closed instead of silently dropping Default from read_graph_ids.
+  const graphsWithLiteralDefault = [
+    { graph_id: 'default', name: 'Default', kind: 'default' },
+    { graph_id: 'g_bbbbbbbbbbbbbbbb', name: 'Research', kind: 'custom' },
+  ]
+  const defaultPlusNamed = {
+    mode: 'selected',
+    allCaps: emptyCaps(),
+    graphs: {
+      default: { ...emptyCaps(), read: true },
+      g_bbbbbbbbbbbbbbbb: { ...emptyCaps(), read: true },
+    },
+    spaces: {},
+  }
+  assert.equal(validateApiKeyMatrix(defaultPlusNamed, graphsWithLiteralDefault).ok, false)
+  assert.ok(
+    apiKeyPayloadFromMatrix(defaultPlusNamed, graphsWithLiteralDefault).__invalid,
+    'literal default graph without stable_id must fail closed instead of dropping Default',
+  )
 })
 
 test('#17585 review P1/P2: clampMatrixToCeiling strips ceiling-exceeding caps, spaces serialize completely, and selected->all with empty graphs classifies as widening', () => {

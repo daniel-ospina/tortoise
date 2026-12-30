@@ -2135,3 +2135,89 @@ test('#17585 Round 16 P2-3: deleting the selected graph in Graphs & Spaces recon
   expect(putConfigs.length).toBe(1)
   expect(putConfigs[0].graph_id).toBe('default')
 })
+
+test('#17585 Round 17 P2-1 & P2-3: deleting selected target group clears Add-to-group selection, and empty quarantine shows count 0 despite stale pendingQuarantineCount', async () => {
+  // P2-1: PeopleGroupsMatrixPanel reconciles selectedGroupForMember when that group is deleted
+  let groupList = [
+    { group_id: 'grp_a', name: 'Alpha', member_count: 0 },
+    { group_id: 'grp_b', name: 'Beta', member_count: 0 },
+  ]
+  const memberPosts = []
+  const { unmount: unmountGroups } = render(
+    <PeopleGroupsMatrixPanel
+      permRequest={async (path, opts) => {
+        const method = opts?.method || 'GET'
+        if (path.includes('/groups/grp_a') && method === 'DELETE') {
+          groupList = groupList.filter((g) => g.group_id !== 'grp_a')
+          return { deleted: true }
+        }
+        if (path.includes('/groups/') && path.includes('/members') && method === 'POST') {
+          memberPosts.push(path)
+          return { added: true }
+        }
+        if (path.includes('/groups') && method === 'GET') {
+          return { groups: groupList.map((g) => ({ ...g })) }
+        }
+        if (path.includes('/space-grants') && method === 'GET') {
+          return { grants: [] }
+        }
+        return {}
+      }}
+      orgId="org-1"
+      graphs={[{ graph_id: 'g_1', name: 'Default' }]}
+      graphsStatus="ok"
+      spaces={[{ scope_id: 'core', name: 'Core' }]}
+      members={[{ user_id: 'u_1', email: 'alice@acme.co', status: 'active' }]}
+      version={0}
+    />,
+  )
+
+  const groupSelect = await screen.findByLabelText('Target group')
+  fireEvent.change(groupSelect, { target: { value: 'grp_a' } })
+  fireEvent.change(screen.getByLabelText('Member to add to group'), { target: { value: 'u_1' } })
+  expect(screen.getByRole('button', { name: 'Add to group' }).disabled).toBe(false)
+
+  // Delete Alpha while Beta remains
+  const alphaRow = screen.getByText('Alpha', { selector: 'strong' }).closest('.adv-list-row')
+  fireEvent.click(within(alphaRow).getByRole('button', { name: 'Delete' }))
+  await screen.findByText('Group deleted.')
+
+  // Target group must reset to empty and Add to group must disable (never POST to grp_a!)
+  await waitFor(() => {
+    expect(screen.getByLabelText('Target group').value).toBe('')
+    expect(screen.getByRole('button', { name: 'Add to group' }).disabled).toBe(true)
+  })
+  fireEvent.click(screen.getByRole('button', { name: 'Add to group' }))
+  expect(memberPosts).toEqual([])
+  unmountGroups()
+
+  // P2-3: AccessActivityPanel renders authoritative 0 badge when pending queue is empty
+  // even when pendingQuarantineCount prop still holds stale count 1.
+  let qItems = [{ quarantine_id: 'q_last', item_id: 'Final Item', scope_id: 'core' }]
+  render(
+    <AccessActivityPanel
+      permRequest={async (path) => {
+        if (path.includes('/quarantine')) return { items: qItems.map((x) => ({ ...x })) }
+        if (path.includes('/audit')) return { events: [] }
+        if (path.includes('/agents')) return { agents: [] }
+        return {}
+      }}
+      orgId="org-1"
+      graphs={[{ graph_id: 'g_1', name: 'Default' }]}
+      members={[]}
+      pendingQuarantineCount={1}
+      mutateConfig={async (path) => {
+        if (path.includes('q_last')) qItems = []
+        return { ok: true }
+      }}
+      version={0}
+    />,
+  )
+
+  await screen.findByText('Final Item')
+  fireEvent.click(screen.getByRole('button', { name: 'Approve' }))
+  await screen.findByText('No pending quarantined writes.')
+  const quarantineHeading = screen.getByRole('heading', { name: /Pending Quarantine/i })
+  expect(within(quarantineHeading).getByText('0')).toBeTruthy()
+  expect(within(quarantineHeading).queryByText('1')).toBeNull()
+})

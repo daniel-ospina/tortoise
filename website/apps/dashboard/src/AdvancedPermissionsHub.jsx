@@ -566,6 +566,20 @@ export function PeopleGroupsMatrixPanel({
     }
   }
 
+  const activeMembers = members.filter((m) => m.user_id && m.status !== 'invited')
+  const effectiveGroupForMember = groups.some((g) => g.group_id === selectedGroupForMember)
+    ? selectedGroupForMember
+    : ''
+  const effectiveMemberToAdd = activeMembers.some((m) => m.user_id === memberToAdd)
+    ? memberToAdd
+    : ''
+
+  useEffect(() => {
+    if (selectedGroupForMember && !groups.some((g) => g.group_id === selectedGroupForMember)) {
+      setSelectedGroupForMember('')
+    }
+  }, [groups, selectedGroupForMember])
+
   async function deleteGroup(groupId) {
     if (busy) return
     setBusy(true); setError(''); setNotice('')
@@ -573,6 +587,7 @@ export function PeopleGroupsMatrixPanel({
       await reqRef.current(PERM_ROOT + `groups/${encodeURIComponent(groupId)}` + qs({ org_id: orgId }), {
         method: 'DELETE',
       })
+      if (selectedGroupForMember === groupId) setSelectedGroupForMember('')
       setNotice('Group deleted.')
       await loadAll()
     } catch (ex) {
@@ -584,12 +599,12 @@ export function PeopleGroupsMatrixPanel({
 
   async function addMemberToGroup(e) {
     e.preventDefault()
-    if (!selectedGroupForMember || !memberToAdd || busy) return
+    if (!effectiveGroupForMember || !effectiveMemberToAdd || busy) return
     setBusy(true); setError(''); setNotice('')
     try {
-      await reqRef.current(PERM_ROOT + `groups/${encodeURIComponent(selectedGroupForMember)}/members`, {
+      await reqRef.current(PERM_ROOT + `groups/${encodeURIComponent(effectiveGroupForMember)}/members`, {
         method: 'POST',
-        body: JSON.stringify({ org_id: orgId, user_id: memberToAdd }),
+        body: JSON.stringify({ org_id: orgId, user_id: effectiveMemberToAdd }),
       })
       setMemberToAdd('')
       setNotice('Member added to group.')
@@ -683,8 +698,6 @@ export function PeopleGroupsMatrixPanel({
     }
   }
 
-  const activeMembers = members.filter((m) => m.user_id && m.status !== 'invited')
-
   return (
     <div className="adv-groups-wrap" style={{ marginTop: 20 }}>
       {notice && <p className="live small" role="status" style={{ marginBottom: 8 }}>{notice}</p>}
@@ -748,7 +761,7 @@ export function PeopleGroupsMatrixPanel({
                   <span className="dim small">Assign member to group</span>
                   <select
                     aria-label="Target group"
-                    value={selectedGroupForMember}
+                    value={effectiveGroupForMember}
                     disabled={busy}
                     onChange={(e) => setSelectedGroupForMember(e.target.value)}
                   >
@@ -760,7 +773,7 @@ export function PeopleGroupsMatrixPanel({
                   <span className="dim small">Member</span>
                   <select
                     aria-label="Member to add to group"
-                    value={memberToAdd}
+                    value={effectiveMemberToAdd}
                     disabled={busy}
                     onChange={(e) => setMemberToAdd(e.target.value)}
                   >
@@ -773,7 +786,7 @@ export function PeopleGroupsMatrixPanel({
                 <button
                   type="submit"
                   className="ghost small"
-                  disabled={busy || !selectedGroupForMember || !memberToAdd}
+                  disabled={busy || !effectiveGroupForMember || !effectiveMemberToAdd}
                 >
                   Add to group
                 </button>
@@ -1513,7 +1526,7 @@ export function AccessActivityPanel({
       <div className="card" style={{ marginBottom: 16 }}>
         <h3 style={{ margin: '0 0 8px', fontSize: 16 }}>
           Pending Quarantine{' '}
-          {activityStatus === 'ok' && <span className="badge">{quarantine.length || pendingQuarantineCount}</span>}
+          {activityStatus === 'ok' && <span className="badge">{quarantine.length}</span>}
         </h3>
         {loading && quarantine.length === 0 ? <p className="dim small">Loading pending writes…</p> : activityStatus === 'unavailable' ? (
           <p className="dim small">Pending quarantine queue is unavailable.</p>
