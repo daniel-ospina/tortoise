@@ -25,6 +25,7 @@ import {
   validateApiKeyMatrix,
 } from './permissionMatrixModel.js'
 import { ExportDialog, executeExportDownload } from './ExportDialog.jsx'
+import { useConnectedAgentsSession } from './ConnectedAgentsPanel.jsx'
 import {
   AccessActivityPanel,
   OrgAgentsDirectoryPanel,
@@ -10192,6 +10193,7 @@ function claimIntentInFlight() {
       && (tab === 'access' || isAdvancedPermissionsTier(team)),
     ),
   })
+  const connectedAgentsSession = useConnectedAgentsSession(Boolean(authed && authMode === 'session' && !welcomeMode))
 
   const permissionsOrgId = currentOrgId || team?.org_id || team?.id
   const advancedPermissions = !permData.unsupported && isAdvancedPermissionsTier(team, permData.config?.entitled === true)
@@ -14006,6 +14008,7 @@ function claimIntentInFlight() {
               currentOrgSpaces: (permData.config?.enabled && permData.config?.mode === 'enforce' && Array.isArray(permData.config?.spaces))
                 ? permData.config.spaces.filter((s) => s && s.preset !== 'restricted_exec_hr_finance')
                 : [],
+              session: connectedAgentsSession,
             } : null}
           />
         )}
@@ -14321,9 +14324,16 @@ function claimIntentInFlight() {
                 })}
                 mutateConfig={permData.mutate}
                 version={permData.version}
-                configLoading={permData.loading || permData.mutating}
+                configLoading={permData.loading || permData.spaceMutating}
                 configError={permData.error}
                 onReloadConfig={permData.reload}
+                pendingOrgAgentIds={permData.pendingOrgAgentIds}
+                orgAgentStatusOverrides={permData.orgAgentStatusOverrides}
+                orgAgentsVersion={permData.orgAgentsVersion}
+                orgAgentFeedback={permData.orgAgentFeedback}
+                runOrgAgentAction={permData.runOrgAgentAction}
+                onClearOrgAgentFeedback={permData.clearOrgAgentFeedback}
+                pendingRevokeEndpointIds={permData.pendingRevokeEndpointIds}
               />
             )}
           </section>
@@ -15040,12 +15050,18 @@ function claimIntentInFlight() {
                 spaces={permData.config?.spaces || []}
                 members={membersStatus === 'ok' ? members : []}
                 version={permData.version}
-                configLoading={permData.loading || permData.mutating}
+                configLoading={permData.loading || permData.spaceMutating}
                 configError={permData.error}
                 onReloadConfig={permData.reload}
                 matrixSave={permData.matrixSave}
                 runMatrixSave={permData.runMatrixSave}
                 onClearMatrixSaveStatus={permData.clearMatrixSaveStatus}
+                groupMutating={permData.groupMutating}
+                deletedGroupIds={permData.deletedGroupIds}
+                groupsVersion={permData.groupsVersion}
+                groupFeedback={permData.groupFeedback}
+                runGroupMutation={permData.runGroupMutation}
+                onClearGroupFeedback={permData.clearGroupFeedback}
               />
             )}
           </section>
@@ -15062,6 +15078,11 @@ function claimIntentInFlight() {
               pendingQuarantineCount={permData.config?.pending_quarantine_count || 0}
               mutateConfig={permData.mutate}
               version={permData.version}
+              pendingQuarantineIds={permData.pendingQuarantineIds}
+              resolvedQuarantineIds={permData.resolvedQuarantineIds}
+              quarantineVersion={permData.quarantineVersion}
+              quarantineFeedback={permData.quarantineFeedback}
+              onClearQuarantineFeedback={permData.clearQuarantineFeedback}
             />
           </section>
         )}

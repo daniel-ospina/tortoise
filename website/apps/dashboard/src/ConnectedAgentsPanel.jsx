@@ -119,6 +119,46 @@ function formatLastUsed(iso) {
   return rel ? `Active ${rel}` : `Active ${iso}`
 }
 
+export function createConnectedAgentsSession() {
+  return {
+    disposed: false,
+    agents: [],
+    hasLoaded: false,
+    unsupported: false,
+    notice: '',
+    error: '',
+    pendingError: false,
+    busyIds: new Set(),
+    unreconciledIds: new Set(),
+    clock: 0,
+    agentPermMutEnd: new Map(),
+    agentStatusMutStart: new Map(),
+    agentStatusMutEnd: new Map(),
+    agentLoadStart: new Map(),
+    agentStatus: new Map(),
+    deletedMutEnd: new Map(),
+    activeReload: null,
+    activeClearLoading: null,
+    activeReconcileEditor: null,
+    listeners: new Set(),
+    emit() {
+      for (const fn of this.listeners) fn()
+    },
+  }
+}
+
+export function useConnectedAgentsSession(enabled = true) {
+  const ref = useRef(null)
+  if (!ref.current) ref.current = createConnectedAgentsSession()
+  const prevEnabledRef = useRef(enabled)
+  if (prevEnabledRef.current && !enabled) {
+    ref.current.disposed = true
+    ref.current = createConnectedAgentsSession()
+  }
+  prevEnabledRef.current = enabled
+  return ref.current
+}
+
 export function ConnectedAgentsPanel({
   api,
   currentOrgId = '',
@@ -128,34 +168,33 @@ export function ConnectedAgentsPanel({
   spacesByOrg = {},
   currentOrgSpaces = [],
   advancedByOrg = {},
+  session: sessionProp = null,
 }) {
-  const [agents, setAgents] = useState([])
-  const [loading, setLoading] = useState(true)
-  const [unsupported, setUnsupported] = useState(false)
-  const [error, setError] = useState('')
-  const [notice, setNotice] = useState('')
+  const fallbackSessionRef = useRef(null)
+  if (!fallbackSessionRef.current) fallbackSessionRef.current = createConnectedAgentsSession()
+  const session = sessionProp || fallbackSessionRef.current
+  const sessionRef = useRef(session)
+  sessionRef.current = session
+
+  const [agents, setAgents] = useState(() => session.agents)
+  const [loading, setLoading] = useState(() => !session.hasLoaded)
+  const [unsupported, setUnsupported] = useState(() => session.unsupported)
+  const [error, setError] = useState(() => session.error)
+  const [notice, setNotice] = useState(() => session.notice)
   const [editingId, setEditingId] = useState(null)
   const [draftMatrix, setDraftMatrix] = useState(null)
   const [confirmWiden, setConfirmWiden] = useState(null)
   const [staleDraftAgentId, setStaleDraftAgentId] = useState(null)
   const [confirmRevokeId, setConfirmRevokeId] = useState(null)
-  const [busyIds, setBusyIds] = useState(() => new Set())
-  const [unreconciledIds, setUnreconciledIds] = useState(() => new Set())
+  const [busyIds, setBusyIds] = useState(() => new Set(session.busyIds))
+  const [unreconciledIds, setUnreconciledIds] = useState(() => new Set(session.unreconciledIds))
   const [pendingRefresh, setPendingRefresh] = useState(null)
-  const busyIdsRef = useRef(new Set())
-  const unreconciledIdsRef = useRef(new Set())
   const pendingRefreshRef = useRef(null)
-  const clockRef = useRef(0)
-  const nextTick = () => {
-    clockRef.current += 1
-    return clockRef.current
-  }
-  const agentPermMutEndRef = useRef(new Map())
-  const agentStatusMutStartRef = useRef(new Map())
-  const agentStatusMutEndRef = useRef(new Map())
-  const agentLoadStartRef = useRef(new Map())
-  const agentStatusRef = useRef(new Map())
-  const deletedMutEndRef = useRef(new Map())
+  const nextTick = useCallback(() => {
+    const s = sessionRef.current
+    s.clock += 1
+    return s.clock
+  }, [])
   const editingIdRef = useRef(null)
   const draftMatrixRef = useRef(null)
   const draftBaselineMatrixRef = useRef(null)
@@ -171,16 +210,39 @@ export function ConnectedAgentsPanel({
   const editSessionRef = useRef(0)
   const mountedRef = useRef(true)
 
+  const syncFromSession = useCallback(() => {
+    if (!mountedRef.current) return
+    const s = sessionRef.current
+    setAgents(s.agents)
+    setUnsupported(s.unsupported)
+    setError(s.error)
+    setNotice(s.notice)
+    setBusyIds(new Set(s.busyIds))
+    setUnreconciledIds(new Set(s.unreconciledIds))
+  }, [])
+
+  useEffect(() => {
+    mountedRef.current = true
+    const s = session
+    s.listeners.add(syncFromSession)
+    syncFromSession()
+    return () => {
+      mountedRef.current = false
+      s.listeners.delete(syncFromSession)
+    }
+  }, [session, syncFromSession])
+
   const shouldRefreshSkipAgent = useCallback((agentId, rStart, itemStatus = undefined) => {
     if (!agentId) return false
-    if ((deletedMutEndRef.current.get(agentId) || 0) > rStart) return true
-    if ((agentPermMutEndRef.current.get(agentId) || 0) > rStart) return true
-    const statusEnd = agentStatusMutEndRef.current.get(agentId) || 0
+    const s = sessionRef.current
+    if ((s.deletedMutEnd.get(agentId) || 0) > rStart) return true
+    if ((s.agentPermMutEnd.get(agentId) || 0) > rStart) return true
+    const statusEnd = s.agentStatusMutEnd.get(agentId) || 0
     if (statusEnd > rStart) {
-      const statusStart = agentStatusMutStartRef.current.get(agentId) || 0
+      const statusStart = s.agentStatusMutStart.get(agentId) || 0
       if (statusStart > rStart) return true
       if (itemStatus === undefined) return false
-      if (itemStatus !== agentStatusRef.current.get(agentId)) return true
+      if (itemStatus !== s.agentStatus.get(agentId)) return true
     }
     return false
   }, [])
@@ -192,41 +254,39 @@ export function ConnectedAgentsPanel({
   }, [shouldRefreshSkipAgent])
 
   const beginAgentOp = (agentId) => {
-    if (busyIdsRef.current.has(agentId)) return false
-    const next = new Set(busyIdsRef.current)
+    const s = sessionRef.current
+    if (s.busyIds.has(agentId)) return false
+    const next = new Set(s.busyIds)
     next.add(agentId)
-    busyIdsRef.current = next
-    setBusyIds(next)
+    s.busyIds = next
+    s.emit()
     return true
   }
 
-  const endAgentOp = (agentId) => {
-    if (!busyIdsRef.current.has(agentId)) return
-    const next = new Set(busyIdsRef.current)
+  const endAgentOp = (s, agentId) => {
+    if (!s.busyIds.has(agentId)) return
+    const next = new Set(s.busyIds)
     next.delete(agentId)
-    busyIdsRef.current = next
-    if (mountedRef.current) setBusyIds(next)
+    s.busyIds = next
+    if (!s.disposed) s.emit()
   }
 
-  const markAgentUnreconciled = useCallback((agentId) => {
-    if (!agentId || unreconciledIdsRef.current.has(agentId)) return
-    const next = new Set(unreconciledIdsRef.current)
+  const markAgentUnreconciled = useCallback((agentId, targetSession = null) => {
+    const s = targetSession || sessionRef.current
+    if (!agentId || s.unreconciledIds.has(agentId)) return
+    const next = new Set(s.unreconciledIds)
     next.add(agentId)
-    unreconciledIdsRef.current = next
-    if (mountedRef.current) setUnreconciledIds(next)
+    s.unreconciledIds = next
+    if (!s.disposed) s.emit()
   }, [])
 
-  const clearAgentUnreconciled = useCallback((agentId) => {
-    if (!agentId || !unreconciledIdsRef.current.has(agentId)) return
-    const next = new Set(unreconciledIdsRef.current)
+  const clearAgentUnreconciled = useCallback((agentId, targetSession = null) => {
+    const s = targetSession || sessionRef.current
+    if (!agentId || !s.unreconciledIds.has(agentId)) return
+    const next = new Set(s.unreconciledIds)
     next.delete(agentId)
-    unreconciledIdsRef.current = next
-    if (mountedRef.current) setUnreconciledIds(next)
-  }, [])
-
-  useEffect(() => {
-    mountedRef.current = true
-    return () => { mountedRef.current = false }
+    s.unreconciledIds = next
+    if (!s.disposed) s.emit()
   }, [])
 
   const roleByOrg = useMemo(() => {
@@ -628,17 +688,24 @@ export function ConnectedAgentsPanel({
 
   const loadAgents = useCallback(async ({ keepError = false } = {}) => {
     if (typeof api !== 'function') return
+    const s = sessionRef.current
     const seq = ++loadSeqRef.current
     const rStart = nextTick()
     const pr = { seq, rStart }
     pendingRefreshRef.current = pr
     setPendingRefresh(pr)
     setLoading(true)
-    if (!keepError) setError('')
-    setUnsupported(false)
+    if (!keepError) {
+      s.error = ''
+      s.pendingError = false
+    } else {
+      s.pendingError = false
+    }
+    s.unsupported = false
+    s.emit()
     try {
       const data = await api('/v1/me/agents', { useSession: true })
-      if (!mountedRef.current || loadSeqRef.current !== seq) return
+      if (!mountedRef.current || s.disposed || loadSeqRef.current !== seq) return
       const incoming = Array.isArray(data?.agents) ? data.agents : []
       const incomingById = new Map()
       for (const item of incoming) {
@@ -646,40 +713,40 @@ export function ConnectedAgentsPanel({
         const id = item.agent_id
         incomingById.set(id, item)
         if (!shouldRefreshSkipAgent(id, rStart, item.status)) {
-          agentLoadStartRef.current.set(id, Math.max(agentLoadStartRef.current.get(id) || 0, rStart))
-          agentStatusRef.current.set(id, item.status)
-          clearAgentUnreconciled(id)
+          s.agentLoadStart.set(id, Math.max(s.agentLoadStart.get(id) || 0, rStart))
+          s.agentStatus.set(id, item.status)
+          if (!s.busyIds.has(id)) clearAgentUnreconciled(id, s)
         }
       }
-      for (const existingId of [...agentStatusRef.current.keys()]) {
+      for (const existingId of [...s.agentStatus.keys()]) {
         if (incomingById.has(existingId)) continue
         if (!shouldRefreshSkipAgent(existingId, rStart, null)) {
-          agentLoadStartRef.current.set(existingId, Math.max(agentLoadStartRef.current.get(existingId) || 0, rStart))
-          agentStatusRef.current.delete(existingId)
-          clearAgentUnreconciled(existingId)
+          s.agentLoadStart.set(existingId, Math.max(s.agentLoadStart.get(existingId) || 0, rStart))
+          s.agentStatus.delete(existingId)
+          if (!s.busyIds.has(existingId)) clearAgentUnreconciled(existingId, s)
         }
       }
-      for (const unrecId of [...unreconciledIdsRef.current]) {
+      for (const unrecId of [...s.unreconciledIds]) {
         if (incomingById.has(unrecId)) continue
-        if (!shouldRefreshSkipAgent(unrecId, rStart, null)) {
-          clearAgentUnreconciled(unrecId)
+        if (!shouldRefreshSkipAgent(unrecId, rStart, null) && !s.busyIds.has(unrecId)) {
+          clearAgentUnreconciled(unrecId, s)
         }
       }
-      setAgents((prev) => {
-        const prevById = new Map(prev.map((a) => [a.agent_id, a]))
-        const merged = []
-        for (const item of incoming) {
-          if (!item || !item.agent_id) continue
-          const id = item.agent_id
-          if ((deletedMutEndRef.current.get(id) || 0) > rStart) continue
-          if (shouldRefreshSkipAgent(id, rStart, item.status) && prevById.has(id)) {
-            merged.push(prevById.get(id))
-          } else {
-            merged.push(item)
-          }
+      const prevById = new Map(s.agents.map((a) => [a.agent_id, a]))
+      const merged = []
+      for (const item of incoming) {
+        if (!item || !item.agent_id) continue
+        const id = item.agent_id
+        if ((s.deletedMutEnd.get(id) || 0) > rStart) continue
+        if (shouldRefreshSkipAgent(id, rStart, item.status) && prevById.has(id)) {
+          merged.push(prevById.get(id))
+        } else {
+          merged.push(item)
         }
-        return merged
-      })
+      }
+      s.agents = merged
+      s.hasLoaded = true
+      s.emit()
       setConfirmWiden((cur) => {
         if (!cur) return null
         const fresh = incomingById.get(cur.agentId) || null
@@ -693,13 +760,15 @@ export function ConnectedAgentsPanel({
         }
       }
     } catch (err) {
-      if (!mountedRef.current || loadSeqRef.current !== seq) return
+      if (!mountedRef.current || s.disposed || loadSeqRef.current !== seq) return
       if (err?.status === 501 || err?.upstreamStatus === 501 || err?.status === 404) {
-        setUnsupported(true)
-        setAgents([])
+        s.unsupported = true
+        s.agents = []
       } else {
-        setError(err?.message || 'Could not load connected agents — try again.')
+        s.error = err?.message || 'Could not load connected agents — try again.'
       }
+      s.hasLoaded = true
+      s.emit()
     } finally {
       if (mountedRef.current && loadSeqRef.current === seq) {
         pendingRefreshRef.current = null
@@ -707,10 +776,25 @@ export function ConnectedAgentsPanel({
         setLoading(false)
       }
     }
-  }, [api, clearAgentUnreconciled, reconcileOpenEditor, shouldRefreshSkipAgent])
+  }, [api, clearAgentUnreconciled, nextTick, reconcileOpenEditor, shouldRefreshSkipAgent])
 
   useEffect(() => {
-    loadAgents()
+    const s = session
+    const clearLoadingCb = () => {
+      if (mountedRef.current) setLoading(false)
+    }
+    s.activeReload = loadAgents
+    s.activeClearLoading = clearLoadingCb
+    s.activeReconcileEditor = reconcileOpenEditor
+    return () => {
+      if (s.activeReload === loadAgents) s.activeReload = null
+      if (s.activeClearLoading === clearLoadingCb) s.activeClearLoading = null
+      if (s.activeReconcileEditor === reconcileOpenEditor) s.activeReconcileEditor = null
+    }
+  }, [session, loadAgents, reconcileOpenEditor])
+
+  useEffect(() => {
+    loadAgents({ keepError: Boolean(sessionRef.current.pendingError) })
   }, [loadAgents])
 
   const groups = useMemo(
@@ -719,8 +803,11 @@ export function ConnectedAgentsPanel({
   )
 
   const openEditor = (agent) => {
-    if (unreconciledIdsRef.current.has(agent.agent_id)) {
-      setError('Could not reconcile latest permissions after refresh. Click Refresh before editing.')
+    const s = sessionRef.current
+    if (s.busyIds.has(agent.agent_id)) return
+    if (s.unreconciledIds.has(agent.agent_id)) {
+      s.error = 'Could not reconcile latest permissions after refresh. Click Refresh before editing.'
+      s.emit()
       return
     }
     const ctx = agentSaveContext(agent)
@@ -744,8 +831,10 @@ export function ConnectedAgentsPanel({
     setDraftMatrix(initialMatrix)
     setConfirmWiden(null)
     setStaleDraftAgentId(null)
-    setNotice('')
-    setError('')
+    s.notice = ''
+    s.error = ''
+    s.pendingError = false
+    s.emit()
   }
 
   const closeEditor = () => {
@@ -789,9 +878,11 @@ export function ConnectedAgentsPanel({
   agentSaveContextRef.current = agentSaveContext
 
   const commitScopePatch = async (agent, matrix, { allowAllCollapse = false } = {}) => {
+    const s = sessionRef.current
     if (isRefreshPendingForAgent(agent.agent_id)) return
-    if (unreconciledIdsRef.current.has(agent.agent_id)) {
-      setError('Could not reconcile latest permissions after refresh. Click Refresh before saving.')
+    if (s.unreconciledIds.has(agent.agent_id)) {
+      s.error = 'Could not reconcile latest permissions after refresh. Click Refresh before saving.'
+      s.emit()
       return
     }
     const {
@@ -811,7 +902,8 @@ export function ConnectedAgentsPanel({
       activeGraphIds,
     })
     if (!valid.ok) {
-      setError(valid.error)
+      s.error = valid.error
+      s.emit()
       return
     }
     if (!beginAgentOp(agent.agent_id)) return
@@ -835,8 +927,10 @@ export function ConnectedAgentsPanel({
     if (!allowAllCollapse && isUniformNonEmptySelectedScope(patch.graph_scope)) {
       patch.allow_all_graphs_collapse = false
     }
-    setError('')
-    setNotice('')
+    s.error = ''
+    s.pendingError = false
+    s.notice = ''
+    s.emit()
     try {
       const data = await api(`/v1/me/agents/${encodeURIComponent(agent.agent_id)}`, {
         method: 'PATCH',
@@ -844,64 +938,81 @@ export function ConnectedAgentsPanel({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(patch),
       })
-      if (!mountedRef.current) return
+      if (s.disposed) return
       const updated = data?.agent
       const mEnd = nextTick()
-      const newerRefreshApplied = (agentLoadStartRef.current.get(agent.agent_id) || 0) > mStart
-      const deletedAfterStart = (deletedMutEndRef.current.get(agent.agent_id) || 0) > mStart
-      agentPermMutEndRef.current.set(agent.agent_id, mEnd)
-      setLoading(false)
-      setNotice(`Updated permissions for ${agent.label || agent.agent_id}.`)
-      const sameSession = editingIdRef.current === agent.agent_id && editSessionRef.current === sessionAtStart
+      const newerRefreshApplied = (s.agentLoadStart.get(agent.agent_id) || 0) > mStart
+      const deletedAfterStart = (s.deletedMutEnd.get(agent.agent_id) || 0) > mStart
+      s.agentPermMutEnd.set(agent.agent_id, mEnd)
+      s.activeClearLoading?.()
+      s.notice = `Updated permissions for ${agent.label || agent.agent_id}.`
+      const sameSession = mountedRef.current
+        && editingIdRef.current === agent.agent_id
+        && editSessionRef.current === sessionAtStart
       if (updated && !newerRefreshApplied && !deletedAfterStart) {
-        clearAgentUnreconciled(agent.agent_id)
-        agentStatusRef.current.set(agent.agent_id, updated.status)
-        setAgents((prev) => prev.map((a) => (a.agent_id === agent.agent_id ? updated : a)))
+        clearAgentUnreconciled(agent.agent_id, s)
+        s.agentStatus.set(agent.agent_id, updated.status)
+        s.agents = s.agents.map((a) => (a.agent_id === agent.agent_id ? updated : a))
+        s.emit()
         if (sameSession) {
           closeEditor()
         } else {
-          reconcileOpenEditor(updated)
+          s.activeReconcileEditor?.(updated)
         }
       } else {
         if (updated && !deletedAfterStart) {
           // Retain the committed PATCH result as immediate fallback so a failed
           // reconciliation refresh can never revert the UI to pre-Save state.
-          agentStatusRef.current.set(agent.agent_id, updated.status)
-          setAgents((prev) => prev.map((a) => (a.agent_id === agent.agent_id ? updated : a)))
+          s.agentStatus.set(agent.agent_id, updated.status)
+          s.agents = s.agents.map((a) => (a.agent_id === agent.agent_id ? updated : a))
         }
         if (sameSession) {
           closeEditor()
         } else if (updated && !deletedAfterStart) {
-          reconcileOpenEditor(updated)
+          s.activeReconcileEditor?.(updated)
         }
         if (!deletedAfterStart) {
           // Block further edits until authoritative reconciliation succeeds.
-          markAgentUnreconciled(agent.agent_id)
-          await loadAgents({ keepError: true })
+          markAgentUnreconciled(agent.agent_id, s)
+          endAgentOp(s, agent.agent_id)
+          s.emit()
+          if (typeof s.activeReload === 'function') {
+            await s.activeReload({ keepError: true })
+          }
+        } else {
+          s.emit()
         }
       }
     } catch (err) {
-      if (!mountedRef.current) return
+      if (s.disposed) return
       const msg = err?.message || 'Could not update agent permissions.'
       if (err?.status === 409 || err?.upstreamStatus === 409) {
-        setConfirmWiden(null)
-        await loadAgents({ keepError: true })
-        if (!mountedRef.current) return
+        if (mountedRef.current) setConfirmWiden(null)
+        endAgentOp(s, agent.agent_id)
+        if (typeof s.activeReload === 'function') {
+          await s.activeReload({ keepError: true })
+        }
+        if (s.disposed) return
       }
-      setError(msg)
+      s.error = msg
+      s.pendingError = !s.activeReload
+      s.emit()
     } finally {
-      endAgentOp(agent.agent_id)
+      endAgentOp(s, agent.agent_id)
     }
   }
 
   const handleSavePermissions = async (agent) => {
+    const s = sessionRef.current
     if (!draftMatrix || isRefreshPendingForAgent(agent.agent_id)) return
-    if (unreconciledIdsRef.current.has(agent.agent_id)) {
-      setError('Could not reconcile latest permissions after refresh. Click Refresh before saving.')
+    if (s.unreconciledIds.has(agent.agent_id)) {
+      s.error = 'Could not reconcile latest permissions after refresh. Click Refresh before saving.'
+      s.emit()
       return
     }
     if (staleDraftAgentId === agent.agent_id) {
-      setError('Permissions changed elsewhere since you opened this editor. Reload latest permissions before saving.')
+      s.error = 'Permissions changed elsewhere since you opened this editor. Reload latest permissions before saving.'
+      s.emit()
       return
     }
     const {
@@ -922,7 +1033,8 @@ export function ConnectedAgentsPanel({
       activeGraphIds,
     })
     if (!valid.ok) {
-      setError(valid.error)
+      s.error = valid.error
+      s.emit()
       return
     }
     const beforeMatrix = matrixFromConnectedAgent(agent, orgGraphs, orgSpaces, {
@@ -982,15 +1094,19 @@ export function ConnectedAgentsPanel({
   }
 
   const handleTogglePause = async (agent) => {
-    if (unreconciledIdsRef.current.has(agent.agent_id)) {
-      setError('Could not reconcile latest permissions after refresh. Click Refresh before changing status.')
+    const s = sessionRef.current
+    if (s.unreconciledIds.has(agent.agent_id)) {
+      s.error = 'Could not reconcile latest permissions after refresh. Click Refresh before changing status.'
+      s.emit()
       return
     }
     if (!beginAgentOp(agent.agent_id)) return
     const nextStatus = agent.status === 'paused' ? 'active' : 'paused'
     const mStart = nextTick()
-    setError('')
-    setNotice('')
+    s.error = ''
+    s.pendingError = false
+    s.notice = ''
+    s.emit()
     try {
       const data = await api(`/v1/me/agents/${encodeURIComponent(agent.agent_id)}`, {
         method: 'PATCH',
@@ -998,18 +1114,22 @@ export function ConnectedAgentsPanel({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ status: nextStatus }),
       })
-      if (!mountedRef.current) return
+      if (s.disposed) return
       const updated = data?.agent
       const mEnd = nextTick()
-      const newerRefreshApplied = (agentLoadStartRef.current.get(agent.agent_id) || 0) > mStart
-      const deletedAfterStart = (deletedMutEndRef.current.get(agent.agent_id) || 0) > mStart
-      agentStatusMutStartRef.current.set(agent.agent_id, mStart)
-      agentStatusMutEndRef.current.set(agent.agent_id, mEnd)
-      setLoading(false)
+      const newerRefreshApplied = (s.agentLoadStart.get(agent.agent_id) || 0) > mStart
+      const deletedAfterStart = (s.deletedMutEnd.get(agent.agent_id) || 0) > mStart
+      s.agentStatusMutStart.set(agent.agent_id, mStart)
+      s.agentStatusMutEnd.set(agent.agent_id, mEnd)
+      s.activeClearLoading?.()
+      s.notice = nextStatus === 'paused'
+        ? `Paused ${agent.label || agent.agent_id}.`
+        : `Resumed ${agent.label || agent.agent_id}.`
       if (updated && !newerRefreshApplied && !deletedAfterStart) {
-        agentStatusRef.current.set(agent.agent_id, updated.status)
-        setAgents((prev) => prev.map((a) => (a.agent_id === agent.agent_id ? updated : a)))
-        reconcileOpenEditor(updated)
+        s.agentStatus.set(agent.agent_id, updated.status)
+        s.agents = s.agents.map((a) => (a.agent_id === agent.agent_id ? updated : a))
+        s.emit()
+        s.activeReconcileEditor?.(updated)
       } else if (updated && newerRefreshApplied && !deletedAfterStart) {
         // A newer Refresh already applied fresher permissions/conflict state for
         // this agent; never overwrite permission fields or clear a detected
@@ -1017,58 +1137,75 @@ export function ConnectedAgentsPanel({
         // retain ONLY the committed status on the row and trigger authoritative
         // reconciliation while blocking contradictory edits/toggles until it succeeds.
         if (
-          agentStatusRef.current.has(agent.agent_id)
-          && agentStatusRef.current.get(agent.agent_id) !== updated.status
+          s.agentStatus.has(agent.agent_id)
+          && s.agentStatus.get(agent.agent_id) !== updated.status
         ) {
-          agentStatusRef.current.set(agent.agent_id, updated.status)
-          setAgents((prev) => prev.map((a) => (
+          s.agentStatus.set(agent.agent_id, updated.status)
+          s.agents = s.agents.map((a) => (
             a.agent_id === agent.agent_id ? { ...a, status: updated.status } : a
-          )))
-          markAgentUnreconciled(agent.agent_id)
-          await loadAgents({ keepError: true })
+          ))
+          markAgentUnreconciled(agent.agent_id, s)
+          endAgentOp(s, agent.agent_id)
+          s.emit()
+          if (typeof s.activeReload === 'function') {
+            await s.activeReload({ keepError: true })
+          }
+        } else {
+          s.emit()
         }
       } else if (!updated && !deletedAfterStart) {
-        markAgentUnreconciled(agent.agent_id)
-        await loadAgents({ keepError: true })
+        markAgentUnreconciled(agent.agent_id, s)
+        endAgentOp(s, agent.agent_id)
+        s.emit()
+        if (typeof s.activeReload === 'function') {
+          await s.activeReload({ keepError: true })
+        }
+      } else {
+        s.emit()
       }
-      setNotice(
-        nextStatus === 'paused'
-          ? `Paused ${agent.label || agent.agent_id}.`
-          : `Resumed ${agent.label || agent.agent_id}.`,
-      )
     } catch (err) {
-      if (!mountedRef.current) return
-      setError(err?.message || 'Could not change agent status.')
+      if (s.disposed) return
+      s.error = err?.message || 'Could not change agent status.'
+      s.pendingError = !s.activeReload
+      s.emit()
     } finally {
-      endAgentOp(agent.agent_id)
+      endAgentOp(s, agent.agent_id)
     }
   }
 
   const handleRevoke = async (agent) => {
+    const s = sessionRef.current
     if (!beginAgentOp(agent.agent_id)) return
-    setError('')
-    setNotice('')
+    s.error = ''
+    s.pendingError = false
+    s.notice = ''
+    s.emit()
     try {
       await api(`/v1/me/agents/${encodeURIComponent(agent.agent_id)}`, {
         method: 'DELETE',
         useSession: true,
       })
-      if (!mountedRef.current) return
+      if (s.disposed) return
       const mEnd = nextTick()
-      deletedMutEndRef.current.set(agent.agent_id, mEnd)
-      agentPermMutEndRef.current.set(agent.agent_id, mEnd)
-      agentStatusRef.current.delete(agent.agent_id)
-      clearAgentUnreconciled(agent.agent_id)
-      setLoading(false)
-      setAgents((prev) => prev.filter((a) => a.agent_id !== agent.agent_id))
-      if (editingIdRef.current === agent.agent_id) closeEditor()
-      setConfirmRevokeId((cur) => (cur === agent.agent_id ? null : cur))
-      setNotice(`Revoked ${agent.label || agent.agent_id}. Its credentials stopped working immediately.`)
+      s.deletedMutEnd.set(agent.agent_id, mEnd)
+      s.agentPermMutEnd.set(agent.agent_id, mEnd)
+      s.agentStatus.delete(agent.agent_id)
+      clearAgentUnreconciled(agent.agent_id, s)
+      s.activeClearLoading?.()
+      s.agents = s.agents.filter((a) => a.agent_id !== agent.agent_id)
+      s.notice = `Revoked ${agent.label || agent.agent_id}. Its credentials stopped working immediately.`
+      s.emit()
+      if (mountedRef.current) {
+        if (editingIdRef.current === agent.agent_id) closeEditor()
+        setConfirmRevokeId((cur) => (cur === agent.agent_id ? null : cur))
+      }
     } catch (err) {
-      if (!mountedRef.current) return
-      setError(err?.message || 'Could not revoke connected agent.')
+      if (s.disposed) return
+      s.error = err?.message || 'Could not revoke connected agent.'
+      s.pendingError = !s.activeReload
+      s.emit()
     } finally {
-      endAgentOp(agent.agent_id)
+      endAgentOp(s, agent.agent_id)
     }
   }
 
