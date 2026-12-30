@@ -18532,6 +18532,7 @@ class _EntityPreflight:
         self.errors: dict[int, str] = {}
         self.landings: dict[int, tuple[str, str]] = {}
         self.holders: dict[int, set[tuple[str, str]]] = {}
+        self.holder_landings: dict[int, tuple[str, str]] = {}
         self.updates: set[int] = set()
         self.subjects: set[tuple[str, str]] = set()
 
@@ -18580,7 +18581,8 @@ class _EntityPreflight:
             if where:
                 rows = g.ro_query(
                     f"MATCH (n:Subject) WHERE {where} AND {_terminal_excluded('n.status')} "
-                    "AND n.id IS NULL RETURN n.id, ID(n), n.name, n.canonical_name, n.aliases",
+                    "AND (n.id IS NULL OR n.id = '') "
+                    "RETURN n.id, ID(n), n.name, n.canonical_name, n.aliases",
                     params=params,
                 ).result_set
                 adopted = {
@@ -52287,9 +52289,15 @@ class TortoiseSDK:
                         ent_by_fold_canon["Subject"],
                         ent_alias_owners["Subject"],
                     )
-                    _entity_replay.holders[ent_idx] = {
-                        ent_token_resolved.get(token, token) for token in candidates
-                    }
+                    # The lookup has collapsed carriers once. The role writer follows
+                    # the survivor again, which matters on cyclic merge pointers.
+                    holder_ids = set()
+                    for candidate in candidates:
+                        token = ent_token_resolved.get(candidate, candidate)
+                        if token[0] == "id":
+                            token = ("id", _follow_hop("Subject", token[1]))
+                        holder_ids.add(token)
+                    _entity_replay.holders[ent_idx] = holder_ids
 
                 def _mint_fresh_entity(
                     _ent_label: str = ent_label,
@@ -52372,6 +52380,18 @@ class TortoiseSDK:
                                 if _is_stored_entity_direct_ineligible(hst, hout, his_closed, hslot):
                                     ent_direct_ineligible.add(write_tok)
                         lookup_tok = _resolve_pass1_lookup_tok(ent_label, final_id)
+                        if (
+                            _entity_replay is not None
+                            and ent_label == "Subject"
+                            and lookup_tok is not None
+                            and lookup_tok != write_tok
+                        ):
+                            # A newly written alias starts at the physical write target.
+                            # On longer cycles its holder need not be that target.
+                            _entity_replay.holder_landings[ent_idx] = (
+                                "id",
+                                _follow_hop("Subject", lookup_tok[1]),
+                            )
                     else:
                         write_tok = hit_tok
                         lookup_tok = hit_tok
@@ -53004,7 +53024,9 @@ class TortoiseSDK:
                     continue
                 self._prepare_create_entity(simulation, prepared.layer, prepared.payload["name"])
                 if prepared.layer == "subject" and i in simulation.landings:
-                    simulation.subjects.add(simulation.landings[i])
+                    simulation.subjects.add(
+                        simulation.holder_landings.get(i, simulation.landings[i])
+                    )
             except (ValueError, TypeError) as exc:
                 violations.append(
                     {"section": "entities", "index": i, "message": f"ingest: entities[{i}] {exc}"}

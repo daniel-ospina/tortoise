@@ -6306,3 +6306,93 @@ def test_cyclic_role_holder_uses_validated_id(sdk_factory, route, collision, nam
             assert edges[0][1] == "b"
     finally:
         sdk.close()
+
+
+@pytest.mark.parametrize("prefix", [False, True])
+@pytest.mark.parametrize("collision", [{"aliases": ["ann"]}, {"canonical_name": "ann"}, None])
+def test_empty_id_role_holder(sdk_factory, prefix, collision):
+    from tortoise.exceptions import BundleValidationError
+
+    sdk = sdk_factory()
+    try:
+        g = sdk._get_proj().g
+        g.query("CREATE (:Subject {name:'Ann', id:''})")
+        entities = _hammer_prefix(g) if prefix else []
+        if collision:
+            entities.append(dict(type="subject", name="Amy", **collision))
+        entities.append(dict(type="subject", name="Chair", subjectKind="role", roleHolder="Ann"))
+        before = _entity_graph_snapshot(g)
+        for _ in range(2):
+            with pytest.raises(BundleValidationError) as exc:
+                sdk._ingest({"entities": entities})
+            assert [v["index"] for v in exc.value.violations] == [len(entities) - 1]
+            assert ("2 live carriers" if collision else "matches no live") in str(exc.value)
+            assert _entity_graph_snapshot(g) == before
+    finally:
+        sdk.close()
+
+
+def _seed_role_chain(g, chain):
+    g.query("CREATE (:Subject {name:'Ann', id:'a', resolved_from:'b'})")
+    g.query("CREATE (:Subject {name:'Bee', id:'b', subjectKind:'naturalPerson'})")
+    if chain == 2:
+        g.query("MATCH (b:Subject {id:'b'}) SET b.resolved_from='a'")
+    elif chain == 3:
+        g.query(
+            "MATCH (b:Subject {id:'b'}) SET b.resolved_from='c' CREATE (:Subject {name:'Cee', id:'c', resolved_from:'a'})"
+        )
+
+
+@pytest.mark.parametrize("spelling", [{"aliases": ["annie"]}, {"canonical_name": "annie"}])
+@pytest.mark.parametrize("prefix", [False, True])
+@pytest.mark.parametrize("chain", [1, 2, 3])
+@pytest.mark.parametrize("ambiguous", [True, False])
+def test_replayed_role_holder(sdk_factory, spelling, prefix, chain, ambiguous):
+    from tortoise.exceptions import BundleValidationError
+
+    sdk = sdk_factory()
+    try:
+        g = sdk._get_proj().g
+        _seed_role_chain(g, chain)
+        entities = _hammer_prefix(g) if prefix else []
+        entities.append(dict(type="subject", name="Ann", subjectKind="naturalPerson", **spelling))
+        if ambiguous:
+            entities.append(dict(type="subject", name="Amy", aliases=["annie"]))
+        entities.append(dict(type="subject", name="Chair", subjectKind="role", roleHolder="Annie"))
+        if ambiguous:
+            before = _entity_graph_snapshot(g)
+            for _ in range(2):
+                with pytest.raises(BundleValidationError, match="2 live carriers") as exc:
+                    sdk._ingest({"entities": entities})
+                assert [v["index"] for v in exc.value.violations] == [len(entities) - 1]
+                assert _entity_graph_snapshot(g) == before
+        else:
+            sdk._ingest({"entities": entities})
+            assert g.query(
+                "MATCH (s:Subject)-[:holdsRole]->(r:Subject) RETURN s.id, r.name"
+            ).result_set == [[{1: "b", 2: "a", 3: "c"}[chain], "Chair"]]
+    finally:
+        sdk.close()
+
+
+def test_cyclic_role_fallback(sdk_factory):
+    from tortoise.sdk import _EntityPreflight
+
+    sdk = sdk_factory()
+    try:
+        g = sdk._get_proj().g
+        _seed_role_chain(g, 2)
+        _EntityPreflight().check_holder(sdk, "Ann", "Bee")
+        sdk._ingest(
+            {
+                "entities": [
+                    dict(type="subject", name="Ann", aliases=["annie"]),
+                    dict(type="subject", name="Bee", subjectKind="role", roleHolder="Annie"),
+                ]
+            }
+        )
+        assert g.query(
+            "MATCH (s:Subject)-[:holdsRole]->(r:Subject) RETURN s.id, r.id"
+        ).result_set == [["a", "b"]]
+    finally:
+        sdk.close()
