@@ -1,13 +1,13 @@
 ---
 name: tortoise-decide
-description: Make a decision with the Tortoise graph — the decision is a lifecycle-bearing Event, its options are ordinary entities, criteria and findings attach to the options, and the ranking reads read-only EP scenario confidence via tortoise_read_tool(name="rank_options"). Invoke this skill when the user needs to decide between options and the graph should hold the process.
+description: Make a decision with the Tortoise graph — the decision is a lifecycle-bearing Event, its options are ordinary entities, criteria and findings attach to the options, and the ranking reads read-only EP scenario confidence via tortoise_read_tool(name="rank_options"). Invoke this skill to choose between options or to compare them as evidence evolves in a living analysis.
 domain: capability
 type: Workflow
 status: live
 tags: [tortoise, graph, decision, epistemology, ep-confidence]
 summary: "The decision workflow on the Tortoise graph — decision event, options as entities, criteria/findings as claims wired to the options → read-only EP scenario ranking via tortoise_read_tool(name='rank_options'). Tool-based (MCP) so it runs against hosted tenants; graph-scripts/decide.py is the self-host variant."
 created: 2026-08-23
-updated: 2026-12-22
+updated: 2026-12-28
 allowed-tools: read write bash grep
 ---
 
@@ -15,21 +15,20 @@ allowed-tools: read write bash grep
 
 # tortoise-decide
 
-Make a decision **on the graph**: the decision, its options, the criteria, the
+Compare options **on the graph**. The decision, its options, the criteria, the
 findings, the reasons (edges), and the resulting confidence ranking all live in
 Tortoise — so the decision is auditable, comparable across time, and re-runnable
 as new evidence lands.
 
 ## The model, in one screen
 
-A decision is an **Event with a lifecycle** — a process, not the instant of
-choosing. It opens, is worked, and closes with a **selection** (`selectedIn`
-edge on the chosen option(s), plus `endedAt` on the decision Event). Its options
-are **ordinary entities**, not a kind. So:
+A decision is an **Event with a lifecycle**. It can stay open as evidence
+evolves or conclude once the deliberation is finished. Its options are
+**ordinary entities**.
 
 | what | what it is in the graph | ⛔ NOT |
 |---|---|---|
-| the decision | an `Event` with `eventKind: decision` — `startedAt`, and `endedAt` + `selectedIn` edge(s) when it concludes | a Point |
+| the decision | an `Event` with `eventKind: decision` — `startedAt` when opened, `endedAt` when finished, and `selectedIn` edge(s) for any selection | a Point |
 | an option | **any entity playing that role** — a candidate that does not exist yet is a `draft` entity; one that already exists is that entity, at whatever lifecycle it already has — linked to the decision via `consideredIn` | a Point of any "option" kind |
 | a criterion | a **claim** — a `statement` Point — attached to the **options** it judges | a "criterion" kind |
 | a finding | a **claim** — a `statement` Point; the *evidence* is the `:Source` behind it | an "evidence" kind |
@@ -70,6 +69,32 @@ risk tier — `tortoise_read_tool` for read tools, `tortoise_write_tool` for
 additive writes, and `tortoise_admin_tool` for destructive/admin tools (2-step
 preview -> confirmation token on deletes). Older single-name MCP tools are
 removed; a call to one returns an actionable error naming its replacement.
+
+## Lifecycle mode
+
+Choose the lifecycle mode when refining the question. Either mode can use
+Light or Full research depth.
+
+- **Closeable Decision.** Use for a deliberation expected to produce a choice
+  or an explicit conclusion. When the choice is made, record a `selectedIn`
+  edge per winner and set `endedAt`. If the deliberation explicitly ends
+  without a choice, record the end with zero selection edges.
+- **Open-Ended / Living Analysis.** Use when the goal is to improve an ongoing
+  comparison as evidence changes. Name the decision Event `Living analysis: <question>`
+  and describe in its notes what is being compared and what evidence should
+  trigger another ranking. Keep the Event at `status: "live"`, leave
+  `endedAt` unset, and write zero `selectedIn` edges. Options linked via
+  `consideredIn` retain the derived role `considered`.
+
+For each update to a living analysis, reuse the same Event. Add new evidence
+and counterarguments as sourced `statement` Points, wire them to the relevant
+options with `IMPL` or `NAND`, and apply relevance modulations with
+`tortoise_admin_tool(name="adjust_relevance")` where warranted. Re-run read-only
+`tortoise_read_tool(name="rank_options", arguments={"decision": <decision_id>})` and report the current ranking,
+what changed, and any remaining evidence gaps. A ranking completes the current
+pass. If the user later requests a concrete choice, the analysis can move into
+the Closeable Decision workflow. A separate bounded choice can also have its
+own Event while the original analysis continues.
 
 ## Workflow overview
 
@@ -125,19 +150,15 @@ Follow these stages in order (the **Execution** section below breaks the operati
    `tortoise_admin_tool(name="annotate_evidence", arguments={"id": <op_id>, "bias": ..., "precision": ..., "consistency": ..., "directness": ...})`.
 7. **Options can also couple among themselves** — mutual support (`IMPL`) or
    competition/mutual exclusivity (`tortoise_admin_tool(name="manage_choices")` / `NAND`).
-8. **Rank and close the decision.** Call `tortoise_read_tool(name="rank_options", arguments={"decision": <decision_id>})`
+8. **Rank and report.** Call `tortoise_read_tool(name="rank_options", arguments={"decision": <decision_id>})`
    to compute the ranked options with scenario confidence and top reasons.
    A ranking read-out is **not** an owner notification: when the host or
    workspace provides an owner-question gate (e.g. `owner_question` `triage`
    followed by `submit_brief` with `tortoise_decision_id=<decision_id>`),
    route the decision through that gate, complete any required surfacing and
    pinning verification, and present the approved choices without relabeling
-   options or assuming an answer. When the user decides, record the selection via
-   `tortoise_write_tool(name="link_entities", arguments={"relation": "selectedIn", "from_id": <winner_id>, "to_id": <decision_id>})`
-   and set `endedAt` on the decision Event via `tortoise_admin_tool(name="update_entity")`.
-   (Use `tortoise_admin_tool(name="manage_choices")` only to group mutually exclusive option sets, never
-   to record selection.) If the decision concludes without selecting any option
-   or is called off, close it without a `selectedIn` edge.
+   options or assuming an answer. Follow the closing checklist for the
+   lifecycle mode chosen above.
 
 ## Mode Selection: Light vs. Full
 
@@ -145,18 +166,21 @@ Both modes use the exact same canonical graph model (`Event(eventKind="decision"
 
 | Mode | When to use | Scope |
 |---|---|---|
-| **Light** | Moderate trade-offs (complexity `2.5–<3.2`) | Single pass: 2–3 options, 3–5 criteria/findings (search Tortoise first), skip the multi-cycle `research-domain` gap loop and nested relevance modulations, and run one `tortoise_read_tool(name="rank_options")` call. |
+| **Light** | Moderate trade-offs (complexity `2.5–<3.2`) | Per pass: 2–3 options, 3–5 criteria/findings (search Tortoise first), skip the multi-cycle `research-domain` gap loop and nested relevance modulations, and run one `tortoise_read_tool(name="rank_options")` call. |
 | **Full** | Complex, strategic, or high-stakes architecture trade-offs (complexity `>= 3.2`) | Pull existing org priorities/goals from Tortoise as criteria, run the `research-domain` UC2 gap loop (`tortoise_read_tool(name="find_knowledge_gaps", arguments={"query": <decision label>})`, or pass `kind=<pointKind>` for a population scan), apply relevance modifiers/operator ratings, rank read-only with `tortoise_read_tool(name="rank_options")`, and surface open evidence gaps alongside the ranking. |
 
 For **deep technical / architecture trade-offs**, pair `tortoise-decide` with empirical validation (benchmarks, evals, invariants) rather than asking the human owner to pick low-level technical options. Pause for a brief **Criteria Check** (confirming the criteria before wiring edges) only when the decision crosses multiple org priorities or Tortoise has low coverage of the domain.
 
-## Revisiting or Updating a Prior Decision
+## Revisiting a Decision
+
+For an open living analysis, reuse its Event and follow the update loop in
+**Lifecycle mode**. To revisit a concluded decision, use the steps below.
 
 Prior recorded decisions reflect the context they were made in; new decisions arrive with new context. Do not stay locked into stale conclusions or silently overwrite prior reasoning — build on top of the **WHY**:
 
 1. Search Tortoise for the existing decision Event, follow its `consideredIn` / `selectedIn` option entities, and inspect the `statement` Points (`IMPL`/`NAND`) wired to those **options**, the relevance modifiers on those operators, and the `:Source` provenance via `extractedFrom` (the **WHY** behind the old choice).
 2. Create the updated decision Event (keeping the prior decision Event concluded and its reasoning intact), link all candidate options (existing or new `draft` entities) to it via `consideredIn`, add the new context, evidence, or updated constraints as `statement` Points (with `credibility` and `extractedFrom`), and wire them to the **options** via `IMPL`/`NAND` (`tortoise_write_tool(name="link_entities", arguments={..., "operator": True})`) or `tortoise_admin_tool(name="adjust_relevance")`.
-3. Re-rank read-only with `tortoise_read_tool(name="rank_options", arguments={"decision": <new_decision_id>})`, close with the two calls (`tortoise_write_tool(name="link_entities", arguments={"relation": "selectedIn", "from_id": <winner_id>, "to_id": <new_decision_id>})` and `tortoise_admin_tool(name="update_entity", arguments={"id": <new_decision_id>, "props": {"endedAt": <iso_utc>}})`), and record the prior decision Event ID in the new decision Event's notes/governing issue/session (optionally linking the two Events with a neutral `related` edge via `tortoise_write_tool(name="link_entities", arguments={"relation": "related", "from_id": <new_decision_id>, "to_id": <prior_decision_id>})`; do not use `wasDerivedFrom` or `aboutEvent` between Events, and do not pass `nextEvent`, which is not in the live edge-predicate allow-list).
+3. Re-rank read-only with `tortoise_read_tool(name="rank_options", arguments={"decision": <new_decision_id>})`, follow the closing checklist for the new Event’s lifecycle mode, and record the prior decision Event ID in the new decision Event's notes/governing issue/session (optionally linking the two Events with a neutral `related` edge via `tortoise_write_tool(name="link_entities", arguments={"relation": "related", "from_id": <new_decision_id>, "to_id": <prior_decision_id>})`; do not use `wasDerivedFrom` or `aboutEvent` between Events, and do not pass `nextEvent`, which is not in the live edge-predicate allow-list).
 4. Escalate to the human owner only when the change lands in a guarded domain (UX, ontology, user-facing copy, adding/removing/renaming public MCP/SDK surfaces, P0 irreversible risk) or requires strategic re-weighting of company priorities.
 
 ## Execution (tool-based — MCP tools)
@@ -170,7 +194,8 @@ creates the `:Event`, the `:Object` and the `:Point` alike.
 
 1. **Create the decision Event** — `tortoise_admin_tool(name="create_entity", arguments={"type": "event", "name": <decision_name>, "props": {"eventKind": "decision"}})`
    (`startedAt` too if deliberation began earlier). One event per decision:
-   reuse the one you have rather than filing a duplicate.
+   reuse the existing Event. For a new living analysis, use the naming
+   convention above and include `"status": "live"` in `props`.
 2. **Create or reference the options as ENTITIES** —
    `tortoise_admin_tool(name="create_entity", arguments={"type": "object", "name": <option_name>, "props": {"objectKind": ..., "status": "draft"}})`
    for candidates that do not exist yet; reuse existing entity ids as-is.
@@ -222,11 +247,19 @@ creates the `:Event`, the `:Object` and the `:Point` alike.
    options without mutating committed beliefs.
 8. **Sanity-check structure** — `tortoise_read_tool(name="graph_overview", arguments={"section": "structure_check"})`
    before presenting (confirms no orphan operators and well-formed edges).
-9. **Close the decision** — when the user chooses, link the winner(s) via
-   `tortoise_write_tool(name="link_entities", arguments={"relation": "selectedIn", "from_id": <winner_id>, "to_id": <decision_id>})`
-   (never `tortoise_admin_tool(name="manage_choices")`, which records mutually exclusive sets rather than
-   selection) and stamp `endedAt` via
-   `tortoise_admin_tool(name="update_entity", arguments={"id": <decision_id>, "props": {"endedAt": <iso_utc>}})`.
+
+### Closing checklist
+
+- **Closeable Decision:** When the user chooses, link each winner via
+  `tortoise_write_tool(name="link_entities", arguments={"relation": "selectedIn", "from_id": <winner_id>, "to_id": <decision_id>})`
+  and stamp `endedAt` via
+  `tortoise_admin_tool(name="update_entity", arguments={"id": <decision_id>, "props": {"endedAt": <iso_utc>}})`.
+  `tortoise_admin_tool(name="manage_choices")` groups mutually exclusive sets. If the deliberation
+  explicitly ends without a choice, set `endedAt` with zero selection edges.
+  If a choice is still pending, leave it open.
+- **Open-Ended / Living Analysis:** After ranking, verify that the Event is
+  still `live` with `endedAt` unset, zero `selectedIn` edges, and menu options
+  in the `considered` role. Report the living-analysis mode and finish the pass.
 
 ### Output contract
 
@@ -236,7 +269,16 @@ Options ranked by EP scenario confidence (read-only):
   1. <option_name> (<option_id>) — <confidence> (basis: <basis.kind>/<basis.node>) — top reasons: <edges>
   2. <option_name> (<option_id>) — <confidence> (basis: <basis.kind>/<basis.node>) — top reasons: <edges>
 Relevance modulations applied: <n>
-Selected: <selected option(s) | none | not concluded>
+```
+
+For a Closeable Decision, append `Selected: <winners>`. Use
+`Selected: none` for an explicit conclusion without a choice or
+`Selected: not concluded` while awaiting a choice.
+
+For Open-Ended / Living Analysis, append:
+
+```text
+Mode: open-ended living analysis (no endedAt; re-run as evidence evolves)
 ```
 
 > **Owner notification handoff:** This ranking output is a read-only graph read-out, not an owner notification. When the host or workspace exposes an owner-question gate (for example `owner_question` `triage` → `submit_brief` passing `tortoise_decision_id`), submit the brief through that gate, verify any required surfacing/pinning step (without resubmitting if persistence already succeeded), and present the options using the approved labels verbatim rather than relabeling choices or assuming an answer.
@@ -276,9 +318,13 @@ modulations. A criterion that is
 --truth-edges/--relevance-edges/--decision` (JSON) or `--input file.json|yaml`
 with the full decision definition. Same input shape as the tool-based flow — an
 option is a description (minted as a `draft` entity) or `{"id": "<existing>"}`,
-and `--decision` carries the outcome. Hosted tenants use the MCP tools above.
+and `--decision` carries the outcome. Use the MCP workflow above to maintain
+and re-rank a living analysis.
 
 ## Anti-patterns (the corruption classes)
+
+- ⛔ **Never force `selectedIn` and `endedAt` on an ongoing strategic or
+  analytical question.** Keep the menu open and re-rank as evidence evolves.
 
 - ⛔ **Never write an `option` / `criterion` / `evidence` kind** into
   `pointKind`, `objectKind` or anywhere else. They are roles. Ask *what is this

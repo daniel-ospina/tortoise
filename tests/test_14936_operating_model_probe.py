@@ -606,6 +606,24 @@ def test_event_topics_do_not_credit_held_classifications(slot, loose, conflictin
         assert "Atlas (kind_conflict: classification held)" in result["unbound_refs"]
 
 
+@pytest.mark.parametrize(("emitted", "actor", "linked"), [
+    ("pm:issue", "dev:issue", False),
+    ("core:workflow", "product-strategy:workflow", False),
+    ("workflow", "core:workflow", True),
+    ("dev:issue", "dev:issue", True),
+])
+def test_object_actor_requires_a_compatible_emitted_kind(emitted, actor, linked):
+    row = _row(1, "A", "retention is ninety days", "`core:statement`")
+    ref = {"name": "Retention", "kind": actor, "confidence": 0.9}
+    point = {"content": "retention is ninety days", "pointKind": "statement",
+             "slots": {"subject": [ref]}}
+    result = probe.score([row], {"entities": [{"name": "Retention", "kind": emitted}],
+                                 "points": [point]}, 0.45, menu=MENU)
+    assert result["items"][0]["matched"]
+    assert result["items"][0]["linked"] is linked
+    assert bool(result["unbound_refs"]) is not linked
+
+
 def test_a_reference_the_writer_refuses_is_not_connectivity():
     """A reference must be the one the WRITE PATH creates, or it is not an edge.
 
@@ -638,6 +656,11 @@ def test_a_reference_the_writer_refuses_is_not_connectivity():
         assert res["dangling_entity_refs"] == [entry], (entry, res)
         assert res["unbound_refs"] == [], (entry, res)
 
+    actor = {"name": "Retention", "kind": "core:target", "confidence": 0.9}
+    recovered = probe.score([row], {**emitted, "points": [
+        {**point, "slots": {"subject": [actor]}}]}, 0.45, menu=MENU)
+    assert recovered["items"][0]["linked"] and not recovered["unbound_refs"]
+
     # ── DROPPED refs: the session commits, the row just loses the edge ──────────
     dropped = (
         # no emitted entity by that name
@@ -646,9 +669,9 @@ def test_a_reference_the_writer_refuses_is_not_connectivity():
         # kind disagrees with the emitted entity's
         {"slots": {"object": [{"name": "Retention", "kind": "core:other",
                                "confidence": 0.9}]}},
-        # `subject` role demands a §5 Subject kind — `core:target` is not one
+        # Correcting the actor's role cannot raise its confidence.
         {"slots": {"subject": [{"name": "Retention", "kind": "core:target",
-                                "confidence": 0.9}]}},
+                                "confidence": 0.2}]}},
         # a confidence that does not BIND (`decide_binding` tau_hi)
         {"slots": {"object": [{"name": "Retention", "kind": "core:target",
                                "confidence": 0.2}]}},
@@ -732,6 +755,54 @@ def test_a_reference_the_writer_refuses_is_not_connectivity():
     assert lost["dangling_entity_refs"] == [] and lost["unbound_refs"], lost
     # …and each one's own ref is what its report line is built from
     assert "Ghost gate" in probe.render("narrative", refused, "synthetic")
+
+
+def test_refused_slot_reports_corrected_spelling_without_changing_emission():
+    entity = {"name": "Acme Corp", "kind": "core:workflow"}
+    ref = dict(entity, confidence=0.2)
+    point = {"content": "Acme Corp will ship the plan", "slots": {"object": [ref]}}
+    emission = {"entities": [entity, dict(entity, name="Acme CORP")], "points": [point]}
+    result = probe.score([], emission, 0.45, menu=MENU)
+    assert result["unbound_refs"] == ["Acme CORP [core:workflow] (confidence does not bind)"]
+    assert ref["name"] == "Acme Corp"
+
+
+def test_event_slot_resolution_reports_a_stored_namespace_mismatch():
+    ref = {"name": "Retention", "kind": "product-strategy:workflow", "confidence": 0.9}
+    event = {"content": "retention is ninety days", "eventKind": "core:decision",
+             "slots": {"object": [ref]}}
+    row = _row(1, "A", event["content"], event["eventKind"])
+    result = probe.score([row], {"events": [event], "entities": [
+        {"name": "Retention", "kind": "core:workflow"}]}, 0.45, menu=MENU)
+    assert result["items"][0]["matched"] and not result["items"][0]["linked"]
+    refusal, = result["unbound_refs"]
+    assert "Retention" in refusal and "kind_mismatch" in refusal
+
+
+@pytest.mark.parametrize("guard,kinds,slot_kind,binds", [
+    ("error", ["core:workflow"], "core:workflow", True),
+    ("redirect", ["core:workflow"], "core:workflow", False),
+    ("normal", ["core:workflow", "core:other"], "core:workflow", True),
+    ("normal", ["core:workflow", "core:tool", "product-strategy:workflow"],
+     "product-strategy:workflow", False),
+])
+def test_slot_credit_follows_landed_kind(monkeypatch, guard, kinds, slot_kind, binds):
+    from tortoise import kind_guards
+
+    def resolve(name, layer, kind, **kwargs):
+        if guard == "error":
+            raise ValueError("guard unavailable")
+        return kind_guards.GuardDecision(kind_guards.GuardOutcome.REDIRECT, layer, "core:tool")
+
+    if guard != "normal":
+        monkeypatch.setattr(kind_guards, "resolve", resolve)
+    entities = [{"name": "Retention", "kind": kind} for kind in kinds]
+    ref = {"name": "Retention", "kind": slot_kind, "confidence": 0.9}
+    point = {"content": "retention is ninety days", "slots": {"object": [ref]}}
+    row = _row(1, "A", point["content"], "statement")
+    result = probe.score([row], {"entities": entities, "points": [point]}, 0.45, menu=MENU)
+    assert result["items"][0]["matched"] and result["items"][0]["linked"] is binds
+    assert bool(result["unbound_refs"]) is not binds
 
 
 def test_the_master_list_is_threaded_into_the_slot_cleaning():
@@ -878,14 +949,13 @@ def test_a_refused_slot_does_not_block_the_other_routes():
     assert res["dangling_entity_refs"] == [], res
     assert res["unbound_refs"], res
 
-    # the OTHER refusal arm — a slot the binder refuses on its kind gate (subject role,
-    # an object kind), which `_resolve_slot_refs` does NOT drop — must not block the
-    # operator route either
+    # An untyped participant cannot authorize a role correction.
     kind_refused = {**embed,
+                    "entities": [{"name": "Retention", "kind": "core:other"}],
                     "points": [{"content": "retention is ninety days",
                                 "pointKind": "statement",
                                 "slots": {"subject": [{"name": "Retention",
-                                                       "kind": "core:target",
+                                                       "kind": "core:other",
                                                        "confidence": 0.9}]}}]}
     res = probe.score(rows, kind_refused, 0.45, menu=MENU)
     assert res["items"][0]["linked"] is True, res["items"][0]

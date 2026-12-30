@@ -175,17 +175,19 @@ class TestRelationTemplates:
             "description": "a concept implemented by an artefact",
         }]) == []
 
-    def test_the_mechanism_vocabulary_is_the_relations_pair(self):
-        """The template mechanism vocabulary is the literal pair IMPL|NAND. A
-        template must not describe an edge the engine cannot build."""
-        errors = _extraction_errors(relationTemplates=[{"mechanism": "SUPPORTS"}])
-        assert any("must be IMPL or NAND" in e for e in errors), errors
+    def test_template_mechanisms_match_relation_carriage(self):
+        for mechanism in ("IMPL", "NAND", "coherence"):
+            assert _extraction_errors(relationTemplates=[{
+                "predicate": "example", "mechanism": mechanism,
+            }]) == []
 
-    def test_mitigates_is_refused_as_a_template_mechanism(self):
-        """This check hardcodes the literal pair IMPL|NAND, so `MITIGATES` is
-        refused even though the spelling is a live payload op_type elsewhere."""
-        errors = _extraction_errors(relationTemplates=[{"mechanism": "MITIGATES"}])
-        assert any("must be IMPL or NAND" in e for e in errors), errors
+    def test_non_carriers_are_refused_as_template_mechanisms(self):
+        for mechanism in ("SUPPORTS", "MITIGATES"):
+            errors = _extraction_errors(relationTemplates=[{
+                "predicate": "example", "mechanism": mechanism,
+            }])
+            assert any("relationTemplates[0].mechanism" in e and mechanism in e
+                       for e in errors), errors
 
     def test_mitigates_is_refused_as_a_chain_edge(self):
         """`MITIGATES` is not a valid chain target.

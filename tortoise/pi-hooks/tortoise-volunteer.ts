@@ -1,4 +1,4 @@
-// tortoise-hook-version: 48
+// tortoise-hook-version: 49
 // Generation 48 (#11674) changes only this header to keep both Pi hooks
 // on the same install contract.
 //

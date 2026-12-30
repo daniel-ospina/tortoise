@@ -30,6 +30,7 @@ import pytest  # noqa: I001
 import yaml
 
 from tests._legacy_mechanisms import legacy_nand_operator
+from tortoise.mcp_auth import HTTP_ALLOWED
 from tortoise.sdk import TortoiseSDK
 from tortoise.tool_registry import RETIRED_TOOL_REGISTRY, TOOL_REGISTRY
 from tests._embedded import skip_if_no_falkor
@@ -56,17 +57,54 @@ SHIPPED_CORE = ("how-to-use-tortoise", "tortoise-decide")
 # and `tortoise-onboarding` — now name only live advertised MCP tools (#16653).
 KNOWN_STALE_TOOL_NAMES: dict[str, set[str]] = {}
 
-# A `tortoise_` token followed by at least one name character. The bare
-# `tortoise_*` wildcard used in prose does not match (the `*` is not a name
-# character), which is what keeps the sweep from flagging the wildcard itself.
-_TOOL_TOKEN = re.compile(r"\btortoise_[a-z_]+")
+# Markdown underscores can flank a tool, but internal underscores separate
+# name components. A wildcard or an infix in foo_tortoise_bar is not a call.
+_TOOL_TOKEN = re.compile(
+    r"(?<![A-Za-z0-9_])(_*)(tortoise_[A-Za-z0-9_-]*[A-Za-z0-9][A-Za-z0-9_-]*(?:\.[A-Za-z0-9_-]+)*)"
+)
+
+# A hyphen in a server alias can look like a bare-name boundary. Exclude
+# all namespaces from prose and grade only Tortoise grants. A single
+# underscore can join server components, while a double one starts the tool.
+# ⛔ THE SERVER ALIAS GRAMMAR IS SHARED BY BOTH PASSES. `_NAMESPACED_TOKEN`
+# strips every `mcp__<server>__<name>` before the bare scan; only the names
+# `_TORTOISE_SERVER` accepts are then graded as grants. If that grammar were
+# narrower than the strip (it once was: lowercase `tortoise` only, no dot or
+# attached suffix, no plugin capitalisation), a namespaced instruction naming
+# a local-only or unknown tool would be stripped from bare mentions and
+# invisible to the grant check — the same false pass the whole ratchet exists
+# to catch. So the alias may be case-variant, carry a separator suffix
+# (`-prod-us`, `_Prod`, `.prod`) or digits (`tortoise2`), and may sit in the
+# plugin namespace (`plugin_<plugin>_tortoise`). Foreign servers
+# (`mcp__github__…`, `mcp__other-tortoise_dev__…`) stay ungraded because their
+# server segment does not start with a tortoise alias.
+_GRANT_NAME = r"[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*"
+_NAMESPACED_TOKEN = re.compile(rf"mcp__[\w.-]+__{_GRANT_NAME}")
+_TORTOISE_SERVER = r"(?:plugin_(?:(?!__)[A-Za-z0-9_.-])+_)?tortoise(?:(?!__)[A-Za-z0-9_.-])*"
+_GRANT_TOKEN = re.compile(
+    rf"(_*)mcp__{_TORTOISE_SERVER}__({_GRANT_NAME})",
+    re.IGNORECASE,
+)
+
+
+def _trim_emphasis(leading: str, name: str) -> str:
+    """Strip only as many trailing underscores as there were leading ones."""
+    if not leading:
+        return name
+    trailing = len(name) - len(name.rstrip("_"))
+    return name[: len(name) - min(len(leading), trailing)]
 
 
 def _tool_mentions(text):
     # The orchestrator's submit_brief parameter is neither a call nor a grant.
     text = text.replace("`tortoise_decision_id=<decision_id>`", "")
     text = text.replace("passing `tortoise_decision_id`", "")
-    return _TOOL_TOKEN.findall(text)
+    text = _NAMESPACED_TOKEN.sub(" ", text)
+    return [_trim_emphasis(leading, name) for leading, name in _TOOL_TOKEN.findall(text)]
+
+
+def _grant_mentions(text: str) -> list[str]:
+    return [_trim_emphasis(leading, name) for leading, name in _GRANT_TOKEN.findall(text)]
 
 
 def test_submit_brief_parameter_does_not_hide_tool_calls():
@@ -74,30 +112,6 @@ def test_submit_brief_parameter_does_not_hide_tool_calls():
         "passing `tortoise_decision_id` or `tortoise_decision_id=<decision_id>` "
         "then tortoise_decision_id() and tortoise_query()"
     ) == ["tortoise_decision_id", "tortoise_query"]
-
-# ⛔ THE `allowed-tools:` FRONTMATTER GRANT IS A SECOND SPELLING, AND THE TOKEN
-# PATTERN ABOVE CANNOT SEE IT. Formally the grant is a namespaced name
-# (`mcp__<server>__<tool>`), and `\btortoise_` does not match at either boundary:
-# every `tortoise` in `mcp__tortoise__tortoise_query` is preceded by `_`, which is
-# a WORD character, so `\b` never fires. Measured: `_TOOL_TOKEN.findall(
-# "mcp__tortoise__tortoise_query")` returns `[]` while the bare name returns
-# `['tortoise_query']` — so before this second pattern existed, restoring a
-# retired grant to a served skill's frontmatter left the whole suite green (the
-# removed `tortoise-file-finding` ratchet row said the frontmatter was "the worse
-# half of the row", and it was the half nothing graded).
-# ⛔ THE SERVER SEGMENT IS BOUND TO `tortoise`, NOT TO ANY `mcp__…__…` NAME. A
-# served skill may legitimately grant another server's tool (say
-# `mcp__github__create_issue`), and a pattern that captured any namespaced tail
-# would feed `create_issue` to a ratchet whose `live` set holds only tortoise tool
-# names — a FALSE RED with no legal repair, since the map must never grow for
-# this repo's own text. So only grants addressed to the tortoise MCP server feed
-# the ratchet, in every namespace form the harnesses actually emit:
-# `mcp__tortoise__<tool>`, `mcp__tortoise-<suffix>__<tool>` and
-# `mcp__plugin_<plugin>_tortoise__<tool>` (the plugin and server segments may be
-# KEBAB-case — this repo publishes `tortoise-graph` and `premise-labs` — so `-` is
-# in both char classes; a rename to a kebab plugin id must not put a retired name
-# out of the graded position).
-_GRANT_TOKEN = re.compile(r"mcp__(?:plugin_[a-z0-9_-]+_)?tortoise(?:[-_][a-z0-9_]+)?__([a-z0-9_]+)")
 
 
 def _served_skill_dirs() -> list[str]:
@@ -174,6 +188,162 @@ def test_1652_served_frontmatter_is_lint_clean():
                 seen.add(m.group(1))
 
 
+# Only a line-leading label immediately before a single bare tool can opt
+# that occurrence into stdio. Headings, other calls and grants stay hosted.
+# A label may be a list item, quote, table cell, or wrapped in markdown
+# emphasis/backticks (`**stdio-only**:`, `_stdio-only_:`, `` `stdio-only` ``).
+_LOCAL_CALL = re.compile(
+    r"^[ \t]*(?:[>|][ \t]*)?(?:(?:[-*+]|\d+\.)[ \t]+)?[*_`]{0,3}"
+    r"(?:stdio(?:/operator[- ]surface)?|operator[- ]surface|self-hosted)[- ]only"
+    r"[*_`]{0,3}:[*_`]{0,3}[ \t]*(?:(?:call|use)[ \t]+)?`?" + _TOOL_TOKEN.pattern,
+    re.IGNORECASE | re.MULTILINE,
+)
+
+
+def _unadvertised_tools(text: str, live: set[str]) -> set[str]:
+    """#15832 — every name must exist, and hosted instructions require HTTP access."""
+    grants = set(_grant_mentions(text))
+    unknown = (set(_tool_mentions(text)) | grants) - live
+    hosted = set(_tool_mentions(_LOCAL_CALL.sub("", text))) | grants
+    return unknown | (hosted - HTTP_ALLOWED)
+
+
+def test_15832_only_explicit_local_calls_can_use_stdio_tools():
+    # MCP v2 currently has no stdio-only core tool. Model one without changing the registry.
+    tool = "tortoise_local_example"
+    live = {d.name for d in TOOL_REGISTRY} | {tool}
+    note = f"> **stdio/operator-surface only:** Call `{tool}()`."
+
+    for label in ("stdio-only", "operator surface only", "self-hosted only"):
+        assert not _unadvertised_tools(f"{label}: use {tool}()", live)
+        assert not _unadvertised_tools(f"{label}:\tcall {tool}()", live)
+        assert not _unadvertised_tools(f"**{label}**: call {tool}()", live)
+        assert not _unadvertised_tools(f"**{label}:** call {tool}()", live)
+    for form in (
+        f"*stdio-only:* call {tool}()",
+        f"_stdio-only_: call {tool}()",
+        f"`stdio-only`: call {tool}()",
+        f"> - stdio-only: call {tool}()",
+        f"1. stdio-only: call {tool}()",
+        f"| stdio-only: call {tool}() |",
+        f"stdio-only:{tool}()",
+    ):
+        assert not _unadvertised_tools(form, live), form
+    assert not _unadvertised_tools(f"Instructions\n{note}", live)
+    assert _unadvertised_tools("stdio-only: tortoise_unknown2()", live) == {"tortoise_unknown2"}
+
+    for instruction in (
+        f"Hosted: call {tool}()",
+        f"allowed-tools: mcp__tortoise__{tool}",
+        f"## Self-hosted only\nCall {tool}()",
+        f"{note}\n> Hosted: call {tool}()",
+        f"{note} Hosted: call {tool}()",
+        f"Call {tool}() — stdio/operator-surface only",
+    ):
+        assert _unadvertised_tools(instruction, live) == {tool}, instruction
+
+
+@pytest.mark.parametrize(
+    "instruction",
+    [
+        "Hosted: call _tortoise_search()_",
+        "Hosted: call _tortoise_search_",
+        "Hosted: call ___tortoise_search()___",
+        "Hosted: call ___tortoise_search___",
+        "Use tortoise_search.",
+        "allowed-tools: mcp__tortoise__tortoise_search",
+        "Use mcp__tortoise__tortoise_search.",
+        "allowed-tools: mcp__plugin_premise-labs_tortoise__tortoise_search",
+        "allowed-tools: mcp__tortoise-prod-us__tortoise_search",
+        "allowed-tools: mcp__Tortoise__tortoise_search",
+        "allowed-tools: mcp__tortoise2__tortoise_search",
+        "allowed-tools: mcp__tortoise.prod__tortoise_search",
+        "allowed-tools: mcp__tortoise_Prod__tortoise_search",
+        "allowed-tools: mcp__plugin_Premise-Labs_tortoise__tortoise_search",
+        "Use _mcp__tortoise__tortoise_search_",
+    ],
+)
+def test_15832_hosted_mentions_follow_http_policy(monkeypatch, instruction):
+    live = {"tortoise_search"}
+    monkeypatch.setattr(sys.modules[__name__], "HTTP_ALLOWED", live)
+    assert not _unadvertised_tools(instruction, live)
+    monkeypatch.setattr(sys.modules[__name__], "HTTP_ALLOWED", set())
+    assert _unadvertised_tools(instruction, live) == live
+
+
+@pytest.mark.parametrize("marker", ["_", "___"])
+def test_15832_emphasis_preserves_local_scope(marker):
+    live = {"tortoise_local_example"}
+    local = f"stdio-only: call {marker}tortoise_local_example(){marker}"
+    hosted = "Hosted: call __tortoise_local_example()__"
+    assert not _unadvertised_tools(local, live)
+    assert _unadvertised_tools(hosted, live) == live
+    assert _unadvertised_tools(f"{local} {hosted}", live) == live
+    assert _unadvertised_tools(f"stdio-only: call {marker}tortoise_unknown2(){marker}", live) == {
+        "tortoise_unknown2"
+    }
+
+
+@pytest.mark.parametrize(
+    ("instruction", "unknown"),
+    [
+        ("Hosted: call `tortoise_search__unknown()`", "tortoise_search__unknown"),
+        ("Hosted: call `tortoise_search_`", "tortoise_search_"),
+        ("Hosted: call _tortoise_search___", "tortoise_search__"),
+        ("tortoise_searchV2()", "tortoise_searchV2"),
+        ("tortoise_search-old()", "tortoise_search-old"),
+        ("tortoise_search.v2()", "tortoise_search.v2"),
+        ("_tortoise_searchV2_", "tortoise_searchV2"),
+        ("__tortoise_search-old__", "tortoise_search-old"),
+        ("___tortoise_search.v2___", "tortoise_search.v2"),
+        ("mcp__tortoise__tortoise_search-old", "tortoise_search-old"),
+        ("mcp__tortoise__tortoise_searchV2", "tortoise_searchV2"),
+        ("mcp__tortoise__tortoise_search.v2", "tortoise_search.v2"),
+        ("mcp__tortoise__tortoise_search.tortoise_other", "tortoise_search.tortoise_other"),
+        (
+            "allowed-tools: mcp__tortoise__tortoise_unknown__tortoise_search",
+            "tortoise_unknown__tortoise_search",
+        ),
+        (
+            "allowed-tools: mcp__plugin_premise-labs_tortoise__tortoise_unknown__tortoise_search",
+            "tortoise_unknown__tortoise_search",
+        ),
+        (
+            "allowed-tools: mcp__tortoise-prod-us__tortoise_unknown__tortoise_search",
+            "tortoise_unknown__tortoise_search",
+        ),
+        ("allowed-tools: mcp__Tortoise__tortoise_unknown", "tortoise_unknown"),
+        ("allowed-tools: mcp__tortoise2__tortoise_unknown", "tortoise_unknown"),
+        ("allowed-tools: mcp__tortoise.prod__tortoise_unknown", "tortoise_unknown"),
+        (
+            "allowed-tools: mcp__plugin_Premise-Labs_tortoise__tortoise_unknown",
+            "tortoise_unknown",
+        ),
+    ],
+)
+def test_15832_unknown_names_are_checked_in_full(monkeypatch, instruction, unknown):
+    live = {"tortoise_search"}
+    monkeypatch.setattr(sys.modules[__name__], "HTTP_ALLOWED", live)
+    assert _unadvertised_tools(instruction, live) == {unknown}
+
+
+def test_15832_bare_mentions_and_grants_stay_separate():
+    assert _tool_mentions(
+        "foo_tortoise_bar tortoise_* _*tortoise_a*_ *tortoise_b* `tortoise_c`"
+    ) == [
+        "tortoise_a",
+        "tortoise_b",
+        "tortoise_c",
+    ]
+    grants = (
+        "mcp__github__create_issue mcp__other-tortoise_dev__tortoise_foreign "
+        "mcp__plugin_foo__tortoise_bar__tortoise_search "
+        "mcp__tortoise-prod-us__tortoise_a mcp__tortoise-eu-west__tortoise_b"
+    )
+    assert not _tool_mentions(grants)
+    assert _unadvertised_tools(grants, set()) == {"tortoise_a", "tortoise_b"}
+
+
 def test_1652_served_skills_name_only_advertised_tools():
     """The durable half of indicator 1: every `tortoise_*` tool a served skill
     tells an agent to call must be in the ADVERTISED surface. A client invokes
@@ -187,25 +357,24 @@ def test_1652_served_skills_name_only_advertised_tools():
     stale: dict[str, set[str]] = {}
     for name in _served_skill_dirs():
         text = _read(os.path.join(SERVED, name, "SKILL.md"))
-        found = {t for t in _tool_mentions(text) if t not in live}
-        # The `allowed-tools:` grants are a DIFFERENT spelling of the same claim
-        # (`mcp__<server>__<tool>`) and the bare pattern above cannot see them —
-        # see `_GRANT_TOKEN`. Both halves feed the same exact ratchet, so a
-        # retired name re-appearing in either form reds this test.
-        found |= {t for t in _GRANT_TOKEN.findall(text) if t not in live}
+        found = _unadvertised_tools(text, live)
         if found:
             stale[name] = found
     assert stale == KNOWN_STALE_TOOL_NAMES, (
         "the served skills' non-advertised tool names changed.\n"
         f"  found: {stale}\n"
         f"  pinned: {KNOWN_STALE_TOOL_NAMES}\n"
-        f"  advertised: {len(live)} tools, retired: {sorted(retired)}\n"
+        f"  HTTP: {len(HTTP_ALLOWED)}, registered: {len(live)} tools, retired: {sorted(retired)}\n"
+        "A stdio-only tool may be named only behind a line-leading label immediately "
+        "before that single call (e.g. `stdio-only: call tortoise_foo()`); headings, "
+        "trailing notes and grants stay hosted.\n"
         "A fix (or an added stale name) must update KNOWN_STALE_TOOL_NAMES — "
         "the map shrinks by default, so a row is never added for this repo's own "
         "text; the ONE declared exception is a sha-pinned external mirror, whose "
         "row must name the file, the destination and the upstream issue carrying "
         "the fix (see `config/served-skills-upstream.yml` for the mirror set — the rows "
-        "this map once carried for them were the `#15762` re-cut's to shrink out).")
+        "this map once carried for them were the `#15762` re-cut's to shrink out)."
+    )
 
 
 # ── #15852: the ingest door, and the provenance door that does not exist ────

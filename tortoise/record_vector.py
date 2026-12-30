@@ -2971,22 +2971,20 @@ def _props_candidate_terminal_keys(
     sequentially scanning every row's JSONB ``props`` in ``public.event``
     (measured on live-v4: 498 ms full-table scan -> <2 ms PK lookup).
 
-    Returns the set of terminal keys (both ``hit_key`` and ``node_key``) so the
-    caller can filter survivors reliably even if a legacy row's ``event_id``
-    differs from ``node_key``. Returns ``set()`` with zero queries when
-    ``excluded_statuses == ()`` or ``candidate_node_keys`` is empty.
+    Return only physical node keys. A legacy event_id may also identify
+    a live sibling, including one whose node_key equals that event_id.
     """
     if excluded_statuses == () or not candidate_node_keys:
         return set()
     from .record_projection import _terminal_position_sql
     from .search_engine import _status_vocab_for
 
-    table, id_column = LABEL_SERVED[entity_type][0], LABEL_SERVED[entity_type][1]
+    table = LABEL_SERVED[entity_type][0]
     vocabulary, _include_outdated = _status_vocab_for(entity_type.capitalize())
     literal = ", ".join(_sql_literal(value) for value in sorted(
         excluded_statuses or vocabulary))
     cur.execute(
-        f"SELECT coalesce(t.{id_column}, t.node_key), t.node_key "
+        f"SELECT t.node_key "
         f"FROM public.{table} AS t "
         f"WHERE t.org_id = %s AND t.graph_id = %s "
         f"  AND t.node_key = ANY(%s) "
@@ -2994,14 +2992,7 @@ def _props_candidate_terminal_keys(
         f"       OR ({_terminal_position_sql('t')}))",
         (scope.org_id, scope.graph_id, list(candidate_node_keys)),
     )
-    terminal: set[str] = set()
-    for row in cur.fetchall():
-        if not row:
-            continue
-        for val in row[:2]:
-            if isinstance(val, str) and val:
-                terminal.add(val)
-    return terminal
+    return {row[-1] for row in cur.fetchall() if row and row[-1]}
 
 
 def _recency_sql(columns: tuple[str | None, str | None], alias: str = "t") -> str:

@@ -207,6 +207,27 @@ def test_store_only_import_records_the_backlog_and_writes_no_receipt(places,
         "write for this body — not a second spelling minted here"
 
 
+@pytest.mark.parametrize(("mode", "reason", "action"), [
+    ("credit-paused", "cap", "raise your spending cap"),
+    ("credit-paused", "balance", "add credits to resume now"),
+    ("credit-paused", "unavailable", "Re-run this import when processing is available."),
+    ("m2-retry-deferred", None, "Re-run this import when processing is available."),
+])
+def test_paused_import_keeps_wire_reason_out_of_display(
+        places, tmp_path, capsys, mode, reason, action):
+    transcript = _transcript(tmp_path)
+    body = dict(_store_only_body("paused"), extraction_mode=mode,
+                credit_pause_reason=reason, warnings=[])
+    with mock.patch("urllib.request.urlopen", _posting(lambda _: body)[0]):
+        assert main._cmd_sessions_import(main.argparse.Namespace(
+            file=str(transcript), harness="pi", session_id="paused")) == 0
+    err = capsys.readouterr().err
+    assert action in err and mode not in err
+    assert backlog.sessions()[0]["reason"] == mode
+    report = backlog.format_report(backlog.summary())
+    assert "processing is paused" in report and mode not in report
+
+
 def test_storage_deferred_import_records_the_backlog_and_writes_no_receipt(
         places, tmp_path, capsys):
     """#17656: the host reports `extraction_mode: deferred` under the
@@ -226,6 +247,40 @@ def test_storage_deferred_import_records_the_backlog_and_writes_no_receipt(
     assert [r["session_id"] for r in records] == ["imp_def1"]
     assert records[0]["reason"] == "deferred"
     assert "graph storage" in capsys.readouterr().err
+
+
+
+@pytest.mark.parametrize(("harness", "expected", "transcript_fn"), [
+    # The Pi leg returns inside `_pending_pi_import` before the shared guard.
+    ("pi", "Pi import accepted, extraction outcome still unknown.", _transcript),
+    # Only a non-Pi leg reaches the `outcome_unrecorded` guard, so a Pi-only
+    # row left that guard unexercised (deleting it kept the suite green).
+    ("claude-desktop", "outcome not recorded yet", _claude_transcript),
+])
+def test_a_queued_202_defers_without_a_receipt_or_priced_entry(
+        places, tmp_path, capsys, harness, expected, transcript_fn):
+    """P1: a 202 acceptance is not an imported receipt. Minting one would make
+    every later re-import skip the POST, while the queue may still drain into a
+    credit-paused store with no extraction."""
+    _, receipts = places
+    transcript = transcript_fn(tmp_path)
+    queued = {
+        "session_id": "imp_queued", "turns": 4, "extracted": 0, "points": [],
+        "extraction_mode": None, "errors": [], "warnings": [],
+        "extraction_outcome": "unknown",
+    }
+    with mock.patch("urllib.request.urlopen",
+                    _posting(lambda payload: queued)[0]):
+        rc = main._cmd_sessions_import(main.argparse.Namespace(
+            file=str(transcript), harness=harness, session_id="imp_queued"))
+
+    assert rc == 0
+    assert expected in capsys.readouterr().err, \
+        "the honest state must be surfaced on both legs, not silently dropped"
+    assert not (receipts / "imp_queued.json").exists(), \
+        "a queued 202 must not write an import receipt"
+    assert backlog.sessions() == [], \
+        "an unrecorded outcome must not be priced as a known deferral (#12362)"
 
 
 def test_summary_reports_all_three_states_with_cost(places):
@@ -2227,6 +2282,10 @@ def test_pi_unicode_jsonl_matches_live_hook(places, monkeypatch, text):
     ({"extraction_mode": "deferred"}, {"extraction_mode": "deferred"}),
     ({"extraction_mode": "processing-paused"},
      {"extraction_mode": "processing-paused"}),
+    ({"extraction_mode": "credit-paused"},
+     {"extraction_mode": "credit-paused"}),
+    ({"extraction_mode": "m2-retry-deferred"},
+     {"extraction_mode": "m2-retry-deferred"}),
 ])
 def test_pi_drain_receipt_matches_extension(places, monkeypatch, body, expected):
     from tortoise import capture_spool as spool

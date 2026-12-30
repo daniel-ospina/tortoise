@@ -440,11 +440,8 @@ kill_timeout = 30
   TORTOISE_EMBED_GATE = "1"
   # Hosted backups (#305) — set via fly secrets (deploy workflow syncs from GitHub)
   TORTOISE_BACKUP_KEY = ""
-  # #12953: hosted size guard ceiling — deliberately above the 100k default so
-  # growing production graphs (~61k live nodes at the 2026-12 incident) are not
-  # aborted before their dump can run. Non-secret, versioned here and declared
-  # `fly-toml-env` in .github/scripts/fly-managed-secrets.txt.
-  BACKUP_SIZE_GUARD_MAX_NODES = "250000"
+  # Bound staging by available disk, with no fixed per-graph byte ceiling.
+  BACKUP_SIZE_GUARD_MAX_BYTES = "0"
   # Owner decision (2026-12-27): restrict hourly graph backup sweep to paid eligible
   # workspaces (`tier != 'free' AND backup_enabled = true`). Non-secret config,
   # versioned here and declared `fly-toml-env` in .github/scripts/fly-managed-secrets.txt.

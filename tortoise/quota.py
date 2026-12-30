@@ -904,8 +904,17 @@ def _arm_graph_storage(limits: dict, tier: str) -> dict:
 
 
 def extraction_overage_available(org_id: str) -> bool:
-    """Paid processing beyond the included amount requires the #14245 ledger."""
-    return False
+    """Paid processing beyond the included amount requires the #14245 ledger.
+
+    When the credit ledger is armed, it owns paid overage (balance, cap and the
+    monthly allowance): `quota._arm_extraction` must not ALSO install a hard
+    `max_extraction_tokens` cap that would pause at the included allowance and
+    never reach the wallet.
+    """
+    from tortoise.credit_ledger import paid_cap_armed
+    from tortoise.supabase_control import is_supabase_enabled
+
+    return bool(org_id) and paid_cap_armed() and is_supabase_enabled()
 
 
 def _arm_extraction(limits: dict, tier: str) -> None:

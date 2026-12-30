@@ -221,7 +221,7 @@ def test_registry_graph_name_is_derived_without_opening(tmp_path, monkeypatch):
     """
     from tortoise.sdk import TortoiseSDK
 
-    monkeypatch.setenv("TORTOISE_DB_URI", "docker://localhost:6379/tortoise")
+    monkeypatch.setenv("TORTOISE_DB_URI", _live_utils.docker_uri("tortoise"))
     sdk = TortoiseSDK(namespace="registry")
     try:
         def _boom(*_a, **_k):

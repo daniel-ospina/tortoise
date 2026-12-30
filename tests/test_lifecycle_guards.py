@@ -1021,8 +1021,10 @@ def test_hosted_commit_receipt_carries_a_dropped_fold_advisory():
     assert write_phase.count('_written.get("advisories")') == 2, (
         "both create_point legs of the write phase must carry the advisories")
     assert "return _write_advisories" in write_phase
+    import re as _re
+
     handler = inspect.getsource(hosted.commit_session)
-    assert "warnings.extend(_execute_commit_writes(" in handler, (
+    assert _re.search(r"warnings\.extend\(\s*_execute_commit_writes\(", handler), (
         "the commit receipt must fold the write-time advisories into warnings")
 
 

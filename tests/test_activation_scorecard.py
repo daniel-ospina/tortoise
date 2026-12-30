@@ -2902,9 +2902,20 @@ def test_operator_client_sends_one_authenticated_request(monkeypatch, capsys):
     assert ac.COHORT_PATH == COHORT_PATH
     # The client's path must be a route the server actually registers — a
     # renamed route would otherwise leave the committed client pointing at a
-    # 404, and only an operator would find out.
-    assert COHORT_PATH in {r.path for r in app.routes}, [
-        r.path for r in app.routes if "cohort" in r.path]
+    # 404, and only an operator would find out. Descend into included routers
+    # (FastAPI 0.141+ wraps them as _IncludedRouter without a top-level .path).
+    def _route_paths(routes):
+        paths = set()
+        for r in routes:
+            nested = getattr(r, "original_router", None)
+            if nested is not None and hasattr(nested, "routes"):
+                paths.update(_route_paths(nested.routes))
+            elif hasattr(r, "path"):
+                paths.add(r.path)
+        return paths
+
+    registered = _route_paths(app.routes)
+    assert COHORT_PATH in registered, [p for p in registered if "cohort" in p]
 
 
 def test_operator_client_prefers_flag_over_env_and_writes_out(
