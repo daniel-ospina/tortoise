@@ -17,8 +17,8 @@ retirements are ONE change and this file is what proves the first half:
      `type="point"` with a `:Subject` (or that drops the caller's `pointKind`, or that
      mints duplicates where the door folded) is caught by none of the registry, the
      pointer, nor the dispatch pin.
-  3. **The retired name still answers** — through the #3883 shim (#3883/#3836(b)), which
-     must serve the door's OWN handler rather than a re-implementation.
+  3. **Removed names give migration guidance** — v2 directs point creation to
+     the admin dispatcher and diary writes to the SDK.
 
 ⛔ THE ARGUMENTS ARE THE DOORS', NOT THE CONTAINER'S, and two of them are silent if they
 are lost, which is why each has its own pin below:
@@ -246,50 +246,24 @@ def _assert_is_a_point(sdk, point_id: str) -> None:
         "arms must never mint a new kind (#10977)")
 
 
-# ── 3. the retired names still answer through the #3883 shim ──────────────
+class TestV2CreateMigration:
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("name,replacement", [
+        ("tortoise_create_point", "tortoise_admin_tool(name='create_entity'"),
+        ("tortoise_diary_write", "SDK (diary write)"),
+    ])
+    async def test_removed_creates_report_the_supported_destination(self, name, replacement):
+        from fastmcp import Client
 
-class TestTheRetiredNamesStillAnswer:
-    @pytest.mark.parametrize("name", ["tortoise_create_point", "tortoise_diary_write"])
-    def test_the_shim_serves_the_doors_own_handler(self, name):
-        """A shim that re-implemented the door would be the same defect as a container
-        that did, one surface over — so the assertion is on IDENTITY, not on output."""
-        shim = mcp_server._RETIRED_SHIMS[name]
-        handler = getattr(mcp_server, name)
-        assert shim.fn.__wrapped__ is handler, (
-            f"{name}'s #3883 shim does not serve the door's own handler, so a retired "
-            "caller is answered by something the live tool never ran")
-        assert (shim.fn.__doc__ or "").startswith("RETIRED"), name
+        from tortoise.mcp_v2 import DEFERRED_TOOLS
 
-    def test_the_pointer_names_the_arm_that_absorbed_it(self):
-        """The shim's warning must name a call the container ACCEPTS.
-
-        `test_11609_door_retirement.py` binds the pointer against the tool signature;
-        this asserts the other end — that the `type=` it names is a real dispatch arm,
-        so the warning cannot send a caller to a `ValueError: unknown type`.
-        """
-        import inspect
-        import re
-
-        from tortoise.tool_registry import RETIRED_USE_INSTEAD
-
-        source = inspect.getsource(TortoiseSDK.create_entity)
-        # Both arm shapes, for the reason `test_11609_door_retirement.py`'s
-        # `_create_entity_dispatch_arms` states: a COMBINED arm
-        # (`elif t == "point" or t == "diary":`) names both kinds, and this test would
-        # otherwise call the container's own arm "not dispatched" (measured: the
-        # single-shape regex derived `['document', 'event', 'object', 'subject']`).
-        arms: list[str] = []
-        for line in source.splitlines():
-            match = re.match(r'^ {8}(?:el)?if ((?:t == "[a-z_]+"(?: or )?)+):$', line)
-            if match:
-                arms.extend(re.findall(r't == "([a-z_]+)"', match.group(1)))
-        for name, kind in (("tortoise_create_point", "point"),
-                           ("tortoise_diary_write", "diary")):
-            pointer = RETIRED_USE_INSTEAD[name]
-            assert f'type="{kind}"' in pointer, (name, pointer)
-            assert kind in arms, (
-                f"{name} is pointed at {pointer!r} but `create_entity` does not "
-                f"dispatch type={kind!r} (arms {sorted(arms)})")
+        async with Client(mcp_server.mcp) as client:
+            result = await client.call_tool(name, {}, raise_on_error=False)
+        assert result.is_error
+        message = result.content[0].text
+        assert "TOOL REMOVED" in message and replacement in message
+        types = DEFERRED_TOOLS["create_entity"].parameters["properties"]["type"]["enum"]
+        assert "point" in types and "diary" not in types
 
     def test_the_point_arm_still_carries_the_goal_state_field(self, sdk_factory):
         """#13110 gave the point DOOR a `goalState` PARAMETER; the arm must keep it.

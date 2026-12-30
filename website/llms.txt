@@ -11,9 +11,9 @@ Knowledge is structured across five core entity types (`Subject`, `Object`, `Poi
 ## When to use Tortoise
 
 - Persistent cross-session memory across agents, repos, and teammates where claims evolve over time.
-- Decisions with competing options, evidence for/against each option, and auditable rationale (`tortoise_choices`, `tortoise_rank_options`, `tortoise_record_decision`).
-- Tracking what changed, what was superseded, and what was true at an earlier date (`tortoise_get_historical_knowledge`).
-- Detecting contradictions, knowledge gaps, and confidence shifts across linked research or project facts (`tortoise_check_confidence`, `tortoise_review_link_candidates`).
+- Decisions with competing options, evidence for/against each option, and auditable rationale (`tortoise_admin_tool`, `tortoise_read_tool`).
+- Tracking what changed, what was superseded, and what was true at an earlier date (`tortoise_read_tool`).
+- Detecting contradictions, knowledge gaps, and confidence shifts across linked research or project facts (`tortoise_get`, `tortoise_search`).
 
 ## When NOT to use Tortoise
 
@@ -30,7 +30,7 @@ Knowledge is structured across five core entity types (`Subject`, `Object`, `Poi
 ## Discovery & Documentation
 
 - [Setup Guide for Agent Harnesses](https://premiselabs.co/setup.md): Step-by-step MCP-only (OAuth-first) and optional local setup for Antigravity, Claude Code, Codex, Cursor, Pi, Hermes, Claude Desktop/Web, ChatGPT, and self-hosted Docker Compose.
-- [Full Reference for LLMs](https://premiselabs.co/llms-full.txt): Ontology model, Expectation Propagation overview, and all 29 registered MCP tools.
+- [Full Reference for LLMs](https://premiselabs.co/llms-full.txt): Ontology model, Expectation Propagation overview, and all 8 registered MCP v2 core tools and deferred domain toolsets.
 - [Machine-Readable MCP Discovery](https://premiselabs.co/.well-known/mcp.json): Endpoint, transport, OAuth 2.1 metadata URLs, and credential-safety metadata.
 - [Product Documentation](https://premiselabs.co/tortoise/docs): Full documentation on Premise Labs.
 - [Hosted Dashboard](https://app.premiselabs.co): Sign in, manage organizations, graphs, expansion packs, API keys, and memory sources.

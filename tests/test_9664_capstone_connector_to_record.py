@@ -63,38 +63,15 @@ import pytest
 #: `test-record-postgres` job exports (`.github/actions/postgres-provision`).
 RECORD_DB_ENV = "TEST_RECORD_DB_URI"
 
-#: The tools this file drives, in order: verify, file the first memory, then read
-#: it back by id — plus the listing the capstone's step 3 exercises (the listing
-#: PAIR became one live door, `tortoise_graph_overview(section="graphs")`, when
-#: `tortoise_list_graphs` retired forward — see the note under the tuple).
-#: The served ChatGPT first job names only the first two (verify, then file), so
-#: this tuple is a SUPERSET of that job rather than a transcription of it; the
-#: read-back and the listing come from the capstone's own journey.
-#: `tortoise_health` is deliberately NOT here — it is retired (#3883), so it is
-#: absent from `tools/list` and a connector's tool grant cannot contain it. The
-#: served skill already says so (`tortoise/onboarding/SKILL.md`, the
-#: ADVERTISED-form sentence).
-#: ⛔ THE FILE STEP NAMES THE ADVERTISED ARM, not the door it absorbed (#11609 lane
-#: P1). `tortoise_create_point` was retired forward into
-#: `tortoise_create_entity(type="point", …)`, so on this head it is served only by
-#: the shim on `get_tool` — the exact state `tortoise_health` was already in when
-#: this tuple was first written, and the reason it is absent from the same line.
-#: ⛔ THE SAME RULE REACHED THE LISTING STEP (#11609 lane P7). `tortoise_list_graphs`
-#: was retired forward into `tortoise_graph_overview(section="graphs")`, so it is
-#: shim-only on this head and a connector's `tools/list` does not carry it — keeping
-#: it here had this tuple assert a tool its own reader cannot call, which is the
-#: red that dispatched the lane. `tortoise_graph_overview` was ALREADY the first
-#: entry and is the live arm that answers the listing, so the step is covered by
-#: the same name rather than lost with the door.
-#: ⛔ AND THE SAME RULE REACHED THE STRUCTURAL-READ STEP (#11609 lane P12).
-#: `tortoise_query` was ARCHIVED (not retired forward — an archive does not resolve at
-#: all), so keeping it here had this tuple assert a name NO client can call; the red is
-#: how the lane found it. The step is covered by `tortoise_search_knowledge`, the live
-#: advertised arm the door's two retired pointers name
-#: (`search_knowledge(mode="full_text"|"tag")`), so the breadth is the same and the
-#: name is one a `tools/list` grant actually carries.
-JOURNEY_TOOLS = ("tortoise_graph_overview", "tortoise_create_entity",
-                 "tortoise_search_knowledge", "tortoise_get_entity")
+# The grant covers discovery, graph orientation and listing, Point creation,
+# search, and read-back. Deferred targets are reached through their dispatchers.
+JOURNEY_TOOLS = ("tortoise_discover_tools", "tortoise_read_tool",
+                 "tortoise_admin_tool", "tortoise_search", "tortoise_get")
+
+
+def _create_point_args(content):
+    return {"name": "create_entity", "arguments": {
+        "type": "point", "name": content, "props": {"pointKind": "statement"}}}
 
 
 # ── the transport, mounted the way production mounts it ────────────────────
@@ -126,15 +103,18 @@ def _mounted_test_client(app):
     return client
 
 
-def _sse_json(response):
-    """Parse an MCP response body that may be SSE-framed (`event: message`)."""
+def _sse_json(response, request_id):
+    """Discovery may emit a tools/list_changed notification before its reply."""
     text = response.text
     if text.startswith("event:") or "\ndata: " in text:
         for line in text.splitlines():
             if line.startswith("data: "):
-                return json.loads(line[len("data: "):])
+                message = json.loads(line[len("data: "):])
+                if message.get("id") == request_id:
+                    return message
         return None
-    return response.json()
+    message = response.json()
+    return message if message.get("id") == request_id else None
 
 
 def _call(client, name, arguments, *, request_id=1):
@@ -142,7 +122,7 @@ def _call(client, name, arguments, *, request_id=1):
         "jsonrpc": "2.0", "id": request_id, "method": "tools/call",
         "params": {"name": name, "arguments": arguments},
     })
-    body = _sse_json(response)
+    body = _sse_json(response, request_id)
     assert body is not None, f"no JSON-RPC body for {name}: {response.text[:600]}"
     return response, body
 
@@ -419,11 +399,11 @@ def test_the_connector_advertises_the_journey_tools_and_nothing_retired(
 
     * every tool the served journey instructs the model to call is advertised;
     * the advertised set is EXACTLY the registry's HTTP surface — so a retired
-      entry cannot be advertised by accident (it would hand the model a name the
-      shim only answers on `get_tool`), and the surface cannot quietly SHRINK
+      entry cannot be advertised by accident and the surface cannot quietly SHRINK
       below what the registry declares.
     """
     from tortoise import tool_registry as tr
+    from tortoise.mcp_v2 import REMOVED_TOOL_MESSAGES
 
     client, api_key, _tenant = connector
     _authenticated(client, api_key)
@@ -437,11 +417,11 @@ def test_the_connector_advertises_the_journey_tools_and_nothing_retired(
 
     response = client.post("/mcp", json={"jsonrpc": "2.0", "id": 2,
                                          "method": "tools/list"})
-    body = _sse_json(response)
+    body = _sse_json(response, request_id=2)
     advertised = [tool["name"] for tool in body["result"]["tools"]]
 
     expected = {t.name for t in tr.TOOL_REGISTRY if t.http_policy}
-    retired = {t.name for t in tr.RETIRED_TOOL_REGISTRY}
+    retired = set(REMOVED_TOOL_MESSAGES)
     assert set(advertised) == expected, (
         "the advertised surface is not the registry's HTTP surface — missing "
         f"{sorted(expected - set(advertised))}, extra "
@@ -452,6 +432,17 @@ def test_the_connector_advertises_the_journey_tools_and_nothing_retired(
     assert not missing, (
         f"the served onboarding journey calls {missing}, which this connector "
         "does not advertise — a tool-grant client cannot make that call")
+
+    # The dispatchers alone do not prove that a client can find either target.
+    for request_id, (target, risk) in enumerate(
+            (("graph_overview", "read"), ("create_entity", "destructive")), start=3):
+        _, discovery = _call(client, "tortoise_discover_tools", {"query": target},
+                             request_id=request_id)
+        _assert_call_succeeded(discovery, f"discovering {target}")
+        discovered = _tool_payload(discovery)
+        assert "tools" in discovered, discovered
+        risks = {tool["name"]: tool["risk"] for tool in discovered["tools"]}
+        assert risks[target] == risk
 
 
 # ── 2. the failure path, before the happy one ──────────────────────────────
@@ -508,9 +499,8 @@ def test_an_unauthenticated_connector_gets_a_legible_refusal(connector, monkeypa
     try:
         response = client.post("/mcp", json={
             "jsonrpc": "2.0", "id": 1, "method": "tools/call",
-            "params": {"name": "tortoise_create_point",
-                       "arguments": {"kind": "statement",
-                                     "content": _UNAUTHENTICATED_CONTENT}},
+            "params": {"name": "tortoise_admin_tool",
+                       "arguments": _create_point_args(_UNAUTHENTICATED_CONTENT)},
         })
         after = dict(monitoring.record_write_failure_counts())
         assert response.status_code == 401, (
@@ -525,7 +515,7 @@ def test_an_unauthenticated_connector_gets_a_legible_refusal(connector, monkeypa
             f"act on it: {message!r}")
         assert "Traceback" not in response.text, (
             "an unauthenticated client received a stack trace, not a refusal")
-        assert "tortoise_create_point" not in response.text, (
+        assert "tortoise_admin_tool" not in response.text and "create_entity" not in response.text, (
             "the refusal leaked the tool inventory to an unauthenticated caller")
         parents = _tenant_parents(conn, tenant)
         assert parents == (1, 1), (
@@ -639,9 +629,8 @@ def test_one_onboarding_call_reaches_the_record_and_its_id_reads_back(
         connector, monkeypatch):
     """The journey's first memory, end to end: connector → graph → RECORD → id.
 
-    Driven exactly as the served first job instructs: verify with the ADVERTISED
-    health section, file the first memory with `tortoise_create_entity(type="point")`,
-    then read it back by the id the client was handed. The record half is asserted on ROWS
+    Verify health through the graph summary, file a Point through the admin
+    dispatcher, then read it back by id. The record half is asserted on ROWS
     under the REQUEST's tenant, because the acceptance sentence for the whole
     epic is *"a user's Points … exist in Postgres"* and nothing else answers it.
 
@@ -672,22 +661,17 @@ def test_one_onboarding_call_reaches_the_record_and_its_id_reads_back(
     try:
         _authenticated(client, api_key)
 
-        # The served first job: verify through the ADVERTISED health section.
-        _status, health = _call(client, "tortoise_graph_overview", {"section": "health"})
-        _assert_call_succeeded(health, "the journey's verify step")
-        _assert_healthy_verify_payload(_tool_payload(health))
+        # MCP v2 exposes the health probe inside the workspace summary.
+        _status, summary = _call(client, "tortoise_read_tool", {
+            "name": "graph_overview", "arguments": {"section": "summary"}})
+        _assert_call_succeeded(summary, "the journey's verify step")
+        _assert_healthy_verify_payload(_tool_payload(summary)["health"])
 
         before = dict(monitoring.record_write_failure_counts())
         content = (f"#9664 capstone: this Point came through the connector "
                    f"({uuid.uuid4().hex[:8]})")
-        # The ADVERTISED call, in the shape the retirement pointer gives it: the
-        # claim's content is `name`, and the kind rides inside `props` (the
-        # container has no per-kind parameter). A repeat folds by content, exactly
-        # as the retired door did.
-        response, body = _call(
-            client, "tortoise_create_entity",
-            {"type": "point", "name": content,
-             "props": {"pointKind": "statement"}})
+        response, body = _call(client, "tortoise_admin_tool",
+                               _create_point_args(content), request_id=3)
         after = dict(monitoring.record_write_failure_counts())
         assert response.status_code == 200, response.text[:600]
         _assert_call_succeeded(body, "filing the first memory")
@@ -744,8 +728,8 @@ def test_one_onboarding_call_reaches_the_record_and_its_id_reads_back(
             f"user filed ({content!r})")
 
         # ── the identifier is REUSABLE, through the advertised read tool ──
-        response, body = _call(client, "tortoise_get_entity",
-                               {"id": point_id, "type": "point"}, request_id=4)
+        response, body = _call(client, "tortoise_get",
+                               {"id_or_url": point_id}, request_id=4)
         assert response.status_code == 200, response.text[:600]
         _assert_call_succeeded(body, f"reading {point_id!r} back")
         read_back = _tool_payload(body)
@@ -763,68 +747,10 @@ def test_one_onboarding_call_reaches_the_record_and_its_id_reads_back(
 
 # ── the same rule, applied to the DESCRIPTIONS a model reads ───────────────
 
-#: LIVE registry tools whose `description` recommends a RETIRED name.
-#:
-#: Measured at the `#12948` head, BY WHOLE TOKEN: **1 tool, 1 name**. Re-measure,
-#: do not trust this sentence: the equality pin below is the instrument.
-#:
-#: ⚠️ `#12948` SHRANK this set the way the pin asks — by FIXING descriptions, not
-#: by widening the pin. Two rows left, for two different reasons:
-#:   * `tortoise_index_files` was itself RETIRED (into
-#:     `tortoise_index_sources_from_directory`), so it is no longer a live
-#:     description and its two stale names left the set with it.
-#:   * The retirement ADDED five stale descriptions — the six new containers' own
-#:     copy, which said "Absorbs tortoise_create_source" / "tortoise_checkpoint and
-#:     tortoise_session_capture" / "tortoise_index_files …" / "tortoise_assess_source
-#:     and tortoise_set_source_tier" / "tortoise_mine_conversations". Those named
-#:     tools ABSENT from the same `tools/list` payload, which is exactly the defect
-#:     this file exists to catch, so they were REWORDED (consolidation history
-#:     without the dead names — the pointers live in `RETIRED_USE_INSTEAD`, where a
-#:     caller holding an old name is actually redirected), not pinned.
-#:
-#: "Live" is `TOOL_REGISTRY` membership — NOT `http_policy`, and the two are not
-#: the same surface. The last row this set held, `tortoise_query`, WAS HTTP-advertised
-#: until #11609 lane P12 ARCHIVED it (see the note at the end of this block):
-#: `tortoise_get_point` is the RETIRED spelling of the read the journey's
-#: "read it back by id" step performs, which the journey makes with
-#: `tortoise_get_entity(id, type="point")` (the registry's own
-#: `RETIRED_USE_INSTEAD` entry says so). It is a PRE-EXISTING defect that #12948
-#: neither introduced nor was asked to fix — reworded prose is not this lane's to
-#: spend, so it stays measured and pinned.
-#:
-#: ⛔ ONE NAME, NOT TWO, FOR `tortoise_query`. A dict that pins
-#: `("tortoise_get", "tortoise_get_point")` because the matcher was
-#: `name in description` is wrong — and `tortoise_get` is a strict PREFIX
-#: of `tortoise_get_point`, so it was counted as "named" without being present.
-#: That is a measurement artifact, not a fact, and it had a second consequence:
-#: `tortoise_get` is ALSO a prefix of `tortoise_get_entity`, the live canonical
-#: read tool (`RETIRED_USE_INSTEAD`'s own value), so the matcher reported the
-#: CORRECT copy as stale and the equality pins below would have told the fixer
-#: "do not widen this pin" while the xfail stayed armed forever — the fix could
-#: not clear the flag that was supposed to delete itself. The matcher now reads
-#: WHOLE tool tokens (`_retired_names_in_text`), and
-#: `test_the_prescribed_fix_clears_the_stale_description_flag` proves that
-#: applying `RETIRED_USE_INSTEAD` empties this measurement.
-#:
-#: The stdio-only half is still measured when it exists, because the rule is
-#: about the text a MODEL reads: a stdio client receives the same `description`
-#: and the retired names are absent from ITS `tools/list` too, so the property
-#: holds for both surfaces. What must never drift is the CLAIM — hence
-#: `test_the_stale_description_set_says_which_half_is_the_connectors`, which pins
-#: which side of `http_policy` each measured tool sits on.
-#: The set is EMPTY at the #11609 lane P12 head, and that is the property HOLDING, not
-#: the measurement decaying: its last row was `tortoise_query` → `tortoise_get_point`, and
-#: P12 ARCHIVED `tortoise_query` (an archive resolves nowhere, unlike a forward
-#: retirement), so the description that named the retired spelling is no longer live.
-#: The pins below stay EQUALITY pins over the empty set, so the next stale description —
-#: on any live tool, either surface — still reds them.
-_RETIRED_NAMES_NAMED_BY_LIVE_DESCRIPTIONS = {
-}
+# No live description should recommend a removed name. The v2 registry has
+# no warning shims, so measure against the removal messages instead (#17543).
+_RETIRED_NAMES_NAMED_BY_LIVE_DESCRIPTIONS = {}
 
-#: A tool name as it is spelled in prose: `tortoise_` + lowercase/underscore/digit.
-#: Greedy on purpose — `tortoise_get_point` and `tortoise_get_entity` are two
-#: DIFFERENT tokens, and a prefix of either must never be read as a name of its
-#: own (`tortoise_get` is the retired spelling AND the prefix of the live one).
 _TOOL_NAME_TOKEN = re.compile(r"tortoise_[a-z0-9_]+")
 
 
@@ -854,8 +780,9 @@ def _retired_names_named_by_live_descriptions() -> dict[str, tuple[str, ...]]:
     (`_retired_names_in_text`), not as substrings.
     """
     from tortoise import tool_registry as tr
+    from tortoise.mcp_v2 import REMOVED_TOOL_MESSAGES
 
-    retired = {t.name for t in tr.RETIRED_TOOL_REGISTRY}
+    retired = set(REMOVED_TOOL_MESSAGES)
     stale: dict[str, tuple[str, ...]] = {}
     for tool in tr.TOOL_REGISTRY:
         named = _retired_names_in_text(tool.description, retired)
@@ -865,55 +792,21 @@ def _retired_names_named_by_live_descriptions() -> dict[str, tuple[str, ...]]:
 
 
 def test_the_retired_name_matcher_reads_whole_tool_names_not_substrings():
-    """`tortoise_get` is a PREFIX of two different tools, one of them LIVE.
-
-    The measurement this file publishes is "these descriptions NAME a retired
-    tool", and a substring test answers a different question. `tortoise_get` is
-    retired, `tortoise_get_point` is retired, and `tortoise_get_entity` is the
-    LIVE canonical read tool (`RETIRED_USE_INSTEAD`'s own value, and the owner
-    ruling at `tool_registry.py:2531-2537`, the block that reads
-    "`tortoise_get_entity` must NOT be retired" and "retire `tortoise_get` in
-    its place"). A substring matcher
-    reports all three as hits on any one of them. (The cite was re-pointed from
-    `:2185-2193` by #12948's review round and rotted again when later merges
-    above it moved the dict — the quoted words are the greppable anchor.)
-
-    Mutation check: restore `name in (tool.description or "")` in
-    `_retired_names_in_text` → the first assertion reds (the live
-    `tortoise_get_entity` is reported as naming retired `tortoise_get`) and the
-    second reports two names where one is written. Measured, not assumed.
-
-    The last assertion pins the INSTRUMENT: a name whose spelling falls outside
-    `tortoise_[a-z0-9_]+` would be invisible to the matcher, i.e. a stale
-    description naming it would measure CLEAN without having been looked at.
-    Every name in both registries matches today; this reds
-    on the first one that does not, so the matcher is re-examined instead of
-    silently under-reporting.
-    """
+    """A removed prefix and a live replacement must both be recognised exactly."""
     from tortoise import tool_registry as tr
+    from tortoise.mcp_v2 import REMOVED_TOOL_MESSAGES
 
-    retired = {t.name for t in tr.RETIRED_TOOL_REGISTRY}
-    assert all(_TOOL_NAME_TOKEN.fullmatch(t.name)
-               for t in (*tr.TOOL_REGISTRY, *tr.RETIRED_TOOL_REGISTRY)), (
-        "a registry tool name is not spellable as a `tortoise_*` token, so "
-        "`_retired_names_in_text` cannot see it and a stale description naming "
-        "it would measure clean: fix the token pattern before trusting the "
-        f"measurement. Unmatched: "
-        f"{sorted(t.name for t in (*tr.TOOL_REGISTRY, *tr.RETIRED_TOOL_REGISTRY) if not _TOOL_NAME_TOKEN.fullmatch(t.name))!r}")
-    assert _retired_names_in_text('use tortoise_get_entity(id, type="point")',
-                                  retired) == (), (
-        "the LIVE canonical read tool is reported as a retired name — the "
-        "matcher is reading prefixes, not names")
+    retired = set(REMOVED_TOOL_MESSAGES)
+    names = {t.name for t in tr.TOOL_REGISTRY} | retired
+    unmatched = sorted(name for name in names if not _TOOL_NAME_TOKEN.fullmatch(name))
+    assert not unmatched, f"Tool names invisible to the description matcher: {unmatched!r}"
+
+    assert _retired_names_in_text("use tortoise_get(id_or_url)", retired) == ()
     assert _retired_names_in_text(
-        "for a single known ID use tortoise_get_point.", retired) == (
-            "tortoise_get_point",), (
-        "the retired spelling must be reported EXACTLY once, as itself — a "
-        "`tortoise_get` entry here is the prefix artifact")
-    assert _retired_names_in_text(
-        'tortoise_get_point → tortoise_get_entity(id, type="point")',
-        retired) == ("tortoise_get_point",), (
-        "with a retired name and its live replacement side by side, only the "
-        "retired one is a hit")
+        "tortoise_get_entity → tortoise_get(id_or_url)", retired) == ("tortoise_get_entity",)
+    # Both spellings are removed. Substring matching would also report the prefix.
+    assert "tortoise_delete" in retired
+    assert _retired_names_in_text("tortoise_delete_point.", retired) == ("tortoise_delete_point",)
     assert _retired_names_in_text(None, retired) == (), (
         "a tool with no description cannot be stale")
 

@@ -8,7 +8,7 @@ BudgetExceededError → ERR_QUOTA, unknown mode ValueError → ERR_INVALID;
 """
 from __future__ import annotations
 
-import pytest  # noqa: F401
+import pytest
 
 from tortoise.tool_registry import TOOL_REGISTRY
 
@@ -21,6 +21,7 @@ def _tool(name: str):
 
 
 class TestToolRegistration:
+    @pytest.mark.skip(reason="MCP v2 clean break (#17543): pre-v2 dream tools are deferred/removed")
     def test_dream_health_tool_registered(self):
         # #4282: the door retired into `graph_overview(section="dream_health")`. The
         # #329-style exclusion is NOT on the registry any more — it lives in the
@@ -41,6 +42,7 @@ class TestToolRegistration:
         finally:
             ms._transport_mode.set(prev)
 
+    @pytest.mark.skip(reason="MCP v2 clean break (#17543): pre-v2 dream tools are deferred/removed")
     def test_dream_tool_registered_with_mode_and_budget(self):
         """Epic 903's params survive the #4282 Phase 2 consolidation.
 

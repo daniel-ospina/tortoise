@@ -73,7 +73,7 @@ def test_write_question_criteria_entities_and_rank_options_direct_edge_propagati
             return int(rows[0][0])
 
         points_before = _non_operator_points()
-        filed = sdk.write_question(
+        filed = sdk._write_question(
             ["Ship guided onboarding", "Ship a docs refresh"],
             [],
             0,
@@ -272,7 +272,7 @@ def test_goal_cascade_projection_surfaces_structurally_linked_decisions(sdk_fact
         goal2 = sdk.create_entity(
             "object", "Reduce onboarding friction", objectKind="core:goal"
         )["node"]["id"]
-        filed = sdk.write_question(
+        filed = sdk._write_question(
             ["Guided setup", "Self-serve wizard"],
             [],
             0,
@@ -363,11 +363,11 @@ def test_nonexistent_entity_ids_fail_closed_with_value_error(sdk_factory):
         missing = "does-not-exist-criterion-entity"
 
         with pytest.raises(ValueError, match="do not exist"):
-            sdk.write_question(
+            sdk._write_question(
                 ["Option A", "Option B"], [], 0, criteria_entities=[missing])
 
         with pytest.raises(ValueError, match="do not exist"):
-            sdk.write_question(
+            sdk._write_question(
                 ["Option A", "Option B"], [{"id": missing}], 0)
 
         with pytest.raises(ValueError, match="does not exist"):

@@ -9,7 +9,7 @@
 - If the injected digest contains relevant prior goals, decisions, or disputes,
   start from them instead of re-deriving.
 - When prior goals, decisions, or tradeoffs appear relevant, query Tortoise via
-  `mcp__tortoise__tortoise_search_knowledge(query)` — skip if the task is
+  `mcp__tortoise__tortoise_search(query)` — skip if the task is
   self-contained.
 
 ## At session end
@@ -21,17 +21,16 @@
   the key for the MCP `Authorization: Bearer` header does not enable capture
   (#3615). If the hook isn't installed, or capture is off, file durable
   decisions manually via
-  `mcp__tortoise__tortoise_write_question(...)` (or
-  `mcp__tortoise__tortoise_create_entity(...)` for standalone claims/goals).
+  `mcp__tortoise__tortoise_admin_tool(name="create_entity", arguments={"type": "event", "props": {"eventKind": "decision"}, ...})` (or the same dispatcher with `type: "point"` for standalone claims/goals).
 
 ## While working
 
 - When you make a durable decision (architecture choice, API contract, naming,
-  "why X over Y"), file it with `mcp__tortoise__tortoise_write_question(...)`
+  "why X over Y"), file it with `mcp__tortoise__tortoise_admin_tool(name="create_entity", ...)`
   so future sessions inherit the options, evidence, and rationale.
-- When you weigh competing alternatives, use `mcp__tortoise__tortoise_rank_options(...)`;
+- When you weigh competing alternatives, use `mcp__tortoise__tortoise_read_tool(name="rank_options", ...)`;
   when you record supporting or contradicting evidence, connect entities with
-  `mcp__tortoise__tortoise_link_entities(...)` so confidence propagates.
+  `mcp__tortoise__tortoise_write_tool(name="link_entities", ...)` so confidence propagates.
 
 ## Rules
 

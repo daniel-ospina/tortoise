@@ -93,13 +93,13 @@ details and capture opt-in instructions.
     discovery across the MCP tool surface.
   - `tortoise-decide` — structured decision workflow (decision Event, option
     entities, `consideredIn` / `selectedIn` edges, and read-only scenario
-    ranking via `tortoise_rank_options`).
+    ranking via `tortoise_read_tool(name="rank_options", ...)`).
 - **Onboarding setup guide (read during setup, not an installed skill):**
   `https://premiselabs.co/setup.md` (the legacy
   `https://app.premiselabs.co/skills/tortoise-onboarding/SKILL.md` URL 301s here)
 - **Optional skills (available at `https://app.premiselabs.co/skills/<name>/SKILL.md`, not installed by default):**
   - `research-domain` — graph-guided research loop using
-    `tortoise_check_confidence(recall=True, mode="gaps", ...)`.
+    `tortoise_read_tool(name="find_knowledge_gaps", ...)`.
   - `analyse-for-contradictions` — read-only contradiction audit against your
     graph.
 
@@ -112,6 +112,6 @@ Onboarding progress is tracked automatically by the server as you use Tortoise
   writes its first memory to your graph.
 - **First decision completed:** recorded automatically when your agent persists
   a decision Event (`eventKind: "decision"`) or creates a decision question via
-  `tortoise_write_question`.
+  `tortoise_admin_tool(name="create_entity", arguments={"type": "event", "props": {"eventKind": "decision"}, ...})`.
 - **Defaults:** the free tier requires no credit card, additional data sources
   are always optional, and credentials are never passed through an LLM.

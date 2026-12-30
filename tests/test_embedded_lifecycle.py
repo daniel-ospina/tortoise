@@ -2052,7 +2052,7 @@ def _stdio_serve_proc(tmp_path):
         _read_child_line(proc, '{"jsonrpc"', timeout=60)  # initialize result
         send({"jsonrpc": "2.0", "method": "notifications/initialized"})
         send({"jsonrpc": "2.0", "id": 2, "method": "tools/call",
-              "params": {"name": "tortoise_get_point", "arguments": {"id": "missing-2203"}}})
+              "params": {"name": "tortoise_get", "arguments": {"id": "missing-2203"}}})
         _read_child_line(proc, '{"jsonrpc"', timeout=60)  # tool result
         redis_pid = _wait_for_registry_redis(db, proc)
         assert _pid_alive(redis_pid), "stdio server's embedded server should be up"

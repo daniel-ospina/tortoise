@@ -113,7 +113,7 @@ class TestDe2e6:
         r2 = _mine(sdk, D2_TX, "s-v-d2", T2, str(tmp_path))
         assert r2["temporal_wired"] == 0, r2
         assert r2["temporal_candidates"] >= 1, r2
-        cands = sdk.review_link_candidates("dedup", candidate_type="temporal")
+        cands = sdk._review_link_candidates("dedup", candidate_type="temporal")
         assert cands, "temporal candidate must surface to the review queue"
         assert cands[0]["target_id"] == d1[0]
         pts2 = _decision_points(sdk)
@@ -121,7 +121,7 @@ class TestDe2e6:
         assert _nand_between(sdk, d2[0], d1[0]) == 0, (
             "no NAND may be wired to a live prior at extraction"
         )
-        approved = sdk.approve_merge(cands[0]["id"], action="merge")
+        approved = sdk._approve_merge(cands[0]["id"], action="merge")
         assert approved["deferred_to_promotion"] is True
         promoted = sdk._promote_point(d2[0])
         assert promoted["temporal_wired"] is True, promoted
@@ -138,10 +138,10 @@ class TestDe2e6:
         sdk._promote_point(d1[0])
         r3 = _mine(sdk, D3_TX, "s-r-d3", T3, str(tmp_path))
         assert r3["temporal_replacements"] >= 1, r3
-        cands = sdk.review_link_candidates("dedup", candidate_type="temporal")
+        cands = sdk._review_link_candidates("dedup", candidate_type="temporal")
         repl = [c for c in cands if c["replacement"]]
         assert repl, f"replacement candidate expected: {cands}"
-        sdk.approve_merge(repl[0]["id"], action="merge")
+        sdk._approve_merge(repl[0]["id"], action="merge")
         d3 = [p for p in _decision_points(sdk)  # noqa: RUF015
               if p[1].startswith("We decided to supersede")][0]
         promoted = sdk._promote_point(d3[0])
@@ -252,7 +252,7 @@ class TestDe2e6:
               if p[1].startswith("We decided to use port")][0]
         sdk._promote_point(d1[0])
         _mine(sdk, D2_TX, "s-p-d2", T2, str(tmp_path))
-        cands = sdk.review_link_candidates("dedup", candidate_type="temporal")
+        cands = sdk._review_link_candidates("dedup", candidate_type="temporal")
         rows = sdk._get_proj().g.query(
             "MATCH (n:Point {id:$id}) RETURN n.source_session",
             params={"id": cands[0]["id"]},
@@ -276,7 +276,7 @@ class TestDe2e6ReviewFixes:
                    "Alice: We decided to replace the port 16379 decision with port 16390.\n",
                    "s-f-r3", T3, str(tmp_path))
         assert r3["temporal_replacements"] >= 1, r3
-        cands = sdk.review_link_candidates("dedup", candidate_type="temporal")
+        cands = sdk._review_link_candidates("dedup", candidate_type="temporal")
         assert any(c["replacement"] for c in cands), cands
 
     def test_no_double_nand_same_session(self, sdk, tmp_path):
@@ -332,7 +332,7 @@ class TestDe2e6ReviewFixes:
             "date: 2026-07-01\n"  # YAML → datetime.date
             "---\n\n"
             "Alice: We decided to revert to port 16380 because the port 16379 decision was wrong.\n")
-        res = sdk.mine_knowledge_from_directory(str(corpus), extract_entities=False)
+        res = sdk._mine_knowledge_from_directory(str(corpus), extract_entities=False)
         assert res.get("temporal_error") is None, res
         pts = _decision_points(sdk)
         d2 = [p for p in pts if p[1].startswith("We decided to revert")]
@@ -347,9 +347,9 @@ class TestDe2e6ReviewFixes:
               if p[1].startswith("We decided to use port")][0]
         sdk._promote_point(d1[0])
         _mine(sdk, D2_TX, "s-i-d2", T2, str(tmp_path))
-        cand = sdk.review_link_candidates("dedup", candidate_type="temporal")[0]
-        sdk.approve_merge(cand["id"], action="merge")
-        sdk.approve_merge(cand["id"], action="merge")
+        cand = sdk._review_link_candidates("dedup", candidate_type="temporal")[0]
+        sdk._approve_merge(cand["id"], action="merge")
+        sdk._approve_merge(cand["id"], action="merge")
         log = sdk._get_event_log().read_all()
         rec = [e for e in log if e.get("type") == "DedupeRecorded"]
         assert len(rec) == 1, f"no duplicate events expected, got {len(rec)}"
@@ -369,9 +369,9 @@ class TestDe2e6ReviewFixes:
               if p[1].startswith("We decided to use port")][0]
         sdk._promote_point(d1[0])
         r3 = _mine(sdk, D3_TX, "s-t-d3", T3, str(tmp_path))  # noqa: F841
-        cands = sdk.review_link_candidates("dedup", candidate_type="temporal")
+        cands = sdk._review_link_candidates("dedup", candidate_type="temporal")
         repl = [c for c in cands if c["replacement"]][0]  # noqa: RUF015
-        sdk.approve_merge(repl["id"], action="merge")
+        sdk._approve_merge(repl["id"], action="merge")
         d3 = [p for p in _decision_points(sdk)  # noqa: RUF015
               if p[1].startswith("We decided to supersede")][0]
         sdk._promote_point(d3[0])

@@ -197,6 +197,64 @@ def _seed_key(cp: FakeControlPlane, *, key_id: str, plaintext: str,
     })
 
 
+_LEGACY_V2_TOOLS = {
+    "tortoise_create_entity": "create_entity",
+    "tortoise_delete_point": "delete_entity",
+    "tortoise_delete_knowledge": "delete_entity",
+    "tortoise_delete_entity": "delete_entity",
+    "tortoise_retract_point": "retract_entity",
+    "tortoise_update_knowledge": "update_entity",
+}
+
+
+def _translate_legacy_mcp_body(body):
+    if not isinstance(body, dict) or not isinstance(body.get("params"), dict):
+        return body
+    params = body["params"]
+    name = params.get("name")
+    args = params.get("arguments") if isinstance(params.get("arguments"), dict) else {}
+    if name in _LEGACY_V2_TOOLS:
+        params["name"] = "tortoise_admin_tool"
+        inner = args
+        if name == "tortoise_update_knowledge":
+            inner = {"id": args.get("id")}
+            props = {k: v for k, v in args.items()
+                     if k not in ("id", "graph")}
+            if props:
+                inner["props"] = props
+            if "graph" in args:
+                inner["graph"] = args["graph"]
+        params["arguments"] = {
+            "name": _LEGACY_V2_TOOLS[name], "arguments": inner}
+    elif name == "tortoise_list_graphs":
+        params["name"] = "tortoise_read_tool"
+        params["arguments"] = {
+            "name": "graph_overview", "arguments": {"section": "graphs"}}
+    return body
+
+
+class _MCPClientCompat:
+    def __init__(self, inner):
+        self._inner = inner
+        self.headers = inner.headers
+
+    def post(self, url, **kwargs):
+        if "json" in kwargs:
+            kwargs["json"] = _translate_legacy_mcp_body(kwargs["json"])
+        return self._inner.post(url, **kwargs)
+
+    def __enter__(self):
+        self._inner.__enter__()
+        self.headers = self._inner.headers
+        return self
+
+    def __exit__(self, *exc):
+        return self._inner.__exit__(*exc)
+
+    def __getattr__(self, name):
+        return getattr(self._inner, name)
+
+
 def _build_mcp_app():
     from tortoise.mcp_server import create_http_app
     mcp_app = create_http_app(allowed_origins=[])
@@ -207,7 +265,7 @@ def _build_mcp_app():
             yield
 
     parent = Starlette(lifespan=_lifespan, routes=[Mount("/mcp", app=mcp_app)])
-    return TestClient(parent)
+    return _MCPClientCompat(TestClient(parent))
 
 
 def _mcp_headers(token: str) -> dict:
@@ -1741,14 +1799,15 @@ def test_mcp_retract_requires_delete_while_invalidation_requires_write(env):
 
     _, mcp_tc, cp, _ = env
     assert mcp_server._mcp_tool_action(
-        "tortoise_retract_point", {"id": "p"}) == "delete"
+        "retract_entity", {"id": "p"}) == "delete"
     assert mcp_server._mcp_tool_action(
-        "tortoise_update_knowledge",
-        {"id": "p", "invalid_at": "2027-01-01T00:00:00Z"}) == "delete"
+        "update_entity",
+        {"id": "p", "props": {"invalid_at": "2027-01-01T00:00:00Z"}}) == "delete"
     assert mcp_server._mcp_tool_action(
-        "tortoise_update_knowledge",
-        {"id": "p", "invalid_at": "2027-01-01T00:00:00Z",
-         "corrected_by_id": "p2"}) == "write"
+        "update_entity",
+        {"id": "p", "props": {
+            "invalid_at": "2027-01-01T00:00:00Z",
+            "corrected_by_id": "p2"}}) == "write"
 
     token = _access_token_fixture("r")
     _seed_oauth_token(cp, user_id=ADMIN_A, token=token,
@@ -1852,7 +1911,7 @@ def test_dual_identity_audit_stamping_on_agent_calls(env, monkeypatch):
     assert mcp_rows, rows
     assert mcp_rows[0]["detail"]["agent_id"] == org["agent_id"]
     assert mcp_rows[0]["detail"]["acting_for_user_id"] == ADMIN_A
-    assert mcp_rows[0]["detail"]["tool"] == "tortoise_list_graphs"
+    assert mcp_rows[0]["detail"]["tool"] == "tortoise_read_tool"
 
 
 def test_api_key_row_scopes_stay_an_independent_agent_ceiling(env):

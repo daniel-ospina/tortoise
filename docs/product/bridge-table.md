@@ -1,16 +1,17 @@
 # Phase 0.1 — the bridge table
 
-**GENERATED — do not edit.** `uv run python tools/bridge_table.py`; verify with `--check`.
+**GENERATED — do not edit.**
+
+**HISTORICAL PRE-V2 SNAPSHOT — superseded by MCP v2 (#17543).** `tools/bridge_table.py --check` is retired and exits non-zero; do not treat this file as a live drift gate.
 
 Every `file:line` in this document is **read from the source at build time**, so it cannot
 drift from the code it cites. The destination map is data in the generator; every count
-below is arithmetic computed against the **served registry** — the live tools plus the
-83 retired names, which still answer through the #3883 warning shim. The generator **fails the build**
+below is arithmetic computed against the **v2 served registry** — the 8 core MCP tools (deferred toolsets are not registry rows); the pre-v2 #3883 warning shims are retired. The generator **fails the build**
 if the map and the registry disagree — a mismatch is a finding, not something to reconcile.
 
-**Registry: 112 tools → 112 absorbed into the 29 MCP targets · 0 absorbed into a builder-only SDK method (not on the MCP) · 0 tenancy (SDK/REST only) · 0 retired.**
+**Registry: 8 core MCP tools · 25 deferred tools across 4 toolsets · 0 retired-forward shims (the pre-v2 112→29 table is retired by #17543).**
 
-**These are not the same number.** The MCP has **29** tools; **0** current tools retire, **0** are tenancy-only, **0** is absorbed into a builder-only SDK method that is not on the MCP, and **112** are absorbed into those 29 — many-to-one. Writing "112 minus 29 equals 83 retired" conflates the two, and is wrong.
+**The MCP v2 surface is 8 core tools plus 25 deferred tools across 4 toolsets.** The pre-v2 112-row absorption table below is historical and no longer generated.
 
 ---
 
@@ -53,7 +54,7 @@ something derivable from today's code.
 
 **23 merged targets. 22 of them have a method behind them today.** The other **1** are Phase 2 work, not renames.
 
-## Part B — every served name and its single destination (29 live + 83 retired)
+## Part B — historical pre-v2 names and their single destination (retired by #17543)
 
 **Read-only** is the entry's MCP `readOnlyHint` — what a client uses to auto-approve,
 NOT what a key needs. A `no` here does not mean `graphs:write`: since #4122 the tier is
@@ -264,7 +265,7 @@ at build time** — a truncation is not merely detected, it is *impossible to co
 because there is no slicing step: the row **is** the quote. (The authored FOLD hop below
 is hand-typed, so the generator additionally rejects it with a maximality check.)
 
-**2 citations cover 3 of the 112 registry rows.** The other **109**
+**2 citations cover 3 of the historical 112 pre-v2 registry rows.** The other **109**
 are map decisions with no disposition row in the doc to cite — a net-new target, or a row
 that table does not carry.
 

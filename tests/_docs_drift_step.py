@@ -31,8 +31,6 @@ from tests._fork_guard import gates_a_mergeable_pr  # #15408, see `gate_scope_vi
 # than exempted — the exactness is the point (#5086, #11084).
 DOCS_DRIFT_STEP_COMMANDS = (
     "pip install -e . --quiet",
-    "python3 tools/bridge_table.py --check",
-    "python3 tools/mcp_rename_table.py --check",
     "python3 tools/sdk_surface.py --check",
     # #5086: the substrate map's doc↔tree guard, which also needs the
     # `fetch-depth: 0` history this job checks out (its `measured_at_commit`

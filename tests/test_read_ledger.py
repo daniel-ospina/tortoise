@@ -559,10 +559,10 @@ def test_the_list_and_tag_row_paths_feed_the_ledger(hooked_sdk):
         {"id": "q6", "pointKind": "claim", "status": "retracted"},
         {"id": "q7", "pointKind": "observation"},
     ]
-    mid = inst.list_knowledge("claim", point_kind="claim", offset=1, limit=2)
+    mid = inst._list_knowledge("claim", point_kind="claim", offset=1, limit=2)
     assert [r["id"] for r in mid["results"]] == ["q2", "q3"]
     assert mid["total"] == 5 and mid["hasMore"] is True
-    tail = inst.list_knowledge("claim", point_kind="claim", offset=4, limit=1)
+    tail = inst._list_knowledge("claim", point_kind="claim", offset=4, limit=1)
     assert [r["id"] for r in tail["results"]] == ["q5"]
     assert tail["total"] == 5 and tail["hasMore"] is False
 

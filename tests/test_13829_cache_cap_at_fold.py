@@ -681,7 +681,7 @@ _CHOKEPOINT_CALLEES = frozenset({
     # #16385 Slice 1 — record-first link, operator, adjust & decision writers
     "_create_operator", "link_entities", "_create_edge",
     "_mitigate_operator", "_annotate_operator",
-    "write_question", "record_decision",
+    "_write_question", "_record_decision",
     # #16385 Slice 2 — remaining Postgres-journalled entity, source, lifecycle,
     # supersede, ingest, and checkpoint writers
     "_create_subject", "_create_object", "_create_event", "_create_document",
@@ -730,8 +730,8 @@ _DECLARING_SITES = {
     ("tortoise_operator_action", "_mitigate_operator"): "True",
     ("tortoise_operator_action", "_annotate_operator"): "True",
     ("tortoise_annotate_operator", "_annotate_operator"): "True",
-    ("tortoise_file_decision", "write_question"): "True",
-    ("tortoise_file_human_approval", "record_decision"): "True",
+    ("tortoise_file_decision", "_write_question"): "True",
+    ("tortoise_file_human_approval", "_record_decision"): "True",
     # #16385 Slice 2 — remaining Postgres-journalled MCP write doors:
     ("tortoise_create_subject", "_create_subject"): "True",
     ("tortoise_create_object", "_create_object"): "True",
@@ -2213,13 +2213,13 @@ def test_slice1_journal_less_doors_fail_closed_with_quota_exceeded(tmp_path):
         # 7. write_question
         _arm_denial()
         with pytest.raises(QuotaExceededError):
-            sdk.write_question(["A", "B"], ["Evidence"], 0)
+            sdk._write_question(["A", "B"], ["Evidence"], 0)
         assert cache_fold_denial() is None
 
         # 8. record_decision
         _arm_denial()
         with pytest.raises(QuotaExceededError):
-            sdk.record_decision(approver, artifact, [p1])
+            sdk._record_decision(approver, artifact, [p1])
         assert cache_fold_denial() is None
     finally:
         sdk.close()
@@ -2274,9 +2274,9 @@ def test_slice1_replay_reconstructs_operators_edges_mitigations_and_decisions(
     _arm()
     sdk._create_edge("related", p1, p3)
     _arm()
-    wq = sdk.write_question(["Opt X", "Opt Y"], ["Ev X"], 0)
+    wq = sdk._write_question(["Opt X", "Opt Y"], ["Ev X"], 0)
     _arm()
-    rd = sdk.record_decision(approver, artifact, [p1])
+    rd = sdk._record_decision(approver, artifact, [p1])
 
     # 1. Verify every emitted record plans cleanly for Postgres record_projection
     records = _journal(events_path)
@@ -3665,7 +3665,7 @@ def test_16404_over_cap_rank_options_hydrates_record_first_decision(
     """
     sdk, events_path = journal_sdk
     _arm_over_cap_16404()
-    wq = sdk.write_question(["Option A", "Option B"], ["Evidence A"], 0)
+    wq = sdk._write_question(["Option A", "Option B"], ["Evidence A"], 0)
     decision_id = wq["decision_id"]
     opt_a, opt_b = wq["option_ids"]
 
@@ -3819,7 +3819,7 @@ def test_16404_over_cap_rank_roles_and_edge_cases(journal_sdk):
 
     # 1. Concluded decision with multi-selection.
     _arm_over_cap_16404()
-    wq = sdk.write_question(["A", "B"], ["Evidence"], 0)
+    wq = sdk._write_question(["A", "B"], ["Evidence"], 0)
     did = wq["decision_id"]
     opt_a, opt_b = wq["option_ids"]
     _arm_over_cap_16404()
@@ -4055,7 +4055,7 @@ def test_16404_over_cap_rank_drops_terminal_direct_edge_like_resident(
 
     sdk, events_path = journal_sdk
     _arm_over_cap_16404()
-    wq = sdk.write_question(["Option A", "Option B"], ["Evidence A"], 0)
+    wq = sdk._write_question(["Option A", "Option B"], ["Evidence A"], 0)
     decision_id = wq["decision_id"]
     opt_a, opt_b = wq["option_ids"]
 
@@ -4154,7 +4154,7 @@ def test_16404_rank_options_folds_journal_once_per_call(
     scope does not leak across calls (a later read still sees a new fold)."""
     sdk, _events_path = journal_sdk
     _arm_over_cap_16404()
-    wq = sdk.write_question(["Option A", "Option B"], ["Evidence A"], 0)
+    wq = sdk._write_question(["Option A", "Option B"], ["Evidence A"], 0)
     decision_id = wq["decision_id"]
 
     folds: list[int] = []

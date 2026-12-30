@@ -18,8 +18,31 @@ related:
   - "#4113"
   - "#4114"
 ---
+**Amended 2026-12-27 (#17543 — MCP v2 Hybrid 2-Layer Surface, AD-6 / AD-6b / AD-6e / AD-6g / AD-6h):**
+The owner-approved MCP v2 surface replaces the flat 29-tool surface with an 8-tool
+always-on Layer 1 core plus deferred atomic domain toolsets (`author`, `decide`,
+`history`, `workspace`) served at 0 upfront tokens behind `tortoise_discover_tools`
+and three risk-tier dispatchers. The **MCP target count is 8**:
+`tortoise_search`, `tortoise_get`, `tortoise_explore`, `tortoise_ingest`,
+`tortoise_discover_tools`, `tortoise_read_tool`, `tortoise_write_tool`, and
+`tortoise_admin_tool`. Layer 2 toolset members (`create_entity`, `link_entities`,
+`link_evidence`, `link_provenance`, `annotate_evidence`, `update_entity`,
+`retract_entity`, `supersede_entity`, `delete_entity`, `manage_choices`,
+`adjust_relevance`, `rank_options`, `find_knowledge_gaps`, `conclude_decision`,
+`get_at_date`, `belief_timeline`, `graph_overview`, `show_goal_map`,
+`list_workspace_sources`, `check_connection`, `check_ingest_status`,
+`register_source`, `capture_session`, `configure_workspace_source`,
+`set_source_trust`) are reachable only through discovery and the tier dispatchers,
+never in the default `tools/list` schema (schema budget <= 2,000 tokens). The 83
+`#3883` warning shims are replaced by a clean break: every removed pre-v2 name returns
+an actionable error naming its replacement and asking the client to refresh
+`tools/list_changed`. `#4122` risk-derived hints/permissions, `#9660` 2-step
+`dry_run` -> `confirmation` token, `#10084` optional `graph`, `#15147 S9`
+read-only `rank_options`, `#16596` visibility redaction, and `#329` CLI-only
+`index`/`mine` are preserved.
+status: approved · principal: daniel-ospina · issue #17543 · decisions AD-6, AD-6b, AD-6e, AD-6g, AD-6h · date: 2026-12-27.
 
-# Canonical MCP tool list — 23 proposed tools (the beta target is 29 since the 2026-12-08 merge of the 2026-12-04 #15147 amendment and the 2026-12-07 #15195 amendment; it was 27 at the 2026-10-17 #3540 amendment, and 26 before that)
+# Canonical MCP tool list — 8 core tools (historical: 23 proposed tools; the pre-v2 beta target was 29 after the 2026-12-08 merge of the 2026-12-04 #15147 amendment and the 2026-12-07 #15195 amendment, 27 at the 2026-10-17 #3540 amendment, 26 before that)
 
 **Owner-approved 2026-09-18.** This is the target MCP surface. Everything not on this
 list is retired, folded into a member below, or archived. The surface is frozen in both
@@ -482,11 +505,10 @@ surface follows the design of record for the decision process and its options
 (`docs/plans/2026-12-03-decision-process-and-options.md`) — a decision **is** an event with a
 lifecycle, its options are **entities**, and ranking is a **read-only scenario**. **One tool is
 ADDED and three are RESHAPED in place; no name is retired**, so the retired population is unchanged
-at 82, the merged list gains `tortoise_rank_options`, and the **MCP target count is 29** (it was 27 at
-this amendment, 28 after the 2026-12-07 #15195 door — whose own `+1` STACKS with this one rather than
+at 82, the merged list gains `tortoise_rank_options`, and the **MCP target count at this amendment was 27** (28 after the 2026-12-07 #15195 door — whose own `+1` STACKS with this one rather than
 competing with it). On its own base this change added the one door and left the served population at
 110 rows; merged ON TOP of the 2026-12-07 choice-set door the live surface took it 28 → 29, and the
-tree derives **29 live / 111 served**.
+tree derives **29 live / 111 served**. Under the #17543 MCP v2 clean break the surface took it 29 → 8 advertised tools (0 retired-forward).
 
 `tortoise_rank_options(decision)` is the 29th and the only addition, and it is its own tool rather
 than a mode of `tortoise_check_confidence` for one reason: **that tool persists** (`recompute=True`
@@ -547,7 +569,7 @@ answer (each was measured on its own base). They retire DISJOINT door sets — t
 wave's nine, the WRITE/MUTATE wave's fourteen and the SOURCES/MINE/SESSION wave's seven share no
 name — so the composed surface is:
 
-- the surface is now **29 advertised tools** with **83** retired-forward entries: the three
+- the surface is now **8 advertised tools** with **0** retired-forward entries: the three
   container waves, the door-retirement wave, the POINT/DIARY wave, the confidence-arms wave, the
   `rest_spec` pair, the NINE-DOOR ENVELOPE wave and the two P12 ARCHIVE waves compose on ONE tree —
   each wave was measured on
@@ -559,11 +581,10 @@ name — so the composed surface is:
   wave's +4 = 44, then the P7-retirement wave's −5 with no container row arriving = 39,
   then the envelope wave's −9 with no container row arriving = 30, then the P12-archive wave's −1
   with no container row arriving = 29, then the P12-query wave's −1 with no container row arriving
-  = 28, then the 14919-archive wave's −1 with no container row arriving = 27, then the 15540-choice-set wave's +1 with no container row arriving = 28, then the 15147-surface wave's +1 (a SEPARATE approval landing on top of the choice-set door rather than a term competing with it) = 29, then the 15761-ingest wave's +0 (Net 0 row-16 widening: `tortoise_mine_knowledge_from_session` retired forward into `tortoise_ingest_knowledge`) = 29, and
-  23 + 9 + 14 + 7 + 7 + 2 + 2 + 2 + 2 + 5 + 9 + 1 = 83) over a
-  SERVED population of **112** rows (29 live + 83 shims) — the registry total `tools/bridge_table.py --check` reports
-  as `current (112 registry tools)` and `tools/mcp_rename_table.py` prints as
-  `served tools: 112` — and `surface_manifest.py check` re-derives the 29/83 split.
+  = 28, then the 14919-archive wave's −1 with no container row arriving = 27, then the 15540-choice-set wave's +1 with no container row arriving = 28, then the 15147-surface wave's +1 (a SEPARATE approval landing on top of the choice-set door rather than a term competing with it) = 29, then the 15761-ingest wave's +0 (Net 0 row-16 widening: `tortoise_mine_knowledge_from_session` retired forward into `tortoise_ingest_knowledge`) = 29, then the mcp-v2 wave's −21 with no container row arriving = 8, and
+  23 + 9 + 14 + 7 + 7 + 2 + 2 + 2 + 2 + 5 + 9 + 1 = 83, then the mcp-v2 clean-break wave's +0 = 0, and 0 + 0 = 0) over a
+  SERVED population of **8** rows (8 live + 0 shims) — MCP v2 clean break (#17543), and
+  `surface_manifest.py check` re-derives the 8/0 split.
   ⛔ The SERVED total is unchanged by those last four waves, which is the property that makes them
   consolidations: the doors stopped being advertised and started being shims, and the capability
   each named moved into an arm of a live tool (48 + 60 = 46 + 62 = 44 + 64 = 42 + 66 = 40 + 68 = 108);
@@ -589,8 +610,8 @@ name — so the composed surface is:
   container (`_row_section_envelope`) rather than by anything on the registry.
   ⛔ NOT `config/surface-order.yml`: that file is the ordering / keyword table (its header says
   the lint "must not be satisfiable by editing the rows it checks"), and its `baseline_counts`
-  sum to the **advertised 29**, not the served 112, so it cannot total a served population;
-- **39 public SDK methods**, composed the same way, on a surface this wave does not touch:
+  sum to the **advertised 8**, not the served 8, so it cannot total a served population;
+- **36 public SDK methods** (37 approved entries incl. the `Tortoise` entry point), composed the same way:
   125 → 120 (#12901 wave 1) → 112 (#11609's READ/QUERY family A, #12951: six containers in,
   fourteen read methods re-privatised) → 111 (lane B: four retired, three delivered) → 110
   (batch 2: six approved in, seven retired out) → **94** (#12901 wave 2: sixteen control-plane
@@ -606,9 +627,9 @@ Every number here is MEASURED off the merged registry, not added by hand — `to
 Three consequences for readers of the paragraph below, which is left as written because it records
 the 2026-10-27 ruling, not the current state:
 
-1. The count there (**18**) and its `18 of 18 verified` are that day's measurement. The population is
-   **83** now (the composition this document works out above), and it is still 83 of 83 verified —
-   every pointer names a call that resolves.
+1. The count there (**18**) and its `18 of 18 verified` are that day's measurement; the population was
+   **83** at that pre-v2 head (the composition this document works out above), and it was 83 of 83 verified —
+   every pointer named a call that resolved. Under the #17543 clean break the retired population is **0**.
 2. `tortoise_health` no longer redirects to `tortoise_overview`: that name is itself retired, and
    `RETIRED_USE_INSTEAD` resolves ONE hop (aliases are not transitive — the same limit GitHub's own
    `DeprecatedToolAliases` records). The pointer is `tortoise_graph_overview(section="health")`, and
@@ -797,7 +818,7 @@ done by `register_source`; the confidence tools are split across `recall_beliefs
 2. **Publish the bridge table** (MCP `type=`/`mode=` → SDK method).
 3. Implement the MCP list with the **SDK frozen** (method names + capabilities unchanged)
    so the handlers are written once.
-4. Then the **SDK canonical list** (`config/surface-manifest.yml` declares **41** public
+4. Then the **SDK canonical list** (`config/surface-manifest.yml` declares **36** public
    methods — a number DERIVED from the class, never typed; it moved 147 → 150 at #4282
    phase 2.2 because `link_entities`, `update_knowledge` and `delete_knowledge` were
    approved rows with no `def` yet, 150 → 124 on 2026-10-27 when the surplus methods
@@ -890,7 +911,7 @@ support edges) and is named in the new door's description so the two are not con
 *support*, this records *pick-one belief*.
 
 **Counts after this amendment**: MCP tools **27 → 28** at this amendment, then **28 → 29** once #15147's
-approved `tortoise_rank_options` merged on top, so the **MCP target count is 29**; SDK public
+approved `tortoise_rank_options` merged on top, so the **MCP target count at this change was 29** (the current target is 8 under the #17543 amendment); SDK public
 methods unchanged at **39** (the door is served by the SDK's private `_choice_set_write` seam, so no
 40th public method is minted);
 retired-forward unchanged at 82. `high_water_counts.tools` is raised 27 → 28 **explicitly** in the

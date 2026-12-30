@@ -169,10 +169,10 @@ export TORTOISE_CAPTURE=1     # truthy values: 1 | true | yes | on
 
 Notes on other surfaces:
 
-- The hosted MCP capture tool (`tortoise_ingest_knowledge(conversation=...)`, also the retired
+- The hosted MCP capture tool (`tortoise_write_tool(name="capture_session", ...)`, also the retired
   `tortoise_session_capture`) runs server-side, where your `TORTOISE_CAPTURE` cannot be read. It
   requires the client-carried consent header **`X-Tortoise-Capture: 1`** (absent/falsy is refused
-  with 403) in addition to your graph's recording policy (`tortoise_graph_set_recording`). The
+  with 403) in addition to your graph's recording policy (`tortoise_admin_tool(name="configure_workspace_source", arguments={"action": "set_recording", ...})`). The
   stdio bridge sends that header automatically when `TORTOISE_CAPTURE=1` is set in its own
   environment — add `"TORTOISE_CAPTURE": "1"` to the `env` block of the bridge config above to
   opt in. Direct HTTP MCP clients must send the header in their connection config.
@@ -255,7 +255,7 @@ Move a self-hosted graph to Tortoise Cloud with **`tortoise export` → hosted i
    ```
 
    Re-importing the same archive is idempotent; tampered or invalid archives are rejected (`422`) without modifying the live graph.
-4. **Verify parity:** Compare the `restored` counts in the import response against your local graph, then check `tortoise team info`, `tortoise context`, and the MCP tool `tortoise_graph_overview(section="structure")` and `tortoise_graph_overview(section="structure_check")`.
+4. **Verify parity:** Compare the `restored` counts in the import response against your local graph, then check `tortoise team info`, `tortoise context`, and the MCP tool `tortoise_read_tool(name="graph_overview", arguments={"section": "structure_check"})` and `tortoise_search`.
 
 ### Manual replay fallback
 

@@ -25,6 +25,7 @@ def _expected_served_bundle(bundle_name: str, origin: str = "") -> str:
 
 
 @pytest.mark.anyio
+@pytest.mark.skip(reason="MCP v2 clean break (#17543): pre-v2 flat UI meta surface")
 async def test_mcp_tool_ui_meta_and_resources_list_and_read(monkeypatch):
     monkeypatch.delenv("TORTOISE_DASHBOARD_URL", raising=False)
     tools = await mcp_server.mcp.list_tools()
@@ -164,6 +165,7 @@ def test_http_app_resource_access_and_deleg0_rejection(tmp_path, monkeypatch):
 
 
 @pytest.mark.anyio
+@pytest.mark.skip(reason="MCP v2 clean break (#17543): pre-v2 flat tool dispatch")
 async def test_mcp_dispatch_enrichment_deep_links_polymorphism_and_errors(tmp_path, monkeypatch):
     db_file = tmp_path / "mcp_ui.db"
     sdk = TortoiseSDK(db_path=str(db_file), namespace="test_team_mcp_ui")
@@ -281,6 +283,7 @@ async def test_mcp_dispatch_enrichment_deep_links_polymorphism_and_errors(tmp_pa
 
 
 @pytest.mark.anyio
+@pytest.mark.skip(reason="MCP v2 clean break (#17543): pre-v2 flat tool dispatch")
 async def test_mcp_selfhost_org_and_fail_closed_visibility(tmp_path, monkeypatch):
     from tortoise import sense_making_routes
 

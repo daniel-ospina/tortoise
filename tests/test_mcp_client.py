@@ -512,38 +512,22 @@ class TestStatus:
 
 
 class TestTools:
-    def test_list_tools_contains_create_point(self, client_env):
-        """`list_tools` is the ADVERTISED surface (#11609 lane P1).
-
-        The representative moved off `tortoise_create_point` when that door
-        retired forward into `create_entity`'s `type="point"` arm: a retired name
-        is served only through the #3883 shim, so it is deliberately absent here.
-        `test_call_create_point` below still CALLS the retired name and still
-        passes — that is the shim working, and it is why the two paths are pinned
-        separately.
-
-        ⛔ The second representative was `tortoise_query` until #11609 lane P12
-        ARCHIVED it. An archived door is served by NEITHER path — there is no row,
-        no tier and no shim (#11609 owner ruling: outside the approved surface is
-        removed, never forwarded) — so it cannot be asserted here at all. The
-        container the archive points its readers at is the second representative.
-        """
+    def test_list_tools_contains_v2_core(self, client_env):
         from tortoise.mcp_client import list_tools
+        from tortoise.mcp_v2 import CORE_TOOLS
 
-        tools = list_tools()
-        assert "tortoise_create_entity" in tools
-        assert "tortoise_search_knowledge" in tools
-        assert "tortoise_query" not in tools, (
-            "an archived name answered the advertised surface")
+        assert set(list_tools()) == set(CORE_TOOLS)
 
     def test_call_create_point(self, client_env):
         from tortoise.mcp_client import call_tool
 
-        result = call_tool("tortoise_create_point", {
-            "kind": "statement",
-            "content": "mcp-client test point",
-            "authoredBy": "test-client",
-            "dedup": True,
+        result = call_tool("tortoise_admin_tool", {
+            "name": "create_entity",
+            "arguments": {
+                "type": "point",
+                "name": "mcp-client test point",
+                "props": {"pointKind": "statement", "authoredBy": "test-client", "dedup": True},
+            },
         })
         # CallToolResult — parse the JSON text and assert a real Point id came
         # back (fail-closed: only a parsed "id" proves the write succeeded).
@@ -561,7 +545,7 @@ class TestTools:
         text = getattr((result.content or [None])[0], "text", "")
         parsed = _json.loads(text)
         assert isinstance(parsed, dict)
-        assert parsed.get("id"), f"expected point id in result, got: {parsed}"
+        assert parsed["node"].get("id"), f"expected point id in result, got: {parsed}"
 
 
 class TestCredentialResolution:
@@ -838,7 +822,7 @@ class TestCredentialResolution:
         # A dead endpoint in the environment, which the store-sourced key ignores.
         monkeypatch.setenv("TORTOISE_MCP_URL", "http://127.0.0.1:1/mcp")
 
-        assert "tortoise_create_entity" in mcp_client.list_tools()
+        assert "tortoise_admin_tool" in mcp_client.list_tools()
         sent = [h for h in seen if h]
         assert sent and set(sent) == {"Bearer tt_stored"}, sent
 
@@ -2174,7 +2158,7 @@ class TestCredentialResolution:
         url, seen = recorded_daemon
         monkeypatch.setenv("TORTOISE_MCP_URL", url)
 
-        assert "tortoise_create_entity" in mcp_client.list_tools()
+        assert "tortoise_admin_tool" in mcp_client.list_tools()
         assert all(h is None for h in seen), seen
 
 

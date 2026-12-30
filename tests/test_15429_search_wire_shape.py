@@ -146,7 +146,7 @@ def test_the_raw_row_this_fixture_serves_would_leak(door):
 def test_the_exact_read_serves_no_vector(door):
     """`list_knowledge(kind="claim")` and `search_knowledge(mode="full_text")` are
     the same read, so neither may serve a vector."""
-    listed = door.list_knowledge(kind="claim", limit=5)
+    listed = door._list_knowledge(kind="claim", limit=5)
     assert listed["results"], "the claim read served nothing, so it grades nothing"
     _assert_wire_row(listed["results"][0], "list_knowledge(kind='claim')")
 
@@ -172,7 +172,7 @@ def test_the_tag_reads_serve_no_vector(door, monkeypatch):
 def test_the_diary_read_serves_no_vector(door, monkeypatch):
     """#15429 review F1: `list_knowledge(kind="diary")` is the SAME container and
     its rows are `:Point` rows, so it leaked the same family."""
-    listed = door.list_knowledge(kind="diary", agent="pi")
+    listed = door._list_knowledge(kind="diary", agent="pi")
     assert listed, "the diary read served nothing, so it grades nothing"
     _assert_wire_row(listed[0], "list_knowledge(kind='diary')")
 
@@ -236,7 +236,7 @@ def test_every_table_entry_is_TRULY_applied_by_its_arm(monkeypatch):
             for arm in ("_tortoise_fts_query", "_search_sessions",
                         "_suggest_entry_points", "_query_points_by_tag"):
                 setattr(sdk, arm, _recorder)  # type: ignore[method-assign]
-            sdk.list_knowledge = _recorder  # type: ignore[method-assign]
+            sdk._list_knowledge = _recorder  # type: ignore[method-assign]
             sdk._issue_insight = _recorder  # type: ignore[method-assign]
             monkeypatch.setattr("tortoise.sdk._ledger_record", lambda *a, **kw: None)
 
@@ -320,7 +320,7 @@ def test_no_declared_argument_is_silently_dropped_on_any_arm(monkeypatch):
     # runs, so an arm that is reached at all proves the argument was accepted, and
     # none of them needs a graph.
     sdk._query_points_by_tag = lambda *a, **kw: []  # type: ignore[method-assign]
-    sdk.list_knowledge = lambda *a, **kw: {  # type: ignore[method-assign]
+    sdk._list_knowledge = lambda *a, **kw: {  # type: ignore[method-assign]
         "results": [], "total": 0, "hasMore": False}
     for _arm in ("_tortoise_fts_query", "_search_sessions",
                  "_suggest_entry_points"):
@@ -410,7 +410,7 @@ def test_a_filter_is_not_set_by_its_VALUE_but_by_its_KEY(monkeypatch):
     # built into `n.`filters` = $filters` by `_paginated_query` and answer an
     # authoritative empty page — the #6146 class this whole block exists for).
     forwarded: list = []
-    sdk.list_knowledge = lambda *a, **kw: (  # type: ignore[method-assign]
+    sdk._list_knowledge = lambda *a, **kw: (  # type: ignore[method-assign]
         forwarded.append(kw), {"results": [], "total": 0, "hasMore": False})[1]
     sdk.search_knowledge(mode="full_text", filters={})
     assert forwarded and "filters" not in forwarded[0], (
@@ -440,7 +440,7 @@ ARM_TARGETS = {
         "threshold": "threshold", "relationship_filter": "relationship_filter",
         "traversal_path": "traversal_path",
         "include_retracted": "include_terminal"}),
-    "full_text": ("list_knowledge", {
+    "full_text": ("_list_knowledge", {
         "kind": "point_kind", "offset": "offset",
         "include_retracted": "include_retracted"}),
     "sessions": ("_search_sessions", {

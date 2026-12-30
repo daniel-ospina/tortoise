@@ -16008,6 +16008,12 @@ _strict_durable_write_mode: contextvars.ContextVar[bool] = contextvars.ContextVa
     "_strict_durable_write_mode", default=False
 )
 
+# MCP multi-option closure verifies all selections and the final timestamp
+# before recording readings. Other decisions and direct SDK calls are unaffected.
+_deferred_decision_close: contextvars.ContextVar[tuple[int, str] | None] = contextvars.ContextVar(
+    "_deferred_decision_close", default=None
+)
+
 _deferred_graph_cache_applies: contextvars.ContextVar[list | None] = contextvars.ContextVar(
     "_deferred_graph_cache_applies", default=None
 )
@@ -34598,6 +34604,45 @@ class TortoiseSDK:
                        "which is PROSE about the mechanism, not a meaning",
     }
 
+    def _write_close_readings(self, to_id: str) -> dict:
+        """Record the final decision timestamp, preserving the best-effort audit echo."""
+        try:
+            from .decision_readings import close_readings as _close_readings
+
+            # Since #15671's review the flag's default IS this arm
+            # (`if_absent=True` is the idempotent one), so the door says so
+            # explicitly rather than leaning on a default it does not own.
+            _close = _close_readings(self, to_id, if_absent=True)
+            return {
+                "written": len(_close.get("written") or []),
+                "skipped": _close.get("skipped") or [],
+                "as_of": _close.get("as_of"),
+                "reason": _close.get("reason"),
+                "unlinked": _close.get("unlinked") or [],
+                "provenance_unlinked":
+                    _close.get("provenance_unlinked") or [],
+            }
+        except Exception as _close_exc:  # the decision stands regardless
+            _logger.warning(
+                "close readings NOT written for decision %s: %s", to_id,
+                _close_exc)
+            # ⛔ `written` is UNKNOWN, not 0: the failure can land mid-loop,
+            # and reporting zero beside a stored reading is the false
+            # negative this echo exists to avoid. The retry COMPLETES the
+            # record (presence is tested per option), so the count is never
+            # the thing the caller has to reconstruct.
+            return {
+                "written": None,
+                "error": str(_close_exc),
+                "basis": ("the selection was recorded; the close reading "
+                          "is a separate write and failed part-way — some "
+                          "readings may exist. Retry it with "
+                          "tortoise.decision_readings.close_readings(sdk, "
+                          "<decision id>), which COMPLETES the record rather "
+                          "than duplicating it (`if_absent` defaults to "
+                          "True, the idempotent arm)"),
+            }
+
     def link_entities(self, relation: str, from_id: str, to_id: str, *,
                       operator: bool | None = None,
                       direction: str | None = None,
@@ -35252,6 +35297,11 @@ class TortoiseSDK:
                 # `edge.created: False`, a supplied meaning that is a fiction
                 # (AX rule 1).
                 _supplied = self._create_edge("consideredIn", from_id, to_id)
+                if not _supplied.get("created") and _deferred_decision_close.get() == (id(self), to_id):
+                    from .live_write import raise_write_not_landed
+                    raise_write_not_landed(
+                        to_id, getattr(_proj_sel, "graph_name", None), [],
+                        operation="link_entities(consideredIn)")
                 if _supplied.get("created"):
                     _selection_echo["added_to_menu"] = {
                         "relation": "consideredIn",
@@ -35275,43 +35325,8 @@ class TortoiseSDK:
                     "unlinked": [],
                     "provenance_unlinked": [],
                 }
-            else:
-                try:
-                    from .decision_readings import close_readings as _close_readings
-
-                    # Since #15671's review the flag's default IS this arm
-                    # (`if_absent=True` is the idempotent one), so the door says so
-                    # explicitly rather than leaning on a default it does not own.
-                    _close = _close_readings(self, to_id, if_absent=True)
-                    _selection_echo["close_readings"] = {
-                        "written": len(_close.get("written") or []),
-                        "skipped": _close.get("skipped") or [],
-                        "as_of": _close.get("as_of"),
-                        "reason": _close.get("reason"),
-                        "unlinked": _close.get("unlinked") or [],
-                        "provenance_unlinked":
-                            _close.get("provenance_unlinked") or [],
-                    }
-                except Exception as _close_exc:  # the decision stands regardless
-                    _logger.warning(
-                        "close readings NOT written for decision %s: %s", to_id,
-                        _close_exc)
-                    # ⛔ `written` is UNKNOWN, not 0: the failure can land mid-loop,
-                    # and reporting zero beside a stored reading is the false
-                    # negative this echo exists to avoid. The retry COMPLETES the
-                    # record (presence is tested per option), so the count is never
-                    # the thing the caller has to reconstruct.
-                    _selection_echo["close_readings"] = {
-                        "written": None,
-                        "error": str(_close_exc),
-                        "basis": ("the selection was recorded; the close reading "
-                                  "is a separate write and failed part-way — some "
-                                  "readings may exist. Retry it with "
-                                  "tortoise.decision_readings.close_readings(sdk, "
-                                  "<decision id>), which COMPLETES the record rather "
-                                  "than duplicating it (`if_absent` defaults to "
-                                  "True, the idempotent arm)"),
-                    }
+            elif _deferred_decision_close.get() != (id(self), to_id):
+                _selection_echo["close_readings"] = self._write_close_readings(to_id)
         if _selection_echo and isinstance(_res, dict):
             _res = {**_res, **_selection_echo}
         if _inferred and isinstance(_res, dict):
@@ -41813,7 +41828,7 @@ class TortoiseSDK:
             })
         return out
 
-    def approve_merge(self, candidate_id: str, action: str = "merge",
+    def _approve_merge(self, candidate_id: str, action: str = "merge",
                       target_id: str | None = None) -> dict:
         """Review a dedup candidate — a content Point OR an entity (Object/Subject).
 
@@ -43627,7 +43642,7 @@ class TortoiseSDK:
         return _merge_cache_fold_disclosure(result, _disclosure)
 
     # ── Operator action consolidation (epic #888 W2) ──────────────────
-    def adjust_relationship(self, operator_id: str, *,
+    def _adjust_relationship(self, operator_id: str, *,
                             bias: float | None = None,
                             precision: float | None = None,
                             consistency: float | None = None,
@@ -45556,7 +45571,7 @@ class TortoiseSDK:
                 _include_decisions=True,
                 _scope_word=_scope_named if _scope_given else None)
         if mode == "full_text":
-            return self.list_knowledge(
+            return self._list_knowledge(
                 "claim", point_kind=kind, limit=20 if limit is None else limit,
                 offset=offset, include_retracted=include_retracted, **filters)
         if mode == "tag":
@@ -45650,7 +45665,7 @@ class TortoiseSDK:
         "topic", "diary",
     )
 
-    def list_knowledge(self, kind: str = "claim", *,
+    def _list_knowledge(self, kind: str = "claim", *,
                        point_kind: str | None = None,
                        id: str | None = None,
                        url: str | None = None,
@@ -45725,7 +45740,7 @@ class TortoiseSDK:
                 "read per author")
         return self._diary_read(agent, last_n=limit, wing=wing)
 
-    def check_confidence(self, claim_id: str | None = None, *,
+    def _check_confidence(self, claim_id: str | None = None, *,
                          topic: str | None = None,
                          session: bool = False,
                          calibrate: bool = False,
@@ -46017,7 +46032,7 @@ class TortoiseSDK:
     #: The `kind=` values :meth:`review_link_candidates` dispatches on.
     REVIEW_LINK_CANDIDATE_KINDS = ("connections", "dedup", "cross_lens")
 
-    def review_link_candidates(self, kind: str = "connections", *,
+    def _review_link_candidates(self, kind: str = "connections", *,
                                mode: str = "both",
                                scope: str | None = None,
                                candidate_type: str = "content",
@@ -56211,7 +56226,7 @@ class TortoiseSDK:
             params={"id": op_id, "now": _now_iso()},
         )
 
-    def write_question(self, options: list[str], evidence: list[str],
+    def _write_question(self, options: list[str], evidence: list[str],
                        choice: int | None = None,
                        option_entities: list[str] | None = None,
                        criteria_entities: list[str] | None = None) -> dict:
@@ -56846,7 +56861,7 @@ class TortoiseSDK:
 
     @_cache_fold_denial_scoped
     @_cache_fold_outer_write_scoped
-    def record_decision(self, approver_id: str | None = None,
+    def _record_decision(self, approver_id: str | None = None,
                         artifact_id: str | None = None,
                         point_ids: list[str] | None = None,
                         decision_content: str | None = None,
@@ -57319,13 +57334,13 @@ class TortoiseSDK:
                             "the ranking is scoped to (#15195 retired the `outcome` field)")
                     raise ValueError(
                         f"rank_options: {decision!r} names no Event. It takes a decision's "
-                        "id (or eventId) — use tortoise_belief_timeline to find one")
+                        "id (or eventId) — use tortoise_read_tool(name='belief_timeline', ...) to find one")
             decision_id, event_kind = found[0]
             if not names_a_decision(event_kind):
                 raise ValueError(
                     f"rank_options: {decision!r} is an Event but not a decision "
                     f"(eventKind={event_kind!r}). Only a decision has options to rank; "
-                    "for a claim's confidence use tortoise_check_confidence")
+                    "for a claim's confidence use tortoise_get(include_evidence=True)")
 
             from .ep_visibility import is_id_visible as _is_id_visible
             from .ep_visibility import resolve_visible_ids as _resolve_visible_ids
@@ -57336,7 +57351,7 @@ class TortoiseSDK:
             ):
                 raise ValueError(
                     f"rank_options: {decision!r} names no Event. It takes a decision's "
-                    "id (or eventId) — use tortoise_belief_timeline to find one")
+                    "id (or eventId) — use tortoise_read_tool(name='belief_timeline', ...) to find one")
 
             def _admitted(eid):
                 if _vis is not None and not _is_id_visible(eid, _vis):
@@ -62547,7 +62562,7 @@ class TortoiseSDK:
             direction=direction, include_draft=include_draft, stats=stats)
         return list(ops), anchors_out
 
-    def refresh_confidence(self, scope: str = "changed", *,
+    def _refresh_confidence(self, scope: str = "changed", *,
                            claims: list[str] | None = None) -> dict:
         """Recompute confidence after changes — approved row 26, with the scope STATED.
 
@@ -62598,7 +62613,7 @@ class TortoiseSDK:
             offset = 0
             page = 200
             while True:
-                chunk = self.list_knowledge(
+                chunk = self._list_knowledge(
                     kind="claim", point_kind="claim", limit=page, offset=offset)
                 rows = chunk.get("results") or []
                 anchors.extend(
@@ -97088,10 +97103,11 @@ class TortoiseSDK:
                 "written here carries no set record, so the set would have no "
                 "identity and no couplings — it would not appear in "
                 "`graph_overview(section=\"choices\")` at all. Use "
-                "`tortoise_choices(operation=\"add\", word=<the relationship>, "
-                "source=<the set's owner>, members=[...])` instead; read the "
-                "landscape back with `graph_overview(section=\"choices\", "
-                "read=\"browse\")`.")
+                "`tortoise_admin_tool(name=\"manage_choices\", arguments={"
+                "\"operation\": \"add\", \"word\": <the relationship>, "
+                "\"source\": <the set's owner>, \"members\": [...]})` instead; "
+                "read the landscape back with `tortoise_read_tool(name="
+                "\"graph_overview\", arguments={\"section\": \"choices\"})`.")
         _declaration_notes = self._relation_pair_notes(
             predicate=relation, source_id=from_id, target_ids=[to_id])
         created = self._create_structural_edge_with_denial(
@@ -97584,7 +97600,7 @@ class TortoiseSDK:
             "an assessment"
         )
 
-    def index_sources_from_directory(self, directory: str, *,
+    def _index_sources_from_directory(self, directory: str, *,
                                      file_type: str = "auto",
                                      corpus_name: str | None = None,
                                      extract_metadata: bool = True,
@@ -98543,7 +98559,7 @@ class TortoiseSDK:
         )
         return result
 
-    def mine_knowledge_from_directory(self, directory: str, *,
+    def _mine_knowledge_from_directory(self, directory: str, *,
                                       extract_entities: bool = True,
                                       progress_file: str | None = None,
                                       model: object = None,
@@ -98766,6 +98782,46 @@ class TortoiseSDK:
             self, entity, word=word, confirmation=confirmation,
             max_depth=DEFAULT_MAX_DEPTH if max_depth is None else max_depth,
             successor=successor, successors=successors)
+
+
+    # ── MCP v2 SDK parity promotions (#17543, AD-6) ──────────────────────────
+    def rank_options(self, decision: str, *, visibility=None) -> dict:
+        """Rank a decision's options against each other (read-only what-if)."""
+        return self._rank_options(decision, visibility=visibility)
+
+    def manage_choices(self, *, operation: str = "add",
+                       word: str | None = None,
+                       source: str | None = None,
+                       members: list[str] | None = None,
+                       retire: list[str] | None = None,
+                       set: str | None = None) -> dict:
+        """Record and edit a set of alternatives, collaborators, or members."""
+        return self._choice_set_write(
+            operation=operation, word=word, source=source,
+            members=members, retire=retire, set=set)
+
+    def adjust_relevance(self, id: str, *, reason: str | None = None,
+                         magnitude: str | None = "moderate",
+                         charge: str | None = "decrease",
+                         credibility: str | int | float | None = None) -> dict:
+        """Adjust how much an existing evidence link bears on the matter."""
+        return self._mitigate_operator(
+            id, reason or "relevance adjusted",
+            credibility=credibility, charge=charge, magnitude=magnitude)
+
+    def find_knowledge_gaps(self, query: str | None = None, *,
+                            kind: str | None = None, limit: int = 20,
+                            min_load: int = 1, max_support: int = 2,
+                            include_superseded: bool = False):
+        """Find load-bearing but under-supported claims (knowledge gaps)."""
+        return self._recall_gaps(
+            query, kind=kind, limit=limit, min_load=min_load,
+            max_support=max_support, include_superseded=include_superseded)
+
+    def belief_timeline(self, topic: str, limit: int = 50) -> list[dict]:
+        """Dated, ordered chain of concluded decisions about a topic."""
+        return self._belief_timeline(topic, limit=limit)
+
 
 
 class _V2SessionMock:
@@ -99550,7 +99606,7 @@ _SPENDS_THE_VERDICT_UNITS_13829: tuple[str, ...] = (
     # #16385 Slice 1 — record-first link, operator, adjust & decision doors
     "_create_operator", "link_entities", "_create_edge",
     "_mitigate_operator", "_annotate_operator",
-    "write_question", "record_decision",
+    "_write_question", "_record_decision",
     # #16385 Slice 2 — record-first entity, source, update, supersede & ingest doors
     "_create_subject", "_create_object", "_create_event", "_create_document",
     "_create_source", "register_source", "manage_source_trust",
