@@ -136,6 +136,12 @@ def _scan_key(path: Path) -> str:
 # one declared regex. The regexes are site-CLASS patterns (robust to line
 # drift); the lane intent is documented per entry.
 DELIBERATE_URI_MUTATIONS: dict[str, list[str]] = {
+    # DELIBERATE_EMBEDDED_LANE (#17873): the continuity subprocess reads the
+    # same temporary embedded store that the test seeds.
+    "test_injection_ax_gate.py": [
+        r'^monkeypatch\.delenv\("TORTOISE_DB_URI", raising=False\)$',
+    ],
+
     # #15138: the census's open seam is driven through a FAKE projection
     # (`monkeypatch.setattr("tortoise.projection.FalkorProjection", _FakeProjection)`),
     # so the URI is NEVER dialled — it is the INPUT that selects `from_uri` over the
