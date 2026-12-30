@@ -139,6 +139,8 @@ MARKER_SPELLINGS: tuple[str, ...] = (
 #: quietly and the retrofit's progress shows up as a shrinking count.
 UNMARKED_SCRIPTS: frozenset[str] = frozenset(
     {
+        # Live rollout for graphs with pre-v3.47 edge messages.
+        "16545_rollout_v347_ep_messages.py",
         "1714_dedup_observation.py",
         # #4125: the LIVE operator CLI for the pre-#4005 basename session-Source
         # migration. It is deliberately NOT marked: every declared spelling
@@ -211,7 +213,8 @@ UNMARKED_SCRIPTS: frozenset[str] = frozenset(
 #: while this one is told to run. It is also the corpus's first NESTED script,
 #: which is why `scan()` now recurses (a nested script the flat glob cannot see
 #: escaped this contract entirely — measured on #13880's review).
-UNMARKED_CEILING = 37
+#: 37 -> 38 (#16545): the EP rollout is an active migration, like #4125.
+UNMARKED_CEILING = 38
 
 #: Scripts that assert a price **of this product**. #4830's sharpest gap: both
 #: ``bp_approach_cycle3``/``cycle4`` assert non-canonical tiers as ours and

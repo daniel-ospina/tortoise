@@ -40,6 +40,7 @@ from __future__ import annotations
 
 import base64
 import contextlib
+import contextvars
 import hashlib
 import hmac
 import ipaddress
@@ -60,6 +61,7 @@ from . import agent_permissions as _agent_perm
 from .client_identity import consent_client_line, resolve_client_identity
 
 logger = logging.getLogger("tortoise.oauth")
+_request_id = contextvars.ContextVar[str | None]("oauth_request_id", default=None)
 
 # ── Protocol constants ──────────────────────────────────────────────────────
 
@@ -1033,17 +1035,32 @@ def resolve_client(cp, client_id: str) -> dict | None:
     from tortoise import cimd
     if not cimd.is_cimd_client_id(client_id) or not cimd.cimd_enabled():
         return None
+    resolution = cimd._Resolution()
     try:
         record = cimd.resolve_client_metadata(
             client_id,
             supported_scopes=set(SCOPES_ACCEPTED),
             supported_grants=set(SUPPORTED_GRANTS),
-            default_scope=" ".join(SCOPES_SUPPORTED))
+            default_scope=" ".join(SCOPES_SUPPORTED),
+            _resolution=resolution,
+        )
+        resolution.stage = "provision"
         _persist_cimd_client(cp, record)
-    except Exception:
+    except Exception as exc:
         # Deliberately broad: a refused/blocked fetch — or a control-plane
         # failure while provisioning — must land as an unknown client, not as
         # a distinguishable error (no SSRF oracle, no 5xx).
+        # URLs and exception text can both contain credentials.
+        with contextlib.suppress(Exception):
+            digest = hashlib.sha256(client_id.encode("utf-8", "replace")).hexdigest()
+            fields = {
+                "event": "oauth.cimd_refused",
+                "stage": resolution.stage,
+                "error_class": type(exc).__name__,
+                "request_id": _request_id.get(),
+                "client_id_sha256": digest,
+            }
+            logger.warning(json.dumps(fields), extra=fields)
         return None
     # #2847 review P1 — revocation fail-open. `_persist_cimd_client`'s duplicate
     # re-read goes through the RAW `_client_row`, so a REVOKED CIMD client could

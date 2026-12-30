@@ -1462,15 +1462,15 @@ def test_the_order_checks_are_not_vacuous(pipeline_body):
     # BETWEEN the trigger and the pick, i.e. before the winning narrative is
     # bound. A trigger-keyed marker passed this; a pick-keyed one must not.
     early = pipeline_body.replace(
-        "run_partial_gap_fill(model, story, embed_list,",
-        "@@RELOCATED@@(model, story, embed_list,",
+        "run_partial_gap_fill(model, repair_source, embed_list,",
+        "@@RELOCATED@@(model, repair_source, embed_list,",
         1,
     )
     assert early != pipeline_body, "the early-move mutation's rename did not apply"
     anchor = "            second = _arm_extract("
     assert anchor in early, "the retry-arm call site moved — re-point this mutation"
     early = early.replace(
-        anchor, "            run_partial_gap_fill(model, story, embed_list)\n" + anchor, 1
+        anchor, "            run_partial_gap_fill(model, repair_source, embed_list)\n" + anchor, 1
     )
     assert _order_problems(early, declared), (
         "a gap fill placed before the re-narrate's PICK must red: it would read "
@@ -1479,8 +1479,8 @@ def test_the_order_checks_are_not_vacuous(pipeline_body):
 
     # The moved-past-S3 mutation: the gap fill placed after `search_graph(`.
     moved = pipeline_body.replace(
-        "run_partial_gap_fill(model, story, embed_list,",
-        "@@RELOCATED@@(model, story, embed_list,",
+        "run_partial_gap_fill(model, repair_source, embed_list,",
+        "@@RELOCATED@@(model, repair_source, embed_list,",
         1,
     )
     assert moved != pipeline_body, "the move mutation's rename did not apply"

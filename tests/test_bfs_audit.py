@@ -290,15 +290,13 @@ def _propagate_shock_bucket(line: str) -> str:
 
 def _grep(pattern: str, *dirs: str) -> list[str]:
     """Return non-empty lines from grep -rn in specified dirs (relative to ROOT)."""
-    try:
-        result = subprocess.run(
-            ["grep", "-rn", pattern, *[str(ROOT / d) for d in dirs]],
-            capture_output=True, text=True, timeout=15,
-        )
-        lines = result.stdout.strip().split("\n")
-        return [l for l in lines if l.strip()]  # noqa: E741
-    except subprocess.TimeoutExpired:
-        return []
+    result = subprocess.run(
+        ["grep", "-rnI", "--exclude-dir=__pycache__", pattern, *[str(ROOT / d) for d in dirs]],
+        capture_output=True, text=True, timeout=120,
+    )
+    # A failed or timed-out scan must never report an empty inventory.
+    assert result.returncode in (0, 1), result.stderr
+    return result.stdout.splitlines()
 
 
 # ── 0. the call detector itself ──────────────────────────────────
@@ -693,7 +691,16 @@ def test_no_confidence_readers():
     # The SDK read is the only production consumer of n.confidence,
     # and it reads the field generically — EP writes it too.
     # No production code aside from sdk.py reads n.confidence.
-    assert len(sdk_reads) <= 1, "SDK reads n.confidence at most once"
+    # All six query variants belong to one consumer, including the
+    # visibility-scoped and fallback reads of changes and disputes.
+    sdk = ROOT / "tortoise" / "sdk.py"
+    tree = ast.parse(sdk.read_text(encoding="utf-8"))
+    context = next(node for node in ast.walk(tree)
+                   if isinstance(node, ast.FunctionDef) and node.name == "_session_context")
+    assert len(sdk_reads) == 6, sdk_reads
+    for hit in sdk_reads:
+        path, lineno, _ = hit.split(":", 2)
+        assert Path(path) == sdk and context.lineno <= int(lineno) <= context.end_lineno, hit
     assert len(writers) >= 1, "EP should write n.confidence"
     print("  ✅ No production code depends on BFS-set n.confidence specifically")
 
@@ -702,7 +709,7 @@ def test_no_confidence_readers():
 
 def test_stale_docs_updated():
     """Check docs/plans/ for stale propagate_shock references."""
-    all_refs = _grep("propagate_shock", "../../docs/plans/")
+    all_refs = _grep("propagate_shock", "docs/plans/")
 
     stale_files: dict[str, list[str]] = {}
     for line in all_refs:

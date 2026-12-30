@@ -91,13 +91,15 @@ def _edge_uids(g) -> set[tuple[str, str, str]]:
 # ── the fix: node set and edge set agree (#3895 AC1 + AC4) ──────────────────
 
 
-def test_dump_edges_are_a_subset_of_the_dumped_node_set():
+def test_dump_edges_are_a_subset_of_the_dumped_node_set(caplog):
     """Every exported edge has BOTH endpoints in the exported node list — the
     invariant whose absence made the artifact unrestorable."""
     with tempfile.TemporaryDirectory() as tmp:
         proj = _make_proj(tmp)
         _seed_points_and_marker_edges(proj.g)
-        dump = dump_graph(proj.g, graph_name="t")
+        dump = dump_graph(proj.g, graph_name="private-graph-sentinel")
+        assert "dropped 3 edge" in caplog.text
+        assert "private-graph-sentinel" not in caplog.text
 
         ids = {n["dump_id"] for n in dump["nodes"]}
         assert dump["nodes"], "seed must export nodes"
@@ -663,8 +665,7 @@ class _Rows:
 
 
 class _PhantomEdge:
-    """Adds one edge row whose endpoint does NOT exist — the 'node deleted
-    between the two reads' shape (unresolvable AND confirmed absent)."""
+    """An endpoint exists only while its edge is being read."""
 
     def __init__(self, g, src_id: int, phantom_id: int):
         self._g = g
@@ -674,11 +675,22 @@ class _PhantomEdge:
     def query(self, q, **kw):
         res = self._g.query(q, **kw)
         if q.lstrip().startswith("MATCH (a)-[r]->(b)"):
-            # #5062: the edge read now selects id(r) as its keyset cursor column
-            # (paging), so the injected phantom row carries one too.
-            return _Rows([*res.result_set,
-                          [self._src, self._phantom, "STALE_BOOKKEEPING", {},
-                           10**9]])
+            return _Rows(
+                [
+                    *res.result_set,
+                    [
+                        self._src,
+                        self._phantom,
+                        "IMPL",
+                        {},
+                        10**9,
+                        ["Point"],
+                        {"id": "p1"},
+                        ["Point"],
+                        {"id": "p2"},
+                    ],
+                ]
+            )
         return res
 
     def __getattr__(self, name):
@@ -710,11 +722,8 @@ def test_torn_node_read_raises_instead_of_writing_a_lossy_dump():
         proj.close()
 
 
-def test_stale_edge_from_a_deleted_endpoint_is_dropped_and_counted():
-    """The complementary branch: an endpoint that is unresolvable AND probed
-    ABSENT (deleted between the two reads) makes the edge stale, so dropping it
-    is faithful — the dump still writes, with the drop COUNTED (never silent)
-    and the artifact still restorable."""
+def test_endpoint_deleted_after_edge_read_is_restorable():
+    """The edge row captured the missing endpoint before deletion."""
     with tempfile.TemporaryDirectory() as tmp:
         proj = _make_proj(tmp, "src.db")
         proj.g.query("CREATE (p:Point {id:'p1', content:'one', pointKind:'claim'})")
@@ -725,12 +734,15 @@ def test_stale_edge_from_a_deleted_endpoint_is_dropped_and_counted():
             _PhantomEdge(proj.g, src_id, phantom_id=999_999),
             graph_name="tortoise",
         )
-        assert dump["unresolved_edge_count"] == 1
+        assert dump["unresolved_edge_count"] == 0
         assert dump["skipped_edge_count"] == 0
-        assert dump["edge_count"] == 0
+        assert dump["edge_count"] == 1
         with tempfile.TemporaryDirectory() as tmp2:
             dst = _make_proj(tmp2, "dst.db")
-            assert restore_graph(dst.g, dump) == {"nodes": 1, "edges": 0}
+            assert restore_graph(dst.g, dump) == {"nodes": 2, "edges": 1}
+            assert dst.g.query("MATCH (a)-[:IMPL]->(b) RETURN a.id, b.id").result_set == [
+                ["p1", "p2"]
+            ]
             dst.close()
         proj.close()
 

@@ -2034,10 +2034,10 @@ def test_slice1_over_cap_doors_commit_to_record_and_skip_falkordb(
         assert sdk._get_point(mit_id) == {}
         assert cache_fold_denial() is None
 
-        # Re-mitigating the same record-only operator updates `mit_id` in place
+        # Repeating the same reason on a record-only operator updates `mit_id` in place
         # instead of minting a duplicate mitigation Point.
         remit_res = mcp_server.tortoise_adjust_relationship(
-            op_id, reason="Updated sample limitation", charge="decrease",
+            op_id, reason="Limited sample size", charge="decrease",
             magnitude="strong", credibility="high")
         assert "error" not in remit_res, remit_res
         assert remit_res["id"] == mit_id
@@ -2262,11 +2262,11 @@ def test_slice1_replay_reconstructs_operators_edges_mitigations_and_decisions(
     _arm()
     mit_id = sdk._mitigate_operator(
         op_id, "Small cohort", charge="decrease", magnitude="moderate")["id"]
-    # Re-mitigate the same record-only operator while still over-cap: must
+    # Re-mitigate with the same reason while still over-cap: must
     # update `mit_id` in place (not mint a duplicate) and replay cleanly.
     _arm()
     remit = sdk._mitigate_operator(
-        op_id, "Small cohort revised", charge="decrease", magnitude="strong",
+        op_id, "Small cohort", charge="decrease", magnitude="strong",
         credibility="high")
     assert remit["id"] == mit_id
     _arm()
@@ -2615,7 +2615,7 @@ def test_slice1_over_cap_preserves_mechanism_and_owned_by_cycle_invariants(
         before_pg = len(_journal(events_path))
         _arm()
         pg_remit = sdk._mitigate_operator(
-            pg_op_id, "Updated note", charge="decrease", magnitude="strong")
+            pg_op_id, "Original author prior", charge="decrease", magnitude="strong")
         assert cache_fold_denial() is None
         assert pg_remit["id"] == pg_mit_id
         assert pg_remit["baseline_source"] == "set-by-author"
@@ -2636,7 +2636,7 @@ def test_slice1_over_cap_preserves_mechanism_and_owned_by_cycle_invariants(
         before_pg_nb = len(_journal(events_path))
         _arm()
         pg_remit_nb = sdk._mitigate_operator(
-            pg_op_nobase_id, "Updated note nobase", charge="decrease", magnitude="strong")
+            pg_op_nobase_id, "Postgres point omitting baseline fields", charge="decrease", magnitude="strong")
         assert cache_fold_denial() is None
         assert pg_remit_nb["id"] == pg_mit_nobase_id
         new_recs_nb = _journal(events_path)[before_pg_nb:]
@@ -2764,7 +2764,7 @@ def test_slice1_over_cap_preserves_mechanism_and_owned_by_cycle_invariants(
     before_5b = len(_journal(events_path))
     _arm()
     remit_5b = sdk._mitigate_operator(
-        jsonl_op_5b, "Revised 5b", charge="decrease", magnitude="strong")
+        jsonl_op_5b, "JSONL author prior without baseline_set", charge="decrease", magnitude="strong")
     assert cache_fold_denial() is None
     assert remit_5b["id"] == jsonl_mit_5b
     assert remit_5b["baseline_source"] == "set-by-author"
@@ -2801,7 +2801,7 @@ def test_slice1_over_cap_preserves_mechanism_and_owned_by_cycle_invariants(
     before_5c = len(_journal(events_path))
     _arm()
     remit_5c = sdk._mitigate_operator(
-        jsonl_op_5c, "Backfilled 5c", charge="decrease", magnitude="strong")
+        jsonl_op_5c, "JSONL baseline-less mitigation", charge="decrease", magnitude="strong")
     assert cache_fold_denial() is None
     assert remit_5c["id"] == jsonl_mit_5c
     assert remit_5c["baseline_source"] == "system-default"
@@ -2875,7 +2875,7 @@ def test_slice3_introspective_contract_pins_every_mcp_and_rest_write_door():
     for fn in ast.walk(mcp_tree):
         if not isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
             continue
-        if fn.name in ("_quota_gated", "_gated", "_enforce_quota"):
+        if fn.name in ("_quota_gated", "_gated", "_gated_body", "_enforce_quota"):
             continue
         for call in ast.walk(fn):
             if not isinstance(call, ast.Call):
@@ -2891,8 +2891,8 @@ def test_slice3_introspective_contract_pins_every_mcp_and_rest_write_door():
     assert mcp_declared == _DECLARING_SITES
     expected_fail_closed_mcp = {
         ("tortoise_index_files", "_index_directory"),
-        ("tortoise_index_sources_from_directory", "index_sources_from_directory"),
-        ("tortoise_mine_knowledge_from_directory", "mine_knowledge_from_directory"),
+        ("tortoise_index_sources_from_directory", "_index_sources_from_directory"),
+        ("tortoise_mine_knowledge_from_directory", "_mine_knowledge_from_directory"),
         ("tortoise_onboarding_demo_create", "_enforce_quota"),
     }
     assert (mcp_undeclared | direct_enforce) == expected_fail_closed_mcp, (
@@ -2950,6 +2950,7 @@ def test_slice3_introspective_contract_pins_every_mcp_and_rest_write_door():
         ("create_api_key", "_check_org_limit_off_loop", "'api_keys'"),
         ("rotate_api_key", "_check_org_limit_off_loop", "'api_keys'"),
         ("commit_session", "_check_org_limit", "'points'"),
+        ("ingest_document_upload", "_check_org_limit_off_loop", "'points'"),
         ("ingest_graph_bundle", "_check_org_limit_off_loop", "'points'"),
         ("public_demo", "_check_org_limit", "'points'"),
         ("_run_docs_indexing", "enforce_org_limit", "'documents'"),
@@ -2980,6 +2981,8 @@ def test_slice2_over_cap_mcp_write_doors_commit_record_and_skip_cache(
     p_base = sdk._create_point("statement", "Base claim for Slice 2")["id"]
     p_corr = sdk._create_point("statement", "Correcting claim for Slice 2")["id"]
     p_retract = sdk._create_point("statement", "Retractable claim for Slice 2")["id"]
+    guarded = sdk._create_point("statement", "Established claim", dedup=False)["id"]
+    challenger = sdk._create_point("statement", "Unverified challenge", dedup=False)["id"]
     p_sup_old = sdk._create_point("statement", "Superseded claim old")["id"]
     p_sup_new = sdk._create_point("statement", "Superseded claim new")["id"]
     p_sup_inv_old = sdk._create_point("statement", "Invalidated via supersede old")["id"]
@@ -3090,6 +3093,13 @@ def test_slice2_over_cap_mcp_write_doors_commit_record_and_skip_cache(
         assert cache_fold_denial() is None
 
         # 5. tortoise_supersede_knowledge: Point full, Point transfer_edges=False, Object family
+        with monkeypatch.context() as guarded_target:
+            guarded_target.setattr("tortoise.probabilistic_supersession.fetch_node_grounding",
+                                   lambda *a, **kw: ({}, True))
+            challenge = mcp_server.tortoise_supersede_knowledge(guarded, challenger)
+            assert challenge["contested"] and challenge["predecessor_preserved"]
+            assert cache_fold_denial() is None
+
         r_sup_full = mcp_server.tortoise_supersede_knowledge(p_sup_old, p_sup_new)
         assert "error" not in r_sup_full and r_sup_full.get("invalidated") is True
         assert cache_fold_denial() is None
@@ -3104,8 +3114,9 @@ def test_slice2_over_cap_mcp_write_doors_commit_record_and_skip_cache(
         assert cache_fold_denial() is None
 
         # 6. tortoise_ingest_knowledge: text= (no extractor) AND items= (3 items, ALL skip cache)
-        monkeypatch.setattr(
-            "tortoise.sdk._build_session_llm_extractor", lambda: None)
+        monkeypatch.setattr("tortoise.sdk._session_llm_mock_enabled", lambda: False)
+        monkeypatch.setattr("tortoise.model_adapters.resolve_extractor_provider",
+                            lambda: (None, None))
         r_ing_txt = mcp_server.tortoise_ingest_knowledge(
             text="# Slice 2 Note\n\nDurable content under cache cap.",
             title="Slice 2 Note",
@@ -3130,6 +3141,15 @@ def test_slice2_over_cap_mcp_write_doors_commit_record_and_skip_cache(
 
     # Zero FalkorDB graph writes across all Slice 2 over-cap calls
     assert falkor_writes == [], f"Over-cap Slice 2 doors mutated FalkorDB: {falkor_writes!r}"
+
+    stamps = {r["id"]: r["state"] for r in _journal(events_path)
+              if r["type"] == "EntityMutated" and "supersessionBand" in r.get("state", {})}
+    assert stamps[guarded]["reviewVerdictCandidate"] == challenger
+    assert stamps[challenger]["temporal_target_id"] == guarded
+    assert stamps[challenger]["reviewDecision"] == "queued"
+    for old, new in ((p_sup_old, p_sup_new), (obj_old, obj_new)):
+        assert stamps[old]["supersessionCandidateId"] == new
+        assert stamps[new]["supersessionTargetId"] == old
 
     # Verify every expected record type landed in the durable journal
     rec_types = {r.get("type") for r in _journal(events_path)}
@@ -3526,9 +3546,9 @@ def test_slice2_over_cap_writes_plan_for_postgres_and_rebuild_cleanly(
         ).result_set == [["Replay New Obj", "Updated over-cap summary"]]
 
         assert rebuilt.g.ro_query(
-            "MATCH (o:Object {id:$id}) RETURN o.status, o.supersededBy",
+            "MATCH (o:Object {id:$id}) RETURN o.status, o.supersededBy, o.supersessionCandidateId",
             params={"id": obj_old_id},
-        ).result_set == [["superseded", "Replay New Obj"]]
+        ).result_set == [["superseded", "Replay New Obj", obj_new_id]]
 
         assert rebuilt.g.ro_query(
             "MATCH (e:Event {id:$id}) RETURN e.name, e.eventKind",
@@ -3622,6 +3642,9 @@ def _rebuild_and_rank_16404(tmp_path, events_path, decision_id,
     try:
         if setup_twin is not None:
             setup_twin(twin)
+        # Compare at ten decimal places only after converging more tightly
+        # than the production 1e-6 stopping threshold on both stores.
+        twin._get_ep().tol = 1e-12
         return twin._rank_options(decision_id)
     finally:
         twin.close()
@@ -3664,6 +3687,7 @@ def test_16404_over_cap_rank_options_hydrates_record_first_decision(
     mitigation and one retracted mitigation — all written record-first.
     """
     sdk, events_path = journal_sdk
+    sdk._get_ep().tol = 1e-12
     _arm_over_cap_16404()
     wq = sdk._write_question(["Option A", "Option B"], ["Evidence A"], 0)
     decision_id = wq["decision_id"]
@@ -3744,6 +3768,7 @@ def test_16404_over_cap_rank_mixed_resident_boundary_and_interior(
     """A resident boundary claim keeps its committed posterior/messages while
     the decision, operators and options live only in the truth store."""
     sdk, events_path = journal_sdk
+    sdk._get_ep().tol = 1e-12
     # Resident boundary: created under cap with an author baseline (non-uniform).
     boundary = sdk._create_point(
         "statement", "Resident boundary claim", credibility="gold")
@@ -4054,6 +4079,7 @@ def test_16404_over_cap_rank_drops_terminal_direct_edge_like_resident(
     from tortoise.ep import TortoiseEP
 
     sdk, events_path = journal_sdk
+    sdk._get_ep().tol = 1e-12
     _arm_over_cap_16404()
     wq = sdk._write_question(["Option A", "Option B"], ["Evidence A"], 0)
     decision_id = wq["decision_id"]

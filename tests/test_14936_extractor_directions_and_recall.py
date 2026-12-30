@@ -13,7 +13,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from tortoise import domain_loader, llm_choice, s2_decision_seam
 from tortoise import extractor_v2 as v2
 from tortoise.pack_registry import PackRegistry, default_packs_dir
-from tortoise.relation_guards import ABSTAIN, RULE_ORIENTATION, orient_declared_pair
+from tortoise.relation_guards import (
+    ABSTAIN,
+    ORIENTATION_REVERSED,
+    RULE_ORIENTATION,
+    orient_declared_pair,
+)
 from tortoise.relation_write import (
     _managed_by_orientation,
     apply_relation_edges,
@@ -67,7 +72,14 @@ def test_managed_by_orientation_in_write_path_preserves_relation_guards_abstain(
     insensitively across subject/predicate spellings) while keeping `relation_guards`
     abstaining (#14304), leaving Subject<->Subject and catch-all/unresolved ends unflipped.
     """
-    assert orient_declared_pair("managedBy", "core:naturalPerson", "object").outcome == ABSTAIN
+    # Shipped packs now declare `managedBy` with `Subject` on the target side
+    # (`#17858` / `test_relation_orientation_14304.py`), so `orient_declared_pair`
+    # reverses `Subject -> Object` while `authoredBy` still abstains.
+    assert (
+        orient_declared_pair("managedBy", "core:naturalPerson", "object").outcome
+        == ORIENTATION_REVERSED
+    )
+    assert orient_declared_pair("authoredBy", "core:naturalPerson", "object").outcome == ABSTAIN
 
     writer = _RecordingWriter()
     warnings: list[str] = []
@@ -110,7 +122,9 @@ def test_managed_by_orientation_in_write_path_preserves_relation_guards_abstain(
     assert res["reoriented"] == 3
     assert len(warnings) == 3
     assert res["edges"][0]["orientation"]["rule"] == RULE_ORIENTATION
-    assert res["edges"][0]["orientation"]["evidence"] == "ontology-3.6-managedBy"
+    # Canonical `core:naturalPerson` matches the shipped-pack declaration;
+    # mixed-case `core:NaturalPerson` falls through to the ONTOLOGY §3.6 leg.
+    assert res["edges"][0]["orientation"]["evidence"] == "declared-endpoint-label"
     assert res["edges"][1]["orientation"]["evidence"] == "ontology-3.6-managedBy"
     assert res["edges"][2]["orientation"]["evidence"] == "ontology-3.6-ownedBy"
     for idx_edge in (3, 4, 5, 6, 7, 8):

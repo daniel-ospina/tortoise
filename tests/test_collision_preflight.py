@@ -70,7 +70,7 @@ import sys
 import tempfile
 import time
 import unittest
-from contextlib import redirect_stderr, suppress
+from contextlib import ExitStack, chdir, redirect_stderr, suppress
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from unittest import mock
@@ -6442,6 +6442,936 @@ class CollisionPreflightTest(unittest.TestCase):
         return [ln for ln in out.splitlines()
                 if ln.strip().startswith("[local branches]") and ref in ln]
 
+    def _targeted_merge_scan(self, during_compare=None):
+        cp = _tool_module()
+        branch = f"fix/{ISSUE}-landed"
+        tip = self._diverged_squash_merged_ref(branch)
+        self.gh_fixtures(closed_prs=[])  # Only the targeted lookup sees this PR.
+        wt = (self.repo / ".worktrees" / "landed").resolve()
+        (self.repo / ".git" / "info").mkdir(exist_ok=True)
+        with (self.repo / ".git" / "info" / "exclude").open("a") as exclude:
+            exclude.write("\n.worktrees/\n")
+        _git(self.repo, "worktree", "add", "-q", str(wt), branch)
+        target = cp.RepoTarget(slug=SLUG, path=str(self.repo), source="explicit", requested=True)
+        head = "ab" * 20
+        gh_json = cp._gh_json
+
+        def github(gh, args, cwd, timeout):
+            if args[0] == "api" and "/pulls?state=all&head=" in args[1]:
+                if f":{branch}&" not in args[1]:
+                    return []
+                return [
+                    {
+                        "number": 4242,
+                        "state": "closed",
+                        "headSha": head,
+                        "mergedAt": "2026-10-27T04:44:04Z",
+                    }
+                ]
+            if args[:2] == ["api", f"repos/{SLUG}/compare/{tip}...{head}"]:
+                if during_compare:
+                    during_compare(wt)
+                return {"status": "ahead"}
+            return gh_json(gh, args, cwd, timeout)
+
+        def scan(expected, owners=(), *, env=None):
+            with (
+                mock.patch.dict(os.environ, self.tool_env(env), clear=True),
+                mock.patch.object(cp.fleet_state, "DEFAULT_OUT", self.fleet_board()),
+                mock.patch.object(cp, "_gh_json", github),
+                mock.patch.object(cp.StaleHolder, "_process_cwds", return_value=(owners, "")),
+            ):
+                surfaces, title, number = cp.run_preflight(ISSUE, target, str(self.gh), "git", 10.0)
+            report, code = cp.format_report(surfaces, number, target, title)
+            self.assertEqual(code, expected, report)
+            return {s.name: {h.ref: h for h in s.hits} for s in surfaces}
+
+        return wt, branch, tip, scan
+
+    def test_targeted_merge_blocks_ignored_submodule_work(self):
+        self._check_submodule_work(hide_untracked=False)
+
+    def test_targeted_merge_blocks_submodule_local_hidden_untracked_work(self):
+        self._check_submodule_work(hide_untracked=True)
+
+    def _check_submodule_work(self, *, hide_untracked: bool):
+        source = self.tmp / "source"
+        _git(self.repo, "clone", "-q", str(self.repo), str(source))
+        _git(self.repo, "-c", "protocol.file.allow=always", "submodule", "add", str(source), "dep")
+        _git(self.repo, "commit", "-qm", "add submodule")
+        _git(self.repo, "config", "submodule.dep.ignore", "dirty")
+        wt, _, _, scan = self._targeted_merge_scan()
+        _git(wt, "-c", "protocol.file.allow=always", "submodule", "update", "--init")
+        dep = wt / "dep"
+        if hide_untracked:
+            _git(dep, "config", "--local", "status.showUntrackedFiles", "no")
+        self._check_dirty_states(dep, scan)
+
+    def _check_dirty_states(self, dep, scan):
+        scan(0)
+        (dep / "seed.txt").write_text("modified")
+        with self.subTest(state="unstaged"):
+            scan(1)
+        _git(dep, "add", "seed.txt")
+        with self.subTest(state="staged"):
+            scan(1)
+        _git(dep, "restore", "--source=HEAD", "--staged", "--worktree", "seed.txt")
+        (dep / "new.txt").write_text("untracked")
+        with self.subTest(state="untracked"):
+            scan(1)
+        (dep / "new.txt").unlink()
+        scan(0)
+
+    def _nested_submodule_scan(self):
+        source = self.tmp / "source"
+        _git(self.repo, "clone", "-q", str(self.repo), str(source))
+        allow = ("-c", "protocol.file.allow=always", "submodule")
+        _git(source, *allow, "add", str(self.repo), "inner")
+        _git(source, "commit", "-qm", "add inner")
+        _git(self.repo, *allow, "add", str(source), "dep")
+        _git(self.repo, "commit", "-qm", "add dep")
+        wt, _, _, scan = self._targeted_merge_scan()
+        _git(wt, *allow, "update", "--init", "--recursive")
+        return wt, wt / "dep", wt / "dep" / "inner", scan
+
+    def test_targeted_merge_checks_flagged_files_without_changing_flags(self):
+        wt, dep, inner, scan = self._nested_submodule_scan()
+        for checkout in (wt, dep, inner):
+            target = checkout / "seed.txt"
+            original = target.read_bytes()
+            for flag in ("assume-unchanged", "skip-worktree"):
+                with self.subTest(checkout=checkout.relative_to(wt), flag=flag):
+                    _git(checkout, "update-index", "--" + flag, target.name)
+                    cmd = ["git", "ls-files", "-v", "-z"]
+                    before = subprocess.check_output(cmd, cwd=checkout)
+                    scan(0)
+                    target.write_bytes(b"hidden work")
+                    scan(1)
+                    target.unlink()
+                    scan(0 if flag == "skip-worktree" else 1)
+                    target.write_bytes(original)
+                    self.assertEqual(subprocess.check_output(cmd, cwd=checkout), before)
+                    _git(checkout, "update-index", "--no-" + flag, target.name)
+
+    def test_targeted_merge_sparse_file_with_both_flags(self):
+        name = "excluded/file"
+        (self.repo / "excluded").mkdir()
+        (self.repo / name).write_text("original")
+        _git(self.repo, "add", name)
+        _git(self.repo, "commit", "-qm", "add sparse path")
+        wt, _, _, scan = self._targeted_merge_scan()
+        _git(wt, "sparse-checkout", "set", "--cone", "included")
+        _git(wt, "update-index", "--assume-unchanged", name)
+        tags = ["git", "ls-files", "-v", "--", name]
+        self.assertFalse((wt / name).exists())
+        self.assertEqual(subprocess.check_output(tags, cwd=wt), b"s excluded/file\n")
+        scan(0)
+
+        # Sparse checkout clears skip-worktree when Git sees a present file.
+        _git(wt, "sparse-checkout", "disable")
+        (wt / name).write_text("modified")
+        _git(wt, "update-index", "--skip-worktree", name)
+        _git(wt, "update-index", "--assume-unchanged", name)
+        self.assertEqual(subprocess.check_output(tags, cwd=wt), b"s excluded/file\n")
+        scan(1)
+
+    def test_targeted_merge_missing_flagged_gitlinks(self):
+        wt, dep, inner, scan = self._nested_submodule_scan()
+        for parent, sub in ((dep, inner), (wt, dep)):
+            with self.subTest(submodule=sub.name):
+                _git(parent, "submodule", "deinit", "--", sub.name)
+                _git(parent, "update-index", "--assume-unchanged", sub.name)
+                sub.rmdir()
+                scan(1)
+                sub.mkdir()
+                scan(0)
+                sub.rmdir()
+                _git(parent, "update-index", "--skip-worktree", sub.name)
+                scan(0)
+                _git(parent, "update-index", "--no-assume-unchanged", sub.name)
+                scan(0)
+
+    def test_targeted_merge_checks_emulated_symlink_bytes(self):
+        (self.repo / "link").symlink_to("seed.txt")
+        _git(self.repo, "add", "link")
+        _git(self.repo, "commit", "-qm", "add symlink")
+        _git(self.repo, "config", "core.symlinks", "false")
+        wt, _, _, scan = self._targeted_merge_scan()
+        link = wt / "link"
+        self.assertFalse(link.is_symlink())
+        for tag in ("H", "h", "S", "s"):
+            with self.subTest(tag=tag):
+                _git(wt, "update-index", "--no-assume-unchanged", "link")
+                if tag in {"S", "s"}:
+                    _git(wt, "update-index", "--skip-worktree", "link")
+                if tag.islower():
+                    _git(wt, "update-index", "--assume-unchanged", "link")
+                self.assertEqual(
+                    subprocess.check_output(["git", "ls-files", "-v", "link"], cwd=wt),
+                    f"{tag} link\n".encode(),
+                )
+                scan(0)
+                link.write_bytes(b"other")
+                scan(1)
+                link.write_bytes(b"seed.txt")
+        _git(wt, "config", "core.symlinks", "true")
+        scan(1)
+
+    def test_targeted_merge_ignores_only_separate_prunable_siblings(self):
+        wt, _, _, scan = self._targeted_merge_scan()
+        other = self.tmp / "other"
+        _git(self.repo, "worktree", "add", "--detach", "-q", str(other))
+        admin = Path((other / ".git").read_text().removeprefix("gitdir: ").strip())
+        saved = other.rename(self.tmp / "saved")
+        scan(0)
+        other.symlink_to("../absent")
+        scan(1)
+        other.unlink()
+        saved.rename(other)
+        shutil.rmtree(other)
+        scan(0)
+        alias = self.tmp / "alias"
+        alias.symlink_to(self.tmp, target_is_directory=True)
+        (admin / "gitdir").write_text(f"{alias}/other/.git\n")
+        scan(0)
+        alias.unlink()
+        alias.symlink_to("absent")
+        (admin / "gitdir").write_text(f"{alias}/../other/.git\n")
+        scan(1)
+        (admin / "gitdir").write_text(f"{other}/.git\n")
+        other.mkdir()
+        (other / ".git").symlink_to("missing/.git")
+        scan(1)
+        for target in ("", str(other / "bad"), str(wt / ".git")):
+            with self.subTest(target=target):
+                (admin / "gitdir").write_text(target)
+                scan(1)
+
+    def test_targeted_merge_verifies_flagged_types_modes_and_link_targets(self):
+        (self.repo / "link").symlink_to("seed.txt")
+        _git(self.repo, "add", "link")
+        _git(self.repo, "commit", "-qm", "add symlink")
+        wt, _, _, scan = self._targeted_merge_scan()
+        _git(wt, "update-index", "--assume-unchanged", "link", "seed.txt")
+        scan(0)
+        link = wt / "link"
+        link.unlink()
+        link.symlink_to("other")
+        scan(1)
+        link.unlink()
+        link.write_text("seed.txt")
+        scan(1)
+        link.unlink()
+        link.symlink_to("seed.txt")
+        _git(wt, "config", "core.filemode", "true")
+        (wt / "seed.txt").chmod(0o755)
+        scan(1)
+        _git(wt, "config", "core.filemode", "false")
+        scan(0)
+
+    def test_targeted_merge_requires_complete_flags_and_blob_reads(self):
+        cp = _tool_module()
+        wt, _, _, scan = self._targeted_merge_scan()
+        _git(wt, "update-index", "--assume-unchanged", "seed.txt")
+        run = cp._run
+
+        def fail_read(cmd, cwd, *args, **kwargs):
+            if cwd == str(wt) and command in cmd:
+                return failure
+            return run(cmd, cwd, *args, **kwargs)
+
+        scan(0)
+        for command, failure in (
+            ("-v", (1, "", "failed", False)),
+            ("-v", (0, "", "", False)),
+            ("-v", (0, "h seed.txt", "", False)),
+            ("-v", (0, "? seed.txt\0", "", False)),
+            ("hash-object", (1, "", "failed", False)),
+        ):
+            with (
+                self.subTest(command=command, failure=failure),
+                mock.patch.object(cp, "_run", fail_read),
+            ):
+                scan(1)
+
+    def test_targeted_merge_rechecks_child_admin_identity(self):
+        cp = _tool_module()
+        wt, dep, inner, scan = self._nested_submodule_scan()
+        inspect = cp.StaleHolder._inspect_tree
+
+        def replace_admin(stale, path, real, directory, *args, **kwargs):
+            result = inspect(stale, path, real, directory, *args, **kwargs)
+            if path == str(checkout) and result is None:
+                saved = Path(directory).rename(self.tmp / ("saved-" + checkout.name))
+                shutil.copytree(saved, directory)
+            return result
+
+        for checkout in (dep, inner):
+            with self.subTest(checkout=checkout.relative_to(wt)):
+                scan(0)
+                with mock.patch.object(cp.StaleHolder, "_inspect_tree", replace_admin):
+                    scan(1)
+
+    def test_targeted_merge_distinguishes_trace_and_status_warnings(self):
+        cp = _tool_module()
+        wt, _, _, scan = self._targeted_merge_scan()
+        for key in ("GIT_TRACE", "GIT_TRACE_PERFORMANCE", "GIT_TRACE2"):
+            with self.subTest(trace=key), mock.patch.dict(os.environ, {key: "1"}):
+                scan(0)
+        _git(wt, "config", "core.fsyncObjectFiles", "true")
+        scan(0)
+        run = cp._run
+
+        def warn(cmd, cwd, *args, **kwargs):
+            rc, out, err, timeout = run(cmd, cwd, *args, **kwargs)
+            if cwd == str(wt) and "status" in cmd:
+                err += warning + "\n"
+            return rc, out, err, timeout
+
+        for warning in (
+            "warning: Permission denied",
+            "avertissement: Accès refusé",
+            "警告: 权限不足",
+        ):
+            with self.subTest(warning=warning), mock.patch.object(cp, "_run", warn):
+                scan(1)
+
+    def test_targeted_merge_blocks_hidden_nested_submodule_work(self):
+        _, dep, inner, scan = self._nested_submodule_scan()
+        for key, value in (("submodule.inner.ignore", "dirty"), ("diff.ignoreSubmodules", "all")):
+            with self.subTest(config=key):
+                _git(dep, "config", key, value)
+                self._check_dirty_states(inner, scan)
+                _git(dep, "config", "--unset", key)
+
+    def test_targeted_merge_blocks_nested_head_drift(self):
+        _, dep, inner, scan = self._nested_submodule_scan()
+        _git(dep, "config", "submodule.inner.ignore", "all")
+        # Even explicit status flags cannot expose drift on an assume-unchanged link.
+        _git(dep, "update-index", "--assume-unchanged", "inner")
+        scan(0)
+        _git(inner, "commit", "--allow-empty", "-qm", "inner work")
+        scan(1)
+
+    def test_targeted_merge_blocks_staged_ignored_gitlink(self):
+        wt, dep, _, scan = self._nested_submodule_scan()
+        _git(wt, "config", "submodule.dep.ignore", "all")
+        _git(dep, "commit", "--allow-empty", "-qm", "dep work")
+        _git(wt, "add", "dep")
+        scan(1)
+        # Git 2.43 still shows staged gitlinks with ignore=all, but hides a moved checkout.
+        _git(wt, "restore", "--staged", "dep")
+        dep.rename(self.tmp / "moved")
+        scan(1)
+        dep.mkdir()  # An uninitialized submodule is an empty directory.
+        scan(0)
+
+    def test_targeted_merge_blocks_populated_submodules_without_git_metadata(self):
+        wt, dep, inner, scan = self._nested_submodule_scan()
+        for parent, sub in ((dep, inner), (wt, dep)):
+            with self.subTest(submodule=sub.name):
+                entry = sub / ".git"
+                registration = entry.read_bytes()
+                tracked = sub / "seed.txt"
+                original = tracked.read_bytes()
+                scan(0)
+                tracked.write_text("modified")
+                scan(1)
+                entry.unlink()
+                with self.subTest(state="modified without metadata"):
+                    scan(1)
+                tracked.write_bytes(original)
+                with self.subTest(state="clean without metadata"):
+                    scan(1)
+                entry.write_bytes(registration)
+                _git(parent, "submodule", "deinit", "--", sub.name)
+                self.assertEqual(list(sub.iterdir()), [])
+                scan(0)
+
+    def test_targeted_merge_rechecks_nested_registration_after_index_read(self):
+        cp = _tool_module()
+        _, _, inner, scan = self._nested_submodule_scan()
+        entry = inner / ".git"
+        run = cp._run
+
+        def change_registration(cmd, cwd, *args, **kwargs):
+            result = run(cmd, cwd, *args, **kwargs)
+            if cwd == str(inner) and "ls-files" in cmd:
+                entry.write_text(f"gitdir: {self.repo / '.git'}\n")
+            return result
+
+        scan(0)
+        with mock.patch.object(cp, "_run", change_registration):
+            scan(1)
+
+    def test_targeted_merge_blocks_broken_nested_gitdir(self):
+        _, dep, inner, scan = self._nested_submodule_scan()
+        _git(dep, "update-index", "--assume-unchanged", "inner")
+        for content in ("gitdir: missing", "invalid"):
+            with self.subTest(pointer=content):
+                (inner / ".git").write_text(content)
+                scan(1)
+
+    def test_targeted_merge_blocks_unreadable_untracked_work(self):
+        wt, dep, inner, scan = self._nested_submodule_scan()
+        for checkout in (wt, dep, inner):
+            with self.subTest(checkout=checkout.relative_to(wt)):
+                checkout.chmod(0o755)
+                scan(0)
+                new = checkout / "new.txt"
+                new.write_text("untracked")
+                scan(1)
+                try:
+                    for mode in (0o111, 0o311):
+                        with self.subTest(mode=oct(mode)):
+                            checkout.chmod(mode)
+                            if os.access(checkout, os.R_OK):
+                                self.skipTest("directory read restrictions are ineffective")
+                            scan(1)
+                finally:
+                    checkout.chmod(0o755)
+                scan(1)
+                new.unlink()
+                scan(0)
+
+    def test_targeted_merge_blocks_unreadable_nested_checkout(self):
+        cp = _tool_module()
+        _, dep, inner, scan = self._nested_submodule_scan()
+        run = cp._run
+
+        def fail_read(cmd, cwd, *args, **kwargs):
+            if cwd == str(inner) and command in cmd:
+                return failure
+            return run(cmd, cwd, *args, **kwargs)
+
+        error = (1, "", "unreadable", False)
+        with mock.patch.object(cp, "_run", fail_read):
+            for command, failure in (
+                ("status", error),
+                ("status", (0, "", "warning", False)),
+                ("rev-parse", error),
+                ("ls-files", error),
+                ("ls-files", (124, "", "timeout", True)),
+            ):
+                with self.subTest(command=command, failure=failure):
+                    scan(1)
+
+        _git(dep, "update-index", "--assume-unchanged", "inner")
+        inner.rename(self.tmp / "moved")
+        outside = self.tmp / "outside"
+        outside.mkdir()
+        inner.symlink_to(outside, target_is_directory=True)
+        scan(1)
+
+    def test_targeted_merge_checks_embedded_gitdirs_at_literal_index_paths(self):
+        name = "dep\rcheckout"
+        oid = self._git_out("rev-parse", "HEAD")
+        for path in (name, "second"):
+            _git(self.repo, "update-index", "--add", "--cacheinfo", "160000", oid, path)
+        _git(self.repo, "commit", "-qm", "record embedded repositories")
+        wt, _, _, scan = self._targeted_merge_scan()
+        dep = wt / name
+        _git(wt, "clone", "-q", str(self.repo), name)
+        _git(dep, "checkout", "-q", oid)
+        _git(wt, "update-index", "--assume-unchanged", name, "second")
+        scan(0)
+        (dep / "seed.txt").write_text("modified")
+        scan(1)
+        _git(dep, "restore", "seed.txt")
+        # Two checkouts sharing the same index cannot independently prove cleanliness.
+        (wt / "second" / "seed.txt").write_bytes((dep / "seed.txt").read_bytes())
+        (wt / "second" / ".git").write_text(f"gitdir: {dep / '.git'}\n")
+        scan(1)
+
+    def test_targeted_merge_blocks_missing_nested_gitfile(self):
+        wt, _, _, scan = self._targeted_merge_scan()
+        (wt / ".git").unlink()
+        (wt / "seed.txt").write_text("modified")
+        self.assertEqual(self._git_out("status", "--porcelain"), "")
+        scan(1)
+
+    def test_targeted_merge_blocks_redirected_index(self):
+        def redirect(wt):
+            seed = wt / "seed.txt"
+            original = seed.read_bytes()
+            seed.write_text("staged work")
+            _git(wt, "add", "seed.txt")
+            seed.write_bytes(original)
+            self.assertEqual(status(), "MM seed.txt")
+            if symlink:
+                entry.unlink()
+                entry.symlink_to(other, target_is_directory=True)
+            else:
+                entry.write_text(f"gitdir: {other}\n")
+            self.assertEqual(status(), "")
+
+        def status():
+            return subprocess.check_output(
+                ["git", "status", "--porcelain"], cwd=wt, text=True
+            ).strip()
+
+        wt, branch, _, scan = self._targeted_merge_scan(lambda wt: redirect(wt) if late else None)
+        entry = wt / ".git"
+        registration = entry.read_bytes()
+        clone = wt.parent / "clone"
+        sibling = wt.parent / "sibling"
+        _git(self.repo, "clone", "-q", "-b", branch, str(self.repo), str(clone))
+        _git(self.repo, "worktree", "add", "--force", "-q", str(sibling), branch)
+        sibling_dir = Path((sibling / ".git").read_text().removeprefix("gitdir: ").strip())
+        _git(self.repo, "checkout", "--ignore-other-worktrees", "-q", branch)
+        for other, symlink in (
+            (clone / ".git", False),
+            (sibling_dir, False),
+            (self.repo / ".git", False),
+            (self.repo / ".git", True),
+        ):
+            for late in (False, True):
+                with self.subTest(other=other, symlink=symlink, during_compare=late):
+                    try:
+                        if not late:
+                            redirect(wt)
+                        scan(1)
+                        if symlink:
+                            self.assertEqual(entry.readlink(), other)
+                        else:
+                            self.assertEqual(entry.read_text(), f"gitdir: {other}\n")
+                    finally:
+                        entry.unlink(missing_ok=True)
+                        entry.write_bytes(registration)
+                        _git(wt, "restore", "--staged", "seed.txt")
+
+    def test_targeted_merge_pins_status_to_registered_index(self):
+        cp = _tool_module()
+        wt, branch, _, scan = self._targeted_merge_scan()
+        clone = wt.parent / "clone"
+        _git(self.repo, "clone", "-q", "-b", branch, str(self.repo), str(clone))
+        entry = wt / ".git"
+        registration = entry.read_bytes()
+        seed = wt / "seed.txt"
+        original = seed.read_bytes()
+        seed.write_text("staged work")
+        _git(wt, "add", "seed.txt")
+        seed.write_bytes(original)
+        run = cp._run
+
+        def redirect(cmd, cwd, *args, **kwargs):
+            if cwd != str(wt) or "status" not in cmd:
+                return run(cmd, cwd, *args, **kwargs)
+            entry.write_text(f"gitdir: {clone / '.git'}\n")
+            try:
+                return run(cmd, cwd, *args, **kwargs)
+            finally:
+                entry.write_bytes(registration)
+
+        with mock.patch.object(cp, "_run", redirect):
+            scan(1)
+
+    def test_targeted_merge_preserves_staged_index(self):
+        cp = _tool_module()
+        wt, branch, _, scan = self._targeted_merge_scan()
+        _git(self.repo, "checkout", "--ignore-other-worktrees", "-q", branch)
+        entry = wt / ".git"
+        registration = entry.read_bytes()
+        admin = Path(entry.read_text().removeprefix("gitdir: ").strip())
+        clean = self.repo / ".git"
+        seed = wt / "seed.txt"
+        original = seed.read_bytes()
+        seed.write_text("staged work")
+        _git(wt, "add", "seed.txt")
+        seed.write_bytes(original)
+
+        def check_staged():
+            status = subprocess.check_output(["git", "status", "--porcelain"], cwd=wt, text=True)
+            self.assertEqual(status.strip(), "MM seed.txt")
+
+        check_staged()
+        with self.subTest(case="inherited index"):
+            scan(1, env={"GIT_INDEX_FILE": str(clean / "index")})
+            check_staged()
+
+        run = cp._run
+        swaps = []
+
+        def swap(cmd, cwd, *args, **kwargs):
+            if cwd != str(wt) or "status" not in cmd:
+                return run(cmd, cwd, *args, **kwargs)
+            saved = admin.rename(admin.with_name("saved"))
+            try:
+                admin.symlink_to(clean, target_is_directory=True)
+                result = run(cmd, cwd, *args, **kwargs)
+                swaps.append(result[1].strip())
+                return result
+            finally:
+                admin.unlink(missing_ok=True)
+                saved.rename(admin)
+
+        platforms = ["linux"] if sys.platform.startswith("linux") else []
+        if hasattr(os, "fchdir"):
+            platforms.extend(["darwin", "freebsd"])
+        for platform in platforms:
+            with (
+                self.subTest(case="temporary admin redirect", platform=platform),
+                mock.patch.object(sys, "platform", platform),
+                mock.patch.object(cp, "_run", swap),
+            ):
+                swaps.clear()
+                scan(1)
+                self.assertEqual(set(swaps), {"MM seed.txt"})
+                check_staged()
+
+        with self.subTest(case="duplicate registration"):
+            duplicate = admin.with_name("duplicate")
+            shutil.copytree(admin, duplicate)
+            shutil.copyfile(clean / "index", duplicate / "index")
+            entry.write_text(f"gitdir: {duplicate}\n")
+            try:
+                scan(1)
+            finally:
+                entry.write_bytes(registration)
+            check_staged()
+
+    def test_targeted_merge_rechecks_registration_after_reads(self):
+        cp = _tool_module()
+        wt, _, _, scan = self._targeted_merge_scan()
+        entry = wt / ".git"
+        registration = entry.read_bytes()
+        admin = Path(entry.read_text().removeprefix("gitdir: ").strip())
+        replacement = admin.with_name("replacement")
+        run = cp._run
+
+        def change_registration(cmd, cwd, *args, **kwargs):
+            result = run(cmd, cwd, *args, **kwargs)
+            if cwd == str(wt) and trigger in cmd and entry.read_bytes() == registration:
+                if trigger == "status":
+                    entry.unlink()
+                else:
+                    # Still valid for this worktree, but a different admin directory.
+                    admin.rename(replacement)
+                    entry.write_text(f"gitdir: {replacement}\n")
+            return result
+
+        with mock.patch.object(cp, "_run", change_registration):
+            for trigger in ("status", "--verify"):
+                with self.subTest(after=trigger):
+                    try:
+                        scan(1)
+                    finally:
+                        if replacement.exists():
+                            replacement.rename(admin)
+                        entry.write_bytes(registration)
+
+    def test_targeted_merge_blocks_relocated_git_file(self):
+        wt, _, _, scan = self._targeted_merge_scan()
+        scan(0)
+        entry = wt / ".git"
+        outside = self.tmp / "outside"
+        outside.mkdir()
+        moved = entry.rename(outside / ".git")
+        entry.symlink_to(moved)
+        scan(1)
+
+    def test_targeted_merge_rechecks_admin_identity_after_inspection(self):
+        cp = _tool_module()
+        wt, _, _, scan = self._targeted_merge_scan()
+        inspect = cp.StaleHolder._inspect_tree
+
+        def replace_admin(stale, path, real, directory, *args, **kwargs):
+            result = inspect(stale, path, real, directory, *args, **kwargs)
+            if path == str(wt) and result is None:
+                saved = Path(directory).rename(self.tmp / "saved")
+                shutil.copytree(saved, directory)
+                tracked = wt / "seed.txt"
+                original = tracked.read_bytes()
+                tracked.write_text("staged work")
+                _git(wt, "add", "seed.txt")
+                tracked.write_bytes(original)
+            return result
+
+        scan(0)
+        with mock.patch.object(cp.StaleHolder, "_inspect_tree", replace_admin):
+            scan(1)
+        scan(1)
+
+    def test_targeted_merge_rechecks_cached_clean_owner(self):
+        cp = _tool_module()
+        wt, _, _, scan = self._targeted_merge_scan()
+        owner = cp.StaleHolder._owner
+
+        def seed_cache(stale, path, *, expected=None):
+            if path == str(wt) and expected is not None:
+                stale._owners[path] = (False, "previously clean", False)
+                (wt / "seed.txt").write_text("new work")
+            return owner(stale, path, expected=expected)
+
+        with mock.patch.object(cp.StaleHolder, "_owner", seed_cache):
+            scan(1)
+
+    def test_targeted_merge_blocks_unverified_identity(self):
+        cp = _tool_module()
+        wt, _, _, scan = self._targeted_merge_scan()
+        run = cp._run
+
+        def unverified(cmd, cwd, *args, **kwargs):
+            rc, out, err, timeout = run(cmd, cwd, *args, **kwargs)
+            if cwd == str(wt) and "--show-toplevel" in cmd:
+                if fault == "root":
+                    out = out.replace(str(wt), str(self.repo), 1)
+                elif fault == "extra":
+                    out += "extra\n"
+                elif fault == "exit":
+                    rc = 1
+            if cwd == str(wt) and cmd[-3:] == ["symbolic-ref", "-q", "HEAD"] and fault == "ref":
+                rc = 1
+            return rc, out, err, timeout
+
+        with mock.patch.object(cp, "_run", unverified):
+            for fault in ("root", "extra", "exit", "ref"):
+                with self.subTest(fault=fault):
+                    scan(1)
+
+    def _checkout_owner(self, wt, common, admin, *, rc=0, output=None):
+        """Keep Git's clean response fixed while the on-disk registration changes."""
+        cp = _tool_module()
+        stale = cp.StaleHolder("git", str(self.repo), ISSUE, 10, [])
+
+        def clean_checkout(cmd, *args, **kwargs):
+            if "--show-toplevel" in cmd:
+                return 0, f"{wt}\n{common}\n{admin}\n", "", False
+            if "--git-common-dir" in cmd:
+                return rc, f"{common}\n" if output is None else output, "", False
+            self.assertTrue({"status", "ls-files"}.intersection(cmd), cmd)
+            return 0, "", "", False
+
+        with (
+            mock.patch.object(cp.StaleHolder, "_process_cwds", return_value=([], "")),
+            mock.patch.object(cp, "_run", clean_checkout),
+        ):
+            live, _, unreadable = stale._owner(str(wt))
+            return live, unreadable
+
+    def test_checkout_requires_readable_common_directory(self):
+        common = self.repo / ".git"
+        self.assertEqual(self._checkout_owner(self.repo, common, common), (False, False))
+        self.assertEqual(self._checkout_owner(self.repo, common, common, rc=1), (True, True))
+        # realpath("") defaults to the current directory, which may itself match.
+        with chdir(common):
+            self.assertEqual(
+                self._checkout_owner(self.repo, common, common, output=""), (True, True)
+            )
+            self.assertEqual(
+                self._checkout_owner(self.repo, "", common, output=str(common)), (True, True)
+            )
+        other = self.repo / "foreign"
+        self.assertEqual(
+            self._checkout_owner(self.repo, other, common, output=str(common)), (True, True)
+        )
+        with mock.patch.object(os.path, "exists", return_value=False):
+            self.assertEqual(self._checkout_owner(self.repo, common, common), (True, True))
+
+    def test_checkout_requires_its_own_main_directory(self):
+        wt = self.repo / "other"
+        wt.mkdir()
+        entry = wt / ".git"
+        common = self.repo / ".git"
+        entry.touch()
+        self.assertEqual(self._checkout_owner(wt, entry, entry), (True, True))
+        entry.unlink()
+        entry.mkdir()
+        self.assertEqual(self._checkout_owner(wt, common, common), (True, True))
+        entry.rmdir()
+        entry.symlink_to(common, target_is_directory=True)
+        self.assertEqual(self._checkout_owner(wt, common, common), (True, True))
+
+        # The entry may change between resolving its target and checking its type.
+        with mock.patch.object(os.path, "islink", return_value=False):
+            self.assertEqual(self._checkout_owner(wt, common, common), (True, True))
+        entry.unlink()
+        local = wt / "admin"
+        local.mkdir()
+        entry.symlink_to(local, target_is_directory=True)
+        self.assertEqual(self._checkout_owner(wt, local, local), (True, True))
+
+    def test_checkout_requires_matching_linked_registration(self):
+        wt = self.repo / "linked"
+        wt.mkdir()
+        entry = wt / ".git"
+        common = self.repo / ".git"
+        admin = common / "worktrees" / "linked"
+        admin.mkdir(parents=True)
+        backref = admin / "gitdir"
+        entry.write_text(f"gitdir: {admin}\n")
+        self.assertEqual(self._checkout_owner(wt, common, admin), (True, True))
+        backref.write_bytes(b"bad\x00gitdir")
+        cp = _tool_module()
+        stale = cp.StaleHolder("git", str(self.repo), ISSUE, 10, [])
+        with (
+            mock.patch.object(
+                cp,
+                "_run",
+                side_effect=[
+                    (0, f"{common}\n", "", False),
+                    (0, f"{wt}\n{common}\n{admin}\n", "", False),
+                ],
+            ),
+            ExitStack() as stack,
+        ):
+            self.assertIsNone(stale._registered_checkout(str(wt), str(wt), stack))
+        backref.write_text(os.path.relpath(entry, admin) + "\n")
+        self.assertEqual(self._checkout_owner(wt, common, admin), (False, False))
+        backref.write_text(f"{wt}/other\n")
+        self.assertEqual(self._checkout_owner(wt, common, admin), (True, True))
+        entry.rename(self.repo / "redirect")
+        entry.symlink_to(self.repo / "redirect")
+        backref.write_text(f"{entry}\n")
+        self.assertEqual(self._checkout_owner(wt, common, admin), (True, True))
+        entry.unlink()
+        entry.mkdir()
+        self.assertEqual(self._checkout_owner(wt, common, admin), (True, True))
+        entry.rmdir()
+        entry.touch()
+        moved = common / "moved"
+        admin.rename(moved)
+        self.assertEqual(self._checkout_owner(wt, common, moved), (True, True))
+
+    def test_checkout_rejects_ambiguous_or_redirected_metadata(self):
+        wt, _, _, _ = self._targeted_merge_scan()
+        common = self.repo / ".git"
+        admin = Path((wt / ".git").read_text().removeprefix("gitdir: ").strip())
+        sibling = admin.with_name("sibling")
+        sibling.symlink_to(admin, target_is_directory=True)
+        self.assertEqual(self._checkout_owner(wt, common, admin), (True, True))
+        sibling.unlink()
+        sibling.mkdir()
+        for content in (None, b"", b"bad\x00path", b"missing/bad\n", b"missing/.git/\n"):
+            with self.subTest(backref=content):
+                if content is not None:
+                    (sibling / "gitdir").write_bytes(content)
+                self.assertEqual(self._checkout_owner(wt, common, admin), (True, True))
+        (sibling / "gitdir").unlink()
+        sibling.rmdir()
+
+        for name in ("index", "gitdir"):
+            with self.subTest(symlink=name):
+                original = admin / name
+                saved = original.rename(admin / f"{name}.saved")
+                original.symlink_to(saved)
+                try:
+                    self.assertEqual(self._checkout_owner(wt, common, admin), (True, True))
+                finally:
+                    original.unlink()
+                    saved.rename(original)
+        self.assertEqual(self._checkout_owner(wt, common, admin), (False, False))
+
+    def test_targeted_merge_blocks_different_branch_snapshot(self):
+        cp = _tool_module()
+        wt, _, _, scan = self._targeted_merge_scan()
+        # Only the branch walk sees the merged tip. The worktree list and live HEAD agree.
+        refs = cp._git_refs("git", str(self.repo), "refs/heads", 10.0)
+        _git(wt, "commit", "--allow-empty", "-qm", "new tip")
+        with mock.patch.object(cp, "_git_refs", side_effect=[refs, []]):
+            scan(1)
+
+    def test_targeted_merge_blocks_commit_during_compare(self):
+        def commit(wt):
+            (wt / "seed.txt").write_text("new work")
+            _git(wt, "commit", "-qam", "new work")
+
+        *_, scan = self._targeted_merge_scan(commit)
+        scan(1)
+
+    def test_targeted_merge_blocks_branch_switch_at_same_commit_during_compare(self):
+        *_, scan = self._targeted_merge_scan(lambda wt: _git(wt, "checkout", "-qb", "other"))
+        scan(1)
+
+    def test_targeted_merge_blocks_edits_during_compare(self):
+        *_, scan = self._targeted_merge_scan(lambda wt: (wt / "seed.txt").write_text("modified"))
+        scan(1)
+
+    def test_targeted_merge_blocks_without_stable_directory_binding(self):
+        cp = _tool_module()
+        wt, _, _, scan = self._targeted_merge_scan()
+        with (
+            mock.patch.object(sys, "platform", "darwin"),
+            mock.patch.object(os, "fchdir", create=True),
+            mock.patch.object(cp, "_run", wraps=cp._run) as run,
+        ):
+            del os.fchdir
+            scan(1)
+        for call in run.call_args_list:
+            if call.args[1] == str(wt):
+                self.assertTrue(
+                    {"status", "ls-files", "symbolic-ref", "rev-parse"}.isdisjoint(call.args[0])
+                )
+
+    def test_targeted_merge_only_clears_the_same_idle_checkout(self):
+        cp = _tool_module()
+        wt, branch, tip, scan = self._targeted_merge_scan()
+        label = f"{wt} [refs/heads/{branch}]"
+        admin = Path((wt / ".git").read_text().removeprefix("gitdir: ").strip()).resolve()
+        run = cp._run
+        observed = set()
+
+        def check_binding(cmd, cwd, *args, **kwargs):
+            if cwd == str(wt) and ("status" in cmd or "ls-files" in cmd or "HEAD" in cmd):
+                observed.update(
+                    {"status", "ls-files", "symbolic-ref", "rev-parse"}.intersection(cmd)
+                )
+                self.assertIn(f"--work-tree={wt}", cmd)
+                if "status" in cmd:
+                    self.assertIn("--untracked-files=normal", cmd)
+                bound = next(arg.split("=", 1)[1] for arg in cmd if arg.startswith("--git-dir="))
+                if platform.startswith("linux"):
+                    self.assertTrue(admin.samefile(bound))
+                else:
+                    self.assertEqual(bound, ".")
+                    self.assertTrue(os.path.samestat(admin.stat(), os.fstat(kwargs["cwd_fd"])))
+            return run(cmd, cwd, *args, **kwargs)
+
+        for platform in dict.fromkeys([sys.platform, "darwin"]):
+            with (
+                self.subTest(platform=platform),
+                mock.patch.object(sys, "platform", platform),
+                mock.patch.object(cp, "_run", check_binding),
+            ):
+                observed.clear()
+                hits = scan(0)
+                self.assertEqual(observed, {"status", "ls-files", "symbolic-ref", "rev-parse"})
+                for hit in (
+                    hits[cp.SURFACE_LOCAL_BRANCHES][f"refs/heads/{branch}"],
+                    hits[cp.SURFACE_WORKTREES][label],
+                ):
+                    self.assertEqual(hit.strength, "weak")
+                    self.assertIn("contained in the MERGED PR #4242", hit.detail)
+
+        self.assertEqual(scan(1, [str(wt)])[cp.SURFACE_WORKTREES][label].strength, "strong")
+        with mock.patch.object(cp.StaleHolder, "_census_complete", return_value="unknown cwd"):
+            scan(1)
+
+        remote = f"refs/remotes/origin/{branch}"
+        _git(self.repo, "update-ref", remote, tip)
+        self.assertEqual(scan(1)[cp.SURFACE_REMOTE_BRANCHES][remote].strength, "strong")
+        _git(self.repo, "update-ref", "-d", remote)
+
+        other = f"fix/{ISSUE}-other"
+        _git(self.repo, "branch", other, tip)
+        _git(wt, "checkout", "-q", other)
+        other_label = f"{wt} [refs/heads/{other}]"
+        self.assertEqual(scan(1)[cp.SURFACE_WORKTREES][other_label].strength, "strong")
+        _git(wt, "checkout", "-q", branch)
+        _git(self.repo, "branch", "-D", other)
+
+        _git(wt, "config", "status.showUntrackedFiles", "no")
+        (wt / "new.txt").write_text("untracked")
+        scan(1)
+        (wt / "new.txt").unlink()
+        (wt / "seed.txt").write_text("modified")
+        scan(1)
+        _git(wt, "add", "seed.txt")
+        scan(1)
+        _git(wt, "restore", "--staged", "--worktree", "seed.txt")
+        (wt / ".git").rename(wt / "unreadable-gitdir")
+        scan(1)
+
     def test_diverged_squash_merged_leftover_is_advisory_and_names_the_pr(self):
         # THE EXACT SHAPE #10174 REPRODUCED, asserted end to end: a `diverged`
         # local ref whose merged PR has the SAME head SHA must not block, must
@@ -10329,14 +11259,14 @@ class CollisionPreflightTest(unittest.TestCase):
 
         The worktree record exists and its directory exists, so the `isdir` guard does not
         apply — and `git status` then fails, which must NOT be read as an empty tree. The
-        fixture breaks the checkout's `.git` pointer, which is a real git failure (rc 128),
-        not a stubbed one.
+        fixture corrupts the index so registration succeeds but Git cannot read status.
         """
         self.gh_fixtures(closed_prs=[])
         branch = f"fix/{ISSUE}-empty-broken-git"
         ref = self.empty_branch(branch)
         wt = self.checked_out_worktree(branch, f"empty-broken-{ISSUE}")
-        (wt / ".git").write_text("gitdir: /nonexistent/gitdir-for-this-test\n")
+        admin = Path((wt / ".git").read_text().removeprefix("gitdir: ").strip())
+        (admin / "index").write_bytes(b"broken")
         rc, out = self.run_tool()
         self.assertNotEqual(rc, 0, out)
         self.assertIn("VERDICT: COLLISION", out)

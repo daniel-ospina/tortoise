@@ -72,7 +72,10 @@ TIER_MAP = {"T0": (10, 1), "T1": (5, 1), "T2": (3, 1), "T3": (2, 1), "T4": (1.1,
 # the measured deltas are 2-7x larger (see module docstring).
 STRONG_DELTA_MIN = 0.03  # strong (0.50) vs unmitigated (measured ~0.064)
 SPREAD_MIN = 0.04  # conf(0.10) - conf(0.50) monotone span (~0.053)
-NAND_WEAKEN_MIN = 0.05  # unmitigated-NAND drop vs 0.50-mitigated (~0.157)
+# Under ONTOLOGY v3.47 (unified base weight 4.0, P14 smooth modulation; #16545),
+# a T0 NAND on a Beta(4,1) target settles ~0.6716 unmitigated and ~0.7156 at
+# strength 0.50 (Δ ≈ 0.0440), still strictly below the 0.80 prior (< 0.72).
+NAND_WEAKEN_MIN = 0.03  # unmitigated-NAND drop vs 0.50-mitigated (~0.044)
 
 
 def fresh_sdk(graph_name=None):

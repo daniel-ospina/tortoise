@@ -670,7 +670,9 @@ def _seed_sdk_graph(sdk: TortoiseSDK) -> tuple[str, str]:
     )
     old_pt = sdk._create_point("statement", "Old superseded claim")
     new_pt = sdk._create_point("statement", "Replacement claim")
-    sdk.supersede_knowledge(old_pt["id"], new_pt["id"])
+    # #16672: lock in supersession directly so --live-only tests terminal exclusion
+    # rather than an unlocked probabilistic challenge carrying supersessionTargetId.
+    sdk._supersede_point(old_pt["id"], new_pt["id"], _bypass_probabilistic_gate=True)
     sdk._capture_session(
         [{"role": "user", "content": "Episodic session turn"}],
         session_id="sess-cli-1",

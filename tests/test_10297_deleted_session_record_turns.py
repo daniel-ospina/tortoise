@@ -193,6 +193,15 @@ def _arm_record(monkeypatch, record_conn) -> None:
     Only the two sockets are stubbed — the record's connect door and the record
     WRITE seam (the fold's SQL is asserted directly in test 1 instead).
     """
+    # The outage under test starts at turn enumeration, after checkpoint
+    # erasure. Model the separate lease transactions on the stub record.
+    def checkpoint_sql(store, sql, args):
+        if "RETURNING progress" in sql:
+            return ({},)
+        assert "RETURNING 1" in sql
+        return (1,)
+
+    monkeypatch.setattr("tortoise.extraction_checkpoint.Store.execute", checkpoint_sql)
     monkeypatch.setenv("TORTOISE_RECORD_DSN", "postgresql://unused/record")
     monkeypatch.setenv("TORTOISE_RECORD_SINGLE_TENANT", "1")
     monkeypatch.setenv("TORTOISE_RECORD_ORG_ID", ORG_ID)

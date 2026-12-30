@@ -47,6 +47,7 @@ from typing import Any, ClassVar
 
 from . import bulk_ops, derived_embedding
 from . import ep_visibility as _ep
+from . import extraction_checkpoint as _checkpoint
 from .domain_loader import known_kinds, register_kind
 # #9572: the "nothing was named" predicate for the identity doors, ONE home
 # shared with the hosted REST/commit doors and the eval lane (stdlib-only leaf,
@@ -154,7 +155,7 @@ from .live import (
 )
 from .live import fill_event_fold_defaults, keys_rendering_as, lifecycle_props_by_rendering, reading_event_lock_for  # #9649 review 13: shape-independent presence
 from .live import normalized_rendered_view, refuse_ambiguous_rendered_keys  # #16297 review 3: duplicate-rendered-key refusal
-from .live import TERMINAL_EXCLUDED_STATUSES  # EP terminal vocabulary (shared)
+from .live import ARCHIVED_STATUS, TERMINAL_EXCLUDED_STATUSES  # EP terminal vocabulary (shared)
 from .live import ending_axes  # #13450: the ONE currency rule — both axes, named
 from .live import _live_only  # #6597 dream coverage closure mirrors EP liveness
 from .live import decay_clause, _terminal_excluded  # #2490 vacuity decay + terminal predicate
@@ -5634,6 +5635,40 @@ def _write_session_and_turns(
                     "Cannot determine prior record turns while write governance hook is active"
                 )
             existing_turn_ids |= set(_prior_record_turns.keys())
+    # A completed delivery is also a receipt for its full stored window.
+    # Check the live slots as well: a shorter, reordered or store-only
+    # intervening delivery must still run the ordinary writer and sweep.
+    work = _checkpoint.current()
+    if work and work.pending is not None and not turn_offset:
+        if work.obsolete:
+            # A receipt for an older delivery is not permission to roll back
+            # the live session or to relink a stale turn to its new occupant.
+            # The replay returns carry the full writer shape: #17698's
+            # cache-fold and deferral arms read `session_merged` and
+            # `session_recorded` on every return from this writer.
+            return {"turn_count": 0, "turn_ids": [], "new_turn_ids": [],
+                    "prior_turns_held": None, "turn_texts": [],
+                    "redaction_counts": [], "redacted_total": 0,
+                    "session_record": session_record, "session_recorded": False,
+                    "session_merged": False, "merge_params": merge_params,
+                    "cache_fold": None}
+        work.delivery = _checkpoint.delivery_key(session_record, turns)
+        if (work.identical and work.data.get("delivery") == work.delivery
+                and not _write_hook_active and not prior_read_failed
+                and prior_turn_max_index == turn_count - 1
+                and existing_turn_ids == set(turn_ids)):
+            turn_texts, counts = _capture_turn_texts_with_redactions(turns)
+            saved = proj.g.ro_query(
+                "MATCH (s:Session {id:$sid})-[:CONTAINS]->(t:Point {pointKind:'event'}) "
+                "RETURN t.id, t.content", params={"sid": session_id}).result_set
+            if len(saved) == turn_count and dict(saved) == dict(zip(turn_ids, turn_texts, strict=True)):
+                return {"turn_count": turn_count, "turn_ids": turn_ids,
+                        "new_turn_ids": [], "prior_turns_held": None,
+                        "turn_texts": turn_texts,
+                        "redaction_counts": counts, "redacted_total": sum(counts.values()),
+                        "session_record": session_record, "session_recorded": False,
+                        "session_merged": False, "merge_params": merge_params,
+                        "cache_fold": None}
     # The same confirmed carrier must restore a retryable Session even if
     # the worker stops before the next append. NULL means legacy success.
     if deferred_lane is not None:
@@ -6783,8 +6818,10 @@ def _deleted_point_payload(id: str) -> dict:
 #      names, not as a licence.
 #
 # KNOWN DEVIATIONS in this tree (recorded, not concealed):
-# `TortoiseSDK._create_entity`'s Object/Subject/Event registration blocks are
-# apply-first although their payload (`event`) is fully built BEFORE the fold,
+# Strict durable writes journal before applying (#16575). Over-cap record-only
+# writes skip the cache entirely (#16385).
+# On the default cached path, `TortoiseSDK._create_entity`'s Object/Subject/Event
+# registration blocks are apply-first although their payload (`event`) is fully built BEFORE the fold,
 # so they qualify for neither exception; they also fold regardless of a FAILED
 # append (`_emit_event` is best-effort). They are left as-is in this increment
 # because reordering them rides the #2194/#2295/#2309 first-registration
@@ -8494,12 +8531,19 @@ def _refuse_ending_dropped_by_a_re_mention(proj, id_val: str, props: dict, *,
     — over-detecting is the safe direction here, because the CONTENT rendering
     is the one the durable journal keeps).
     """
+    _check_goal_remention(
+        props, surface, lambda: _stored_goal_ending_view(proj, id_val, label=label)
+    )
+
+
+def _check_goal_remention(props: dict, surface: str, landing_view) -> None:
+    """Only an incoming ending needs the status retained by the creation-only fold."""
     # ⛔ Read it the way the write FILES it, not the way the caller spelled it.
     goal_state = lifecycle_props_by_rendering(props, ("goalState",)).get(
         "goalState")
     if not _is_lifecycle_word(goal_state, GOAL_ENDING_STATES):
         return
-    view = _stored_goal_ending_view(proj, id_val, label=label) or {}
+    view = landing_view() or {}
     if not view:
         # A fresh id writes both fields.
         return
@@ -13330,10 +13374,10 @@ def _wire_about_value(proj, source_id: str, value, rel: str) -> bool:
     # `aboutSubject="acme"` landing on the Event whose eventId is "acme" and
     # dropping the intended Subject).
     target_label = STRUCTURAL_REL_LABELS.get(rel)
-    if proj.create_about_edge(source_id, value, rel, target_label=target_label):
-        return True
     if not isinstance(value, str):
         return False
+    if proj.create_about_edge(source_id, value, rel, target_label=target_label):
+        return True
     if _is_entity_id(value):
         _logger.warning(
             "create_entity: %s %r is handle-shaped but does not resolve to a "
@@ -16050,6 +16094,11 @@ def _write_outcome_scope(
             _active_write_outcome_sinks.reset(token)
 
 
+def _record_sink_confirmed(sink: list | None) -> bool:
+    """A requested synchronous record fold needs positive confirmation."""
+    return sink is None or (bool(sink) and getattr(sink[-1], "applied", False) is True)
+
+
 def _raise_cache_fold_quota_exceeded(denial) -> None:
     """Fail closed with ``QuotaExceededError`` reconstructed from *denial* (#13829/#16385).
 
@@ -18500,6 +18549,159 @@ class _RecordDedupOutcome:
 #: #17492 AD-3 derivation-neighborhood walk bounds (per cited-URL set).
 _SOURCE_DERIVATION_MAX_HOPS = 3
 _SOURCE_DERIVATION_MAX_NODES = 2000
+
+
+_EVENT_ABOUT_KEYS = ("aboutSubject", "aboutObject", "aboutPoint", "aboutDocument")
+
+
+def _bind_bundle_entity(item: dict, refs: dict) -> tuple:
+    item = dict(_raw_items(item))
+    ref = item.pop("ref", None)
+    layer = _type_text(item.pop("type", None))
+    name = item.pop("name", None)
+    for key in ("authoredBy", "ownedBy", "managedBy", *_EVENT_ABOUT_KEYS):
+        if isinstance(item.get(key), str) and item[key] in refs:
+            item[key] = refs[item[key]]
+    # A broken advisory kind renderer cannot decide the landing layer.
+    # Use the same fallback for validation and for the subsequent write.
+    if layer in ("subject", "object"):
+        key = f"{layer}Kind"
+        value = item.get(key)
+        if value is not None and type(value) is not str:
+            try:
+                item[key] = named_kind(value)
+            except (ValueError, TypeError):
+                raise
+            except Exception:
+                item.pop(key)
+    return ref, layer, name, item
+
+
+_BIND_ONLY = object()
+
+
+class _EntityPreflight:
+    """Overlay earlier declarations on read-only holder lookups, using replay identities."""
+
+    def __init__(self, sdk=None) -> None:
+        # One lazy read shared by routing, guard redirects and payload checks.
+        self.installed = functools.cache(lambda: _installed_namespaces_for_gate(sdk))
+        self.index = 0
+        self.pending: dict[int, dict] = {}
+        self.prepared: dict[int, _PreparedEntity] = {}
+        self.adopted_rows: dict[tuple[str, str], int] = {}
+        self.creation_status: dict[tuple[str, str], Any] = {}
+        self.errors: dict[int, str] = {}
+        self.landings: dict[int, tuple[str, str]] = {}
+        self.holders: dict[int, dict[tuple[str, str], tuple[str, str]]] = {}
+        self.updates: set[int] = set()
+
+    def check_kinds(self, payload, refusal):
+        from .pack_state import payload_names_pack
+
+        for prop, kind in payload_names_pack(payload):
+            error = refusal(prop, kind, self.installed())
+            if error is not None:
+                raise error
+
+    def goal_view(self, sdk, label: str) -> dict:
+        token = self.landings[self.index]
+        if token[0] == "id":
+            return _stored_goal_ending_view(sdk._get_proj(), token[1], label=label)
+        if token in self.adopted_rows:
+            # Adoption stamps the id only in Phase 2. Read the exact row replay matched.
+            rows = (
+                sdk._get_proj()
+                .g.ro_query(
+                    f"MATCH (n:{label}) WHERE ID(n) = $row AND n.id IS NULL "
+                    "RETURN n.status, n.outdated, n.isClosed",
+                    params={"row": self.adopted_rows[token]},
+                )
+                .result_set
+            )
+            if not rows:
+                # A concurrent adoption invalidates the prediction. Never assume it ended.
+                return {"status": None}
+            status, outdated, closed = rows[0]
+            return {"status": status, "outdated": outdated, "isClosed": closed}
+        return {"status": self.creation_status[token]}
+
+    def check_holder(self, sdk, holder: str, name: str) -> None:
+        from .entity_identity import (
+            AmbiguousEntityName,
+            _live_holders_same_entity,
+            _require_unique_id,
+            resolve_entity_id_same_entity,
+        )
+        from .entity_resolver import follow_resolved_from, refuse_role_self_edge
+
+        g = sdk._get_proj().g
+
+        matches = set()
+        snapshot = self.holders.get(self.index)
+        if snapshot is None:
+            # Standalone checks have no ordered declarations to replay.
+            stored = resolve_entity_id_same_entity(g, "Subject", holder, record_misses=False)
+        else:
+            # Only literal IDs bypass the ordered spelling index. An empty
+            # snapshot can mean an earlier declaration removed the last alias.
+            literal = g.ro_query(
+                "MATCH (s:Subject {id:$id}) RETURN s.id", params={"id": holder}
+            ).result_set
+            stored = _require_unique_id(g, "Subject", holder) if literal else None
+            if not stored:
+                for lookup, landing in snapshot.items():
+                    if lookup[0] == "id":
+                        _require_unique_id(g, "Subject", lookup[1])
+                    matches.add(landing)
+        if stored:
+            matches.add(("id", follow_resolved_from(g, "Subject", stored)))
+        if len(matches) > 1:
+            raise AmbiguousEntityName("Subject", holder, sorted(k for _, k in matches))
+        resolved = next(iter(matches), None)
+        if resolved is None or resolved[0] in ("idless", "empty_id"):
+            raise ValueError(
+                f"holdsRole holder {holder!r} matches no live :Subject — refusing to wire the role to a guess"
+            )
+        if resolved[0] == "id":
+            _require_unique_id(g, "Subject", resolved[1])
+        role = self.landings.get(self.index)
+        if role is None:
+            # The role is created by name, even if that name looks like an id.
+            ids, _ = _live_holders_same_entity(g, "Subject", name)
+            if len(ids) == 1 and ids[0]:
+                role = ("id", follow_resolved_from(g, "Subject", ids[0]))
+        if role and resolved[0] == role[0]:
+            refuse_role_self_edge(resolved[1], role[1])
+
+    def status_lands(self, sdk, layer: str, name: str, props: dict) -> bool | None:
+        if layer != "object" or not lifecycle_props_by_rendering(props, {"status"}):
+            return None
+        if self.index in self.landings:
+            return self.index not in self.updates
+        # A lone declaration needs no ordered replay. Include id-less adoptees.
+        from .entity_identity import _live_holders_same_entity
+
+        holders, _ = _live_holders_same_entity(sdk._get_proj().g, "Object", name)
+        return not holders
+
+
+from dataclasses import dataclass  # noqa: E402
+
+
+@dataclass
+class _PreparedEntity:
+    layer: str
+    props: dict
+    guard: Any
+    layer_note: Any
+    source_spec: dict | None
+    source_gap: dict | None
+    source_envelope_applied: bool
+    payload: dict | None = None
+    role_holder: str | None = None
+    holder_id: str | None = None
+    about: dict | None = None
 
 
 class TortoiseSDK:
@@ -23587,7 +23789,7 @@ class TortoiseSDK:
 
         Used only when Postgres is unarmed AND unprojected journal writes exist
         (#16404). The fold delegates to the ONE deterministic kernel
-        (:func:`tortoise.journal_fold.fold_events`) so this truth snapshot and
+        (:func:`tortoise.journal_fold.fold_events`) so this snapshot and
         the graph projection cannot drift.
 
         Inside :meth:`_truth_snapshot_scope` one fold is shared by every reader
@@ -23808,7 +24010,9 @@ class TortoiseSDK:
 
         seed_keys = {str(s) for s in seed_ids if isinstance(s, str) and s}
         seed_canonical = set()
-        for s in seed_keys:
+        # #16404: sorted, so the overlay's node map is a function of the seeds
+        # alone rather than of PYTHONHASHSEED's set order.
+        for s in sorted(seed_keys):
             _expose(s)
             ck, _lbl, _props = _lookup(s)
             if ck is not None:
@@ -23873,7 +24077,13 @@ class TortoiseSDK:
             ck, lbl, props = _lookup(oid)
             if lbl == "Point" and _is_operator_props(props):
                 op_ids_resolved.add(oid)
-        op_edges: dict[str, list[dict]] = {oid: [] for oid in op_ids_resolved}
+        # #16404: `op_ids_resolved` is a SET, and the insertion order of the
+        # dicts below reaches the EP scenario as the message-sum order — which
+        # made the hydrated ranking move with PYTHONHASHSEED while its
+        # FalkorDB-resident twin stood still. Sort at the boundary so the
+        # overlay is a function of the record alone.
+        op_edges: dict[str, list[dict]] = {
+            oid: [] for oid in sorted(op_ids_resolved)}
         op_edge_seen: set[tuple] = set()
         for r in relations:
             if r.get("rel") not in ("IMPL", "NAND"):
@@ -23895,7 +24105,8 @@ class TortoiseSDK:
                 "tgt": tgt, "idx": idx, "rel": r.get("rel"),
             })
 
-        mit_edges: dict[str, list[str]] = {oid: [] for oid in op_ids_resolved}
+        mit_edges: dict[str, list[str]] = {
+            oid: [] for oid in sorted(op_ids_resolved)}
         for r in relations:
             if r.get("rel") != "mitigated_by":
                 continue
@@ -23910,7 +24121,7 @@ class TortoiseSDK:
             _expose(tgt)
 
         operators: dict[str, dict] = {}
-        for oid in op_ids_resolved:
+        for oid in sorted(op_ids_resolved):
             ck, lbl, props = _lookup(oid)
             if not isinstance(props, dict):
                 continue
@@ -30027,6 +30238,7 @@ class TortoiseSDK:
     # in-process callers after the deletion was approved.
     @_embed_seam.background_capture_embeds
     @counts_capture_ops
+    @_checkpoint.serialized
     def _capture_session(
         self,
         conversation: list[dict[str, str]],
@@ -30291,6 +30503,7 @@ class TortoiseSDK:
         # extracted claims on the retry are REAL new memory (they were never
         # live). #1727's zero-new-node invariant is pinned for SUCCESSES
         # only (test_capture_succeeded_session_still_replays).
+        _checkpoint.open_sdk(self, session_id)
         session_row = proj.g.query(
             "OPTIONAL MATCH (s:Session {id:$sid}) "
             "RETURN count(s) AS n, s.capture_ok AS ok, "
@@ -30383,6 +30596,19 @@ class TortoiseSDK:
         # window (recorded on the Session as ``capture_redactions``); it is
         # surfaced on the receipt below so the control is visible, not merely
         # applied.
+        extraction = _capture_extraction_window(conversation)
+        work = _checkpoint.current()
+        if work and not no_provider:
+            legacy = (lambda turns: _checkpoint.legacy_window(proj, session_id, turns)) if (
+                prior_capture_ok is True and prior_capture_extractor == "v2") else None
+            extraction = work.plan(
+                extraction, session_existed, prior_capture_extractor,
+                legacy=legacy, failed_prior=retry_failed_capture,
+                prior_capture_ok=prior_capture_ok)
+            session_existed = session_existed or work.complete
+            retry_failed_capture = (retry_failed_capture or work.continuation) and not work.complete
+            if not session_existed or retry_failed_capture:
+                work.begin()
         _capture_write = _write_session_and_turns(
             proj, self, session_id, windowed, now=now,
             harness=harness, actor_user_id=_mirror_actor,
@@ -30391,6 +30617,10 @@ class TortoiseSDK:
                 texts, proj.required_embedding_dim),
         )
         _capture_redactions = _capture_write["redacted_total"]
+        if work and not no_provider and work.reframe:
+            self._materialize_session_source(
+                session_id, _session_capture_event_id(session_id), now, conversation)
+            work.record_window()
 
         # ⛔ #8501 — THE SESSION-SOURCE MATERIALIZATION RUNS **BEFORE**
         # EXTRACTION, NOT AFTER IT. `s.contentHash` IS the version anchor a
@@ -30499,7 +30729,6 @@ class TortoiseSDK:
         # contributes no unit to EITHER the m2 transcript lane or the default
         # v2 lane. The STORED turns above keep their clipped text (this is a
         # copy); only the extraction input is blanked.
-        extraction = _capture_extraction_window(conversation)
         # W5 Phase F (#2104): the #1727 replay skip — a re-capture of an
         # existing session_id is a NO-OP replay (extraction_mode "replayed",
         # 0 new non-episodic nodes), byte-parity with hosted_api's replay
@@ -30916,7 +31145,7 @@ class TortoiseSDK:
             # handed the linker DIFFERENT text (raw here, redacted there) — the
             # #1532/#2813 drift class, and a leak of the raw span into an
             # extractor that hosted masks.
-            link_texts = _capture_turn_texts(windowed)
+            link_texts = [] if work and work.obsolete else _capture_turn_texts(windowed)
             link_result = link_session_entities(
                 proj, session_id, link_texts,
                 turn_ids=[_capture_turn_id(session_id, i)
@@ -31029,6 +31258,13 @@ class TortoiseSDK:
             except Exception as exc:  # pragma: no cover - graph hiccup
                 extraction_warnings.append(
                     f"capture_ok state write failed: {type(exc).__name__}")
+            else:
+                if work and _capture_ok_record and self._journal_write_failures == _journal_failures_before:
+                    try:
+                        work.commit()
+                    except Exception as exc:  # pragma: no cover - bookkeeping
+                        extraction_warnings.append(
+                            f"capture checkpoint commit failed: {type(exc).__name__}")
         if not ok and meta.get("mode") == "empty":
             effective_mode = "empty"
         elif not ok:
@@ -31954,6 +32190,9 @@ class TortoiseSDK:
             document_fingerprint = is_truthy(
                 os.environ.get("TORTOISE_DOCUMENT_FINGERPRINT", "")
             )
+        work = _checkpoint.current() if not is_document else None
+        if work and work.pending is not None and work.partial_input:
+            document_fingerprint = False
         if document_fingerprint and not force_reextract and conversation:
             try:
                 from tortoise.dedup_service import (
@@ -32122,13 +32361,17 @@ class TortoiseSDK:
         # #4897: the v2 lane's turn view must not admit a cut turn whose only
         # content is the marker — the transcript lane already skips those.
         conversation = _blank_unextractable_marked_turns(conversation)
-        out = extract_session_v2(
-            model, _redact_turn_contents(conversation)[0],
-            sdk=self,
-            session_id=session_id, master=master,
-            extract_mode=extract_mode,
-            piece_chars=piece_chars,
-            source_url=document_source)
+        def propose():
+            return extract_session_v2(
+                model, _redact_turn_contents(conversation)[0],
+                sdk=self,
+                session_id=session_id, master=master,
+                extract_mode=extract_mode,
+                piece_chars=piece_chars,
+                source_url=document_source)
+
+        out = (work.proposal(_v2_fingerprint_packs_hash(master), propose)
+               if work and work.pending is not None else propose())
         # P1 #1529 (D1/D4): consult out["errors"]/out["warnings"] — the
         # issue's "_extract_session_v2 discards out[errors]" checklist item.
         # The class name is preserved (v2 pipeline errors already carry
@@ -35242,15 +35485,18 @@ class TortoiseSDK:
                 # decisions onto one ordering key (`decision_lifecycle`).
                 _stamp = _now_iso()
                 if _cache_denial is not None or not _ev_resident:
+                    _sel_sink: list | None = (
+                        [] if _cache_denial is not None and self._pg_record_scope() is not None
+                        else None)
                     _sel_committed = self._journal_entity_mutation(
-                        "Event", to_id, "revise",
+                        "Event", to_id, "revise", _record_sink=_sel_sink,
                         state={"endedAt": _stamp, "status": "live"})
                     if _sel_committed is False:
                         from .live_write import raise_write_not_landed
                         raise_write_not_landed(
                             to_id, getattr(_proj_sel, "graph_name", None), [],
                             operation="link_entities(selectedIn)")
-                    if _sel_committed is not True:
+                    if _sel_committed is not True or not _record_sink_confirmed(_sel_sink):
                         if _cache_denial is not None:
                             _raise_cache_fold_quota_exceeded(_cache_denial)
                         from .live_write import raise_write_not_landed
@@ -38781,7 +39027,8 @@ class TortoiseSDK:
                "valid_to": _win_to}
         if _prob_meta is not None:
             stamp_settled_supersession(
-                proj, old_id, new_id, _prob_meta, sdk=self, label=label)
+                proj, old_id, new_id, _prob_meta, sdk=self, label=label,
+                cache_denial=_published_cache_fold_denial())
             out.update({
                 "band": _prob_meta["band"],
                 "band_label": _prob_meta["band_label"],
@@ -38954,7 +39201,7 @@ class TortoiseSDK:
         _target_guard = self._assert_lifecycle_guard(
             new_id, method="supersession", role="target",
             refuse_terminal=not _revive_target)
-        if _revive_target and (_target_guard or {}).get("status") != "superseded":
+        if _revive_target and (_target_guard or {}).get("status") != _SUPERSEDED_STATUS:
             raise ValueError(
                 "supersede_point: revival target must be a superseded point")
         # #2351 (epic #2349 E-derived): the ASSERTED-vs-DERIVED override guard.
@@ -40000,6 +40247,10 @@ class TortoiseSDK:
                                 edge_type=_srel, **_eprops,
                             )
                     _sup_transferred += 1
+            if _prob_point_meta is not None:
+                stamp_settled_supersession(
+                    proj, old_id, new_id, _prob_point_meta, sdk=self,
+                    label="Point", cache_denial=_sup_denial)
             self._mark_cache_skipped_write()
             _logger.warning(
                 "supersede_point: the DERIVED cache DECLINED %s->%s (#16385) — %s. "
@@ -47225,6 +47476,17 @@ class TortoiseSDK:
                     "message": f"ingest: sources[{index}] requires 'sourceKind'",
                 })
         elif section == "entities":
+            if _item_prop_at_depth(item, "id", _door_depth)[0]:
+                violations.append(
+                    {
+                        "section": section,
+                        "index": index,
+                        "message": (
+                            f"ingest: {section}[{index}] 'id' is server-managed and "
+                            "cannot be set via props on bundle entity items"
+                        ),
+                    }
+                )
             etype = _type_text(item.get("type"))
             if not etype:
                 violations.append({
@@ -48716,9 +48978,15 @@ class TortoiseSDK:
                        f"id is {node_id!r}); {remedy}",
         }
 
-    def _check_endpoints(self, bundle: dict, violations: list[dict],
-                         effective_routes: list[str] | None = None, *,
-                         key_replay: _PointKeyReplay) -> None:
+    def _check_endpoints(
+        self,
+        bundle: dict,
+        violations: list[dict],
+        effective_routes: list[str] | None = None,
+        *,
+        key_replay: _PointKeyReplay,
+        entity_replay: _EntityPreflight,
+    ) -> None:
         """Check 3 (endpoint half) — typed endpoints (external + bundle-local,
         cycle-2) and the direct-edge terminal-status guard (cycle-3, refined
         cycle-17/18). A connection endpoint must carry one of the four
@@ -49188,31 +49456,20 @@ class TortoiseSDK:
         # item declared (#9876 review round 14): a `*Kind` re-labels the write
         # (#9964), so `_ENTITY_ITEM_LABELS` alone let a kind-routed item past
         # Phase 1 and the refusal then landed in step 3 with the points already
-        # committed. `_landing_entity_label` is the SAME authority step 3's
-        # `_existing_entity_ids` uses, so the two cannot disagree.
-        _bundle_gate_cache: list = []
+        # committed. Reuse the actual guarded route for every prepared declaration.
         for i, item in enumerate(bundle.get("entities") or []):
             if not isinstance(item, dict):
                 continue
             _etype = _item_type_text(item)
             _name = item.get("name")
-            if _etype not in _ENTITY_LAYER_LABEL \
-                    or not isinstance(_name, str) or not _name:
+            if _etype not in _ENTITY_LAYER_LABEL or not isinstance(_name, str) or not _name:
                 continue
-            try:
-                _item_names_pack = _props_name_pack_kind(
-                    _door_relayed_props(_etype, dict(item)))
-            except Exception:  # noqa: BLE001, RUF100 — probe only, never refuses
-                _item_names_pack = False
-            if _item_names_pack:
-                if not _bundle_gate_cache:
-                    _bundle_gate_cache.append(
-                        _advisory_installed_namespaces(self))
-                _ig = _bundle_gate_cache[0]
-            else:
-                _ig = None
-            _elabel = _landing_entity_label(
-                _etype, dict(item), installed_namespaces=_ig)
+            prepared = entity_replay.prepared.get(i)
+            _elabel = (
+                _ENTITY_LAYER_LABEL.get(prepared.layer)
+                if prepared is not None
+                else _landing_entity_label(_etype, dict(item))
+            )
             if _elabel not in ("Subject", "Object"):
                 continue
             _live_n = _name_holders(_elabel, _name)[4]
@@ -50486,6 +50743,7 @@ class TortoiseSDK:
         _reserved_point_ids: dict[int, str] | None = None,
         _replay_through: int = -1,
         _key_replay: _PointKeyReplay | None = None,
+        _entity_replay: _EntityPreflight | None = None,
     ) -> dict[str, tuple[str, str]]:
         """Map connection endpoint strings to resolved node/mint identities.
 
@@ -50500,7 +50758,9 @@ class TortoiseSDK:
         explicit-ID collision refusal, and reserved real ``ulid()`` mint IDs
         reused via ContextVar during Phase 2.
         """
-        if not names and _replay_through < 0:
+        entity_items = bundle.get("entities") or []
+        replay_entities = len(entity_items) >= 2 or bool(_entity_replay and _entity_replay.pending)
+        if not names and _replay_through < 0 and not replay_entities:
             return {}
 
         from tortoise.dedup_service import (
@@ -50512,6 +50772,8 @@ class TortoiseSDK:
             retrieve_claim_candidates,
         )
         from tortoise.entity_resolver import (
+            _is_stale_canonical_name,
+            _pre_17487_fold,
             _stored_or_name_fold,
             normalize_entity_name,
         )
@@ -51676,25 +51938,19 @@ class TortoiseSDK:
             if isinstance(ref, str) and ref and ref in names:
                 out[ref] = node_resolved[token]
 
-        entity_items = bundle.get("entities") or []
-        last_entity_ref_idx = -1
-        for ent_idx, item in enumerate(entity_items):
-            if not isinstance(item, dict):
-                continue
-            raw_ref = dict(_raw_items(item)).get("ref")
-            if isinstance(raw_ref, str) and raw_ref and raw_ref in names:
-                last_entity_ref_idx = ent_idx
-
-        if last_entity_ref_idx >= 0:
+        # Every declaration can see earlier mints, even beyond the last endpoint.
+        if replay_entities or any(
+            isinstance(item, dict)
+            and isinstance(ref := dict(_raw_items(item)).get("ref"), str)
+            and ref
+            and ref in names
+            for item in entity_items
+        ):
             from tortoise.alias_policy import union_entity_aliases
 
-            _entity_terminal_statuses = frozenset({
-                "superseded",
-                "deprecated",
-                "archived",
-                "retracted",
-                "outdated",
-            })
+            # Fetch closed identities too. The position check follows alias
+            # resolution, so excluding a closed claimant here could mint a duplicate.
+            ended_statuses = sorted(TERMINAL_EXCLUDED_STATUSES)
             _entity_survivor_terminal_statuses = frozenset({
                 "superseded",
                 "deprecated",
@@ -51708,17 +51964,13 @@ class TortoiseSDK:
                 raw_is_closed: Any = None,
                 raw_pipeline_slot: Any = None,
             ) -> bool:
-                if raw_outd is not None and raw_outd is not False:
-                    return True
-                if raw_is_closed is not None and raw_is_closed is not False:
-                    return True
-                if raw_pipeline_slot == "terminal":
-                    return True
-                if not isinstance(raw_st, str):
-                    return False
-                st_norm = raw_st.strip().lower()
-                st_norm = _LIFECYCLE_STATUS_SYNONYMS.get(st_norm, st_norm)
-                return st_norm in _entity_terminal_statuses
+                word = raw_st.strip().lower() if isinstance(raw_st, str) else None
+                return is_terminal_status(
+                    _LIFECYCLE_STATUS_SYNONYMS.get(word, word),
+                    raw_outd is not None and raw_outd is not False,
+                    is_closed=raw_is_closed is not None and raw_is_closed is not False,
+                    stage_slot=raw_pipeline_slot,
+                )
 
             def _is_survivor_terminal(
                 raw_st: Any,
@@ -51731,80 +51983,81 @@ class TortoiseSDK:
                     return True
                 return raw_st in _entity_survivor_terminal_statuses
 
-            def _is_stored_entity_direct_ineligible(
-                raw_st: Any,
-                raw_outd: Any,
-                raw_is_closed: Any,
-                raw_pipeline_slot: Any,
-            ) -> bool:
-                if raw_outd is not None and raw_outd is not False:
-                    return True
-                if raw_is_closed is not None and raw_is_closed is not False:
-                    return True
-                if raw_pipeline_slot == "terminal":
-                    return True
-                return raw_st in _entity_terminal_statuses
+            def _is_stored_entity_direct_ineligible(raw_st: Any, raw_outd: Any) -> bool:
+                # Position can change on MATCH, so only immutable exclusions
+                # can prevent indexing a spelling for the rest of replay.
+                return (
+                    raw_outd is not None and raw_outd is not False
+                ) or _is_terminal_point_word(raw_st)
 
             parsed_entities: list[dict[str, Any]] = []
             spellings_by_label: dict[str, set[str]] = {}
             folded_by_label: dict[str, set[str]] = {}
-            _bundle_gate_cache: list = []
-            for ent_idx, item in enumerate(entity_items[: last_entity_ref_idx + 1]):
+            legacy_by_label: dict[str, set[str]] = {}
+
+            def _include_spelling(label, value):
+                folded = normalize_entity_name(value)
+                legacy = _pre_17487_fold(value) if folded else None
+                if legacy == folded:
+                    legacy = None
+                spellings = spellings_by_label.setdefault(label, set())
+                spellings.add(value)
+                if folded:
+                    spellings.add(folded)
+                    folded_by_label.setdefault(label, set()).add(folded)
+                    if legacy:
+                        legacy_by_label.setdefault(label, set()).add(legacy)
+                return folded, legacy
+
+            bundle_gate = (
+                _entity_replay.installed
+                if _entity_replay is not None
+                else functools.cache(lambda: _advisory_installed_namespaces(self))
+            )
+            for ent_idx, item in enumerate(entity_items):
                 if not isinstance(item, dict):
                     continue
                 props = _materialize_exact_dicts(dict(_raw_items(item)))
                 ref = props.pop("ref", None)
                 etype = _type_text(props.pop("type", None))
                 name = props.pop("name", None)
-                if (
-                    "id" in props
-                    or etype not in ("subject", "object")
-                    or not isinstance(name, str)
-                    or not name
-                ):
+                if etype not in ("subject", "object") or not isinstance(name, str) or not name:
                     continue
-                relayed = {}
-                try:
-                    relayed = _door_relayed_props(etype, props)
-                    _item_names_pack = _props_name_pack_kind(relayed)
-                except Exception:  # noqa: BLE001, RUF100 — probe only, never refuses
-                    _item_names_pack = False
-                if _item_names_pack:
-                    if not _bundle_gate_cache:
-                        _bundle_gate_cache.append(
-                            _advisory_installed_namespaces(self))
-                    _ig = _bundle_gate_cache[0]
+                if _entity_replay is not None and ent_idx in _entity_replay.pending:
+                    # Either layer may win once earlier aliases have been replayed.
+                    labels = ("Subject", "Object")
+                    relayed = None
+                    holder_props = _coerce_props(dict(_entity_replay.pending[ent_idx]))
                 else:
-                    _ig = None
-                ent_label = _landing_entity_label(
-                    etype, props, installed_namespaces=_ig)
-                if ent_label not in ("Object", "Subject"):
-                    continue
-                folded = normalize_entity_name(name)
-                has_explicit_canon = "canonical_name" in relayed
-                write_cn = relayed["canonical_name"] if has_explicit_canon else folded
-                incoming_aliases = relayed.get("aliases")
-                is_terminal_mint = _is_entity_terminal(
-                    relayed.get("status"),
-                    relayed.get("outdated"),
-                    relayed.get("isClosed"),
-                    relayed.get("pipelineSlot"),
+                    relayed = {}
+                    try:
+                        relayed = _door_relayed_props(etype, props)
+                        _ig = bundle_gate() if _props_name_pack_kind(relayed) else None
+                    except Exception:  # noqa: BLE001, RUF100 — probe only, never refuses
+                        _ig = None
+                    ent_label = _landing_entity_label(etype, props, installed_namespaces=_ig)
+                    if ent_label not in ("Object", "Subject"):
+                        continue
+                    labels = (ent_label,)
+                    holder_props = relayed
+                for key in ("roleHolder", "role_holder"):
+                    value = holder_props.get(key)
+                    if isinstance(value, str) and value:
+                        _include_spelling("Subject", value)
+                for label in labels:
+                    folded, legacy = _include_spelling(label, name)
+                parsed_entities.append(
+                    {
+                        "idx": ent_idx,
+                        "ref": ref,
+                        "layer": etype,
+                        "label": labels[0],
+                        "name": name,
+                        "folded": folded,
+                        "legacy": legacy,
+                        "props": relayed,
+                    }
                 )
-                sp_set = spellings_by_label.setdefault(ent_label, set())
-                sp_set.add(name)
-                if folded:
-                    sp_set.add(folded)
-                    folded_by_label.setdefault(ent_label, set()).add(folded)
-                parsed_entities.append({
-                    "idx": ent_idx,
-                    "ref": ref,
-                    "label": ent_label,
-                    "name": name,
-                    "folded": folded,
-                    "write_cn": write_cn,
-                    "incoming_aliases": incoming_aliases,
-                    "is_terminal_mint": is_terminal_mint,
-                })
 
             ent_by_name: dict[str, dict[str, set[tuple[str, str]]]] = {
                 "Object": {},
@@ -51814,11 +52067,18 @@ class TortoiseSDK:
                 "Object": {},
                 "Subject": {},
             }
+            ent_by_fold_canon: dict[str, dict[tuple[str, str], set[tuple[str, str]]]] = {
+                "Object": {},
+                "Subject": {},
+            }
             ent_alias_owners: dict[str, dict[str, set[tuple[str, str]]]] = {
                 "Object": {},
                 "Subject": {},
             }
             ent_phys_lookup_tok: dict[tuple[str, str], tuple[str, str]] = {}
+            adoption_targets: dict[tuple[str, str], str] = {}
+            positions = {"Subject": {}, "Object": {}}
+            position_rows = {"Subject": {}, "Object": {}}
             ent_canon_value: dict[tuple[str, str], Any] = {}
             ent_aliases: dict[tuple[str, str], Any] = {}
             ent_token_resolved: dict[tuple[str, str], tuple[str, str]] = {}
@@ -51826,6 +52086,32 @@ class TortoiseSDK:
                 str, dict[str, tuple[str | None, Any, Any, Any, Any, Any, Any, Any]]
             ] = {"Object": {}, "Subject": {}}
             ent_direct_ineligible: set[tuple[str, str]] = set()
+
+            ent_stored_name: dict[tuple[str, str], Any] = {}
+            # Filling a name can change the fold even when the stored key stays
+            # the same. Retire only this carrier's previous memberships.
+            canon_buckets: dict[tuple[str, str], list[set[tuple[str, str]]]] = {}
+
+            def _index_canonical(label, tok, stored_name, canonical):
+                for old_bucket in canon_buckets.pop(tok, ()):
+                    old_bucket.discard(tok)
+                if not isinstance(canonical, str) or not canonical:
+                    return
+                # A probe must find the literal key before either fold can qualify it.
+                folds = {
+                    normalize_entity_name(stored_name),
+                    _stored_or_name_fold(stored_name, canonical),
+                }
+                buckets = [
+                    ent_by_fold_canon[label].setdefault((canonical, eff_fold), set())
+                    for eff_fold in folds
+                    if eff_fold
+                ]
+                if not _is_stale_canonical_name(stored_name, canonical):
+                    buckets.append(ent_by_canon[label].setdefault(canonical, set()))
+                for bucket in buckets:
+                    bucket.add(tok)
+                canon_buckets[tok] = buckets
 
             def _follow_hop(ent_lbl: str, start_id: str) -> str:
                 nodes = hop_nodes_by_label[ent_lbl]
@@ -51845,9 +52131,7 @@ class TortoiseSDK:
                 lid = _follow_hop(ent_lbl, phys_id)
                 if lid != phys_id:
                     linfo = hop_nodes_by_label[ent_lbl].get(lid)
-                    if linfo is None or _is_survivor_terminal(
-                        linfo[1], linfo[3], linfo[4]
-                    ):
+                    if linfo is None or linfo[1] in _entity_survivor_terminal_statuses:
                         return None
                 ltok = ("id", lid)
                 ent_token_resolved.setdefault(ltok, ltok)
@@ -51858,33 +52142,34 @@ class TortoiseSDK:
                 if not sp_list:
                     continue
                 fd_list = sorted(folded_by_label.get(ent_label, ()))
+                lg_list = sorted(legacy_by_label.get(ent_label, ()))
                 if ent_label == "Object":
                     raw_ent_rows = proj.g.ro_query(
                         "MATCH (n:Object) "
                         "WHERE (n.name IN $spellings "
                         "       OR n.canonical_name IN $spellings "
+                        "       OR n.canonical_name IN $legacy "
                         "       OR (typeof(n.aliases) = 'List' AND any(a IN n.aliases WHERE a IN $folded))) "
-                        "  AND (n.status IS NULL OR (n.status <> 'archived' AND n.status <> 'deprecated' AND n.status <> 'outdated' AND n.status <> 'retracted' AND n.status <> 'superseded')) "
+                        "  AND (n.status IS NULL OR NOT (n.status IN $ended)) "
                         "  AND coalesce(n.outdated, false) = false "
-                        "  AND coalesce(n.isClosed, false) = false "
-                        "  AND coalesce(n.pipelineSlot, '') <> 'terminal' "
                         "RETURN ID(n), n.id, n.name, n.canonical_name, n.aliases, n.resolved_from, "
-                        "n.aliasSources",
-                        params={"spellings": sp_list, "folded": fd_list},
+                        "n.aliasSources, n.isClosed, n.pipelineSlot",
+                        params={"spellings": sp_list, "folded": fd_list, "legacy": lg_list,
+                                "ended": ended_statuses},
                     ).result_set
                 else:
                     raw_ent_rows = proj.g.ro_query(
                         "MATCH (n:Subject) "
                         "WHERE (n.name IN $spellings "
                         "       OR n.canonical_name IN $spellings "
+                        "       OR n.canonical_name IN $legacy "
                         "       OR (typeof(n.aliases) = 'List' AND any(a IN n.aliases WHERE a IN $folded))) "
-                        "  AND (n.status IS NULL OR (n.status <> 'archived' AND n.status <> 'deprecated' AND n.status <> 'outdated' AND n.status <> 'retracted' AND n.status <> 'superseded')) "
+                        "  AND (n.status IS NULL OR NOT (n.status IN $ended)) "
                         "  AND coalesce(n.outdated, false) = false "
-                        "  AND coalesce(n.isClosed, false) = false "
-                        "  AND coalesce(n.pipelineSlot, '') <> 'terminal' "
                         "RETURN ID(n), n.id, n.name, n.canonical_name, n.aliases, n.resolved_from, "
-                        "n.aliasSources",
-                        params={"spellings": sp_list, "folded": fd_list},
+                        "n.aliasSources, n.isClosed, n.pipelineSlot",
+                        params={"spellings": sp_list, "folded": fd_list, "legacy": lg_list,
+                                "ended": ended_statuses},
                     ).result_set
 
                 if _scope_vis is not None:
@@ -51905,23 +52190,27 @@ class TortoiseSDK:
                              "aliasSources": _r[6] if len(_r) > 6 else None},
                             visible_ids=_scope_vis, entity=True,
                         )
-                        _scope_rows.append((
-                            _r[0], _r[1], _r[2], _r[3], _rf.get("aliases"),
-                            _rf.get("resolved_from"),
-                            _r[6] if len(_r) > 6 else None,
-                        ))
+                        _scope_rows.append(
+                            (
+                                _r[0],
+                                _r[1],
+                                _r[2],
+                                _r[3],
+                                _rf.get("aliases"),
+                                _rf.get("resolved_from"),
+                                *_r[6:],
+                            )
+                        )
                     raw_ent_rows = _scope_rows
 
                 hop_nodes = hop_nodes_by_label[ent_label]
                 fetched_hop_ids: set[str] = set()
-                frontier = sorted({
-                    str(r[5])
-                    for r in raw_ent_rows
-                    if isinstance(r[1], str)
-                    and r[1]
-                    and r[5]
-                    and str(r[5]) != r[1]
-                })
+                # The first ID claimant supplies the pointer even if a different
+                # row matched the spelling. Fetch every claimant before traversal.
+                frontier = sorted(
+                    {r[1] for r in raw_ent_rows if isinstance(r[1], str) and r[1]}
+                    | {str(r[5]) for r in raw_ent_rows if r[1] is None and r[5]}
+                )
                 while frontier:
                     unfetched = sorted({
                         fid for fid in frontier if fid not in fetched_hop_ids
@@ -51973,6 +52262,13 @@ class TortoiseSDK:
                                 visible_ids=_scope_vis, entity=True,
                             )
                             haliases = _hf.get("aliases")
+                        # Traversal reads the first pointer, but a survivor is live
+                        # if any claimant is live. Uniqueness is checked separately.
+                        previous = hop_nodes.get(hid)
+                        if previous is not None:
+                            if not _is_survivor_terminal(previous[1], previous[3], previous[4]):
+                                continue
+                            nxt = previous[0]
                         hop_nodes[hid] = (
                             nxt,
                             hst,
@@ -51986,7 +52282,9 @@ class TortoiseSDK:
                         if nxt and nxt not in fetched_hop_ids:
                             next_frontier.append(nxt)
                     frontier = next_frontier
-                for _nid, _cid, _cname, _ccanon, _caliases, _cref, _csrc in raw_ent_rows:
+                for hid, info in hop_nodes.items():
+                    positions[ent_label][("id", hid)] = (info[3], info[4])
+                for _nid, _cid, _cname, _ccanon, _caliases, _cref, _csrc, *_ in raw_ent_rows:
                     if isinstance(_cid, str) and _cid and _cref and str(_cref) != _cid:
                         hop_nodes.setdefault(
                             _cid,
@@ -51994,12 +52292,23 @@ class TortoiseSDK:
                         )
 
                 by_name = ent_by_name[ent_label]
-                by_canon = ent_by_canon[ent_label]
                 alias_owners = ent_alias_owners[ent_label]
 
-                for internal_nid, cid, cname, ccanon, caliases, cref, _csrc in raw_ent_rows:
-                    if cid is None:
-                        tok = ("idless", f"{ent_label}:{int(internal_nid)}")
+                for (
+                    internal_nid,
+                    cid,
+                    cname,
+                    ccanon,
+                    caliases,
+                    cref,
+                    _csrc,
+                    *position,
+                ) in raw_ent_rows:
+                    if cid is None or cid == "":
+                        kind = "idless" if cid is None else "empty_id"
+                        tok = (kind, f"{ent_label}:{int(internal_nid)}")
+                        if cid is None and cref:
+                            adoption_targets[tok] = str(cref)
                         ent_token_resolved[tok] = tok
                         ent_phys_lookup_tok[tok] = tok
                         ent_canon_value[tok] = ccanon
@@ -52008,42 +52317,37 @@ class TortoiseSDK:
                             if isinstance(caliases, (list, tuple))
                             else caliases
                         )
-                        if isinstance(cname, str) and cname:
-                            by_name.setdefault(cname, set()).add(tok)
-                        if isinstance(ccanon, str) and ccanon:
-                            by_canon.setdefault(
-                                _stored_or_name_fold(cname, ccanon),
-                                set()).add(tok)
-                        if isinstance(caliases, (list, tuple)):
-                            for _a in caliases:
-                                if isinstance(_a, str):
-                                    alias_owners.setdefault(_a, set()).add(tok)
+                        physical = tok
                     elif isinstance(cid, str) and cid:
                         survivor_id = cid
-                        if cref and str(cref) != cid:
-                            cur = _follow_hop(ent_label, cid)
+                        cur = _follow_hop(ent_label, cid)
+                        if cur != cid:
                             info = hop_nodes.get(cur)
                             if info is None:
                                 continue
                             _nxt, hst, _hout, his_closed, hslot, _hn, _hc, _ha = info
-                            if _is_survivor_terminal(hst, his_closed, hslot):
+                            if hst in _entity_survivor_terminal_statuses:
                                 continue
                             survivor_id = cur
                         tok = ("id", survivor_id)
                         ent_token_resolved[tok] = tok
+                        # A closed spelling belongs to a row, not to every
+                        # claimant of its ID. Collapse only after checking it.
+                        physical = ("row", f"{ent_label}:{int(internal_nid)}")
+                        carrier_phys = ("id", cid)
+                        position_rows[ent_label].setdefault(carrier_phys, set()).add(physical)
+                        ent_phys_lookup_tok[physical] = tok
                         if survivor_id != cid:
-                            carrier_phys = ("id", cid)
                             ent_phys_lookup_tok[carrier_phys] = tok
                             ent_aliases[carrier_phys] = (
-                                list(caliases)
-                                if isinstance(caliases, (list, tuple))
-                                else caliases
+                                list(caliases) if isinstance(caliases, (list, tuple)) else caliases
                             )
-                            _n, s_st, s_outd, s_closed, s_slot, _s_name, s_canon, s_aliases = (
+                            _n, s_st, s_outd, _s_closed, _s_slot, _s_name, s_canon, s_aliases = (
                                 hop_nodes[survivor_id]
                             )
-                            if _is_stored_entity_direct_ineligible(s_st, s_outd, s_closed, s_slot):
+                            if _is_stored_entity_direct_ineligible(s_st, s_outd):
                                 ent_direct_ineligible.add(tok)
+                            ent_stored_name[tok] = _s_name
                             ent_canon_value.setdefault(tok, s_canon)
                             if tok not in ent_aliases:
                                 ent_aliases[tok] = (
@@ -52054,16 +52358,6 @@ class TortoiseSDK:
                             _next_ltok = _resolve_pass1_lookup_tok(ent_label, survivor_id)
                             if _next_ltok is not None:
                                 ent_phys_lookup_tok.setdefault(tok, _next_ltok)
-                            if isinstance(cname, str) and cname:
-                                by_name.setdefault(cname, set()).add(tok)
-                            if isinstance(ccanon, str) and ccanon:
-                                by_canon.setdefault(
-                                    _stored_or_name_fold(cname, ccanon),
-                                    set()).add(tok)
-                            if isinstance(caliases, (list, tuple)):
-                                for _a in caliases:
-                                    if isinstance(_a, str):
-                                        alias_owners.setdefault(_a, set()).add(carrier_phys)
                         else:
                             ent_phys_lookup_tok[tok] = tok
                             ent_canon_value[tok] = ccanon
@@ -52072,16 +52366,66 @@ class TortoiseSDK:
                                 if isinstance(caliases, (list, tuple))
                                 else caliases
                             )
-                            if isinstance(cname, str) and cname:
-                                by_name.setdefault(cname, set()).add(tok)
-                            if isinstance(ccanon, str) and ccanon:
-                                by_canon.setdefault(
-                                    _stored_or_name_fold(cname, ccanon),
-                                    set()).add(tok)
-                            if isinstance(caliases, (list, tuple)):
-                                for _a in caliases:
-                                    if isinstance(_a, str):
-                                        alias_owners.setdefault(_a, set()).add(tok)
+                    else:
+                        continue
+                    if isinstance(cname, str) and cname:
+                        by_name.setdefault(cname, set()).add(physical)
+                    if isinstance(caliases, (list, tuple)):
+                        for alias in caliases:
+                            if isinstance(alias, str):
+                                alias_owners.setdefault(alias, set()).add(physical)
+                    if physical[0] == "row":
+                        ent_stored_name[physical] = cname
+                        ent_canon_value[physical] = ccanon
+                    ent_stored_name.setdefault(tok, cname)
+                    if position:
+                        positions[ent_label][physical] = tuple(position)
+                    _index_canonical(ent_label, physical, cname, ccanon)
+
+            def _lookup_holders(
+                label, name, folded, legacy, by_name, by_canon, by_fold_canon, alias_owners
+            ):
+                adopt_matches = set()
+                if folded:
+                    for key in (name, folded, legacy):
+                        if key:
+                            adopt_matches.update(by_fold_canon.get((key, folded), ()))
+                adopt_matches.update(by_name.get(name, ()))
+                adopt_matches.update(by_canon.get(name, ()))
+                if folded:
+                    adopt_matches.update(by_name.get(folded, ()))
+                    adopt_matches.update(by_canon.get(folded, ()))
+                # Aliases participate in ambiguity checks but cannot authorize adoption.
+                # Check both the physical carrier and its first-hop survivor
+                # at this declaration, before the role writer follows it again.
+                physical = adopt_matches.copy()
+                if folded:
+                    physical.update(alias_owners.get(folded, ()))
+                holders = set()
+                for owner in physical:
+                    lookup = ent_phys_lookup_tok.get(owner)
+                    if lookup is None:
+                        continue
+                    if any(
+                        _is_survivor_terminal(None, *positions[label].get(t, (None, None)))
+                        for t in (owner, lookup)
+                    ):
+                        continue
+                    holders.add(lookup)
+                return adopt_matches, holders
+
+            def _snapshot(index):
+                return {
+                    label: {key: tokens.copy() for key, tokens in buckets.items()}
+                    for label, buckets in index.items()
+                }
+
+            # Replay can add a matching alias or canonical key to an existing entity.
+            if violations is not None:
+                initial_by_name = _snapshot(ent_by_name)
+                initial_by_canon = _snapshot(ent_by_canon)
+                initial_by_fold_canon = _snapshot(ent_by_fold_canon)
+                initial_by_alias = _snapshot(ent_alias_owners)
 
             for pe in parsed_entities:
                 ent_idx = pe["idx"]
@@ -52089,33 +52433,102 @@ class TortoiseSDK:
                 ent_label = pe["label"]
                 name = pe["name"]
                 folded = pe["folded"]
-                write_cn = pe["write_cn"]
-                incoming_aliases = pe["incoming_aliases"]
-                is_terminal_mint = pe["is_terminal_mint"]
+                legacy = pe["legacy"]
+                holder = None
+                relayed = pe["props"]
+                if _entity_replay is not None and ent_idx in _entity_replay.pending:
+
+                    def ambiguous_target(label, name=name, folded=folded, legacy=legacy):
+                        _, matches = _lookup_holders(
+                            label,
+                            name,
+                            folded,
+                            legacy,
+                            ent_by_name[label],
+                            ent_by_canon[label],
+                            ent_by_fold_canon[label],
+                            ent_alias_owners[label],
+                        )
+                        return len(matches) > 1
+
+                    try:
+                        prepared = self._bind_create_entity(
+                            _entity_replay,
+                            ambiguous_target,
+                            pe["layer"],
+                            name,
+                            **_entity_replay.pending[ent_idx],
+                        )
+                    except (ValueError, TypeError) as exc:
+                        _entity_replay.errors[ent_idx] = str(exc)
+                        continue
+                    _entity_replay.prepared[ent_idx] = prepared
+                    ent_label = _ENTITY_LAYER_LABEL.get(prepared.layer)
+                    if ent_label not in ("Subject", "Object"):
+                        continue
+                    relayed = prepared.props
+                    holder = prepared.role_holder
+                write_cn = relayed.get("canonical_name", folded)
+                incoming_aliases = relayed.get("aliases")
+                # Both ON CREATE clauses bind ev.get("status") by literal key.
+                creation_status = relayed.get("status")
+                is_terminal_mint = _is_entity_terminal(
+                    creation_status,
+                    relayed.get("outdated"),
+                    relayed.get("isClosed"),
+                    relayed.get("pipelineSlot"),
+                )
                 by_name = ent_by_name[ent_label]
                 by_canon = ent_by_canon[ent_label]
+                by_fold_canon = ent_by_fold_canon[ent_label]
                 alias_owners = ent_alias_owners[ent_label]
+
+                # Use the same ordered identity index as connection endpoints. Snapshot
+                # BEFORE this declaration, so a later Subject cannot satisfy a role.
+                if _entity_replay is not None and isinstance(holder, str) and holder:
+                    _, candidates = _lookup_holders(
+                        "Subject",
+                        holder,
+                        normalize_entity_name(holder),
+                        _pre_17487_fold(holder),
+                        ent_by_name["Subject"],
+                        ent_by_canon["Subject"],
+                        ent_by_fold_canon["Subject"],
+                        ent_alias_owners["Subject"],
+                    )
+                    # The lookup has collapsed carriers once. The role writer follows
+                    # the survivor again, which matters on cyclic merge pointers.
+                    holder_ids = {}
+                    for candidate in candidates:
+                        token = ent_token_resolved.get(candidate, candidate)
+                        holder_ids[token] = (
+                            ("id", _follow_hop("Subject", token[1])) if token[0] == "id" else token
+                        )
+                    _entity_replay.holders[ent_idx] = holder_ids
 
                 def _mint_fresh_entity(
                     _ent_label: str = ent_label,
                     _ent_idx: int = ent_idx,
                     _write_cn: Any = write_cn,
                     _is_terminal_mint: bool = is_terminal_mint,
+                    _status: Any = creation_status,
                     _name: str = name,
                     _incoming_aliases: Any = incoming_aliases,
                     _ref: Any = ref,
                     _by_name: dict[str, set[tuple[str, str]]] = by_name,
-                    _by_canon: dict[str, set[tuple[str, str]]] = by_canon,
                     _alias_owners: dict[str, set[tuple[str, str]]] = alias_owners,
                 ) -> None:
                     mint_tok = ("entity_mint", f"{_ent_label}:{_ent_idx}")
+                    if _entity_replay is not None:
+                        _entity_replay.landings[_ent_idx] = mint_tok
+                        _entity_replay.creation_status[mint_tok] = _status
                     ent_token_resolved[mint_tok] = mint_tok
                     ent_phys_lookup_tok[mint_tok] = mint_tok
+                    ent_stored_name[mint_tok] = _name
                     ent_canon_value[mint_tok] = _write_cn
                     if not _is_terminal_mint:
                         _by_name.setdefault(_name, set()).add(mint_tok)
-                        if isinstance(_write_cn, str) and _write_cn:
-                            _by_canon.setdefault(_write_cn, set()).add(mint_tok)
+                        _index_canonical(_ent_label, mint_tok, _name, _write_cn)
                         if _incoming_aliases:
                             _mint_al = union_entity_aliases(
                                 (),
@@ -52130,47 +52543,63 @@ class TortoiseSDK:
                     if isinstance(_ref, str) and _ref and _ref in names:
                         out[_ref] = mint_tok
 
-                holders: set[tuple[str, str]] = set()
-                holders.update(by_name.get(name, ()))
-                if folded:
-                    holders.update(by_name.get(folded, ()))
-                    holders.update(by_canon.get(name, ()))
-                    holders.update(by_canon.get(folded, ()))
-                    for _owner_phys in alias_owners.get(folded, ()):
-                        _ltok = ent_phys_lookup_tok.get(_owner_phys)
-                        if _ltok is not None:
-                            holders.add(_ltok)
-
+                adopt_matches, holders = _lookup_holders(
+                    ent_label, name, folded, legacy, by_name, by_canon, by_fold_canon, alias_owners
+                )
                 if len(holders) == 1:
                     hit_tok = next(iter(holders))
-                    if ent_token_resolved.get(hit_tok, hit_tok)[0] == "idless":
-                        adopt_matches = hit_tok in by_name.get(name, ()) or (
-                            bool(folded)
-                            and (
-                                hit_tok in by_name.get(folded, ())
-                                or hit_tok in by_canon.get(name, ())
-                                or hit_tok in by_canon.get(folded, ())
+                    if hit_tok[0] == "empty_id":
+                        # An empty ID counts as unaddressable, but only NULL can be stamped.
+                        if violations is not None:
+                            from .entity_identity import AmbiguousEntityName
+
+                            error = AmbiguousEntityName(ent_label, name, ["<id-less>"])
+                            violations.append(
+                                {
+                                    "section": "entities",
+                                    "index": ent_idx,
+                                    "message": f"ingest: entities[{ent_idx}] {error}",
+                                }
                             )
-                        )
-                        if not adopt_matches:
+                        continue
+                    if ent_token_resolved.get(hit_tok, hit_tok)[0] == "idless":
+                        if hit_tok not in adopt_matches:
                             _mint_fresh_entity()
                             continue
                         adopted_tok = ("entity_mint", f"{ent_label}:{ent_idx}")
                         ent_token_resolved[hit_tok] = adopted_tok
-                        if ent_canon_value.get(hit_tok) is None:
+                        if _entity_replay is not None:
+                            _entity_replay.adopted_rows[adopted_tok] = int(hit_tok[1].split(":")[1])
+                        canonical = ent_canon_value.get(hit_tok)
+                        if (
+                            canonical is None
+                            or (legacy and canonical == legacy)
+                            or _is_stale_canonical_name(ent_stored_name[hit_tok], canonical)
+                        ):
                             ent_canon_value[hit_tok] = folded
-                            if isinstance(folded, str) and folded:
-                                by_canon.setdefault(folded, set()).add(hit_tok)
+                            _index_canonical(ent_label, hit_tok, ent_stored_name[hit_tok], folded)
                         write_tok = hit_tok
                         lookup_tok: tuple[str, str] | None = hit_tok
+                        if hit_tok in adoption_targets:
+                            # Stamping the physical row activates its existing merge pointer.
+                            target = _follow_hop(ent_label, adoption_targets[hit_tok])
+                            info = hop_nodes_by_label[ent_label].get(target)
+                            if info is None or info[1] in _entity_survivor_terminal_statuses:
+                                ent_phys_lookup_tok.pop(hit_tok)
+                                lookup_tok = None
+                            else:
+                                lookup_tok = ("id", target)
+                                ent_phys_lookup_tok[hit_tok] = lookup_tok
                     elif hit_tok[0] == "id":
                         final_id = _follow_hop(ent_label, hit_tok[1])
                         write_tok = ("id", final_id)
                         ent_token_resolved.setdefault(write_tok, write_tok)
-                        if final_id != hit_tok[1]:
+                        # An adoption can expose a target fetched only by pointer.
+                        if final_id != hit_tok[1] or write_tok not in ent_stored_name:
                             hinfo = hop_nodes_by_label[ent_label].get(final_id)
                             if hinfo is not None:
-                                _hnxt, hst, hout, his_closed, hslot, _hn, hcanon, haliases = hinfo
+                                _hnxt, hst, hout, his_closed, hslot, hn, hcanon, haliases = hinfo
+                                ent_stored_name.setdefault(write_tok, hn)
                                 ent_canon_value.setdefault(write_tok, hcanon)
                                 if write_tok not in ent_aliases:
                                     ent_aliases[write_tok] = (
@@ -52178,12 +52607,37 @@ class TortoiseSDK:
                                         if isinstance(haliases, (list, tuple))
                                         else haliases
                                     )
-                                if _is_stored_entity_direct_ineligible(hst, hout, his_closed, hslot):
+                                if _is_stored_entity_direct_ineligible(hst, hout):
                                     ent_direct_ineligible.add(write_tok)
                         lookup_tok = _resolve_pass1_lookup_tok(ent_label, final_id)
                     else:
                         write_tok = hit_tok
                         lookup_tok = hit_tok
+                    # Status is ON CREATE only. Position properties are persisted
+                    # independently on MATCH, including adoption and repeated mints.
+                    closed, slot = positions[ent_label].get(write_tok, (None, None))
+                    new_closed = relayed.get("isClosed")
+                    new_slot = relayed.get("pipelineSlot")
+                    if new_closed is not None or new_slot is not None:
+                        positions[ent_label][write_tok] = (
+                            closed if new_closed is None else new_closed,
+                            slot if new_slot is None else new_slot,
+                        )
+                        for row in position_rows[ent_label].get(write_tok, ()):
+                            positions[ent_label][row] = positions[ent_label][write_tok]
+                    if lookup_tok is not None:
+                        ent_phys_lookup_tok[write_tok] = lookup_tok
+                    # ON MATCH coalesces only NULL names. The new spelling
+                    # survives even when alias normalization drops it below.
+                    for carrier in (write_tok, *position_rows[ent_label].get(write_tok, ())):
+                        if ent_stored_name.get(carrier) is not None:
+                            continue
+                        ent_stored_name[carrier] = name
+                        if lookup_tok is not None and write_tok not in ent_direct_ineligible:
+                            by_name.setdefault(name, set()).add(carrier)
+                            existing_cn = ent_canon_value.get(carrier)
+                            if isinstance(existing_cn, str) and existing_cn:
+                                _index_canonical(ent_label, carrier, name, existing_cn)
                     if ent_canon_value.get(write_tok) is None and write_cn is not None:
                         ent_canon_value[write_tok] = write_cn
                         if (
@@ -52192,7 +52646,9 @@ class TortoiseSDK:
                             and isinstance(write_cn, str)
                             and write_cn
                         ):
-                            by_canon.setdefault(write_cn, set()).add(lookup_tok)
+                            _index_canonical(
+                                ent_label, write_tok, ent_stored_name[write_tok], write_cn
+                            )
                     if incoming_aliases:
                         _prev_al = ent_aliases.get(write_tok)
                         _merged_al = union_entity_aliases(
@@ -52208,17 +52664,59 @@ class TortoiseSDK:
                                         _b = alias_owners.get(_old_a)
                                         if _b is not None:
                                             _b.discard(write_tok)
+                                            _b.difference_update(
+                                                position_rows[ent_label].get(write_tok, ())
+                                            )
                                             if not _b:
                                                 del alias_owners[_old_a]
                             ent_aliases[write_tok] = _merged_al
                             if write_tok not in ent_direct_ineligible and lookup_tok is not None:
-                                ent_phys_lookup_tok.setdefault(write_tok, lookup_tok)
                                 for _a in _merged_al:
                                     alias_owners.setdefault(_a, set()).add(write_tok)
                     if isinstance(ref, str) and ref and ref in names:
                         out[ref] = ent_token_resolved[write_tok]
+                    if _entity_replay is not None:
+                        _entity_replay.landings[ent_idx] = ent_token_resolved[write_tok]
+                        _entity_replay.updates.add(ent_idx)
                 elif len(holders) == 0:
                     _mint_fresh_entity()
+                elif violations is not None:
+                    _, initial_holders = _lookup_holders(
+                        ent_label,
+                        name,
+                        folded,
+                        legacy,
+                        initial_by_name[ent_label],
+                        initial_by_canon[ent_label],
+                        initial_by_fold_canon[ent_label],
+                        initial_by_alias[ent_label],
+                    )
+                    stored_count = len(initial_holders & holders)
+                    bundle_count = len(holders) - stored_count
+                    if bundle_count:
+                        detail = (
+                            f"which would match {len(holders)} LIVE entities "
+                            f"({stored_count} stored, "
+                            f"{bundle_count} from earlier declarations in this bundle). "
+                            "Use distinct names or aliases to remove the ambiguity."
+                        )
+                    else:
+                        detail = (
+                            f"which {len(holders)} LIVE entities already hold — the create "
+                            "REFUSES to pick one for you (route-then-refuse) and raises in "
+                            "step 3 after the earlier items committed. "
+                            "Rename or retire one carrier first (#3590)"
+                        )
+                    violations.append(
+                        {
+                            "section": "entities",
+                            "index": ent_idx,
+                            "message": (
+                                f"ingest: entities[{ent_idx}] names the {ent_label} {name!r}, "
+                                f"{detail}"
+                            ),
+                        }
+                    )
 
         source_items = bundle.get("sources") or []
         wanted_source_urls = sorted({
@@ -52273,12 +52771,16 @@ class TortoiseSDK:
                 out[name] = ("id", name)
         return out
 
-    def _check_duplicates(self, bundle: dict, violations: list[dict],
-                          effective_routes: list[str] | None = None,
-                          *,
-                          key_replay: _PointKeyReplay,
-                          _reserved_point_ids: dict[int, str] | None = None,
-                          ) -> dict[str, tuple[str, str]]:
+    def _check_duplicates(
+        self,
+        bundle: dict,
+        violations: list[dict],
+        effective_routes: list[str] | None = None,
+        *,
+        key_replay: _PointKeyReplay,
+        entity_replay: _EntityPreflight | None = None,
+        _reserved_point_ids: dict[int, str] | None = None,
+    ) -> dict[str, tuple[str, str]]:
         """Check 7 — intra-bundle duplicate connections (§5.2.7).
 
         Identical duplicates (same from/to/operator with identical direction
@@ -52340,7 +52842,12 @@ class TortoiseSDK:
         # and an embedded alias can too — replay must not depend on a record DSN.
         if points:
             replay_through = len(points) - 1
-        if not ops and replay_through < 0:
+        if (
+            not ops
+            and replay_through < 0
+            and len(bundle.get("entities") or ()) < 2
+            and not (entity_replay and entity_replay.pending)
+        ):
             return {}
         # #8623: the label arm of the conflict predicate is DIRECT-edge-scoped,
         # so it must read the EFFECTIVE route the write loop will take — a
@@ -52377,6 +52884,7 @@ class TortoiseSDK:
             _reserved_point_ids=_reserved_point_ids,
             _replay_through=replay_through,
             _key_replay=key_replay,
+            _entity_replay=entity_replay,
         )
 
         def _resolve(name: str) -> tuple[str, str]:
@@ -52680,20 +53188,94 @@ class TortoiseSDK:
         self._check_refs(bundle, violations)
         key_replay = _PointKeyReplay()
         duplicate_violations: list[dict] = []
+        entity_replay = self._prepare_bundle_entities(bundle, violations)
         point_landings = self._check_duplicates(
             bundle,
             duplicate_violations,
             effective_routes,
+            entity_replay=entity_replay,
             key_replay=key_replay,
             _reserved_point_ids=_reserved_point_ids,
         )
-        self._check_endpoints(bundle, violations, effective_routes,
-                              key_replay=key_replay)
+        self._check_endpoints(
+            bundle, violations, effective_routes, key_replay=key_replay, entity_replay=entity_replay
+        )
         self._check_selected_in_targets(bundle, violations)
-        violations.extend(duplicate_violations)
+        # Both checks see pre-existing ambiguity. Only replay sees earlier declarations.
+        reported_ambiguities = {
+            (v["section"], v["index"]) for v in violations if "LIVE entities" in v["message"]
+        }
+        violations.extend(
+            v
+            for v in duplicate_violations
+            if "LIVE entities" not in v["message"]
+            or (v["section"], v["index"]) not in reported_ambiguities
+        )
         self._check_pair_mechanisms(bundle, violations, point_landings)
         self._check_gated_status(bundle, promotion_policy, violations)
+        self._check_entity_writer_preflight(bundle, violations, entity_replay)
         return violations
+
+    def _prepare_bundle_entities(self, bundle: dict, violations: list[dict]) -> _EntityPreflight:
+        """Bind writer arguments now, deferring layer decisions until ordered replay."""
+        simulation = _EntityPreflight(self)
+        violated_indices = {v["index"] for v in violations if v.get("section") == "entities"}
+        refs = {
+            point["ref"]: "pending"
+            for point in bundle.get("points") or []
+            if isinstance(point, dict) and isinstance(point.get("ref"), str) and point["ref"]
+        }
+        for i, raw in enumerate(bundle.get("entities") or []):
+            if i in violated_indices or not isinstance(raw, dict):
+                continue
+            try:
+                ref, layer, name, item = _bind_bundle_entity(raw, refs)
+                if layer == "document":
+                    payload = self._prepare_document_props(
+                        name, item.pop("documentKind", None), **item
+                    )
+                    simulation.check_kinds(payload, self._unapproved_kind_refusal)
+                else:
+                    if layer == "subject":
+                        kwargs = self._bind_subject_result_args(name, **item)
+                    elif layer == "object":
+                        kwargs = self._bind_object_result_args(name, **item)
+                    elif layer == "event":
+                        kwargs = self._bind_event_args(name, item.pop("eventKind", None), **item)
+                    else:
+                        continue
+                    if layer == "event" or not isinstance(name, str) or not name:
+                        simulation.prepared[i] = self._bind_create_entity(
+                            simulation, None, layer, name, **kwargs
+                        )
+                    else:
+                        simulation.pending[i] = kwargs
+                if isinstance(ref, str) and ref:
+                    refs[ref] = "pending"
+            except (ValueError, TypeError) as exc:
+                simulation.errors[i] = str(exc)
+        return simulation
+
+    def _check_entity_writer_preflight(
+        self, bundle: dict, violations: list[dict], simulation: _EntityPreflight
+    ) -> None:
+        """Check the prepared payload against the identity it would actually land on."""
+        violated_indices = {v["index"] for v in violations if v.get("section") == "entities"}
+        for i in range(len(bundle.get("entities") or [])):
+            if i in violated_indices:
+                continue
+            simulation.index = i
+            try:
+                if i in simulation.errors:
+                    raise ValueError(simulation.errors[i])
+                prepared = simulation.prepared.get(i)
+                if prepared is None:
+                    continue
+                self._prepare_create_entity(simulation, prepared.layer, prepared.payload["name"])
+            except (ValueError, TypeError) as exc:
+                violations.append(
+                    {"section": "entities", "index": i, "message": f"ingest: entities[{i}] {exc}"}
+                )
 
     def _check_pair_mechanisms(self, bundle: dict, violations: list[dict],
                                point_landings: dict[str, tuple[str, str]]) -> None:
@@ -53561,17 +54143,7 @@ class TortoiseSDK:
             if viols:
                 raise Phase2Error(viols[0]["message"], batch_id=batch_id)
             # The correlation wrapper detached the raw entities before validation.
-            item = item.copy()
-            ref = item.pop("ref", None)
-            etype = _type_text(item.pop("type", None))
-            name = item.pop("name", None)
-            # Entity props that wire edges may address earlier bundle items
-            # by local ref (points + entities are registered by now).
-            for key in ("authoredBy", "ownedBy", "managedBy",
-                        "aboutSubject", "aboutObject", "aboutPoint",
-                        "aboutDocument"):
-                if isinstance(item.get(key), str) and item[key] in refs:
-                    item[key] = refs[item[key]]
+            ref, etype, name, item = _bind_bundle_entity(item, refs)
             ent_text, ent_scope = entity_scopes[i] if entity_scopes is not None else ("", None)
             existed = False  # Events and documents are append-only.
             with _ep.bind_ep_point_writer(ent_text, ent_scope, active=entity_scopes is not None):
@@ -55901,9 +56473,10 @@ class TortoiseSDK:
                                     if isinstance(_src, str) and _writable_epistemic_id(_src):
                                         slot_edges.add((_idx, _src))
                 elif etype == "OperatorPromoted":
-                    # Match FalkorProjection.apply (projection/__init__.py:15243-15252):
-                    # fall through to the envelope id when the snapshot lacks a
-                    # writable id, while preserving the existence guard.
+                    # Match FalkorProjection.apply (OperatorPromoted arm in
+                    # tortoise/projection/__init__.py): fall through to the
+                    # envelope id when the snapshot lacks a writable id, while
+                    # preserving the existence guard.
                     pid = ev.get("id") or ev.get("event_id")
                     if _writable_id(pid) and _exists_at(pid, seq):
                         point_state.setdefault(pid, {})["status"] = "live"
@@ -71546,7 +72119,10 @@ class TortoiseSDK:
                 leg_trace=status_trace,
                 keep_numeric=keep_numeric,
                 meter=False,
-                **({"physical_sources": True, "source_window_out": bm25_window} if _source_family else {}),
+                physical_sources=_source_family,
+                source_window_out=bm25_window if _source_family else None,
+                source_kinds=expanded_kinds,
+                source_kind_concept_ids=_filter_kcids,
             )
 
         from .ep_visibility import is_id_visible as _is_id_visible
@@ -73697,9 +74273,9 @@ class TortoiseSDK:
                     if _r and _r[0] and _r[1]:
                         _haystack_dates.setdefault(str(_r[0]), str(_r[1]))
 
-            def _fetch_session_meta(ids: list[str]) -> dict[str, dict]:
+            def _fetch_session_meta(ids: list[str]) -> list[dict]:
                 if not ids:
-                    return {}
+                    return []
                 _meta: dict[str, dict] = {}
                 _rows = graph.ro_query(
                     "MATCH (p:Point) WHERE p.id IN $ids "
@@ -73732,6 +74308,7 @@ class TortoiseSDK:
                             "session_date": _sdate,
                             "point_kind": str(_r[4] or ""),
                         }
+                _blocked: set[str] = set()
                 _cold_ids = [pid for pid in ids if pid not in _meta]
                 if _cold_ids and _record_points:
                     # #14344: on the record-backed point read a hit the graph
@@ -73740,6 +74317,11 @@ class TortoiseSDK:
                     # point_kind metadata lives there, not in the graph. An
                     # empty stub here silently disabled both levers on the
                     # hosted primary path.
+                    # A graph miss can also be a withheld resident (#16973).
+                    _blocked, _lookup_failed = _non_publishable_point_ids(_cold_ids)
+                    if _lookup_failed:
+                        _point_eligibility_failed()
+                    _cold_ids = [pid for pid in _cold_ids if pid not in _blocked]
                     load_cold_props(_cold_ids)
                     for _pid in _cold_ids:
                         _props = _hit_props.get(_pid)
@@ -73757,20 +74339,27 @@ class TortoiseSDK:
                 for _m in _meta.values():
                     if _m.get("session_id") and not _m.get("session_date"):
                         _m["session_date"] = _haystack_dates.get(_m["session_id"], "")
-                return _meta
+                return [
+                    _meta.get(
+                        pid,
+                        {
+                            "id": pid,
+                            "content": "",
+                            "session_id": "",
+                            "session_date": "",
+                            "point_kind": "",
+                        },
+                    )
+                    for pid in ids
+                    if pid not in _blocked
+                ]
 
             _meta_ok = False
-            _pool_meta: dict[str, dict] = {}
             _pool_hits: list[dict] = []
             _session_dates: dict[str, str] | None = None
             try:
                 _load_haystack_session_dates()
-                _pool_meta = _fetch_session_meta(_head_ids)
-                _pool_hits = [
-                    _pool_meta.get(pid, {"id": pid, "content": "", "session_id": "",
-                                         "session_date": "", "point_kind": ""})
-                    for pid in _head_ids
-                ]
+                _pool_hits = _fetch_session_meta(_head_ids)
                 for h in _pool_hits:
                     if h.get("session_id") and h.get("session_date"):
                         _haystack_dates.setdefault(h["session_id"], h["session_date"])
@@ -73845,14 +74434,7 @@ class TortoiseSDK:
                                     _exp_ids, expansion_terms=_exp["expansion_terms"])
                             _pool_set = {h["id"] for h in _pool_hits}
                             _new_ids = [pid for pid in _exp_ids if pid not in _pool_set]
-                            _added_hits: list[dict] = []
-                            if _new_ids:
-                                _new_meta = _fetch_session_meta(_new_ids)
-                                _added_hits = [
-                                    _new_meta.get(pid, {"id": pid, "content": "", "session_id": "",
-                                                       "session_date": "", "point_kind": ""})
-                                    for pid in _new_ids
-                                ]
+                            _added_hits = _fetch_session_meta(_new_ids)
                             _promoted: list[str] = []
                             if _exp_ids:
                                 _prev_top = _head_ids[:_cl_win]
@@ -73880,10 +74462,16 @@ class TortoiseSDK:
                                         "coverage_loop", ran=False, degraded=False,
                                         reason="failed", count=0))
                                 else:
-                                    status_trace.append(_trace_entry(
-                                        "coverage_loop", ran=True, degraded=False,
-                                        reason="ok" if (_new_ids or _promoted) else "no_new_hits",
-                                        count=len(set(_new_ids) | set(_promoted))))
+                                    _recovered = {h["id"] for h in _added_hits} | set(_promoted)
+                                    status_trace.append(
+                                        _trace_entry(
+                                            "coverage_loop",
+                                            ran=True,
+                                            degraded=False,
+                                            reason="ok" if _recovered else "no_new_hits",
+                                            count=len(_recovered),
+                                        )
+                                    )
                 except Exception:
                     _logger.warning(
                         "#14344 coverage_loop failed — pass-through (fail-open)",
@@ -79707,6 +80295,29 @@ class TortoiseSDK:
 
     # ── Entity CRUD (ONTOLOGY v2.5 §3, all 7 types) ──────────────────
 
+    def _validate_entity_create_payload(
+        self,
+        label: str,
+        props: dict,
+        *,
+        status_lands: bool | None = None,
+        _skip_sanitize: bool = False,
+    ) -> dict:
+        """Apply the same pre-write guards to a simulated or actual node."""
+        _refuse_unpaired_narrative(
+            props,
+            door=f"create_{label.lower()}",
+            label=label,
+            journal_armed=bool(self._event_log_path),
+        )
+        if not _skip_sanitize:
+            props = _sanitize_props(
+                props, reject_id=True, reject_belief_props=True, status_lands=status_lands
+            )
+        if label in _LIFECYCLE_CARRIER_LABELS:
+            _refuse_bare_lifecycle_carrier(props, label=label, surface="create_entity")
+        return props
+
     # ⛔ ONE ENCODE PER WRITE (#13447): this door runs the record write and the
     # fold in BOTH orders depending on the LABEL — its Object/Subject/Event blocks
     # fold before they journal (contract exception 2's neighbour), while
@@ -79758,62 +80369,12 @@ class TortoiseSDK:
         interleave — could swap each other's captured pre-write state and lose
         a real version transition.
         """
-        # ── #5475: the approved-pack gate — ONE site for every ENTITY write ──
-        # `create_entity` (subject/object/event/document) relays here,
-        # `create_document` and `create_source` reach this funnel directly, and
-        # the hosted commit door calls `create_entity` — so this is where all
-        # of them MEET. The check runs on exactly the properties
-        # `pack_state.graph_kind_namespaces` MINES the approval set from
-        # (`_KIND_PROP_KEYS`) plus the Event fold's `uses[].kind` leg, because
-        # a gate that skipped one of them would leave the widening leg it
-        # closes open under another name; and it runs BEFORE any write, so a
-        # refusal leaves the graph untouched.
         self._refuse_unapproved_kinds_in_props(props)
-        # #10000 / §9.1: a narrative must NAME its session or it is stored
-        # nowhere — see `_refuse_unpaired_narrative`. This funnel is where every
-        # create door MEETS (`create_entity`, `create_event`, `create_document`,
-        # `create_source`), and the refusal runs BEFORE any write, so nothing is
-        # applied and nothing is journalled.
-        _refuse_unpaired_narrative(props, door=f"create_{label.lower()}",
-                                   label=label,
-                                   journal_armed=bool(self._event_log_path))
-        # ⛔ #9287: NOT gated here, deliberately (#9591 review cycle 3). This
-        # funnel only ever creates Subject/Object/Event/Document/Source —
-        # this funnel never receives a `:Point` write — since #11609 the
-        # `type="point"`/`"diary"` arms RELAY to `create_point` and never reach
-        # here at all, which is the same shape as before (they did not exist, and
-        # ``create_entity("Point", …)`` was an `unknown type`) — so a
-        # ``pointKind`` riding it is a stray property on a label the calibration
-        # gate never reads (``_CALIBRATION_GATED_LABELS = ("Point",)``), and
-        # refusing it failed an unrelated write (measured: ``create_object(...,
-        # props={'point_kind': padded})``) over a name this gate has no business
-        # with. The Point doors are where it belongs.
-        # #329: id + sourcePath/source_path are server-managed — reject.
-        # is_episodic is ALSO server-managed (#1486, quota discriminator) —
-        # NEVER popped here: the sanitizer's unconditional reject is the
-        # fail-closed backstop, and the ONLY way the flag is set is the
-        # explicit `is_episodic` parameter below (internal callers), merged
-        # into the event dict AFTER sanitize.
-        if not _skip_sanitize:
-            props = _sanitize_props(props, reject_id=True,
-                                    reject_belief_props=True,
-                                    status_lands=_status_lands)
+        props = self._validate_entity_create_payload(
+            label, props, status_lands=_status_lands, _skip_sanitize=_skip_sanitize
+        )
         if is_episodic is not None:
             props["is_episodic"] = is_episodic  # server-managed (explicit param only)
-        # #10192: the CREATE door is the SECOND way to write a lifecycle CARRIER
-        # without its status, and it is not merely a shape of its own: the fold
-        # behind it (`_upsert_object` / `_upsert_subject`) MERGEs, so an
-        # ON-MATCH re-create reaches an EXISTING node too — a guard on
-        # `update_entity` alone is bypassable in one call. The create door
-        # carries NO stored status for a status-less birth (#9974 R1: `props`
-        # holds only what the caller named), so a caller-supplied carrier is
-        # refused here unless the same call supplies `status='superseded'`;
-        # there is no stored status to consult (a born-superseded create that
-        # names the status stays writable). Nothing is written yet, so the
-        # refusal leaves the graph untouched and journals nothing.
-        if label in _LIFECYCLE_CARRIER_LABELS:
-            _refuse_bare_lifecycle_carrier(
-                props, label=label, surface="create_entity")
         proj = self._get_proj()
         # #13065 review round 5, finding 1 (P1): the fold behind this funnel
         # MERGEs on the id, so a re-mention CREATE re-uses an EXISTING node — and
@@ -80141,12 +80702,7 @@ class TortoiseSDK:
             # journal-less (`_ce_committed is not True`), and skips FalkorDB
             # `proj.apply` + post-fold graph edges.
             if _ce_cache_denial is not None:
-                # #17483: a status-less decision Event cannot be created as a
-                # record-only success (its default lifecycle state would never
-                # be served and #15940 record serving is not here yet). Reject
-                # BEFORE any record emit so the caller never receives a
-                # half-landed decision id; an explicit status keeps the #16385
-                # record-first success path (disclosed by #17500).
+                _decision_sink: list | None = None
                 from .lifecycle_vocabulary import names_a_decision
                 # The denial path journals only (JSON serialises a str subclass
                 # by its CONTENT), so status presence must use the content
@@ -80169,7 +80725,18 @@ class TortoiseSDK:
                 )
                 if (label == "Event" and _ce_is_decision
                         and not _ce_has_status):
-                    _raise_cache_fold_quota_exceeded(_ce_cache_denial)
+                    # #17483/#16385: an omitted status is readable as live only
+                    # on the scoped decision read path. Never turn an explicit
+                    # null, ambiguous kind or journal-only append into success.
+                    from . import record_serve
+                    if (keys_rendering_as(props, {"status"})
+                            or len(keys_rendering_as(props, {"eventKind", "event_kind"})) != 1
+                            or self._pg_record_scope() is None
+                            or record_serve.serve_mode() == record_serve.MODE_OFF
+                            or not record_serve.servable_decision_event(event, id_val)):
+                        _raise_cache_fold_quota_exceeded(_ce_cache_denial)
+                    # Request the inline fold even with a projection worker.
+                    _decision_sink = []
                 _ce_ws: list = []
                 _ce_will_emit = (
                     label == "Event"
@@ -80203,7 +80770,7 @@ class TortoiseSDK:
                         "EventRecorded",
                         id=event["id"], _skos_inferred=inferred,
                         recorded_ts=_record_ts,
-                        write_sink=_ce_ws,
+                        record_sink=_decision_sink, write_sink=_ce_ws,
                         **{**_journal_record_payload(event),
                            **(_journal_extra or {})},
                     )
@@ -80253,7 +80820,7 @@ class TortoiseSDK:
                     raise_write_not_landed(
                         id_val, getattr(proj, "graph_name", None), _ce_ws,
                         operation=f"create_{label.lower()}")
-                if _ce_committed is not True:
+                if _ce_committed is not True or not _record_sink_confirmed(_decision_sink):
                     _raise_cache_fold_quota_exceeded(_ce_cache_denial)
                 if _notify_ep_committed:
                     _entity_report = _ep._QUESTION_EVIDENCE_WRITER.get()
@@ -81849,7 +82416,7 @@ class TortoiseSDK:
 
         _archive_via_delete = (
             _delete_action
-            and props.get("status") == "archived"
+            and props.get("status") == ARCHIVED_STATUS
             and set(props) <= {"status", "goalState"}
         )
         require_action("can_delete" if _archive_via_delete else "can_write")
@@ -86348,6 +86915,18 @@ class TortoiseSDK:
             # Step D — unresolved: do nothing (never mint, never raise).
         return resolved, idless_object_probes, record_targets
 
+    @staticmethod
+    def _wire_idless_event_objects(proj, eid: str, idless_object_probes) -> None:
+        """Legacy cache-only links have no target ID for EntityLinked."""
+        for where_clause, where_params in idless_object_probes:
+            proj.g._query(
+                "MATCH (e:Event {id:$eid}), (o:Object) "
+                f"WHERE ({where_clause}) "
+                "AND (o.id IS NULL OR o.id = '') "
+                "MERGE (e)-[:aboutObject]->(o)",
+                params={"eid": eid, **where_params},
+            )
+
     def _wire_event_about_entities(
         self, proj, eid: str, resolved, idless_object_probes, *,
         scope_denial=None,
@@ -86392,26 +86971,399 @@ class TortoiseSDK:
                         emit_entity_linked(
                             self, source_label="Event", source_id=eid,
                             target_id=tid, target_label=tlabel, edge_type=rel)
-                for where_clause, where_params in idless_object_probes:
-                    proj.g._query(
-                        "MATCH (e:Event {id:$eid}), (o:Object) "
-                        f"WHERE ({where_clause}) "
-                        "AND (o.id IS NULL OR o.id = '') "
-                        "MERGE (e)-[:aboutObject]->(o)",
-                        params={"eid": eid, **where_params},
-                    )
+                self._wire_idless_event_objects(proj, eid, idless_object_probes)
         else:
             for tlabel, tid, rel in resolved:
                 emit_entity_linked(
                     self, source_label="Event", source_id=eid,
                     target_id=tid, target_label=tlabel, edge_type=rel)
 
+    def _prepare_create_entity(self, _dry_run, /, type: str, name: str, **kwargs):
+        """Bind relay keywords once and validate when the destination identity is known.
+
+        The Event relay must cross the decorated public door before running guards.
+        Bundle replay already ran the guards to determine each effective layer.
+        Keep the mode positional-only so caller properties cannot select it.
+        """
+        if _dry_run is _BIND_ONLY:
+            return kwargs
+        if _dry_run is False:
+            prepared = self._bind_create_entity(False, None, type, name, **kwargs)
+            if prepared.role_holder is not None:
+                from .entity_identity import _require_unique_id
+                from .entity_resolver import resolve_role_holder
+
+                # The final merge hop can land on a different, duplicated ID.
+                holder_id = resolve_role_holder(self, prepared.role_holder, required=True)
+                prepared.holder_id = _require_unique_id(self._get_proj().g, "Subject", holder_id)
+            # Live payloads are validated under the identity lock in _create_entity.
+            return prepared
+
+        simulation: _EntityPreflight = _dry_run
+        prepared = simulation.prepared[simulation.index]
+        simulation.check_kinds(prepared.payload, self._unapproved_kind_refusal)
+        if prepared.source_spec:
+            simulation.check_kinds(prepared.source_spec, self._unapproved_kind_refusal)
+        if prepared.role_holder is not None:
+            simulation.check_holder(self, prepared.role_holder, name)
+        payload = self._validate_entity_create_payload(
+            prepared.layer.capitalize(),
+            prepared.payload,
+            status_lands=simulation.status_lands(self, prepared.layer, name, prepared.props),
+        )
+        if prepared.layer in ("subject", "object") and simulation.index in simulation.updates:
+            _check_goal_remention(
+                payload,
+                f"create_{prepared.layer}",
+                lambda: simulation.goal_view(self, prepared.layer.capitalize()),
+            )
+        return prepared
+
+    def _bind_create_entity(
+        self,
+        _dry_run: _EntityPreflight | bool,
+        _ambiguous_target,
+        /,
+        type: str,
+        name: str,
+        *,
+        is_episodic=None,
+        _server_id=None,
+        intent=None,
+        _provenance_source_url=None,
+        _provenance_source_kind=None,
+        **props,
+    ) -> _PreparedEntity:
+        """Bind the consolidated door without minting an id, emitting or writing.
+
+        The positional-only simulation cannot be selected by caller properties.
+        Live writes validate the final payload under the identity lock.
+        """
+        _coerce_props(props)  # accept MCP-style nested props= dict (#218)
+        _internal_merge_keys = _forbidden_merge_provenance_keys(props)
+        if _internal_merge_keys:
+            raise ValueError(
+                f"create_entity: {_internal_merge_keys} are internal merge "
+                "provenance and cannot be set directly — use approve_merge / "
+                "reverse_entity_merge")
+        if "enforcement" in props and props["enforcement"] is not None:
+            from .decide_wiring import normalize_enforcement
+            props["enforcement"] = normalize_enforcement(
+                props["enforcement"], door="create_entity"
+            )
+        # #8171 (review P1/P2): the ref must be shape-checked BEFORE any write
+        # — the one home is `_validate_extracted_from`, shared with
+        # `create_document` so the two doors cannot disagree. See its docstring
+        # for the three measured failure modes it closes.
+        _validate_extracted_from(props, door="create_entity")
+        # W5 Phase F (#2104, review r1): the explicit ``_server_id`` param must
+        # never be reachable through the props passthrough — the MCP boundary
+        # denylist catches top-level keys, this catches the nested-props
+        # flatten (a props={"props": {...}} dict would otherwise splat-bind the
+        # keyword-only param after _coerce_props).
+        if "_server_id" in props:
+            raise ValueError(
+                "'_server_id' is a server-managed field and cannot be set "
+                "via props.")
+        t = _type_text(type)
+        # ── #15144 / S3 RESOLVE: say WHICH the door did (I1) ────────────────
+        # The entity arms resolve before minting (`resolve_or_mint`), so the
+        # write already behaves per I1 — but it did so SILENTLY, which left the
+        # caller unable to tell an idempotent re-mention from a second node.
+        # `_identity` is filled by the arm that decided, and rides the shared
+        # reply below. `None` means the arm does not mint by name (event).
+        # ── #15144 / S6: the inline `source` envelope ───────────────────
+        # Popped BEFORE any arm runs, so a `source` mapping can never land on a
+        # node as a bare property. `_source_spec` is None when the caller
+        # supplied none — that is the case the structured `no_source` gap
+        # reports.
+        _source_spec, _source_gap = self._read_inline_source(props)
+        # Does the envelope reach the POINT arms' own `extractedFrom` slot on
+        # THIS write? The receipt in `_wire_inline_source` must describe what
+        # was actually wired, so the answer is measured here (where the
+        # translation happens) rather than re-derived from `props` later, where
+        # a caller-declared ref and a translated one are indistinguishable.
+        # ⛔ `False` on a point/diary write that declared its OWN
+        # `extractedFrom`: the block below is skipped, so NEITHER the envelope's
+        # url NOR its span reached the node (#15163 review P2-3).
+        _source_envelope_applied = False
+        if (_source_spec and not props.get("extractedFrom")
+                and t in ("point", "diary")):
+            _source_envelope_applied = True
+            # The POINT arms wire a declared `extractedFrom` themselves (#3263),
+            # so translating the envelope into that one slot is how the easy
+            # default reaches the existing materialisation instead of a second
+            # writer. Entity arms ignore this slot (`_ENTITY_SOURCE_LABELS`) and
+            # are wired AFTER the write, below.
+            props["extractedFrom"] = _source_spec["url"]
+            for _span_key in ("quote", "span_start", "span_end"):
+                if _span_key in _source_spec:
+                    props.setdefault(_span_key, _source_spec[_span_key])
+        # ── #12060: the KIND GUARD — redirect a mis-filed write, never refuse ──
+        # Runs BEFORE the kind<->layer routing below, because a guard decides
+        # WHICH KIND (and therefore which layer) the write belongs at, while
+        # `_kind_layer_note` only checks that the kind and the door agree. After
+        # the guard has rewritten the kind, the router sees a consistent write
+        # and stays silent — one decision, taken once.
+        #
+        # ⛔ PRECEDENCE (owner, #12060): the guard runs on rows that are ALREADY
+        # decided to be entities. This is the entity WRITE door, so it is only
+        # reached by a caller that made that decision; the extractor's capture
+        # spine reaches it after its own is-this-an-entity judgement, and the
+        # claim path (where a mention is recorded without minting) never reaches
+        # it at all. A guard here can therefore never redirect something that
+        # should never have existed — see `kind_guards`' module docstring.
+        #
+        # Fail-open (#1934): a guard that raised would refuse a write that
+        # landed before it existed, so every failure degrades to "no guard".
+        _guard = None
+        # ⛔ ONLY THE EXACT TOKEN IS A CONTROL; every other value stays a PROP.
+        # `intent` is a plausible data key (the battery envelopes carry one), and
+        # this door is reached by `**(props or {})` from the MCP tools and the
+        # ingest payloads — so making the name unconditionally reserved would
+        # SILENTLY DROP a legitimate property and neither store nor report it.
+        # Anything that is not `"as_declared"` is therefore put straight back
+        # where it came from, which makes this change byte-identical to the old
+        # behaviour for every existing caller (and, unlike a reserved-name
+        # refusal, it can never refuse a write — #1934).
+        if intent is not None and not (
+                isinstance(intent, str)
+                and intent.strip().lower() == _KIND_GUARD_INTENT_AS_DECLARED):
+            props.setdefault("intent", intent)
+            intent = None
+        from .kind_guards import _preview_decisions
+
+        try:
+            with _preview_decisions() if _dry_run else contextlib.nullcontext():
+                t, _guard = _apply_kind_guard(
+                    t,
+                    name,
+                    props,
+                    intent,
+                    installed_provider=(
+                        _dry_run.installed
+                        if _dry_run
+                        else lambda: _graph_installed_namespaces(self)
+                    ),
+                    ambiguous_target=_ambiguous_target
+                    or (lambda label: bool(_ambiguous_holder_ids(self._get_proj().g, label, name))),
+                )
+        except Exception as _guard_exc:  # noqa: BLE001, RUF100 — never refuses a write
+            _logger.warning(
+                "create_entity: the kind guard could not be resolved (%s: %s) — "
+                "the write proceeds UNGUARDED and nothing is refused (#1934).",
+                _guard_exc.__class__.__name__,
+                _guard_exc,
+            )
+            _guard = None
+        # ── #9964: the KIND decides the layer, then REPORT the disagreement ───
+        # One authority answers which layer a kind is declared on; a kind that
+        # belongs exclusively to the other entity layer ROUTES this write there
+        # and a cross-axis kind is reported instead (warn-not-block, #1934).
+        # Fail-open (#1934): an advisory that raised would refuse a write that
+        # landed before it existed (see `kind_layers.section_of`, whose spec
+        # compile is a real source of such a raise).
+        try:
+            _layer_gate = None
+            if _props_name_pack_kind(props):
+                _layer_gate = (
+                    _dry_run.installed() if _dry_run else _advisory_installed_namespaces(self)
+                )
+            t, _layer_note = _kind_layer_note(
+                t, props, installed_namespaces=_layer_gate)
+        except Exception as _layer_exc:  # noqa: BLE001, RUF100 — advisory must never raise
+            _logger.warning(
+                "create_entity: the kind<->layer advisory could not be "
+                "computed (%s: %s) — the write proceeds without the notice, AND "
+                "the kind<->layer ROUTING was skipped too, so the write kept the "
+                "door's label "
+                "(#1934: an advisory never refuses a write).",
+                _layer_exc.__class__.__name__,
+                _layer_exc,
+            )
+            _layer_note = None
+        # ⛔ #11824 S0 — THE LIFECYCLE WORD, ONCE FOR BOTH KNOWLEDGE KINDS.
+        # The create surface had TWO different answers: a `:Subject` was
+        # validated against its declared set, and an `:Object` was not validated
+        # AT ALL (`create_object(..., status='outdated')` stored the word and the
+        # read families then treated the row as current). One closed set of four
+        # is correct for both now, so the door is ONE call: a re-spelling or a
+        # declared synonym is normalised into `props` (the value the fold
+        # stores), and `outdated` / a position word is refused with the repair
+        # named. `:event` is untouched — `status` there is the decision lifecycle's.
+        if t in ("subject", "object"):
+            # ⛔ A write that names `status` TWICE is not a write this door can
+            # reason about, and guessing is a BYPASS — the same refusal the
+            # family WRITE door makes (`_update_entity`, #12786 review rounds
+            # 2-3), so create and update cannot disagree about which bags they
+            # accept. Measured WITHOUT this line, on a bag whose FIRST
+            # rendered value is the `None` delete sentinel:
+            #   create_object(props={K("zzz"): None, "status": "in_progress"})
+            # STORED `status='in_progress'` (and `'garbage'`) — the exemption
+            # below read only the first value, so the second key's word was
+            # never graded and never rewritten, while the identical bag through
+            # `update_entity` was refused as CONFLICTING. A position/junk word
+            # no read leg excludes is exactly the fail-open this door exists to
+            # close (#10371 / #11824), so it fails closed here.
+            if _status_write_is_ambiguous(props):
+                raise ValueError(
+                    f"create_entity refused a CONFLICTING status write for "
+                    f"{_refusal_repr(name)}: more than one key in this call renders as "
+                    f"`status`. A `str` subclass whose content and `__str__` "
+                    f"differ is filed under one name by the live write and the "
+                    f"other by the journal, so which word lands cannot be known "
+                    f"here. Pass `status` ONCE, as a plain str, with the word "
+                    f"you mean."
+                )
+            _lifecycle_keys = list(keys_rendering_as(props, {"status"}))
+            if _lifecycle_keys:
+                # An explicit ``None`` is the DELETE sentinel `_sanitize_props`
+                # documents, not a word to grade — the same exemption the
+                # family write door makes, so create and update agree.
+                # ⛔ The exemption is safe ONLY because the ambiguity refusal
+                # above leaves at most ONE status-rendering key: first-wins on a
+                # bag of one is that key's own value, so a `None` here is the
+                # caller's whole intent (a delete) and nothing else in the bag
+                # can carry an ungraded word.
+                _lifecycle_value = lifecycle_props_by_rendering(
+                    props, {"status"})["status"]
+                if _lifecycle_value is not None:
+                    _lifecycle_word = _read_caller_status(
+                        _lifecycle_value, kind=f":{t.capitalize()}")
+                    for _lifecycle_key in _lifecycle_keys:
+                        props[_lifecycle_key] = _lifecycle_word
+            # #15707 slice 2 & #16632 — `externalIds` is a list of RECORDS on the
+            # payload and ONE compact JSON scalar on both `:Subject` and `:Object`
+            # nodes (FalkorDB drops an array of maps, #7369). Validate at the
+            # DOOR before any lock/write so a refusal leaves no node behind, and
+            # encode before the write so the graph, the journal payload and the
+            # replay fold all carry the same spelling.
+            _validate_external_ids(props.get("externalIds"), door="create_entity")
+            _encode_entity_json_record_props(props)
+        if _provenance_source_url is not None and not isinstance(_provenance_source_url, str):
+            raise ValueError(
+                "create_entity: _provenance_source_url must be a str, got "
+                f"{_provenance_source_url.__class__.__name__}")
+        if _provenance_source_kind is not None and not isinstance(_provenance_source_kind, str):
+            raise ValueError(
+                "create_entity: _provenance_source_kind must be a str, got "
+                f"{_provenance_source_kind.__class__.__name__}")
+        prepared = _PreparedEntity(
+            t, props, _guard, _layer_note, _source_spec, _source_gap, _source_envelope_applied
+        )
+        if t == "subject":
+            # #12047: a role Subject may DECLARE who holds it. The prop is a write
+            # SHORTHAND for the sanctioned ``holdsRole`` edge (ONTOLOGY §3.6 —
+            # deliberately distinct from ``memberOf``, ``:206``), following the
+            # ``authoredBy``/``ownedBy``/``managedBy`` prop convention. It is
+            # popped here so it never lands on the node as a bare property: the
+            # edge is the record. ``#12047`` measured ZERO ``holdsRole`` edges in
+            # both hosted graphs — the predicate was declared and read but never
+            # produced, so a role floated free of its holder.
+            _role_holder = props.pop("roleHolder", None)
+            _role_holder_alias = props.pop("role_holder", None)
+            if _role_holder is None:
+                _role_holder = _role_holder_alias
+            if _role_holder is not None:
+                # #12047 review F5: pre-flight, so a refusal writes nothing.
+                # ⛔ The kind is compared through `named_kind` — the SAME
+                # normaliser the door applies a few lines below. Comparing the
+                # raw prop refused `subjectKind=" role "` here while the identical
+                # call WITHOUT `roleHolder` succeeded and stored `subjectKind="role"`:
+                # two spellings of one rule, which is the divergence `named_kind`
+                # exists to prevent. Both PROPERTY spellings are read: a caller
+                # reaching `create_entity(type='subject', subject_kind='role')`
+                # was refused with "got None".
+                _kind = named_kind(props.get("subjectKind")
+                                   or props.get("subject_kind"))
+                if _kind != "role":
+                    raise ValueError(
+                        "roleHolder is only valid on a Subject of "
+                        f"subjectKind='role', got {_kind!r} for {name!r}")
+                if not isinstance(_role_holder, str) or not _role_holder.strip():
+                    raise ValueError("holdsRole needs a holder (a Subject id or name)")
+                prepared.role_holder = _role_holder
+        if t in ("subject", "object"):
+            prepared.payload = _entity_door_props(
+                f"{t}Kind", name, _with_folded_entity_name(name, dict(props))
+            )
+        elif t == "event":
+            # Refuse connector replay coordinates hidden in a nested event map
+            # BEFORE stripping the map, so a caller cannot smuggle them past
+            # the SDK boundary through the door that pops `event` before
+            # `_sanitize_props` runs (#16527).
+            _refuse_connector_coords_in_event_maps(props)
+            _shadowing_event_prop = None
+            for _event_key in [k for k in props if _key_matches(k, "event")]:
+                _value = props.pop(_event_key, None)
+                if _value is not None:
+                    _shadowing_event_prop = _value
+            if _shadowing_event_prop is not None:
+                _logger.warning(
+                    "ignoring client-supplied 'event' on create_entity("
+                    "type='event') — it shadows the nested EventRecorded "
+                    "payload and would drop the record's about* links (#8398)"
+                )
+            eventKind = props.pop("eventKind", None)
+            if not eventKind:
+                # AX Rule 2 (#15144): the bare sentence said what failed and
+                # nothing about what to do. The corrective third part names the
+                # argument, the declared vocabulary, and where to read it.
+                _event_kinds = sorted(self._declared_kinds_for_layer("event"))
+                raise ValueError(
+                    "create_entity(type='event') requires eventKind — an Event "
+                    "is the one epistemic label whose kind is not optional "
+                    f"(ONTOLOGY §1). Resubmit with eventKind=<one of: "
+                    f"{', '.join(_event_kinds) or "the installed packs' event kinds"}>."
+                )
+            # #11825: the CREATE door is the other half of the same hole. A
+            # terminal status supplied HERE lands on the new node directly (the
+            # fold's extras lane is an open prop passer-by design, #2788), and
+            # `create_event` relays through this branch, so guarding only the
+            # update door would leave the half-state one call away — measured at
+            # #11825's head: `create_entity('event', …, status='superseded')`
+            # stored it. Refused BEFORE any write or journal emission, so a
+            # refused create leaves nothing behind (the Point/Subject doors'
+            # shape, #9287/#1423).
+            refuse_event_lifecycle_state(
+                props, door="create_entity(type='event')", event_kind=eventKind
+            )
+            eid = _server_id
+            if eid is not None and not isinstance(eid, str):
+                # #16297 review 6: a non-`str` `_server_id` must reach a named
+                # refusal, never be silently ignored and replaced by a fresh id.
+                # (`type` is shadowed by this method's `type` parameter.)
+                raise ValueError(
+                    f"create_entity: _server_id must be a str, got {eid.__class__.__name__}"
+                )
+            prepared.about = {key: props.pop(key, None) for key in _EVENT_ABOUT_KEYS}
+            for rel, value in prepared.about.items():
+                if value and not isinstance(value, str):
+                    raise ValueError(
+                        f"create_entity(type='event'): {rel} must be a str, got {value.__class__.__name__}"
+                    )
+            prepared.payload = {
+                "eventId": eid or "pending",
+                "name": name,
+                "eventKind": eventKind,
+                "eventStatus": "pending",
+                **props,
+            }
+        return prepared
+
     @_embed_seam.mark_interactive_write
-    def create_entity(self, type: str, name: str, *, is_episodic: bool | None = None,
-                       _server_id: str | None = None, intent: str | None = None,
-                       _provenance_source_url: str | None = None,
-                       _provenance_source_kind: str | None = None,
-                       **props) -> dict:
+    def create_entity(
+        self,
+        type: str,
+        name: str,
+        *,
+        is_episodic: bool | None = None,
+        _server_id: str | None = None,
+        intent: str | None = None,
+        _provenance_source_url: str | None = None,
+        _provenance_source_kind: str | None = None,
+        **props,
+    ) -> dict:
         """Create an entity — consolidated surface (epic #888 W2, PR #912).
 
         ``type`` routes to the right entity kind:
@@ -86491,260 +87443,29 @@ class TortoiseSDK:
             from .ep_visibility import (
                 resolve_visible_ids as _ce_resolve_visible,
             )
+
             _ce_scope_vis = _ce_resolve_visible()
         except Exception:
             _ce_scope_vis = frozenset()
-        _coerce_props(props)  # accept MCP-style nested props= dict (#218)
-        _internal_merge_keys = _forbidden_merge_provenance_keys(props)
-        if _internal_merge_keys:
-            raise ValueError(
-                f"create_entity: {_internal_merge_keys} are internal merge "
-                "provenance and cannot be set directly — use approve_merge / "
-                "reverse_entity_merge")
-        if "enforcement" in props and props["enforcement"] is not None:
-            from .decide_wiring import normalize_enforcement
-            props["enforcement"] = normalize_enforcement(
-                props["enforcement"], door="create_entity"
-            )
-        # #8171 (review P1/P2): the ref must be shape-checked BEFORE any write
-        # — the one home is `_validate_extracted_from`, shared with
-        # `create_document` so the two doors cannot disagree. See its docstring
-        # for the three measured failure modes it closes.
-        _validate_extracted_from(props, door="create_entity")
-        # W5 Phase F (#2104, review r1): the explicit ``_server_id`` param must
-        # never be reachable through the props passthrough — the MCP boundary
-        # denylist catches top-level keys, this catches the nested-props
-        # flatten (a props={"props": {...}} dict would otherwise splat-bind the
-        # keyword-only param after _coerce_props).
-        if "_server_id" in props:
-            raise ValueError(
-                "'_server_id' is a server-managed field and cannot be set "
-                "via props.")
-        t = _type_text(type)
-        # ── #15144 / S3 RESOLVE: say WHICH the door did (I1) ────────────────
-        # The entity arms resolve before minting (`resolve_or_mint`), so the
-        # write already behaves per I1 — but it did so SILENTLY, which left the
-        # caller unable to tell an idempotent re-mention from a second node.
-        # `_identity` is filled by the arm that decided, and rides the shared
-        # reply below. `None` means the arm does not mint by name (event).
+        prepared = self._prepare_create_entity(
+            False,
+            type,
+            name,
+            is_episodic=is_episodic,
+            _server_id=_server_id,
+            intent=intent,
+            _provenance_source_url=_provenance_source_url,
+            _provenance_source_kind=_provenance_source_kind,
+            **props,
+        )
+        t, props = prepared.layer, prepared.props
+        _guard, _layer_note = prepared.guard, prepared.layer_note
+        _source_spec, _source_gap = prepared.source_spec, prepared.source_gap
+        _source_envelope_applied = prepared.source_envelope_applied
         _identity: dict | None = None
-        # ── #15144 / S6: the inline `source` envelope ───────────────────
-        # Popped BEFORE any arm runs, so a `source` mapping can never land on a
-        # node as a bare property. `_source_spec` is None when the caller
-        # supplied none — that is the case the structured `no_source` gap
-        # reports.
-        _source_spec, _source_gap = self._read_inline_source(props)
-        # Does the envelope reach the POINT arms' own `extractedFrom` slot on
-        # THIS write? The receipt in `_wire_inline_source` must describe what
-        # was actually wired, so the answer is measured here (where the
-        # translation happens) rather than re-derived from `props` later, where
-        # a caller-declared ref and a translated one are indistinguishable.
-        # ⛔ `False` on a point/diary write that declared its OWN
-        # `extractedFrom`: the block below is skipped, so NEITHER the envelope's
-        # url NOR its span reached the node (#15163 review P2-3).
-        _source_envelope_applied = False
-        if (_source_spec and not props.get("extractedFrom")
-                and t in ("point", "diary")):
-            _source_envelope_applied = True
-            # The POINT arms wire a declared `extractedFrom` themselves (#3263),
-            # so translating the envelope into that one slot is how the easy
-            # default reaches the existing materialisation instead of a second
-            # writer. Entity arms ignore this slot (`_ENTITY_SOURCE_LABELS`) and
-            # are wired AFTER the write, below.
-            props["extractedFrom"] = _source_spec["url"]
-            for _span_key in ("quote", "span_start", "span_end"):
-                if _span_key in _source_spec:
-                    props.setdefault(_span_key, _source_spec[_span_key])
-        # ── #12060: the KIND GUARD — redirect a mis-filed write, never refuse ──
-        # Runs BEFORE the kind<->layer routing below, because a guard decides
-        # WHICH KIND (and therefore which layer) the write belongs at, while
-        # `_kind_layer_note` only checks that the kind and the door agree. After
-        # the guard has rewritten the kind, the router sees a consistent write
-        # and stays silent — one decision, taken once.
-        #
-        # ⛔ PRECEDENCE (owner, #12060): the guard runs on rows that are ALREADY
-        # decided to be entities. This is the entity WRITE door, so it is only
-        # reached by a caller that made that decision; the extractor's capture
-        # spine reaches it after its own is-this-an-entity judgement, and the
-        # claim path (where a mention is recorded without minting) never reaches
-        # it at all. A guard here can therefore never redirect something that
-        # should never have existed — see `kind_guards`' module docstring.
-        #
-        # Fail-open (#1934): a guard that raised would refuse a write that
-        # landed before it existed, so every failure degrades to "no guard".
-        _guard = None
-        # ⛔ ONLY THE EXACT TOKEN IS A CONTROL; every other value stays a PROP.
-        # `intent` is a plausible data key (the battery envelopes carry one), and
-        # this door is reached by `**(props or {})` from the MCP tools and the
-        # ingest payloads — so making the name unconditionally reserved would
-        # SILENTLY DROP a legitimate property and neither store nor report it.
-        # Anything that is not `"as_declared"` is therefore put straight back
-        # where it came from, which makes this change byte-identical to the old
-        # behaviour for every existing caller (and, unlike a reserved-name
-        # refusal, it can never refuse a write — #1934).
-        if intent is not None and not (
-                isinstance(intent, str)
-                and intent.strip().lower() == _KIND_GUARD_INTENT_AS_DECLARED):
-            props.setdefault("intent", intent)
-            intent = None
-        try:
-            t, _guard = _apply_kind_guard(
-                t, name, props, intent,
-                installed_provider=lambda: _graph_installed_namespaces(self),
-                ambiguous_target=lambda _label: bool(_ambiguous_holder_ids(
-                    self._get_proj().g, _label, name)))
-        except Exception as _guard_exc:  # noqa: BLE001, RUF100 — never refuses a write
-            _logger.warning(
-                "create_entity: the kind guard could not be resolved (%s: %s) — "
-                "the write proceeds UNGUARDED and nothing is refused (#1934).",
-                type(_guard_exc).__name__, _guard_exc)
-            _guard = None
-        # ── #9964: the KIND decides the layer, then REPORT the disagreement ───
-        # One authority answers which layer a kind is declared on; a kind that
-        # belongs exclusively to the other entity layer ROUTES this write there
-        # and a cross-axis kind is reported instead (warn-not-block, #1934).
-        # Fail-open (#1934): an advisory that raised would refuse a write that
-        # landed before it existed (see `kind_layers.section_of`, whose spec
-        # compile is a real source of such a raise).
-        try:
-            _layer_gate = (
-                _advisory_installed_namespaces(self)
-                if _props_name_pack_kind(props) else None)
-            t, _layer_note = _kind_layer_note(
-                t, props, installed_namespaces=_layer_gate)
-        except Exception as _layer_exc:  # noqa: BLE001, RUF100 — advisory must never raise
-            _logger.warning(
-                "create_entity: the kind<->layer advisory could not be "
-                "computed (%s: %s) — the write proceeds without the notice, AND "
-                "the kind<->layer ROUTING was skipped too, so the write kept the "
-                "door's label "
-                "(#1934: an advisory never refuses a write).",
-                type(_layer_exc).__name__, _layer_exc)
-            _layer_note = None
-        # ⛔ #11824 S0 — THE LIFECYCLE WORD, ONCE FOR BOTH KNOWLEDGE KINDS.
-        # The create surface had TWO different answers: a `:Subject` was
-        # validated against its declared set, and an `:Object` was not validated
-        # AT ALL (`create_object(..., status='outdated')` stored the word and the
-        # read families then treated the row as current). One closed set of four
-        # is correct for both now, so the door is ONE call: a re-spelling or a
-        # declared synonym is normalised into `props` (the value the fold
-        # stores), and `outdated` / a position word is refused with the repair
-        # named. `:event` is untouched — `status` there is the decision lifecycle's.
-        if t in ("subject", "object"):
-            # ⛔ A write that names `status` TWICE is not a write this door can
-            # reason about, and guessing is a BYPASS — the same refusal the
-            # family WRITE door makes (`_update_entity`, #12786 review rounds
-            # 2-3), so create and update cannot disagree about which bags they
-            # accept. Measured WITHOUT this line, on a bag whose FIRST
-            # rendered value is the `None` delete sentinel:
-            #   create_object(props={K("zzz"): None, "status": "in_progress"})
-            # STORED `status='in_progress'` (and `'garbage'`) — the exemption
-            # below read only the first value, so the second key's word was
-            # never graded and never rewritten, while the identical bag through
-            # `update_entity` was refused as CONFLICTING. A position/junk word
-            # no read leg excludes is exactly the fail-open this door exists to
-            # close (#10371 / #11824), so it fails closed here.
-            if _status_write_is_ambiguous(props):
-                raise ValueError(
-                    f"create_entity refused a CONFLICTING status write for "
-                    f"{_refusal_repr(name)}: more than one key in this call renders as "
-                    f"`status`. A `str` subclass whose content and `__str__` "
-                    f"differ is filed under one name by the live write and the "
-                    f"other by the journal, so which word lands cannot be known "
-                    f"here. Pass `status` ONCE, as a plain str, with the word "
-                    f"you mean."
-                )
-            _lifecycle_keys = list(keys_rendering_as(props, {"status"}))
-            if _lifecycle_keys:
-                # An explicit ``None`` is the DELETE sentinel `_sanitize_props`
-                # documents, not a word to grade — the same exemption the
-                # family write door makes, so create and update agree.
-                # ⛔ The exemption is safe ONLY because the ambiguity refusal
-                # above leaves at most ONE status-rendering key: first-wins on a
-                # bag of one is that key's own value, so a `None` here is the
-                # caller's whole intent (a delete) and nothing else in the bag
-                # can carry an ungraded word.
-                _lifecycle_value = lifecycle_props_by_rendering(
-                    props, {"status"})["status"]
-                if _lifecycle_value is not None:
-                    _lifecycle_word = _read_caller_status(
-                        _lifecycle_value, kind=f":{t.capitalize()}")
-                    for _lifecycle_key in _lifecycle_keys:
-                        props[_lifecycle_key] = _lifecycle_word
-            # #15707 slice 2 & #16632 — `externalIds` is a list of RECORDS on the
-            # payload and ONE compact JSON scalar on both `:Subject` and `:Object`
-            # nodes (FalkorDB drops an array of maps, #7369). Validate at the
-            # DOOR before any lock/write so a refusal leaves no node behind, and
-            # encode before the write so the graph, the journal payload and the
-            # replay fold all carry the same spelling.
-            _validate_external_ids(props.get("externalIds"), door="create_entity")
-            _encode_entity_json_record_props(props)
-        if _provenance_source_url is not None and not isinstance(_provenance_source_url, str):
-            raise ValueError(
-                "create_entity: _provenance_source_url must be a str, got "
-                f"{_provenance_source_url.__class__.__name__}")
-        if _provenance_source_kind is not None and not isinstance(_provenance_source_kind, str):
-            raise ValueError(
-                "create_entity: _provenance_source_kind must be a str, got "
-                f"{_provenance_source_kind.__class__.__name__}")
         _event_create_rejected = False
         if t == "subject":
-            # #12047: a role Subject may DECLARE who holds it. The prop is a write
-            # SHORTHAND for the sanctioned ``holdsRole`` edge (ONTOLOGY §3.6 —
-            # deliberately distinct from ``memberOf``, ``:206``), following the
-            # ``authoredBy``/``ownedBy``/``managedBy`` prop convention. It is
-            # popped here so it never lands on the node as a bare property: the
-            # edge is the record. ``#12047`` measured ZERO ``holdsRole`` edges in
-            # both hosted graphs — the predicate was declared and read but never
-            # produced, so a role floated free of its holder.
-            _role_holder = props.pop("roleHolder", None)
-            # ⛔ BOTH pops run, unconditionally. The snake alias used to be popped
-            # only when the camel key was absent, so a caller supplying both left
-            # `role_holder` in `props` — and `_entity_door_props` copies the
-            # remainder onto the node, which is exactly what this block exists to
-            # prevent ("the edge is the record").
-            _role_holder_alias = props.pop("role_holder", None)
-            if _role_holder is None:
-                _role_holder = _role_holder_alias
-            # The PRE-FLIGHT's resolved holder id, kept (#12047 round-3 P1): the
-            # self-edge refusal needs it, and it must run before the write.
-            _holder_id = None
-            # ⛔ #1423's Subject VOCABULARY guard is now the shared lifecycle
-            # door above (#11824 S0): `SUBJECT_STATUS_VALUES` is the same four
-            # words as every other knowledge kind, and a re-spelling/synonym was
-            # already normalised INTO `props` there — so re-validating here would
-            # be a second spelling of one rule (and would refuse the un-named
-            # sentinel the old block validated for no reason). `roleHolder`
-            # validation below is unchanged and still runs before any write.
-            #
-            # ⛔ THAT DOOR, NOT THIS ONE, IS ALSO WHERE #12869's P1 WENT: the
-            # presence test it replaced (`props.get("status")`) hashed the literal
-            # name, so a key that only RENDERS as `status` passed unread and was
-            # written by the extra-props lane on `str(key)`; the shared door reads
-            # the renderer UNION (`keys_rendering_as` / `lifecycle_props_by_rendering`)
-            # and refuses a bag that names it twice, so re-stating either arm here
-            # would be the drift this file keeps paying for. The ambiguity refusal
-            # below is the CREATE-side one for both knowledge kinds, and it renders
-            # its `name` operand through `_refusal_repr` — a caller `__repr__` must
-            # not replace the promised `ValueError` (#12910 review P2-1).
-            if _role_holder is not None:
-                # #12047 review F5: pre-flight, so a refusal writes nothing.
-                # ⛔ The kind is compared through `named_kind` — the SAME
-                # normaliser the door applies a few lines below. Comparing the
-                # raw prop refused `subjectKind=" role "` here while the identical
-                # call WITHOUT `roleHolder` succeeded and stored `subjectKind="role"`:
-                # two spellings of one rule, which is the divergence `named_kind`
-                # exists to prevent. Both PROPERTY spellings are read: a caller
-                # reaching `create_entity(type='subject', subject_kind='role')`
-                # was refused with "got None".
-                _kind = named_kind(props.get("subjectKind")
-                                   or props.get("subject_kind"))
-                if _kind != "role":
-                    raise ValueError(
-                        "roleHolder is only valid on a Subject of "
-                        f"subjectKind='role', got {_kind!r} for {name!r}")
-                from .entity_resolver import resolve_role_holder
-                _holder_id = resolve_role_holder(self, _role_holder, required=True)
+            _role_holder, _holder_id = prepared.role_holder, prepared.holder_id
             # ⛔ #3590 review (finding 1): resolve AND write under ONE lock.
             # `resolve_or_mint` only closes the check-then-act window if the
             # write that makes the holder visible happens before the lock is
@@ -86816,17 +87537,21 @@ class TortoiseSDK:
                     # so a refusal here leaves NOTHING behind.
                     if _holder_id is not None:
                         from .entity_resolver import refuse_role_self_edge
+
+                        if not isinstance(_holder_id, str) or not _holder_id:
+                            raise ValueError("holdsRole needs a holder (a Subject id or name)")
                         refuse_role_self_edge(_holder_id, _subject_id)
                     node = self._create_entity(
                         "Subject",
                         _subject_id,
-                        _entity_door_props(
-                            "subjectKind", name, _with_folded_entity_name(name, props)),
-                        "SubjectAdded", is_episodic=is_episodic,
+                        prepared.payload,
+                        "SubjectAdded",
+                        is_episodic=is_episodic,
                         _release_entity_lock=_subject_lock.release,
                         _notify_ep_committed=_subject_created,
                         _provenance_source_url=_provenance_source_url,
-                        _provenance_source_kind=_provenance_source_kind)
+                        _provenance_source_kind=_provenance_source_kind,
+                    )
                 finally:
                     _subject_lock.release()
             if _role_holder is not None:
@@ -86840,8 +87565,14 @@ class TortoiseSDK:
                 # `SubjectAdded` journal line behind while telling the caller the
                 # call failed — the atomicity rule `_update_entity` states for its
                 # own status change.
-                from .entity_resolver import wire_holds_role
-                wire_holds_role(self, _role_holder, _subject_id)
+                if _holder_id is None:
+                    from .entity_resolver import wire_holds_role
+
+                    wire_holds_role(self, _role_holder, _subject_id)
+                else:
+                    # Re-resolving even the validated ID can change it on a merge cycle.
+                    refuse_role_self_edge(_holder_id, _subject_id)
+                    self._create_edge("holdsRole", _holder_id, _subject_id)
         elif t == "object":
             # ⛔ #12869: this was the row's MINTING door and it carried NO status
             # check at all — not a vocabulary one (correctly: §4.3 leaves the
@@ -86985,126 +87716,49 @@ class TortoiseSDK:
                                    if _status_lands is not None
                                    else _np_lands))
                     node = self._create_entity(
-                        "Object", _obj_target,
-                        _entity_door_props(
-                            "objectKind", name, _with_folded_entity_name(name, props)),
-                        "ObjectRegistered", is_episodic=is_episodic,
+                        "Object",
+                        _obj_target,
+                        prepared.payload,
+                        "ObjectRegistered",
+                        is_episodic=is_episodic,
                         _status_lands=_status_lands,
                         _release_entity_lock=_obj_lock.release,
                         _notify_ep_committed=_obj_created,
                         _provenance_source_url=_provenance_source_url,
-                        _provenance_source_kind=_provenance_source_kind)
+                        _provenance_source_kind=_provenance_source_kind,
+                    )
                 finally:
                     _obj_lock.release()
         elif t == "event":
-            # ⛔ #8398 (5th review P2-1): a CALLER PROP named ``event`` is
-            # stripped HERE, at the Event door, because ``event`` is the
-            # NESTED-record key the fold unwraps (``entities.py::_upsert_event``
-            # — ``inner = event.get("event", event)``) and the replay reader
-            # now address-checks (``edges.py::replay_about_links``). A caller
-            # bag carrying ``event`` therefore SHADOWED the record in the fold
-            # and dropped every ``aboutLinks`` link on the record. MEASURED at
-            # 742ff7246: ``create_event("withprop", "event",
-            # event={"payload": "x"}, aboutObject=oid)`` wrote the record
-            # ``{"type": "EventRecorded", "id": "1a14…", "event":
-            # {"payload": "x"}, "aboutLinks": [{"rel": "aboutObject",
-            # "how": "id", "targets": ["obj-…"]}]}``, and the rebuild
-            # replayed NOTHING — no link, no failure, no warning.
-            #
-            # Strip-and-ignore, matching ``_RESERVED_EMIT_CALL_PROPS``
-            # (``aboutLinks``, #8398 review P1-1) and the reserved actor keys:
-            # ``event`` is NOT Event content. ``_EVENT_HANDLED`` already
-            # declares it an ENVELOPE field the fold must never persist
-            # (``entities.py``), so the caller prop was never stored on the node
-            # — it only ever reached the RECORD, where it does the damage. The
-            # delta is therefore a FIX, not a loss: the prop is dropped instead
-            # of costing the whole Event node (``_upsert_event`` skipped the
-            # MERGE outright, so ``create_event`` returned ``{}`` and
-            # ``MATCH (e:Event)`` was empty) AND its journaled links.
-            #
-            # ⛔ Deliberately NOT added to ``_RESERVED_EMIT_CALL_PROPS``: that
-            # set is stripped by the shared ``_sanitize_props`` intake, which
-            # ALSO serves ``create_point``/``update_point``/``update_entity``,
-            # where ``event`` is an ordinary free-form tenant prop this fix has
-            # no business dropping. The collision exists only where an
-            # ``EventRecorded`` payload is built — here. ``create_event`` (the
-            # documented alias) relays through this branch, and its own
-            # ``_drop_reserved_emit_props`` relay strip is the matching guard
-            # for the names that DO collide at a call.
-            # Refuse connector replay coordinates hidden in a nested event map
-            # BEFORE stripping the map, so a caller cannot smuggle them past
-            # the SDK boundary through the door that pops `event` before
-            # `_sanitize_props` runs (#16527).
-            _refuse_connector_coords_in_event_maps(props)
-            _shadowing_event_prop = None
-            for _event_key in [
-                    k for k in props if _key_matches(k, "event")]:
-                _value = props.pop(_event_key, None)
-                if _value is not None:
-                    _shadowing_event_prop = _value
-            if _shadowing_event_prop is not None:
-                _logger.warning(
-                    "ignoring client-supplied 'event' on create_entity("
-                    "type='event') — it shadows the nested EventRecorded "
-                    "payload and would drop the record's about* links (#8398)")
-            eventKind = props.pop("eventKind", None)
-            if not eventKind:
-                # AX Rule 2 (#15144): the bare sentence said what failed and
-                # nothing about what to do. The corrective third part names the
-                # argument, the declared vocabulary, and where to read it.
-                _event_kinds = sorted(self._declared_kinds_for_layer("event"))
-                raise ValueError(
-                    "create_entity(type='event') requires eventKind — an Event "
-                    "is the one epistemic label whose kind is not optional "
-                    f"(ONTOLOGY §1). Resubmit with eventKind=<one of: "
-                    f"{', '.join(_event_kinds) or 'the installed packs\' event kinds'}>."
-                )
-            # #11825: the CREATE door is the other half of the same hole. A
-            # terminal status supplied HERE lands on the new node directly (the
-            # fold's extras lane is an open prop passer-by design, #2788), and
-            # `create_event` relays through this branch, so guarding only the
-            # update door would leave the half-state one call away — measured at
-            # #11825's head: `create_entity('event', …, status='superseded')`
-            # stored it. Refused BEFORE any write or journal emission, so a
-            # refused create leaves nothing behind (the Point/Subject doors'
-            # shape, #9287/#1423).
-            refuse_event_lifecycle_state(props, door="create_entity(type='event')",
-                                         event_kind=eventKind)
+            eventKind = prepared.payload["eventKind"]
+            eid = _server_id or self._ulid()
+            about_object = prepared.about["aboutObject"]
             # #17485 — the Event arm never stamped a create time, so a fresh
             # Decision had no `createdAt` (and `startedAt` defaults to ""), and
             # the eviction admission window could not hold it. Stamped HERE so
             # the journaled record and the fold carry ONE instant.
             if props.get("createdAt") is None:
                 props["createdAt"] = _now_iso()
-            # Legacy create_event about* wiring — preserved verbatim (#888 W2).
-            # W5 Phase F (#2104, TOCTOU): an explicit deterministic id
-            # (server-ONLY channel via the ``_server_id`` keyword — the
-            # sessionCaptured capture mints pass
-            # ``_session_capture_event_id(session_id)`` so two concurrent
-            # fresh-session captures converge on ONE Event node) wins over
-            # the fresh ULID. The Event projection MERGEs on ``eventId``
-            # (``_upsert_event`` plain path), so a repeated id is an
-            # idempotent no-op — never a duplicate node, never a
-            # duplicate-key error. Mirrors the explicit ``is_episodic`` param
-            # convention (never the props passthrough): an ``id`` arriving via
-            # props is REJECTED fail-closed by ``_create_entity``'s
-            # ``_sanitize_props(reject_id=True)`` backstop — the MCP boundary
-            # rejects top-level server-managed props and the backstop catches
-            # nested-props flattens (pre-Phase F behavior restored).
-            eid = _server_id
-            if eid is not None and not isinstance(eid, str):
-                # #16297 review 6: a non-`str` `_server_id` must reach a named
-                # refusal, never be silently ignored and replaced by a fresh id.
-                # (`type` is shadowed by this method's `type` parameter.)
-                raise ValueError(
-                    f"create_entity: _server_id must be a str, got "
-                    f"{eid.__class__.__name__}")
-            if not isinstance(eid, str) or not eid:
-                eid = self._ulid()
-            about_subject = props.pop("aboutSubject", None)
-            about_object = props.pop("aboutObject", None)
-            about_point = props.pop("aboutPoint", None)
-            about_document = props.pop("aboutDocument", None)
+            event_payload = prepared.payload
+            # #16631: carry an inline `source` URL onto `sourceUrl` on the
+            # EventRecorded payload so `_upsert_event` ->
+            # `_materialize_connector_source` preserves
+            # `(Source)-[:references]->(Event)` across `rebuild_all` (otherwise
+            # `_wire_inline_source`'s `_link_source_to_entity` is live-only).
+            if _source_spec and not event_payload.get("sourceUrl"):
+                _inline_sk = _source_spec.get("sourceKind")
+                _inline_sk_ok = True
+                if _inline_sk:
+                    try:
+                        self._refuse_unapproved_kind("sourceKind", _inline_sk)
+                    except Exception:
+                        _inline_sk_ok = False
+                if _inline_sk_ok:
+                    event_payload["sourceUrl"] = _source_spec["url"]
+                    if _inline_sk and not event_payload.get("sourceKind"):
+                        event_payload["sourceKind"] = _inline_sk
+            event_payload["eventId"] = props.get("eventId", eid)
+            event_payload["createdAt"] = props["createdAt"]
             proj = self._get_proj()
             # #8398: these four are wired LIVE (below) as graph edges, so they
             # are popped before the fold and never reach the journaled
@@ -87129,12 +87783,7 @@ class TortoiseSDK:
             about_links: list[dict] = []
             #: (rel-or-pinned-link, value-or-internal-id) for the post-fold write.
             _about_writes: list[tuple[object, object]] = []
-            for _rel, _val in (
-                ("aboutSubject", about_subject),
-                ("aboutObject", about_object),
-                ("aboutPoint", about_point),
-                ("aboutDocument", about_document),
-            ):
+            for _rel, _val in prepared.about.items():
                 if not _val:
                     continue
                 _tlabel = _REL_LABELS.get(_rel)
@@ -87269,38 +87918,14 @@ class TortoiseSDK:
             else:
                 _about_entity_targets, _about_idless_probes = [], []
                 _about_record_targets = set()
-            # #16631: carry an inline `source` URL onto `sourceUrl` on the
-            # EventRecorded payload so `_upsert_event` ->
-            # `_materialize_connector_source` preserves
-            # `(Source)-[:references]->(Event)` across `rebuild_all` (otherwise
-            # `_wire_inline_source`'s `_link_source_to_entity` is live-only).
-            if _source_spec and not props.get("sourceUrl"):
-                _inline_sk = _source_spec.get("sourceKind")
-                _inline_sk_ok = True
-                if _inline_sk:
-                    try:
-                        self._refuse_unapproved_kind("sourceKind", _inline_sk)
-                    except Exception:
-                        _inline_sk_ok = False
-                if _inline_sk_ok:
-                    props["sourceUrl"] = _source_spec["url"]
-                    if _inline_sk and not props.get("sourceKind"):
-                        props["sourceKind"] = _inline_sk
-            if _provenance_source_url is not None and not isinstance(_provenance_source_url, str):
-                raise ValueError(
-                    "create_entity: _provenance_source_url must be a str, got "
-                    f"{_provenance_source_url.__class__.__name__}")
-            if _provenance_source_kind is not None and not isinstance(_provenance_source_kind, str):
-                raise ValueError(
-                    "create_entity: _provenance_source_kind must be a str, got "
-                    f"{_provenance_source_kind.__class__.__name__}")
             _defer_applies_ce = _deferred_graph_cache_applies.get()
             if _strict_durable_write_mode.get() and _scope_denial is None and (_about_writes or _defer_applies_ce is not None):
                 _ce_ev_rej = [False]
                 node, _apply_event_cache = self._create_entity(
-                    "Event", eid, {
-                        "eventId": eid, "name": name, "eventKind": eventKind,
-                        "eventStatus": "pending", **props}, "EventRecorded",
+                    "Event",
+                    eid,
+                    event_payload,
+                    "EventRecorded",
                     is_episodic=is_episodic,
                     _journal_extra={"aboutLinks": about_links} if about_links else None,
                     _defer_cache_apply=True,
@@ -87594,15 +88219,18 @@ class TortoiseSDK:
                     _event_create_rejected = bool(_ev_rejected_box[0])
             else:
                 _else_ev_rej = [False]
-                node = self._create_entity("Event", eid, {
-                    "eventId": eid, "name": name, "eventKind": eventKind,
-                    "eventStatus": "pending", **props}, "EventRecorded",
+                node = self._create_entity(
+                    "Event",
+                    eid,
+                    event_payload,
+                    "EventRecorded",
                     is_episodic=is_episodic,
                     _journal_extra={"aboutLinks": about_links} if about_links else None,
                     _provenance_source_url=_provenance_source_url,
                     _provenance_source_kind=_provenance_source_kind,
                     _notify_ep_committed=True,
-                    _event_rejected_out=_else_ev_rej)
+                    _event_rejected_out=_else_ev_rej,
+                )
                 _else_fence = _analytic_cache_apply_fence.get()
                 _else_repair_rejected = bool(
                     _else_ev_rej[0]
@@ -88933,6 +89561,12 @@ class TortoiseSDK:
 
     def _create_subject_result(self, name: str, subjectKind: str | None = None,
                                *, intent: str | None = None, **props) -> dict:
+        kwargs = self._bind_subject_result_args(name, subjectKind, intent=intent, **props)
+        return self.create_entity("subject", name, **kwargs)
+
+    def _bind_subject_result_args(
+        self, name: str, subjectKind=None, *, intent=None, **props
+    ) -> dict:
         _coerce_props(props)  # accept MCP-style nested props= dict (#218)
         _drop_reserved_emit_props(props)  # #2296: strip BEFORE the relay splat
         if "is_episodic" in props:  # #1486: server-managed (quota discriminator)
@@ -88952,7 +89586,7 @@ class TortoiseSDK:
         _kw = dict(props)
         if intent is not None:
             _kw["intent"] = intent
-        return self.create_entity("subject", name, **_kw)
+        return _kw
 
     def _create_object(self, name: str, objectKind: str | None = None,
                        *, intent: str | None = None,
@@ -88981,6 +89615,14 @@ class TortoiseSDK:
     def _create_object_result(self, name: str, objectKind: str | None = None,
                               *, intent: str | None = None,
                               _server_id: str | None = None, **props) -> dict:
+        kwargs = self._bind_object_result_args(
+            name, objectKind, intent=intent, _server_id=_server_id, **props
+        )
+        return self.create_entity("object", name, **kwargs)
+
+    def _bind_object_result_args(
+        self, name: str, objectKind=None, *, intent=None, _server_id=None, **props
+    ) -> dict:
         _coerce_props(props)  # accept MCP-style nested props= dict (#218)
         _drop_reserved_emit_props(props)  # #2296: strip BEFORE the relay splat
         if "is_episodic" in props:  # #1486: server-managed (quota discriminator)
@@ -88996,7 +89638,8 @@ class TortoiseSDK:
         _kw = dict(props)  # the same relay-collision guard as create_subject
         if intent is not None:
             _kw["intent"] = intent
-        return self.create_entity("object", name, _server_id=_server_id, **_kw)
+        _kw["_server_id"] = _server_id
+        return _kw
 
     def _create_event(self, name: str, eventKind: str, *, is_episodic: bool | None = None,
                       _server_id: str | None = None,
@@ -89013,6 +89656,28 @@ class TortoiseSDK:
           (Event)-[:aboutDocument]->(Source)   # D10: a document IS a :Source
         rather than stored as string properties.
         """
+        kwargs = self._bind_event_args(
+            name,
+            eventKind,
+            is_episodic=is_episodic,
+            _server_id=_server_id,
+            _provenance_source_url=_provenance_source_url,
+            _provenance_source_kind=_provenance_source_kind,
+            **props,
+        )
+        return self._flat_entity_result(self.create_entity("event", name, **kwargs))
+
+    def _bind_event_args(
+        self,
+        name: str,
+        eventKind: str,
+        *,
+        is_episodic=None,
+        _server_id=None,
+        _provenance_source_url=None,
+        _provenance_source_kind=None,
+        **props,
+    ) -> dict:
         _coerce_props(props)  # accept MCP-style nested props= dict (#218)
         _drop_reserved_emit_props(props)  # #2296: strip BEFORE the relay splat
         # Second-model gate P2: a single-nested props={"is_episodic": true}
@@ -89040,12 +89705,17 @@ class TortoiseSDK:
                 "server-managed fields and cannot be set via props.")
         if is_episodic is not None:
             props["is_episodic"] = is_episodic  # server-managed (explicit param only)
-        return self._flat_entity_result(
-            self.create_entity("event", name,
-                               eventKind=eventKind, _server_id=_server_id,
-                               _provenance_source_url=_provenance_source_url,
-                               _provenance_source_kind=_provenance_source_kind,
-                               **props))
+        # Keep keyword binding here. A dict literal would silently overwrite a duplicate eventKind.
+        return self._prepare_create_entity(
+            _BIND_ONLY,
+            "event",
+            name,
+            eventKind=eventKind,
+            _server_id=_server_id,
+            _provenance_source_url=_provenance_source_url,
+            _provenance_source_kind=_provenance_source_kind,
+            **props,
+        )
 
     def _analytic_fencing_graph_key(self) -> str:
         pg_scope = self._pg_record_scope()
@@ -93519,10 +94189,7 @@ class TortoiseSDK:
                     )
         return connected
 
-
-    def _create_document(self, title: str, documentKind: str, **props) -> dict:
-        """Thin alias for create_entity(type='document') — epic #888 W2."""
-        _clear_cache_fold_skipped()  # #17485 — only THIS write may disclose
+    def _prepare_document_props(self, title: str, documentKind: str, **props) -> dict:
         _coerce_props(props)  # accept MCP-style nested props= dict (#218)
         # #8171 (review P2): this door routes `extractedFrom` to the SAME
         # `_link_source` as `create_entity`, so it needs the SAME pre-write
@@ -93535,12 +94202,23 @@ class TortoiseSDK:
         # silent cases are what this guard is for on this door: a ref the door
         # cannot honour must not be accepted in silence.
         _validate_extracted_from(props, door="create_document")
+        payload = {"title": title, "documentKind": documentKind, **props}
+        return self._validate_entity_create_payload("Document", payload)
+
+    def _create_document(self, title: str, documentKind: str, **props) -> dict:
+        """Thin alias for create_entity(type='document') — epic #888 W2."""
+        _clear_cache_fold_skipped()  # #17485 — only THIS write may disclose
+        props = self._prepare_document_props(title, documentKind, **props)
 
         with _cache_fold_denial_scope() as _doc_denial:
             did = self._ulid()
             result = self._create_entity(
-                "Document", did, {"title": title, "documentKind": documentKind, **props},
-                "DocumentCreated", _notify_ep_committed=True,
+                "Document",
+                did,
+                props,
+                "DocumentCreated",
+                _skip_sanitize=True,
+                _notify_ep_committed=True,
             )
             _doc_report = _ep._QUESTION_EVIDENCE_WRITER.get()
             if _doc_report is not None and did:
@@ -95594,39 +96272,83 @@ class TortoiseSDK:
         """Per-Source dissent counters from resolved contradictions (#17492).
 
         A NAND pair involving one of this Source's claims is RESOLVED when
-        exactly one side is terminal (superseded/deprecated/retracted/outdated
-        via ``is_terminal_status``). The Source whose claim lost accrues a
-        dissent event; the winner accrues support. Unresolved pairs (both live
-        or both terminal) are skipped. The pure aggregation lives in
-        ``source_credibility.source_dissent`` and is INSPECTION data only — it
-        never enters ``aggregate_prior`` (contradiction stays EP's domain).
+        exactly one side is terminal — on the lifecycle word
+        (superseded/deprecated/retracted/outdated) or the position axis
+        (``isClosed`` / terminal ``pipelineSlot``) via ``ending_axes``. Both
+        operator-mediated and direct NAND edges count, across the epistemic
+        labels, and an operator-shaped node is never treated as a claim. The
+        Source whose claim lost accrues a dissent event; the winner accrues
+        support. Unresolved pairs (both live or both terminal) are skipped.
+        The pure aggregation lives in ``source_credibility.source_dissent`` and
+        is INSPECTION data only — it never enters ``aggregate_prior``
+        (contradiction stays EP's domain).
         """
         from tortoise.source_credibility import source_dissent
         g = self._get_proj().g
-        rows = g.ro_query(
-            "MATCH (s:Source {url:$url})<-[:extractedFrom]-(p:Point) "
-            "MATCH (op:Point {is_operator: true, op_type: 'NAND'})-[:NAND]->(p) "
-            "MATCH (op)-[:NAND]->(q:Point) "
+        source = "MATCH (s:Source {url:$url})<-[:extractedFrom]-(p:Point) "
+        projection = (
             "WHERE q.id <> p.id "
-            "RETURN DISTINCT p.id, p.status, coalesce(p.outdated, false), "
-            "coalesce(p.posterior_alpha, p.ep_alpha, 1.0), "
-            "coalesce(p.posterior_beta, p.ep_beta, 1.0), "
-            "q.id, q.status, coalesce(q.outdated, false)",
+            f"AND {epistemic_disjunction('q')} "
+            "AND (p.is_operator IS NULL OR p.is_operator = false) "
+            "AND p.op_type IS NULL "
+            "AND (q.is_operator IS NULL OR q.is_operator = false) "
+            "AND q.op_type IS NULL "
+            "RETURN p.id, p.status, p.outdated, p.isClosed, p.pipelineSlot, "
+            "p.ep_alpha, p.ep_beta, p.posterior_alpha, p.posterior_beta, "
+            "q.id, q.status, q.outdated, q.isClosed, q.pipelineSlot"
+        )
+        # UNION counts a pair only once if stored in both representations.
+        rows = g.ro_query(
+            source + "MATCH (op:Point)-[:NAND]->(p) "
+            "WHERE (op.is_operator = true OR op.op_type IS NOT NULL) "
+            "WITH p, op "
+            "MATCH (op)-[:NAND]->(q) "
+            + projection
+            + " UNION "
+            + source
+            + "MATCH (p)-[:NAND]-(q) "
+            + projection,
             params={"url": url},
         ).result_set
         events: list[dict] = []
-        seen_pairs: set[tuple[str, str]] = set()
-        for (pid, pstatus, p_outdated, pa, pb, qid, qstatus, q_outdated) in rows:
-            pair = (str(pid), str(qid))
-            if pair in seen_pairs:
-                continue
-            seen_pairs.add(pair)
-            p_term = is_terminal_status(pstatus, bool(p_outdated))
-            q_term = is_terminal_status(qstatus, bool(q_outdated))
+        for (
+            pid,
+            pstatus,
+            p_outdated,
+            p_closed,
+            p_slot,
+            ep_a,
+            ep_b,
+            post_a,
+            post_b,
+            qid,
+            qstatus,
+            q_outdated,
+            q_closed,
+            q_slot,
+        ) in rows:
+            p_axes = ending_axes(
+                pstatus, bool(p_outdated), is_closed=p_closed, stage_slot=p_slot
+            )
+            q_axes = ending_axes(
+                qstatus, bool(q_outdated), is_closed=q_closed, stage_slot=q_slot
+            )
+            p_term = bool(p_axes)
+            q_term = bool(q_axes)
             if p_term == q_term:
                 continue  # unresolved (or both dead) — not a track-record outcome
+            # A lifecycle-word ending rides decay_clause, which resets the
+            # posterior to Beta(1, 1) and preserves ep_* (the pre-decay belief).
+            # A position-axis ending does not decay, so an intact posterior is
+            # still the belief; a missing posterior pair falls back to ep_*.
+            word_ended = "status" in p_axes or "outdated" in p_axes
+            if word_ended or post_a is None or post_b is None:
+                pa, pb = ep_a, ep_b
+            else:
+                pa, pb = post_a, post_b
             try:
-                conf = float(pa) / (float(pa) + float(pb)) if (float(pa) + float(pb)) > 0 else None
+                alpha, beta = float(pa), float(pb)
+                conf = alpha / (alpha + beta) if alpha + beta > 0 else None
             except (TypeError, ValueError):
                 conf = None
             events.append({
@@ -96972,8 +97694,12 @@ class TortoiseSDK:
             if not _has_truth_store:
                 return False
         for s, t in pairs:
+            _edge_sink: list | None = (
+                [] if _cache_denial is not None and relation in ("consideredIn", "selectedIn")
+                and self._pg_record_scope() is not None else None)
             _rc = self._emit_event(
                 "DirectEdgeCreated",
+                record_sink=_edge_sink,
                 id=f"{s['value']}->{t['value']}:{relation}",
                 src=s["value"],
                 tgt=t["value"],
@@ -96988,7 +97714,7 @@ class TortoiseSDK:
                     f"{s['value']}->{t['value']}:{relation}",
                     getattr(proj, "graph_name", None), _ws,
                     operation="create_edge")
-            if _rc is not True:
+            if _rc is not True or not _record_sink_confirmed(_edge_sink):
                 if _cache_denial is not None:
                     _raise_cache_fold_quota_exceeded(_cache_denial)
                 return False

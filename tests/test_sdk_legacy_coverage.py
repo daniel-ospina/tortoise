@@ -147,12 +147,17 @@ class TestMitigateOperator:
     def test_mitigate_is_idempotent(self, sdk):
         op = _make_operator(sdk)
 
+        # #16545 (ONTOLOGY v3.47 P14): retrying the SAME reason updates
+        # idempotently; distinct reasons create independent relevance modifiers.
         first = sdk._mitigate_operator(op, "reason A", strength=0.3)
-        second = sdk._mitigate_operator(op, "reason B", strength=0.7)
+        second = sdk._mitigate_operator(op, "reason A", strength=0.7)
 
         # Same mitigation point updated, not duplicated
         assert first["id"] == second["id"]
         assert second["mitigation_strength"] == 0.7
+
+        distinct = sdk._mitigate_operator(op, "reason B", strength=0.5)
+        assert distinct["id"] != first["id"]
 
     def test_mitigate_rejects_bad_strength(self, sdk):
         op = _make_operator(sdk)

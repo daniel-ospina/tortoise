@@ -218,13 +218,11 @@ def test_impl_directional_refuted_conclusion():
     )
     print(f"  ✅ Conclusion B refuted: {b_mean:.4f} < 0.80")
 
-    # Conclusion B should still be above a non-degeneracy floor. Post-#855/#871
-    # the engine does not boost NAND messages to weakly-evidenced claims, so a
-    # T0 NAND on an unevidenced claim settles ~0.20 even with T0 IMPL support
-    # (measured 0.1955; pure-support reference 0.6533). Band, not floor-only:
-    # the 0.5 draft-default prior would pass a bare >0.05 floor, silently
-    # re-introducing the #943/#780 regression this sweep eliminates (#1382).
-    assert 0.05 < b_mean < 0.45, (
+    # Under ONTOLOGY v3.47 (P4: symmetric support & attack, unified base
+    # weight 4.0; #16545/#16618), equal T0 IMPL and T0 NAND on an unevidenced
+    # 50% claim balance near 0.50 (well below pure-support ~0.83 and above
+    # degeneracy). Matches sibling `test_directional_impl_fix.py`.
+    assert 0.05 < b_mean <= 0.55, (
         f"❌ Conclusion B outside contested range: {b_mean:.4f}"
     )
     print(f"  ✅ Conclusion B refuted but not degenerate: {b_mean:.4f}")
@@ -336,7 +334,12 @@ def test_haspart_nand_affects_whole():
     sdk._set_point_baseline(whole["id"], *TIER_MAP["T0"])
     sdk._set_point_baseline(defeater["id"], *TIER_MAP["T0"])
 
-    op_haspart = make_operator(sdk, whole["id"], part["id"], "IMPL", label="hasPart")
+    # Under ONTOLOGY v3.47 (P13b, #16545), `hasPart` uses `coherence` with
+    # reverse direction (`<-`, part -> whole) so a disproven part drags the
+    # whole down below its T0 prior.
+    op_haspart = make_operator(
+        sdk, whole["id"], part["id"], "coherence", label="hasPart", direction="<-"
+    )
     op_nand = make_operator(sdk, defeater["id"], part["id"], "NAND")  # noqa: F841
 
     print(f"  hasPart operator: label={op_haspart.get('label', 'none')}")
@@ -357,17 +360,11 @@ def test_haspart_nand_affects_whole():
     )
     print(f"  ✅ Part refuted: {p_mean:.4f} < 0.80")
 
-    # Whole should be reduced by the hasPart back-message. The reduction
-    # uses the NAND contradiction potential phi_nand = exp(-w*ca*cb) which
-    # penalizes agreement — at weight=1.0 (default operator weight),
-    # T0-vs-T0 coupling is ~0.44 so the whole settles just at/under its
-    # prior rather than cratering. Assert the DIRECTIONAL effect: without the
-    # back-message the whole stays at ~0.914 (weak positive agreement push);
-    # with it, it is pulled down to/under the prior (~0.910). The regression
-    # guard is that it must NOT be ABOVE 0.914 (the no-back-message value).
-    assert w_mean < 0.9135, (
-        f"❌ Whole not reduced by hasPart back-message: {w_mean:.4f} "
-        f"(without back-message it would sit ~0.9142)\n"
+    # Whole should be pulled strictly below its T0 prior (~0.9091) by the
+    # v3.47 P13b coherence back-message from the refuted part.
+    assert w_mean < T0_MEAN, (
+        f"❌ Whole not reduced by hasPart coherence back-message: {w_mean:.4f} "
+        f"(T0 prior ~{T0_MEAN:.4f})\n"
         f"     hasPart backward propagation is not working!"
     )
     print(f"  ✅ Whole reduced by bidirectional hasPart back-message: "

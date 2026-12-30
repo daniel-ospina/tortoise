@@ -1681,13 +1681,15 @@ def test_a_hash_overriding_status_key_cannot_resurrect_a_dead_claim(env):
     sdk, _ = env
     old, _new = _superseded(sdk)
     before = _row(sdk, old)
+    journal = env[1] / "events.jsonl"
+    before_refusal = journal.read_bytes()
 
     with pytest.raises(ValueError, match="superseded"):
         sdk.update_knowledge(old, **{_KHash("status"): "live"})
 
     after = _row(sdk, old)
     assert after == before, f"the refusal must leave the row untouched: {after}"
-    assert _mutations(env[1], old) == [], (
+    assert journal.read_bytes() == before_refusal, (
         "a refused write must not be journaled — a journaled record replays the "
         "very state the guard refused")
 
@@ -1697,12 +1699,14 @@ def test_a_str_rendered_status_key_cannot_resurrect_a_dead_claim(env):
     sdk, _ = env
     old, _new = _superseded(sdk)
     before = _row(sdk, old)
+    journal = env[1] / "events.jsonl"
+    before_refusal = journal.read_bytes()
 
     with pytest.raises(ValueError, match="superseded"):
         sdk.update_knowledge(old, **{_KStr("q"): "live"})
 
     assert _row(sdk, old) == before
-    assert _mutations(env[1], old) == [], "nothing may be journaled for a refusal"
+    assert journal.read_bytes() == before_refusal, "nothing may be journaled for a refusal"
 
 
 def test_a_hash_overriding_window_key_cannot_rewrite_a_closed_window(env):

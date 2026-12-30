@@ -554,6 +554,9 @@ def test_same_name_holders_are_never_overwritten_by_seed_creation(monkeypatch, t
         sdk.close()
 
 
+_DEFAULT_RESOLUTION_ANSWER = sdk_mod._V2SessionMock._resolution_answer
+
+
 def _model_with(entities: list[dict], points: list[dict] | None = None):
     class _Model:
         document_mode = True
@@ -564,6 +567,8 @@ def _model_with(entities: list[dict], points: list[dict] | None = None):
         def complete(self, *, system, user, max_tokens=None):
             self.last_prompt_tokens = max(1, (len(system) + len(user)) // 4)
             self.last_completion_tokens = 1
+            if "NEW ENTITY NAMES:" in user:
+                return _DEFAULT_RESOLUTION_ANSWER(user)
             return json.dumps({
                 "entities": entities,
                 "events": [],

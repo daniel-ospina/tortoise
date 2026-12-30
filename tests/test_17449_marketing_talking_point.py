@@ -469,7 +469,8 @@ def test_talking_point_scope_rejects_unverified_or_disagreeing_wrapper(tmp_path)
         seed_talking_points(sdk)
         real_g = sdk._get_proj().g
         canonical = sdk._get_proj().graph_name
-        assert canonical == "org_acme"
+        assert canonical != "acme"
+        assert resolve_graph_scope(sdk) == canonical
 
         # A wrapper's declared graph_id must not stand in for the bound graph's
         # own identity — alone or paired with a caller graph_id.

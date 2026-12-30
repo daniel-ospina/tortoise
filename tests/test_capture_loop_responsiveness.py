@@ -137,9 +137,11 @@ def _reset_capture_in_flight():
 
     ha_mod._CAPTURE_IN_FLIGHT = 0
     ha_mod._CAPTURE_SESSIONS.clear()
+    ha_mod._CAPTURE_UNPERSISTED_ABANDONS.clear()
     yield
     ha_mod._CAPTURE_IN_FLIGHT = 0
     ha_mod._CAPTURE_SESSIONS.clear()
+    ha_mod._CAPTURE_UNPERSISTED_ABANDONS.clear()
 
 
 @pytest.fixture(autouse=True)
@@ -2267,7 +2269,10 @@ def test_capture_graph_name_mirrors_the_sdk_mapping(monkeypatch):
     # `match` patterns and guards, comprehension `if` clauses, `assert` tests
     # (see the corpus notes above) — so this is a blind spot of REACHABILITY
     # from the scanned ASTs, not an uncollected spelling.)
-    assert predicate_lits == {"registry", "test_", "tortoise_test", "test-"}, (
+    # #15956 added this getattr condition inside _get_proj. The corpus above
+    # exercises it as a namespace too, although it only controls model warmup.
+    assert predicate_lits == {"registry", "test_", "tortoise_test", "test-",
+                              "_skip_embed_warmup"}, (
         "_get_proj/_derive_graph_name's namespace predicates changed "
         f"(literals={sorted(predicate_lits)}): re-verify "
         "_graph_name_for_namespace and extend this guard's corpus")

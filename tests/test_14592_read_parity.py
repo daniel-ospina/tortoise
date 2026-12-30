@@ -2003,24 +2003,26 @@ def test_relations_reports_a_self_loop_once(tmp_path):
 
 def test_relations_reports_which_pack_declared_the_predicate(tmp_path):
     """`declaredBy` is THREE-valued: a pack-declared verb names its packs, a
-    structural one is `[]` — and a registry that could not be read is `null`,
+    verb absent from the registry is `[]` — and a registry that could not be read is `null`,
     never an empty list claiming nothing declares it."""
     with _graph(str(tmp_path / "g.db")) as ha, _rest_client() as client:
-        a = client.post("/v1/objects", json={"name": "ALPHA", "objectKind": "goal"}).json()
-        b = client.post("/v1/objects", json={"name": "BETA", "objectKind": "goal"}).json()
+        a = client.post("/v1/objects", json={"name": "ALPHA", "objectKind": "dev:bug"}).json()
+        b = client.post("/v1/objects", json={"name": "BETA", "objectKind": "dev:incident"}).json()
         sdk = _sdk(ha)
         try:
             # A DOMAIN verb rides the operator path as the Layer-3 label
             # (ONTOLOGY §8 / #7852) — it is `causes`, declared by the dev pack.
             sdk.link_entities("IMPL", a["id"], b["id"], label="causes")
-            sdk._create_edge("related", a["id"], b["id"])
+            url = "https://example.test/incident-report"
+            sdk._create_source(url, "web")
+            sdk._create_edge("references", a["id"], url)
         finally:
             sdk.close()
         body = client.get(f"/v1/entities/{a['id']}/relations").json()
         by_pred = {r["predicate"]: r for r in body["relations"]}
         assert by_pred["causes"]["declaredBy"] == ["dev"], by_pred
         assert by_pred["causes"]["mechanism"] == "IMPL", by_pred
-        assert by_pred["related"]["declaredBy"] == [], by_pred
+        assert by_pred["references"]["declaredBy"] == [], by_pred
         assert body["declarationsReadable"] is True, body
 
 
@@ -2898,7 +2900,7 @@ def test_the_CALLEE_delegation_arm_filters_so_every_door_inherits_it(tmp_path):
                 type="object", name="Widget", objectKind="product")
             obj_id = obj["node"]["id"]
             assert sdk._create_edge(
-                "ownedBy", subj["id"], obj_id)["created"] is True
+                "related", subj["id"], obj_id)["created"] is True
             point = sdk._create_point(
                 "statement", "a claim with a documented author",
                 authoredBy=subj["id"])
@@ -2914,7 +2916,7 @@ def test_the_CALLEE_delegation_arm_filters_so_every_door_inherits_it(tmp_path):
     delegation = out["provenance"]["delegation"]
     by_via = {d["via"]: d for d in delegation}
     # The fixture really reached BOTH neighbours, so neither assertion is vacuous.
-    assert set(by_via) == {"references", "ownedBy"}, delegation
+    assert set(by_via) == {"references", "related"}, delegation
     assert "text" not in by_via["references"]["props"], by_via["references"]
     assert secret not in repr(out), (
         "the :Source body rode the SDK provenance chain (#14630)")
@@ -2926,9 +2928,9 @@ def test_the_CALLEE_delegation_arm_filters_so_every_door_inherits_it(tmp_path):
     # Object marker and never a `:Source` prop, so `filter_source_props` drops it
     # — meaning `filter_source_props(r[2])` (the label decision dropped) or
     # `label_set_publishable → False` both red here.
-    assert by_via["ownedBy"]["props"].get("objectKind") == "product", \
-        by_via["ownedBy"]
-    assert by_via["ownedBy"]["props"].get("name") == "Widget", by_via["ownedBy"]
+    assert by_via["related"]["props"].get("objectKind") == "product", \
+        by_via["related"]
+    assert by_via["related"]["props"].get("name") == "Widget", by_via["related"]
 
 
 def test_the_CALLEE_point_arm_withholds_a_hybrid_sources_payload_too(tmp_path):

@@ -1770,7 +1770,14 @@ def text_search(
                 if len(terms) > 1:
                     exact_rows = _rpc(allow_expansion=False)
                     if stream_exact is not None:
-                        stream_exact.update(str(row[0]) for row in exact_rows)
+                        stream_exact.update(
+                            str(
+                                row[-1]
+                                if include_node_key and len(row) > _base_row_cols
+                                else row[0]
+                            )
+                            for row in exact_rows
+                        )
                 # The two Source windows rank independently. A Source can
                 # match wanted by concept AND prior by tier. Its two copies
                 # occupy one slot in each window but yield just one hit.
@@ -1953,8 +1960,8 @@ def text_search(
                     f"exceeds its {_rv._FOLDED_TERMINAL_KEY_BUDGET}-key bind budget")
 
             stream_exact: set[str] = set()
-            seen_keys: list[str] = []
-            seen_set: set[str] = set()
+            excluded: dict[str, None] = {}
+            seen_nodes: set[str] = set()
             round_idx = 0
 
             def _accept(batch: list, has_node_key: bool) -> bool:
@@ -1962,7 +1969,7 @@ def text_search(
                 nonlocal fold_seconds
                 new_keys: list[str] = []
                 new_node_keys: list[str] = []
-                cleaned_batch: list[tuple[str, Any]] = []
+                cleaned_batch: list[tuple[str, str, Any]] = []
                 for raw_row in batch:
                     try:
                         raw_key = raw_row[0]
@@ -1977,13 +1984,14 @@ def text_search(
                     else:
                         nkey = skey
                         row_clean = raw_row
-                    if skey in seen_set:
+                    if nkey in seen_nodes or skey in excluded:
                         continue
-                    seen_set.add(skey)
-                    seen_keys.append(skey)
+                    seen_nodes.add(nkey)
+                    if folded:
+                        excluded[skey] = None
                     new_keys.append(skey)
                     new_node_keys.append(nkey)
-                    cleaned_batch.append((skey, row_clean))
+                    cleaned_batch.append((skey, nkey, row_clean))
 
                 if new_keys:
                     fold_start = time.monotonic()
@@ -2014,13 +2022,19 @@ def text_search(
 
                     fold_seconds = max(fold_seconds, time.monotonic() - fold_start)
                     stream_exact.difference_update(terminal)
-                    for skey, row_clean in cleaned_batch:
+                    for skey, nkey, row_clean in cleaned_batch:
                         # The SDK checks resident precedence and discloses
                         # unreadable cold nominations. An ID without a fold
                         # is not evidence of a verified terminal status.
                         unresolved = nominate_resident_tiers and needs_folded_props and skey not in folded_props
-                        if skey in terminal and not unresolved:
+                        if nkey in terminal and not unresolved:
                             continue
+                        if has_node_key:
+                            # RPC exclusions apply to every sibling. Only a live
+                            # result can claim the public ID, including on refill.
+                            if skey in excluded:
+                                continue
+                            excluded[skey] = None
                         survivors.append(row_clean)
                         if len(survivors) >= target_limit:
                             break
@@ -2043,16 +2057,27 @@ def text_search(
                         ),
                         _rv._FOLDED_TERMINAL_KEY_BUDGET,
                     )
-                if len(seen_keys) > _rv._FOLDED_TERMINAL_KEY_BUDGET:
+                if want_node_key and round_idx:
+                    # Terminal nodes remain in the SQL window on the next page.
+                    window = min(
+                        window + len(seen_nodes) - len(excluded), _rv._FOLDED_TERMINAL_KEY_BUDGET
+                    )
+                # A full page of terminal Events cannot be excluded by ID.
+                # At the bind limit a retry would repeat the same page.
+                if len(seen_nodes) > _rv._FOLDED_TERMINAL_KEY_BUDGET or (
+                    want_node_key
+                    and not excluded
+                    and len(seen_nodes) == _rv._FOLDED_TERMINAL_KEY_BUDGET
+                ):
                     raise RecordTextDeclined(
                         f"the `{entity_type}` candidate post-filter exceeded its "
                         f"{_rv._FOLDED_TERMINAL_KEY_BUDGET}-key bind budget")
 
                 _guard()
-                seen_before = len(seen_set)
+                seen_before = len(seen_nodes)
                 batch, has_node_key = _run_batch(
                     batch_limit=window,
-                    excluded_keys=seen_keys.copy() or None,
+                    excluded_keys=list(excluded) or None,
                     include_node_key=want_node_key,
                     only_secondary=only_secondary,
                     protect_hits=bool(primary_rows or secondary_rows),
@@ -2070,7 +2095,7 @@ def text_search(
                     break
                 if len(batch) < window:
                     break
-                if len(seen_set) == seen_before:
+                if len(seen_nodes) == seen_before:
                     break
                 round_idx += 1
 
