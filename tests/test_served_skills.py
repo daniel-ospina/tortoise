@@ -66,12 +66,33 @@ _TOOL_TOKEN = re.compile(
 # A hyphen in a server alias can look like a bare-name boundary. Exclude
 # all namespaces from prose and grade only Tortoise grants. A single
 # underscore can join server components, while a double one starts the tool.
+# ⛔ THE SERVER ALIAS GRAMMAR IS SHARED BY BOTH PASSES. `_NAMESPACED_TOKEN`
+# strips every `mcp__<server>__<name>` before the bare scan; only the names
+# `_TORTOISE_SERVER` accepts are then graded as grants. If that grammar were
+# narrower than the strip (it once was: lowercase `tortoise` only, no dot or
+# attached suffix, no plugin capitalisation), a namespaced instruction naming
+# a local-only or unknown tool would be stripped from bare mentions and
+# invisible to the grant check — the same false pass the whole ratchet exists
+# to catch. So the alias may be case-variant, carry a separator suffix
+# (`-prod-us`, `_Prod`, `.prod`) or digits (`tortoise2`), and may sit in the
+# plugin namespace (`plugin_<plugin>_tortoise`). Foreign servers
+# (`mcp__github__…`, `mcp__other-tortoise_dev__…`) stay ungraded because their
+# server segment does not start with a tortoise alias.
 _GRANT_NAME = r"[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*"
-_NAMESPACED_TOKEN = re.compile(rf"mcp__[\w-]+__{_GRANT_NAME}")
+_NAMESPACED_TOKEN = re.compile(rf"mcp__[\w.-]+__{_GRANT_NAME}")
+_TORTOISE_SERVER = r"(?:plugin_(?:(?!__)[A-Za-z0-9_.-])+_)?tortoise(?:(?!__)[A-Za-z0-9_.-])*"
 _GRANT_TOKEN = re.compile(
-    r"mcp__(?:plugin_(?:(?!__)[a-z0-9_-])+_)?tortoise(?:(?!__)[-_](?:(?!__)[a-z0-9_-])+)?__"
-    rf"({_GRANT_NAME})"
+    rf"(_*)mcp__{_TORTOISE_SERVER}__({_GRANT_NAME})",
+    re.IGNORECASE,
 )
+
+
+def _trim_emphasis(leading: str, name: str) -> str:
+    """Strip only as many trailing underscores as there were leading ones."""
+    if not leading:
+        return name
+    trailing = len(name) - len(name.rstrip("_"))
+    return name[: len(name) - min(len(leading), trailing)]
 
 
 def _tool_mentions(text):
@@ -79,13 +100,11 @@ def _tool_mentions(text):
     text = text.replace("`tortoise_decision_id=<decision_id>`", "")
     text = text.replace("passing `tortoise_decision_id`", "")
     text = _NAMESPACED_TOKEN.sub(" ", text)
-    mentions = []
-    for leading, name in _TOOL_TOKEN.findall(text):
-        if leading:
-            trailing = len(name) - len(name.rstrip("_"))
-            name = name[: len(name) - min(len(leading), trailing)]
-        mentions.append(name)
-    return mentions
+    return [_trim_emphasis(leading, name) for leading, name in _TOOL_TOKEN.findall(text)]
+
+
+def _grant_mentions(text: str) -> list[str]:
+    return [_trim_emphasis(leading, name) for leading, name in _GRANT_TOKEN.findall(text)]
 
 
 def test_submit_brief_parameter_does_not_hide_tool_calls():
@@ -173,15 +192,15 @@ def test_1652_served_frontmatter_is_lint_clean():
 # that occurrence into stdio. Headings, other calls and grants stay hosted.
 _LOCAL_CALL = re.compile(
     r"^[ \t]*(?:[-*] +|> +)?(?:\*\*)?"
-    r"(?:stdio(?:/operator[- ]surface)?|operator[- ]surface|self-hosted)[- ]only:"
-    r"(?:\*\*)? +(?:(?:call|use) +)?`?" + _TOOL_TOKEN.pattern,
+    r"(?:stdio(?:/operator[- ]surface)?|operator[- ]surface|self-hosted)[- ]only"
+    r"(?:\*\*)?:(?:\*\*)?[ \t]+(?:(?:call|use) +)?`?" + _TOOL_TOKEN.pattern,
     re.IGNORECASE | re.MULTILINE,
 )
 
 
 def _unadvertised_tools(text: str, live: set[str]) -> set[str]:
     """#15832 — every name must exist, and hosted instructions require HTTP access."""
-    grants = set(_GRANT_TOKEN.findall(text))
+    grants = set(_grant_mentions(text))
     unknown = (set(_tool_mentions(text)) | grants) - live
     hosted = set(_tool_mentions(_LOCAL_CALL.sub("", text))) | grants
     return unknown | (hosted - HTTP_ALLOWED)
@@ -195,6 +214,9 @@ def test_15832_only_explicit_local_calls_can_use_stdio_tools():
 
     for label in ("stdio-only", "operator surface only", "self-hosted only"):
         assert not _unadvertised_tools(f"{label}: use {tool}()", live)
+        assert not _unadvertised_tools(f"{label}:\tcall {tool}()", live)
+        assert not _unadvertised_tools(f"**{label}**: call {tool}()", live)
+        assert not _unadvertised_tools(f"**{label}:** call {tool}()", live)
     assert not _unadvertised_tools(f"Instructions\n{note}", live)
     assert _unadvertised_tools("stdio-only: tortoise_unknown2()", live) == {"tortoise_unknown2"}
 
@@ -220,6 +242,12 @@ def test_15832_only_explicit_local_calls_can_use_stdio_tools():
         "Use mcp__tortoise__tortoise_search.",
         "allowed-tools: mcp__plugin_premise-labs_tortoise__tortoise_search",
         "allowed-tools: mcp__tortoise-prod-us__tortoise_search",
+        "allowed-tools: mcp__Tortoise__tortoise_search",
+        "allowed-tools: mcp__tortoise2__tortoise_search",
+        "allowed-tools: mcp__tortoise.prod__tortoise_search",
+        "allowed-tools: mcp__tortoise_Prod__tortoise_search",
+        "allowed-tools: mcp__plugin_Premise-Labs_tortoise__tortoise_search",
+        "Use _mcp__tortoise__tortoise_search_",
     ],
 )
 def test_15832_hosted_mentions_follow_http_policy(monkeypatch, instruction):
@@ -270,6 +298,13 @@ def test_15832_emphasis_preserves_local_scope(marker):
         (
             "allowed-tools: mcp__tortoise-prod-us__tortoise_unknown__tortoise_search",
             "tortoise_unknown__tortoise_search",
+        ),
+        ("allowed-tools: mcp__Tortoise__tortoise_unknown", "tortoise_unknown"),
+        ("allowed-tools: mcp__tortoise2__tortoise_unknown", "tortoise_unknown"),
+        ("allowed-tools: mcp__tortoise.prod__tortoise_unknown", "tortoise_unknown"),
+        (
+            "allowed-tools: mcp__plugin_Premise-Labs_tortoise__tortoise_unknown",
+            "tortoise_unknown",
         ),
     ],
 )
