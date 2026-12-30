@@ -443,7 +443,48 @@ def test_pg_two_tier_immutability_grant_drift_repair_and_unified_trigger(isolate
     finally:
         tx_conn.close()
 
-    # Graph soft-delete + restore preserves receipt row; purge_org_record cascades both tables.
+    # Explicit service_role verification: row-level trigger must refuse UPDATE
+    # and DELETE with purge unset, and refuse UPDATE even with purge 'on'.
+    svc_conn = psycopg2.connect(test_dsn)
+    svc_conn.autocommit = False
+    try:
+        with svc_conn.cursor() as cur:
+            cur.execute("SET LOCAL ROLE service_role")
+            cur.execute("SELECT current_user")
+            assert cur.fetchone()[0] == "service_role"
+
+            for stmt, expected_op in (
+                ("UPDATE public.outcome_sink_receipts SET receipt_id = 'tampered' WHERE org_id = %s", "UPDATE"),
+                ("DELETE FROM public.outcome_sink_receipts WHERE org_id = %s", "DELETE"),
+            ):
+                cur.execute("SAVEPOINT sp_svc_trig")
+                with pytest.raises(Exception) as exc:
+                    cur.execute(stmt, (org_id,))
+                assert getattr(exc.value, "pgcode", None) == "P0001"
+                assert f"public.{TABLE_NAME} is append-only: {expected_op} is refused" in str(exc.value)
+                cur.execute("ROLLBACK TO SAVEPOINT sp_svc_trig")
+
+            cur.execute("SELECT set_config('app.record_journal_purge', 'on', true)")
+            cur.execute("SAVEPOINT sp_svc_upd_purge")
+            with pytest.raises(Exception) as exc:
+                cur.execute(
+                    "UPDATE public.outcome_sink_receipts SET receipt_id = 'tampered' WHERE org_id = %s",
+                    (org_id,),
+                )
+            assert getattr(exc.value, "pgcode", None) == "P0001"
+            assert f"public.{TABLE_NAME} is append-only: UPDATE is refused" in str(exc.value)
+            cur.execute("ROLLBACK TO SAVEPOINT sp_svc_upd_purge")
+
+            cur.execute("SAVEPOINT sp_svc_auth_del")
+            cur.execute("DELETE FROM public.outcome_sink_receipts WHERE org_id = %s", (org_id,))
+            assert cur.rowcount == 1
+            cur.execute("ROLLBACK TO SAVEPOINT sp_svc_auth_del")
+        svc_conn.rollback()
+    finally:
+        svc_conn.close()
+
+    # Graph soft-delete + restore preserves receipt row; purge_org_record as
+    # service_role (matching production's EXECUTE grant) cascades both tables.
     with owner_conn.cursor() as cur:
         cur.execute(
             "UPDATE public.graphs SET deleted_at = now() WHERE org_id = %s AND id = %s",
@@ -459,7 +500,19 @@ def test_pg_two_tier_immutability_grant_drift_repair_and_unified_trigger(isolate
         )
         assert cur.fetchall() == [(eid,)]
 
-        cur.execute("SELECT public.purge_org_record(%s)", (org_id,))
+    purge_conn = psycopg2.connect(test_dsn)
+    purge_conn.autocommit = False
+    try:
+        with purge_conn.cursor() as cur:
+            cur.execute("SET LOCAL ROLE service_role")
+            cur.execute("SELECT current_user")
+            assert cur.fetchone()[0] == "service_role"
+            cur.execute("SELECT public.purge_org_record(%s)", (org_id,))
+        purge_conn.commit()
+    finally:
+        purge_conn.close()
+
+    with owner_conn.cursor() as cur:
         for tbl in ("outcome_sink_receipts", "journal_event", "graphs"):
             cur.execute(f"SELECT count(*) FROM public.{tbl} WHERE org_id = %s", (org_id,))
             assert cur.fetchone()[0] == 0
@@ -541,6 +594,26 @@ def test_pg_bidirectional_check_constraints_and_pk_unique_parity(isolated_record
         assert "jsonb_typeof(payload_json)" in joined
         assert "jsonb_typeof(cache_fold_disclosure)" in joined
 
+        cur.execute(
+            "SELECT c.conname, c.contype, "
+            "       ARRAY(SELECT a.attname "
+            "             FROM unnest(c.conkey) WITH ORDINALITY AS k(attnum, ord) "
+            "             JOIN pg_catalog.pg_attribute a "
+            "               ON a.attrelid = c.conrelid AND a.attnum = k.attnum "
+            "             ORDER BY k.ord) "
+            "FROM pg_catalog.pg_constraint c "
+            "WHERE c.conrelid = 'public.outcome_sink_receipts'::regclass "
+            "  AND c.contype IN ('p', 'u')"
+        )
+        key_constraints = {contype: (conname, list(cols)) for conname, contype, cols in cur.fetchall()}
+        assert "p" in key_constraints, f"missing PRIMARY KEY on {TABLE_NAME}: {key_constraints}"
+        assert "u" in key_constraints, f"missing UNIQUE constraint on {TABLE_NAME}: {key_constraints}"
+        pk_conname, pk_cols = key_constraints["p"]
+        uq_conname, uq_cols = key_constraints["u"]
+        assert pk_cols == ["org_id", "graph_id", "receipt_id", "metrics_window"]
+        assert uq_cols == ["org_id", "graph_id", "event_id"]
+        assert pk_conname != uq_conname
+
         _seed_org_and_graph(cur, org_id, graph_id)
 
     tx_conn = psycopg2.connect(test_dsn)
@@ -548,9 +621,11 @@ def test_pg_bidirectional_check_constraints_and_pk_unique_parity(isolated_record
     try:
         with tx_conn.cursor() as cur:
             first_eid = None
+            inserted_eids: set[str] = set()
             for win in sorted(osink.METRIC_WINDOWS):
                 eid = _insert_receipt(cur, org_id=org_id, graph_id=graph_id,
                                       receipt_id="rcpt_win", window=win)
+                inserted_eids.add(eid)
                 first_eid = first_eid or eid
 
             # Invalid CHECK values -> 23514.
@@ -571,21 +646,26 @@ def test_pg_bidirectional_check_constraints_and_pk_unique_parity(isolated_record
                 assert getattr(exc.value, "pgcode", None) == "23514", kwargs
                 cur.execute("ROLLBACK TO SAVEPOINT sp_bad")
 
-            # Duplicate PK -> 23505.
+            # Duplicate PK with a distinct valid event_id -> 23505 on pk_conname.
+            distinct_eid = _valid_event_id(f"{graph_id}:distinct-pk-test:{tag}")
+            assert distinct_eid not in inserted_eids
             cur.execute("SAVEPOINT sp_pk")
             with pytest.raises(Exception) as pk_exc:
                 _insert_receipt(cur, org_id=org_id, graph_id=graph_id,
-                                receipt_id="rcpt_win", window="24h")
+                                receipt_id="rcpt_win", window="24h",
+                                event_id=distinct_eid)
             assert getattr(pk_exc.value, "pgcode", None) == "23505"
+            assert getattr(getattr(pk_exc.value, "diag", None), "constraint_name", None) == pk_conname
             cur.execute("ROLLBACK TO SAVEPOINT sp_pk")
 
-            # Distinct PK sharing (org_id, graph_id, event_id) -> 23505.
+            # Distinct PK sharing (org_id, graph_id, event_id) -> 23505 on uq_conname.
             cur.execute("SAVEPOINT sp_uq")
             with pytest.raises(Exception) as uq_exc:
                 _insert_receipt(cur, org_id=org_id, graph_id=graph_id,
                                 receipt_id="rcpt_other", window="24h",
                                 event_id=first_eid)
             assert getattr(uq_exc.value, "pgcode", None) == "23505"
+            assert getattr(getattr(uq_exc.value, "diag", None), "constraint_name", None) == uq_conname
             cur.execute("ROLLBACK TO SAVEPOINT sp_uq")
         tx_conn.rollback()
     finally:
