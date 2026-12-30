@@ -18510,16 +18510,13 @@ def _bind_bundle_entity(item: dict, refs: dict) -> tuple:
     return ref, layer, name, item
 
 
-def _role_holder_value(props: dict):
-    holder = props.get("roleHolder")
-    return props.get("role_holder") if holder is None else holder
-
-
 class _EntityPreflight:
     """Overlay earlier declarations on read-only holder lookups, using replay identities."""
 
     def __init__(self) -> None:
         self.index = 0
+        self.prepared: dict[int, _PreparedEntity] = {}
+        self.errors: dict[int, str] = {}
         self.landings: dict[int, tuple[str, str]] = {}
         self.holders: dict[int, set[tuple[str, str]]] = {}
         self.updates: set[int] = set()
@@ -48749,9 +48746,15 @@ class TortoiseSDK:
                        f"id is {node_id!r}); {remedy}",
         }
 
-    def _check_endpoints(self, bundle: dict, violations: list[dict],
-                         effective_routes: list[str] | None = None, *,
-                         key_replay: _PointKeyReplay) -> None:
+    def _check_endpoints(
+        self,
+        bundle: dict,
+        violations: list[dict],
+        effective_routes: list[str] | None = None,
+        *,
+        key_replay: _PointKeyReplay,
+        entity_replay: _EntityPreflight,
+    ) -> None:
         """Check 3 (endpoint half) — typed endpoints (external + bundle-local,
         cycle-2) and the direct-edge terminal-status guard (cycle-3, refined
         cycle-17/18). A connection endpoint must carry one of the four
@@ -49221,31 +49224,20 @@ class TortoiseSDK:
         # item declared (#9876 review round 14): a `*Kind` re-labels the write
         # (#9964), so `_ENTITY_ITEM_LABELS` alone let a kind-routed item past
         # Phase 1 and the refusal then landed in step 3 with the points already
-        # committed. `_landing_entity_label` is the SAME authority step 3's
-        # `_existing_entity_ids` uses, so the two cannot disagree.
-        _bundle_gate_cache: list = []
+        # committed. Reuse the actual guarded route for every prepared declaration.
         for i, item in enumerate(bundle.get("entities") or []):
             if not isinstance(item, dict):
                 continue
             _etype = _item_type_text(item)
             _name = item.get("name")
-            if _etype not in _ENTITY_LAYER_LABEL \
-                    or not isinstance(_name, str) or not _name:
+            if _etype not in _ENTITY_LAYER_LABEL or not isinstance(_name, str) or not _name:
                 continue
-            try:
-                _item_names_pack = _props_name_pack_kind(
-                    _door_relayed_props(_etype, dict(item)))
-            except Exception:  # noqa: BLE001, RUF100 — probe only, never refuses
-                _item_names_pack = False
-            if _item_names_pack:
-                if not _bundle_gate_cache:
-                    _bundle_gate_cache.append(
-                        _advisory_installed_namespaces(self))
-                _ig = _bundle_gate_cache[0]
-            else:
-                _ig = None
-            _elabel = _landing_entity_label(
-                _etype, dict(item), installed_namespaces=_ig)
+            prepared = entity_replay.prepared.get(i)
+            _elabel = (
+                _ENTITY_LAYER_LABEL.get(prepared.layer)
+                if prepared is not None
+                else _landing_entity_label(_etype, dict(item))
+            )
             if _elabel not in ("Subject", "Object"):
                 continue
             _live_n = _name_holders(_elabel, _name)[4]
@@ -51794,21 +51786,24 @@ class TortoiseSDK:
                 name = props.pop("name", None)
                 if etype not in ("subject", "object") or not isinstance(name, str) or not name:
                     continue
-                relayed = {}
-                try:
-                    relayed = _door_relayed_props(etype, props)
-                    _item_names_pack = _props_name_pack_kind(relayed)
-                except Exception:  # noqa: BLE001, RUF100 — probe only, never refuses
-                    _item_names_pack = False
-                if _item_names_pack:
-                    if not _bundle_gate_cache:
-                        _bundle_gate_cache.append(
-                            _advisory_installed_namespaces(self))
-                    _ig = _bundle_gate_cache[0]
+                prepared = _entity_replay.prepared.get(ent_idx) if _entity_replay else None
+                if prepared is not None:
+                    relayed = prepared.props
+                    ent_label = _ENTITY_LAYER_LABEL.get(prepared.layer)
                 else:
-                    _ig = None
-                ent_label = _landing_entity_label(
-                    etype, props, installed_namespaces=_ig)
+                    relayed = {}
+                    try:
+                        relayed = _door_relayed_props(etype, props)
+                        _item_names_pack = _props_name_pack_kind(relayed)
+                    except Exception:  # noqa: BLE001, RUF100 — probe only, never refuses
+                        _item_names_pack = False
+                    if _item_names_pack:
+                        if not _bundle_gate_cache:
+                            _bundle_gate_cache.append(_advisory_installed_namespaces(self))
+                        _ig = _bundle_gate_cache[0]
+                    else:
+                        _ig = None
+                    ent_label = _landing_entity_label(etype, props, installed_namespaces=_ig)
                 if ent_label not in ("Object", "Subject"):
                     continue
                 folded = normalize_entity_name(name)
@@ -51841,7 +51836,7 @@ class TortoiseSDK:
                         "legacy": legacy,
                         "write_cn": write_cn,
                         "incoming_aliases": incoming_aliases,
-                        "holder": _role_holder_value(relayed),
+                        "holder": prepared.role_holder if prepared else None,
                         "is_terminal_mint": is_terminal_mint,
                     }
                 )
@@ -52836,7 +52831,7 @@ class TortoiseSDK:
         self._check_refs(bundle, violations)
         key_replay = _PointKeyReplay()
         duplicate_violations: list[dict] = []
-        entity_replay = _EntityPreflight()
+        entity_replay = self._prepare_bundle_entities(bundle, violations)
         point_landings = self._check_duplicates(
             bundle,
             duplicate_violations,
@@ -52845,8 +52840,9 @@ class TortoiseSDK:
             key_replay=key_replay,
             _reserved_point_ids=_reserved_point_ids,
         )
-        self._check_endpoints(bundle, violations, effective_routes,
-                              key_replay=key_replay)
+        self._check_endpoints(
+            bundle, violations, effective_routes, key_replay=key_replay, entity_replay=entity_replay
+        )
         self._check_selected_in_targets(bundle, violations)
         # Both checks see pre-existing ambiguity. Only replay sees earlier declarations.
         reported_ambiguities = {
@@ -52863,10 +52859,9 @@ class TortoiseSDK:
         self._check_entity_writer_preflight(bundle, violations, entity_replay)
         return violations
 
-    def _check_entity_writer_preflight(
-        self, bundle: dict, violations: list[dict], simulation: _EntityPreflight
-    ) -> None:
-        """Use the writer's argument binding and validation before any item commits."""
+    def _prepare_bundle_entities(self, bundle: dict, violations: list[dict]) -> _EntityPreflight:
+        """Bind once before identity replay. Defer errors until earlier diagnostics are known."""
+        simulation = _EntityPreflight()
         violated_indices = {v["index"] for v in violations if v.get("section") == "entities"}
         refs = {
             point["ref"]: "pending"
@@ -52876,7 +52871,6 @@ class TortoiseSDK:
         for i, raw in enumerate(bundle.get("entities") or []):
             if i in violated_indices or not isinstance(raw, dict):
                 continue
-            simulation.index = i
             try:
                 ref, layer, name, item = _bind_bundle_entity(raw, refs)
                 if layer == "document":
@@ -52890,11 +52884,42 @@ class TortoiseSDK:
                         kwargs = self._bind_event_args(name, item.pop("eventKind", None), **item)
                     else:
                         continue
-                    prepared = self._prepare_create_entity(simulation, layer, name, **kwargs)
-                    if prepared.layer == "subject" and i in simulation.landings:
-                        simulation.subjects.add(simulation.landings[i])
+                    simulation.prepared[i] = self._prepare_create_entity(
+                        True, layer, name, **kwargs
+                    )
                 if isinstance(ref, str) and ref:
                     refs[ref] = "pending"
+            except (ValueError, TypeError) as exc:
+                simulation.errors[i] = str(exc)
+        return simulation
+
+    def _check_entity_writer_preflight(
+        self, bundle: dict, violations: list[dict], simulation: _EntityPreflight
+    ) -> None:
+        """Check the prepared payload against the identity it would actually land on."""
+        violated_indices = {v["index"] for v in violations if v.get("section") == "entities"}
+        for i in range(len(bundle.get("entities") or [])):
+            if i in violated_indices:
+                continue
+            simulation.index = i
+            try:
+                if i in simulation.errors:
+                    raise ValueError(simulation.errors[i])
+                prepared = simulation.prepared.get(i)
+                if prepared is None:
+                    continue
+                name = prepared.payload["name"]
+                if prepared.role_holder is not None:
+                    simulation.check_holder(self, prepared.role_holder, name)
+                self._validate_entity_create_payload(
+                    prepared.layer.capitalize(),
+                    prepared.payload,
+                    status_lands=simulation.status_lands(
+                        self, prepared.layer, name, prepared.props
+                    ),
+                )
+                if prepared.layer == "subject" and i in simulation.landings:
+                    simulation.subjects.add(simulation.landings[i])
             except (ValueError, TypeError) as exc:
                 violations.append(
                     {"section": "entities", "index": i, "message": f"ingest: entities[{i}] {exc}"}
@@ -86583,7 +86608,7 @@ class TortoiseSDK:
 
     def _prepare_create_entity(
         self,
-        _dry_run: _EntityPreflight | None,
+        _dry_run: bool,
         /,
         type: str,
         name: str,
@@ -86692,12 +86717,20 @@ class TortoiseSDK:
                 and intent.strip().lower() == _KIND_GUARD_INTENT_AS_DECLARED):
             props.setdefault("intent", intent)
             intent = None
+        from .kind_guards import _preview_decisions
+
         try:
-            t, _guard = _apply_kind_guard(
-                t, name, props, intent,
-                installed_provider=lambda: _graph_installed_namespaces(self),
-                ambiguous_target=lambda _label: bool(_ambiguous_holder_ids(
-                    self._get_proj().g, _label, name)))
+            with _preview_decisions() if _dry_run else contextlib.nullcontext():
+                t, _guard = _apply_kind_guard(
+                    t,
+                    name,
+                    props,
+                    intent,
+                    installed_provider=lambda: _graph_installed_namespaces(self),
+                    ambiguous_target=lambda label: bool(
+                        _ambiguous_holder_ids(self._get_proj().g, label, name)
+                    ),
+                )
         except Exception as _guard_exc:  # noqa: BLE001, RUF100 — never refuses a write
             _logger.warning(
                 "create_entity: the kind guard could not be resolved (%s: %s) — "
@@ -86808,9 +86841,10 @@ class TortoiseSDK:
             # edge is the record. ``#12047`` measured ZERO ``holdsRole`` edges in
             # both hosted graphs — the predicate was declared and read but never
             # produced, so a role floated free of its holder.
-            _role_holder = _role_holder_value(props)
-            props.pop("roleHolder", None)
-            props.pop("role_holder", None)
+            _role_holder = props.pop("roleHolder", None)
+            _role_holder_alias = props.pop("role_holder", None)
+            if _role_holder is None:
+                _role_holder = _role_holder_alias
             if _role_holder is not None:
                 # #12047 review F5: pre-flight, so a refusal writes nothing.
                 # ⛔ The kind is compared through `named_kind` — the SAME
@@ -86830,12 +86864,10 @@ class TortoiseSDK:
                 if not isinstance(_role_holder, str) or not _role_holder.strip():
                     raise ValueError("holdsRole needs a holder (a Subject id or name)")
                 prepared.role_holder = _role_holder
-                if _dry_run is None:
+                if not _dry_run:
                     from .entity_resolver import resolve_role_holder
 
                     prepared.holder_id = resolve_role_holder(self, _role_holder, required=True)
-                else:
-                    _dry_run.check_holder(self, _role_holder, name)
         if t in ("subject", "object"):
             prepared.payload = _entity_door_props(
                 f"{t}Kind", name, _with_folded_entity_name(name, dict(props))
@@ -86919,12 +86951,6 @@ class TortoiseSDK:
                 "eventStatus": "pending",
                 **props,
             }
-        if _dry_run is not None and prepared.payload is not None:
-            self._validate_entity_create_payload(
-                t.capitalize(),
-                prepared.payload,
-                status_lands=_dry_run.status_lands(self, t, name, props),
-            )
         return prepared
 
     @_embed_seam.mark_interactive_write
@@ -87024,7 +87050,7 @@ class TortoiseSDK:
         except Exception:
             _ce_scope_vis = frozenset()
         prepared = self._prepare_create_entity(
-            None,
+            False,
             type,
             name,
             is_episodic=is_episodic,

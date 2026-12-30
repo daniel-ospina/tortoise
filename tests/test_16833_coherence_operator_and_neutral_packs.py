@@ -5949,6 +5949,15 @@ def test_r16f4_longer_merge_cycles_new_alias_and_terminal_hop(sdk_factory):
         sdk_term.close()
 
 
+def _entity_graph_snapshot(g):
+    return (
+        g.query("MATCH (n) RETURN id(n), labels(n), properties(n) ORDER BY id(n)").result_set,
+        g.query(
+            "MATCH (a)-[r]->(b) RETURN id(a), type(r), id(b), properties(r) ORDER BY id(r)"
+        ).result_set,
+    )
+
+
 @pytest.mark.parametrize(
     "fields",
     [
@@ -5978,15 +5987,14 @@ def test_writer_preflight_refuses_before_any_mint_on_retry(sdk_factory, fields):
                 {"name": "Wrench", **fields},
             ]
         }
-        snapshot = "MATCH (n) RETURN labels(n), properties(n) ORDER BY id(n)"
-        before = g.query(snapshot).result_set
+        before = _entity_graph_snapshot(g)
         violations = sdk._validate_bundle(bundle)
         assert [(v["section"], v["index"]) for v in violations] == [("entities", 1)]
         for _ in range(2):
             with pytest.raises(BundleValidationError) as exc:
                 sdk._ingest(bundle)
             assert exc.value.violations == violations
-            assert g.query(snapshot).result_set == before
+            assert _entity_graph_snapshot(g) == before
     finally:
         sdk.close()
 
@@ -6000,13 +6008,14 @@ def test_explicit_writer_argument_wins_over_nested_value(sdk_factory, layer, fie
         kind = "naturalPerson" if layer == "subject" else "tool"
         value = kind if field == "kind" else field
         item = {"type": layer, "name": "Example", key: value, "props": {key: 2**65}}
-        sdk._ingest({"entities": [item]})
-        rows = (
-            sdk._get_proj()
-            .g.query(f"MATCH (n:{layer.title()} {{name:'Example'}}) RETURN n.{key}")
-            .result_set
-        )
-        assert rows == [[None if field == "as_declared" else value]]
+        for _ in range(2):
+            sdk._ingest({"entities": [item]})
+            rows = (
+                sdk._get_proj()
+                .g.query(f"MATCH (n:{layer.title()} {{name:'Example'}}) RETURN n.{key}")
+                .result_set
+            )
+            assert rows == [[None if field == "as_declared" else value]]
     finally:
         sdk.close()
 
@@ -6044,8 +6053,7 @@ def test_writer_preflight_refuses_invalid_role_edges_on_retry(sdk_factory, case)
             _seed_canonical_holder(g, "registered", "Annie", "annie", [], "Subject")
         else:
             entities.reverse()
-        snapshot = "MATCH (n) RETURN labels(n), properties(n) ORDER BY id(n)"
-        before = g.query(snapshot).result_set
+        before = _entity_graph_snapshot(g)
         for _ in range(2):
             with pytest.raises(BundleValidationError) as exc:
                 sdk._ingest({"entities": entities})
@@ -6055,7 +6063,7 @@ def test_writer_preflight_refuses_invalid_role_edges_on_retry(sdk_factory, case)
                 "ambiguous": "2 live carriers",
                 "forward": "matches no live",
             }[case] in str(exc.value)
-            assert g.query(snapshot).result_set == before
+            assert _entity_graph_snapshot(g) == before
     finally:
         sdk.close()
 
