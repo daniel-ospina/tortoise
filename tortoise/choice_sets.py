@@ -419,6 +419,17 @@ _CARRIER_MATCH = (
 )
 
 
+def _partial_period(proj) -> str | None:
+    """Identify one uninterrupted period of partial PostgreSQL cache coverage."""
+    from .residency import DECLARATION_META_KEY
+
+    rows = proj.g.ro_query(
+        "MATCH (n:Meta {key:$key}) WHERE n.coverage = 'partial' RETURN n.partial_since",
+        params={"key": DECLARATION_META_KEY},
+    ).result_set
+    return rows[0][0] if len(rows) == 1 else None
+
+
 def _bound_nodes(sdk, proj, binding: dict, fresh: dict[int, NodeInfo]) -> list[NodeInfo]:
     """Replay stable IDs only. Unkeyed Events belong to the current delivery."""
     endpoints = binding["endpoints"]
@@ -452,7 +463,17 @@ def _bound_nodes(sdk, proj, binding: dict, fresh: dict[int, NodeInfo]) -> list[N
     # Only this binding's skipped projections can explain a missing token
     # between resident endpoints. Older bindings have no such exemption.
     unprojected = set(binding.get("unprojectedMembers") or ())
-    hot = (members & resident) - unprojected if source in resident else set()
+    hot = members & resident if source in resident else set()
+    if hot & unprojected:
+        # PostgreSQL keeps the immutable binding across cache rebuilds.
+        # Once coverage is complete, only the projected token counts.
+        if sdk._pg_record_scope() is not None:
+            period = _partial_period(proj)
+            partial = bool(period) and period == binding.get("partialPeriod")
+        else:
+            partial = sdk._has_skipped_cache_writes()
+        if partial:
+            hot -= unprojected
     if hot:
         rows = proj.g.ro_query(
             _CARRIER_MATCH + "AND $token IN coalesce(r.carrierTokens, []) "
@@ -1870,6 +1891,8 @@ def _write_member_edges(sdk, proj, state: SetState, members: list[str], *,
         raise
     if binding and not replay and unprojected:
         binding["unprojectedMembers"] = sorted(unprojected)
+        if sdk._pg_record_scope() is not None:
+            binding["partialPeriod"] = _partial_period(proj)
     return written
 
 

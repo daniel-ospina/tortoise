@@ -22433,18 +22433,20 @@ class TortoiseSDK:
             return False, None, FALLBACK_RECORD_UNAVAILABLE
 
     @staticmethod
-    def _mark_graph_partial_on_fold_denial(proj) -> None:
+    def _mark_graph_partial_on_fold_denial(proj, *, record_carrier: bool = False) -> None:
         """Declare skipped graph coverage without risking the durable write."""
         try:
             from . import residency
 
-            if proj is None or not residency.residency_enabled():
+            # Record-backed choice retries need the coverage marker even
+            # when the optional read-surface disclosure is disabled.
+            if proj is None or not (record_carrier or residency.residency_enabled()):
                 return
             from .cache_projection import write_declaration
 
             graph = proj.g
             declared = residency.read_declaration(graph)
-            if (declared is not None and declared.partial
+            if (not record_carrier and declared is not None and declared.partial
                     and declared.source == f"meta:{residency.DECLARATION_META_KEY}"
                     and not declared.hot_keys):
                 return
@@ -22455,7 +22457,8 @@ class TortoiseSDK:
             _logger.warning("Could not mark graph partial after cache fold denial (%s)",
                             type(exc).__name__)
 
-    def _mark_cache_skipped_write(self, *, skipped: bool = True) -> None:
+    def _mark_cache_skipped_write(self, *, skipped: bool = True,
+                                  record_carrier: bool = False) -> None:
         """Durably mark that this journal holds writes skipped from FalkorDB (#16385).
 
         ``skipped=False`` records the journal mark WITHOUT the #17485 disclosure —
@@ -22470,7 +22473,8 @@ class TortoiseSDK:
             self._cache_skipped_writes = True
         if not skipped:
             return
-        self._mark_graph_partial_on_fold_denial(getattr(self, "_proj", None))
+        self._mark_graph_partial_on_fold_denial(
+            getattr(self, "_proj", None), record_carrier=record_carrier)
         # #17485 — remember the verdict for THIS write so the door can disclose it.
         try:
             from .allowance_gate import note_cache_fold_skipped
@@ -22480,8 +22484,10 @@ class TortoiseSDK:
 
     def _has_unprojected_jsonl_writes(self) -> bool:
         """Return True iff local JSONL may hold writes not yet folded into FalkorDB (#16385)."""
-        if _has_pending_cache_fold_denial():
-            return True
+        return _has_pending_cache_fold_denial() or self._has_skipped_cache_writes()
+
+    def _has_skipped_cache_writes(self) -> bool:
+        """Only committed skips can explain a missing membership on replay."""
         if getattr(self, "_event_log_path", None):
             log = self._get_event_log()
             if log is not None:
@@ -23710,10 +23716,12 @@ class TortoiseSDK:
                     params += (carrier_token,)
                 cur.execute(sql + " LIMIT 1", params)
                 return bool(cur.fetchone())
-        # Rebuild clears the global skip marker, but a binding that was
-        # originally record-only still needs its exact token verified.
-        if (not getattr(self, "_event_log_path", None)
-                or (not carrier_token and not self._has_unprojected_jsonl_writes())):
+        if not getattr(self, "_event_log_path", None):
+            return False
+        if carrier_token:
+            if not self._has_skipped_cache_writes():
+                return False
+        elif not self._has_unprojected_jsonl_writes():
             return False
         snap = self._journal_truth_snapshot()
         id_targets = snap.get("id_targets") or {}
@@ -98837,7 +98845,8 @@ class TortoiseSDK:
                 return True
         if projected_sink is not None:
             projected_sink.append(False)
-        self._mark_cache_skipped_write()
+        self._mark_cache_skipped_write(
+            record_carrier=bool(carrier_token) and self._pg_record_scope() is not None)
         if _cache_denial is not None:
             _logger.warning(
                 "create_edge: the DERIVED cache DECLINED %s->%s:%s (#16385) — %s. "

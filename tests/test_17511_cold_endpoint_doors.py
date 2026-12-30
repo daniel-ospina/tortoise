@@ -567,7 +567,17 @@ def _choice_snapshot(sdk):
     return _journal_events(sdk), nodes.result_set, edges.result_set
 
 
-def test_unrelated_denial_cannot_revive_replaced_member(journal_sdk):
+def _recycle_cached_object(sdk, b):
+    graph = sdk._get_proj().g
+    with _live_write_scope("test_recycle_member"):
+        props = graph.ro_query("MATCH (b:Object {id:$id}) RETURN properties(b)",
+                               params={"id": b}).result_set[0][0]
+        graph.query("MATCH (b:Object {id:$id}) DETACH DELETE b", params={"id": b})
+        graph.query("CREATE (b:Object) SET b = $props", params={"props": props})
+
+
+@pytest.mark.parametrize("rebuild,unrelated", [(False, True), (True, False), (True, True)])
+def test_unrelated_denial_cannot_revive_replaced_member(journal_sdk, rebuild, unrelated):
     from tortoise.exceptions import BundleValidationError
 
     sdk = journal_sdk
@@ -576,16 +586,15 @@ def test_unrelated_denial_cannot_revive_replaced_member(journal_sdk):
     original = {"entities": [{"type": "event", "ref": "u", "name": "Fresh",
                               "eventKind": "occurrence"}],
                 "choice_sets": [{"source": a, "word": "hasMember", "members": [b, "u"]}]}
-    sdk.write_knowledge_batch(original)
-    with cache_fold_denial_scope(_DENIAL):
-        sdk.write_knowledge_batch({"choice_sets": [
-            {"source": c, "word": "hasMember", "members": [d]}]})
-    graph = sdk._get_proj().g
-    with _live_write_scope("test_recycle_member"):
-        props = graph.ro_query("MATCH (b:Object {id:$id}) RETURN properties(b)",
-                               params={"id": b}).result_set[0][0]
-        graph.query("MATCH (b:Object {id:$id}) DETACH DELETE b", params={"id": b})
-        graph.query("CREATE (b:Object) SET b = $props", params={"props": props})
+    with cache_fold_denial_scope(_DENIAL if rebuild else None):
+        sdk.write_knowledge_batch(original)
+    if rebuild:
+        sdk._get_proj().rebuild_all(str(Path(sdk._event_log_path).parent), confirm_destructive=True)
+    if unrelated:
+        with cache_fold_denial_scope(_DENIAL):
+            sdk.write_knowledge_batch({"choice_sets": [
+                {"source": c, "word": "hasMember", "members": [d]}]})
+    _recycle_cached_object(sdk, b)
     before = _choice_snapshot(sdk)
     with pytest.raises(BundleValidationError):
         sdk.write_knowledge_batch(original)
@@ -633,6 +642,18 @@ def test_choice_projection_is_per_binding(journal_sdk, case):
     for expand in (False, True):
         profile = sdk.explore_connections(a, hops=2, include_content=expand)
         assert "unprojectedMembers" not in json.dumps(profile, default=str)
+
+    if case != "replaced":
+        proj = sdk._get_proj()
+        proj.rebuild_all(str(Path(sdk._event_log_path).parent), confirm_destructive=True)
+        before = _choice_snapshot(sdk)
+        assert sdk.write_knowledge_batch(denied)["batch_id"] == first["batch_id"]
+        assert _choice_snapshot(sdk) == before
+        proj.rebuild(sdk._get_event_log(), confirm_destructive=True)
+        before = _choice_snapshot(sdk)
+        with pytest.raises(BundleValidationError):
+            sdk.write_knowledge_batch(denied)
+        assert _choice_snapshot(sdk) == before
 
 
 def test_denied_fresh_member_keeps_original_carrier(journal_sdk):
@@ -1125,6 +1146,7 @@ def test_postgres_record_cold_doors_round_trip(tmp_path, monkeypatch):
 
     monkeypatch.setenv(record_writer.RECORD_DSN_ENV, _app_role_dsn(dsn))
     monkeypatch.setenv("TORTOISE_RECORD_SERVE", "record")
+    monkeypatch.setenv("TORTOISE_RECORD_GRAPH_EVENT_MODE", "mirror")
     clear_cache_fold_denial()
     events = tmp_path / "events"
     events.mkdir()
@@ -1220,6 +1242,45 @@ def test_postgres_record_cold_doors_round_trip(tmp_path, monkeypatch):
             assert sdk.write_knowledge_batch(one)["batch_id"] == first["batch_id"]
             assert sdk.write_knowledge_batch(both)["batch_id"] == second["batch_id"]
             assert _journal_events(sdk) == before
+
+            # Record-backed GraphEvents keep the original skip metadata.
+            # A complete projection must nevertheless require the resident token.
+            from tortoise.cache_projection import read_record_view
+            from tortoise.exceptions import BundleValidationError
+            from tortoise.residency import declare_residency, read_declaration
+
+            monkeypatch.setenv("TORTOISE_RECORD_GRAPH_EVENT_MODE", "record_read")
+            src, dst = [sdk.create_entity("object", name, objectKind="core:concept")["node"]["id"]
+                        for name in ("Record Oak", "Record Pine")]
+            denied = {"choice_sets": [{"source": src, "word": "hasMember", "members": [dst]}]}
+            with cache_fold_denial_scope(_DENIAL):
+                receipt = sdk.write_knowledge_batch(denied)
+            proj = sdk._get_proj()
+            # A second eviction revises coverage without completing the cache.
+            assert read_declaration(proj.g).partial
+            with _live_write_scope("test_partial_redeclaration"):
+                declare_residency(proj.g, read_declaration(proj.g))
+            before = _choice_snapshot(sdk)
+            assert sdk.write_knowledge_batch(denied)["batch_id"] == receipt["batch_id"]
+            assert _choice_snapshot(sdk) == before
+            with closing(psycopg2.connect(_app_role_dsn(dsn))) as app:
+                view = read_record_view(app, org_id=tenant[0], graph_id=tenant[1])
+                proj.rebuild_from_record(view, confirm_destructive=True)
+            assert not read_declaration(proj.g).partial
+            before = _choice_snapshot(sdk)
+            assert sdk.write_knowledge_batch(denied)["batch_id"] == receipt["batch_id"]
+            assert _choice_snapshot(sdk) == before
+            _recycle_cached_object(sdk, dst)
+            for unrelated in (False, True):
+                if unrelated:
+                    with cache_fold_denial_scope(_DENIAL):
+                        sdk.write_knowledge_batch({"choice_sets": [
+                            {"source": opt_a, "word": "hasMember", "members": [opt_c]}]})
+                    assert read_declaration(proj.g).partial
+                before = _choice_snapshot(sdk)
+                with pytest.raises(BundleValidationError):
+                    sdk.write_knowledge_batch(denied)
+                assert _choice_snapshot(sdk) == before
 
         with closing(psycopg2.connect(dsn)) as check, check.cursor() as cur:
             cur.execute(
