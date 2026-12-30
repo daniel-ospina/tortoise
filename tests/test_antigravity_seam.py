@@ -1168,7 +1168,7 @@ def test_a_relative_or_variable_command_is_never_certified_ours(
     assert any("switched off" in a for a in again.actions), again.actions
 
 
-@pytest.mark.parametrize("generation", [3, 4])
+@pytest.mark.parametrize("generation", [3, 4, 5])
 def test_turn_recall_upgrade_distinguishes_legacy_from_removal(tmp_path, generation):
     home = tmp_path / "home"
     assert install_capture("antigravity", home=home).ok

@@ -7187,6 +7187,21 @@ _EXPECTED_INSTALL_CONTRACT = {
 }
 
 
+# Antigravity ships these scripts together. Keep each released generation frozen.
+_ANTIGRAVITY_GENERATION_DIGESTS = {
+    5: {
+        "session-end.sh": "3cb18a208fa2a5d39c97f4844f7a749f9b819161394803e487ebbf072a695c38",
+        "session-start.sh": "fca998cc3105994f80a40dd7677e3ebc25bc6e4809b5131daf75d76bd033c2a3",
+        "volunteer-turn.sh": "a374d52e254f14752ee8dfbbfbf1aadca2bb6e53447d6bcac9bca6e5a2ff77b2",
+    },
+    6: {
+        "session-end.sh": "d870ff734377af32bc27ae273ce49305eb64249eff3870cc8e16ac68b0f9a1ae",
+        "session-start.sh": "a8c094f724ac9e0e02f29d27af2f24f037d411c64b10b240a40595c152511a29",
+        "volunteer-turn.sh": "429d88a7843e8c67c3f17832339baaaabb0da15283b5b49529ee6c0b31172d43",
+    },
+}
+
+
 @pytest.mark.parametrize("harness", sorted(_EXPECTED_INSTALL_CONTRACT))
 def test_shipped_install_contract_generations(harness):
     """#4314 changes what an installed hook writes (a capture-error breadcrumb)
@@ -7275,6 +7290,12 @@ def test_shipped_install_contract_generations(harness):
         f"{harness} ships contract generation {shipped}, expected "
         f"{_EXPECTED_INSTALL_CONTRACT[harness]} — if that bump was deliberate, "
         f"update _EXPECTED_INSTALL_CONTRACT; if not, this is the revert")
+    if harness == "antigravity":
+        scripts = hook_install.get_layout(harness).scripts
+        assert {
+            script.source.name: hashlib.sha256(script.source.read_bytes()).hexdigest()
+            for script in scripts
+        } == _ANTIGRAVITY_GENERATION_DIGESTS[shipped]
 
 
 def _pi_seam_without_marker() -> str:
