@@ -14333,7 +14333,10 @@ function claimIntentInFlight() {
                 orgAgentFeedback={permData.orgAgentFeedback}
                 runOrgAgentAction={permData.runOrgAgentAction}
                 onClearOrgAgentFeedback={permData.clearOrgAgentFeedback}
+                startOrgAgentsRead={permData.startOrgAgentsRead}
+                reconcileOrgAgentsRead={permData.reconcileOrgAgentsRead}
                 pendingRevokeEndpointIds={permData.pendingRevokeEndpointIds}
+                creatingPublicEndpoint={permData.creatingPublicEndpoint}
               />
             )}
           </section>

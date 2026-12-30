@@ -128,6 +128,7 @@ export function createConnectedAgentsSession() {
     notice: '',
     error: '',
     pendingError: false,
+    busyTokens: new Map(),
     busyIds: new Set(),
     unreconciledIds: new Set(),
     clock: 0,
@@ -255,19 +256,18 @@ export function ConnectedAgentsPanel({
 
   const beginAgentOp = (agentId) => {
     const s = sessionRef.current
-    if (s.busyIds.has(agentId)) return false
-    const next = new Set(s.busyIds)
-    next.add(agentId)
-    s.busyIds = next
+    if (s.busyTokens.has(agentId)) return null
+    const token = nextTick()
+    s.busyTokens.set(agentId, token)
+    s.busyIds = new Set(s.busyTokens.keys())
     s.emit()
-    return true
+    return token
   }
 
-  const endAgentOp = (s, agentId) => {
-    if (!s.busyIds.has(agentId)) return
-    const next = new Set(s.busyIds)
-    next.delete(agentId)
-    s.busyIds = next
+  const endAgentOp = (s, agentId, token) => {
+    if (token == null || s.busyTokens.get(agentId) !== token) return
+    s.busyTokens.delete(agentId)
+    s.busyIds = new Set(s.busyTokens.keys())
     if (!s.disposed) s.emit()
   }
 
@@ -906,7 +906,8 @@ export function ConnectedAgentsPanel({
       s.emit()
       return
     }
-    if (!beginAgentOp(agent.agent_id)) return
+    const opToken = beginAgentOp(agent.agent_id)
+    if (opToken == null) return
     const sessionAtStart = editSessionRef.current
     const mStart = nextTick()
     const clamped = prepareConnectedAgentMatrix(matrix, {
@@ -974,7 +975,7 @@ export function ConnectedAgentsPanel({
         if (!deletedAfterStart) {
           // Block further edits until authoritative reconciliation succeeds.
           markAgentUnreconciled(agent.agent_id, s)
-          endAgentOp(s, agent.agent_id)
+          endAgentOp(s, agent.agent_id, opToken)
           s.emit()
           if (typeof s.activeReload === 'function') {
             await s.activeReload({ keepError: true })
@@ -988,7 +989,7 @@ export function ConnectedAgentsPanel({
       const msg = err?.message || 'Could not update agent permissions.'
       if (err?.status === 409 || err?.upstreamStatus === 409) {
         if (mountedRef.current) setConfirmWiden(null)
-        endAgentOp(s, agent.agent_id)
+        endAgentOp(s, agent.agent_id, opToken)
         if (typeof s.activeReload === 'function') {
           await s.activeReload({ keepError: true })
         }
@@ -998,7 +999,7 @@ export function ConnectedAgentsPanel({
       s.pendingError = !s.activeReload
       s.emit()
     } finally {
-      endAgentOp(s, agent.agent_id)
+      endAgentOp(s, agent.agent_id, opToken)
     }
   }
 
@@ -1100,7 +1101,8 @@ export function ConnectedAgentsPanel({
       s.emit()
       return
     }
-    if (!beginAgentOp(agent.agent_id)) return
+    const opToken = beginAgentOp(agent.agent_id)
+    if (opToken == null) return
     const nextStatus = agent.status === 'paused' ? 'active' : 'paused'
     const mStart = nextTick()
     s.error = ''
@@ -1145,7 +1147,7 @@ export function ConnectedAgentsPanel({
             a.agent_id === agent.agent_id ? { ...a, status: updated.status } : a
           ))
           markAgentUnreconciled(agent.agent_id, s)
-          endAgentOp(s, agent.agent_id)
+          endAgentOp(s, agent.agent_id, opToken)
           s.emit()
           if (typeof s.activeReload === 'function') {
             await s.activeReload({ keepError: true })
@@ -1155,7 +1157,7 @@ export function ConnectedAgentsPanel({
         }
       } else if (!updated && !deletedAfterStart) {
         markAgentUnreconciled(agent.agent_id, s)
-        endAgentOp(s, agent.agent_id)
+        endAgentOp(s, agent.agent_id, opToken)
         s.emit()
         if (typeof s.activeReload === 'function') {
           await s.activeReload({ keepError: true })
@@ -1169,13 +1171,14 @@ export function ConnectedAgentsPanel({
       s.pendingError = !s.activeReload
       s.emit()
     } finally {
-      endAgentOp(s, agent.agent_id)
+      endAgentOp(s, agent.agent_id, opToken)
     }
   }
 
   const handleRevoke = async (agent) => {
     const s = sessionRef.current
-    if (!beginAgentOp(agent.agent_id)) return
+    const opToken = beginAgentOp(agent.agent_id)
+    if (opToken == null) return
     s.error = ''
     s.pendingError = false
     s.notice = ''
@@ -1205,7 +1208,7 @@ export function ConnectedAgentsPanel({
       s.pendingError = !s.activeReload
       s.emit()
     } finally {
-      endAgentOp(s, agent.agent_id)
+      endAgentOp(s, agent.agent_id, opToken)
     }
   }
 

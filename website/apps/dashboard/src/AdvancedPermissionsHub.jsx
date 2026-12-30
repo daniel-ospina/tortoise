@@ -419,6 +419,7 @@ export function usePermissionsData({ permRequest, orgId, graphId, enabled }) {
   const [orgAgentsVersionByOrg, setOrgAgentsVersionByOrg] = useState(() => ({}))
   const [orgAgentFeedbackByOrg, setOrgAgentFeedbackByOrg] = useState(() => ({}))
   const [pendingRevokeEndpointsByOrg, setPendingRevokeEndpointsByOrg] = useState(() => ({}))
+  const [creatingEndpointByOrg, setCreatingEndpointByOrg] = useState(() => ({}))
   const [pendingQuarantineByOrg, setPendingQuarantineByOrg] = useState(() => ({}))
   const [resolvedQuarantineByOrg, setResolvedQuarantineByOrg] = useState(() => ({}))
   const [quarantineVersionByOrg, setQuarantineVersionByOrg] = useState(() => ({}))
@@ -438,6 +439,12 @@ export function usePermissionsData({ permRequest, orgId, graphId, enabled }) {
   const pendingQuarantineRef = useRef(new Set())
   const resolvedQuarantineRef = useRef(new Set())
   const pendingOrgAgentsRef = useRef(new Set())
+  const pendingEndpointCreateRef = useRef(new Set())
+  const orgAgentClockRef = useRef(0)
+  const nextOrgAgentTick = useCallback(() => {
+    orgAgentClockRef.current += 1
+    return orgAgentClockRef.current
+  }, [])
 
   useEffect(() => {
     mountedRef.current = true
@@ -516,10 +523,15 @@ export function usePermissionsData({ permRequest, orgId, graphId, enabled }) {
     if (epRevokeMatch) {
       try { revokeEndpointId = decodeURIComponent(epRevokeMatch[1]) } catch { revokeEndpointId = epRevokeMatch[1] }
     }
+    const isCreateEndpoint = method === 'POST' && path === 'public-endpoints'
+    if (isCreateEndpoint && pendingEndpointCreateRef.current.has(targetOrg)) {
+      throw new Error('A public endpoint is already being created for this organization.')
+    }
     const payload = body === undefined ? undefined : (targetOrg ? { org_id: targetOrg, ...body } : body)
     const isSpaceOrConfig = path === 'config' || path === 'spaces' || path.startsWith('spaces/')
     inFlightOpsRef.current.add(opKey)
     if (qKey) pendingQuarantineRef.current.add(qKey)
+    if (isCreateEndpoint) pendingEndpointCreateRef.current.add(targetOrg)
     if (mountedRef.current) {
       setPendingMutCountByOrg((prev) => ({ ...prev, [targetOrg]: (prev[targetOrg] || 0) + 1 }))
       if (isSpaceOrConfig) {
@@ -529,6 +541,9 @@ export function usePermissionsData({ permRequest, orgId, graphId, enabled }) {
           const { [targetOrg]: _removed, ...rest } = prev
           return rest
         })
+      }
+      if (isCreateEndpoint) {
+        setCreatingEndpointByOrg((prev) => ({ ...prev, [targetOrg]: true }))
       }
       if (revokeEndpointId !== null) {
         setPendingRevokeEndpointsByOrg((prev) => addIdToOrgSetMap(prev, targetOrg, revokeEndpointId))
@@ -588,6 +603,7 @@ export function usePermissionsData({ permRequest, orgId, graphId, enabled }) {
     } finally {
       inFlightOpsRef.current.delete(opKey)
       if (qKey) pendingQuarantineRef.current.delete(qKey)
+      if (isCreateEndpoint) pendingEndpointCreateRef.current.delete(targetOrg)
       if (mountedRef.current) {
         setPendingMutCountByOrg((prev) => {
           const nextCount = Math.max(0, (prev[targetOrg] || 1) - 1)
@@ -605,6 +621,13 @@ export function usePermissionsData({ permRequest, orgId, graphId, enabled }) {
               return rest
             }
             return { ...prev, [targetOrg]: nextCount }
+          })
+        }
+        if (isCreateEndpoint) {
+          setCreatingEndpointByOrg((prev) => {
+            if (!prev[targetOrg]) return prev
+            const { [targetOrg]: _removed, ...rest } = prev
+            return rest
           })
         }
         if (revokeEndpointId !== null) {
@@ -714,9 +737,10 @@ export function usePermissionsData({ permRequest, orgId, graphId, enabled }) {
         ? `Disabled agent "${agentName || agentId}" immediately (policy epoch bumped).`
         : `Revoked agent "${agentName || agentId}" permanently (policy epoch bumped).`
       if (mountedRef.current) {
+        const settledAt = nextOrgAgentTick()
         setOrgAgentStatusByOrg((prev) => ({
           ...prev,
-          [targetOrg]: { ...(prev[targetOrg] || {}), [agentId]: nextStatus },
+          [targetOrg]: { ...(prev[targetOrg] || {}), [agentId]: { status: nextStatus, settledAt } },
         }))
         setOrgAgentsVersionByOrg((prev) => ({ ...prev, [targetOrg]: (prev[targetOrg] || 0) + 1 }))
         setOrgAgentFeedbackByOrg((prev) => ({
@@ -740,6 +764,30 @@ export function usePermissionsData({ permRequest, orgId, graphId, enabled }) {
         setPendingOrgAgentsByOrg((prev) => removeIdFromOrgSetMap(prev, targetOrg, agentId))
       }
     }
+  }, [nextOrgAgentTick])
+
+  const reconcileOrgAgentsRead = useCallback((targetOrg, readStartedAt) => {
+    if (!targetOrg || !readStartedAt || !mountedRef.current) return
+    setOrgAgentStatusByOrg((prev) => {
+      const cur = prev[targetOrg]
+      if (!cur) return prev
+      let changed = false
+      const next = {}
+      for (const [aid, entry] of Object.entries(cur)) {
+        const settledAt = typeof entry === 'object' && entry !== null ? (entry.settledAt || 0) : 0
+        if (settledAt > readStartedAt) {
+          next[aid] = entry
+        } else {
+          changed = true
+        }
+      }
+      if (!changed) return prev
+      if (Object.keys(next).length === 0) {
+        const { [targetOrg]: _removed, ...rest } = prev
+        return rest
+      }
+      return { ...prev, [targetOrg]: next }
+    })
   }, [])
 
   const clearOrgAgentFeedback = useCallback(() => {
@@ -842,6 +890,7 @@ export function usePermissionsData({ permRequest, orgId, graphId, enabled }) {
   const orgAgentsVersion = orgAgentsVersionByOrg[orgKey] || 0
   const orgAgentFeedback = orgAgentFeedbackByOrg[orgKey] || EMPTY_FEEDBACK
   const pendingRevokeEndpointIds = pendingRevokeEndpointsByOrg[orgKey] || EMPTY_SET
+  const creatingPublicEndpoint = Boolean(creatingEndpointByOrg[orgKey])
   const pendingQuarantineIds = pendingQuarantineByOrg[orgKey] || EMPTY_SET
   const resolvedQuarantineIds = resolvedQuarantineByOrg[orgKey] || EMPTY_SET
   const quarantineVersion = quarantineVersionByOrg[orgKey] || 0
@@ -868,7 +917,10 @@ export function usePermissionsData({ permRequest, orgId, graphId, enabled }) {
     orgAgentFeedback,
     runOrgAgentAction,
     clearOrgAgentFeedback,
+    startOrgAgentsRead: nextOrgAgentTick,
+    reconcileOrgAgentsRead,
     pendingRevokeEndpointIds,
+    creatingPublicEndpoint,
     pendingQuarantineIds,
     resolvedQuarantineIds,
     quarantineVersion,
@@ -1284,11 +1336,18 @@ export function PeopleGroupsMatrixPanel({
     return map
   }, [activeGraphs, spaces])
 
-  const loadAll = useCallback(async ({ preserveError = false } = {}) => {
+  const loadStatusRef = useRef('loading')
+  loadStatusRef.current = loadStatus
+
+  const loadAll = useCallback(async ({ preserveError = false, keepLoaded = false } = {}) => {
     if (!orgId || typeof reqRef.current !== 'function') return
     const seq = ++reqSeqRef.current
     const targetOrg = orgId
-    setLoading(true); setLoadStatus('loading')
+    setLoading(true)
+    if (!keepLoaded || loadStatusRef.current !== 'ok') {
+      loadStatusRef.current = 'loading'
+      setLoadStatus('loading')
+    }
     if (!preserveError) setError('')
     try {
       const [gRes, sRes] = await Promise.allSettled([
@@ -1304,6 +1363,7 @@ export function PeopleGroupsMatrixPanel({
       }
       if (gRes.status === 'rejected' || sRes.status === 'rejected') {
         const ex = gRes.status === 'rejected' ? gRes.reason : sRes.reason
+        loadStatusRef.current = 'error'
         setLoadStatus('error')
         if (!preserveError) {
           if (ex?.status === 404 || ex?.status === 501) {
@@ -1314,6 +1374,7 @@ export function PeopleGroupsMatrixPanel({
         }
         return
       }
+      loadStatusRef.current = 'ok'
       setLoadStatus('ok')
     } finally {
       if (mountedRef.current && reqSeqRef.current === seq && activeOrgRef.current === targetOrg) {
@@ -1337,8 +1398,7 @@ export function PeopleGroupsMatrixPanel({
     const nextVer = groupsVersion || 0
     if (nextVer > lastGroupsVersionRef.current) {
       lastGroupsVersionRef.current = nextVer
-      lastHydrationSigRef.current = ''
-      loadAll({ preserveError: true })
+      loadAll({ preserveError: true, keepLoaded: true })
     }
   }, [groupsVersion, loadAll])
 
@@ -1477,7 +1537,7 @@ export function PeopleGroupsMatrixPanel({
       })
       setNewGroupName(''); setNewGroupDesc('')
       setNotice('Group created.')
-      await loadAll()
+      await loadAll({ keepLoaded: true })
     } catch (ex) {
       setError(ex?.message || 'Could not create group.')
     } finally {
@@ -1575,7 +1635,7 @@ export function PeopleGroupsMatrixPanel({
       })
       setMemberToAdd('')
       setNotice('Member added to group.')
-      await loadAll()
+      await loadAll({ keepLoaded: true })
     } catch (ex) {
       setError(ex?.message || 'Could not add member to group.')
     } finally {
@@ -1874,7 +1934,10 @@ export function OrgAgentsDirectoryPanel({
   orgAgentFeedback = null,
   runOrgAgentAction = null,
   onClearOrgAgentFeedback = null,
+  startOrgAgentsRead = null,
+  reconcileOrgAgentsRead = null,
   pendingRevokeEndpointIds = null,
+  creatingPublicEndpoint = false,
 }) {
   const [agents, setAgents] = useState([])
   const [loading, setLoading] = useState(true)
@@ -1924,10 +1987,12 @@ export function OrgAgentsDirectoryPanel({
     if (!orgId || typeof reqRef.current !== 'function') return
     const seq = ++reqSeqRef.current
     const targetOrg = orgId
+    const readStartedAt = typeof startOrgAgentsRead === 'function' ? startOrgAgentsRead() : 0
     setLoading(true); setError('')
     try {
       const data = await reqRef.current(PERM_ROOT + 'agents' + qs({ org_id: targetOrg }))
       if (!mountedRef.current || reqSeqRef.current !== seq || activeOrgRef.current !== targetOrg) return
+      if (readStartedAt > 0) reconcileOrgAgentsRead?.(targetOrg, readStartedAt)
       setAgents(Array.isArray(data?.agents) ? data.agents : [])
     } catch (ex) {
       if (!mountedRef.current || reqSeqRef.current !== seq || activeOrgRef.current !== targetOrg) return
@@ -1939,7 +2004,7 @@ export function OrgAgentsDirectoryPanel({
         setLoading(false)
       }
     }
-  }, [orgId])
+  }, [orgId, startOrgAgentsRead, reconcileOrgAgentsRead])
 
   useEffect(() => { loadAgents() }, [loadAgents, version])
 
@@ -2027,7 +2092,7 @@ export function OrgAgentsDirectoryPanel({
     }
   }, [effectivePubGraphId])
 
-  const pubFormDisabled = pubBusy || Boolean(configLoading)
+  const pubFormDisabled = pubBusy || Boolean(creatingPublicEndpoint) || Boolean(configLoading)
   const effectiveNotice = notice || orgAgentFeedback?.notice || ''
   const effectiveError = error || orgAgentFeedback?.error || ''
 
@@ -2044,7 +2109,7 @@ export function OrgAgentsDirectoryPanel({
       return
     }
     const validSelectedSpaces = selectedPubSpaces.filter((sid) => safeSpaces.some((s) => s.scope_id === sid))
-    if (!validSelectedSpaces.length || issued || pubBusy) return
+    if (!validSelectedSpaces.length || issued || pubBusy || creatingPublicEndpoint) return
     const slug = String(pubSlug || '').trim().toLowerCase()
     const label = String(pubLabel || '').trim()
     if (!slug || !label) return
@@ -2135,7 +2200,9 @@ export function OrgAgentsDirectoryPanel({
         ) : (
           <ul className="adv-list">
             {agents.map((a) => {
-              const effectiveStatus = (orgAgentStatusOverrides && orgAgentStatusOverrides[a.agent_id]) || a.status || 'active'
+              const overrideEntry = orgAgentStatusOverrides && orgAgentStatusOverrides[a.agent_id]
+              const overrideStatus = overrideEntry && typeof overrideEntry === 'object' ? overrideEntry.status : overrideEntry
+              const effectiveStatus = overrideStatus || a.status || 'active'
               const busy = busyAgentIds.has(a.agent_id) || Boolean(pendingOrgAgentIds?.has(a.agent_id))
               const isInactive = effectiveStatus === 'disabled' || effectiveStatus === 'revoked'
               return (

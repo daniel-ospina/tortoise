@@ -6236,3 +6236,260 @@ test('Round 35 P2-1, P2-2, P2-3 & P2-5: Quarantine dedup, deleted group invalida
   expect(screen.getByPlaceholderText('Public Docs API').value).toBe('My Docs API')
   expect(screen.getByLabelText(/Public Docs/).checked).toBe(true)
 }, 20000)
+
+test('Round 36 P1: OrgAgentsDirectoryPanel keeps pending public-endpoint creation locked across tab switches so no one-time key is lost', async () => {
+  const endpointPosts = []
+  let resolveAlphaCreate = null
+  const { fetchMock } = makeFullAppFetch({
+    permConfigHandler: async (url, init = {}) => {
+      const method = init.method || 'GET'
+      if (url.includes('/v1/permissions/config') && method === 'GET') {
+        return {
+          status: 200,
+          data: {
+            org_id: 'org-r8',
+            entitled: true,
+            enabled: true,
+            mode: 'enforce',
+            default_space_id: null,
+            spaces: [
+              { scope_id: 'docs', name: 'Public Docs', preset: 'org_open', is_public_queryable: true },
+            ],
+            public_endpoints: [],
+          },
+        }
+      }
+      if (url.includes('/v1/permissions/public-endpoints') && method === 'POST') {
+        const body = JSON.parse(init.body || '{}')
+        endpointPosts.push(body)
+        if (body.public_slug === 'alpha') {
+          await new Promise((resolve) => { resolveAlphaCreate = resolve })
+        }
+        return {
+          status: 200,
+          data: {
+            public_slug: body.public_slug,
+            key_id: `pk_${body.public_slug}`,
+            api_key: `tortoise_pub_${body.public_slug}_secret`,
+          },
+        }
+      }
+      return null
+    },
+  })
+  vi.stubGlobal('fetch', fetchMock)
+  window.history.replaceState({}, '', '/#/access/agents')
+
+  render(<App />)
+  const spaceBox = await screen.findByLabelText(/Public Docs/, {}, { timeout: 5000 })
+  fireEvent.click(spaceBox)
+  fireEvent.change(screen.getByPlaceholderText('product'), { target: { value: 'alpha' } })
+  fireEvent.change(screen.getByPlaceholderText('Public Docs API'), { target: { value: 'Alpha API' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Create endpoint' }))
+  await waitFor(() => expect(typeof resolveAlphaCreate).toBe('function'))
+  expect(endpointPosts).toHaveLength(1)
+
+  // Switch to Graphs & Spaces and return to Agents & Keys while alpha creation is STILL pending
+  fireEvent.click(screen.getByRole('tab', { name: 'Graphs & Spaces' }))
+  await screen.findByText('Spaces (1)')
+  fireEvent.click(screen.getByRole('tab', { name: 'Agents & Keys' }))
+  const returnedSlug = await screen.findByPlaceholderText('product')
+  const returnedCreateBtn = screen.getByRole('button', { name: 'Create endpoint' })
+  expect(returnedSlug.disabled).toBe(true)
+  expect(returnedCreateBtn.disabled).toBe(true)
+  fireEvent.submit(returnedCreateBtn.closest('form'))
+  await Promise.resolve()
+  expect(endpointPosts).toHaveLength(1)
+
+  // Resolve alpha -> one-time key appears and blocks second creation until acknowledged
+  resolveAlphaCreate()
+  expect(await screen.findByText('tortoise_pub_alpha_secret')).toBeTruthy()
+  expect(screen.getByRole('button', { name: 'Create endpoint' }).disabled).toBe(true)
+}, 20000)
+
+test('Round 36 P2-1: ConnectedAgentsPanel 409 conflict refresh finally block never releases a newer Pause lock', async () => {
+  const agentRow = {
+    agent_id: 'ag_lock_r36',
+    org_id: 'org-1',
+    org_name: 'Acme',
+    kind: 'oauth',
+    label: 'Lock Bot',
+    status: 'active',
+    capabilities: ['read', 'write'],
+    graph_scope: { mode: 'all' },
+    allowed_actions: ['read', 'write', 'delete'],
+    allow_all_graphs: true,
+    space_enforcement_enabled: false,
+  }
+  const patchSequence = []
+  let getCount = 0
+  let resolveConflictGet = null
+  let resolvePausePatch = null
+
+  const api = vi.fn(async (url, opts = {}) => {
+    const method = opts.method || 'GET'
+    if (url === '/v1/me/agents' && method === 'GET') {
+      getCount += 1
+      if (getCount === 1) return { agents: [{ ...agentRow }] }
+      return new Promise((resolve) => {
+        resolveConflictGet = () => resolve({ agents: [{ ...agentRow }] })
+      })
+    }
+    if (url === '/v1/me/agents/ag_lock_r36' && method === 'PATCH') {
+      const body = JSON.parse(opts.body || '{}')
+      if (body.status) {
+        patchSequence.push(body.status)
+        return new Promise((resolve) => {
+          resolvePausePatch = () => resolve({ agent: { ...agentRow, status: body.status } })
+        })
+      }
+      patchSequence.push('save')
+      const err = new Error('stale catalog conflict')
+      err.status = 409
+      throw err
+    }
+    return {}
+  })
+
+  render(
+    <ConnectedAgentsPanel
+      api={api}
+      currentOrgId="org-1"
+      teams={[{ org_id: 'org-1', name: 'Acme', role: 'owner', tier: 'team' }]}
+    />,
+  )
+  await screen.findByText('Lock Bot')
+  fireEvent.click(screen.getByRole('button', { name: 'Edit permissions' }))
+  fireEvent.click(await screen.findByLabelText('All graphs — Write'))
+  fireEvent.click(screen.getByRole('button', { name: 'Save permissions' }))
+
+  // Wait for 409 conflict reconciliation GET to be held pending
+  await waitFor(() => expect(typeof resolveConflictGet).toBe('function'))
+  expect(patchSequence).toEqual(['save'])
+
+  // Click Pause while 409 conflict GET is still pending
+  const pauseBtn = screen.getByRole('button', { name: 'Pause' })
+  expect(pauseBtn.disabled).toBe(false)
+  fireEvent.click(pauseBtn)
+  await waitFor(() => expect(typeof resolvePausePatch).toBe('function'))
+  expect(screen.getByRole('button', { name: 'Pause' }).disabled).toBe(true)
+
+  // Complete the 409 conflict GET while Pause is STILL pending -> Pause MUST remain locked!
+  resolveConflictGet()
+  await screen.findByText(/stale catalog conflict/i)
+  const pauseBtnAfterConflictGet = screen.getByRole('button', { name: 'Pause' })
+  expect(pauseBtnAfterConflictGet.disabled).toBe(true)
+  fireEvent.click(pauseBtnAfterConflictGet)
+  await Promise.resolve()
+  expect(patchSequence).toEqual(['save', 'paused'])
+
+  // Resolve Pause cleanly
+  resolvePausePatch()
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Resume' }).disabled).toBe(false))
+}, 15000)
+
+test('Round 36 P2-2: OrgAgentsDirectoryPanel Refresh expires settled disable override and reflects subsequent server revocation', async () => {
+  let serverAgent = { agent_id: 'org_ag_r36', name: 'Ops Bot', status: 'active', harness: 'codex' }
+  const { fetchMock } = makeFullAppFetch({
+    permConfigHandler: async (url, init = {}) => {
+      const method = init.method || 'GET'
+      if (url.includes('/v1/permissions/config') && method === 'GET') {
+        return {
+          status: 200,
+          data: {
+            org_id: 'org-r8',
+            entitled: true,
+            enabled: true,
+            mode: 'enforce',
+            default_space_id: null,
+            spaces: [],
+            public_endpoints: [],
+          },
+        }
+      }
+      if (url.includes('/v1/permissions/agents/org_ag_r36/disable') && method === 'POST') {
+        serverAgent = { ...serverAgent, status: 'disabled' }
+        return { status: 200, data: { status: 'disabled' } }
+      }
+      if (url.includes('/v1/permissions/agents') && method === 'GET') {
+        return { status: 200, data: { agents: [{ ...serverAgent }] } }
+      }
+      return null
+    },
+  })
+  vi.stubGlobal('fetch', fetchMock)
+  window.history.replaceState({}, '', '/#/access/agents')
+
+  render(<App />)
+  const row = (await screen.findByText('Ops Bot', { selector: 'strong' }, { timeout: 5000 })).closest('.adv-list-row')
+  fireEvent.click(within(row).getByRole('button', { name: 'Disable (Kill-Switch)' }))
+  await waitFor(() => {
+    const r = screen.getByText('Ops Bot', { selector: 'strong' }).closest('.adv-list-row')
+    expect(within(r).getByText('disabled')).toBeTruthy()
+    expect(within(r).getByRole('button', { name: 'Revoke' })).toBeTruthy()
+  })
+
+  // Server later revokes the agent externally -> clicking Refresh MUST show revoked and remove Revoke button!
+  serverAgent = { ...serverAgent, name: 'Ops Bot v2', status: 'revoked' }
+  const dirHeading = screen.getByText('Organization & Member-Connected Agents')
+  const refreshBtn = within(dirHeading.closest('.card')).getByRole('button', { name: 'Refresh' })
+  fireEvent.click(refreshBtn)
+  await waitFor(() => {
+    const r = screen.getByText('Ops Bot v2', { selector: 'strong' }).closest('.adv-list-row')
+    expect(within(r).getByText('revoked')).toBeTruthy()
+    expect(within(r).queryByRole('button', { name: 'Revoke' })).toBeNull()
+  })
+}, 20000)
+
+test('Round 36 P2-3: PeopleGroupsMatrixPanel creating an unrelated group preserves unsaved matrix edits', async () => {
+  let groupsList = [{ group_id: 'grp_eng', name: 'Engineering', member_count: 1 }]
+  const { fetchMock } = makeFullAppFetch({
+    permConfigHandler: async (url, init = {}) => {
+      const method = init.method || 'GET'
+      if (url.includes('/v1/permissions/config') && method === 'GET') {
+        return {
+          status: 200,
+          data: {
+            org_id: 'org-r8',
+            entitled: true,
+            enabled: true,
+            mode: 'shadow',
+            default_space_id: null,
+            spaces: [{ scope_id: 'alpha', name: 'Alpha', preset: 'team_scoped' }],
+            public_endpoints: [],
+          },
+        }
+      }
+      if (url.includes('/v1/permissions/groups') && method === 'POST') {
+        const body = JSON.parse(init.body || '{}')
+        groupsList = [...groupsList, { group_id: 'grp_sales', name: body.name, member_count: 0 }]
+        return { status: 200, data: { group_id: 'grp_sales', name: body.name } }
+      }
+      if (url.includes('/v1/permissions/groups') && method === 'GET') {
+        return { status: 200, data: { groups: groupsList.map((g) => ({ ...g })) } }
+      }
+      if (url.includes('/v1/permissions/space-grants') && method === 'GET') {
+        return { status: 200, data: { grants: [] } }
+      }
+      return null
+    },
+  })
+  vi.stubGlobal('fetch', fetchMock)
+  window.history.replaceState({}, '', '/#/access/people')
+
+  render(<App />)
+  fireEvent.click(await screen.findByRole('button', { name: 'Expand spaces for Default' }, { timeout: 5000 }))
+  const alphaRead = await screen.findByLabelText('Default / Alpha — Read')
+  expect(alphaRead.checked).toBe(false)
+  fireEvent.click(alphaRead)
+  expect(alphaRead.checked).toBe(true)
+
+  // Create an unrelated group ("Sales") while Engineering has an unsaved Read toggle
+  fireEvent.change(screen.getByPlaceholderText('Engineering'), { target: { value: 'Sales' } })
+  fireEvent.click(screen.getByRole('button', { name: '+ Create group' }))
+  expect(await screen.findByText('Sales', { selector: 'strong' })).toBeTruthy()
+
+  // Engineering stays selected AND its unsaved Alpha Read edit remains checked!
+  expect(screen.getByLabelText('Select person or group').value).toBe('group:grp_eng')
+  expect(screen.getByLabelText('Default / Alpha — Read').checked).toBe(true)
+}, 20000)
