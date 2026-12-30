@@ -428,12 +428,14 @@ class VeniceModel(OpenRouterModel):
         ``thinking_budget > 0`` keeps the OpenRouter-shaped bounded budget:
         a budget is a spend decision, not a suppression.
         """
+        # Venice otherwise prepends its own instructions in every reasoning mode.
+        params = dict(body.get("venice_parameters") or {})
+        params.setdefault("include_venice_system_prompt", False)
+        body["venice_parameters"] = params
         if self.thinking_budget > 0:
             body["reasoning"] = {"max_tokens": self.thinking_budget}
         elif self.disable_reasoning:
-            params = dict(body.get("venice_parameters") or {})
             params["disable_thinking"] = True
-            body["venice_parameters"] = params
 
 
 # Default wire ids for the Western zero-retention lanes (#16265). Both

@@ -137,7 +137,9 @@ def test_all_three_pool_members_suppress_thinking(monkeypatch):
     assert bodies["openrouter"]["reasoning"] == {"effort": "none"}
 
     # venice member — Venice's native toggle, not OpenRouter's object.
-    assert bodies["venice"]["venice_parameters"] == {"disable_thinking": True}
+    params = bodies["venice"]["venice_parameters"]
+    assert params["include_venice_system_prompt"] is False
+    assert params["disable_thinking"] is True
     assert "reasoning" not in bodies["venice"], (
         "venice suppresses through venice_parameters.disable_thinking — one "
         "field per provider, or it is ambiguous which one is load-bearing")
@@ -157,7 +159,10 @@ def test_v4_pro_pool_members_agree_and_keep_the_default(monkeypatch):
     bodies = _three_member_bodies(monkeypatch, "deepseek/deepseek-v4-pro")
     assert "thinking" not in bodies["deepseek-direct"]
     assert "reasoning" not in bodies["openrouter"]
-    assert "venice_parameters" not in bodies["venice"]
+    params = bodies["venice"]["venice_parameters"]
+    assert params["include_venice_system_prompt"] is False
+    assert "disable_thinking" not in params
+    assert "reasoning" not in bodies["venice"]
 
 
 def test_the_lane_gate_cannot_be_re_defaulted_into_existence():
@@ -215,7 +220,9 @@ def test_a_registry_family_id_gets_the_suppressed_body(monkeypatch):
     bodies = _three_member_bodies(monkeypatch, "deepseek/deepseek-flash")
     assert bodies["deepseek-direct"]["thinking"] == {"type": "disabled"}
     assert bodies["openrouter"]["reasoning"] == {"effort": "none"}
-    assert bodies["venice"]["venice_parameters"] == {"disable_thinking": True}
+    params = bodies["venice"]["venice_parameters"]
+    assert params["include_venice_system_prompt"] is False
+    assert params["disable_thinking"] is True
 
 
 def test_failover_call_is_the_suppressed_one(monkeypatch):
@@ -285,11 +292,8 @@ def test_reader_lane_wire_body_is_not_suppressed(monkeypatch):
     ``build_reader_model`` defaults to the same flash family, so a lane-blind
     suppression silently rewrote the ask lane's serving config — a product
     change #14357 never names (a 500-token answer is not the extraction
-    collapse) and nothing measured. The lane gate keeps the two HOP members
-    byte-identical: no ``reasoning`` on the openrouter member, no
-    ``venice_parameters`` on venice. (The ``deepseek-direct`` member is not a
-    hop member: it hardcodes its toggle, and its family gate was widened here —
-    the assertion below holds for the canonical id before and after.)
+    collapse) and nothing measured. The lane gate leaves reasoning at its default
+    on both fallback providers. Venice still omits its own system prompt.
 
     Red on the lane-blind builder this test was added against: both bodies
     carried their suppression field.
@@ -300,13 +304,29 @@ def test_reader_lane_wire_body_is_not_suppressed(monkeypatch):
         assert "reasoning" not in bodies[provider], (
             f"the ask lane's {provider} member gained a reasoning field — "
             "#14357 is scoped to the extractor")
-        assert "venice_parameters" not in bodies[provider], (
-            f"the ask lane's {provider} member gained a suppression field — "
-            "#14357 is scoped to the extractor")
+    assert "venice_parameters" not in bodies["openrouter"]
+    params = bodies["venice"]["venice_parameters"]
+    assert params["include_venice_system_prompt"] is False
+    assert "disable_thinking" not in params
     # unchanged pre-existing behaviour: the DIRECT member hardcodes its toggle
     # in ``DeepSeekDirectModel.complete``, so that assertion holds before and
     # after #14357 and documents WHICH member the fix ever moved.
     assert bodies["deepseek-direct"]["thinking"] == {"type": "disabled"}
+
+
+def test_venice_budget_preserves_prompt_opt_out_and_wins_over_suppression(monkeypatch):
+    from tortoise.model_adapters import VeniceModel
+
+    bodies, fake = _recorder()
+    monkeypatch.setattr(requests.sessions.Session, "post", fake)
+    VeniceModel("qwen-4-35b-a3b", thinking_budget=2000, disable_reasoning=True).complete(
+        system="s", user="u"
+    )
+    ((_, body),) = bodies
+    params = body["venice_parameters"]
+    assert params["include_venice_system_prompt"] is False
+    assert "disable_thinking" not in params
+    assert body["reasoning"] == {"max_tokens": 2000}
 
 
 def test_thinking_budget_still_wins_over_suppression(monkeypatch):
