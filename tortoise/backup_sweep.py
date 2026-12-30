@@ -16,7 +16,7 @@ enumeration failure is NEVER classified as the chronic NO_ORGS state.
 
 Per-graph protection (all guards from the reviewed plan; each guard is
 per-GRAPH — state, dumps, and retention are graph-scoped, #2313):
-- Size guard: abort before dump if the graph exceeds the configured max nodes.
+- Size guard: refuse staging on disk exhaustion or a configured byte limit.
 - P0 guard: ``manifest.graph_name`` must equal the seam-derived graph name
   (``org_{id}`` from the registry, ``teams.graph_name`` post-#669 —
   independent of the dump projection) AND ``node_count >= 1`` — a backup
@@ -100,7 +100,7 @@ from types import SimpleNamespace
 from typing import Any, Callable  # noqa: UP035
 
 from .backup_config import BackupConfig
-from .backup_ledger import BACKUP_OBJECT_SUFFIXES, LEDGER_SUFFIX
+from .backup_ledger import BACKUP_OBJECT_SUFFIXES, LEDGER_SUFFIX, MANIFEST_SUFFIX, object_digest
 from .graph_storage import (
     _failed_reading,
     _is_missing_graph_reading,
@@ -112,6 +112,8 @@ from .graph_storage import (
 )  # #5331 metering ledger
 from .hosted_backup import (
     _CONTENT_NODE_PREDICATE,
+    BackupSizeExceeded,
+    _copy_dump,
     _delete_backup_objects,
     _is_supabase_source,
     count_data_nodes,
@@ -1948,9 +1950,12 @@ def _move_backup_prefix(storage, backup_id: str, *,
     """
     if not backup_id:
         return False
-    copied: list[tuple[str, bytes, str | None]] = []
+    copied: dict[str, bytes] = {}
+    dump_src = f"{src_prefix}/{backup_id}/{BACKUP_OBJECT_SUFFIXES[0]}"
+    dump_dst = f"{dst_prefix}/{backup_id}/{BACKUP_OBJECT_SUFFIXES[0]}"
+    expected_size = None
     try:
-        for suffix in BACKUP_OBJECT_SUFFIXES:
+        for suffix in BACKUP_OBJECT_SUFFIXES[1:]:
             src = f"{src_prefix}/{backup_id}/{suffix}"
             try:
                 data = storage.download(src)
@@ -1962,21 +1967,38 @@ def _move_backup_prefix(storage, backup_id: str, *,
                     "leaving %s in %s/", src_prefix, dst_prefix, src,
                     backup_id, src_prefix)
                 return False
-            if suffix == LEDGER_SUFFIX:
-                data = _rewrite_ledger_prefix(
-                    data, backup_id,
-                    src_prefix=src_prefix, dst_prefix=dst_prefix)
-            content_type = (
-                None if suffix == BACKUP_OBJECT_SUFFIXES[0]
-                else "application/json")
-            copied.append((suffix, data, content_type))
+            copied[suffix] = data
+        expected_sha256 = json.loads(copied[MANIFEST_SUFFIX])["sha256"]
+        if not isinstance(expected_sha256, str):
+            raise ValueError("invalid manifest dump digest")
+        if LEDGER_SUFFIX in copied:
+            data = copied[LEDGER_SUFFIX]
+            entries = json.loads(data)["objects"]
+            (dump,) = [entry for entry in entries if entry["key"] == dump_src]
+            expected_size = dump["bytes"]
+            if type(expected_size) is not int or dump["sha256"] != expected_sha256:
+                raise ValueError("invalid dump ledger entry")
+            copied[LEDGER_SUFFIX] = _rewrite_ledger_prefix(
+                data, backup_id, src_prefix=src_prefix, dst_prefix=dst_prefix
+            )
         uploaded: list[str] = []
         try:
-            for suffix, data, content_type in copied:
+            size, _ = _copy_dump(
+                storage,
+                storage,
+                dump_src,
+                dump_dst,
+                expected_sha256=expected_sha256,
+                expected_size=expected_size,
+            )
+            uploaded.append(dump_dst)
+            for suffix, data in copied.items():
                 dst = f"{dst_prefix}/{backup_id}/{suffix}"
-                storage.upload(dst, data, content_type=content_type)
                 uploaded.append(dst)
-            for suffix, data, _content_type in copied:
+                storage.upload(dst, data, content_type="application/json")
+            if object_digest(storage, dump_dst) != (size, expected_sha256):
+                raise ValueError(f"move read-back mismatch for {dump_dst}")
+            for suffix, data in copied.items():
                 dst = f"{dst_prefix}/{backup_id}/{suffix}"
                 if storage.download(dst) != data:
                     raise ValueError(f"move read-back mismatch for {dst}")
@@ -2581,7 +2603,7 @@ def _backup_graph(
         return {"status": "error", "org_id": org_id, "graph_id": graph_id,
                 "error": "no graph name resolved for graph"}
 
-    # ── Size guard: cheap COUNT before any dump (the #545 OOM blast radius). ──
+    # ── Count before dumping to detect a loss of content. ──
     try:
         # #6977: re-issued once if the read races a parser teardown.
         g, count = _probe_graph(db, graph_name)
@@ -2593,19 +2615,6 @@ def _backup_graph(
     # recording per graph makes the LAST graph visited win and understates a
     # multi-graph org by replacing its default graph's bytes with a small
     # custom graph's.
-
-    if count > config.size_guard_max_nodes:
-        incidents.append(
-            {
-                "kind": KIND_SIZE_GUARD_ABORT,
-                "org_id": org_id,
-                "graph_id": graph_id,
-                "detail": {"count": count, "max": config.size_guard_max_nodes,
-                           "graph_name": graph_name},
-            }
-        )
-        return {"status": "aborted_size_guard", "org_id": org_id,
-                "graph_id": graph_id, "count": count}
 
     # Content-node count (excludes export-skipped bookkeeping markers like
     # Meta{point_fts_v2}): the same node set the dump manifest and the loss
@@ -3023,7 +3032,28 @@ def _backup_graph(
             proj, registry, storage,
             org_id=org_id, graph_name=graph_name, graph_id=graph_id,
             key=config.registry_stream_key, prefix=upload_prefix,
+            max_bytes=config.size_guard_max_bytes,
         )
+    except BackupSizeExceeded as exc:
+        incidents.append(
+            {
+                "kind": KIND_SIZE_GUARD_ABORT,
+                "org_id": org_id,
+                "graph_id": graph_id,
+                "detail": {
+                    "count": count,
+                    "max_bytes": config.size_guard_max_bytes,
+                    "graph_name": graph_name,
+                    "reason": str(exc),
+                },
+            }
+        )
+        return {
+            "status": "aborted_size_guard",
+            "org_id": org_id,
+            "graph_id": graph_id,
+            "count": count,
+        }
     except Exception as e:
         # #6977: the dump is the sweep's LONGEST read, so a teardown is likelier
         # here than at the count — and it must not be read as a data finding

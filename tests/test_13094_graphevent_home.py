@@ -303,17 +303,9 @@ def test_every_declared_reader_still_names_its_statement_in_the_tree():
     anything. The declared `line` is an address at the head it was cut at; the
     ASSERTION is on the statement text.
 
-    ⛔ `min_occurrences` + `occurrences` are what make the pin able to catch a
-    LOSS. Two rows in `event_store.py` share one statement text (the dedupe probe
-    and `_event_row_exists`), as do the two restore-side scans in
-    `hosted_backup.py`: a single-occurrence check would let one survivor satisfy
-    both rows, so deleting the other would go unnoticed. ⛔ And a FLOOR is not
-    enough — measured on `hosted_backup.py`, the statement occurs FOUR times
-    (`:1382`, `:1583`, the live read at `:3683` and a docstring mention at
-    `:3522`), so deleting BOTH censused sites still leaves 2 and a
-    `min_occurrences: 2` floor stays GREEN with both rows pointing at deleted
-    code. `occurrences` therefore pins the EXACT count where a row declares it,
-    which is what makes any deletion of these sites red.
+    The event-store dedupe pair shares a statement and requires both occurrences.
+    The restore rows identify the executable pre-check and both callers of the
+    shared count query. A docstring alone cannot stand in for a live read.
     """
     module = _tool()
     missing = []

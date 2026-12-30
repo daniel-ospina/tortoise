@@ -379,8 +379,8 @@ SPECS: dict[str, KindSpec] = {
     # sweep guards: no single probe owns recovery.
     KIND_SIZE_GUARD_ABORT: _spec(
         WRITER_UNSPECIFIED,
-        meaning="team graph over the node limit; the dump was aborted "
-                "(re-baseline resolves it)"),
+        meaning="graph staging exceeded disk space or the JSON byte budget (re-baseline resolves it)",
+    ),
     KIND_DATA_LOSS_CANDIDATE: _spec(
         WRITER_UNSPECIFIED,
         meaning="a team's node count dropped past the loss guard "
