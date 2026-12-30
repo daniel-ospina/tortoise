@@ -556,7 +556,7 @@ export function usePermissionsData({ permRequest, orgId, graphId, enabled }) {
               ? synced.count
               : serverCount
             if (!synced || synced.clock <= loadStartClock) {
-              quarantineSyncByOrgRef.current[orgId] = { count: nextCount, clock: loadStartClock }
+              quarantineSyncByOrgRef.current[orgId] = { count: nextCount, clock: loadStartClock, itemIds: null }
             }
             setQuarantineCountByOrg((prev) => (prev[orgId] === nextCount ? prev : { ...prev, [orgId]: nextCount }))
             const nextData = (data && synced && synced.clock > loadStartClock)
@@ -676,18 +676,38 @@ export function usePermissionsData({ permRequest, orgId, graphId, enabled }) {
             'Public endpoint revoked.',
           ))
         }
+        let reconciledQuarantineCount = null
         if (quarantineId !== null) {
           const decClock = ++quarantineSyncClockRef.current
           const known = quarantineSyncByOrgRef.current[targetOrg]
-          if (known && typeof known.count === 'number') {
-            const dec = Math.max(0, known.count - 1)
-            quarantineSyncByOrgRef.current[targetOrg] = { count: dec, clock: decClock }
-            setQuarantineCountByOrg((prev) => (prev[targetOrg] === dec ? prev : { ...prev, [targetOrg]: dec }))
+          const qIdStr = String(quarantineId)
+          if (known && known.itemIds instanceof Set) {
+            const nextIds = new Set(known.itemIds)
+            nextIds.delete(qIdStr)
+            reconciledQuarantineCount = nextIds.size
+            quarantineSyncByOrgRef.current[targetOrg] = {
+              count: reconciledQuarantineCount,
+              clock: decClock,
+              itemIds: nextIds,
+            }
+            setQuarantineCountByOrg((prev) => (
+              prev[targetOrg] === reconciledQuarantineCount ? prev : { ...prev, [targetOrg]: reconciledQuarantineCount }
+            ))
+          } else if (known && typeof known.count === 'number') {
+            reconciledQuarantineCount = Math.max(0, known.count - 1)
+            quarantineSyncByOrgRef.current[targetOrg] = {
+              count: reconciledQuarantineCount,
+              clock: decClock,
+              itemIds: null,
+            }
+            setQuarantineCountByOrg((prev) => (
+              prev[targetOrg] === reconciledQuarantineCount ? prev : { ...prev, [targetOrg]: reconciledQuarantineCount }
+            ))
           } else {
             setQuarantineCountByOrg((prev) => {
               if (typeof prev[targetOrg] !== 'number') return prev
               const dec = Math.max(0, prev[targetOrg] - 1)
-              quarantineSyncByOrgRef.current[targetOrg] = { count: dec, clock: decClock }
+              quarantineSyncByOrgRef.current[targetOrg] = { count: dec, clock: decClock, itemIds: null }
               return { ...prev, [targetOrg]: dec }
             })
           }
@@ -701,7 +721,18 @@ export function usePermissionsData({ permRequest, orgId, graphId, enabled }) {
           ))
         }
         if (activeOrgRef.current === targetOrg) {
-          setConfig((prev) => reconcileConfigAfterMutation(prev, targetOrg, path, method, body))
+          setConfig((prev) => {
+            const updated = reconcileConfigAfterMutation(prev, targetOrg, path, method, body)
+            if (
+              quarantineId !== null
+              && reconciledQuarantineCount !== null
+              && updated
+              && (!updated.org_id || updated.org_id === targetOrg)
+            ) {
+              return { ...updated, pending_quarantine_count: reconciledQuarantineCount }
+            }
+            return updated
+          })
           reload()
         }
       }
@@ -1037,11 +1068,12 @@ export function usePermissionsData({ permRequest, orgId, graphId, enabled }) {
     [rawQuarantineFeedback],
   )
 
-  const syncPendingQuarantineCount = useCallback((targetOrg, count) => {
+  const syncPendingQuarantineCount = useCallback((targetOrg, count, itemIds = null) => {
     if (!mountedRef.current || !targetOrg || activeOrgRef.current !== targetOrg) return
     if (typeof count !== 'number' || !Number.isFinite(count) || count < 0) return
     const syncClock = ++quarantineSyncClockRef.current
-    quarantineSyncByOrgRef.current[targetOrg] = { count, clock: syncClock }
+    const idSet = Array.isArray(itemIds) ? new Set(itemIds.map(String)) : null
+    quarantineSyncByOrgRef.current[targetOrg] = { count, clock: syncClock, itemIds: idSet }
     setQuarantineCountByOrg((prev) => (prev[targetOrg] === count ? prev : { ...prev, [targetOrg]: count }))
     setConfig((prev) => {
       if (!prev || (prev.org_id && prev.org_id !== targetOrg)) return prev
@@ -2892,9 +2924,10 @@ export function AccessActivityPanel({
 
   useEffect(() => {
     if (quarantineStatus === 'ok' && orgId && quarantineLoadedOrgId === orgId) {
-      onQuarantineCountChangeRef.current?.(orgId, visibleQuarantine.length)
+      const visibleIds = visibleQuarantine.map((item) => String(item.quarantine_id ?? item.id))
+      onQuarantineCountChangeRef.current?.(orgId, visibleQuarantine.length, visibleIds)
     }
-  }, [quarantineStatus, quarantineLoadedOrgId, orgId, visibleQuarantine.length])
+  }, [quarantineStatus, quarantineLoadedOrgId, orgId, visibleQuarantine])
   const effectiveNotice = notice || quarantineFeedback?.notice || ''
   const effectiveError = [error, quarantineLoadError, auditLoadError, quarantineFeedback?.error]
     .filter(Boolean)

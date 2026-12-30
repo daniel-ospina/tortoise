@@ -8767,3 +8767,289 @@ test('Round 46 P2-5: GitHub configuration Done restores keyboard focus to the in
   await new Promise((r) => setTimeout(r, 100))
   expect(document.activeElement).toBe(dirBtn)
 }, 30000)
+
+test('Round 47 P2-2: Activity quarantine badge never double-decrements when a queue refresh already removed the approved item', async () => {
+  window.history.replaceState({}, '', '/#/access/activity')
+  let resolveApproveFirst = null
+  let failConfigRefresh = false
+  let serverQuarantine = [
+    { quarantine_id: 'q_r47_1', item_id: 'Point R47-1', scope_id: 'sp-eng', reason: 'quarantine_write' },
+    { quarantine_id: 'q_r47_2', item_id: 'Point R47-2', scope_id: 'sp-eng', reason: 'quarantine_write' },
+  ]
+  const { fetchMock } = makeFullAppFetch({
+    permConfigHandler: async (url, init = {}) => {
+      const method = init.method || 'GET'
+      if (url.includes('/v1/permissions/config')) {
+        if (failConfigRefresh) return { status: 503, data: { detail: 'config refresh down' } }
+        return {
+          status: 200,
+          data: {
+            org_id: 'org-r8',
+            entitled: true,
+            enabled: true,
+            mode: 'enforce',
+            spaces: [{ scope_id: 'sp-eng', name: 'Engineering', preset: 'team_scoped' }],
+            public_endpoints: [],
+            pending_quarantine_count: 2,
+          },
+        }
+      }
+      if (url.includes('/v1/permissions/quarantine/q_r47_1/decision') && method === 'POST') {
+        // Server processes approval immediately, while HTTP response is delayed
+        serverQuarantine = serverQuarantine.filter((item) => item.quarantine_id !== 'q_r47_1')
+        await new Promise((resolve) => { resolveApproveFirst = resolve })
+        return { status: 200, data: { ok: true } }
+      }
+      if (url.includes('/v1/permissions/quarantine')) {
+        return { status: 200, data: { items: serverQuarantine.map((q) => ({ ...q })) } }
+      }
+      if (url.includes('/v1/permissions/audit')) return { status: 200, data: { events: [] } }
+      if (url.includes('/v1/permissions/agents')) return { status: 200, data: { agents: [] } }
+      return null
+    },
+  })
+  vi.stubGlobal('fetch', fetchMock)
+
+  render(<App />)
+  await screen.findByText('Point R47-1', {}, { timeout: 15000 })
+  await screen.findByText('Point R47-2')
+  await waitFor(() => {
+    expect(screen.getByRole('tab', { name: /^Activity/i }).querySelector('.access-quarantine-badge')?.textContent).toBe('2')
+  })
+
+  // Approve first item and hold its POST response
+  const firstRow = screen.getByText('Point R47-1').closest('.adv-list-row')
+  fireEvent.click(within(firstRow).getByRole('button', { name: 'Approve' }))
+  await waitFor(() => expect(typeof resolveApproveFirst).toBe('function'))
+
+  // Trigger overlapping queue refresh via audit filter -> returns only Point R47-2 (badge drops 2 -> 1)
+  fireEvent.change(screen.getByLabelText('Filter audit events'), { target: { value: 'policy_denied' } })
+  await waitFor(() => {
+    expect(screen.queryByText('Point R47-1')).toBeNull()
+    expect(screen.getByText('Point R47-2')).toBeTruthy()
+    expect(screen.getByRole('tab', { name: /^Activity/i }).querySelector('.access-quarantine-badge')?.textContent).toBe('1')
+  })
+
+  // Switch to Graphs & Spaces, release delayed approval POST, fail config refresh -> badge MUST remain 1 (never 0)
+  fireEvent.click(screen.getByRole('tab', { name: 'Graphs & Spaces' }))
+  await screen.findByText('Spaces (1)', {}, { timeout: 10000 })
+  failConfigRefresh = true
+  resolveApproveFirst()
+  await new Promise((r) => setTimeout(r, 60))
+
+  const badge = screen.getByRole('tab', { name: /^Activity/i }).querySelector('.access-quarantine-badge')
+  expect(badge?.textContent).toBe('1')
+}, 30000)
+
+test('Round 47 P2-3: cancelling widening during an in-flight Refresh keeps focus off body and restores Save once enabled', async () => {
+  const agentRow = {
+    agent_id: 'ag_r47_ref',
+    org_id: 'org-1',
+    org_name: 'Acme',
+    kind: 'oauth',
+    label: 'Refresh Focus Bot',
+    status: 'active',
+    capabilities: ['read'],
+    graph_scope: { mode: 'selected', graphs: { g_1: ['read'] } },
+    allowed_actions: ['read', 'write', 'delete'],
+    allow_all_graphs: true,
+    space_enforcement_enabled: false,
+  }
+  let getCalls = 0
+  let resolveSecondGet = null
+  const api = vi.fn(async (path, opts = {}) => {
+    if (path === '/v1/me/agents' && (!opts.method || opts.method === 'GET')) {
+      getCalls += 1
+      if (getCalls === 2) {
+        return await new Promise((resolve) => {
+          resolveSecondGet = () => resolve({ agents: [agentRow] })
+        })
+      }
+      return { agents: [agentRow] }
+    }
+    return {}
+  })
+
+  render(
+    <ConnectedAgentsPanel
+      api={api}
+      currentOrgId="org-1"
+      currentOrgName="Acme"
+      currentOrgGraphs={[{ graph_id: 'g_1', name: 'Main', status: 'active' }]}
+      teams={[{ org_id: 'org-1', org_name: 'Acme', role: 'owner', plan: 'free' }]}
+    />,
+  )
+
+  fireEvent.click(await screen.findByRole('button', { name: 'Edit permissions' }, { timeout: 10000 }))
+  fireEvent.click(await screen.findByLabelText('Main — Write'))
+  fireEvent.click(screen.getByRole('button', { name: 'Save permissions' }))
+  const widenBox = await waitFor(() => {
+    const el = document.querySelector('.ca-widen-confirm')
+    expect(el).toBeTruthy()
+    return el
+  })
+
+  // Start Refresh and hold its response
+  fireEvent.click(screen.getByRole('button', { name: 'Refresh' }))
+  await waitFor(() => expect(typeof resolveSecondGet).toBe('function'))
+
+  // Cancel widening while Refresh keeps Save disabled -> focus MUST NOT drop to body
+  const widenCancel = within(widenBox).getByRole('button', { name: 'Cancel' })
+  widenCancel.focus()
+  fireEvent.click(widenCancel)
+  await waitFor(() => {
+    expect(document.querySelector('.ca-widen-confirm')).toBeNull()
+    expect(document.activeElement).not.toBe(document.body)
+    expect(document.activeElement?.tagName).toBe('BUTTON')
+  })
+
+  // Complete Refresh -> focus restores to now-enabled Save permissions button
+  resolveSecondGet()
+  await waitFor(() => {
+    const saveBtn = screen.getByRole('button', { name: 'Save permissions' })
+    expect(saveBtn.disabled).toBe(false)
+    expect(document.activeElement).toBe(saveBtn)
+  }, { timeout: 5000 })
+}, 20000)
+
+test('Round 47 P2-4: successful Confirm & widen and Confirm revoke on last agent preserve keyboard focus', async () => {
+  let storedAgent = {
+    agent_id: 'ag_r47_ok',
+    org_id: 'org-1',
+    org_name: 'Acme',
+    kind: 'oauth',
+    label: 'Confirm Focus Bot',
+    status: 'active',
+    capabilities: ['read'],
+    graph_scope: { mode: 'selected', graphs: { g_1: ['read'] } },
+    allowed_actions: ['read', 'write', 'delete'],
+    allow_all_graphs: true,
+    space_enforcement_enabled: false,
+  }
+  const api = vi.fn(async (path, opts = {}) => {
+    if (path === '/v1/me/agents' && (!opts.method || opts.method === 'GET')) {
+      return { agents: storedAgent ? [storedAgent] : [] }
+    }
+    if (path === '/v1/me/agents/ag_r47_ok' && opts.method === 'PATCH') {
+      storedAgent = {
+        ...storedAgent,
+        capabilities: ['read', 'write'],
+        graph_scope: { mode: 'selected', graphs: { g_1: ['read', 'write'] } },
+      }
+      return { agent: storedAgent }
+    }
+    if (path === '/v1/me/agents/ag_r47_ok' && opts.method === 'DELETE') {
+      storedAgent = null
+      return { revoked: true }
+    }
+    return {}
+  })
+
+  render(
+    <ConnectedAgentsPanel
+      api={api}
+      currentOrgId="org-1"
+      currentOrgName="Acme"
+      currentOrgGraphs={[{ graph_id: 'g_1', name: 'Main', status: 'active' }]}
+      teams={[{ org_id: 'org-1', org_name: 'Acme', role: 'owner', plan: 'free' }]}
+    />,
+  )
+
+  // Part A: Successful Confirm & widen returns focus to Edit permissions
+  fireEvent.click(await screen.findByRole('button', { name: 'Edit permissions' }, { timeout: 10000 }))
+  fireEvent.click(await screen.findByLabelText('Main — Write'))
+  fireEvent.click(screen.getByRole('button', { name: 'Save permissions' }))
+  const confirmWidenBtn = await screen.findByRole('button', { name: 'Confirm & widen' })
+  confirmWidenBtn.focus()
+  fireEvent.click(confirmWidenBtn)
+
+  await waitFor(() => {
+    expect(document.querySelector('[data-agent-editor="ag_r47_ok"]')).toBeNull()
+    const editBtn = screen.getByRole('button', { name: 'Edit permissions' })
+    expect(editBtn.disabled).toBe(false)
+    expect(document.activeElement).toBe(editBtn)
+  }, { timeout: 5000 })
+
+  // Part B: Successful Confirm revoke on last agent returns focus to Refresh (not body)
+  const revokeBtn = screen.getByRole('button', { name: 'Revoke' })
+  revokeBtn.focus()
+  fireEvent.click(revokeBtn)
+  const confirmRevokeBtn = await screen.findByRole('button', { name: 'Confirm revoke' })
+  confirmRevokeBtn.focus()
+  fireEvent.click(confirmRevokeBtn)
+
+  await waitFor(() => {
+    expect(screen.queryByRole('button', { name: 'Revoke' })).toBeNull()
+    const refreshBtn = screen.getByRole('button', { name: 'Refresh' })
+    expect(document.activeElement).toBe(refreshBtn)
+  }, { timeout: 5000 })
+}, 20000)
+
+test('Round 47 P2-5: Settings and Graphs & Access tablists use roving tabindex and arrow-key navigation', async () => {
+  // Part A: Graphs & Access sub-tabs (#/access/activity)
+  window.history.replaceState({}, '', '/#/access/activity')
+  const { fetchMock } = makeFullAppFetch({
+    permConfigHandler: async (url) => {
+      if (url.includes('/v1/permissions/config')) {
+        return {
+          status: 200,
+          data: {
+            org_id: 'org-r8',
+            entitled: true,
+            enabled: true,
+            mode: 'enforce',
+            spaces: [{ scope_id: 'sp-eng', name: 'Engineering', preset: 'team_scoped' }],
+            public_endpoints: [],
+            pending_quarantine_count: 0,
+          },
+        }
+      }
+      if (url.includes('/v1/permissions/quarantine')) return { status: 200, data: { items: [] } }
+      if (url.includes('/v1/permissions/audit')) return { status: 200, data: { events: [] } }
+      if (url.includes('/v1/permissions/agents')) return { status: 200, data: { agents: [] } }
+      return null
+    },
+  })
+  vi.stubGlobal('fetch', fetchMock)
+
+  const viewA = render(<App />)
+  const activityTab = await screen.findByRole('tab', { name: /^Activity/i }, { timeout: 15000 })
+  const accessTabs = Array.from(document.querySelectorAll('[data-access-subtab]'))
+  expect(accessTabs.map((t) => t.tabIndex)).toEqual([-1, -1, -1, 0])
+
+  activityTab.focus()
+  fireEvent.keyDown(activityTab, { key: 'ArrowLeft' })
+  await waitFor(() => {
+    const agentsTab = screen.getByRole('tab', { name: 'Agents & Keys' })
+    expect(agentsTab.getAttribute('aria-selected')).toBe('true')
+    expect(agentsTab.tabIndex).toBe(0)
+    expect(document.activeElement).toBe(agentsTab)
+  })
+  viewA.unmount()
+
+  // Part B: Settings sidebar categories (#/settings/integrations)
+  window.history.replaceState({}, '', '/#/settings/integrations')
+  const viewB = render(<App />)
+  const integrationsTab = await screen.findByRole('tab', { name: 'Integrations' }, { timeout: 15000 })
+  const settingsTabs = Array.from(document.querySelectorAll('[data-settings-section]'))
+  expect(settingsTabs.map((t) => t.tabIndex)).toEqual([0, -1, -1, -1])
+
+  integrationsTab.focus()
+  fireEvent.keyDown(integrationsTab, { key: 'ArrowDown' })
+  await waitFor(() => {
+    const billingTab = screen.getByRole('tab', { name: 'Billing & Usage' })
+    expect(billingTab.getAttribute('aria-selected')).toBe('true')
+    expect(billingTab.tabIndex).toBe(0)
+    expect(document.activeElement).toBe(billingTab)
+  })
+
+  const billingTab = screen.getByRole('tab', { name: 'Billing & Usage' })
+  fireEvent.keyDown(billingTab, { key: 'ArrowRight' })
+  await waitFor(() => {
+    const generalTab = screen.getByRole('tab', { name: 'General & Policies' })
+    expect(generalTab.getAttribute('aria-selected')).toBe('true')
+    expect(generalTab.tabIndex).toBe(0)
+    expect(document.activeElement).toBe(generalTab)
+  })
+  viewB.unmount()
+}, 30000)

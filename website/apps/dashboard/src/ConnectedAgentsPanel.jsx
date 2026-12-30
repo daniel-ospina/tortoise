@@ -219,33 +219,76 @@ export function ConnectedAgentsPanel({
   const [confirmWiden, setConfirmWiden] = useState(null)
   const [staleDraftAgentId, setStaleDraftAgentId] = useState(null)
   const [confirmRevokeId, setConfirmRevokeId] = useState(null)
+  const [busyIds, setBusyIds] = useState(() => new Set(session.busyIds))
+  const [unreconciledIds, setUnreconciledIds] = useState(() => new Set(session.unreconciledIds))
+  const [pendingRefresh, setPendingRefresh] = useState(null)
+  const editBtnRefs = useRef(new Map())
   const revokeBtnRefs = useRef(new Map())
   const revokeCancelBtnRefs = useRef(new Map())
   const saveBtnRefs = useRef(new Map())
+  const editorCancelBtnRefs = useRef(new Map())
   const widenCancelBtnRefs = useRef(new Map())
+  const refreshBtnRef = useRef(null)
+  const headingRef = useRef(null)
   const pendingConfirmFocusRef = useRef(null)
 
   useEffect(() => {
     const intent = pendingConfirmFocusRef.current
     if (!intent) return
-    let target = null
-    if (intent.kind === 'revoke-open' && confirmRevokeId === intent.agentId) {
-      target = revokeCancelBtnRefs.current.get(intent.agentId) || null
-    } else if (intent.kind === 'revoke-cancel' && confirmRevokeId !== intent.agentId) {
-      target = revokeBtnRefs.current.get(intent.agentId) || null
-    } else if (intent.kind === 'widen-open' && confirmWiden?.agentId === intent.agentId) {
-      target = widenCancelBtnRefs.current.get(intent.agentId) || null
-    } else if (intent.kind === 'widen-cancel' && confirmWiden?.agentId !== intent.agentId) {
-      target = saveBtnRefs.current.get(intent.agentId) || null
-    }
-    if (target && typeof target.focus === 'function') {
+    const activeEl = typeof document !== 'undefined' ? document.activeElement : null
+    if (
+      intent.interimEl
+      && activeEl
+      && activeEl !== document.body
+      && activeEl !== intent.interimEl
+    ) {
       pendingConfirmFocusRef.current = null
-      target.focus()
+      return
     }
-  }, [confirmRevokeId, confirmWiden])
-  const [busyIds, setBusyIds] = useState(() => new Set(session.busyIds))
-  const [unreconciledIds, setUnreconciledIds] = useState(() => new Set(session.unreconciledIds))
-  const [pendingRefresh, setPendingRefresh] = useState(null)
+    const focusIfReady = (el) => {
+      if (el && !el.disabled && typeof el.focus === 'function') {
+        pendingConfirmFocusRef.current = null
+        el.focus()
+        return true
+      }
+      return false
+    }
+    if (intent.kind === 'revoke-open' && confirmRevokeId === intent.agentId) {
+      focusIfReady(revokeCancelBtnRefs.current.get(intent.agentId))
+    } else if (intent.kind === 'revoke-cancel' && confirmRevokeId !== intent.agentId) {
+      focusIfReady(revokeBtnRefs.current.get(intent.agentId))
+    } else if (intent.kind === 'widen-open' && confirmWiden?.agentId === intent.agentId) {
+      focusIfReady(widenCancelBtnRefs.current.get(intent.agentId))
+    } else if (intent.kind === 'widen-cancel' && confirmWiden?.agentId !== intent.agentId) {
+      const saveBtn = saveBtnRefs.current.get(intent.agentId)
+      if (!focusIfReady(saveBtn)) {
+        if (!intent.interimEl) {
+          const fallback = editorCancelBtnRefs.current.get(intent.agentId)
+            || editBtnRefs.current.get(intent.agentId)
+            || null
+          if (fallback && !fallback.disabled && typeof fallback.focus === 'function') {
+            pendingConfirmFocusRef.current = { ...intent, interimEl: fallback }
+            fallback.focus()
+          }
+        }
+      }
+    } else if (intent.kind === 'save-done' && editingId !== intent.agentId) {
+      const editBtn = editBtnRefs.current.get(intent.agentId)
+      if (editBtn) {
+        focusIfReady(editBtn)
+      } else if (!agents.some((a) => a.agent_id === intent.agentId)) {
+        const firstRemaining = agents[0] ? editBtnRefs.current.get(agents[0].agent_id) : null
+        if (!focusIfReady(firstRemaining) && !focusIfReady(refreshBtnRef.current)) {
+          focusIfReady(headingRef.current)
+        }
+      }
+    } else if (intent.kind === 'revoke-done' && !agents.some((a) => a.agent_id === intent.revokedAgentId)) {
+      const nextBtn = intent.nextAgentId ? editBtnRefs.current.get(intent.nextAgentId) : null
+      if (!focusIfReady(nextBtn) && !focusIfReady(refreshBtnRef.current)) {
+        focusIfReady(headingRef.current)
+      }
+    }
+  }, [confirmRevokeId, confirmWiden, pendingRefresh, busyIds, editingId, agents, loading])
   const pendingRefreshRef = useRef(null)
   const nextTick = useCallback(() => {
     const s = sessionRef.current
@@ -1046,6 +1089,7 @@ export function ConnectedAgentsPanel({
         s.agents = s.agents.map((a) => (a.agent_id === agent.agent_id ? updated : a))
         s.emit()
         if (sameSession) {
+          pendingConfirmFocusRef.current = { kind: 'save-done', agentId: agent.agent_id }
           closeEditor()
         } else {
           s.activeReconcileEditor?.(updated)
@@ -1058,6 +1102,7 @@ export function ConnectedAgentsPanel({
           s.agents = s.agents.map((a) => (a.agent_id === agent.agent_id ? updated : a))
         }
         if (sameSession) {
+          pendingConfirmFocusRef.current = { kind: 'save-done', agentId: agent.agent_id }
           closeEditor()
         } else if (updated && !deletedAfterStart) {
           s.activeReconcileEditor?.(updated)
@@ -1306,7 +1351,17 @@ export function ConnectedAgentsPanel({
       clearAgentUnreconciled(agent.agent_id, s)
       s.activeClearLoading?.()
       s.agentErrors.delete(agent.agent_id)
-      s.agents = s.agents.filter((a) => a.agent_id !== agent.agent_id)
+      const revokedIdx = s.agents.findIndex((a) => a.agent_id === agent.agent_id)
+      const remaining = s.agents.filter((a) => a.agent_id !== agent.agent_id)
+      const nextAgent = remaining[revokedIdx] || remaining[revokedIdx - 1] || remaining[0] || null
+      if (mountedRef.current) {
+        pendingConfirmFocusRef.current = {
+          kind: 'revoke-done',
+          revokedAgentId: agent.agent_id,
+          nextAgentId: nextAgent?.agent_id || null,
+        }
+      }
+      s.agents = remaining
       s.notice = `Revoked ${agent.label || agent.agent_id}. Its credentials stopped working immediately.`
       s.emit()
       if (mountedRef.current) {
@@ -1331,14 +1386,14 @@ export function ConnectedAgentsPanel({
     >
       <div className="row" style={{ marginBottom: 8 }}>
         <div>
-          <h2 id={PROFILE_AGENTS_SECTION_ID} tabIndex={-1} style={{ marginBottom: 4 }}>
+          <h2 ref={headingRef} id={PROFILE_AGENTS_SECTION_ID} tabIndex={-1} style={{ marginBottom: 4 }}>
             Connected Agents
           </h2>
           <p className="dim small">
             Interactive agents you authorized across your Organizations. Effective access is always bounded by your current role (User ∩ Agent).
           </p>
         </div>
-        <button type="button" className="ghost small" onClick={() => loadAgents()} disabled={loading}>
+        <button ref={refreshBtnRef} type="button" className="ghost small" onClick={() => loadAgents()} disabled={loading}>
           Refresh
         </button>
       </div>
@@ -1447,6 +1502,10 @@ export function ConnectedAgentsPanel({
 
                         <div className="ca-agent-actions">
                           <button
+                            ref={(el) => {
+                              if (el) editBtnRefs.current.set(agent.agent_id, el)
+                              else editBtnRefs.current.delete(agent.agent_id)
+                            }}
                             type="button"
                             className="ghost small"
                             disabled={isBusy || (!isEditing && unreconciledIds.has(agent.agent_id))}
@@ -1630,10 +1689,17 @@ export function ConnectedAgentsPanel({
                                   {isBusy ? 'Saving…' : 'Save permissions'}
                                 </button>
                                 <button
+                                  ref={(el) => {
+                                    if (el) editorCancelBtnRefs.current.set(agent.agent_id, el)
+                                    else editorCancelBtnRefs.current.delete(agent.agent_id)
+                                  }}
                                   type="button"
                                   className="ghost small"
                                   disabled={isBusy}
-                                  onClick={closeEditor}
+                                  onClick={() => {
+                                    pendingConfirmFocusRef.current = { kind: 'save-done', agentId: agent.agent_id }
+                                    closeEditor()
+                                  }}
                                 >
                                   Cancel
                                 </button>

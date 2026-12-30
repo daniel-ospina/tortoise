@@ -496,7 +496,7 @@ export function CompactIntegrationsDirectory({
                 <button
                   type="button"
                   className="ghost small"
-                  onClick={(e) => onConfigureRow?.(row, e.currentTarget)}
+                  onClick={() => onConfigureRow?.(row)}
                 >
                   {row.actionLabel || 'Configure'}
                 </button>

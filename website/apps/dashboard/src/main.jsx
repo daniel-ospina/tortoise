@@ -722,6 +722,29 @@ function BackupsCard({ status, count }) {
 // Integrations scales past 8+ connections via compact single-line rows +
 // search/status filter + a prominent `+ Connect data source` searchable picker.
 // Direct file uploads and captured sessions live under Knowledge → Sources.
+function handleTablistKeyDown(e, items, currentIndex, onSelect) {
+  if (!Array.isArray(items) || items.length === 0) return
+  let nextIdx = -1
+  if (e.key === 'ArrowRight' || e.key === 'ArrowDown') {
+    nextIdx = (currentIndex + 1) % items.length
+  } else if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') {
+    nextIdx = (currentIndex - 1 + items.length) % items.length
+  } else if (e.key === 'Home') {
+    nextIdx = 0
+  } else if (e.key === 'End') {
+    nextIdx = items.length - 1
+  }
+  if (nextIdx < 0 || nextIdx === currentIndex) return
+  e.preventDefault()
+  const nextItem = items[nextIdx]
+  if (nextItem) onSelect(nextItem)
+  const container = e.currentTarget?.parentElement
+  const nextTab = container?.querySelectorAll?.('[role="tab"]')?.[nextIdx]
+  if (nextTab && typeof nextTab.focus === 'function') {
+    nextTab.focus()
+  }
+}
+
 function SettingsTab(props) {
   const {
     section = 'integrations',
@@ -890,7 +913,7 @@ function SettingsTab(props) {
         ? triggerEl
         : (typeof document !== 'undefined' && document.activeElement && document.activeElement !== document.body
           ? document.activeElement
-          : null)
+          : (typeof document !== 'undefined' ? document.querySelector('[data-integration-row="github"] button') : null))
       githubReturnElRef.current = candidate
       setActiveConfigPanel('github')
       githubFocusCounterRef.current += 1
@@ -927,8 +950,8 @@ function SettingsTab(props) {
     <section className="settings settings-shell" aria-label="Settings">
       <aside className="settings-sidebar" aria-label="Settings sections">
         <h2>Settings</h2>
-        <nav className="settings-nav" role="tablist" aria-label="Settings categories">
-          {SETTINGS_SECTIONS.map((item) => {
+        <nav className="settings-nav" role="tablist" aria-label="Settings categories" aria-orientation="vertical">
+          {SETTINGS_SECTIONS.map((item, idx) => {
             const active = section === item.id
             return (
               <button
@@ -936,9 +959,11 @@ function SettingsTab(props) {
                 type="button"
                 role="tab"
                 aria-selected={active}
+                tabIndex={active ? 0 : -1}
                 data-settings-section={item.id}
                 className={`settings-nav-item${active ? ' active' : ''}`}
                 onClick={() => onSelectSection(item.id)}
+                onKeyDown={(e) => handleTablistKeyDown(e, SETTINGS_SECTIONS, idx, (next) => onSelectSection(next.id))}
               >
                 {item.label}
               </button>
@@ -14252,8 +14277,8 @@ function claimIntentInFlight() {
         )}
         {tab === 'access' && (
           <div className="access-shell" role="region" aria-label="Graphs and Access">
-            <div className="access-subnav" role="tablist" aria-label="Graphs and Access sections">
-              {accessSubTabs.map((st) => {
+            <div className="access-subnav" role="tablist" aria-label="Graphs and Access sections" aria-orientation="horizontal">
+              {accessSubTabs.map((st, idx) => {
                 const active = effectiveAccessSubTab === st.id
                 const qCount = st.id === 'activity' ? (permData.pendingQuarantineCount || 0) : 0
                 return (
@@ -14262,9 +14287,11 @@ function claimIntentInFlight() {
                     type="button"
                     role="tab"
                     aria-selected={active}
+                    tabIndex={active ? 0 : -1}
                     data-access-subtab={st.id}
                     className={`access-subtab-btn${active ? ' active' : ''}`}
                     onClick={() => goTab('access', { accessSubTab: st.id })}
+                    onKeyDown={(e) => handleTablistKeyDown(e, accessSubTabs, idx, (next) => goTab('access', { accessSubTab: next.id }))}
                   >
                     {st.label}
                     {qCount > 0 && <span className="badge access-quarantine-badge">{qCount}</span>}
