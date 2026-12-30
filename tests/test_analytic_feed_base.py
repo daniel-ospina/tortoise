@@ -9643,7 +9643,9 @@ def test_r8_journal_rollback_competing_create_deferred_cache_and_hooks(sdk_facto
                 _sdk_c4 = _make_journaled_sdk(sdk_factory, _c4_events_dir / "events.jsonl")
                 try:
                     with mock.patch.object(_sdk_c4, "_pg_record_scope", return_value=None):
-                        _c4_ind = _sdk_c4._create_object("R12 C4 Indicator", objectKind="indicator", slug="r12_c4_ind")
+                        _c4_ind = _sdk_c4._create_object(
+                            "R12 C4 Indicator", objectKind="indicator", slug="r12_c4_ind",
+                        )["id"]
                         _c4_proj_g = _sdk_c4._get_proj().g
                         _c4_raw_g = _c4_proj_g._g
                         _c4_orig_gq = _c4_raw_g.query
