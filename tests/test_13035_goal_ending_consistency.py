@@ -639,10 +639,15 @@ def test_no_code_path_still_EXPECTS_guideline():
     (comments, docstrings) cannot satisfy it by accident and cannot fail it
     either.
 
-    ⛔ ONE DELIBERATE EXEMPTION, AND IT IS PROVEN RATHER THAN DECLARED (#15708):
+    ⛔ TWO DELIBERATE EXEMPTIONS, AND BOTH ARE PROVEN RATHER THAN DECLARED:
     `tortoise/alias_policy.py` holds the word in a GENERIC-NOUN vocabulary, not a
     goal-state one. See `_GENERIC_VOCABULARIES` for why the alias rule keeps it
-    and why deleting it would be the worse repair.
+    and why deleting it would be the worse repair. `tortoise/admission.py` holds
+    it in `_WRAPPER_HEADS`, the invented-wrapper-noun vocabulary (#14691 T5,
+    #16625) whose own behaviour test requires it (`test_14910_admission.py`
+    names a synthetic "capital spend approval guideline" that must be demoted
+    when the head is absent from source); it is a homonym, not a goal-state
+    value, and deleting it there would break that grounding rule.
     """
     hits = []
     for path in sorted((REPO / "tortoise").rglob("*.py")):
@@ -654,8 +659,10 @@ def test_no_code_path_still_EXPECTS_guideline():
                              owners.get(id(node))))
 
     exempt = [h for h in hits
-              if h[0] == "tortoise/alias_policy.py"
-              and h[2] in _GENERIC_VOCABULARIES]
+              if (h[0] == "tortoise/alias_policy.py"
+                  and h[2] in _GENERIC_VOCABULARIES)
+              or (h[0] == "tortoise/admission.py"
+                  and h[2] == "_WRAPPER_HEADS")]
     remaining = [h for h in hits if h not in exempt]
     assert [h for h in remaining if h[0] != "tortoise/sdk.py"] == [], (
         "a code path outside sdk.py still names `guideline` as a VALUE: "
@@ -664,14 +671,21 @@ def test_no_code_path_still_EXPECTS_guideline():
         "sdk.py must name `guideline` exactly ONCE — in the refusal's own hint "
         f"that explains the removal; found {remaining}")
 
-    # The exemption must be LIVE, not a stale permission: the word really is in the
-    # generic vocabulary it is exempted for, and the exemption is exactly one hit.
+    # Each exemption must be LIVE, not a stale permission: the word really is in
+    # the vocabulary it is exempted for, and each exemption is exactly one hit.
+    from tortoise.admission import _WRAPPER_HEADS
     from tortoise.alias_policy import GENERIC_HEAD_NOUNS
 
     assert "guideline" in GENERIC_HEAD_NOUNS
-    assert len(exempt) == 1, (
+    assert "guideline" in _WRAPPER_HEADS
+    alias_exempt = [h for h in exempt if h[0] == "tortoise/alias_policy.py"]
+    wrapper_exempt = [h for h in exempt if h[0] == "tortoise/admission.py"]
+    assert len(alias_exempt) == 1, (
         "the #15708 exemption is for ONE generic-vocabulary member; a second "
         f"occurrence in alias_policy.py is not covered by it: {hits}")
+    assert len(wrapper_exempt) == 1, (
+        "the #14691/#16625 exemption is for ONE wrapper-head vocabulary member; "
+        f"a second occurrence in admission.py is not covered by it: {hits}")
 
     # ...and the vocabularies themselves, which is what a reader branches on
     assert "guideline" not in GOAL_STATE_VALUES
