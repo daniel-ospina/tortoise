@@ -412,7 +412,7 @@ def _batch_bindings(rows: Iterable[JournalRow], batch_id: str) -> dict[int, list
     return bindings
 
 
-def _bound_nodes(proj, endpoints: list) -> list[NodeInfo]:
+def _bound_nodes(sdk, proj, endpoints: list) -> list[NodeInfo]:
     """Look up canonical IDs only. A former name or Event alias may now
     belong to a different node, and a terminal node cannot be rebound.
     """
@@ -423,6 +423,11 @@ def _bound_nodes(proj, endpoints: list) -> list[NodeInfo]:
         if not node or node.id != key or label not in node.labels or not _currency(node)[0]:
             return []
         result.append(node)
+    # A physical deletion removes the carrier, even if another node later
+    # takes the same label and ID. Retirement alone leaves the carrier intact.
+    if result and any(not _member_edge_preexists(sdk, proj, result[0].id, member)
+                      for member in dict.fromkeys(node.id for node in result[1:])):
+        return []
     return result
 
 

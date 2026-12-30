@@ -425,3 +425,32 @@ def test_choice_nested_claim_provenance(choice_client):
         "MATCH (p:Point) WHERE p.content IN $texts RETURN p.claimClass",
         params={"texts": [point["content"] for point in points]},
     ).result_set == [["derived"], ["derived"]]
+
+
+@pytest.mark.parametrize("word", ["mutuallyExclusive", "hasPart", "hasMember"])
+def test_choice_binding_rejects_recycled_id(choice_client, word):
+    client, graph, commit = choice_client
+    graph.query("CREATE (:Object {id:'oak', name:'Oak', status:'live'}), "
+                "(:Object {id:'ash', name:'Ash', status:'live'}), "
+                "(:Object {id:'elm', name:'Elm', status:'live'}), "
+                "(:Object {id:'fir', name:'Fir', status:'live'}), "
+                "(:Object {id:'pine', name:'Pine', status:'live'})")
+    bundle = {"choice_sets": [
+        {"source": "Oak", "word": word, "members": ["ash", "elm"]},
+        {"source": "fir", "word": word, "members": ["Pine"]},
+    ]}
+    first = commit(bundle)
+    assert "batch_id" in first, first
+    client.update_knowledge("oak", name="Changed source")
+    client.update_knowledge("pine", name="Changed member")
+    graph.query("CREATE (:Subject {id:'other-oak', name:'Oak', status:'live'}), "
+                "(:Subject {id:'other-pine', name:'Pine', status:'live'})")
+    counts = "MATCH (n) OPTIONAL MATCH (n)-[r]->() RETURN count(DISTINCT n), count(r)"
+    before = graph.ro_query(counts).result_set
+    assert commit(bundle)["batch_id"] == first["batch_id"]
+    assert graph.ro_query(counts).result_set == before
+    edges = "MATCH (s)-[:hasMember]->(m) RETURN s.id, m.id ORDER BY m.id"
+    assert graph.ro_query(edges).result_set == [["oak", "ash"], ["oak", "elm"], ["fir", "pine"]]
+    graph.query("MATCH (n:Object {id:'pine'}) DETACH DELETE n")
+    graph.query("CREATE (:Object {id:'pine', name:'Replacement', status:'live'})")
+    _refused_twice(graph, commit, bundle, "resolve unambiguously")

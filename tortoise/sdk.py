@@ -48515,7 +48515,7 @@ class TortoiseSDK:
                 continue
             tokens = [source, *members]
             bound = bindings.get(slots[i])
-            resolved = (choices._bound_nodes(proj, bound) if bound is not None
+            resolved = (choices._bound_nodes(self, proj, bound) if bound is not None
                         else [resolve(token) for token in tokens])
             if len(resolved) != len(tokens) or not all(resolved):
                 reject(i, "source and members must resolve unambiguously")
