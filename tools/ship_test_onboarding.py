@@ -172,6 +172,7 @@ from tortoise.display_names import (
     normalize_org_display_name,
     org_display_name_error,
 )
+from tortoise.security import _PASSWORD_FIELD, _PROSE_VALUE_WORDS
 from tortoise.security import _redact_secrets as _redact_secrets_central
 
 # ── the connection vocabulary ───────────────────────────────────────────────
@@ -1761,6 +1762,11 @@ def _empty_bracket_values(text: str, names, require_lead: bool) -> str:
     return "".join(out)
 
 
+_KEY_SUFFIX_RE = re.compile(r" #[0-9]+\Z")
+_JSON_FIELD_SEPARATOR = re.compile(r"\s*:\s*")
+_JSON_STRING_RE = re.compile(r'"(?:[^"\\]|\\.)*+"')
+
+
 def _scrub_text(text: str) -> str:
     """The full redaction pass — the serializer's own entry point.
 
@@ -1771,6 +1777,158 @@ def _scrub_text(text: str) -> str:
     browser/exception text.
     """
     t = str(text or "")[:_SCRUB_TEXT_LIMIT]
+    if r"\"" not in t or not _is_json(t):
+        return _scrub_flat_text(t)
+
+    # Scrub embedded records at their own quoting level. Keep them opaque
+    # while the outer passes run so a marker tail cannot eat the next field.
+    records: dict[str, str] = {}
+
+    def has_ambiguous_tail(original: str, clean: str) -> bool:
+        # Check only replaced spans. Punctuation in the unchanged parts
+        # of a key must not collapse distinct routes or diagnostic labels.
+        prefix, *suffixes = clean.split(_URL_REDACTED)
+        if not suffixes or not original.startswith(prefix):
+            return True
+        cursor = len(prefix)
+        for index, suffix in enumerate(suffixes):
+            if index == len(suffixes) - 1:
+                end = len(original) - len(suffix)
+            else:
+                end = original.find(suffix, cursor)
+            if end < cursor or not original.startswith(suffix, end):
+                return True
+            tail = suffix
+            if cursor and tail and tail[0] == original[cursor - 1] and tail[0] in ("'", '"'):
+                tail = tail[1:]
+            if re.match(r"""[^\w'"\\]*['"\\]""", tail):
+                return True
+            if tail and not re.match(r"""(?:[&,;](?!["'\\])|[^\w'"\\]*\s)""", tail):
+                return True
+            if re.search(r"""[\\'"]""", original[cursor:end]):
+                return True
+            cursor = end + len(suffix)
+        return False
+
+    def scrub_embedded_string(raw: str) -> str:
+        # The decoded and serialized scans can disagree on where a secret
+        # ends. Never restore a partially redacted string in that case.
+        decoded = json.loads(raw)
+        if decoded.lstrip().startswith(("{", "[")) and _is_json(_KEY_SUFFIX_RE.sub("", decoded)):
+            return raw  # The recursive pass protects this record at its own depth.
+        clean = _scrub_flat_text(decoded)
+        wrapped = json.dumps(json.dumps(decoded, ensure_ascii=False), ensure_ascii=False)
+        outer = _scrub_flat_text(wrapped)
+        assignment = (
+            _PASSWORD_FIELD.search(decoded)
+            or _SECRET_KEY_RE.search(decoded)
+            or _QUERY_SECRET_RE.search(decoded)
+        )
+        # A spoken prefix alone also matches diagnostics such as "Password
+        # is required". Defer to both scans for unescaped prose.
+        prose = (
+            assignment
+            and assignment.groupdict().get("spoken")
+            and (words := decoded[assignment.end() :].split(maxsplit=1))
+            and words[0].rstrip(".!?").lower() in _PROSE_VALUE_WORDS
+            and not re.search(r"""[\\'":=]""", decoded)
+        )
+        if (not assignment or prose) and clean == decoded and outer == wrapped:
+            return raw
+        # Preserve ordinary prose and distinguishable keys only if both
+        # scans agree. Escaped delimiters can strand a credential tail.
+        encoded = json.dumps(clean, ensure_ascii=False)
+        ambiguous = has_ambiguous_tail(decoded, clean)
+        if (
+            outer == json.dumps(encoded, ensure_ascii=False)
+            and _scrub_flat_text(clean) == clean
+            and (
+                re.fullmatch(r"[?&#]?[\w.-]+[:=](?:''|\[REDACTED\])(?: [^\r\n]*)?", decoded)
+                or re.fullmatch(r"""[\w .-]+[:=](?:''|"")(?: [\w .-]+)?""", decoded)
+                or not assignment
+                or (_URL_REDACTED in clean and not ambiguous)
+            )
+        ):
+            return encoded
+        return json.dumps(_URL_REDACTED)
+
+    def scrub_record_text(inner: str, *, deduplicate: bool = False) -> str:
+        # Keep non-secret spans verbatim. Re-encoding the whole document
+        # can round numbers, turn 1e400 into Infinity or drop duplicate keys.
+        parts = []
+        scopes: list[dict[str, None]] = []
+        cursor = 0
+        for token in _JSON_STRING_RE.finditer(inner):
+            if token.start() < cursor:
+                continue
+            gap = inner[cursor : token.start()]
+            parts.append(gap)
+            cursor = token.end()
+            field = _JSON_FIELD_SEPARATOR.match(inner, cursor)
+            if deduplicate:
+                # Only the final key names are unique. A key can itself
+                # contain a serialized record that changes during recursion.
+                for char in gap:
+                    if char == "{":
+                        scopes.append({})
+                    elif char == "}":
+                        scopes.pop()
+                if field:
+                    key = json.loads(token[0])
+                    unique = _unique_key(scopes[-1], key, separator=" #")
+                    if unique != key and key.endswith(("[REDACTED]'", '[REDACTED]"')):
+                        # Keep quoted marker tails at the end of the key.
+                        number = 2
+                        while (unique := f"#{number} {key}") in scopes[-1]:
+                            number += 1
+                    scopes[-1][unique] = None
+                    if unique != key:
+                        parts.append(json.dumps(unique, ensure_ascii=False))
+                        continue
+                parts.append(token[0])
+                continue
+            scrubbed = scrub_embedded_string(token[0])
+            parts.append(scrubbed)
+            if field and _is_secret_key(json.loads(token[0])):
+                _, cursor = json.JSONDecoder().raw_decode(inner, field.end())
+                parts.extend((field[0], json.dumps(_URL_REDACTED)))
+        parts.append(inner[cursor:])
+        return "".join(parts)
+
+    def protect(match: re.Match) -> str:
+        raw = match.group()
+        inner = json.loads(raw)
+        if not inner.lstrip().startswith(("{", "[")):
+            return raw
+        # A collision suffix belongs to the key, outside the embedded record.
+        suffix = _KEY_SUFFIX_RE.search(inner)
+        if suffix:
+            inner = inner[: suffix.start()]
+        if not _is_json(inner):
+            return raw
+        try:
+            encoded = scrub_record_text(inner)
+        except (ValueError, RecursionError):
+            return json.dumps(_URL_REDACTED)
+        clean = _scrub_text(encoded)
+        if not _is_json(clean):
+            return raw
+        marker = json.dumps(uuid.uuid4().hex)
+        restored = scrub_record_text(clean, deduplicate=True)
+        records[marker] = json.dumps(restored + (suffix[0] if suffix else ""), ensure_ascii=False)
+        return marker
+
+    outer = _scrub_flat_text(_JSON_STRING_RE.sub(protect, t))
+    if not records:
+        return outer
+    restored = _JSON_STRING_RE.sub(lambda m: records.get(m[0], m[0]), outer)
+    if _is_json(restored):
+        restored = scrub_record_text(restored, deduplicate=True)
+    # JSON can carry lone surrogates only as escapes in a UTF-8 artifact.
+    return restored.encode("utf-8", errors="backslashreplace").decode("utf-8")
+
+
+def _scrub_flat_text(t: str) -> str:
     # A bracketed value is emptied FIRST, by a balanced scan: the passes below
     # are regexes and cannot take a nested container as one value, so a
     # `[["tok"]]` would otherwise be left whole and reach the artifact.
@@ -1809,7 +1967,16 @@ def scrub(text: str, limit: int = 4000) -> str:
     passes run on at most `_SCRUB_TEXT_LIMIT` characters, applied first inside
     `_scrub_text`, and a credential past that bound is dropped.
     """
-    return _scrub_text(str(text or ""))[:limit]
+    result = _scrub_text(str(text or ""))
+    # Marker expansion can push the enclosing record just past the cap.
+    # Drop only whitespace outside strings before cutting a valid document.
+    if len(result) > limit and _is_json(result):
+        result = re.sub(
+            _JSON_STRING_RE.pattern + r"|\s+",
+            lambda m: m[0] if m[0].startswith('"') else "",
+            result,
+        )
+    return result[:limit]
 
 
 def deployed_bundle(base_url: str) -> str:
@@ -3453,14 +3620,14 @@ def _scrub_record(node):
     return node
 
 
-def _unique_key(mapping: dict, key: str) -> str:
+def _unique_key(mapping: dict, key: str, *, separator: str = "#") -> str:
     """``key``, suffixed if a redaction made it collide with an existing one."""
     if key not in mapping:
         return key
     n = 2
-    while f"{key}#{n}" in mapping:
+    while f"{key}{separator}{n}" in mapping:
         n += 1
-    return f"{key}#{n}"
+    return f"{key}{separator}{n}"
 
 
 def _write_observation(obs: Observation, out_dir: Path) -> Path:

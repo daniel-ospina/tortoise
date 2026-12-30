@@ -5741,6 +5741,282 @@ def test_an_empty_quoted_query_value_keeps_its_pair_balanced(tmp_path) -> None:
         assert json.loads(step["detail"]) is not None, (inner, step)
 
 
+def test_scrub_preserves_following_fields_in_serialized_json() -> None:
+    import json
+
+    masked = {"password": "[REDACTED]", "status": 200}
+    numeric = {"password": 12345, "status": 200}
+    for inner, expected in (
+        (numeric, masked),
+        (
+            {"password": 12345, "Cookie": "sid=Canary91!", "Authorization": "Canary92!"},
+            {"password": "[REDACTED]", "Cookie": "[REDACTED]", "Authorization": "[REDACTED]"},
+        ),
+        ({"password": "", "status": 200}, masked),
+        ({"password": 12345, 'x"y': 200}, {"password": "[REDACTED]", 'x"y': 200}),
+        ({"password": "Canary91!", "status": 200}, masked),
+        (
+            {"password": 12345, "token": "Canary92!", "status": 200},
+            {**masked, "token": "[REDACTED]"},
+        ),
+        ({"status": 200, "password": 12345}, masked),
+        (["password:'' more", numeric], ["password:[REDACTED] more", masked]),
+    ):
+        result = _mod.scrub(json.dumps({"detail": json.dumps(inner)}))
+        assert json.loads(json.loads(result)["detail"]) == expected
+        assert all(secret not in result for secret in ("12345", "Canary91!", "Canary92!"))
+        assert _mod.scrub(result) == result
+
+    for message in (
+        'password="abc"",Canary91!',
+        r'password="abc"\,Canary91!',
+        r"password=abc\,Canary91!",
+        r"pwd=abc\,Canary91!",
+        r"pwd=\"\",Canary91!",
+        r'pwd=""\,Canary91!',
+        r'token=""\,Canary91!',
+        'pwd="abc"",Canary91!',
+        'token=abc,"Canary91!',
+        'pwd="abc""Canary91!"',
+        'pwd=abc""Canary91!',
+        'pwd=""Canary91!',
+        'password=prefix, "Canary91!"',
+        'pwd=prefix, "Canary91!"',
+        'token=prefix, "Canary91!"',
+        r'?code="abc"\,Canary91!',
+        '?code="abc"",Canary91!',
+        r"password=''\,Canary91!",
+        'token="abc"",Canary91!',
+    ):
+        error = json.dumps({"password": 123, "error": message, "status": 200})
+        result = _mod.scrub(json.dumps({"detail": error}))
+        assert "Canary91!" not in result
+        assert json.loads(json.loads(result)["detail"])["status"] == 200
+        assert _mod.scrub(result) == result
+
+    error = json.dumps({"password": 123, "error": r"password=abc\ CanarySecret", "status": 200})
+    result = _mod.scrub(json.dumps({"detail": error}))
+    assert "CanarySecret" not in result
+    assert json.loads(json.loads(result)["detail"])["status"] == 200
+    assert _mod.scrub(result) == result
+
+    detail = json.dumps({"status": 200, "message": "Connected tt_abcdefgh"})
+    inner = json.dumps({"detail": detail, "error": "password=abc more"})
+    result = _mod.scrub(json.dumps({"detail": inner}))
+    assert json.loads(json.loads(json.loads(result)["detail"])["detail"]) == {
+        "status": 200,
+        "message": "Connected [REDACTED]",
+    }
+    assert "abc" not in result
+    assert _mod.scrub(result) == result
+
+    nested = json.dumps({"detail": json.dumps(numeric)})
+    result = _mod.scrub(json.dumps({"detail": nested}))
+    assert json.loads(json.loads(json.loads(result)["detail"])["detail"]) == masked
+    assert _mod.scrub(result) == result
+
+    for error in ([r'pwd=""\,Canary91!'], {"Cookie": "Canary91!"}):
+        inner = json.dumps({"password": 123, "error": json.dumps(error), "status": 200})
+        result = _mod.scrub(json.dumps({"detail": inner}))
+        assert "Canary91!" not in result
+        assert json.loads(json.loads(result)["detail"])["status"] == 200
+        assert _mod.scrub(result) == result
+
+    error = json.dumps({"data": json.dumps({"Cookie": "Canary91!"})})
+    inner = json.dumps({"password": 123, "error": error, "status": 200})
+    result = _mod.scrub(json.dumps({"detail": inner}))
+    assert "Canary91!" not in result
+    assert _mod.scrub(result) == result
+
+    result = _mod.scrub(json.dumps({"detail": json.dumps(["?token="])}))
+    assert _mod.scrub(result) == result
+
+    result = _mod.scrub(json.dumps({"detail": json.dumps(["token='' more!"])}))
+    assert json.loads(json.loads(result)["detail"]) == ["token=[REDACTED] more!"]
+    assert _mod.scrub(result) == result
+
+    routes = {
+        "?code=abc&next=/a": 200,
+        "?code=xyz&next=/b": 500,
+        "?code=abc&next=/a,b": 201,
+        "?code=xyz&next=/c,d": 501,
+        "?code=abc,foo&next=/e": 202,
+        "?code=abc,foo&next=/f": 502,
+        "token=abc start": 203,
+        "token=xyz finish": 503,
+        'failed pwd="abc" start': 208,
+        'failed pwd="xyz" finish': 508,
+        "token=abc,step=start": 207,
+        "token=abc,step=finish": 507,
+        "token=abc didn't start": 204,
+        "token=xyz didn't finish": 504,
+        "token=abc, didn't start": 205,
+        "token=xyz, didn't finish": 505,
+        "token=abc didn't start token=def now": 206,
+        "token=xyz didn't finish token=ghi now": 506,
+        "?code=abc&next=/café": 1,
+        "?code=abc&next=/été": 2,
+        "?code=abc&next=/O'Brien": 3,
+        "?code=xyz&next=/D'Angelo": 4,
+    }
+    result = _mod.scrub(json.dumps({"detail": json.dumps(routes)}))
+    assert json.loads(json.loads(result)["detail"]) == {
+        "?code=[REDACTED]&next=/a": 200,
+        "?code=[REDACTED]&next=/b": 500,
+        "?code=[REDACTED]&next=/a,b": 201,
+        "?code=[REDACTED]&next=/c,d": 501,
+        "?code=[REDACTED]&next=/e": 202,
+        "?code=[REDACTED]&next=/f": 502,
+        "token=[REDACTED] start": 203,
+        "token=[REDACTED] finish": 503,
+        'failed pwd="[REDACTED]" start': 208,
+        'failed pwd="[REDACTED]" finish': 508,
+        "token=[REDACTED],step=start": 207,
+        "token=[REDACTED],step=finish": 507,
+        "token=[REDACTED] didn't start": 204,
+        "token=[REDACTED] didn't finish": 504,
+        "token=[REDACTED], didn't start": 205,
+        "token=[REDACTED], didn't finish": 505,
+        "token=[REDACTED] didn't start token=[REDACTED] now": 206,
+        "token=[REDACTED] didn't finish token=[REDACTED] now": 506,
+        "?code=[REDACTED]&next=/café": 1,
+        "?code=[REDACTED]&next=/été": 2,
+        "?code=[REDACTED]&next=/O'Brien": 3,
+        "?code=[REDACTED]&next=/D'Angelo": 4,
+    }
+    assert _mod.scrub(result) == result
+
+    inner = json.dumps({"error": "request failed password=abc retry later", "status": 200})
+    result = _mod.scrub(json.dumps({"detail": inner}))
+    assert json.loads(json.loads(result)["detail"])["error"] == (
+        "request failed password=[REDACTED] retry later"
+    )
+    assert _mod.scrub(result) == result
+
+    inner = {
+        "message": "Connected tt_abcdefgh, retry later",
+        "url": "https://h/path?code=abc&next=/a",
+    }
+    result = _mod.scrub(json.dumps({"detail": json.dumps(inner)}))
+    assert json.loads(json.loads(result)["detail"]) == {
+        "message": "Connected [REDACTED], retry later",
+        "url": "https://h/path?[REDACTED]",
+    }
+    assert _mod.scrub(result) == result
+
+    inner = {"password": 123, r"pwd=abc\,Canary91!": 1, "status": 200}
+    result = _mod.scrub(json.dumps({"detail": json.dumps(inner)}))
+    assert "Canary91!" not in result
+    assert json.loads(json.loads(result)["detail"])["status"] == 200
+    assert _mod.scrub(result) == result
+
+    inner = json.dumps({"message": "Connected tt_abcdefgh, didn't retry"})
+    result = _mod.scrub(json.dumps({"detail": inner}))
+    assert (
+        json.loads(json.loads(result)["detail"])["message"] == "Connected [REDACTED], didn't retry"
+    )
+    assert _mod.scrub(result) == result
+
+    inner = json.dumps([{"token=abc": 1, "token=xyz": 2}, {"token=xyz": 3}])
+    result = _mod.scrub(json.dumps({"detail": inner}))
+    first, second = json.loads(json.loads(result)["detail"])
+    assert list(first.values()) == [1, 2]
+    assert second == {"token=[REDACTED]": 3}
+    assert _mod.scrub(result) == result
+
+    for diagnostic in (
+        "Password is required.",
+        "Password is incorrect",
+        "Password is required for this account.",
+    ):
+        inner = {"message": diagnostic, "status": 400}
+        result = _mod.scrub(json.dumps({"detail": json.dumps(inner)}))
+        assert json.loads(json.loads(result)["detail"]) == inner
+        assert _mod.scrub(result) == result
+
+    for labels, expected in (
+        (
+            ("password='abcdefgh'", "password='ijklmnop'"),
+            ("password='[REDACTED]'", "#2 password='[REDACTED]'"),
+        ),
+        (
+            ('failed pwd="" start', 'failed pwd="" finish'),
+            ('failed pwd="" start', 'failed pwd="" finish'),
+        ),
+    ):
+        inner = dict(zip(labels, (200, 500), strict=True))
+        result = _mod.scrub(json.dumps({"detail": json.dumps(inner)}))
+        assert json.loads(json.loads(result)["detail"]) == dict(
+            zip(expected, (200, 500), strict=True)
+        )
+        assert _mod.scrub(result) == result
+
+    keys = {json.dumps({"Cookie": "abc"}): 1, json.dumps({"Cookie": "xyz"}): 2}
+    result = _mod.scrub(json.dumps({"detail": json.dumps(keys)}))
+    assert list(json.loads(json.loads(result)["detail"]).values()) == [1, 2]
+    assert _mod.scrub(result) == result
+
+    result = _mod.scrub(json.dumps(keys))
+    assert list(json.loads(result).values()) == [1, 2]
+    assert "abc" not in result and "xyz" not in result
+    assert _mod.scrub(result) == result
+
+    keys = {json.dumps({"password": i}): i for i in range(2)}
+    result = _mod.scrub(json.dumps(keys))
+    assert list(json.loads(result).values()) == [0, 1]
+    assert _mod.scrub(result) == result
+
+    inner = json.dumps({"password": 123, "status": 200, "text": "x" * 3924})
+    result = _mod.scrub(json.dumps({"detail": inner}))
+    assert len(result) <= 4000
+    assert json.loads(json.loads(result)["detail"]) == {**masked, "text": "x" * 3924}
+    assert _mod.scrub(result) == result
+
+    inner = json.dumps({"status": "\ud800"}, ensure_ascii=False)
+    result = _mod.scrub(json.dumps({"detail": inner}))
+    assert json.loads(json.loads(result.encode())["detail"])["status"] == "\ud800"
+    assert _mod.scrub(result) == result
+
+    fragment = json.dumps({"detail": '"password":"prefix","Canary91!":'})
+    assert "Canary91!" not in _mod.scrub(fragment)
+
+    for prefix in ("", "\n", "\t"):
+        pretty = prefix + json.dumps(numeric, indent=2)
+        result = _mod.scrub(json.dumps({"detail": pretty}))
+        assert json.loads(json.loads(result)["detail"]) == masked
+        assert _mod.scrub(result) == result
+
+    raw = json.dumps({"detail": '{"value":1e400,"password":12345}'})
+    result = _mod.scrub(raw)
+    assert json.loads(json.loads(result)["detail"], parse_float=str) == {
+        "value": "1e400",
+        "password": "[REDACTED]",
+    }
+    assert _mod.scrub(result) == result
+
+    status = "é" * 700
+    inner = json.dumps({"status": status, "password": "foo"}, ensure_ascii=False)
+    result = _mod.scrub(json.dumps({"detail": inner}, ensure_ascii=False))
+    assert json.loads(json.loads(result)["detail"]) == {**masked, "status": status}
+    assert _mod.scrub(result) == result
+
+    result = _mod.scrub(r"password=\"\",Canary91!")
+    assert "Canary91!" not in result
+    assert _mod.scrub(result) == result
+
+    # A quoted remnant after a comma is not a field without a colon.
+    for tail in ('"Canary91!', '"Canary91!"', '"Canary91!":'):
+        result = _mod.scrub(json.dumps({"detail": f'password="prefix",{tail}'}))
+        assert "Canary91!" not in result
+        assert _mod.scrub(result) == result
+
+    for password in (",", "[REDACTED]Canary91!"):
+        result = _mod.scrub(json.dumps({"password": password, "status": 200}))
+        assert json.loads(result) == masked
+        assert "Canary91!" not in result
+        assert _mod.scrub(result) == result
+
+
 def test_password_scrub_preserves_structure_and_still_catches_prose() -> None:
     import json
 
