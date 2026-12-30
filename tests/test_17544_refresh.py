@@ -102,6 +102,22 @@ def test_batch_deferral_coalesces_into_one_notification(db_path):
 
 # ── bounded post-commit local EP pass (local stdio MCP sessions) ──────────
 
+def test_refresh_flags_preserve_transport_and_recovery_defaults(monkeypatch):
+    from tortoise._write_refresh import local_refresh_enabled
+    from tortoise.transport import _stdio_transport
+
+    for stdio in (False, True):
+        token = _stdio_transport.set(stdio)
+        try:
+            for raw, expected in ((" OFF ", False), (" Yes ", True), ("unknown", None)):
+                monkeypatch.setenv("TORTOISE_LOCAL_EP_REFRESH", raw)
+                monkeypatch.setenv("TORTOISE_DREAM_RECOVERY_SWEEP", raw)
+                assert local_refresh_enabled() is (stdio if expected is None else expected)
+                assert ha._dream_recovery_enabled() is (True if expected is None else expected)
+        finally:
+            _stdio_transport.reset(token)
+
+
 def test_local_stdio_write_runs_bounded_post_commit_pass(db_path, monkeypatch):
     monkeypatch.delenv("TORTOISE_LOCAL_EP_REFRESH", raising=False)
     from tortoise.transport import _stdio_transport

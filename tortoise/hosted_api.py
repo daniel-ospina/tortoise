@@ -9753,8 +9753,7 @@ def _dream_recovery_max_graphs() -> int:
 
 
 def _dream_recovery_enabled() -> bool:
-    raw = (os.environ.get("TORTOISE_DREAM_RECOVERY_SWEEP") or "").strip().lower()
-    return raw not in ("0", "false", "no", "off")
+    return env_flag("TORTOISE_DREAM_RECOVERY_SWEEP", default=True)
 
 
 def _graph_has_persisted_dirty_roots(graph) -> bool:

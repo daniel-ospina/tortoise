@@ -1,6 +1,6 @@
 """Write-side EP refresh configuration helpers (#17544, AD6c).
 
-Small, zero-project-import helpers shared by ``tortoise.sdk``'s write-refresh
+Configuration helpers shared by ``tortoise.sdk``'s write-refresh
 seam and ``tortoise.hosted_api``'s debounced dream queue. Keeping the knob
 policy here means the write path and the hosted queue cannot read a different
 debounce window or local-pass bound.
@@ -19,6 +19,8 @@ The write-side policy of AD6c is:
 from __future__ import annotations
 
 import os
+
+from tortoise.env_truthy import env_flag
 
 #: Debounce window the hosted dream worker sleeps before draining a burst.
 #: AD6c's approved range is 100-250 ms; a value outside it is clamped rather
@@ -59,11 +61,6 @@ def local_refresh_budget() -> int:
 
 def local_refresh_enabled() -> bool:
     """Only stdio opts into synchronous local work by default."""
-    raw = (os.environ.get("TORTOISE_LOCAL_EP_REFRESH") or "").strip().lower()
-    if raw in ("0", "false", "no", "off"):
-        return False
-    if raw in ("1", "true", "yes", "on"):
-        return True
     from tortoise.transport import _stdio_transport
 
-    return _stdio_transport.get()
+    return env_flag("TORTOISE_LOCAL_EP_REFRESH", default=_stdio_transport.get())
