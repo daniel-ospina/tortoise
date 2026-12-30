@@ -201,9 +201,13 @@ class TestPreserved409s:
         and enumerated in scope pin 9."""
         tc, _org_id = _registered_client()
         try:
-            _ = tc.post("/v1/register",
-                        json={"email": "dup409@example.com",
-                              "password": "password123"})
+            # #14895: /v1/register rejects a non-JWT Authorization header (401),
+            # so drop the existing team's API key before anonymous registration.
+            tc.headers.pop("Authorization", None)
+            r1 = tc.post("/v1/register",
+                         json={"email": "dup409@example.com",
+                               "password": "password123"})
+            assert r1.status_code == 200, r1.text
             r2 = tc.post("/v1/register",
                          json={"email": "dup409@example.com",
                                "password": "password123"})

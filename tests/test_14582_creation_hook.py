@@ -627,12 +627,12 @@ def test_provision_graph_offloads_the_creation_hook_off_the_event_loop(
     ha = _patch_provision_graph_fakes(monkeypatch)
 
     loop_thread: dict[str, int] = {}
-    hook_threads: list[int] = []
+    hook_threads: list[threading.Thread] = []
     calls: list[tuple[str, str]] = []
 
     def _hook(org_id, graph_id):
         calls.append((org_id, graph_id))
-        hook_threads.append(threading.get_ident())
+        hook_threads.append(threading.current_thread())
 
     monkeypatch.setattr(ha, "_provision_graph_record", _hook)
 
@@ -647,10 +647,11 @@ def test_provision_graph_offloads_the_creation_hook_off_the_event_loop(
     assert len(calls) == 1, calls
     assert calls[0] == ("org-14582", returned["graph"]["id"]), (
         f"the hook was called with the wrong graph: {calls!r}")
-    assert hook_threads[0] != loop_thread["id"], (
+    assert hook_threads[0].ident != loop_thread["id"], (
         "the creation hook ran ON the event-loop thread — a record connect or "
         "statement bound of 3 s would park `/health` and every other request "
         "this worker serves")
+    assert hook_threads[0].name.startswith("provision-hook")
 
 
 def test_provision_graph_offload_failure_is_best_effort_and_published(
@@ -675,6 +676,42 @@ def test_provision_graph_offload_failure_is_best_effort_and_published(
     assert rw.armed_but_uncut_reasons() == {"provision_failed": 1}, (
         "an offload failure must publish the uncut gap on /health — got "
         f"{rw.armed_but_uncut_reasons()!r}")
+
+
+@pytest.mark.parametrize("running", [False, True], ids=["queued", "running"])
+def test_cancelled_offload_still_publishes_the_uncut_gap(monkeypatch, running):
+    """Only cancellation before the worker starts leaves the gap unreported."""
+    import asyncio
+    from concurrent.futures import Future
+    from unittest.mock import Mock
+
+    ha = _patch_provision_graph_fakes(monkeypatch)
+    monkeypatch.setattr(ha, "_short_id", lambda: "14582")
+    note = Mock(wraps=rw.note_uncut_graph)
+    monkeypatch.setattr(ha, "note_uncut_graph", note)
+    hook = Future()
+    if running:
+        assert hook.set_running_or_notify_cancel()
+
+    def submit(fn):
+        # Cancel on the next loop turn, once wrap_future is awaiting this job.
+        asyncio.get_running_loop().call_soon(asyncio.current_task().cancel)
+        return hook
+
+    monkeypatch.setattr(ha._PROVISION_HOOK_EXECUTOR, "submit", submit)
+    org = {"id": "org-14582", "tier": "pro", "max_graphs": None}
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(ha._provision_graph(org, "graph-14582", None, None))
+
+    if running:
+        assert hook.running()
+        note.assert_not_called()
+        assert rw.armed_but_uncut_reasons() == {}
+        return
+
+    assert hook.cancelled()
+    note.assert_called_once_with("org-14582", "g_14582", reason="provision_failed")
+    assert rw.armed_but_uncut_reasons() == {"provision_failed": 1}
 
 
 def test_the_hook_arms_and_does_not_only_seed():

@@ -96,14 +96,20 @@ class _V6Graph:
             rows = [n for n in _NODES if n[0] > cursor]
             key = 0
         elif "id(r) >=" in cypher:
-            rows = [(s, d, t, p, i) for i, (s, d, t, p) in enumerate(_EDGES)
-                    if i >= cursor]
+            rows = [
+                (s, d, t, p, i, *_NODES[s][1:], *_NODES[d][1:])
+                for i, (s, d, t, p) in enumerate(_EDGES)
+                if i >= cursor
+            ]
             key = 4
         elif "id(r) > $" in cypher:
             # MEASURED: relationship ids are NOT subject to the negative-operand
             # rule — v6 answers `id(r) > -1` with every edge, exactly like v4.
-            rows = [(s, d, t, p, i) for i, (s, d, t, p) in enumerate(_EDGES)
-                    if i > cursor]
+            rows = [
+                (s, d, t, p, i, *_NODES[s][1:], *_NODES[d][1:])
+                for i, (s, d, t, p) in enumerate(_EDGES)
+                if i > cursor
+            ]
             key = 4
         else:  # pragma: no cover - a new statement needs its own rule
             raise AssertionError(f"unmodelled statement: {cypher}")
@@ -332,7 +338,7 @@ class _CreatedMidReadV6:
             raise AssertionError(
                 "the node page must be skipped — the probe found no node")
         if "id(r) >=" in cypher:
-            return _Result([[0, 1, "IMPL", {}, 0]])
+            return _Result([[0, 1, "IMPL", {}, 0, ["Point"], {"id": "a"}, ["Point"], {"id": "b"}]])
         if "id(n) IN $ids" in cypher:
             return _Result([[0, ["Point"], {"id": "a"}],
                             [1, ["Point"], {"id": "b"}]])

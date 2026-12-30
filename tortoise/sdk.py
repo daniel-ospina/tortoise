@@ -16166,6 +16166,11 @@ def _write_outcome_scope(
             _active_write_outcome_sinks.reset(token)
 
 
+def _record_sink_confirmed(sink: list | None) -> bool:
+    """A requested synchronous record fold needs positive confirmation."""
+    return sink is None or (bool(sink) and getattr(sink[-1], "applied", False) is True)
+
+
 def _raise_cache_fold_quota_exceeded(denial) -> None:
     """Fail closed with ``QuotaExceededError`` reconstructed from *denial* (#13829/#16385).
 
@@ -24108,7 +24113,9 @@ class TortoiseSDK:
 
         seed_keys = {str(s) for s in seed_ids if isinstance(s, str) and s}
         seed_canonical = set()
-        for s in seed_keys:
+        # #16404: sorted, so the overlay's node map is a function of the seeds
+        # alone rather than of PYTHONHASHSEED's set order.
+        for s in sorted(seed_keys):
             _expose(s)
             ck, _lbl, _props = _lookup(s)
             if ck is not None:
@@ -24173,7 +24180,13 @@ class TortoiseSDK:
             ck, lbl, props = _lookup(oid)
             if lbl == "Point" and _is_operator_props(props):
                 op_ids_resolved.add(oid)
-        op_edges: dict[str, list[dict]] = {oid: [] for oid in op_ids_resolved}
+        # #16404: `op_ids_resolved` is a SET, and the insertion order of the
+        # dicts below reaches the EP scenario as the message-sum order — which
+        # made the hydrated ranking move with PYTHONHASHSEED while its
+        # FalkorDB-resident twin stood still. Sort at the boundary so the
+        # overlay is a function of the record alone.
+        op_edges: dict[str, list[dict]] = {
+            oid: [] for oid in sorted(op_ids_resolved)}
         op_edge_seen: set[tuple] = set()
         for r in relations:
             if r.get("rel") not in ("IMPL", "NAND"):
@@ -24195,7 +24208,8 @@ class TortoiseSDK:
                 "tgt": tgt, "idx": idx, "rel": r.get("rel"),
             })
 
-        mit_edges: dict[str, list[str]] = {oid: [] for oid in op_ids_resolved}
+        mit_edges: dict[str, list[str]] = {
+            oid: [] for oid in sorted(op_ids_resolved)}
         for r in relations:
             if r.get("rel") != "mitigated_by":
                 continue
@@ -24210,7 +24224,7 @@ class TortoiseSDK:
             _expose(tgt)
 
         operators: dict[str, dict] = {}
-        for oid in op_ids_resolved:
+        for oid in sorted(op_ids_resolved):
             ck, lbl, props = _lookup(oid)
             if not isinstance(props, dict):
                 continue
@@ -35581,15 +35595,18 @@ class TortoiseSDK:
                 # decisions onto one ordering key (`decision_lifecycle`).
                 _stamp = _now_iso()
                 if _cache_denial is not None or not _ev_resident:
+                    _sel_sink: list | None = (
+                        [] if _cache_denial is not None and self._pg_record_scope() is not None
+                        else None)
                     _sel_committed = self._journal_entity_mutation(
-                        "Event", to_id, "revise",
+                        "Event", to_id, "revise", _record_sink=_sel_sink,
                         state={"endedAt": _stamp, "status": "live"})
                     if _sel_committed is False:
                         from .live_write import raise_write_not_landed
                         raise_write_not_landed(
                             to_id, getattr(_proj_sel, "graph_name", None), [],
                             operation="link_entities(selectedIn)")
-                    if _sel_committed is not True:
+                    if _sel_committed is not True or not _record_sink_confirmed(_sel_sink):
                         if _cache_denial is not None:
                             _raise_cache_fold_quota_exceeded(_cache_denial)
                         from .live_write import raise_write_not_landed
@@ -73135,7 +73152,10 @@ class TortoiseSDK:
                 leg_trace=status_trace,
                 keep_numeric=keep_numeric,
                 meter=False,
-                **({"physical_sources": True, "source_window_out": bm25_window} if _source_family else {}),
+                physical_sources=_source_family,
+                source_window_out=bm25_window if _source_family else None,
+                source_kinds=expanded_kinds,
+                source_kind_concept_ids=_filter_kcids,
             )
 
         from .ep_visibility import is_id_visible as _is_id_visible
@@ -75286,9 +75306,9 @@ class TortoiseSDK:
                     if _r and _r[0] and _r[1]:
                         _haystack_dates.setdefault(str(_r[0]), str(_r[1]))
 
-            def _fetch_session_meta(ids: list[str]) -> dict[str, dict]:
+            def _fetch_session_meta(ids: list[str]) -> list[dict]:
                 if not ids:
-                    return {}
+                    return []
                 _meta: dict[str, dict] = {}
                 _rows = graph.ro_query(
                     "MATCH (p:Point) WHERE p.id IN $ids "
@@ -75321,6 +75341,7 @@ class TortoiseSDK:
                             "session_date": _sdate,
                             "point_kind": str(_r[4] or ""),
                         }
+                _blocked: set[str] = set()
                 _cold_ids = [pid for pid in ids if pid not in _meta]
                 if _cold_ids and _record_points:
                     # #14344: on the record-backed point read a hit the graph
@@ -75329,6 +75350,11 @@ class TortoiseSDK:
                     # point_kind metadata lives there, not in the graph. An
                     # empty stub here silently disabled both levers on the
                     # hosted primary path.
+                    # A graph miss can also be a withheld resident (#16973).
+                    _blocked, _lookup_failed = _non_publishable_point_ids(_cold_ids)
+                    if _lookup_failed:
+                        _point_eligibility_failed()
+                    _cold_ids = [pid for pid in _cold_ids if pid not in _blocked]
                     load_cold_props(_cold_ids)
                     for _pid in _cold_ids:
                         _props = _hit_props.get(_pid)
@@ -75346,20 +75372,27 @@ class TortoiseSDK:
                 for _m in _meta.values():
                     if _m.get("session_id") and not _m.get("session_date"):
                         _m["session_date"] = _haystack_dates.get(_m["session_id"], "")
-                return _meta
+                return [
+                    _meta.get(
+                        pid,
+                        {
+                            "id": pid,
+                            "content": "",
+                            "session_id": "",
+                            "session_date": "",
+                            "point_kind": "",
+                        },
+                    )
+                    for pid in ids
+                    if pid not in _blocked
+                ]
 
             _meta_ok = False
-            _pool_meta: dict[str, dict] = {}
             _pool_hits: list[dict] = []
             _session_dates: dict[str, str] | None = None
             try:
                 _load_haystack_session_dates()
-                _pool_meta = _fetch_session_meta(_head_ids)
-                _pool_hits = [
-                    _pool_meta.get(pid, {"id": pid, "content": "", "session_id": "",
-                                         "session_date": "", "point_kind": ""})
-                    for pid in _head_ids
-                ]
+                _pool_hits = _fetch_session_meta(_head_ids)
                 for h in _pool_hits:
                     if h.get("session_id") and h.get("session_date"):
                         _haystack_dates.setdefault(h["session_id"], h["session_date"])
@@ -75434,14 +75467,7 @@ class TortoiseSDK:
                                     _exp_ids, expansion_terms=_exp["expansion_terms"])
                             _pool_set = {h["id"] for h in _pool_hits}
                             _new_ids = [pid for pid in _exp_ids if pid not in _pool_set]
-                            _added_hits: list[dict] = []
-                            if _new_ids:
-                                _new_meta = _fetch_session_meta(_new_ids)
-                                _added_hits = [
-                                    _new_meta.get(pid, {"id": pid, "content": "", "session_id": "",
-                                                       "session_date": "", "point_kind": ""})
-                                    for pid in _new_ids
-                                ]
+                            _added_hits = _fetch_session_meta(_new_ids)
                             _promoted: list[str] = []
                             if _exp_ids:
                                 _prev_top = _head_ids[:_cl_win]
@@ -75469,10 +75495,16 @@ class TortoiseSDK:
                                         "coverage_loop", ran=False, degraded=False,
                                         reason="failed", count=0))
                                 else:
-                                    status_trace.append(_trace_entry(
-                                        "coverage_loop", ran=True, degraded=False,
-                                        reason="ok" if (_new_ids or _promoted) else "no_new_hits",
-                                        count=len(set(_new_ids) | set(_promoted))))
+                                    _recovered = {h["id"] for h in _added_hits} | set(_promoted)
+                                    status_trace.append(
+                                        _trace_entry(
+                                            "coverage_loop",
+                                            ran=True,
+                                            degraded=False,
+                                            reason="ok" if _recovered else "no_new_hits",
+                                            count=len(_recovered),
+                                        )
+                                    )
                 except Exception:
                     _logger.warning(
                         "#14344 coverage_loop failed — pass-through (fail-open)",
@@ -81703,12 +81735,7 @@ class TortoiseSDK:
             # journal-less (`_ce_committed is not True`), and skips FalkorDB
             # `proj.apply` + post-fold graph edges.
             if _ce_cache_denial is not None:
-                # #17483: a status-less decision Event cannot be created as a
-                # record-only success (its default lifecycle state would never
-                # be served and #15940 record serving is not here yet). Reject
-                # BEFORE any record emit so the caller never receives a
-                # half-landed decision id; an explicit status keeps the #16385
-                # record-first success path (disclosed by #17500).
+                _decision_sink: list | None = None
                 from .lifecycle_vocabulary import names_a_decision
                 # The denial path journals only (JSON serialises a str subclass
                 # by its CONTENT), so status presence must use the content
@@ -81731,7 +81758,18 @@ class TortoiseSDK:
                 )
                 if (label == "Event" and _ce_is_decision
                         and not _ce_has_status):
-                    _raise_cache_fold_quota_exceeded(_ce_cache_denial)
+                    # #17483/#16385: an omitted status is readable as live only
+                    # on the scoped decision read path. Never turn an explicit
+                    # null, ambiguous kind or journal-only append into success.
+                    from . import record_serve
+                    if (keys_rendering_as(props, {"status"})
+                            or len(keys_rendering_as(props, {"eventKind", "event_kind"})) != 1
+                            or self._pg_record_scope() is None
+                            or record_serve.serve_mode() == record_serve.MODE_OFF
+                            or not record_serve.servable_decision_event(event, id_val)):
+                        _raise_cache_fold_quota_exceeded(_ce_cache_denial)
+                    # Request the inline fold even with a projection worker.
+                    _decision_sink = []
                 _ce_ws: list = []
                 _ce_will_emit = (
                     label == "Event"
@@ -81765,7 +81803,7 @@ class TortoiseSDK:
                         "EventRecorded",
                         id=event["id"], _skos_inferred=inferred,
                         recorded_ts=_record_ts,
-                        write_sink=_ce_ws,
+                        record_sink=_decision_sink, write_sink=_ce_ws,
                         **{**_journal_record_payload(event),
                            **(_journal_extra or {})},
                     )
@@ -81815,7 +81853,7 @@ class TortoiseSDK:
                     raise_write_not_landed(
                         id_val, getattr(proj, "graph_name", None), _ce_ws,
                         operation=f"create_{label.lower()}")
-                if _ce_committed is not True:
+                if _ce_committed is not True or not _record_sink_confirmed(_decision_sink):
                     _raise_cache_fold_quota_exceeded(_ce_cache_denial)
                 if _notify_ep_committed:
                     _entity_report = _ep._QUESTION_EVIDENCE_WRITER.get()
@@ -97289,39 +97327,82 @@ class TortoiseSDK:
         """Per-Source dissent counters from resolved contradictions (#17492).
 
         A NAND pair involving one of this Source's claims is RESOLVED when
-        exactly one side is terminal (superseded/deprecated/retracted/outdated
-        via ``is_terminal_status``). The Source whose claim lost accrues a
-        dissent event; the winner accrues support. Unresolved pairs (both live
-        or both terminal) are skipped. The pure aggregation lives in
-        ``source_credibility.source_dissent`` and is INSPECTION data only — it
-        never enters ``aggregate_prior`` (contradiction stays EP's domain).
+        exactly one side is terminal — on the lifecycle word
+        (superseded/deprecated/retracted/outdated) or the position axis
+        (``isClosed`` / terminal ``pipelineSlot``) via ``ending_axes``. Both
+        operator-mediated and direct NAND edges count, across the epistemic
+        labels, and an operator-shaped node is never treated as a claim. The
+        Source whose claim lost accrues a dissent event; the winner accrues
+        support. Unresolved pairs (both live or both terminal) are skipped.
+        The pure aggregation lives in ``source_credibility.source_dissent`` and
+        is INSPECTION data only — it never enters ``aggregate_prior``
+        (contradiction stays EP's domain).
         """
         from tortoise.source_credibility import source_dissent
         g = self._get_proj().g
-        rows = g.ro_query(
-            "MATCH (s:Source {url:$url})<-[:extractedFrom]-(p:Point) "
-            "MATCH (op:Point {is_operator: true, op_type: 'NAND'})-[:NAND]->(p) "
-            "MATCH (op)-[:NAND]->(q:Point) "
+        source = "MATCH (s:Source {url:$url})<-[:extractedFrom]-(p:Point) "
+        projection = (
             "WHERE q.id <> p.id "
-            "RETURN DISTINCT p.id, p.status, coalesce(p.outdated, false), "
-            "coalesce(p.posterior_alpha, p.ep_alpha, 1.0), "
-            "coalesce(p.posterior_beta, p.ep_beta, 1.0), "
-            "q.id, q.status, coalesce(q.outdated, false)",
+            f"AND {epistemic_disjunction('q')} "
+            "AND (p.is_operator IS NULL OR p.is_operator = false) "
+            "AND p.op_type IS NULL "
+            "AND (q.is_operator IS NULL OR q.is_operator = false) "
+            "AND q.op_type IS NULL "
+            "RETURN p.id, p.status, p.outdated, p.isClosed, p.pipelineSlot, "
+            "p.ep_alpha, p.ep_beta, p.posterior_alpha, p.posterior_beta, "
+            "q.id, q.status, q.outdated, q.isClosed, q.pipelineSlot"
+        )
+        # UNION counts a pair only once if stored in both representations.
+        rows = g.ro_query(
+            source + "MATCH (op:Point)-[:NAND]->(p) "
+            "WHERE (op.is_operator = true OR op.op_type IS NOT NULL) "
+            "MATCH (op)-[:NAND]->(q) "
+            + projection
+            + " UNION "
+            + source
+            + "MATCH (p)-[:NAND]-(q) "
+            + projection,
             params={"url": url},
         ).result_set
         events: list[dict] = []
-        seen_pairs: set[tuple[str, str]] = set()
-        for (pid, pstatus, p_outdated, pa, pb, qid, qstatus, q_outdated) in rows:
-            pair = (str(pid), str(qid))
-            if pair in seen_pairs:
-                continue
-            seen_pairs.add(pair)
-            p_term = is_terminal_status(pstatus, bool(p_outdated))
-            q_term = is_terminal_status(qstatus, bool(q_outdated))
+        for (
+            pid,
+            pstatus,
+            p_outdated,
+            p_closed,
+            p_slot,
+            ep_a,
+            ep_b,
+            post_a,
+            post_b,
+            qid,
+            qstatus,
+            q_outdated,
+            q_closed,
+            q_slot,
+        ) in rows:
+            p_axes = ending_axes(
+                pstatus, bool(p_outdated), is_closed=p_closed, stage_slot=p_slot
+            )
+            q_axes = ending_axes(
+                qstatus, bool(q_outdated), is_closed=q_closed, stage_slot=q_slot
+            )
+            p_term = bool(p_axes)
+            q_term = bool(q_axes)
             if p_term == q_term:
                 continue  # unresolved (or both dead) — not a track-record outcome
+            # A lifecycle-word ending rides decay_clause, which resets the
+            # posterior to Beta(1, 1) and preserves ep_* (the pre-decay belief).
+            # A position-axis ending does not decay, so an intact posterior is
+            # still the belief; a missing posterior pair falls back to ep_*.
+            word_ended = "status" in p_axes or "outdated" in p_axes
+            if word_ended or post_a is None or post_b is None:
+                pa, pb = ep_a, ep_b
+            else:
+                pa, pb = post_a, post_b
             try:
-                conf = float(pa) / (float(pa) + float(pb)) if (float(pa) + float(pb)) > 0 else None
+                alpha, beta = float(pa), float(pb)
+                conf = alpha / (alpha + beta) if alpha + beta > 0 else None
             except (TypeError, ValueError):
                 conf = None
             events.append({
@@ -98667,8 +98748,12 @@ class TortoiseSDK:
             if not _has_truth_store:
                 return False
         for s, t in pairs:
+            _edge_sink: list | None = (
+                [] if _cache_denial is not None and relation in ("consideredIn", "selectedIn")
+                and self._pg_record_scope() is not None else None)
             _rc = self._emit_event(
                 "DirectEdgeCreated",
+                record_sink=_edge_sink,
                 id=f"{s['value']}->{t['value']}:{relation}",
                 src=s["value"],
                 tgt=t["value"],
@@ -98683,7 +98768,7 @@ class TortoiseSDK:
                     f"{s['value']}->{t['value']}:{relation}",
                     getattr(proj, "graph_name", None), _ws,
                     operation="create_edge")
-            if _rc is not True:
+            if _rc is not True or not _record_sink_confirmed(_edge_sink):
                 if _cache_denial is not None:
                     _raise_cache_fold_quota_exceeded(_cache_denial)
                 return False

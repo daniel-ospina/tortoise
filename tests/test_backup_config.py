@@ -119,7 +119,7 @@ def test_enabled_loads_full_config(monkeypatch):
     assert cfg.watcher_poll_seconds == 300
     assert cfg.simulate_enabled is True
     assert cfg.retention_hourly == 24
-    assert cfg.size_guard_max_nodes == 100_000
+    assert cfg.size_guard_max_bytes == 0
 
 
 def test_team_sweep_enabled_flag_default_false(monkeypatch):
@@ -268,3 +268,9 @@ def test_lock_and_mirror_ignored_when_sweep_disabled(monkeypatch):
     assert cfg.enabled is False
     assert cfg.lock_enabled is False
     assert cfg.mirror_enabled is False
+
+
+def test_negative_backup_byte_budget_is_rejected(monkeypatch):
+    monkeypatch.setattr(os, "environ", {**_good_env(), "BACKUP_SIZE_GUARD_MAX_BYTES": "-1"})
+    with pytest.raises(ValueError, match="BACKUP_SIZE_GUARD_MAX_BYTES"):
+        load_config()

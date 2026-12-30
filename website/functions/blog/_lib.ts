@@ -237,9 +237,9 @@ const POST_COLS =
  *
  * ⛔ WHY THE SEAM IS AT THE ROW SOURCE AND NOT PER TEMPLATE. `cover_image_url` reaches
  * the page by four different routes — `og:image` through `headHtml`, `image` through
- * `blogPostingJsonLd`, and the index card's plus the article hero's
- * `style="background-image:url('…')"`, which go STRAIGHT from the row and pass no
- * helper at all — and `author_image_url` by two more (the byline and
+ * `blogPostingJsonLd`, the index card's `style="background-image:url('…')"` (which goes
+ * STRAIGHT from the row and passes no helper at all) and the article hero's escaped
+ * `<img src>` — and `author_image_url` by two more (the byline and
  * `BlogPosting.author.image`). A per-template rule is six chances to miss one, and a
  * missed one is invisible: the page still renders, it just names a host that 301s.
  * Normalising the row means a NEW template is covered by default.
@@ -1306,7 +1306,7 @@ h1.art-title{font-family:var(--serif);font-size:40px;line-height:1.2;color:#fff;
 .share-bar .label{color:var(--text-dim);font-size:12px;margin-right:4px}
 .share-bar a,.share-bar button{width:34px;height:34px;border-radius:8px;border:1px solid var(--border);background:var(--bg-soft);color:var(--text-dim);display:flex;align-items:center;justify-content:center;font-size:14px;cursor:pointer}
 .share-bar a:hover,.share-bar button:hover{color:var(--accent);border-color:var(--accent)}
-.cover-img{margin:24px 0;border-radius:12px;border:1px solid var(--border);min-height:320px;background-size:cover;background-position:center;background-color:#0e7490}
+.cover-img{display:block;box-sizing:border-box;width:auto;max-width:100%;height:auto;max-height:480px;margin:24px auto;border-radius:12px;border:1px solid var(--border);background-color:#0e7490}
 .art-body{font-size:15px;line-height:1.75;color:var(--text)}
 .art-body h2{font-family:var(--serif);font-size:26px;color:#fff;font-weight:400;margin:40px 0 14px;scroll-margin-top:84px}
 .art-body h3{font-family:var(--serif);font-size:20px;color:#fff;font-weight:400;margin:28px 0 10px;scroll-margin-top:84px}

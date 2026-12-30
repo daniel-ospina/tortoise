@@ -112,6 +112,20 @@ def _only_line(path: Path, needle: str) -> int:
     return hits[0]
 
 
+def _route_registrations(path: str, method: str) -> list:
+    """Every live route the app registers for `method` at `path` (template-exact).
+
+    The route registration is the contract task 2 rests on; a literal decorator string is not.
+    A decorator that gains a dependency argument (the OAuth request-ID guard) changes its source
+    text while the registration it creates is unchanged.
+    """
+    return [
+        route for route in app.routes
+        if getattr(route, "path", None) == path
+        and method in (getattr(route, "methods", None) or ())
+    ]
+
+
 # ── Task 2 — RFC 8414 authorization_endpoint stability ──────────────────────
 
 def test_rfc8414_authorization_endpoint_stays_same_origin() -> None:
@@ -166,13 +180,16 @@ def test_rfc8414_authorization_endpoint_stays_same_origin() -> None:
 
     # Served from BOTH well-known routes (the MCP SDK tries the path-based form first), and the
     # endpoint it advertises must still be a live handler — "inert" is the other half of task 2.
-    hosted = HOSTED.read_text()
-    for route in (
-        '@app.get("/.well-known/oauth-authorization-server")',
-        '@app.get("/.well-known/oauth-authorization-server/mcp")',
-        '@app.get("/oauth/authorize")',
+    for path in (
+        "/.well-known/oauth-authorization-server",
+        "/.well-known/oauth-authorization-server/mcp",
+        "/oauth/authorize",
     ):
-        assert route in hosted, f"{route} is gone — task 2's stability claim no longer holds"
+        registrations = _route_registrations(path, "GET")
+        assert len(registrations) == 1, (
+            f"GET {path} must be registered exactly once — task 2's stability claim no longer "
+            f"holds (found {len(registrations)} routes)"
+        )
 
 
 # ── Task 3 — the four properties, anchored ──────────────────────────────────
@@ -823,13 +840,15 @@ _SPEC_ROW_CITATIONS = (
 #: symbol, and `test_the_spec_cites_no_hosted_api_line_numbers` pins that it does so IN THE ROW
 #: THAT MAKES THE CLAIM, while forbidding any line anchor outside the `#3524` provenance note.
 #: What survives of the old rule is `_only_line`: a symbol citation is only checkable while the
-#: symbol it names still exists exactly once.
+#: symbol it names still exists exactly once. Route citations are pinned by (method, path)
+#: against the live app — a literal `@app.get("...")` stops matching the moment the decorator
+#: gains an argument even though the route is unchanged.
 _HOSTED_ANCHORS = {
     "the well-known authorization-server routes":
-        '@app.get("/.well-known/oauth-authorization-server")',
-    "the authorize handler": '@app.get("/oauth/authorize")',
-    "the consent handler": '@app.post("/oauth/consent")',
-    "`_oauth_base`": "def _oauth_base(request: Request) -> str:",
+        ("route", "GET", "/.well-known/oauth-authorization-server"),
+    "the authorize handler": ("route", "GET", "/oauth/authorize"),
+    "the consent handler": ("route", "POST", "/oauth/consent"),
+    "`_oauth_base`": ("symbol", "def _oauth_base(request: Request) -> str:"),
 }
 
 
@@ -1137,8 +1156,17 @@ def test_the_spec_cites_no_hosted_api_line_numbers() -> None:
                 f"the {row_prefix.strip()!r} row in {section!r} no longer cites {citation!r}; it "
                 "is the symbol/route that replaced a rotted line anchor, so its absence means "
                 "the citation was dropped rather than converted")
-    for token in _HOSTED_ANCHORS.values():
-        _only_line(HOSTED, token)
+    for label, anchor in _HOSTED_ANCHORS.items():
+        if anchor[0] == "route":
+            _, method, path = anchor
+            registrations = _route_registrations(path, method)
+            assert len(registrations) == 1, (
+                f"{label} ({method} {path}) must be registered exactly once on the live app — "
+                f"the spec cites it as evidence, so it is not checkable if it is gone or "
+                f"duplicated (found {len(registrations)} routes)"
+            )
+        else:
+            _only_line(HOSTED, anchor[1])
 
 
 def test_a_body_continuation_cannot_hide_behind_a_list_item_marker() -> None:
