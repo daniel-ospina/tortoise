@@ -33738,7 +33738,6 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
 
     if work and (not session_existed or retry_failed_capture):
         await asyncio.to_thread(work.begin)
-||||||| parent of 1ae641ca6f7 (fix(capture): protect extraction across slow record writes (#17733))
     # #17733: the record worker can commit after its awaiter is cancelled.
     # Arm before submitting it, but never mark an existing success on replay.
     # A cache-denial capture defers extraction before it starts, so it never
