@@ -137,9 +137,11 @@ def _reset_capture_in_flight():
 
     ha_mod._CAPTURE_IN_FLIGHT = 0
     ha_mod._CAPTURE_SESSIONS.clear()
+    ha_mod._CAPTURE_UNPERSISTED_ABANDONS.clear()
     yield
     ha_mod._CAPTURE_IN_FLIGHT = 0
     ha_mod._CAPTURE_SESSIONS.clear()
+    ha_mod._CAPTURE_UNPERSISTED_ABANDONS.clear()
 
 
 @pytest.fixture(autouse=True)
