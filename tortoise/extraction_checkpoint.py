@@ -41,6 +41,27 @@ _OPEN_EXECUTOR = ThreadPoolExecutor(
     # serialize concurrent captures behind a slow open (review P1).
     max_workers=4, thread_name_prefix="capture-checkpoint-open")
 
+
+def dispose_checkpoint_executors() -> None:
+    """Cancel queued checkpoint OPENS at shutdown (review P1).
+
+    An open is an acquisition, so cancelling one queued is safe — it will be
+    re-done on the next process. The CLOSE pool is deliberately NOT cancelled:
+    it releases an extraction lease, which is durable work worth draining.
+    """
+    import contextlib
+
+    with contextlib.suppress(Exception):
+        _OPEN_EXECUTOR.shutdown(wait=False, cancel_futures=True)
+
+
+if hasattr(threading, "_register_atexit"):
+    threading._register_atexit(dispose_checkpoint_executors)
+else:  # pragma: no cover — Python < 3.9
+    import atexit
+
+    atexit.register(dispose_checkpoint_executors)
+
 # #17817 (Task 6): the checkpoint's Record bounds are SEPARATE from the live
 # Record writer's, deliberately.
 #

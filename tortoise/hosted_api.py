@@ -4241,6 +4241,12 @@ def _capture_intake_legacy_graph_ids(
             and now - cached[0] < _CAPTURE_INTAKE_LEGACY_TENANT_TTL_S):
         return dict(cached[1])
     resolved: dict[str, str] = {}
+    # ⛔ A control-plane ANSWER (including "no unique live row") is authoritative
+    # and must NOT fall back to a learned mapping (review P1): only an
+    # unavailable/failing control plane does. A duplicate/tombstoned row is the
+    # fail-closed case `test_legacy_graph_lookup_refuses_duplicate_or_retired_namespace`
+    # pins.
+    control_plane_answered = False
     try:
         cp = get_control_plane()
         if graph:
@@ -4280,6 +4286,8 @@ def _capture_intake_legacy_graph_ids(
             "%s — falling back to the learned mapping", org_id, graph,
             type(exc).__name__)
         resolved = {}
+    else:
+        control_plane_answered = True
     if resolved:
         _CAPTURE_INTAKE_LEGACY_TENANT_CACHE[cache_key] = (now, dict(resolved))
         # Re-persist an AUTHORITATIVE answer so a later control-plane outage
@@ -4293,10 +4301,12 @@ def _capture_intake_legacy_graph_ids(
                if resolved.get("graph_namespace") else {}),
         })
         return resolved
-    # ⛔ THE LEARNED MAP IS A FALLBACK, NEVER A SHADOW (review P1). An
-    # authoritative control-plane row (exactly one active, `count_exact == 1`)
-    # wins every time; the persisted mapping only answers when the control
-    # plane is unavailable or carries no live row for this tenant.
+    if control_plane_answered:
+        # The control plane SPOKE and there is no unique live row for this
+        # tenant: fail closed. Answering from a stale learned mapping here
+        # would bind the accepted turn to a dead or ambiguous record tenant.
+        return {}
+    # ⛔ THE LEARNED MAP IS AN OUTAGE FALLBACK, NEVER A SHADOW (review P1).
     return _resolve_learned_tenancy(
         _capture_recovery_learned_tenancy(org_id), graph)
 

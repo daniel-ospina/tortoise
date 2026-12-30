@@ -663,13 +663,14 @@ def test_learned_tenancy_is_persisted_across_a_restart(
     assert ha._capture_recovery_learned_tenancy("org-1") == {"namespaces": {"ns-a": "gid-a"}}
 
 
-def test_recovery_slice_does_not_advance_the_cursor_past_an_unreadable_index(
+def test_recovery_slice_defers_bodies_when_the_index_is_unreadable(
     tmp_path: Path,
 ) -> None:
-    """An unreadable tenant index settles NOTHING — the cursor must not move.
+    """An unreadable tenant index settles NOTHING and DEFERS every body.
 
-    Advancing it here would skip those bodies on every following slice until
-    the listing wrapped, stranding accepted turns through a transient outage.
+    The bodies are remembered on the cursor (retried on the next slice) and the
+    slice reports a backlog so the sweep keeps slicing — while the cursor still
+    moves so the scan window is never pinned.
     """
     _stage(tmp_path, 3)
     root = str(tmp_path / "stage")
@@ -686,7 +687,7 @@ def test_recovery_slice_does_not_advance_the_cursor_past_an_unreadable_index(
     )
 
     assert out == []
-    assert "after" not in cursor
+    assert len(cursor["deferred"]) == 3
     assert cursor["truncated"] is True
 
 
@@ -767,11 +768,53 @@ def test_recovery_slice_keeps_enrolling_other_tenants_when_one_index_fails(
     enrolled_ids = sorted(r["item_id"] for r in out)
     assert enrolled_ids == ["item-0000", "item-0002"]
     assert cursor["truncated"] is True
-    # The cursor never points PAST the blocked entry (order is (mtime, path)).
-    ordered = [path for path, _m in ci.staged_body_paths(str(root_path))]
-    blocked = next(path for path in ordered if path.endswith("item-0001.body"))
-    assert cursor["after"][1] != blocked
-    assert ordered.index(cursor["after"][1]) < ordered.index(blocked)
+    # The blocked body is REMEMBERED on the cursor (retried next slice) while
+    # the cursor itself keeps advancing so the scan window is not pinned.
+    deferred_paths = [entry[1] for entry in cursor["deferred"]]
+    assert len(deferred_paths) == 1
+    assert deferred_paths[0].endswith("item-0001.body")
+    # The cursor still advanced over the settled entries (the scan window is
+    # not pinned by the blocked one).
+    assert any(
+        path.endswith("item-0002.body")
+        for path, _m in ci.staged_body_paths(str(root_path))
+        if cursor["after"][1] == path
+    ) or cursor["after"][1].endswith("item-0001.body")
+
+
+def test_recovery_slice_retries_a_deferred_body_on_the_next_slice(
+    tmp_path: Path,
+) -> None:
+    """A body deferred by an unreadable index is re-attempted and then settles."""
+    _stage(tmp_path, 3)
+    root = str(tmp_path / "stage")
+    rows: list[dict] = []
+    cursor: dict = {"deferred": [[1.0, "/nonexistent-ignored.body"]]}
+
+    # First slice: index unreadable for every tenant -> all three deferred.
+    out = ci.enrol_staged_bodies(
+        root,
+        rows.append,
+        now=1_800_010_000.0,
+        grace_s=0,
+        cursor=cursor,
+        existing_ids=lambda org_id, graph: None,
+    )
+    assert out == []
+    assert len(cursor["deferred"]) == 3
+
+    # Second slice: index readable again -> the deferred bodies settle.
+    out2 = ci.enrol_staged_bodies(
+        root,
+        rows.append,
+        now=1_800_010_000.0,
+        grace_s=0,
+        cursor=cursor,
+        existing_ids=lambda org_id, graph: set(),
+    )
+    assert len(out2) == 3
+    assert "deferred" not in cursor
+    assert cursor["truncated"] is False
 
 
 def test_recovery_cursor_is_persisted_under_the_stage_root(

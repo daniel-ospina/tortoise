@@ -703,6 +703,23 @@ def enrol_staged_bodies(root: str, put: Callable[[dict], None], *,
                      if (float(m), p) > (float(after_m), str(after_p))]
         except Exception:
             cursor.pop("after", None)
+    # ⛔ BLOCKED ENTRIES ARE RE-ATTEMPTED FIRST (review P1). A body whose tenant
+    # index could not be read is NOT settled, but the slice's CURSOR still moves
+    # on past it (otherwise one permanently unreadable tenant would pin the
+    # cursor and the `max_scan` window forever, hiding every newer body). Its
+    # `(mtime, path)` is remembered in `cursor["deferred"]` and prepended to the
+    # next slice's work list, bounded to `CAPTURE_RECOVERY_MAX_SCAN`.
+    deferred_in: list[tuple[str, float]] = []
+    if cursor is not None:
+        for entry in list(cursor.get("deferred") or []):
+            try:
+                m, p = entry
+                deferred_in.append((str(p), float(m)))
+            except Exception:
+                continue
+    if deferred_in:
+        seen_paths = {p for p, _m in paths}
+        paths = [(p, m) for p, m in deferred_in if p not in seen_paths] + paths
     # The WALL budget starts after the listing: the directory walk is the
     # caller's `staged_body_paths`, not the slice's work, and charging it here
     # let a slow listing expire the budget before the first body was examined
@@ -753,50 +770,52 @@ def enrol_staged_bodies(root: str, put: Callable[[dict], None], *,
                 seen(meta)
     hashed_bytes = 0
     settled = 0
-    # ⛔ ONCE AN ENTRY CANNOT BE SETTLED (its tenant index is unreadable, or the
-    # membership probe could not answer) THE CURSOR STOPS ADVANCING for the
-    # rest of the slice — but the slice KEEPS ENROLLING other tenants' bodies
-    # (review P1). Breaking out entirely would head-of-line block every tenant
-    # behind one unreadable index; advancing past the unsettled entry would
-    # strand its body until the listing wrapped.
-    cursor_frozen = False
+    #: Bodies this slice could NOT settle (unreadable tenant index, or a
+    #: membership probe that could not answer). Kept on the cursor for the next
+    #: slice; the cursor itself still advances so the scan window is not pinned.
+    deferred_out: list[list] = []
     for meta, path, item_id, org_id, graph, mtime in entries:
         if meta is None:
             # Permanently unreadable header / malformed envelope: settled
             # (never enrolled, retrying it forever would wedge the slice).
             settled += 1
-            if cursor is not None and not cursor_frozen:
+            if cursor is not None:
                 cursor["after"] = [float(mtime), path]
             continue
+        # ⛔ THE WALL BUDGET IS CHECKED BEFORE THE EXISTENCE TEST (review P1):
+        # the already-indexed branch (which may run a per-id DB probe) used to
+        # `continue` past the check, so a large already-indexed backlog could
+        # blow the 2 s slice budget. At least one entry must settle per slice.
+        if (max_wall_s is not None and settled > 0
+                and (time.monotonic() - started) >= float(max_wall_s)):
+            truncated = True
+            break
         # ⛔ THE EXISTENCE CHECK COMES BEFORE THE BUDGET, THE HASH AND THE PUT:
         # an already-indexed body costs one header read and nothing else.
         if existing_ids is not None:
             known = existing_ids(org_id, graph)
             if known is None:
-                # An UNREADABLE index is not a verdict — settle nothing past
-                # this point, leave the cursor where it is, keep going for
-                # other tenants, and retry on the next slice (review P1).
+                # An UNREADABLE index is not a verdict — settle nothing for
+                # this entry, remember it for the next slice, and keep going.
                 truncated = True
-                cursor_frozen = True
+                deferred_out.append([float(mtime), path])
+                if cursor is not None:
+                    cursor["after"] = [float(mtime), path]
                 continue
             try:
                 already = item_id in known
             except IdIndexUnavailable:
                 truncated = True
-                cursor_frozen = True
+                deferred_out.append([float(mtime), path])
+                if cursor is not None:
+                    cursor["after"] = [float(mtime), path]
                 continue
             if already:
                 settled += 1
-                if cursor is not None and not cursor_frozen:
+                if cursor is not None:
                     cursor["after"] = [float(mtime), path]
                 continue
         if len(enrolled) >= cap:
-            truncated = True
-            break
-        # At least ONE entry must settle per slice, or a wall budget that a
-        # single entry's DB round trip exceeds would repeat forever.
-        if (max_wall_s is not None and settled > 0
-                and (time.monotonic() - started) >= float(max_wall_s)):
             truncated = True
             break
         if max_hash_bytes is not None:
@@ -804,7 +823,7 @@ def enrol_staged_bodies(root: str, put: Callable[[dict], None], *,
                 _size = os.path.getsize(path)
             except OSError:
                 settled += 1
-                if cursor is not None and not cursor_frozen:
+                if cursor is not None:
                     cursor["after"] = [float(mtime), path]
                 continue
             # One over-budget file is still allowed when nothing has been hashed
@@ -817,7 +836,7 @@ def enrol_staged_bodies(root: str, put: Callable[[dict], None], *,
         content_sha256 = _sha256_of_file(path)
         if not content_sha256:
             settled += 1
-            if cursor is not None and not cursor_frozen:
+            if cursor is not None:
                 cursor["after"] = [float(mtime), path]
             continue
         row = {
@@ -837,11 +856,17 @@ def enrol_staged_bodies(root: str, put: Callable[[dict], None], *,
         put(row)
         enrolled.append(meta)
         settled += 1
-        if cursor is not None and not cursor_frozen:
+        if cursor is not None:
             cursor["after"] = [float(mtime), path]
     if cursor is not None:
-        cursor["truncated"] = bool(truncated) or cursor_frozen
-        if not truncated:
+        if deferred_out:
+            # Bounded: an entry deferred once stays deferred until it settles or
+            # the cap drops it (the next full pass re-discovers it anyway).
+            cursor["deferred"] = deferred_out[: max(0, int(max_scan or 64))]
+        else:
+            cursor.pop("deferred", None)
+        cursor["truncated"] = bool(truncated) or bool(deferred_out)
+        if not truncated and not deferred_out:
             cursor.pop("after", None)
     return enrolled
 
