@@ -18532,10 +18532,7 @@ class _EntityPreflight:
         self.errors: dict[int, str] = {}
         self.landings: dict[int, tuple[str, str]] = {}
         self.holders: dict[int, dict[tuple[str, str], tuple[str, str]]] = {}
-        self.holder_landings: dict[int, tuple[str, str]] = {}
-        self.position_snapshots: set[int] = set()
         self.updates: set[int] = set()
-        self.subjects: set[tuple[str, str]] = set()
 
     def goal_view(self, sdk, label: str) -> dict:
         token = self.landings[self.index]
@@ -18571,63 +18568,33 @@ class _EntityPreflight:
         g = sdk._get_proj().g
 
         matches = set()
-        adopted = {row for token, row in self.adopted_rows.items() if token in self.subjects}
-        use_snapshot = self.index in self.position_snapshots
-        try:
-            if use_snapshot:
-                # Names reflect earlier position writes in replay. Literal IDs
-                # bypass liveness and must still win over every spelling.
-                literal = g.ro_query(
-                    "MATCH (s:Subject {id:$id}) RETURN s.id", params={"id": holder}
-                ).result_set
-                stored = _require_unique_id(g, "Subject", holder) if literal else None
-            else:
-                stored = resolve_entity_id_same_entity(g, "Subject", holder, record_misses=False)
-        except AmbiguousEntityName:
-            # A stored alias can still see a NULL row that replay has already
-            # collapsed onto its survivor. Recount only that form of ambiguity.
-            if use_snapshot or not adopted:
-                raise
-            ids, _ = _live_holders_same_entity(g, "Subject", holder)
-            if None not in ids or len([sid for sid in ids if sid]) > 1:
-                raise
-            # Never override a refusal for a duplicated literal ID.
-            _require_unique_id(g, "Subject", holder)
-            for sid in ids:
-                if sid:
-                    _require_unique_id(g, "Subject", sid)
-                    matches.add(("id", follow_resolved_from(g, "Subject", sid)))
-            stored = None
-        if stored != holder:
-            # The live resolver checks uniqueness before the final merge hop.
-            for lookup, landing in self.holders.get(self.index, {}).items():
-                if use_snapshot or landing in self.subjects:
+        snapshot = self.holders.get(self.index)
+        if snapshot is None:
+            # Standalone checks have no ordered declarations to replay.
+            stored = resolve_entity_id_same_entity(g, "Subject", holder, record_misses=False)
+        else:
+            # Only literal IDs bypass the ordered spelling index. An empty
+            # snapshot can mean an earlier declaration removed the last alias.
+            literal = g.ro_query(
+                "MATCH (s:Subject {id:$id}) RETURN s.id", params={"id": holder}
+            ).result_set
+            stored = _require_unique_id(g, "Subject", holder) if literal else None
+            if not stored:
+                for lookup, landing in snapshot.items():
                     if lookup[0] == "id":
                         _require_unique_id(g, "Subject", lookup[1])
-                    matches.add(("idless", landing[1]) if landing[0] == "empty_id" else landing)
+                    matches.add(landing)
         if stored:
             matches.add(("id", follow_resolved_from(g, "Subject", stored)))
-        elif not use_snapshot:
-            # A miss can still be a live, unaddressable carrier. Replay already
-            # represents earlier adoptions under their minted identities.
-            where, params = name_key_space_same_entity("n", holder, graph=g, labels=("Subject",))
-            if where:
-                rows = g.ro_query(
-                    f"MATCH (n:Subject) WHERE {where} AND {_terminal_excluded('n.status')} "
-                    "AND (n.id IS NULL OR n.id = '') "
-                    "RETURN n.id, ID(n), n.name, n.canonical_name, n.aliases",
-                    params=params,
-                ).result_set
-                for _, row_id, *props in rows:
-                    if row_id not in adopted and name_space_row_ok(*props, holder):
-                        matches.add(("idless", str(row_id)))
         if len(matches) > 1:
             raise AmbiguousEntityName("Subject", holder, sorted(k for _, k in matches))
         resolved = next(iter(matches), None)
-        if resolved is None or resolved[0] == "idless":
+        if resolved is None or resolved[0] in ("idless", "empty_id"):
             raise ValueError(
                 f"holdsRole holder {holder!r} matches no live :Subject — refusing to wire the role to a guess"
             )
+        if resolved[0] == "id":
+            _require_unique_id(g, "Subject", resolved[1])
         role = self.landings.get(self.index)
         if role is None:
             # The role is created by name, even if that name looks like an id.
@@ -51940,7 +51907,6 @@ class TortoiseSDK:
             adoption_targets: dict[tuple[str, str], str] = {}
             positions = {"Subject": {}, "Object": {}}
             position_rows = {"Subject": {}, "Object": {}}
-            subject_position_changed = False
             ent_canon_value: dict[tuple[str, str], Any] = {}
             ent_aliases: dict[tuple[str, str], Any] = {}
             ent_token_resolved: dict[tuple[str, str], tuple[str, str]] = {}
@@ -52342,8 +52308,6 @@ class TortoiseSDK:
                 # Use the same ordered identity index as connection endpoints. Snapshot
                 # BEFORE this declaration, so a later Subject cannot satisfy a role.
                 if _entity_replay is not None and isinstance(holder, str) and holder:
-                    if subject_position_changed:
-                        _entity_replay.position_snapshots.add(ent_idx)
                     _, candidates = _lookup_holders(
                         "Subject",
                         holder,
@@ -52450,11 +52414,6 @@ class TortoiseSDK:
                             else:
                                 lookup_tok = ("id", target)
                                 ent_phys_lookup_tok[hit_tok] = lookup_tok
-                                if _entity_replay is not None and ent_label == "Subject":
-                                    _entity_replay.holder_landings[ent_idx] = (
-                                        "id",
-                                        _follow_hop("Subject", target),
-                                    )
                     elif hit_tok[0] == "id":
                         final_id = _follow_hop(ent_label, hit_tok[1])
                         write_tok = ("id", final_id)
@@ -52475,18 +52434,6 @@ class TortoiseSDK:
                                 if _is_stored_entity_direct_ineligible(hst, hout):
                                     ent_direct_ineligible.add(write_tok)
                         lookup_tok = _resolve_pass1_lookup_tok(ent_label, final_id)
-                        if (
-                            _entity_replay is not None
-                            and ent_label == "Subject"
-                            and lookup_tok is not None
-                            and lookup_tok != write_tok
-                        ):
-                            # A newly written alias starts at the physical write target.
-                            # On longer cycles its holder need not be that target.
-                            _entity_replay.holder_landings[ent_idx] = (
-                                "id",
-                                _follow_hop("Subject", lookup_tok[1]),
-                            )
                     else:
                         write_tok = hit_tok
                         lookup_tok = hit_tok
@@ -52502,8 +52449,6 @@ class TortoiseSDK:
                         )
                         for row in position_rows[ent_label].get(write_tok, ()):
                             positions[ent_label][row] = positions[ent_label][write_tok]
-                        if ent_label == "Subject":
-                            subject_position_changed = True
                     if lookup_tok is not None:
                         ent_phys_lookup_tok[write_tok] = lookup_tok
                     if ent_canon_value.get(write_tok) is None and write_cn is not None:
@@ -53137,11 +53082,6 @@ class TortoiseSDK:
                 if prepared is None:
                     continue
                 self._prepare_create_entity(simulation, prepared.layer, prepared.payload["name"])
-                if prepared.layer == "subject" and i in simulation.landings:
-                    landing = simulation.landings[i]
-                    if landing in simulation.adopted_rows:
-                        simulation.subjects.add(landing)
-                    simulation.subjects.add(simulation.holder_landings.get(i, landing))
             except (ValueError, TypeError) as exc:
                 violations.append(
                     {"section": "entities", "index": i, "message": f"ingest: entities[{i}] {exc}"}
@@ -86840,9 +86780,12 @@ class TortoiseSDK:
         if _dry_run is False:
             prepared = self._bind_create_entity(False, None, type, name, **kwargs)
             if prepared.role_holder is not None:
+                from .entity_identity import _require_unique_id
                 from .entity_resolver import resolve_role_holder
 
-                prepared.holder_id = resolve_role_holder(self, prepared.role_holder, required=True)
+                # The final merge hop can land on a different, duplicated ID.
+                holder_id = resolve_role_holder(self, prepared.role_holder, required=True)
+                prepared.holder_id = _require_unique_id(self._get_proj().g, "Subject", holder_id)
             # Live payloads are validated under the identity lock in _create_entity.
             return prepared
 

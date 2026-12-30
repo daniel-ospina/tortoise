@@ -6989,3 +6989,119 @@ def test_holder_lifecycle_claimant_pointer(sdk_factory, first):
             ).result_set == [["d", "Chair"]]
     finally:
         sdk.close()
+
+
+@pytest.mark.parametrize("prefix", [False, True])
+@pytest.mark.parametrize("cap", [False, True])
+def test_removed_holder_alias(sdk_factory, prefix, cap):
+    from tortoise.exceptions import BundleValidationError
+
+    sdk = sdk_factory()
+    try:
+        g = sdk._get_proj().g
+        aliases = [f"other{i}" for i in range(16)] if cap else []
+        g.query(
+            "CREATE (:Subject {id:'a',name:'Ann',canonical_name:'ann',aliases:$aliases})",
+            params={"aliases": [*aliases, "annie"]},
+        )
+        entities = _hammer_prefix(g) if prefix else []
+        entities.extend(
+            [
+                dict(type="subject", name="Ann" if cap else "Annie", aliases=["newalias"]),
+                dict(type="subject", name="Chair", subjectKind="role", roleHolder="Annie"),
+            ]
+        )
+        bundle = {"entities": entities}
+        before = _entity_graph_snapshot(g)
+        for _ in range(2):
+            assert [v["index"] for v in sdk._validate_bundle(bundle)] == [len(entities) - 1]
+            with pytest.raises(BundleValidationError, match="matches no live"):
+                sdk._ingest(bundle)
+            assert _entity_graph_snapshot(g) == before
+    finally:
+        sdk.close()
+
+
+@pytest.mark.parametrize("size", [2, 3])
+@pytest.mark.parametrize("route", ["direct", "alone", "closure"])
+def test_duplicate_final_holder(sdk_factory, size, route):
+    from tortoise.entity_identity import AmbiguousEntityName
+    from tortoise.exceptions import BundleValidationError
+
+    sdk = sdk_factory()
+    try:
+        g = sdk._get_proj().g
+        g.query(
+            "CREATE (:Subject {id:'a',name:'Ann'}), "
+            "(:Subject {id:'b',name:'Former',status:'archived',resolved_from:'c'}), "
+            "(:Subject {id:'b',name:'Bee',aliases:['annie'],resolved_from:'gone'}), "
+            "(:Subject {id:'c',name:'Cee',resolved_from:$target})",
+            params={"target": "b" if size == 2 else "d"},
+        )
+        if size == 3:
+            # Two cycle-guarded traversals from b end at c via d.
+            g.query(
+                "CREATE (:Subject {id:'d',name:'Dee',resolved_from:'b'}), "
+                "(:Subject {id:'c',name:'Other'})"
+            )
+        before = _entity_graph_snapshot(g)
+        if route == "direct":
+            with pytest.raises(AmbiguousEntityName):
+                sdk.create_entity("subject", "Chair", subjectKind="role", roleHolder="Annie")
+        else:
+            entities = (
+                [dict(type="subject", name="Ann", isClosed=True)] if route == "closure" else []
+            )
+            entities.append(
+                dict(type="subject", name="Chair", subjectKind="role", roleHolder="Annie")
+            )
+            bundle = {"entities": entities}
+            assert [v["index"] for v in sdk._validate_bundle(bundle)] == [len(entities) - 1]
+            with pytest.raises(BundleValidationError, match="2 live carriers"):
+                sdk._ingest(bundle)
+        assert _entity_graph_snapshot(g) == before
+    finally:
+        sdk.close()
+
+
+def test_reopened_physical_holder(sdk_factory):
+    sdk = sdk_factory()
+    try:
+        g = sdk._get_proj().g
+        _seed_role_chain(g, 3)
+        g.query("MATCH (b:Subject {id:'b'}) SET b.isClosed=true,b.aliases=['annie']")
+        sdk._ingest(
+            {
+                "entities": [
+                    dict(type="subject", name="Ann", isClosed=False),
+                    dict(type="subject", name="Chair", subjectKind="role", roleHolder="Annie"),
+                ]
+            }
+        )
+        assert g.query(
+            "MATCH (s:Subject)-[:holdsRole]->(r:Subject) RETURN s.id,r.name"
+        ).result_set == [["c", "Chair"]]
+    finally:
+        sdk.close()
+
+
+def test_pointerless_claimant_holder(sdk_factory):
+    sdk = sdk_factory()
+    try:
+        g = sdk._get_proj().g
+        g.query(
+            "CREATE (:Subject {id:'b',name:'First',status:'archived',resolved_from:'c'}), "
+            "(:Subject {id:'b',name:'Bee',aliases:['annie']}), (:Subject {id:'c',name:'Cee'})"
+        )
+        sdk._ingest(
+            {
+                "entities": [
+                    dict(type="subject", name="Chair", subjectKind="role", roleHolder="Annie")
+                ]
+            }
+        )
+        assert g.query(
+            "MATCH (s:Subject)-[:holdsRole]->(r:Subject) RETURN s.id,r.name"
+        ).result_set == [["c", "Chair"]]
+    finally:
+        sdk.close()
