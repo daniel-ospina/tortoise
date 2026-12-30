@@ -520,6 +520,7 @@ export function usePermissionsData({ permRequest, orgId, graphId, enabled }) {
   const [quarantineFeedbackByOrg, setQuarantineFeedbackByOrg] = useState(() => ({}))
   const [quarantineCountByOrg, setQuarantineCountByOrg] = useState(() => ({}))
   const [serverEndpointsByOrg, setServerEndpointsByOrg] = useState(() => ({}))
+  const [deletedSpacesByOrg, setDeletedSpacesByOrg] = useState(() => ({}))
   const [unsupported, setUnsupported] = useState(false)
   const [error, setError] = useState('')
   const [version, setVersion] = useState(0)
@@ -681,9 +682,6 @@ export function usePermissionsData({ permRequest, orgId, graphId, enabled }) {
             const createdMap = createdEndpointsByOrgRef.current[orgId]
             if (createdMap && createdMap.size > 0) {
               const presentKeyIds = new Set(reconciledServerEps.map((ep) => ep.key_id).filter(Boolean))
-              const survivingSpaceIds = Array.isArray(data?.spaces)
-                ? new Set(reconciledServerSpaces.map((s) => s.scope_id).filter(Boolean))
-                : null
               for (const [keyId, cachedEp] of Array.from(createdMap.entries())) {
                 if (revokedEndpointsByOrgRef.current[orgId]?.has(keyId)) {
                   createdMap.delete(keyId)
@@ -691,9 +689,9 @@ export function usePermissionsData({ permRequest, orgId, graphId, enabled }) {
                 }
                 if (presentKeyIds.has(keyId)) continue
                 const orig = Array.isArray(cachedEp.allowed_scope_ids) ? cachedEp.allowed_scope_ids : []
-                const rem = orig.filter(
-                  (id) => (!deletedSpaces || !deletedSpaces.has(id)) && (!survivingSpaceIds || survivingSpaceIds.has(id)),
-                )
+                const rem = deletedSpaces && deletedSpaces.size > 0
+                  ? orig.filter((id) => !deletedSpaces.has(id))
+                  : orig
                 if (orig.length > 0 && rem.length === 0) {
                   createdMap.delete(keyId)
                   if (!revokedEndpointsByOrgRef.current[orgId]) {
@@ -892,6 +890,9 @@ export function usePermissionsData({ permRequest, orgId, graphId, enabled }) {
             deletedSpacesByOrgRef.current[targetOrg] = new Set()
           }
           deletedSpacesByOrgRef.current[targetOrg].add(deletedScopeId)
+          if (mountedRef.current) {
+            setDeletedSpacesByOrg((prev) => addIdToOrgSetMap(prev, targetOrg, deletedScopeId))
+          }
           const deletedSet = deletedSpacesByOrgRef.current[targetOrg]
           const curCfg = configRef.current
           if (curCfg && (!curCfg.org_id || curCfg.org_id === targetOrg) && Array.isArray(curCfg.public_endpoints)) {
@@ -930,6 +931,13 @@ export function usePermissionsData({ permRequest, orgId, graphId, enabled }) {
         if (createdScopeId && deletedSet) {
           deletedSet.delete(createdScopeId)
           deletedSet.delete(createdScopeId.toLowerCase())
+          if (mountedRef.current) {
+            setDeletedSpacesByOrg((prev) => removeIdFromOrgSetMap(
+              removeIdFromOrgSetMap(prev, targetOrg, createdScopeId),
+              targetOrg,
+              createdScopeId.toLowerCase(),
+            ))
+          }
         }
       }
       if (isCreateEndpoint && res && res.key_id) {
@@ -1469,11 +1477,13 @@ export function usePermissionsData({ permRequest, orgId, graphId, enabled }) {
     ? quarantineCountByOrg[orgKey]
     : (config?.pending_quarantine_count || 0)
   const serverEndpointsSnapshot = serverEndpointsByOrg[orgKey] || null
+  const deletedSpaceIds = deletedSpacesByOrg[orgKey] || EMPTY_SET
 
   return {
     config,
     pendingQuarantineCount,
     serverEndpointsSnapshot,
+    deletedSpaceIds,
     loading,
     mutating,
     spaceMutating,
@@ -2819,6 +2829,7 @@ export function OrgAgentsDirectoryPanel({
   selectedGraphId = '',
   onSelectGraph = null,
   spaces = [],
+  deletedSpaceIds = null,
   endpoints = [],
   issued,
   setIssued,
@@ -3122,13 +3133,18 @@ export function OrgAgentsDirectoryPanel({
   useEffect(() => {
     if (!issued || configLoading || configError) return
     const issuedScopes = Array.isArray(issued.allowed_scope_ids) ? issued.allowed_scope_ids : []
-    const lostAllSpaces = issuedScopes.length > 0 && !issuedScopes.some((sid) => spaces.some((s) => s.scope_id === sid))
+    const lostAllSpaces = Boolean(
+      issuedScopes.length > 0
+      && deletedSpaceIds
+      && deletedSpaceIds.size > 0
+      && issuedScopes.every((sid) => deletedSpaceIds.has(sid)),
+    )
     if (lostAllSpaces) {
       setIssued?.(null)
       setNotice('')
       onClearEndpointFeedback?.('create')
     }
-  }, [issued, spaces, configLoading, configError, setIssued, onClearEndpointFeedback])
+  }, [issued, deletedSpaceIds, configLoading, configError, setIssued, onClearEndpointFeedback])
 
   useEffect(() => {
     const intent = pendingEndpointFocusRef.current

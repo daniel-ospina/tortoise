@@ -297,8 +297,12 @@ test('#17585 Round 7 & Round 9 P2-5: searching "Agent sessions" and keyword "cap
   expect(screen.queryByText('No integrations match this filter.')).toBeNull()
   expect(screen.queryByText('GitHub')).toBeNull()
 
-  fireEvent.click(screen.getByRole('button', { name: 'Configure' }))
-  expect(onConfigure).toHaveBeenCalledWith(expect.objectContaining({ id: 'agent_sessions' }))
+  const configureBtn = screen.getByRole('button', { name: 'Configure' })
+  fireEvent.click(configureBtn)
+  expect(onConfigure).toHaveBeenCalledWith(
+    expect.objectContaining({ id: 'agent_sessions' }),
+    configureBtn,
+  )
 
   // Without sessionsCount, "capture" appears ONLY in agent_sessions.searchKeywords
   fireEvent.change(screen.getByLabelText('Filter connected integrations'), {
@@ -11324,3 +11328,191 @@ test('Round 53 P2-5: failed hosted connector synchronization without last_sync_a
   const attention = filterCompactIntegrationRows(rows, { status: 'attention' })
   expect(attention.map((r) => r.id)).toContain('hosted:alpha_feed')
 })
+
+test('Round 54 P1: temporarily omitting both Space and endpoint in a stale config snapshot never suppresses the endpoint or discards its one-time key', async () => {
+  let createdEndpoint = null
+  let postCreateConfigReads = 0
+  const docsSpace = { scope_id: 'docs', name: 'Public Docs', preset: 'org_open', is_public_queryable: true, item_count: 2 }
+  const { fetchMock } = makeFullAppFetch({
+    permConfigHandler: async (url, init = {}) => {
+      const method = init.method || 'GET'
+      if (url.includes('/v1/permissions/config') && method === 'GET') {
+        let spaces = [{ ...docsSpace }]
+        let eps = []
+        if (createdEndpoint) {
+          postCreateConfigReads += 1
+          // 1st post-create read: active endpoint + Space
+          // 2nd read: stale snapshot temporarily omits BOTH Space and endpoint
+          // 3rd+ read: active endpoint + Space return
+          if (postCreateConfigReads === 2) {
+            spaces = []
+            eps = []
+          } else {
+            spaces = [{ ...docsSpace }]
+            eps = [{ ...createdEndpoint }]
+          }
+        }
+        return {
+          status: 200,
+          data: {
+            org_id: 'org-r8',
+            entitled: true,
+            enabled: true,
+            mode: 'enforce',
+            default_space_id: spaces.length ? 'docs' : null,
+            spaces,
+            public_endpoints: eps,
+          },
+        }
+      }
+      if (url.includes('/v1/permissions/public-endpoints') && method === 'POST') {
+        const body = JSON.parse(init.body || '{}')
+        createdEndpoint = {
+          key_id: 'pk_r54_both_omit',
+          public_slug: body.public_slug,
+          label: body.label,
+          graph_id: body.graph_id || 'default',
+          allowed_scope_ids: body.allowed_scope_ids,
+          query_url: `https://api.example.com/public/${body.public_slug}`,
+          revoked_at: null,
+        }
+        return { status: 200, data: { ...createdEndpoint, api_key: 'demo-key-888' } }
+      }
+      if (url.includes('/v1/permissions/agents') && method === 'GET') return { status: 200, data: { agents: [] } }
+      return null
+    },
+  })
+  vi.stubGlobal('fetch', fetchMock)
+  window.history.replaceState({}, '', '/#/access/agents')
+
+  render(<App />)
+  fireEvent.click(await screen.findByLabelText('Public Docs', {}, { timeout: 15000 }))
+  fireEvent.change(screen.getByPlaceholderText('product'), { target: { value: 'docs-r54' } })
+  fireEvent.change(screen.getByPlaceholderText('Public Docs API'), { target: { value: 'Docs R54 API' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Create endpoint' }))
+
+  await screen.findByText('demo-key-888', {}, { timeout: 10000 })
+  await waitFor(() => expect(postCreateConfigReads).toBeGreaterThanOrEqual(1), { timeout: 10000 })
+
+  // Switch graphs twice: 2nd read omits both Space and endpoint; 3rd read restores both
+  fireEvent.click(screen.getByRole('tab', { name: 'Graphs & Spaces' }))
+  const graphSel = await screen.findByLabelText('Spaces graph filter', {}, { timeout: 10000 })
+  const firstGraph = graphSel.value
+  const secondGraph = Array.from(graphSel.options).find((o) => o.value !== firstGraph).value
+  fireEvent.change(graphSel, { target: { value: secondGraph } })
+  await waitFor(() => expect(postCreateConfigReads).toBeGreaterThanOrEqual(2), { timeout: 10000 })
+
+  fireEvent.change(graphSel, { target: { value: firstGraph } })
+  await waitFor(() => expect(postCreateConfigReads).toBeGreaterThanOrEqual(3), { timeout: 10000 })
+
+  // Return to Agents & Keys: endpoint row, Revoke control, and unacknowledged key MUST all remain!
+  fireEvent.click(screen.getByRole('tab', { name: 'Agents & Keys' }))
+  const row = (await screen.findByText('Docs R54 API', { selector: 'strong' }, { timeout: 10000 })).closest('.adv-list-row')
+  expect(within(row).getByRole('button', { name: 'Revoke' })).toBeTruthy()
+  expect(screen.getByText('demo-key-888')).toBeTruthy()
+}, 60000)
+
+test('Round 54 P2-2: leaving Integrations via browser Back clears an open GitHub disconnect confirmation dialog', async () => {
+  window.history.replaceState({}, '', '/#/settings/general')
+  const { fetchMock } = makeFullAppFetch({
+    onboardingState: {
+      github_connected: true,
+      issues_enabled: false,
+      session_recording: true,
+      capture_extract: true,
+      auto_inject: true,
+    },
+  })
+  vi.stubGlobal('fetch', fetchMock)
+
+  render(<App />)
+  await screen.findByText('Setup guide', { selector: 'h3' }, { timeout: 15000 })
+
+  // General -> Integrations -> Configure GitHub -> Disconnect GitHub
+  fireEvent.click(document.querySelector('[data-settings-section="integrations"]'))
+  const ghRow = await waitFor(() => {
+    const el = document.querySelector('[data-integration-row="github"]')
+    expect(el).toBeTruthy()
+    return el
+  }, { timeout: 10000 })
+  fireEvent.click(within(ghRow).getByRole('button'))
+  const disconnectBtn = await screen.findByRole('button', { name: /Disconnect GitHub/i }, { timeout: 10000 })
+  fireEvent.click(disconnectBtn)
+  await waitFor(() => {
+    expect(document.querySelector('[role="dialog"][aria-label="Disconnect GitHub"]')).toBeTruthy()
+  }, { timeout: 10000 })
+
+  // Browser Back -> General & Policies
+  window.history.back()
+  await screen.findByText('Setup guide', { selector: 'h3' }, { timeout: 10000 })
+
+  // Return to Integrations -> Disconnect GitHub confirmation MUST stay closed!
+  const intTab = document.querySelector('[data-settings-section="integrations"]')
+  intTab.focus()
+  fireEvent.click(intTab)
+  await waitFor(() => {
+    expect(document.querySelector('[data-integration-row="github"]')).toBeTruthy()
+  }, { timeout: 10000 })
+  expect(document.querySelector('[role="dialog"][aria-label="Disconnect GitHub"]')).toBeNull()
+}, 60000)
+
+test('Round 54 P2-3: moving focus to integration search cancels delayed Agent session recording focus jump', async () => {
+  const { fetchMock, resolveOnboarding } = makeFullAppFetch({ delayOnboarding: true })
+  vi.stubGlobal('fetch', fetchMock)
+  window.history.replaceState({}, '', '/#/settings')
+
+  render(<App />)
+  const sessRow = await waitFor(() => {
+    const el = document.querySelector('[data-integration-row="agent_sessions"]')
+    expect(el).toBeTruthy()
+    return el
+  }, { timeout: 15000 })
+  fireEvent.click(within(sessRow).getByRole('button', { name: 'Configure' }))
+
+  // Focus the integration search input and type while onboarding is still loading
+  const searchInput = screen.getByLabelText('Filter connected integrations')
+  searchInput.focus()
+  fireEvent.change(searchInput, { target: { value: 'git' } })
+  expect(document.activeElement).toBe(searchInput)
+
+  // Resolve delayed onboarding -> focus MUST stay in searchInput (never jump to recording switch)!
+  resolveOnboarding()
+  await waitFor(() => {
+    expect(document.getElementById('integration-panel-sessions')).toBeTruthy()
+  }, { timeout: 10000 })
+  await new Promise((r) => setTimeout(r, 40))
+  expect(document.activeElement).toBe(searchInput)
+  expect(searchInput.value).toBe('git')
+}, 60000)
+
+test('Round 54 P2-4: dismissing ExportDialog after browser Back detaches its opener moves focus to a live fallback control', async () => {
+  window.history.replaceState({}, '', '/#/settings/general')
+  const { fetchMock } = makeFullAppFetch()
+  vi.stubGlobal('fetch', fetchMock)
+
+  render(<App />)
+  await screen.findByText('Setup guide', { selector: 'h3' }, { timeout: 15000 })
+
+  // General -> Security & Audit -> Export Organization data
+  fireEvent.click(document.querySelector('[data-settings-section="security"]'))
+  const exportBtn = await screen.findByRole('button', { name: /Export Organization data/i }, { timeout: 10000 })
+  exportBtn.focus()
+  fireEvent.click(exportBtn)
+  await waitFor(() => {
+    expect(document.getElementById('export-modal-title')).toBeTruthy()
+  }, { timeout: 10000 })
+
+  // Browser Back returns to General & Policies (detaching Export Organization data opener)
+  window.history.back()
+  await screen.findByText('Setup guide', { selector: 'h3' }, { timeout: 10000 })
+  expect(exportBtn.isConnected).toBe(false)
+
+  // Dismiss ExportDialog via Cancel -> focus MUST move to a live control (not document.body)!
+  const cancelBtn = within(document.querySelector('.export-modal')).getByRole('button', { name: 'Cancel' })
+  fireEvent.click(cancelBtn)
+  await waitFor(() => {
+    expect(document.getElementById('export-modal-title')).toBeNull()
+    expect(document.activeElement).not.toBe(document.body)
+    expect(document.activeElement?.isConnected).toBe(true)
+  }, { timeout: 10000 })
+}, 60000)

@@ -3422,6 +3422,14 @@ function claimIntentInFlight() {
     return () => { githubDisconnectInertRef.current = null; release() }
   }, [githubDisconnectArmed])
   React.useEffect(() => {
+    if (tab === 'settings' && settingsSection === 'integrations') return
+    if (githubDisconnect.open && !githubDisconnect.busy) {
+      if (githubDisconnectInertRef.current) githubDisconnectInertRef.current()
+      githubDisconnectRestoreRef.current = null
+      setGithubDisconnect({ open: false, busy: false, error: '', result: null })
+    }
+  }, [tab, settingsSection, githubDisconnect.open, githubDisconnect.busy])
+  React.useEffect(() => {
     if (!deleteAccountArmed || typeof document === 'undefined') return undefined
     const el = deleteAccountDialogRef.current
     if (!el) return undefined
@@ -10518,9 +10526,14 @@ function claimIntentInFlight() {
     if (!issued) return
     const cfg = permData.config
     if (!cfg || (cfg.org_id && cfg.org_id !== orgId)) return
-    const cfgSpaces = Array.isArray(cfg.spaces) ? cfg.spaces : []
     const issuedScopes = Array.isArray(issued.allowed_scope_ids) ? issued.allowed_scope_ids : []
-    const lostAllSpaces = issuedScopes.length > 0 && !issuedScopes.some((sid) => cfgSpaces.some((s) => s.scope_id === sid))
+    const deletedSpaces = permData.deletedSpaceIds
+    const lostAllSpaces = Boolean(
+      issuedScopes.length > 0
+      && deletedSpaces
+      && deletedSpaces.size > 0
+      && issuedScopes.every((sid) => deletedSpaces.has(sid)),
+    )
     if (lostAllSpaces) {
       setPublicApiKeysByOrg((prev) => withIssuedKey(prev, orgId, null))
       permData.clearEndpointFeedback?.('create')
@@ -10541,6 +10554,7 @@ function claimIntentInFlight() {
     permissionsOrgId,
     publicApiKeysByOrg,
     permData.config,
+    permData.deletedSpaceIds,
     permData.serverEndpointsSnapshot,
     permData.loading,
     permData.mutating,
@@ -14670,6 +14684,7 @@ function claimIntentInFlight() {
                   selectedGraphId={effectivePermGraphId}
                   onSelectGraph={setPermGraphId}
                   spaces={permData.config?.spaces || []}
+                  deletedSpaceIds={permData.deletedSpaceIds}
                   endpoints={permData.config?.public_endpoints || []}
                   issued={permissionsOrgId ? publicApiKeysByOrg[permissionsOrgId] ?? null : null}
                   setIssued={(next) => setPublicApiKeysByOrg((prev) => {
@@ -15542,7 +15557,30 @@ function claimIntentInFlight() {
           onClose={() => {
             if (!exportDialog.busy) {
               setExportDialog((prev) => ({ ...prev, open: false, error: '', notice: '' }))
-              deferRestoreFocus(exportDialogRestoreRef)
+              deferRestoreFocus(exportDialogRestoreRef, {
+                fallback: () => {
+                  if (typeof document === 'undefined') return
+                  const selectors = [
+                    'main [role="tab"][aria-selected="true"]',
+                    'main h2[tabindex="-1"]',
+                    'main h3[tabindex="-1"]',
+                    'main button:not([disabled])',
+                    'header nav button.active',
+                  ]
+                  for (const sel of selectors) {
+                    const candidate = document.querySelector(sel)
+                    if (
+                      candidate
+                      && candidate.isConnected
+                      && !candidate.disabled
+                      && typeof candidate.focus === 'function'
+                    ) {
+                      candidate.focus()
+                      return
+                    }
+                  }
+                },
+              })
             }
           }}
           onStartExport={runExportRequest}
@@ -15939,6 +15977,28 @@ function MemorySources(props) {
   const handledRequestedSeqRef = React.useRef(0)
   const onRequestedOpenHandledRef = React.useRef(onRequestedOpenHandled)
   onRequestedOpenHandledRef.current = onRequestedOpenHandled
+  React.useEffect(() => {
+    if (!requestedTileSeq || !requestedTileKey || requestedTileSurface === DEMAND_SURFACE_WIZARD) return undefined
+    if (handledRequestedSeqRef.current === requestedTileSeq) return undefined
+    if (requestedTileReady || requestedTileUnavailable) return undefined
+    if (typeof document === 'undefined') return undefined
+    const cancelIfMovedElsewhere = (ev) => {
+      const panel = document.getElementById(`integration-panel-${requestedTileKey}`)
+      if (panel && ev?.target && panel.contains(ev.target)) return
+      handledRequestedSeqRef.current = requestedTileSeq
+      onRequestedOpenHandledRef.current?.(requestedTileSeq)
+    }
+    document.addEventListener('focusin', cancelIfMovedElsewhere, true)
+    document.addEventListener('input', cancelIfMovedElsewhere, true)
+    document.addEventListener('change', cancelIfMovedElsewhere, true)
+    document.addEventListener('pointerdown', cancelIfMovedElsewhere, true)
+    return () => {
+      document.removeEventListener('focusin', cancelIfMovedElsewhere, true)
+      document.removeEventListener('input', cancelIfMovedElsewhere, true)
+      document.removeEventListener('change', cancelIfMovedElsewhere, true)
+      document.removeEventListener('pointerdown', cancelIfMovedElsewhere, true)
+    }
+  }, [requestedTileKey, requestedTileSeq, requestedTileSurface, requestedTileReady, requestedTileUnavailable])
   React.useEffect(() => {
     if (!requestedTileSeq || !requestedTileKey || requestedTileSurface === DEMAND_SURFACE_WIZARD) return
     if (handledRequestedSeqRef.current === requestedTileSeq) return
