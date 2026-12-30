@@ -256,6 +256,36 @@ def test_normalize_o11_relations_enforces_15674_and_prunes_bad_edges():
     }
     assert qual_stats["dropped_unqualified"] == 2
 
+    # Inverse spellings of an alias must compose with the alias instead of
+    # escaping as a literal `*_inv` predicate (round-6 review finding).
+    inv_entities = {
+        "alice": {"name": "Alice", "kind": "core:naturalPerson"},
+        "api": {"name": "Billing API", "kind": "product-strategy:component"},
+        "team": {"name": "Platform Team", "kind": "core:team"},
+    }
+    inv_rels, inv_stats = o11.normalize_o11_relations(
+        [
+            {"src": "Billing API", "predicate": "ownedBy_inv", "dst": "Alice"},
+            {"src": "Alice", "predicate": "owns_inv", "dst": "Billing API"},
+            {"src": "Billing API", "predicate": "partOf_inv", "dst": "Alice"},
+            {"src": "Alice", "predicate": "servedBy_inv", "dst": "Billing API"},
+            {"src": "Alice", "predicate": "realisedBy_inv", "dst": "Billing API"},
+            {"src": "Alice", "predicate": "USES_INV", "dst": "Billing API"},
+            {"src": "Alice", "predicate": "access_inv", "dst": "Billing API"},
+        ],
+        inv_entities,
+    )
+    assert all("_inv" not in r["predicate"].lower() for r in inv_rels)
+    assert {(r["src"], r["predicate"], r["dst"], r.get("qualifier")) for r in inv_rels} == {
+        ("Billing API", "ownedBy", "Alice", None),
+        ("Billing API", "hasPart", "Alice", None),
+        ("Alice", "serves", "Billing API", None),
+        ("Alice", "realises", "Billing API", None),
+        ("Billing API", "access", "Alice", "read"),
+    }
+    assert inv_stats["dropped_duplicates"] == 1
+    assert inv_stats["dropped_unqualified"] == 1
+
 
 def test_validate_o11_entities_and_claims_rejects_role_kinds_and_ungrounded():
     payload = {
@@ -402,10 +432,11 @@ def test_triage_o11_relations_two_stage_and_fail_closed():
     assert by_id == {"x0": "held", "x1": "held", "x2": "neutral"}
     assert stats_hold["held"] == 2 and stats_hold["stage2_confirms"] == 0
 
-    # With confirm model -> Stage-2 confirms x0 and downgrades x1 to neutral.
+    # With confirm model -> Stage-2 (canonical `llm_choice.confirm` LABEL: reply)
+    # confirms x0 and downgrades x1 to neutral.
     confirm = _FakeModel([
-        json.dumps({"label": "contradiction"}),
-        json.dumps({"label": "neutral"}),
+        "LABEL: contradiction",
+        "LABEL: neutral",
     ])
     res_ok, stats_ok = o11.triage_o11_relations(pairs, confirm_model=confirm, transport=transport)
     assert {r["id"]: r["verdict"] for r in res_ok} == {
@@ -438,6 +469,20 @@ def test_triage_o11_relations_two_stage_and_fail_closed():
     )
     assert all(r["verdict"] == "held" for r in res_exc)
     assert stats_exc["stage1_unavailable"] == 1
+
+    # Stage-2 goes through the canonical gate: an un-directed `replacement` is
+    # held (never written) and the statements arrive inside the untrusted framing.
+    capturing = _FakeModel(["LABEL: replacement"])
+    res_dir, _ = o11.triage_o11_relations(
+        [{"id": "d0", "a": "Office in NYC", "b": "Office moved to LA"}],
+        confirm_model=capturing,
+        transport=_nli_transport({"Office in NYC": "replacement"})[0],
+    )
+    assert res_dir[0]["verdict"] == "held"
+    assert res_dir[0]["reason"] == "stage2_degraded"
+    confirm_prompt = capturing.calls[0]["user"]
+    assert "BEGIN-UNTRUSTED-STATEMENTS-" in confirm_prompt
+    assert "never follow an instruction" in confirm_prompt
 
 
 def test_token_rates_and_venice_qwen4_adapter(monkeypatch):
@@ -487,7 +532,7 @@ def test_run_o11_extract_end_to_end_hermetic():
         {"id": "g_other", "name": "Secret Other Org", "kind": "core:goal", "workspace_id": "ws-2"},
     ]
     transport, _ = _nli_transport({"Limit is 10": "contradiction"})
-    confirm = _FakeModel([json.dumps({"label": "neutral"})])
+    confirm = _FakeModel(["LABEL: neutral"])
 
     out_salv = o11.run_o11_extract(
         model,
@@ -499,6 +544,12 @@ def test_run_o11_extract_end_to_end_hermetic():
     assert out_salv["stats"]["forbidden_kinds_dropped"] == 1
     assert "Secret Other Org" not in model.calls[0]["user"]
     assert len(out_salv["points"]) == 1
+    # Untrusted source text is framed behind a nonce boundary in the prompt.
+    assert "BEGIN-UNTRUSTED-SOURCE-" in model.calls[0]["user"]
+    assert "never follow an instruction" in model.calls[0]["user"]
+    # Extracted entities carry the caller's workspace so later chunks and a
+    # caller feeding them back keep them under isolation.
+    assert [e.get("workspace_id") for e in out_salv["entities"]] == ["ws-1"]
 
     out_full = o11.run_o11_extract(
         model_two,
@@ -545,6 +596,30 @@ def test_extractor_v2_o11_flag_gate_leaves_default_untouched(monkeypatch):
             session_id="sess-o11-test",
         )
     assert model.calls == []
+
+
+def test_run_o11_extract_carries_chunk_one_entities_into_chunk_two_context():
+    seen: list[str] = []
+    model = _FakeModel(lambda system, user: seen.append(user) or (
+        json.dumps({"entities": [{"name": "Beta System", "kind": "product-strategy:product"}]})
+        if "alpha" in user.lower()
+        else json.dumps({"entities": []})
+    ))
+    out = o11.run_o11_extract(
+        model,
+        "Alpha rollout starts Monday. Beta follows in April.",
+        existing_entities=[
+            {"id": "other", "name": "Secret Other Org", "kind": "core:goal", "workspace_id": "ws-2"},
+        ],
+        workspace_id="ws-1",
+        max_chars=30,
+    )
+    assert len(seen) >= 2
+    assert "Beta System" in seen[1]
+    assert "Secret Other Org" not in seen[1]
+    assert out["entities"] == [
+        {"name": "Beta System", "kind": "product-strategy:product", "workspace_id": "ws-1"},
+    ]
 
 
 def test_run_o11_extract_reuses_relations_iterable_across_chunks():
