@@ -365,6 +365,7 @@ def test_the_disclosed_page_query_count_holds_at_n_zero_and_an_exact_multiple(
     # `[]`, and the read still costs ONE page query: `ceil(0 / 2) == 0` would
     # make the disclosed count false at the one N where it is most visible.
     empty = _indicator(sdk, "paging-empty")
+    calls.clear()
     assert latest_readings(sdk, empty["id"]) == []
     assert _counts() == (1, 1), (
         "an indicator with no readings must take exactly 1 page query and 1 "
@@ -377,6 +378,7 @@ def test_the_disclosed_page_query_count_holds_at_n_zero_and_an_exact_multiple(
     exact = _indicator(sdk, "paging-exact")
     _reading(sdk, exact, 1.0, at="2026-11-12T01:00:00Z")
     _reading(sdk, exact, 2.0, at="2026-11-12T02:00:00Z")
+    calls.clear()
     assert [r.value for r in latest_readings(sdk, exact["id"])] == [2.0, 1.0]
     assert _counts() == (2, 1), (
         "2 readings at a page size of 2 is an EXACT MULTIPLE, so the read takes "

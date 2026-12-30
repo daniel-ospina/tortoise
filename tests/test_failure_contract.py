@@ -138,7 +138,7 @@ class TestPhase2Error:
         }
         expected_bid = sdkmod.derive_batch_id(bundle)
 
-        def flaky(self, section, index, item, violations):
+        def flaky(self, section, index, item, violations, *, source_refs=None):
             calls["n"] += 1
             if calls["n"] >= 4:  # Phase-2 re-check (Phase-1 pre-scan +
                                  # Phase-1 bundle = 3 calls for 2 sources + 1 point)
@@ -148,7 +148,7 @@ class TestPhase2Error:
                                f"Phase-2-only violation",
                 })
                 return
-            orig(self, section, index, item, violations)
+            orig(self, section, index, item, violations, source_refs=source_refs)
 
         sdkmod.TortoiseSDK._check_item_shape = flaky
         try:

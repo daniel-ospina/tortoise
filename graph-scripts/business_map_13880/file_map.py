@@ -2031,6 +2031,12 @@ def _fallback_direction(edge: dict) -> str:
     op_type = edge.get("op") or ""
     direction = edge.get("direction")
     semantics = edge.get("label")
+    # #16956: `serves` canonicalizes default/one-way spellings to `->`
+    # (mirrors `TortoiseSDK._effective_direction`).
+    if isinstance(semantics, str) and semantics.strip().lower() == "serves" and (
+        direction is None or direction in ("bidirectional", "unidirectional", "->")
+    ):
+        return "->"
     # `_declares_direction`: the parameter default (and its model spelling) is
     # NOT a declaration — except for `coherence`, whose own default is one-way,
     # so `<->` IS a statement there.
