@@ -325,7 +325,9 @@ def test_SDK_an_EVENT_is_not_hot_and_never_an_empty_answer(armed):
 
     `#9721` declared the one `:Event` create value the record can DECIDE (the
     ONTOLOGY §4.5-REQUIRED `eventKind`), and that is a real fix for the rebuild
-    path. It did NOT make the label servable: `:Event` has other writers — the
+    path. It did NOT make the label servable as a class (complete decision
+    Events are served through the #16385 gate; this row is a non-decision
+    Event): `:Event` has other writers — the
     session capture, the corpus `DocumentCreated`, `session_indexer` — that
     journal an `EventRecorded` row without supplying the full fold default set
     (none write `subject`/`object`/`participants`, and writers differ on
@@ -334,7 +336,8 @@ def test_SDK_an_EVENT_is_not_hot_and_never_an_empty_answer(armed):
     made the row. Filling those on a cold read would put values
     on a node the LIVE writer left bare, and `parity_difference` could not redden
     it (a declared default is skipped in BOTH directions). That is `#15940`, and
-    while it stands the door abstains rather than shipping a warm/cold
+    while it stands, a legacy or non-decision Event makes the door abstain
+    rather than shipping a warm/cold
     disagreement — but it still never answers `{}`.
     """
     armed({"event": [_event_row()]})
@@ -532,7 +535,9 @@ def test_TODAYs_two_blockers_and_the_direction_they_must_move():
 
     ⛔ THE ONLY ACCEPTABLE GREENING IS A GROWN UNION. `#9721` closed the
     `eventKind` half and did NOT grow it — five of the label's six remaining
-    create defaults are a writer-class gap (`#15940`), so `Event` is still out, and
+    create defaults are a writer-class gap (`#15940`), so legacy/non-decision
+    `Event` is still out (complete decision Events are served through the #16385
+    gate), and
     `test_the_served_labels_are_the_ones_with_measured_parity` reds if a label
     is taken back out. Shrinking the jurisdiction to whatever the union serves
     would green this row while making the door abstain for a label class for
