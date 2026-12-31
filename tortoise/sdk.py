@@ -57710,11 +57710,18 @@ class TortoiseSDK:
 
         edge = self._create_edge(PARTICIPATION_PREDICATE, option_id, decision_id)
         if not edge.get("created"):
-            from .live_write import raise_write_not_landed
+            from .exceptions import WriteNotLandedError
 
-            raise_write_not_landed(
-                decision_id, getattr(self._get_proj(), "graph_name", None), [],
-                operation=operation)
+            raise WriteNotLandedError(
+                decision_id,
+                getattr(self._get_proj(), "graph_name", None),
+                detail=(
+                    f"edge creation for {PARTICIPATION_PREDICATE!r} "
+                    f"({option_id!r} -> {decision_id!r}) returned created=False"
+                ),
+                operation=operation,
+                edge=(PARTICIPATION_PREDICATE, option_id, decision_id),
+            )
 
     def _write_question(self, options: list[str], evidence: list[str],
                        choice: int | None = None,
