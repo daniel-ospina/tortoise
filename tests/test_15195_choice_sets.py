@@ -1662,7 +1662,7 @@ def test_choice_batch_rebuild_respects_carrier_lifetime(lane, change):
         assert second != first
 
     before = (lane.events / "events.jsonl").read_bytes()
-    lane.rebuild()
+    sdk._get_proj().rebuild_all(str(lane.events), confirm_destructive=True)
     tokens = lane.cypher(
         "MATCH (:Object {id:$s})-[r:hasMember]->(:Object {id:$m}) RETURN r.carrierTokens",
         s=source, m=member)
