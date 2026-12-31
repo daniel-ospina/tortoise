@@ -90331,7 +90331,10 @@ class TortoiseSDK:
           - mitigate — candidate is an operator Point (mitigation anchor)
         Nudges are advisory only — surfaced in the write response, never
         enforced (the agent acts via create_operator + mitigate_operator, or
-        create_edge, if it wants; #4282 deleted ``operator_action``).
+        create_edge, if it wants; #4282 deleted ``operator_action``). The flat
+        view is projected by :meth:`_nudge_projection` (shared with
+        :meth:`_nudges_from`) so a crowded window keeps an anchor and a stated
+        contradiction while preserving the report's score-ranked order.
 
         ⚠️ **COST — MEASURED, and nothing about it is optimised (#13436 P7).** The
         scan returns the FULL ``content`` of all 400 rows and the only product is
@@ -90360,13 +90363,7 @@ class TortoiseSDK:
             return []
         scored = self._connection_candidates(
             {"written": text}, exclude_ids=exclude_ids, limit=limit)
-        return [
-            {"candidate": row["candidate"],
-             "suggested_relation": row["relation"],
-             "reason": row["reason"]}
-            for key in ("supports", "contradicts")
-            for row in scored["stored"][key]
-        ][:limit]
+        return self._nudge_projection(scored, limit=limit, anchor_first=False)
 
     #: ⛔ The marker list that USED to decide contradiction here is gone (`#15452`).
     #: It was a substring test over `_NEGATION_MARKERS` with an XOR across the pair,
@@ -90595,6 +90592,19 @@ class TortoiseSDK:
         second, independently-worded scan. Two spellings of one advisory is how
         the ``#11796`` placeholder stayed unexamined.
         """
+        return TortoiseSDK._nudge_projection(connections, limit=limit)
+
+    @staticmethod
+    def _nudge_projection(connections: dict, *, limit: int = 3,
+                          anchor_first: bool = True) -> list[dict]:
+        """The flat ``nudges`` view of ONE structured connection report.
+
+        Shared by :meth:`_nudges_from` (anchor-first by candidate id) and
+        :meth:`_nudge_candidates` (the edge path, which keeps the report's
+        score-ranked order). Both cap through the same window so a crowded
+        support list cannot hide a stated contradiction behind mitigation
+        anchors (#17949, #17950).
+        """
         stored = (connections or {}).get("stored") or {}
         out: list[dict] = []
         for key in ("supports", "contradicts"):
@@ -90604,19 +90614,21 @@ class TortoiseSDK:
                     "suggested_relation": row["relation"],
                     "reason": row["reason"],
                 })
-        # ⛔ A MITIGATION ANCHOR SORTS FIRST (#15452 review, verified). Sorting on
-        # the candidate id alone re-decided the truncation by uuid, so the anchor
-        # ordering `_connection_report` now takes the trouble to preserve was thrown
-        # away one function later: measured, an anchor with the HIGHEST overlap still
-        # left `nudges` whenever `limit` rows sorted before its id. The anchor is the
-        # only row that names an operator the caller can mitigate through.
-        out.sort(key=lambda r: (0 if r["suggested_relation"] == "mitigate" else 1,
-                                r["candidate"]))
+        if anchor_first:
+            # ⛔ A MITIGATION ANCHOR SORTS FIRST (#15452 review, verified). Sorting on
+            # the candidate id alone re-decided the truncation by uuid, so the anchor
+            # ordering `_connection_report` now takes the trouble to preserve was thrown
+            # away one function later: measured, an anchor with the HIGHEST overlap still
+            # left `nudges` whenever `limit` rows sorted before its id. The anchor is the
+            # only row that names an operator the caller can mitigate through.
+            out.sort(key=lambda r: (0 if r["suggested_relation"] == "mitigate" else 1,
+                                    r["candidate"]))
         window = out[:limit]
         # Keep the first anchor, but don't let a crowded window hide every
         # stated contradiction. Preserve the existing order when both fit.
         if 2 <= limit < len(out) and out[0]["suggested_relation"] == "mitigate":
-            first_nand = next((row for row in out if row["suggested_relation"] == "NAND"), None)
+            first_nand = next((row for row in out
+                               if row["suggested_relation"] == "NAND"), None)
             if first_nand is not None and first_nand not in window:
                 window[-1] = first_nand
         return window
